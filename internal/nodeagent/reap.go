@@ -11,6 +11,7 @@ import (
 
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
@@ -101,22 +102,63 @@ func makeRunDir(run domain.Run) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		err = cas.RestrictAccess(dir)
-		if err == nil {
-			err = os.WriteFile(filepath.Join(dir, runOwnerName), []byte(run.ID), 0o600)
-		}
-		if err == nil {
-			err = os.Mkdir(filepath.Join(dir, runTempName), 0o700)
-		}
-		if short := shortRunDir(dir); err == nil && short != dir {
-			err = os.Symlink(dir, short)
-		}
-		if err != nil {
-			_ = removeTree(dir)
-			return "", err
-		}
-		return dir, nil
+		return dir, initRunDir(dir, run.ID, false)
 	}
+}
+
+func initRunDir(dir string, runID domain.ID, diskFallback bool) error {
+	err := cas.RestrictAccess(dir)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, runOwnerName), []byte(runID), 0o600)
+	}
+	if err == nil {
+		err = os.Mkdir(filepath.Join(dir, runTempName), 0o700)
+	}
+	if short := shortRunDir(dir); err == nil && short != dir {
+		err = os.Symlink(dir, short)
+		if diskFallback && merge.CheckoutOutOfSpace(err) {
+			err = nil
+		}
+	}
+	if err != nil {
+		_ = removeTree(dir)
+		return err
+	}
+	return nil
+}
+
+const verifierDiskPrefix = ".verifier-"
+
+func (a *agent) verifierDiskDir(runID domain.ID) string {
+	m, ok := a.worktrees.(*gitWorktreeManager)
+	if !ok || m.baseDir == "" {
+		return ""
+	}
+	base, err := filepath.Abs(m.baseDir)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(base, verifierDiskPrefix+string(domain.SHA256Hex([]byte(runID))))
+}
+
+func makeVerifierDiskDir(dir string, runID domain.ID) error {
+	log.Printf("nodeagent: temporary filesystem is full for verifier run %s, using the node worktree directory", runID)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return err
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	return initRunDir(dir, runID, true)
+}
+
+func runTempDir(dir string) string {
+	if short := shortRunDir(dir); short != dir {
+		if target, _ := os.Readlink(short); target == dir {
+			dir = short
+		}
+	}
+	return filepath.Join(dir, runTempName)
 }
 
 // endRun ends the processes that carry the mark of a run and then removes its directory. It leaves
@@ -183,7 +225,13 @@ func (a *agent) cleanEndedRun(row ActiveRun) {
 
 func (a *agent) cleanEndedRunDir(row ActiveRun) {
 	clean := func() bool {
-		if err := removeEndedRunDir(row.TempDir, row.RunID); err != nil {
+		err := removeEndedRunDir(row.TempDir, row.RunID)
+		if row.Role == string(domain.RunVerifier) {
+			if disk := a.verifierDiskDir(row.RunID); disk != "" && disk != filepath.FromSlash(row.TempDir) {
+				err = errors.Join(err, removeEndedRunDir(disk, row.RunID))
+			}
+		}
+		if err != nil {
 			if !row.Ended {
 				log.Printf("nodeagent: remove the directory %s of run %s: %v", filepath.ToSlash(row.TempDir), row.RunID, filepath.ToSlash(err.Error()))
 			}

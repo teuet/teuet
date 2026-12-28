@@ -285,7 +285,7 @@ func (a *agent) batchTrial(ctx context.Context, checkout, head, commit string, r
 }
 
 func (a *agent) verifyBatchTrial(ctx context.Context, checkout, commit string, run domain.Run, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
-	path, cleanup, err := scratchWorktree(ctx, checkout, commit)
+	ctx, path, cleanup, err := merge.CheckoutScratch(ctx, checkout, commit, "teuet-replay-")
 	if err != nil {
 		return plugin.VerifyResult{}, err
 	}

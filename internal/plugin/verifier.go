@@ -445,31 +445,15 @@ func (v *commandVerifier) verifyMutation(ctx context.Context, req VerifyRequest,
 		e.Reason = "delivery has no non-test changes to revert"
 		return domain.VerificationFail, e
 	}
-	root, err := os.MkdirTemp(merge.TempDir(ctx), "teuet-mutation-*")
-	if err != nil {
-		return unavailable(domain.FailureEnvironment, "create mutation workspace: "+err.Error())
-	}
-	defer os.RemoveAll(root)
-	// Go reports full test paths with symlinks resolved, including a node's
-	// short temporary directory alias.
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return unavailable(domain.FailureEnvironment, "resolve mutation workspace: "+err.Error())
-	}
-	scratch := filepath.Join(realRoot, "checkout")
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		_, _ = merge.RunGit(cleanup, req.Worktree, "worktree", "remove", "--force", scratch)
-	}()
 	tree, err := merge.RunGit(ctx, req.Worktree, "rev-parse", e.Delivery+"^{tree}")
 	if err != nil {
 		return unavailable(domain.FailureEnvironment, "resolve delivery tree: "+err.Error())
 	}
-	noHooks := "core.hooksPath=" + os.DevNull
-	if _, err := merge.RunGit(ctx, req.Worktree, "-c", noHooks, "worktree", "add", "--detach", scratch, e.Delivery); err != nil {
+	ctx, scratch, cleanup, err := merge.CheckoutScratch(ctx, req.Worktree, e.Delivery, "teuet-mutation-")
+	if err != nil {
 		return unavailable(domain.FailureEnvironment, "checkout mutation worktree: "+err.Error())
 	}
+	defer cleanup()
 	if _, err := merge.RunGitInput(ctx, scratch, strings.NewReader(strings.Join(fixPaths, "\x00")+"\x00"),
 		"--literal-pathspecs", "restore", "--source="+e.Base, "--staged", "--worktree",
 		"--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
@@ -499,7 +483,7 @@ func (v *commandVerifier) verifyMutation(ctx context.Context, req VerifyRequest,
 	if ctx.Err() != nil {
 		return unavailable(domain.FailureEnvironment, "")
 	}
-	if _, err := merge.RunGit(ctx, scratch, "-c", noHooks, "reset", "--hard", e.Delivery); err != nil {
+	if _, err := merge.RunGit(ctx, scratch, "-c", "core.hooksPath="+os.DevNull, "reset", "--hard", e.Delivery); err != nil {
 		return unavailable(domain.FailureVerificationDefect, "restore delivery tree: "+err.Error())
 	}
 	if _, err := merge.RunGit(ctx, scratch, "clean", "-ffdx"); err != nil {
@@ -717,26 +701,12 @@ func recordProbeResult(casRoot, tree, spec string, scoped bool, result domain.Ve
 
 const failOnBaseTimeout = 5 * time.Minute
 
-// checkoutBase adds a detached scratch worktree of req.BaseOID beside req.Worktree and
-// returns its path and a cleanup that removes it.
-func checkoutBase(ctx context.Context, req VerifyRequest) (string, func(), error) {
-	root, err := os.MkdirTemp(merge.TempDir(ctx), "teuet-failonbase-*")
+func checkoutBase(ctx context.Context, req VerifyRequest) (context.Context, string, func(), error) {
+	ctx, path, cleanup, err := merge.CheckoutScratch(ctx, req.Worktree, req.BaseOID, "teuet-failonbase-")
 	if err != nil {
-		return "", nil, fmt.Errorf("create fail_on_base workspace: %w", err)
+		err = fmt.Errorf("checkout base commit: %w", err)
 	}
-	scratch := filepath.Join(root, "base")
-	cleanup := func() {
-		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		_, _ = merge.RunGit(c, req.Worktree, "worktree", "remove", "--force", scratch)
-		_ = os.RemoveAll(root)
-	}
-	noHooks := "core.hooksPath=" + os.DevNull
-	if _, err := merge.RunGit(ctx, req.Worktree, "-c", noHooks, "worktree", "add", "--detach", scratch, req.BaseOID); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("checkout base commit: %w", err)
-	}
-	return scratch, cleanup, nil
+	return ctx, path, cleanup, err
 }
 
 // verifyFailOnBase runs a probe on the dossier's base commit and on the delivery worktree.
@@ -768,7 +738,7 @@ func (v *commandVerifier) verifyFailOnBase(ctx context.Context, req VerifyReques
 	if !domain.ValidOID(req.BaseOID) {
 		return unavailable("fail_on_base check requires a base commit")
 	}
-	scratch, cleanup, err := checkoutBase(ctx, req)
+	ctx, scratch, cleanup, err := checkoutBase(ctx, req)
 	if err != nil {
 		return unavailable(err.Error())
 	}

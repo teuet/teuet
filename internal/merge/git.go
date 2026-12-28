@@ -220,6 +220,9 @@ func resolveRef(ctx context.Context, root, ref string) (string, error) {
 func gitCommand(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
 	cmd := localGitCommand(ctx, dir, args...)
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+	if ctx.Value(checkoutFallbackKey{}) != nil {
+		cmd.Env = append(cmd.Env, "LC_ALL=C")
+	}
 	cmd.Env = append(cmd.Env, env...)
 	return cmd
 }

@@ -71,9 +71,14 @@ while ! test -f "$CHECK_SIGNALS/a" -a -f "$CHECK_SIGNALS/b" -a -f "$CHECK_SIGNAL
 			verifier := plugin.NewCommandVerifier(casRoot)
 			var node *agent
 			var started atomic.Int32
+			paths := make(chan string, len(payload.Checks))
 			node = New(Config{NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo},
 				VerifierConcurrency: 3, Machine: func() Machine { return Machine{Cores: 2} }},
 				client, nil, NewGitWorktreeManager(t.TempDir()), nil, verifyFunc(func(ctx context.Context, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
+					paths <- req.Worktree
+					if !pathWithinDir(req.Worktree, merge.TempDir(ctx)) {
+						t.Errorf("check checkout %q is outside %q", req.Worktree, merge.TempDir(ctx))
+					}
 					if req.Check.Kind == domain.CheckMutation {
 						for _, id := range []string{"a", "b", "c"} {
 							if _, err := os.Stat(filepath.Join(signals, id+"-done")); err != nil {
@@ -121,6 +126,12 @@ while ! test -f "$CHECK_SIGNALS/a" -a -f "$CHECK_SIGNALS/b" -a -f "$CHECK_SIGNAL
 				t.Fatalf("verifier run = %t, %v", worked, err)
 			}
 			t.Logf("three checks took %.2fs", time.Since(start).Seconds())
+			close(paths)
+			for path := range paths {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Errorf("finished check left checkout %q: %v", path, err)
+				}
+			}
 			receipt := client.receipts[0]
 			want := 3
 			if scenario == "pass" {

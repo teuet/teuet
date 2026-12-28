@@ -1399,6 +1399,18 @@ func (a *agent) drainWait() time.Duration {
 // returns, the processes of the run have ended and the directory is gone (SPEC §9.11).
 func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) (receipt kernel.RunReceipt) {
 	dir, err := makeRunDir(run)
+	if run.Role == domain.RunVerifier {
+		if disk := a.verifierDiskDir(run.ID); disk != "" {
+			if merge.CheckoutOutOfSpace(err) {
+				dir, err = disk, makeVerifierDiskDir(disk, run.ID)
+			} else if err == nil {
+				ctx = merge.WithCheckoutFallback(ctx, sync.OnceValues(func() (string, error) {
+					err := makeVerifierDiskDir(disk, run.ID)
+					return runTempDir(disk), err
+				}))
+			}
+		}
+	}
 	if err != nil {
 		receipt = environmentFailure("prepare the temporary directory of the run: %v", err)
 		setZeroCost(&receipt)
@@ -1411,7 +1423,7 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 	defer func() { receipt.ProcessUsage = a.processUsage(run.ID, &cpu) }()
 	defer a.recordActiveRun(run, dir, mark)()
 	defer func() { receipt.WorktreePath = filepath.ToSlash(receipt.WorktreePath) }()
-	tmpDir := filepath.Join(shortRunDir(dir), runTempName)
+	tmpDir := runTempDir(dir)
 	env := []string{entry}
 	if a.cfg.ConfigFile != "" {
 		env = append(env, "TEUET_RUN_ID="+string(run.ID))
@@ -2762,8 +2774,9 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	ctx = merge.WithoutAutoMaintenance(ctx)
 	var baseOID, testedCommit string
 	var workspaceCommits strings.Builder
-	baseTips := map[domain.ID]string{} // the protected branch of each repository of an unmerged delivery over several
-	worktreePath := cmp.Or(payload.Worktree, run.WorktreePath)
+	bases := map[domain.ID]string{}
+	suppliedPath := cmp.Or(payload.Worktree, run.WorktreePath)
+	worktreePath := suppliedPath
 	ownedCheckout := true
 	commits := maps.Clone(payload.Published)
 	if len(payload.Deliveries) > 1 {
@@ -2781,94 +2794,75 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 			commits[id] = oid
 		}
 	}
-	root, err := os.MkdirTemp(merge.TempDir(ctx), "checkout-")
+	var root string
+	var checkoutCtx context.Context
+	err = merge.PrepareCheckout(ctx, func(ctx context.Context) (err error) {
+		checkoutCtx = ctx
+		root, err = os.MkdirTemp(merge.TempDir(ctx), "checkout-")
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err != nil {
+				_ = removeTree(root)
+			}
+		}()
+		switch {
+		case run.Kind == domain.KindBatchSuite:
+			worktreePath, testedCommit, err = a.checkoutVerifyBranch(ctx, payload, claims, roots, sharedTargets, root)
+			if err != nil {
+				return fmt.Errorf("check out the branch for the batch suite: %w", err)
+			}
+		case payload.BundleSHA256 != "":
+			if payload.BundleSHA256 != payload.DeliverySHA256 {
+				return errors.New("verifier bundle differs from its delivery")
+			}
+			if _, err := a.unpackBundle(ctx, payload.BundleSHA256, root); err != nil {
+				return fmt.Errorf("unpack verifier bundle: %w", err)
+			}
+			worktreePath = root
+		case len(commits) > 1:
+			workspaceCommits.Reset()
+			for _, id := range slices.Sorted(maps.Keys(commits)) {
+				if !domain.ValidOID(commits[id]) || roots[id] == "" {
+					return fmt.Errorf("verifier lacks a checkout for repository %q", id)
+				}
+				tip, err := fetchSharedForVerify(ctx, id, roots[id], sharedTargets, "")
+				if err != nil {
+					return fmt.Errorf("fetch shared branch for repository %q: %w", id, err)
+				}
+				fmt.Fprintf(&workspaceCommits, "%s in %s ", commits[id], id)
+				// The comparison is optional when the protected ref is unavailable.
+				bases[id], _ = scopedVerifyBase(ctx, roots[id], cmp.Or(tip, payload.BaseRefs[id]), commits[id])
+				dir := filepath.Join(root, domain.FleetPathSegment(string(id)))
+				if err := merge.CheckoutCommit(ctx, roots[id], dir, commits[id], bases[id]); err != nil {
+					return fmt.Errorf("check out repository %q: %w", id, err)
+				}
+			}
+			worktreePath = root
+		case payload.CommitSHA256 != "" || suppliedPath == "" && a.worktrees != nil:
+			worktreePath, testedCommit, baseOID, err = a.checkoutVerifyDelivery(ctx, payload, claims, roots, sharedTargets, root)
+			return err
+		default:
+			ownedCheckout = false
+		}
+		return nil
+	})
 	if err != nil {
 		return environmentFailure("prepare verifier workspace: %v", err)
 	}
 	if merge.TempDir(ctx) == "" {
-		defer os.RemoveAll(root)
+		defer removeTree(root)
 	}
-	if run.Kind == domain.KindBatchSuite {
-		if worktreePath, testedCommit, err = a.checkoutVerifyBranch(ctx, payload, claims, roots, sharedTargets, root); err != nil {
-			return environmentFailure("check out the branch for the batch suite: %v", err)
+	ctx = checkoutCtx
+	if run.ShortBatch() {
+		if !domain.ValidOID(payload.BatchHead) {
+			return environmentFailure("the combined Go check lacks a recorded branch head")
 		}
-		if run.ShortBatch() {
-			if !domain.ValidOID(payload.BatchHead) {
-				return environmentFailure("the combined Go check lacks a recorded branch head")
-			}
-			payload.Checks, err = shortBatchChecks(ctx, worktreePath, payload)
-			if err != nil {
-				return environmentFailure("prepare combined Go checks: %v", err)
-			}
+		payload.Checks, err = shortBatchChecks(ctx, worktreePath, payload)
+		if err != nil {
+			return environmentFailure("prepare combined Go checks: %v", err)
 		}
-	} else if payload.BundleSHA256 != "" {
-		if payload.BundleSHA256 != payload.DeliverySHA256 {
-			return environmentFailure("verifier bundle differs from its delivery")
-		}
-		if _, err := a.unpackBundle(ctx, payload.BundleSHA256, root); err != nil {
-			return environmentFailure("unpack verifier bundle: %v", err)
-		}
-		worktreePath = root
-	} else if len(commits) > 1 {
-		for _, id := range slices.Sorted(maps.Keys(commits)) {
-			if !domain.ValidOID(commits[id]) || roots[id] == "" {
-				return environmentFailure("verifier lacks a checkout for repository %q", id)
-			}
-			tip, err := fetchSharedForVerify(ctx, id, roots[id], sharedTargets, "")
-			if err != nil {
-				return environmentFailure("fetch shared branch for repository %q: %v", id, err)
-			}
-			fmt.Fprintf(&workspaceCommits, "%s in %s ", commits[id], id)
-			baseTips[id] = cmp.Or(tip, payload.BaseRefs[id])
-			dir := filepath.Join(root, domain.FleetPathSegment(string(id)))
-			if err := checkoutPublished(ctx, roots[id], dir, commits[id]); err != nil {
-				return environmentFailure("check out repository %q: %v", id, err)
-			}
-		}
-		worktreePath = root
-	} else if commitCheckout := payload.CommitSHA256 != ""; commitCheckout || worktreePath == "" && a.worktrees != nil {
-		repoID, repoRoot, baseRef := payload.RepoID, roots[payload.RepoID], payload.BaseRef
-		if commitCheckout {
-			if a.worktrees == nil || repoRoot == "" || payload.CommitSHA256 != payload.DeliverySHA256 {
-				return environmentFailure("verifier lacks a workspace for its commit artifact")
-			}
-			oid, err := a.readCommit(ctx, payload.CommitSHA256)
-			if err != nil {
-				return environmentFailure("read verifier commit artifact: %v", err)
-			}
-			testedCommit = cmp.Or(payload.Published[repoID], oid)
-		} else {
-			repoID, repoRoot = resolveRepo(roots, claims, []domain.ID{repoID})
-			baseRef = "refs/heads/main"
-		}
-		if repoRoot != "" {
-			fetchedTip, err := fetchSharedForVerify(ctx, repoID, repoRoot, sharedTargets, baseRef)
-			if err != nil {
-				return environmentFailure("fetch shared branch: %v", err)
-			}
-			if !commitCheckout || fetchedTip != "" && baseRef != "" {
-				baseRef = fetchedTip
-			}
-			wt, err := a.worktrees.Prepare(ctx, repoRoot, *run.DossierID, run.ID, true, baseRef)
-			if err != nil {
-				return environmentFailure("prepare verifier worktree: %v", err)
-			}
-			defer a.releaseVerifierWorktree(ctx, wt.Path)
-			worktreePath = wt.Path
-			if commitCheckout {
-				if baseRef != "" {
-					baseOID, err = scopedVerifyBase(ctx, worktreePath, "HEAD", testedCommit)
-					if err != nil {
-						return environmentFailure("resolve verifier merge base: %v", err)
-					}
-				}
-				if _, err := merge.RunGit(ctx, worktreePath, "checkout", "--detach", testedCommit, "--"); err != nil {
-					return environmentFailure("checkout verifier delivery: %v", err)
-				}
-			}
-		}
-	} else {
-		ownedCheckout = false
 	}
 
 	request := plugin.VerifyRequest{
@@ -2882,14 +2876,58 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	commit := cmp.Or(testedCommit, strings.TrimSpace(workspaceCommits.String()))
 	var prepare func(context.Context, string) (string, error)
 	if ownedCheckout && worktreePath != "" {
-		prepare = a.prepareCheckWorkspace(worktreePath, payload.BundleSHA256, commits)
+		prepare = a.prepareCheckWorkspace(worktreePath, payload.BundleSHA256, commits, baseOID)
 	}
 	receipt, err := a.runDeliveryChecks(ctx, run, payload, request, baseOID, testedCommit, commit, prepare)
 	if err != nil {
 		return environmentFailure("%v", err)
 	}
-	a.findBrokenBases(ctx, request, run, baseTips, &receipt)
+	a.findBrokenBases(ctx, request, run, bases, &receipt)
 	return receipt
+}
+
+func (a *agent) checkoutVerifyDelivery(ctx context.Context, payload verifyBriefPayload, claims []domain.PathClaim, roots map[domain.ID]string, sharedTargets map[domain.ID]string, root string) (path, delivered, base string, err error) {
+	repoID, source, ref := payload.RepoID, roots[payload.RepoID], payload.BaseRef
+	if payload.CommitSHA256 != "" {
+		if a.worktrees == nil || source == "" || payload.CommitSHA256 != payload.DeliverySHA256 {
+			return "", "", "", errors.New("verifier lacks a workspace for its commit artifact")
+		}
+		oid, err := a.readCommit(ctx, payload.CommitSHA256)
+		if err != nil {
+			return "", "", "", fmt.Errorf("read verifier commit artifact: %w", err)
+		}
+		delivered = cmp.Or(payload.Published[repoID], oid)
+	} else {
+		repoID, source = resolveRepo(roots, claims, []domain.ID{repoID})
+		ref = "refs/heads/main"
+	}
+	if source == "" {
+		return "", "", "", nil
+	}
+	tip, err := fetchSharedForVerify(ctx, repoID, source, sharedTargets, ref)
+	if err != nil {
+		return "", "", "", fmt.Errorf("fetch shared branch: %w", err)
+	}
+	if ref != "" {
+		ref = cmp.Or(tip, ref)
+		base, err = resolveLocalRef(ctx, source, ref+"^{commit}")
+		if err != nil {
+			return "", "", "", fmt.Errorf("resolve verifier base %q: %w", ref, err)
+		}
+		if delivered != "" {
+			base, err = scopedVerifyBase(ctx, source, base, delivered)
+			if err != nil {
+				return "", "", "", fmt.Errorf("resolve verifier merge base: %w", err)
+			}
+		}
+	}
+	path = filepath.Join(root, "delivery")
+	head := delivered
+	if head == "" {
+		head = base
+		base = ""
+	}
+	return path, delivered, base, merge.CheckoutCommit(ctx, source, path, head, base)
 }
 
 func decodeVerifyBrief(brief string) (verifyBriefPayload, error) {
@@ -3080,19 +3118,11 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 // the packages that also fail on that repository's base. It never judges the item, since one
 // repository of a change may not build without what the others publish: what cannot be checked is
 // left out (SPEC §4.11).
-func (a *agent) findBrokenBases(ctx context.Context, req plugin.VerifyRequest, run domain.Run, tips map[domain.ID]string, receipt *kernel.RunReceipt) {
+func (a *agent) findBrokenBases(ctx context.Context, req plugin.VerifyRequest, run domain.Run, bases map[domain.ID]string, receipt *kernel.RunReceipt) {
 	root, room := req.Worktree, domain.MaxPackagesBrokenOnBase
-	for _, id := range slices.Sorted(maps.Keys(tips)) {
+	for _, id := range slices.Sorted(maps.Keys(bases)) {
 		req.Worktree = filepath.Join(root, domain.FleetPathSegment(string(id)))
-		head, err := merge.RunGit(ctx, req.Worktree, "rev-parse", "HEAD")
-		if err != nil {
-			continue
-		}
-		// The checkout has no refs of the protected branch, so its repository compares them.
-		req.BaseOID, err = scopedVerifyBase(ctx, a.repoRoots()[id], tips[id], strings.TrimSpace(head))
-		if err != nil {
-			continue
-		}
+		req.BaseOID = bases[id]
 		check, err := ScopedVerifyCheck(ctx, req.Worktree, req.BaseOID)
 		if err != nil || check == nil {
 			continue
@@ -3147,7 +3177,7 @@ func (a *agent) checkoutVerifyBranch(ctx context.Context, payload verifyBriefPay
 	}
 	path := filepath.Join(root, "main")
 	head = cmp.Or(payload.BatchHead, head)
-	return path, head, checkoutPublished(ctx, repoRoot, path, head)
+	return path, head, merge.CheckoutCommit(ctx, repoRoot, path, head, "")
 }
 
 func fetchSharedForVerify(ctx context.Context, repoID domain.ID, repoRoot string, sharedTargets map[domain.ID]string, localRef string) (string, error) {
@@ -3157,15 +3187,6 @@ func fetchSharedForVerify(ctx context.Context, repoID domain.ID, repoRoot string
 	}
 	tip, _, err := merge.FetchSharedBranch(ctx, repoRoot, url, branch, localRef)
 	return tip, err
-}
-
-// replayedDelivery returns the commit that the merge of oid would publish on tip.
-func checkoutPublished(ctx context.Context, source, path, oid string) error {
-	if err := cloneWorkspace(ctx, source, path); err != nil {
-		return err
-	}
-	_, err := merge.RunGit(ctx, path, "checkout", "--detach", oid, "--")
-	return err
 }
 
 func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief, mark string) kernel.RunReceipt {

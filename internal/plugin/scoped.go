@@ -181,7 +181,7 @@ func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, en
 		e.Reason = "no base commit to compare against"
 		return e, domain.VerificationFail
 	}
-	scratch, cleanup, err := checkoutBase(ctx, req)
+	ctx, scratch, cleanup, err := checkoutBase(ctx, req)
 	if err != nil {
 		e.Reason = "base unavailable: " + err.Error()
 		return e, domain.VerificationFail
