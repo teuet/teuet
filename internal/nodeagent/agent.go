@@ -3119,18 +3119,25 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 		results, err := a.runChecks(ctx, len(wave.requests), prepare != nil, run, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
 			req := wave.requests[i]
 			if retry != nil && retry.BaseOID != "" && req.Check.ID == domain.ScopedCheckID && req.Unavailable == "" {
-				res, err := a.verifyOnMovedBase(ctx, run, req)
-				if !errors.Is(err, merge.ErrTextConflict) {
-					return res, err
-				}
-				// Landing handles the conflict. Until then compare the delivery with its own base.
-				req.BaseOID = baseOID
-				wave.requests[i].BaseOID = baseOID
+				return a.verifyOnMovedBase(ctx, run, req)
 			}
 			return a.verifyInCheckWorkspace(ctx, run, req, prepare)
 		}, func(done checkCompletion) bool { return !batchSuite && done.err != nil })
 		if err != nil {
 			return receipt, fmt.Errorf("verify delivery: %v", err)
+		}
+		if retry != nil && retry.BaseOID != "" {
+			for i, done := range results {
+				var conflict *merge.TextConflict
+				if wave.requests[i].Check.ID == domain.ScopedCheckID && errors.As(done.err, &conflict) {
+					return kernel.RunReceipt{
+						Outcome: domain.RunSucceeded, WorktreePath: worktreePath,
+						ScopedConflict: &kernel.ScopedConflict{
+							DeliverySHA256: payload.DeliverySHA256, BaseOID: retry.BaseOID, Paths: conflict.Paths,
+						},
+					}, nil
+				}
+			}
 		}
 		for i, done := range results {
 			check := wave.requests[i].Check

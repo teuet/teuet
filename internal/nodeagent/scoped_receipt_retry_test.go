@@ -3,6 +3,8 @@ package nodeagent
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,6 +131,24 @@ func TestExample(t *testing.T) {
 				x.ok(err)
 				x.finish(review.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{log},
 					Review: &kernel.ReviewDisposition{ArtifactSHA256: delivery.SHA256, Decision: domain.DecisionApprove}})
+				if name == "red base" {
+					waiting, err := x.l0.DossierView(x.ctx, d.ID)
+					x.ok(err)
+					audit, err := x.l0.Audit(x.ctx, store.AuditFilter{})
+					x.ok(err)
+					for range 20 {
+						x.clock.at = x.clock.at.Add(time.Second)
+						x.ok(x.l0.Sweep(x.ctx))
+					}
+					unchanged, err := x.l0.DossierView(x.ctx, d.ID)
+					x.ok(err)
+					if waiting.Wait == nil || unchanged.Wait == nil || !waiting.Wait.Since.Equal(unchanged.Wait.Since) {
+						t.Fatalf("wait changed across sweeps: %+v to %+v", waiting.Wait, unchanged.Wait)
+					}
+					after, err := x.l0.Audit(x.ctx, store.AuditFilter{})
+					x.ok(err)
+					x.equal("sweeps leave the audit event count unchanged", len(after), len(audit))
+				}
 				x.clock.at = x.clock.at.Add(domain.IdleWaitLimit + time.Second)
 				x.idle(domain.RunVerifier)
 				x.idle(domain.RunVerifier)
@@ -155,7 +175,7 @@ func TestExample(t *testing.T) {
 				t.Setenv("TEST_SCOPED_RETRY_FAILURE", "")
 				wantResult = domain.VerificationPass
 			}
-			if conflict || stale {
+			if stale {
 				wantResult = domain.VerificationInconclusive
 			}
 			retry, err := x.node.pullLease(x.ctx, kernel.PullLeaseRequest{NodeID: x.node.cfg.NodeID})
@@ -181,18 +201,42 @@ func TestExample(t *testing.T) {
 			x.idle(domain.RunVerifier)
 			receipt = x.node.executeRun(x.ctx, *retry.Run, retry)
 			x.equal("retry outcome", receipt.Outcome, domain.RunSucceeded)
+			if conflict {
+				x.finish(retry.Run, receipt)
+				x.finish(retry.Run, receipt) // A receipt replay must not send the item back again.
+				view, err := x.l0.DossierView(x.ctx, d.ID)
+				x.ok(err)
+				x.equal("conflict sends the delivery to rework", view.Dossier.State, domain.DossierRunning)
+				for _, probe := range view.ProbeResults {
+					if probe.CheckID == domain.ScopedCheckID && (probe.Result == domain.VerificationFail || probe.RunID == retry.Run.ID) {
+						t.Fatalf("conflict recorded a scoped verdict: %+v", probe)
+					}
+				}
+				rows, err := x.l0.Audit(x.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventReworkDecided}})
+				x.ok(err)
+				if len(rows) != 1 || rows[0].Detail.ReasonCode != "merge_conflict" || !slices.Contains(rows[0].Detail.ArtifactHashes, delivery.SHA256) {
+					t.Fatalf("want one conflict rework that retains approval, got %+v", rows)
+				}
+				worker := x.pull(domain.RunWorker)
+				for _, want := range []string{commit, wantBase, `Git reports conflicts in "example.go"`} {
+					if !strings.Contains(worker.Brief, want) {
+						t.Fatalf("rework brief lacks %q: %s", want, worker.Brief)
+					}
+				}
+				return
+			}
 			if len(receipt.Probes) != 1 {
 				t.Fatalf("retry probes = %+v", receipt.Probes)
 			}
 			x.equal("retry gives the scoped check a verdict", receipt.Probes[0].Result, wantResult)
-			if conflict || stale {
+			if stale {
 				wantBase = base
 			}
 			x.equal("retry records the comparison base", receipt.Probes[0].ScopedBase, wantBase)
 			x.finish(retry.Run, receipt)
 			if regression {
 				x.equal("regression sends the delivery to rework", x.dossier(d).State, domain.DossierRunning)
-			} else if conflict || stale {
+			} else if stale {
 				x.clock.at = x.clock.at.Add(3 * time.Minute)
 				x.idle(domain.RunVerifier)
 				x.equal("delivery keeps waiting", x.dossier(d).State, domain.DossierDelivered)

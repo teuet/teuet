@@ -235,6 +235,13 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 	default:
 		return receiptEvidence{}, invalid("unknown receipt patch_withheld reason")
 	}
+	if conflict := req.ScopedConflict; conflict != nil {
+		if run.Role != domain.RunVerifier || run.Kind != domain.KindItem || req.Outcome != domain.RunSucceeded || req.ErrorClass != "" ||
+			!domain.ValidOID(conflict.BaseOID) || len(conflict.Paths) == 0 || len(conflict.Paths) > merge.MaxConflictPaths+1 ||
+			len(req.Probes) != 0 || req.DeliverySHA256 != nil {
+			return receiptEvidence{}, invalid("invalid scoped merge conflict")
+		}
+	}
 	paths, err := orderedStrings(req.ChangedPaths)
 	if err != nil {
 		return receiptEvidence{}, err
@@ -555,12 +562,18 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		if err := validateProbes(d, req.Probes, evidence); err != nil {
 			return domain.Run{}, err
 		}
-		if len(req.Probes) > 0 {
+		if conflict := req.ScopedConflict; conflict != nil {
+			if d.State != domain.DossierDelivered || d.SingleRepo() == "" || d.Delivery == nil ||
+				d.Delivery.IntentRev != d.Intent.Rev || conflict.DeliverySHA256 != d.Delivery.ArtifactSHA256 {
+				return domain.Run{}, store.ErrConflict
+			}
+		}
+		if len(req.Probes) > 0 || req.ScopedConflict != nil {
 			matches, err := dispatch.DeliveryRuns(ctx, c.tx, d)
 			if err != nil {
 				return domain.Run{}, err
 			}
-			if run.LeaseExpiresAt != nil && !matches[run.ID] {
+			if (run.LeaseExpiresAt != nil || req.ScopedConflict != nil) && !matches[run.ID] {
 				return domain.Run{}, store.ErrConflict
 			}
 			if waves := c.waveringChecks(req.Probes, &evidence); waves != "" {
@@ -840,6 +853,18 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	}
 	if err := c.releaseRunPathClaims(run.ID, "run_completed"); err != nil {
 		return domain.Run{}, err
+	}
+	if conflict := req.ScopedConflict; conflict != nil {
+		repo, err := c.tx.Repository(c.ctx, d.SingleRepo())
+		if err != nil {
+			return run, err
+		}
+		branch, _ := dispatch.ItemBranch(repo, d)
+		_, err = c.reworkMergeConflict(d, domain.SideEffect{
+			RunID: run.ID, IntentRev: run.IntentRev, Action: domain.ActionMerge,
+			Target: branch, ResultRef: conflict.BaseOID, Reason: merge.ReasonRebaseConflict,
+		}, conflict.Paths)
+		return run, err
 	}
 	if len(evidence.paths) > 0 && len(d.RepoTargets) == 1 && !d.Bundled() {
 		merged := append(slices.Clone(d.RepoTargets[0].PathsHint), evidence.paths...)
