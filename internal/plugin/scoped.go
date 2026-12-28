@@ -134,14 +134,24 @@ func Unrunnable(code int) bool { return code == 126 || code == 127 || code < 0 }
 // judgeScoped reruns failed packages without reuse and compares reproduced failures with the base.
 func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, env []string, first RunCommandResult) (*scopedEvidence, domain.VerificationResult) {
 	e := &scopedEvidence{Failed: failedPackages(req.Check.Spec, first.Stdout, first.Stderr)}
-	if len(e.Failed) == 0 {
+	incomplete := incompleteGoOutput(first.Stdout, first.Stderr)
+	if len(e.Failed) == 0 && !incomplete {
 		e.Reason = "the failed command names no package"
 		return e, domain.VerificationFail
 	}
 	firstTests := failingTests(first.Stdout+"\n"+first.Stderr, true)
 	retryTests := make(map[string][]string, len(e.Failed))
-	for _, pkg := range e.Failed {
-		retryTests[pkg] = firstTests[pkg]
+	if incomplete {
+		// Even a package result may have been lost. Retry the full scope without selectors.
+		if cmd, ok := domain.ParseGoTestForRetry(req.Check.Spec); ok {
+			for _, pkg := range cmd.Packages {
+				retryTests[pkg] = nil
+			}
+		}
+	} else {
+		for _, pkg := range e.Failed {
+			retryTests[pkg] = firstTests[pkg]
+		}
 	}
 	rerun, err := req.runScopedRetry(ctx, req.Worktree, env, retryTests)
 	e.Rerun = capturedCommand(rerun)
@@ -154,10 +164,23 @@ func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, en
 		e.Reason = "the second run could not complete"
 		return e, domain.VerificationInconclusive
 	}
+	if incompleteGoOutput(rerun.Stdout, rerun.Stderr) {
+		e.Reason = "the second run omitted Go test failures"
+		return e, domain.VerificationInconclusive
+	}
 	repeated := failedPackages(req.Check.Spec, rerun.Stdout, rerun.Stderr)
 	if rerun.ExitCode != 0 && len(repeated) == 0 {
 		e.Reason = "the second run failed without naming a package"
 		return e, domain.VerificationFail
+	}
+	if incomplete {
+		for _, pkg := range repeated {
+			if !slices.Contains(e.Failed, pkg) {
+				e.Failed = append(e.Failed, pkg)
+			}
+		}
+		// The complete retry supplies the names to compare with the base.
+		firstTests = rerunTests
 	}
 	for _, pkg := range e.Failed {
 		a, b := firstTests[pkg], rerunTests[pkg]
@@ -218,7 +241,8 @@ func (v *commandVerifier) judgeScoped(ctx context.Context, req VerifyRequest, en
 		names := MatchingTests(firstTests[pkg], rerunTests[pkg])
 		_, ran := baseTargets[pkg]
 		_, reported := baseTests[pkg]
-		if ran && (ctx.Err() != nil || Unrunnable(base.ExitCode) || baseErr != nil && base.ExitCode == 0 || !reported) {
+		if ran && (ctx.Err() != nil || Unrunnable(base.ExitCode) || baseErr != nil && base.ExitCode == 0 || !reported ||
+			incompleteGoOutput(base.Stdout, base.Stderr)) {
 			unavailable = append(unavailable, pkg+" (base run could not complete)")
 			continue
 		}

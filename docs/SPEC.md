@@ -332,7 +332,7 @@ Dispatch MUST NOT require L2: L0 renders the brief from the `policy_pack` templa
 | Part of the brief | For | Content and limit |
 |---|---|---|
 | Earlier rounds | Worker | 2 KiB, oldest cut first, never the last rejection or answer: the latest two rounds (runtime and model, rejection reasons, failed checks, closing lines, a failing actor's lesson as a hypothesis), older ones in one line, the item's questions |
-| Failed checks | Worker, coordinator | Checks whose last result on this delivery is a failure: commit and failed tests with messages, else the end of the output. About 2 KiB each, recorded with the receipt; never output of passed tests |
+| Failed checks | Worker, coordinator | Checks whose last result on this delivery is a failure: commit and failed tests with messages, else the end of the output. About 2 KiB each, recorded with the receipt; never output of passed tests. Cut check output keeps Go failure lines within a separate bound, giving names and package results priority over messages; if any names or results are omitted, it says so and the scoped retry runs whole packages |
 | Current check results | Delivery reviewer | One line per required check with its latest result, or its pending or running state. The node copies available receipt output into the run directory and the brief names those files as the only place to read it. |
 | Learned rules, claims, §1.4 entries; path hints | Worker | 1 KiB each; 0.25 KiB. A cut names the command that shows the rest |
 | Reference | Worker, reviewer, coordinator | Direct upstream items and the valid decisions of the item, its upstream and its KR, with title, owner, state, goal, delivery and conclusion. At most 16 KiB (worker 3.5, one item 4) |

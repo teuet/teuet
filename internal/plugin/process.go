@@ -22,6 +22,7 @@ type boundedBuffer struct {
 	limit    int
 	onOutput func()
 	check    *checkOutput
+	goOutput *goOutput
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
@@ -40,9 +41,20 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 			return written, nil
 		}
 		b.cut = true
+		if b.goOutput != nil {
+			b.goOutput.start(b.buf[:b.limit/2])
+		}
 	}
 	// Keep the beginning for parsers and the end for the failure diagnostic.
 	tail := b.buf[b.limit/2:]
+	if b.goOutput != nil {
+		n := min(len(p), len(tail)-b.next)
+		b.goOutput.write(tail[b.next : b.next+n])
+		b.goOutput.write(tail[:min(len(p)-n, b.next)])
+		if len(p) > len(tail) {
+			b.goOutput.write(p[:len(p)-len(tail)])
+		}
+	}
 	if len(p) >= len(tail) {
 		copy(tail, p[len(p)-len(tail):])
 		b.next = 0
@@ -55,16 +67,20 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 }
 
 func (b *boundedBuffer) String() string {
-	const marker = "\n[output cut]\n"
 	if !b.cut {
 		return string(b.buf)
 	}
 	head := b.limit / 2
 	tail := b.buf[head:]
-	if head < len(marker) {
+	if b.goOutput != nil {
+		if out, ok := b.goOutput.render(b.buf[:head], tail[b.next:], tail[:b.next]); ok {
+			return out
+		}
+	}
+	if head < len(outputCut) {
 		return string(b.buf[:head]) + string(tail[b.next:]) + string(tail[:b.next])
 	}
-	return string(b.buf[:head-len(marker)]) + marker + string(tail[b.next:]) + string(tail[:b.next])
+	return string(b.buf[:head-len(outputCut)]) + outputCut + string(tail[b.next:]) + string(tail[:b.next])
 }
 
 type process struct {
@@ -179,7 +195,7 @@ type RunCommandResult struct {
 
 // RunDetachedCommand feeds stdinBytes to a detached subprocess and kills its process group on cancellation.
 func RunDetachedCommand(ctx context.Context, dir string, env []string, stdinBytes []byte, maxOutputBytes int, name string, args ...string) (RunCommandResult, error) {
-	return runDetachedCommand(ctx, dir, env, stdinBytes, maxOutputBytes, nil, name, args...)
+	return runDetachedCommand(ctx, dir, env, stdinBytes, maxOutputBytes, nil, false, name, args...)
 }
 
 // ErrShellUnsupported reports that the shell required for a command check is missing.
@@ -188,7 +204,7 @@ var ErrShellUnsupported = errors.New("install Git for Windows to run shell check
 // ShellPath finds the shell used for checks in the node environment.
 func ShellPath() (string, error) { return shellPath(nil) }
 
-func runDetachedCommand(ctx context.Context, dir string, env []string, stdinBytes []byte, maxOutputBytes int, onOutput func(), name string, args ...string) (RunCommandResult, error) {
+func runDetachedCommand(ctx context.Context, dir string, env []string, stdinBytes []byte, maxOutputBytes int, onOutput func(), keepGoOutput bool, name string, args ...string) (RunCommandResult, error) {
 	if err := ctx.Err(); err != nil {
 		return RunCommandResult{ExitCode: -1}, err
 	}
@@ -197,6 +213,9 @@ func runDetachedCommand(ctx context.Context, dir string, env []string, stdinByte
 	}
 	cmd := detachedCommand(dir, slices.Concat(env, merge.CommandEnv(ctx)), name, args...)
 	stdout, stderr := boundedBuffer{limit: maxOutputBytes, onOutput: onOutput}, boundedBuffer{limit: maxOutputBytes, onOutput: onOutput}
+	if keepGoOutput {
+		stdout.goOutput, stderr.goOutput = &goOutput{}, &goOutput{}
+	}
 	if line, ok := ctx.Value(checkOutputKey{}).(func(string)); ok {
 		stdout.check, stderr.check = &checkOutput{line: line}, &checkOutput{line: line}
 	}
