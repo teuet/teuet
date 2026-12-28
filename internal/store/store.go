@@ -95,6 +95,7 @@ type Reader interface {
 	KeyResult(context.Context, domain.ID) (domain.KeyResult, error)
 	Dossier(context.Context, domain.ID) (domain.Dossier, error)
 	Dossiers(context.Context) ([]domain.Dossier, error)
+	DossiersByID(context.Context, []domain.ID) ([]domain.Dossier, error)
 	DerivedTitlePeers(context.Context, domain.ID) ([]domain.DAGNode, error)
 	FoldedDossiers(context.Context, domain.ID) ([]domain.Dossier, error)
 	DossierHandleID(context.Context, domain.ID) (domain.ID, error)
@@ -111,6 +112,7 @@ type Reader interface {
 	ActiveDossiers(context.Context) ([]domain.Dossier, error)
 	Run(context.Context, domain.ID) (domain.Run, error)
 	Runs(context.Context, *domain.ID) ([]domain.Run, error)
+	TokenWasteRuns(ctx context.Context, baseline, day, end time.Time) ([]domain.Run, error)
 	RecentResourceRuns(context.Context, domain.ID, domain.RunRole) ([]domain.Run, error)
 	// ActiveRuns returns every run across the ledger that has not ended (SPEC §4.3): the
 	// live set a dispatch sweep like scheduler.Pull needs (in-flight pool counts, the
@@ -175,6 +177,8 @@ type Reader interface {
 	SideEffects(ctx context.Context, dossierID *domain.ID) ([]domain.SideEffect, error)
 	Alert(context.Context, domain.ID) (domain.Alert, error)
 	Alerts(ctx context.Context, state *domain.AlertState) ([]domain.Alert, error)
+	LatestShareAlerts(ctx context.Context, prefix string) ([]domain.Alert, error)
+	AcceptedShareAlert(ctx context.Context, root, cause string) (domain.Alert, error)
 	DossierAlerts(context.Context, domain.ID) ([]domain.Alert, error)
 	Digests(ctx context.Context, kind string) ([]domain.Digest, error)
 	WakeTriggers(ctx context.Context, shardKey string, pendingOnly bool) ([]domain.WakeTrigger, error)

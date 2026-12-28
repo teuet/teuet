@@ -555,6 +555,24 @@ func (tx *testTx) Runs(_ context.Context, dossier *domain.ID) ([]domain.Run, err
 	return slices.DeleteFunc(rows, func(r domain.Run) bool { return dossier != nil && !sameOptional(r.DossierID, dossier) }), nil
 }
 
+func (tx *testTx) TokenWasteRuns(ctx context.Context, baseline, day, end time.Time) ([]domain.Run, error) {
+	runs, err := tx.Runs(ctx, nil)
+	recent := map[domain.ID]bool{}
+	for _, r := range runs {
+		if r.DossierID != nil && r.LeasedAt != nil && r.EndedAt != nil && r.EndedAt.After(day) && !r.EndedAt.After(end) {
+			recent[*r.DossierID] = true
+		}
+	}
+	return slices.DeleteFunc(runs, func(r domain.Run) bool {
+		return r.EndedAt == nil || r.EndedAt.After(end) || !r.EndedAt.After(baseline) && (r.DossierID == nil || !recent[*r.DossierID])
+	}), err
+}
+
+func (tx *testTx) DossiersByID(ctx context.Context, ids []domain.ID) ([]domain.Dossier, error) {
+	dossiers, err := tx.Dossiers(ctx)
+	return slices.DeleteFunc(dossiers, func(d domain.Dossier) bool { return !slices.Contains(ids, d.ID) }), err
+}
+
 func (tx *testTx) ActiveRuns(context.Context) ([]domain.Run, error) {
 	rows := classified(ordered(tx.runs))
 	return slices.DeleteFunc(rows, func(r domain.Run) bool { return r.EndedAt != nil }), nil
@@ -936,6 +954,30 @@ func (tx *testTx) Alert(_ context.Context, id domain.ID) (domain.Alert, error) {
 func (tx *testTx) Alerts(_ context.Context, state *domain.AlertState) ([]domain.Alert, error) {
 	rows := ordered(tx.alerts)
 	return slices.DeleteFunc(rows, func(a domain.Alert) bool { return state != nil && a.State != *state }), nil
+}
+
+func (tx *testTx) LatestShareAlerts(_ context.Context, prefix string) ([]domain.Alert, error) {
+	latest := map[string]domain.Alert{}
+	for _, a := range ordered(tx.alerts) {
+		if strings.HasPrefix(a.RootCauseKey, prefix) && !a.OpenedAt.Before(latest[a.RootCauseKey].OpenedAt) {
+			latest[a.RootCauseKey] = a
+		}
+	}
+	return slices.Collect(maps.Values(latest)), nil
+}
+
+func (tx *testTx) AcceptedShareAlert(_ context.Context, root, cause string) (domain.Alert, error) {
+	var found domain.Alert
+	for _, a := range ordered(tx.alerts) {
+		if a.State == domain.AlertResolved && a.RootCauseKey == root && a.Answer != nil &&
+			a.Answer.Option == "accepted" && a.Answer.Cause == cause && !a.OpenedAt.Before(found.OpenedAt) {
+			found = a
+		}
+	}
+	if found.ID == "" {
+		return found, store.ErrNotFound
+	}
+	return found, nil
 }
 
 func (tx *testTx) Digests(_ context.Context, kind string) ([]domain.Digest, error) {

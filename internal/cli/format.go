@@ -327,9 +327,6 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 	if l.Stale {
 		why += " [stale]"
 	}
-	if l.Tokens != nil {
-		why += fmt.Sprintf(" [supervisor over %d%% of the workers' tokens: %s]", domain.SupervisorTokenPercent, l.Tokens)
-	}
 	id := shortID(cmp.Or(l.DossierID, l.Ref))
 	if l.Group == domain.StatusQuota {
 		id = nodeDisplayID(l.Ref)

@@ -27,6 +27,12 @@ func TestFormatEfficiencyViewTimingsAndActiveRun(t *testing.T) {
 				WorkingSeconds: new(60.0), WaitingSeconds: new(1200.0),
 			}},
 		},
+		TokenWaste: []domain.TokenWasteShare{{
+			Owner: "alice", Total: 100, Waste: 40, Share: 40, FinishedRounds: 5,
+			Parts: []domain.TokenWastePart{{Cause: "rounds above their kind", Tokens: 40, Share: 40,
+				Runs: []domain.TokenWasteRun{{Item: "d-1", Round: 1, RunID: "run-1", Tokens: 100, Waste: 40,
+					ModelCalls: new(int64(10)), MedianTokensPerCall: new(int64(9)), BeforeFirstWrite: new(int64(20))}}}},
+		}},
 		CheckTimings: &domain.CheckTimings{
 			TotalCheckSeconds:   10.0,
 			SlowestChecks:       []domain.DurationShare{{Name: "suite", Runs: 2, WorkingSeconds: 8.0, Share: 0.8}},
@@ -40,6 +46,9 @@ func TestFormatEfficiencyViewTimingsAndActiveRun(t *testing.T) {
 		"working=60.0s", "waiting=1200.0s",
 		"Slowest checks", "suite", "80.0%",
 		"Slowest packages", "example.invalid/slow", "75.0%",
+		"alice — Token waste, 24 h: 40.0% of tokens (40 of 100)",
+		"rounds above their kind: 40 tokens (40.0% of all tokens)",
+		"d-1 round 1 (run run-1), 100 tokens (40 counted), 10 model calls, 9 median tokens per call, 20 tokens before first write",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("formatEfficiencyView missing %q in:\n%s", want, out)

@@ -205,6 +205,13 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 			}
 			usage, usageErr := rd.TokenReport(ctx, usageWindow)
 			efficiency.TokenReport, err = &usage, usageErr
+			if err == nil {
+				hosted, readErr := TokenWasteUsage(ctx, rd, asOf)
+				if readErr != nil {
+					return readErr
+				}
+				efficiency.TokenWaste = MeasureTokenWaste(dossiers, runs, hosted, asOf)
+			}
 		}
 		return err
 	})

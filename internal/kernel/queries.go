@@ -467,7 +467,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			ReopenedCount:      tally.Reopened,
 			Runs:               reportedRuns(runs),
 			FoldedRuns:         foldedRuns,
-			Tokens:             domain.TokensByItem([]domain.Dossier{d}, runs, usage)[d.ID],
+			Tokens:             domain.TokensByItem(runs, usage)[d.ID],
 			Artifacts:          artifacts,
 			ArtifactLinks:      domain.NonNilSlice(links),
 			ProbeResults:       domain.NonNilSlice(probes),

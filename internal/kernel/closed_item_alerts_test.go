@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/metrics"
 )
 
 func TestUpstreamChangedAlertNarrowsAndResolvesOnClose(t *testing.T) {
@@ -86,7 +85,7 @@ func TestClosedItemAlertsResolveOnOrdinarySweep(t *testing.T) {
 	})
 	put(&f.db.tx.alerts, "tw-alert", domain.Alert{
 		ID: "tw-alert", Kind: domain.AlertTokenWaste,
-		RootCauseKey: metrics.SupervisorTokensRoot + string(closed1.ID),
+		RootCauseKey: "token_waste:supervisor:" + string(closed1.ID),
 		Addressee:    owner.ID, Tier: domain.InboxP1,
 		DossierIDs: []domain.ID{closed1.ID},
 		Message:    "The supervisor spent over 30% of the workers' tokens",
@@ -108,22 +107,6 @@ func TestClosedItemAlertsResolveOnOrdinarySweep(t *testing.T) {
 	equal(t, "routing alert resolved", f.db.tx.alerts["routing-alert"].State, domain.AlertResolved)
 	equal(t, "upstream alert resolved", f.db.tx.alerts["up-alert"].State, domain.AlertResolved)
 	equal(t, "token_waste alert resolved", f.db.tx.alerts["tw-alert"].State, domain.AlertResolved)
-}
-
-func TestSupervisorTokenWasteAlertResolvesOnItemClose(t *testing.T) {
-	f := newFixture(t)
-	d := f.create()
-	put(&f.db.tx.alerts, "tw-open", domain.Alert{
-		ID: "tw-open", Kind: domain.AlertTokenWaste,
-		RootCauseKey: metrics.SupervisorTokensRoot + string(d.ID),
-		Addressee:    owner.ID, Tier: domain.InboxP1,
-		DossierIDs: []domain.ID{d.ID},
-		Message:    "The supervisor spent over 30% of the workers' tokens",
-		State:      domain.AlertOpen, OpenedAt: f.clock.at,
-	})
-
-	f.steer(d, domain.SteerCancel, domain.SteerPayload{})
-	equal(t, "resolved on close", f.db.tx.alerts["tw-open"].State, domain.AlertResolved)
 }
 
 func TestReopenedUpstreamAlertStaysUntilReopenedItemCloses(t *testing.T) {

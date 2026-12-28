@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -13,7 +14,6 @@ type wasteLedger struct {
 	dossiers []domain.Dossier
 	runs     []domain.Run
 	at       time.Time
-	since    time.Time // the start of the rule for closed items
 }
 
 func newWasteLedger() *wasteLedger {
@@ -41,23 +41,13 @@ func (l *wasteLedger) run(item domain.ID, role domain.RunRole, cause domain.RunC
 	return &l.runs[len(l.runs)-1]
 }
 
-func (l *wasteLedger) alerts() map[string]domain.Alert {
-	byRoot := map[string]domain.Alert{}
-	for _, a := range NewTokenWaste(l.dossiers, l.runs, l.at).Readings(l.since) {
-		if a.Message != "" {
-			byRoot[a.RootCauseKey] = a.Alert
+func (l *wasteLedger) share(usage ...domain.AuditRow) domain.TokenWasteShare {
+	for _, s := range MeasureTokenWaste(l.dossiers, l.runs, usage, l.at) {
+		if s.Owner == "alice" {
+			return s
 		}
 	}
-	return byRoot
-}
-
-func wantText(t *testing.T, got string, parts ...string) {
-	t.Helper()
-	for _, part := range parts {
-		if !strings.Contains(got, part) {
-			t.Fatalf("got %q, want %q in it", got, part)
-		}
-	}
+	return domain.TokenWasteShare{}
 }
 
 func TestTokenWasteShare(t *testing.T) {
@@ -86,12 +76,10 @@ func TestTokenWasteShare(t *testing.T) {
 				l.run(item, worker, domain.RunCauseInterrupted, domain.RunSucceeded, 0)
 				l.run(item, worker, domain.RunCauseInterrupted, domain.RunSucceeded, 0)
 				tc.add(l, item, tokens)
-				alert, ok := l.alerts()["token_waste:share:alice"]
-				if ok != open {
-					t.Fatalf("alert open = %v, want %v", ok, open)
-				}
-				if open {
-					wantText(t, alert.Message, "151 of 1000 tokens", "T-1 round", tc.cause)
+				s := l.share()
+				if s.Unavailable != "" || (s.Share > audit.TokenWastePercent) != open || s.Waste != tokens ||
+					len(s.Parts) != 1 || !strings.Contains(s.Parts[0].Cause, tc.cause) {
+					t.Fatalf("unexpected share: %+v", s)
 				}
 			})
 		}
@@ -105,164 +93,114 @@ func TestTokenWasteFirstReviewsAreNotRepeated(t *testing.T) {
 		l.run(item, domain.RunWorker, cause, domain.RunSucceeded, 100)
 		l.run(item, domain.RunReviewer, domain.RunCauseFirst, domain.RunSucceeded, 100)
 	}
-	if got := l.alerts(); len(got) != 0 {
+	if got := l.share(); got.Waste != 0 {
 		t.Fatalf("design, code and new goal reviews opened %+v", got)
 	}
 }
 
-func TestTokenWasteClosedItem(t *testing.T) {
-	setup := func(tokens int64, cause domain.RunCause) *wasteLedger {
-		l := newWasteLedger()
-		for i := range 5 {
-			l.run(l.item("bob", fmt.Sprintf("B-%d", i), domain.DossierConfirmed), domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 100)
-		}
-		l.run(l.item("alice", "T-1", domain.DossierConfirmed), domain.RunWorker, cause, domain.RunSucceeded, tokens)
-		return l
-	}
-	const root = "token_waste:closed_items:alice"
-	if a, ok := setup(500, domain.RunCauseRejected).alerts()[root]; ok {
-		t.Fatalf("five times the median opened %+v", a)
-	}
-	a, ok := setup(501, domain.RunCauseRejected).alerts()[root]
-	if !ok || a.Addressee != "alice" {
-		t.Fatalf("above five times the median: %+v", a)
-	}
-	wantText(t, a.Message, "T-1 round 1", "501 tokens", "likely cause: rounds repeated after rejected")
-
-	long := setup(1_000_000, domain.RunCauseFirst)
-	long.runs[5].TokensBeforeFirstWrite = new(int64(500_000))
-	if got := long.alerts(); len(got) != 0 {
-		t.Fatalf("long item delivered in one round opened %+v", got)
-	}
-	values := func() map[string]*float64 {
-		out := map[string]*float64{}
-		for _, reading := range NewTokenWaste(long.dossiers, long.runs, long.at).Readings(long.since) {
-			out[reading.RootCauseKey] = reading.Value
-		}
-		return out
-	}
-	measured := values()
-	long.runs[5].Tokens, long.runs[5].TokensBeforeFirstWrite = nil, nil
-	missing := values()
-	for _, key := range []string{root, "token_waste:first_step:alice"} {
-		if v := measured[key]; v == nil || *v != 0 {
-			t.Errorf("%s: a measured clean finish should report zero waste, got %v", key, v)
-		}
-		if missing[key] != nil {
-			t.Errorf("%s: a finish without measurements should report unknown", key)
-		}
-	}
-	few := setup(501, domain.RunCauseRejected)
-	few.dossiers, few.runs = few.dossiers[2:], few.runs[2:]
-	if _, ok := few.alerts()[root]; ok {
-		t.Fatal("a kind with four closed items has no median")
-	}
-	old := setup(501, domain.RunCauseRejected)
-	old.at = old.at.Add(24 * time.Hour)
-	if _, ok := old.alerts()[root]; ok {
-		t.Fatal("alert outlives its day")
-	}
-}
-
-func TestTokenWasteClosedItemsShareOneAlert(t *testing.T) {
+func TestTokenWasteKindReference(t *testing.T) {
 	l := newWasteLedger()
-	for i := range 11 {
-		l.run(l.item("bob", fmt.Sprintf("B-%d", i), domain.DossierConfirmed), domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 100)
-	}
-	l.run(l.item("bob", "B-large", domain.DossierConfirmed), domain.RunWorker, domain.RunCauseConflict, domain.RunSucceeded, 900)
-	for i := range 5 {
-		item := l.item("alice", fmt.Sprintf("T-%d", i), domain.DossierConfirmed)
-		l.run(item, domain.RunWorker, domain.RunCauseRejected, domain.RunSucceeded, int64(1000+i))
-		l.run(item, domain.RunWorker, domain.RunCauseFailedCheck, domain.RunSucceeded, 10)
-	}
-	closed := map[domain.ID]domain.Alert{}
-	for _, a := range l.alerts() {
-		if strings.Contains(a.Message, "median") {
-			if _, twice := closed[a.Addressee]; twice {
-				t.Fatalf("two alerts about closed items for %s", a.Addressee)
-			}
-			closed[a.Addressee] = a
+	for _, tc := range []struct {
+		name   string
+		role   domain.RunRole
+		work   string
+		tier   domain.ComplexityTier
+		age    time.Duration
+		tokens int64
+	}{
+		{"reference", domain.RunWorker, "code", domain.ComplexityTier("medium"), 6 * 24 * time.Hour, 100},
+		{"old", domain.RunWorker, "code", domain.ComplexityTier("medium"), 8 * 24 * time.Hour, 10_000},
+		{"wrong role", domain.RunReviewer, "code", domain.ComplexityTier("medium"), 48 * time.Hour, 10_000},
+		{"wrong work", domain.RunWorker, "docs", domain.ComplexityTier("medium"), 48 * time.Hour, 10_000},
+		{"wrong tier", domain.RunWorker, "code", domain.ComplexityTier("low"), 48 * time.Hour, 10_000},
+	} {
+		for i := range 5 {
+			item := l.item("bob", fmt.Sprintf("%s-%d", tc.name, i), domain.DossierRunning)
+			d := &l.dossiers[len(l.dossiers)-1]
+			d.TaskType, d.ComplexityTier = tc.work, &tc.tier
+			r := l.run(item, tc.role, domain.RunCauseFirst, domain.RunSucceeded, tc.tokens)
+			r.EndedAt = new(l.at.Add(-tc.age))
 		}
 	}
-	a := closed["alice"]
-	wantText(t, a.Message, "kind: 5;", "teuet status --json", "T-4 round 2, 1014 tokens, likely cause: rounds repeated after rejected; T-3 round 2, 1013", "T-2 round 2, 1012")
-	if strings.Contains(a.Message, "T-1 ") || len(a.DossierIDs) != 5 {
-		t.Fatalf("want the largest three named and all five listed: %+v", a)
+	item := l.item("alice", "T-1", domain.DossierRunning)
+	l.dossiers[len(l.dossiers)-1].TaskType = "code"
+	l.dossiers[len(l.dossiers)-1].ComplexityTier = new(domain.ComplexityTier("medium"))
+	r := l.run(item, domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 1000)
+	r.WaitingTokens = new(int64(200))
+	l.run(item, domain.RunReviewer, domain.RunCauseFirst, domain.RunSucceeded, 1000)
+	l.run(item, domain.RunWorker, domain.RunCauseInterrupted, domain.RunSucceeded, -1)
+	s := l.share()
+	if s.Waste != 700 || s.Unmeasured != 1 || s.KindUnmeasured != 0 || len(s.Parts) != 2 ||
+		s.Parts[0].Tokens != 500 || s.Parts[1].Tokens != 200 {
+		t.Fatalf("want 500 above the kind after 200 waiting: %+v", s)
 	}
-	wantText(t, closed["bob"].Message, "kind: 1;", "B-large round 1, 900 tokens")
-
-	// What closed before the rule took effect is past.
-	l.since = l.at.Add(-time.Hour)
-	if a, ok := l.alerts()["token_waste:closed_items:alice"]; ok {
-		t.Fatalf("items closed before the rule opened %+v", a)
+	// Four measured worker runs plus the outlier still form a reference. Remove
+	// two to leave the kind unmeasured, even though there is unmeasured usage.
+	l.runs = l.runs[2:]
+	if s := l.share(); s.Waste != 200 || s.KindUnmeasured != 2 {
+		t.Fatalf("undersampled kind: %+v", s)
 	}
 }
 
-func TestTokenWasteFirstStep(t *testing.T) {
-	for tokens, open := range map[int64]bool{30_000: false, 30_001: true, -1: false} {
-		l := newWasteLedger()
-		item := l.item("alice", "T-1", domain.DossierRunning)
-		r := l.run(item, domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 40_000)
-		if tokens >= 0 {
-			r.TokensBeforeFirstWrite = &tokens
-		}
-		a, ok := l.alerts()["token_waste:first_step:alice"]
-		if ok != open {
-			t.Fatalf("%d tokens: alert open = %v", tokens, ok)
-		}
-		if open {
-			wantText(t, a.Message, "T-1 round 1", "30001 tokens", "likely cause")
-		}
-	}
-}
-
-func TestTokenWasteMissingNumbers(t *testing.T) {
+func TestTokenWasteSupervisorUsesDayAndPerson(t *testing.T) {
 	l := newWasteLedger()
 	item := l.item("alice", "T-1", domain.DossierRunning)
-	line := func() string { return NewTokenWaste(l.dossiers, l.runs, l.at).DigestLine("alice") }
-	for range 4 {
-		l.run(item, domain.RunWorker, domain.RunCauseRejected, domain.RunSucceeded, -1)
+	for range 5 {
+		l.run(item, domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 200)
 	}
-	wantText(t, line(), "no data (no closed item", "no data (4 finished rounds, 5 needed)")
-	l.run(item, domain.RunWorker, domain.RunCauseRejected, domain.RunSucceeded, -1)
-	wantText(t, line(), "no data (no run reported tokens)", "5 runs without a number: T-1 round 1")
-	if got := l.alerts(); len(got) != 0 {
-		t.Fatalf("missing numbers opened %+v", got)
+	var usage []domain.AuditRow
+	for _, sample := range []struct {
+		person  domain.ID
+		age     time.Duration
+		session string
+		tokens  int64
+	}{
+		{"alice", 2 * time.Hour, "session-1", 100},
+		{"alice", time.Hour, "session-2", 250},
+		{"alice", 0, "session-2", 250},
+		{"alice", 25 * time.Hour, "old-session", 10_000},
+		{"bob", time.Hour, "other-person", 10_000},
+	} {
+		usage = append(usage, domain.AuditRow{Kind: domain.EventHostedTokenUsage, EntityID: sample.person,
+			At: l.at.Add(-sample.age), Detail: domain.EventDetail{TokenIncrease: &domain.HostedTokenUsage{Session: sample.session, Tokens: &sample.tokens}}})
 	}
-	l.run(item, domain.RunWorker, domain.RunCauseRejected, domain.RunSucceeded, 10)
-	wantText(t, l.alerts()["token_waste:share:alice"].Message, "10 of 10 tokens", "5 runs without a number: T-1 round 1")
-	l.run(l.item("alice", "T-2", domain.DossierConfirmed), domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 30)
-	wantText(t, line(), "median 30 (1 items)", "24 h: 25% of tokens")
+	s := l.share(usage...)
+	if s.Waste != 300 || s.Total != 1600 || len(s.Parts) != 1 || len(s.Parts[0].Runs) != 1 ||
+		s.Parts[0].Runs[0].Session != "session-2" || s.Parts[0].Runs[0].Tokens != 500 {
+		t.Fatalf("unexpected supervisor share: %+v", s)
+	}
 }
 
 func TestTokenWasteWaitingAndLongHistory(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		wait      *int64
-		median    int64
-		outcome   domain.RunOutcome
-		want, top string
+		name    string
+		wait    *int64
+		median  int64
+		outcome domain.RunOutcome
+		want    int64
+		top     string
 	}{
-		{"waiting dominates", new(int64(180_000)), 70_000, domain.RunSucceeded, "200000 of 400000", "waiting for commands (180000 tokens)"},
-		{"failed round has no double count", new(int64(50_000)), 70_000, domain.RunFailed, "400000 of 400000", "rounds without a result (200000 tokens)"},
-		{"history with no wait measurement", nil, 70_000, domain.RunSucceeded, "200000 of 400000", "a long history (200000 tokens)"},
-		{"exact thresholds", new(int64(40_000)), 64_000, domain.RunSucceeded, "", ""},
+		{"waiting dominates", new(int64(180_000)), 70_000, domain.RunSucceeded, 200000, "waiting for commands"},
+		{"failed round has no double count", new(int64(50_000)), 70_000, domain.RunFailed, 400000, "rounds without a result"},
+		{"history with no wait measurement", nil, 70_000, domain.RunSucceeded, 200000, "a long history"},
+		{"exact thresholds", new(int64(40_000)), 64_000, domain.RunSucceeded, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := newWasteLedger()
 			item := l.item("alice", "T-1", domain.DossierRunning)
+			for range 5 {
+				r := l.run(item, domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 400_000)
+				r.EndedAt = new(l.at.Add(-48 * time.Hour))
+			}
 			for range 4 {
 				l.run(item, domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 0)
 			}
 			run := l.run(item, domain.RunWorker, domain.RunCauseFirst, tc.outcome, 400_000)
 			run.CacheRead = new(int64(300_000))
 			run.StepUsage = domain.StepUsage{MedianStepTokens: &tc.median, PeakStepTokens: new(int64(100_000)), WaitingTokens: tc.wait}
-			alert, ok := l.alerts()["token_waste:share:alice"]
-			if ok != (tc.want != "") {
-				t.Fatalf("alert = %+v, want %q", alert, tc.want)
-			}
-			if ok {
-				wantText(t, alert.Message, tc.want, "likely cause: "+tc.top)
+			s := l.share()
+			if s.Waste != tc.want || tc.want > 0 && (len(s.Parts) == 0 || s.Parts[0].Cause != tc.top) {
+				t.Fatalf("unexpected attribution: %+v", s)
 			}
 		})
 	}

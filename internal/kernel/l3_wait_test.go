@@ -1159,12 +1159,13 @@ func TestL3WaitDoesNotRepeatOpenDecisionOnTokensOrOwnActs(t *testing.T) {
 	supervisor := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 	d := f.create()
 
-	// Record a worker run so supervisor token share is measurable.
-	runID, at := f.ids.NewID(), f.clock.at
-	put(&f.db.tx.runs, runID, domain.Run{
-		ID: runID, DossierID: &d.ID, Role: domain.RunWorker, IntentRev: 1, LeaseEpoch: 1, NodeID: "node",
-		QueuedAt: at, LeasedAt: &at, EndedAt: &at, Outcome: new(domain.RunSucceeded), Tokens: new(int64(1000)),
-	})
+	for range 5 {
+		runID, at := f.ids.NewID(), f.clock.at
+		put(&f.db.tx.runs, runID, domain.Run{
+			ID: runID, DossierID: &d.ID, Role: domain.RunWorker, IntentRev: 1, LeaseEpoch: 1, NodeID: "node",
+			QueuedAt: at, LeasedAt: &at, EndedAt: &at, Outcome: new(domain.RunSucceeded), Tokens: new(int64(200)),
+		})
+	}
 
 	// 1. Open one Ask: WaitInbox delivers the open decision once.
 	cursor := waitCursor(t, f)
@@ -1175,7 +1176,7 @@ func TestL3WaitDoesNotRepeatOpenDecisionOnTokensOrOwnActs(t *testing.T) {
 	equal(t, "first wake count", first.Count, 1)
 	cursor = first.Cursor
 
-	// 2. Grow supervisor tokens past 30% (150%, 545%, 653%) and sweep: share stays visible, no wake.
+	// 2. Grow supervisor tokens past 30% and check that the alert does not wake L3.
 	var seen []domain.HostedUsageReading
 	var total int64
 	growTokens := func(delta int64) {
@@ -1194,10 +1195,11 @@ func TestL3WaitDoesNotRepeatOpenDecisionOnTokensOrOwnActs(t *testing.T) {
 		check(t, f.svc.RecordItemRead(ctx, supervisor, d.ID))
 		growTokens(delta)
 	}
-	nowView := unwrap(f.svc.Now(ctx, owner.ID))(t)
-	line := lineOf(nowView.Status, d.ID)
-	if line == nil || line.Tokens == nil || !line.Tokens.Over {
-		t.Fatalf("expected supervisor token share note on status line, got %+v", line)
+	alerts := unwrap(f.db.tx.Alerts(ctx, new(domain.AlertOpen)))(t)
+	if !slices.ContainsFunc(alerts, func(a domain.Alert) bool {
+		return a.Kind == domain.AlertTokenWaste && strings.Contains(a.Message, "supervisor excess")
+	}) {
+		t.Fatalf("missing supervisor excess alert in %+v", alerts)
 	}
 	if res := waitNoWake(t, f.svc, supervisor, cursor); !res.TimedOut {
 		t.Fatalf("growing supervisor tokens should not wake, got %+v", res)

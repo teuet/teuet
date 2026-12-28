@@ -819,6 +819,8 @@ type EfficiencyView struct {
 	MetricDefVer    int            `json:"metric_def_ver"`
 	AsOf            time.Time      `json:"as_of"`
 	Window          TimeRange      `json:"window"`
+	// TokenWaste is the detector reading at AsOf, independent of the selected report window.
+	TokenWaste []TokenWasteShare `json:"token_waste,omitempty"`
 	// HistorySince is the earliest dossier in the ledger, nil when there are none yet. Windows
 	// reaching further back than this see no more data than one ending here: the UI uses it to
 	// explain identical readings across windows rather than let them look stuck (SPEC §5.2 item 7).

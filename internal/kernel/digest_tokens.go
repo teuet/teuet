@@ -2,8 +2,11 @@ package kernel
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/teuet/teuet/internal/audit"
@@ -12,71 +15,105 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-func (c command) tokenWaste() (metrics.TokenWaste, error) {
-	dossiers, err := c.tx.Dossiers(c.ctx)
+func (c command) tokenWaste() ([]domain.TokenWasteShare, error) {
+	day := c.at.Add(-audit.TokenWasteWindow)
+	runs, err := c.tx.TokenWasteRuns(c.ctx, c.at.Add(-metrics.TokenWasteBaseline), day, c.at)
 	if err != nil {
-		return metrics.TokenWaste{}, err
+		return nil, err
 	}
-	runs, err := c.tx.Runs(c.ctx, nil)
-	return metrics.NewTokenWaste(dossiers, runs, c.at), err
+	ids := map[domain.ID]bool{}
+	for _, r := range runs {
+		if r.DossierID != nil {
+			ids[*r.DossierID] = true
+		}
+	}
+	dossiers, err := c.tx.DossiersByID(c.ctx, slices.Collect(maps.Keys(ids)))
+	if err != nil {
+		return nil, err
+	}
+	usage, err := metrics.TokenWasteUsage(c.ctx, c.tx, c.at)
+	if err != nil {
+		return nil, err
+	}
+	return metrics.MeasureTokenWaste(dossiers, runs, usage, c.at), nil
 }
 
-func (c command) tokenWasteReadings() ([]metrics.TokenWasteReading, error) {
-	waste, err := c.tokenWaste()
-	if err != nil {
-		return nil, err
+type tokenWasteReading struct {
+	domain.Alert
+	Value *float64
+	Cause string
+}
+
+func wasteReading(s domain.TokenWasteShare) tokenWasteReading {
+	r := tokenWasteReading{Alert: domain.Alert{Kind: domain.AlertTokenWaste, RootCauseKey: metrics.TokenWasteShareRoot + string(s.Owner),
+		Addressee: s.Owner, Tier: domain.InboxP1}}
+	if s.Unavailable == "" && s.Unmeasured == 0 {
+		r.Value = &s.Share
 	}
-	since, err := c.closedItemsRuleStart()
-	if err != nil {
-		return nil, err
+	if s.Unavailable != "" || s.Share <= audit.TokenWastePercent || len(s.Parts) == 0 {
+		return r
 	}
-	usage, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventHostedTokenUsage}})
-	if err != nil {
-		return nil, err
+	top := s.Parts[0]
+	r.Cause = top.Cause
+	r.Message = fmt.Sprintf("%d of %d tokens in 24 h counted as waste (%.1f%%). Largest part: %s (%d tokens, %.1f%% of all tokens)",
+		s.Waste, s.Total, s.Share, top.Cause, top.Tokens, top.Share)
+	for _, run := range top.Runs {
+		r.Message += "; " + run.String()
+		if run.Item != "" {
+			r.DossierIDs = append(r.DossierIDs, run.Item)
+		}
 	}
-	return append(waste.Readings(since), waste.SupervisorReadings(usage)...), nil
+	r.DossierIDs = domain.OrderedIDs(r.DossierIDs)
+	r.Message += fmt.Sprintf(". %d runs without token numbers, %d rounds without a kind median.", s.Unmeasured, s.KindUnmeasured)
+	return r
 }
 
 // sweepTokenWaste reconciles the hourly detector and its answered alerts.
 func (c command) sweepTokenWaste() error {
-	readings, err := c.tokenWasteReadings()
+	shares, err := c.tokenWaste()
 	if err != nil {
 		return err
 	}
-	existing, err := c.tx.Alerts(c.ctx, nil)
+	latest, err := c.tx.LatestShareAlerts(c.ctx, metrics.TokenWasteShareRoot)
 	if err != nil {
 		return err
 	}
-	type scope struct {
-		root  string
-		owner domain.ID
+	open, err := c.tx.Alerts(c.ctx, new(domain.AlertOpen))
+	if err != nil {
+		return err
 	}
-	latest := map[scope]domain.Alert{}
-	accepted := map[scope][]domain.Alert{}
-	for _, alert := range existing {
-		if alert.Kind != domain.AlertTokenWaste {
+	byOwner := map[domain.ID]domain.Alert{}
+	for _, a := range latest {
+		byOwner[a.Addressee] = a
+	}
+	for _, a := range open {
+		if a.Kind != domain.AlertTokenWaste {
 			continue
 		}
-		key := scope{alert.RootCauseKey, alert.Addressee}
-		if alert.State == domain.AlertResolved && alert.Answer != nil && alert.Answer.Option == "accepted" {
-			accepted[key] = append(accepted[key], alert)
+		if a.RootCauseKey != metrics.TokenWasteShareRoot+string(a.Addressee) {
+			if err := audit.ResolveAlert(c.ctx, c.tx, c.s.ids, l0, a, c.at, "rule_replaced"); err != nil {
+				return err
+			}
+			continue
 		}
-		prior := latest[key]
-		if prior.ID == "" || alert.State == domain.AlertOpen ||
-			prior.State != domain.AlertOpen && !alert.OpenedAt.Before(prior.OpenedAt) {
-			latest[key] = alert
+		byOwner[a.Addressee] = a
+	}
+	readings := map[domain.ID]tokenWasteReading{}
+	for _, share := range shares {
+		readings[share.Owner] = wasteReading(share)
+	}
+	for owner := range byOwner {
+		if _, ok := readings[owner]; !ok {
+			readings[owner] = wasteReading(domain.TokenWasteShare{Owner: owner, Unavailable: "no finished rounds"})
 		}
 	}
 	var desired []domain.Alert
-	for _, reading := range readings {
-		key := scope{reading.RootCauseKey, reading.Addressee}
-		current := latest[key]
+	for _, owner := range slices.Sorted(maps.Keys(readings)) {
+		reading, current := readings[owner], byOwner[owner]
 		if reading.Message != "" && (current.Answer == nil || current.State == domain.AlertResolved && current.Answer.Option == "accepted") {
-			var covered domain.Alert
-			for _, candidate := range accepted[key] {
-				if acceptanceCovers(candidate, reading) && (covered.ID == "" || !candidate.Answer.At.Before(covered.Answer.At)) {
-					covered = candidate
-				}
+			covered, err := c.tx.AcceptedShareAlert(c.ctx, reading.RootCauseKey, reading.Cause)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
 			}
 			if covered.ID != "" && (current.State != domain.AlertOpen || !acceptanceExceeded(covered.Answer, reading)) {
 				current = covered
@@ -93,22 +130,22 @@ func (c command) sweepTokenWaste() error {
 	return audit.ReconcileAlerts(c.ctx, c.tx, c.s.ids, domain.AlertTokenWaste, desired, c.at)
 }
 
-func acceptanceCovers(alert domain.Alert, reading metrics.TokenWasteReading) bool {
+func acceptanceCovers(alert domain.Alert, reading tokenWasteReading) bool {
 	return alert.Answer.Cause == reading.Cause
 }
 
-func acceptanceExceeded(answer *domain.AlertAnswer, reading metrics.TokenWasteReading) bool {
+func acceptanceExceeded(answer *domain.AlertAnswer, reading tokenWasteReading) bool {
 	// Require a 25% relative increase above the answer's baseline.
 	return reading.Value != nil && answer.Baseline != nil && *reading.Value > *answer.Baseline*1.25
 }
 
-func (c command) followTokenWaste(current domain.Alert, reading metrics.TokenWasteReading) (domain.Alert, error) {
+func (c command) followTokenWaste(current domain.Alert, reading tokenWasteReading) (domain.Alert, error) {
 	next := reading.Alert
 	answer := current.Answer
 	unknown := reading.Value == nil
 	if current.State == domain.AlertOpen {
 		if next.Message != "" {
-			next.Message, next.Answer = current.Message, answer
+			next.Answer = answer
 			if answer != nil {
 				next.Message = tokenWasteFollowup(next.Message, unknown || answer.Baseline == nil)
 			}
@@ -119,9 +156,6 @@ func (c command) followTokenWaste(current domain.Alert, reading metrics.TokenWas
 		return next, nil
 	}
 	if answer == nil {
-		if strings.HasPrefix(current.RootCauseKey, metrics.SupervisorTokensRoot) {
-			return domain.Alert{}, nil // the unanswered condition cleared after its one notice
-		}
 		return next, nil
 	}
 
@@ -147,7 +181,7 @@ func (c command) followTokenWaste(current domain.Alert, reading metrics.TokenWas
 		}
 		// Once the change has improved the measure, the answer covers that day's
 		// window. A different cause or a full window of newer data is a new alert.
-		if answer.ImprovedAt != nil && !strings.HasPrefix(current.RootCauseKey, metrics.SupervisorTokensRoot) &&
+		if answer.ImprovedAt != nil &&
 			(reading.Cause != answer.Cause || !c.at.Before(answer.ImprovedAt.Add(audit.TokenWasteWindow))) {
 			return next, nil
 		}
@@ -233,13 +267,17 @@ func (s *service) AnswerAlert(ctx context.Context, actor domain.Principal, req A
 			}
 			return domain.Alert{}, store.ErrConflict
 		}
-		readings, err := c.tokenWasteReadings()
+		if alert.RootCauseKey != metrics.TokenWasteShareRoot+string(actor.ID) {
+			return domain.Alert{}, store.ErrConflict
+		}
+		shares, err := c.tokenWaste()
 		if err != nil {
 			return domain.Alert{}, err
 		}
 		answer := &domain.AlertAnswer{Option: req.Option, Reason: reason, By: actor, At: c.at}
-		for _, reading := range readings {
-			if reading.RootCauseKey == alert.RootCauseKey && reading.Addressee == alert.Addressee {
+		for _, share := range shares {
+			if share.Owner == actor.ID {
+				reading := wasteReading(share)
 				answer.Baseline, answer.Cause = reading.Value, reading.Cause
 				break
 			}
@@ -248,17 +286,4 @@ func (s *service) AnswerAlert(ctx context.Context, actor domain.Principal, req A
 		alert.State, alert.ResolvedAt = domain.AlertResolved, &c.at
 		return alert, c.recordTokenWaste(alert, domain.AlertOpen, domain.EventAlertResolved, req.Option)
 	})
-}
-
-// closedItemsRuleStart returns when the token_waste rule for closed items took effect. The first
-// sweep records it, so an upgrade opens nothing about items that closed before.
-func (c command) closedItemsRuleStart() (time.Time, error) {
-	started, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDetectorStarted}})
-	if err != nil {
-		return time.Time{}, err
-	}
-	if len(started) > 0 {
-		return started[0].At, nil
-	}
-	return c.at, c.tx.AppendEvent(c.ctx, c.event(domain.EventDetectorStarted, domain.EntityAlert, "token_waste:closed_items", nil))
 }

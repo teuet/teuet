@@ -226,6 +226,18 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 	if view.TokenReport != nil {
 		writeTokenReport(&b, *view.TokenReport)
 	}
+	for _, share := range view.TokenWaste {
+		fmt.Fprintf(&b, "\n%s — %s\n", share.Owner, share)
+		fmt.Fprintf(&b, "  %d finished rounds, %d runs without token numbers, %d rounds without a kind median\n",
+			share.FinishedRounds, share.Unmeasured, share.KindUnmeasured)
+		for _, part := range share.Parts {
+			fmt.Fprintf(&b, "  %s: %d tokens (%.1f%% of all tokens)\n", part.Cause, part.Tokens, part.Share)
+			for _, run := range part.Runs {
+				fmt.Fprintf(&b, "    %s\n", run)
+			}
+		}
+	}
+
 	if view.CheckTimings != nil {
 		writeCheckTimings(&b, *view.CheckTimings)
 	}

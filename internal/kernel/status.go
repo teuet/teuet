@@ -94,7 +94,6 @@ var statusAuditKinds = []domain.EventKind{
 	domain.EventDossierAutoParked, domain.EventDossierSteered, domain.EventDependencyChanged, domain.EventDossierFirstSet,
 	domain.EventIntentRevised, domain.EventDossierReopened, domain.EventL2Decision, domain.EventAttemptRecorded,
 	domain.EventRunCompleted, domain.EventAskOpened,
-	domain.EventHostedTokenUsage,
 }
 
 func (s *service) loadStatusWaits(ctx context.Context, r store.Reader, w *workFacts) (err error) {
@@ -135,14 +134,10 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 		waits[wait.DossierID] = wait
 	}
 	receipts := runStopReasons(w.rows)
-	tokens := domain.TokensByItem(w.dossiers, w.runs, w.rows)
 	var lines []*domain.StatusLine
 	items := map[domain.ID]*domain.StatusLine{}
 	add := func(d domain.Dossier) *domain.StatusLine {
 		line := &domain.StatusLine{DossierID: d.ID, Handle: d.Handle.Handle, Title: title(d), Since: d.LastEventAt}
-		if t := tokens[d.ID]; t.Over {
-			line.Tokens = &t
-		}
 		items[d.ID] = line
 		lines = append(lines, line)
 		return line
@@ -213,7 +208,7 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 				if item != "" {
 					continue
 				}
-				message := reasonText(a.Message)
+				message := redact(a.Message)
 				if a.Answer != nil {
 					message += fmt.Sprintf(" — earlier answer (%s by %s): %q", a.Answer.Option, a.Answer.By, a.Answer.Reason)
 				}
