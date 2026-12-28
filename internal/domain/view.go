@@ -90,6 +90,8 @@ type WaitDetail struct {
 	MergeQueuePos int `json:"merge_queue_pos,omitempty"`
 	// Model is the routed model (or runtime) for a queued run waiting on a node or quota.
 	Model string `json:"model,omitempty"`
+	// Shared names the full node or run limit that holds other items as well.
+	Shared string `json:"-"`
 }
 
 // EffectDecision is one recorded autonomy decision for a side effect, read from the effect's own

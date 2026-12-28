@@ -240,7 +240,7 @@ func (w DossierWait) SharedWait(d Dossier) string {
 	case w.WaitingOn == WaitNode && (w.Detail.Token == NoPoolReason || w.Detail.Token == "no machine online"):
 		return "node:" + cmp.Or(string(w.Detail.Ref), w.Detail.Token)
 	}
-	return ""
+	return w.Detail.Shared
 }
 
 // Fleet reports whether w is a hold that a run or a decision records and clears.

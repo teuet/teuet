@@ -1253,7 +1253,7 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 				reason += " · " + wait.Detail.Token
 			}
 			wait = domain.DossierWait{WaitingOn: domain.WaitNode, LeaseCause: cmp.Or(wait.LeaseCause, cause, domain.WaitCapacity),
-				Detail: &domain.WaitDetail{Token: reason, Resource: cause}}
+				Detail: &domain.WaitDetail{Token: reason, Resource: cause, Shared: wait.SharedWait(dossier)}}
 		}
 	}
 	if pinned != nil && len(filtered.survivors) == 0 && wait.Detail == nil {

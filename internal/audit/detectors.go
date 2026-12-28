@@ -382,7 +382,8 @@ func (s *detectorSweep) detectDispatchStall(ctx context.Context, tx store.Tx) er
 					}
 				}
 				wait, d := s.waits[*r.DossierID], s.dossierByID[*r.DossierID]
-				if wait.SharedWait(d) != "" || wait.StoppedNode(d, s.nodes) != "" {
+				// A full node or a run limit has no alert of its own, so its queue still counts as stalled.
+				if wait.SharedWait(d) != "" && wait.Detail.Shared == "" || wait.StoppedNode(d, s.nodes) != "" {
 					continue
 				}
 				detail = wait.Detail

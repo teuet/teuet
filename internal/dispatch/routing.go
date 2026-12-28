@@ -883,7 +883,7 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 				reason += " · " + c.Memory
 			}
 			wait = domain.DossierWait{WaitingOn: domain.WaitNode, LeaseCause: cmp.Or(cause, resource, domain.WaitCapacity),
-				Detail: &domain.WaitDetail{Token: reason, Resource: resource}}
+				Detail: &domain.WaitDetail{Token: reason, Resource: resource, Shared: "node:" + string(id)}}
 		}
 	}
 	return armCandidate{}, wait
@@ -918,7 +918,8 @@ func quotaReason(p domain.PoolSnapshot) string {
 }
 
 func limitWait(l domain.RunLimit) domain.DossierWait {
-	return domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Resource: domain.WaitLimit, Token: fmt.Sprintf("limit:%s:%d", l.Scope, l.Max), Ref: domain.ID(l.By.String())}}
+	token := fmt.Sprintf("limit:%s:%d", l.Scope, l.Max)
+	return domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Resource: domain.WaitLimit, Token: token, Ref: domain.ID(l.By.String()), Shared: token}}
 }
 
 // vendorRule is the vendor part of the waits in SPEC §4.3: how long a review or audit waits

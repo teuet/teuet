@@ -262,8 +262,12 @@ func TestWindowsOnlyRepositoryWaitBeforeDispatch(t *testing.T) {
 		t.Fatalf("item wait with a node that refuses its owner = %+v, want %q", got, want)
 	}
 	put(&ff.db.tx.nodes, other.ID, other)
-	if got := wait(); got != nil {
-		t.Fatalf("item wait with another node serving the repository = %+v", got)
+	view := unwrap(ff.svc.DossierView(ctx, item.ID))(t)
+	equal(t, "rounds before scheduling", len(view.Runs), 0)
+	deadline := view.Dossier.LastEventAt.Add(time.Hour)
+	if got := view.Wait; got == nil || got.WaitingOn != domain.WaitNone || got.Detail == nil ||
+		got.Detail.Token != "waiting for the scheduler to start the next round" || got.Until == nil || !got.Until.Equal(deadline) {
+		t.Fatalf("expected a scheduler wait until %s with another node serving the repository, got %+v", deadline, got)
 	}
 	check(t, ff.svc.RetireNode(ctx, owner, RetireNodeRequest{NodeID: other.ID, Reason: "Retire the other builder"}))
 	if got := wait(); got == nil || got.Detail == nil || got.Detail.Token != want {
