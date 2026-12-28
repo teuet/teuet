@@ -1046,7 +1046,12 @@ func TestRestartUsesLedgerMemoryBeforeFirstPull(t *testing.T) {
 	client := &memoryPullClient{}
 	machine := Machine{cpuSome60: new(0.0), Cores: 32, MemoryTotal: 16 * MemoryPerRun, MemoryAvailable: 13 * MemoryPerRun,
 		runMemory: func([]string) (map[string]uint64, error) { return nil, nil }}
-	a := aliceNode(t, Config{Machine: func() Machine { return machine }}, client, &fakeRuntime{})
+	a := aliceNode(t, Config{
+		Machine: func() Machine { return machine },
+		ReadNamedResources: func() map[string]domain.NamedResourceStatus {
+			return map[string]domain.NamedResourceStatus{"compile": {Total: 1, Held: 1, Waiting: []domain.ID{"waiting"}}}
+		},
+	}, client, &fakeRuntime{})
 	if worked, err := a.RunOnce(t.Context()); worked || err != nil {
 		t.Fatalf("RunOnce = %v, %v; want an empty queue", worked, err)
 	}
@@ -1054,6 +1059,9 @@ func TestRestartUsesLedgerMemoryBeforeFirstPull(t *testing.T) {
 		t.Fatalf("want a memory exchange followed by one ordinary lease pull, got %+v", client.requests)
 	}
 	room := client.requests[1].Capacity
+	if resource := room.NamedResources["compile"]; resource.Total != 1 || resource.Held != 1 || !slices.Equal(resource.Waiting, []domain.ID{"waiting"}) {
+		t.Fatalf("first ordinary pull resource = %+v, want one occupied place and one waiter", resource)
+	}
 	if room.Verifiers != 1 || !strings.Contains(room.Memory, "check 6.00 GiB (recent process tree peaks)") {
 		t.Fatalf("first ordinary pull capacity = %+v, want one verifier from the ledger estimate", room)
 	}

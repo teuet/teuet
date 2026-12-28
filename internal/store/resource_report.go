@@ -61,6 +61,7 @@ const resourceReportSQL = `WITH bounds AS (
     SUM(CASE WHEN cause='check place' THEN minutes END) AS check_wait,
     SUM(CASE WHEN cause='pool' THEN minutes END) AS pool_wait,
     SUM(CASE WHEN cause='quota' THEN minutes END) AS quota_wait,
+    SUM(CASE WHEN cause LIKE 'resource "%' THEN minutes END) AS named_wait,
     SUM(CASE WHEN cause='unobserved' THEN minutes END) AS unknown_wait
   FROM clipped GROUP BY role, task_type
 ), cohorts AS (
@@ -69,7 +70,7 @@ const resourceReportSQL = `WITH bounds AS (
   SELECT c.role, c.task_type, COALESCE(u.runs,0) AS runs,
     COALESCE(u.cpu_n,0) AS cpu_n, u.cpu_med, u.cpu_high,
     COALESCE(u.memory_n,0) AS memory_n, u.memory_med, u.memory_high,
-    w.mem_wait, w.pressure_wait, w.limit_wait, w.check_wait, w.pool_wait, w.quota_wait, w.unknown_wait,
+    w.mem_wait, w.pressure_wait, w.limit_wait, w.check_wait, w.pool_wait, w.quota_wait, w.named_wait, w.unknown_wait,
     COUNT(*) OVER () AS groups
   FROM cohorts c LEFT JOIN usage u ON u.role=c.role AND u.task_type=c.task_type
   LEFT JOIN waits w ON w.role=c.role AND w.task_type=c.task_type
@@ -78,7 +79,7 @@ const resourceReportSQL = `WITH bounds AS (
 SELECT * FROM picked
 UNION ALL
 SELECT '', '', 0, 0, NULL, NULL, 0, NULL, NULL,
-  SUM(mem_wait), SUM(pressure_wait), SUM(limit_wait), SUM(check_wait), SUM(pool_wait), SUM(quota_wait), SUM(unknown_wait), 0 FROM waits
+  SUM(mem_wait), SUM(pressure_wait), SUM(limit_wait), SUM(check_wait), SUM(pool_wait), SUM(quota_wait), SUM(named_wait), SUM(unknown_wait), 0 FROM waits
 ORDER BY runs DESC, role, task_type`
 
 const resourceTask = `COALESCE(NULLIF(LOWER(TRIM(d.task_type)), ''), 'no_task_type')`
@@ -97,14 +98,14 @@ func (r *ledgerReader) ResourceReport(ctx context.Context, window domain.TimeRan
 		return nil, err
 	}
 	defer rows.Close()
-	causes := [...]string{domain.WaitMemory, domain.WaitPressure, domain.WaitLimit, domain.WaitCheckPlace, domain.WaitPool, domain.WaitPoolQuota, domain.WaitUnobserved}
+	causes := [...]string{domain.WaitMemory, domain.WaitPressure, domain.WaitLimit, domain.WaitCheckPlace, domain.WaitPool, domain.WaitPoolQuota, domain.WaitNamed, domain.WaitUnobserved}
 	for rows.Next() {
 		var g domain.ResourceGroup
 		var minutes [len(causes)]*float64
 		var groups int
 		err := rows.Scan(&g.Role, &g.TaskType, &g.Runs,
 			&g.CPUSeconds.Samples, &g.CPUSeconds.Median, &g.CPUSeconds.High, &g.PeakBytes.Samples, &g.PeakBytes.Median, &g.PeakBytes.High,
-			&minutes[0], &minutes[1], &minutes[2], &minutes[3], &minutes[4], &minutes[5], &minutes[6], &groups)
+			&minutes[0], &minutes[1], &minutes[2], &minutes[3], &minutes[4], &minutes[5], &minutes[6], &minutes[7], &groups)
 		if err != nil {
 			return nil, err
 		}

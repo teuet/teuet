@@ -308,6 +308,12 @@ func (r *ledgerReader) Runs(ctx context.Context, dossier *domain.ID) ([]domain.R
 	return readFilteredList(ctx, r.tx, scanRun, "SELECT "+runColumns+" FROM runs", "dossier_id = ?", "id", dossier)
 }
 
+func (r *ledgerReader) RecentResourceRuns(ctx context.Context, repo domain.ID, role domain.RunRole) ([]domain.Run, error) {
+	return readList(ctx, r.tx, scanRun, "SELECT "+runColumns+`
+		FROM runs WHERE memory_repo = ? AND role = ? AND ended_at IS NOT NULL AND lease_epoch > 0
+		ORDER BY ended_at DESC, id DESC LIMIT 16`, repo, role)
+}
+
 func (r *ledgerReader) ActiveRuns(ctx context.Context) ([]domain.Run, error) {
 	return readList(ctx, r.tx, scanRun, "SELECT "+runColumns+" FROM runs WHERE ended_at IS NULL ORDER BY id")
 }

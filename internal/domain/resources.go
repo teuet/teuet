@@ -25,6 +25,7 @@ const (
 	WaitCheckPlace = "check place"
 	WaitPool       = "pool"
 	WaitPoolQuota  = "quota"
+	WaitNamed      = "named resource" // report total; each wait names its resource
 	WaitUnobserved = "unobserved"
 )
 

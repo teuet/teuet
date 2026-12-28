@@ -114,7 +114,11 @@ func (s *service) resourceShortages(ctx context.Context, r store.Reader, w workF
 	for _, cause := range []string{domain.WaitMemory, domain.WaitPressure, domain.WaitLimit, domain.WaitCheckPlace, domain.WaitPool, domain.WaitPoolQuota} {
 		if e, ok := longest[cause]; ok {
 			out.Waiting = append(out.Waiting, e)
+			delete(longest, cause)
 		}
+	}
+	for _, cause := range slices.Sorted(maps.Keys(longest)) {
+		out.Waiting = append(out.Waiting, longest[cause])
 	}
 
 	retired, err := retiredNodes(ctx, r)

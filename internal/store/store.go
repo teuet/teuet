@@ -111,6 +111,7 @@ type Reader interface {
 	ActiveDossiers(context.Context) ([]domain.Dossier, error)
 	Run(context.Context, domain.ID) (domain.Run, error)
 	Runs(context.Context, *domain.ID) ([]domain.Run, error)
+	RecentResourceRuns(context.Context, domain.ID, domain.RunRole) ([]domain.Run, error)
 	// ActiveRuns returns every run across the ledger that has not ended (SPEC §4.3): the
 	// live set a dispatch sweep like scheduler.Pull needs (in-flight pool counts, the
 	// queued candidate list), without scanning the ledger's full terminal run history.

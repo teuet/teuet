@@ -4576,6 +4576,9 @@ func (a *agent) claimRun(claimCtx, runCtx context.Context, instance string, targ
 // the heartbeat until a lease could be read: an answer without a lease does not show that the next
 // one is readable (SPEC §8.3).
 func (a *agent) pullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
+	if !req.WantMemory && req.Capacity != nil && a.cfg.ReadNamedResources != nil {
+		req.Capacity.NamedResources = a.cfg.ReadNamedResources()
+	}
 	pull, err := a.client.PullLease(ctx, req)
 	problem := ""
 	if errors.Is(err, kernel.ErrUnreadable) {

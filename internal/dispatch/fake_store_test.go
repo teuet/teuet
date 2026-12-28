@@ -201,6 +201,22 @@ func (f *fakeTx) ActiveRuns(_ context.Context) ([]domain.Run, error) {
 	return out, nil
 }
 
+func (f *fakeTx) RecentResourceRuns(_ context.Context, repo domain.ID, role domain.RunRole) ([]domain.Run, error) {
+	var runs []domain.Run
+	for _, run := range f.runs {
+		if run.MemoryRepo == repo && run.Role == role && run.EndedAt != nil && run.LeaseEpoch > 0 {
+			runs = append(runs, run.Classified())
+		}
+	}
+	slices.SortFunc(runs, func(a, b domain.Run) int {
+		if order := b.EndedAt.Compare(*a.EndedAt); order != 0 {
+			return order
+		}
+		return strings.Compare(string(b.ID), string(a.ID))
+	})
+	return runs[:min(16, len(runs))], nil
+}
+
 func (f *fakeTx) ActiveDossiers(_ context.Context) ([]domain.Dossier, error) {
 	out := make([]domain.Dossier, 0, len(f.dossiers))
 	for _, d := range f.dossiers {
