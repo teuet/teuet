@@ -898,15 +898,37 @@ func ChecksRepeatedEvent(row domain.AuditRow, delivery domain.Hash) bool {
 		slices.Contains(row.Detail.ArtifactHashes, delivery)
 }
 
-// checksToRepeat omits checks that already passed on the current delivery.
-func checksToRepeat(ctx context.Context, r store.Reader, d domain.Dossier, checks []domain.Check, keep func(domain.ID) bool) ([]domain.Check, error) {
-	results, err := LatestCommandResults(ctx, r, d, keep)
-	if err != nil {
-		return nil, err
+// RedScopedBase reads the base commit of an inconclusive check caused solely by a red base.
+func RedScopedBase(ctx context.Context, r store.Reader, p domain.ProbeResult) (string, error) {
+	if p.Result != domain.VerificationInconclusive || p.CheckID != domain.ScopedCheckID || p.ScopedTimeout != nil {
+		return "", nil
 	}
-	return slices.DeleteFunc(checks, func(check domain.Check) bool {
-		return results[check.ID].Result == domain.VerificationPass
-	}), nil
+	rows, err := r.Audit(ctx, store.AuditFilter{EntityID: &p.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}})
+	if err != nil {
+		return "", err
+	}
+	for _, row := range rows {
+		if row.Detail.ReasonCode != domain.ScopedBaseRed {
+			continue
+		}
+		for _, change := range row.Detail.Changes {
+			var oid string
+			if change.Field == domain.ScopedBaseField && json.Unmarshal(change.After, &oid) == nil && domain.ValidOID(oid) {
+				return oid, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// BranchOID returns the branch tip last recorded by the observer.
+func BranchOID(repo domain.Repository, ref string) string {
+	for _, tip := range repo.RefTips {
+		if tip.Ref == ref {
+			return tip.OID
+		}
+	}
+	return ""
 }
 
 func DeliveredOutside(rows []domain.AuditRow) bool {

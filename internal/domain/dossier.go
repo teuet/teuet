@@ -146,6 +146,12 @@ const ScopedCheckID ID = "scoped-go-test"
 // ScopedCheckSpec asks the verifier to select the affected Go packages at delivery time.
 const ScopedCheckSpec = "scoped Go tests"
 
+// ScopedRetry tells a verifier to run a pending scoped check again.
+type ScopedRetry struct {
+	Implicit bool   `json:"implicit,omitempty"`
+	BaseOID  string `json:"base_oid,omitempty"` // New target commit for comparison after a red base.
+}
+
 // Check is one acceptance criterion in an intent revision (SPEC §2.1).
 type Check struct {
 	ID       ID        `json:"id"`

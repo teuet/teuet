@@ -2803,8 +2803,10 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 		Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 		BaseRefs       map[domain.ID]string      `json:"base_refs,omitempty"`
 		BaseRef        string                    `json:"base_ref,omitempty"`
+		ScopedRetry    *domain.ScopedRetry       `json:"scoped_retry,omitempty"`
 	}
 	if d != nil {
+		var branchOID string
 		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 			verifier.DeliverySHA256 = d.Delivery.ArtifactSHA256
 			verifier.Published = published
@@ -2828,6 +2830,7 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 				if verifier.BaseRef, err = ProtectedRef(repo, *d); err != nil {
 					return "", err
 				}
+				branchOID = BranchOID(repo, verifier.BaseRef)
 			case len(d.RepoTargets) > 1:
 				repos, err := RepositoryDeliveries(ctx, tx, *d)
 				if err != nil {
@@ -2869,9 +2872,28 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 			}
 			keep = func(id domain.ID) bool { return checked[id] }
 		}
-		var err error
-		if verifier.Checks, err = checksToRepeat(ctx, tx, *d, verifier.Checks, keep); err != nil {
+		results, err := LatestCommandResults(ctx, tx, *d, keep)
+		if err != nil {
 			return "", err
+		}
+		verifier.Checks = slices.DeleteFunc(verifier.Checks, func(check domain.Check) bool {
+			return results[check.ID].Result == domain.VerificationPass
+		})
+		if scoped := results[domain.ScopedCheckID]; scoped.Result == domain.VerificationInconclusive {
+			retry := &domain.ScopedRetry{
+				Implicit: !slices.ContainsFunc(verifier.Checks, func(check domain.Check) bool { return check.ID == domain.ScopedCheckID }),
+			}
+			if retry.Implicit {
+				verifier.Checks = append(verifier.Checks, domain.Check{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Spec: domain.ScopedCheckSpec, Required: true})
+			}
+			base, err := RedScopedBase(ctx, tx, scoped)
+			if err != nil {
+				return "", err
+			}
+			if base != "" && branchOID != base {
+				retry.BaseOID = branchOID
+			}
+			verifier.ScopedRetry = retry
 		}
 	} else {
 		// A batch run checks the branch head using the team's verifier scripts (SPEC §4.11).

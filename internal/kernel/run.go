@@ -721,6 +721,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 				} else {
 					out, _, _ := readEvidence(body)
 					text, _ = capBytes(briefLines(out.scopedReason()), failedOutputMax)
+					if p.Result == domain.VerificationInconclusive && input.ScopedBase != "" && out.onlyRedBase() {
+						ev.Detail.ReasonCode = domain.ScopedBaseRed
+					}
 				}
 				if text != "" {
 					raw, _ := json.Marshal(text)
@@ -1750,12 +1753,12 @@ func probesRunning(runs []domain.Run, d domain.Dossier) bool {
 var environmentRetryBackoff = []time.Duration{2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
 
 type inconclusiveProbe struct {
-	at            time.Time
-	scopedTimeout bool
+	at     time.Time
+	scoped domain.ProbeResult
+	other  bool
 }
 
-// inconclusiveVerifiers identifies runs that must be retried. An optional probe
-// qualifies only when the scoped Go command reached its time limit.
+// inconclusiveVerifiers identifies runs that must be retried.
 func (c command) inconclusiveVerifiers(d domain.Dossier) (map[domain.ID]inconclusiveProbe, error) {
 	required := make(map[domain.ID]bool, len(d.Intent.Acceptance))
 	for _, check := range d.Intent.Acceptance {
@@ -1771,7 +1774,14 @@ func (c command) inconclusiveVerifiers(d domain.Dossier) (map[domain.ID]inconclu
 	for _, p := range probes {
 		if p.Result == domain.VerificationInconclusive && p.IntentRev == d.Intent.Rev &&
 			p.DeliverySHA256 == d.Delivery.ArtifactSHA256 && (required[p.CheckID] || p.CheckID == domain.ScopedCheckID) {
-			out[p.RunID] = inconclusiveProbe{at: p.RecordedAt, scopedTimeout: p.ScopedTimeout != nil || out[p.RunID].scopedTimeout}
+			probe := out[p.RunID]
+			probe.at = p.RecordedAt
+			if p.CheckID == domain.ScopedCheckID {
+				probe.scoped = p
+			} else {
+				probe.other = true
+			}
+			out[p.RunID] = probe
 		}
 	}
 	return out, nil
@@ -1779,7 +1789,8 @@ func (c command) inconclusiveVerifiers(d domain.Dossier) (map[domain.ID]inconclu
 
 // environmentRetry decides whether a verifier may be leased now. Consecutive environment-
 // inconclusive runs are retried after a backoff on a different node when one exists (failoverFrom);
-// the third holds the dossier with waiting_on=node. Scoped timeouts keep backing off and retrying.
+// the third holds the dossier with waiting_on=node. Scoped timeouts keep backing off and retrying,
+// while a check blocked solely by a red base waits for the target branch to move.
 func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclusive map[domain.ID]inconclusiveProbe) (hold bool, failoverFrom *domain.ID, err error) {
 	var verifiers []domain.Run
 	for _, run := range runs {
@@ -1790,8 +1801,32 @@ func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclus
 	slices.SortStableFunc(verifiers, func(a, b domain.Run) int { return a.QueuedAt.Compare(b.QueuedAt) })
 	n := 0
 	for i := len(verifiers) - 1; i >= 0; i-- {
-		if _, ok := inconclusive[verifiers[i].ID]; !ok {
+		probe, ok := inconclusive[verifiers[i].ID]
+		if !ok {
 			break
+		}
+		if !probe.other && len(d.RepoTargets) == 1 {
+			base, err := dispatch.RedScopedBase(c.ctx, c.tx, probe.scoped)
+			if err != nil {
+				return false, nil, err
+			}
+			if base != "" {
+				if n > 0 {
+					break
+				}
+				repo, err := c.tx.Repository(c.ctx, d.RepoTargets[0].RepoID)
+				if err != nil {
+					return false, nil, err
+				}
+				ref, _ := dispatch.ItemBranch(repo, d)
+				if tip := dispatch.BranchOID(repo, ref); tip != "" && tip != base {
+					return false, nil, nil
+				}
+				if d.WaitingOn != domain.WaitExternal {
+					_, err = c.setWaiting(d, domain.WaitExternal, domain.ScopedBaseRed)
+				}
+				return true, nil, err
+			}
 		}
 		n++
 	}
@@ -1800,7 +1835,7 @@ func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclus
 	}
 	last := verifiers[len(verifiers)-1]
 	probe := inconclusive[last.ID]
-	if probe.scopedTimeout {
+	if probe.scoped.ScopedTimeout != nil {
 		backoff := environmentRetryBackoff[min(n, len(environmentRetryBackoff))-1]
 		return c.at.Before(probe.at.Add(backoff)), &last.ID, nil
 	}

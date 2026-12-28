@@ -590,8 +590,11 @@ const DefectMergeHold = " had a defect found at "
 // from their evidence for briefs (SPEC §4.1, §4.2).
 const ProbeFailureField = "failure"
 
-// ScopedBaseField names the base snapshot used to select the affected Go packages.
+// ScopedBaseField names the base snapshot used to judge the scoped check.
 const ScopedBaseField = "scoped_base"
+
+// ScopedBaseRed is the reason a scoped check could not distinguish a delivery failure from a red base.
+const ScopedBaseRed = "base is red"
 
 // NodeProcessField names the run.leased change that records that the node process whose heartbeat
 // L0 holds pulled the run, not another holder of the node's token (SPEC §4.4).

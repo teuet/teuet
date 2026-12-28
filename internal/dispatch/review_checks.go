@@ -19,7 +19,8 @@ func ReviewsDelivery(run domain.Run, d domain.Dossier) bool {
 		run.IntentRev == d.Intent.Rev
 }
 
-// ReviewCheckWait holds a delivery review until its required command checks pass.
+// ReviewCheckWait holds a delivery review until its required command checks pass
+// or only a scoped comparison blocked by a red base remains.
 func ReviewCheckWait(ctx context.Context, tx store.Reader, d domain.Dossier) (waiting bool, readyAt time.Time, err error) {
 	if d.State != domain.DossierDelivered || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || !d.Intent.HasRequiredCommandCheck() {
 		return false, time.Time{}, nil
@@ -29,13 +30,24 @@ func ReviewCheckWait(ctx context.Context, tx store.Reader, d domain.Dossier) (wa
 		return false, time.Time{}, err
 	}
 	scoped := results[domain.ScopedCheckID]
-	if !commandChecksPass(d, results, false) || scoped.Result == domain.VerificationFail {
+	base, err := RedScopedBase(ctx, tx, scoped)
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	if scoped.Result == domain.VerificationFail || scoped.Result == domain.VerificationInconclusive && base == "" {
 		return true, time.Time{}, nil
 	}
 	readyAt = scoped.RecordedAt
 	for _, check := range d.Intent.Acceptance {
-		if at := results[check.ID].RecordedAt; check.Required && check.Kind.IsCommand() && at.After(readyAt) {
-			readyAt = at
+		if !check.Required || !check.Kind.IsCommand() || check.ID == domain.ScopedCheckID && base != "" {
+			continue
+		}
+		result := results[check.ID]
+		if result.Result != domain.VerificationPass {
+			return true, time.Time{}, nil
+		}
+		if result.RecordedAt.After(readyAt) {
+			readyAt = result.RecordedAt
 		}
 	}
 	return false, readyAt, nil

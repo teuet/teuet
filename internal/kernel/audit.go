@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/dispatch"
@@ -348,10 +349,34 @@ func (c command) currentWaits() (map[domain.ID]domain.DossierWait, error) {
 			capacityHolds[id] = hold
 		}
 	}
+	var external []domain.ID
+	for _, d := range w.dossiers {
+		if d.State == domain.DossierDelivered && d.WaitingOn == domain.WaitExternal {
+			external = append(external, d.ID)
+		}
+	}
+	var rows []domain.AuditRow
+	redSince := make(map[domain.ID]time.Time)
+	if len(external) > 0 {
+		rows, err = c.tx.Audit(c.ctx, store.AuditFilter{
+			DossierIDs: external, Kinds: []domain.EventKind{domain.EventDossierWaitingChanged, domain.EventProbeRecorded},
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if row.Kind == domain.EventProbeRecorded && row.DossierID != nil && row.Detail.ReasonCode == domain.ScopedBaseRed {
+				redSince[*row.DossierID] = row.At
+			}
+		}
+	}
 	current, err := overlayRoutingWaits(c.ctx, c.tx, w.dossiers,
-		dossierWaits(w.dossiers, nil, w.asks, w.krs, w.effects, capacityHolds, w.open), runs, c.at)
+		dossierWaits(w.dossiers, rows, w.asks, w.krs, w.effects, capacityHolds, w.open), runs, c.at)
 	waits := make(map[domain.ID]domain.DossierWait)
 	for _, wait := range current {
+		if since := redSince[wait.DossierID]; !since.IsZero() && wait.Detail != nil && wait.Detail.Token == domain.ScopedBaseRed {
+			wait.Since = since
+		}
 		if hold := holds[wait.DossierID]; hold.Detail.MergeBusy() &&
 			(wait.WaitingOn == domain.WaitNone || wait.WaitingOn == domain.WaitNode) {
 			if wait.Detail != nil {

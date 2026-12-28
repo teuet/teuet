@@ -106,6 +106,19 @@ func newExternalDrill(t *testing.T, publisher string, casRoot ...string) *extern
 // newLedgerDrill is a drill without a repository and without a node.
 func newLedgerDrill(t *testing.T, casRoot ...string) *externalDrill {
 	t.Helper()
+	var objects cas.Store
+	if len(casRoot) > 0 {
+		var err error
+		objects, err = cas.NewLocal(cas.LocalConfig{Root: casRoot[0]})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return newLedgerDrillWithCAS(t, objects)
+}
+
+func newLedgerDrillWithCAS(t *testing.T, objects cas.Store) *externalDrill {
+	t.Helper()
 	fake, err := fakePublisherBin()
 	if err != nil {
 		t.Fatal(err)
@@ -124,14 +137,10 @@ func newLedgerDrill(t *testing.T, casRoot ...string) *externalDrill {
 	x.ok(err)
 	t.Cleanup(func() { _ = x.db.Close() })
 	ids := &testIDs{}
-	cfg := kernel.Config{
+	x.l0 = kernel.New(x.db, x.clock, ids, kernel.Config{
 		Audit: testutil.QuietAudit{Engine: audit.New(ids)},
-	}
-	if len(casRoot) > 0 {
-		cfg.CAS, err = cas.NewLocal(cas.LocalConfig{Root: casRoot[0]})
-		x.ok(err)
-	}
-	x.l0 = kernel.New(x.db, x.clock, ids, cfg, steer.New(ids), work.New(ids))
+		CAS:   objects,
+	}, steer.New(ids), work.New(ids))
 	obj, err := x.l0.CreateObjective(x.ctx, x.owner, "Publish outside", 1)
 	x.ok(err)
 	x.kr, err = x.l0.CreateKeyResult(x.ctx, x.owner, obj.ID, "Land reviewed deliveries")

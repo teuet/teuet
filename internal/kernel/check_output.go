@@ -87,6 +87,13 @@ func (out checkOutput) scopedReason() string {
 	return ""
 }
 
+func (out checkOutput) onlyRedBase() bool {
+	reason := out.scopedReason()
+	return out.Scoped != nil && len(out.Scoped.SkippedBrokenBase) > 0 &&
+		strings.HasPrefix(reason, "red on the base already, skipped: ") &&
+		strings.Contains(reason, " (no verdict: ") && !strings.Contains(reason, "\n")
+}
+
 const (
 	namedTests = 5
 	// failedOutputMax bounds what a brief shows of one failed check, in bytes. Each failed test
