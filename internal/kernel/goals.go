@@ -181,6 +181,30 @@ func loadGoals(ctx context.Context, r store.Reader, dossiers []domain.Dossier, r
 	if err != nil {
 		return domain.GoalsView{}, err
 	}
+	valueRows := rows
+	if rows == nil {
+		var ids []domain.ID
+		for _, kr := range krs {
+			if kr.TargetValue != "" && kr.CurrentValue != "" {
+				ids = append(ids, kr.ID)
+			}
+		}
+		valueRows, err = krValueEvents(ctx, r, ids)
+		if err != nil {
+			return domain.GoalsView{}, err
+		}
+	}
+	reported := map[domain.ID]time.Time{}
+	for _, row := range valueRows {
+		if row.EntityKind == domain.EntityKeyResult && !row.At.After(at) {
+			if _, ok := changeString(row, "current_value"); ok {
+				reported[row.EntityID] = row.At
+			}
+		}
+	}
+	for i, kr := range krs {
+		krs[i].CurrentValueStatus = krValueStatus(kr, reported[kr.ID], at.Add(-krWasteWindow))
+	}
 	dossiers = slices.Clone(dossiers)
 	reader := deadlineReader{ctx, r, at, make(map[domain.ID]*time.Location)}
 	if err := reader.project(objectives, krs, dossiers, remainingByKR(dossiers)); err != nil {

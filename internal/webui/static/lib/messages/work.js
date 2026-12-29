@@ -3,6 +3,10 @@
 export const messages = {
   "planning.due": { en: "Due {date}", zh: "截止 {date}" },
   "planning.inherited": { en: "Due {date} (from key result)", zh: "截止 {date}（来自关键结果）" },
+  "planning.valueStatus.missing": { en: "Current value or target missing", zh: "缺少当前值或目标值" },
+  "planning.valueStatus.non-numeric": { en: "Current value or target is non-numeric", zh: "当前值或目标值不是数字" },
+  "planning.valueStatus.undated": { en: "Current value has no report date", zh: "当前值没有报告日期" },
+  "planning.valueStatus.stale": { en: "Current value is stale", zh: "当前值已过期" },
   "planning.current": { en: "Current {value}", zh: "当前值 {value}" },
   "planning.target": { en: "Target {value}", zh: "目标值 {value}" },
   "planning.recheck": { en: "Recheck {percent}%", zh: "复查 {percent}%" },

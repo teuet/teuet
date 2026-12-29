@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Token-waste checks ask the key result’s supervisor once when spending outruns measurable progress, replacing the comparison of rounds against others of their kind.
+
 - Revising an item updates its open external change on the next approved delivery. If the publisher opens a duplicate, the supervisor gets both references.
 - Efficiency compares elapsed time from first worker start to first confirmation across adjacent windows. The item time breakdown replaces aggregate stage working and waiting times in read contract 8.
 - Status and Fleet show all reported quota windows with their reset times and mark the window that governs routing.

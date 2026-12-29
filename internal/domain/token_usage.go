@@ -226,7 +226,6 @@ type TokenWasteShare struct {
 	RepeatedRounds int              `json:"repeated_rounds"`
 	FinishedRounds int              `json:"finished_rounds"`
 	Unmeasured     int              `json:"unmeasured_runs"`
-	KindUnmeasured int              `json:"unmeasured_kind_rounds"`
 	Unavailable    string           `json:"unavailable,omitempty"`
 	Parts          []TokenWastePart `json:"parts"`
 }

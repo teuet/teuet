@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -83,10 +84,15 @@ func (c command) applyGoalFields(fields domain.GoalFields, owner *domain.ID, due
 		} else if utf8.RuneCountInString(next) > 120 || strings.ContainsFunc(next, unicode.IsControl) {
 			return invalid(field.name + " must be one line of at most 120 characters")
 		}
-		var err error
-		detail.Changes, err = fieldChange(detail.Changes, field.name, *field.value, next)
-		if err != nil {
-			return err
+		if field.name == "current_value" && next == *field.value {
+			value, _ := json.Marshal(next) // A measurement can report the same value again.
+			detail.Changes = append(detail.Changes, domain.FieldChange{Field: field.name, Before: value, After: value})
+		} else {
+			var err error
+			detail.Changes, err = fieldChange(detail.Changes, field.name, *field.value, next)
+			if err != nil {
+				return err
+			}
 		}
 		*field.value = next
 	}

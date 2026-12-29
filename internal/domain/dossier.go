@@ -25,20 +25,21 @@ type Objective struct {
 // KeyResult is a planning record under exactly one Objective (SPEC §2.6). A KR becomes ACHIEVED
 // when a human closes it (`kr close`); ClosedAt records when. Achieved KRs stay visible, never hidden.
 type KeyResult struct {
-	Owner        ID         `json:"owner,omitempty"`
-	DueOn        string     `json:"due_on,omitempty"`
-	TargetValue  string     `json:"target_value,omitempty"`
-	CurrentValue string     `json:"current_value,omitempty"`
-	Recheck      string     `json:"recheck,omitempty"` // percent of closing items checked again (SPEC §5.6), empty for the weekly draw
-	Deadline     *Deadline  `json:"deadline,omitempty"`
-	ID           ID         `json:"id"`
-	ObjectiveID  ID         `json:"objective_id"`
-	Title        string     `json:"title"`
-	Paused       bool       `json:"paused"`
-	Closed       bool       `json:"closed,omitempty"`
-	ClosedAt     *time.Time `json:"closed_at,omitempty"`
-	CreatedBy    Principal  `json:"created_by"`
-	CreatedAt    time.Time  `json:"created_at"`
+	Owner              ID         `json:"owner,omitempty"`
+	DueOn              string     `json:"due_on,omitempty"`
+	TargetValue        string     `json:"target_value,omitempty"`
+	CurrentValue       string     `json:"current_value,omitempty"`
+	CurrentValueStatus string     `json:"current_value_status,omitempty"` // Derived for planning views.
+	Recheck            string     `json:"recheck,omitempty"`              // percent of closing items checked again (SPEC §5.6), empty for the weekly draw
+	Deadline           *Deadline  `json:"deadline,omitempty"`
+	ID                 ID         `json:"id"`
+	ObjectiveID        ID         `json:"objective_id"`
+	Title              string     `json:"title"`
+	Paused             bool       `json:"paused"`
+	Closed             bool       `json:"closed,omitempty"`
+	ClosedAt           *time.Time `json:"closed_at,omitempty"`
+	CreatedBy          Principal  `json:"created_by"`
+	CreatedAt          time.Time  `json:"created_at"`
 	Handle
 }
 

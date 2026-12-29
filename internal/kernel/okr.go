@@ -674,7 +674,7 @@ func (c command) setKeyResult(kr domain.KeyResult, kind domain.EventKind, change
 	if err := c.applyGoalFields(patch, &next.Owner, &next.DueOn, &next.TargetValue, &next.CurrentValue, &next.Recheck, &ev.Detail); err != nil {
 		return err
 	}
-	if len(ev.Detail.Changes) == 0 {
+	if kr == next {
 		if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
 			return err
 		}

@@ -957,7 +957,7 @@ func (tx *testTx) Alerts(_ context.Context, state *domain.AlertState) ([]domain.
 	return slices.DeleteFunc(rows, func(a domain.Alert) bool { return state != nil && a.State != *state }), nil
 }
 
-func (tx *testTx) LatestShareAlerts(_ context.Context, prefix string) ([]domain.Alert, error) {
+func (tx *testTx) LatestAlertsByRoot(_ context.Context, prefix string) ([]domain.Alert, error) {
 	latest := map[string]domain.Alert{}
 	for _, a := range ordered(tx.alerts) {
 		if strings.HasPrefix(a.RootCauseKey, prefix) && !a.OpenedAt.Before(latest[a.RootCauseKey].OpenedAt) {
