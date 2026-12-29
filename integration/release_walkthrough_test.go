@@ -15,7 +15,6 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/nodeagent"
-	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/testutil"
 )
 
@@ -27,7 +26,7 @@ worker)
 	case $brief in *"Write a one-page design for this goal before writing code"*) printf 'Approach: write one file.\nDesign-Review: request\n'; exit 0 ;; esac
 	file=${TEUET_OUTPUT_DIR:-.}/$TEUET_DOSSIER_ID.md
 	if [ -e "$file" ]; then text=corrected
-	else case $brief in *"starts wrong"*) text=wrong ;; *) text=right ;; esac; fi
+	else case $brief in *"the text is wrong"*) text=corrected ;; *"starts wrong"*) text=wrong ;; *) text=right ;; esac; fi
 	echo $text >"$file"
 	[ -n "$TEUET_OUTPUT_DIR" ] || { git add . && git commit --quiet -m "Write a file"; }
 	;;
@@ -302,16 +301,9 @@ func walkFiles(t *testing.T) {
 	repo := w.register("--external", "notes", "--target", "fake="+place)
 	w.join(map[string]string{repo: ""})
 	id := w.add("Write notes; the first version starts wrong", "--repo-target", target(repo, ""), "--check", `{"id":"read","kind":"human","spec":"alice has read the notes","required":true}`)
-	// Alice can resolve the rejected delivery while the coordinator is still collecting wakes.
-	view := w.reach(id, "the rejected delivery to wait for L2", func(v walkView) bool {
-		return v.Wait != nil && v.Wait.WaitingOn == domain.WaitL2
-	})
-	correction := cliJSON[steer.Result](w.cliFixture, "steer", "--dossier", string(id), "--scope", "approach",
-		"--base-rev", fmt.Sprint(view.Dossier.Rev), "--approach", "Correct the file")
-	equal(t, "correction applied", correction.Outcome, steer.Applied)
 	change := w.open(id, place)
 	w.play(change, "merge", "unchanged")
-	view = w.reach(id, "the published files to be compared", func(v walkView) bool { return v.SideEffects[0].State == domain.SideEffectCommitted })
+	view := w.reach(id, "the published files to be compared", func(v walkView) bool { return v.SideEffects[0].State == domain.SideEffectCommitted })
 	equal(t, "state before a person approves", view.Dossier.State, domain.DossierDelivered)
 	w.run("approve", string(id), "--reason", "alice has read the notes")
 	view = w.confirmed(id)

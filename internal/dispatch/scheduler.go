@@ -2635,7 +2635,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	}
 	// Emit rework text once when it also appears in the queued brief or resume delta.
 	if approach := strings.TrimSpace(d.Approach); run.Role != domain.RunReviewer && !rebaseOnly &&
-		approach != "" && strings.TrimSpace(queued) != approach && !deltaCarries(run.ResumeBriefDelta, d.Approach) {
+		approach != "" && !deltaCarries(queued, d.Approach) && !deltaCarries(run.ResumeBriefDelta, d.Approach) {
 		fmt.Fprintf(&b, "Approach: %s\n", d.Approach)
 	}
 	var later, notes []string
@@ -2749,7 +2749,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			b.WriteString(objections)
 		}
 	} else if !rebaseOnly {
-		history, err := renderWorkerHistory(ctx, tx, *d)
+		history, err := renderWorkerHistory(ctx, tx, *d, queued)
 		if err != nil {
 			return "", err
 		}

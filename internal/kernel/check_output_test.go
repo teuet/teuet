@@ -82,8 +82,11 @@ func TestBriefsNameWhatFailedInACheck(t *testing.T) {
 			}
 			oid := strings.Repeat("c", 40)
 			fail := func(delivery domain.Artifact) {
-				for range 2 {
+				for attempt := range 2 {
 					lease := ff.leasePreMergeVerifier()
+					if attempt == 1 {
+						cfg.Dispatch = dispatch.New(ff.ids)
+					}
 					a := postMergeFailureEvidence(t, objects, oid, "got 1, want 2")
 					unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(lease, delivery, a, domain.VerificationFail)))(t)
 				}
@@ -98,7 +101,6 @@ func TestBriefsNameWhatFailedInACheck(t *testing.T) {
 				return
 			}
 			equal(t, "the first failure charges one rework", domain.ReworkAttempts(d), 1)
-			cfg.Dispatch = dispatch.New(ff.ids)
 			worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
 			equal(t, "fresh session when the previous session is unavailable", worker.Run.SessionID, "")
 			for _, want := range []string{"--- FAIL: TestAlice", "example.invalid/broken", "alice_test.go:12: got 1, want 2", oid, "leave the delivery unchanged"} {

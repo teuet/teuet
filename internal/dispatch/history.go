@@ -66,7 +66,7 @@ func deltaCarries(delta, text string) bool {
 // renderWorkerHistory formats an item's prior rounds and questions as one bounded, marked
 // reference block (SPEC §4.1). The latest two rounds are shown in full, older ones in one line
 // each, cut at the oldest end. The rejections of the last review and the newest answer always stay.
-func renderWorkerHistory(ctx context.Context, tx store.Reader, d domain.Dossier) (string, error) {
+func renderWorkerHistory(ctx context.Context, tx store.Reader, d domain.Dossier, activeBrief string) (string, error) {
 	var asks []domain.Ask
 	if tx != nil {
 		allAsks, err := tx.Asks(ctx, &d.ID)
@@ -108,6 +108,18 @@ func renderWorkerHistory(ctx context.Context, tx store.Reader, d domain.Dossier)
 	verdictByID := make(map[domain.ID]domain.Verdict, len(verdicts))
 	for _, v := range verdicts {
 		verdictByID[v.ID] = v
+	}
+	limit := workerHistoryCap
+	// Count a finding moved to the active instructions against the same context budget.
+	if d.Delivery != nil && activeBrief != "" {
+		verdicts = slices.DeleteFunc(verdicts, func(v domain.Verdict) bool {
+			if v.IntentRev != d.Intent.Rev || v.ArtifactSHA256 != d.Delivery.ArtifactSHA256 ||
+				v.Decision != domain.DecisionReject || v.Reason == "" || !strings.Contains(activeBrief, v.Reason) {
+				return false
+			}
+			limit = workerHistoryCap - len(activeBrief)
+			return true
+		})
 	}
 	checkSpec := make(map[domain.ID]string, len(d.Intent.Acceptance))
 	for _, chk := range d.Intent.Acceptance {
@@ -170,7 +182,7 @@ func renderWorkerHistory(ctx context.Context, tx store.Reader, d domain.Dossier)
 			}
 		}
 	}
-	return boundMarkedBlock(historyHead, historyTail, cutNote, blocks, workerHistoryCap), nil
+	return boundMarkedBlock(historyHead, historyTail, cutNote, blocks, limit), nil
 }
 
 // objections returns the verdicts that sent work of the current goal revision back, oldest first. Once

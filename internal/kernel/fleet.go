@@ -1511,7 +1511,7 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 				if err := cmd.revokeRun(*active, "coordinator_"+string(decision.Decision)); err != nil {
 					return domain.Dossier{}, nil, err
 				}
-				if saved, err = cmd.resumeWorkerWithApproach(saved, domain.RunFromRework); err != nil {
+				if saved, err = cmd.resumeWorkerWithApproach(saved, domain.RunFromRework, saved.Approach); err != nil {
 					return domain.Dossier{}, nil, err
 				}
 			}

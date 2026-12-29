@@ -38,10 +38,10 @@ func TestReviewedReworkPublishesPastItsCap(t *testing.T) {
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, reject))(t)
 
 	check(t, ff.setCaps(owner, d.ID, domain.SteerPayload{WallCap: ptr(time.Minute)}))
-	worker := ff.start(ff.dossier(d.ID), domain.RunWorker)
+	worker := *pullReviewFixtureRole(t, ff, domain.RunWorker).Run
 	ff.clock.at = ff.clock.at.Add(time.Minute)
 	next := artifact(domain.ArtifactCommit, "reworked delivery")
-	unwrap(ff.svc.RecordReceipt(ctx, actorFor(worker), receipt(worker, next)))(t)
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(worker, next)))(t)
 	equal(t, "review over the cap", ff.dossier(d.ID).WaitingOn, domain.WaitBudget)
 	wait, _ := nowWait(t, ff.fixture, d.ID)
 	if wait.WaitingOn != domain.WaitBudget || wait.Detail == nil || wait.Detail.Token != "dossier wall-time cap reached" {

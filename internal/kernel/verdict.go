@@ -536,19 +536,16 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	disposed := make(map[domain.ID]bool)
 	repeated, restated := false, false
 	var repeatWorker, replayWorker domain.ID
-	failedBefore, directPatch := false, false
+	failedBefore := false
 	priorResults := make(map[domain.ID]domain.VerificationResult)
 	for _, ev := range rows {
 		switch ev.Kind {
 		case domain.EventIntentRevised, domain.EventDossierReopened:
-			failedBefore, directPatch = false, false
-		case domain.EventReworkDecided:
-			directPatch = ev.Detail.ReasonCode == firstAcceptancePatch
+			failedBefore = false
 		case domain.EventDossierStateChanged:
 			failedBefore = failedBefore || ev.Detail.ReasonCode == "acceptance_failed"
 		}
 		if dispatch.DeliveryEvent(ev) {
-			directPatch = false
 			repeated, restated, repeatWorker, replayWorker = false, false, "", ""
 			clear(priorResults)
 			if previous := dispatch.ChecksReplayedFrom(ev); previous != "" && ev.Detail.ArtifactHashes[0] == d.Delivery.ArtifactSHA256 {
@@ -626,7 +623,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	result := acceptanceDecision{
 		review:        review,
 		failedBefore:  failedBefore,
-		directPatch:   directPatch,
+		directPatch:   firstAcceptancePatchPending(rows),
 		human:         human,
 		dismissed:     dismissed,
 		merged:        merged,
@@ -1034,8 +1031,6 @@ func (c command) routeAcceptanceFailure(d domain.Dossier, result acceptanceDecis
 	if off != "" || d.Hold(domain.RunWorker, facts).WaitingOn != domain.WaitNone {
 		return d, c.noteWakeTrigger(d, cause, detail)
 	}
-	const answer = "If the check or review is wrong, contradicts the goal, or fails on the base too, leave the delivery unchanged and explain why with evidence."
-	approach := strings.TrimSpace(d.Approach + "\n" + answer)
 	failure := domain.FailureOther
 	var runIDs []domain.ID
 	if writer := dispatch.LastLeasedWorker(result.review.Runs); writer != nil && writer.IntentRev == d.Intent.Rev {
@@ -1051,13 +1046,32 @@ func (c command) routeAcceptanceFailure(d domain.Dossier, result acceptanceDecis
 	if err != nil {
 		return d, err
 	}
-	next := d
-	next.Approach = approach
-	d, err = c.save(d, next, domain.EventReworkDecided, domain.EventDetail{ReasonCode: firstAcceptancePatch})
-	if err != nil {
+	ev := c.event(domain.EventReworkDecided, domain.EntityDossier, d.ID, &d.ID)
+	ev.Detail.ReasonCode = firstAcceptancePatch
+	if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
 		return d, err
 	}
-	return c.resumeWorkerWithApproach(d, domain.RunFromRework)
+	return c.resumeWorkerWithApproach(d, domain.RunFromRework, firstAcceptancePatchBrief(d))
+}
+
+func firstAcceptancePatchBrief(d domain.Dossier) string {
+	const answer = "If the check or review is wrong, contradicts the goal, or fails on the base too, leave the delivery unchanged and explain why with evidence."
+	return strings.TrimSpace(answer + "\n" + d.Approach)
+}
+
+func firstAcceptancePatchPending(rows []domain.AuditRow) bool {
+	for _, row := range slices.Backward(rows) {
+		switch row.Kind {
+		case domain.EventReworkDecided:
+			return row.Detail.ReasonCode == firstAcceptancePatch
+		case domain.EventIntentRevised, domain.EventDossierReopened:
+			return false
+		}
+		if dispatch.DeliveryEvent(row) {
+			return false
+		}
+	}
+	return false
 }
 
 // notePostMergeRegressions opens one Ask per final check failure after its delivery
