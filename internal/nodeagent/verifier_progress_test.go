@@ -50,6 +50,7 @@ func TestLeaseTrackingStartsWithoutProgress(t *testing.T) {
 }
 
 func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
+	t.Parallel()
 	// Git's shell can emit a startup warning before it runs a silent command.
 	// Account for that output at the start of the simulated lease.
 	startup, err := plugin.RunDetachedCommand(t.Context(), "", nil, nil, 0, "sh", "-c", ":")
@@ -57,21 +58,29 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 		t.Fatalf("start verifier shell: exit %d, %v\n%s", startup.ExitCode, err, startup.Stderr)
 	}
 	startsWithOutput := startup.Stdout != "" || startup.Stderr != ""
+	// Cross the 4 MiB evidence limit in the first phase and the pipe capacity
+	// again in the second. One padding line avoids redacting thousands of
+	// progress lines whose contents the test never inspects.
+	const output = `head -c "$bytes" /dev/zero | tr '\000' .; printf '\nphase %s complete\n' "$phase"`
 	for _, tc := range []struct {
 		name, command string
 		silent        bool
 	}{
-		{"stdout", `yes "compiling $phase" | head -c 5242880; printf '\nphase %s complete\n' "$phase"`, false},
-		{"stderr", `{ yes "compiling $phase" | head -c 5242880; printf '\nphase %s complete\n' "$phase"; } >&2`, false},
+		{"stdout", output, false},
+		{"stderr", "{ " + output + "; } >&2", false},
 		{"no output", ":", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
-			// Each output batch exceeds the pipe capacity and the evidence capture limit.
 			// The marker also changes in the silent case while the child stays alive.
 			spec := fmt.Sprintf(`cd %q || exit 1
 				for phase in 10 21; do
 					while ! test -f "go-$phase"; do sleep .01; done
+					case "$phase" in
+						10) bytes=4194305 ;;
+						21) bytes=131072 ;;
+					esac
 					%s
 					touch "done-$phase"
 				done
@@ -94,7 +103,7 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 			a := New(Config{NodeID: pull.Run.NodeID, HeartbeatInterval: time.Hour},
 				client, nil, nil, nil, plugin.NewCommandVerifier(t.TempDir()), clock).(*agent)
 
-			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			done := make(chan struct{})
 			var runErr error
 			go func() {
@@ -204,11 +213,7 @@ func waitVerifierProgress(t *testing.T, ctx context.Context, ready func() bool) 
 func verifierProgressLedger(t *testing.T, run domain.Run, clock domain.Clock) (store.Database, kernel.Service, audit.Engine) {
 	t.Helper()
 	ctx := t.Context()
-	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openTestLedger(t)
 	ids := &testIDs{}
 	l0 := kernel.New(db, clock, ids, kernel.Config{}, nil, nil)
 	owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}

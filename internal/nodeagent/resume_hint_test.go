@@ -1091,11 +1091,7 @@ func TestReopenedWorkerStartsFreshOnAdvancedTarget(t *testing.T) {
 	repo, _ := initTestRepo(t)
 	wm := NewGitWorktreeManager(t.TempDir())
 
-	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openTestLedger(t)
 
 	ids := &seqIDs{}
 	clk := &testClock{at: baseTime}

@@ -18,8 +18,10 @@ import (
 )
 
 func TestUndeclaredScopedRetryFromReceipt(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"red base", "regression against repaired base", "inherited red base", "conflict with repaired base", "older commit", "other inconclusive"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			red := name != "other inconclusive"
 			regression := name == "regression against repaired base"
 			inherited := name == "inherited red base"
@@ -58,6 +60,7 @@ func TestUndeclaredScopedRetryFromReceipt(t *testing.T) {
 			observe(base)
 			x.join("node-1")
 			x.node = x.restart("node-1", root)
+			x.node.cfg.Machine = scopedTestMachine
 			x.node.worktrees = NewGitWorktreeManager(t.TempDir())
 			commandVerifier := plugin.NewCommandVerifier(root)
 			round := 0
@@ -65,10 +68,13 @@ func TestUndeclaredScopedRetryFromReceipt(t *testing.T) {
 				if !red && round == 0 && req.Check.ID == domain.ScopedCheckID {
 					req.Unavailable = "node cannot run the Go command"
 				}
+				req.Env["TEST_SCOPED_RETRY_FAILURE"] = ""
+				if round == 0 || regression {
+					req.Env["TEST_SCOPED_RETRY_FAILURE"] = "1"
+				}
 				return commandVerifier.Verify(ctx, req)
 			})
-			d := x.create("Check affected Go packages", domain.Check{ID: "named-probe", Kind: domain.CheckProbe, Required: true, Spec: "go version"})
-			t.Setenv("TEST_SCOPED_RETRY_FAILURE", "1")
+			d := x.create("Check affected Go packages", domain.Check{ID: "named-probe", Kind: domain.CheckProbe, Required: true, Spec: "true"})
 			files := []string{`example_test.go=package example
 import ("os"; "testing")
 func TestExample(t *testing.T) {
@@ -172,7 +178,6 @@ func TestExample(t *testing.T) {
 			}
 			wantResult := domain.VerificationFail
 			if !regression {
-				t.Setenv("TEST_SCOPED_RETRY_FAILURE", "")
 				wantResult = domain.VerificationPass
 			}
 			if stale {
@@ -252,6 +257,7 @@ func TestExample(t *testing.T) {
 }
 
 func TestScopedRetryFollowsRecordedLandings(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	objects, err := cas.NewLocal(cas.LocalConfig{Root: root})
 	if err != nil {
@@ -274,6 +280,7 @@ func TestScopedRetryFollowsRecordedLandings(t *testing.T) {
 	}))
 	x.join("node-1")
 	x.node = x.restart("node-1", root)
+	x.node.cfg.Machine = scopedTestMachine
 	x.node.worktrees = NewGitWorktreeManager(t.TempDir())
 	x.node.verifier = plugin.NewCommandVerifier(root)
 

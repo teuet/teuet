@@ -99,14 +99,12 @@ func TestReserveExhaustsAndRecovers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
-	check(err)
-	t.Cleanup(func() { _ = db.Close() })
+	db := openTestLedger(t)
 	clock, ids := &fixedClock{baseTime}, &testIDs{}
 	svc := kernel.New(db, clock, ids, kernel.Config{}, nil, nil)
 	owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	node := domain.Principal{ID: "node-1", Kind: domain.PrincipalNode}
-	_, err = svc.RegisterNode(ctx, owner, kernel.RegisterNodeRequest{
+	_, err := svc.RegisterNode(ctx, owner, kernel.RegisterNodeRequest{
 		ID: node.ID, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("test-token")),
 		Runtimes: []string{"fake"},
 	})

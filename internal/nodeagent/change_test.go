@@ -67,6 +67,7 @@ func TestInitTestRepoDisablesGitMaintenance(t *testing.T) {
 }
 
 func TestNodeCollectWorkerChangePatchAndNumstat(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("stages binary-safe secret-redacted patch and numstat with tests", func(t *testing.T) {
@@ -285,6 +286,7 @@ func TestDocHunksUseWiderContext(t *testing.T) {
 }
 
 func TestBlockedPatchWithholdsPatchButDelivers(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 
 	t.Run("blocked patch withholds patch artifact and delivers commit, stats, closeout, and reason", func(t *testing.T) {

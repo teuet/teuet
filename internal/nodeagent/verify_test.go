@@ -36,6 +36,7 @@ func writeScopedFixtureModule(t *testing.T) string {
 // set bounded to the delivery's own changed packages plus their reverse
 // dependencies, not the whole module (SPEC §4, requirement 1).
 func TestVerifierRunsScopedPackagesOnly(t *testing.T) {
+	t.Parallel()
 	dir := writeScopedFixtureModule(t)
 	pkgs, err := ScopedTestPackages(context.Background(), dir, []string{"a/a.go"})
 	if err != nil {
@@ -66,6 +67,7 @@ func TestScopedTestPackagesNoGoFilesChanged(t *testing.T) {
 }
 
 func TestScopedTestPackagesGoFixtures(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, file string
 		root       bool
@@ -99,6 +101,7 @@ func TestScopedTestPackagesGoFixtures(t *testing.T) {
 }
 
 func TestScopedTestPackagesIncludesRuntimeSuite(t *testing.T) {
+	t.Parallel()
 	dir := writeScopedFixtureModule(t)
 	const cmd = "plugins/runtime/codex/main.go"
 	const fixture = "plugins/runtime/codex/testdata/input.go"

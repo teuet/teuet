@@ -91,6 +91,7 @@ type externalDrill struct {
 	kr    domain.KeyResult
 }
 
+// newExternalDrill registers a repository and optionally binds a fake publisher.
 func newExternalDrill(t *testing.T, publisher string, casRoot ...string) *externalDrill {
 	t.Helper()
 	x := newLedgerDrill(t, casRoot...)
@@ -98,7 +99,10 @@ func newExternalDrill(t *testing.T, publisher string, casRoot ...string) *extern
 	repo, err := x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{Root: x.root, All: true})
 	x.ok(err)
 	x.repo = repo
-	x.bind(publisher + "=" + externalProject)
+	if publisher != "" {
+		x.useFakePublisher()
+		x.bind(publisher + "=" + externalProject)
+	}
 	x.node = x.join("node-1")
 	return x
 }
@@ -117,25 +121,22 @@ func newLedgerDrill(t *testing.T, casRoot ...string) *externalDrill {
 	return newLedgerDrillWithCAS(t, objects)
 }
 
+func (x *externalDrill) useFakePublisher() {
+	x.t.Helper()
+	fake, err := fakePublisherBin()
+	x.ok(err)
+	x.t.Setenv("PATH", filepath.Dir(fake)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	x.t.Setenv("TEUET_FAKE_PUBLISHER_DIR", x.t.TempDir())
+	x.fake = fake
+}
+
 func newLedgerDrillWithCAS(t *testing.T, objects cas.Store) *externalDrill {
 	t.Helper()
-	fake, err := fakePublisherBin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", filepath.Dir(fake)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("TEUET_FAKE_PUBLISHER_DIR", t.TempDir())
 	x := &externalDrill{
-		t: t, ctx: t.Context(), fake: fake,
+		t: t, ctx: t.Context(),
 		clock: &drillClock{baseTime}, owner: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman},
 	}
-	ledger, err := emptyLedger()
-	x.ok(err)
-	path := filepath.Join(t.TempDir(), "ledger.sqlite")
-	x.ok(os.WriteFile(path, ledger, 0o600))
-	x.db, err = store.OpenSQLite(x.ctx, path)
-	x.ok(err)
-	t.Cleanup(func() { _ = x.db.Close() })
+	x.db = openTestLedger(t)
 	ids := &testIDs{}
 	x.l0 = kernel.New(x.db, x.clock, ids, kernel.Config{
 		Audit: testutil.QuietAudit{Engine: audit.New(ids)},
@@ -146,6 +147,25 @@ func newLedgerDrillWithCAS(t *testing.T, objects cas.Store) *externalDrill {
 	x.kr, err = x.l0.CreateKeyResult(x.ctx, x.owner, obj.ID, "Land reviewed deliveries")
 	x.ok(err)
 	return x
+}
+
+// openTestLedger gives each test its own copy of an empty, migrated ledger.
+func openTestLedger(t *testing.T) store.Database {
+	t.Helper()
+	ledger, err := emptyLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "ledger.sqlite")
+	if err := os.WriteFile(path, ledger, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }
 
 func (x *externalDrill) ok(err error) {

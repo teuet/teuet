@@ -21,7 +21,6 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
-	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
 )
 
@@ -1382,11 +1381,7 @@ func TestHostedRunStopAndResume(t *testing.T) {
 				t.Fatal(err)
 			}
 			clock := fixedClock{at: baseTime}
-			db, err := store.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "ledger.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
+			db := openTestLedger(t)
 			svc := kernel.New(db, clock, &atomicIDs{}, kernel.Config{}, nil, nil)
 			owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 			node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}

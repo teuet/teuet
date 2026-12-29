@@ -404,6 +404,7 @@ func (c *rollingRestartClient) Heartbeat(ctx context.Context, req kernel.Heartbe
 // or marking the old process's pools unavailable, and without taking model work
 // away from the old process while checking its runtimes.
 func TestRollingRestartHeartbeatBeforeQualification(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	check := func(err error) {
 		t.Helper()
@@ -412,9 +413,7 @@ func TestRollingRestartHeartbeatBeforeQualification(t *testing.T) {
 		}
 	}
 
-	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
-	check(err)
-	t.Cleanup(func() { _ = db.Close() })
+	db := openTestLedger(t)
 
 	clock := wallClock{}
 	ids := &atomicIDs{}

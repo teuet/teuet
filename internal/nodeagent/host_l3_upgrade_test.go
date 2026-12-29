@@ -11,7 +11,6 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
-	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
 )
 
@@ -129,11 +128,7 @@ func TestHostedAutoUpgradeAdoptsWindowAndPendingNews(t *testing.T) {
 			t.Setenv("LC_ALL", "C")
 			t.Cleanup(func() { _ = tmuxCommand(context.Background(), "kill-server").Run() })
 			clock := fixedClock{at: baseTime}
-			db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
+			db := openTestLedger(t)
 			svc := kernel.New(db, clock, &atomicIDs{}, kernel.Config{TargetVersion: upgradeVersion}, nil, nil)
 			owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 			node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}

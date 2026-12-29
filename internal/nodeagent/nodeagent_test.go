@@ -1356,6 +1356,7 @@ func (ids *testIDs) NewID() domain.ID {
 }
 
 func TestWorkerDeliveryReceipt(t *testing.T) {
+	t.Parallel()
 	repo := testRepository(t)
 	casRoot := t.TempDir()
 	baseOID := testGit(t, repo, "rev-parse", "HEAD")
@@ -1427,6 +1428,7 @@ func TestWorkerDeliveryReceipt(t *testing.T) {
 // advancing HEAD must not be reported as a delivered success pinned to the pre-existing
 // commit (SPEC §4.5), matching the HEAD before/after check QualifyRuntime already uses.
 func TestWorkerRunWithNoNewCommitFails(t *testing.T) {
+	t.Parallel()
 	repo := testRepository(t)
 	casRoot := t.TempDir()
 	rt := &fakeRuntime{
@@ -1469,6 +1471,7 @@ func TestWorkerRunWithNoNewCommitFails(t *testing.T) {
 }
 
 func TestRunWithoutCommitReportsTheReason(t *testing.T) {
+	t.Parallel()
 	runNoCommit := func(t *testing.T, output string) kernel.RunReceipt {
 		t.Helper()
 		repo := testRepository(t)
@@ -1555,6 +1558,7 @@ func TestRunWithoutCommitReportsTheReason(t *testing.T) {
 }
 
 func TestVerifierChecksTheDeliveredCommit(t *testing.T) {
+	t.Parallel()
 	repo := testRepository(t)
 	casRoot := t.TempDir()
 	wm := NewGitWorktreeManager(t.TempDir())
@@ -1616,6 +1620,7 @@ func TestVerifierChecksTheDeliveredCommit(t *testing.T) {
 // M2: the worker worktree must base on the dossier's resolved merge target ref, not the
 // primary checkout's current HEAD, when the two have diverged.
 func TestGitWorktreeManagerBasesOnGivenRefNotPrimaryHEAD(t *testing.T) {
+	t.Parallel()
 	repo := testRepository(t)
 	mainOID := testGit(t, repo, "rev-parse", "main")
 	testGit(t, repo, "checkout", "-b", "wip")
@@ -1639,6 +1644,7 @@ func TestGitWorktreeManagerBasesOnGivenRefNotPrimaryHEAD(t *testing.T) {
 }
 
 func TestGitWorktreeManagerAndLocalMergeGit(t *testing.T) {
+	t.Parallel()
 	repo := testRepository(t)
 
 	baseDir := t.TempDir()

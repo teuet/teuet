@@ -204,9 +204,7 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 		}
 	}
 
-	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
-	check(err)
-	t.Cleanup(func() { _ = db.Close() })
+	db := openTestLedger(t)
 
 	clock := wallClock{}
 	ids := &atomicIDs{}
