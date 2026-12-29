@@ -80,7 +80,7 @@ func TestWindowsRunDirACL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { endRun(dir, testRunForACL.ID, "") })
+	t.Cleanup(func() { removeEndedRunDir(dir, testRunForACL.ID) })
 	for _, path := range []string{dir, filepath.Join(dir, runOwnerName), filepath.Join(dir, runTempName)} {
 		f, err := os.Open(path)
 		if err != nil {

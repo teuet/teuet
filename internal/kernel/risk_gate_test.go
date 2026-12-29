@@ -60,10 +60,10 @@ func TestRiskIrreversibleConfirmsOnProbeWithoutHuman(t *testing.T) {
 func TestRiskStagedReversibleMergeIsNotIrreversible(t *testing.T) {
 	merge := domain.SideEffect{Action: domain.ActionMerge, Target: "refs/heads/main", Irreversible: true, State: domain.SideEffectCommitted}
 	deploy := domain.SideEffect{Action: domain.ActionDeploy, Target: "production", Irreversible: true, State: domain.SideEffectCommitted}
-	equal(t, "merge", hasIrreversibleEffect([]domain.SideEffect{merge}), false)
-	equal(t, "deploy", hasIrreversibleEffect([]domain.SideEffect{merge, deploy}), true)
+	equal(t, "merge", domain.HasIrreversibleEffect([]domain.SideEffect{merge}), false)
+	equal(t, "deploy", domain.HasIrreversibleEffect([]domain.SideEffect{merge, deploy}), true)
 	deploy.State = domain.SideEffectFenceRejected
-	equal(t, "rejected deploy", hasIrreversibleEffect([]domain.SideEffect{deploy}), false)
+	equal(t, "rejected deploy", domain.HasIrreversibleEffect([]domain.SideEffect{deploy}), false)
 }
 
 func TestRiskIrreversibleCannotConfirmOnHumanAlone(t *testing.T) {

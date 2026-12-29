@@ -161,13 +161,6 @@ func runTempDir(dir string) string {
 	return filepath.Join(dir, runTempName)
 }
 
-// endRun ends the processes that carry the mark of a run and then removes its directory. It leaves
-// alone what is no directory or does not name the run as its owner.
-func endRun(dir string, runID domain.ID, mark string) error {
-	plugin.EndMarked(mark)
-	return removeEndedRunDir(dir, runID)
-}
-
 func removeEndedRunDir(dir string, runID domain.ID) error {
 	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) || err == nil && !info.IsDir() {
