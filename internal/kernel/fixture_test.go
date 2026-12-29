@@ -734,7 +734,8 @@ func (tx *testTx) Audit(_ context.Context, f store.AuditFilter) ([]domain.AuditR
 			(len(f.Kinds) != 0 && !slices.Contains(f.Kinds, ev.Kind)) ||
 			(f.AfterRev != nil && (ev.DossierRev == nil || *ev.DossierRev <= *f.AfterRev)) ||
 			(f.ThroughRev != nil && (ev.DossierRev == nil || *ev.DossierRev > *f.ThroughRev)) ||
-			(!f.Window.From.IsZero() && ev.At.Before(f.Window.From)) || (!f.Window.To.IsZero() && !ev.At.Before(f.Window.To))
+			((!f.Window.From.IsZero() && ev.At.Before(f.Window.From) || !f.Window.To.IsZero() && !ev.At.Before(f.Window.To)) &&
+				!slices.Contains(f.HistoryKinds, ev.Kind))
 	}), nil
 }
 

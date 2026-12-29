@@ -17,15 +17,17 @@ import (
 // worker run that actually delivered it. Audit order distinguishes replacement
 // deliveries even when they carry the same artifact or share a clock tick.
 func WorkerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, through time.Time) (map[domain.ID]bool, error) {
-	return workerFirstPass(ctx, r, runs, nil, domain.TimeRange{}, through)
+	return workerFirstPass(ctx, r, runs, nil, domain.TimeRange{}, through, nil)
 }
 
 // WorkerFirstPassFor reads one item's evidence from creation through its comparison cutoff.
 func WorkerFirstPassFor(ctx context.Context, r store.Reader, runs []domain.Run, d domain.Dossier, through time.Time) (map[domain.ID]bool, error) {
-	return workerFirstPass(ctx, r, runs, &d.ID, domain.TimeRange{From: d.CreatedAt, To: through.Add(time.Microsecond)}, through)
+	return workerFirstPass(ctx, r, runs, &d.ID, domain.TimeRange{From: d.CreatedAt, To: through.Add(time.Microsecond)}, through, nil)
 }
 
-func workerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, dossier *domain.ID, window domain.TimeRange, through time.Time) (map[domain.ID]bool, error) {
+var firstPassKinds = []domain.EventKind{domain.EventDossierStateChanged, domain.EventIntentRevised, domain.EventDossierReopened}
+
+func workerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, dossier *domain.ID, window domain.TimeRange, through time.Time, rows []domain.AuditRow) (map[domain.ID]bool, error) {
 	after := func(at time.Time) bool { return !through.IsZero() && at.After(through) }
 	type revision struct {
 		dossier domain.ID
@@ -61,16 +63,19 @@ func workerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, dos
 	if len(workers) == 0 {
 		return passes, nil
 	}
-	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: dossier, Window: window, Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventIntentRevised, domain.EventDossierReopened}})
-	if err != nil {
-		return nil, err
+	var err error
+	if rows == nil {
+		rows, err = r.Audit(ctx, store.AuditFilter{DossierID: dossier, Window: window, Kinds: firstPassKinds})
+		if err != nil {
+			return nil, err
+		}
 	}
 	first := make(map[revision]delivery)
 	active := make(map[domain.ID]delivery)
 	failed := make(map[revision]bool)
 	results := make(map[revision]result)
 	for _, row := range rows {
-		if row.DossierID == nil || after(row.At) {
+		if row.DossierID == nil || after(row.At) || !slices.Contains(firstPassKinds, row.Kind) {
 			continue
 		}
 		id := *row.DossierID

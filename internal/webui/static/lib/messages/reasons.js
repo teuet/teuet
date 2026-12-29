@@ -3,6 +3,10 @@
 
 export const messages = {
   "reason.no_pool": { en: "no credential pool available", zh: "没有可用的凭据资源池" },
+  "reason.no first confirmations in the window": { en: "no first confirmations in the window", zh: "此时段没有首次确认" },
+  "reason.no confirmed items with a recorded worker start": { en: "no confirmed items with a recorded worker start", zh: "已确认事项均无开工记录" },
+  "reason.fewer than 5 items with a recorded worker start": { en: "fewer than 5 items with a recorded worker start", zh: "有开工记录的事项不足 5 项" },
+  "reason.window has no fixed length": { en: "window has no fixed length", zh: "所选时段没有固定长度" },
   "reason.invalid_batch": { en: "the batch request was invalid", zh: "批次请求无效" },
   "reason.invalid_pool": { en: "the pool record is invalid", zh: "资源池记录无效" },
   "reason.invalid_circuit": { en: "the pool circuit state is invalid", zh: "资源池熔断状态无效" },

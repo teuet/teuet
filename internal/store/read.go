@@ -536,7 +536,14 @@ func timePredicate(query string, args []any, column string, w domain.TimeRange) 
 
 // auditQuery uses the audit kind, time and dossier indexes to find matching rows.
 func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
-	predicate, args := timePredicate(" WHERE TRUE", nil, "at", filter.Window)
+	bounds, args := timePredicate("TRUE", nil, "at", filter.Window)
+	predicate := " WHERE " + bounds
+	if len(filter.HistoryKinds) > 0 && len(args) > 0 {
+		predicate = " WHERE ((" + bounds + ") OR kind IN (" + placeholders(len(filter.HistoryKinds)) + "))"
+		for _, kind := range filter.HistoryKinds {
+			args = append(args, kind)
+		}
+	}
 	if len(filter.At) > 0 {
 		predicate += " AND at IN (SELECT CAST(value AS BIGINT) FROM json_each(?, '$'))"
 		args = append(args, jsonArray(filter.At))
@@ -585,7 +592,7 @@ func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 	hasRange := len(filter.At) > 0 || !filter.Window.From.IsZero() || !filter.Window.To.IsZero() || filter.AfterRev != nil || filter.ThroughRev != nil
 	if !postgres && filter.AfterPosition == 0 && len(args) > 0 && (len(filter.Kinds) != 1 || hasRange) {
 		table := "audit_events"
-		if filter.DossierID == nil && len(filter.DossierIDs) == 0 &&
+		if filter.DossierID == nil && len(filter.DossierIDs) == 0 && len(filter.HistoryKinds) == 0 &&
 			(len(filter.At) > 0 || !filter.Window.From.IsZero()) {
 			// Without statistics SQLite can choose audit_kind and walk every
 			// occurrence of a common event, despite a narrow time bound.

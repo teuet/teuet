@@ -17,6 +17,8 @@
    unavailable instead of a number (a td keeps its num/right-align styling either way). */
 .insights-body .reading-unavail { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px; border: 0; padding: 0; background: none; border-radius: 0; color: var(--muted); white-space: normal; }
 .insights-body .reading-unavail-tag { font-weight: 500; color: var(--muted); }
+.elapsed-table th { white-space: normal; }
+.elapsed-table :is(th, td):last-child { padding-right: 0; }
 /* A verdict tile's value can itself be an unavailable node; reset it off .kpi-value's large bold
    mono so it reads as one muted body-size line, not four lines of 28px tabular text. */
 .insights-body .kpi-value .reading-unavail { display: inline-flex; flex-wrap: wrap; font-family: var(--font-sans); font-size: 13px; font-weight: 400; letter-spacing: normal; line-height: 1.4; }

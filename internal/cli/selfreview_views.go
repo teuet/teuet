@@ -188,6 +188,10 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 	fmt.Fprintf(&b, "Efficiency (def v%d, %s to %s UTC)\n\n",
 		view.MetricDefVer, view.Window.From.UTC().Format("2006-01-02"), view.Window.To.UTC().Format("2006-01-02"))
 
+	if view.ItemElapsed != nil {
+		writeItemElapsed(&b, *view.ItemElapsed)
+	}
+
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "CATEGORY\tMETRIC\tVALUE / STATUS\tSAMPLES\tBASIS")
 	for _, group := range []struct {
@@ -308,6 +312,34 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 		fmt.Fprintf(&b, "\nRepositories: %s\n", strings.Join(parts, ", "))
 	}
 	return b.String()
+}
+
+func writeItemElapsed(b *strings.Builder, elapsed domain.ItemElapsed) {
+	fmt.Fprintln(b, "First worker start to first confirmation")
+	for _, period := range []struct {
+		name string
+		data *domain.ItemElapsedWindow
+	}{{"Selected window", &elapsed.Current}, {"Prior window", elapsed.Prior}} {
+		w := period.data
+		if w == nil {
+			fmt.Fprintf(b, "  %s: unavailable (%s)\n", period.name, elapsed.PriorUnavailable)
+			continue
+		}
+		fmt.Fprintf(b, "  %s: %d first confirmations\n", period.name, w.Confirmed)
+		if missing := w.Confirmed - w.Measured; missing > 0 {
+			fmt.Fprintf(b, "    %d without a recorded worker start\n", missing)
+		}
+		fmt.Fprintf(b, "    Median %s, P90 %s\n", formatReadingFloat(w.MedianSeconds, "%.1fs"), formatReadingFloat(w.P90Seconds, "%.1fs"))
+		if len(w.Parts) > 0 {
+			tw := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
+			fmt.Fprintln(tw, "    PART\tMEDIAN\tTOTAL")
+			for _, part := range w.Parts {
+				fmt.Fprintf(tw, "    %s\t%.1fs\t%.1fs\n", part.Name, part.MedianSeconds, part.TotalSeconds)
+			}
+			_ = tw.Flush()
+		}
+	}
+	fmt.Fprintln(b)
 }
 
 const learnedRoutingRecordingOnly = "recording only (switch on with `teuet autonomy set --learned-routing on`)"

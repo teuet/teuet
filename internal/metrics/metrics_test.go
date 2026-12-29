@@ -258,6 +258,7 @@ type reader struct {
 	observations []domain.Observation
 	effects      []domain.SideEffect
 	events       []domain.AuditRow
+	runReads     int
 	failure      string
 	err          error
 }
@@ -282,6 +283,7 @@ func (r *reader) Pools(context.Context, *domain.ID) ([]domain.PoolSnapshot, erro
 }
 
 func (r *reader) Runs(context.Context, *domain.ID) ([]domain.Run, error) {
+	r.runReads++
 	runs := slices.Clone(r.runs)
 	for i := range runs {
 		runs[i] = runs[i].Classified()
@@ -323,7 +325,7 @@ func (r *reader) Audit(_ context.Context, filter store.AuditFilter) ([]domain.Au
 	}
 	var rows []domain.AuditRow
 	for _, event := range r.events {
-		if !metrics.InWindow(event.At, filter.Window) {
+		if !metrics.InWindow(event.At, filter.Window) && !slices.Contains(filter.HistoryKinds, event.Kind) {
 			continue
 		}
 		if len(filter.Kinds) == 0 || slices.Contains(filter.Kinds, event.Kind) {

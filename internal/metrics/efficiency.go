@@ -15,6 +15,7 @@ import (
 )
 
 var m2EvidenceKinds = slices.Concat(findingEvidenceKinds, []domain.EventKind{
+	domain.EventRunLeased, domain.EventIntentRevised,
 	domain.EventBlindSampleSelected, domain.EventBlindSampleReviewed,
 	domain.EventL2Decision, domain.EventSteerApplied, domain.EventVerdictRecorded,
 	domain.EventRouterUpdated, domain.EventRouterRolledBack, domain.EventPolicyPromoted, domain.EventPolicyRolledBack,
@@ -22,21 +23,10 @@ var m2EvidenceKinds = slices.Concat(findingEvidenceKinds, []domain.EventKind{
 
 func (r *reporter) Efficiency(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {
 	var view domain.EfficiencyView
-	var prices Prices
-	_, err := r.measure(ctx, window, &view, true, &prices)
+	_, err := r.measure(ctx, window, &view)
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
-	prior, ok := priorWindowOf(view.Window)
-	if !ok {
-		fillPriorUnavailable(&view, view.AsOf, "window has no fixed length")
-		return view, nil
-	}
-	var priorView domain.EfficiencyView
-	if _, err := r.measure(ctx, prior, &priorView, false, &prices); err != nil {
-		return domain.EfficiencyView{}, err
-	}
-	applyPrior(&view, priorView)
 	return view, nil
 }
 
@@ -150,31 +140,18 @@ func loadDecisions(ctx context.Context, rd store.Reader, dossiers []domain.Dossi
 
 func projectEfficiency(ctx context.Context, rd store.Reader, report Report, dossiers []domain.Dossier, runs []domain.Run,
 	events []domain.AuditRow, evidence evidenceIndex, decisions decisions, corrections []Correction, confirmed cohort,
-	prices Prices, metaOverheadTotals *domain.MetaOverheadTotals,
+	prices Prices, metaOverheadTotals *domain.MetaOverheadTotals, details bool,
 ) (domain.EfficiencyView, error) {
 	findings, err := rd.AuditFindings(ctx, nil)
 	if err != nil {
 		return domain.EfficiencyView{}, fmt.Errorf("read audit findings: %w", err)
-	}
-	samples, err := rd.BlindSamples(ctx, "")
-	if err != nil {
-		return domain.EfficiencyView{}, fmt.Errorf("read blind samples: %w", err)
 	}
 	window, asOf := report.Window, report.AsOf
 	rules, err := activeGlobalRuleCount(ctx, rd, evidence, asOf)
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
-	passes, err := WorkerFirstPass(ctx, rd, runs, window.To)
-	if err != nil {
-		return domain.EfficiencyView{}, fmt.Errorf("compute worker first pass: %w", err)
-	}
-	probes, err := rd.AllProbeResults(ctx)
-	if err != nil {
-		return domain.EfficiencyView{}, fmt.Errorf("read probe results: %w", err)
-	}
 	overturns := aiOverturnRate(events, corrections, decisions.byDossier, findings, evidence, window, asOf)
-	health, auditEvidence := auditHealthMetrics(findings, samples, corrections, confirmed, evidence, window, asOf)
 	byName := map[Name]Measurement{ActiveGlobalRuleCount: rules, AIOverturnRate: overturns}
 	for _, m := range report.Measurements {
 		byName[m.Name] = m
@@ -186,26 +163,41 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 		}
 		return out
 	}
-	reopened := 0
-	for _, ev := range events {
-		if ev.Kind == domain.EventDossierReopened && InWindow(ev.At, window) {
-			reopened++
-		}
-	}
 	view := domain.EfficiencyView{
 		ContractVersion: report.ContractVersion, MetricDefVer: report.MetricDefVer, AsOf: asOf, Window: window,
-		HistorySince:     EarliestDossier(dossiers),
-		ConfirmedByBasis: report.ConfirmedByBasis, ReopenedCount: reopened, Repositories: report.Repositories,
-		Primary:            rows("primary", ActiveCorrections, ReportedDefectRate, CostPerConfirmed),
-		Diagnostic:         rows("diagnostic", AskResponseMedian, AskResponseP95, HumanInterventions, AIOverturnRate),
-		Weight:             rows("weight", MetaOverheadShare, LinkageRate, ActiveGlobalRuleCount, CoreObjectCount),
-		Predictability:     TierPredictability(dossiers, runs, window, asOf),
-		DossierCosts:       dossierCosts(dossiers, runs, prices, window, asOf),
-		ModelUse:           modelUse(dossiers, runs, passes, prices, window, asOf),
-		AuditHealth:        health,
-		MetaOverheadTotals: metaOverheadTotals,
-		CheckTimings:       checkTimings(probes, window),
+		Primary:    rows("primary", ActiveCorrections, ReportedDefectRate, CostPerConfirmed),
+		Diagnostic: rows("diagnostic", AskResponseMedian, AskResponseP95, HumanInterventions, AIOverturnRate),
+		Weight:     rows("weight", MetaOverheadShare, LinkageRate, ActiveGlobalRuleCount, CoreObjectCount),
 	}
+	if !details {
+		return view, nil
+	}
+	samples, err := rd.BlindSamples(ctx, "")
+	if err != nil {
+		return domain.EfficiencyView{}, fmt.Errorf("read blind samples: %w", err)
+	}
+	passes, err := workerFirstPass(ctx, rd, runs, nil, domain.TimeRange{}, window.To, events)
+	if err != nil {
+		return domain.EfficiencyView{}, fmt.Errorf("compute worker first pass: %w", err)
+	}
+	probes, err := rd.AllProbeResults(ctx)
+	if err != nil {
+		return domain.EfficiencyView{}, fmt.Errorf("read probe results: %w", err)
+	}
+	for _, ev := range events {
+		if ev.Kind == domain.EventDossierReopened && InWindow(ev.At, window) {
+			view.ReopenedCount++
+		}
+	}
+	view.HistorySince = EarliestDossier(dossiers)
+	view.ConfirmedByBasis, view.Repositories = report.ConfirmedByBasis, report.Repositories
+	view.Predictability = TierPredictability(dossiers, runs, window, asOf)
+	view.DossierCosts = dossierCosts(dossiers, runs, prices, window, asOf)
+	view.ModelUse = modelUse(dossiers, runs, passes, prices, window, asOf)
+	health, auditEvidence := auditHealthMetrics(findings, samples, corrections, confirmed, evidence, window, asOf)
+	view.AuditHealth = health
+	view.MetaOverheadTotals = metaOverheadTotals
+	view.CheckTimings = checkTimings(probes, window)
 	allEvidence := []domain.Evidence{auditEvidence}
 	for _, group := range [][]domain.MetricReading{view.Primary, view.Diagnostic, view.Weight} {
 		for _, row := range group {

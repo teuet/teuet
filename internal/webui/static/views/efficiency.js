@@ -392,6 +392,7 @@ export function build({ view, handles: handleMap, objectives }, ctx, firstPaint 
   // Verdict first — it sits right under the chrome; every provenance line moves to the footer (SPEC §4.3).
   page.appendChild(verdictSection(all, days, anyPrior));
   const fill = () => {
+    if (view.item_elapsed) page.appendChild(itemElapsedSection(view.item_elapsed));
     const byName = (name) => all.find((m) => m.name === name);
     const groups = THEMES.map((th) => th.metrics.map(byName).filter(Boolean));
     const placed = new Set(groups.flat());
@@ -443,6 +444,43 @@ export function build({ view, handles: handleMap, objectives }, ctx, firstPaint 
 
 const workTypeLabel = (wt) => (wt === 'all' ? t('efficiency.profiles.allTypes') : wt === 'other' ? t('efficiency.profiles.other') : wt);
 
+function itemElapsedSection(elapsed) {
+  const msg = (key, args) => t(`efficiency.elapsed.${key}`, args);
+  const header = (key) => el('th', { scope: 'col' }, msg(key));
+  const reading = (value) => renderReading(value, fmtDurationSec);
+  const summaryRow = (key, value) => el('tr', {},
+    el('th', { scope: 'row' }, msg(key)),
+    el('td', {}, value(elapsed.current)),
+    elapsed.prior ? el('td', {}, value(elapsed.prior)) : null);
+  const summary = el('table', { class: 'table elapsed-table', 'aria-label': msg('title') },
+    el('thead', {}, el('tr', {}, el('td'), header('current'), header('prior'))),
+    el('tbody', {},
+      el('tr', {},
+        el('th', { scope: 'row' }, msg('confirmed')),
+        el('td', {}, fmtNum(elapsed.current.confirmed, 0)),
+        elapsed.prior ? el('td', {}, fmtNum(elapsed.prior.confirmed, 0))
+          : el('td', { rowspan: 3 }, renderUnavailable(elapsed.prior_unavailable))),
+      summaryRow('median', (w) => reading(w.median_seconds)),
+      summaryRow('p90', (w) => reading(w.p90_seconds))));
+  const breakdown = (key, w) => {
+    const parts = arr(w.parts);
+    const missing = w.confirmed - w.measured;
+    if (!parts.length && !missing) return null;
+    return el('div', { class: 'stack-sm' },
+      el('h3', {}, msg(key)),
+      missing ? el('p', { class: 'small muted' }, msg('missing', { count: fmtNum(missing, 0) })) : null,
+      parts.length ? el('table', { class: 'table elapsed-table', 'aria-label': msg(key) },
+        el('thead', {}, el('tr', {}, header('part'), header('median'), header('total'))),
+        el('tbody', {}, ...parts.map((p) => el('tr', {},
+          el('th', { scope: 'row' }, msg(p.name)),
+          el('td', {}, fmtDurationSec(p.median_seconds)),
+          el('td', {}, fmtDurationSec(p.total_seconds)))))) : null);
+  };
+  return section('item-elapsed', msg('title'), null,
+    el('div', { class: 'stack-sm' }, summary, breakdown('current', elapsed.current),
+      elapsed.prior ? breakdown('prior', elapsed.prior) : null));
+}
+
 function tokenWasteSection(readings) {
   const msg = (key, args) => t(`efficiency.tokenWaste.${key}`, args);
   const number = (n) => fmtNum(n, 0);
@@ -488,12 +526,11 @@ function tokenReportSection(report, ctx, handles) {
   ].filter(([, value]) => value != null)
     .map(([key, value, format]) => msg(key, { value: format(value) })).join(' · ');
   const writeCount = (value) => value == null ? msg('noData') : fmtNum(value, 0);
-  const dur = (value) => value == null ? dash : fmtDurationSec(value);
   return section('token-report', msg('byStage'), null, el('div', {},
     el('p', { class: 'muted small' }, msg('scope')),
     el('p', {}, msg('recorded', { value: count(report.total_tokens) })),
-    table('byStage', ['stage', 'runs', ...columns, 'share', 'workingCol', 'waitingCol'], (report.stages || []).map((g) =>
-      [stage(g.name), fmtNum(g.runs, 0), ...parts(g), g.share == null ? dash : fmtPct(g.share), dur(g.working_seconds), dur(g.waiting_seconds)])),
+    table('byStage', ['stage', 'runs', ...columns, 'share'], (report.stages || []).map((g) =>
+      [stage(g.name), fmtNum(g.runs, 0), ...parts(g), g.share == null ? dash : fmtPct(g.share)])),
     el('h3', {}, msg('confirmed')),
     el('p', {}, msg('summary', { count: confirmed.count, mean: count(confirmed.mean),
       median: count(confirmed.median), top: count(confirmed.top_tenth_mean) })),

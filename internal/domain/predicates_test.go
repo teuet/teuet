@@ -174,8 +174,8 @@ func TestTerminalState(t *testing.T) {
 }
 
 func TestViewJSONKeys(t *testing.T) {
-	if ReadContractVersion != 7 {
-		t.Fatalf("ReadContractVersion = %d, want 7", ReadContractVersion)
+	if ReadContractVersion != 8 {
+		t.Fatalf("ReadContractVersion = %d, want 8", ReadContractVersion)
 	}
 	asOf := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	lost := asOf
@@ -311,8 +311,8 @@ func TestViewJSONKeys(t *testing.T) {
 		},
 		{
 			name: "EfficiencyView",
-			val:  EfficiencyView{ContractVersion: ReadContractVersion, MetricDefVer: 1, AsOf: asOf, Evidence: EmptyEvidence()},
-			keys: []string{"contract_version", "metric_def_ver", "as_of", "window", "primary", "diagnostic", "weight", "predictability", "audit_health", "dossier_costs", "evidence"},
+			val:  EfficiencyView{ContractVersion: ReadContractVersion, MetricDefVer: 1, AsOf: asOf, Evidence: EmptyEvidence(), ItemElapsed: &ItemElapsed{}},
+			keys: []string{"contract_version", "metric_def_ver", "as_of", "window", "primary", "diagnostic", "weight", "predictability", "audit_health", "dossier_costs", "evidence", "item_elapsed"},
 		},
 		{
 			name: "EvolutionView",
