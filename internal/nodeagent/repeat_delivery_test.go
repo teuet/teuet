@@ -27,7 +27,7 @@ func TestUnchangedWorkerDelivery(t *testing.T) {
 		reject, advance, failAgain bool
 	}{
 		{name: "same commit"},
-		{name: "check fails again", failAgain: true},
+		{name: "final check", failAgain: true},
 		{name: "message-only amend", amend: []string{"-m", "Same files and parent"}},
 		{name: "date-only amend", amend: []string{"--no-edit", "--date=2001-01-01T00:00:00Z"}},
 		{name: "replay after rejecting review", reject: true, advance: true},
@@ -148,26 +148,6 @@ func TestUnchangedWorkerDelivery(t *testing.T) {
 				moved = x.commit(base, change)
 				testGit(t, x.root, "merge", "--ff-only", moved)
 			}
-			patch := func(l2 kernel.PullLeaseResult) {
-				t.Helper()
-				current := x.dossier(d)
-				decision, err := x.l0.ApplyCoordinatorDecision(x.ctx, x.node.client.(*kernelForwardingClient).actor, kernel.ApplyCoordinatorDecisionRequest{
-					RunID: l2.Run.ID, LeaseEpoch: l2.Run.LeaseEpoch, Decision: domain.CoordinatorDecision{
-						DossierID: d.ID, BaseRev: current.Rev, Decision: domain.CoordPatch, Brief: "Address the issue",
-					},
-				})
-				x.ok(err)
-				x.equal("L2 applied correction", decision.Applied, true)
-				x.finish(l2.Run, kernel.RunReceipt{Outcome: domain.RunSucceeded})
-				x.ok(x.l0.Sweep(x.ctx))
-			}
-			if tc.advance && tc.failAgain {
-				x.steer(x.dossier(d), domain.SteerApproach, domain.SteerPayload{Approach: ptr("Address the failed check")})
-			} else {
-				x.pass(x.node, coord.CoalesceWindow)
-				patch(x.pull(domain.RunCoordinator))
-			}
-
 			const answer = "I checked the delivery and it should stand."
 			var tip string
 			worker, receipt := runWorker(func(req plugin.StartRequest) {
@@ -224,38 +204,25 @@ func TestUnchangedWorkerDelivery(t *testing.T) {
 			x.finish(worker.Run, receipt)
 			after := x.dossier(d)
 			x.equal("current delivery", after.Delivery.ArtifactSHA256, artifact)
-			if tc.reject {
-				x.equal("item after rejecting review", after.State, domain.DossierRunning)
-				x.idle(domain.RunVerifier)
-				second := x.pull(domain.RunWorker)
-				x.finish(second.Run, x.node.executeRun(x.ctx, *second.Run, second))
-				x.equal("second answer after rejection", x.dossier(d).State, domain.DossierRunning)
-				x.idle(domain.RunVerifier)
-				return
-			}
-			x.equal("item after unchanged check answer", after.State, domain.DossierDelivered)
+			x.equal("unchanged delivery stays blocked", after.State, domain.DossierRunning)
+			x.equal("one charged rework", domain.ReworkAttempts(after), 1)
 			attempt := after.Attempts[len(after.Attempts)-1]
 			if !slices.Contains(attempt.RunIDs, worker.Run.ID) || !strings.Contains(attempt.Approach, answer) || attempt.CountsAgainstBudget {
 				t.Fatalf("attempt did not record the unchanged answer: %+v", attempt)
 			}
 			x.idle(domain.RunWorker)
-			if tc.failAgain {
-				report(domain.VerificationFail, false)
-				x.idle(domain.RunWorker)
-				x.idle(domain.RunVerifier)
-				wake := checkStoppedWake(x, answer)
-				patch(wake)
-				second := x.pull(domain.RunWorker)
-				x.finish(second.Run, x.node.executeRun(x.ctx, *second.Run, second))
-				x.equal("item after a second unchanged answer", x.dossier(d).State, domain.DossierRunning)
-				x.idle(domain.RunVerifier)
-				x.idle(domain.RunWorker)
-				return
+			x.idle(domain.RunVerifier)
+			if tc.reject {
+				x.pass(x.node, coord.CoalesceWindow)
+				wake := x.pull(domain.RunCoordinator)
+				for _, want := range []string{answer, "The guide omits the command."} {
+					if !strings.Contains(wake.Brief, want) {
+						t.Fatalf("coordinator brief missing %q: %s", want, wake.Brief)
+					}
+				}
+			} else {
+				checkStoppedWake(x, answer)
 			}
-			passCheck()
-			report(domain.VerificationPass, false)
-			x.idle(domain.RunWorker)
-			x.pull(domain.RunReviewer)
 		})
 	}
 }

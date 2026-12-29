@@ -1005,7 +1005,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			}
 		}
 		if repeated {
-			ev := ruleEvent{domain.WakeWorkerStopped, run.ID, "The worker left the delivery unchanged again. Its last message: " + redact(req.ErrorMessage)}
+			ev := ruleEvent{domain.WakeWorkerStopped, run.ID, "The worker left the delivery unchanged. Its last message: " + redact(req.ErrorMessage)}
 			d, err := c.applyRule(d, ev, nil)
 			if err != nil {
 				return run, err
@@ -1106,8 +1106,8 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	return run, c.touch(d)
 }
 
-// unchangedAnswer admits one clean answer for a delivery and goal. The receipt names
-// the delivery it compared, so a later replacement cannot be submitted by mistake.
+// unchangedAnswer admits one clean answer for a delivery and goal. An answer to L0's
+// patch goes straight to L2. The receipt names the delivery the worker compared.
 func (c command) unchangedAnswer(d domain.Dossier, run domain.Run, req RunReceipt, design dispatch.DesignStatus) (restated, repeated bool, err error) {
 	if run.Kind != domain.KindItem || d.Operation() != "" || d.State != domain.DossierRunning || d.Delivery == nil ||
 		req.DeliverySHA256 != nil || req.UnchangedDelivery != d.Delivery.ArtifactSHA256 || d.WaitingOn == domain.WaitL3 ||
@@ -1122,8 +1122,14 @@ func (c command) unchangedAnswer(d domain.Dossier, run domain.Run, req RunReceip
 		return true, false, nil
 	}
 	acc, err := c.acceptance(d)
-	if err != nil || acc.review.ExplicitRejection || acc.human.Decision == domain.DecisionReject {
+	if err != nil || acc.human.Decision == domain.DecisionReject {
 		return false, false, err
+	}
+	if acc.directPatch && (acc.probeFailed || acc.review.ExplicitRejection) {
+		return false, true, nil
+	}
+	if acc.review.ExplicitRejection {
+		return false, false, nil
 	}
 	return !acc.restated, acc.restated, nil
 }

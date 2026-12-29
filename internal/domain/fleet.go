@@ -858,7 +858,7 @@ var WakeRules = map[WakeCause]WakeRule{
 	WakePostMergeFailure:  {"repeat the check", 1, "l2", "the repetition fails too"},
 	WakeUpstreamChanged:   {"record the change on each direct dependent", 0, "l2", "an upstream item changed"},
 	WakeClosedFindings:    {"collect the open findings of closed items by key result", 0, "l2", "ten are open or the oldest is a day old"},
-	WakeAcceptanceFailure: {"queue the rework L2 decides", 2, "l2", "a required check fails; the supervisor when the reworks are used up"},
+	WakeAcceptanceFailure: {"patch the first failed check or rejecting review", 2, "l2", "a later failure or the writer disputes the first; the supervisor when the reworks are used up"},
 	WakeReviewBlock:       {"queue the rework L2 decides", 2, "l2", "a review ends without approval; the supervisor when the reworks are used up"},
 	WakeInconclusive:      {"", 0, "l2", "the evidence does not decide"},
 	WakeCoordination:      {"", 0, "l2", "several items need one order"},
