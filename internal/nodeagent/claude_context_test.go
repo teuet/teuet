@@ -15,6 +15,10 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
+func paneContextProbe(spec HostL3Spec, observe ...func(sessionReading)) hostL3ContextProbe {
+	return hostedContextProbe(spec, func(ctx context.Context) []int { return paneProcesses(ctx, spec.Member) }, observe...)
+}
+
 func hostedContextFixture(t *testing.T, panePID int) string {
 	t.Helper()
 	skipOnWindows(t, "the hosted supervisor fixture uses a Unix shell")
@@ -83,7 +87,7 @@ func TestHostedContextReadsOwnSession(t *testing.T) {
 	}
 
 	spec := HostL3Spec{Member: "alice", Runtime: "claude", Dir: "/bob", ContextWindow: 1_000_000}
-	pct, _, reason := claudeContextProbe(spec)(t.Context())
+	pct, _, reason := paneContextProbe(spec)(t.Context())
 	if pct == nil || *pct != 60 || reason != "" {
 		t.Fatalf("reading = %v (%q), want 60%% from Alice's latest usage", pct, reason)
 	}
@@ -133,7 +137,7 @@ func hostedContextLauncherFixture(t *testing.T) (string, hostL3ContextProbe) {
 	registerClaudeSession(t, root, "", "alice", child.Process.Pid)
 	writeContextFixture(t, filepath.Join(root, "projects", "-srv-alice", "alice.jsonl"), []byte(`{"message":{"usage":{"input_tokens":250000}}}`), 0o600)
 
-	return root, claudeContextProbe(HostL3Spec{Member: "alice", Runtime: "launcher", ContextWindow: 1_000_000})
+	return root, paneContextProbe(HostL3Spec{Member: "alice", Runtime: "launcher", ContextWindow: 1_000_000})
 }
 
 func checkHostedLauncherContext(t *testing.T, probe hostL3ContextProbe) {
@@ -156,7 +160,7 @@ func TestHostedContextNeedsDeclaredWindow(t *testing.T) {
 	for _, policy := range []string{HostL3ContextCompact, HostL3ContextRotate} {
 		t.Run(policy, func(t *testing.T) {
 			sup := newTestHostL3SupervisorWithClock(t, &movingClock{at: baseTime}, nil, nil, policy)
-			sup.probe = claudeContextProbe(sup.spec)
+			sup.probe = paneContextProbe(sup.spec)
 			sup.wakeOverride = func(_ context.Context, message string) error {
 				t.Fatalf("unexpected context wake %q", message)
 				return nil
@@ -178,7 +182,7 @@ func TestHostedContextReportsUnavailableReason(t *testing.T) {
 	root := hostedContextFixture(t, pid)
 	usage := []byte(`{"message":{"usage":{"input_tokens":950000}}}`)
 	writeContextFixture(t, filepath.Join(root, "projects", "-srv-alice", "bob.jsonl"), usage, 0o600)
-	sup := newTestHostL3Supervisor(t, claudeContextProbe(HostL3Spec{Member: "alice", ContextWindow: 1_000_000}))
+	sup := newTestHostL3Supervisor(t, paneContextProbe(HostL3Spec{Member: "alice", ContextWindow: 1_000_000}))
 	check := func(want string) {
 		t.Helper()
 		_, _, rotated, err := sup.tick(t.Context())
@@ -202,7 +206,7 @@ func TestHostedUsageTracksUnavailableTranscriptBySession(t *testing.T) {
 	pid := os.Getpid()
 	root := hostedContextFixture(t, pid)
 	h := &hostL3Supervisor{}
-	probe := claudeContextProbe(HostL3Spec{Member: "alice"}, h.observeUsage)
+	probe := paneContextProbe(HostL3Spec{Member: "alice"}, h.observeUsage)
 	registerClaudeSession(t, root, "", "alice", pid)
 	probe(t.Context())
 	checkMissing := func(got domain.HostedTokenUsage, session string) {
@@ -227,7 +231,7 @@ func TestHostedHeartbeatNamesRuntimeSessionBeforeUsage(t *testing.T) {
 	pid := os.Getpid()
 	root := hostedContextFixture(t, pid)
 	h := newTestHostL3Supervisor(t, nil)
-	h.probe = claudeContextProbe(h.spec, h.observeUsage)
+	h.probe = paneContextProbe(h.spec, h.observeUsage)
 	const session = "runtime-session"
 	registerClaudeSession(t, root, h.spec.Dir, session, pid)
 	if _, _, _, err := h.tick(t.Context()); err != nil {
@@ -248,7 +252,7 @@ func TestHostedHeartbeatNamesRuntimeSessionBeforeUsage(t *testing.T) {
 func TestContextLeftFromRealSessionTranscript(t *testing.T) {
 	const window = 1_000_000
 	const used = 2 + 2952 + 29638 + 105
-	pct, reason := claudeContextLeftPct("testdata/claude_transcript_sanitized.jsonl", window)
+	pct, reason := readClaudeTranscript("testdata/claude_transcript_sanitized.jsonl").contextLeft(window)
 	tokens := float64(used)
 	want := 100 * (1 - tokens/window)
 	if pct == nil || *pct != want || reason != "" {
@@ -275,7 +279,7 @@ func TestCompactBoundaryReplacesStaleUsage(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "alice.jsonl")
 			writeContextFixture(t, path, []byte(stale+tc.entries), 0o600)
 			const window = 1_000_000
-			pct, reason := claudeContextLeftPct(path, window)
+			pct, reason := readClaudeTranscript(path).contextLeft(window)
 			if tc.reason != "" {
 				if pct != nil || reason != tc.reason {
 					t.Fatalf("reading = %v (%q), want unknown (%q)", pct, reason, tc.reason)
@@ -337,14 +341,14 @@ func TestRegistrationStatusMarksSessionIdle(t *testing.T) {
 			writeContextFixture(t, filepath.Join(root, "projects", "-srv-alice", "alice.jsonl"), []byte(`{"message":{"usage":{"input_tokens":250000}}}`), 0o600)
 
 			spec := HostL3Spec{Member: "alice", Runtime: "claude", ContextWindow: 1_000_000}
-			pct, idle, reason := claudeContextProbe(spec)(t.Context())
+			pct, idle, reason := paneContextProbe(spec)(t.Context())
 			if pct == nil || *pct != 75 || reason != "" {
 				t.Fatalf("reading = %v (%q), want 75%%", pct, reason)
 			}
 			if idle != tc.want {
 				t.Fatalf("idle = %t, want %t", idle, tc.want)
 			}
-			if status := claudeSessionStatus(t.Context(), "alice"); status != tc.status {
+			if status := readHostedSession(paneProcesses(t.Context(), "alice")).status; status != tc.status {
 				t.Fatalf("status = %q, want %q", status, tc.status)
 			}
 		})
@@ -360,7 +364,8 @@ func TestClaudeTokenUsageAcrossCompaction(t *testing.T) {
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	contextTokens, reason, _, usage, payback := readClaudeTranscript(path)
+	r := readClaudeTranscript(path)
+	contextTokens, reason, usage, payback := r.tokens, r.reason, r.usage, r.payback
 	if usage.Model != "example-first" || contextTokens != 5 || reason != "" || usage.Tokens == nil || *usage.Tokens != 19 ||
 		*usage.Input != 6 || *usage.CacheRead != 10 || *usage.Output != 3 {
 		t.Fatalf("context %d (%s), usage %+v", contextTokens, reason, usage)
@@ -374,7 +379,7 @@ func TestClaudeTokenUsageAcrossCompaction(t *testing.T) {
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, usage, _ = readClaudeTranscript(path)
+	usage = readClaudeTranscript(path).usage
 	if usage.Model != "example-second" || usage.Tokens == nil || *usage.Tokens != 28 || *usage.Input != 13 || *usage.CacheRead != 10 || *usage.Output != 5 {
 		t.Fatalf("usage after resume %+v", usage)
 	}
@@ -392,7 +397,7 @@ func TestClaudePaybackAccounting(t *testing.T) {
 	if err := os.WriteFile(path, []byte(before), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, pb := readClaudeTranscript(path)
+	pb := readClaudeTranscript(path).payback
 	if !pb.known || pb.base != 20000 || pb.rewritten != 20000 || pb.excessRead != 250000 || pb.calls != 3 {
 		t.Fatalf("before compaction payback = %+v, want base=20000 rewritten=20000 excessRead=250000 calls=3", pb)
 	}
@@ -405,7 +410,7 @@ func TestClaudePaybackAccounting(t *testing.T) {
 	if err := os.WriteFile(path, []byte(after), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, pb = readClaudeTranscript(path)
+	pb = readClaudeTranscript(path).payback
 	if !pb.known || pb.base != 15000 || pb.rewritten != 18000 || pb.excessRead != 50000 || pb.calls != 5 {
 		t.Fatalf("after compaction payback = %+v, want base=15000 rewritten=18000 excessRead=50000 calls=5", pb)
 	}
@@ -421,7 +426,7 @@ func TestClaudePaybackAccounting(t *testing.T) {
 	if err := os.WriteFile(path, []byte(withTimes), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, pb = readClaudeTranscript(path)
+	pb = readClaudeTranscript(path).payback
 	if !pb.lastWorkAt.Equal(t1) {
 		t.Fatalf("lastWorkAt after end_turn = %v, want %v (t2=%v)", pb.lastWorkAt, t1, t2)
 	}
@@ -431,7 +436,7 @@ func TestClaudePaybackAccounting(t *testing.T) {
 	if err := os.WriteFile(path, []byte(withExtraWork), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, pb = readClaudeTranscript(path)
+	pb = readClaudeTranscript(path).payback
 	if !pb.lastWorkAt.Equal(t3) {
 		t.Fatalf("lastWorkAt after extra tool_use = %v, want %v", pb.lastWorkAt, t3)
 	}
@@ -443,7 +448,7 @@ func TestClaudePaybackAccounting(t *testing.T) {
 	if err := os.WriteFile(path, []byte(oneHour), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, pb = readClaudeTranscript(path)
+	pb = readClaudeTranscript(path).payback
 	if !pb.known || pb.base != 20000 || pb.rewritten != 0 || pb.rewritten1h != 20000 || pb.excessRead != 250000 {
 		t.Fatalf("1h payback = %+v, want base=20000 rewritten=0 rewritten1h=20000 excessRead=250000", pb)
 	}
@@ -454,7 +459,7 @@ func TestClaudePaybackAccounting(t *testing.T) {
 	if err := os.WriteFile(path, []byte(mixedAfterCompact), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, pb = readClaudeTranscript(path)
+	pb = readClaudeTranscript(path).payback
 	if !pb.known || pb.base != 15000 || pb.rewritten != 5000 || pb.rewritten1h != 15000 || pb.excessRead != 0 {
 		t.Fatalf("mixed post-compact payback = %+v, want base=15000 rewritten=5000 rewritten1h=15000 excessRead=0", pb)
 	}
@@ -467,7 +472,7 @@ func TestHostedJournalExpiresAfterNewTurn(t *testing.T) {
 		if err := os.WriteFile(path, []byte(rows), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		_, _, _, _, payback := readClaudeTranscript(path)
+		payback := readClaudeTranscript(path).payback
 		journal := domain.L3Journal{Version: 1, Ready: true}
 		if err := journal.CreatedAt.UnmarshalText([]byte("2026-04-01T10:00:02Z")); err != nil {
 			t.Fatal(err)

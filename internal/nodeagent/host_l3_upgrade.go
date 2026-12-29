@@ -22,7 +22,7 @@ func (h *hostL3Supervisor) idleForUpgrade(ctx context.Context) bool {
 	if h.sessionStatus != nil {
 		status = h.sessionStatus(ctx)
 	}
-	if status == claudeIdle {
+	if status == sessionIdle {
 		return true
 	}
 	return status == "" && !h.startedAt.IsZero() && h.now().Sub(h.startedAt) >= l3UnknownIdleDelay

@@ -328,11 +328,11 @@ func New(
 		a.hostL3.probe = a.hostL3.contextProbe()
 		a.hostL3.waitNews = l3.wait
 		a.hostL3.statusLines = l3.statusLines
-		a.hostL3.sessionStatus = func(ctx context.Context) string { return claudeSessionStatus(ctx, cfg.HostL3.Member) }
-		a.hostL3.loadCacheRatio = func(ctx context.Context) (*float64, *float64) {
-			// The ratio comes from the vendor whose session claudeContextProbe reads,
-			// whatever host_l3.runtime is named (SPEC §7.8).
-			return runtimeCacheWriteReadRatio(ctx, host, "claude")
+		a.hostL3.sessionStatus = func(ctx context.Context) string {
+			return readHostedSession(paneProcesses(ctx, cfg.HostL3.Member)).status
+		}
+		a.hostL3.loadCacheRatio = func(ctx context.Context, vendor string) (*float64, *float64) {
+			return runtimeCacheWriteReadRatio(ctx, host, vendor)
 		}
 		a.hostL3.proof = rand.Text() + rand.Text()
 	}

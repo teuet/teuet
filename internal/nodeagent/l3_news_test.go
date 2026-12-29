@@ -32,7 +32,7 @@ type newsHost struct {
 }
 
 func newNewsHost(t *testing.T) *newsHost {
-	h := &newsHost{t: t, clock: &movingClock{at: baseTime}, status: claudeIdle}
+	h := &newsHost{t: t, clock: &movingClock{at: baseTime}, status: sessionIdle}
 	h.start(t.TempDir())
 	return h
 }
@@ -42,7 +42,7 @@ func (h *newsHost) start(stateDir string) {
 	h.t.Helper()
 	pct := 80.0
 	sup := newTestHostL3SupervisorWithClock(h.t, h.clock,
-		func(context.Context) (*float64, bool, string) { return &pct, h.status == claudeIdle, "" },
+		func(context.Context) (*float64, bool, string) { return &pct, h.status == sessionIdle, "" },
 		func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{Content: h.journal}, nil }, "")
 	sup.cfg.StateDir = stateDir
 	sup.cfg.FormatL3News = func(res domain.WaitInboxResult) string {
@@ -160,7 +160,7 @@ func TestBusyHostedSessionGetsAllNewsTogether(t *testing.T) {
 	h.say("say-2", "Third")
 	h.ticks(time.Hour)
 	h.woken()
-	h.status = claudeIdle
+	h.status = sessionIdle
 	h.ticks(2 * time.Minute)
 	h.woken([]string{"First", "Second landed", "Third"})
 }
@@ -171,7 +171,7 @@ func TestHostedWakeKeepsWordsPastItsLimit(t *testing.T) {
 	h.say("say-1", "First part. "+strings.Repeat("界", l3NewsMaxBytes)+" Last part.")
 	h.say("say-2", "Second word.")
 	h.ticks(3 * time.Minute)
-	h.status = claudeIdle
+	h.status = sessionIdle
 	h.ticks(30 * time.Second)
 	if len(h.wakes) != 1 || !strings.Contains(h.wakes[0], "First part.") || !strings.Contains(h.wakes[0], "more lines") {
 		t.Fatal("the first wake did not reach the message limit")
@@ -232,7 +232,7 @@ func TestCollectedNewsStatesEachThingOnce(t *testing.T) {
 		domain.WaitInboxResult{Count: 2, Open: []domain.StatusLine{a, later},
 			Notices: []domain.WaitNotice{word}, Summary: []string{"Two landed", "Three landed"}})
 	h.ticks(5 * time.Minute)
-	h.status = claudeIdle
+	h.status = sessionIdle
 	h.ticks(time.Minute)
 	h.lacks("failed 3 times", "Item c")
 	h.woken([]string{"word say-1: Hold", "Item a: alert slow", "Item b: alert failed 4 times",
@@ -268,7 +268,7 @@ func TestSettledNewsIsNotSent(t *testing.T) {
 
 			h.open = slices.DeleteFunc(h.open, func(w domain.WaitNotice) bool { return !slices.Contains(tc.words, w.Handle) })
 			h.statusLines = func(context.Context) ([]domain.StatusLine, error) { return tc.lines, tc.err }
-			h.askErr, h.status = tc.err, claudeIdle
+			h.askErr, h.status = tc.err, sessionIdle
 			if err := h.tick(); !errors.Is(err, tc.err) {
 				t.Fatalf("tick: %v", err)
 			}
@@ -309,7 +309,7 @@ func TestAnsweredQuestionLeavesTheOtherEventOfItsItem(t *testing.T) {
 			h.ticks(5 * time.Minute)
 			h.start(h.cfg.StateDir) // what happened outlives the host
 			h.statusLines = func(context.Context) ([]domain.StatusLine, error) { return tc.lines, nil }
-			h.status = claudeIdle
+			h.status = sessionIdle
 			h.ticks(time.Minute)
 			h.lacks(question.Question)
 			h.woken(tc.want...)
@@ -348,7 +348,7 @@ func TestSettledFindingLeavesTheOthersOfItsGroup(t *testing.T) {
 			h.events = append([]domain.WaitInboxResult{{Count: 1, Findings: findings, Status: three, Open: three}}, tc.later...)
 			h.ticks(5 * time.Minute)
 			h.statusLines = func(context.Context) ([]domain.StatusLine, error) { return tc.lines, nil }
-			h.status = claudeIdle
+			h.status = sessionIdle
 			h.ticks(time.Minute)
 			h.lacks("3 findings")
 			h.woken(tc.want...)
@@ -502,7 +502,7 @@ func TestRestartedHostKeepsTheNews(t *testing.T) {
 	h.start(h.cfg.StateDir)
 	h.ticks(time.Minute)
 	h.woken()
-	h.status = claudeIdle
+	h.status = sessionIdle
 	h.ticks(time.Minute)
 	h.woken([]string{"Before the restart", "closed: Last item — confirmed"})
 	h.start(h.cfg.StateDir)
@@ -541,7 +541,7 @@ func TestOpenWordIsSaidOnceMore(t *testing.T) {
 			h.ticks(9 * time.Minute)
 			h.status = "busy" // a turn starts the ten minutes again
 			h.ticks(time.Minute)
-			h.status = claudeIdle
+			h.status = sessionIdle
 			h.ticks(9 * time.Minute)
 			h.woken()
 			h.ticks(2 * time.Minute)
@@ -605,7 +605,7 @@ func TestHostedBlockingQuestionsComeAgainWhenIdle(t *testing.T) {
 	h.woken()
 	b.Ask.SupervisorSince, b.Ask.OwnerReason = nil, "Waiting for the owner."
 	add(b, owner, info) // one answered, the other passed to the owner while still open
-	h.status = claudeIdle
+	h.status = sessionIdle
 	h.ticks(time.Hour + 30*time.Second)
 	h.woken()
 }

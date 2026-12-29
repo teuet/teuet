@@ -52,7 +52,7 @@ func TestHostedAutoUpgradeWaitsAndRollsBack(t *testing.T) {
 	if a.checkUpgrade(ctx) || doctors != 0 {
 		t.Fatalf("busy host tried to upgrade, doctor checks = %d", doctors)
 	}
-	status = claudeIdle
+	status = sessionIdle
 	h.quietUntil = baseTime.Add(time.Minute)
 	if a.checkUpgrade(ctx) || doctors != 0 {
 		t.Fatalf("host tried to upgrade during compaction, doctor checks = %d", doctors)
@@ -68,7 +68,7 @@ func TestHostedAutoUpgradeWaitsAndRollsBack(t *testing.T) {
 		t.Fatal("host became busy during doctor and did not defer cleanly")
 	}
 	becomesBusy = false
-	status = claudeIdle
+	status = sessionIdle
 	if a.checkUpgrade(ctx) || doctors != 2 || starts != 1 || releases != 0 || h.handingOff {
 		t.Fatalf("failed startup changed host state: doctor=%d, starts=%d, releases=%d, transferring=%t",
 			doctors, starts, releases, h.handingOff)
@@ -171,7 +171,7 @@ func TestHostedAutoUpgradeAdoptsWindowAndPendingNews(t *testing.T) {
 				h := a.hostL3
 				h.brief = func(context.Context) (string, error) { return `{"cursor":` + cursor + `}`, nil }
 				h.journal, h.probe, h.waitNews = nil, nil, nil
-				h.sessionStatus = func(context.Context) string { return claudeIdle }
+				h.sessionStatus = func(context.Context) string { return sessionIdle }
 				return a
 			}
 			old := newHost(cfg, "7")

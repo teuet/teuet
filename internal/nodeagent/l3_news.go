@@ -385,7 +385,7 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 	if h.sessionStatus != nil {
 		session = h.sessionStatus(ctx)
 	}
-	idle := session == claudeIdle
+	idle := session == sessionIdle
 	if !idle {
 		h.idleSince = time.Time{}
 	} else if h.idleSince.IsZero() {
@@ -499,7 +499,7 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 	readErr := errors.Join(settleErr, repeatErr)
 	kept := 0
 	if hasNews {
-		if session == claudeIdle && h.sessionStatus(ctx) != claudeIdle {
+		if session == sessionIdle && h.sessionStatus(ctx) != sessionIdle {
 			h.idleSince = time.Time{}
 			return readErr
 		}

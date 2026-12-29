@@ -9,6 +9,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Revising an item updates its open external change on the next approved delivery. If the publisher opens a duplicate, the supervisor gets both references.
 - Efficiency compares elapsed time from first worker start to first confirmation across adjacent windows. The item time breakdown replaces aggregate stage working and waiting times in read contract 8.
 - Status and Fleet show all reported quota windows with their reset times and mark the window that governs routing.
+- Hosted Codex supervisors wake on idle, report context and cache payback from their rollout, and receive compaction and recovery messages.
+
 - Supervisor hold questions lead with the cause and name the item by handle and display title. Operation permission questions also use the handle and title.
 - Merge conflicts return to the writer without using rework budget. On the fifth conflict in a goal revision, the supervisor gets a question with the count and files.
 - The first failed check or rejecting review of a goal revision goes straight to the writer with its evidence. The coordinator handles later failures and answers that dispute the first.

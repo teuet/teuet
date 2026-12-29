@@ -45,14 +45,14 @@ func newTestHostL3Supervisor(t *testing.T, probe hostL3ContextProbe) *hostL3Supe
 //
 // (g) usage or ratio missing -> no compaction and reason reported, except (f).
 func TestHostedL3ContextCompactionGates(t *testing.T) {
-	paying := claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
-	notPaying := claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 100_000, calls: 2}
+	paying := sessionPayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
+	notPaying := sessionPayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 100_000, calls: 2}
 	ratio := 12.5
 
 	t.Run("a_pays_without_ready_no_compaction_and_hint_on_news", func(t *testing.T) {
 		h := newNewsHost(t)
 		pct := 60.0
-		h.probe = func(context.Context) (*float64, bool, string) { return &pct, h.status == claudeIdle, "" }
+		h.probe = func(context.Context) (*float64, bool, string) { return &pct, h.status == sessionIdle, "" }
 		h.cacheRatio = &ratio
 		h.payback = paying
 		h.journal = ""
@@ -95,7 +95,7 @@ func TestHostedL3ContextCompactionGates(t *testing.T) {
 		journal = domain.L3Journal{Version: 1, Ready: true}
 		h.ticks(30 * time.Second)
 		h.payback.calls++
-		h.status = claudeIdle
+		h.status = sessionIdle
 		h.ticks(30 * time.Second)
 		h.woken()
 
@@ -205,7 +205,7 @@ func TestHostedL3ContextCompactionGates(t *testing.T) {
 		wakes = nil
 		idle = true
 		journal = domain.L3Journal{Version: 3, Ready: true, CreatedAt: baseTime.Add(time.Minute)}
-		sup.payback = claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 4, lastWorkAt: baseTime.Add(2 * time.Minute)}
+		sup.payback = sessionPayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 4, lastWorkAt: baseTime.Add(2 * time.Minute)}
 		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
 			t.Fatalf("first idle tick after unobserved same-turn work with stale v3: wakes=%q err=%v, want none", wakes, err)
 		}
@@ -280,7 +280,7 @@ func TestHostedL3ContextCompactionGates(t *testing.T) {
 		h := newNewsHost(t)
 		pct := 60.0
 		journal := domain.L3Journal{Version: 1, Ready: true}
-		h.probe = func(context.Context) (*float64, bool, string) { return &pct, h.status == claudeIdle, "" }
+		h.probe = func(context.Context) (*float64, bool, string) { return &pct, h.status == sessionIdle, "" }
 		h.hostL3Supervisor.journal = func(context.Context) (domain.L3Journal, error) { return journal, nil }
 		h.cacheRatio = &ratio
 		h.payback = paying
@@ -306,7 +306,7 @@ func TestHostedL3ContextCompactionGates(t *testing.T) {
 
 		// Compaction finishes: recovery wake is sent; news stays queued until the next idle tick.
 		h.clock.at = h.clock.at.Add(15 * time.Second)
-		h.observeUsage("", "b1", domain.HostedTokenUsage{Session: "s1"}, claudePayback{known: true, base: 15_000, rewritten: 15_000, calls: 4})
+		h.observeUsage(sessionReading{boundary: "b1", usage: domain.HostedTokenUsage{Session: "s1"}, payback: sessionPayback{known: true, base: 15_000, rewritten: 15_000, calls: 4}})
 		h.tick()
 		if len(h.wakes) != 1 || !strings.Contains(h.wakes[0], "Reread the project guidance") {
 			t.Fatalf("recovery wake = %q, want compact recovery message", h.wakes)
@@ -315,7 +315,7 @@ func TestHostedL3ContextCompactionGates(t *testing.T) {
 
 		// Next idle tick: both messages delivered once and in order.
 		h.clock.at = h.clock.at.Add(5 * time.Second)
-		h.status = claudeIdle
+		h.status = sessionIdle
 		h.tick()
 		if len(h.wakes) != 1 {
 			t.Fatalf("queued news wakes = %q, want 1 combined wake", h.wakes)
@@ -388,11 +388,11 @@ func TestHostedL3ContextCompactionGates(t *testing.T) {
 		for _, tc := range []struct {
 			name       string
 			ratio      *float64
-			payback    claudePayback
+			payback    sessionPayback
 			wantReason string
 		}{
 			{name: "missing ratio", ratio: nil, payback: paying, wantReason: "cache_ratio_unavailable"},
-			{name: "missing usage", ratio: &ratio, payback: claudePayback{}, wantReason: "cache_usage_unavailable"},
+			{name: "missing usage", ratio: &ratio, payback: sessionPayback{}, wantReason: "cache_usage_unavailable"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				clock := &movingClock{at: baseTime}
@@ -460,7 +460,8 @@ func TestHostedL3CustomRuntimeNameAndOneHourCacheRatio(t *testing.T) {
 			t.Fatalf("launch tick: %v", err)
 		}
 		sup.journal = func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{Version: 1, Ready: true}, nil }
-		sup.payback = claudePayback{known: true, base: 20_000, rewritten1h: 20_000, excessRead: 400_000, calls: 3}
+		sup.payback = sessionPayback{known: true, base: 20_000, rewritten1h: 20_000, excessRead: 400_000, calls: 3}
+		sup.usageFile.vendor = "claude"
 
 		// Tick 1: adapter lookup fails (host has no registered adapter yet); no compaction and reason reported.
 		if _, _, _, err := sup.tick(t.Context()); err != nil || len(wakes) != 0 {
@@ -520,7 +521,7 @@ func TestHostedL3CustomRuntimeNameAndOneHourCacheRatio(t *testing.T) {
 			if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, _, _, _, sup.payback = readClaudeTranscript(path)
+			sup.payback = readClaudeTranscript(path).payback
 		}
 
 		// 20,000 tokens written with 1-hour TTL; 250,000 excess read (12.5x) must NOT compact.
@@ -627,7 +628,7 @@ func TestHostedSoftActionRechecksIdleAfterJournalRead(t *testing.T) {
 					return journal, nil
 				}, policy)
 			sup.cacheRatio = new(12.5)
-			sup.payback = claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
+			sup.payback = sessionPayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
 			var messages []string
 			sup.wakeOverride = func(_ context.Context, message string) error {
 				messages = append(messages, message)
@@ -683,7 +684,7 @@ func TestHostedCompactWaitsForFreshJournal(t *testing.T) {
 		func(context.Context) (*float64, bool, string) { return &pct, idle, "" },
 		l3CLI{program: fakeTeuet(t, `[ "$*" = "l3 journal show --json --owner alice" ] && printf '%s' "$TEUET_TEST_JOURNAL"`), member: "alice"}.journal, "")
 	sup.cacheRatio = new(12.5)
-	sup.payback = claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
+	sup.payback = sessionPayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
 	dir := t.TempDir()
 	log := filepath.Join(dir, "tmux.log")
 	pane := filepath.Join(dir, "pane")
@@ -851,7 +852,7 @@ func TestHostedL3ContextPolicyModes(t *testing.T) {
 				func(context.Context) (*float64, bool, string) { return &pct, true, "" },
 				func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{Version: 1, Ready: true}, nil }, tc.policy)
 			sup.cacheRatio = new(12.5)
-			sup.payback = claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
+			sup.payback = sessionPayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
 			wakes := 0
 			sup.wakeOverride = func(context.Context, string) error { wakes++; return nil }
 			live := true
@@ -1134,7 +1135,7 @@ func TestHostedLeaseLossRetriesFinalUsage(t *testing.T) {
 	epoch := h.leaseEpoch
 	path := filepath.Join(t.TempDir(), "alice.jsonl")
 	writeContextFixture(t, path, []byte(`{"message":{"usage":{"input_tokens":9}}}`), 0o600)
-	h.observeUsage(path, "", domain.HostedTokenUsage{Session: "alice"}, claudePayback{})
+	h.observeUsage(sessionReading{file: sessionFile{path, "claude", readClaudeTranscript}, usage: domain.HostedTokenUsage{Session: "alice"}})
 	client.hostL3Err = kernel.ErrStaleEpoch
 	client.heartbeatErr = context.DeadlineExceeded
 	failed := beat(context.DeadlineExceeded)
@@ -1258,7 +1259,7 @@ func TestHostedRestartUsesResumeArgs(t *testing.T) {
 	h.probe = func(context.Context) (*float64, bool, string) { return &pct, true, "" }
 	h.journal = func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{Version: 1, Ready: true}, nil }
 	h.cacheRatio = new(12.5)
-	h.payback = claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
+	h.payback = sessionPayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
 	check(false)
 }
 
@@ -1307,7 +1308,7 @@ func TestHostRestartResumesSession(t *testing.T) {
 	h.probe = func(context.Context) (*float64, bool, string) { return &pct, true, "" }
 	h.journal = func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{Version: 1, Ready: true}, nil }
 	h.cacheRatio = new(12.5)
-	h.payback = claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
+	h.payback = sessionPayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
 	launch(0, false)
 
 	host()
@@ -1895,9 +1896,9 @@ func TestCompactWithoutNewTurnRemindsOnce(t *testing.T) {
 	journal := domain.L3Journal{Version: 2, Ready: true}
 	var sup *hostL3Supervisor
 	sup = newTestHostL3SupervisorWithClock(t, clock, func(context.Context) (*float64, bool, string) {
-		tokens, reason, boundary, _, _ := readClaudeTranscript(path)
-		sup.boundary = boundary
-		pct, reason := contextLeftPct(tokens, reason, 900_000)
+		r := readClaudeTranscript(path)
+		sup.boundary = r.boundary
+		pct, reason := r.contextLeft(900_000)
 		return pct, idle, reason
 	}, func(context.Context) (domain.L3Journal, error) { return journal, nil }, HostL3ContextCompact)
 	sup.hardAsked = true
@@ -1955,7 +1956,7 @@ func TestEveryCompactionIsFollowedByTheWakeOnce(t *testing.T) {
 					sup.cfg.StateDir = stateDir
 				}
 				sup.spec.ContextWindow = window
-				sup.probe = claudeContextProbe(sup.spec, sup.observeUsage)
+				sup.probe = paneContextProbe(sup.spec, sup.observeUsage)
 				sup.brief = func(context.Context) (string, error) { return `{"words":["unread at the compaction"]}`, nil }
 				sup.wakeOverride = func(_ context.Context, message string) error {
 					messages = append(messages, message)
@@ -2038,7 +2039,7 @@ func TestHostedCompactRecoveryRefreshesBriefFileAndRetriesOnError(t *testing.T) 
 		func(context.Context) (domain.L3Journal, error) { return journal, nil },
 		HostL3ContextCompact)
 	sup.cacheRatio = new(12.5)
-	sup.payback = claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
+	sup.payback = sessionPayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
 	briefText := `{"known":{"version":1,"entries":[{"id":"k1","text":"Old freeze rule"}]}}`
 	var briefErr error
 	sup.brief = func(context.Context) (string, error) {
