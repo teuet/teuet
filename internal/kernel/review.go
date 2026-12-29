@@ -122,7 +122,7 @@ func (c command) escalateDesignGoalWrong(d domain.Dossier, reason string) error 
 	if _, err := c.setWaiting(d, domain.WaitL3, "design_goal_wrong"); err != nil {
 		return err
 	}
-	question := fmt.Sprintf("Design review found the goal wrong or contradictory for %q.", d.Intent.Goal)
+	question := fmt.Sprintf("Design review found the goal wrong or contradictory for %s.", questionItem(d))
 	if msg := strings.TrimSpace(reason); msg != "" {
 		question = fmt.Sprintf("%s Finding: %s", question, msg)
 	}

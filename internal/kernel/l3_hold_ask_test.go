@@ -48,8 +48,26 @@ func (f l3HoldFixture) createDossier(t *testing.T) domain.Dossier {
 	t.Helper()
 	o := unwrap(f.svc.CreateObjective(f.ctx, owner, "Ship the fixture", 1))(t)
 	kr := unwrap(f.svc.CreateKeyResult(f.ctx, owner, o.ID, "Meet acceptance"))(t)
-	draft := domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Ship the change"}}
+	draft := domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Title: "Ship the change", Goal: questionTestGoal}}
 	return unwrap(f.svc.CreateDossier(f.ctx, owner, draft))(t)
+}
+
+const goalOnlyMarker = "Keep the original output order."
+const questionTestGoal = "Deliver the revised output.\n" + goalOnlyMarker + "\nVerify the result."
+
+func checkItemQuestion(t *testing.T, d domain.Dossier, question, prefix string) {
+	t.Helper()
+	if !strings.HasPrefix(question, prefix) {
+		t.Errorf("question does not start with %q: %q", prefix, question)
+	}
+	for _, part := range []string{d.Handle.Handle, d.DisplayTitle()} {
+		if part == "" || !strings.Contains(question, part) {
+			t.Errorf("question does not identify the item with %q: %q", part, question)
+		}
+	}
+	if strings.Contains(question, goalOnlyMarker) {
+		t.Errorf("question quotes the goal: %q", question)
+	}
 }
 
 // openAskFor finds the single open Ask naming dossier id among owner's open asks.
@@ -121,20 +139,21 @@ func TestHoldAskRetry(t *testing.T) {
 	for _, tc := range []struct {
 		prefix  domain.AskTopic
 		options string
+		cause   string
 		hold    func(t *testing.T, f l3HoldFixture, d domain.Dossier)
 	}{
-		{domain.AboutReworkCap, retryOrCancel, func(t *testing.T, f l3HoldFixture, d domain.Dossier) {
+		{domain.AboutReworkCap, retryOrCancel, "Rework budget exhausted", func(t *testing.T, f l3HoldFixture, d domain.Dossier) {
 			f.write(t, func(c command) error {
 				c.actor = f.nodeActor
 				return c.escalateReworkCap(d, "worker run exited cleanly but produced no new commit")
 			})
 		}},
-		{domain.AboutWakeBudget, retry, func(t *testing.T, f l3HoldFixture, d domain.Dossier) {
+		{domain.AboutWakeBudget, retry, "L2 wake budget exhausted", func(t *testing.T, f l3HoldFixture, d domain.Dossier) {
 			f.write(t, func(c command) error {
 				return c.noteWakeTrigger(d, domain.WakeAcceptanceFailure, "acceptance check failed")
 			})
 		}},
-		{domain.AboutEscalation, retry, func(t *testing.T, f l3HoldFixture, d domain.Dossier) {
+		{domain.AboutEscalation, retry, "L2 escalated the item to L3", func(t *testing.T, f l3HoldFixture, d domain.Dossier) {
 			f.write(t, func(c command) error {
 				d, err := c.setWaiting(d, domain.WaitL3, "l2_escalate_intent")
 				if err != nil {
@@ -152,6 +171,7 @@ func TestHoldAskRetry(t *testing.T) {
 			d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
 			equal(t, "waiting on before retry", d.WaitingOn, domain.WaitL3)
 			ask := openAskFor(t, f.svc, f.ctx, d.ID)
+			checkItemQuestion(t, d, ask.Question, tc.cause)
 			equal(t, "root cause", ask.RootCauseKey, tc.prefix.Key(string(d.ID)))
 			equal(t, "addressee", ask.Addressee, owner.ID)
 			equal(t, "options", strings.Join(ask.Options, ","), tc.options)

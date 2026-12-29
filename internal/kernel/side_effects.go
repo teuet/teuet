@@ -344,7 +344,7 @@ func mergeQuestion(target, held string) string {
 }
 
 func operationQuestion(d domain.Dossier, place string) string {
-	return fmt.Sprintf("Allow item %s (%q) to operate on %s once?", d.Handle.Handle, briefText(d.Intent.Goal), place)
+	return fmt.Sprintf("Allow a one-time operation on %s by %s?", place, questionItem(d))
 }
 
 func (c command) openAuthorizationAsk(d domain.Dossier, opID domain.Hash, question string) error {

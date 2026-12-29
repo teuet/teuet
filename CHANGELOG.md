@@ -6,6 +6,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Supervisor hold questions lead with the cause and name the item by handle and display title. Operation permission questions also use the handle and title.
 - Merge conflicts return to the writer without using rework budget. On the fifth conflict in a goal revision, the supervisor gets a question with the count and files.
 - Queued runs waiting for capacity behind live work on an online machine no longer count toward dispatch stall alerts.
 - Auditors and the people or agents deciding audit findings use one rule that requires a concrete problem in the delivered result.

@@ -249,6 +249,18 @@ func TestL0RefusesL2(t *testing.T) {
 }
 
 // A coordinator run has no way to a goal, an item, or the switch of L2.
+func TestL2EscalationQuestion(t *testing.T) {
+	f := newL2Fixture(t)
+	const analysis = "The two acceptance checks conflict."
+	_, result := f.decide(domain.CoordinatorDecision{Decision: domain.CoordEscalateIntent, Brief: analysis})
+	equal(t, "escalated to L3", result.EscalatedToL3, true)
+	ask := openAskFor(t, f.svc, f.ctx, f.d.ID)
+	checkItemQuestion(t, f.item(), ask.Question, "L2 escalated the item to L3")
+	if !strings.Contains(ask.Question, analysis) {
+		t.Fatalf("escalation question missing coordinator analysis: %q", ask.Question)
+	}
+}
+
 func TestL2ChangesNoGoal(t *testing.T) {
 	f := newL2Fixture(t)
 	run := domain.Principal{ID: "coordinator", Kind: domain.PrincipalRun}

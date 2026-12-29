@@ -39,7 +39,7 @@ func TestReworkBriefCarriesRejectReasonAndNoCommitIsExplained(t *testing.T) {
 	}))(t)
 	unwrap(svc.SetRollingCap(ctx, owner, SetRollingCapRequest{Scope: "team", DailyCapUSD: 100}))(t)
 
-	draft := domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Ship the change"}}
+	draft := domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Title: "Ship the change", Goal: questionTestGoal}}
 	d := unwrap(svc.CreateDossier(ctx, owner, draft))(t)
 
 	// First worker delivers; the owner reviews and rejects it with a detailed reason.
@@ -93,7 +93,13 @@ func TestReworkBriefCarriesRejectReasonAndNoCommitIsExplained(t *testing.T) {
 	d = unwrap(svc.Dossier(ctx, d.ID))(t)
 	equal(t, "parked on l3", d.WaitingOn, domain.WaitL3)
 
-	found := openAskFor(t, svc, ctx, d.ID)
+	view := unwrap(svc.DossierView(ctx, d.ID))(t)
+	equal(t, "ask count", len(view.Asks), 1)
+	found := view.Asks[0]
+	checkItemQuestion(t, d, found.Question, "Rework budget exhausted")
+	if !strings.Contains(found.Question, deliveredSHA) || !strings.Contains(strings.ToLower(found.Question), "reached no outside target") {
+		t.Fatalf("rework-cap Ask missing previous delivery; got %q", found.Question)
+	}
 	if !strings.Contains(found.Question, noCommitMessage) {
 		t.Fatalf("rework-cap ask missing the run's final message; got %q", found.Question)
 	}

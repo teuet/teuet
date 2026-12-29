@@ -206,6 +206,7 @@ func TestRefusalWithoutAnotherVendorAsks(t *testing.T) {
 	run, _ := f.lease(t)
 	f.fail(t, run, "refused")
 	ask := openAskFor(t, f.svc, f.ctx, f.id)
+	checkItemQuestion(t, f.item(t), ask.Question, "The platform refused to run the worker for safety reasons")
 	equal(t, "root cause", ask.RootCauseKey, dispatch.RefusedAskKey(f.id, domain.RunWorker))
 	unwrap(f.svc.AnswerAsk(f.ctx, owner, AskAnswer{AskID: ask.ID, Option: "retry"}))(t)
 	_, vendor := f.lease(t)
