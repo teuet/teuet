@@ -447,21 +447,30 @@ func defaultRouterStatePayload() domain.RouterStatePayload {
 	}
 }
 
-// defaultWorkerMethodDirective is the method that a worker's brief carries. The required checks run
-// whole packages once, after the delivery, so the worker runs only the tests of its own change.
+// WorkerFinalChecks is shared by the default worker directive and mechanical rebase steps.
+const WorkerFinalChecks = "When the change is finished, run the listed commands once, including the scoped Go tests when listed. " +
+	"Repair in this session what your change broke, with a focused regression test where possible. Leave failures already on the base alone. " +
+	"In your answer, name any check left to the node because a prerequisite is unavailable or it would exceed your remaining time. " +
+	"Do not repeat a passing check on the same content. The node's checks after delivery alone count."
+
+// defaultWorkerMethodDirective is the method that a worker's brief carries.
 const defaultWorkerMethodDirective = "Deliver the dossier goal and satisfy every required acceptance check. " +
+	"While working, run by name only the tests you wrote or changed and those that directly cover the lines you changed. " +
+	WorkerFinalChecks + " " + previousWorkerRunLimits + formerWorkerTooling
+
+const previousWorkerMethodDirective = "Deliver the dossier goal and satisfy every required acceptance check. " +
 	"Method: self-verify by reading and narrow tests that the goal is met. " +
 	"Run by name only the tests you wrote or changed and those that directly cover the lines you changed. " +
 	"Leave whole packages and their dependents, even as a check's command, to the required checks after the delivery. " +
 	"When one fails, repair it in this session with the smallest root-cause fix and a focused " +
 	"regression test; never bypass a required check. " +
-	"Pin and report the exact commit SHA your evidence is bound to. " +
+	previousWorkerRunLimits + formerWorkerTooling
+
+const previousWorkerRunLimits = "Pin and report the exact commit SHA your evidence is bound to. " +
 	"Your run environment caps Go parallelism (GOMAXPROCS and GOFLAGS=-p) so concurrent runs share the node; " +
 	"do not override these caps. " +
 	"Do the work in this session: do not hand it to background sub-agents, since the run ends when this " +
-	"session ends and a waiting session makes no progress. " +
-	"Your node environment provides symbol-navigation and code-graph tooling for exploring the codebase; use it " +
-	"to find definitions, call sites, and usages before editing."
+	"session ends and a waiting session makes no progress. "
 
 // defaultReviewerDirective bounds what a reviewer reports. The brief asks for the facts of each
 // finding, and L0 decides from them what blocks (SPEC §4.4).
@@ -476,6 +485,7 @@ const defaultReviewerDirective = "Report only problems that this change introduc
 // was never changed by a person and reads as the present default of that role.
 var formerDirectives = map[domain.RunRole][]string{
 	domain.RunWorker: {
+		previousWorkerMethodDirective,
 		"Deliver the dossier goal and satisfy every required acceptance check.",
 		formerWorkerMethod + formerWorkerTooling,
 		formerWorkerMethod +

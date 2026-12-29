@@ -7,30 +7,24 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// TestDefaultWorkerBriefCarriesMethodDirective pins the slow-genome worker method directive
-// (self-verify before claiming delivery, pin and report the exact commit SHA, repair a failed
-// check with the smallest root-cause fix + regression test, never bypass a required check) plus a node-side mention of symbol-navigation/code-graph tooling, all as
-// seeded policy_pack brief-template data (no new object, no new kernel code path).
+// TestDefaultWorkerBriefCarriesMethodDirective checks what the default policy tells workers
+// about acceptance, commit evidence, and node tooling.
 func TestDefaultWorkerBriefCarriesMethodDirective(t *testing.T) {
 	tmpl := defaultPolicyPackPayload().BriefTemplates[domain.RunWorker]
 	lower := strings.ToLower(tmpl)
 
 	for _, want := range []string{
-		"self-verify",
 		"acceptance check",
 		"commit sha",
-		"root-cause fix",
+		"repair in this session what your change broke",
 		"regression test",
-		"never bypass",
-		"required check",
+		"leave failures already on the base alone",
+		"the node's checks after delivery alone count",
+		"symbol-navigation",
+		"code-graph",
 	} {
 		if !strings.Contains(lower, want) {
 			t.Fatalf("worker brief template missing %q; got %q", want, tmpl)
-		}
-	}
-	for _, want := range []string{"symbol-navigation", "code-graph"} {
-		if !strings.Contains(lower, want) {
-			t.Fatalf("worker brief template missing node-tooling mention %q; got %q", want, tmpl)
 		}
 	}
 }
@@ -64,16 +58,15 @@ func TestDefaultPolicyPackHasReviewFindingQualityLens(t *testing.T) {
 	}
 }
 
-// TestWorkerBriefLeavesWholePackagesToTheChecks pins the worker's test scope: by name, only the
-// tests of its own change, whole packages left to the required checks, and the node's CPU cap
-// stated so workers do not override it.
-func TestWorkerBriefLeavesWholePackagesToTheChecks(t *testing.T) {
+func TestWorkerBriefRunsNarrowTestsWhileEditingAndListedChecksAtEnd(t *testing.T) {
 	tmpl := defaultPolicyPackPayload().BriefTemplates[domain.RunWorker]
 	lower := strings.ToLower(tmpl)
 	for _, want := range []string{
-		"narrow tests",
-		"by name only the tests you wrote or changed",
-		"leave whole packages and their dependents, even as a check's command, to the required checks",
+		"while working, run by name only the tests you wrote or changed",
+		"when the change is finished, run the listed commands once",
+		"including the scoped go tests when listed",
+		"name any check left to the node because a prerequisite is unavailable or it would exceed your remaining time",
+		"do not repeat a passing check on the same content",
 		"gomaxprocs",
 		"goflags=-p",
 		"do not override",

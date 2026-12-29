@@ -85,6 +85,9 @@ func TestMergeConflictReworkBriefIsRebaseOnlyAtLowEffort(t *testing.T) {
 			t.Fatalf("rework brief %q missing self-contained step %q", reworkReq.BriefOverride, step)
 		}
 	}
+	if strings.Count(reworkReq.BriefOverride, "run the listed commands once") != 1 {
+		t.Fatalf("rework brief lacks a single final check instruction: %q", reworkReq.BriefOverride)
+	}
 }
 
 func TestL3BriefJSONIncludesJournal(t *testing.T) {

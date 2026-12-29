@@ -168,10 +168,22 @@ func goList(ctx context.Context, dir string, args ...string) ([]string, error) {
 }
 
 // changedFiles lists the paths that differ between two commits of dir's repository.
+// An empty to compares against the working files, including untracked files Git would add.
 func changedFiles(ctx context.Context, dir, from, to string) ([]string, error) {
-	diff, err := merge.RunGit(ctx, dir, "diff", "--name-only", "--no-renames", "-z", from, to, "--")
+	args := []string{"diff", "--name-only", "--no-renames", "-z", from}
+	if to != "" {
+		args = append(args, to)
+	}
+	diff, err := merge.RunGit(ctx, dir, append(args, "--")...)
 	if err != nil {
 		return nil, err
+	}
+	if to == "" {
+		untracked, err := merge.RunGit(ctx, dir, "ls-files", "--others", "--exclude-standard", "-z")
+		if err != nil {
+			return nil, err
+		}
+		diff += untracked
 	}
 	var files []string
 	for _, f := range strings.Split(strings.TrimSuffix(diff, "\x00"), "\x00") {
@@ -190,13 +202,47 @@ func changedFiles(ctx context.Context, dir, from, to string) ([]string, error) {
 // touched no Go file or left no package to test -- the caller then runs only its own required probes, same as
 // before this existed.
 func ScopedVerifyCheck(ctx context.Context, worktree, baseOID string) (*domain.Check, error) {
+	return scopedCheck(ctx, worktree, baseOID, "HEAD")
+}
+
+// ScopedWorktreeCheck selects the same packages as the verifier would for a commit
+// of the worker's current files, using the target commit or ref in this checkout.
+func ScopedWorktreeCheck(ctx context.Context, worktree, target string) (*domain.Check, error) {
+	base, err := scopedVerifyBase(ctx, worktree, target, "HEAD")
+	if err != nil {
+		return nil, fmt.Errorf("resolve scoped merge base: %w", err)
+	}
+	return scopedCheck(ctx, worktree, base, "")
+}
+
+func hasRootGoModule(worktree string) bool {
+	info, err := os.Stat(filepath.Join(worktree, "go.mod"))
+	return err == nil && !info.IsDir()
+}
+
+func workerScopedCheckLine(ctx context.Context, worktree, source, target string) string {
+	if target == "" || !hasRootGoModule(worktree) {
+		return ""
+	}
+	tip, err := resolveLocalRef(ctx, source, target+"^{commit}")
+	if err != nil {
+		return ""
+	}
+	base, err := scopedVerifyBase(ctx, worktree, tip, "HEAD")
+	if err != nil || base == "" {
+		return ""
+	}
+	return "- [required] " + string(domain.ScopedCheckID) + " (probe): added before merge when there are affected Go packages. Run from the checkout root: teuet scoped-test " + tip + "\n"
+}
+
+func scopedCheck(ctx context.Context, worktree, baseOID, to string) (*domain.Check, error) {
 	if worktree == "" || !domain.ValidOID(baseOID) {
 		return nil, nil
 	}
 	if _, err := os.Stat(filepath.Join(worktree, "go.mod")); err != nil {
 		return nil, nil
 	}
-	changed, err := changedFiles(ctx, worktree, baseOID, "HEAD")
+	changed, err := changedFiles(ctx, worktree, baseOID, to)
 	if err != nil {
 		return nil, fmt.Errorf("read delivery diff for scoped verify: %w", err)
 	}

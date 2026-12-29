@@ -9,12 +9,8 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// TestStandardDossierWorkerBriefCarriesMethodDirective proves that the end-to-end rendered brief
-// a worker run leases, for a standard dossier with no custom policy_pack, now carries the
-// policy_pack-seeded method directive: self-verify before claiming delivery, pin and report the
-// exact commit SHA, and repair a failed check (smallest root-cause fix,
-// a regression test, never bypass a required check). This is additive brief content; no new
-// kernel object, dossier state, or control-flow path is involved.
+// TestStandardDossierWorkerBriefCarriesMethodDirective covers the seeded worker instructions
+// in the brief returned by a real lease.
 func TestStandardDossierWorkerBriefCarriesMethodDirective(t *testing.T) {
 	ctx := t.Context()
 	db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
@@ -44,12 +40,10 @@ func TestStandardDossierWorkerBriefCarriesMethodDirective(t *testing.T) {
 
 	lower := strings.ToLower(pull.Brief)
 	for _, want := range []string{
-		"self-verify",
+		"while working, run by name",
+		"when the change is finished, run the listed commands once",
 		"commit sha",
-		"root-cause fix",
-		"regression test",
-		"never bypass",
-		"required check",
+		"repair in this session what your change broke",
 		"symbol-navigation",
 		"code-graph",
 	} {
