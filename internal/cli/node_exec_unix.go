@@ -24,3 +24,7 @@ func startNodeProcess(path string) (func(), error) {
 		}
 	}, nil
 }
+
+func execHostProcess(path string) error {
+	return syscall.Exec(path, os.Args, os.Environ())
+}

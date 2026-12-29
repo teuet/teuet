@@ -762,7 +762,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 				}
 			}
 		}
-		if !drainingSuperseded && !checkingReplacement && (!observer || prior.Instance == "") {
+		if !drainingSuperseded && !checkingReplacement && (!observer || prior.Instance == "" || req.Upgrade != nil && prior.HostInstance == req.Instance) {
 			open := domain.AlertOpen
 			alerts, err := tx.Alerts(writeCtx, &open)
 			if err != nil {
@@ -777,7 +777,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 					return err
 				}
 			}
-			if notices := nodeNotices(req, observer, res.TargetVersion, alerts, asks); len(notices) > 0 {
+			if notices := nodeNotices(req, observer, observer && prior.Instance != "", res.TargetVersion, alerts, asks); len(notices) > 0 {
 				if err := c.recordNodeNotices(node.Owner, notices); err != nil {
 					return err
 				}

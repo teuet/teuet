@@ -77,6 +77,9 @@ func lockUpgrade(binary string) (*os.File, error) {
 	return os.NewFile(uintptr(handle), binary+".upgrade.lock"), nil
 }
 
+// Windows locks the installation inside installUpgrade and Rollback.
+func lockUpgradeAttempt(string) (func(), error) { return func() {}, nil }
+
 func installUpgrade(target UpgradeTarget, newBinary, extractDir, _ string, confirm func() error) error {
 	lock, err := lockUpgrade(target.BinaryPath)
 	if err != nil {

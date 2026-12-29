@@ -64,7 +64,8 @@ func (s *service) RetireNode(ctx context.Context, actor domain.Principal, req Re
 		for _, a := range alerts {
 			switch a.RootCauseKey {
 			case "node_lost:" + string(node.ID), noticeNodeConfig + ":" + string(node.ID),
-				noticeUpgrade + ":" + string(node.ID), noticeUpgradeRollback + ":" + string(node.ID):
+				noticeUpgrade + ":" + string(node.ID), noticeUpgradeRollback + ":" + string(node.ID),
+				noticeHostUpgrade + ":" + string(node.ID), noticeHostUpgradeRollback + ":" + string(node.ID):
 				if err := audit.ResolveAlert(ctx, c.tx, c.s.ids, c.actor, a, c.at, "retired"); err != nil {
 					return err
 				}

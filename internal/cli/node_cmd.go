@@ -3,6 +3,7 @@ package cli
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -314,6 +315,22 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 	if err != nil {
 		return err
 	}
+	if cfg.Hosting && os.Getenv(hostUpgradeProbeEnv) != "" {
+		if os.Getenv(hostUpgradeProbeEnv) != hostUpgradeIdentity(cfg.HostL3) || cfg.UpgradePolicy.Mode != nodeagent.UpgradeModeAuto {
+			return errors.New("host configuration changed during upgrade")
+		}
+		client, err := deps.newClient(target.ClientConfig)
+		if err != nil {
+			return err
+		}
+		_, err = client.Heartbeat(ctx, kernel.HeartbeatRequest{
+			NodeID: cfg.NodeID, Instance: rand.Text(), HostRuntime: &cfg.HostL3.Runtime,
+		})
+		if err == nil {
+			_, err = fmt.Fprintln(os.Stdout, hostUpgradeReady)
+		}
+		return err
+	}
 	if !cfg.Hosting && cfg.foreground == nil {
 		if exe, err := os.Executable(); err == nil {
 			nodeagent.CleanupUpgrade(exe)
@@ -398,11 +415,17 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 	var upgrader *nodeagent.Upgrader
 	if Version != "" && Version != "dev" {
 		buildVersion = Version
-		// The policy can change to auto while the node runs. Only the workers replace the binary
-		// both processes share: a second swap would lose the previous one that --rollback needs.
-		if exe, err := os.Executable(); err == nil && !cfg.Hosting && cfg.foreground == nil {
+		// The policy can change to auto while the node runs.
+		if exe, err := os.Executable(); err == nil && cfg.foreground == nil {
 			upgrader = nodeUpgrader(exe, cfg.ReleaseURL, home, cfg.NodeID, cfg.Target)
-			upgrader.Start = startNodeProcess
+			if cfg.Hosting {
+				upgrader.CheckHostProcess = func(ctx context.Context, path string) error {
+					return checkHostProcess(ctx, path, cfg.HostL3)
+				}
+				upgrader.ExecHost = execHostProcess
+			} else {
+				upgrader.Start = startNodeProcess
+			}
 		}
 	}
 	cliTarget := []string{"--home", home}

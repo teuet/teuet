@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -84,6 +85,30 @@ func runNodeUpgrade(ctx context.Context, home string, cfg nodeUpgradeConfig, std
 		fmt.Fprintf(stdout, "upgraded %s from %s to %s; restart the node to run it\n", exe, current, cfg.To)
 	} else {
 		fmt.Fprintln(stdout, "no upgrade: already at target version")
+	}
+	return nil
+}
+
+const (
+	hostUpgradeProbeEnv = "TEUET_HOST_UPGRADE_PROBE"
+	hostUpgradeReady    = "host startup checked"
+)
+
+func hostUpgradeIdentity(spec *nodeagent.HostL3Spec) string {
+	return string(spec.Member) + "/" + spec.Runtime
+}
+
+// Use the replacement's normal CLI, configuration and authenticated heartbeat
+// before giving up the old host's grant. The probe never owns the host lock or pane.
+func checkHostProcess(ctx context.Context, path string, spec *nodeagent.HostL3Spec) error {
+	cmd := exec.CommandContext(ctx, path, os.Args[1:]...)
+	cmd.Env = append(os.Environ(), hostUpgradeProbeEnv+"="+hostUpgradeIdentity(spec))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("check candidate host: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	if strings.TrimSpace(string(out)) != hostUpgradeReady {
+		return errors.New("candidate did not confirm host startup")
 	}
 	return nil
 }

@@ -325,6 +325,8 @@ type NodeUpgradeReport struct {
 	Available string `json:"available,omitempty"`
 	// RollbackReason carries a safe failure reason for the existing owner attention item.
 	RollbackReason string `json:"rollback_reason,omitempty"`
+	// A host running without tmux requires a manual upgrade and restart.
+	HostWithoutTmux bool `json:"host_without_tmux,omitempty"`
 }
 
 // L3Heartbeat records when a member's supervisor last made an authenticated API call, including

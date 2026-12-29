@@ -93,3 +93,46 @@ func TestNodeNoticesFollowTheReports(t *testing.T) {
 		})
 	}
 }
+
+func TestHostedUpgradeNoticeNamesWorkingSteps(t *testing.T) {
+	ff := newFleetFixture(t)
+	report := HeartbeatRequest{
+		NodeID: ff.node.ID, Instance: "host", Hosting: true,
+		Upgrade: &domain.NodeUpgradeReport{Version: "v0.1.0", Policy: "notify", Available: "v0.2.0"},
+	}
+	unwrap(ff.svc.Heartbeat(t.Context(), ff.nodeAct, report))(t)
+	notices := openNotices(t, ff.fixture, noticeUpgrade)
+	if len(notices) != 1 {
+		t.Fatalf("host upgrade notices = %v, want one", notices)
+	}
+	message := notices[0].Message
+	if !strings.Contains(message, "`teuet node upgrade --to v0.2.0`") ||
+		!strings.Contains(message, "restart the hosted supervisor") || strings.Contains(message, "set upgrade_policy") {
+		t.Fatalf("host upgrade advice = %q", message)
+	}
+}
+
+func TestHostedUpgradeNoticeBesideWorker(t *testing.T) {
+	ff := newFleetFixture(t)
+	report := func(req HeartbeatRequest) {
+		req.NodeID = ff.node.ID
+		unwrap(ff.svc.Heartbeat(t.Context(), ff.nodeAct, req))(t)
+	}
+	report(HeartbeatRequest{Instance: "worker", Upgrade: &domain.NodeUpgradeReport{Policy: "notify", Available: "v0.2.0"}})
+	rt := "codex"
+	hb := HeartbeatRequest{Instance: "host", Hosting: true, HostRuntime: &rt}
+	report(hb)
+	hb.Hosting = false
+	hb.Upgrade = &domain.NodeUpgradeReport{Policy: "auto", Available: "v0.2.0", HostWithoutTmux: true}
+	report(hb)
+	hostNotices := openNotices(t, ff.fixture, noticeHostUpgrade)
+	if len(hostNotices) != 1 || !strings.Contains(hostNotices[0].Message, "require a tmux session") {
+		t.Fatalf("host upgrade notices = %+v", hostNotices)
+	}
+	hb.Upgrade.Available = ""
+	hb.Upgrade.RollbackReason = "new process failed to start"
+	report(hb)
+	equal(t, "host availability resolved", len(openNotices(t, ff.fixture, noticeHostUpgrade)), 0)
+	equal(t, "host failure shown", len(openNotices(t, ff.fixture, noticeHostUpgradeRollback)), 1)
+	equal(t, "worker notice stays", len(openNotices(t, ff.fixture, noticeUpgrade)), 1)
+}
