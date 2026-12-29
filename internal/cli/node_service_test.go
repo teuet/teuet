@@ -211,8 +211,8 @@ func TestNodeServiceUninstallEndsOnlyHostedSession(t *testing.T) {
 	if err := runNodeService(home, cfg, &out); err != nil {
 		t.Fatal(err)
 	}
-	if alive("alice") || !alive("alice2") || !alive("bob") || !strings.Contains(out.String(), "ended hosted L3 session") {
-		t.Fatalf("hosted uninstall left the wrong sessions or output: %q", out.String())
+	if alice, alice2, bob := alive("alice"), alive("alice2"), alive("bob"); alice || !alice2 || !bob || !strings.Contains(out.String(), "ended hosted L3 session") {
+		t.Fatalf("hosted uninstall left the wrong sessions or output: alive alice=%t alice2=%t bob=%t, output=%q", alice, alice2, bob, out.String())
 	}
 	out.Reset()
 	if err := runNodeService(home, cfg, &out); err != nil || strings.Contains(out.String(), "ended hosted L3 session") {

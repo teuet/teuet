@@ -1626,9 +1626,24 @@ func TestHostedTmuxProcessOwnership(t *testing.T) {
 		checkFailure(t)
 	})
 	tmux("has-session", "-t", "="+name)
-	if ended, err := EndHostedL3(ctx, state); err != nil || !ended {
-		t.Fatalf("end owned pane: ended=%t err=%v", ended, err)
-	}
+	t.Run("pane before exec", func(t *testing.T) {
+		ps, err := exec.LookPath("ps")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin := t.TempDir()
+		seen := domain.ShellQuote(filepath.Join(bin, "first-inspection"))
+		script := "#!/bin/sh\nif [ ! -e " + seen + " ]; then\n" +
+			"  touch " + seen + "\n  echo 'tmux: server'\n  exit 0\nfi\n" +
+			"exec " + domain.ShellQuote(ps) + " \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(bin, "ps"), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if ended, err := EndHostedL3(ctx, state); err != nil || !ended {
+			t.Fatalf("end pane after startup: ended=%t err=%v", ended, err)
+		}
+	})
 
 	for _, foreignPath := range []string{"", filepath.Join(t.TempDir(), "l3-session-123"), filepath.Join(state, "nested", "l3-session-123"), path + "extra", path + " extra"} {
 		if err := os.Remove(started); err != nil {
@@ -1637,7 +1652,7 @@ func TestHostedTmuxProcessOwnership(t *testing.T) {
 		if foreignPath == "" {
 			start("bash", "-lc", hostedEnvironment(spec.Member, path)+"exec env -u TEUET_L3_SESSION "+shellQuoteAll(runtimeArgs))
 		} else {
-			start(append([]string{"env", "TEUET_L3_SESSION=" + foreignPath}, runtimeArgs...)...)
+			start(append([]string{"env", "TEUET_HOST_L3_MEMBER=" + string(spec.Member), "TEUET_L3_SESSION=" + foreignPath}, runtimeArgs...)...)
 		}
 		await(started)
 		if found, err := newHost().findSession(ctx); err != nil || found.path != "" {

@@ -49,6 +49,7 @@ func TestWindowsProcessHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 	case "eof":
+		fmt.Fprintln(os.Stdout, "ready")
 		raw, err := io.ReadAll(os.Stdin)
 		if err != nil {
 			t.Fatal(err)
@@ -251,7 +252,14 @@ func TestWindowsExchangeClosesInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := filepath.Join(t.TempDir(), "after-eof")
-	err = ExchangeDetachedCommand(t.Context(), "", nil, func(stdin io.WriteCloser, _ io.Reader) error {
+	err = ExchangeDetachedCommand(t.Context(), "", nil, func(stdin io.WriteCloser, stdout io.Reader) error {
+		var ready string
+		if _, err := fmt.Fscanln(stdout, &ready); err != nil {
+			return fmt.Errorf("wait for child readiness: %w", err)
+		}
+		if ready != "ready" {
+			return fmt.Errorf("unexpected child readiness message %q", ready)
+		}
 		_, err := io.WriteString(stdin, "request")
 		return err
 	}, self, "-test.run=^TestWindowsProcessHelper$", "--", "eof", output)
