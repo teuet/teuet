@@ -832,7 +832,7 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 			}
 		case a.returning:
 			if wait.WaitingOn != domain.WaitQuota {
-				wait = domain.DossierWait{WaitingOn: domain.WaitQuota, Detail: &domain.WaitDetail{Token: quotaReason(a.pool)}}
+				wait = quotaWait(a.pool)
 			}
 		case u.reached["node/"+id].Scope != "":
 			if wait.Detail == nil {
@@ -883,7 +883,7 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 				reason += " · " + c.Memory
 			}
 			wait = domain.DossierWait{WaitingOn: domain.WaitNode, LeaseCause: cmp.Or(cause, resource, domain.WaitCapacity),
-				Detail: &domain.WaitDetail{Token: reason, Resource: resource}}
+				Detail: &domain.WaitDetail{Token: reason, Resource: resource, Shared: "node:" + string(id)}}
 		}
 	}
 	return armCandidate{}, wait
@@ -904,20 +904,22 @@ func capacityResource(reason string) string {
 	return ""
 }
 
+func quotaWait(p domain.PoolSnapshot) domain.DossierWait {
+	return domain.DossierWait{WaitingOn: domain.WaitQuota, Until: cmp.Or(p.ResetsAt, p.RetryAt),
+		Detail: &domain.WaitDetail{Token: quotaReason(p), Ref: p.ID}}
+}
+
 func quotaReason(p domain.PoolSnapshot) string {
 	reason := "waiting for quota of " + string(p.ID) + " (" + p.Runtime + ")"
-	at := p.ResetsAt
-	if at == nil {
-		at = p.RetryAt
-	}
-	if at != nil {
+	if at := cmp.Or(p.ResetsAt, p.RetryAt); at != nil {
 		reason += " until " + domain.UTC(*at).Format(time.RFC3339)
 	}
 	return reason
 }
 
 func limitWait(l domain.RunLimit) domain.DossierWait {
-	return domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Resource: domain.WaitLimit, Token: fmt.Sprintf("limit:%s:%d", l.Scope, l.Max), Ref: domain.ID(l.By.String())}}
+	token := fmt.Sprintf("limit:%s:%d", l.Scope, l.Max)
+	return domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Resource: domain.WaitLimit, Token: token, Ref: domain.ID(l.By.String()), Shared: token}}
 }
 
 // vendorRule is the vendor part of the waits in SPEC §4.3: how long a review or audit waits
@@ -1022,4 +1024,64 @@ func CapacityWait(ctx context.Context, r store.Reader, d *domain.Dossier, run do
 		return time.Time{}, nil
 	}
 	return until, nil
+}
+
+// CoordinatorRetries maps current coordinator runs, including shards, to the
+// items enrolled in their provider retry window.
+func CoordinatorRetries(ctx context.Context, r store.Reader, dossiers map[domain.ID]domain.Dossier, runs []domain.Run, nodes []domain.Node, pools []domain.PoolSnapshot, at time.Time) (map[domain.ID]time.Time, error) {
+	retries := make(map[domain.ID]time.Time)
+	shards := make(map[domain.ID]time.Time)
+	byPool := make(map[domain.ID]domain.PoolSnapshot)
+	for _, pool := range pools {
+		byPool[pool.ID] = pool
+	}
+	for _, run := range runs {
+		if run.Role != domain.RunCoordinator || run.EndedAt != nil || run.Kind.In(domain.KindShadow, domain.KindAudit) {
+			continue
+		}
+		var d domain.Dossier
+		var exists bool
+		if run.DossierID != nil {
+			d, exists = dossiers[*run.DossierID]
+		}
+		if run.DossierID != nil && (!exists || d.Intent.Rev != run.IntentRev || d.WaitingOn != domain.WaitL2) {
+			continue
+		}
+		var until time.Time
+		if run.LeaseEpoch == 0 {
+			var item *domain.Dossier
+			if exists {
+				item = &d
+			}
+			var err error
+			until, err = CapacityWait(ctx, r, item, run, nodes, pools, at)
+			if err != nil {
+				return nil, err
+			}
+		} else if pool := byPool[run.PoolID]; run.LeaseExpiresAt != nil && at.Before(*run.LeaseExpiresAt) && broker.ProviderWait(pool, at) {
+			until = *pool.RetryAt
+		}
+		if until.IsZero() {
+			continue
+		}
+		if run.DossierID == nil {
+			shards[run.ID] = until
+		} else {
+			retries[d.ID] = until
+		}
+	}
+	if len(shards) > 0 {
+		wakes, err := r.WakeTriggers(ctx, "", false)
+		if err != nil {
+			return nil, err
+		}
+		for _, wake := range wakes {
+			if d, ok := dossiers[wake.DossierID]; ok && d.WaitingOn == domain.WaitL2 && wake.IntentRev == d.Intent.Rev && wake.ConsumedByRunID != nil {
+				if until := shards[*wake.ConsumedByRunID]; !until.IsZero() {
+					retries[d.ID] = until
+				}
+			}
+		}
+	}
+	return retries, nil
 }

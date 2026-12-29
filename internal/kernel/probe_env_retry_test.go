@@ -39,7 +39,15 @@ func TestEnvironmentInconclusiveProbeRetriesNotEscalates(t *testing.T) {
 		if got.WaitingOn == domain.WaitL2 || got.WaitingOn == domain.WaitL3 {
 			t.Fatalf("round %d escalated to %s", round, got.WaitingOn)
 		}
+		delay := backoff
 		if round == len(environmentRetryBackoff)-1 {
+			delay = nodeHoldRetry
+		}
+		wait := unwrap(ff.svc.DossierView(ctx, d.ID))(t).Wait
+		if wait == nil || wait.Until == nil || !wait.Until.Equal(ff.clock.at.Truncate(time.Microsecond).Add(delay)) {
+			t.Fatalf("round %d retry deadline = %+v, want %s", round, wait, ff.clock.at.Add(delay))
+		}
+		if delay == nodeHoldRetry {
 			break
 		}
 		equal(t, "no retry before the backoff", verifiers(), round+1)

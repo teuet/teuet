@@ -22,7 +22,7 @@ func (c command) releaseNodeHold(d domain.Dossier, ask *domain.Ask) (domain.Doss
 	if d.State != domain.DossierDelivered {
 		return d, nil
 	}
-	inconclusive, err := c.inconclusiveVerifiers(d)
+	inconclusive, err := inconclusiveVerifiers(c.ctx, c.tx, d)
 	if err != nil {
 		return d, err
 	}

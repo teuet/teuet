@@ -701,6 +701,9 @@ func TestSweepComparisonReadsOnlyMatureEnrolledItems(t *testing.T) {
 	})
 	check(t, err)
 	item := f.createComparedItem("An item enrolled in the comparison")
+	for _, d := range []domain.Dossier{unenrolled, item} {
+		unwrap(f.svc.OpenAsk(ctx, f.owner, askRequest(d)))(t)
+	}
 	r := &comparisonReadStore{Store: f.db}
 	s := f.svc.(*service)
 	s.db = r

@@ -1104,6 +1104,13 @@ func (c command) syncWait(d domain.Dossier) (domain.Dossier, error) {
 	if d.WaitingOn.Fleet() {
 		return d, nil
 	}
+	if d.WaitingOn == domain.WaitExternal {
+		row, err := c.lastRecordedWait(d.ID)
+		if err != nil || row != nil && row.Detail.ReasonCode == domain.ScopedBaseRed {
+			// The verifier clears this wait when it queues against a different base.
+			return d, err
+		}
+	}
 	return c.refreshWait(d)
 }
 

@@ -22,16 +22,6 @@ func TestM2Detectors(t *testing.T) {
 		root    string
 		prepare func(*m2Fleet, domain.Dossier) func()
 	}{
-		{domain.AlertIdleWait, domain.InboxP1, "idle_wait:l2:", func(f *m2Fleet, d domain.Dossier) func() {
-			d.WaitingOn = domain.WaitL2
-			f.recordSnapshot(d)
-			f.advance(2 * time.Hour)
-			return func() {
-				d = f.dossier(d.ID)
-				d.WaitingOn = domain.WaitNone
-				f.recordSnapshot(d)
-			}
-		}},
 		{domain.AlertLoop, domain.InboxP1, "loop:wrong_approach:", func(f *m2Fleet, d domain.Dossier) func() {
 			d.Attempts = []domain.Attempt{
 				{AttemptNo: 1, FailureClass: new(domain.FailureWrongApproach)},
@@ -127,6 +117,27 @@ func TestM2Detectors(t *testing.T) {
 			equal(t, "detector event", countEvents(events, domain.EventDetectorAlert, alert.ID), 1)
 			equal(t, "resolution event", countEvents(events, domain.EventAlertResolved, alert.ID), 1)
 		})
+	}
+}
+
+func TestM2L2IdleWaitAsksSupervisor(t *testing.T) {
+	f := newM2Fleet(t, t.TempDir())
+	d := f.create(domain.DossierDraft{Intent: domain.IntentDraft{Goal: "Observe the coordinator deadline"}})
+	d.WaitingOn = domain.WaitL2
+	f.recordSnapshot(d)
+	f.advance(2*time.Hour - time.Second)
+	f.sweep()
+	equal(t, "no early question", len(f.viewDossier(d.ID).Asks), 0)
+	f.advance(time.Second)
+	f.sweep()
+	asks := f.viewDossier(d.ID).Asks
+	if len(asks) != 1 || !asks[0].Is(domain.AboutEscalation) {
+		t.Fatalf("wanted one escalation question, got %+v", asks)
+	}
+	for _, alert := range f.detectorAlerts() {
+		if alert.Kind == domain.AlertIdleWait {
+			t.Fatalf("question also raised an alert: %+v", alert)
+		}
 	}
 }
 

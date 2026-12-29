@@ -321,8 +321,8 @@ func TestDependentWaitReasonOmitsLandedUpstream(t *testing.T) {
 
 	// DossierView for C must show no dependency wait.
 	onlyView := unwrap(ff.svc.DossierView(ctx, onlyLanded.ID))(t)
-	if onlyView.Wait != nil {
-		t.Fatalf("onlyLanded wait = %+v, want nil", onlyView.Wait)
+	if onlyView.Wait == nil || onlyView.Wait.WaitingOn != domain.WaitNone || onlyView.Wait.SecondaryDetail != nil {
+		t.Fatalf("onlyLanded wait = %+v, want the scheduler wait without dependencies", onlyView.Wait)
 	}
 
 	// Now view Status and Goals DAG must omit the landed upstream from blockers.

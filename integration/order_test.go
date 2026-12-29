@@ -168,7 +168,10 @@ func TestLimitsHoldNewWorkersOnly(t *testing.T) {
 		}
 		equal(t, "wait names the limit", f.waitOf(one).Detail.Token, kernel.LimitWaitPrefix+string(scope)+":0")
 		limit(scope, nil)
-		equal(t, "nothing waits without a limit", f.waitOf(one).Detail == nil, true)
+		wait := f.waitOf(one)
+		if wait.Detail == nil || strings.HasPrefix(wait.Detail.Token, kernel.LimitWaitPrefix) || wait.Until == nil {
+			t.Fatalf("removing the limit should leave only the scheduler wait: %+v", wait)
+		}
 	}
 	limit(f.kr(), new(1))
 	_, err := f.l0.SetFirst(f.ctx(), owner, three.ID, domain.Setting{})

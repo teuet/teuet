@@ -1013,7 +1013,7 @@ func (c command) cancel(d domain.Dossier, detail domain.EventDetail) (domain.Dos
 func (c command) reactivate(d domain.Dossier, detail domain.EventDetail) (domain.Dossier, error) {
 	if d.State == domain.DossierDelivered {
 		// A delivered dossier has nothing to resume; reactivation only re-runs an inconclusive verifier.
-		if inconclusive, err := c.inconclusiveVerifiers(d); err != nil || len(inconclusive) == 0 {
+		if inconclusive, err := inconclusiveVerifiers(c.ctx, c.tx, d); err != nil || len(inconclusive) == 0 {
 			if err == nil {
 				err = invalid("only a parked dossier or one with inconclusive probes can be reactivated")
 			}

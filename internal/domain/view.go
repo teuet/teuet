@@ -64,10 +64,12 @@ type DossierWait struct {
 	SecondaryDetail   *WaitDetail `json:"secondary_detail,omitempty"`
 	DetailUnavailable string      `json:"detail_unavailable,omitempty"`
 	Since             time.Time   `json:"since"`
+	Until             *time.Time  `json:"until,omitempty"`
+	UntilUnavailable  string      `json:"until_unavailable,omitempty"`
 	Evidence          Evidence    `json:"evidence"`
 	// For is the member who has to act, themselves or through their supervisor; Ask is the
-	// question that holds the item. Clients read both from the status line.
-	For ID   `json:"-"`
+	// question that holds the item.
+	For ID   `json:"for,omitempty"`
 	Ask *Ask `json:"-"`
 }
 
@@ -88,6 +90,8 @@ type WaitDetail struct {
 	MergeQueuePos int `json:"merge_queue_pos,omitempty"`
 	// Model is the routed model (or runtime) for a queued run waiting on a node or quota.
 	Model string `json:"model,omitempty"`
+	// Shared names the full node or run limit that holds other items as well.
+	Shared string `json:"-"`
 }
 
 // EffectDecision is one recorded autonomy decision for a side effect, read from the effect's own

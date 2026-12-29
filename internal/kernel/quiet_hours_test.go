@@ -350,8 +350,12 @@ func TestNotifierGatedDigestsAndPushes(t *testing.T) {
 		unwrap(svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: "alice", Timezone: "UTC"}))(t)
 		obj := unwrap(svc.CreateObjective(ctx, owner, "Obj", 1))(t)
 		kr := unwrap(svc.CreateKeyResult(ctx, owner, obj.ID, "KR"))(t)
-		unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+		d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
 			KRID: kr.ID, Owner: "alice", Intent: domain.IntentDraft{Goal: "Alice work"},
+		}))(t)
+		unwrap(svc.ApplySteer(ctx, domain.Principal{ID: d.Owner, Kind: domain.PrincipalHuman}, steer.Request{
+			DossierID: d.ID, BaseRev: &d.Rev, Scope: domain.SteerPark, Kind: domain.SteerStateMutating,
+			Payload: domain.SteerPayload{Park: &domain.ParkReason{Text: "Resume when the owner is ready"}},
 		}))(t)
 
 		// 2030-06-01 09:00: daily (2030-06-01) and P1 (2030-06-01-p2) both fail.

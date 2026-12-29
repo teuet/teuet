@@ -122,8 +122,15 @@ func (s *service) sweep(ctx context.Context, cursor int64, runs []domain.Run) er
 		if err := c.ensureGenome(); err != nil {
 			return err
 		}
+		waits, err := c.currentWaits()
+		if err != nil {
+			return err
+		}
+		if err := c.detectWaitAlerts(waits); err != nil {
+			return err
+		}
 		for _, step := range []func() error{
-			c.sweepDetectors, c.sweepNotices, c.reconcileClosedItemAlerts, c.sweepClosedFindings, c.sweepProposalExpiry, c.sweepBlindSamples,
+			c.sweepNotices, c.reconcileClosedItemAlerts, c.sweepClosedFindings, c.sweepProposalExpiry, c.sweepBlindSamples,
 			c.sweepAuditorTriggers, c.sweepProposerTriggers, c.sweepComparingChanges, c.sweepWaitingProposals, c.reconcileRuleReviews, c.sweepRouterRegression,
 		} {
 			if err := step(); err != nil {
@@ -144,6 +151,16 @@ func (s *service) sweep(ctx context.Context, cursor int64, runs []domain.Run) er
 		}
 		if err := c.sweepEnqueue(); err != nil {
 			return err
+		}
+		if waits.hasOverdueSystemWait(c.at) {
+			// A due retry can start during this sweep. Ask only about waits that remain.
+			waits, err = c.currentWaits()
+			if err != nil {
+				return err
+			}
+			if err := c.escalateOverdueWaits(waits); err != nil {
+				return err
+			}
 		}
 		if err := c.observeRunWaits(); err != nil {
 			return err

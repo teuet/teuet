@@ -22,16 +22,6 @@ import (
 // Detector thresholds, audit triggers, finding TTL/cooldown/caps, hit window, precision target,
 // and blind-sample rate are human-only forbidden-zone parameters (SPEC §6.10).
 const (
-	IdleWaitL2 = 2 * time.Hour
-	IdleWaitL3 = 8 * time.Hour
-	// IdleDeliveredAfter is the idle_wait detector's general stall guard (SPEC §5.1): how long a
-	// delivered dossier may sit with waiting_on=none, no active or queued run, and no open ask
-	// before it is paged. A delivered dossier is otherwise never the subject of idle_wait, since
-	// none of SPEC's three named waits (l2, l3, human) cover it; this closes that gap so a fenced
-	// merge whose rejection goes unrequeued (or any other dropped follow-up) never idles forever
-	// (dossier goal: a delivered dossier with no queued work and no hold must always be requeued
-	// or alerted).
-	IdleDeliveredAfter = 60 * time.Minute
 	// LoopRevisionReturns and LoopItemReturns are how many deliveries must follow a failed check
 	// or a rejection of the one before for the loop alert: under one goal revision, and of the
 	// item (SPEC §5.1).

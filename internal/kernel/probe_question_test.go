@@ -104,9 +104,15 @@ func TestInconclusiveProbeQuestion(t *testing.T) {
 
 			if name == "red base" {
 				record(`{"exit_code":1,"scoped":{"skipped_broken_base":["example.invalid/alice"],"reason":"red on the base already, skipped: example.invalid/alice (no verdict: no tests named)"}}`, domain.VerificationPass)
-				advance(6 * time.Hour)
+				advance(domain.IdleWaitLimit - time.Second)
 				equal(t, "waiting for the branch to move", ff.dossier(d.ID).WaitingOn, domain.WaitExternal)
-				equal(t, "no question", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
+				equal(t, "no early question", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
+				advance(time.Second)
+				equal(t, "waiting for the supervisor", ff.dossier(d.ID).WaitingOn, domain.WaitL3)
+				asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
+				if len(asks) != 1 || !asks[0].Is(domain.AboutEscalation) || !strings.Contains(asks[0].Question, domain.ScopedBaseRed) {
+					t.Fatalf("expected one escalation for the red base, got %+v", asks)
+				}
 				equal(t, "no verifier retry", verifiers(), 1)
 				return
 			}

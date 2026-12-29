@@ -338,11 +338,11 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 			}
 		}
 		if role == domain.RunWorker && !skipSessionlessBackoff {
-			hold, err := sessionlessRetryHold(ctx, tx, d, now)
+			retryAt, err := SessionlessRetryAt(ctx, tx, d)
 			if err != nil {
 				return EnqueueResult{}, err
 			}
-			if hold {
+			if now.Before(retryAt) {
 				return EnqueueResult{
 					Queued:     false,
 					WaitReason: domain.WaitNone,
@@ -1045,7 +1045,8 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 					return leaseChoice{}, domain.DossierWait{}, err
 				}
 				if now.Before(retryAt) {
-					return leaseChoice{}, domain.DossierWait{LeaseCause: domain.WaitItemHold}, nil
+					return leaseChoice{}, domain.DossierWait{WaitingOn: domain.WaitTime, Until: &retryAt, LeaseCause: domain.WaitItemHold,
+						Detail: &domain.WaitDetail{Token: "waiting to retry the merge"}}, nil
 				}
 			}
 		}
@@ -1226,17 +1227,22 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 	switch {
 	case held || vendor.minutes < 0 && len(ranked) == 0:
 		wait = domain.DossierWait{WaitingOn: domain.WaitNode, LeaseCause: domain.WaitPool, Detail: &domain.WaitDetail{Token: VendorWaitPrefix + domain.PoolVendor(vendor.avoid)}}
+		if vendor.minutes > 0 {
+			wait.Until = new(run.QueuedAt.Add(time.Duration(vendor.minutes) * time.Minute))
+		}
 	case limit != nil && len(ranked) == 0:
 		wait = limitWait(*limit)
 		if arms, _ := limitArms(q.liveUsage.reached, dossier.KRID, limitArmsBeforeQueue); len(arms) != 0 {
 			wait.LeaseCause = domain.WaitQueueTurn
 		}
+	case filtered.waitReason == domain.WaitQuota && len(filtered.quotaPools) > 0:
+		wait = quotaWait(filtered.quotaPools[0].pool)
+		if len(filter(q.liveInFlight, returning).survivors) != 0 {
+			wait.LeaseCause = domain.WaitQueueTurn
+		}
 	case filtered.cause != "":
 		wait = domain.DossierWait{WaitingOn: filtered.waitReason, Detail: &domain.WaitDetail{Token: filtered.cause, Resource: filtered.resource}}
 		wait.LeaseCause = cmp.Or(wait.ResourceCause(), domain.WaitPool)
-		if filtered.rejection == RejectQuota && len(filter(q.liveInFlight, returning).survivors) != 0 {
-			wait.LeaseCause = domain.WaitQueueTurn
-		}
 	}
 	if itemWorker(run) && !firstRound && !held && q.usage.reached[dossier.KRID].Scope == "" &&
 		(wait.WaitingOn != domain.WaitQuota || filtered.rejection == RejectQuota) {
@@ -1247,7 +1253,7 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 				reason += " · " + wait.Detail.Token
 			}
 			wait = domain.DossierWait{WaitingOn: domain.WaitNode, LeaseCause: cmp.Or(wait.LeaseCause, cause, domain.WaitCapacity),
-				Detail: &domain.WaitDetail{Token: reason, Resource: cause}}
+				Detail: &domain.WaitDetail{Token: reason, Resource: cause, Shared: wait.SharedWait(dossier)}}
 		}
 	}
 	if pinned != nil && len(filtered.survivors) == 0 && wait.Detail == nil {
@@ -1931,30 +1937,30 @@ func isSessionlessWorkerFailure(run domain.Run) bool {
 	return run.Role == domain.RunWorker && run.SessionID == "" && run.Tokens == nil
 }
 
-// sessionlessRetryHold reports whether a worker enqueue for dossier d must still wait out
+// SessionlessRetryAt returns when a worker enqueue may retry after
 // the exponential backoff after its most recent streak of consecutive sessionless
 // failures, keyed off when the streak's last run actually ended (SPEC §4.5-§4.6, §8.4).
-func sessionlessRetryHold(ctx context.Context, tx store.Reader, d domain.Dossier, now time.Time) (bool, error) {
+func SessionlessRetryAt(ctx context.Context, tx store.Reader, d domain.Dossier) (time.Time, error) {
 	n, _ := Failures(domain.WakeNoSession, d, nil)
 	n-- // the present enqueue is no failure
-	if n == 0 {
-		return false, nil
+	if n <= 0 || len(d.Attempts) == 0 {
+		return time.Time{}, nil
 	}
 	last := d.Attempts[len(d.Attempts)-1]
 	if len(last.RunIDs) == 0 {
-		return false, nil
+		return time.Time{}, nil
 	}
 	run, err := tx.Run(ctx, last.RunIDs[len(last.RunIDs)-1])
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
+			return time.Time{}, nil
 		}
-		return false, err
+		return time.Time{}, err
 	}
 	if run.EndedAt == nil {
-		return false, nil
+		return time.Time{}, nil
 	}
-	return now.Before(run.EndedAt.Add(sessionlessBackoff(n))), nil
+	return run.EndedAt.Add(sessionlessBackoff(n)), nil
 }
 
 // sessionlessBackoff is the delay enqueueInternal holds a worker dossier for after n

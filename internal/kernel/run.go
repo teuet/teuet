@@ -235,6 +235,13 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 	default:
 		return receiptEvidence{}, invalid("unknown receipt patch_withheld reason")
 	}
+	if conflict := req.ScopedConflict; conflict != nil {
+		if run.Role != domain.RunVerifier || run.Kind != domain.KindItem || req.Outcome != domain.RunSucceeded || req.ErrorClass != "" ||
+			!domain.ValidOID(conflict.BaseOID) || len(conflict.Paths) == 0 || len(conflict.Paths) > merge.MaxConflictPaths+1 ||
+			len(req.Probes) != 0 || req.DeliverySHA256 != nil {
+			return receiptEvidence{}, invalid("invalid scoped merge conflict")
+		}
+	}
 	paths, err := orderedStrings(req.ChangedPaths)
 	if err != nil {
 		return receiptEvidence{}, err
@@ -555,12 +562,18 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		if err := validateProbes(d, req.Probes, evidence); err != nil {
 			return domain.Run{}, err
 		}
-		if len(req.Probes) > 0 {
+		if conflict := req.ScopedConflict; conflict != nil {
+			if d.State != domain.DossierDelivered || d.SingleRepo() == "" || d.Delivery == nil ||
+				d.Delivery.IntentRev != d.Intent.Rev || conflict.DeliverySHA256 != d.Delivery.ArtifactSHA256 {
+				return domain.Run{}, store.ErrConflict
+			}
+		}
+		if len(req.Probes) > 0 || req.ScopedConflict != nil {
 			matches, err := dispatch.DeliveryRuns(ctx, c.tx, d)
 			if err != nil {
 				return domain.Run{}, err
 			}
-			if run.LeaseExpiresAt != nil && !matches[run.ID] {
+			if (run.LeaseExpiresAt != nil || req.ScopedConflict != nil) && !matches[run.ID] {
 				return domain.Run{}, store.ErrConflict
 			}
 			if waves := c.waveringChecks(req.Probes, &evidence); waves != "" {
@@ -840,6 +853,18 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	}
 	if err := c.releaseRunPathClaims(run.ID, "run_completed"); err != nil {
 		return domain.Run{}, err
+	}
+	if conflict := req.ScopedConflict; conflict != nil {
+		repo, err := c.tx.Repository(c.ctx, d.SingleRepo())
+		if err != nil {
+			return run, err
+		}
+		branch, _ := dispatch.ItemBranch(repo, d)
+		_, err = c.reworkMergeConflict(d, domain.SideEffect{
+			RunID: run.ID, IntentRev: run.IntentRev, Action: domain.ActionMerge,
+			Target: branch, ResultRef: conflict.BaseOID, Reason: merge.ReasonRebaseConflict,
+		}, conflict.Paths)
+		return run, err
 	}
 	if len(evidence.paths) > 0 && len(d.RepoTargets) == 1 && !d.Bundled() {
 		merged := append(slices.Clone(d.RepoTargets[0].PathsHint), evidence.paths...)
@@ -1633,7 +1658,7 @@ func (c command) reconcileDeliveryOn(d domain.Dossier, pools []domain.PoolSnapsh
 			return d, nil
 		}
 	}
-	inconclusive, err := c.inconclusiveVerifiers(d)
+	inconclusive, err := inconclusiveVerifiers(c.ctx, c.tx, d)
 	if err != nil {
 		return d, err
 	}
@@ -1772,6 +1797,8 @@ func probesRunning(runs []domain.Run, d domain.Dossier) bool {
 
 // environmentRetryBackoff spaces the fresh verifier runs that follow an environment-inconclusive
 // probe round; after len(environmentRetryBackoff) consecutive rounds the dossier is held on its node.
+const environmentProbeInconclusive = "environment_probe_inconclusive"
+
 var environmentRetryBackoff = []time.Duration{2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
 
 type inconclusiveProbe struct {
@@ -1781,14 +1808,14 @@ type inconclusiveProbe struct {
 }
 
 // inconclusiveVerifiers identifies runs that must be retried.
-func (c command) inconclusiveVerifiers(d domain.Dossier) (map[domain.ID]inconclusiveProbe, error) {
+func inconclusiveVerifiers(ctx context.Context, r store.Reader, d domain.Dossier) (map[domain.ID]inconclusiveProbe, error) {
 	required := make(map[domain.ID]bool, len(d.Intent.Acceptance))
 	for _, check := range d.Intent.Acceptance {
 		if check.Required && check.Kind.IsCommand() {
 			required[check.ID] = true
 		}
 	}
-	probes, err := c.tx.ProbeResults(c.ctx, d.ID)
+	probes, err := r.ProbeResults(ctx, d.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1808,11 +1835,7 @@ func (c command) inconclusiveVerifiers(d domain.Dossier) (map[domain.ID]inconclu
 	return out, nil
 }
 
-// environmentRetry decides whether a verifier may be leased now. Consecutive environment-
-// inconclusive runs are retried after a backoff on a different node when one exists (failoverFrom);
-// the third holds the dossier with waiting_on=node. Scoped timeouts keep backing off and retrying,
-// while a check blocked solely by a red base waits for the target branch to move.
-func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclusive map[domain.ID]inconclusiveProbe, observedTip string, asks []domain.Ask) (hold bool, tip string, failoverFrom *domain.ID, err error) {
+func finishedVerifiers(d domain.Dossier, runs []domain.Run) []domain.Run {
 	var verifiers []domain.Run
 	for _, run := range runs {
 		if run.Role == domain.RunVerifier && run.Kind != domain.KindShadow && run.IntentRev == d.Intent.Rev && run.EndedAt != nil {
@@ -1820,6 +1843,54 @@ func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclus
 		}
 	}
 	slices.SortStableFunc(verifiers, func(a, b domain.Run) int { return a.QueuedAt.Compare(b.QueuedAt) })
+	return verifiers
+}
+
+func environmentRetryAt(probe inconclusiveProbe, consecutive int, held bool) time.Time {
+	if held && probe.scoped.ScopedTimeout == nil {
+		return probe.at.Add(nodeHoldRetry)
+	}
+	return probe.at.Add(environmentRetryBackoff[min(consecutive, len(environmentRetryBackoff))-1])
+}
+
+// verifierRetryWait reads the timer the verifier reconciliation already uses.
+func verifierRetryWait(ctx context.Context, r store.Reader, d domain.Dossier, runs []domain.Run, at time.Time) (domain.DossierWait, error) {
+	if d.WaitingOn != domain.WaitNone && d.WaitingOn != domain.WaitNode || probesRunning(runs, d) {
+		return domain.DossierWait{}, nil
+	}
+	verifiers := finishedVerifiers(d, runs)
+	if len(verifiers) == 0 || !at.Before(verifiers[len(verifiers)-1].EndedAt.Add(nodeHoldRetry)) {
+		return domain.DossierWait{}, nil
+	}
+	inconclusive, err := inconclusiveVerifiers(ctx, r, d)
+	if err != nil {
+		return domain.DossierWait{}, err
+	}
+	n := 0
+	for _, run := range slices.Backward(verifiers) {
+		if _, ok := inconclusive[run.ID]; !ok {
+			break
+		}
+		n++
+	}
+	if n == 0 {
+		return domain.DossierWait{}, nil
+	}
+	probe := inconclusive[verifiers[len(verifiers)-1].ID]
+	until := environmentRetryAt(probe, n, n >= len(environmentRetryBackoff) && d.WaitingOn == domain.WaitNode)
+	if !at.Before(until) {
+		return domain.DossierWait{}, nil
+	}
+	return domain.DossierWait{WaitingOn: d.WaitingOn, Since: probe.at, Until: &until,
+		Detail: &domain.WaitDetail{Token: "waiting to retry the verifier"}}, nil
+}
+
+// environmentRetry decides whether a verifier may be leased now. Consecutive environment-
+// inconclusive runs are retried after a backoff on a different node when one exists (failoverFrom);
+// the third holds the dossier with waiting_on=node. Scoped timeouts keep backing off and retrying,
+// while a check blocked solely by a red base waits for the target branch to move.
+func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclusive map[domain.ID]inconclusiveProbe, observedTip string, asks []domain.Ask) (hold bool, tip string, failoverFrom *domain.ID, err error) {
+	verifiers := finishedVerifiers(d, runs)
 	n := 0
 	for i := len(verifiers) - 1; i >= 0; i-- {
 		probe, ok := inconclusive[verifiers[i].ID]
@@ -1873,8 +1944,7 @@ func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclus
 	last := verifiers[len(verifiers)-1]
 	probe := inconclusive[last.ID]
 	if probe.scoped.ScopedTimeout != nil {
-		backoff := environmentRetryBackoff[min(n, len(environmentRetryBackoff))-1]
-		return c.at.Before(probe.at.Add(backoff)), "", &last.ID, nil
+		return c.at.Before(environmentRetryAt(probe, n, false)), "", &last.ID, nil
 	}
 	key := domain.AboutInconclusive.Key(string(last.ID))
 	for _, ask := range asks {
@@ -1899,16 +1969,16 @@ func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclus
 	}
 	if n >= len(environmentRetryBackoff) {
 		if d.WaitingOn != domain.WaitNode {
-			_, err = c.setWaiting(d, domain.WaitNode, "environment_probe_inconclusive")
+			_, err = c.setWaiting(d, domain.WaitNode, environmentProbeInconclusive)
 			return true, "", nil, err
 		}
-		if !c.at.Before(probe.at.Add(nodeHoldRetry)) {
+		if !c.at.Before(environmentRetryAt(probe, n, true)) {
 			return false, "", &last.ID, nil
 		}
 		changed, err := c.nodeBuildChangedSince(probe.at)
 		return !changed, "", &last.ID, err
 	}
-	return c.at.Before(probe.at.Add(environmentRetryBackoff[n-1])), "", &last.ID, nil
+	return c.at.Before(environmentRetryAt(probe, n, false)), "", &last.ID, nil
 }
 
 func sameOptional[T comparable](a, b *T) bool {

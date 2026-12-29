@@ -164,50 +164,16 @@ func routingBlocked(wait domain.DossierWait) bool {
 	return wait.Detail != nil && dispatch.RoutingRuleBlock(wait.Detail.Token)
 }
 
-func (s *detectorSweep) detectIdleWait(ctx context.Context, tx store.Tx) error {
-	openAsk := make(map[domain.ID]bool)
-	for _, a := range s.asks {
-		if a.State == domain.AskOpen {
-			for _, id := range a.DossierIDs {
-				openAsk[id] = true
-			}
-		}
-	}
-	coordinatorWait := make(map[domain.ID]bool)
-	shardWait := make(map[domain.ID]bool)
-	for _, r := range s.runs {
-		if r.EndedAt != nil || r.Kind.In(domain.KindShadow, domain.KindAudit) ||
-			r.Role != domain.RunCoordinator || !s.providerWait[r.ID] ||
-			r.LeaseEpoch != 0 && !liveRunLease(r, s.at) {
-			continue
-		}
-		if r.DossierID == nil {
-			shardWait[r.ID] = true
-		} else if r.IntentRev == s.dossierByID[*r.DossierID].Intent.Rev {
-			coordinatorWait[*r.DossierID] = true
-		}
-	}
-	if len(shardWait) > 0 {
-		wakes, err := tx.WakeTriggers(ctx, "", false)
-		if err != nil {
-			return fmt.Errorf("audit: read coordinator wakes: %w", err)
-		}
-		for _, wake := range wakes {
-			d, exists := s.dossierByID[wake.DossierID]
-			if exists && wake.IntentRev == d.Intent.Rev && wake.ConsumedByRunID != nil &&
-				shardWait[*wake.ConsumedByRunID] {
-				coordinatorWait[d.ID] = true
-			}
-		}
-	}
-
+func (s *detectorSweep) detectIdleWait(context.Context, store.Tx) error {
 	for i, d := range s.dossiers {
 		wait := s.waits[d.ID]
-		if !activeItem(d) || routingBlocked(wait) {
-			continue
-		}
-		if msg, idle := checkIdleWait(d, wait, openAsk[d.ID], s.activeExecRun[d.ID], coordinatorWait[d.ID], s.at); idle {
-			s.addItem(i, domain.AlertIdleWait, fmt.Sprintf("idle_wait:%s:%s", wait.WaitingOn, d.ID), msg)
+		if wait.Overdue(s.at) {
+			reason := string(wait.WaitingOn)
+			if wait.Detail != nil {
+				reason = wait.Detail.Token
+			}
+			s.addItem(i, domain.AlertIdleWait, fmt.Sprintf("idle_wait:%s:%s", wait.WaitingOn, d.ID),
+				fmt.Sprintf("Dossier %s has waited past %s for %s", d.ID, wait.Until.Format(time.RFC3339), reason))
 		}
 	}
 	return nil
@@ -307,6 +273,9 @@ func (s *detectorSweep) detectReadyUnrunnable(context.Context, store.Tx) error {
 			continue
 		}
 		wait := s.waits[d.ID]
+		if wait.WaitingOn == domain.WaitQuota && wait.SharedWait(d) != "" || wait.StoppedNode(d, s.nodes) != "" {
+			continue
+		}
 		if routingBlocked(wait) {
 			s.addItem(i, domain.AlertReadyUnrunnable, "ready_unrunnable:routing:"+string(d.ID), wait.Detail.Token)
 		} else if cause := s.unrunnableCause(d, wait.WaitingOn); cause != "" {
@@ -412,7 +381,12 @@ func (s *detectorSweep) detectDispatchStall(ctx context.Context, tx store.Tx) er
 						continue
 					}
 				}
-				detail = s.waits[*r.DossierID].Detail
+				wait, d := s.waits[*r.DossierID], s.dossierByID[*r.DossierID]
+				// A full node or a run limit has no alert of its own, so its queue still counts as stalled.
+				if wait.SharedWait(d) != "" && wait.Detail.Shared == "" || wait.StoppedNode(d, s.nodes) != "" {
+					continue
+				}
+				detail = wait.Detail
 				if detail != nil && dispatch.RoutingRuleBlocksRole(detail.Token, r.Role) {
 					continue
 				}
@@ -712,35 +686,6 @@ func lastRunActivity(r domain.Run, now time.Time) time.Time {
 		return *r.LastEventAt
 	}
 	return base
-}
-
-func checkIdleWait(d domain.Dossier, wait domain.DossierWait, hasOpenAsk bool, hasActiveRun, coordinatorProviderWait bool, now time.Time) (string, bool) {
-	switch wait.WaitingOn {
-	case domain.WaitNone:
-		// A merge whose fence rejection was never requeued can leave a delivery idle.
-		if d.State == domain.DossierDelivered && !hasActiveRun && !hasOpenAsk &&
-			now.Sub(d.LastEventAt) >= IdleDeliveredAfter {
-			return fmt.Sprintf("Dossier %s delivered with no queued or active run and no open ask for >=%s", d.ID, IdleDeliveredAfter), true
-		}
-	case domain.WaitL2:
-		if !coordinatorProviderWait && now.Sub(d.LastEventAt) >= IdleWaitL2 {
-			return fmt.Sprintf("Dossier %s waiting on L2 with no event for >=%s", d.ID, IdleWaitL2), true
-		}
-	case domain.WaitL3:
-		if now.Sub(d.LastEventAt) >= IdleWaitL3 {
-			return fmt.Sprintf("Dossier %s waiting on L3 with no event for >=%s", d.ID, IdleWaitL3), true
-		}
-	case domain.WaitHuman:
-		if a := wait.Ask; a != nil && !now.Before(a.Deadline) {
-			return fmt.Sprintf("Dossier %s waiting on human past Ask %s deadline", d.ID, a.ID), true
-		}
-	case domain.WaitExternal:
-		if d.State == domain.DossierDelivered && wait.Detail != nil && wait.Detail.Token == domain.ScopedBaseRed &&
-			now.Sub(wait.Since) >= IdleDeliveredAfter {
-			return fmt.Sprintf("Dossier %s has waited >=%s for scoped verification because the base is red", d.ID, IdleDeliveredAfter), true
-		}
-	}
-	return "", false
 }
 
 func checkLoop(d domain.Dossier, rows []domain.AuditRow) (domain.FailureClass, bool) {

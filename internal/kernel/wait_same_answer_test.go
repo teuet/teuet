@@ -55,13 +55,20 @@ func TestEveryPlaceNamesTheSameWait(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ff := newFleetFixture(t)
 			ctx, svc := t.Context(), ff.svc.(*service)
+			if tc.want == domain.WaitL3 {
+				routeTestSupervisor(t, ff.fixture, domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}, owner.ID)
+			}
 			d := ff.create()
 			other := ff.create()
 			ref := tc.hold(t, ff, ff.dossier(d.ID), other)
 			svc.cfg.Dispatch = dispatch.New(ff.ids)
 			check(t, svc.Sweep(ctx))
 
-			waits := unwrap(write(ctx, svc, l0, func(c command) (map[domain.ID]domain.DossierWait, error) { return c.currentWaits() }))(t)
+			w := unwrap(write(ctx, svc, l0, func(c command) (workFacts, error) { return c.currentWaits() }))(t)
+			waits := make(map[domain.ID]domain.DossierWait)
+			for _, wait := range w.waits {
+				waits[wait.DossierID] = wait
+			}
 			equal(t, "detectors", waits[d.ID].WaitingOn, tc.want)
 			equal(t, "for whom", waits[d.ID].For != "", tc.want != domain.WaitDeps)
 			equal(t, "record", ff.dossier(d.ID).WaitingOn, tc.want)

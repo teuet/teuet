@@ -436,7 +436,8 @@ func (l l3CLI) journal(ctx context.Context) (domain.L3Journal, error) {
 // statusLines returns the lines of `teuet status`.
 func (l l3CLI) statusLines(ctx context.Context) ([]domain.StatusLine, error) {
 	var view struct {
-		Status []domain.StatusLine `json:"status"`
+		Status []domain.StatusLine                 `json:"status"`
+		Inbox  domain.Reading[[]domain.InboxGroup] `json:"inbox"`
 	}
 	out, err := l.run(ctx, "status", "--json")
 	if err == nil {
@@ -444,6 +445,30 @@ func (l l3CLI) statusLines(ctx context.Context) ([]domain.StatusLine, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("teuet status: %w", err)
+	}
+	if view.Inbox.Value != nil {
+		// Status shows one inbox entry per item. Include any supervisor question
+		// that holds an item but is hidden behind the entry shown there.
+		named, waiting := map[domain.ID]bool{}, map[domain.ID]bool{}
+		for _, line := range view.Status {
+			if line.Ask != nil {
+				named[line.Ask.ID] = true
+			}
+			if line.DossierID != "" && line.Detail != nil {
+				waiting[line.Detail.Ref] = true
+			}
+		}
+		for _, group := range *view.Inbox.Value {
+			for _, ask := range group.Asks {
+				if ask.Addressee != l.member || ask.SupervisorSince == nil || named[ask.ID] || !waiting[ask.ID] {
+					continue
+				}
+				view.Status = append(view.Status, domain.StatusLine{Group: domain.StatusNeedsYou, Member: l.member,
+					Ref: ask.ID, Why: "ask", Next: "answer", Since: ask.OpenedAt, Ask: &ask,
+					SupervisorSince: ask.SupervisorSince, Until: &ask.Deadline})
+				named[ask.ID] = true
+			}
+		}
 	}
 	return view.Status, nil
 }
@@ -3094,18 +3119,25 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 		results, err := a.runChecks(ctx, len(wave.requests), prepare != nil, run, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
 			req := wave.requests[i]
 			if retry != nil && retry.BaseOID != "" && req.Check.ID == domain.ScopedCheckID && req.Unavailable == "" {
-				res, err := a.verifyOnMovedBase(ctx, run, req)
-				if !errors.Is(err, merge.ErrTextConflict) {
-					return res, err
-				}
-				// Landing handles the conflict. Until then compare the delivery with its own base.
-				req.BaseOID = baseOID
-				wave.requests[i].BaseOID = baseOID
+				return a.verifyOnMovedBase(ctx, run, req)
 			}
 			return a.verifyInCheckWorkspace(ctx, run, req, prepare)
 		}, func(done checkCompletion) bool { return !batchSuite && done.err != nil })
 		if err != nil {
 			return receipt, fmt.Errorf("verify delivery: %v", err)
+		}
+		if retry != nil && retry.BaseOID != "" {
+			for i, done := range results {
+				var conflict *merge.TextConflict
+				if wave.requests[i].Check.ID == domain.ScopedCheckID && errors.As(done.err, &conflict) {
+					return kernel.RunReceipt{
+						Outcome: domain.RunSucceeded, WorktreePath: worktreePath,
+						ScopedConflict: &kernel.ScopedConflict{
+							DeliverySHA256: payload.DeliverySHA256, BaseOID: retry.BaseOID, Paths: conflict.Paths,
+						},
+					}, nil
+				}
+			}
 		}
 		for i, done := range results {
 			check := wave.requests[i].Check

@@ -143,6 +143,13 @@ type ReviewDisposition struct {
 	StillOnTarget *bool             `json:"still_on_target,omitempty"`
 }
 
+// ScopedConflict reports the files Git could not merge during a moved-base scoped retry.
+type ScopedConflict struct {
+	DeliverySHA256 domain.Hash `json:"delivery_sha256"`
+	BaseOID        string      `json:"base_oid"`
+	Paths          []string    `json:"paths"`
+}
+
 // RunReceipt is a terminal run receipt with scan-accepted artifacts and execution metadata.
 type RunReceipt struct {
 	domain.TokenParts
@@ -162,6 +169,8 @@ type RunReceipt struct {
 	// BundleFiles lists the files of a bundle delivery; DeliverySHA256 is the hash of its manifest.
 	BundleFiles []domain.BundleFile `json:"bundle_files,omitempty"`
 	Probes      []ProbeEvidence
+
+	ScopedConflict *ScopedConflict `json:"scoped_conflict,omitempty"`
 
 	// PackagesBrokenOnBase is a verifier's sorted list of at most MaxPackagesBrokenOnBase
 	// packages its scoped check skipped because they also fail on the base commit.
