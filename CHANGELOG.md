@@ -6,6 +6,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Merge conflicts return to the writer without using rework budget. On the fifth conflict in a goal revision, the supervisor gets a question with the count and files.
 - Queued runs waiting for capacity behind live work on an online machine no longer count toward dispatch stall alerts.
 - Auditors and the people or agents deciding audit findings use one rule that requires a concrete problem in the delivered result.
 - Hosted supervisors with automatic upgrades switch versions while their tmux session is idle, keeping the same session and its pending news.

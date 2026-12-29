@@ -877,7 +877,7 @@ func irreversibleAskResolution(ask domain.Ask, option string) (domain.Hash, doma
 
 // reworkMergeConflict sends a delivery whose merge no longer applies back to work, so a conflict
 // never idles in delivered. Rebase conflicts return to the worker with the conflict named up to
-// the general rework limit, which then asks a person (SPEC §4.5, §4.9).
+// the conflict limit, which then asks a person (SPEC §4.2).
 func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, conflictPaths []string, outside publicationRework) (domain.Dossier, error) {
 	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
 		return d, nil
@@ -908,8 +908,20 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, con
 		return d, err
 	}
 	files := conflictFiles(d, conflictPaths)
-	ev := ruleEvent{domain.WakeMergeConflict, se.RunID, "The delivery conflicts with main again: " + files}
-	if _, final := dispatch.Failures(domain.WakeMergeConflict, d, nil); final {
+	ev := ruleEvent{domain.WakeMergeConflict, se.RunID, domain.MergeConflictHypothesis + files}
+	fc := domain.FailureOther
+	d, err = c.appendAttempt(d, domain.Attempt{
+		Approach:          d.Approach,
+		Verification:      domain.Verification{Result: domain.VerificationFail},
+		FailureClass:      &fc,
+		LearnedHypothesis: ev.detail,
+		RouterStateVer:    dispatch.RouterStateVer,
+	}, string(ev.cause))
+	if err != nil {
+		return d, err
+	}
+	conflicts := len(handled) + 1
+	if ev.cause.Final(conflicts) {
 		if d.State == domain.DossierDelivered {
 			if d, err = c.setState(d, domain.DossierRunning, "merge_conflict"); err != nil {
 				return d, err
@@ -919,7 +931,7 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, con
 			}
 		}
 		target := cmp.Or(se.Target, "the target branch")
-		question := fmt.Sprintf("The delivery conflicts with %s. %s. Rebase onto the latest %s first. The rework budget is exhausted.", target, files, target)
+		question := fmt.Sprintf("The delivery conflicts with %s. This is conflict %d in this goal revision. %s. Rebase onto the latest %s first.", target, conflicts, files, target)
 		// The approach so far led to the delivery that conflicts; as in sendBack, the conflict replaces it.
 		next := d
 		next.Approach = redact(question)
@@ -934,21 +946,6 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, con
 			return d, err
 		}
 		return d, c.recordRule(d.ID, ev, ruleEscalated)
-	}
-	fc := domain.FailureOther
-	d, err = c.appendAttempt(d, domain.Attempt{
-		IntentRev:           d.Intent.Rev,
-		Approach:            d.Approach,
-		Verification:        domain.Verification{Result: domain.VerificationFail, EvidenceRefs: []string{}},
-		FailureClass:        &fc,
-		LearnedHypothesis:   ev.detail,
-		CountsAgainstBudget: true,
-		RouterStateVer:      dispatch.RouterStateVer,
-		PolicyPackVer:       d.PolicyPackVer,
-		DecidedBy:           l0,
-	}, "merge_conflict")
-	if err != nil {
-		return d, err
 	}
 	d, err = c.sendBack(d, se, conflictPaths, "")
 	if err != nil {

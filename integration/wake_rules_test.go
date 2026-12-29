@@ -442,7 +442,7 @@ func TestSilentRunThatDeliversEndsItsWake(t *testing.T) {
 	f.mustLease(alice, domain.RunReviewer)
 }
 
-func TestMergeConflictReworksUpToReworkLimit(t *testing.T) {
+func TestMergeConflictsHaveTheirOwnLimit(t *testing.T) {
 	t.Parallel()
 	f := newRuleFleet(t)
 	conflict := func(round string) {
@@ -486,11 +486,30 @@ func TestMergeConflictReworksUpToReworkLimit(t *testing.T) {
 			t.Fatalf("a question is open after second conflict: %+v", ask)
 		}
 	}
-	conflict("three")
+	for _, round := range []string{"first failed check", "second failed check"} {
+		commit := fixtureArtifact(domain.ArtifactCommit, round)
+		f.succeed(alice, *f.mustLease(alice, domain.RunWorker).Run, []domain.Artifact{commit}, &commit.SHA256, nil, 0)
+		f.probe(alice, domain.VerificationFail)
+		f.probe(alice, domain.VerificationFail)
+		equal(t, round+" still allows rework", f.dossier(f.d.ID).WaitingOn, domain.WaitL2)
+		run, trigger := f.wake(alice)
+		equal(t, "failed check wakes coordinator", trigger.Cause, domain.WakeAcceptanceFailure)
+		f.decide(alice, run, domain.CoordPatch)
+		f.sweep()
+	}
+	equal(t, "failed checks used both tries", domain.ReworkAttempts(f.dossier(f.d.ID)), 2)
+	for _, round := range []string{"three", "four"} {
+		conflict(round)
+		equal(t, "conflict returns to worker with rework budget spent", f.dossier(f.d.ID).WaitingOn, domain.WaitNone)
+	}
+	conflict("five")
 	f.restart()
 	f.sweep()
-	f.wantRules("merge_conflict:replayed", "merge_conflict:replayed", "merge_conflict:escalated")
-	equal(t, "held at rework limit", f.dossier(f.d.ID).WaitingOn, domain.WaitL3)
+	rules := slices.DeleteFunc(f.rules(f.d.ID), func(rule string) bool { return !strings.HasPrefix(rule, "merge_conflict:") })
+	if want := []string{"merge_conflict:replayed", "merge_conflict:replayed", "merge_conflict:replayed", "merge_conflict:replayed", "merge_conflict:escalated"}; !slices.Equal(rules, want) {
+		t.Fatalf("conflict rules = %q, want %q", rules, want)
+	}
+	equal(t, "held at the conflict limit", f.dossier(f.d.ID).WaitingOn, domain.WaitL3)
 }
 
 func TestUpstreamChangeIsRecordedOnDirectDependents(t *testing.T) {

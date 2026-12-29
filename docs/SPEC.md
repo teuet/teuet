@@ -351,7 +351,7 @@ The default worker instructions call for narrow tests by name during editing, th
 |---|---|---|
 | `worker_stopped` | Checks the commit left behind, or resumes once (§4.5) | **L2** on the second stop or a gone node |
 | `run_silent` | Ends and requeues a run whose process the node reports gone (§8.4) | **L2** if the process lives |
-| `merge_conflict` | Back to its worker with the conflicting files, twice | **L3** (`rework_cap`) |
+| `merge_conflict` | Back to its worker with the files four times | **L3** on the fifth, with count and files |
 | `post_merge_failure` | Reads a failed check on a publisher result | **L2**, before the owner is asked (§4.5) |
 | `upstream_changed` | Records `new_goal`, `new_date`, `held`, `cancelled`, `rework`, `delivery_replaced`, `post_merge_failure` or `reopened` on unfinished direct dependents, `reopened` on confirmed ones too | **L2** for each unfinished direct dependent, except when the upstream item was sent back (`rework`), delivered again (`delivery_replaced`), or failed a post-merge check (`post_merge_failure`) while the dependent has no commit of it in its base and was given no brief after that delivery (those stay in the dependent's activity only, without a wake or owner alert). Several qualifying changes of one upstream item between two wakes make one trigger. Without L2 or its budget, one alert per upstream item to the **owner** for qualifying changes (and for confirmed dependents on `reopened`), not for a change by their own L3. Closed dependents drop from the alert, which resolves when none remain (except `reopened`, which resolves when the reopened item closes again). Work goes on |
 | `closed_findings` | Collects them by KR | **L2** once per batch (§5.3) |
@@ -521,7 +521,7 @@ An item that returns to `delivered` this way keeps its `rework_count`, and all i
 
 `Attempt` fields: `attempt_no`, `intent_rev`, `approach`, `run_ids`, `artifact_hashes`, `verification {result ∈ {pass, fail, inconclusive}, evidence_refs}`, `failure_class?`, `root_cause_ref?` (artifact hash or event id), `learned_hypothesis?`, `counts_against_budget`, `router_state_ver`, `policy_pack_ver`, `decided_by` (kernel, L2 run id, or who steered).
 
-The taxonomy is fixed (forbidden zone, §6.10). These classes consume rework budget:
+Budgeted failure classes (fixed, §6.10):
 - `intent_unclear`: goal or acceptance ambiguous
 - `wrong_approach`: method could not satisfy acceptance
 - `capability`: model or runtime insufficient
@@ -529,7 +529,7 @@ The taxonomy is fixed (forbidden zone, §6.10). These classes consume rework bud
 - `dependency`: upstream not as assumed
 - `other`: fallback, also for an unrecognized class; frequent use is itself a signal
 
-These do not: `environment` (infra, network, sandbox) and `quota` (402, 429, auth exhaustion).
+No budget: `environment` (infra, network, sandbox), `quota` (402, 429, auth exhaustion), merge conflicts (`other`).
 
 ### 4.7 Observation
 - An in-process Git scan observes repositories. One that is a repository's first, records a commit, moves a tip or suspends a binding writes `repository.scanned`; an unchanged one only refreshes the freshness (§14.2).

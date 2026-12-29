@@ -1903,7 +1903,7 @@ const platformRefusalHypothesis = "the model platform refused the content"
 func Failures(cause domain.WakeCause, d domain.Dossier, runs []domain.Run) (n int, final bool) {
 	n = 1
 	switch cause {
-	case domain.WakeAcceptanceFailure, domain.WakeReviewBlock, domain.WakeMergeConflict:
+	case domain.WakeAcceptanceFailure, domain.WakeReviewBlock:
 		n += domain.ReworkAttempts(d)
 	case domain.WakeCombinedFailure:
 		for _, run := range runs {

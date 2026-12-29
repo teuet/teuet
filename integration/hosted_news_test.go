@@ -342,10 +342,6 @@ func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 // Start at the last permitted merge attempt and let L0 record the conflict and open the question.
 func (f *m2Fleet) reportAttentionMergeConflict(d domain.Dossier) {
 	f.t.Helper()
-	for range domain.WakeRules[domain.WakeMergeConflict].Times {
-		d.Attempts = append(d.Attempts, domain.Attempt{IntentRev: d.Intent.Rev, CountsAgainstBudget: true})
-	}
-	d = f.recordSnapshot(d)
 	const nonce = "merge-attention-fixture"
 	run := f.insertRun(domain.Run{
 		DossierID: &d.ID, IntentRev: d.Intent.Rev, Role: domain.RunMerge, Runtime: m1Runtime,
@@ -355,6 +351,14 @@ func (f *m2Fleet) reportAttentionMergeConflict(d domain.Dossier) {
 	target := "refs/heads/main"
 	op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target)
 	f.update(func(tx store.Tx) error {
+		for range domain.WakeRules[domain.WakeMergeConflict].Times {
+			ev := f.event(domain.EventRuleApplied, domain.EntityDossier, d.ID, &d.ID)
+			ev.Detail.ReasonCode = "merge_conflict:replayed"
+			ev.Detail.RelatedIDs = []domain.ID{f.ids.NewID()}
+			if err := tx.AppendEvent(f.ctx(), ev); err != nil {
+				return err
+			}
+		}
 		return tx.InsertSideEffect(f.ctx(), domain.SideEffect{
 			OpID: op, DossierID: d.ID, RunID: run.ID, IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: target,
 			State: domain.SideEffectRequested, RequestedAt: f.clock.Now(), UpdatedAt: f.clock.Now(),
