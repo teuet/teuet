@@ -342,6 +342,7 @@ func (a *agent) externalOutcome(ctx context.Context, call plugin.PublisherReques
 	switch reply.State {
 	case plugin.PublisherSubmitted:
 		out.State, out.Reason = domain.SideEffectSubmitted, ""
+		out.FailedChecks = reply.FailedChecks
 	case plugin.PublisherRejected:
 		out.State, out.Reason = domain.SideEffectFenceRejected, merge.ReasonExternalClosed+": "+reply.Reason
 	case plugin.PublisherCommitted:

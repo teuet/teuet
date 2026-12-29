@@ -78,6 +78,21 @@ func TestPublisherCheckCommand(t *testing.T) {
 			t.Errorf("the source checkout has %s commits, %v", refs, err)
 		}
 	})
+	t.Run("submitted query with failed checks", func(t *testing.T) {
+		script := `"$FAKE" </dev/null | head -n 1
+read -r request || exit 0
+case "$request" in
+*'"op":"query"'*)
+	printf '%s\n' "$request" | "$FAKE" | sed '1d;/"state":"submitted"/s/}$/,"failed_checks":[{"name":"build","commit":"0123456789abcdef0123456789abcdef01234567","summary":"failed twice"}]}/'
+	;;
+*) printf '%s\n' "$request" | "$FAKE" | sed '1d' ;;
+esac`
+		code, out, errOut, _ := run(t, script, append(publish, "--form", "commit")...)
+		if code != 0 || !strings.Contains(out, "passed       publish creates a change (commit)") {
+			t.Fatalf("exit %d: %s%s", code, out, errOut)
+		}
+	})
+
 	t.Run("nothing is published without --publish", func(t *testing.T) {
 		code, out, errOut, changes := run(t, `tee -a "$S/requests" | "$FAKE"; ! grep -q '"op":"[pw]' "$S/requests" || touch "$S/changes"`)
 		if code != 0 || len(changes) != 0 || !strings.Contains(out, "not checked  publish creates a change (files): needs --publish\n") {

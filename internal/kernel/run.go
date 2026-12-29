@@ -863,7 +863,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		_, err = c.reworkMergeConflict(d, domain.SideEffect{
 			RunID: run.ID, IntentRev: run.IntentRev, Action: domain.ActionMerge,
 			Target: branch, ResultRef: conflict.BaseOID, Reason: merge.ReasonRebaseConflict,
-		}, conflict.Paths)
+		}, conflict.Paths, publicationRework{})
 		return run, err
 	}
 	if len(evidence.paths) > 0 && len(d.RepoTargets) == 1 && !d.Bundled() {
@@ -995,6 +995,12 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			}, "worker_stopped")
 			if err != nil {
 				return domain.Run{}, err
+			}
+		}
+		if evidence.stopped == "" && strings.HasPrefix(req.ErrorMessage, domain.NoCommitMessage) {
+			held, err := c.holdUnchangedPublication(d, run, req.ErrorMessage)
+			if err != nil || held {
+				return run, err
 			}
 		}
 		if unchanged && d.WaitingOn != domain.WaitL3 {

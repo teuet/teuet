@@ -223,6 +223,14 @@ limited or lacked credentials replies `{error: {class, message},
 retry_after_seconds}` instead, with class `transient`, `auth` or `invalid`.
 That means nothing was learned and the client never reads it as a state.
 
+A `submitted` query for a commit may include
+`failed_checks: [{name, commit, summary, url?}]`. The publisher reports all
+failed checks of that commit at once, after all checks have finished, each
+reported check has failed again on the same commit, and the check of the same
+name is not red on the target branch. The publisher holds the credentials and
+knows how to check and rerun its CI. Teuet retries nothing. A passing hiccup
+causes no rework.
+
 Rules, checked by `teuet publisher check` as far as it can (see below):
 
 - The same `op_id` with the same content takes effect once.

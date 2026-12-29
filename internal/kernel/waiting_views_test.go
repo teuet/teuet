@@ -53,7 +53,7 @@ func TestEveryViewSaysTheSameWaits(t *testing.T) {
 	}
 	put(&f.db.tx.dossiers, conflict.ID, conflict)
 	unwrap(write(ctx, svc, l0, func(c command) (domain.Dossier, error) {
-		return c.reworkMergeConflict(conflict, domain.SideEffect{RunID: "merge", Reason: merge.ReasonRebaseConflict}, []string{"release.txt"})
+		return c.reworkMergeConflict(conflict, domain.SideEffect{RunID: "merge", Reason: merge.ReasonRebaseConflict}, []string{"release.txt"}, publicationRework{})
 	}))(t)
 	item("escalated", alice.ID, domain.DossierRunning, domain.WaitL3)
 	f.endRun(item("failed", alice.ID, domain.DossierRunning, domain.WaitNone), domain.RunWorker, domain.RunFailed, "out of ideas")
