@@ -659,6 +659,30 @@ func TestExternalEditNeedsItsReview(t *testing.T) {
 	}
 }
 
+func TestRejectedExternalEditLandsDuringRework(t *testing.T) {
+	x := newExternalEdit(t)
+	ctx := t.Context()
+	x.svc.(*service).cfg.Coord = coord.New(x.ids)
+	edit := artifact(domain.ArtifactCommit, "rejected edit")
+	x.report.ObservedArtifact = &edit
+	unwrap(x.svc.ResolveSideEffect(ctx, x.nodeAct, x.report))(t)
+	passReviewProbe(t, x.fleetFixture, edit.SHA256)
+	x.review(edit, domain.DecisionReject)
+	worker := pullReviewFixtureRole(t, x.fleetFixture, domain.RunWorker)
+
+	// The publisher reports the same content it showed before the rejection.
+	landed := strings.Repeat("a", 40)
+	x.report.State, x.report.ResultRef, x.report.ObservedArtifact = domain.SideEffectCommitted, landed, nil
+	change := unwrap(x.svc.ResolveSideEffect(ctx, x.nodeAct, x.report))(t)
+	equal(t, "change", change.State, domain.SideEffectCommitted)
+	equal(t, "landed commit", change.ResultRef, landed)
+	equal(t, "item", x.dossier(x.d.ID).State, domain.DossierRunning)
+	run := unwrap(x.db.tx.Run(ctx, worker.Run.ID))(t)
+	if run.EndedAt != nil {
+		t.Fatal("the landing ended the writer's rework")
+	}
+}
+
 // TestExternalEditRepeatedAndStale: a repeated report writes nothing, and a parked item takes
 // the content when it resumes.
 func TestExternalEditRepeatedAndStale(t *testing.T) {

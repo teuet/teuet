@@ -418,8 +418,14 @@ func walkOutsideEdit(t *testing.T) {
 
 	// People outside land the edit although it was rejected.
 	id, change = edit("wrong", domain.DecisionReject)
-	w.play(change, "land", outside.run("rev-parse", "HEAD"))
-	view := w.reach(id, "the landing of the rejected edit", func(v walkView) bool { return v.SideEffects[0].State == domain.SideEffectCommitted })
+	landed := outside.run("rev-parse", "HEAD")
+	w.play(change, "land", landed)
+	view := w.reach(id, "the landing of the rejected edit", func(v walkView) bool {
+		return slices.ContainsFunc(v.SideEffects, func(effect domain.SideEffect) bool {
+			// The writer can open another change as soon as this one lands.
+			return effect.OpID == change.OpID && effect.State == domain.SideEffectCommitted && effect.ResultRef == landed
+		})
+	})
 	if view.Dossier.State == domain.DossierConfirmed {
 		t.Fatal("the rejected edit was confirmed")
 	}
