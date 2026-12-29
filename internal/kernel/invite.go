@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -25,14 +27,46 @@ type RevokeInvitesRequest struct {
 	MemberID domain.ID `json:"member_id"`
 }
 
+// invitationSecret finds an invitation link or the bare token made by api.GenerateToken.
+var invitationSecret = regexp.MustCompile(`(?is)#member=.*token=|[0-9a-f]{64}`)
+
+const invitationSecretRefusal = "the quote holds an invitation link or its token; quote only the words that ask for the invitation"
+
 // Invite makes an invitation for one name that works once and expires after 24 hours (SPEC §9.2).
 func (s *service) Invite(ctx context.Context, actor domain.Principal, req InviteRequest) (domain.PrincipalToken, error) {
+	if invitationSecret.MatchString(req.Quote) {
+		return domain.PrincipalToken{}, invalid(invitationSecretRefusal)
+	}
 	return goalMutation(ctx, s, actor, req.MessageRelay, false, func(c command) (domain.PrincipalToken, error) {
+		if c.relay != nil && req.MemberID != c.relay.OnBehalfOf && !saysName(req.Quote, string(req.MemberID)) {
+			return domain.PrincipalToken{}, forbidden(fmt.Sprintf("the quoted words do not name %s; the person says the name or runs the command", req.MemberID))
+		}
+		// The token route also accepts digests of caller-generated bearer tokens.
+		for _, raw := range strings.FieldsFunc(req.Quote, func(r rune) bool { return r <= ' ' || r >= 127 || r == ',' }) {
+			hash := domain.SHA256Hex([]byte(raw))
+			if hash == req.TokenHash {
+				return domain.PrincipalToken{}, invalid(invitationSecretRefusal)
+			}
+			tok, err := c.tx.TokenByHash(c.ctx, hash)
+			if tok.Scope.InviteOnly {
+				return domain.PrincipalToken{}, invalid(invitationSecretRefusal)
+			}
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return domain.PrincipalToken{}, err
+			}
+		}
 		return c.invite(IssueTokenRequest{
 			Principal: domain.Principal{ID: req.MemberID, Kind: domain.PrincipalHuman}, Owner: req.MemberID,
 			TokenHash: req.TokenHash, Scope: domain.TokenScope{InviteOnly: true},
 		})
 	})
+}
+
+// saysName reports whether text holds name as a word of its own, compared without case.
+func saysName(text, name string) bool {
+	const boundary = `[\p{Han}]|[^\p{L}\p{M}\p{N}]`
+	match, _ := regexp.MatchString(`(?i)(?:^|`+boundary+`)`+regexp.QuoteMeta(name)+`(?:$|`+boundary+`)`, text)
+	return name != "" && match
 }
 
 // invite holds the rules of every invitation, also of one made through the token route.

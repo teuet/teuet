@@ -123,6 +123,13 @@ func TestInvitePrintsOneTextAndKeepsTheSecretOutOfTheLedger(t *testing.T) {
 		}
 	}
 
+	for _, quote := range []string{"Invite erin like " + made.Link, "Invite erin like " + secret} {
+		got := run(domain.PrincipalL3, 1, "invite", "erin", "--on-behalf-of", "alice", "--source-msg-id", "m2", "--quote", quote)
+		if !strings.Contains(got, "the quote holds an invitation link") || strings.Contains(got, secret) {
+			t.Fatal("a quote with an invitation must be refused without repeating it")
+		}
+	}
+
 	list := run(domain.PrincipalL3, 0, "--text", "invite", "list") + run(domain.PrincipalHuman, 0, "--json", "invite", "list")
 	if !strings.Contains(list, "carol made ") || !strings.Contains(list, "dave made ") {
 		t.Fatalf("list = %s", list)

@@ -2,6 +2,8 @@ package kernel
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -170,13 +172,68 @@ func TestSupervisorInvitesOnlyWithItsPersonsWords(t *testing.T) {
 	wantTeamError(t, err, ErrForbidden)
 	equal(t, "refusals write nothing", len(f.events()), before)
 
-	tok := unwrap(f.try(ownerL3, "carol", "carol", inviteAsk))(t)
+	tok := unwrap(f.try(ownerL3, "carol", "carol-invite", inviteAsk))(t)
 	last := f.events()[before]
 	equal(t, "invitation event", last.EntityID, tok.ID)
 	if last.Detail.Relay == nil || *last.Detail.Relay != inviteAsk {
 		t.Fatalf("recorded words = %+v, want %+v", last.Detail.Relay, inviteAsk)
 	}
-	unwrap(f.join("carol", "carol", "carol-1"))(t)
+	unwrap(f.join("carol-invite", "carol", "carol-1"))(t)
+}
+
+func TestSupervisorInvitesOnlyTheNameItsPersonSaid(t *testing.T) {
+	f := newInviteFixture(t)
+	f.svc.cfg.VerifyMessage = func(context.Context, domain.ID, string, string, time.Time) (bool, error) { return true, nil }
+	for i, tc := range []struct {
+		quote string
+		name  domain.ID
+		ok    bool
+	}{
+		{"Invite carol", "carol", true},
+		{"invite CAROL, please.", "Carol", true},
+		{"Invite carol.Thanks!", "carol", true},
+		{"Invite ΝΊΚΟΣ", "νίκος", true},
+		{"邀请carol", "carol", true},
+		{"请邀请carol加入", "carol", true},
+		{"邀请小明。", "小明", true},
+		{"Not carolina but carol.", "carol", true},
+		{"Invite carol", "dave", false},
+		{"Invite carolina", "carol", false},
+		{"Invite carol2", "carol", false},
+		{"Invite carol-ann", "carol", true},
+		{"Invite ann.carol", "carol", true},
+		{"Invite ann_carol", "carol", true},
+		{"Add my laptop", owner.ID, true},
+	} {
+		before := len(f.events())
+		_, err := f.try(ownerL3, tc.name, fmt.Sprint("said-", i), domain.MessageRelay{OnBehalfOf: owner.ID, SourceMsgID: "msg-1", Quote: tc.quote})
+		if tc.ok {
+			if err != nil {
+				t.Errorf("%q for %s: %v", tc.quote, tc.name, err)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "do not name "+string(tc.name)) {
+			t.Errorf("%q for %s: %v, want a refusal that names %s", tc.quote, tc.name, err, tc.name)
+		}
+		equal(t, "refusal writes nothing", len(f.events()), before)
+	}
+}
+
+func TestSupervisorCannotRecordBareCallerGeneratedInvitationToken(t *testing.T) {
+	f := newInviteFixture(t)
+	ctx := t.Context()
+	const raw = "example-custom-invitation-token"
+	unwrap(f.svc.IssueToken(ctx, owner, IssueTokenRequest{
+		Principal: owner, Owner: "carol", TokenHash: domain.SHA256Hex([]byte(raw)), Scope: domain.TokenScope{InviteOnly: true},
+	}))(t)
+	f.svc.cfg.VerifyMessage = func(context.Context, domain.ID, string, string, time.Time) (bool, error) { return true, nil }
+	before := len(f.events())
+	_, err := f.try(ownerL3, "dave", "dave-invite", domain.MessageRelay{
+		OnBehalfOf: owner.ID, SourceMsgID: "msg-2", Quote: "Invite dave like " + raw,
+	})
+	wantTeamError(t, err, ErrInvalid)
+	equal(t, "no new audit event", len(f.events()), before)
 }
 
 func TestOnlyAMemberAddsAMachineForThemselves(t *testing.T) {
