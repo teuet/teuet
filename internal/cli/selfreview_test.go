@@ -1021,7 +1021,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		t.Fatalf("efficiency text must not display percentages for small cohorts:\n%s", effText)
 	}
 	for _, want := range []string{
-		"Efficiency (def v3,",
+		"Efficiency (def v4,",
 		"1/5 (small sample) [3333cccc,4444dddd]",
 		"unavailable (no_mature_confirmations)",
 		"estimated",

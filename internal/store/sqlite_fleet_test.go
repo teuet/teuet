@@ -765,6 +765,7 @@ func testFleetPoolUpsertAndConstraints(t *testing.T, open func() *ledgerDB) {
 	pool := domain.PoolSnapshot{
 		ID: "pool-1", NodeID: node1.ID, Runtime: "codex",
 		Models: []string{"m1"}, AllowedRepos: []domain.ID{repo.ID},
+		ModelCapabilities: []domain.ModelCapability{{Name: "m1", Price: &domain.ModelPrice{Input: 2, CacheRead: .2, Output: 10}}},
 		Circuit:           domain.CircuitClosed,
 		RemainingUnits:    domain.Reading[int]{Value: ptr(10), Basis: ptr(domain.BasisMeasured)},
 		RemainingFraction: domain.Reading[float64]{Value: ptr(0.5), Basis: ptr(domain.BasisMeasured)},

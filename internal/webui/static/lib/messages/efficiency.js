@@ -199,9 +199,6 @@ export const messages = {
   "efficiency.cost.metaShort": { en: "Meta", zh: "Meta" },
   "efficiency.cost.share": { en: "Share of total", zh: "占总额比例" },
   // Only some of an Objective's items had a measured cost: the sum covers that many, not all of them.
-  "efficiency.cost.coverage": { en: "{n} of {of} items measured", zh: "已测量 {of} 项中的 {n} 项" },
-  "efficiency.cost.partialMark": { en: "*", zh: "*" },
-  "efficiency.cost.partialNote": { en: "* Total/Meta reflect only the items in that row with a measured cost; hover the figure for how many.", zh: "* 总成本/Meta 成本仅计入该行中已测得成本的条目；悬停数字查看具体占比。" },
   "efficiency.cost.scopeNote": { en: "Items counts those with an attributable run or confirmation in this window, not every item an Objective landed or cancelled. The Share column divides by the same total settled cost the Meta-overhead share headline above does, so every row's Share — Other included — sums to that headline; Other also absorbs cost (chiefly shadow-proposal runs) no Item here is attributed to.", zh: "“条目”统计的是此窗口内有可归因 run 或确认的工作项，并非 Objective 已落地或取消的全部条目；占比列与上方额外开销占比使用同一个已结算成本总额作分母，因此每一行的占比（含“其他”）相加即为该总占比；“其他”还吸收了未归因到任何条目的成本（主要是 shadow 提案 run）。" },
   "efficiency.cost.titleCol": { en: "Title", zh: "标题" },
   "efficiency.cost.other": { en: "Other", zh: "其他" },

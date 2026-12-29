@@ -628,7 +628,7 @@ export function outputRows(view, rel, wrap = (row) => row) {
     const unlisted = Boolean(r.model && !r.model_tier);
     const tier = r.model_tier ? ` (${r.model_tier})` : (unlisted ? ` (${t("dossier.runTierUnavailable")})` : "");
     const tokens = renderReading(r.tokens == null ? { unavailable: t("dossier.runTokensUnavailable") } : { value: r.tokens }, (v) => fmtNum(v));
-    const cost = renderReading(r.cost == null ? { unavailable: t(unlisted ? "dossier.runCostUnlisted" : "dossier.runCostUnavailable") } : { value: r.cost, basis: r.cost_basis }, (v) => fmtUSD(v));
+    const cost = renderReading(r.cost == null ? { unavailable: r.cost_unavailable || t(unlisted ? "dossier.runCostUnlisted" : "dossier.runCostUnavailable") } : { value: r.cost, basis: r.cost_basis }, (v) => fmtUSD(v));
     return renderWorkRow({
       key: `run:${r.id}`,
       handle: shortID(r.id),

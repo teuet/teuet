@@ -107,7 +107,7 @@ func TestSampleReviewIsOutsideItemMeasurements(t *testing.T) {
 	if !review.Overhead() || worker.Overhead() {
 		t.Fatal("sample review should be accounted for as meta overhead")
 	}
-	rows := ModelUse(dossiers, runs, nil, window, now)
+	rows := modelUse(dossiers, runs, nil, nil, window, now)
 	if len(rows) != 1 || rows[0].TokensPerConfirmed.Value != nil || rows[0].FirstPassRate.Value != nil {
 		t.Errorf("sample review contributed to per-confirmed-item model use: %+v", rows)
 	}

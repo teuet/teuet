@@ -22,7 +22,8 @@ var m2EvidenceKinds = slices.Concat(findingEvidenceKinds, []domain.EventKind{
 
 func (r *reporter) Efficiency(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {
 	var view domain.EfficiencyView
-	_, err := r.measure(ctx, window, &view, true)
+	var prices Prices
+	_, err := r.measure(ctx, window, &view, true, &prices)
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
@@ -32,7 +33,7 @@ func (r *reporter) Efficiency(ctx context.Context, window domain.TimeRange) (dom
 		return view, nil
 	}
 	var priorView domain.EfficiencyView
-	if _, err := r.measure(ctx, prior, &priorView, false); err != nil {
+	if _, err := r.measure(ctx, prior, &priorView, false, &prices); err != nil {
 		return domain.EfficiencyView{}, err
 	}
 	applyPrior(&view, priorView)
@@ -149,7 +150,7 @@ func loadDecisions(ctx context.Context, rd store.Reader, dossiers []domain.Dossi
 
 func projectEfficiency(ctx context.Context, rd store.Reader, report Report, dossiers []domain.Dossier, runs []domain.Run,
 	events []domain.AuditRow, evidence evidenceIndex, decisions decisions, corrections []Correction, confirmed cohort,
-	metaOverheadTotals *domain.MetaOverheadTotals,
+	prices Prices, metaOverheadTotals *domain.MetaOverheadTotals,
 ) (domain.EfficiencyView, error) {
 	findings, err := rd.AuditFindings(ctx, nil)
 	if err != nil {
@@ -199,8 +200,8 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 		Diagnostic:         rows("diagnostic", AskResponseMedian, AskResponseP95, HumanInterventions, AIOverturnRate),
 		Weight:             rows("weight", MetaOverheadShare, LinkageRate, ActiveGlobalRuleCount, CoreObjectCount),
 		Predictability:     TierPredictability(dossiers, runs, window, asOf),
-		DossierCosts:       dossierCosts(dossiers, runs, window, asOf),
-		ModelUse:           ModelUse(dossiers, runs, passes, window, asOf),
+		DossierCosts:       dossierCosts(dossiers, runs, prices, window, asOf),
+		ModelUse:           modelUse(dossiers, runs, passes, prices, window, asOf),
 		AuditHealth:        health,
 		MetaOverheadTotals: metaOverheadTotals,
 		CheckTimings:       checkTimings(probes, window),

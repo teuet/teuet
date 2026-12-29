@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -164,9 +163,9 @@ type modelUseKey struct {
 	role    domain.RunRole
 }
 
-// ModelUse computes per-(runtime, model, effort, role) token, share, first-pass, and
+// modelUse computes per-(runtime, model, effort, role) token, share, first-pass, and
 // per-confirmed-item token and cost rows for the Efficiency view (SPEC §14.1).
-func ModelUse(dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID]bool, window domain.TimeRange, asOf time.Time) []domain.ModelUseRow {
+func modelUse(dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID]bool, prices Prices, window domain.TimeRange, asOf time.Time) []domain.ModelUseRow {
 	type windowStats struct {
 		runs      int
 		reported  int
@@ -175,12 +174,11 @@ func ModelUse(dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID
 		fpPassed  int
 	}
 	type confirmedStats struct {
-		dossiers  map[domain.ID]bool
-		runs      int
-		reported  int
-		tokens    int64
-		costCount int
-		cost      float64
+		dossiers map[domain.ID]bool
+		runs     int
+		reported int
+		tokens   int64
+		cost     costTotal
 	}
 
 	confirmedInWindow := make(map[domain.ID]bool)
@@ -241,11 +239,7 @@ func ModelUse(dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID
 				cs.reported++
 				cs.tokens += *run.Tokens
 			}
-			if run.Cost != nil && run.CostBasis != nil && *run.CostBasis == domain.BasisMeasured &&
-				*run.Cost >= 0 && !math.IsNaN(*run.Cost) && !math.IsInf(*run.Cost, 0) {
-				cs.costCount++
-				cs.cost += *run.Cost
-			}
+			cs.cost.add(run, prices.RunAmount(run))
 		}
 	}
 
@@ -284,18 +278,17 @@ func ModelUse(dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID
 		switch {
 		case cs == nil || len(cs.dossiers) == 0:
 			row.TokensPerConfirmed = domain.Unavailable[float64]("no confirmed items", asOf)
-			row.CostPerConfirmed = domain.Unavailable[float64]("no confirmed items", asOf)
 		case cs.reported*5 < cs.runs*4:
-			reason := usageCoverageReason(cs.reported, cs.runs)
-			row.TokensPerConfirmed = domain.Unavailable[float64](reason, asOf)
-			row.CostPerConfirmed = domain.Unavailable[float64](reason, asOf)
+			row.TokensPerConfirmed = domain.Unavailable[float64](usageCoverageReason(cs.reported, cs.runs), asOf)
 		default:
-			n := float64(len(cs.dossiers))
-			row.TokensPerConfirmed = domain.Measured(float64(cs.tokens)/n, asOf)
-			if cs.costCount == 0 {
-				row.CostPerConfirmed = domain.Unavailable[float64]("no measured cost", asOf)
-			} else {
-				row.CostPerConfirmed = domain.Measured(cs.cost/n, asOf)
+			row.TokensPerConfirmed = domain.Measured(float64(cs.tokens)/float64(len(cs.dossiers)), asOf)
+		}
+		if cs == nil {
+			row.CostPerConfirmed = domain.Unavailable[float64]("no confirmed items", asOf)
+		} else {
+			row.CostPerConfirmed = cs.cost.reading(cs.cost.total/float64(len(cs.dossiers)), asOf)
+			if row.CostPerConfirmed.Value != nil && cs.cost.settled*5 < cs.runs*4 {
+				row.CostPerConfirmed = domain.Unavailable[float64](usageCoverageReason(cs.cost.settled, cs.runs), asOf)
 			}
 		}
 		rows = append(rows, row)

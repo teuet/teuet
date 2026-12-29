@@ -449,6 +449,21 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			}
 		}
 
+		pools, err := r.Pools(ctx, nil)
+		if err != nil {
+			return domain.DossierView{}, err
+		}
+		prices := metrics.ModelPrices(pools)
+		cost := prices.DossierCost(runs, asOf)
+		projectCosts := func(runs []domain.Run) []domain.Run {
+			out := reportedRuns(runs)
+			for i, run := range out {
+				amount := prices.RunAmount(run)
+				out[i].Cost, out[i].CostBasis, out[i].CostUnavailable = amount.Value, amount.Basis, amount.Unavailable
+			}
+			return out
+		}
+
 		return domain.DossierView{
 			NamedResources:     named,
 			TokenWasteChanges:  wasteChanges,
@@ -471,8 +486,8 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Deliveries:         tally.Deliveries,
 			GoalRevisions:      tally.GoalRevisions,
 			ReopenedCount:      tally.Reopened,
-			Runs:               reportedRuns(runs),
-			FoldedRuns:         foldedRuns,
+			Runs:               projectCosts(runs),
+			FoldedRuns:         projectCosts(foldedRuns),
 			Tokens:             domain.TokensByItem(runs, usage)[d.ID],
 			Artifacts:          artifacts,
 			ArtifactLinks:      domain.NonNilSlice(links),
@@ -487,7 +502,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			LiveMessages:       liveMessages,
 			Actions:            domain.ItemActions(rows),
 			Findings:           findings,
-			Cost:               dossierCostReading(runs, asOf),
+			Cost:               cost,
 			Change:             change,
 			Evidence:           evidence,
 			StageArtifacts:     stageArtifacts,
@@ -650,22 +665,6 @@ func buildIntentHistory(d domain.Dossier, rows []domain.AuditRow) ([]domain.Inte
 		}
 	}
 	return history, nil
-}
-
-func dossierCostReading(runs []domain.Run, asOf time.Time) domain.Reading[float64] {
-	for _, run := range runs {
-		if run.Kind == domain.KindShadow || run.Cost != nil {
-			continue
-		}
-		if run.Model != nil && (run.ModelTier == nil || *run.ModelTier == "") {
-			return domain.Unavailable[float64]("unlisted_model", asOf)
-		}
-		if run.EndedAt != nil {
-			return domain.Unavailable[float64]("run_cost_unavailable", asOf)
-		}
-	}
-	total, basis := accountedCost(runs)
-	return domain.Reading[float64]{Value: &total, Freshness: &asOf, Basis: &basis}
 }
 
 func (s *service) Now(ctx context.Context, member domain.ID) (domain.NowView, error) {
@@ -1360,7 +1359,7 @@ func (s *service) loadEfficiencyProfiles(ctx context.Context, view *domain.Effic
 		if err != nil {
 			return err
 		}
-		samples := scorecardSamples(settled, indexDossiers(dossiers), passes)
+		samples := scorecardSamples(settled, indexDossiers(dossiers), passes, metrics.ModelPrices(pools))
 		view.Profiles, view.ProfilesTotal = modelProfiles(samples, profileDeclaredCosts(pools), view.AsOf)
 		return nil
 	})

@@ -5,7 +5,7 @@ import { getNow, getTeam } from "../lib/api.js";
 import { getSnapshotTime, shortID, nodeDisplayID, fmtPct, fmtUSD, parseDate, fmtDurationSec, fmtTime } from "../lib/format.js";
 import { agoText, durationText } from "../lib/time.js";
 import { t } from "../lib/i18n.js";
-import { el, renderUnavailable, renderBarRow, renderTonePill, humanToken, block } from "../lib/components.js";
+import { el, renderUnavailable, renderBarRow, renderTonePill, renderBasisPill, humanToken, block } from "../lib/components.js";
 import { tick, pulse, enter, leave, flip, skeleton, whenSlow } from "../lib/motion.js";
 import { cached } from "../lib/swr.js";
 import { pullToRefresh } from "../lib/gesture.js";
@@ -551,7 +551,7 @@ function patchCost(node, team) {
   const v = val(reading);
   const mode = v == null ? "unavailable" : "value";
   const reason = reading?.unavailable || (team ? "" : t("fleet.costFetchFailed"));
-  const key = JSON.stringify([mode, v, reason, team?.cost_window_days, team?.cost_window_all_history]);
+  const key = JSON.stringify([mode, v, reason, reading?.basis, team?.cost_window_days, team?.cost_window_all_history]);
   if (node.dataset.cacheKey === key) return;
   node.dataset.mode = mode;
   node.dataset.cacheKey = key;
@@ -559,7 +559,8 @@ function patchCost(node, team) {
     node.replaceChildren(t("fleet.costLabel"), " ", renderUnavailable(reason));
   } else {
     const msg = team.cost_window_all_history ? "fleet.costPerConfirmedAllHistory" : "fleet.costPerConfirmed";
-    node.replaceChildren(el("span", {}, t(msg, { days: team.cost_window_days, amount: fmtUSD(v) })));
+    node.replaceChildren(el("span", {}, t(msg, { days: team.cost_window_days, amount: fmtUSD(v) })),
+      ...(reading.basis === "estimated" ? [" ", renderBasisPill(reading.basis)] : []));
   }
 }
 

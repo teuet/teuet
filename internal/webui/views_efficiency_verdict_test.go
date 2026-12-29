@@ -74,6 +74,10 @@ func TestEfficiencyVerdictStripAndCollapse(t *testing.T) {
 		"cost_per_confirmed_dossier,human_interventions_per_confirmed,meta_overhead_share,post_confirmation_defect_rate" {
 		t.Errorf("verdict blocks = %q", got)
 	}
+	if got := js(`return document.querySelector('[data-verdict="cost_per_confirmed_dossier"] [data-basis="estimated"]')?.textContent`); got != "est." {
+		t.Errorf("cost headline basis = %q, want est.", got)
+	}
+
 	if got := js(`return document.querySelector('[data-verdict="post_confirmation_defect_rate"]').innerText`); !strings.Contains(got, "no mature confirmations") {
 		t.Errorf("unavailable defect block must carry its reason: %s", got)
 	}

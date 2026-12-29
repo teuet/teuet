@@ -12,6 +12,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/evolution"
 	"github.com/teuet/teuet/internal/genome"
+	"github.com/teuet/teuet/internal/metrics"
 )
 
 func formatGoalsView(view domain.GoalsView, now time.Time) string {
@@ -117,6 +118,9 @@ func formatMetricReadingStatus(m domain.MetricReading) string {
 	}
 	switch {
 	case m.Reading.Unavailable != "":
+		if fraction != "" && (m.Name == string(metrics.CostPerConfirmed) || m.Name == string(metrics.MetaOverheadShare)) {
+			return fmt.Sprintf("unavailable (%s, %s runs settled)", m.Reading.Unavailable, fraction)
+		}
 		return fmt.Sprintf("unavailable (%s)", m.Reading.Unavailable)
 	case m.Reading.Value != nil:
 		v := *m.Reading.Value

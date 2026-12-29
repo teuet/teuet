@@ -8,7 +8,7 @@ import { cached } from "./swr.js";
 import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
-import { el, notesAfterDelivery, oneLine, principal, renderInlineCode, askRoutingText, mergeWaitText, mergeWaitDetail, waitDetailText } from "./components.js";
+import { el, notesAfterDelivery, oneLine, principal, renderInlineCode, renderReading, askRoutingText, mergeWaitText, mergeWaitDetail, waitDetailText } from "./components.js";
 import { t } from "./i18n.js";
 import { fmtDurationSec, fmtRelative, fmtTime, fmtUSD, shortHash } from "./format.js";
 import { actionBar } from "./action-bar.js";
@@ -1219,14 +1219,14 @@ function paintContent(entry, { quiet = false } = {}) {
   // The real stage bodies just replaced the skeletons at whatever height they need, which moves every icon
   // below the first one that grew or shrank; redraw the rail now that layout is final.
   paintRail(cell);
-  const cost = view.cost?.value;
   const open = (title, events = [], hashes = []) => ctx.openEvidence?.({ title, eventIDs: events, artifactHashes: hashes, dossierID: d.id });
-  const link = (key, n, events, hashes) => recordLink(t(`detail.records.${key}`, { n, v: fmtUSD(cost) }), () => open(t(`detail.records.${key}`, { n, v: "" }).trim(), events, hashes));
+  const link = (key, n, events, hashes) => recordLink(t(`detail.records.${key}`, { n }), () => open(t(`detail.records.${key}`, { n, v: "" }).trim(), events, hashes));
   $(".ip-records").replaceChildren(el("h3", { class: "ip-label" }, t("detail.records")), el("div", { class: "ip-records-line" },
     link("intent", (view.intent_history || []).length, (view.intent_history || []).map((x) => x.event_id), []),
     link("attempts", (view.attempts || []).length, [], (view.attempts || []).flatMap((a) => a.artifact_hashes || [])),
     link("decisions", (view.decisions || []).length, (view.decisions || []).map((x) => x.event_id), []),
-    link("cost", 0, view.evidence?.event_ids || [], view.evidence?.artifact_hashes || [])),
+    recordLink(el("span", {}, t("detail.records.cost", { v: "" }).trim(), " ", renderReading(view.cost, fmtUSD, { showBasis: false })),
+      () => open(t("detail.records.cost", { v: "" }).trim(), view.evidence?.event_ids, view.evidence?.artifact_hashes))),
     historySection(d.id, (view.evidence?.event_ids || []).length));
   if (!S.bar?.querySelector("[data-reason-form]")) {
     S.bar?.remove();

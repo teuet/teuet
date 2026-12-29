@@ -122,10 +122,6 @@ details.fold { display: block; width: auto; height: auto; }
 .cost-table[data-table="objective-rollup"] th:not(:first-child), .cost-table[data-table="objective-rollup"] td:not(:first-child) { width: 15%; }
 .cost-table .cost-obj { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .cost-table .cost-obj-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A partial-coverage total/meta figure carries a short "*" marker, not the full "n of total measured"
-   sentence (that lives once, in .cost-partial-note below the table) -- the number column stays numbers. */
-.cost-partial { cursor: help; }
-.cost-partial-note { margin-top: 4px; }
 /* Record insets flow into columns on a wide page instead of one line per field. */
 .insights-body .evidence-inset dl { grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 3px 24px; }
 .section-subtitle { margin: 12px 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }

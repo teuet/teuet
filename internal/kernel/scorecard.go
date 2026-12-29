@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/metrics"
 )
 
 // ScorecardKey identifies one routing profile the scorecard reports on, the same key shape the
@@ -39,11 +40,10 @@ type scorecardSample struct {
 	rework      bool
 	hasDispatch bool
 	dispatchSec float64
-	hasCost     bool
-	cost        float64
+	cost        domain.Reading[float64]
 }
 
-func scorecardSamples(runs []domain.Run, dossiers map[domain.ID]domain.Dossier, firstPass map[domain.ID]bool) map[ScorecardKey]map[string][]scorecardSample {
+func scorecardSamples(runs []domain.Run, dossiers map[domain.ID]domain.Dossier, firstPass map[domain.ID]bool, prices metrics.Prices) map[ScorecardKey]map[string][]scorecardSample {
 	byKey := make(map[ScorecardKey]map[string][]scorecardSample)
 	for _, r := range runs {
 		if r.EndedAt == nil || r.Outcome == nil || r.DossierID == nil {
@@ -76,9 +76,7 @@ func scorecardSamples(runs []domain.Run, dossiers map[domain.ID]domain.Dossier, 
 		if d.ConfirmedAt != nil && d.ConfirmedAt.After(r.QueuedAt) {
 			s.hasDispatch, s.dispatchSec = true, d.ConfirmedAt.Sub(r.QueuedAt).Seconds()
 		}
-		if r.Cost != nil && r.CostBasis != nil && *r.CostBasis == domain.BasisMeasured {
-			s.hasCost, s.cost = true, *r.Cost
-		}
+		s.cost = prices.RunAmount(r)
 		byWorkType[workType] = append(byWorkType[workType], s)
 	}
 	return byKey
@@ -248,7 +246,7 @@ func poolProfileHeadlines(pools []domain.PoolSnapshot, runs []domain.Run, dossie
 	if len(latest) == 0 {
 		return nil
 	}
-	history := scorecardSamples(runs, dossiers, nil)
+	history := scorecardSamples(runs, dossiers, nil, metrics.ModelPrices(pools))
 	headlines := make(map[domain.ID]domain.PoolProfileHeadline)
 	byProfile := make(map[ScorecardKey]domain.PoolProfileHeadline)
 	for id, run := range latest {
@@ -285,6 +283,8 @@ func buildScorecardRow(workType string, samples []scorecardSample, asOf time.Tim
 	}
 	successes, reworks, counted, passed := 0, 0, 0, 0
 	var dispatchSecs, costs []float64
+	var reasons []string
+	estimated := false
 	for _, s := range samples {
 		if s.counted {
 			counted++
@@ -301,8 +301,11 @@ func buildScorecardRow(workType string, samples []scorecardSample, asOf time.Tim
 		if s.hasDispatch {
 			dispatchSecs = append(dispatchSecs, s.dispatchSec)
 		}
-		if s.hasCost {
-			costs = append(costs, s.cost)
+		if s.cost.Value != nil {
+			costs = append(costs, *s.cost.Value)
+			estimated = estimated || *s.cost.Basis == domain.BasisEstimated
+		} else if s.cost.Unavailable != "" {
+			reasons = append(reasons, s.cost.Unavailable)
 		}
 	}
 	n := float64(len(samples))
@@ -320,9 +323,16 @@ func buildScorecardRow(workType string, samples []scorecardSample, asOf time.Tim
 	} else {
 		row.MedianDispatchToConfirmed = domain.Unavailable[float64]("no_confirmed_in_sample", asOf)
 	}
-	if len(costs) > 0 {
+	switch {
+	case len(reasons) > 0:
+		slices.Sort(reasons)
+		row.Cost = domain.Unavailable[float64](strings.Join(slices.Compact(reasons), "; "), asOf)
+	case len(costs) > 0:
 		row.Cost = domain.Measured(median(costs), asOf)
-	} else {
+		if estimated {
+			row.Cost.Basis = new(domain.BasisEstimated)
+		}
+	default:
 		row.Cost = domain.Unavailable[float64]("no_cost_in_sample", asOf)
 	}
 	return row

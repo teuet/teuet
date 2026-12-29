@@ -156,16 +156,30 @@ func TestSurfacesRenderTheSameL0Values(t *testing.T) {
 	sameOnWire(t, nowWire, "coverage.0.item", now.Coverage[0].Item)
 	sameOnWire(t, nowWire, "coverage.0.reason", now.Coverage[0].Reason)
 
-	// Cost: every surface carries its L0 reading unchanged. The drill-down accounts the in-flight
-	// reviewer reservation (estimated); the efficiency table leaves it out of the sum.
+	// Both cost views omit the reviewer's reservation until there is a run amount.
+	hasReservation := false
+	for _, run := range dv.Runs {
+		if run.Role == domain.RunReviewer && run.EndedAt == nil && run.ReservedCost > 0 {
+			hasReservation = true
+		}
+	}
+	if !hasReservation {
+		t.Fatal("fixture needs an unsettled reviewer reservation")
+	}
 	sameReading(t, dvWire, "cost", dv.Cost)
 	sameReading(t, nowWire, "budget_remaining_usd", now.Budget)
-	equal(t, "drill-down cost is estimated while a run is in flight", *dv.Cost.Basis, domain.BasisEstimated)
-	equal(t, "drill-down cost adds the reservation", *dv.Cost.Value, 2.25)
+	equal(t, "drill-down cost", *dv.Cost.Value, 1.25)
+	equal(t, "drill-down cost basis", *dv.Cost.Basis, domain.BasisMeasured)
+	sameOnWire(t, dvWire, "cost.basis", domain.BasisMeasured)
 	for i, row := range eff.DossierCosts {
 		if row.DossierID == d1.ID {
-			equal(t, "efficiency cost sums the settled runs and leaves the unsettled one out", row.CostUSD.Value != nil && row.CostUSD.Unavailable == "", true)
-			sameReading(t, wire(t, eff), fmt.Sprintf("dossier_costs.%d.cost_usd", i), row.CostUSD)
+			if !sameOptional(row.CostUSD.Value, dv.Cost.Value) || !sameOptional(row.CostUSD.Basis, dv.Cost.Basis) {
+				t.Fatalf("efficiency cost = %+v, drill-down cost = %+v", row.CostUSD, dv.Cost)
+			}
+			path := fmt.Sprintf("dossier_costs.%d.cost_usd", i)
+			effWire := wire(t, eff)
+			sameReading(t, effWire, path, row.CostUSD)
+			sameOnWire(t, effWire, path+".basis", domain.BasisMeasured)
 			return
 		}
 	}

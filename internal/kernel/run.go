@@ -64,25 +64,6 @@ func validCost(cost float64) bool {
 	return cost >= 0 && !math.IsInf(cost, 0)
 }
 
-func accountedCost(runs []domain.Run) (total float64, basis domain.Basis) {
-	basis = domain.BasisMeasured
-	for _, run := range runs {
-		if run.Kind == domain.KindShadow {
-			continue
-		}
-		if run.Cost == nil {
-			total += run.ReservedCost
-			basis = domain.BasisEstimated
-		} else {
-			total += *run.Cost
-			if run.CostBasis == nil || *run.CostBasis != domain.BasisMeasured {
-				basis = domain.BasisEstimated
-			}
-		}
-	}
-	return total, basis
-}
-
 // budgetBlocked names the token or wall-time cap that the dossier's execution runs have
 // exhausted, or "" (SPEC §10.1). Cost is observed only and never blocks.
 func (c command) budgetBlocked(d domain.Dossier) (string, error) {

@@ -91,7 +91,9 @@ type runJSON struct {
 
 func encodeRun(run domain.Run, asOf time.Time) runJSON {
 	costReason := "run cost is missing"
-	if run.Model != nil && (run.ModelTier == nil || *run.ModelTier == "") {
+	if run.CostUnavailable != "" {
+		costReason = run.CostUnavailable
+	} else if run.Model != nil && (run.ModelTier == nil || *run.ModelTier == "") {
 		costReason = "unlisted model"
 	}
 	return runJSON{

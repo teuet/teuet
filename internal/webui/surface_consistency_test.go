@@ -16,7 +16,7 @@ func TestViewsReadL0Fields(t *testing.T) {
 		// capped branch now shows spend-to-date instead of "remaining of reference" (L3 rev3 #5), and
 		// that reading has no honest spend-to-date meaning to recompute client-side from.
 		"views/fleet.js":      {"view.budget_capped"},
-		"lib/item-detail.js":  {"view.cost?.value", "view.findings"},
+		"lib/item-detail.js":  {"renderReading(view.cost, fmtUSD", "view.findings"},
 		"views/efficiency.js": {"view.dossier_costs", "r.cost_usd"},
 	} {
 		src, err := fs.ReadFile(webui.StaticFS(), file)

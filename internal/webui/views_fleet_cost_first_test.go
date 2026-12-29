@@ -31,6 +31,7 @@ func TestFleetCostOnFirstRender(t *testing.T) {
 			want string
 		}{
 			{"measured", domain.Measured(5.07, view.AsOf), "Cost / confirmed item (last 28 days): $5.07"},
+			{"estimated", domain.Reading[float64]{Value: new(7.132), Basis: new(domain.BasisEstimated)}, "Cost / confirmed item (last 28 days): $7.13 est."},
 			{"unavailable", domain.Unavailable[float64]("no_confirmed_dossiers", view.AsOf), "Cost / confirmed item: Unavailable — nothing confirmed yet"},
 		} {
 			t.Run(viewport.name+"/"+fixture.name, func(t *testing.T) {

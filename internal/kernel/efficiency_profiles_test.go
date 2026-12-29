@@ -264,30 +264,30 @@ func TestAttentionSuggestsCheaperProfile(t *testing.T) {
 		want    []string // parts of the reminder; none means no reminder
 	}{
 		{"cheaper items", []batch{alice, bob},
-			[]string{"fake/alice@medium for complexity S (median cost 6, 20 items)", "over fake/bob@medium (median cost 12, 20 items)", "policy-v9"}},
+			[]string{"fake/alice@medium for complexity S (median cost $6, 20 items)", "over fake/bob@medium (median cost $12, 20 items)", "estimated", "policy-v9"}},
 		{"rework that still costs less", []batch{with(alice, func(b *batch) { b.reworks, b.review = 1, m/2 }), bob},
-			[]string{"fake/alice@medium for complexity S (median cost 8, 20 items)"}},
+			[]string{"fake/alice@medium for complexity S (median cost $8, 20 items)"}},
 		{"rework and review eat the lower price", []batch{with(alice, func(b *batch) { b.reworks = 2 }), bob},
-			[]string{"fake/bob@medium for complexity S (median cost 12, 20 items)", "over fake/alice@medium (median cost 18, 20 items)"}},
+			[]string{"fake/bob@medium for complexity S (median cost $12, 20 items)", "over fake/alice@medium (median cost $18, 20 items)"}},
 		{"too few items", []batch{with(alice, func(b *batch) { b.items = 19 }), bob}, nil},
 		{"other policy versions", []batch{with(alice, func(b *batch) { b.policy = "policy-v10" }), bob}, nil},
 		{"newest common version decides", []batch{alice, bob,
 			with(alice, func(b *batch) { b.policy, b.reworks, b.items = "policy-v10", 2, 21 }), with(bob, func(b *batch) { b.policy = "policy-v10" })},
-			[]string{"fake/bob@medium", "(median cost 18, 21 items)", "policy-v10"}},
+			[]string{"fake/bob@medium", "(median cost $18, 21 items)", "policy-v10"}},
 		{"runs of one item under two versions", []batch{with(alice, func(b *batch) {
 			b.spoil = func(r *domain.Run) { r.PolicyPackVer = "policy-v10" }
 		}), bob}, nil},
-		{"unavailable tokens", []batch{with(alice, func(b *batch) { b.spoil = func(r *domain.Run) { r.Tokens = nil } }), bob}, nil},
+		{"unavailable tokens", []batch{with(alice, func(b *batch) { b.spoil = func(r *domain.Run) { r.Tokens, r.Input = nil, nil } }), bob}, nil},
 		{"unavailable cost", []batch{with(alice, func(b *batch) { b.spoil = func(r *domain.Run) { r.Model = ptr("unpriced") } }), bob}, nil},
 		{"a review that never started costs nothing", []batch{with(alice, func(b *batch) {
-			b.spoil = func(r *domain.Run) { r.Tokens, r.LeasedAt = nil, nil }
-		}), bob}, []string{"fake/alice@medium for complexity S (median cost 2, 20 items)"}},
+			b.spoil = func(r *domain.Run) { r.Tokens, r.Input, r.LeasedAt = nil, nil, nil }
+		}), bob}, []string{"fake/alice@medium for complexity S (median cost $2, 20 items)"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			put(&f.db.tx.pools, "pool", domain.PoolSnapshot{ID: "pool", Runtime: "fake", ModelCapabilities: []domain.ModelCapability{
-				{Name: "alice", Cost: ptr(1.0), Efforts: []domain.EffortProfile{{Name: "medium"}}},
-				{Name: "bob", Cost: ptr(4.0), Efforts: []domain.EffortProfile{{Name: "medium"}}},
+				{Name: "alice", Cost: ptr(1.0), Price: &domain.ModelPrice{Input: 1}, Efforts: []domain.EffortProfile{{Name: "medium"}}},
+				{Name: "bob", Cost: ptr(4.0), Price: &domain.ModelPrice{Input: 4}, Efforts: []domain.EffortProfile{{Name: "medium"}}},
 			}})
 			size := domain.ComplexityS
 			for n, b := range tc.batches {
@@ -297,11 +297,14 @@ func TestAttentionSuggestsCheaperProfile(t *testing.T) {
 					first := addProfileRun(f, d, b.model, -10*time.Minute)
 					for round := range b.reworks + 1 {
 						worker := first
+						worker.Cost, worker.CostBasis = nil, nil
 						worker.ID = domain.ID(fmt.Sprintf("%s-%d", first.ID, round))
 						worker.Tokens, worker.LeasedAt, worker.PolicyPackVer = ptr(b.worker), &worker.QueuedAt, b.policy
 						review := worker
 						review.ID, review.Role = worker.ID+"-review", domain.RunReviewer
+						worker.Input = worker.Tokens
 						review.Model, review.Tokens = ptr("bob"), ptr(b.review)
+						review.Input = review.Tokens
 						if b.spoil != nil {
 							b.spoil(&review)
 						}

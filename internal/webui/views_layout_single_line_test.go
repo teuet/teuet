@@ -83,6 +83,7 @@ func TestItemDetailRecordsAreNamed(t *testing.T) {
 	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
+	p.fetchOverride(t, `j.cost = { value: 7.132, basis: "estimated" };`)
 	p.open("O4.KR2.W8", "")
 
 	n := p.EvalString(t, `String(document.querySelectorAll('.ip-records-line [data-evidence]').length)`)
@@ -95,6 +96,8 @@ func TestItemDetailRecordsAreNamed(t *testing.T) {
 			t.Errorf("record link %d has no visible name (texts=%q)", i, texts)
 		}
 	}
+	p.eq("estimated item cost", `document.querySelector('.ip-records-line .reading-estimated .reading-val')?.textContent ?? ""`, "$7.13")
+	p.eq("estimated item cost label", `document.querySelector('.ip-records-line .pill-estimated')?.textContent ?? ""`, "est.")
 }
 
 // TestFleetPoolNamesUnmangledAndNodeListsAllRuntimes: a pool id like "pool-node1-agy" or
@@ -142,11 +145,11 @@ func TestFleetPoolNamesUnmangledAndNodeListsAllRuntimes(t *testing.T) {
 	}
 }
 
-// TestInsightsCostTableRowsSingleLineWithCoverageFootnote: an Attributable Cost rollup row stays on
+// TestInsightsCostTableRowsSingleLine: an Attributable Cost rollup row stays on
 // one line: the Objective's pill and title never wrap onto two lines, and a row with partial coverage marks its
 // number with a short marker instead of squeezing a full sentence into the Total/Meta column, with one footnote
 // under the table explaining the marker.
-func TestInsightsCostTableRowsSingleLineWithCoverageFootnote(t *testing.T) {
+func TestInsightsCostTableRowsSingleLine(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
@@ -196,15 +199,7 @@ func TestInsightsCostTableRowsSingleLineWithCoverageFootnote(t *testing.T) {
 		t.Errorf("objective rollup row is not one line (title dropped below the pill)")
 	}
 	totalCell := browser.EvalString(t, `document.querySelector('[data-objective-id="obj-4"] td:nth-child(3)').textContent`)
-	if len(totalCell) > 12 {
-		t.Errorf("total cell text = %q, want a short marker (e.g. \"$255.21*\"), not a full sentence squeezed into the column", totalCell)
-	}
-	if !strings.Contains(totalCell, "255.21") {
-		t.Errorf("total cell text = %q, want the measured $255.21 figure", totalCell)
-	}
-
-	footnote := browser.EvalString(t, `document.querySelector('[data-table="objective-rollup"]').closest('section').textContent`)
-	if !strings.Contains(footnote, "measured cost") {
-		t.Errorf("no footnote explaining the coverage marker found near the table; section text = %q", footnote)
+	if strings.Contains(totalCell, "255.21") || !strings.Contains(totalCell, "run cost not reported") {
+		t.Errorf("total cell text = %q, want the unavailable reason", totalCell)
 	}
 }

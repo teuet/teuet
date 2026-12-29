@@ -129,10 +129,7 @@ func TestActivityConfirmLandedItemReadsLanded(t *testing.T) {
 	}
 }
 
-// TestEfficiencyObjectiveCostKeepsUnavailable: the per-Objective cost rollup never folds
-// an unmeasured item's cost into the total as a silent $0: an Objective with only unmeasured items
-// shows no figure (with the reason), and one with a mix shows the measured total labelled with its
-// coverage, not an understated grand total.
+// A total is unavailable when any item used a model without a price.
 func TestEfficiencyObjectiveCostKeepsUnavailable(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
@@ -143,7 +140,7 @@ func TestEfficiencyObjectiveCostKeepsUnavailable(t *testing.T) {
 	reading := func(v float64) domain.Reading[float64] {
 		return domain.Reading[float64]{Value: ptrFloat(v), Basis: &measured, Freshness: &now}
 	}
-	unavail := domain.Unavailable[float64]("run cost not reported", now)
+	unavail := domain.Unavailable[float64]("no price declared for local/example-model", now)
 
 	eff.DossierCosts = []domain.DossierCostRow{
 		{DossierID: "dos-1", Handle: "O1.KR1.W1", State: domain.DossierConfirmed, CostUSD: reading(10), MetaUSD: reading(1), RunCount: 2},
@@ -174,22 +171,15 @@ func TestEfficiencyObjectiveCostKeepsUnavailable(t *testing.T) {
 	browser.AssertClean(t)
 
 	obj1 := browser.EvalString(t, `document.querySelector('[data-objective-id="obj-1"]').textContent`)
-	if !strings.Contains(obj1, "$10.00") {
-		t.Errorf("obj-1 rollup row = %q, want the measured $10.00 total", obj1)
-	}
-	// The coverage sentence never sits inline in the Total cell (it would squeeze and misalign
-	// the row); the cell carries a short marker instead, with the full count in its title attribute and the
-	// table's own footnote.
-	coverageTitle := browser.EvalString(t, `document.querySelector('[data-objective-id="obj-1"] .cost-partial').title`)
-	if !strings.Contains(coverageTitle, "1 of 2 items measured") {
-		t.Errorf("obj-1 total cell title = %q, want the coverage note (1 of 2 items measured)", coverageTitle)
+	if strings.Contains(obj1, "$10.00") || !strings.Contains(obj1, "no price declared for local/example-model") {
+		t.Errorf("obj-1 rollup row = %q, want the missing price reason", obj1)
 	}
 
 	obj2 := browser.EvalString(t, `document.querySelector('[data-objective-id="obj-2"]').textContent`)
 	if strings.Contains(obj2, "$0.00") {
 		t.Errorf("obj-2 rollup row = %q, an all-unavailable Objective must never show $0.00", obj2)
 	}
-	if !strings.Contains(obj2, "run cost not reported") {
+	if !strings.Contains(obj2, "no price declared for local/example-model") {
 		t.Errorf("obj-2 rollup row = %q, want the unavailable reason instead of a figure", obj2)
 	}
 }

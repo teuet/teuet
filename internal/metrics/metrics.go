@@ -15,7 +15,7 @@ import (
 
 // Metric definitions and reporting thresholds are fixed by SPEC §13 and Appendix A.
 const (
-	DefinitionVersion = 3 // 3: stating or repeating a rule is a correction
+	DefinitionVersion = 4 // 4: cost estimates use declared model prices
 	Window            = 28 * 24 * time.Hour
 	DefectMaturity    = 30 * 24 * time.Hour
 	HitWindow         = 24 * time.Hour
@@ -110,12 +110,13 @@ var baseEvidenceKinds = []domain.EventKind{
 }
 
 func (r *reporter) Report(ctx context.Context, window domain.TimeRange) (Report, error) {
-	return r.measure(ctx, window, nil, false)
+	var prices Prices
+	return r.measure(ctx, window, nil, false, &prices)
 }
 
 // measure builds the common report and, when requested, projects Efficiency
 // before releasing the snapshot.
-func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficiency *domain.EfficiencyView, tokens bool) (Report, error) {
+func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficiency *domain.EfficiencyView, tokens bool, prices *Prices) (Report, error) {
 	asOf := domain.UTC(r.clock.Now())
 	window, err := normalizeWindow(window, asOf)
 	if err != nil {
@@ -186,7 +187,14 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 		if err != nil {
 			return fmt.Errorf("read runs: %w", err)
 		}
-		costPer, metaShare, metaOverheadTotals := costMetrics(runs, confirmed, evidence, window, asOf)
+		if *prices == nil {
+			pools, err := rd.Pools(ctx, nil)
+			if err != nil {
+				return fmt.Errorf("read model prices: %w", err)
+			}
+			*prices = ModelPrices(pools)
+		}
+		costPer, metaShare, metaOverheadTotals := costMetrics(runs, *prices, confirmed, evidence, window, asOf)
 		core := measurement(CoreObjectCount, asOf, cohort{}, cohort{})
 		core.Reading.Value = new(5.0)
 		report.Measurements = []Measurement{
@@ -198,7 +206,7 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 		if efficiency == nil {
 			return nil
 		}
-		*efficiency, err = projectEfficiency(ctx, rd, report, dossiers, runs, events, evidence, decisions, active, confirmed, metaOverheadTotals)
+		*efficiency, err = projectEfficiency(ctx, rd, report, dossiers, runs, events, evidence, decisions, active, confirmed, *prices, metaOverheadTotals)
 		if err == nil {
 			efficiency.Actions = actionCounts(actions, asks, window)
 		}
