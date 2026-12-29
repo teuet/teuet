@@ -621,7 +621,7 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 			if h.spec.Dir != "" {
 				args = append(args, "-c", h.spec.Dir)
 			}
-			args = append(args, "bash", "-lc", cmdline)
+			args = append(args, "bash", "-lc", cmdline, ";", "set-option", "-t", "="+name+":", hostedTmuxOption, path)
 			out, err := tmuxCommand(ctx, args...).Output()
 			if err != nil {
 				return fmt.Errorf("start tmux session %s: %w", name, err)
