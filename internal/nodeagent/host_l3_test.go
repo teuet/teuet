@@ -1582,6 +1582,7 @@ func TestHostedTmuxProcessOwnership(t *testing.T) {
 	await(ready)
 	t.Setenv("BASH_ENV", "")
 	tmux("set-environment", "-gu", "BASH_ENV")
+	tmux("new-session", "-d", "-s", "unrelated", "sh", "-c", "read -r unused")
 	newHost := func() *hostL3Supervisor {
 		return newHostL3Supervisor(cfg, spec, &fakeKernelClient{}, fixedClock{at: baseTime}, nil, nil, nil)
 	}
@@ -1674,6 +1675,7 @@ func TestHostedTmuxProcessOwnership(t *testing.T) {
 		}
 		tmux("kill-session", "-t", "="+name)
 	}
+	tmux("has-session", "-t", "=unrelated")
 }
 
 func TestHostedTmuxTargetIsExact(t *testing.T) {

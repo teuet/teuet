@@ -11,6 +11,23 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
+func TestTmuxServerAbsent(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		absent  bool
+	}{
+		{"no server running on /socket", true},
+		{"error connecting to /socket (No such file or directory)", true},
+		{"server exited unexpectedly", true},
+		{"lost server", true},
+		{"error connecting to /socket (Permission denied)", false},
+	} {
+		if got := tmuxServerAbsent(tc.message); got != tc.absent {
+			t.Errorf("tmuxServerAbsent(%q) = %t, want %t", tc.message, got, tc.absent)
+		}
+	}
+}
+
 func TestInspectHostedProcessRetriesMissingAuthority(t *testing.T) {
 	stateDir := "state"
 	path := filepath.Join(stateDir, "l3-session-123")
