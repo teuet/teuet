@@ -44,7 +44,6 @@ const METRIC_META = {
   meta_overhead_share: { better: 'lower', kind: 'pct', cap: 0.15, ratioLabel: 'runsSettled' },
   linkage_rate: { better: 'higher', kind: 'pct' },
   active_global_rule_count: { better: 'lower', kind: 'count', capCount: 15 },
-  core_object_count: { better: 'lower', kind: 'count', capCount: 5 },
   audit_precision: { better: 'higher', kind: 'pct' },
   audit_catch_rate: { better: 'higher', kind: 'pct' },
 };
@@ -64,7 +63,7 @@ const THEMES = [
   { key: 'autonomy', metrics: ['human_interventions_per_confirmed', 'ai_decision_overturn_rate', 'active_corrections_per_confirmed', 'ask_response_median_seconds', 'ask_response_p95_seconds'] },
   { key: 'quality', metrics: ['post_confirmation_defect_rate'] }, // audit precision + catch rate are appended as a pair
   { key: 'throughput', metrics: ['linkage_rate'] },
-  { key: 'cost', metrics: ['cost_per_confirmed_dossier', 'meta_overhead_share', 'active_global_rule_count', 'core_object_count'] },
+  { key: 'cost', metrics: ['cost_per_confirmed_dossier', 'meta_overhead_share', 'active_global_rule_count'] },
 ];
 
 const STALE_AFTER_MS = 5 * 60 * 1000; // a reading older than this shows its age

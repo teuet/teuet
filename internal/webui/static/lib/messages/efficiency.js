@@ -11,7 +11,6 @@ export const messages = {
   "efficiency.metric.meta_overhead_share": { en: "Meta-overhead share", zh: "额外开销占比" },
   "efficiency.metric.linkage_rate": { en: "Auto-linkage rate", zh: "自动关联率" },
   "efficiency.metric.active_global_rule_count": { en: "Active global rules (cap ≤15)", zh: "活跃全局规则（上限 ≤15）" },
-  "efficiency.metric.core_object_count": { en: "Core object count (cap ≤5)", zh: "核心对象数（上限 ≤5）" },
   "efficiency.metric.audit_precision": { en: "Audit precision", zh: "审计精确率" },
   "efficiency.metric.audit_catch_rate": { en: "Audit catch rate", zh: "审计查出率" },
   "efficiency.metricEvidence": { en: "{label} evidence", zh: "{label}证据" },

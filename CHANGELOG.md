@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The full suite of a branch runs at most once in 24 hours, and only when something landed. After the repair of a red suite lands, only the checks that failed run again. Branch checks wait among item checks by age instead of going first.
 - A hosted supervisor keeps its lease while its host upgrades, so its commands work throughout. If the server cannot confirm the lease or the new version does not start, the old host goes on. The first upgrade from an older version still changes the lease.
+- Removed the constant `core_object_count` metric from `teuet metrics`, the efficiency view, and the documentation.
 - Token-waste checks ask the key result’s supervisor once when spending outruns measurable progress, replacing the comparison of rounds against others of their kind.
 
 - Revising an item updates its open external change on the next approved delivery. If the publisher opens a duplicate, the supervisor gets both references.

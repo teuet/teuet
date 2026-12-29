@@ -167,7 +167,7 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 		ContractVersion: report.ContractVersion, MetricDefVer: report.MetricDefVer, AsOf: asOf, Window: window,
 		Primary:    rows("primary", ActiveCorrections, ReportedDefectRate, CostPerConfirmed),
 		Diagnostic: rows("diagnostic", AskResponseMedian, AskResponseP95, HumanInterventions, AIOverturnRate),
-		Weight:     rows("weight", MetaOverheadShare, LinkageRate, ActiveGlobalRuleCount, CoreObjectCount),
+		Weight:     rows("weight", MetaOverheadShare, LinkageRate, ActiveGlobalRuleCount),
 	}
 	if !details {
 		return view, nil

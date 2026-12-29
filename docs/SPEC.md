@@ -1402,7 +1402,7 @@ Only `confirmed` dossiers appear in rate denominators. Reports split confirmatio
 ### 13.3 Weight metrics
 - **Meta-overhead share** = `(coordinator + auditor + proposer + shadow cost) / total cost in W` using §10 amounts for runs ending in W. Unavailable without a positive total or when recorded usage cannot be priced. Unsettled overlapping runs are excluded and counted in the settled-to-overlapping run coverage.
 - **Linkage rate** = commits linked to an item when first seen / observed Git commits on registered repositories. Excluded are baseline commits from before the registration, unlinked fleet-only commits, and unlinked commits recorded as any delivery or as the landed result of a committed merge or publication. Work that produces no commit is out of scope.
-- **Structure:** `active_global_rule_count` (unavailable without an active policy pack) and `core_object_count` (the constant 5). Kernel lines are `make size`, not a metric.
+- **Structure:** `active_global_rule_count` (unavailable without an active policy pack). Kernel lines are `make size`, not a metric.
 
 ### 13.4 Statistical discipline
 - Count rates with n < **10** keep the numerator, the denominator and named dossiers, and do not publish a percentage: active corrections, defect rate, human interventions, linkage rate, audit precision, catch rate, AI overturn rate, and the blind-sample miss rate. The judged-wrong share (§5.6) reports a percentage and its Wilson interval for any positive n.

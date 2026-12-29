@@ -59,7 +59,6 @@ func TestMetricCohorts(t *testing.T) {
 		unavailable(t, string(name), m.Reading)
 		equal(t, string(name)+" missing ratio", m.Ratio, nil)
 	}
-	equal(t, "core object count", readValue(t, "core objects", metric(t, empty, metrics.CoreObjectCount).Reading), 5.0)
 
 	old := make([]domain.ID, 0, 2)
 	for _, label := range []string{"mature-defect", "mature-clean"} {

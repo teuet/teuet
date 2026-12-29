@@ -472,7 +472,7 @@ func TestDocsMetricsNamesMatchOutput(t *testing.T) {
 	printedByMetrics := []metrics.Name{
 		metrics.ActiveCorrections, metrics.HumanInterventions, metrics.ReportedDefectRate,
 		metrics.AskResponseMedian, metrics.AskResponseP95, metrics.LinkageRate,
-		metrics.CostPerConfirmed, metrics.MetaOverheadShare, metrics.CoreObjectCount,
+		metrics.CostPerConfirmed, metrics.MetaOverheadShare,
 	}
 	printedByEfficiencyOnly := []metrics.Name{
 		metrics.AuditPrecision, metrics.AuditCatchRate, metrics.FindingsPer100Dossiers,
