@@ -336,7 +336,11 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 			nodeagent.CleanupUpgrade(exe)
 		}
 	}
+	var hostHandover string
 	if cfg.Hosting {
+		// The session and its commands must not inherit the handover.
+		hostHandover = os.Getenv(hostHandoverEnv)
+		_ = os.Unsetenv(hostHandoverEnv)
 		lock, err := lockNodeHost(home, cfg.HostL3.Member)
 		if err != nil {
 			return err
@@ -437,7 +441,7 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 			NodeConfig: cfg.NodeConfig, NodeID: cfg.NodeID, CASRoot: casDir, StateDir: stateDir,
 			HeartbeatInterval: cfg.HeartbeatInterval, ProbeInterval: cfg.ProbeInterval, PollInterval: cfg.PollInterval,
 			CLITarget: cliTarget, FormatL3News: waitLines, Stderr: stderr, Version: buildVersion, Upgrader: upgrader,
-			ConfigFile: filepath.Join(home, nodeagent.NodeConfigName),
+			HostHandover: hostHandover, ConfigFile: filepath.Join(home, nodeagent.NodeConfigName),
 			ReadNamedResources: func() map[string]domain.NamedResourceStatus {
 				return readNamedResources(home)
 			},

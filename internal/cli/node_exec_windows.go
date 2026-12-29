@@ -26,6 +26,6 @@ func startNodeProcess(path string) (func(), error) {
 	}, nil
 }
 
-func execHostProcess(string) error {
+func execHostProcess(string, string) error {
 	return errors.New("the hosted supervisor does not run on Windows")
 }

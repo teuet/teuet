@@ -314,14 +314,25 @@ func (h *hostL3Supervisor) shutdown() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if h.waitAnswer != nil {
-		select {
-		case <-h.waitAnswer:
-		case <-ctx.Done():
-			return fmt.Errorf("stop hosted news wait: %w", ctx.Err())
-		}
+	if err := h.drainWait(ctx); err != nil {
+		return err
 	}
 	return h.releaseLease(ctx)
+}
+
+// drainWait waits for a cancelled news wait to end. An answer that it drops is
+// read again from the saved cursor.
+func (h *hostL3Supervisor) drainWait(ctx context.Context) error {
+	if h.waitAnswer == nil {
+		return nil
+	}
+	select {
+	case <-h.waitAnswer:
+		h.waitAnswer = nil
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("stop hosted news wait: %w", ctx.Err())
+	}
 }
 
 func (h *hostL3Supervisor) releaseLease(ctx context.Context) error {
@@ -1202,6 +1213,12 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 			// Keep the session's epoch for reporting its final usage.
 			if h.cancelWait != nil {
 				h.cancelWait()
+			}
+			if h.startedAt.IsZero() {
+				// The lease ended before this process adopted the session it continues.
+				session, findErr := h.findSession(ctx)
+				err = errors.Join(err, findErr)
+				h.child, h.sessionPath, h.useTmux = session, session.path, session.tmuxID != ""
 			}
 			h.stopErr = fmt.Errorf("hosting stopped: %w", errors.Join(err, h.stopSession()))
 			return false, false, false, h.stopErr

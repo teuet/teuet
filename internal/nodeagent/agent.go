@@ -166,10 +166,9 @@ type agent struct {
 	probeWakes map[domain.ID]*poolProbeWake
 	probeSync  chan struct{}
 
-	draining             atomic.Bool
-	drainUpdate          chan struct{}
-	upgradePending       atomic.Bool
-	hostInstalledUpgrade bool
+	draining       atomic.Bool
+	drainUpdate    chan struct{}
+	upgradePending atomic.Bool
 
 	// Dynamic worker and verifier concurrency limits, guarded by mu (SPEC §4, §9.3).
 	concurrency        int
@@ -335,6 +334,13 @@ func New(
 			return runtimeCacheWriteReadRatio(ctx, host, vendor)
 		}
 		a.hostL3.proof = rand.Text() + rand.Text()
+		if cfg.HostHandover != "" {
+			if err := a.hostL3.continueLease(cfg.HostHandover); err != nil {
+				a.hostL3.logError(err)
+			} else {
+				a.instance = a.hostL3.instance
+			}
+		}
 	}
 	return a
 }
@@ -4478,16 +4484,6 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 		return initialQualifyErr
 	}
 	if upgraded {
-		if a.hostOnly() {
-			u := a.cfg.Upgrader
-			if err := u.ExecHost(u.Target.BinaryPath); err != nil {
-				var restoreErr error
-				if a.hostInstalledUpgrade {
-					restoreErr = Rollback(u.Target)
-				}
-				return withRestoreError(fmt.Errorf("%w: %w", errUpgradeStart, err), restoreErr)
-			}
-		}
 		return ErrUpgraded
 	}
 	return nil

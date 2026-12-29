@@ -165,9 +165,10 @@ type Upgrader struct {
 	Start   func(binaryPath string) (stop func(), err error)
 	Args    []string
 	// A hosted service checks startup in a child, then execs in place so
-	// its service manager retains the same PID.
+	// its service manager retains the same PID. ExecHost passes the handover to
+	// the new process as Config.HostHandover and returns only on failure.
 	CheckHostProcess func(context.Context, string) error
-	ExecHost         func(string) error
+	ExecHost         func(binaryPath, handover string) error
 }
 
 var (
