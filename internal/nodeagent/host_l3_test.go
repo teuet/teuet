@@ -1619,6 +1619,26 @@ func TestHostedTmuxProcessOwnership(t *testing.T) {
 		t.Setenv("PATH", broken+string(os.PathListSeparator)+os.Getenv("PATH"))
 		checkFailure(t)
 	})
+	t.Run("pane before exec", func(t *testing.T) {
+		bin := t.TempDir()
+		line := "tmux new-session -d -s " + name + " bash -lc " + hostedEnvironment(spec.Member, path) + "exec sleep 60"
+		if err := os.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\nprintf '%s\\n' "+domain.ShellQuote(line)+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if found, err := newHost().findSession(ctx); found.path != "" || !errors.Is(err, errHostedPaneStarting) {
+			t.Fatalf("find starting pane: %+v, %v", found, err)
+		}
+		if report := h.report(false, false, false); report.Exited {
+			t.Fatal("reported starting pane as exited")
+		}
+		if attempted, _, _, err := h.tick(ctx); attempted || h.sessionPath != path || !errors.Is(err, errHostedPaneStarting) {
+			t.Fatalf("tick with starting pane: attempted=%t path=%q err=%v", attempted, h.sessionPath, err)
+		}
+		if ended, err := EndHostedL3(ctx, state); ended || err != nil {
+			t.Fatalf("uninstall with starting pane: ended=%t err=%v", ended, err)
+		}
+	})
 	t.Run("tmux failure", func(t *testing.T) {
 		prior := tmuxSocketArgs
 		t.Cleanup(func() { tmuxSocketArgs = prior })
@@ -1637,7 +1657,7 @@ func TestHostedTmuxProcessOwnership(t *testing.T) {
 		if foreignPath == "" {
 			start("bash", "-lc", hostedEnvironment(spec.Member, path)+"exec env -u TEUET_L3_SESSION "+shellQuoteAll(runtimeArgs))
 		} else {
-			start(append([]string{"env", "TEUET_L3_SESSION=" + foreignPath}, runtimeArgs...)...)
+			start(append([]string{"env", "TEUET_HOST_L3_MEMBER=" + string(spec.Member), "TEUET_L3_SESSION=" + foreignPath}, runtimeArgs...)...)
 		}
 		await(started)
 		if found, err := newHost().findSession(ctx); err != nil || found.path != "" {
