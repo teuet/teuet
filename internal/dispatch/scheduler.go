@@ -517,13 +517,9 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		triggerKind = "shadow"
 	}
 
-	cause := req.Cause
-	if cause == "" {
-		if req.FailoverFrom != nil {
-			cause = domain.RunCauseInterrupted
-		} else {
-			cause = domain.RunCauseFirst
-		}
+	cause, err := inferRunCause(ctx, tx, dossierVal, kind, role, req, dossierRuns)
+	if err != nil {
+		return EnqueueResult{}, err
 	}
 
 	var resumeNode, resumeRun domain.ID

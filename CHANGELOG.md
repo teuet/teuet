@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Worker rounds that never took a lease no longer affect the cause recorded for later rounds.
+
 ## [0.10.0] - 2026-12-29
 
 ### What changes for you

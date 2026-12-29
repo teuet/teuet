@@ -55,8 +55,8 @@ const TriggerField = "trigger"
 type EnqueueRequest struct {
 	DossierID        domain.ID
 	Role             domain.RunRole
-	Kind             domain.RunKind // set when the caller needs the kind before enqueue
-	Cause            domain.RunCause
+	Kind             domain.RunKind  // set when the caller needs the kind before enqueue
+	Cause            domain.RunCause // requested cause, subject to the worker's leased history
 	FailoverFrom     *domain.ID
 	Provenance       domain.RunProvenance
 	Pools            []domain.PoolSnapshot

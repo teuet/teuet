@@ -139,7 +139,7 @@ Invariants: **D1** an item belongs to exactly one KR. **D2** unregistered reposi
 | `node_id`, `lease_epoch` | ref, int | §8.3. |
 | `router_state_ver`, `policy_pack_ver`, `known_version`, `intent_rev` | | What the run was actually given: genome (§6.6), space page (§1.4, 0 when empty), goal revision. |
 | `tokens`, `cost`, `cost_basis` | | Of this run only; `cost_basis ∈ {measured, estimated}`. An interrupted run records what it used or marks it unavailable (K7). `turns` counts observed model calls for Codex. `tokens_before_first_write` counts through the first call associated with an observed file write. The optional step measurements include median and peak tokens per call and tokens on wait-only calls. Absent measurements mean unavailable. |
-| `cause` | enum{first, rejected, conflict, failed_check, goal_changed, interrupted} | Why L0 queued it. |
+| `cause` | enum{first, rejected, conflict, failed_check, goal_changed, interrupted} | Why L0 queued it, based for worker rounds on the latest previously leased worker run and relevant delivery evidence. |
 | `queued_at`, `leased_at?`, `ended_at?` | ts | `leased_at` is the first lease. Waiting ends there, working starts there. |
 | `outcome` | enum{succeeded, failed, cancelled, lease_lost, outcome_unknown} | |
 | `failover_from?` | ref<Run> | The run it replaces after a quota, auth or environment failure; the lease avoids that pool and node. |

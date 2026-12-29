@@ -785,7 +785,7 @@ func (c *steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossi
 			}
 		}
 		if plan.priorWorker != nil || d.WaitingOn == domain.WaitL2 {
-			return c.resumeWorkerWithApproach(saved, plan.priorWorker, domain.RunFromSteer)
+			return c.resumeWorkerWithApproach(saved, domain.RunFromSteer)
 		}
 		return saved, nil
 	case domain.SteerPriority:
@@ -861,11 +861,15 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 			}
 			continue
 		}
-		if _, err := c.enqueueRun(&saved, dispatch.EnqueueRequest{
-			DossierID: d.ID, Role: run.Role, Cause: domain.RunCauseInterrupted, Provenance: domain.RunFromSteer, Pools: pools,
+		req := dispatch.EnqueueRequest{
+			DossierID: d.ID, Role: run.Role, Provenance: domain.RunFromSteer, Pools: pools,
 			ShadowProposalID: run.ShadowProposalID, ShadowOfRunID: run.ShadowOfRunID, TriggerKind: run.TriggerKind,
 			LowestEffort: run.LowestEffort,
-		}); err != nil {
+		}
+		if run.Role != domain.RunWorker || run.Kind != domain.KindItem {
+			req.Cause = domain.RunCauseInterrupted
+		}
+		if _, err := c.enqueueRun(&saved, req); err != nil {
 			return domain.Dossier{}, err
 		}
 	}
@@ -932,30 +936,14 @@ func (c command) resolveWakeWithApproach(before, saved domain.Dossier) (domain.D
 }
 
 // Queue the revised approach immediately; dispatch attaches the predecessor worktree/session.
-func (c command) resumeWorkerWithApproach(d domain.Dossier, prior *domain.Run, provenance domain.RunProvenance) (domain.Dossier, error) {
+func (c command) resumeWorkerWithApproach(d domain.Dossier, provenance domain.RunProvenance) (domain.Dossier, error) {
 	pools, err := c.currentPools()
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	cause := domain.RunCauseRejected
-	if prior != nil && prior.IntentRev != d.Intent.Rev {
-		cause = domain.RunCauseGoalChanged
-	} else if prior != nil && prior.Outcome != nil && (*prior.Outcome == domain.RunCancelled || *prior.Outcome == domain.RunLeaseLost) && d.Delivery == nil {
-		cause = domain.RunCauseInterrupted
-	}
 	req := dispatch.EnqueueRequest{
-		DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: provenance, Pools: pools,
+		DossierID: d.ID, Role: domain.RunWorker, Cause: domain.RunCauseRejected, Provenance: provenance, Pools: pools,
 		BriefOverride: d.Approach,
-	}
-	if cause == domain.RunCauseRejected && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
-		req.Kind = req.AsRun().Kind
-		inferred, err := c.inferRunCause(&d, req)
-		if err != nil {
-			return domain.Dossier{}, err
-		}
-		if inferred == domain.RunCauseFailedCheck {
-			req.Cause = inferred
-		}
 	}
 	if _, err := c.enqueueRun(&d, req); err != nil {
 		return domain.Dossier{}, err

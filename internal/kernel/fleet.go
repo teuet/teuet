@@ -1511,7 +1511,7 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 				if err := cmd.revokeRun(*active, "coordinator_"+string(decision.Decision)); err != nil {
 					return domain.Dossier{}, nil, err
 				}
-				if saved, err = cmd.resumeWorkerWithApproach(saved, active, domain.RunFromRework); err != nil {
+				if saved, err = cmd.resumeWorkerWithApproach(saved, domain.RunFromRework); err != nil {
 					return domain.Dossier{}, nil, err
 				}
 			}
@@ -2339,14 +2339,6 @@ func (c command) tryEnqueue(d domain.Dossier, role domain.RunRole, failoverFrom 
 // the dossier. A nil dossier marks a system-scoped run (proposer).
 func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (dispatch.EnqueueResult, error) {
 	req.Kind = req.AsRun().Kind
-	if req.Cause == "" {
-		cause, err := c.inferRunCause(dp, req)
-		if err != nil {
-			return dispatch.EnqueueResult{}, err
-		}
-		req.Cause = cause
-	}
-
 	if dp != nil && dp.Operation() != "" && req.Role == domain.RunWorker {
 		if req.Kind == domain.KindShadow {
 			return dispatch.EnqueueResult{Cause: "an operation has no shadow run"}, nil
@@ -2381,68 +2373,6 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 		}
 	}
 	return res, nil
-}
-
-// inferRunCause derives why L0 is queueing a run when the caller did not set an explicit cause.
-func (c command) inferRunCause(dp *domain.Dossier, req dispatch.EnqueueRequest) (domain.RunCause, error) {
-	if req.FailoverFrom != nil {
-		return domain.RunCauseInterrupted, nil
-	}
-	if dp == nil || req.Role != domain.RunWorker || req.Kind != domain.KindItem {
-		return domain.RunCauseFirst, nil
-	}
-	runs, err := c.tx.Runs(c.ctx, &dp.ID)
-	if err != nil {
-		return "", err
-	}
-	var last *domain.Run
-	for i := range runs {
-		r := &runs[i]
-		if r.Role != domain.RunWorker || r.Kind == domain.KindShadow {
-			continue
-		}
-		if last == nil || r.QueuedAt.After(last.QueuedAt) || (r.QueuedAt.Equal(last.QueuedAt) && r.ID > last.ID) {
-			last = r
-		}
-	}
-	if last == nil {
-		return domain.RunCauseFirst, nil
-	}
-	if last.IntentRev != dp.Intent.Rev {
-		return domain.RunCauseGoalChanged, nil
-	}
-	if dp.Delivery != nil && dp.Delivery.IntentRev == dp.Intent.Rev {
-		verdicts, err := c.tx.Verdicts(c.ctx, dp.ID)
-		if err != nil {
-			return "", err
-		}
-		if slices.ContainsFunc(verdicts, func(v domain.Verdict) bool {
-			return v.IntentRev == dp.Intent.Rev && v.ArtifactSHA256 == dp.Delivery.ArtifactSHA256 &&
-				(v.Decision == domain.DecisionReject || v.Decision == domain.DecisionModify) && v.DeniedAt == nil
-		}) {
-			return domain.RunCauseRejected, nil
-		}
-		results, err := dispatch.LatestCommandResults(c.ctx, c.tx, *dp, nil)
-		if err != nil {
-			return "", err
-		}
-		if results[domain.ScopedCheckID].Result == domain.VerificationFail || slices.ContainsFunc(dp.Intent.Acceptance, func(check domain.Check) bool {
-			result := results[check.ID].Result
-			return check.Required && (result == domain.VerificationFail || result == domain.VerificationInconclusive)
-		}) {
-			return domain.RunCauseFailedCheck, nil
-		}
-	}
-	if last.Outcome != nil && (*last.Outcome == domain.RunCancelled || *last.Outcome == domain.RunLeaseLost || *last.Outcome == domain.RunFailed) {
-		return domain.RunCauseInterrupted, nil
-	}
-	if req.Provenance == domain.RunFromRework || req.Provenance == domain.RunFromAudit {
-		return domain.RunCauseRejected, nil
-	}
-	if req.Provenance == domain.RunFromSteer {
-		return domain.RunCauseGoalChanged, nil
-	}
-	return domain.RunCauseFirst, nil
 }
 
 func (c command) holdForMerge(d domain.Dossier, topic domain.AskTopic, question string) error {
