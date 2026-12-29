@@ -178,10 +178,9 @@ teuet serve --listen 0.0.0.0:8080 --cas-url http://server.example.com:8080
 #    the teammate joins with --repo ID=/path/to/checkout and the ID printed here
 teuet repo add --path /path/to/checkout
 
-# 4. Mint a single-use join invite for a member
-#    (local commands talk to the Unix socket; the raw token and a one-link join URL,
-#    <server>/join#member=<member>&token=<token>, are printed once — hand that whole link to the teammate)
-teuet token mint --invite --member guest --label "guest laptop"
+# 4. Invite a member (local commands talk to the Unix socket). The link,
+#    <server>/join#member=<member>&token=<token>, is printed once, works once and expires after 24 hours
+teuet invite guest
 
 # 5. Mint a human token for yourself to sign in to the web UI
 teuet token mint --member lead --label "lead web"

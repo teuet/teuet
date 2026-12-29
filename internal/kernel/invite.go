@@ -1,0 +1,131 @@
+package kernel
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
+)
+
+// inviteLifetime is the longest an invitation works, whatever its token says (SPEC §9.2).
+const inviteLifetime = 24 * time.Hour
+
+// InviteRequest invites one member by name. A supervisor adds the words of its person.
+type InviteRequest struct {
+	domain.MessageRelay
+	MemberID  domain.ID   `json:"member_id"`
+	TokenHash domain.Hash `json:"token_hash"`
+}
+
+// RevokeInvitesRequest names the member whose unused invitations are withdrawn.
+type RevokeInvitesRequest struct {
+	MemberID domain.ID `json:"member_id"`
+}
+
+// Invite makes an invitation for one name that works once and expires after 24 hours (SPEC §9.2).
+func (s *service) Invite(ctx context.Context, actor domain.Principal, req InviteRequest) (domain.PrincipalToken, error) {
+	return goalMutation(ctx, s, actor, req.MessageRelay, false, func(c command) (domain.PrincipalToken, error) {
+		return c.invite(IssueTokenRequest{
+			Principal: domain.Principal{ID: req.MemberID, Kind: domain.PrincipalHuman}, Owner: req.MemberID,
+			TokenHash: req.TokenHash, Scope: domain.TokenScope{InviteOnly: true},
+		})
+	})
+}
+
+// invite holds the rules of every invitation, also of one made through the token route.
+func (c command) invite(req IssueTokenRequest) (domain.PrincipalToken, error) {
+	if c.bySupervisor() {
+		return domain.PrincipalToken{}, forbidden("a supervisor invites with `teuet invite`, its own credential and the words of its person; the person can run the same command")
+	}
+	if req.Owner != c.actor.ID {
+		taken, err := knownPerson(c.ctx, c.tx, req.Owner)
+		if err != nil {
+			return domain.PrincipalToken{}, err
+		}
+		if taken {
+			return domain.PrincipalToken{}, fmt.Errorf("%w: %s is already a member; only %s or their supervisor can invite them to add a machine", store.ErrConflict, req.Owner, req.Owner)
+		}
+	}
+	limit := c.at.Add(inviteLifetime)
+	if req.ExpiresAt == nil {
+		req.ExpiresAt = &limit
+	} else if req.ExpiresAt.After(limit) {
+		return domain.PrincipalToken{}, invalid("an invitation is valid for at most 24 hours")
+	}
+	return c.issueToken(req)
+}
+
+// knownPerson reports whether id already names somebody here. The owner of the ledger may have
+// neither a profile nor a token, but made the first credential of everybody else.
+func knownPerson(ctx context.Context, r store.Reader, id domain.ID) (bool, error) {
+	if _, err := r.TeamMember(ctx, id); !errors.Is(err, store.ErrNotFound) {
+		return err == nil, err
+	}
+	tokens, err := r.Tokens(ctx, nil)
+	for _, tok := range tokens {
+		if tok.CreatedBy.ID == id || (tok.Owner == id && !tok.Scope.InviteOnly) {
+			return true, nil
+		}
+	}
+	return false, err
+}
+
+// tokenActive also limits invitations of earlier versions, which carry no expiry.
+func tokenActive(tok domain.PrincipalToken, at time.Time) bool {
+	return credentialActive(tok.CreatedAt, tokenExpiry(tok), tok.RevokedAt, at)
+}
+
+func tokenExpiry(tok domain.PrincipalToken) *time.Time {
+	limit := tok.CreatedAt.Add(inviteLifetime)
+	if tok.Scope.InviteOnly && (tok.ExpiresAt == nil || tok.ExpiresAt.After(limit)) {
+		return &limit
+	}
+	return tok.ExpiresAt
+}
+
+// Invites returns the invitations that actor or their supervisor made and that still work.
+func (s *service) Invites(ctx context.Context, actor domain.Principal) ([]domain.PrincipalToken, error) {
+	if !authenticated(actor) || !canPlan(actor) {
+		return nil, ErrForbidden
+	}
+	return read(ctx, s.db, func(r store.Reader) ([]domain.PrincipalToken, error) {
+		return openInvites(ctx, r, actor.ID, nil, utc(s.clock.Now()))
+	})
+}
+
+func openInvites(ctx context.Context, r store.Reader, maker domain.ID, member *domain.ID, at time.Time) ([]domain.PrincipalToken, error) {
+	tokens, err := r.Tokens(ctx, member)
+	open := []domain.PrincipalToken{}
+	for _, tok := range tokens {
+		if tok.Scope.InviteOnly && tok.CreatedBy.ID == maker && canPlan(tok.CreatedBy) && tokenActive(tok, at) {
+			tok.ExpiresAt = tokenExpiry(tok)
+			open = append(open, tok)
+		}
+	}
+	return open, err
+}
+
+// RevokeInvites withdraws every unused invitation for one name that actor or their supervisor made.
+func (s *service) RevokeInvites(ctx context.Context, actor domain.Principal, req RevokeInvitesRequest) ([]domain.PrincipalToken, error) {
+	if !canPlan(actor) {
+		return nil, ErrForbidden
+	}
+	return mutate(ctx, s, actor, actor.Kind == domain.PrincipalL3, func(c command) ([]domain.PrincipalToken, error) {
+		open, err := openInvites(ctx, c.tx, actor.ID, &req.MemberID, c.at)
+		if err != nil {
+			return nil, err
+		}
+		if len(open) == 0 {
+			return nil, fmt.Errorf("%w: you have no unused invitation for %s", store.ErrNotFound, req.MemberID)
+		}
+		for _, tok := range open {
+			if err := c.revokeToken(tok.ID); err != nil {
+				return nil, err
+			}
+		}
+		return open, nil
+	})
+}

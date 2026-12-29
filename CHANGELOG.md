@@ -12,6 +12,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Hosted Codex supervisors wake on idle, report context and cache payback from their rollout, and receive compaction and recovery messages.
 - Fleet lists the CLIs each machine can use for writing, reviewing and coordinating, and names the supervisors it hosts online in the same line.
 
+- `teuet invite NAME` prints a link and the install commands to pass on. A supervisor can run it with the verified words of its person. `teuet invite list` and `teuet invite revoke NAME` manage unused invitations. Members can invite themselves to add a machine.
+- Every invitation now expires after 24 hours, including those from `teuet token mint --invite` and unused ones made before this version. Nobody else can invite a name that is already a member.
 - Supervisor hold questions lead with the cause and name the item by handle and display title. Operation permission questions also use the handle and title.
 - Merge conflicts return to the writer without using rework budget. On the fifth conflict in a goal revision, the supervisor gets a question with the count and files.
 - The first failed check or rejecting review of a goal revision goes straight to the writer with its evidence. The coordinator handles later failures and answers that dispute the first.

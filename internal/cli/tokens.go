@@ -37,6 +37,8 @@ func joinURL(baseURL, member, token string) string {
 	return strings.TrimRight(baseURL, "/") + "/join#" + frag
 }
 
+func quotePowerShell(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+
 func sanitizeFileToken(raw string) string {
 	if raw == "" {
 		return "node"

@@ -9,8 +9,8 @@ export const messages = {
     zh: "此链接为你专属生成，且仅可使用一次。请在下面选择你的平台并执行命令。",
   },
   "join.missingToken": {
-    en: "This page needs the invite token in the link's fragment (after #). Ask whoever invited you for a fresh link from `teuet token mint --invite`.",
-    zh: "此页面需要链接片段（# 之后）中的邀请令牌。请让邀请你的人用 `teuet token mint --invite` 重新生成一个链接。",
+    en: "This page needs the invite token in the link's fragment (after #). Ask whoever invited you for a fresh link from `teuet invite NAME`.",
+    zh: "此页面需要链接片段（# 之后）中的邀请令牌。请让邀请你的人用 `teuet invite NAME` 重新生成一个链接。",
   },
   // Shown under the missing-token banner so a link opened with no (or an expired) invite is never a
   // dead end (SPEC review): the command above renders, never with its backticks left in, and this

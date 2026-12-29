@@ -32,7 +32,8 @@ type operator struct {
 	git           observer.Observer
 	metrics       metrics.Reporter
 	actor         domain.Principal
-	supervised    bool // the command carries a supervisor's session proof
+	supervised    bool   // the command carries a supervisor's session proof
+	serverURL     string // address other machines use for this server; empty when it has none
 	clock         domain.Clock
 	ids           domain.IDGenerator
 	currentBranch func(context.Context, string) (string, error)

@@ -45,8 +45,9 @@ See the [README](../README.md#install) for platform support and source builds.
 
 ## 2. Join
 
-The server's owner makes an invitation with
-`teuet token mint --invite --member NAME`. From your team's checkout, run
+A team member, or their supervisor on their word, makes an invitation with
+`teuet invite NAME`. It works once and expires after 24 hours. To add another
+machine of your own, invite yourself. From your team's checkout, run
 `teuet join` and paste the entire invitation link at the hidden prompt. It has the form
 `https://fleet.example.com/join#member=<member>&token=<token>`.
 For unattended setup, save the whole link in a private file (mode `0600`)

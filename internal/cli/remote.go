@@ -159,6 +159,9 @@ type operatorLedger interface {
 	KnownMutate(context.Context, domain.Principal, kernel.KnownMutationRequest) (domain.KnownPage, error)
 	Proposals(context.Context, *domain.ProposalState) ([]domain.Proposal, error)
 	Tokens(context.Context, *domain.ID) ([]domain.PrincipalToken, error)
+	Invite(context.Context, domain.Principal, kernel.InviteRequest) (domain.PrincipalToken, error)
+	Invites(context.Context, domain.Principal) ([]domain.PrincipalToken, error)
+	RevokeInvites(context.Context, domain.Principal, kernel.RevokeInvitesRequest) ([]domain.PrincipalToken, error)
 	Members(context.Context) ([]domain.TeamMember, error)
 	Grants(context.Context, *domain.ID) ([]domain.AuthorizationGrant, error)
 	Audit(context.Context, store.AuditFilter) ([]domain.AuditRow, error)
@@ -284,6 +287,9 @@ type commandClient interface {
 	SetRollingCap(ctx context.Context, req kernel.SetRollingCapRequest) (domain.BudgetPolicy, error)
 	AddEvalCase(ctx context.Context, req kernel.AddEvalCaseRequest) (domain.EvalCase, error)
 	RevokeToken(ctx context.Context, tokenID domain.ID) error
+	Invite(ctx context.Context, req kernel.InviteRequest) (domain.PrincipalToken, error)
+	Invites(ctx context.Context) ([]domain.PrincipalToken, error)
+	RevokeInvites(ctx context.Context, req kernel.RevokeInvitesRequest) ([]domain.PrincipalToken, error)
 	UpsertMember(ctx context.Context, req kernel.UpsertMemberRequest) (domain.TeamMember, error)
 	CreateGrant(ctx context.Context, req kernel.CreateGrantRequest) (domain.AuthorizationGrant, error)
 	RevokeGrant(ctx context.Context, grantID domain.ID) error
@@ -496,6 +502,18 @@ func (r remoteLedger) RevokeToken(ctx context.Context, _ domain.Principal, token
 	return r.commandClient.RevokeToken(ctx, tokenID)
 }
 
+func (r remoteLedger) Invite(ctx context.Context, _ domain.Principal, req kernel.InviteRequest) (domain.PrincipalToken, error) {
+	return r.commandClient.Invite(ctx, req)
+}
+
+func (r remoteLedger) Invites(ctx context.Context, _ domain.Principal) ([]domain.PrincipalToken, error) {
+	return r.commandClient.Invites(ctx)
+}
+
+func (r remoteLedger) RevokeInvites(ctx context.Context, _ domain.Principal, req kernel.RevokeInvitesRequest) ([]domain.PrincipalToken, error) {
+	return r.commandClient.RevokeInvites(ctx, req)
+}
+
 func (r remoteLedger) UpsertMember(ctx context.Context, _ domain.Principal, req kernel.UpsertMemberRequest) (domain.TeamMember, error) {
 	return r.commandClient.UpsertMember(ctx, req)
 }
@@ -520,7 +538,8 @@ func runRemoteOperator(ctx context.Context, target clientTarget, parsed parsedOp
 	if err != nil {
 		return err
 	}
-	s := &operator{l0: remoteLedger{client}, actor: me.Auth.Principal, supervised: target.L3Session != "", clock: wallClock{}}
+	s := &operator{l0: remoteLedger{client}, actor: me.Auth.Principal, supervised: target.L3Session != "", clock: wallClock{},
+		serverURL: cmp.Or(target.BaseURL, me.PublicURL)}
 	res, err := parsed.run(ctx, s, "")
 	if err != nil {
 		return err

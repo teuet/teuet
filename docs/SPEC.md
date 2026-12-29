@@ -863,7 +863,7 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 - The host of a hosted L3 keeps this wait (§7.8).
 
 ### 7.5 Relayed verdict verification and daily deny
-- **What a supervisor relays.** `human-relayed` verdicts, relayed goal writes (§2.6.1), rules of a person (§6.5) and a person's space-page entries (§1.4) MUST carry `on_behalf_of`, `source_msg_id` and `quote`; relayed steers MUST carry `source_msg_id`. One message may back several writes.
+- **What a supervisor relays.** `human-relayed` verdicts, relayed goal writes (§2.6.1), invitations (§9.2), rules of a person (§6.5) and a person's space-page entries (§1.4) MUST carry `on_behalf_of`, `source_msg_id` and `quote`; relayed steers MUST carry `source_msg_id`. One message may back several writes.
 - **Check.** `teuet watch --verify-message` runs a command, not the notifier (§12.1). It must return `{"verified":true}`: the message exists, its author is `on_behalf_of`, and it precedes the write; all but steer checks pass the quote. Unset or unverified, the write is rejected with the reason, which may be the command's `mismatch` or `unsupported`.
 - **Deny.** With a notifier each human gets a daily digest of relayed and delegated verdicts and of steers on their behalf, and MAY deny a **verdict** within **7 days**. That sets `denied_at` and voids the signal for evolution; a confirmed item records `defect.reported` (`verdict_denied`), and a rejection without a later run or attempt goes back to `delivered`. Denying a steer is not yet implemented.
 - **Take back a goal write.** The person MAY revert an exact relayed goal event (`okr revert <event-id>`) while it is the last change of that goal: an edit restores the values, a move needs its earlier Objective open, a new goal is closed and its active work parked.
@@ -883,7 +883,9 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 
 **Which ledger.** `--home` overrides `TEUET_HOME`. Otherwise the repository's common Git directory is its identity across worktrees. `--space NAME` picks an existing space; without it the joined space that serves the repository or the assigned one is used, else `do` creates a local one. Several assignments require an explicit choice. The assignment file is locked, replaced atomically and kept outside the worktree; `teuet home` lists the spaces.
 
-**`teuet join`** takes a new member's invitation at a hidden prompt or with `--link-file`, or a credential via `teuet join <server> --member <member> --token-file <file>` (links carrying member and token keep working); a second home for an existing member uses a separate `--home` and that member's own human credential with `--token-file`. It never prints an invitation secret or passes it as a process argument. In order it
+**`teuet invite <name>`** prints one text to pass on: the link `<server>/join#member=<name>&token=<secret>`, the install command with it for Linux or macOS and for Windows, until when it is valid and that it works once. JSON has the same parts. `teuet invite list` and `teuet invite revoke <name>` manage unused invitations (§9.2).
+
+**`teuet join`** takes an invitation at a hidden prompt or with `--link-file`, or a credential via `teuet join <server> --member <member> --token-file <file>` (links carrying member and token keep working); a second home for an existing member uses a separate `--home` and an invitation that member made, or their own human credential with `--token-file`. It never prints an invitation secret or passes it as a process argument. In order it
 1. qualifies the bundled adapters of the installed vendor CLIs, or the `--runtime` candidates, keeps existing runtime declarations and saves new ones; without any qualified runtime it says how to fix that;
 2. registers the machine and issues its human, L3 and machine credentials;
 3. binds the current checkout when explicitly mapped or matched to a registered repository by its normalized, credential-free origin (for an unregistered origin it says to ask a team owner).
@@ -1062,11 +1064,18 @@ Vendor and repository secrets stay on the owning node, outside the ledger. Runti
 
 | Token | Holder | Can |
 |---|---|---|
-| Human | Dashboard login or the human's own CLI config, never in agent environments | `human` verdicts, Ask answers, irreversible authorizations, genome approvals, forbidden-zone edits. Only the member issues human or L3 tokens for themselves; an invite is for a new member only |
+| Human | Dashboard login or the human's own CLI config, never in agent environments | `human` verdicts, Ask answers, irreversible authorizations, genome approvals, forbidden-zone edits. Only the member issues human or L3 tokens for themselves |
 | L3 | A human's L3 session | Decompose, steer, `human-relayed` / `l3-delegated` verdicts |
 | Run | One run, scoped to its item and lease | Receipts, artifacts, `agent` verdicts |
 | Node | One node | Pull leases, heartbeat |
+| Invitation | The person invited by name | One `join` for that name, nothing else |
 | Viewer | A read-only demo link (`teuet token mint --kind viewer`, by any person) | `GET /api/v1/auth/me`, `DELETE /api/v1/auth/session`, `GET /api/v1/views/*`, the SSE stream, `GET /healthz`, static UI assets — nothing else (§14.4) |
+
+**Invitations.** `teuet invite <name>` (`POST /api/v1/invites`) makes an invitation, a scoped token for one name. L0 lets it work once and for at most 24 hours, whatever the client asks for, and stores only its digest; the link is shown once.
+- A person makes one directly. A supervisor MUST pass `--on-behalf-of`, `--source-msg-id` and `--quote`, which L0 verifies as for goals (§7.5) and records with the audit event of the invitation. Without verification nothing is made. The token route (`teuet token mint --invite`, same limits) refuses a supervisor.
+- Joining with it issues the member's own human, L3 and node credentials and gives no authority of the inviter.
+- For a name that is already a member, only that member or their supervisor can make one. It adds a machine and leaves the member's profile as it is. L0 checks this again when the invitation is used.
+- `teuet invite list` (`GET /api/v1/invites`) shows a person and their supervisor the invitations they made that still work, with name, time and expiry, never the secret. `teuet invite revoke <name>` (`POST /api/v1/invites/revoke`) withdraws them; a supervisor needs no quote for it.
 
 ### 9.3 Node acceptance declarations
 A node declares `{accept_from: [principals|team], repos: [...], runtimes: [...], capabilities: [...], quota_sharing ∈ {own_only, team_pool}}`: capabilities, not permissions, which the router MUST honor. `quota_sharing` defaults to `own_only`. The node reports `runtimes` and, as `repos`, the keys of `repo_roots`; an unregistered repository is refused. A human sets `accept_from`, `quota_sharing` and the capabilities at registration. On Windows, `join` and `node register` add `windows` when registering the node. A registered node keeps its capabilities.

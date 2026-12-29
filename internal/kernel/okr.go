@@ -291,7 +291,7 @@ func goalMutation[T any](ctx context.Context, s *service, actor domain.Principal
 			return apply(c)
 		}
 		if !relay.Any() {
-			return zero, fmt.Errorf("%w: supervisor goal write requires --on-behalf-of, --source-msg-id and --quote", ErrForbidden)
+			return zero, fmt.Errorf("%w: a supervisor needs the words of its person: pass --on-behalf-of, --source-msg-id and --quote", ErrForbidden)
 		}
 		if c.planner == nil || relay.OnBehalfOf != c.planner.MemberID {
 			return zero, fmt.Errorf("%w: supervisor can only act for the person it works for", ErrForbidden)

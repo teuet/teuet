@@ -259,6 +259,19 @@ func TestL3MemberSwitchFence(t *testing.T) {
 	f.call("planner", "", "l3/switch", choice(9, "paused", "", ""), "forbidden")
 }
 
+// A supervisor that holds its person's credential is still a supervisor.
+func TestSupervisorSessionCannotInviteAsItsPerson(t *testing.T) {
+	f := newPlannerFixture(t)
+	proof := strings.Repeat("p", 32)
+	f.call("alice", "", "l3/switch", choice(0, "manual", "alpha", proof), "")
+	invite := kernel.InviteRequest{MemberID: "carol", TokenHash: api.TokenHash("invite")}
+	token := kernel.IssueTokenRequest{Principal: alice, Owner: "carol", TokenHash: api.TokenHash("invite"), Scope: domain.TokenScope{InviteOnly: true}}
+	f.call("alice", "1."+proof, "invites", invite, "forbidden")
+	f.call("alice", "1."+proof, "tokens", token, "forbidden")
+	f.call("planner", "1."+proof, "tokens", token, "forbidden")
+	f.call("alice", "", "invites", invite, "")
+}
+
 func TestStalePlannerCannotWrite(t *testing.T) {
 	f := newPlannerFixture(t)
 	ctx := t.Context()

@@ -39,6 +39,9 @@ func (s *service) IssueToken(ctx context.Context, actor domain.Principal, req Is
 		}
 	}
 	return write(ctx, s, actor, func(c command) (domain.PrincipalToken, error) {
+		if req.Scope.InviteOnly {
+			return c.invite(req)
+		}
 		return c.issueToken(req)
 	})
 }
@@ -165,7 +168,7 @@ func (s *service) AuthenticateToken(ctx context.Context, tokenHash domain.Hash) 
 		if err != nil {
 			return domain.AuthenticatedPrincipal{}, err
 		}
-		if !authenticated(token.Principal) || !credentialActive(token.CreatedAt, token.ExpiresAt, token.RevokedAt, at) {
+		if !authenticated(token.Principal) || !tokenActive(token, at) {
 			return domain.AuthenticatedPrincipal{}, ErrForbidden
 		}
 		if err := validateTokenBinding(ctx, r, token, at); err != nil {
@@ -322,26 +325,27 @@ func (s *service) Join(ctx context.Context, actor domain.Principal, req JoinRequ
 			if err != nil {
 				return JoinResult{}, err
 			}
-			if !tok.Scope.InviteOnly || !credentialActive(tok.CreatedAt, tok.ExpiresAt, tok.RevokedAt, c.at) {
+			if !tok.Scope.InviteOnly || !tokenActive(tok, c.at) {
 				return JoinResult{}, ErrForbidden
 			}
 			if tok.Owner != req.MemberID {
 				return JoinResult{}, fmt.Errorf("%w: invitation is for %s, not %s", ErrForbidden, tok.Owner, req.MemberID)
 			}
-			alreadyMember := fmt.Errorf("%w: %s is already a member; invitations are only for new members, join with %s's own human.token using --token-file", ErrForbidden, req.MemberID, req.MemberID)
-			if _, err := c.tx.TeamMember(ctx, req.MemberID); err == nil {
-				return JoinResult{}, alreadyMember
+			if tok.CreatedBy.ID != req.MemberID {
+				// The name may have joined after this invitation was made.
+				taken, err := knownPerson(ctx, c.tx, req.MemberID)
+				if err != nil {
+					return JoinResult{}, err
+				}
+				if taken {
+					return JoinResult{}, fmt.Errorf("%w: %s is already a member; use an invitation that %s made, or join with %s's own human.token using --token-file", ErrForbidden, req.MemberID, req.MemberID, req.MemberID)
+				}
+			}
+			// Another machine leaves the member's profile alone.
+			if member, err := c.tx.TeamMember(ctx, req.MemberID); err == nil {
+				req.Timezone, req.DeputyID = member.Timezone, member.DeputyID
 			} else if !errors.Is(err, store.ErrNotFound) {
 				return JoinResult{}, err
-			}
-			tokens, err := c.tx.Tokens(ctx, &req.MemberID)
-			if err != nil {
-				return JoinResult{}, err
-			}
-			for _, existing := range tokens {
-				if existing.ID != tok.ID && !existing.Scope.InviteOnly {
-					return JoinResult{}, alreadyMember
-				}
 			}
 			c.actor = tok.CreatedBy
 			if err := c.revokeToken(tok.ID); err != nil {

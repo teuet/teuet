@@ -49,7 +49,7 @@ teuet init --owner bob
 teuet serve --listen 0.0.0.0:8080 --interval 5s --cas-url https://fleet.example.com
 # In another terminal:
 teuet --json repo add --path /path/to/a/checkout   # save the full id for repo_roots
-teuet token mint --invite --member alice           # single-use join invite
+teuet invite alice                                # works once, for 24 hours
 ```
 
 Each contributor joins and runs a node (see §4).
@@ -134,7 +134,7 @@ teuet serve --listen 0.0.0.0:8080 --cas-url s3://team-artifacts/teuet \
 - Nodes upload straight to the store through short-lived signed URLs, so every
   node must reach the endpoint. They read through the server's API.
 - Invitation links minted on the server name its `--listen` address. Mint them
-  with `teuet --server https://fleet.example.com --token-file FILE token mint --invite …`
+  with `teuet --server https://fleet.example.com --token-file FILE invite NAME`
   to name the public address.
 - Existing artifacts are not moved. Before switching a server that has some,
   copy the files of its `cas` directory to the prefix under the same names.
@@ -174,7 +174,7 @@ cookie.
 
 ## 4. Onboard a node (you or a teammate)
 
-On the server, mint an invitation with `teuet token mint --invite --member alice`.
+On the server, make an invitation with `teuet invite alice`.
 Use [the setup guide](SETUP.md) on the contributor's machine. To run a node in
 the foreground for maintenance or under your own supervisor, use
 `teuet join --no-service` followed by `teuet node run`.
@@ -187,8 +187,8 @@ teuet join https://fleet.example.com --token-file invite.token --member alice --
 ```
 
 For a second profile of an existing member, join with a separate `--home` using
-that member's own `human.token` from the first join (see
-[Joined credentials](#joined-credentials)); invitations are only for new members.
+an invitation that member made for themselves, or their own `human.token` from
+the first join (see [Joined credentials](#joined-credentials)).
 Use that same `--home` with `teuet node run`, `teuet node doctor` and
 `teuet node service install|status|uninstall`.
 
@@ -261,14 +261,14 @@ teuet --home "$server_home" init --owner owner
 teuet --home "$server_home" serve --listen 127.0.0.1:8080 --interval 5s
 ```
 
-In another WSL terminal, register the checkout and mint the worker invite.
+In another WSL terminal, register the checkout and make the worker invitation.
 Copy the full repository ID from the JSON and the entire invitation link.
 
 ```sh
 cd ~/src/project
 server_home="$HOME/.teuet-wsl-server"
 teuet --home "$server_home" --json repo add --path "$PWD" --target 'main:git=file:///teuet-shared/project.git#main'
-teuet --home "$server_home" token mint --invite --member alice
+teuet --home "$server_home" invite alice
 ```
 
 In native PowerShell, clone the bare repository and map the same target URL

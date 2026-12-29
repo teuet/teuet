@@ -84,8 +84,6 @@ if ($code -eq 0) {
 exit $code
 `
 
-func quotePowerShell(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
-
 func renderTaskWorker(spec serviceSpec, shell string) []byte {
 	worker := strings.NewReplacer(
 		"@PATH@", quotePowerShell(spec.Path),

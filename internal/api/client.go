@@ -421,6 +421,18 @@ func (c *Client) Tokens(ctx context.Context, owner *domain.ID) ([]domain.Princip
 	return get[[]domain.PrincipalToken](ctx, c, "/api/v1/tokens", q)
 }
 
+func (c *Client) Invite(ctx context.Context, req kernel.InviteRequest) (domain.PrincipalToken, error) {
+	return send[domain.PrincipalToken](ctx, c, "/api/v1/invites", req)
+}
+
+func (c *Client) Invites(ctx context.Context) ([]domain.PrincipalToken, error) {
+	return get[[]domain.PrincipalToken](ctx, c, "/api/v1/invites", nil)
+}
+
+func (c *Client) RevokeInvites(ctx context.Context, req kernel.RevokeInvitesRequest) ([]domain.PrincipalToken, error) {
+	return send[[]domain.PrincipalToken](ctx, c, "/api/v1/invites/revoke", req)
+}
+
 func (c *Client) UpsertMember(ctx context.Context, req kernel.UpsertMemberRequest) (domain.TeamMember, error) {
 	return send[domain.TeamMember](ctx, c, "/api/v1/members/profile", req)
 }

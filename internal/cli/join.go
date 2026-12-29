@@ -511,7 +511,7 @@ func joinRefusalError(err error) error {
 	case strings.Contains(msg, "invalid or missing credentials"):
 		return errors.New("join refused: token was rejected (invalid, expired, or already used); check --token-file or mint a new invitation")
 	case strings.Contains(msg, "action forbidden for this credential"):
-		return errors.New("join refused: this token cannot join; use an invitation for a new member or that member's own human.token")
+		return errors.New("join refused: this token cannot join; use an invitation or the member's own human.token")
 	}
 	msg = strings.TrimPrefix(msg, kernel.ErrForbidden.Error()+": ")
 	return fmt.Errorf("join refused: %s", msg)

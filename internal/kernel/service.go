@@ -83,7 +83,7 @@ type command struct {
 	at         time.Time
 	planner    *domain.HostedL3Lease // validated for this transaction only
 	mark       *domain.ActionMark    // operator action token stamped on the command's primary event
-	relay      *domain.MessageRelay  // verified person's message backing a relayed goal write
+	relay      *domain.MessageRelay  // verified person's message backing a relayed goal write or invitation
 	answer     *delegatedAnswer      // set when an L3 answers an Ask under a grant
 	said       string                // the reason given with a continue answer
 	work       *workAnswerResult     // set when answering a cross-member work request
@@ -180,7 +180,7 @@ func (c command) event(kind domain.EventKind, entity domain.EntityKind, id domai
 		DossierID: dossier, Actor: c.actor, At: c.at,
 	}
 	ev.Detail.BySupervisor = c.bySupervisor()
-	if c.relay != nil && (entity == domain.EntityObjective || entity == domain.EntityKeyResult) {
+	if c.relay != nil && (entity == domain.EntityObjective || entity == domain.EntityKeyResult || entity == domain.EntityToken) {
 		relay := *c.relay
 		ev.Detail.Relay = &relay
 	}

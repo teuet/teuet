@@ -524,11 +524,12 @@ func TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy(t *testing.T) {
 		return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
 	})
 
-	// First home joins with an invitation.
+	// First home joins with an invitation; a second one was made for the same new name.
+	first, late := mintInvite(), mintInvite()
 	home1 := t.TempDir()
 	var stdout, stderr bytes.Buffer
 	args1 := []string{"--home", home1, "join", server, "--no-service",
-		"--token-file", mintInvite(), "--member", "alice", "--runtime", "qualified=fake", "--text"}
+		"--token-file", first, "--member", "alice", "--runtime", "qualified=fake", "--text"}
 	if code := runCLI(ctx, args1, &stdout, &stderr, dialCommand, watchDeps{}, discover); code != 0 {
 		t.Fatalf("first join exit=%d stderr=%s", code, &stderr)
 	}
@@ -538,13 +539,13 @@ func TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy(t *testing.T) {
 	}
 	humanToken := joinedTokenPath(home1, profile1.TokenDir, domain.PrincipalHuman)
 
-	// Second home with a fresh invitation is refused with the reason and what to do,
+	// Second home with the other invitation is refused with the reason and what to do,
 	// and leaves no staged join-pending behind.
 	home2 := t.TempDir()
 	stdout.Reset()
 	stderr.Reset()
 	args2Invite := []string{"--home", home2, "join", server, "--no-service",
-		"--token-file", mintInvite(), "--member", "alice", "--runtime", "qualified=fake", "--text"}
+		"--token-file", late, "--member", "alice", "--runtime", "qualified=fake", "--text"}
 	if code := runCLI(ctx, args2Invite, &stdout, &stderr, dialCommand, watchDeps{}, discover); code == 0 {
 		t.Fatalf("second join with invite unexpectedly succeeded: stdout=%s", &stdout)
 	}

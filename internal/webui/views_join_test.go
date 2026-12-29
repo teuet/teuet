@@ -98,7 +98,7 @@ func TestJoinWithoutInviteHasGuidance(t *testing.T) {
 	browser.AssertClean(t)
 
 	body := browser.EvalString(t, `document.querySelector('[data-view="join"]').textContent`)
-	if !strings.Contains(body, "teuet token mint --invite") {
+	if !strings.Contains(body, "teuet invite NAME") {
 		t.Fatalf("missing-token message lost its own guidance:\n%s", body)
 	}
 	if strings.Contains(body, "`") {

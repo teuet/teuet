@@ -179,6 +179,9 @@ func (rt router) reads() {
 		rows, err := svc.Tokens(r.Context(), queryID(r.URL.Query(), "owner"))
 		return list(rows), err
 	})
+	query(rt, "GET /api/v1/invites", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal) ([]domain.PrincipalToken, error) {
+		return svc.Invites(r.Context(), auth.Principal)
+	})
 	query(rt, "GET /api/v1/members", human, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.TeamMember, error) {
 		rows, err := svc.Members(r.Context())
 		return list(rows), err

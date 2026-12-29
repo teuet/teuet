@@ -250,14 +250,15 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 		return fmt.Errorf("open CAS: %w", redactedError(err))
 	}
 	s := &operator{
-		l0:      kernel.New(db, clock, ids, kcfg, steer.New(ids), work.New(ids)),
-		casRoot: casRoot,
-		s3:      s3,
-		git:     observer.NewGit(casRoot),
-		metrics: metrics.New(cmp.Or[store.Store](kcfg.ReadDB, db), clock, cfg.interval),
-		actor:   domain.Principal{ID: owner, Kind: domain.PrincipalHuman},
-		clock:   clock,
-		ids:     ids,
+		l0:        kernel.New(db, clock, ids, kcfg, steer.New(ids), work.New(ids)),
+		casRoot:   casRoot,
+		s3:        s3,
+		git:       observer.NewGit(casRoot),
+		metrics:   metrics.New(cmp.Or[store.Store](kcfg.ReadDB, db), clock, cfg.interval),
+		actor:     domain.Principal{ID: owner, Kind: domain.PrincipalHuman},
+		clock:     clock,
+		ids:       ids,
+		serverURL: strings.TrimRight(localCASURL, "/"),
 	}
 	unix, err := listenLocked(home)
 	if err != nil {
@@ -270,7 +271,7 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 	apiCfg := api.Config{
 		SSELimit: cfg.sseLimit,
 		Service:  s.local(), CAS: kcfg.CAS, CASRoot: casRoot, LocalOwner: &s.actor,
-		Outbox: db, PublicURL: strings.TrimRight(localCASURL, "/"),
+		Outbox: db, PublicURL: s.serverURL,
 		LocalCommand: http.HandlerFunc(s.handleCommand),
 		WebUI:        deps.webUI(), SigningSecret: secret, Clock: clock,
 	}
