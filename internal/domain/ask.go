@@ -29,6 +29,8 @@ const (
 	// Merge-stop keys are reserved for L0 notices. A new goal ends an existing question.
 	AboutMergeScope   AskTopic = "merge_scope_rejected"
 	AboutMergeRefused AskTopic = "merge_remote_refused"
+
+	AboutMergeConflict AskTopic = "merge_conflict" // a rebase that is not mechanical
 )
 
 // AskRule is how L0 treats the Asks about one topic.
@@ -64,6 +66,7 @@ var askRules = map[AskTopic]AskRule{
 	AboutWorkBack:         {Reserved: true, Informs: true, SupervisorFirst: true, OutlivesItem: true},
 	AboutMergeScope:       {Reserved: true, Informs: true, Hold: true},
 	AboutMergeRefused:     {Reserved: true, Informs: true, Hold: true},
+	AboutMergeConflict:    {Reserved: true, Informs: true, Hold: true, SupervisorFirst: true},
 }
 
 // Key is the root cause key of an Ask about t; rest tells it from others about the same topic.

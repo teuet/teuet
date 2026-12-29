@@ -1899,7 +1899,7 @@ func Failures(cause domain.WakeCause, d domain.Dossier, runs []domain.Run) (n in
 		n += domain.ReworkAttempts(d)
 	case domain.WakeCombinedFailure:
 		for _, run := range runs {
-			if run.Role == domain.RunWorker && run.IntentRev == d.Intent.Rev &&
+			if run.Role == domain.RunWorker && run.IntentRev == d.Intent.Rev && run.Cause != domain.RunCauseConflict &&
 				run.Provenance != nil && *run.Provenance == domain.RunFromRework {
 				n++
 			}

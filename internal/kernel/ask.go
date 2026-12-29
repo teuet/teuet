@@ -576,7 +576,7 @@ type delegatedAnswer struct {
 // requireAnswerer lets the Ask's addressee answer it. The L3 of that owner may choose
 // rerun_check wherever L0 offers it: that runs the check again and decides nothing.
 // It may answer retry on an escalate_intent or l2_wake_budget_exhausted Ask with its own
-// token (it can end that hold with a steer anyway). It may choose the other options on a post-merge regression Ask, or retry on a rework_cap
+// token (it can end that hold with a steer anyway), and without a limit on a merge_conflict Ask. It may choose the other options on a post-merge regression Ask, or retry on a rework_cap
 // or platform_refused Ask (at most twice per goal revision), only under an acceptance grant that would let its
 // approval confirm the item (SPEC §4.5); that answer is returned so it is recorded with the grant.
 func (c command) requireWorkRequestNotTransferred(ask domain.Ask) error {
@@ -621,6 +621,11 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 			return nil, nil
 		}
 		return nil, ErrForbidden
+	case ask.Is(domain.AboutMergeConflict):
+		if req.Option != "retry" {
+			return nil, ErrForbidden
+		}
+		return nil, nil // the branch moved: no failure of the item, so no limit
 	case ask.Rule().Escalated:
 		if req.Option != "retry" {
 			return nil, ErrForbidden

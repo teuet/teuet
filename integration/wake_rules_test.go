@@ -442,85 +442,141 @@ func TestSilentRunThatDeliversEndsItsWake(t *testing.T) {
 	f.mustLease(alice, domain.RunReviewer)
 }
 
-func TestMergeConflictsHaveTheirOwnLimit(t *testing.T) {
-	t.Parallel()
-	f := newRuleFleet(t)
-	conflict := func(round string) {
-		t.Helper()
-		worker := f.mustLease(alice, domain.RunWorker).Run
-		commit := fixtureArtifact(domain.ArtifactCommit, "work "+round)
-		f.succeed(alice, *worker, []domain.Artifact{commit}, &commit.SHA256, nil, 0)
-		f.probe(alice, domain.VerificationPass)
-		f.approveReview(alice, *f.mustLease(alice, domain.RunReviewer).Run, commit.SHA256, nil)
-		runVal, _ := f.pullRole(alice, domain.RunMerge)
-		run := &runVal
-		op := domain.SideEffectOpID(f.d.ID, f.d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
-		if round == "one" {
-			ask, err := f.l0.OpenAsk(f.ctx(), owner, kernel.AskRequest{
-				Kind: domain.AskAuthorization, DossierIDs: []domain.ID{f.d.ID}, RootCauseKey: "side_effect_authorization:" + string(op),
-				Question: "Approve fixture publication?", Options: []string{"approve", "deny"},
-			})
-			check(t, err)
-			_, err = f.l0.AnswerAsk(f.ctx(), owner, kernel.AskAnswer{AskID: ask.ID, Option: "approve"})
-			check(t, err)
-		}
-		permit := f.sideEffect(nodePrincipal(alice), *run, f.d, run.LeaseEpoch)
-		equal(t, "publication allowed "+permit.Reason, permit.Allowed, true)
-		_, err := f.l0.RecordSideEffect(f.ctx(), nodePrincipal(alice), kernel.RecordSideEffectRequest{
-			OpID: op, RunID: run.ID, LeaseEpoch: run.LeaseEpoch, LeaseNonce: f.nonces[run.ID],
-			State: domain.SideEffectFenceRejected, Reason: merge.ReasonRebaseConflict,
+// land delivers, checks and approves the item and ends its merge run with outcome.
+func (f ruleFleet) land(round string, state domain.SideEffectState, tip string) {
+	f.t.Helper()
+	worker := f.mustLease(alice, domain.RunWorker).Run
+	commit := fixtureArtifact(domain.ArtifactCommit, "work "+round)
+	f.succeed(alice, *worker, []domain.Artifact{commit}, &commit.SHA256, nil, 0)
+	f.probe(alice, domain.VerificationPass)
+	f.approveReview(alice, *f.mustLease(alice, domain.RunReviewer).Run, commit.SHA256, nil)
+	run, _ := f.pullRole(alice, domain.RunMerge)
+	op := domain.SideEffectOpID(f.d.ID, f.d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
+	key := "side_effect_authorization:" + string(op)
+	if !slices.ContainsFunc(f.asks(&f.d.ID), func(ask domain.Ask) bool { return ask.RootCauseKey == key }) {
+		ask, err := f.l0.OpenAsk(f.ctx(), owner, kernel.AskRequest{
+			Kind: domain.AskAuthorization, DossierIDs: []domain.ID{f.d.ID}, RootCauseKey: key,
+			Question: "Approve fixture publication?", Options: []string{"approve", "deny"},
 		})
-		check(t, err)
-		f.receipt(alice, *run, kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: "failure", ErrorMessage: "conflict"})
+		check(f.t, err)
+		_, err = f.l0.AnswerAsk(f.ctx(), owner, kernel.AskAnswer{AskID: ask.ID, Option: "approve"})
+		check(f.t, err)
 	}
-	conflict("one")
-	f.restart()
-	f.sweep()
-	f.wantRules("merge_conflict:replayed")
-	conflict("two")
-	f.restart()
-	f.sweep()
-	f.wantRules("merge_conflict:replayed", "merge_conflict:replayed")
+	permit := f.sideEffect(nodePrincipal(alice), run, f.d, run.LeaseEpoch)
+	equal(f.t, "publication allowed "+permit.Reason, permit.Allowed, true)
+	req := kernel.RecordSideEffectRequest{OpID: op, RunID: run.ID, LeaseEpoch: run.LeaseEpoch, LeaseNonce: f.nonces[run.ID], State: state, ResultRef: tip}
+	if state == domain.SideEffectFenceRejected {
+		req.Reason = merge.ReasonRebaseConflict
+	}
+	_, err := f.l0.RecordSideEffect(f.ctx(), nodePrincipal(alice), req)
+	check(f.t, err)
+	if state == domain.SideEffectCommitted {
+		f.succeed(alice, run, nil, nil, nil, 0)
+		return
+	}
+	f.receipt(alice, run, kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: "failure", ErrorMessage: "conflict"})
+}
+
+func branchTip(n int) string { return strings.Repeat(string(rune('a'+n)), 40) }
+
+func (f ruleFleet) wantNoHold(when string) {
+	f.t.Helper()
+	equal(f.t, "waiting "+when, f.dossier(f.d.ID).WaitingOn, domain.WaitNone)
 	for _, ask := range f.asks(&f.d.ID) {
 		if ask.State == domain.AskOpen {
-			t.Fatalf("a question is open after second conflict: %+v", ask)
+			f.t.Fatalf("a question is open %s: %+v", when, ask)
 		}
 	}
-	failCheck := func(round string) *domain.Run {
-		t.Helper()
-		worker := f.mustLease(alice, domain.RunWorker).Run
-		commit := fixtureArtifact(domain.ArtifactCommit, round)
-		f.succeed(alice, *worker, []domain.Artifact{commit}, &commit.SHA256, nil, 0)
-		f.probe(alice, domain.VerificationFail)
-		f.probe(alice, domain.VerificationFail)
-		return worker
-	}
-	worker := failCheck("first failed check")
-	d := f.dossier(f.d.ID)
-	equal(t, "first failed check goes straight back to the writer", d.WaitingOn, domain.WaitNone)
-	equal(t, "first failed check queues no coordinator", len(f.triggers()), 0)
-	equal(t, "first failed check charges one rework", domain.ReworkAttempts(d), 1)
+}
 
-	next := failCheck("second failed check")
-	equal(t, "rework resumes the writer", next.ResumeRunID, worker.ID)
-	equal(t, "second failed check waits on the coordinator", f.dossier(f.d.ID).WaitingOn, domain.WaitL2)
-	run, trigger := f.wake(alice)
-	equal(t, "second failed check wakes coordinator", trigger.Cause, domain.WakeAcceptanceFailure)
-	f.decide(alice, run, domain.CoordPatch)
-	f.sweep()
-	equal(t, "failed checks used both tries", domain.ReworkAttempts(f.dossier(f.d.ID)), 2)
-	for _, round := range []string{"three", "four"} {
-		conflict(round)
-		equal(t, "conflict returns to worker with rework budget spent", f.dossier(f.d.ID).WaitingOn, domain.WaitNone)
+func TestConflictsOnMovingTipsNeverStopTheItem(t *testing.T) {
+	t.Parallel()
+	f := newRuleFleet(t)
+	for n := range 5 {
+		f.land("conflict "+branchTip(n), domain.SideEffectFenceRejected, branchTip(n))
+		f.restart()
+		f.sweep()
+		f.wantNoHold("after a conflict")
 	}
-	conflict("five")
+	f.land("landing", domain.SideEffectCommitted, branchTip(5))
+	d := f.dossier(f.d.ID)
+	equal(t, "the item lands", d.State, domain.DossierConfirmed)
+	equal(t, "rework budget used", domain.ReworkAttempts(d), 0)
+}
+
+func TestSecondConflictOnTheSameTipGoesToTheSupervisor(t *testing.T) {
+	t.Parallel()
+	f := newRuleFleet(t)
+	f.land("one", domain.SideEffectFenceRejected, branchTip(0))
+	f.land("two", domain.SideEffectFenceRejected, branchTip(0))
 	f.restart()
 	f.sweep()
-	rules := slices.DeleteFunc(f.rules(f.d.ID), func(rule string) bool { return !strings.HasPrefix(rule, "merge_conflict:") })
-	if want := []string{"merge_conflict:replayed", "merge_conflict:replayed", "merge_conflict:replayed", "merge_conflict:replayed", "merge_conflict:escalated"}; !slices.Equal(rules, want) {
-		t.Fatalf("conflict rules = %q, want %q", rules, want)
+	f.wantRules("merge_conflict:replayed", "merge_conflict:escalated")
+	equal(t, "waits on the supervisor", f.dossier(f.d.ID).WaitingOn, domain.WaitL3)
+}
+
+func TestWorkerThatCannotKeepBothSidesGoesToTheSupervisor(t *testing.T) {
+	t.Parallel()
+	f := newRuleFleet(t)
+	f.land("one", domain.SideEffectFenceRejected, branchTip(0))
+	pull := f.mustLease(alice, domain.RunWorker)
+	const line = "Rebase: cannot keep both sides"
+	if !strings.Contains(pull.Brief, line) {
+		t.Fatalf("brief lacks %q:\n%s", line, pull.Brief)
 	}
-	equal(t, "held at the conflict limit", f.dossier(f.d.ID).WaitingOn, domain.WaitL3)
+	// Also when the earlier delivery still stands in its worktree, it is not offered again.
+	f.receipt(alice, *pull.Run, kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: "failure",
+		UnchangedDelivery: f.dossier(f.d.ID).Delivery.ArtifactSHA256,
+		ErrorMessage:      domain.NoCommitMessage + ": Main removed the flag this change extends.\n" + line + "\nCompared tip a with earlier delivery b"})
+	f.restart()
+	f.sweep()
+	d := f.dossier(f.d.ID)
+	equal(t, "waits on the supervisor", d.WaitingOn, domain.WaitL3)
+	equal(t, "rework budget used", domain.ReworkAttempts(d), 0)
+	asks := slices.DeleteFunc(f.asks(&f.d.ID), func(ask domain.Ask) bool { return ask.State != domain.AskOpen })
+	if len(asks) != 1 || !asks[0].Is(domain.AboutMergeConflict) || !strings.Contains(asks[0].Question, "Main removed the flag") {
+		t.Fatalf("open questions = %+v", asks)
+	}
+}
+
+func TestConflictsBetweenFailuresLeaveTheReworkCap(t *testing.T) {
+	t.Parallel()
+	for _, conflicts := range []bool{false, true} {
+		f := newRuleFleet(t)
+		tip := 0
+		conflict := func() {
+			if conflicts {
+				f.land("conflict "+branchTip(tip), domain.SideEffectFenceRejected, branchTip(tip))
+				tip++
+				f.wantNoHold("after a conflict")
+			}
+		}
+		failCheck := func(round string) {
+			t.Helper()
+			commit := fixtureArtifact(domain.ArtifactCommit, round)
+			f.succeed(alice, *f.mustLease(alice, domain.RunWorker).Run, []domain.Artifact{commit}, &commit.SHA256, nil, 0)
+			f.probe(alice, domain.VerificationFail)
+			f.probe(alice, domain.VerificationFail)
+		}
+		conflict()
+		failCheck("first")
+		conflict()
+		failCheck("second")
+		run, trigger := f.wake(alice)
+		equal(t, "second failure wakes L2", trigger.Cause, domain.WakeAcceptanceFailure)
+		f.decide(alice, run, domain.CoordPatch)
+		f.sweep()
+		equal(t, "rework budget used", domain.ReworkAttempts(f.dossier(f.d.ID)), 2)
+		conflict()
+		conflict()
+		conflict()
+		failCheck("third")
+		equal(t, "the cap holds on the supervisor", f.dossier(f.d.ID).WaitingOn, domain.WaitL3)
+		asks := slices.DeleteFunc(f.asks(&f.d.ID), func(ask domain.Ask) bool { return ask.State != domain.AskOpen })
+		if len(asks) != 1 || !asks[0].Is(domain.AboutReworkCap) {
+			t.Fatalf("conflicts %v: open questions = %+v", conflicts, asks)
+		}
+	}
 }
 
 func TestUpstreamChangeIsRecordedOnDirectDependents(t *testing.T) {

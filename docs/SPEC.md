@@ -351,7 +351,7 @@ The default worker instructions call for narrow tests by name during editing, th
 |---|---|---|
 | `worker_stopped` | Checks the commit left behind, or resumes once (§4.5) | **L2** on the second stop or a gone node |
 | `run_silent` | Ends and requeues a run whose process the node reports gone (§8.4) | **L2** if the process lives |
-| `merge_conflict` | Back to its worker with the files four times | **L3** on the fifth, with count and files |
+| `merge_conflict` | Back to its worker with the files, however often the branch moves. It is no failed attempt | **L3**, by a `merge_conflict:` Ask (§4.5), when the delivery conflicts again on the same tip in the goal revision, or the worker makes no commit and writes the line `Rebase: cannot keep both sides` |
 | `post_merge_failure` | Reads a failed check on a publisher result | **L2**, before the owner is asked (§4.5) |
 | `upstream_changed` | Records `new_goal`, `new_date`, `held`, `cancelled`, `rework`, `delivery_replaced`, `post_merge_failure` or `reopened` on unfinished direct dependents, `reopened` on confirmed ones too | **L2** for each unfinished direct dependent, except when the upstream item was sent back (`rework`), delivered again (`delivery_replaced`), or failed a post-merge check (`post_merge_failure`) while the dependent has no commit of it in its base and was given no brief after that delivery (those stay in the dependent's activity only, without a wake or owner alert). Several qualifying changes of one upstream item between two wakes make one trigger. Without L2 or its budget, one alert per upstream item to the **owner** for qualifying changes (and for confirmed dependents on `reopened`), not for a change by their own L3. Closed dependents drop from the alert, which resolves when none remain (except `reopened`, which resolves when the reopened item closes again). Work goes on |
 | `closed_findings` | Collects them by KR | **L2** once per batch (§5.3) |
@@ -460,13 +460,13 @@ L0 leases a delivery review once all required command checks on that delivery pa
 - **What it clears.** Otherwise enqueue, merge lease, publication permit and confirmation require a current, undenied approval of that delivery, or its repair, by the successful live reviewer. A reviewed delivery replayed on a newer base stays cleared when its patch is proven identical apart from line positions and migration numbers, and the item shows that. Each new delivery needs its own checks.
 
 ### 4.5 Iteration decision rules
-**Rework.** The first final check failure or rejecting review of a goal revision goes directly to its writer (§8.7), with the evidence. It counts as a `patch` in the shared budget (§4.6) for failed checks, review blocks and merge conflicts. L2 decides later failures, and L3 revises the intent, splits the item or accepts the gap at the limit. A person or L3 can steer the approach. After environment or quota failure, lease loss, timeout or cancellation, L0 dispatches the same brief on another node or pool. Token or wall caps hold (§10.1). Views count deliveries and goal revisions, excluding mechanical rebases from deliveries.
+**Rework.** The first final check failure or rejecting review of a goal revision goes directly to its writer (§8.7), with the evidence. It counts as a `patch` in the shared budget (§4.6) for failed checks and review blocks. Merge conflicts use neither this budget nor that of external rejections (§4.2). L2 decides later failures, and L3 revises the intent, splits the item or accepts the gap at the limit. A person or L3 can steer the approach. After environment or quota failure, lease loss, timeout or cancellation, L0 dispatches the same brief on another node or pool. Token or wall caps hold (§10.1). Views count deliveries and goal revisions, excluding mechanical rebases from deliveries.
 
 **Delivered or not.** On a clean exit the node snapshots Git-visible work without hooks and publishes it on the run’s fleet ref. Empty commits and tips at the base, a resumed ancestor, the earlier delivery or its replay, or with its tree and parents add no work. An identical patch replayed onto a strictly newer target base after a failed check is a new delivery with applicable approval and fresh checks. A writer disputing a direct rework leaves the delivery unchanged and gives evidence. L2 gets the answer and the failed check output or review, and any rejection stands. Otherwise a clean unchanged answer can hand in the earlier delivery without charge, keeping applicable passes and reviews and running outstanding checks. A rejection or missing delivery leaves the run failed. A repeated answer or another failed check wakes L2 with both sides.
 
 **Merged.** An item is merged when its repository target carries the current delivery through a committed merge of a run leased for that delivery at its intent revision; with several targets, when each landed in this goal revision (§4.9). An item without a delivery or target is never merged, and an earlier merged delivery proves nothing about a later one, even of the same commit.
 
-**Hold Asks.** Questions about the rework or wake budget, escalation, a wrong goal found in design review, or a platform refusal start with the cause and name the item by its handle and display title. Every L3 hold tells the owner why through one `product_tradeoff` Ask with the root cause `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:`, `platform_refused:`, `merge_scope_rejected:` or `merge_remote_refused:` (`unknown_model:` see §4.3). `retry` starts one more attempt with the cause from the question and the answer’s reason in the worker’s brief, or continues what a delivered item still owes, and resets the wake budget; `cancel`, where offered, cancels the item. Whatever else ends the hold withdraws all its hold Asks in the same transaction. Without a pool for L2 an `l2_unavailable:` Ask with `retry` blocks the item until it is answered.
+**Hold Asks.** Questions about the rework or wake budget, a merge conflict, escalation, a wrong goal found in design review, or a platform refusal start with the cause and name the item by its handle and display title. Every L3 hold tells the owner why through one `product_tradeoff` Ask with the root cause `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:`, `platform_refused:`, `merge_scope_rejected:`, `merge_remote_refused:` or `merge_conflict:` (`unknown_model:` see §4.3). `retry` starts one more attempt with the cause from the question and the answer’s reason in the worker’s brief, or continues what a delivered item still owes, and resets the wake budget; `cancel`, where offered, cancels the item. Whatever else ends the hold withdraws all its hold Asks in the same transaction. Without a pool for L2 an `l2_unavailable:` Ask with `retry` blocks the item until it is answered.
 
 **Who answers.** Only the addressed human, except that the owner's L3 may answer work requests (§7.1) and:
 
@@ -478,11 +478,12 @@ L0 leases a delivery review once all required command checks on that delivery pa
 | `no_action` | An `acceptance` grant that would confirm the item |
 | `rework_cap:`, `platform_refused:` | `retry` | The same grant |
 | `escalate_intent:`, `l2_wake_budget_exhausted:` | `retry` | — |
+| `merge_conflict:` | `retry`, as often as needed | — |
 | Comments of a publication (§12.4), but the owner's | Any but `park` | — |
 
 An inconclusive-check question names the check, its exit code and the end of its stored output. Each item gets its own question. While it is open, the item queues no verifier or reviewer. A rerun answer or a new node build releases it for one run, and the same result asks again immediately.
 
-An answer under a grant needs `--reason`, is audited with the grant and stands in the daily digest, without a `human_intervention` mark. All `retry` answers of the L3 share a limit of two per goal revision. With `teuet ask answer --to-owner --reason` the L3 passes on a question that is with the supervisor (§7.4), all answers intact.
+An answer under a grant needs `--reason`, is audited with the grant and stands in the daily digest, without a `human_intervention` mark. The `retry` answers of the L3 share a limit of two per goal revision, except those to `merge_conflict:`, which do not count. With `teuet ask answer --to-owner --reason` the L3 passes on a question that is with the supervisor (§7.4), all answers intact.
 
 **Platform refusals.** When a second vendor refuses an item in one role, or no other can take it, a `platform_refused:` Ask that names the vendors holds the item. Nobody rewrites the content to get past a refusal. Only `retry` lifts the avoidance (§4.3). A refused audit or shadow run holds nothing.
 
@@ -529,7 +530,7 @@ Budgeted failure classes (fixed, §6.10):
 - `dependency`: upstream not as assumed
 - `other`: fallback, also for an unrecognized class; frequent use is itself a signal
 
-No budget: `environment` (infra, network, sandbox), `quota` (402, 429, auth exhaustion), merge conflicts (`other`).
+No budget: `environment` (infra, network, sandbox), `quota` (402, 429, auth exhaustion). A merge conflict is no attempt.
 
 ### 4.7 Observation
 - An in-process Git scan observes repositories. One that is a repository's first, records a commit, moves a tip or suspends a binding writes `repository.scanned`; an unchanged one only refreshes the freshness (§14.2).
@@ -647,7 +648,7 @@ Alerts go through the inbox (§7.4), aggregated by root cause, and resolve when 
 | Detector | Condition (default) |
 |---|---|
 | `idle_wait` | The deadline from §2.1 arrives without a new item event. An overdue system wait opens the existing supervisor escalation question with the reason and last event, unless a question already holds the item. One question or alert covers items with the same blocker. People retain their Ask deadline alert, and waiting for an active dependency does not alert. |
-| `loop` | Same `failure_class` on two consecutive attempts, neither recorded for a merge conflict, unless a current worker or verifier has a live lease with recent progress (§8.3); also the third delivery under one goal revision, and the fifth of the item, that follows a failed check or a rejection of the one before (T5, or a check that failed after the merge), once each. One after a merge conflict, a moved base, an interruption or a reopening does not count. The alert states how many followed a rejection and how many a failed check. It stops nothing |
+| `loop` | Same `failure_class` on two consecutive attempts, neither recorded for a merge conflict by an earlier version, unless a current worker or verifier has a live lease with recent progress (§8.3); also the third delivery under one goal revision, and the fifth of the item, that follows a failed check or a rejection of the one before (T5, or a check that failed after the merge), once each. One after a merge conflict, a moved base, an interruption or a reopening does not count. The alert states how many followed a rejection and how many a failed check. It stops nothing |
 | `budget` | A token or wall-time cap crosses 70 / 85 / 100% (§10.1). Cost is never alerted |
 | `credential_invalid` | Probe failure on a credential pool (§8.1) |
 | `ready_unrunnable` | Ready for 15 min without an eligible node or runtime, unless waiting for a known quota reset. A routing rule that blocks the current step alerts on the next sweep (§4.3). It MUST name the cause |
@@ -840,7 +841,7 @@ Each records who, when and why. What a person set, only that person changes. Wha
 
 **Sources:** Asks, audit findings that wait for L3 (§5.3), detector alerts, the daily relayed-verdict digest. In digests, items that share a `root_cause_key` count as one; resolving the cause resolves it. What waits for a member is decided once, by the status lines (§14.1). There is **no** per-person cap on pending items.
 
-**Supervisor-first delivery.** The Asks `post_merge_regression:`, `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:` and work requests (§7.1) go to the supervisor first, except P0 Asks and Asks on irreversible items. The owner sees them and can answer throughout, but they stay out of what only the person can settle (§14.1), notifications and digests until there is no supervisor, the supervisor is absent (§5.1), four hours pass, or the supervisor hands the question over (§4.5). L0 then sends one notification with the reason, respecting quiet hours.
+**Supervisor-first delivery.** The Asks `post_merge_regression:`, `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:`, `merge_conflict:` and work requests (§7.1) go to the supervisor first, except P0 Asks and Asks on irreversible items. The owner sees them and can answer throughout, but they stay out of what only the person can settle (§14.1), notifications and digests until there is no supervisor, the supervisor is absent (§5.1), four hours pass, or the supervisor hands the question over (§4.5). L0 then sends one notification with the reason, respecting quiet hours.
 
 **Tiers:**
 

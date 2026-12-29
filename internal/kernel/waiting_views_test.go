@@ -49,12 +49,11 @@ func TestEveryViewSaysTheSameWaits(t *testing.T) {
 	item("approve", alice.ID, domain.DossierDelivered, domain.WaitHuman)
 	conflict := item("conflict", alice.ID, domain.DossierRunning, domain.WaitNone)
 	unwrap(write(ctx, svc, l0, func(c command) (domain.Dossier, error) {
-		for range domain.WakeRules[domain.WakeMergeConflict].Times {
-			if err := c.recordRule(conflict.ID, ruleEvent{cause: domain.WakeMergeConflict, subject: f.ids.NewID()}, ruleReplayed); err != nil {
-				return conflict, err
-			}
+		tip := strings.Repeat("c", 40)
+		if err := c.recordRule(conflict.ID, ruleEvent{cause: domain.WakeMergeConflict, subject: f.ids.NewID()}, ruleReplayed, domain.ID(tip)); err != nil {
+			return conflict, err
 		}
-		return c.reworkMergeConflict(conflict, domain.SideEffect{RunID: "merge", Reason: merge.ReasonRebaseConflict}, []string{"release.txt"}, publicationRework{})
+		return c.reworkMergeConflict(conflict, domain.SideEffect{RunID: "merge", ResultRef: tip, Reason: merge.ReasonRebaseConflict}, []string{"release.txt"}, publicationRework{})
 	}))(t)
 	item("escalated", alice.ID, domain.DossierRunning, domain.WaitL3)
 	f.endRun(item("failed", alice.ID, domain.DossierRunning, domain.WaitNone), domain.RunWorker, domain.RunFailed, "out of ideas")

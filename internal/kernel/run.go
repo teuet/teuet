@@ -999,7 +999,11 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return run, nil
 		}
 		if evidence.stopped == "" && strings.HasPrefix(req.ErrorMessage, domain.NoCommitMessage) {
-			held, err := c.holdUnchangedPublication(d, run, req.ErrorMessage)
+			held, err := c.holdReportedConflict(d, run, req.ErrorMessage)
+			if err != nil || held {
+				return run, err
+			}
+			held, err = c.holdUnchangedPublication(d, run, req.ErrorMessage)
 			if err != nil || held {
 				return run, err
 			}
@@ -1109,6 +1113,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 // unchangedAnswer admits one clean answer for a delivery and goal. An answer to L0's
 // patch goes straight to L2. The receipt names the delivery the worker compared.
 func (c command) unchangedAnswer(d domain.Dossier, run domain.Run, req RunReceipt, design dispatch.DesignStatus) (restated, repeated bool, err error) {
+	if _, conflict := conflictStands(req.ErrorMessage); conflict {
+		return false, false, nil // the delivery cannot land as it is
+	}
 	if run.Kind != domain.KindItem || d.Operation() != "" || d.State != domain.DossierRunning || d.Delivery == nil ||
 		req.DeliverySHA256 != nil || req.UnchangedDelivery != d.Delivery.ArtifactSHA256 || d.WaitingOn == domain.WaitL3 ||
 		design.AwaitingDesign() || design.AwaitingReview() || design.GoalWrong() {

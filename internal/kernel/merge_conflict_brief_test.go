@@ -190,9 +190,6 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 			if strings.Contains(brief, "pkg/a.go") {
 				t.Fatalf("rework brief %q names a declared file that Git did not report", brief)
 			}
-			attempts := ff.dossier(d.ID).Attempts
-			equal(t, "attempt names the conflict", attempts[len(attempts)-1].LearnedHypothesis,
-				`The delivery conflicts with main again: Git reports conflicts in "docs/b.md"`)
 			// The named commit must actually exist in the test repo, i.e. be cherry-pickable.
 			_, err = merge.RunGit(ctx, repoRoot, "cat-file", "-e", oid+"^{commit}")
 			check(t, err)
