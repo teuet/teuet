@@ -498,7 +498,7 @@ esac
 	})
 	trial := proc.start(t, checkout, "join")
 	var items []domain.Dossier
-	(&cliFixture{t: t, watcherLog: node.logPath}).poll("join trial confirmation", func() bool {
+	(&cliFixture{t: t, watcherLog: node.logPath}).poll("join trial delivery", func() bool {
 		select {
 		case <-node.done:
 			log, _ := os.ReadFile(node.logPath)
@@ -511,10 +511,10 @@ esac
 			items, err = r.Dossiers(t.Context())
 			return err
 		})
-		return len(items) == 1 && items[0].State == domain.DossierConfirmed
+		return len(items) == 1 && items[0].Delivery != nil
 	})
 	if out := trial.wait(t, 0); !bytes.Contains(out, []byte(`"ready": true`)) || bytes.Contains(out, []byte(token)) {
-		t.Fatalf("join did not report its confirmed trial safely: %s", out)
+		t.Fatalf("join did not report its passing trial safely: %s", out)
 	}
 	out, err = run("join", link)
 	check(t, err)

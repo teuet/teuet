@@ -312,7 +312,7 @@ func (c *invocation) join(args []string) int {
 		mode = outputText
 	}
 	return c.withOutput(mode, func(home string, jsonOut bool) error {
-		return runJoin(c.ctx, home, cfg, c.stdout, jsonOut, c.dial, c.discover)
+		return runJoin(c.ctx, home, cfg, c.stdout, c.stderr, jsonOut, c.dial, c.discover)
 	})
 }
 

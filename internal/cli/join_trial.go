@@ -14,10 +14,12 @@ import (
 	"github.com/teuet/teuet/internal/nodeagent"
 )
 
-const joinTrialLimit = 2 * time.Minute
+const joinTrialLimit = 5 * time.Minute
 const joinTrialCheck = "join-trial-file"
 
-func runJoinTrial(ctx context.Context, home string, profile remoteProfile, runtimes []nodeagent.RuntimeSpec, capabilities []string) (domain.ID, error) {
+var errJoinTrialRunning = errors.New("trial is still running")
+
+func runJoinTrial(ctx context.Context, home string, profile remoteProfile, runtimes []nodeagent.RuntimeSpec, capabilities []string, progress func(string)) (domain.ID, error) {
 	target, err := resolveTarget(home, targetOptions{}, domain.PrincipalHuman)
 	if err != nil {
 		return "", err
@@ -26,76 +28,117 @@ func runJoinTrial(ctx context.Context, home string, profile remoteProfile, runti
 	if err != nil {
 		return "", err
 	}
-	return tryJoinWork(ctx, client, profile, runtimes, capabilities, joinTrialLimit)
+	return tryJoinWork(ctx, client, profile, runtimes, capabilities, joinTrialLimit, progress)
 }
 
-func tryJoinWork(ctx context.Context, client *api.Client, profile remoteProfile, runtimes []nodeagent.RuntimeSpec, capabilities []string, limit time.Duration) (domain.ID, error) {
+func tryJoinWork(ctx context.Context, client *api.Client, profile remoteProfile, runtimes []nodeagent.RuntimeSpec, capabilities []string, limit time.Duration, progress func(string)) (domain.ID, error) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	token := "join-trial:" + string(domain.SHA256Hex([]byte(profile.NodeID)))
-	prior, err := client.ActionResult(ctx, token)
-	if err != nil {
-		return "", errors.New("could not look up the machine's trial item")
-	}
-	id := prior.EntityID
-	if !prior.Found {
-		routing := []string{"machine:" + string(profile.NodeID)}
-		if slices.Contains(capabilities, domain.WindowsCapability) {
-			routing = append(routing, domain.WindowsCapability)
-		}
-		if model := cheapestJoinModel(runtimes); model != "" {
-			routing = append(routing, model)
-		}
-		item, err := client.CreateDossier(ctx, domain.DossierDraft{
-			ActionToken: token, Owner: profile.MemberID, RepoTargets: []domain.RepoTarget{},
-			ComplexityTier: new(domain.ComplexityS), MinModelTier: new(domain.TierLow),
-			RequiredCapabilities: routing, Budget: domain.Budget{WallCap: &limit},
-			Intent: domain.IntentDraft{
-				Goal: "In the provided output directory, write result.txt containing the single line ready.",
-				Acceptance: []domain.Check{{ID: joinTrialCheck, Kind: domain.CheckProbe, Required: true,
-					Spec: "grep -qx ready result.txt"}},
-			},
-		})
+	// Each ended trial names its one successor, even if the creation reply was lost.
+	key := profile.NodeID
+	for {
+		token := "join-trial:" + string(domain.SHA256Hex([]byte(key)))
+		prior, err := client.ActionResult(ctx, token)
 		if err != nil {
-			return "", fmt.Errorf("could not confirm creation of the trial item: %s", truncateSkipReason(err.Error()))
+			return "", errors.New("could not look up the machine's trial item")
 		}
-		id = item.ID
+		id := prior.EntityID
+		if !prior.Found {
+			id, err = createJoinTrial(ctx, client, profile, runtimes, capabilities, token, limit)
+			if err != nil {
+				return "", err
+			}
+		}
+		retry, err := followJoinTrial(ctx, client, profile.NodeID, id, prior.Found, progress)
+		if !retry {
+			return id, err
+		}
+		key = id
 	}
+}
 
-	last := "no status reported"
+func createJoinTrial(ctx context.Context, client *api.Client, profile remoteProfile, runtimes []nodeagent.RuntimeSpec, capabilities []string, token string, limit time.Duration) (domain.ID, error) {
+	routing := []string{"machine:" + string(profile.NodeID)}
+	if slices.Contains(capabilities, domain.WindowsCapability) {
+		routing = append(routing, domain.WindowsCapability)
+	}
+	if model := cheapestJoinModel(runtimes); model != "" {
+		routing = append(routing, model)
+	}
+	item, err := client.CreateDossier(ctx, domain.DossierDraft{
+		ActionToken: token, Owner: profile.MemberID, RepoTargets: []domain.RepoTarget{},
+		ComplexityTier: new(domain.ComplexityS), MinModelTier: new(domain.TierLow),
+		RequiredCapabilities: routing, Budget: domain.Budget{WallCap: &limit},
+		Intent: domain.IntentDraft{
+			Goal: "In the provided output directory, write result.txt containing the single line ready.",
+			Acceptance: []domain.Check{{ID: joinTrialCheck, Kind: domain.CheckProbe, Required: true,
+				Spec: "grep -qx ready result.txt"}},
+		},
+	})
+	if err != nil {
+		return "", fmt.Errorf("could not confirm creation of the trial item: %s", truncateSkipReason(err.Error()))
+	}
+	return item.ID, nil
+}
+
+// Only a failure already visible on the first read allows this join to file a successor.
+func followJoinTrial(ctx context.Context, client *api.Client, node, id domain.ID, existing bool, progress func(string)) (bool, error) {
+	var last string
 	ticker := time.NewTicker(doPoll)
 	defer ticker.Stop()
 	for {
 		view, err := client.DossierView(ctx, id)
 		if err == nil {
-			last = truncateSkipReason(doProgress(view))
-			for _, check := range view.CurrentProbes {
-				if check.CheckID == joinTrialCheck && check.IntentRev == view.Dossier.Intent.Rev && check.Result != domain.VerificationPass {
-					return id, fmt.Errorf("trial item %s failed its file check (%s)", id, check.Result)
-				}
+			done, err := joinTrialResult(view, node)
+			if existing && last == "" && err != nil {
+				return true, nil
 			}
-			if view.Dossier.State == domain.DossierConfirmed {
-				passed := slices.ContainsFunc(view.CurrentProbes, func(check domain.ProbeResult) bool {
-					return check.CheckID == joinTrialCheck && check.IntentRev == view.Dossier.Intent.Rev && check.Result == domain.VerificationPass
-				})
-				workedHere := slices.ContainsFunc(view.Runs, func(run domain.Run) bool {
-					return run.Role == domain.RunWorker && run.NodeID == profile.NodeID
-				})
-				if passed && workedHere {
-					return id, nil
-				}
-				return id, fmt.Errorf("trial item %s was confirmed without this machine's work and a passing file check", id)
+			if line := truncateSkipReason(doProgress(view)); line != last {
+				progress(line)
+				last = line
 			}
-			if domain.TerminalState(view.Dossier.State) || view.Dossier.State == domain.DossierParked {
-				return id, fmt.Errorf("trial item %s ended: %s", id, last)
+			if done {
+				return false, err
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return id, fmt.Errorf("trial item %s stopped waiting: %s (%s)", id, ctx.Err(), last)
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) && last != "" {
+				return false, errJoinTrialRunning
+			}
+			return false, fmt.Errorf("trial item %s stopped waiting: %w", id, ctx.Err())
 		case <-ticker.C:
 		}
 	}
+}
+
+func joinTrialResult(view domain.DossierView, node domain.ID) (bool, error) {
+	d := view.Dossier
+	// CurrentProbes contains only checks on the current delivery and intent.
+	for _, check := range view.CurrentProbes {
+		if check.CheckID != joinTrialCheck || check.IntentRev != d.Intent.Rev || d.Delivery == nil ||
+			check.DeliverySHA256 != d.Delivery.ArtifactSHA256 {
+			continue
+		}
+		if check.Result != domain.VerificationPass {
+			return true, fmt.Errorf("trial item %s failed its file check (%s)", d.ID, check.Result)
+		}
+		for _, link := range view.ArtifactLinks {
+			if link.ArtifactSHA256 != check.DeliverySHA256 || link.IntentRev != check.IntentRev || link.RunID == nil {
+				continue
+			}
+			if slices.ContainsFunc(view.Runs, func(run domain.Run) bool {
+				return run.ID == *link.RunID && run.Role == domain.RunWorker && run.NodeID == node &&
+					run.Outcome != nil && *run.Outcome == domain.RunSucceeded
+			}) {
+				return true, nil
+			}
+		}
+	}
+	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
+		return true, fmt.Errorf("trial item %s ended without a passing delivery from this machine (%s)", d.ID, d.State)
+	}
+	return false, nil
 }
 
 func cheapestJoinModel(runtimes []nodeagent.RuntimeSpec) string {

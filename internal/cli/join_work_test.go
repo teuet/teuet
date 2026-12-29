@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -88,20 +89,27 @@ func TestJoinSharedCloneChoicesAndResume(t *testing.T) {
 
 type joinTrialLedger struct {
 	kernel.Service
-	pass atomic.Bool
+	failed atomic.Pointer[domain.ID]
 }
 
 func (s *joinTrialLedger) DossierView(ctx context.Context, id domain.ID) (domain.DossierView, error) {
 	d, err := s.Dossier(ctx, id)
-	result := domain.VerificationFail
-	if s.pass.Load() {
-		d.State, result = domain.DossierConfirmed, domain.VerificationPass
+	view := domain.DossierView{ContractVersion: domain.ReadContractVersion, Dossier: d}
+	failed := s.failed.Load()
+	if failed == nil {
+		return view, err
 	}
-	return domain.DossierView{
-		ContractVersion: domain.ReadContractVersion,
-		Dossier:         d, Runs: []domain.Run{{Role: domain.RunWorker, NodeID: "alice-node"}},
-		CurrentProbes: []domain.ProbeResult{{CheckID: joinTrialCheck, IntentRev: d.Intent.Rev, Result: result}},
-	}, err
+	result := domain.VerificationFail
+	if *failed != id {
+		result = domain.VerificationPass
+	}
+	const hash = "delivery"
+	view.Dossier.State = domain.DossierDelivered
+	view.Dossier.Delivery = &domain.Delivery{ArtifactSHA256: hash, IntentRev: d.Intent.Rev}
+	view.Runs = []domain.Run{{ID: "worker", Role: domain.RunWorker, NodeID: "alice-node", IntentRev: d.Intent.Rev, Outcome: new(domain.RunSucceeded)}}
+	view.ArtifactLinks = []domain.ArtifactLink{{RunID: new(domain.ID("worker")), ArtifactSHA256: hash, IntentRev: d.Intent.Rev}}
+	view.CurrentProbes = []domain.ProbeResult{{CheckID: joinTrialCheck, IntentRev: d.Intent.Rev, DeliverySHA256: hash, RunID: "verifier", Result: result}}
+	return view, err
 }
 
 func TestJoinTrialResumesAfterLostCreationAndNamesFailure(t *testing.T) {
@@ -149,16 +157,34 @@ func TestJoinTrialResumesAfterLostCreationAndNamesFailure(t *testing.T) {
 	runtimes := []nodeagent.RuntimeSpec{{Name: "codex", ModelCapabilities: []domain.ModelCapability{
 		{Name: "expensive", Tier: domain.TierLow, Cost: new(3.0)}, {Name: "cheap", Tier: domain.TierMid, Cost: new(1.0)},
 	}}}
-	if _, err := tryJoinWork(ctx, client, profile, runtimes, nil, time.Second); err == nil {
+	var lines []string
+	join := func(limit time.Duration) (domain.ID, error) {
+		lines = nil
+		return tryJoinWork(ctx, client, profile, runtimes, nil, limit, func(line string) {
+			lines = append(lines, line)
+		})
+	}
+	if _, err := join(time.Second); err == nil {
 		t.Fatal("lost reply reported success")
 	}
-	id, err := tryJoinWork(ctx, client, profile, runtimes, nil, time.Second)
-	if id == "" || err == nil || !strings.Contains(err.Error(), string(id)) || !strings.Contains(err.Error(), "failed its file check") {
-		t.Fatalf("failed trial = %q, %v", id, err)
+	id, err := join(2 * doPoll)
+	if id == "" || !errors.Is(err, errJoinTrialRunning) || len(lines) != 1 {
+		t.Fatalf("running trial = %q, %v, progress %v", id, err, lines)
 	}
-	l0.pass.Store(true)
-	if confirmed, err := tryJoinWork(ctx, client, profile, runtimes, nil, time.Second); err != nil || confirmed != id {
-		t.Fatalf("repaired trial = %q, %v", confirmed, err)
+	lines = nil
+	failed, err := tryJoinWork(ctx, client, profile, runtimes, nil, time.Second, func(line string) {
+		lines = append(lines, line)
+		l0.failed.Store(&id)
+	})
+	if failed != id || err == nil || !strings.Contains(err.Error(), "failed its file check") || len(lines) != 2 {
+		t.Fatalf("failed trial = %q, %v, progress %v", failed, err, lines)
+	}
+	ready, err := join(time.Second)
+	if err != nil || ready == id || ready == "" {
+		t.Fatalf("repaired trial awaiting review = %q, %v", ready, err)
+	}
+	if again, err := join(time.Second); err != nil || again != ready {
+		t.Fatalf("repeated join = %q, %v", again, err)
 	}
 	var items []domain.Dossier
 	err = db.View(ctx, func(r store.Reader) error {
@@ -166,13 +192,37 @@ func TestJoinTrialResumesAfterLostCreationAndNamesFailure(t *testing.T) {
 		items, err = r.Dossiers(ctx)
 		return err
 	})
-	if err != nil || len(items) != 1 {
+	if err != nil || len(items) != 2 {
 		t.Fatalf("found %d trial items (%v)", len(items), err)
 	}
 	item := items[0]
 	if item.Owner != profile.MemberID || len(item.RepoTargets) != 0 ||
 		!slices.Equal(item.RequiredCapabilities, []string{"codex/cheap", "machine:alice-node"}) {
 		t.Fatalf("trial was misrouted: owner=%s repos=%v routing=%v", item.Owner, item.RepoTargets, item.RequiredCapabilities)
+	}
+}
+
+func TestJoinTrialRequiresPassingDeliveryHere(t *testing.T) {
+	view := domain.DossierView{
+		Dossier: domain.Dossier{ID: "trial", State: domain.DossierDelivered, Delivery: &domain.Delivery{ArtifactSHA256: "current"}},
+		Runs: []domain.Run{
+			{ID: "local", Role: domain.RunWorker, NodeID: "alice-node", Outcome: new(domain.RunSucceeded)},
+			{ID: "remote", Role: domain.RunWorker, NodeID: "other-node", Outcome: new(domain.RunSucceeded)},
+		},
+		ArtifactLinks: []domain.ArtifactLink{
+			{RunID: new(domain.ID("local")), ArtifactSHA256: "earlier"},
+			{RunID: new(domain.ID("remote")), ArtifactSHA256: "current"},
+		},
+		CurrentProbes: []domain.ProbeResult{{CheckID: joinTrialCheck, DeliverySHA256: "current", Result: domain.VerificationPass}},
+	}
+	if done, err := joinTrialResult(view, "alice-node"); done || err != nil {
+		t.Fatalf("another machine's delivery ended the trial: %v, %v", done, err)
+	}
+	for _, state := range []domain.DossierState{domain.DossierParked, domain.DossierCancelled, domain.DossierConfirmed} {
+		view.Dossier.State = state
+		if done, err := joinTrialResult(view, "alice-node"); !done || err == nil {
+			t.Fatalf("trial %s without a local delivery: %v, %v", state, done, err)
+		}
 	}
 }
 
@@ -219,7 +269,7 @@ func TestJoinTrialRoutesWindowsNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtimes := []nodeagent.RuntimeSpec{{Name: "codex", Models: []string{"cheap"}}}
-	id, _ := tryJoinWork(ctx, client, remoteProfile{MemberID: human.ID, NodeID: nodeActor.ID}, runtimes, cfg.request.Node.Capabilities, 10*time.Millisecond)
+	id, _ := tryJoinWork(ctx, client, remoteProfile{MemberID: human.ID, NodeID: nodeActor.ID}, runtimes, cfg.request.Node.Capabilities, 10*time.Millisecond, func(line string) { t.Log(line) })
 	if id == "" {
 		t.Fatal("trial item was not created")
 	}

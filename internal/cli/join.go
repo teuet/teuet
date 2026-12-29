@@ -293,7 +293,7 @@ func applyInvitation(cfg *joinConfig) (string, error) {
 	return token, nil
 }
 
-func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer, jsonOut bool, dial commandDialer, discover runtimeDiscovery) (joinErr error) {
+func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io.Writer, jsonOut bool, dial commandDialer, discover runtimeDiscovery) (joinErr error) {
 	if err := ensurePrivateDir(home); err != nil {
 		return err
 	}
@@ -472,11 +472,14 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 	case cfg.noService && !cfg.noTrial:
 		hint = "Run `" + retry + "` to start the service and try work readiness"
 	case !cfg.noTrial:
-		trialID, err = runJoinTrial(ctx, home, profile, settings.Runtimes, node.Capabilities)
-		if err != nil {
+		progress := func(line string) { fmt.Fprintln(stderr, redactJoinSecret(line, token)) }
+		trialID, err = runJoinTrial(ctx, home, profile, settings.Runtimes, node.Capabilities, progress)
+		if errors.Is(err, errJoinTrialRunning) {
+			hint = fmt.Sprintf("Trial item %s is still running. Run `%s` again to follow it", trialID, retry)
+		} else if err != nil {
 			hint = fmt.Sprintf("%s. Run `%s` to retry", err, retry)
 		} else {
-			trialLine = fmt.Sprintf("Trial item %s confirmed\n", trialID)
+			trialLine = fmt.Sprintf("Trial item %s passed its file check\n", trialID)
 		}
 	}
 	if cfg.noTrial || cfg.noService {
