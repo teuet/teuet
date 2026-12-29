@@ -253,6 +253,8 @@ func TestTokenWasteUsesDeclaredPricesForTheWholeDay(t *testing.T) {
 	}
 	runWithoutUsage := l.run(item, domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, -1)
 	runWithoutUsage.Model = new("unreported")
+	l.run(item, domain.RunVerifier, domain.RunCauseFirst, domain.RunSucceeded, 0)
+	l.run(item, domain.RunMerge, domain.RunCauseFirst, domain.RunSucceeded, 0)
 	l.prices = ModelPrices([]domain.PoolSnapshot{
 		{Runtime: "worker", ModelCapabilities: []domain.ModelCapability{{Name: "example-worker", Price: &domain.ModelPrice{Input: 20, CacheRead: 1, Output: 40}}}},
 		{Runtime: "claude", ModelCapabilities: []domain.ModelCapability{{Name: "example-supervisor", Price: &domain.ModelPrice{Output: 30}}}},
@@ -261,11 +263,13 @@ func TestTokenWasteUsesDeclaredPricesForTheWholeDay(t *testing.T) {
 		TokenParts: domain.TokenParts{Input: new(int64(0)), CacheRead: new(int64(0)), Output: new(int64(million))}}
 	hosted := domain.AuditRow{Kind: domain.EventHostedTokenUsage, EntityID: "alice", At: l.at,
 		Detail: domain.EventDetail{TokenIncrease: &supervisor}}
+	zeroIncrease := hosted
+	zeroIncrease.Detail.TokenIncrease = &domain.HostedTokenUsage{Session: supervisor.Session, Tokens: new(int64(0))}
 
 	// History is 7M of 13.5M tokens. The workers cost $61 and the supervisor
 	// costs $30. Waste is $42 in retries, $11.70 in supervisor excess, $7 in
 	// history and $1 in waiting. The dollar ranking also reverses the retries.
-	s := l.share(hosted)
+	s := l.share(hosted, zeroIncrease)
 	checkAmount := func(name string, got *float64, want float64) {
 		t.Helper()
 		if got == nil || math.Abs(*got-want) > 1e-9 {
@@ -287,7 +291,7 @@ func TestTokenWasteUsesDeclaredPricesForTheWholeDay(t *testing.T) {
 	}
 
 	l.runs[2].Model = new("unpriced")
-	s = l.share(hosted)
+	s = l.share(hosted, zeroIncrease)
 	if s.Unit != domain.WasteTokens || s.TotalUSD != nil || s.WasteUSD != nil || s.Parts[0].USD != nil ||
 		s.Parts[0].Cause != "a long history" || s.Parts[0].Tokens != 7_000_000 ||
 		!strings.Contains(s.PricingReason, "1 run (no price for worker/unpriced)") {

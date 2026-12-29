@@ -222,7 +222,7 @@ func readClaudeTranscript(path string) (tokens int, reason, boundary string, usa
 			if entry.Timestamp != "" {
 				at, _ = time.Parse(time.RFC3339Nano, entry.Timestamp)
 			}
-			if at.IsZero() || !at.Before(modelAt) {
+			if total > 0 && (at.IsZero() || !at.Before(modelAt)) {
 				usage.Model, modelAt = entry.Message.Model, at
 			}
 			rec := claudeCallRecord{usage: *entry.Message.Usage, stopReason: entry.Message.StopReason, at: at}

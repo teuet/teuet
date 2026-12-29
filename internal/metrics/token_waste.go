@@ -99,7 +99,7 @@ type wastePrice struct {
 }
 
 func (prices Prices) wastePrice(r domain.Run) wastePrice {
-	if r.Tokens == nil {
+	if r.Tokens == nil || *r.Tokens == 0 {
 		return wastePrice{}
 	}
 	model := ""

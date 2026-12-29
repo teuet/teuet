@@ -369,6 +369,7 @@ func TestClaudeTokenUsageAcrossCompaction(t *testing.T) {
 		t.Fatalf("payback after compaction = %+v", payback)
 	}
 	data += `{"type":"assistant","message":{"id":"second","model":"example-second","usage":{"input_tokens":7,"cache_read_input_tokens":0,"output_tokens":2}}}
+{"type":"assistant","message":{"id":"local-error","model":"<synthetic>","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}}
 `
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
