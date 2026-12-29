@@ -22,7 +22,6 @@ type runMemory struct {
 	repo          domain.ID
 	mark          string
 	settled       bool
-	extraChecks   int
 	sampleFailed  bool
 	current, peak uint64
 	firstSample   time.Time
@@ -168,9 +167,9 @@ func (a *agent) memoryCapacity(machine Machine, repo domain.ID) (expected map[do
 				need = max(need, sample.bytes)
 			}
 		}
-		if run.extraChecks > 0 || run.firstSample.IsZero() || now.Sub(run.firstSample) < runMemoryWindow {
+		if run.firstSample.IsZero() || now.Sub(run.firstSample) < runMemoryWindow {
 			peak, _ := a.expectedMemory(run.repo, run.role)
-			need = max(need, peak*uint64(1+run.extraChecks))
+			need = max(need, peak)
 		}
 		reserved += need - run.current
 	}

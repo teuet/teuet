@@ -1171,11 +1171,11 @@ func TestAdmissionFollowsMachineAndWriterLimit(t *testing.T) {
 		if width := a.admitChecks(4, 0, true, run); width != 4 {
 			t.Fatalf("parallel check width = %d, want 4", width)
 		}
-		if _, room := a.capacity(); room.Verifiers != 0 || room.More != 0 {
-			t.Fatalf("room while parallel checks start = %+v, want no more starts", room)
+		if _, room := a.capacity(); room.Verifiers != 3 || room.More != 2 {
+			t.Fatalf("room while parallel checks start = %+v, want unchanged reservation (3 verifiers, 2 workers)", room)
 		}
 		for range 3 {
-			a.releaseCheckSlot(run.ID)
+			a.releaseCheckSlot()
 		}
 	})
 	t.Run("pressure unavailable", func(t *testing.T) {
@@ -1200,5 +1200,122 @@ func TestAdmissionFollowsMachineAndWriterLimit(t *testing.T) {
 		if c.Limit != LimitConfigured || room.More != 0 || room.ModelRoom(domain.RunCoordinator) == 0 {
 			t.Fatalf("room at writer limit = %+v", room)
 		}
+	})
+}
+
+func TestCheckRunMemoryReservedOnce(t *testing.T) {
+	const gib = MemoryPerRun
+	clock := &fixedClock{at: baseTime}
+	var use uint64
+	cpuSome, memFull := 0.0, 0.0
+	machine := Machine{
+		Cores: 16, MemoryTotal: 64 * gib, MemoryAvailable: 24 * gib,
+		cpuSome60: &cpuSome, memoryFull60: &memFull,
+		runMemory: func(marks []string) (map[string]uint64, error) {
+			samples := make(map[string]uint64, len(marks))
+			for _, mark := range marks {
+				samples[mark] = use
+			}
+			return samples, nil
+		},
+	}
+	a := New(Config{Machine: func() Machine { return machine }}, nil, nil, nil, nil, nil, clock).(*agent)
+	a.memoryEstimates = map[domain.ID]map[domain.RunRole]uint64{"": {
+		domain.RunWorker: 4 * gib, domain.RunVerifier: 6 * gib,
+	}}
+
+	t.Run("three commands reserve earlier tree peak once", func(t *testing.T) {
+		run := domain.Run{ID: "check-peak", Role: domain.RunVerifier}
+		defer a.countRun(run)()
+		a.capacity()
+		if width := a.admitChecks(3, 0, true, run); width != 3 {
+			t.Fatalf("parallel check width = %d, want 3", width)
+		}
+		defer func() {
+			for range 2 {
+				a.releaseCheckSlot()
+			}
+		}()
+		_, reserved, _ := a.memoryCapacity(machine, "")
+		if reserved != 6*gib {
+			t.Fatalf("reserved for 3 parallel commands = %d GiB, want 6 GiB", reserved/gib)
+		}
+		if _, room := a.capacity(); room.More != 3 {
+			t.Fatalf("writer room while 3 commands run = %d, want 3", room.More)
+		}
+	})
+
+	t.Run("real use above estimate governs reservation", func(t *testing.T) {
+		run := domain.Run{ID: "check-above", Role: domain.RunVerifier}
+		defer a.countRun(run)()
+		a.markRunMemory(run.ID, "check-above-mark")
+		a.capacity()
+		if width := a.admitChecks(3, 0, true, run); width != 3 {
+			t.Fatalf("parallel check width = %d, want 3", width)
+		}
+		defer func() {
+			for range 2 {
+				a.releaseCheckSlot()
+			}
+		}()
+		use = 8 * gib
+		a.readRunMemory(machine.runMemory)
+		_, reserved, _ := a.memoryCapacity(machine, "")
+		if reserved != 0 {
+			t.Fatalf("reserved at 8 GiB current use = %d GiB, want 0 (8 GiB already in host memory)", reserved/gib)
+		}
+		use = 3 * gib
+		clock.at = clock.at.Add(time.Minute)
+		a.readRunMemory(machine.runMemory)
+		_, reserved, _ = a.memoryCapacity(machine, "")
+		if reserved != 5*gib {
+			t.Fatalf("reserved after 8 GiB peak drops to 3 GiB = %d GiB, want 5 GiB", reserved/gib)
+		}
+		use = 0
+	})
+
+	t.Run("no samples uses default once", func(t *testing.T) {
+		prev := a.memoryEstimates
+		a.memoryEstimates = nil
+		defer func() { a.memoryEstimates = prev }()
+		run := domain.Run{ID: "check-default", Role: domain.RunVerifier}
+		defer a.countRun(run)()
+		a.capacity()
+		if width := a.admitChecks(3, 0, true, run); width != 3 {
+			t.Fatalf("parallel check width = %d, want 3", width)
+		}
+		defer func() {
+			for range 2 {
+				a.releaseCheckSlot()
+			}
+		}()
+		_, reserved, _ := a.memoryCapacity(machine, "")
+		if reserved != gib {
+			t.Fatalf("reserved without samples = %d GiB, want 1 GiB", reserved/gib)
+		}
+	})
+
+	t.Run("extra commands still obey check places and pressure", func(t *testing.T) {
+		run := domain.Run{ID: "check-gates", Role: domain.RunVerifier}
+		defer a.countRun(run)()
+		a.verifierConfigured = 2
+		defer func() { a.verifierConfigured = 0 }()
+		a.capacity()
+		if width := a.admitChecks(3, 0, true, run); width != 2 {
+			t.Fatalf("width with 2 check places = %d, want 2", width)
+		}
+		a.releaseCheckSlot()
+
+		cpuSome = maxSomeCPUPressure + 1
+		if width := a.admitChecks(3, 0, true, run); width != 1 {
+			t.Fatalf("width under CPU pressure = %d, want 1", width)
+		}
+		cpuSome = 0
+
+		memFull = maxFullMemoryPressure + 1
+		if width := a.admitChecks(3, 0, true, run); width != 1 {
+			t.Fatalf("width under memory pressure = %d, want 1", width)
+		}
+		memFull = 0
 	})
 }
