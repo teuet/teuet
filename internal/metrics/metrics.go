@@ -110,24 +110,17 @@ var baseEvidenceKinds = []domain.EventKind{
 }
 
 func (r *reporter) Report(ctx context.Context, window domain.TimeRange) (Report, error) {
-	var prices Prices
-	return r.measure(ctx, window, nil, false, &prices)
+	return r.measure(ctx, window, nil)
 }
 
-// measure builds the common report and, when requested, projects Efficiency
-// before releasing the snapshot.
-func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficiency *domain.EfficiencyView, tokens bool, prices *Prices) (Report, error) {
+// measure uses one ledger snapshot for the selected window and its comparison.
+func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficiency *domain.EfficiencyView) (Report, error) {
 	asOf := domain.UTC(r.clock.Now())
 	window, err := normalizeWindow(window, asOf)
 	if err != nil {
 		return Report{}, err
 	}
-	report := Report{
-		ContractVersion: domain.ReadContractVersion,
-		MetricDefVer:    DefinitionVersion,
-		AsOf:            asOf,
-		Window:          window,
-	}
+	var report Report
 	err = r.db.View(ctx, func(rd store.Reader) error {
 		dossiers, err := rd.Dossiers(ctx)
 		if err != nil {
@@ -137,96 +130,153 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 		if err != nil {
 			return fmt.Errorf("read Asks: %w", err)
 		}
-		actionWindow := window
-		if efficiency != nil && tokens && window.To.Equal(asOf) {
-			actionWindow.To = asOf.Add(time.Microsecond)
-		}
-		actions, err := rd.Audit(ctx, store.AuditFilter{Window: actionWindow})
-		if err != nil {
-			return fmt.Errorf("read metric audit facts: %w", err)
-		}
-		kinds := baseEvidenceKinds
-		if efficiency != nil {
-			kinds = slices.Concat(kinds, m2EvidenceKinds)
-		}
-		events, err := rd.Audit(ctx, store.AuditFilter{Kinds: kinds})
-		if err != nil {
-			return fmt.Errorf("read metric evidence: %w", err)
-		}
-		evidence := indexEvidence(events)
-		decisions, err := loadDecisions(ctx, rd, dossiers, actions, efficiency != nil)
-		if err != nil {
-			return err
-		}
-
-		confirmed, mature, defects := confirmationCohorts(dossiers, evidence, &report)
-		var corrections, interventions cohort
-		var active []Correction
-		for _, event := range actions {
-			if !InWindow(event.At, window) {
-				continue
-			}
-			if c, ok := ClassifyCorrection(event, decisions.steers[event.EntityID], decisions.verdicts[event.EntityID], asOf); ok {
-				corrections.count++
-				corrections.addEvent(event)
-				if efficiency != nil && event.EntityKind != domain.EntityGenome { // no audit finding could predict a rule
-					active = append(active, c)
-				}
-			}
-			if event.Detail.HumanIntervention {
-				interventions.count++
-				interventions.addEvent(event)
-			}
-		}
-		median, p95 := askResponseTimes(asks, evidence, window, asOf)
-		linkage, err := linkageRate(ctx, rd, evidence, events, window, asOf, r.scanInterval, &report)
-		if err != nil {
-			return err
-		}
 		runs, err := rd.Runs(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("read runs: %w", err)
 		}
-		if *prices == nil {
-			pools, err := rd.Pools(ctx, nil)
-			if err != nil {
-				return fmt.Errorf("read model prices: %w", err)
+		kinds := baseEvidenceKinds
+		prior, hasPrior := priorWindowOf(window)
+		actionWindow := window
+		if efficiency != nil && window.To.Equal(asOf) {
+			actionWindow.To = asOf.Add(time.Microsecond)
+		}
+		filter := store.AuditFilter{Kinds: kinds}
+		if efficiency != nil {
+			kinds = slices.Concat(kinds, m2EvidenceKinds)
+			filter = store.AuditFilter{Window: actionWindow, HistoryKinds: kinds}
+			if hasPrior {
+				filter.Window.From = prior.From
 			}
-			*prices = ModelPrices(pools)
 		}
-		costPer, metaShare, metaOverheadTotals := costMetrics(runs, *prices, confirmed, evidence, window, asOf)
-		core := measurement(CoreObjectCount, asOf, cohort{}, cohort{})
-		core.Reading.Value = new(5.0)
-		report.Measurements = []Measurement{
-			rate(ActiveCorrections, corrections, confirmed, asOf, "no confirmed dossiers in the window"),
-			rate(HumanInterventions, interventions, confirmed, asOf, "no confirmed dossiers in the window"),
-			rate(ReportedDefectRate, defects, mature, asOf, "no mature confirmations for ledger-reported defects"),
-			median, p95, linkage, core, costPer, metaShare,
+		auditRows, err := rd.Audit(ctx, filter)
+		if err != nil {
+			return fmt.Errorf("read metric evidence: %w", err)
 		}
-		if efficiency == nil {
-			return nil
+		events := auditRows
+		if efficiency != nil {
+			events = make([]domain.AuditRow, 0, len(auditRows))
+			for _, row := range auditRows {
+				if slices.Contains(kinds, row.Kind) {
+					events = append(events, row)
+				}
+			}
 		}
-		*efficiency, err = projectEfficiency(ctx, rd, report, dossiers, runs, events, evidence, decisions, active, confirmed, *prices, metaOverheadTotals)
-		if err == nil {
+		evidence := indexEvidence(events)
+		pools, err := rd.Pools(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("read model prices: %w", err)
+		}
+		prices := ModelPrices(pools)
+
+		project := func(window domain.TimeRange, report *Report, efficiency *domain.EfficiencyView, includeUsage bool) error {
+			*report = Report{
+				ContractVersion: domain.ReadContractVersion,
+				MetricDefVer:    DefinitionVersion,
+				AsOf:            asOf,
+				Window:          window,
+			}
+			var actions []domain.AuditRow
+			if efficiency == nil {
+				actions, err = rd.Audit(ctx, store.AuditFilter{Window: window})
+				if err != nil {
+					return fmt.Errorf("read metric audit facts: %w", err)
+				}
+			} else {
+				bounds := window
+				if includeUsage {
+					bounds = actionWindow
+				}
+				for _, row := range auditRows {
+					if InWindow(row.At, bounds) {
+						actions = append(actions, row)
+					}
+				}
+			}
+			decisions, err := loadDecisions(ctx, rd, dossiers, actions, efficiency != nil)
+			if err != nil {
+				return err
+			}
+
+			confirmed, mature, defects := confirmationCohorts(dossiers, evidence, report)
+			var corrections, interventions cohort
+			var active []Correction
+			for _, event := range actions {
+				if !InWindow(event.At, window) {
+					continue
+				}
+				if c, ok := ClassifyCorrection(event, decisions.steers[event.EntityID], decisions.verdicts[event.EntityID], asOf); ok {
+					corrections.count++
+					corrections.addEvent(event)
+					if efficiency != nil && event.EntityKind != domain.EntityGenome { // no audit finding could predict a rule
+						active = append(active, c)
+					}
+				}
+				if event.Detail.HumanIntervention {
+					interventions.count++
+					interventions.addEvent(event)
+				}
+			}
+			median, p95 := askResponseTimes(asks, evidence, window, asOf)
+			linkage, err := linkageRate(ctx, rd, evidence, events, window, asOf, r.scanInterval, report)
+			if err != nil {
+				return err
+			}
+			costPer, metaShare, metaOverheadTotals := costMetrics(runs, prices, confirmed, evidence, window, asOf)
+			core := measurement(CoreObjectCount, asOf, cohort{}, cohort{})
+			core.Reading.Value = new(5.0)
+			report.Measurements = []Measurement{
+				rate(ActiveCorrections, corrections, confirmed, asOf, "no confirmed dossiers in the window"),
+				rate(HumanInterventions, interventions, confirmed, asOf, "no confirmed dossiers in the window"),
+				rate(ReportedDefectRate, defects, mature, asOf, "no mature confirmations for ledger-reported defects"),
+				median, p95, linkage, core, costPer, metaShare,
+			}
+			if efficiency == nil {
+				return nil
+			}
+			*efficiency, err = projectEfficiency(ctx, rd, *report, dossiers, runs, events, evidence, decisions, active, confirmed, prices, metaOverheadTotals, includeUsage)
+			if err != nil || !includeUsage {
+				return err
+			}
 			efficiency.Actions = actionCounts(actions, asks, window)
-		}
-		if err == nil && tokens {
 			usageWindow := window
 			if usageWindow.To.IsZero() || usageWindow.To.After(asOf) {
 				usageWindow.To = asOf
 			}
-			usage, usageErr := rd.TokenReport(ctx, usageWindow)
-			efficiency.TokenReport, err = &usage, usageErr
-			if err == nil {
-				hosted, readErr := TokenWasteUsage(ctx, rd, asOf)
-				if readErr != nil {
-					return readErr
-				}
-				efficiency.TokenWaste = MeasureTokenWaste(dossiers, runs, hosted, *prices, asOf)
-				efficiency.TokenWasteChanges, err = TokenWasteChanges(actions)
+			usage, err := rd.TokenReport(ctx, usageWindow)
+			if err != nil {
+				return fmt.Errorf("read token report: %w", err)
 			}
+			efficiency.TokenReport = &usage
+			hosted, err := TokenWasteUsage(ctx, rd, asOf)
+			if err != nil {
+				return err
+			}
+			efficiency.TokenWaste = MeasureTokenWaste(dossiers, runs, hosted, prices, asOf)
+			efficiency.TokenWasteChanges, err = TokenWasteChanges(actions)
+			return err
 		}
-		return err
+		if err := project(window, &report, efficiency, true); err != nil || efficiency == nil {
+			return err
+		}
+		elapsed, elapsedEvidence := itemElapsed(dossiers, runs, evidence, window, asOf)
+		efficiency.ItemElapsed = &domain.ItemElapsed{Current: elapsed}
+		if !hasPrior {
+			const reason = "window has no fixed length"
+			fillPriorUnavailable(efficiency, asOf, reason)
+			efficiency.ItemElapsed.PriorUnavailable = reason
+			efficiency.Evidence = mergeEvidence(efficiency.Evidence, elapsedEvidence)
+			return nil
+		}
+		var priorView domain.EfficiencyView
+		var priorReport Report
+		if err := project(prior, &priorReport, &priorView, false); err != nil {
+			return err
+		}
+		applyPrior(efficiency, priorView)
+		priorElapsed, priorEvidence := itemElapsed(dossiers, runs, evidence, prior, asOf)
+		efficiency.ItemElapsed.Prior = &priorElapsed
+		efficiency.Evidence = mergeEvidence(efficiency.Evidence, elapsedEvidence, priorEvidence)
+		return nil
 	})
 	if err != nil {
 		name := "report"

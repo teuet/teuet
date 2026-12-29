@@ -1,12 +1,14 @@
 package nodeagent
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -14,6 +16,7 @@ import (
 )
 
 func TestUndeclaredScopedCheckOmitsCoveredPackages(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	const mod = "example.invalid/cover"
 	writeFiles(t, repo, map[string]string{
@@ -85,11 +88,26 @@ func TestUndeclaredScopedCheckOmitsCoveredPackages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		verifier := plugin.NewCommandVerifier(casRoot)
+		if len(checks) == 1 && checks[0].ID == "chk-strict" {
+			// Run the original command text and write real receipts, with a Go
+			// stand-in for cases in which only the command arguments matter.
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\ntest \"$1\" = test\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			commandVerifier := verifier
+			verifier = verifyFunc(func(ctx context.Context, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
+				req.Env["PATH"] = bin + string(os.PathListSeparator) + os.Getenv("PATH")
+				return commandVerifier.Verify(ctx, req)
+			})
+		}
 		ag := New(Config{
 			NodeID:    "node-1",
 			RepoRoots: map[domain.ID]string{"repo-1": repo},
 			CASRoot:   casRoot,
-		}, &fakeKernelClient{}, nil, NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(casRoot), fixedClock{baseTime}).(*agent)
+			Machine:   scopedTestMachine,
+		}, &fakeKernelClient{}, nil, NewGitWorktreeManager(t.TempDir()), nil, verifier, fixedClock{baseTime}).(*agent)
 		run := domain.Run{ID: runID, Role: domain.RunVerifier, DossierID: ptr(domain.ID("d-1")), IntentRev: 1, LeaseEpoch: 1}
 		return ag.executeRun(t.Context(), run, kernel.PullLeaseResult{Brief: string(brief)})
 	}
@@ -109,14 +127,7 @@ func TestUndeclaredScopedCheckOmitsCoveredPackages(t *testing.T) {
 		checks := []domain.Check{
 			{ID: "chk-all", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true},
 		}
-		started := time.Now()
 		receipt := runVerify(t, "run-full", deliveryOID, checks)
-		t.Logf("verifier run wall time: %s", time.Since(started).Round(time.Millisecond))
-		for _, probe := range receipt.Probes {
-			if probe.DurationMs != nil {
-				t.Logf("%s: %d ms", probe.CheckID, *probe.DurationMs)
-			}
-		}
 		if receipt.Outcome != domain.RunSucceeded {
 			t.Fatalf("outcome = %v (%+v), want succeeded", receipt.Outcome, receipt)
 		}

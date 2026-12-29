@@ -30,7 +30,7 @@ func (c quotaProbeClient) ReportProbe(ctx context.Context, req kernel.ReportProb
 
 func TestReserveIsSubtractedFromProbe(t *testing.T) {
 	var spec RuntimeSpec
-	if err := json.Unmarshal([]byte(`{"name":"fake","command":"fake","pool_id":"pool-alice","models":["fake-mid"],"reserve":10}`), &spec); err != nil {
+	if err := json.Unmarshal([]byte(`{"name":"fake","command":"fake","pool_id":"pool-alice","models":["fake-mid","fake-high"],"reserve":10}`), &spec); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := json.Marshal(spec)
@@ -67,9 +67,17 @@ func TestReserveIsSubtractedFromProbe(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &fakeKernelClient{}
 			ag := New(Config{NodeID: "node-alice"}, client, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
-			rt := &fakeRuntime{probeResp: plugin.ProbeResponse{
-				OK: true, RemainingPercent: tc.percent, RemainingUnits: tc.units, CapacityUnits: tc.capacity, QuotaUnavailable: tc.unavailable,
-			}}
+			rt := &probeTestRuntime{
+				fakeRuntime: &fakeRuntime{},
+				onProbe: func(_ context.Context, req plugin.ProbeRequest) (plugin.ProbeResponse, error) {
+					if !slices.Equal(req.Models, restored.Models) {
+						t.Errorf("probe models = %v, want %v", req.Models, restored.Models)
+					}
+					return plugin.ProbeResponse{
+						OK: true, RemainingPercent: tc.percent, RemainingUnits: tc.units, CapacityUnits: tc.capacity, QuotaUnavailable: tc.unavailable,
+					}, nil
+				},
+			}
 			if _, err := ag.probeSpec(t.Context(), restored, rt, true, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -91,14 +99,12 @@ func TestReserveExhaustsAndRecovers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
-	check(err)
-	t.Cleanup(func() { _ = db.Close() })
+	db := openTestLedger(t)
 	clock, ids := &fixedClock{baseTime}, &testIDs{}
 	svc := kernel.New(db, clock, ids, kernel.Config{}, nil, nil)
 	owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	node := domain.Principal{ID: "node-1", Kind: domain.PrincipalNode}
-	_, err = svc.RegisterNode(ctx, owner, kernel.RegisterNodeRequest{
+	_, err := svc.RegisterNode(ctx, owner, kernel.RegisterNodeRequest{
 		ID: node.ID, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("test-token")),
 		Runtimes: []string{"fake"},
 	})
@@ -108,22 +114,35 @@ func TestReserveExhaustsAndRecovers(t *testing.T) {
 	reset := baseTime.Add(time.Hour)
 	alice := RuntimeSpec{Name: "fake", PoolID: "pool-alice", Models: []string{"fake-mid"}, Reserve: new(10.0)}
 	bob := RuntimeSpec{Name: "fake", PoolID: "pool-bob", Models: alice.Models}
-	rt := &fakeRuntime{probeResp: plugin.ProbeResponse{
-		OK: true, RemainingPercent: new(10.0), RemainingUnits: new(10), CapacityUnits: new(100), ResetsAt: &reset,
-	}}
+	windows := []domain.QuotaReading{
+		{Name: "5h", RemainingPercent: new(45.0), ResetsAt: new(baseTime.Add(time.Minute))},
+		{Name: "weekly", RemainingPercent: new(8.0), ResetsAt: &reset},
+		{Name: "another model", RemainingPercent: new(0.0), Informational: true},
+	}
+	rt := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true, Windows: windows}}
 	retry, err := agent.probeSpec(ctx, alice, rt, true, nil)
 	check(err)
 	if retry == nil || !retry.Equal(reset) {
 		t.Fatalf("quota circuit retry = %v, want %v", retry, reset)
 	}
+	wantWindows := slices.Clone(windows)
+	wantWindows[1].Governing = true
 	check(db.View(ctx, func(r store.Reader) error {
 		pool, err := r.Pool(ctx, alice.PoolID)
-		if err == nil && (pool.Circuit != domain.CircuitOpen || !reflect.DeepEqual(pool.ActualRemainingPercent, new(10.0)) ||
-			!reflect.DeepEqual(pool.ReservePercent, alice.Reserve)) {
+		if err == nil && (pool.Circuit != domain.CircuitOpen || !reflect.DeepEqual(pool.ActualRemainingPercent, new(8.0)) ||
+			!reflect.DeepEqual(pool.ReservePercent, alice.Reserve) || !reflect.DeepEqual(pool.RemainingFraction.Value, new(0.0)) ||
+			pool.Window != "weekly" || !reflect.DeepEqual(pool.ResetsAt, &reset) || !reflect.DeepEqual(pool.Windows, wantWindows)) {
 			t.Errorf("stored pool did not preserve display quota or open its circuit: %+v", pool)
 		}
 		return err
 	}))
+	now, err := svc.Now(ctx, owner.ID)
+	check(err)
+	if !slices.ContainsFunc(now.Status, func(line domain.StatusLine) bool {
+		return line.Ref == alice.PoolID && reflect.DeepEqual(line.Windows, wantWindows)
+	}) {
+		t.Fatalf("status did not carry measured windows: %+v", now.Status)
+	}
 	rt.probeResp = plugin.ProbeResponse{OK: true, RemainingUnits: new(1), CapacityUnits: new(1)}
 	_, err = agent.probeSpec(ctx, bob, rt, true, nil)
 	check(err)

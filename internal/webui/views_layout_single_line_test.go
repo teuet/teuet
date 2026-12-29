@@ -100,11 +100,8 @@ func TestItemDetailRecordsAreNamed(t *testing.T) {
 	p.eq("estimated item cost label", `document.querySelector('.ip-records-line .pill-estimated')?.textContent ?? ""`, "est.")
 }
 
-// TestFleetPoolNamesUnmangledAndNodeListsAllRuntimes: a pool id like "pool-node1-agy" or
-// "pool-selftest-agy" must print unmangled (not shortID's generic last-8-chars slice, which turns
-// "pool-node1-agy" into "-node1-agy" and prints "agy -node1-agy"). A node that serves more than one runtime
-// (one runtime on the node record, a different one on one of its pools) lists every runtime it serves.
-func TestFleetPoolNamesUnmangledAndNodeListsAllRuntimes(t *testing.T) {
+// TestFleetPoolNamesUnmangled checks that the pool ID stays readable in the row.
+func TestFleetPoolNamesUnmangled(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
@@ -139,10 +136,6 @@ func TestFleetPoolNamesUnmangledAndNodeListsAllRuntimes(t *testing.T) {
 		t.Errorf("pool labels = %q, want pool-selftest-agy shown unmangled (full id or \"pool-\" prefix dropped)", labels)
 	}
 
-	runtimes := browser.EvalString(t, `document.querySelector('[data-view="fleet"] .fleet-online .fleet-band-runtimes').textContent`)
-	if !strings.Contains(runtimes, "claude-code") || !strings.Contains(runtimes, "agy") {
-		t.Errorf("node runtimes = %q, want both claude-code (node record) and agy (its pools)", runtimes)
-	}
 }
 
 // TestInsightsCostTableRowsSingleLine: an Attributable Cost rollup row stays on

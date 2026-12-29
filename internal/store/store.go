@@ -67,6 +67,7 @@ type Database interface {
 }
 
 // AuditFilter selects events; empty fields are unbounded and nonempty fields are ANDed (SPEC §7.1, §14.2).
+// HistoryKinds includes those kinds outside Window as well.
 // AfterRev is exclusive and ThroughRev inclusive. A revision bound selects only revision-bearing rows.
 type AuditFilter struct {
 	Window        domain.TimeRange
@@ -77,6 +78,7 @@ type AuditFilter struct {
 	DossierID     *domain.ID
 	DossierIDs    []domain.ID
 	Kinds         []domain.EventKind
+	HistoryKinds  []domain.EventKind
 	AfterPosition int64 // exclusive audit position, independent of outbox retention
 	AfterRev      *domain.Revision
 	ThroughRev    *domain.Revision

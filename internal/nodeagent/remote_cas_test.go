@@ -21,7 +21,6 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
-	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -232,11 +231,7 @@ func TestWithheldEvidenceIsNotEnvironment(t *testing.T) {
 	runWithheldVerifier := func(t *testing.T, rawEvidence []byte) (kernel.Service, domain.Dossier) {
 		t.Helper()
 		ctx := t.Context()
-		db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = db.Close() })
+		db := openTestLedger(t)
 
 		clk := fixedClock{baseTime}
 		ids := &atomicIDs{}

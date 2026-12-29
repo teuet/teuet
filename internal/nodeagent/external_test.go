@@ -91,6 +91,7 @@ type externalDrill struct {
 	kr    domain.KeyResult
 }
 
+// newExternalDrill registers a repository and optionally binds a fake publisher.
 func newExternalDrill(t *testing.T, publisher string, casRoot ...string) *externalDrill {
 	t.Helper()
 	x := newLedgerDrill(t, casRoot...)
@@ -98,7 +99,10 @@ func newExternalDrill(t *testing.T, publisher string, casRoot ...string) *extern
 	repo, err := x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{Root: x.root, All: true})
 	x.ok(err)
 	x.repo = repo
-	x.bind(publisher + "=" + externalProject)
+	if publisher != "" {
+		x.useFakePublisher()
+		x.bind(publisher + "=" + externalProject)
+	}
 	x.node = x.join("node-1")
 	return x
 }
@@ -117,25 +121,22 @@ func newLedgerDrill(t *testing.T, casRoot ...string) *externalDrill {
 	return newLedgerDrillWithCAS(t, objects)
 }
 
+func (x *externalDrill) useFakePublisher() {
+	x.t.Helper()
+	fake, err := fakePublisherBin()
+	x.ok(err)
+	x.t.Setenv("PATH", filepath.Dir(fake)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	x.t.Setenv("TEUET_FAKE_PUBLISHER_DIR", x.t.TempDir())
+	x.fake = fake
+}
+
 func newLedgerDrillWithCAS(t *testing.T, objects cas.Store) *externalDrill {
 	t.Helper()
-	fake, err := fakePublisherBin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", filepath.Dir(fake)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("TEUET_FAKE_PUBLISHER_DIR", t.TempDir())
 	x := &externalDrill{
-		t: t, ctx: t.Context(), fake: fake,
+		t: t, ctx: t.Context(),
 		clock: &drillClock{baseTime}, owner: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman},
 	}
-	ledger, err := emptyLedger()
-	x.ok(err)
-	path := filepath.Join(t.TempDir(), "ledger.sqlite")
-	x.ok(os.WriteFile(path, ledger, 0o600))
-	x.db, err = store.OpenSQLite(x.ctx, path)
-	x.ok(err)
-	t.Cleanup(func() { _ = x.db.Close() })
+	x.db = openTestLedger(t)
 	ids := &testIDs{}
 	x.l0 = kernel.New(x.db, x.clock, ids, kernel.Config{
 		Audit: testutil.QuietAudit{Engine: audit.New(ids)},
@@ -146,6 +147,25 @@ func newLedgerDrillWithCAS(t *testing.T, objects cas.Store) *externalDrill {
 	x.kr, err = x.l0.CreateKeyResult(x.ctx, x.owner, obj.ID, "Land reviewed deliveries")
 	x.ok(err)
 	return x
+}
+
+// openTestLedger gives each test its own copy of an empty, migrated ledger.
+func openTestLedger(t *testing.T) store.Database {
+	t.Helper()
+	ledger, err := emptyLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "ledger.sqlite")
+	if err := os.WriteFile(path, ledger, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.OpenSQLite(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }
 
 func (x *externalDrill) ok(err error) {
@@ -941,19 +961,154 @@ func TestExternalDeadline(t *testing.T) {
 	}
 }
 
-func TestExternalGoalChangeWithdrawsFirst(t *testing.T) {
-	x := newExternalDrill(t, "fake")
+func TestExternalGoalChangeKeepsChange(t *testing.T) {
+	for _, scenario := range []string{"lost reply", "another node", "deleted source branch", "renamed target"} {
+		t.Run(scenario, func(t *testing.T) {
+			x := newExternalDrill(t, "fake")
+			base := x.main()
+			d := x.submitted(x.commit(base, "a.txt=1"))
+			old := x.effect(d)
+			x.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Deliver another thing"}})
+			x.pass(x.node, askDue)
+			x.equal("old change stays open", x.change(old), "open")
+			switch scenario {
+			case "another node":
+				x.node = x.join("node-2")
+				x.pass(x.node, dispatch.LeaseTTL+time.Second)
+			case "deleted source branch":
+				testGit(t, x.root, "branch", "change-source", "HEAD")
+				testGit(t, x.root, "branch", "-D", "change-source")
+			case "renamed target":
+				_, err := x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{
+					Root: x.root, Targets: []domain.PublicationTarget{{Branch: "refs/heads/trunk", PublishTo: "fake=" + externalProject}},
+				})
+				if !errors.Is(err, store.ErrConflict) {
+					t.Fatalf("renaming a target while the change is open = %v, want a conflict", err)
+				}
+			}
+			x.deliver(x.commit(base, "a.txt=2"))
+			if scenario == "lost reply" {
+				x.outside(domain.SideEffect{}, "arm", "lose-reply")
+			}
+			lease := x.pull(domain.RunMerge)
+			stale, err := x.node.client.CheckSideEffect(x.ctx, kernel.CheckSideEffectRequest{
+				OpID: old.OpID, DossierID: d.ID, RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch,
+				LeaseNonce: lease.LeaseNonce, IntentRev: old.IntentRev, Action: domain.ActionMerge, Target: old.Target,
+			})
+			x.ok(err)
+			x.equal("old goal cannot take a permit", stale.Allowed, false)
+			x.finish(lease.Run, x.node.executeRun(x.ctx, *lease.Run, lease))
+			x.expect(d, domain.DossierDelivered, domain.WaitExternal, domain.SideEffectSubmitted)
+			next := x.effect(d)
+			x.equal("publisher operation", next.OpID, old.OpID)
+			x.equal("external reference", next.ResultRef, old.ResultRef)
+			x.equal("fenced goal", next.IntentRev, old.IntentRev+1)
+			x.equal("one ledger operation", len(x.effects(d)), 1)
+			x.outside(next, "merge", "squash")
+			x.pass(x.node, askDue)
+			x.expect(d, domain.DossierConfirmed, domain.WaitNone, domain.SideEffectCommitted)
+			content, err := merge.RunGit(x.ctx, x.root, "show", "main:a.txt")
+			x.ok(err)
+			x.equal("published content", strings.TrimSpace(content), "2")
+		})
+	}
+}
+
+func TestExternalDuplicateReferenceNotice(t *testing.T) {
+	skipOnWindows(t, "the publisher fixture is a Unix executable shell script")
+	x := newExternalDrill(t, "duplicate")
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	x.ok(os.WriteFile(filepath.Join(bin, "teuet-publisher-duplicate"), []byte(`#!/bin/sh
+printf '%s
+' '{"kind":"publisher","contract_version":"1.0","capabilities":["publish","query"],"deliveries":["commit"]}'
+IFS= read -r request
+file="$TEUET_FAKE_PUBLISHER_DIR/published"
+case "$request" in
+  *'"op":"publish"'*) if [ -f "$file" ]; then echo change-two >"$file"; else echo change-one >"$file"; fi ;;
+  *'"external_ref":"change-two"'*) ;;
+  *) exit 1 ;;
+esac
+printf '{"state":"submitted","external_ref":"%s"}
+' "$(cat "$file")"
+`), 0o755))
 	base := x.main()
 	d := x.submitted(x.commit(base, "a.txt=1"))
 	old := x.effect(d)
-	x.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Deliver another thing", Acceptance: []domain.Check{}}})
-	x.deliver(x.commit(base, "a.txt=2")) // the review runs at once
-	x.idle(domain.RunMerge)
+	x.rework(d)
+	x.deliver(x.commit(base, "a.txt=2"))
+	x.merge()
+	x.equal("tracked change", x.effect(d).ResultRef, "change-two")
 	x.pass(x.node, askDue)
-	x.equal("old change", x.change(old), "rejected")
+	x.pass(x.node, askDue)
+	notices := x.told(d, "external_change:")
+	x.equal("duplicate notice count", len(notices), 1)
+	x.equal("notice recipient", notices[0].Addressee, x.owner.ID)
+	for _, want := range []string{"change-one", "change-two", string(d.ID), string(old.OpID)} {
+		if !strings.Contains(notices[0].Message, want) {
+			t.Fatalf("missing %q in %q", want, notices[0].Message)
+		}
+	}
+}
+
+func TestExternalOldGoalLandsBeforeDelivery(t *testing.T) {
+	for name, poll := range map[string]bool{"before delivery": true, "after delivery": false} {
+		t.Run(name, func(t *testing.T) {
+			x := newExternalDrill(t, "fake")
+			base := x.main()
+			d := x.submitted(x.commit(base, "a.txt=1"))
+			old := x.effect(d)
+			x.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Deliver another thing"}})
+			x.outside(old, "merge", "squash")
+			if poll {
+				x.pass(x.node, askDue)
+				x.expect(d, domain.DossierRunning, domain.WaitNone, domain.SideEffectCommitted)
+				base = x.main()
+			}
+			x.deliver(x.commit(base, "a.txt=2"))
+			if !poll {
+				x.merge() // the publisher reports that the old change already landed
+				x.pass(x.node, askDue)
+			}
+			x.equal("older goal recorded", x.effect(d).IntentRev, old.IntentRev)
+			x.equal("recorded landing", x.effect(d).ResultRef, x.main())
+			x.equal("new goal still needs publication", x.dossier(d).State, domain.DossierDelivered)
+			x.merge()
+			x.authorizePublication(d)
+			x.merge()
+			x.expect(d, domain.DossierDelivered, domain.WaitExternal, domain.SideEffectSubmitted)
+			x.equal("new publication", x.effect(d).OpID != old.OpID, true)
+		})
+	}
+}
+
+func (x *externalDrill) authorizePublication(d domain.Dossier) {
+	x.t.Helper()
+	asks := x.asks(d, domain.AboutAuthorization.Key(""))
+	x.equal("publication needs fresh authorization", len(asks), 1)
+	_, err := x.l0.AnswerAsk(x.ctx, x.owner, kernel.AskAnswer{AskID: asks[0].ID, Option: "approve"})
+	x.ok(err)
+	x.ok(x.l0.Sweep(x.ctx))
+}
+
+func TestExternalReopenedItemPublishesAfterLanding(t *testing.T) {
+	x := newExternalDrill(t, "fake")
+	d := x.submitted(x.commit(x.main(), "a.txt=1"))
+	old := x.effect(d)
+	x.outside(old, "merge", "squash")
+	x.pass(x.node, askDue)
+	x.expect(d, domain.DossierConfirmed, domain.WaitNone, domain.SideEffectCommitted)
+	_, err := x.l0.ReopenDossier(x.ctx, x.owner, kernel.ReopenRequest{
+		DossierID: d.ID, Reason: "Correct the example", Evidence: []string{"a.txt"},
+	})
+	x.ok(err)
+	x.deliver(x.commit(x.main(), "a.txt=2"))
+	x.merge()
+	x.authorizePublication(d)
 	x.merge()
 	x.expect(d, domain.DossierDelivered, domain.WaitExternal, domain.SideEffectSubmitted)
-	x.equal("operations", len(x.effects(d)), 2)
+	x.equal("old change remains landed", x.change(old), "merged")
+	x.equal("new change has a new operation ID", x.effect(d).OpID != old.OpID, true)
 }
 
 func TestExternalParkAndResume(t *testing.T) {

@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -49,6 +50,33 @@ func TestFleetShowsNodeVersionAndTarget(t *testing.T) {
 	}
 	equal(t, "node's own running version", nodes[0].Version, "v0.1.0")
 	equal(t, "node's self-upgrade policy", nodes[0].UpgradePolicy, "pinned v0.1.0")
+}
+
+func TestNowProjectsConfiguredRuntimeRoles(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	node := ff.node
+	node.Runtimes = []string{"claude", "codex", "grok", "agy"}
+	put(&ff.db.tx.nodes, node.ID, node)
+	for _, pool := range []domain.PoolSnapshot{
+		{ID: "claude", Runtime: "claude", Models: []string{"balanced"}},
+		{ID: "claude-second", Runtime: "claude", Models: []string{"balanced"}},
+		{ID: "codex", Runtime: "codex", ModelCapabilities: []domain.ModelCapability{{Name: "light", Tier: domain.TierLow}}},
+		{ID: "grok", Runtime: "grok", Models: []string{"balanced"}, ReservePercent: new(100.0)},
+		{ID: "agy", Runtime: "agy"},
+		{ID: "obsolete", Runtime: "obsolete", Models: []string{"balanced"}},
+	} {
+		pool.NodeID = node.ID
+		put(&ff.db.tx.pools, pool.ID, pool)
+	}
+	view := unwrap(ff.svc.Now(ctx, owner.ID))(t)
+	roles := (*view.Nodes.Value)[0].RuntimeRoles
+	want := map[domain.RunRole][]string{
+		domain.RunWorker: {"claude", "codex"}, domain.RunReviewer: {"claude"}, domain.RunCoordinator: {"claude"},
+	}
+	if !reflect.DeepEqual(roles, want) {
+		t.Errorf("runtime roles = %v, want %v", roles, want)
+	}
 }
 
 // What a node reports about itself is told to its owner once and ends by itself (SPEC §8.3). A node

@@ -14,12 +14,18 @@ func TestFormatEfficiencyViewTimingsAndActiveRun(t *testing.T) {
 	view := domain.EfficiencyView{
 		MetricDefVer: 1,
 		Window:       domain.TimeRange{From: t0, To: t0.Add(24 * time.Hour)},
+		ItemElapsed: &domain.ItemElapsed{
+			Current: domain.ItemElapsedWindow{Confirmed: 2, Measured: 1,
+				MedianSeconds: domain.Measured(80.0, t0),
+				P90Seconds:    domain.Unavailable[float64]("fewer than 5 items with a recorded worker start", t0),
+				Parts:         []domain.ItemElapsedPart{{Name: "waiting", MedianSeconds: 20, TotalSeconds: 20}}},
+			PriorUnavailable: "window has no fixed length",
+		},
 		TokenReport: &domain.TokenReport{
 			Total: new(int64(100)),
 			Stages: []domain.TokenGroup{{
 				Name: "first_writing", Runs: 1,
-				TokenTally:     domain.TokenTally{Tokens: new(int64(100))},
-				WorkingSeconds: new(60.0), WaitingSeconds: new(1200.0),
+				TokenTally: domain.TokenTally{Tokens: new(int64(100))},
 			}},
 			Expensive: []domain.ExpensiveRun{{
 				ID: "run-1", Item: "d-1", Stage: "first_writing", Model: "m1",
@@ -42,7 +48,10 @@ func TestFormatEfficiencyViewTimingsAndActiveRun(t *testing.T) {
 	}
 	out := formatEfficiencyView(view)
 	for _, want := range []string{
-		"WORKING", "WAITING", "60.0s", "1200.0s",
+		"First worker start to first confirmation",
+		"2 first confirmations", "1 without a recorded worker start", "Median 80.0s",
+		"P90 unavailable (fewer than 5 items with a recorded worker start)",
+		"Prior window: unavailable (window has no fixed length)", "waiting  20.0s",
 		"working=60.0s", "waiting=1200.0s",
 		"Slowest checks", "suite", "80.0%",
 		"Slowest packages", "example.invalid/slow", "75.0%",

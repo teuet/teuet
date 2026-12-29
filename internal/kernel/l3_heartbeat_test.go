@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -70,8 +71,14 @@ func TestTeamViewL3PresenceCountsHostedSession(t *testing.T) {
 	ctx := t.Context()
 
 	unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: owner.ID}))(t)
+	put(&f.db.tx.nodes, "node", domain.Node{ID: "node", Owner: owner.ID})
+	put(&f.db.tx.heartbeats, "node", domain.NodeHeartbeat{NodeID: "node", HostSeenAt: utc(f.clock.at)})
 
 	seenAt := utc(f.clock.at.Add(-time.Minute))
+	expires := utc(f.clock.at.Add(time.Minute))
+	put(&f.db.tx.hostedL3Leases, owner.ID, domain.HostedL3Lease{
+		Mode: domain.L3Hosted, MemberID: owner.ID, NodeID: "node", Runtime: "claude", Epoch: 1, ExpiresAt: expires,
+	})
 	check(t, f.db.tx.RecordHostedL3Heartbeat(ctx, domain.HostedL3Heartbeat{
 		MemberID: owner.ID, NodeID: "node", Epoch: 1, SessionID: "sess-1",
 		StartedAt: seenAt.Add(-time.Hour), LastSeenAt: seenAt,
@@ -87,6 +94,9 @@ func TestTeamViewL3PresenceCountsHostedSession(t *testing.T) {
 	if status == nil {
 		t.Fatalf("owner missing from team view members: %+v", team.Members)
 	}
+	if status.HostedL3 == nil || status.HostedL3.Runtime != "claude" || status.HostedL3.NodeID != "node" {
+		t.Errorf("hosted status = %+v, want node and runtime from the lease", status.HostedL3)
+	}
 	if status.L3LastSeen.Unavailable != "" {
 		t.Fatalf("L3LastSeen = %+v, want present from the live hosted session", status.L3LastSeen)
 	}
@@ -95,5 +105,18 @@ func TestTeamViewL3PresenceCountsHostedSession(t *testing.T) {
 	}
 	if status.L3LastSeen.Value == nil || !status.L3LastSeen.Value.Equal(seenAt) {
 		t.Fatalf("L3LastSeen value = %+v, want %v", status.L3LastSeen.Value, seenAt)
+	}
+	f.clock.at = f.clock.at.Add(dispatch.LeaseTTL)
+	team = unwrap(f.svc.TeamView(ctx, TeamFilter{}))(t)
+	for _, member := range team.Members {
+		if member.Member.ID != owner.ID {
+			continue
+		}
+		if member.HostedL3 != nil {
+			t.Errorf("offline host appears as hosted: %+v", member.HostedL3)
+		}
+		if member.L3LastSeen.Value != nil || member.L3LastSeen.Unavailable == "" {
+			t.Errorf("offline host still appears as active L3: %+v", member.L3LastSeen)
+		}
 	}
 }

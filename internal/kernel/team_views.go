@@ -476,18 +476,26 @@ func teamMembers(ctx context.Context, r store.Reader, dossiers []domain.Dossier,
 		return nil, err
 	}
 	online := make(map[domain.ID]int)
+	nodeOnline := make(map[domain.ID]bool, len(nodes))
 	for _, node := range nodes {
 		if node.Online() {
 			online[node.Owner]++
+			nodeOnline[node.ID] = true
 		}
 	}
-	presence := audit.MemberL3Presence(l3Heartbeats, hostedL3Heartbeats, at)
 	hostedLease := make(map[domain.ID]domain.HostedL3Lease, len(hostedL3Leases))
 	for _, lease := range hostedL3Leases {
-		if lease.NodeID != "" && at.Before(lease.ExpiresAt) {
+		if lease.Mode == domain.L3Hosted && lease.NodeID != "" && at.Before(lease.ExpiresAt) && nodeOnline[lease.NodeID] {
 			hostedLease[lease.MemberID] = lease
 		}
 	}
+	liveHostedHeartbeats := make([]domain.HostedL3Heartbeat, 0, len(hostedL3Heartbeats))
+	for _, hb := range hostedL3Heartbeats {
+		if lease, ok := hostedLease[hb.MemberID]; ok && lease.NodeID == hb.NodeID && lease.Epoch == hb.Epoch {
+			liveHostedHeartbeats = append(liveHostedHeartbeats, hb)
+		}
+	}
+	presence := audit.MemberL3Presence(l3Heartbeats, liveHostedHeartbeats, at)
 	hostedHeartbeat := make(map[domain.ID]domain.HostedL3Heartbeat, len(hostedL3Heartbeats))
 	for _, hb := range hostedL3Heartbeats {
 		hostedHeartbeat[hb.MemberID] = hb
@@ -514,7 +522,7 @@ func teamMembers(ctx context.Context, r store.Reader, dossiers []domain.Dossier,
 			status.L3LastSeen = domain.Unavailable[time.Time]("never_seen", at)
 		}
 		if lease, ok := hostedLease[member.ID]; ok {
-			hosted := domain.HostedL3Status{NodeID: lease.NodeID}
+			hosted := domain.HostedL3Status{NodeID: lease.NodeID, Runtime: lease.Runtime}
 			if hb, ok := hostedHeartbeat[member.ID]; ok && hb.Epoch == lease.Epoch {
 				hosted.SessionID, hosted.StartedAt, hosted.Restarts = hb.SessionID, hb.StartedAt, hb.RestartCount
 				hosted.ContextLeftPct, hosted.ContextUnavailable = hb.ContextLeftPct, hb.ContextUnavailableReason

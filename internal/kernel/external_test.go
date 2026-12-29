@@ -718,7 +718,7 @@ func TestWaitTextWithOpenEarlierChangeAndNewerVersion(t *testing.T) {
 	d := x.dossier(x.d.ID)
 	equal(t, "state after goal revision", d.State, domain.DossierRunning)
 
-	wantInWork := "change-1: a newer version is in work; it is published once this change is merged or closed"
+	wantInWork := "change-1: a newer version is in work"
 	view := unwrap(x.svc.DossierView(ctx, d.ID))(t)
 	if view.Wait == nil || view.Wait.WaitingOn != domain.WaitExternal || view.Wait.Detail == nil {
 		t.Fatalf("in-work wait = %+v, want external wait", view.Wait)
@@ -743,6 +743,6 @@ func TestWaitTextWithOpenEarlierChangeAndNewerVersion(t *testing.T) {
 	if view.Wait == nil || view.Wait.WaitingOn != domain.WaitExternal || view.Wait.Detail == nil {
 		t.Fatalf("wait = %+v, want external wait", view.Wait)
 	}
-	wantReady := "change-1: a newer version is ready; it is published once this change is merged or closed"
+	wantReady := "change-1: a newer version is ready to publish here"
 	equal(t, "ready wait text", view.Wait.Detail.Token, wantReady)
 }

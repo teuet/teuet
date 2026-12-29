@@ -4,9 +4,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+// scopedTestMachine holds resource admission stable and gives child Go
+// commands the same processor budget as the test process.
+func scopedTestMachine() Machine {
+	machine := roomForOne()
+	machine.Cores = runtime.GOMAXPROCS(0)
+	return machine
+}
 
 // scopedTestModule is a repository holding a small Go module: package b depends on a, c is
 // independent. Every package test appends a line to marker when it runs, so a test counts

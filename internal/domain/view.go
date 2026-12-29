@@ -6,7 +6,7 @@ import (
 )
 
 // ReadContractVersion identifies the visibility contract shared by CLI and web SPA (SPEC §14.2).
-const ReadContractVersion = 7
+const ReadContractVersion = 8
 
 // Reading contains a value or an unavailable reason, with freshness and basis when known (SPEC §14.2).
 // Value is a pointer so a known empty collection or zero can be distinguished from missing data.
@@ -162,6 +162,8 @@ type NodeStatus struct {
 	// CurrentRun names the dossier and pipeline stage this node's active, non-shadow run is executing right
 	// now (Team view, SPEC §14.1); nil means the node is idle.
 	CurrentRun *NodeCurrentRun `json:"current_run,omitempty"`
+	// RuntimeRoles lists the CLIs configured for each Fleet role, independent of transient quota.
+	RuntimeRoles map[RunRole][]string `json:"runtime_roles,omitempty"`
 }
 
 // Online reports whether the node has a live worker or supervisor.
@@ -827,8 +829,31 @@ type ActionCounts struct {
 	Rules      int    `json:"rules"`
 }
 
+type ItemElapsedPart struct {
+	Name          string  `json:"name"`
+	MedianSeconds float64 `json:"median_seconds"`
+	TotalSeconds  float64 `json:"total_seconds"`
+}
+
+// ItemElapsedWindow counts first confirmations, including items without a recorded worker start.
+// Durations use only the items with a recorded start.
+type ItemElapsedWindow struct {
+	Confirmed     int               `json:"confirmed"`
+	Measured      int               `json:"measured"`
+	MedianSeconds Reading[float64]  `json:"median_seconds"`
+	P90Seconds    Reading[float64]  `json:"p90_seconds"`
+	Parts         []ItemElapsedPart `json:"parts,omitempty"`
+}
+
+type ItemElapsed struct {
+	Current          ItemElapsedWindow  `json:"current"`
+	Prior            *ItemElapsedWindow `json:"prior,omitempty"`
+	PriorUnavailable string             `json:"prior_unavailable,omitempty"`
+}
+
 // EfficiencyView is the L0-computed Efficiency read contract for CLI and web SPA (SPEC §1.3 K4, §13, §14.1–§14.2).
 type EfficiencyView struct {
+	ItemElapsed     *ItemElapsed   `json:"item_elapsed,omitempty"`
 	TokenReport     *TokenReport   `json:"token_report,omitempty"`
 	CheckTimings    *CheckTimings  `json:"check_timings,omitempty"`
 	Actions         []ActionCounts `json:"actions,omitempty"`

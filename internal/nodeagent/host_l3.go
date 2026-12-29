@@ -189,7 +189,8 @@ func ReadL3Attention(stateDir string, member domain.ID) domain.L3AttentionKind {
 type hostL3Supervisor struct {
 	heartbeatMu   sync.Mutex
 	handingOff    bool
-	usagePath     string
+	usageFile     sessionFile
+	deferRecovery bool
 	boundary      string // The latest compaction in the transcript of the session.
 	usage         domain.HostedTokenUsage
 	finishedUsage []domain.HostedTokenUsage
@@ -205,7 +206,7 @@ type hostL3Supervisor struct {
 	statusLines    func(ctx context.Context) ([]domain.StatusLine, error)                  // what `teuet status` shows now
 	waitNews       func(ctx context.Context, cursor int64) (domain.WaitInboxResult, error) // nil keeps no wait
 	sessionStatus  func(ctx context.Context) string                                        // "" when unknown
-	loadCacheRatio func(ctx context.Context) (*float64, *float64)                          // reads cache_write_read_ratio (and optional 1h ratio) from the vendor's adapter
+	loadCacheRatio func(ctx context.Context, vendor string) (*float64, *float64)           // reads cache_write_read_ratio (and optional 1h ratio) from the vendor's adapter
 
 	news       *l3News // nil until read; see l3_news.go
 	waitAnswer chan l3WaitAnswer
@@ -237,7 +238,7 @@ type hostL3Supervisor struct {
 
 	cacheRatio   *float64
 	cacheRatio1h *float64
-	payback      claudePayback
+	payback      sessionPayback
 	// invalidReadyVersion is the highest journal version that no longer counts as a safe point
 	// (predates this launch, already used, superseded by work after the save, or predates a
 	// nearly-full request).
@@ -378,7 +379,11 @@ func (h *hostL3Supervisor) commandLine(briefPath string, rotating bool) string {
 		args = append(args, "--model", h.spec.Model)
 	}
 	if h.spec.Effort != "" {
-		args = append(args, "--effort", h.spec.Effort)
+		if filepath.Base(h.spec.Runtime) == "codex" {
+			args = append(args, "-c", "model_reasoning_effort="+strconv.Quote(h.spec.Effort))
+		} else {
+			args = append(args, "--effort", h.spec.Effort)
+		}
 	}
 	extra := h.spec.ExtraArgs
 	if h.resumes(rotating) {
@@ -417,13 +422,13 @@ func (h *hostL3Supervisor) contextProbe() hostL3ContextProbe {
 	}, h.observeUsage)
 }
 
-func (h *hostL3Supervisor) observeUsage(path, boundary string, usage domain.HostedTokenUsage, payback claudePayback) {
-	if boundary != "" && boundary != h.boundary {
+func (h *hostL3Supervisor) observeUsage(r sessionReading) {
+	if r.boundary != "" && r.boundary != h.boundary {
 		h.hardAsked = false
 		h.hardWokenAt = time.Time{}
 	}
-	h.boundary = boundary
-	h.payback = payback
+	h.boundary, h.payback, h.deferRecovery = r.boundary, r.payback, r.deferRecovery
+	usage := r.usage
 	if usage.Session == "" {
 		usage.Session = h.usage.Session
 		h.usage = usage
@@ -432,7 +437,10 @@ func (h *hostL3Supervisor) observeUsage(path, boundary string, usage domain.Host
 	if h.usage.Session != "" && h.usage.Session != usage.Session {
 		h.finishUsage()
 	}
-	h.usagePath, h.usage = path, usage
+	if r.file.vendor != h.usageFile.vendor {
+		h.cacheRatio, h.cacheRatio1h = nil, nil
+	}
+	h.usageFile, h.usage = r.file, usage
 }
 
 func (h *hostL3Supervisor) finishUsage() {
@@ -440,16 +448,12 @@ func (h *hostL3Supervisor) finishUsage() {
 		return
 	}
 	usage := h.usage
-	if h.usagePath != "" {
-		if isCodexRollout(h.usagePath) {
-			usage = readCodexRollout(h.usagePath)
-		} else {
-			_, _, _, usage, _ = readClaudeTranscript(h.usagePath)
-		}
+	if h.usageFile.read != nil {
+		usage = h.usageFile.read(h.usageFile.path).usage
 	}
 	usage.Session, usage.Final = h.usage.Session, true
 	h.finishedUsage = append(h.finishedUsage, usage)
-	h.usagePath, h.usage = "", domain.HostedTokenUsage{}
+	h.usageFile, h.usage = sessionFile{}, domain.HostedTokenUsage{}
 }
 
 // Retire the old path before another launch, including after an ambiguous start.
@@ -669,7 +673,7 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 	h.stable = false
 	h.resumedFirst = resumedFirst
 	h.attentionKind = ""
-	h.payback = claudePayback{}
+	h.payback = sessionPayback{}
 	h.invalidReadyVersion = max(h.invalidReadyVersion, baselineVersion)
 	h.readyVersion, h.readyCalls, h.readySeenIdle = 0, 0, false
 	h.readyBaselineKnown = baselineKnown
@@ -1001,7 +1005,7 @@ func (h *hostL3Supervisor) ensureCacheRatio(ctx context.Context) {
 	if h.loadCacheRatio == nil || (!missingDefault && !missing1h) {
 		return
 	}
-	r, r1h := h.loadCacheRatio(ctx)
+	r, r1h := h.loadCacheRatio(ctx, h.usageFile.vendor)
 	if r != nil && *r > 0 {
 		h.cacheRatio = r
 	}
@@ -1044,7 +1048,7 @@ func (h *hostL3Supervisor) expireReady() {
 // wakeAfterCompaction tells the session once per compaction, whoever started it, to read the
 // refreshed brief and go on. The file keeps the last one told for a restarted host.
 func (h *hostL3Supervisor) wakeAfterCompaction(ctx context.Context) error {
-	if h.boundary == "" || h.spec.ContextPolicy == HostL3ContextOff {
+	if h.boundary == "" || h.deferRecovery || h.spec.ContextPolicy == HostL3ContextOff {
 		return nil
 	}
 	record := filepath.Join(h.cfg.StateDir, "l3-compacted-"+string(h.spec.Member))

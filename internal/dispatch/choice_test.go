@@ -322,7 +322,17 @@ func TestResumeAndQuotaAtLease(t *testing.T) {
 			// Queued hours before the closing: only the circuit bounds the wait.
 			f.queue("run-1", func(_ *domain.Dossier, run *domain.Run) { run.QueuedAt = f.now.Add(-5 * time.Hour) })
 			f.closeQuota("pool-alice", tc.opened, tc.resets)
-			f.pool("pool-alice", func(p *domain.PoolSnapshot) { p.RemainingUnits = intReading(0) })
+			f.pool("pool-alice", func(p *domain.PoolSnapshot) {
+				p.RemainingUnits = intReading(0)
+				otherReset := f.now.Add(5 * time.Minute)
+				if tc.wait {
+					otherReset = f.now.Add(2 * time.Hour)
+				}
+				p.Windows = []domain.QuotaReading{
+					{Name: "5h", RemainingPercent: new(40.0), ResetsAt: &otherReset},
+					{Name: "weekly", RemainingPercent: new(0.0), ResetsAt: p.ResetsAt, Governing: true},
+				}
+			})
 			d := f.tx.dossiers["item-run-1"]
 			nodes, _ := f.tx.Nodes(t.Context())
 			pools, _ := f.tx.Pools(t.Context(), nil)

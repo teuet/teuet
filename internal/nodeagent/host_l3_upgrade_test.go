@@ -11,7 +11,6 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
-	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
 )
 
@@ -52,7 +51,7 @@ func TestHostedAutoUpgradeWaitsAndRollsBack(t *testing.T) {
 	if a.checkUpgrade(ctx) || doctors != 0 {
 		t.Fatalf("busy host tried to upgrade, doctor checks = %d", doctors)
 	}
-	status = claudeIdle
+	status = sessionIdle
 	h.quietUntil = baseTime.Add(time.Minute)
 	if a.checkUpgrade(ctx) || doctors != 0 {
 		t.Fatalf("host tried to upgrade during compaction, doctor checks = %d", doctors)
@@ -68,7 +67,7 @@ func TestHostedAutoUpgradeWaitsAndRollsBack(t *testing.T) {
 		t.Fatal("host became busy during doctor and did not defer cleanly")
 	}
 	becomesBusy = false
-	status = claudeIdle
+	status = sessionIdle
 	if a.checkUpgrade(ctx) || doctors != 2 || starts != 1 || releases != 0 || h.handingOff {
 		t.Fatalf("failed startup changed host state: doctor=%d, starts=%d, releases=%d, transferring=%t",
 			doctors, starts, releases, h.handingOff)
@@ -129,11 +128,7 @@ func TestHostedAutoUpgradeAdoptsWindowAndPendingNews(t *testing.T) {
 			t.Setenv("LC_ALL", "C")
 			t.Cleanup(func() { _ = tmuxCommand(context.Background(), "kill-server").Run() })
 			clock := fixedClock{at: baseTime}
-			db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
+			db := openTestLedger(t)
 			svc := kernel.New(db, clock, &atomicIDs{}, kernel.Config{TargetVersion: upgradeVersion}, nil, nil)
 			owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 			node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
@@ -171,7 +166,7 @@ func TestHostedAutoUpgradeAdoptsWindowAndPendingNews(t *testing.T) {
 				h := a.hostL3
 				h.brief = func(context.Context) (string, error) { return `{"cursor":` + cursor + `}`, nil }
 				h.journal, h.probe, h.waitNews = nil, nil, nil
-				h.sessionStatus = func(context.Context) string { return claudeIdle }
+				h.sessionStatus = func(context.Context) string { return sessionIdle }
 				return a
 			}
 			old := newHost(cfg, "7")

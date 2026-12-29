@@ -21,6 +21,7 @@ import (
 )
 
 func TestUnchangedWorkerDelivery(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                       string
 		amend                      []string
@@ -35,8 +36,10 @@ func TestUnchangedWorkerDelivery(t *testing.T) {
 		{name: "replay fails the same check", advance: true, failAgain: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			casRoot := t.TempDir()
-			x := newExternalDrill(t, "fake", casRoot)
+			x := newExternalDrill(t, "", casRoot)
+			x.bind("fake=" + externalProject)
 			x.node.cfg.CASRoot = casRoot
 			x.node.verifier = plugin.NewCommandVerifier(casRoot)
 			objects, err := cas.NewLocal(cas.LocalConfig{Root: casRoot})
@@ -228,11 +231,12 @@ func TestUnchangedWorkerDelivery(t *testing.T) {
 }
 
 func TestWorkerHandsInEarlierDelivery(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []string{"steer", "new goal", "reopen", "unread message", "message rework", "human rejection"} {
 		t.Run(cause, func(t *testing.T) {
+			t.Parallel()
 			casRoot := t.TempDir()
-			x := newExternalDrill(t, "fake", casRoot)
-			x.bind("")
+			x := newExternalDrill(t, "", casRoot)
 			x.node.cfg.CASRoot = casRoot
 			x.node.worktrees = NewGitWorktreeManager(t.TempDir())
 			x.node.verifier = plugin.NewCommandVerifier(casRoot)

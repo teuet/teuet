@@ -173,9 +173,18 @@ type Event struct {
 
 // ProbeRequest asks an adapter for one cheap live auth check without touching the ledger (SPEC §8.1, §12.2).
 type ProbeRequest struct {
+	Models []string          `json:"models,omitempty"` // Models served by this pool. Model is the qualification target.
 	Model  string            `json:"model,omitempty"`
 	Effort string            `json:"effort,omitempty"`
 	Env    map[string]string `json:"env,omitempty"`
+}
+
+// QuotaModels returns the declared pool models, falling back to the probe target.
+func (r ProbeRequest) QuotaModels() []string {
+	if len(r.Models) > 0 {
+		return r.Models
+	}
+	return []string{r.Model}
 }
 
 // ProbeResponse reports the outcome of a live credential pool probe (SPEC §8.1, §12.2).
@@ -183,14 +192,10 @@ type ProbeResponse struct {
 	OK             bool `json:"ok"`
 	RemainingUnits *int `json:"remaining_units,omitempty"`
 	CapacityUnits  *int `json:"capacity_units,omitempty"`
-	// RemainingPercent, Window, and ResetsAt report a vendor-native quota reading an
-	// adapter read from its own read-only source on the node (its existing CLI/app-server
-	// output or local usage report — no new network service, and no secret ever crosses
-	// this boundary): the fraction of the governing window's quota left (0-100), that
-	// window's label (e.g. "5h", "weekly"), and when it resets. These are additive to
-	// RemainingUnits/CapacityUnits above, which an adapter that has a percent reading
-	// still fills (scaled to basis points) so existing unit-based routing keeps working
-	// unchanged; a caller with no use for the richer reading simply ignores them.
+	// Windows lists measured quota windows. Informational windows are shown but
+	// cannot govern this pool. The node chooses and marks the governing window.
+	Windows []domain.QuotaReading `json:"windows,omitempty"`
+	// The single fields describe the governing reading when reporting without Windows.
 	RemainingPercent *float64   `json:"remaining_percent,omitempty"`
 	Window           string     `json:"window,omitempty"`
 	ResetsAt         *time.Time `json:"resets_at,omitempty"`

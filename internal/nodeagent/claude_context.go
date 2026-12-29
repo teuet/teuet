@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -160,17 +159,6 @@ func claudeSession(root string, pids []int) (claudeSessionRegistration, bool) {
 	return claudeSessionRegistration{}, false
 }
 
-// claudePayback holds the cache-read payback accounting since the last compaction (SPEC §7.8).
-type claudePayback struct {
-	known       bool
-	base        int64
-	rewritten   int64
-	rewritten1h int64
-	excessRead  int64
-	calls       int
-	lastWorkAt  time.Time
-}
-
 type claudeCallRecord struct {
 	usage      claudeUsage
 	stopReason string
@@ -180,10 +168,14 @@ type claudeCallRecord struct {
 // readClaudeTranscript reads the context tokens after the latest usage or compaction, the ID of the
 // latest compaction boundary, the usage of the whole session, and the cache-read payback since the
 // last compaction. Unparseable lines are skipped because the transcript may be mid-write.
-func readClaudeTranscript(path string) (tokens int, reason, boundary string, usage domain.HostedTokenUsage, payback claudePayback) {
+func readClaudeTranscript(path string) sessionReading {
+	var tokens int
+	var reason, boundary string
+	var usage domain.HostedTokenUsage
+	var payback sessionPayback
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, "transcript_unavailable", "", domain.HostedTokenUsage{Unavailable: "transcript_unavailable"}, claudePayback{}
+		return unavailableSession("", "transcript_unavailable")
 	}
 	defer f.Close()
 	var anonymous []claudeCallRecord
@@ -262,7 +254,7 @@ func readClaudeTranscript(path string) (tokens int, reason, boundary string, usa
 		add(rec)
 	}
 	if scanner.Err() != nil {
-		return 0, "transcript_unavailable", "", domain.HostedTokenUsage{Unavailable: "transcript_unavailable"}, claudePayback{}
+		return unavailableSession("", "transcript_unavailable")
 	}
 	if usage.Tokens == nil {
 		usage.Unavailable = "transcript_unavailable"
@@ -302,21 +294,7 @@ func readClaudeTranscript(path string) (tokens int, reason, boundary string, usa
 			payback.known = false
 		}
 	}
-	return tokens, reason, boundary, usage, payback
-}
-
-func claudeContextLeftPct(path string, window int) (*float64, string) {
-	tokens, reason, _, _, _ := readClaudeTranscript(path)
-	return contextLeftPct(tokens, reason, window)
-}
-
-func contextLeftPct(tokens int, reason string, window int) (*float64, string) {
-	if reason != "" {
-		return nil, reason
-	}
-	pct := 100 * (1 - float64(tokens)/float64(window))
-	pct = max(0, pct)
-	return &pct, ""
+	return sessionReading{tokens: tokens, reason: reason, boundary: boundary, usage: usage, payback: payback}
 }
 
 // tmuxSocketArgs lets a test point every tmux invocation this file makes at a private,
@@ -406,86 +384,4 @@ func runsL3Wait(pid int) bool {
 		}
 	}
 	return hasTeuet && hasL3 && hasWait
-}
-
-// claudeIdle is the status of a registered session that is at the end of its turn.
-const claudeIdle = "idle"
-
-// claudeSessionStatus reads the status the member's session registered, "" when unknown. A
-// session without one that runs `teuet l3 wait` is idle; one that says it is busy is not, since
-// the wait may run in the background.
-func claudeSessionStatus(ctx context.Context, member domain.ID) string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	pids := paneProcesses(ctx, member)
-	session, _ := claudeSession(filepath.Join(home, ".claude"), pids)
-	if session.Status == "" && slices.ContainsFunc(pids, runsL3Wait) {
-		return claudeIdle
-	}
-	return session.Status
-}
-
-// claudeContextProbe uses process registrations to identify the hosted session,
-// including when its runtime command is a launcher.
-func claudeContextProbe(spec HostL3Spec, observe ...func(path, boundary string, usage domain.HostedTokenUsage, payback claudePayback)) hostL3ContextProbe {
-	return hostedContextProbe(spec, func(ctx context.Context) []int { return paneProcesses(ctx, spec.Member) }, observe...)
-}
-
-func hostedContextProbe(spec HostL3Spec, processes func(context.Context) []int, observe ...func(path, boundary string, usage domain.HostedTokenUsage, payback claudePayback)) hostL3ContextProbe {
-	return func(ctx context.Context) (*float64, bool, string) {
-		if spec.ContextWindow <= 0 && len(observe) == 0 {
-			return nil, false, "context_window_undeclared"
-		}
-		unavailable := func(session, reason string) (*float64, bool, string) {
-			for _, report := range observe {
-				report("", "", domain.HostedTokenUsage{Session: session, Unavailable: reason}, claudePayback{})
-			}
-			if spec.ContextWindow <= 0 {
-				reason = "context_window_undeclared"
-			}
-			return nil, false, reason
-		}
-		pids := processes(ctx)
-		if len(pids) == 0 {
-			return unavailable("", "pane_process_unavailable")
-		}
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return unavailable("", "session_registration_unavailable")
-		}
-		root := filepath.Join(home, ".claude")
-		session, ok := claudeSession(root, pids)
-		if !ok {
-			if path := codexRolloutPath(pids); path != "" {
-				usage := readCodexRollout(path)
-				for _, report := range observe {
-					report(path, "", usage, claudePayback{})
-				}
-				reason := "context_unavailable"
-				if spec.ContextWindow <= 0 {
-					reason = "context_window_undeclared"
-				}
-				return nil, slices.ContainsFunc(pids, runsL3Wait), reason
-			}
-			return unavailable("", "session_registration_unavailable")
-		}
-		escape := strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
-		matches, err := filepath.Glob(filepath.Join(escape.Replace(root), "projects", "*", escape.Replace(session.SessionID)+".jsonl"))
-		if err != nil || len(matches) != 1 {
-			return unavailable(session.SessionID, "transcript_unavailable")
-		}
-		tokens, reason, boundary, usage, payback := readClaudeTranscript(matches[0])
-		usage.Session = session.SessionID
-		for _, report := range observe {
-			report(matches[0], boundary, usage, payback)
-		}
-		idle := session.Status == claudeIdle || slices.ContainsFunc(pids, runsL3Wait)
-		if spec.ContextWindow <= 0 {
-			return nil, idle, "context_window_undeclared"
-		}
-		pct, reason := contextLeftPct(tokens, reason, spec.ContextWindow)
-		return pct, idle, reason
-	}
 }

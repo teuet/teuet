@@ -27,6 +27,7 @@ import (
 func newPlaceDrill(t *testing.T) *externalDrill {
 	t.Helper()
 	x := newLedgerDrill(t)
+	x.useFakePublisher()
 	place, err := x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{
 		Root: "external:notes", Targets: []domain.PublicationTarget{{PublishTo: "fake=example.invalid/alice/notes"}},
 	})

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -208,11 +207,7 @@ func rejectedConflictingMerge(t *testing.T, caps []domain.ModelCapability) (kern
 	// merge run is auto-queued and leasable, exactly as nodeagent would see it in production.
 	ctx := t.Context()
 	owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openTestLedger(t)
 	ids := &testIDs{}
 	cfg := kernel.Config{
 		Audit: testutil.QuietAudit{Engine: audit.New(ids)},

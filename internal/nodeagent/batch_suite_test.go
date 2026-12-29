@@ -119,23 +119,15 @@ func TestBatchSuiteVerifierRunChecksOutMainHead(t *testing.T) {
 }
 
 func TestBatchSuiteRetriesOnlyFailedTests(t *testing.T) {
+	t.Parallel()
+	repo, green := initTestRepo(t)
+	gitIn(t, repo, "commit", "--allow-empty", "-m", "batch head")
+	head := gitIn(t, repo, "rev-parse", "HEAD")
 	for _, scenario := range []string{"load", "repeated", "unnamed", "new-test", "new-package", "distinct", "known", "mixed", "whole-red", "whole-flaky", "env-unset", "go-work", "vendor", "first-only", "unrunnable", "no-failing-test"} {
 		t.Run(scenario, func(t *testing.T) {
-			repo, green := initTestRepo(t)
-			if _, err := merge.RunGit(t.Context(), repo, "commit", "--allow-empty", "-m", "batch head"); err != nil {
-				t.Fatal(err)
-			}
-			raw, err := merge.RunGit(t.Context(), repo, "rev-parse", "HEAD")
-			if err != nil {
-				t.Fatal(err)
-			}
-			head := strings.TrimSpace(raw)
+			t.Parallel()
 			bin := t.TempDir()
 			log := filepath.Join(bin, "calls")
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			t.Setenv("BATCH_CALLS", log)
-			t.Setenv("BATCH_HEAD", head)
-			t.Setenv("BATCH_SCENARIO", scenario)
 			if err := os.WriteFile(filepath.Join(bin, "go"), []byte(`#!/bin/sh
 commit=$(git rev-parse HEAD)
 echo "$commit $*" >> "$BATCH_CALLS"
@@ -213,10 +205,8 @@ exit 1
 			case "whole-red", "whole-flaky":
 				spec = "go test -short -race ./..."
 			case "env-unset":
-				t.Setenv("GOWORK", "off")
 				spec = "env -u GOWORK " + spec
 			case "go-work":
-				t.Setenv("GOWORK", "")
 				spec = "GOWORK=off " + spec
 			case "vendor":
 				spec = "go test -mod=vendor -race ./..."
@@ -240,8 +230,22 @@ exit 1
 				Brief: string(brief),
 			}}}
 			casRoot := t.TempDir()
+			commandVerifier := plugin.NewCommandVerifier(casRoot)
+			verifier := verifyFunc(func(ctx context.Context, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
+				req.Env["PATH"] = bin + string(os.PathListSeparator) + os.Getenv("PATH")
+				req.Env["BATCH_CALLS"] = log
+				req.Env["BATCH_HEAD"] = head
+				req.Env["BATCH_SCENARIO"] = scenario
+				switch scenario {
+				case "env-unset":
+					req.Env["GOWORK"] = "off"
+				case "go-work":
+					req.Env["GOWORK"] = ""
+				}
+				return commandVerifier.Verify(ctx, req)
+			})
 			ag := New(Config{NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo}},
-				client, nil, nil, nil, plugin.NewCommandVerifier(casRoot), fixedClock{time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)})
+				client, nil, nil, nil, verifier, fixedClock{time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)})
 			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
 				t.Fatalf("RunOnce = (%v, %v)", worked, err)
 			}

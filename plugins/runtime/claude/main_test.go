@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -414,11 +415,7 @@ exit 1
 	}
 }
 
-// TestClaudeUsageFromOAuthEndpoint pins dossier id-23EOEEXZ43R4372C6G3IG6HVAZ requirement 2: a
-// healthy probe reads the claude CLI's own OAuth usage endpoint (the one its own /usage view
-// reads) with the node's existing OAuth access token from the credentials file, the
-// anthropic-beta header, and a claude-cli User-Agent, and reports the governing
-// (lower-remaining) window of five_hour/seven_day, scaled to RemainingUnits/CapacityUnits.
+// TestClaudeUsageFromOAuthEndpoint checks the authenticated read and model-specific windows.
 func TestClaudeUsageFromOAuthEndpoint(t *testing.T) {
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")
@@ -438,7 +435,11 @@ func TestClaudeUsageFromOAuthEndpoint(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"five_hour": {"utilization": 16, "resets_at": "2026-12-18T20:00:00Z"},
-			"seven_day": {"utilization": 92, "resets_at": "2026-12-25T06:43:24Z"}
+			"seven_day": {"utilization": 92, "resets_at": "2026-12-25T06:43:24Z"},
+			"seven_day_opus": {"utilization": 99, "resets_at": "2026-12-25T08:00:00Z"},
+			"seven_day_sonnet": {"utilization": 95},
+			"extra_usage": {"is_enabled": true, "utilization": 100},
+			"unrecognized": {"utilization": 100}
 		}`))
 	}))
 	defer server.Close()
@@ -456,7 +457,8 @@ exit 1
 `)
 	adapter := &claudeAdapter{binary: bin, newID: func() string { return "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" }}
 	resp, err := adapter.Probe(context.Background(), plugin.ProbeRequest{
-		Env: map[string]string{"HOME": home, "TEUET_CLAUDE_OAUTH_USAGE_URL": server.URL},
+		Models: []string{"claude-sonnet-4"},
+		Env:    map[string]string{"HOME": home, "TEUET_CLAUDE_OAUTH_USAGE_URL": server.URL},
 	})
 	if err != nil {
 		t.Fatalf("Probe error: %v", err)
@@ -473,19 +475,14 @@ exit 1
 	if !strings.Contains(gotUA, "claude-cli") {
 		t.Fatalf("User-Agent = %q, want a claude-cli user agent", gotUA)
 	}
-	// seven_day (92%% used, 8 remaining) governs over five_hour (16%% used, 84 remaining).
-	if resp.RemainingPercent == nil || *resp.RemainingPercent != 8 {
-		t.Fatalf("RemainingPercent = %v, want 8 (the lower-remaining, governing window)", resp.RemainingPercent)
+	want := []domain.QuotaReading{
+		{Name: "5h", RemainingPercent: new(84.0), ResetsAt: new(time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC))},
+		{Name: "7d", RemainingPercent: new(8.0), ResetsAt: new(time.Date(2026, 12, 25, 6, 43, 24, 0, time.UTC))},
+		{Name: "weekly opus", RemainingPercent: new(1.0), ResetsAt: new(time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)), Informational: true},
+		{Name: "weekly sonnet", RemainingPercent: new(5.0)},
 	}
-	if resp.Window != "7d" {
-		t.Fatalf("Window = %q, want %q", resp.Window, "7d")
-	}
-	wantResetsAt := time.Date(2026, 12, 25, 6, 43, 24, 0, time.UTC)
-	if resp.ResetsAt == nil || !resp.ResetsAt.Equal(wantResetsAt) {
-		t.Fatalf("ResetsAt = %v, want %v", resp.ResetsAt, wantResetsAt)
-	}
-	if resp.RemainingUnits == nil || *resp.RemainingUnits != 800 || resp.CapacityUnits == nil || *resp.CapacityUnits != 10000 {
-		t.Fatalf("RemainingUnits/CapacityUnits = %v/%v, want 800/10000", resp.RemainingUnits, resp.CapacityUnits)
+	if !reflect.DeepEqual(resp.Windows, want) {
+		t.Fatalf("windows = %+v, want %+v", resp.Windows, want)
 	}
 }
 

@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/broker"
-	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/testutil"
 )
@@ -25,46 +23,40 @@ var codexQuotaCapture string
 
 func TestCodexQuotaReadOnly(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		reply     string
-		window    string
-		remaining float64
-		units     int
-		reset     int64
+		name, reply string
+		windows     []string
+		remaining   []float64
+		reset       int64
 	}{
-		{"captured weekly primary", codexQuotaCapture, "weekly", 100, 10000, 1798285276},
-		{"tightest codex window", `{"id":2,"result":{"rateLimitsByLimitId":{
+		{"captured weekly primary", codexQuotaCapture, []string{"weekly"}, []float64{100}, 1798285276},
+		{"all keyed windows, with a model limit", `{"id":2,"result":{
+			"rateLimits":{"limitId":"codex","primary":{"usedPercent":10,"windowDurationMins":10080}},
+			"rateLimitsByLimitId":{
 			"codex":{"limitId":"codex","primary":{"usedPercent":10,"windowDurationMins":10080,"resetsAt":1798285276},
-			"secondary":{"usedPercent":68.25,"windowDurationMins":300,"resetsAt":1798285300}},
-			"other":{"limitId":"other","primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":1798285400}}}}}`,
-			"5h", 31.75, 3175, 1798285300},
+			"secondary":{"usedPercent":68.25,"windowDurationMins":300}},
+			"gpt-example":{"limitId":"gpt-example","primary":{"usedPercent":90,"windowDurationMins":10080}},
+			"other":{"limitId":"other","primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":"invalid"}}}}}`,
+			[]string{"weekly", "5h", "weekly gpt-example", "5h other"}, []float64{90, 31.75, 10, 0}, 1798285276},
 		{"flat snapshot skips invalid window", `{"id":2,"result":{"rateLimits":{"limitId":"codex",
 			"primary":{"usedPercent":"100","windowDurationMins":300,"resetsAt":1798285400},
 			"secondary":{"usedPercent":29,"windowDurationMins":10080,"resetsAt":1798285276}}}}`,
-			"weekly", 71, 7100, 1798285276},
+			[]string{"weekly"}, []float64{71}, 1798285276},
 		{"exhausted", `{"id":2,"result":{"rateLimits":{"limitId":"codex",
 			"primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":1798285300}}}}`,
-			"5h", 0, 0, 1798285300},
+			[]string{"5h"}, []float64{0}, 1798285300},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp, pid := probeCodexQuota(t, tc.reply, "")
-			if !resp.OK || resp.Error != nil || resp.QuotaUnavailable != "" {
-				t.Fatalf("Probe() = %+v, want successful quota read", resp)
+			if !resp.OK || resp.Error != nil || resp.QuotaUnavailable != "" || len(resp.Windows) != len(tc.windows) {
+				t.Fatalf("Probe() = %+v, want %d measured windows", resp, len(tc.windows))
 			}
-			if resp.Window != tc.window || resp.ResetsAt == nil || *resp.ResetsAt != time.Unix(tc.reset, 0).UTC() ||
-				resp.RemainingPercent == nil || *resp.RemainingPercent != tc.remaining ||
-				resp.RemainingUnits == nil || *resp.RemainingUnits != tc.units ||
-				resp.CapacityUnits == nil || *resp.CapacityUnits != 10000 {
-				t.Fatalf("Probe() = %+v, want %s, reset %d, %g%%, %d/10000", resp, tc.window, tc.reset, tc.remaining, tc.units)
+			for i, w := range resp.Windows {
+				if w.Name != tc.windows[i] || w.RemainingPercent == nil || *w.RemainingPercent != tc.remaining[i] || w.Informational != (w.Name == "5h other") {
+					t.Errorf("window %d = %+v, want %s at %g%%", i, w, tc.windows[i], tc.remaining[i])
+				}
 			}
-			at := time.Unix(tc.reset-60, 0).UTC()
-			decision := broker.New(nil).ClassifyProbe(domain.PoolSnapshot{
-				Circuit: domain.CircuitOpen, RetryAt: resp.ResetsAt,
-			}, broker.ProbeInput{
-				OK: resp.OK, At: at, RemainingUnits: resp.RemainingUnits, CapacityUnits: resp.CapacityUnits,
-			})
-			if decision.CircuitClosed != (tc.units > 0) {
-				t.Fatalf("circuit closed = %t with %d units and a future hold", decision.CircuitClosed, tc.units)
+			if reset := resp.Windows[0].ResetsAt; reset == nil || !reset.Equal(time.Unix(tc.reset, 0)) {
+				t.Errorf("first window reset = %v, want %d", reset, tc.reset)
 			}
 			assertCodexQuotaProcessReaped(t, pid)
 		})
@@ -76,7 +68,7 @@ func TestCodexQuotaUnavailable(t *testing.T) {
 		name, reply, mode, reason string
 	}{
 		{"malformed", `{"id":2,`, "", plugin.QuotaUnexpectedShape},
-		{"missing codex limit", `{"id":2,"result":{"rateLimitsByLimitId":{"other":{"limitId":"other","primary":{"usedPercent":0,"windowDurationMins":300}}},"rateLimits":{"limitId":"other","primary":{"usedPercent":0,"windowDurationMins":300}}}}`, "", plugin.QuotaUnexpectedShape},
+		{"missing limit ID", `{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":0,"windowDurationMins":300}}}}`, "", plugin.QuotaUnexpectedShape},
 		{"missing usage", `{"id":2,"result":{"rateLimits":{"limitId":"codex","primary":{"windowDurationMins":300}}}}`, "", plugin.QuotaUnexpectedShape},
 		{"RPC failure", `{"id":2,"error":{"code":-32000,"message":"Rate limits unavailable"}}`, "", plugin.QuotaSourceUnavailable},
 		{"stalled server", "", "stall", plugin.QuotaSourceUnavailable},
@@ -85,7 +77,7 @@ func TestCodexQuotaUnavailable(t *testing.T) {
 			resp, pid := probeCodexQuota(t, tc.reply, tc.mode)
 			if !resp.OK || resp.Error != nil || resp.QuotaUnavailable != tc.reason ||
 				resp.RemainingPercent != nil || resp.RemainingUnits != nil || resp.CapacityUnits != nil ||
-				resp.ResetsAt != nil || resp.Window != "" {
+				resp.ResetsAt != nil || resp.Window != "" || len(resp.Windows) != 0 {
 				t.Fatalf("Probe() = %+v, want auth success with %q and no quota data", resp, tc.reason)
 			}
 			assertCodexQuotaProcessReaped(t, pid)
@@ -154,7 +146,7 @@ fi
 		// Long enough for the script to record its PID before the timeout kills it.
 		adapter.quotaTimeout = time.Second
 	}
-	resp, err := adapter.Probe(ctx, plugin.ProbeRequest{Env: map[string]string{
+	resp, err := adapter.Probe(ctx, plugin.ProbeRequest{Models: []string{"gpt-example"}, Env: map[string]string{
 		"TEST_REPLY": strings.ReplaceAll(strings.TrimSpace(reply), "\n", " "), "TEST_MODE": mode,
 		"TEST_PID": pidFile, "TEST_VIOLATION": violations,
 	}})

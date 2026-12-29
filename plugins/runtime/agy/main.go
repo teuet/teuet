@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -100,14 +99,6 @@ const (
 	agyUsageFamilyClaudeOrGPT agyUsageFamily = "Claude and GPT models"
 )
 
-// agyUsageReading is one governing-window reading parsed from one model family's rows of
-// agy's own "usage" report.
-type agyUsageReading struct {
-	remaining float64
-	window    string
-	resetsAt  *time.Time
-}
-
 // agyUsageFamilyForModel maps a pool's model to the family row agy's own "usage" report
 // carries its reading under: Gemini models read the "Gemini Models" rows, claude-*/gpt-*
 // models read the "Claude and GPT models" rows. Returns "" for a model naming neither.
@@ -123,61 +114,51 @@ func agyUsageFamilyForModel(model string) agyUsageFamily {
 	}
 }
 
-// agyUsageWindowLabel renders agy's own window column ("Weekly Limit Remaining", "Five Hour
-// Limit Remaining") as Fleet names it.
-func agyUsageWindowLabel(column string) string {
-	switch c := strings.ToLower(column); {
-	case strings.Contains(c, "weekly"):
-		return "weekly"
-	case strings.Contains(c, "five hour"):
-		return "5h"
-	default:
-		return strings.TrimSpace(column)
-	}
-}
-
-// parseAgyUsageText parses agy's own "usage" command's real output: one row per
-// family/window, tab-separated as family, window label, remaining percent (or "disabled",
-// meaning no limit for that window, which this skips rather than treat as 0 remaining), and
-// an optional resets_at. It returns family's governing (lowest-remaining) window among its
-// rows, or ok=false when family has no row with a parseable remaining percent.
-func parseAgyUsageText(text string, family agyUsageFamily) (agyUsageReading, bool) {
-	var best agyUsageReading
-	found := false
+// parseAgyUsageText reads the known family and window labels in agy's tab-separated
+// usage report. The selected family's windows limit the pool (see QuotaFamily).
+func parseAgyUsageText(text string, family agyUsageFamily) []domain.QuotaReading {
+	var readings []domain.QuotaReading
 	for line := range strings.SplitSeq(text, "\n") {
 		cols := strings.Split(line, "\t")
-		if len(cols) < 3 || agyUsageFamily(strings.TrimSpace(cols[0])) != family {
+		if len(cols) < 3 {
 			continue
 		}
-		value := strings.TrimSpace(cols[2])
-		if strings.EqualFold(value, "disabled") {
+		rowFamily := agyUsageFamily(strings.TrimSpace(cols[0]))
+		if rowFamily != agyUsageFamilyGemini && rowFamily != agyUsageFamilyClaudeOrGPT {
 			continue
 		}
-		remaining, err := strconv.ParseFloat(strings.TrimSuffix(value, "%"), 64)
-		if err != nil {
+		name := ""
+		switch strings.TrimSpace(cols[1]) {
+		case "Weekly Limit Remaining":
+			name = "weekly"
+		case "Five Hour Limit Remaining":
+			name = "5h"
+		default:
 			continue
 		}
-		var resetsAt *time.Time
+		value, ok := strings.CutSuffix(strings.TrimSpace(cols[2]), "%")
+		remaining, err := strconv.ParseFloat(value, 64)
+		if !ok || err != nil || !(remaining >= 0 && remaining <= 100) {
+			continue
+		}
+		var reset *time.Time
 		if len(cols) > 3 {
-			if t, err := time.Parse(time.RFC3339, strings.TrimSpace(cols[3])); err == nil {
-				resetsAt = &t
+			if at, err := time.Parse(time.RFC3339, strings.TrimSpace(cols[3])); err == nil {
+				reset = &at
 			}
 		}
-		if !found || remaining < best.remaining {
-			found = true
-			best = agyUsageReading{remaining: remaining, window: agyUsageWindowLabel(cols[1]), resetsAt: resetsAt}
+		informational := rowFamily != family
+		if informational {
+			name += " " + string(rowFamily)
 		}
+		readings = append(readings, domain.QuotaReading{
+			Name: name, RemainingPercent: &remaining, ResetsAt: reset, Informational: informational,
+		})
 	}
-	return best, found
+	return readings
 }
 
-// applyAgyUsage reads agy's own usage report, parses model's governing family's rows, and
-// sets that reading on resp, scaled to basis points on RemainingUnits/CapacityUnits so
-// existing unit-based routing already uses it. A failure to run the command, a model naming
-// neither family, or no parseable row for that family reports why in resp.QuotaUnavailable
-// rather than guess (K7); this never fails the probe itself, which by this point has only
-// confirmed the binary is installed and up to date, not that the stored credential is valid
-// (agy has no confirmed read-only status command to check that separately).
+// applyAgyUsage reads agy's own read-only report after the binary passes its flag check.
 func (a *agyAdapter) applyAgyUsage(ctx context.Context, env map[string]string, model string, resp *plugin.ProbeResponse) {
 	bin := a.cli.ResolveBinary(env)
 	res, err := plugin.RunDetachedCommand(ctx, "", plugin.MergeEnv(nil, env), nil, 64<<10, bin, "usage")
@@ -186,25 +167,14 @@ func (a *agyAdapter) applyAgyUsage(ctx context.Context, env map[string]string, m
 		return
 	}
 	family := agyUsageFamilyForModel(model)
-	if family == "" {
-		resp.QuotaUnavailable = plugin.QuotaUnexpectedShape
-		return
+	resp.Windows = parseAgyUsageText(res.Stdout, family)
+	for _, window := range resp.Windows {
+		if !window.Informational {
+			resp.QuotaFamily = domain.ModelFamily(model)
+			return
+		}
 	}
-	reading, ok := parseAgyUsageText(res.Stdout, family)
-	if !ok {
-		resp.QuotaUnavailable = plugin.QuotaUnexpectedShape
-		return
-	}
-
-	remaining := reading.remaining
-	resp.RemainingPercent = &remaining
-	resp.Window = reading.window
-	resp.ResetsAt = reading.resetsAt
-	resp.QuotaFamily = domain.ModelFamily(model)
-	units := int(math.Round(remaining * 100))
-	capacity := 10000
-	resp.RemainingUnits = &units
-	resp.CapacityUnits = &capacity
+	resp.QuotaUnavailable = plugin.QuotaUnexpectedShape
 }
 
 func (a *agyAdapter) Start(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {

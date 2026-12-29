@@ -106,6 +106,7 @@ func (f scopedFixture) evidence(t *testing.T, res plugin.VerifyResult) string {
 }
 
 func TestScopedRegressionIsReported(t *testing.T) {
+	t.Parallel()
 	f := newScopedFixture(t,
 		map[string]string{"a/a.go": "package a\n", "a/a_test.go": pkgFile(passingTest, "a")},
 		map[string]string{"a/a_test.go": pkgFile(failingTest, "a"), "n/n.go": "package n\n", "n/n_test.go": pkgFile(failingTest, "n")})
@@ -125,6 +126,7 @@ func TestScopedRegressionIsReported(t *testing.T) {
 }
 
 func TestScopedCheckComparesFailuresOnRedBase(t *testing.T) {
+	t.Parallel()
 	const pkg = "example.invalid/scoped/a"
 	const named = "package a\nimport \"testing\"\nfunc TestAlice(t *testing.T) { t.Fatal(\"broken\") }\n"
 	const extra = "func TestBob(t *testing.T) { t.Fatal(\"new failure\") }\n"
@@ -164,6 +166,7 @@ func TestScopedCheckComparesFailuresOnRedBase(t *testing.T) {
 }
 
 func TestScopedRetryVerdict(t *testing.T) {
+	t.Parallel()
 	t.Run("pass on the second run", func(t *testing.T) {
 		flaky := "package a\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestIt(t *testing.T) {\n" +
 			"\tif _, err := os.Stat(\"seen.marker\"); err != nil {\n\t\t_ = os.WriteFile(\"seen.marker\", nil, 0o600)\n\t\tt.Fatal(\"first run\")\n\t}\n}\n"
@@ -196,6 +199,7 @@ func TestScopedRetryVerdict(t *testing.T) {
 
 // A removed package is not tested itself; what used it is, and a forgotten import fails.
 func TestScopedCheckOfRemovedPackage(t *testing.T) {
+	t.Parallel()
 	const module = "example.invalid/scoped/"
 	importing := func(name, dep string) string {
 		return "package " + name + "\n\nimport _ \"" + module + dep + "\"\n"
@@ -247,6 +251,7 @@ func TestScopedCheckOfRemovedPackage(t *testing.T) {
 }
 
 func TestScopedCheckJudgesPackagesSeparately(t *testing.T) {
+	t.Parallel()
 	f := newScopedFixture(t,
 		map[string]string{
 			"x/x.go": pkgFile(brokenBuild, "x"), "x/x_test.go": pkgFile(passingTest, "x"),
@@ -270,6 +275,7 @@ func TestScopedCheckJudgesPackagesSeparately(t *testing.T) {
 // An undeclared scoped check is judged by running, never by reusing a result recorded for the
 // same tree and command: only an untracked file differs between the two verifies.
 func TestUndeclaredScopedCheckNeverReusesRecordedResult(t *testing.T) {
+	t.Parallel()
 	guarded := "package a\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestIt(t *testing.T) {\n" +
 		"\tif _, err := os.Stat(\"fail.marker\"); err == nil {\n\t\tt.Fatal(\"marked\")\n\t}\n}\n"
 	f := newScopedFixture(t,
@@ -327,6 +333,7 @@ func scopedEvidenceForReceipt(t *testing.T, casRoot string, receipt kernel.RunRe
 }
 
 func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	writeFiles(t, repo, map[string]string{
 		goModule:                    "module example.invalid/alice\n\ngo 1.21\n",
@@ -395,6 +402,7 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 		NodeID:    "node-1",
 		RepoRoots: map[domain.ID]string{"repo-1": repo},
 		CASRoot:   casRoot,
+		Machine:   scopedTestMachine,
 	}, &fakeKernelClient{}, nil, NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(casRoot), fixedClock{baseTime}).(*agent)
 
 	defaultChecks := []domain.Check{{ID: "ok", Kind: domain.CheckProbe, Spec: "true", Required: true}}
@@ -549,6 +557,7 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 // TestScopedCheckLooksAtEachRepository delivers over three repositories: one package that fails on
 // its base, a new failure in another repository, which is not reported, and a repository without a base.
 func TestScopedCheckLooksAtEachRepository(t *testing.T) {
+	t.Parallel()
 	casRoot := t.TempDir()
 	payload := verifyBriefPayload{
 		Deliveries: map[domain.ID]domain.Hash{}, BaseRefs: map[domain.ID]string{"repo-3": "refs/heads/absent"},

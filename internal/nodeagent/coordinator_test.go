@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -215,11 +214,7 @@ func (c *testClock) Now() time.Time { return c.at }
 // or non-reopened items.
 func TestCoordinatorCloseAsRightEndToEnd(t *testing.T) {
 	ctx := t.Context()
-	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openTestLedger(t)
 
 	ids := &seqIDs{}
 	clk := &testClock{at: time.Date(2030, 6, 1, 10, 0, 0, 0, time.UTC)}

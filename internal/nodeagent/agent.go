@@ -328,11 +328,11 @@ func New(
 		a.hostL3.probe = a.hostL3.contextProbe()
 		a.hostL3.waitNews = l3.wait
 		a.hostL3.statusLines = l3.statusLines
-		a.hostL3.sessionStatus = func(ctx context.Context) string { return claudeSessionStatus(ctx, cfg.HostL3.Member) }
-		a.hostL3.loadCacheRatio = func(ctx context.Context) (*float64, *float64) {
-			// The ratio comes from the vendor whose session claudeContextProbe reads,
-			// whatever host_l3.runtime is named (SPEC §7.8).
-			return runtimeCacheWriteReadRatio(ctx, host, "claude")
+		a.hostL3.sessionStatus = func(ctx context.Context) string {
+			return readHostedSession(paneProcesses(ctx, cfg.HostL3.Member)).status
+		}
+		a.hostL3.loadCacheRatio = func(ctx context.Context, vendor string) (*float64, *float64) {
+			return runtimeCacheWriteReadRatio(ctx, host, vendor)
 		}
 		a.hostL3.proof = rand.Text() + rand.Text()
 	}
@@ -892,6 +892,7 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 	} else if rt != nil {
 		for {
 			probe := spec.probeRequest()
+			probe.Models = spec.Models
 			resp, probeErr = rt.Probe(probeCtx, probe)
 			if probeErr == nil && !resp.OK && resp.Error != nil && resp.Error.Class == plugin.ErrorAuth {
 				// SPEC §8.1: before the kernel ever sees this auth failure, try the adapter's
@@ -935,12 +936,13 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 		req.RemainingPercent = resp.RemainingPercent
 		req.QuotaUnavailable = resp.QuotaUnavailable
 		req.QuotaWindow = domain.QuotaWindow{Window: resp.Window, ResetsAt: resp.ResetsAt, QuotaFamily: resp.QuotaFamily}
-		if spec.Reserve != nil {
-			applyQuotaReserve(&req, *spec.Reserve)
-		}
 		if resp.Error != nil {
 			req.ErrorClass = string(resp.Error.Class)
 			req.RetryAt = resp.Error.RetryAt
+		}
+		applyQuotaWindows(&req, resp.Windows)
+		if spec.Reserve != nil {
+			applyQuotaReserve(&req, *spec.Reserve)
 		}
 	}
 	if reportCtx != probeCtx {
@@ -1172,6 +1174,34 @@ func (a *agent) runProbeLoops(ctx context.Context) {
 		case <-a.probeSync:
 			reconcile()
 		}
+	}
+}
+
+func applyQuotaWindows(req *kernel.ReportProbeRequest, windows []domain.QuotaReading) {
+	best := -1
+	for _, window := range windows {
+		window.Name = strings.TrimSpace(window.Name)
+		percent := window.RemainingPercent
+		if window.Name == "" || percent == nil || !(*percent >= 0 && *percent <= 100) {
+			continue
+		}
+		window.Governing = false
+		req.Windows = append(req.Windows, window)
+		if !window.Informational && (best < 0 || *percent < *req.Windows[best].RemainingPercent) {
+			best = len(req.Windows) - 1
+		}
+	}
+	if best < 0 {
+		return
+	}
+	window := &req.Windows[best]
+	window.Governing = true
+	req.Window, req.ResetsAt, req.RemainingPercent = window.Name, window.ResetsAt, window.RemainingPercent
+	req.QuotaUnavailable = ""
+	// Keep the same capacity scale as the single-window percent probes.
+	req.RemainingUnits, req.CapacityUnits = new(int(math.Round(*req.RemainingPercent*100))), new(10000)
+	if broker.IsQuotaClass(req.ErrorClass) {
+		req.RetryAt = window.ResetsAt
 	}
 }
 

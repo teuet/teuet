@@ -135,7 +135,7 @@ func TestRotationWaitsForTheBrief(t *testing.T) {
 	h := newTestHostL3Supervisor(t, func(context.Context) (*float64, bool, string) { return &pct, true, "" })
 	h.journal = func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{Version: 1, Ready: true}, nil }
 	h.cacheRatio = new(12.5)
-	h.payback = claudePayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
+	h.payback = sessionPayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
 	h.launchOverride = func(context.Context, string) error { t.Fatal("rotated without a brief"); return nil }
 	h.brief = func(context.Context) (string, error) { return "", errors.New("exit status 64") }
 	if _, _, rotated, err := h.tick(t.Context()); err == nil || rotated {

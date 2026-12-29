@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -221,20 +222,7 @@ func TestAgyProbeReportsUsage(t *testing.T) {
 	if !resp.OK || resp.QuotaUnavailable != "" {
 		t.Fatalf("Probe() = %+v, want OK with no QuotaUnavailable", resp)
 	}
-	// Claude and GPT models: weekly 92%% remaining, five hour 84%% remaining; five hour governs.
-	if resp.RemainingPercent == nil || *resp.RemainingPercent != 84 {
-		t.Fatalf("RemainingPercent = %v, want 84", resp.RemainingPercent)
-	}
-	if resp.Window != "5h" {
-		t.Fatalf("Window = %q, want %q", resp.Window, "5h")
-	}
-	wantResetsAt := time.Date(2026, 12, 18, 11, 43, 24, 0, time.UTC)
-	if resp.ResetsAt == nil || !resp.ResetsAt.Equal(wantResetsAt) {
-		t.Fatalf("ResetsAt = %v, want %v", resp.ResetsAt, wantResetsAt)
-	}
-	if resp.RemainingUnits == nil || *resp.RemainingUnits != 8400 || resp.CapacityUnits == nil || *resp.CapacityUnits != 10000 {
-		t.Fatalf("RemainingUnits/CapacityUnits = %v/%v, want 8400/10000", resp.RemainingUnits, resp.CapacityUnits)
-	}
+	checkAgyWindows(t, resp.Windows)
 }
 
 // capturedAgyUsageText is the verbatim stdout of `agy usage` on real agy-cli, which is
@@ -244,48 +232,23 @@ func TestAgyProbeReportsUsage(t *testing.T) {
 //go:embed testdata/usage.txt
 var capturedAgyUsageText string
 
-// TestAgyUsageTextParsedPerModelFamily pins dossier id-23EOEEXZ43R4372C6G3IG6HVAZ
-// requirement 1: a pool's reading comes from the model family it routes to — Gemini
-// models read the "Gemini Models" rows, claude-*/gpt-* models read the "Claude and GPT
-// models" rows — and the governing reading is the lowest-remaining of that family's
-// windows; a window reporting "disabled" carries no limit and is skipped, not treated as
-// 0%% remaining.
+func checkAgyWindows(t *testing.T, windows []domain.QuotaReading) {
+	t.Helper()
+	want := []domain.QuotaReading{
+		{Name: "weekly Gemini Models", RemainingPercent: new(0.0), ResetsAt: new(time.Date(2026, 12, 20, 0, 30, 20, 0, time.UTC)), Informational: true},
+		{Name: "weekly", RemainingPercent: new(92.0), ResetsAt: new(time.Date(2026, 12, 25, 6, 43, 24, 0, time.UTC))},
+		{Name: "5h", RemainingPercent: new(84.0), ResetsAt: new(time.Date(2026, 12, 18, 11, 43, 24, 0, time.UTC))},
+	}
+	if !reflect.DeepEqual(windows, want) {
+		t.Fatalf("windows = %+v, want %+v", windows, want)
+	}
+}
+
 func TestAgyUsageTextParsedPerModelFamily(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		family        agyUsageFamily
-		wantRemaining float64
-		wantWindow    string
-		wantResetsAt  time.Time
-	}{
-		{
-			// Five hour is disabled, so weekly (0%% remaining) governs even though it is
-			// the only usable window, not "no reading at all".
-			name:   "gemini family skips its disabled window and uses the one usable window",
-			family: agyUsageFamilyGemini, wantRemaining: 0, wantWindow: "weekly",
-			wantResetsAt: time.Date(2026, 12, 20, 0, 30, 20, 0, time.UTC),
-		},
-		{
-			name:   "claude and gpt family picks the lower-remaining of its two usable windows",
-			family: agyUsageFamilyClaudeOrGPT, wantRemaining: 84, wantWindow: "5h",
-			wantResetsAt: time.Date(2026, 12, 18, 11, 43, 24, 0, time.UTC),
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			reading, ok := parseAgyUsageText(capturedAgyUsageText, tc.family)
-			if !ok {
-				t.Fatalf("parseAgyUsageText(%q) = not found, want a reading", tc.family)
-			}
-			if reading.remaining != tc.wantRemaining {
-				t.Fatalf("remaining = %v, want %v", reading.remaining, tc.wantRemaining)
-			}
-			if reading.window != tc.wantWindow {
-				t.Fatalf("window = %q, want %q", reading.window, tc.wantWindow)
-			}
-			if reading.resetsAt == nil || !reading.resetsAt.Equal(tc.wantResetsAt) {
-				t.Fatalf("resetsAt = %v, want %v", reading.resetsAt, tc.wantResetsAt)
-			}
-		})
+	checkAgyWindows(t, parseAgyUsageText(capturedAgyUsageText, agyUsageFamilyClaudeOrGPT))
+	gemini := parseAgyUsageText(capturedAgyUsageText, agyUsageFamilyGemini)
+	if len(gemini) != 3 || gemini[0].Name != "weekly" || gemini[0].Informational || !gemini[1].Informational || !gemini[2].Informational {
+		t.Fatalf("Gemini windows = %+v, want only Gemini weekly to limit this pool", gemini)
 	}
 
 	for _, model := range []string{"gemini-3-pro", "gemini-3-pro-high", "GEMINI-3-PRO"} {
@@ -635,28 +598,28 @@ func TestAgyNamedModelUnchangedOnStartAndResume(t *testing.T) {
 	}
 }
 
-// TestAgyQuotaFamilyFollowsDeclaredModels: a pool's probe reads the family of the declared model
-// it routes to. A claude-opus-5-5 pool reads the "Claude and GPT models" rows (84%, five hour),
-// never the Gemini family's 0% row; a gemini pool reads the Gemini row.
 func TestAgyQuotaFamilyFollowsDeclaredModels(t *testing.T) {
 	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: fakeCLI(t)}}
 	for _, tc := range []struct {
-		model      string
-		want       float64
-		wantFamily string
+		model       string
+		wantFamily  string
+		wantWindows []string
 	}{
-		{"claude-opus-5-5", 84, "claude/gpt"},
-		{"gemini-3-pro", 0, "gemini"},
+		{"claude-opus-5-5", "claude/gpt", []string{"weekly", "5h"}},
+		{"gemini-3-pro", "gemini", []string{"weekly"}},
 	} {
-		resp, err := adapter.Probe(context.Background(), plugin.ProbeRequest{Model: tc.model})
-		if err != nil {
-			t.Fatalf("Probe(%q) error: %v", tc.model, err)
+		resp, err := adapter.Probe(t.Context(), plugin.ProbeRequest{Model: tc.model})
+		if err != nil || !resp.OK || resp.QuotaUnavailable != "" {
+			t.Fatalf("Probe(%q) = %+v, %v", tc.model, resp, err)
 		}
-		if resp.RemainingPercent == nil || *resp.RemainingPercent != tc.want {
-			t.Fatalf("Probe(%q) RemainingPercent = %v, want %v", tc.model, resp.RemainingPercent, tc.want)
+		var limiting []string
+		for _, w := range resp.Windows {
+			if !w.Informational {
+				limiting = append(limiting, w.Name)
+			}
 		}
-		if resp.QuotaFamily != tc.wantFamily {
-			t.Fatalf("Probe(%q) QuotaFamily = %q, want %q", tc.model, resp.QuotaFamily, tc.wantFamily)
+		if resp.QuotaFamily != tc.wantFamily || !slices.Equal(limiting, tc.wantWindows) {
+			t.Errorf("Probe(%q) limits = %q %v, want %q %v", tc.model, resp.QuotaFamily, limiting, tc.wantFamily, tc.wantWindows)
 		}
 	}
 }

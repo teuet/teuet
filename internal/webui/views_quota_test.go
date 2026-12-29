@@ -37,6 +37,10 @@ func TestFleetPoolShowsQuotaOrReason(t *testing.T) {
 				"id": success.ID, "node_id": success.NodeID, "runtime": success.Runtime,
 				"probe_ok": success.ProbeOK, "remaining_fraction": success.RemainingFraction,
 				"window": "90m", "resets_at": view.AsOf.Add(90 * time.Minute),
+				"windows": []map[string]any{
+					{"name": "90m", "remaining_percent": 40, "resets_at": view.AsOf.Add(90 * time.Minute), "governing": true},
+					{"name": "weekly gpt-5.3-codex-extra-long-model-name", "remaining_percent": 60, "resets_at": view.AsOf.Add(7 * 24 * time.Hour)},
+				},
 			}
 			if failed.Load() {
 				codex = failure
@@ -56,10 +60,11 @@ func TestFleetPoolShowsQuotaOrReason(t *testing.T) {
 		})
 	})
 	browser := cdp.Start(t, t.Context(), chrome)
+	setViewport(t, browser, 390, 844, true)
 	browser.Navigate(t, srv.URL+"/#/fleet")
 	browser.WaitSelector(t, ".fleet-pool")
 	for selector, checks := range map[string][]string{
-		"pool-codex":  {"100.0%", "90m window", "resets"},
+		"pool-codex":  {"100.0%", "90m", "40%", "governing", "weekly gpt-5.3-codex-extra-long-model-name", "60%", "resets"},
 		"pool-claude": {"quota source could not be read"},
 		"pool-agy":    {"quota source returned unrecognized data"},
 		"pool-grok":   {"this runtime has no read-only quota source"},
@@ -70,6 +75,9 @@ func TestFleetPoolShowsQuotaOrReason(t *testing.T) {
 				t.Errorf("%s row %q lacks %q", selector, row, want)
 			}
 		}
+	}
+	if got := browser.EvalInt(t, `document.documentElement.scrollWidth`); got > 390 {
+		t.Errorf("Fleet scroll width = %d at a 390px viewport", got)
 	}
 	failed.Store(true)
 	browser.Eval(t, fmt.Sprintf(`(async () => {

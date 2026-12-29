@@ -92,9 +92,7 @@ type TokenGroup struct {
 	Name string `json:"name"`
 	Runs int    `json:"runs"`
 	TokenTally
-	Share          *float64 `json:"share,omitempty"`
-	WorkingSeconds *float64 `json:"working_seconds,omitempty"`
-	WaitingSeconds *float64 `json:"waiting_seconds,omitempty"`
+	Share *float64 `json:"share,omitempty"`
 }
 
 type ExpensiveRun struct {

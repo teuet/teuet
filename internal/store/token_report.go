@@ -71,13 +71,11 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
 	if !w.To.IsZero() {
 		to = auditBound(w.To)
 	}
-	confirmed := tokenFacts + `, cohort AS (
-  SELECT f.dossier_id, COALESCE(NULLIF(LOWER(TRIM(d.task_type)), ''), '` + domain.NoTaskType + `') AS task_type, f.stage, SUM(f.tokens) AS tokens
-  FROM facts f JOIN dossiers d ON d.id=f.dossier_id
-  WHERE d.confirmed_at >= ? AND d.confirmed_at < ? AND f.ended_at < ?
-  GROUP BY f.dossier_id, COALESCE(NULLIF(LOWER(TRIM(d.task_type)), ''), '` + domain.NoTaskType + `'), f.stage
- ), totals AS (
-  SELECT task_type, SUM(tokens) AS tokens FROM cohort GROUP BY dossier_id, task_type HAVING COUNT(tokens)>0
+	confirmed := `WITH totals AS (
+  SELECT COALESCE(NULLIF(LOWER(TRIM(d.task_type)), ''), '` + domain.NoTaskType + `') AS task_type, SUM(r.tokens) AS tokens
+  FROM runs r JOIN dossiers d ON d.id=r.dossier_id
+  WHERE d.confirmed_at >= ? AND d.confirmed_at < ? AND r.ended_at < ? AND r.tokens IS NOT NULL
+  GROUP BY d.id,d.task_type
  ), ranked AS (
   SELECT tokens, ROW_NUMBER() OVER (ORDER BY tokens DESC) AS rank, COUNT(*) OVER () AS n FROM totals
  ), ranked_by_type AS (
@@ -103,7 +101,7 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
  UNION ALL
  SELECT task_type, COUNT(*), AVG(tokens),
   AVG(CASE WHEN rank IN ((n+1)/2,(n+2)/2) THEN tokens END),
-  NULL FROM ranked_by_type GROUP BY task_type`, to, from, to, to)
+  NULL FROM ranked_by_type GROUP BY task_type`, from, to, to)
 	if err != nil {
 		return view, err
 	}
@@ -135,24 +133,23 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
 		return cmp.Compare(a.TaskType, b.TaskType)
 	})
 	window := tokenFacts + `, usage AS (
-  SELECT stage,waste,cause,id,tokens,input_tokens,cache_read_tokens,output_tokens,CAST(NULL AS TEXT) AS unavailable,working_seconds,waiting_seconds
+  SELECT stage,waste,cause,id,tokens,input_tokens,cache_read_tokens,output_tokens,CAST(NULL AS TEXT) AS unavailable
   FROM facts WHERE COALESCE(ended_at,queued_at) >= ? AND COALESCE(ended_at,queued_at) < ?
   UNION ALL SELECT 'supervisor', NULL, CASE WHEN json_extract(detail_json, '$.token_increase.item') IS NULL THEN 'not_assigned' END,
    entity_id || ':' || json_extract(detail_json, '$.token_increase.session'),
    CAST(json_extract(detail_json, '$.token_increase.tokens') AS BIGINT), CAST(json_extract(detail_json, '$.token_increase.input') AS BIGINT),
    CAST(json_extract(detail_json, '$.token_increase.cache_read') AS BIGINT), CAST(json_extract(detail_json, '$.token_increase.output') AS BIGINT),
-   json_extract(detail_json, '$.hosted_token_usage.unavailable'), NULL, NULL
+   json_extract(detail_json, '$.hosted_token_usage.unavailable')
   FROM events WHERE kind='hosted_l3.token_usage' AND at >= ? AND at < ?)`
 	groups, err := readList(ctx, r.tx, scanTokenGroup, window+`
  SELECT stage, COUNT(DISTINCT id), SUM(tokens),
   CASE WHEN COUNT(input_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(input_tokens) FILTER (WHERE tokens IS NOT NULL) END,
   CASE WHEN COUNT(cache_read_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(cache_read_tokens) FILTER (WHERE tokens IS NOT NULL) END,
   CASE WHEN COUNT(output_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(output_tokens) FILTER (WHERE tokens IS NOT NULL) END,
-  CASE WHEN COUNT(tokens)=0 THEN COALESCE(MIN(unavailable),'') ELSE '' END,
-  SUM(working_seconds), SUM(waiting_seconds)
+  CASE WHEN COUNT(tokens)=0 THEN COALESCE(MIN(unavailable),'') ELSE '' END
  FROM usage GROUP BY stage
- UNION ALL SELECT waste,COUNT(*),SUM(tokens),NULL,NULL,NULL,'',NULL,NULL FROM usage WHERE waste IS NOT NULL GROUP BY waste
- UNION ALL SELECT 'cause:' || cause,COUNT(*),SUM(tokens),NULL,NULL,NULL,'',NULL,NULL FROM usage
+ UNION ALL SELECT waste,COUNT(*),SUM(tokens),NULL,NULL,NULL,'' FROM usage WHERE waste IS NOT NULL GROUP BY waste
+ UNION ALL SELECT 'cause:' || cause,COUNT(*),SUM(tokens),NULL,NULL,NULL,'' FROM usage
   WHERE cause IN ('rejected','conflict','failed_check','goal_changed','interrupted','not_assigned') GROUP BY cause`, to, from, to, from, to)
 	if err != nil {
 		return view, err
@@ -214,7 +211,7 @@ func tokenGroup(groups map[string]domain.TokenGroup, name string) domain.TokenGr
 
 func scanTokenGroup(s scanner) (domain.TokenGroup, error) {
 	var g domain.TokenGroup
-	err := s.Scan(&g.Name, &g.Runs, &g.Tokens, &g.Input, &g.CacheRead, &g.Output, &g.Unavailable, &g.WorkingSeconds, &g.WaitingSeconds)
+	err := s.Scan(&g.Name, &g.Runs, &g.Tokens, &g.Input, &g.CacheRead, &g.Output, &g.Unavailable)
 	return g, err
 }
 

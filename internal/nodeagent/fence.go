@@ -60,7 +60,7 @@ func (f *clientFence) check(ctx context.Context, req merge.FenceCheckRequest, an
 	if !res.Allowed && res.Reason != "already_committed" && res.Reason != "outcome_unknown" {
 		state = domain.SideEffectFenceRejected
 	}
-	result := merge.FenceCheckResult{Allowed: res.Allowed, State: state, Reason: res.Reason}
+	result := merge.FenceCheckResult{OpID: res.SideEffect.OpID, Allowed: res.Allowed, State: state, Reason: res.Reason}
 	if domain.ValidOID(res.SideEffect.ResultRef) {
 		result.PendingOID = res.SideEffect.ResultRef
 	}

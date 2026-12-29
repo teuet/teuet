@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/nodeagent"
@@ -106,21 +107,20 @@ func TestClaudeRevisedMessageUsageBeforeFirstWrite(t *testing.T) {
 //go:embed testdata/oauth_usage.json
 var oauthUsageCapture []byte
 
-// TestClaudeOAuthUsageRealCapture feeds applyClaudeOAuthUsage the sanitized response the real
-// OAuth usage endpoint returned (12-18): five_hour is null on this plan and seven_day carries
-// the governing window, which must become the pool's reading.
 func TestClaudeOAuthUsageRealCapture(t *testing.T) {
 	var usage claudeOAuthUsageResponse
 	if err := json.Unmarshal(oauthUsageCapture, &usage); err != nil {
 		t.Fatalf("real capture no longer parses: %v", err)
 	}
 	var resp plugin.ProbeResponse
-	applyClaudeOAuthUsage(&resp, usage)
-	if resp.QuotaUnavailable != "" || resp.RemainingPercent == nil || *resp.RemainingPercent != 27 {
-		t.Fatalf("reading = %+v, want 27%% remaining from the seven_day window", resp)
+	applyClaudeOAuthUsage(&resp, usage, nil)
+	if resp.QuotaUnavailable != "" || len(resp.Windows) != 1 {
+		t.Fatalf("Probe = %+v, want one measured window", resp)
 	}
-	if resp.Window != "7d" {
-		t.Fatalf("Window = %q, want 7d", resp.Window)
+	w := resp.Windows[0]
+	if w.Name != "7d" || w.RemainingPercent == nil || *w.RemainingPercent != 27 ||
+		w.ResetsAt == nil || !w.ResetsAt.Equal(time.Date(2026, 12, 23, 23, 0, 0, 0, time.UTC)) {
+		t.Fatalf("window = %+v, want 27%% remaining from seven_day, with its reset", w)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 )
 
 func TestRoundSharesObjectsAndSurvivesSourceGC(t *testing.T) {
+	t.Parallel()
 	repo := testRepository(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows uses private object files")
@@ -75,6 +76,7 @@ func TestRoundCopiesAcrossFilesystems(t *testing.T) {
 }
 
 func TestCustomRuntimeCopiesWorkspaceObjects(t *testing.T) {
+	t.Parallel()
 	repo := testRepository(t)
 	wm := NewGitWorktreeManager(t.TempDir()).(*gitWorktreeManager)
 	ctx := workspaceContext(t.Context(), RuntimeSpec{Command: "container-wrapper"})
@@ -130,6 +132,7 @@ func assertWorkspaceFileIdentity(t *testing.T, source, workspace string, wantSam
 }
 
 func TestRoundDissociatesSourceAlternates(t *testing.T) {
+	t.Parallel()
 	donor := testRepository(t)
 	repo := filepath.Join(t.TempDir(), "borrowed")
 	testGit(t, donor, "clone", "--shared", donor, repo)
@@ -188,6 +191,7 @@ exec "$TEUET_TEST_GIT" "$@"
 // are scratch refs the fleet owns and a delivery is identified by its commit digest, so
 // publishWorker must force the update through rather than fail (SPEC §9.6).
 func TestPublishWorkerAfterRebaseOverwritesFleetBranch(t *testing.T) {
+	t.Parallel()
 	repo := testRepository(t)
 	wm := NewGitWorktreeManager(t.TempDir())
 
@@ -225,6 +229,7 @@ func TestPublishWorkerAfterRebaseOverwritesFleetBranch(t *testing.T) {
 // scoped to worker-writable fleet/* branches: it must still refuse to publish over any other
 // ref, protected or not (SPEC §9.6).
 func TestPublishWorkerRejectsNonFleetBranch(t *testing.T) {
+	t.Parallel()
 	repo := testRepository(t)
 	wm := NewGitWorktreeManager(t.TempDir())
 

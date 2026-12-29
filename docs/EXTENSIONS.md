@@ -62,6 +62,10 @@ ends it at once and touches no other token.
   Correlate replies by request ID. Probe without a model turn. Stream events through
   `done`, handle cancellation during a run and require a session ID for resume.
   Advertise optional operations only if implemented. Qualify in a disposable checkout.
+- A quota probe can return a `windows` list with `name`, `remaining_percent`,
+  optional `resets_at`, and optional `informational` for windows that cannot
+  limit the pool. The node supplies `probe.models` when the pool declares models
+  and takes the lowest applicable percentage. See [SPEC §12.2](SPEC.md#122-process-model-and-contract-outline).
 - **Notifier.** Read one JSON line on stdin.
   The tier is also in `TEUET_NOTIFY_TIER`. Deduplicate retries by optional `delivery_id`.
   Resolve an optional `link` against a trusted origin. Map the optional `recipient`
@@ -96,7 +100,7 @@ ends it at once and touches no other token.
 
 - **HTTP.** Use a bearer token or session under `/api/v1`. For example,
   `GET /api/v1/views/attention` returns the caller's attention view. Require
-  `contract_version: 7` on versioned views. Send only declared fields; a refused
+  `contract_version: 8` on versioned views. Send only declared fields; a refused
   body is answered with the field and what was expected, never its value. Durations
   are whole nanoseconds. Check status and `error`/`code` on failure. Some node
   and deadman POSTs wrap success in `result`.
@@ -234,7 +238,11 @@ causes no rework.
 Rules, checked by `teuet publisher check` as far as it can (see below):
 
 - The same `op_id` with the same content takes effect once.
-- The same `op_id` with other content updates the same external change.
+- The same `op_id` with other content updates the open change and returns the
+  same `external_ref`, including when the item's goal revision changes or the
+  publishing node changes. Find the open change from `op_id` and `target` even
+  if its source branch was deleted. Restore the source branch for that change
+  as needed. If the change has closed or landed, report its state.
 - `unknown` is only for a change whose fate cannot be determined, including an
   `op_id` that was never published. It is not a rejection.
 - The publisher has fetched `observed_commit` into `repository` before it
@@ -313,7 +321,8 @@ When commits and files need differently shaped targets, check one form per run w
 `--form commit` or `--form files`; the rules of the other form are then `not checked`.
 
 With `--publish` it creates a change at the target for each listed form, sends
-the same content again, then other content, queries the change and withdraws it.
+the same content again, then other content, and checks that each publish returns
+the original reference. It queries the change and withdraws it.
 Use a target where that is welcome. Files are one small text file. Commits add
 that file on top of `HEAD` in a temporary clone of `--repository`, so give a
 checkout of the project the target belongs to. The clone has no remote: a
@@ -382,7 +391,7 @@ Alice uses a human bearer credential to read her attention view at
 {
   "authority": "human bearer credential",
   "route": "GET /api/v1/views/attention",
-  "reply": {"contract_version":7,"as_of":"2026-01-01T00:00:00Z","owner":[],"l3":[]},
+  "reply": {"contract_version":8,"as_of":"2026-01-01T00:00:00Z","owner":[],"l3":[]},
   "failure": {"status":401,"code":"unauthorized"}
 }
 ```

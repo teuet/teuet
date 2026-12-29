@@ -2,7 +2,10 @@ package webui_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -69,38 +72,30 @@ func TestFleetRunningWorkersByHandleCompactOnPhone(t *testing.T) {
 	}
 }
 
-// hostedL3Fixture: one online node with an opaque, system-generated id and an owner, and one
-// team member whose L3 is teuet-hosted on that same node.
-func hostedL3Fixture() (domain.NowView, domain.TeamView) {
+func TestFleetMachineParts(t *testing.T) {
+	t.Parallel()
+	chrome := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	at := view.AsOf
-	nodeID := domain.ID("id-4gae4mnx12")
 	nodes := *view.Nodes.Value
-	nodes = append(nodes, domain.NodeStatus{
-		ID: nodeID, Owner: "dana", Runtimes: []string{"claude-code"},
-		LastHeartbeat: domain.Measured(at.Add(-5*time.Second), at), Healthy: true,
-	})
-	view.Nodes = domain.Measured(nodes, at)
-
-	team := domain.TeamView{
-		ContractVersion: domain.ReadContractVersion, AsOf: at,
-		Members: []domain.TeamMemberStatus{{
-			Member:     domain.TeamMember{ID: "dana"},
-			L3LastSeen: domain.Measured(at.Add(-30*time.Second), at),
-			HostedL3:   &domain.HostedL3Status{NodeID: nodeID, StartedAt: at.Add(-3 * time.Hour)},
-		}},
+	nodes[0].Runtimes = []string{"claude", "codex", "grok"}
+	(*view.Pools.Value)[0].Runtime = "claude"
+	(*view.ActiveRuns.Value)[0].Runtime = "claude"
+	nodes[0].RuntimeRoles = map[domain.RunRole][]string{
+		domain.RunWorker: {"codex", "claude"}, domain.RunReviewer: {"codex", "claude"}, domain.RunCoordinator: {"claude"},
 	}
-	return view, team
-}
-
-// TestFleetUsesNodeNamesNotIDs pins the Fleet screenshot review (dossier goal 1): every node the
-// page names -- including a teuet-hosted L3's host, which patchL3 learns about from the Team feed
-// rather than Fleet's own node blocks -- is named the way nodeLabel names every other node on the
-// page ("<owner> node" for a system-generated id), never the raw opaque id.
-func TestFleetUsesNodeNamesNotIDs(t *testing.T) {
-	t.Parallel()
-	chromeBin := cdp.RequireChromium(t)
-	view, team := hostedL3Fixture()
+	nodes[1].RuntimeRoles = map[domain.RunRole][]string{domain.RunWorker: {"codex"}}
+	nodes = append(nodes, domain.NodeStatus{ID: "id-4gae4mnx12", Owner: "dana", SupervisorOnly: true,
+		LastHeartbeat: domain.Unavailable[time.Time]("no_heartbeat_recorded", at)})
+	view.Nodes = domain.Measured(nodes, at)
+	hosted := func(member, node domain.ID, runtime string) domain.TeamMemberStatus {
+		return domain.TeamMemberStatus{Member: domain.TeamMember{ID: member}, L3LastSeen: domain.Measured(at, at),
+			HostedL3: &domain.HostedL3Status{NodeID: node, Runtime: runtime, StartedAt: at.Add(-3 * time.Hour)}}
+	}
+	team := domain.TeamView{ContractVersion: domain.ReadContractVersion, AsOf: at, Members: []domain.TeamMemberStatus{
+		hosted("alice", "node-1", "claude"), hosted("bob", "node-2", "grok"),
+		hosted("carol", "node-3", ""), hosted("dana", "id-4gae4mnx12", "codex"),
+	}}
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served, func(mux *http.ServeMux) {
@@ -108,19 +103,54 @@ func TestFleetUsesNodeNamesNotIDs(t *testing.T) {
 			writeTestJSON(w, http.StatusOK, team)
 		})
 	})
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	browser := cdp.Start(t, ctx, chromeBin)
-	browser.Navigate(t, srv.URL+"/#/fleet")
-	browser.WaitSelector(t, `[data-view="fleet"] .fleet-l3-hosted`)
-	browser.AssertClean(t)
-
-	got := browser.EvalString(t, `document.querySelector('[data-view="fleet"] .fleet-l3-hosted').textContent`)
-	if !strings.Contains(got, "dana node") {
-		t.Errorf("hosted-L3 line = %q, want it to name the host the way every other Fleet node is named (\"dana node\")", got)
-	}
-	if strings.Contains(got, "4gae4mnx12") || strings.Contains(got, "id-4gae4mnx12") {
-		t.Errorf("hosted-L3 line = %q, still shows the node's raw opaque id", got)
+	for _, locale := range []struct {
+		lang, combined, writer, supervisor, hostName, absent, uptime string
+	}{
+		{"en", "Writes and reviews: codex, claude · Coordinates: claude · Supervisor of alice: claude", "Writes: codex", "Supervisor of dana: codex", "dana node", "L3 not connected", "up 3h"},
+		{"zh", "编写与评审：codex, claude · 协调：claude · alice 的主管：claude", "编写：codex", "dana 的主管：codex", "dana 的节点", "L3 未连接", "已运行 3 小时"},
+	} {
+		for _, width := range []int{1280, 390} {
+			t.Run(fmt.Sprintf("%s/%d", locale.lang, width), func(t *testing.T) {
+				browser := cdp.Start(t, t.Context(), chrome)
+				browser.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{
+					"width": width, "height": 1230, "deviceScaleFactor": 1, "mobile": width == 390,
+				}, nil)
+				controlFleetClock(t, browser, locale.lang)
+				browser.Navigate(t, srv.URL+"/#/fleet")
+				browser.WaitSelector(t, `[data-section="l3"] .fleet-l3`)
+				browser.Eval(t, `document.querySelector(".fleet-offline").open = true`)
+				for _, check := range []struct{ node, want string }{
+					{"node-1", locale.combined}, {"node-2", locale.writer}, {"node-3", ""}, {"id-4gae4mnx12", locale.supervisor},
+				} {
+					got := browser.EvalString(t, fmt.Sprintf(`document.querySelector('[data-key="%s"] .fleet-band .fleet-band-parts')?.textContent ?? ""`, check.node))
+					if got != check.want {
+						t.Errorf("%s line = %q, want %q", check.node, got, check.want)
+					}
+				}
+				if got := browser.EvalString(t, `document.querySelector('[data-key="id-4gae4mnx12"] .fleet-band-name').textContent`); got != locale.hostName {
+					t.Errorf("host name = %q, want %q", got, locale.hostName)
+				}
+				if got := browser.EvalString(t, `document.querySelector('[data-section="l3"]').textContent`); strings.Contains(got, "hosted on") || strings.Contains(got, "托管") || strings.Contains(got, "node-2") {
+					t.Errorf("L3 section repeats the host placement: %q", got)
+				}
+				if got := browser.EvalString(t, `[...document.querySelectorAll(".fleet-l3")]
+					.find((row) => row.querySelector(".fleet-l3-handle")?.textContent === "bob").textContent`); got != "bob"+locale.absent {
+					t.Errorf("offline supervisor row = %q, want %q", got, "bob"+locale.absent)
+				}
+				if got := browser.EvalString(t, `document.querySelector(".fleet-l3-hosted").textContent`); !strings.Contains(got, locale.uptime) {
+					t.Errorf("hosted session details = %q, want %q", got, locale.uptime)
+				}
+				if !browser.Eval(t, fmt.Sprintf(`innerWidth === %d && document.documentElement.scrollWidth <= innerWidth`, width)).(bool) {
+					t.Error("Fleet overflows the viewport")
+				}
+				browser.AssertClean(t)
+				if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" && !t.Failed() {
+					if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("fleet-%s-%d.png", locale.lang, width)), browser.Screenshot(t), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+		}
 	}
 }
 

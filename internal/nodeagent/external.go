@@ -113,9 +113,26 @@ func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch merge
 			return environmentFailure("begin publication: %v", err)
 		}
 		ctx = context.WithoutCancel(ctx)
-		reply, err := publisher.Publish(ctx, plugin.PublisherRequest{OpID: call.OpID, Target: call.Target, Delivery: delivery, Answers: call.Answers})
-		if delivery.Files != nil && reply.State == plugin.PublisherCommitted {
-			reply.State = plugin.PublisherSubmitted // only a query shows what the place holds; it follows
+		call.OpID = string(check.OpID)
+		var reply plugin.PublisherReply
+		var publishedRef string
+		endedBeforePublish := false
+		if check.OpID != req.OpID {
+			// The earlier goal's change may have ended before this node got to update it.
+			reply, err = publisher.Query(ctx, call)
+			endedBeforePublish = err == nil && (reply.State == plugin.PublisherCommitted || reply.State == plugin.PublisherRejected)
+		}
+		if !endedBeforePublish {
+			reply, err = publisher.Publish(ctx, plugin.PublisherRequest{OpID: call.OpID, Target: call.Target, Delivery: delivery, Answers: call.Answers})
+			publishedRef = reply.ExternalRef
+		}
+		if !endedBeforePublish && delivery.Files != nil && reply.State == plugin.PublisherCommitted {
+			if check.OpID == req.OpID {
+				reply.State = plugin.PublisherSubmitted // only a query shows what the place holds; it follows
+			} else if reply, err = publisher.Query(ctx, call); err != nil {
+				// A failed query gives no evidence about which delivery landed.
+				reply, err = plugin.PublisherReply{State: plugin.PublisherUnknown, Reason: "no readable answer to query"}, nil
+			}
 		}
 		var refused *plugin.PublisherError
 		if err != nil && !errors.As(err, &refused) {
@@ -124,16 +141,20 @@ func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch merge
 				reply, refused = plugin.PublisherReply{State: plugin.PublisherUnknown, Reason: "no readable answer to publish"}, nil
 			}
 		}
-		if refused != nil {
+		compareEarlier := endedBeforePublish
+		if endedBeforePublish {
+			answer = kernel.ResolveSideEffectRequest{State: domain.SideEffectSubmitted, ResultRef: reply.ExternalRef}
+		} else if refused != nil {
 			answer = kernel.ResolveSideEffectRequest{State: domain.SideEffectFenceRejected, Reason: merge.ReasonPublishRefused}
 		} else if answer, err = a.externalOutcome(ctx, call, kernel.ExternalChange{
-			RepoID: batch.RepoID, LocalRef: batch.TargetRef, OpID: req.OpID, DeliverySHA256: batch.DeliverySHA256,
+			RepoID: batch.RepoID, LocalRef: batch.TargetRef, OpID: check.OpID, DeliverySHA256: batch.DeliverySHA256,
 		}, reply); err != nil || answer.ObservedArtifact != nil {
 			// It was not compared, or holds other content, which only a report can carry. As
 			// submitted it stays on the list this node asks about.
+			compareEarlier = reply.State == plugin.PublisherCommitted
 			answer = kernel.ResolveSideEffectRequest{State: domain.SideEffectSubmitted, ResultRef: reply.ExternalRef}
 		}
-		if err := fence.record(ctx, kernel.RecordSideEffectRequest{OpID: req.OpID, RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
+		if err := fence.record(ctx, kernel.RecordSideEffectRequest{OpID: check.OpID, ExternalRef: publishedRef, CompareEarlier: compareEarlier, RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
 			LeaseNonce: leaseNonce(ctx), State: answer.State, ResultRef: answer.ResultRef, Reason: answer.Reason,
 			Comments: reply.Comments}); err != nil {
 			return environmentFailure("record publication: %v", err)

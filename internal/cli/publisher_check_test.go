@@ -183,6 +183,14 @@ esac`
 			if err := json.Unmarshal([]byte(out), &report); err != nil || code != 1 {
 				t.Fatalf("exit %d, %v: %s%s", code, err, out, errOut)
 			}
+			if tc.published == `submitted "$new"` {
+				if !slices.ContainsFunc(report.Rules, func(rule plugin.PublisherRuleResult) bool {
+					return rule.Rule == "the same op_id and content keeps the change" &&
+						rule.Status == plugin.RuleFailed && strings.Contains(rule.Detail, `expected external_ref "change-1", got "change-2"`)
+				}) {
+					t.Fatalf("the second publish did not report the changed reference: %s", out)
+				}
+			}
 			var open, left []string
 			for _, path := range changes {
 				open = append(open, filepath.Base(path))

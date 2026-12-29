@@ -521,17 +521,26 @@ const (
 	CircuitOpen   CircuitState = "open"
 )
 
-// PoolSnapshot is the kernel-stored health and quota posture of one credential pool (SPEC §8.1, §8.5, §9.1).
-// It carries no vendor secret, token, or account string (SPEC §1.3 K5).
+// QuotaReading describes one named window as measured by the vendor.
+type QuotaReading struct {
+	Name             string     `json:"name"`
+	RemainingPercent *float64   `json:"remaining_percent,omitempty"`
+	ResetsAt         *time.Time `json:"resets_at,omitempty"`
+	Informational    bool       `json:"informational,omitempty"`
+	Governing        bool       `json:"governing,omitempty"`
+}
+
 type QuotaWindow struct {
-	Window      string     `json:"window,omitempty"`
-	ResetsAt    *time.Time `json:"resets_at,omitempty"`
-	QuotaFamily string     `json:"quota_family,omitempty"`
+	Windows     []QuotaReading `json:"windows,omitempty"`
+	Window      string         `json:"window,omitempty"`
+	ResetsAt    *time.Time     `json:"resets_at,omitempty"`
+	QuotaFamily string         `json:"quota_family,omitempty"`
 	// Display metadata. Routing uses the adjusted readings on PoolSnapshot.
 	ActualRemainingPercent *float64 `json:"actual_remaining_percent,omitempty"`
 	ReservePercent         *float64 `json:"reserve_percent,omitempty"`
 }
 
+// PoolSnapshot is the kernel-stored health and quota posture of one credential pool (SPEC §8.1, §8.5, §9.1).
 type PoolSnapshot struct {
 	QuotaWindow
 	ID                ID                `json:"id"`
