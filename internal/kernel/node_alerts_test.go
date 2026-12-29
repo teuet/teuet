@@ -124,6 +124,125 @@ func TestCrashedNodeAlertsOwnerAfterGrace(t *testing.T) {
 	}
 }
 
+func TestSupervisorOutlivesWorker(t *testing.T) {
+	for _, heldWork := range []bool{false, true} {
+		name := "idle worker"
+		if heldWork {
+			name = "worker with a lease"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFleetFixture(t)
+			svc := f.svc.(*service)
+			svc.cfg.Dispatch = dispatch.New(f.ids)
+			ctx := t.Context()
+			req := HeartbeatRequest{NodeID: f.node.ID, Instance: "worker"}
+			worker := func() { unwrap(svc.Heartbeat(ctx, f.nodeAct, req))(t) }
+			supervisor := func() {
+				unwrap(svc.Heartbeat(ctx, f.nodeAct, HeartbeatRequest{
+					NodeID: f.node.ID, Instance: "supervisor", Hosting: true, HostRuntime: new("fake"),
+				}))(t)
+			}
+			pull := func() PullLeaseResult {
+				return unwrap(svc.PullLease(ctx, f.nodeAct, PullLeaseRequest{
+					NodeID: f.node.ID, Instance: req.Instance,
+				}))(t)
+			}
+			status := func() domain.NodeStatus {
+				now := unwrap(svc.Now(ctx, owner.ID))(t)
+				return (*now.Nodes.Value)[0]
+			}
+			alert := func() (domain.Alert, bool) {
+				return (&nodeAlertsFixture{fixture: f.fixture}).openAlert(domain.AlertNodeLost, "node_lost:"+string(f.node.ID))
+			}
+
+			unwrap(svc.SetRollingCap(ctx, owner, SetRollingCapRequest{Scope: "team", DailyCapUSD: 100}))(t)
+			unwrap(svc.ReportProbe(ctx, f.nodeAct, ReportProbeRequest{
+				PoolID: "pool-1", NodeID: f.node.ID, Runtime: "fake", OK: true, Models: []string{"fake-model"},
+			}))(t)
+			worker()
+			supervisor()
+			d := f.create()
+			check(t, svc.Sweep(ctx))
+			if heldWork {
+				started := pull()
+				if !started.Leased || started.Run.Role != domain.RunWorker {
+					t.Fatal("worker did not lease the item before stopping")
+				}
+			}
+
+			f.clock.at = f.clock.at.Add(dispatch.LeaseTTL + time.Second)
+			supervisor()
+			check(t, svc.Sweep(ctx))
+			if heldWork {
+				runs := unwrap(f.db.tx.Runs(ctx, &d.ID))(t)
+				if !slices.ContainsFunc(runs, func(r domain.Run) bool {
+					return r.Outcome != nil && *r.Outcome == domain.RunLeaseLost
+				}) {
+					t.Fatal("the worker's run should have lost its lease")
+				}
+			}
+
+			f.clock.at = f.clock.at.Add(audit.NodeLostGrace)
+			supervisor()
+			check(t, svc.Sweep(ctx))
+			a, open := alert()
+			if open != heldWork {
+				t.Errorf("open node_lost = %v, want %v: %s", open, heldWork, a.Message)
+			}
+			if heldWork && (!strings.Contains(a.Message, "worker stopped") || !strings.Contains(a.Message, "supervisor still runs")) {
+				t.Errorf("node_lost did not describe the worker and supervisor: %q", a.Message)
+			}
+			node := status()
+			equal(t, "worker unavailable", node.Healthy, false)
+			equal(t, "supervisor-only status", node.SupervisorOnly, true)
+			equal(t, "online node count", *unwrap(svc.Now(ctx, owner.ID))(t).NodeHealth.Value, 1)
+			team := unwrap(svc.TeamView(ctx, TeamFilter{}))(t)
+			equal(t, "team shows supervisor-only node", team.Nodes[0].SupervisorOnly, true)
+			if node.LostAt != nil {
+				t.Error("node shown as lost while the supervisor is running")
+			}
+			equal(t, "offline worker gets no lease", pull().Leased, false)
+
+			if heldWork {
+				replacement := unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
+					ID: "spare", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("spare")),
+					AcceptFrom: f.node.AcceptFrom, Repos: f.node.Repos, Runtimes: f.node.Runtimes, Capabilities: f.node.Capabilities,
+				}))(t)
+				actor := domain.Principal{Kind: domain.PrincipalNode, ID: replacement.ID}
+				unwrap(svc.ReportProbe(ctx, actor, ReportProbeRequest{
+					PoolID: "pool-2", NodeID: replacement.ID, Runtime: "fake", OK: true, Models: []string{"fake-model"},
+				}))(t)
+				unwrap(svc.Heartbeat(ctx, actor, HeartbeatRequest{NodeID: replacement.ID, Instance: "spare-worker"}))(t)
+				taken := unwrap(svc.PullLease(ctx, actor, PullLeaseRequest{NodeID: replacement.ID, Instance: "spare-worker"}))(t)
+				if !taken.Leased || taken.Run.DossierID == nil || *taken.Run.DossierID != d.ID {
+					t.Fatal("replacement worker did not take the interrupted work")
+				}
+				check(t, svc.Sweep(ctx))
+				if a, open := alert(); open {
+					t.Errorf("node_lost remained open after a replacement worker took the interrupted work: %s", a.Message)
+				}
+			} else {
+				f.clock.at = f.clock.at.Add(dispatch.LeaseTTL)
+				check(t, svc.Sweep(ctx))
+				if _, open := alert(); !open || status().LostAt == nil {
+					t.Error("node should be lost after both heartbeats expire")
+				}
+			}
+
+			req.Instance = "restarted-worker"
+			worker()
+			check(t, svc.Sweep(ctx))
+			if _, open := alert(); open {
+				t.Error("node_lost remained open after the worker returned")
+			}
+			equal(t, "worker healthy after restart", status().Healthy, true)
+			if !heldWork {
+				equal(t, "worker can lease after restart", pull().Leased, true)
+			}
+		})
+	}
+}
+
 // TestRestartWithoutDrainRaisesNoDuplicate: a node ID's heartbeat replacing one non-draining
 // instance with another, with no drain in between (a crash, `kill`, or `systemd restart`),
 // raises nothing: the first sighting of a new instance can't tell a dead old process from a

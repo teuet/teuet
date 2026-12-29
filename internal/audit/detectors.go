@@ -531,9 +531,9 @@ func (s *detectorSweep) detectNodeLost(ctx context.Context, tx store.Tx) error {
 	if err != nil {
 		return fmt.Errorf("audit: read node heartbeats: %w", err)
 	}
-	draining := make(map[domain.ID]bool, len(nodeHBs))
+	heartbeats := make(map[domain.ID]domain.NodeHeartbeat, len(nodeHBs))
 	for _, hb := range nodeHBs {
-		draining[hb.NodeID] = hb.Draining
+		heartbeats[hb.NodeID] = hb
 	}
 	retirements, err := tx.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventNodeRetired}})
 	if err != nil {
@@ -553,16 +553,26 @@ func (s *detectorSweep) detectNodeLost(ctx context.Context, tx store.Tx) error {
 			lostHosts[lease.NodeID] = lease.MemberID
 		}
 	}
+	var interrupted map[domain.ID]bool
 	for _, n := range s.orderedNodes {
 		if retired[n.ID] {
 			continue
 		}
+		hb := heartbeats[n.ID]
+		workerLost := n.LostAt != nil && at.Sub(*n.LostAt) >= NodeLostGrace && !hb.Draining
+		supervisorAlive := dispatch.HostHeartbeatFresh(hb, at)
+		if workerLost && supervisorAlive && interrupted == nil {
+			interrupted = s.interruptedNodeWork(heartbeats)
+		}
 		var message string
-		if n.LostAt != nil && at.Sub(*n.LostAt) >= NodeLostGrace && !draining[n.ID] {
+		switch {
+		case workerLost && !supervisorAlive:
 			message = fmt.Sprintf("Node %s lost (no heartbeat) for >=%s", n.ID, NodeLostGrace)
-		} else if member := lostHosts[n.ID]; member != "" {
-			message = fmt.Sprintf("Hosted supervisor for %s on node %s lost (lease expired) for >=%s", member, n.ID, NodeLostGrace)
-		} else {
+		case workerLost && interrupted[n.ID]:
+			message = fmt.Sprintf("Node %s worker stopped while holding work and the supervisor still runs", n.ID)
+		case lostHosts[n.ID] != "":
+			message = fmt.Sprintf("Hosted supervisor for %s on node %s lost (lease expired) for >=%s", lostHosts[n.ID], n.ID, NodeLostGrace)
+		default:
 			continue
 		}
 		s.add(domain.Alert{
@@ -574,6 +584,44 @@ func (s *detectorSweep) detectNodeLost(ctx context.Context, tx store.Tx) error {
 		})
 	}
 	return nil
+}
+
+// interruptedNodeWork keeps expired leases visible until their work has another
+// holder. A queued replacement has no LeasedAt and does not count as progress.
+func (s *detectorSweep) interruptedNodeWork(heartbeats map[domain.ID]domain.NodeHeartbeat) map[domain.ID]bool {
+	type workKey struct {
+		dossier domain.ID
+		role    domain.RunRole
+		kind    domain.RunKind
+	}
+	latest := make(map[workKey]time.Time)
+	for _, r := range s.runs {
+		if r.DossierID != nil && r.LeasedAt != nil {
+			key := workKey{*r.DossierID, r.Role, r.Kind}
+			if matchesIntent(r.IntentRev, s.dossierByID[key.dossier].Intent.Rev) && r.LeasedAt.After(latest[key]) {
+				latest[key] = *r.LeasedAt
+			}
+		}
+	}
+	interrupted := make(map[domain.ID]bool)
+	for _, r := range s.runs {
+		if r.LeasedAt == nil || r.LeaseExpiresAt == nil || !r.LeaseExpiresAt.After(heartbeats[r.NodeID].LastSeenAt) {
+			continue
+		}
+		if r.EndedAt != nil && (r.Outcome == nil || (*r.Outcome != domain.RunLeaseLost &&
+			(*r.Outcome != domain.RunOutcomeUnknown || r.EndedAt.Before(*r.LeaseExpiresAt)))) {
+			continue
+		}
+		if r.DossierID != nil {
+			d := s.dossierByID[*r.DossierID]
+			if domain.TerminalState(d.State) || !matchesIntent(r.IntentRev, d.Intent.Rev) ||
+				latest[workKey{*r.DossierID, r.Role, r.Kind}].After(*r.LeasedAt) {
+				continue
+			}
+		}
+		interrupted[r.NodeID] = true
+	}
+	return interrupted
 }
 
 func (s *detectorSweep) detectNodeFlapping(ctx context.Context, tx store.Tx) error {

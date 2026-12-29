@@ -47,13 +47,14 @@ const rootUsageUnavailable = "node heartbeat does not yet report root bytes, str
 // already computes locally. Strays, Bytes, and LoadAverage report unavailable with a reason
 // (K7) until the orphan-reaper item adds them to the node heartbeat L0 already reads this from.
 type NodeHealth struct {
-	NodeID        domain.ID               `json:"node_id"`
-	Version       string                  `json:"version,omitempty"`
-	TargetVersion string                  `json:"target_version,omitempty"`
-	Healthy       bool                    `json:"healthy"`
-	Strays        domain.Reading[int]     `json:"strays"`
-	Bytes         domain.Reading[int64]   `json:"bytes"`
-	LoadAverage   domain.Reading[float64] `json:"load_average"`
+	NodeID         domain.ID               `json:"node_id"`
+	Version        string                  `json:"version,omitempty"`
+	TargetVersion  string                  `json:"target_version,omitempty"`
+	Healthy        bool                    `json:"healthy"`
+	SupervisorOnly bool                    `json:"supervisor_only,omitempty"`
+	Strays         domain.Reading[int]     `json:"strays"`
+	Bytes          domain.Reading[int64]   `json:"bytes"`
+	LoadAverage    domain.Reading[float64] `json:"load_average"`
 }
 
 // OperatorTools defines the tools backed by the operator API. L0 decides which ones are available.
@@ -160,13 +161,14 @@ func nodeHealthReport(now domain.NowView) []NodeHealth {
 	reports := make([]NodeHealth, len(*now.Nodes.Value))
 	for i, node := range *now.Nodes.Value {
 		reports[i] = NodeHealth{
-			NodeID:        node.ID,
-			Version:       node.Version,
-			TargetVersion: now.TargetVersion,
-			Healthy:       node.Healthy,
-			Strays:        domain.Reading[int]{Unavailable: rootUsageUnavailable},
-			Bytes:         domain.Reading[int64]{Unavailable: rootUsageUnavailable},
-			LoadAverage:   domain.Reading[float64]{Unavailable: rootUsageUnavailable},
+			NodeID:         node.ID,
+			Version:        node.Version,
+			TargetVersion:  now.TargetVersion,
+			Healthy:        node.Online(),
+			SupervisorOnly: node.SupervisorOnly,
+			Strays:         domain.Reading[int]{Unavailable: rootUsageUnavailable},
+			Bytes:          domain.Reading[int64]{Unavailable: rootUsageUnavailable},
+			LoadAverage:    domain.Reading[float64]{Unavailable: rootUsageUnavailable},
 		}
 	}
 	return reports

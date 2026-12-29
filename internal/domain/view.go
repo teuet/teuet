@@ -140,7 +140,9 @@ type NodeStatus struct {
 	LostAt        *time.Time         `json:"lost_at,omitempty"`
 	RetiredAt     *time.Time         `json:"retired_at,omitempty"`
 	LastHeartbeat Reading[time.Time] `json:"last_heartbeat"`
-	Healthy       bool               `json:"healthy"`
+	// Healthy is worker availability. SupervisorOnly describes an online node without a live worker.
+	Healthy        bool `json:"healthy"`
+	SupervisorOnly bool `json:"supervisor_only,omitempty"`
 	// Instance and Build are this node's latest heartbeated process instance id and build
 	// (SPEC §8.3, §9.3): shown so the Fleet view exposes build skew across a node's own
 	// process restarts and across the fleet.
@@ -158,6 +160,11 @@ type NodeStatus struct {
 	// CurrentRun names the dossier and pipeline stage this node's active, non-shadow run is executing right
 	// now (Team view, SPEC §14.1); nil means the node is idle.
 	CurrentRun *NodeCurrentRun `json:"current_run,omitempty"`
+}
+
+// Online reports whether the node has a live worker or supervisor.
+func (n NodeStatus) Online() bool {
+	return n.Healthy || n.SupervisorOnly
 }
 
 // NodeCurrentRun is what a node is doing right now: the dossier it is executing, the pipeline stage that

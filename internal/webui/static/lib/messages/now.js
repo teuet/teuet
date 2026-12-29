@@ -38,6 +38,7 @@ export const messages = {
   "fleet.sectionFailed": { en: "Could not be read: {reason}", zh: "无法读取：{reason}" },
   "fleet.nodes.empty": { en: "No registered nodes.", zh: "没有已注册的节点。" },
   "fleet.pools.failed": { en: "Pools could not be read: {reason}", zh: "无法读取资源池：{reason}" },
+  "fleet.node.supervisorOnly": { en: "Supervisor running, no worker running", zh: "主管正在运行，工作进程未运行" },
   "fleet.node.idle": { en: "idle", zh: "空闲" },
   "fleet.node.label": { en: "{owner} node", zh: "{owner} 的节点" },
   "fleet.offline.summary": { en: "{n} offline: {list}", zh: "{n} 个离线：{list}" },

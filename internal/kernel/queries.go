@@ -830,7 +830,7 @@ func buildNodeHealth(nodes []domain.Node, hbs []domain.NodeHeartbeat, asOf time.
 		hbByNode[hb.NodeID] = hb
 	}
 	statuses := make([]domain.NodeStatus, 0, len(nodes))
-	healthyCount := 0
+	onlineCount := 0
 	anyHeartbeat := false
 	for _, n := range nodes {
 		retiredAt := retired[n.ID]
@@ -848,8 +848,15 @@ func buildNodeHealth(nodes []domain.Node, hbs []domain.NodeHeartbeat, asOf time.
 			notLost := n.LostAt == nil || hb.LastSeenAt.After(*n.LostAt)
 			if retiredAt == nil && notLost && asOf.Sub(hb.LastSeenAt) < dispatch.LeaseTTL {
 				healthy = true
-				healthyCount++
 			}
+		}
+		supervisorOnly := retiredAt == nil && !healthy && dispatch.HostHeartbeatFresh(hb, asOf)
+		lostAt := n.LostAt
+		if supervisorOnly {
+			lostAt = nil
+		}
+		if healthy || supervisorOnly {
+			onlineCount++
 		}
 		var limit string
 		if healthy && !hb.Draining && hb.Capacity != nil {
@@ -859,28 +866,29 @@ func buildNodeHealth(nodes []domain.Node, hbs []domain.NodeHeartbeat, asOf time.
 			}
 		}
 		statuses = append(statuses, domain.NodeStatus{RunLimit: limit,
-			ID:            n.ID,
-			Owner:         n.Owner,
-			AcceptFrom:    append([]domain.ID{}, n.AcceptFrom...),
-			Repos:         append([]domain.ID{}, n.Repos...),
-			Runtimes:      append([]string{}, n.Runtimes...),
-			Capabilities:  append([]string{}, n.Capabilities...),
-			QuotaSharing:  n.QuotaSharing,
-			RegisteredAt:  n.RegisteredAt,
-			LostAt:        n.LostAt,
-			RetiredAt:     retiredAt,
-			LastHeartbeat: lastHB,
-			Healthy:       healthy,
-			Instance:      hb.Instance,
-			Build:         hb.Build,
-			Version:       hb.Version,
-			UpgradePolicy: hb.UpgradePolicy,
+			ID:             n.ID,
+			Owner:          n.Owner,
+			AcceptFrom:     append([]domain.ID{}, n.AcceptFrom...),
+			Repos:          append([]domain.ID{}, n.Repos...),
+			Runtimes:       append([]string{}, n.Runtimes...),
+			Capabilities:   append([]string{}, n.Capabilities...),
+			QuotaSharing:   n.QuotaSharing,
+			RegisteredAt:   n.RegisteredAt,
+			LostAt:         lostAt,
+			RetiredAt:      retiredAt,
+			LastHeartbeat:  lastHB,
+			Healthy:        healthy,
+			SupervisorOnly: supervisorOnly,
+			Instance:       hb.Instance,
+			Build:          hb.Build,
+			Version:        hb.Version,
+			UpgradePolicy:  hb.UpgradePolicy,
 		})
 	}
 	if !anyHeartbeat {
 		return statuses, domain.Unavailable[int]("no_node_heartbeats", asOf)
 	}
-	return statuses, domain.Measured(healthyCount, asOf)
+	return statuses, domain.Measured(onlineCount, asOf)
 }
 
 func buildQuotaReading(pools []domain.PoolSnapshot, asOf time.Time) domain.Reading[float64] {

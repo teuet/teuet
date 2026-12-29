@@ -57,6 +57,9 @@ func nodeState(node domain.NodeStatus) string {
 	if node.RetiredAt != nil {
 		return "retired"
 	}
+	if node.SupervisorOnly {
+		return "supervisor running, no worker running"
+	}
 	if neverStarted(node) {
 		return "not started yet"
 	}

@@ -477,7 +477,7 @@ func teamMembers(ctx context.Context, r store.Reader, dossiers []domain.Dossier,
 	}
 	online := make(map[domain.ID]int)
 	for _, node := range nodes {
-		if node.Healthy {
+		if node.Online() {
 			online[node.Owner]++
 		}
 	}
