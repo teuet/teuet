@@ -486,20 +486,23 @@ func TestMergeConflictsHaveTheirOwnLimit(t *testing.T) {
 			t.Fatalf("a question is open after second conflict: %+v", ask)
 		}
 	}
-	failCheck := func(round string) {
+	failCheck := func(round string) *domain.Run {
 		t.Helper()
+		worker := f.mustLease(alice, domain.RunWorker).Run
 		commit := fixtureArtifact(domain.ArtifactCommit, round)
-		f.succeed(alice, *f.mustLease(alice, domain.RunWorker).Run, []domain.Artifact{commit}, &commit.SHA256, nil, 0)
+		f.succeed(alice, *worker, []domain.Artifact{commit}, &commit.SHA256, nil, 0)
 		f.probe(alice, domain.VerificationFail)
 		f.probe(alice, domain.VerificationFail)
+		return worker
 	}
-	failCheck("first failed check")
+	worker := failCheck("first failed check")
 	d := f.dossier(f.d.ID)
 	equal(t, "first failed check goes straight back to the writer", d.WaitingOn, domain.WaitNone)
 	equal(t, "first failed check queues no coordinator", len(f.triggers()), 0)
 	equal(t, "first failed check charges one rework", domain.ReworkAttempts(d), 1)
 
-	failCheck("second failed check")
+	next := failCheck("second failed check")
+	equal(t, "rework resumes the writer", next.ResumeRunID, worker.ID)
 	equal(t, "second failed check waits on the coordinator", f.dossier(f.d.ID).WaitingOn, domain.WaitL2)
 	run, trigger := f.wake(alice)
 	equal(t, "second failed check wakes coordinator", trigger.Cause, domain.WakeAcceptanceFailure)
