@@ -720,8 +720,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 			index--
 			continue
 		}
-		// A targeted check still yields room to batch suites, but can only lease its target.
-		if grant != nil && node == req.NodeID && (req.Target == nil || run.Kind != domain.KindBatchSuite) {
+		if grant != nil && node == req.NodeID {
 			return s.recordLease(ctx, grant, &q, choice)
 		}
 		q.takePlace(choice, itemWorker(run) && key.rank == 2)
@@ -757,8 +756,8 @@ func (q *leaseQueue) loadQueue(ctx context.Context, req PullRequest) ([]domain.R
 	var queued []domain.Run
 	for _, r := range allRuns {
 		t := req.Target
-		if isQueued(r) && (t == nil || r.Role == t.Role && (r.Kind == domain.KindBatchSuite ||
-			r.Kind != domain.KindShadow && r.DossierID != nil && *r.DossierID == t.DossierID && r.IntentRev == t.IntentRev)) {
+		if isQueued(r) && (t == nil || r.Role == t.Role && r.Kind != domain.KindShadow &&
+			r.DossierID != nil && *r.DossierID == t.DossierID && r.IntentRev == t.IntentRev) {
 			queued = append(queued, r)
 		}
 	}
@@ -1152,13 +1151,6 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 	ranked, held := vendor.hold(ranked, now.Sub(run.QueuedAt))
 	if req.Target != nil {
 		ranked = slices.DeleteFunc(ranked, func(a armCandidate) bool { return a.node.ID != req.NodeID })
-	} else if run.Kind == domain.KindBatchSuite {
-		// A place offered now takes precedence over a place another node might offer.
-		if i := slices.IndexFunc(ranked, func(a armCandidate) bool { return a.node.ID == req.NodeID }); i > 0 {
-			local := ranked[i]
-			copy(ranked[1:i+1], ranked[:i])
-			ranked[0] = local
-		}
 	}
 	var holdFirst func(armCandidate) (string, string)
 	if firstRound {

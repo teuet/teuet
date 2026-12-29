@@ -3198,6 +3198,9 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 			if !report && retry != nil && check.ID == domain.ScopedCheckID {
 				verdict, report = domain.VerificationInconclusive, true
 			}
+			if run.RepairBatch() && verdict == domain.VerificationInconclusive && res.Execution != nil && res.Execution.ExitCode == 0 {
+				verdict = domain.VerificationPass // the repair removed the failed tests
+			}
 			if hasUndeclaredScoped && verdict == domain.VerificationPass {
 				for _, pkg := range coveredGoPackages(ctx, worktreePath, check) {
 					if _, exists := coveredPackages[pkg]; !exists {

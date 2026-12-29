@@ -146,16 +146,22 @@ func (f *batchFixture) start(roots map[domain.ID]string, scripts ...domain.Verif
 		kernelClient{f: f.fleet, node: nodePrincipal(node.ID)}, nil,
 		nodeagent.NewGitWorktreeManager(t.TempDir()), merge.Runner(nil), plugin.NewCommandVerifier(cas), f.clock)
 	if len(scripts) > 0 {
-		pack, err := json.Marshal(domain.PolicyPackPayload{VerifierScripts: scripts})
-		check(t, err)
-		f.sweep()
-		check(t, f.db.Update(t.Context(), func(tx store.Tx) error {
-			return tx.InsertGenomeVersion(t.Context(), domain.GenomeVersion{Track: domain.TrackPolicyPack, Version: 100, Label: "with-suite", SHA256: domain.SHA256Hex(pack),
-				PayloadJSON: string(pack), DiffJSON: "{}", Active: true, CreatedBy: owner, CreatedAt: f.clock.at}, domain.AuditRow{EventID: f.ids.NewID(),
-				Kind: domain.EventPolicyPromoted, EntityKind: domain.EntityGenome, EntityID: "with-suite", Actor: owner, At: f.clock.at})
-		}))
+		f.install(scripts...)
 	}
 	f.restart()
+}
+
+func (f *batchFixture) install(scripts ...domain.VerifierScript) {
+	t := f.t
+	t.Helper()
+	pack, err := json.Marshal(domain.PolicyPackPayload{VerifierScripts: scripts})
+	check(t, err)
+	f.sweep()
+	check(t, f.db.Update(t.Context(), func(tx store.Tx) error {
+		return tx.InsertGenomeVersion(t.Context(), domain.GenomeVersion{Track: domain.TrackPolicyPack, Version: 100, Label: "with-suite", SHA256: domain.SHA256Hex(pack),
+			PayloadJSON: string(pack), DiffJSON: "{}", Active: true, CreatedBy: owner, CreatedAt: f.clock.at}, domain.AuditRow{EventID: f.ids.NewID(),
+			Kind: domain.EventPolicyPromoted, EntityKind: domain.EntityGenome, EntityID: "with-suite", Actor: owner, At: f.clock.at})
+	}))
 }
 
 func TestBatchSuiteOfTwoRepositoriesOnOneNode(t *testing.T) {
@@ -170,7 +176,7 @@ func TestBatchSuiteOfTwoRepositoriesOnOneNode(t *testing.T) {
 
 	_, headA := f.land(a, repoA, "one.txt")
 	f.sweep()
-	f.advance(15 * time.Minute)
+	f.advance(24 * time.Hour)
 	f.sweep()
 	equal(t, "batch runs before installing a suite", len(f.batches()), 0)
 
@@ -232,7 +238,11 @@ func TestBatchSuiteOfTwoRepositoriesOnOneNode(t *testing.T) {
 	f.advance(time.Minute)
 	itemA, headA := f.land(a, repoA, "two.txt")
 	itemB, headB := f.land(b, repoB, "broken.txt")
-	f.advance(15 * time.Minute)
+	f.advance(23 * time.Hour)
+	f.restart()
+	f.sweep()
+	equal(t, "only the repository without a suite today gets one after a restart", len(f.batches()), 2)
+	f.advance(time.Hour)
 	f.restart()
 	f.sweep()
 	f.restart()
@@ -247,7 +257,7 @@ func TestBatchSuiteOfTwoRepositoriesOnOneNode(t *testing.T) {
 	if got := f.runBatches(); !slices.Equal(got, heads) {
 		t.Fatalf("suite ran on %v, want %v", got, heads)
 	}
-	f.advance(time.Hour)
+	f.advance(24 * time.Hour)
 	f.restart()
 	f.sweep()
 	equal(t, "batch runs without a new merge", len(f.batches()), 3)
@@ -259,7 +269,7 @@ func TestBatchSuiteOfTwoRepositoriesOnOneNode(t *testing.T) {
 
 	// The next red run in the first repository names only what landed after its green one.
 	itemA2, headA2 := f.land(a, repoA, "broken.txt")
-	f.advance(15 * time.Minute)
+	f.advance(24 * time.Hour)
 	f.sweep()
 	f.runBatches()
 	if last := f.told[len(f.told)-1]; len(f.told) != 2 || !strings.Contains(last, "green run: "+itemA2.Handle.Handle+" ("+headA2[:12]+"). full-suite failed at "+itemA2.Handle.Handle+" ("+headA2+")") ||
@@ -289,7 +299,7 @@ func TestBatchSuiteOfSharedBranchWithoutLocalBranch(t *testing.T) {
 	f := &batchFixture{fleet: x.f, heads: filepath.Join(t.TempDir(), "heads")}
 	f.start(map[domain.ID]string{x.repo.ID: x.alice},
 		domain.VerifierScript{ID: "full-suite", Name: "full suite", Spec: "git rev-parse HEAD >> " + f.heads})
-	f.advance(15 * time.Minute)
+	f.advance(24 * time.Hour)
 	f.sweep()
 	if got := f.batches(); !slices.Equal(got, []domain.ID{x.repo.ID}) {
 		t.Fatalf("batch runs after a merge to the shared branch = %v, want one of %s", got, x.repo.ID)
@@ -320,7 +330,7 @@ func TestBatchSuiteTracesFiveMerges(t *testing.T) {
 		script("healthy", "true"),
 	)
 	_, baseline := f.land(g, repo, "baseline.txt")
-	f.advance(15 * time.Minute)
+	f.advance(24 * time.Hour)
 	f.sweep()
 	f.runBatches()
 	equal(t, "green batch notifications", len(f.told), 0)
@@ -338,7 +348,7 @@ func TestBatchSuiteTracesFiveMerges(t *testing.T) {
 	}
 	check(t, os.WriteFile(flaky, nil, 0o600))
 	check(t, os.WriteFile(armed, nil, 0o600))
-	f.advance(15 * time.Minute)
+	f.advance(24 * time.Hour)
 	f.sweep()
 	var cursor int64
 	f.view(func(r store.Reader) error {
@@ -561,7 +571,7 @@ func TestWavers(t *testing.T) {
 }
 `)
 	land("flake_test.go", green)
-	f.advance(15 * time.Minute)
+	f.advance(24 * time.Hour)
 	f.sweep()
 	check(t, os.WriteFile(marker, nil, 0o600))
 	runBatch()
@@ -583,7 +593,7 @@ func TestWavers(t *testing.T) {
 	g.run("checkout", "-q", "main")
 	second := land("use.go", consume)
 	broken := g.run("rev-parse", "main")
-	f.advance(15 * time.Minute)
+	f.advance(24 * time.Hour)
 	f.sweep()
 	var third domain.Dossier
 	client.before = func() {
@@ -592,7 +602,7 @@ func TestWavers(t *testing.T) {
 		equal(t, "only one open batch", len(f.batches()), 2)
 	}
 	runBatch()
-	equal(t, "follow-up queued before another sweep", len(f.batches()), 3)
+	equal(t, "the red result queues nothing", len(f.batches()), 2)
 	equal(t, "culprit reopened", f.dossier(second.ID).State, domain.DossierRunning)
 	equal(t, "culprit revision advanced once", f.dossier(second.ID).Intent.Rev, second.Intent.Rev+1)
 	if len(f.told) != 2 || !strings.Contains(f.told[1], "full-suite failed at "+second.Handle.Handle+" ("+broken+")") {
@@ -608,72 +618,64 @@ func TestWavers(t *testing.T) {
 			t.Errorf("repair brief lacks %q: %s", want, repair.Brief)
 		}
 	}
-	check(t, os.WriteFile(f.heads, nil, 0o600))
-	check(t, os.WriteFile(otherHeads, nil, 0o600))
-	head := g.run("rev-parse", "main")
+	heads := func(path string) []string {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		check(t, err)
+		check(t, os.WriteFile(path, nil, 0o600))
+		return strings.Fields(string(raw))
+	}
+	heads(f.heads)
+	heads(otherHeads)
+	thirdHead := g.run("rev-parse", "main")
+	fixed := commit(thirdHead, "use.go", "package example\n\nfunc use() { newName() }\n")
+	f.advance(time.Second)
+	landDelivery(*repair.Run, "use.go", fixed)
+	equal(t, "repair landing immediately queues a batch", len(f.batches()), 3)
 	runBatch()
-	raw, err = os.ReadFile(f.heads)
-	check(t, err)
-	if want := []string{head, head}; !slices.Equal(strings.Fields(string(raw)), want) {
-		t.Errorf("known failure ran at %v, want only the head and retry at %s", strings.Fields(string(raw)), head)
+	if got := heads(f.heads); !slices.Equal(got, []string{fixed}) {
+		t.Errorf("repaired check ran at %v, want once at %s", got, fixed)
 	}
-	raw, err = os.ReadFile(otherHeads)
-	check(t, err)
-	if want := []string{head, head, green, rename, broken, broken}; !slices.Equal(strings.Fields(string(raw)), want) {
-		t.Errorf("other check ran at %v, want search at %v", strings.Fields(string(raw)), want)
+	equal(t, "checks that passed before the repair", len(heads(otherHeads)), 0)
+	equal(t, "notices after the repair", len(f.told), 2)
+	f.sweep()
+	equal(t, "the repair runs once", len(f.batches()), 3)
+
+	f.advance(24 * time.Hour)
+	f.restart()
+	f.sweep()
+	equal(t, "full suite a day after the last one", len(f.batches()), 4)
+	runBatch()
+	if got := heads(f.heads); !slices.Equal(got, []string{fixed}) {
+		t.Errorf("repaired check ran at %v, want once at %s", got, fixed)
 	}
-	equal(t, "same failure keeps one repair revision", f.dossier(second.ID).Intent.Rev, second.Intent.Rev+1)
+	if got, want := heads(otherHeads), []string{fixed, fixed, green, broken, thirdHead, thirdHead, broken}; !slices.Equal(got, want) {
+		t.Errorf("other check ran at %v, want search at %v", got, want)
+	}
+	equal(t, "the repaired item keeps its revision", f.dossier(second.ID).Intent.Rev, second.Intent.Rev+1)
 	equal(t, "other check reopens its own item", f.dossier(third.ID).Intent.Rev, third.Intent.Rev+1)
 	if len(f.told) != 3 || strings.Contains(f.told[2], "full-suite") || !strings.Contains(f.told[2], "other-check failed at "+third.Handle.Handle) {
-		t.Errorf("follow-up batch did not report only the new failure: %q", f.told)
+		t.Errorf("the suite did not report only the new failure: %q", f.told)
 	}
-	f.sweep()
-	equal(t, "no new merges, no new batch", len(f.batches()), 3)
-	f.restart()
-	otherRepair, _ := f.pullRole(node, domain.RunWorker)
-	equal(t, "other repair item", *otherRepair.DossierID, third.ID)
-	f.advance(time.Second)
-	_, head = f.land(g, repo, "idle.txt")
-	f.sweep()
-	equal(t, "one merge after red queues a batch while checks await repair", len(f.batches()), 4)
-	runBatch()
-	equal(t, "repeated failures send no new notice", len(f.told), 3)
-	f.advance(time.Second)
-	fixed := commit(head, "use.go", "package example\n\nfunc use() { newName() }\n")
-	landDelivery(*repair.Run, "use.go", fixed)
-	equal(t, "repair landing immediately queues another batch", len(f.batches()), 5)
-
-	// A merge after queueing is covered when the batch starts on that newer head.
-	f.advance(time.Second)
-	overlap, newest := f.land(g, repo, "overlap.txt")
-	check(t, os.WriteFile(f.heads, nil, 0o600))
-	check(t, os.WriteFile(otherHeads, nil, 0o600))
-	runBatch()
-	raw, err = os.ReadFile(f.heads)
-	check(t, err)
-	equal(t, "repaired check runs once on the new head", string(raw), newest+"\n")
-	raw, err = os.ReadFile(otherHeads)
-	check(t, err)
-	equal(t, "other known failure only retries the head", string(raw), newest+"\n"+newest+"\n")
-	f.advance(time.Hour)
-	f.sweep()
-	equal(t, "no repeat batch for the head already tested", len(f.batches()), 5)
 
 	d := f.dossier(third.ID)
 	_, err = f.l0.ApplySteer(t.Context(), owner, steer.Request{
 		DossierID: d.ID, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel, BaseRev: &d.Rev,
 	})
 	check(t, err)
-	_, next := f.land(g, repo, "next.txt")
-	f.advance(15 * time.Minute)
+	f.land(g, repo, "next.txt")
+	f.advance(24 * time.Hour)
 	f.sweep()
-	check(t, os.WriteFile(otherHeads, nil, 0o600))
+	// A merge after queueing is covered when the batch starts on that newer head.
+	overlap, newest := f.land(g, repo, "overlap.txt")
 	runBatch()
-	raw, err = os.ReadFile(otherHeads)
-	check(t, err)
-	if got := strings.Fields(string(raw)); !slices.Equal(got, []string{next, next}) {
-		t.Errorf("known failure was searched again after cancellation: %v", got)
+	if got := heads(otherHeads); !slices.Equal(got, []string{newest, newest}) {
+		t.Errorf("known failure ran at %v, want only the head and retry at %s", got, newest)
 	}
+	equal(t, "repeated failures send no new notice", len(f.told), 3)
+	f.advance(24 * time.Hour)
+	f.sweep()
+	equal(t, "no repeat batch for the head already tested", len(f.batches()), 5)
 	equal(t, "cancelled item stays cancelled", f.dossier(third.ID).State, domain.DossierCancelled)
 	equal(t, "first item stays confirmed", f.dossier(first.ID).State, domain.DossierConfirmed)
 	equal(t, "other merge stays parked", f.dossier(overlap.ID).State, overlap.State)
@@ -725,8 +727,7 @@ func TestOriginal(t *testing.T) {
 			base := g.commit("initial module")
 			repo := f.registerRepo(g)
 			roots := map[domain.ID]string{repo.ID: g.root}
-			f.start(roots, domain.VerifierScript{ID: "full-suite", Name: "full suite",
-				Spec: fmt.Sprintf("git rev-parse HEAD >> %q && go test -count=1 -v ./...", f.heads)})
+			f.start(roots)
 			const node = "node-both"
 			f.reportProbe(node, "pool-batch", 50, true, "", nil)
 			casRoot := filepath.Join(filepath.Dir(f.path), "cas")
@@ -794,7 +795,6 @@ func TestOriginal(t *testing.T) {
 				t.Fatal("second delivery did not replay on the first")
 			}
 			equal(t, "replayed delivery queues a batch at landing", len(f.batches()), 1)
-			check(t, os.WriteFile(f.heads, nil, 0o600))
 			check(t, os.Remove(originalRuns))
 			followUp := ""
 			if tc.name == "tests" {
@@ -836,13 +836,11 @@ func TestOriginal(t *testing.T) {
 				}
 				return err
 			})
-			raw, err := os.ReadFile(f.heads)
-			check(t, err)
-			equal(t, "full script deferred", string(raw), "")
 			passes, notices := len(f.batches()), len(f.told)
-			f.advance(15 * time.Minute)
+			f.install(domain.VerifierScript{ID: "full-suite", Name: "full suite",
+				Spec: fmt.Sprintf("git rev-parse HEAD >> %q && go test -count=1 -v ./...", f.heads)})
 			f.sweep()
-			equal(t, "full suite still runs on schedule", len(f.batches()), passes+1)
+			equal(t, "full suite runs once it has scripts", len(f.batches()), passes+1)
 			equal(t, "full suite checked the same head", strings.Join(f.runBatches(), " "), head+" "+head)
 			equal(t, "full suite did not report the same failure", len(f.told), notices)
 		})
@@ -930,7 +928,7 @@ func TestBlue(t *testing.T) { %s }
 	f, g, repo, verifier, batch := newShortBatchFixture(t, map[string]string{"regression_test.go": source("", "")}, fullBatchScript)
 	const node = "node-both"
 	_, green := f.land(g, repo, "baseline.txt")
-	f.advance(15 * time.Minute)
+	f.advance(24 * time.Hour)
 	batch(false, green)
 	land := func(label, red, blue string) (domain.Dossier, string) {
 		t.Helper()
@@ -996,7 +994,7 @@ func TestBlue(t *testing.T) { %s }
 	quiet(true, fourth)
 	_, fifth := land("fifth", fail("three"), "")
 	quiet(true, fifth)
-	f.advance(15 * time.Minute)
+	f.advance(24 * time.Hour)
 	quiet(false, fifth)
 
 	blue, sixth := land("sixth", fail("three"), fail("another failure"))
@@ -1009,6 +1007,7 @@ func TestBlue(t *testing.T) { %s }
 	equal(t, "new culprit reopened", f.dossier(blue.ID).Intent.Rev, blue.Intent.Rev+1)
 	_, err = f.l0.ApplySteer(t.Context(), owner, parkRequest(f.dossier(blue.ID)))
 	check(t, err)
+	f.advance(24 * time.Hour)
 	quiet(false, sixth)
 
 	// Exercise a passing test while the branch is still red, with no full green
@@ -1016,7 +1015,7 @@ func TestBlue(t *testing.T) { %s }
 	_, repair := land("repair", `t.Log("repaired")`, fail("another failure"))
 	quiet(true, repair)
 	_, relapse := land("relapse", fail("three"), fail("another failure"))
-	batch(false, relapse)
+	batch(true, relapse)
 	equal(t, "the returning failure was reported", len(f.told), 3)
 	if !strings.Contains(f.told[2], "TestRed") || strings.Contains(f.told[2], "TestBlue") {
 		t.Fatalf("report should name only TestRed: %q", f.told[2])
@@ -1064,11 +1063,11 @@ func TestShortBatchStartsFromTheLastGreenPass(t *testing.T) {
 			"value.go": "package example\nconst value = 1\n", "value_test.go": newTest("Value", `if value != 1 { t.Fatal(value) }`),
 		}, fullBatchScript)
 		_, green := f.land(g, repo, "baseline.txt")
-		f.advance(15 * time.Minute)
+		f.advance(24 * time.Hour)
 		batch(false, green)
 		broken, head := land(f, g, repo, "value.go", "package example\nconst value = 2\n")
-		batch(true, head) // no changed test, so the short pass is green
-		f.advance(15 * time.Minute)
+		f.advance(24 * time.Hour)
+		batch(true, head) // goes before the full suite that is also due, and is green without a changed test
 		batch(false, head)
 		equal(t, "the full suite searched from its own green commit", f.dossier(broken.ID).Intent.Rev, broken.Intent.Rev+1)
 		equal(t, "one red notice", len(f.told), 1)
@@ -1077,6 +1076,7 @@ func TestShortBatchStartsFromTheLastGreenPass(t *testing.T) {
 		check(t, err)
 		_, head = land(f, g, repo, "other_test.go", newTest("Other", ""))
 		batch(true, head)
+		f.advance(24 * time.Hour)
 		batch(false, head)
 		_, head = land(f, g, repo, "value_test.go", newTest("Value", `if value != 1 { t.Fatal("changed", value) }`))
 		batch(true, head)

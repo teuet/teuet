@@ -6,6 +6,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- The full suite of a branch runs at most once in 24 hours, and only when something landed. After the repair of a red suite lands, only the checks that failed run again. Branch checks wait among item checks by age instead of going first.
 - Token-waste checks ask the key result’s supervisor once when spending outruns measurable progress, replacing the comparison of rounds against others of their kind.
 
 - Revising an item updates its open external change on the next approved delivery. If the publisher opens a duplicate, the supervisor gets both references.

@@ -131,24 +131,26 @@ func TestQueueOrder(t *testing.T) {
 	})
 }
 
-func TestBatchSuiteOnlyMovesAheadOfItemChecks(t *testing.T) {
+func TestBatchRunWaitsAmongItemChecksByAge(t *testing.T) {
 	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	tx, base, _, _ := seedBasicFixture(now)
-	add := func(id domain.ID, role domain.RunRole, priority int) {
+	add := func(id domain.ID, role domain.RunRole, priority, second int) {
 		d := base
 		d.ID, d.Priority = id, &priority
 		tx.dossiers[id] = d
-		tx.runs[id] = domain.Run{ID: id, Role: role, DossierID: &id, IntentRev: d.Intent.Rev, QueuedAt: now}
+		tx.runs[id] = domain.Run{ID: id, Role: role, DossierID: &id, IntentRev: d.Intent.Rev, QueuedAt: now.Add(time.Duration(second) * time.Second)}
 	}
-	add("repair", domain.RunWorker, 0)
-	add("first-check", domain.RunVerifier, 1)
-	add("review", domain.RunReviewer, 2)
-	add("second-check", domain.RunVerifier, 3)
+	add("repair", domain.RunWorker, 0, 0)
+	add("newer-first", domain.RunVerifier, 1, 3)
+	add("review", domain.RunReviewer, 2, 0)
+	add("newer-second", domain.RunVerifier, 3, 2)
+	add("older-first", domain.RunVerifier, 4, 1)
+	add("older-second", domain.RunVerifier, 5, 0)
 	tx.runs["batch"] = domain.Run{ID: "batch", Role: domain.RunVerifier, QueuedAt: now.Add(time.Second),
 		TriggerKind: domain.BatchSuiteKind(domain.RepoBranch{RepoID: "repo-1", Branch: "refs/heads/main"})}
 
 	q := leaseQueue{reader: tx}
-	_, queued, _, err := q.loadQueue(t.Context(), PullRequest{Now: now.Add(time.Second)})
+	_, queued, _, err := q.loadQueue(t.Context(), PullRequest{Now: now.Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +158,7 @@ func TestBatchSuiteOnlyMovesAheadOfItemChecks(t *testing.T) {
 	for _, run := range queued {
 		got = append(got, run.ID)
 	}
-	want := []domain.ID{"repair", "batch", "review", "first-check", "second-check"}
+	want := []domain.ID{"repair", "older-first", "review", "older-second", "batch", "newer-first", "newer-second"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("order = %v, want %v", got, want)
 	}

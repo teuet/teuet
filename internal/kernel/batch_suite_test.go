@@ -16,156 +16,6 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-func TestBatchSuiteDue(t *testing.T) {
-	policy := DefaultBatchSuitePolicy
-	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		name   string
-		merges int
-		after  time.Duration
-		want   bool
-	}{
-		{"no merges pending", 0, time.Hour, false},
-		{"below threshold and within window", 9, time.Minute, false},
-		{"merge threshold reached", 10, time.Minute, true},
-		{"idle window elapsed with one merge pending", 1, 15 * time.Minute, true},
-		{"idle window not yet elapsed", 1, 14 * time.Minute, false},
-	} {
-		if got := BatchSuiteDue(slices.Repeat([]time.Time{base}, tc.merges), base.Add(tc.after), policy); got != tc.want {
-			t.Errorf("%s: due = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
-func TestBatchSuiteTakesNextCheckPlace(t *testing.T) {
-	at := time.Date(2030, 2, 1, 0, 0, 0, 0, time.UTC)
-	svc, db, kr, node, actor := newSteerReachFixture(t, at)
-	ctx := t.Context()
-	s := svc.(*service)
-	clock := s.clock.(*manualClock)
-	var leases []domain.LeaseHeartbeat
-	repo := unwrap(svc.RegisterRepository(ctx, owner, t.TempDir()))(t)
-	unwrap(svc.SyncNodeDeclaration(ctx, actor, SyncNodeDeclarationRequest{
-		NodeID: node.ID, Runtimes: node.Runtimes, Repos: []domain.ID{repo.ID},
-	}))(t)
-	unwrap(svc.ReportProbe(ctx, actor, ReportProbeRequest{
-		NodeID: node.ID, PoolID: "pool", Runtime: "test", OK: true,
-		Models: []string{"strong", "test-model"}, AllowedRepos: []domain.ID{repo.ID},
-	}))(t)
-	beat := func(running, free int, memoryLimited bool) {
-		t.Helper()
-		unwrap(svc.Heartbeat(ctx, actor, HeartbeatRequest{NodeID: node.ID, Leases: leases, Capacity: &domain.NodeCapacity{
-			Verifying: running, Verifiers: free, CheckMemoryLimited: memoryLimited,
-		}}))(t)
-	}
-	beat(0, 1, false)
-	var items []domain.Dossier
-	for _, goal := range []string{"Check the first change", "Check the second change"} {
-		item := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
-			KRID: kr.ID, Owner: owner.ID, TaskType: "maintenance", Intent: domain.IntentDraft{Goal: goal,
-				Acceptance: []domain.Check{{ID: "smoke", Kind: domain.CheckProbe, Required: true, Spec: "go test"}}},
-		}))(t)
-		items = append(items, DeliverForTest(t, db, svc, item, clock.at))
-		clock.at = clock.at.Add(time.Second)
-	}
-	branch := domain.RepoBranch{RepoID: repo.ID, Branch: "refs/heads/main"}
-	check(t, s.update(ctx, l0, func(c command) error {
-		queued, err := s.cfg.Dispatch.Enqueue(ctx, c.tx, dispatch.EnqueueRequest{
-			Role: domain.RunVerifier, TriggerKind: domain.BatchSuiteKind(branch), Now: c.at,
-		})
-		check(t, err)
-		equal(t, "batch queued", queued.Queued, true)
-		return nil
-	}))
-	pull := func(target *dispatch.AcceptanceTarget) PullLeaseResult {
-		t.Helper()
-		return unwrap(svc.PullLease(ctx, actor, PullLeaseRequest{NodeID: node.ID, Target: target}))(t)
-	}
-	finish := func(run *domain.Run) {
-		t.Helper()
-		unwrap(svc.RecordReceipt(ctx, actor, RunReceipt{
-			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunFailed,
-		}))(t)
-	}
-	target := func(item domain.Dossier) *dispatch.AcceptanceTarget {
-		return &dispatch.AcceptanceTarget{Role: domain.RunVerifier, DossierID: item.ID,
-			IntentRev: item.Intent.Rev, ArtifactSHA256: item.Delivery.ArtifactSHA256}
-	}
-	// The suite is subject to the same memory and check-place admission.
-	beat(0, 0, true)
-	equal(t, "lease under memory pressure", pull(nil).Leased, false)
-	beat(0, 1, false)
-	equal(t, "targeted check passes queued batch", pull(target(items[0])).Leased, false)
-	waitShowsBatch := func() {
-		t.Helper()
-		now := unwrap(svc.Now(ctx, owner.ID))(t)
-		for _, item := range items {
-			i := slices.IndexFunc(now.Status, func(line domain.StatusLine) bool { return line.DossierID == item.ID })
-			if i < 0 || now.Status[i].Detail == nil || !strings.Contains(now.Status[i].Detail.Token, "batch suite") {
-				t.Fatalf("status for %s does not name the batch suite", item.Handle.Handle)
-			}
-			view := unwrap(svc.DossierView(ctx, item.ID))(t)
-			if view.Wait == nil || view.Wait.Detail == nil || !strings.Contains(view.Wait.Detail.Token, "batch suite") ||
-				view.Wait.ResourceCause() != domain.WaitCheckPlace {
-				t.Fatalf("show wait for %s = %+v, want a check place held by the batch suite", item.Handle.Handle, view.Wait)
-			}
-		}
-	}
-	waitShowsBatch()
-	suite := pull(nil)
-	equal(t, "batch leased", suite.Leased, true)
-	equal(t, "first check is the batch suite", suite.Run.BatchSuite(), branch)
-	leases = []domain.LeaseHeartbeat{{RunID: suite.Run.ID, LeaseEpoch: suite.Run.LeaseEpoch}}
-	beat(1, 0, false)
-	waitShowsBatch()
-	equal(t, "check starts with the suite still running", pull(nil).Leased, false)
-	check(t, svc.Sweep(ctx))
-	var queued []domain.ID
-	for _, item := range items {
-		runs := runsFor(t, db, item.ID)
-		i := slices.IndexFunc(runs, func(run domain.Run) bool {
-			return run.Role == domain.RunVerifier && run.LeaseEpoch == 0 && run.EndedAt == nil
-		})
-		if i < 0 {
-			t.Fatalf("item %s has no queued check", item.ID)
-		}
-		queued = append(queued, runs[i].ID)
-	}
-	for until := clock.at.Add(domain.IdleWaitLimit); !clock.at.After(until); {
-		clock.at = clock.at.Add(time.Minute)
-		beat(1, 0, false)
-	}
-	check(t, svc.Sweep(ctx))
-	check(t, db.View(ctx, func(r store.Reader) error {
-		alerts := unwrap(r.Alerts(ctx, new(domain.AlertOpen)))(t)
-		for _, a := range alerts {
-			if a.RootCauseKey == "dispatch_stall:verifier" {
-				t.Fatalf("checks waiting behind the live batch suite raised a stall: %s", a.Message)
-			}
-		}
-		return nil
-	}))
-	for _, item := range items {
-		view := unwrap(svc.DossierView(ctx, item.ID))(t)
-		if len(view.Asks) != 0 {
-			t.Fatalf("check waiting behind the live batch suite received an Ask: %s", view.Asks[0].Question)
-		}
-		equal(t, "no deadline", view.Wait.Until == nil, true)
-		equal(t, "deadline explanation", view.Wait.UntilUnavailable, "waiting_for_live_runs")
-	}
-	finish(suite.Run)
-	leases = nil
-	for i, item := range items {
-		beat(0, 1, false)
-		checkRun := pull(nil)
-		equal(t, "item check leased", checkRun.Leased, true)
-		equal(t, "item check role", checkRun.Run.Role, domain.RunVerifier)
-		equal(t, "item check order", ptrID(checkRun.Run.DossierID), item.ID)
-		equal(t, "original queued check leased", checkRun.Run.ID, queued[i])
-		finish(checkRun.Run)
-	}
-}
-
 // TestSweepBatchSuiteCountsEachBranch lands merges by their recorded target and checks which
 // branches get a run.
 func TestSweepBatchSuiteCountsEachBranch(t *testing.T) {
@@ -189,15 +39,14 @@ func TestSweepBatchSuiteCountsEachBranch(t *testing.T) {
 	}{
 		{name: "no verifier scripts", noScripts: true, landings: []landing{{one, "refs/heads/main", 10}}},
 		{name: "Go replay without verifier scripts", noScripts: true, replay: true, landings: []landing{{one, "refs/heads/main", 1}}, want: []domain.RepoBranch{main1}},
-		{name: "one repository", landings: []landing{{one, "refs/heads/main", 9}, {one, "refs/heads/main" + delivery, 1}}, want: []domain.RepoBranch{main1}},
-		{name: "merges of two repositories do not add up", landings: []landing{{both, "repo-1:refs/heads/main", 6}, {both, "repo-2:refs/heads/main", 6}}},
-		{name: "nor do those of two branches", landings: []landing{{one, "refs/heads/main", 6}, {one, "refs/heads/release", 6}}},
-		{name: "every branch with enough", landings: []landing{{both, "repo-2:refs/heads/main", 10}, {one, "refs/heads/main", 10}, {one, "refs/heads/release", 10}},
+		{name: "one repository", landings: []landing{{one, "refs/heads/main" + delivery, 1}}, want: []domain.RepoBranch{main1}},
+		{name: "every branch with a landing", landings: []landing{{both, "repo-2:refs/heads/main", 1}, {one, "refs/heads/main", 10}, {one, "refs/heads/release", 1}},
 			want: []domain.RepoBranch{main1, release, main2}},
-		{name: "an external change counts for its branch", landings: []landing{{one, "example.invalid/alice#release", 10}}, want: []domain.RepoBranch{release}},
+		{name: "an external change counts for its branch", landings: []landing{{one, "example.invalid/alice#release", 1}}, want: []domain.RepoBranch{release}},
 		{name: "a run is open", landings: []landing{{one, "refs/heads/main", 10}}, prior: new(domain.RunOutcome(""))},
 		{name: "tested already", landings: []landing{{one, "refs/heads/main", 10}}, prior: new(domain.RunSucceeded)},
 		{name: "the run lost its lease", landings: []landing{{one, "refs/heads/main", 10}}, prior: new(domain.RunLeaseLost), want: []domain.RepoBranch{main1}},
+		{name: "the run was cancelled", landings: []landing{{one, "refs/heads/main", 1}}, prior: new(domain.RunCancelled), want: []domain.RepoBranch{main1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff := newFleetFixture(t)
@@ -256,14 +105,12 @@ func TestSweepBatchSuiteAfterCompletedRun(t *testing.T) {
 		outcome domain.RunOutcome
 		result  domain.VerificationResult
 		pending int
-		want    int
+		want    int // a day after the run was queued
 	}{
-		{"green waits", domain.RunSucceeded, domain.VerificationPass, 1, 0},
-		{"green runs at ten", domain.RunSucceeded, domain.VerificationPass, 10, 1},
-		{"green excludes the tested merge", domain.RunSucceeded, domain.VerificationPass, 9, 0},
-		{"red runs at one", domain.RunSucceeded, domain.VerificationFail, 1, 1},
-		{"no result runs at one", domain.RunOutcomeUnknown, "", 1, 1},
-		{"quiet window runs after the latest merge", domain.RunSucceeded, domain.VerificationPass, 2, 0},
+		{"green, many merges", domain.RunSucceeded, domain.VerificationPass, 30, 1},
+		{"green, only the tested merge", domain.RunSucceeded, domain.VerificationPass, 0, 0},
+		{"red", domain.RunSucceeded, domain.VerificationFail, 1, 1},
+		{"no result", domain.RunOutcomeUnknown, "", 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff := newFleetFixture(t)
@@ -296,8 +143,7 @@ func TestSweepBatchSuiteAfterCompletedRun(t *testing.T) {
 					receipt.Probes = []ProbeEvidence{{CheckID: "full-suite", Result: tc.result, TestedCommit: head}}
 				}
 			}
-			latest := ff.clock.at
-			ff.clock.at = latest.Add(time.Second)
+			ff.clock.at = ff.clock.at.Add(time.Second)
 			runCmd(t, ff, func(c command) error {
 				_, err := c.completeIsolatedRun(run, receipt, receiptEvidence{})
 				return err
@@ -309,15 +155,13 @@ func TestSweepBatchSuiteAfterCompletedRun(t *testing.T) {
 				}
 				return dispatch.EnqueueResult{}, nil
 			}
-			check(t, ff.svc.Sweep(t.Context()))
-			equal(t, "full suites queued after completion", queued, tc.want)
-			if tc.pending == 2 {
-				ff.clock.at = latest.Add(15*time.Minute - time.Second)
+			for _, step := range []struct {
+				after time.Duration
+				want  int
+			}{{24*time.Hour - time.Second, 0}, {24 * time.Hour, tc.want}} {
+				ff.clock.at = run.QueuedAt.Add(step.after)
 				check(t, ff.svc.Sweep(t.Context()))
-				equal(t, "full suites queued before the quiet window ends", queued, 0)
-				ff.clock.at = latest.Add(15 * time.Minute)
-				check(t, ff.svc.Sweep(t.Context()))
-				equal(t, "full suites queued at the end of the quiet window", queued, 1)
+				equal(t, fmt.Sprintf("full suites queued %s after the last", step.after), queued, step.want)
 			}
 		})
 	}
@@ -393,14 +237,14 @@ func TestBatchSuiteRunsAfterNamedItemIsParked(t *testing.T) {
 		equal(t, "queued batches", len(queued), want)
 	}
 	_, green := land("green")
-	ff.clock.at = ff.clock.at.Add(15 * time.Minute)
+	ff.clock.at = ff.clock.at.Add(24 * time.Hour)
 	sweep(1)
 	wavering := report(queued[0], green, domain.VerificationPass, &BatchFailure{Reason: BatchFlaky})
 	if !strings.Contains(wavering, "wavering checks passed on retry: full-suite (TestRed1, TestRed2, TestRed3, TestRed4, TestRed5 (+1))") {
 		t.Errorf("wavering batch notice = %q, want five test names and a count", wavering)
 	}
 	d, red := land("red")
-	ff.clock.at = ff.clock.at.Add(15 * time.Minute)
+	ff.clock.at = ff.clock.at.Add(24 * time.Hour)
 	sweep(2)
 	hash := domain.SHA256Hex([]byte("log"))
 	notice := report(queued[1], red, domain.VerificationFail, &BatchFailure{Culprit: red, Tests: []string{"example.invalid/batch TestRed1", "example.invalid/batch TestRed2", "example.invalid/batch TestRed3",
@@ -425,6 +269,8 @@ func TestBatchSuiteRunsAfterNamedItemIsParked(t *testing.T) {
 	for i := range 5 {
 		_, head = land(fmt.Sprintf("later-%d", i))
 	}
+	sweep(2) // neither the red result nor the merges bring the next suite forward
+	ff.clock.at = ff.clock.at.Add(24 * time.Hour)
 	sweep(3)
 	sweep(3)
 	known := &BatchFailure{Reason: BatchKnown, Trials: []BatchTrial{{Commit: head, Result: domain.VerificationFail, Evidence: hash}}}
@@ -435,10 +281,37 @@ func TestBatchSuiteRunsAfterNamedItemIsParked(t *testing.T) {
 		t.Errorf("batch finding = %q, want five test names and a count", findings[0].Detail.ReasonCode)
 	}
 
-	_, fixed := land("fixed elsewhere")
-	ff.clock.at = ff.clock.at.Add(15 * time.Minute)
+	// The landed repair repeats only the failed tests and clears them without a full suite.
+	ff.clock.at = ff.clock.at.Add(time.Second)
+	repaired := string(domain.SHA256Hex([]byte("commit repair")))
+	op := domain.SHA256Hex([]byte("repair"))
+	put(&ff.db.tx.sideEffects, op, domain.SideEffect{OpID: op, DossierID: d.ID, Action: domain.ActionMerge,
+		IntentRev: d.Intent.Rev, Target: branch.Branch, State: domain.SideEffectCommitted, ResultRef: repaired, UpdatedAt: ff.clock.at})
 	sweep(4)
-	report(queued[3], fixed, domain.VerificationPass, nil)
+	equal(t, "repair run", queued[3].TriggerKind, domain.RepairBatchSuiteKind(branch))
+	runCmd(t, ff, func(c command) error {
+		brief := unwrap(c.addBatchBaseline(queued[3], `{"checks":[{"id":"full-suite"},{"id":"other"}]}`))(t)
+		var got struct{ Checks []domain.Check }
+		check(t, json.Unmarshal([]byte(brief), &got))
+		if len(got.Checks) != 1 || got.Checks[0].ID != checkID ||
+			!strings.Contains(got.Checks[0].Spec, "(TestRed1|TestRed2|TestRed3|TestRed4|TestRed5|TestRed6)") {
+			t.Fatalf("repair checks = %+v, want only the failed tests", got.Checks)
+		}
+		return nil
+	})
+	report(queued[3], repaired, domain.VerificationPass, nil)
+	runCmd(t, ff, func(c command) error {
+		_, base, known, _, err := c.batchHistory(branch, false)
+		equal(t, "known failures after the repair", len(known), 0)
+		equal(t, "last green full suite", base, green)
+		return err
+	})
+	sweep(4)
+
+	_, fixed := land("fixed elsewhere")
+	ff.clock.at = ff.clock.at.Add(24 * time.Hour)
+	sweep(5)
+	report(queued[4], fixed, domain.VerificationPass, nil)
 	alerts := unwrap(ff.db.tx.Alerts(t.Context(), nil))(t)
 	if !slices.ContainsFunc(alerts, func(a domain.Alert) bool {
 		return a.Addressee == d.Owner && slices.Equal(a.DossierIDs, []domain.ID{d.ID}) && strings.Contains(a.Message, fixed)
@@ -449,7 +322,7 @@ func TestBatchSuiteRunsAfterNamedItemIsParked(t *testing.T) {
 	equal(t, "item stays parked", stillParked.State, domain.DossierParked)
 	equal(t, "same repair revision", stillParked.Intent.Rev, d.Intent.Rev)
 	runCmd(t, ff, func(c command) error {
-		brief, err := c.addBatchBaseline(queued[3], "{}")
+		brief, err := c.addBatchBaseline(queued[4], "{}")
 		if strings.Contains(brief, "batch_known_tests") || !strings.Contains(brief, fixed) {
 			t.Fatalf("brief after green = %s", brief)
 		}
