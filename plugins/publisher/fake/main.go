@@ -9,6 +9,7 @@
 //	fake land <commit> <target> <op_id>    (merged, and the branch outside holds this commit)
 //	fake push <commit> <target> <op_id>    (the change holds this commit from now on)
 //	fake edit <file> <target> <op_id>    (overwrites one published file)
+//	fake fail-checks <json array> <target> <op_id>
 //	fake reject <reason> <target> <op_id>
 //	fake unknown <target> <op_id>
 //	fake arm lose-reply|rate-limit    (applies to the next call only)
@@ -27,6 +28,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
@@ -34,16 +36,17 @@ const dirEnv = "TEUET_FAKE_PUBLISHER_DIR"
 
 // change is one external change. Status is open, merged, rejected or unknown.
 type change struct {
-	Ref      string                   `json:"ref"`
-	OpID     string                   `json:"op_id"`
-	Target   string                   `json:"target"`
-	Delivery plugin.PublisherDelivery `json:"delivery"`
-	Status   string                   `json:"status"`
-	Merge    string                   `json:"merge,omitempty"` // unchanged or squash
-	Observed string                   `json:"observed,omitempty"`
-	Reason   string                   `json:"reason,omitempty"`
-	Updates  int                      `json:"updates"`
-	Edits    int                      `json:"edits,omitempty"` // changes made by other people
+	FailedChecks []domain.PublicationCheckFailure `json:"failed_checks,omitempty"`
+	Ref          string                           `json:"ref"`
+	OpID         string                           `json:"op_id"`
+	Target       string                           `json:"target"`
+	Delivery     plugin.PublisherDelivery         `json:"delivery"`
+	Status       string                           `json:"status"`
+	Merge        string                           `json:"merge,omitempty"` // unchanged or squash
+	Observed     string                           `json:"observed,omitempty"`
+	Reason       string                           `json:"reason,omitempty"`
+	Updates      int                              `json:"updates"`
+	Edits        int                              `json:"edits,omitempty"` // changes made by other people
 }
 
 type store string
@@ -214,7 +217,7 @@ func (s store) handle(req plugin.PublisherRequest) (plugin.PublisherReply, error
 					return plugin.PublisherReply{}, err
 				}
 			}
-			c.Delivery, c.Observed = *req.Delivery, ""
+			c.Delivery, c.Observed, c.FailedChecks = *req.Delivery, "", nil
 			c.Updates++
 		}
 	case plugin.PublisherQuery:
@@ -244,6 +247,9 @@ func (s store) handle(req plugin.PublisherRequest) (plugin.PublisherReply, error
 	reply, err := s.describe(c)
 	if err != nil {
 		return plugin.PublisherReply{}, err
+	}
+	if req.Op == plugin.PublisherQuery && reply.State == plugin.PublisherSubmitted {
+		reply.FailedChecks = c.FailedChecks
 	}
 	return reply, s.save(c)
 }
@@ -316,6 +322,10 @@ func (s store) control(args []string) error {
 	case verb == "edit" && len(rest) == 3 && c.Delivery.Files != nil:
 		c.Edits++
 		if err := s.writeAtomic(s.path("content", c.Ref, rest[0]), []byte("edited outside\n")); err != nil {
+			return err
+		}
+	case verb == "fail-checks" && len(rest) == 3 && c.Delivery.Commit != nil:
+		if err := json.Unmarshal([]byte(rest[0]), &c.FailedChecks); err != nil {
 			return err
 		}
 	case verb == "reject" && len(rest) == 3:

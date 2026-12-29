@@ -256,12 +256,21 @@ func (x *externalDrill) finish(run *domain.Run, receipt kernel.RunReceipt) {
 // deliver hands in commit for the next queued worker run. A reviewer and alice approve it.
 func (x *externalDrill) deliver(commit string) domain.Artifact {
 	x.t.Helper()
+	return x.deliverFrom(x.pull(domain.RunWorker).Run, commit, "")
+}
+
+func (x *externalDrill) deliverFrom(worker *domain.Run, commit, session string) domain.Artifact {
+	x.t.Helper()
 	artifact, err := plugin.PutCommit(x.node.cfg.CASRoot, commit)
 	x.ok(err)
-	worker := x.pull(domain.RunWorker).Run
-	x.finish(worker, kernel.RunReceipt{
+	receipt := kernel.RunReceipt{
 		Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{artifact}, DeliverySHA256: &artifact.SHA256,
-	})
+		SessionID: session,
+	}
+	if session != "" {
+		receipt.ContextTokens = ptr(int64(100))
+	}
+	x.finish(worker, receipt)
 	d := x.dossier(domain.Dossier{ID: *worker.DossierID})
 	if d.Intent.HasRequiredCommandCheck() {
 		x.passProbe(d)

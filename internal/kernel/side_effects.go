@@ -620,7 +620,7 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 		}
 	}
 	if state == domain.SideEffectFenceRejected && next.Action == domain.ActionMerge && reason == merge.ReasonRebaseConflict {
-		d, err = c.reworkMergeConflict(d, next, conflictPaths)
+		d, err = c.reworkMergeConflict(d, next, conflictPaths, publicationRework{})
 		if err != nil {
 			return domain.SideEffect{}, err
 		}
@@ -637,7 +637,7 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 	if merge.NeedsNewDelivery(next) && d.State == domain.DossierDelivered && next.IntentRev == d.Intent.Rev {
 		matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
 		if err == nil && matches[next.RunID] {
-			d, err = c.reworkMergeConflict(d, next, nil)
+			d, err = c.reworkMergeConflict(d, next, nil, publicationRework{})
 		}
 		if err != nil {
 			return domain.SideEffect{}, err
@@ -877,23 +877,30 @@ func irreversibleAskResolution(ask domain.Ask, option string) (domain.Hash, doma
 // reworkMergeConflict sends a delivery whose merge no longer applies back to work, so a conflict
 // never idles in delivered. Rebase conflicts return to the worker with the conflict named up to
 // the general rework limit, which then asks a person (SPEC §4.5, §4.9).
-func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, conflictPaths []string) (domain.Dossier, error) {
+func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, conflictPaths []string, outside publicationRework) (domain.Dossier, error) {
 	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
 		return d, nil
 	}
-	if merge.NeedsNewDelivery(se) {
+	if merge.NeedsNewDelivery(se) || outside.brief != "" {
 		runs, err := c.tx.Runs(c.ctx, &d.ID)
 		if err != nil {
 			return d, err
 		}
-		if _, final := dispatch.Failures(domain.WakeCombinedFailure, d, runs); !final {
-			return c.sendBack(d, se, conflictPaths)
+		if _, final := dispatch.Failures(domain.WakeCombinedFailure, d, runs); !final && outside.hold == "" {
+			return c.sendBack(d, se, conflictPaths, outside.brief)
+		}
+		if err := c.revokeRunsExcept(d.ID, "merge_conflict", se.RunID); err != nil {
+			return d, err
 		}
 		d, err = c.setState(d, domain.DossierRunning, "merge_conflict")
 		if err != nil {
 			return d, err
 		}
-		return d, c.holdAtReworkCap(d, "The external system rejected the delivery again. The rework budget is exhausted.")
+		question := "The external system rejected the delivery again. The rework budget is exhausted."
+		if outside.brief != "" {
+			question = cmp.Or(outside.hold, "Outside checks failed. The rework budget is exhausted.")
+		}
+		return d, c.holdAtReworkCap(d, question)
 	}
 	handled, err := c.handledSubjects(d.ID, domain.WakeMergeConflict)
 	if err != nil || handled[se.RunID] != "" {
@@ -942,7 +949,7 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, con
 	if err != nil {
 		return d, err
 	}
-	d, err = c.sendBack(d, se, conflictPaths)
+	d, err = c.sendBack(d, se, conflictPaths, "")
 	if err != nil {
 		return d, err
 	}
@@ -977,8 +984,8 @@ func conflictFiles(d domain.Dossier, paths []string) string {
 
 // sendBack queues the worker run that adapts a delivery whose merge no longer applies, carrying
 // the new base and the conflicting files.
-func (c command) sendBack(d domain.Dossier, se domain.SideEffect, conflictPaths []string) (domain.Dossier, error) {
-	external := merge.NeedsNewDelivery(se)
+func (c command) sendBack(d domain.Dossier, se domain.SideEffect, conflictPaths []string, checkBrief string) (domain.Dossier, error) {
+	external := merge.NeedsNewDelivery(se) || checkBrief != ""
 	review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
 	if err != nil {
 		return d, err
@@ -1032,11 +1039,14 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, conflictPaths 
 		if d.Bundled() && d.Delivery != nil {
 			prevCommit = string(d.Delivery.ArtifactSHA256)
 		}
-		finding, lowest = externalFinding(se, prevCommit)+" Then run by name the tests that cover your change.", false
+		finding, lowest = cmp.Or(checkBrief, externalFinding(se, prevCommit))+" Then run by name the tests that cover your change.", false
 	}
 	// The approach so far led to the delivery that is sent back; like a rejection, this replaces it.
 	next := d
 	next.Approach = finding
+	if checkBrief != "" {
+		next.Approach = "Correct the delivery after the outside check failures and keep its intent."
+	}
 	if d, err = c.save(d, next, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "merge_conflict"}); err != nil {
 		return d, err
 	}

@@ -589,12 +589,13 @@ type RecordSideEffectRequest struct {
 // ResolveSideEffectRequest resolves an outcome_unknown side effect after querying external state by OpID (SPEC §4.10, §8.6).
 // A node uses it to report an external change, naming the run it asked for (RunID).
 type ResolveSideEffectRequest struct {
-	Comments  *[]domain.PublicationComment `json:"comments,omitempty"`
-	OpID      domain.Hash
-	RunID     domain.ID `json:",omitempty"`
-	State     domain.SideEffectState
-	ResultRef string
-	Reason    string
+	FailedChecks []domain.PublicationCheckFailure `json:"failed_checks,omitempty"`
+	Comments     *[]domain.PublicationComment     `json:"comments,omitempty"`
+	OpID         domain.Hash
+	RunID        domain.ID `json:",omitempty"`
+	State        domain.SideEffectState
+	ResultRef    string
+	Reason       string
 	// ObservedArtifact is the commit or the bundle an external change holds instead of the delivery
 	// (SPEC §12.4). For a bundle ObservedFiles are its stored files and BundleFiles is its list. For
 	// an item over several repositories it is the new manifest, ObservedFiles is the commit and

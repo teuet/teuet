@@ -235,10 +235,25 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 		return domain.SideEffect{}, err
 	}
 	i := slices.IndexFunc(changes, func(change ExternalChange) bool { return change.OpID == se.OpID })
+	checkReport := req.State == domain.SideEffectSubmitted && len(req.FailedChecks) > 0 && req.ObservedArtifact == nil
+	if checkReport && i < 0 {
+		repos, err := c.tx.Repositories(c.ctx)
+		if err != nil {
+			return se, err
+		}
+		if repo, _, ok := publishingRepo(repos, se); ok {
+			if answers, err := externalAnswerer(c.ctx, c.tx, se.RunID, repo.ID, c.actor.ID); answers || err != nil {
+				return se, err
+			}
+		}
+	}
 	switch {
 	case i < 0:
 		return domain.SideEffect{}, ErrForbidden
 	case req.RunID != se.RunID:
+		if checkReport {
+			return se, nil
+		}
 		return domain.SideEffect{}, ErrStaleEpoch
 	}
 	change := changes[i]
@@ -246,15 +261,28 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 	if err != nil {
 		return domain.SideEffect{}, err
 	}
+	acted := false
+	if checkReport && se.State == domain.SideEffectSubmitted {
+		if req.ResultRef != "" && req.ResultRef != se.ResultRef {
+			return se, nil
+		}
+		acted, err = c.reportPublicationChecks(d, se, change.PublishTo, req.FailedChecks)
+		if err != nil {
+			return se, err
+		}
+	}
 	if req.Comments != nil {
 		history, err := c.recordComments(d, se, *req.Comments)
 		if err != nil {
 			return se, err
 		}
-		if !change.Withdraw && req.State == domain.SideEffectSubmitted && se.State == req.State && req.ObservedArtifact == nil &&
+		if !acted && !change.Withdraw && req.State == domain.SideEffectSubmitted && se.State == req.State && req.ObservedArtifact == nil &&
 			(req.ResultRef == "" || req.ResultRef == se.ResultRef) {
 			return se, c.queueCommentReview(d, se, history)
 		}
+	}
+	if acted {
+		return se, nil
 	}
 	if req.State == domain.SideEffectCommitted || req.State == domain.SideEffectFenceRejected {
 		if err := c.revokeRunsWhere(d.ID, "external_change_ended", func(run domain.Run) bool {

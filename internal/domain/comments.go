@@ -1,5 +1,13 @@
 package domain
 
+// PublicationCheckFailure is a lasting check failure reported by the publisher for a commit.
+type PublicationCheckFailure struct {
+	Name    string `json:"name"`
+	Commit  string `json:"commit"`
+	Summary string `json:"summary"`
+	URL     string `json:"url,omitempty"`
+}
+
 // PublicationComment is unresolved input from an external publisher.
 type PublicationComment struct {
 	ID        string `json:"id"`

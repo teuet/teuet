@@ -96,14 +96,15 @@ func (r PublisherRequest) form() string {
 
 // PublisherReply is the one reply line: a state, or an Error and nothing else.
 type PublisherReply struct {
-	Comments          *[]domain.PublicationComment `json:"comments,omitempty"`
-	State             PublisherState               `json:"state,omitempty"`
-	ExternalRef       string                       `json:"external_ref,omitempty"`
-	ObservedCommit    string                       `json:"observed_commit,omitempty"`
-	ResultRef         string                       `json:"result_ref,omitempty"`
-	Reason            string                       `json:"reason,omitempty"`
-	Error             *PublisherError              `json:"error,omitempty"`
-	RetryAfterSeconds int                          `json:"retry_after_seconds,omitempty"`
+	FailedChecks      []domain.PublicationCheckFailure `json:"failed_checks,omitempty"`
+	Comments          *[]domain.PublicationComment     `json:"comments,omitempty"`
+	State             PublisherState                   `json:"state,omitempty"`
+	ExternalRef       string                           `json:"external_ref,omitempty"`
+	ObservedCommit    string                           `json:"observed_commit,omitempty"`
+	ResultRef         string                           `json:"result_ref,omitempty"`
+	Reason            string                           `json:"reason,omitempty"`
+	Error             *PublisherError                  `json:"error,omitempty"`
+	RetryAfterSeconds int                              `json:"retry_after_seconds,omitempty"`
 }
 
 // PublisherError is a call that learned nothing: class is transient, auth or invalid.
@@ -265,6 +266,9 @@ func parsePublisherReply(req PublisherRequest, line string) (PublisherReply, err
 	if err := json.Unmarshal([]byte(line), &reply); err != nil {
 		return PublisherReply{}, fmt.Errorf("%w: want one reply line: %v", ErrBadPublisherReply, err)
 	}
+	if len(reply.FailedChecks) > 0 && (req.Op != PublisherQuery || req.form() == DeliveryFiles || reply.State != PublisherSubmitted || reply.Error != nil) {
+		return PublisherReply{}, fmt.Errorf("%w: failed_checks requires a submitted commit query", ErrBadPublisherReply)
+	}
 	return checkPublisherReply(req.form(), reply)
 }
 
@@ -298,6 +302,12 @@ func checkPublisherReply(form string, r PublisherReply) (PublisherReply, error) 
 	}
 	if r.ObservedCommit != "" && !commitIDPattern.MatchString(r.ObservedCommit) {
 		return bad("observed_commit is not a commit ID")
+	}
+	for _, check := range r.FailedChecks {
+		if !domain.ValidOID(check.Commit) || check.Commit != r.FailedChecks[0].Commit ||
+			strings.TrimSpace(check.Name) == "" || strings.TrimSpace(check.Summary) == "" {
+			return bad("failed_checks requires a name and summary for each check of one commit")
+		}
 	}
 	r.Reason = compactMessage(r.Reason)
 	return r, nil
