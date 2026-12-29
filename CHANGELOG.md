@@ -6,6 +6,39 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-29
+
+### What changes for you
+
+- **See what an item cost.** Teuet uses measured dollar amounts when available. Otherwise it estimates cost from recorded input, cache-read and output tokens at each model's declared prices. The item and efficiency views label estimates. If recorded usage cannot be priced, the cost is unavailable and the view says why.
+- **Run delivery checks before handing in work.** The worker brief lists the item's acceptance checks and the commands it can run. For a single-repository Go delivery with pre-merge verification, it also gives `teuet scoped-test <target-commit>` to run the same selection of affected packages from the worker's checkout.
+- **Send lasting outside check failures back to the delivery worker.** A publisher can report a check that failed again on the delivered commit and is not failing on the target branch. Teuet prefers to resume the same worker session and leaves the published change open. A check that passes on retry causes no rework.
+- **Keep a live hosted supervisor session when the host restarts.** The host identifies the session by its pane process. This also works with older tmux versions such as 3.1c.
+- **See when only the supervisor is online.** Its node stays visible as supervisor-only. A stopped worker that held work still raises a lost-worker alert.
+- **Keep review after a failed base check.** A small delivery still needs approval if one required `fail_on_base` check failed, even when another passed in the same run and the failed check later passes on retry.
+- **See deadlines for system waits.** Status and the item page show the wait deadline when known. An overdue system wait can ask the supervisor, and an idle hosted supervisor gets reminders about blocking questions.
+- **Send a conflict found by a scoped retry back to work.** If a newer target conflicts with the delivery, the worker gets the conflicting files. The earlier approval stays in the item's history.
+
+### Known limits
+
+- Required checks for a Git merge cover the delivery before rebase. The branch suite checks interactions after landing, and its history search can miss a failure repaired between tested commits. Publisher deliveries still check the published result before confirmation.
+- With several repositories, the automatic scoped Go check reports failing bases. Use required command checks to test changes that depend on more than one repository.
+- A merge across several repositories publishes one target at a time. If a later target fails, earlier targets stay landed.
+- The server and hosted supervisor run on Linux, macOS or WSL. Native Windows workers require Windows 11.
+- Estimates use the prices declared now, including for earlier runs. Changing those prices can change past estimates.
+
+### Breaking
+
+There are no breaking changes, and the server, command line and nodes should be upgraded together.
+
+### Upgrade from v0.9.0
+
+The SQLite and Postgres schema stays at `202612281801`. Rolling back to v0.9.0 needs no ledger restore.
+
+1. Stop the workers and hosted supervisors, then stop the server. Install v0.10.0 on the server and each node, and update the command line and runtime adapters. See [Setup](docs/SETUP.md) for installation commands.
+2. To enable estimates, find the runtime in the `runtimes` list in `node.json` and add `price` to an entry in its `models` list. Set all three rates in US dollars per million tokens. For example, a model entry can be `{"name":"example-model","price":{"input":2,"cache_read":0.2,"output":10}}`. Keep any existing routing `cost` in the same entry.
+3. Start the v0.10.0 server first, then start the upgraded workers and hosted supervisors. Run `teuet version` to check the installed release.
+
 ## [0.9.0] - 2026-12-29
 
 ### What changes for you
@@ -990,7 +1023,8 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/teuet/teuet/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/teuet/teuet/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/teuet/teuet/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/teuet/teuet/compare/v0.6.0...v0.7.0
