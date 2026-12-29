@@ -330,29 +330,22 @@ func smallDeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier,
 			fob[check.ID] = true
 		}
 	}
+	// A non-pass result or a completed run without proof requires fallback review.
+	// Only an approval of this delivery clears it, even after a passing retry.
 	passedRun := make(map[domain.ID]bool)
-	var fobProbes []domain.ProbeResult
 	for _, p := range probes {
 		if p.IntentRev != d.Intent.Rev || p.DeliverySHA256 != d.Delivery.ArtifactSHA256 || published[p.RunID] || !fob[p.CheckID] {
 			continue
 		}
-		fobProbes = append(fobProbes, p)
-		if p.Result == domain.VerificationPass {
-			passedRun[p.RunID] = true
+		if p.Result != domain.VerificationPass {
+			return false, false, ReasonSmallDeliveryFailOnBaseUnproven, nil
 		}
+		passedRun[p.RunID] = true
 	}
-	// Once a pre-merge verifier run ends without proving a required fail_on_base check,
-	// or records a non-pass result on one, fallback review is required and only an
-	// approval of this delivery clears it (a later passing retry must not).
 	for _, r := range runs {
 		if r.Role == domain.RunVerifier && r.IntentRev == d.Intent.Rev &&
 			r.Kind != domain.KindShadow && r.EndedAt != nil && matches[r.ID] && !published[r.ID] &&
 			!passedRun[r.ID] {
-			return false, false, ReasonSmallDeliveryFailOnBaseUnproven, nil
-		}
-	}
-	for _, p := range fobProbes {
-		if p.Result != domain.VerificationPass && !passedRun[p.RunID] {
 			return false, false, ReasonSmallDeliveryFailOnBaseUnproven, nil
 		}
 	}

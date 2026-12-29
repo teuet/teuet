@@ -66,8 +66,11 @@ func TestSmallSDeliveryReviewPolicy(t *testing.T) {
 		equal(t, "reason noted", hasDecisionReason(t, ff, d.ID, dispatch.ReasonSmallDeliveryNoFailOnBase), true)
 	})
 
-	t.Run("fail_on_base passes skips review", func(t *testing.T) {
-		ff, d, commit := setupSmallS(t, []domain.Check{{ID: "c1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true, FailOnBase: true}}, 15)
+	t.Run("both fail_on_base checks pass and skip review", func(t *testing.T) {
+		ff, d, commit := setupSmallS(t, []domain.Check{
+			{ID: "c1", Kind: domain.CheckProbe, Spec: "go test -run TestLogin", Required: true, FailOnBase: true},
+			{ID: "c2", Kind: domain.CheckProbe, Spec: "go test -run TestLogout", Required: true, FailOnBase: true},
+		}, 15)
 		equal(t, "no reviewer while fail_on_base pending", hasRoleRun(ff, d.ID, domain.RunReviewer), false)
 		equal(t, "skip not noted before check passes", hasDecisionReason(t, ff, d.ID, dispatch.ReasonSmallDeliverySkipsReviewer), false)
 
@@ -77,9 +80,7 @@ func TestSmallSDeliveryReviewPolicy(t *testing.T) {
 		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, RunReceipt{
 			RunID: verifier.Run.ID, LeaseEpoch: verifier.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 			Artifacts: []domain.Artifact{evidence},
-			Probes: []ProbeEvidence{{
-				DeliverySHA256: commit.SHA256, CheckID: "c1", EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass,
-			}},
+			Probes:    probesFor(commit, evidence, domain.VerificationPass, "c1", "c2"),
 		}))(t)
 
 		equal(t, "no reviewer queued after pass", hasRoleRun(ff, d.ID, domain.RunReviewer), false)
@@ -221,6 +222,34 @@ func passSmallDeliveryCheck(t *testing.T, ff *fleetFixture, d domain.Dossier) {
 	req := probeReceipt(*verifier.Run, ff.dossier(d.ID), domain.VerificationPass)
 	req.Probes[0].CheckID = "c1"
 	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
+}
+
+func TestSmallSMixedBaseChecksKeepFallbackReview(t *testing.T) {
+	ctx := t.Context()
+	ff, d, commit := setupSmallS(t, []domain.Check{
+		{ID: "c1", Kind: domain.CheckProbe, Spec: "go test -run TestLogin", Required: true, FailOnBase: true},
+		{ID: "c2", Kind: domain.CheckProbe, Spec: "go test -run TestLogout", Required: true, FailOnBase: true},
+	}, 12)
+	verify := func(firstResult domain.VerificationResult) {
+		t.Helper()
+		lease := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+		firstLog, firstProbe := probeArtifactAndEvidence(commit.SHA256, "c1", firstResult)
+		secondLog, secondProbe := probeArtifactAndEvidence(commit.SHA256, "c2", domain.VerificationPass)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+			RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+			Artifacts: []domain.Artifact{firstLog, secondLog},
+			Probes:    []ProbeEvidence{firstProbe, secondProbe},
+		}))(t)
+	}
+	verify(domain.VerificationFail)
+	equal(t, "no merge after mixed results", hasRoleRun(ff, d.ID, domain.RunMerge), false)
+
+	ff.clock.at = ff.clock.at.Add(environmentRetryBackoff[0])
+	check(t, ff.svc.Sweep(ctx))
+	verify(domain.VerificationPass)
+	equal(t, "no merge queued after passing retry", hasRoleRun(ff, d.ID, domain.RunMerge), false)
+	equal(t, "reviewer queued after passing retry", hasRoleRun(ff, d.ID, domain.RunReviewer), true)
+	equal(t, "fallback review reason", stageOnBoard(t, ff.svc, d.ID, domain.StageReview).ReviewReason, dispatch.ReasonSmallDeliveryFailOnBaseUnproven)
 }
 
 // A passing retry unlocks a review owed after an unproven base check.
