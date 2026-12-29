@@ -34,37 +34,86 @@ Use `teuet dossier move ITEM --kr KR` to file work or `--kr none` to unfile it.
 
 ## Join a team
 
-## 1. Install
+<!-- The machine setup walkthrough goes here. -->
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.sh | sh
-```
+**Tell your supervisor “Invite alice to the team.”** Or run `teuet invite alice`
+in a terminal on the server or from your joined profile. Use `teuet --text invite alice`
+when redirecting output. If the server cannot verify your message to the supervisor,
+run the command yourself.
 
-For a native Windows node, follow [Windows 11 worker](#windows-11-worker).
-See the [README](../README.md#install) for platform support and source builds.
+**Send Alice the entire output privately.** It starts with
+`Invitation for alice to join the team. It works once, until … UTC.`
+It includes the link `https://fleet.example.com/join#member=<member>&token=<token>`
+and one line each for Linux or macOS and Windows PowerShell. The link expires
+within 24 hours. **Whoever uses it first joins as Alice.** Anyone who sees
+either command also has the link.
 
-## 2. Join
+**Alice gives that message to her own agent.** The agent runs the one line
+for this machine in the team checkout or where it should clone the repository.
 
-A team member, or their supervisor on their word, makes an invitation with
-`teuet invite NAME`. It works once and expires after 24 hours. To add another
-machine of your own, invite yourself. Run `teuet join '<whole invitation link>'`
-from the team's checkout or from the directory where you want the checkout cloned.
-With a downloaded installer, use `sh install.sh --join '<whole invitation link>'`
-or `.\install.ps1 -Join '<whole invitation link>'`. Include the part after `#`
-in `https://fleet.example.com/join#member=<member>&token=<token>`.
+### 1. Install
 
-Keep the link private. Where the shell records commands, use the hidden prompt
-from `teuet join` or put the whole link in a private file (mode `0600`) and use
-`teuet join --link-file invite.link`.
+The one-line install and join starts with **v0.11.0**. Until that release,
+use the [standalone installer](../README.md#install) or the
+[Windows installer](#windows-11-worker), then join with the same link.
+If teuet is already installed, go straight to joining.
 
-## 3. Done
+### 2. Join
 
-When the command prints `this machine is ready to work`, the background service
-has completed a trial item. If it gives a next action, follow it and run join
-again to resume. Outside a checkout, join clones the sole shared repository or
-lists the choices for `--repo ID`. You can also map an existing checkout with
-`--repo ID=/path/to/checkout`. Use `--no-trial` to skip the work trial, or
-`--no-service` to configure the machine and start `teuet node run` yourself.
+With teuet installed, the one line is `teuet join '<whole invitation link>'`.
+Where the shell records commands, run `teuet join` and paste the full link at
+the hidden `Invitation link:` prompt. An agent can save the whole link in a private file
+(mode `0600`), run `teuet join --link-file invite.link` and remove the file.
+
+For an unattended machine provisioned with a separate invitation token file,
+use `teuet join SERVER --member NAME --token-file invite.token` with the
+server URL, invited name and private file containing just the token.
+
+### 3. Done
+
+`this machine joined … as alice` confirms registration. The report lists
+the runtimes, repository and background service. Join shows progress on
+standard error for up to five minutes. When a worker on this machine delivers
+the trial item and its file check passes, join prints
+`Trial item … passed its file check` and `this machine is ready to work`.
+Review and confirmation can still be pending.
+
+If the trial fails or is still running at the limit, the machine stays joined.
+The report names the item and the reason. Run `teuet join` again in the same
+home to follow a running trial, reuse a passing result or start a new trial
+after a failed check, cancellation or parking without success.
+
+- If the link is incomplete, expired or already used elsewhere, ask for a
+  fresh invitation. If the connection dropped, retry in the same home with
+  the same link.
+- If the machine joined but needs attention, follow the printed action and
+  run `teuet join` again in that home. It resumes without a new link.
+  Install and sign in to a supported agent CLI and put its adapter on PATH
+  if the runtime is missing. For service trouble, use `teuet node doctor`
+  and `teuet node service install`.
+- Outside a checkout, join clones the sole shared repository. For several,
+  select one with `teuet join --repo ID`. If there is no shared address, ask the
+  owner for the registered ID and run `teuet join --repo ID=/path/to/checkout`.
+
+### Another machine or a withdrawn invitation
+
+For another machine, invite yourself from your joined profile or ask your
+supervisor to do it. Use the new link there. On the same computer, give the
+second profile a separate home with `teuet --home second join` and keep using
+that home. Each join creates its own credentials.
+
+`teuet --text invite list` shows unused invitations from you and your supervisor.
+`teuet --text invite revoke alice` withdraws all of those for Alice.
+
+To retire a machine, find its node ID with `teuet --text team --all`.
+The member can run `teuet --text node retire NODE_ID` from a trusted machine.
+The team owner can also retire another member's lost or never-started node.
+Retirement stops new work there. If the credentials were exposed, use
+`teuet --text token list --member alice` and `teuet --text token revoke TOKEN_ID`
+for each affected human and L3 credential as well.
+
+### Repositories and artifacts
+
 Items land on the local `main` of the machine that merges them until the server
 registers a shared Git branch for the repository; see [Deployment](DEPLOY.md).
 

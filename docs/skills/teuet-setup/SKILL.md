@@ -7,9 +7,9 @@ description: Join a team from a desktop MCP client, lease and submit work, and d
 
 ## 1. Prepare the team and join
 
-Ask the team operator to [register a disposable repository and mint a
-single-use invite](../../DEPLOY.md#2-team-single-host). Get the server URL,
-your member ID, the registered repository ID, and access to a checkout.
+Ask the team operator to [register a disposable repository](../../DEPLOY.md#2-team-single-host)
+and send you a [team invitation](../../SETUP.md#join-a-team). Get the registered
+repository ID and access to a checkout.
 The operator can [create an Objective and Key Result](../../DEPLOY.md#1-solo-local)
 for the drill or use an active Key Result. Ask the operator to wait until
 your first MCP heartbeat before dispatching the item.
@@ -37,9 +37,9 @@ Install teuet and a runtime adapter using the [setup guide](../../SETUP.md).
 teuet version
 ```
 
-Set `TEUET_HOME` to a new private directory for this desktop, `TEUET_SERVER`
-to the server URL, `TEUET_MEMBER` to your member ID, and `TEUET_INVITE_FILE`
-to a private file containing the invite. Set `TEUET_REPO` to the mapping
+Set `TEUET_HOME` to a new private directory for this desktop and
+`TEUET_INVITE_FILE` to a private file containing the whole invitation link.
+Set `TEUET_REPO` to the mapping
 in `repository_id=checkout_path` form. Set `TEUET_RUNTIME_SPEC` to one entry
 from the [runtime configuration example](../../DEPLOY.md#node-configuration) with
 the runtime's name, its adapter command, a unique pool ID, and models you can
@@ -47,7 +47,7 @@ run. Join saves the runtime and the checkout in the new profile's `node.json`.
 Install protection for the mapped checkout so doctor can verify it.
 
 ```sh
-teuet join "$TEUET_SERVER" --member "$TEUET_MEMBER" --token-file "$TEUET_INVITE_FILE" --runtime "$TEUET_RUNTIME_SPEC" --repo "$TEUET_REPO" --no-service --text
+teuet join --link-file "$TEUET_INVITE_FILE" --runtime "$TEUET_RUNTIME_SPEC" --repo "$TEUET_REPO" --no-service --text
 ```
 
 Read `node_id` from the profile’s `remote.json`. Check local qualification and

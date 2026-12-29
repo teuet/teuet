@@ -49,10 +49,10 @@ teuet init --owner bob
 teuet serve --listen 0.0.0.0:8080 --interval 5s --cas-url https://fleet.example.com
 # In another terminal:
 teuet --json repo add --path /path/to/a/checkout   # save the full id for repo_roots
-teuet invite alice                                # works once, for 24 hours
 ```
 
-Each contributor joins and runs a node (see §4).
+[Invite contributors](SETUP.md#join-a-team) once they can reach the server.
+See [§4](#4-onboard-a-node-you-or-a-teammate) for running their nodes.
 
 ### 2.1 Moving a SQLite ledger to Postgres
 
@@ -133,9 +133,9 @@ teuet serve --listen 0.0.0.0:8080 --cas-url s3://team-artifacts/teuet \
   the environment, but other users of the host can see them in the process list.
 - Nodes upload straight to the store through short-lived signed URLs, so every
   node must reach the endpoint. They read through the server's API.
-- Invitation links minted on the server name its `--listen` address. Mint them
-  with `teuet --server https://fleet.example.com --token-file FILE invite NAME`
-  to name the public address.
+- With S3 behind a proxy, invite from a joined profile using the public
+  server URL. A local invitation uses the listener address, which may be
+  reachable only from the server itself.
 - Existing artifacts are not moved. Before switching a server that has some,
   copy the files of its `cas` directory to the prefix under the same names.
 
@@ -160,42 +160,23 @@ Keep the perimeter and the identity separate:
   identity-aware proxy (OAuth / email OTP / SSO) whose allow-list is a
   **dedicated policy for this server only**, so a contributor you add here
   cannot reach your other internal apps.
-- **teuet token = the identity.** The **machine paths** (`/api`, `/node`,
-  `/healthz`) cannot do an interactive login, so put them on an edge **bypass**
-  and let teuet's own tokens authenticate them. teuet decides *who* each caller
-  is and *what* they may do from the member/node token minted at `join` — not
-  from the edge identity. This keeps one identity system across the UI, the
-  CLI, and nodes, and keeps teuet working identically on a LAN with no edge gate
-  at all.
+- **Public joining page.** Allow `GET /join` and its static assets through the
+  gateway without interactive login. Include `/startup.js`, `/app.js`, `/lib/`,
+  `/views/`, `/portal.css`, `/fonts/` and images. The browser keeps the fragment local.
+- **Machine paths.** Let `/api` (including `POST /api/v1/join`), `/node` and
+  `/healthz` through without interactive login. L0 checks the invitation
+  and authenticates subsequent requests with the issued credentials.
 
-The human UI therefore asks for a teuet human token *after* the edge login
-(`teuet token mint --kind human --member me`); that token becomes a session
-cookie.
+After edge login, the human UI asks for the member's own
+[joined human credential](#joined-credentials) and sets a session cookie.
 
 ## 4. Onboard a node (you or a teammate)
 
-On the server, make an invitation with `teuet invite alice`.
-Use [the setup guide](SETUP.md) on the contributor's machine. To run a node in
-the foreground for maintenance or under your own supervisor, use
-`teuet join --no-service` followed by `teuet node run`.
-
-The explicit form supports a token file, runtime adapters and repository mappings.
-
-```sh
-teuet join https://fleet.example.com --token-file invite.token --member alice --no-service \
-  --repo REPO_ID=/path/to/checkout --runtime claude=teuet-runtime-claude
-```
-
-For a second profile of an existing member, join with a separate `--home` using
-an invitation that member made for themselves, or their own `human.token` from
-the first join (see [Joined credentials](#joined-credentials)).
-Use that same `--home` with `teuet node run`, `teuet node doctor` and
-`teuet node service install|status|uninstall`.
-
-```sh
-teuet --home /path/to/second-home join https://fleet.example.com \
-  --token-file /path/to/human.token --member alice --no-service
-```
+Follow [Join a team](SETUP.md#join-a-team) for the invitation, a second
+machine and recovery. For a foreground node, add `--no-service` at join and
+start `teuet node run` yourself. Use the same `--home` for the node, doctor
+and service commands. For an explicit adapter, use
+`--runtime claude=teuet-runtime-claude`.
 
 Before (or instead of) `node run`, `teuet node doctor --node NODE_ID` checks
 this machine's own environment — `node.json`, PATH tools, a short-enough
@@ -225,16 +206,8 @@ applies the change on its next heartbeat.
 
 ### Windows 11 worker
 
-Install [Git for Windows](https://gitforwindows.org/) and an authenticated
-agent CLI such as Codex. From Windows PowerShell 5.1 or PowerShell 7, run
-
-```powershell
-& ([scriptblock]::Create((Invoke-RestMethod -UseBasicParsing 'https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.ps1')))
-```
-
-In your Windows checkout, run `teuet join --no-service`, paste the server's
-invitation, then run `teuet node service install` and
-`teuet node service status`.
+Follow [Windows 11 worker](SETUP.md#windows-11-worker) for installation and
+[Join a team](SETUP.md#join-a-team) for the invitation.
 The server and the tmux-hosted supervisor do not run on Windows, and the
 native worker does not run on Windows 10.
 
@@ -261,14 +234,14 @@ teuet --home "$server_home" init --owner owner
 teuet --home "$server_home" serve --listen 127.0.0.1:8080 --interval 5s
 ```
 
-In another WSL terminal, register the checkout and make the worker invitation.
-Copy the full repository ID from the JSON and the entire invitation link.
+In another WSL terminal, register the checkout. Save the full repository ID
+from the JSON and [invite the Windows worker](SETUP.md#join-a-team) using
+the same server home.
 
 ```sh
 cd ~/src/project
 server_home="$HOME/.teuet-wsl-server"
 teuet --home "$server_home" --json repo add --path "$PWD" --target 'main:git=file:///teuet-shared/project.git#main'
-teuet --home "$server_home" invite alice
 ```
 
 In native PowerShell, clone the bare repository and map the same target URL
@@ -293,24 +266,13 @@ The repository-local Git rewrites let both checkouts fetch and push the
 same registered branch from their own worktrees.
 
 For the supervisor, install tmux and Python 3 and sign in to its agent CLI
-inside WSL. Join a separate WSL home as the same member using the human token
-from the directory recorded in the Windows profile's `remote.json`.
-
-```sh
-windows_profile=$(cd /mnt/c && cmd.exe /d /c 'echo %USERPROFILE%' | tr -d '\r')
-node_home="$(wslpath -u "$windows_profile")/.teuet-windows-node"
-token_dir=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["token_dir"])' < "$node_home/remote.json")
-host_home="$HOME/.teuet-wsl-supervisor"
-install -d -m 700 "$host_home"
-human_token="$host_home/from-windows.token"
-install -m 600 "$node_home/$token_dir/human.token" "$human_token"
-server=http://127.0.0.1:8080
-teuet --home "$host_home" join http://127.0.0.1:8080 --token-file "$human_token" --member alice --no-service
-```
-
-Use these `server`, `human_token`, and `host_home` values to
-[switch to hosted mode and start the supervisor](L3.md#hosted), with
-`~/src/project` as its trusted checkout.
+inside WSL. Set `host_home` to a separate private WSL directory and
+[invite yourself](SETUP.md#another-machine-or-a-withdrawn-invitation) from
+the joined Windows profile. Use the new link in WSL with that home and
+`--no-service`. In the owner terminal, set `server` to `http://127.0.0.1:8080`
+and `human_token` to the [local human credential](#joined-credentials) from
+the WSL join. Then [switch to hosted mode and start the supervisor](L3.md#hosted)
+with `~/src/project` as its trusted checkout.
 
 ### Upgrade a node
 

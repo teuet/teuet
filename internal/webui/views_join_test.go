@@ -29,7 +29,7 @@ func TestJoinPageShowsCommandsFromFragment(t *testing.T) {
 	browser := cdp.Start(t, ctx, chromeBin)
 
 	const token = "test-invite-token-0123456789abcdef"
-	browser.Navigate(t, srv.URL+"/join#"+token)
+	browser.Navigate(t, srv.URL+"/join#member=alice&token="+token)
 	browser.WaitSelector(t, `[data-view="join"]`)
 	browser.AssertClean(t)
 
@@ -45,9 +45,8 @@ func TestJoinPageShowsCommandsFromFragment(t *testing.T) {
 	// The default (first) platform tab already shows every required block.
 	for _, want := range []string{
 		"go install github.com/teuet/teuet/cmd/teuet@latest",
-		"teuet join " + srv.URL + " --member",
-		"--token-file",
-		"private file named invite.token",
+		"teuet join",
+		"whole link",
 	} {
 		if body := text(); !strings.Contains(body, want) {
 			t.Errorf("join page missing %q in:\n%s", want, body)
@@ -58,7 +57,7 @@ func TestJoinPageShowsCommandsFromFragment(t *testing.T) {
 	// everywhere, so the three tabs differ only in label, not in content).
 	browser.Click(t, `[role="tab"][data-platform="linux"]`)
 	browser.Wait(t, `document.querySelector('[data-panel]')?.dataset.panel === "linux"`)
-	if strings.Contains(text(), token) || !strings.Contains(text(), "--token-file") {
+	if strings.Contains(text(), token) || !strings.Contains(text(), "teuet join") {
 		t.Fatal("switching platform tabs exposed the token or lost the join command")
 	}
 	for _, request := range browser.NetworkRequests(t) {
@@ -113,12 +112,8 @@ func TestJoinWithoutInviteHasGuidance(t *testing.T) {
 	}
 }
 
-// TestJoinPageFillsMemberFromFragment covers minting an invite for one member: the member must
-// travel in the link fragment alongside the token (`/join#member=<member>&token=<token>`, never
-// sent to the server, K5), and the page must fill it into the `teuet join` command and the
-// agent prompt itself — no "Replace <member>" instruction and no "ask me for the member ID" left
-// for the person or their agent to do by hand. An older token-only fragment must still work.
-func TestJoinPageFillsMemberFromFragment(t *testing.T) {
+// A complete link works at the hidden prompt. A bare token needs a fresh invitation.
+func TestJoinPageRequiresCompleteLink(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
@@ -143,27 +138,24 @@ func TestJoinPageFillsMemberFromFragment(t *testing.T) {
 
 	body := text()
 	if !strings.Contains(body, "teuet join") || !strings.Contains(body, "this machine is ready") || strings.Contains(body, token) {
-		t.Errorf("join command did not fill in the member from the fragment:\n%s", body)
+		t.Errorf("expected the hidden prompt and readiness message without the token:\n%s", body)
 	}
-	if strings.Contains(body, "<member>") {
-		t.Errorf("join page still shows a <member> placeholder despite a member in the fragment:\n%s", body)
-	}
-	if strings.Contains(body, "Replace <member>") {
-		t.Error("join page still carries the \"Replace <member>\" instruction")
-	}
-	if strings.Contains(body, "ask me for the member") {
-		t.Error("agent prompt still asks the agent for the member ID")
+	if strings.Contains(body, "--member") || strings.Contains(body, "--token-file") {
+		t.Errorf("expected the whole-link prompt:\n%s", body)
 	}
 
-	// An older token-only fragment must still work, falling back to the <member> placeholder.
+	// A bare token cannot be passed to the whole-link prompt.
 	browser.Navigate(t, srv.URL+"/join#"+token)
 	browser.WaitSelector(t, `[data-view="join"]`)
 	body = text()
 	if strings.Contains(body, token) {
 		t.Errorf("old-format fragment: token exposed on page")
 	}
-	if !strings.Contains(body, "--member <member>") {
-		t.Errorf("old-format fragment: expected a <member> placeholder:\n%s", body)
+	if !strings.Contains(body, "fresh link") || strings.Contains(body, "--token-file") {
+		t.Errorf("old-format fragment: expected a fresh link request:\n%s", body)
+	}
+	if href := browser.EvalString(t, `document.querySelector('a[href$="SETUP.md#join-a-team"]')?.href || ""`); href == "" {
+		t.Error("missing link to the joining guide")
 	}
 }
 
@@ -183,7 +175,7 @@ func TestJoinPageUsesInstaller(t *testing.T) {
 	browser := cdp.Start(t, ctx, chromeBin)
 
 	const token = "test-invite-token-0123456789abcdef"
-	browser.Navigate(t, srv.URL+"/join#"+token)
+	browser.Navigate(t, srv.URL+"/join#member=alice&token="+token)
 	browser.WaitSelector(t, `[data-view="join"]`)
 	browser.AssertClean(t)
 
@@ -229,7 +221,7 @@ func TestJoinPageFallbackHasNoRawBackticks(t *testing.T) {
 	browser := cdp.Start(t, ctx, chromeBin)
 
 	const token = "test-invite-token-0123456789abcdef"
-	browser.Navigate(t, srv.URL+"/join#"+token)
+	browser.Navigate(t, srv.URL+"/join#member=alice&token="+token)
 	browser.WaitSelector(t, `[data-view="join"]`)
 	browser.AssertClean(t)
 
@@ -253,7 +245,7 @@ func TestJoinPageFallbackHasNoRawBackticks(t *testing.T) {
 
 	// Switch to zh and check the same for the Chinese fallback line.
 	browser.Eval(t, `(() => { localStorage.setItem("teuet.lang", "zh"); })()`)
-	browser.Navigate(t, srv.URL+"/join#"+token)
+	browser.Navigate(t, srv.URL+"/join#member=alice&token="+token)
 	browser.WaitSelector(t, `[data-view="join"]`)
 	zhBody := browser.EvalString(t, `document.querySelector('[data-view="join"]').textContent`)
 	if !strings.Contains(zhBody, fallbackCmd) {
@@ -283,7 +275,7 @@ func TestJoinPageCopyButtonInsideCodeBlock(t *testing.T) {
 	browser := cdp.Start(t, ctx, chromeBin)
 
 	const token = "test-invite-token-0123456789abcdef"
-	browser.Navigate(t, srv.URL+"/join#"+token)
+	browser.Navigate(t, srv.URL+"/join#member=alice&token="+token)
 	browser.WaitSelector(t, `[data-view="join"]`)
 	browser.AssertClean(t)
 
@@ -316,7 +308,8 @@ func TestJoinPlainTextInstructions(t *testing.T) {
 		res := httptest.NewRecorder()
 		webui.Handler().ServeHTTP(res, req)
 		if res.Code != http.StatusOK || !strings.HasPrefix(res.Header().Get("Content-Type"), "text/plain") ||
-			!strings.Contains(res.Body.String(), "teuet join '<whole invitation link>'") {
+			!strings.Contains(res.Body.String(), "teuet join '<whole invitation link>'") ||
+			!strings.Contains(res.Body.String(), "SETUP.md#join-a-team") {
 			t.Fatalf("Accept %q returned %d, %s", accept, res.Code, res.Header().Get("Content-Type"))
 		}
 	}

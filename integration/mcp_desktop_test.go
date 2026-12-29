@@ -63,13 +63,12 @@ func newDesktop(t *testing.T) desktopFixture {
 		check(t, os.Symlink(path, filepath.Join(tools, name)))
 	}
 	home := filepath.Join(root, "desktop")
-	invite := filepath.Join(root, "teuet-invite.token")
+	invite := filepath.Join(root, "invite.link")
 	t.Setenv("PATH", tools)
 	t.Setenv("LC_ALL", "C")
 	t.Setenv("HOME", root)
 	t.Setenv("TEUET_HOME", home)
 	t.Setenv("TEUET_SERVER", server.URL)
-	t.Setenv("TEUET_MEMBER", "alice")
 	t.Setenv("TEUET_INVITE_FILE", invite)
 	t.Setenv("TEUET_RUNTIME_SPEC", fakeRuntimeJSON(t, m1Runtime, "desktop-pool", fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh)))
 	t.Setenv("TEUET_REPO", string(repo.ID)+"="+g.root)
@@ -155,7 +154,8 @@ func (f desktopFixture) issueInvite() {
 	f.t.Helper()
 	const token = "desktop-invite-fixture"
 	issueTeamToken(f.t, f.l0, owner, "alice", token, domain.TokenScope{InviteOnly: true})
-	check(f.t, os.WriteFile(f.invite, []byte(token+"\n"), 0o600))
+	link := f.server.URL + "/join#member=alice&token=" + token
+	check(f.t, os.WriteFile(f.invite, []byte(link+"\n"), 0o600))
 }
 
 type desktopProfile struct {
@@ -184,9 +184,7 @@ func (f desktopFixture) client(kind string) *api.Client {
 func (f desktopFixture) joinFromGuide() domain.ID {
 	f.t.Helper()
 	f.issueInvite()
-	// The older join example uses prose placeholders and a relative invite file.
-	join := strings.NewReplacer("<server>", `"$TEUET_SERVER"`, "<member>", `"$TEUET_MEMBER"`).Replace(f.guideCommand("teuet", "join"))
-	f.runGuideCommand(join)
+	f.runGuideCommand(f.guideCommand("teuet", "join"))
 	equal(f.t, "join does not report a pool", len(f.pools()), 0)
 	doctor := f.runGuideCommand(f.guideCommand("teuet", "node", "doctor"))
 	if !strings.Contains(strings.Join(strings.Fields(string(doctor)), " "), "server ok reachable") {
@@ -207,8 +205,8 @@ func (f desktopFixture) qualifyFromGuide() {
 func (f desktopFixture) joinRecoveryFixture() {
 	f.t.Helper()
 	f.issueInvite()
-	f.cli.run("join", f.server.URL, "--no-service", "--member", "alice",
-		"--token-file", f.invite, "--runtime", os.Getenv("TEUET_RUNTIME_SPEC"), "--repo", os.Getenv("TEUET_REPO"))
+	f.cli.run("join", "--no-service", "--link-file", f.invite,
+		"--runtime", os.Getenv("TEUET_RUNTIME_SPEC"), "--repo", os.Getenv("TEUET_REPO"))
 	equal(f.t, "join does not report a pool", len(f.pools()), 0)
 	f.qualify(f.cli.bin, "--home", f.cli.home, "node", "run")
 }

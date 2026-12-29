@@ -4,13 +4,14 @@
 export const messages = {
   "join.title": { en: "Join the team", zh: "加入团队" },
   "join.heading": { en: "Join the team", zh: "加入团队" },
+  "join.guide": { en: "Joining guide", zh: "加入团队指南" },
   "join.intro": {
-    en: "This link was minted for you and works once. Pick your platform and run the commands below.",
-    zh: "此链接为你专属生成，且仅可使用一次。请在下面选择你的平台并执行命令。",
+    en: "The first person to use this link joins under the invited name. Keep it private.",
+    zh: "第一个使用此链接的人将以受邀者的名字加入团队。请妥善保管链接。",
   },
   "join.missingToken": {
-    en: "This page needs the invite token in the link's fragment (after #). Ask whoever invited you for a fresh link from `teuet invite NAME`.",
-    zh: "此页面需要链接片段（# 之后）中的邀请令牌。请让邀请你的人用 `teuet invite NAME` 重新生成一个链接。",
+    en: "The link needs both the member name and token after #. Ask your inviter for a fresh link from `teuet invite NAME`.",
+    zh: "链接中 # 后需要包含成员名和令牌。请让邀请你的人用 `teuet invite NAME` 重新生成一个链接。",
   },
   // Shown under the missing-token banner so a link opened with no (or an expired) invite is never a
   // dead end (SPEC review): the command above renders, never with its backticks left in, and this
@@ -23,12 +24,8 @@ export const messages = {
   "join.step.install": { en: "1. Install the CLI", zh: "1. 安装命令行工具" },
   "join.step.join": { en: "2. Join the team", zh: "2. 加入团队" },
   "join.pasteLink": {
-    en: "In your team's checkout, run this and paste the whole link at the hidden prompt. Wait until this machine is ready.",
-    zh: "在团队仓库中运行，并在隐藏输入提示处粘贴完整链接。等待此机器就绪。",
-  },
-  "join.legacyLink": {
-    en: "Save the text after # in a private file named invite.token. Ask your inviter for your member ID.",
-    zh: "将 # 后的内容存入私有文件 invite.token，向邀请人索取成员 ID。",
+    en: "In your team's checkout, paste the whole link at the hidden prompt. Look for “this machine is ready to work” or follow the next action.",
+    zh: "在团队仓库中运行，并在隐藏输入提示处粘贴完整链接。等到程序提示此机器已就绪，或按提示完成下一步。",
   },
   "join.installFallback": {
     en: "Fallback: build from source with `go install github.com/teuet/teuet/cmd/teuet@latest`.",
