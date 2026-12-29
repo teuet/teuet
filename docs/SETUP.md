@@ -47,20 +47,24 @@ See the [README](../README.md#install) for platform support and source builds.
 
 A team member, or their supervisor on their word, makes an invitation with
 `teuet invite NAME`. It works once and expires after 24 hours. To add another
-machine of your own, invite yourself. From your team's checkout, run
-`teuet join` and paste the entire invitation link at the hidden prompt. It has the form
-`https://fleet.example.com/join#member=<member>&token=<token>`.
-For unattended setup, save the whole link in a private file (mode `0600`)
-and run `teuet join --link-file invite.link`. Keep the invitation link private.
+machine of your own, invite yourself. Run `teuet join '<whole invitation link>'`
+from the team's checkout or from the directory where you want the checkout cloned.
+With a downloaded installer, use `sh install.sh --join '<whole invitation link>'`
+or `.\install.ps1 -Join '<whole invitation link>'`. Include the part after `#`
+in `https://fleet.example.com/join#member=<member>&token=<token>`.
+
+Keep the link private. Where the shell records commands, use the hidden prompt
+from `teuet join` or put the whole link in a private file (mode `0600`) and use
+`teuet join --link-file invite.link`.
 
 ## 3. Done
 
-When the command prints `this machine is ready`, it has configured the
-available agent CLIs, protected the registered checkout, and started the
-background service. If it gives a fix, apply it and run `teuet join` again. Read
-the line about the repository too: outside a checkout, or without a matching
-`origin`, the machine is ready but serves no repository until you join with
-`--repo ID=/path/to/checkout`. With `--no-service`, start `teuet node run` yourself.
+When the command prints `this machine is ready to work`, the background service
+has completed a trial item. If it gives a next action, follow it and run join
+again to resume. Outside a checkout, join clones the sole shared repository or
+lists the choices for `--repo ID`. You can also map an existing checkout with
+`--repo ID=/path/to/checkout`. Use `--no-trial` to skip the work trial, or
+`--no-service` to configure the machine and start `teuet node run` yourself.
 Items land on the local `main` of the machine that merges them until the server
 registers a shared Git branch for the repository; see [Deployment](DEPLOY.md).
 

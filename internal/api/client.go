@@ -476,6 +476,17 @@ func (c *Client) RepositoryIDs(ctx context.Context) ([]domain.ID, error) {
 	return optionalNodeList[domain.ID](ctx, c, "/node/repositories", struct{}{})
 }
 
+// SharedRepository is a registered repository and one branch a member can clone.
+type SharedRepository struct {
+	ID      domain.ID `json:"id"`
+	Address string    `json:"address"`
+	Branch  string    `json:"branch"`
+}
+
+func (c *Client) SharedRepositories(ctx context.Context) ([]SharedRepository, error) {
+	return optionalNodeList[SharedRepository](ctx, c, "/node/shared-repositories", struct{}{})
+}
+
 func (c *Client) MatchRepository(ctx context.Context, key string) ([]domain.ID, error) {
 	return optionalNodeList[domain.ID](ctx, c, "/node/match-repository", key)
 }

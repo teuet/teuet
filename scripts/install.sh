@@ -4,7 +4,7 @@
 # downloads from, and `make release` for how the tarball is built.
 #
 # Usage:
-#   ./install.sh [--version vX.Y.Z] [--repo owner/name] [--prefix DIR]
+#   ./install.sh [--version vX.Y.Z] [--repo owner/name] [--prefix DIR] [--join LINK]
 #
 # Defaults: latest release, repo teuet/teuet, prefix $HOME/.local/bin.
 #
@@ -13,11 +13,13 @@
 #   TEUET_INSTALL_UNAME_S/_M    override `uname -s`/`uname -m` for mapping
 #   TEUET_INSTALL_SOURCE_DIR    read the tarball + SHA256SUMS from this local
 #                                dir instead of downloading them
+set +x
 set -eu
 
 REPO="teuet/teuet"
 VERSION=""
 PREFIX="$HOME/.local/bin"
+JOIN=""
 
 detect_os() {
 	u="${TEUET_INSTALL_UNAME_S:-$(uname -s)}"
@@ -77,8 +79,16 @@ while [ $# -gt 0 ]; do
 		PREFIX="$2"
 		shift 2
 		;;
+	--join)
+		if [ -z "${2:-}" ]; then
+			echo "install.sh: --join needs an invitation link" >&2
+			exit 1
+		fi
+		JOIN="$2"
+		shift 2
+		;;
 	*)
-		echo "install.sh: unknown argument '$1'" >&2
+		echo "install.sh: unknown argument" >&2
 		exit 1
 		;;
 	esac
@@ -104,7 +114,8 @@ fi
 
 asset="teuet-$VERSION-$os-$arch.tar.gz"
 tmpdir=$(mktemp -d)
-trap 'rm -rf "$tmpdir"' EXIT
+replacement=""
+trap 'rm -rf "$tmpdir"; if [ -n "$replacement" ]; then rm -f "$replacement"; fi' EXIT
 
 if [ -n "${TEUET_INSTALL_SOURCE_DIR:-}" ]; then
 	cp "$TEUET_INSTALL_SOURCE_DIR/$asset" "$tmpdir/$asset"
@@ -133,8 +144,13 @@ installed=""
 for f in "$tmpdir"/teuet "$tmpdir"/teuet-runtime-*; do
 	[ -e "$f" ] || continue
 	name=$(basename "$f")
-	cp "$f" "$PREFIX/$name"
-	chmod 755 "$PREFIX/$name"
+	if ! cmp -s "$f" "$PREFIX/$name" || [ ! -x "$PREFIX/$name" ]; then
+		replacement=$(mktemp "$PREFIX/.teuet-install.XXXXXX")
+		cp "$f" "$replacement"
+		chmod 755 "$replacement"
+		mv -f "$replacement" "$PREFIX/$name"
+		replacement=""
+	fi
 	installed="$installed $name"
 done
 
@@ -143,4 +159,8 @@ case ":$PATH:" in
 *":$PREFIX:"*) ;;
 *) echo "install.sh: add $PREFIX to your PATH, e.g. export PATH=\"$PREFIX:\$PATH\"" ;;
 esac
+if [ -n "$JOIN" ]; then
+	PATH="$PREFIX:$PATH" "$PREFIX/teuet" join "$JOIN"
+	exit $?
+fi
 echo "Next: run 'teuet init --owner <you>' to set up a local ledger (see README.md Quickstart)."

@@ -33,8 +33,10 @@ type joinConfig struct {
 	repoRoots map[domain.ID]string
 	bindIM    string
 	request   kernel.JoinRequest
+	link      string
 	linkFile  string
 	noService bool
+	noTrial   bool
 	tokenFile string
 	output    outputMode
 }
@@ -55,8 +57,9 @@ func parseJoinRepo(raw string) (joinRepo, error) {
 
 func parseJoinArgs(args []string, goos string) (joinConfig, error) {
 	p := newOperatorOptions("join")
-	p.positionalUsage, p.maxPositional = "<url>", 1
+	p.positionalUsage, p.maxPositional = "[<invitation-link> | <server>]", 1
 	link := p.String("link-file", "", "private file containing the invitation link")
+	noTrial := p.Bool("no-trial", false, "skip the work readiness trial")
 	noService := p.Bool("no-service", false, "skip installing the background service")
 	tokenFile := p.String("token-file", "", "private file containing the invite or human token")
 	member := p.String("member", "", "team member ID")
@@ -72,9 +75,24 @@ func parseJoinArgs(args []string, goos string) (joinConfig, error) {
 	bindL3 := p.Bool("bind-l3", false, "use the joined L3 credential for l3 brief")
 	bindIM := p.String("bind-im", "", "command this machine runs to report that the server is gone (deadman_notifier in node.json)")
 	if err := p.parse(args); err != nil {
+		var help helpError
+		if !errors.As(err, &help) {
+			for _, arg := range args {
+				if strings.Contains(arg, "#") {
+					return joinConfig{}, errors.New("invalid join arguments. Run `teuet join --help`")
+				}
+			}
+		}
 		return joinConfig{}, err
 	}
+	var invitation string
 	server := strings.TrimRight(strings.Join(p.positionals, ""), "/")
+	if len(p.positionals) == 1 && strings.Contains(p.positionals[0], "#") {
+		invitation, server = p.positionals[0], ""
+		if _, _, _, err := inviteLink(invitation); err != nil {
+			return joinConfig{}, err
+		}
+	}
 	if server != "" {
 		if err := validateServerURL(server); err != nil {
 			return joinConfig{}, err
@@ -83,7 +101,7 @@ func parseJoinArgs(args []string, goos string) (joinConfig, error) {
 	if server != "" && strings.TrimSpace(*member) == "" {
 		return joinConfig{}, errors.New("--member is required with a server URL")
 	}
-	if (*link != "" && server != "") || (server == "" && (*member != "" || *tokenFile != "")) {
+	if (*link != "" && (server != "" || invitation != "")) || (server == "" && (*member != "" || *tokenFile != "")) {
 		return joinConfig{}, errors.New("use an invitation link or a server with --member and --token-file")
 	}
 	id := domain.ID(strings.TrimSpace(*member))
@@ -123,7 +141,7 @@ func parseJoinArgs(args []string, goos string) (joinConfig, error) {
 			Node: &kernel.RegisterNodeRequest{ID: reg.ID, Owner: id, AcceptFrom: reg.AcceptFrom,
 				Repos: domain.OrderedIDs(reg.Repos), Capabilities: reg.Capabilities, QuotaSharing: reg.QuotaSharing},
 		},
-		linkFile: *link, tokenFile: strings.TrimSpace(*tokenFile), noService: *noService,
+		link: invitation, linkFile: *link, tokenFile: strings.TrimSpace(*tokenFile), noService: *noService, noTrial: *noTrial,
 		output: p.outputMode(),
 	}, nil
 }
@@ -218,6 +236,8 @@ type joinOutput struct {
 	RuntimeDetection []string         `json:"runtime_detection,omitempty"`
 	NodeDoctor       nodeDoctorReport `json:"node_doctor"`
 	NextCommand      string           `json:"next_command"`
+	Ready            bool             `json:"ready"`
+	TrialItem        domain.ID        `json:"trial_item,omitempty"`
 }
 
 func inviteLink(raw string) (server, member, token string, err error) {
@@ -249,7 +269,28 @@ func readInvitation(file string) (string, error) {
 	return line, err
 }
 
-func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer, jsonOut bool, dial commandDialer, discover runtimeDiscovery) error {
+func applyInvitation(cfg *joinConfig) (string, error) {
+	link := cfg.link
+	if link == "" {
+		var err error
+		link, err = readInvitation(cfg.linkFile)
+		if err != nil {
+			return "", err
+		}
+	}
+	server, member, token, err := inviteLink(link)
+	if err != nil {
+		return "", err
+	}
+	cfg.profile.Server, cfg.profile.MemberID = server, domain.ID(member)
+	cfg.request.MemberID, cfg.request.Node.Owner = cfg.profile.MemberID, cfg.profile.MemberID
+	if slices.Equal(cfg.request.Node.AcceptFrom, []domain.ID{""}) {
+		cfg.request.Node.AcceptFrom = []domain.ID{cfg.profile.MemberID}
+	}
+	return token, nil
+}
+
+func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer, jsonOut bool, dial commandDialer, discover runtimeDiscovery) (joinErr error) {
 	if err := ensurePrivateDir(home); err != nil {
 		return err
 	}
@@ -271,11 +312,28 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 		return err
 	}
 	var result kernel.JoinResult
-	if saved.Server == "" {
-		if pending, err := readRemote(filepath.Join(home, pendingJoin)); err != nil {
+	var token string
+	defer func() {
+		if joinErr != nil {
+			message := redactJoinSecret(joinErr.Error(), token)
+			if message != joinErr.Error() {
+				joinErr = errors.New(message)
+			}
+		}
+	}()
+	if cfg.link != "" || cfg.linkFile != "" {
+		token, err = applyInvitation(&cfg)
+		if err != nil {
 			return err
-		} else if pending.Server != "" {
-			_, saved, err = activateJoin(ctx, home, cfg, *cfg.request.Node, "", dial)
+		}
+	}
+	if saved.Server == "" {
+		pending, err := readRemote(filepath.Join(home, pendingJoin))
+		if err != nil {
+			return err
+		}
+		if pending.Server != "" {
+			result, saved, err = activateJoin(ctx, home, cfg, *cfg.request.Node, "", dial)
 			if err != nil && !errors.Is(err, errJoinInviteRequired) {
 				return err
 			}
@@ -284,20 +342,10 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 			}
 		}
 	}
-	var token string
-	if saved.Server == "" && cfg.profile.Server == "" || cfg.linkFile != "" {
-		link, err := readInvitation(cfg.linkFile)
+	if saved.Server == "" && cfg.profile.Server == "" {
+		token, err = applyInvitation(&cfg)
 		if err != nil {
 			return err
-		}
-		server, member, secret, err := inviteLink(link)
-		if err != nil {
-			return err
-		}
-		token, cfg.profile.Server, cfg.profile.MemberID = secret, server, domain.ID(member)
-		cfg.request.MemberID, cfg.request.Node.Owner = cfg.profile.MemberID, cfg.profile.MemberID
-		if slices.Equal(cfg.request.Node.AcceptFrom, []domain.ID{""}) {
-			cfg.request.Node.AcceptFrom = []domain.ID{cfg.profile.MemberID}
 		}
 	}
 	if saved.Server != "" && cfg.profile.Server != "" &&
@@ -383,8 +431,11 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 	if err != nil {
 		return err
 	}
-	repoLine, err := joinRepository(ctx, client, settings.RepoRoots, cfg.repoRoots)
-	if err != nil {
+	repoLine, err := joinRepository(ctx, client, home, settings.RepoRoots, node.Repos)
+	legacyRegistration := cfg.noService && cfg.link == "" && !cfg.noTrial
+	if legacyRegistration && len(node.Repos) == 0 && errors.Is(err, errJoinRepoLookup) {
+		repoLine = err.Error()
+	} else if err != nil {
 		return err
 	}
 	if err := saveJoinSettings(home, settings); err != nil {
@@ -399,29 +450,65 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 		}
 	}
 	checks, err := runNodeDoctor(ctx, home, nodeDoctorConfig{}, defaultNodeRunDeps())
-	hint := "this machine is ready"
-	homeArg := "teuet --home " + quoteJoinHome(home)
-	if len(settings.Runtimes) == 0 {
-		hint = "this machine is not ready: install a supported vendor CLI and its teuet-runtime-<name> adapter, then run `" + homeArg + " join`"
-	} else if err != nil {
-		hint = "this machine needs a configuration check. Run `" + homeArg + " node doctor`"
-	} else if i := slices.IndexFunc(checks, func(c doctorCheck) bool { return !c.OK }); i >= 0 {
-		hint = fmt.Sprintf("this machine needs attention for %s. Run `%s node doctor`", checks[i].Name, homeArg)
-	} else if serviceLine == "background service failed to start" {
-		hint = "this machine needs the background service. Run `" + homeArg + " node service install`"
+	retry := "teuet --home " + quoteJoinHome(home) + " join"
+	badCheck := slices.IndexFunc(checks, func(c doctorCheck) bool { return !c.OK })
+	doctorOK := len(settings.Runtimes) > 0 && err == nil && badCheck < 0
+	doctorCommand := "teuet --home " + quoteJoinHome(home) + " node doctor"
+	var hint, trialLine string
+	var trialID domain.ID
+	switch {
+	case len(settings.Runtimes) == 0:
+		hint = "To finish, install a supported vendor CLI and its teuet-runtime-<name> adapter, then run `" + retry + "`"
+	case err != nil:
+		hint = "Run `" + doctorCommand + "` to diagnose the configuration"
+	case badCheck >= 0:
+		hint = fmt.Sprintf("this machine needs attention for %s. Run `%s`", checks[badCheck].Name, doctorCommand)
+	case serviceLine == "background service failed to start":
+		hint = "Run `teuet --home " + quoteJoinHome(home) + " node service install` to start the background service"
+	case cfg.noService && !cfg.noTrial:
+		hint = "Run `" + retry + "` to start the service and try work readiness"
+	case !cfg.noTrial:
+		trialID, err = runJoinTrial(ctx, home, profile, settings.Runtimes, node.Capabilities)
+		if err != nil {
+			hint = fmt.Sprintf("%s. Run `%s` to retry", err, retry)
+		} else {
+			trialLine = fmt.Sprintf("Trial item %s confirmed\n", trialID)
+		}
 	}
-	text := fmt.Sprintf("this machine joined %s as %s\n%s\n%s\n%s\n%s\n",
-		profile.Server, shortID(profile.MemberID), cmp.Or(strings.Join(report, ", "), "runtimes already configured"), repoLine, serviceLine, hint)
+	if cfg.noTrial || cfg.noService {
+		serviceLine += ". Work readiness was not tried"
+	}
+	ready := hint == "" && !cfg.noTrial
+	success := hint == ""
+	if ready {
+		hint = "this machine is ready to work"
+	} else if success {
+		hint = "Run `" + retry + "` to try work readiness"
+	}
+	text := fmt.Sprintf("this machine joined %s as %s\n%s\n%s\n%s\n",
+		profile.Server, shortID(profile.MemberID), cmp.Or(strings.Join(report, ", "), "runtimes already configured"), repoLine, serviceLine)
 	for _, w := range result.Warnings {
 		text += "warning: " + w + "\n"
 	}
 	out := joinOutput{
 		JoinResult: result, ActiveRouter: genomeRefOf(result.ActiveRouter), ActivePolicy: genomeRefOf(result.ActivePolicy),
-		RuntimeDetection: report, NodeDoctor: nodeDoctorReport{OK: hint == "this machine is ready", Checks: checks},
-		NextCommand: hint,
+		RuntimeDetection: report, NodeDoctor: nodeDoctorReport{OK: doctorOK, Checks: checks},
+		NextCommand: hint, Ready: ready, TrialItem: trialID,
 	}
-	return writeOperationOutput(stdout, opResult{data: out, text: text}, jsonOut)
+	var reportOutput bytes.Buffer
+	if err := writeOperationOutput(&reportOutput, opResult{data: out, text: text + trialLine + hint + "\n"}, jsonOut); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(stdout, redactJoinSecret(reportOutput.String(), token)); err != nil {
+		return err
+	}
+	if !success && !legacyRegistration {
+		return errJoinUnready
+	}
+	return nil
 }
+
+var errJoinUnready = errors.New("join is incomplete")
 
 const pendingJoin = "join-pending"
 
@@ -505,11 +592,22 @@ func activateJoin(ctx context.Context, home string, cfg joinConfig, node kernel.
 	return result, profile, publishJoin(home, profile)
 }
 
+func redactJoinSecret(text, token string) string {
+	if token == "" {
+		return text
+	}
+	return strings.NewReplacer(token, "[redacted]", url.QueryEscape(token), "[redacted]").Replace(text)
+}
+
 func joinRefusalError(err error) error {
 	msg := err.Error()
 	switch {
+	case errors.Is(err, kernel.ErrInvitationUsed):
+		return errors.New("another machine used this invitation. Ask a team owner for a new invitation")
+	case errors.Is(err, kernel.ErrInvitationExpired):
+		return errors.New("this invitation expired. Ask a team owner for a new invitation")
 	case strings.Contains(msg, "invalid or missing credentials"):
-		return errors.New("join refused: token was rejected (invalid, expired, or already used); check --token-file or mint a new invitation")
+		return errors.New("join refused: the credential was rejected (invalid, expired, or already used). Ask a team owner for a new invitation")
 	case strings.Contains(msg, "action forbidden for this credential"):
 		return errors.New("join refused: this token cannot join; use an invitation or the member's own human.token")
 	}
@@ -540,17 +638,21 @@ func saveJoinSettings(home string, settings nodeagent.NodeConfig) error {
 	return writePrivateLine(path, string(data))
 }
 
-func joinRepository(ctx context.Context, client *api.Client, roots, explicit map[domain.ID]string) (string, error) {
+func joinRepository(ctx context.Context, client *api.Client, home string, roots map[domain.ID]string, selected []domain.ID) (string, error) {
 	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	cwd, err = filepath.EvalSymlinks(cwd)
 	if err != nil {
 		return "", err
 	}
 	root, err := observer.NewGit("").Discover(ctx, cwd)
 	if err != nil {
-		return "repository skipped outside a checkout", nil
+		return joinSharedRepository(ctx, client, home, cwd, roots, selected)
 	}
-	for _, id := range slices.Sorted(maps.Keys(explicit)) {
-		if explicit[id] == root {
+	for _, id := range slices.Sorted(maps.Keys(roots)) {
+		if roots[id] == root {
 			return fmt.Sprintf("serving repository %s", id), nil
 		}
 	}

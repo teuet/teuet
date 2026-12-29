@@ -885,13 +885,17 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 
 **`teuet invite <name>`** prints one text to pass on: the link `<server>/join#member=<name>&token=<secret>`, the install command with it for Linux or macOS and for Windows, until when it is valid and that it works once. JSON has the same parts. `teuet invite list` and `teuet invite revoke <name>` manage unused invitations (§9.2).
 
-**`teuet join`** takes an invitation at a hidden prompt or with `--link-file`, or a credential via `teuet join <server> --member <member> --token-file <file>` (links carrying member and token keep working); a second home for an existing member uses a separate `--home` and an invitation that member made, or their own human credential with `--token-file`. It never prints an invitation secret or passes it as a process argument. In order it
-1. qualifies the bundled adapters of the installed vendor CLIs, or the `--runtime` candidates, keeps existing runtime declarations and saves new ones; without any qualified runtime it says how to fix that;
-2. registers the machine and issues its human, L3 and machine credentials;
-3. binds the current checkout when explicitly mapped or matched to a registered repository by its normalized, credential-free origin (for an unregistered origin it says to ask a team owner).
-4. starts the background service unless `--no-service` was given, and reports readiness with the doctor checks.
+**`teuet join '<link>'`** joins from the whole invitation link without a prompt. Both `install.sh --join '<link>'` and `install.ps1 -Join '<link>'` install and then call the installed program, making the adapters available on PATH for the join. `/join` serves the browser page to clients requesting HTML and plain-text instructions to other clients. The invitation fragment stays on the client.
 
-Repeating it repairs incomplete steps with the existing profile or the credentials staged before the request.
+The hidden prompt, `--link-file`, and `teuet join <server> --member <member> --token-file <file>` still work. A second home for an existing member uses a separate `--home` and an invitation that member made, or their own human credential with `--token-file`. Join never logs, prints or saves the invitation. Use the prompt or a private file when the calling shell records commands. In order, join
+
+1. qualifies the bundled adapters of installed vendor CLIs or the `--runtime` candidates, keeps existing declarations and saves newly qualified ones;
+2. stages locally generated human, L3 and machine credentials, registers the machine and activates those credentials. Repeating the command after interruption uses the same credentials and node if the invitation was already redeemed here. When another machine redeemed it or it expired, ask for a new invitation;
+3. binds the current checkout by explicit mapping or credential-free origin match. Outside a checkout it clones the sole registered repository with a shared Git address, using the machine's Git credentials without prompting. When several qualify, name one with `--repo ID`. A clone never overwrites an existing checkout, and failure names the address without credentials and the required Git access;
+4. starts the background service unless `--no-service` was given, then runs the doctor checks;
+5. files and follows one repository-free trial item owned by the member and routed to this machine, choosing the cheapest model when declared costs can be compared. It waits at most two minutes. It reports “this machine is ready to work” after confirmation with the trial check passed. `--no-trial` skips the item and reports that work readiness was not tried. If the trial fails or runs out of time, the machine stays joined and the output names the item and the reason.
+
+The final line gives the result or the next action. A failed join, configuration or trial exits nonzero. The legacy join forms with `--no-service` retain their registration-only exit status.
 
 ### 7.8 The supervisor's session
 

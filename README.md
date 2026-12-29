@@ -186,10 +186,10 @@ teuet invite guest
 teuet token mint --member lead --label "lead web"
 ```
 
-On the second machine, run `teuet join` from the team's checkout and paste
-the invitation link at the hidden prompt. The command configures the agent
-CLIs, protects the registered checkout, starts the background service, and
-checks that the machine is ready. See [Setup](docs/SETUP.md).
+On the second machine, run `teuet join '<whole invitation link>'`. From outside
+a checkout, join clones the sole shared repository or lists the choices.
+It starts the background service and reports readiness after a trial item
+has passed its check. See [Setup](docs/SETUP.md) for the installers.
 
 The server stores all artifacts in the `cas` directory of its own home.
 `--cas-url` in step 2 is the address of that L0 server as the other machines

@@ -173,6 +173,8 @@ func (c *invocation) inHome(run func(string) error) int {
 		err = run(dir)
 	}
 	switch {
+	case errors.Is(err, errJoinUnready):
+		return 1
 	case errors.Is(err, errNodeIDRequired):
 		return printError(c.stderr, err, 2)
 	case errors.Is(err, errWaitTimedOut):

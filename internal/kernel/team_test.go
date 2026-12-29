@@ -66,10 +66,24 @@ func TestKernelJoinConsumesOnlyTheAuthenticatedInvite(t *testing.T) {
 	equal(t, "legacy node principal", nodeAuth.Principal, domain.Principal{ID: result.Node.ID, Kind: domain.PrincipalNode})
 	equal(t, "supervisor principal", unwrap(f.svc.AuthenticateToken(ctx, l3Hash))(t).Principal, domain.Principal{ID: "teammate", Kind: domain.PrincipalL3})
 	_, err = f.svc.Join(ctx, auth.Principal, req)
-	wantTeamError(t, err, ErrForbidden)
+	wantTeamError(t, err, ErrInvitationUsed)
 	_, err = f.svc.AuthenticateToken(ctx, first.TokenHash)
-	wantTeamError(t, err, ErrForbidden)
+	wantTeamError(t, err, ErrInvitationUsed)
 	unwrap(f.svc.AuthenticateToken(ctx, other.TokenHash))(t)
+	check(t, f.svc.RevokeToken(ctx, owner, other.ID))
+	_, err = f.svc.AuthenticateToken(ctx, other.TokenHash)
+	wantTeamError(t, err, ErrForbidden)
+	if errors.Is(err, ErrInvitationUsed) {
+		t.Fatal("a revoked invitation was reported as used")
+	}
+	expiry := utc(f.clock.at).Add(time.Minute)
+	expiring := unwrap(f.svc.IssueToken(ctx, owner, IssueTokenRequest{
+		Principal: owner, Owner: "new-member", TokenHash: domain.SHA256Hex([]byte("expiring")),
+		Scope: domain.TokenScope{InviteOnly: true}, ExpiresAt: &expiry,
+	}))(t)
+	f.clock.at = expiry
+	_, err = f.svc.AuthenticateToken(ctx, expiring.TokenHash)
+	wantTeamError(t, err, ErrInvitationExpired)
 
 	serialized := unwrap(json.Marshal(result))(t)
 	for _, hash := range []domain.Hash{req.HumanTokenHash, l3Hash, nodeHash} {

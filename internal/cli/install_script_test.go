@@ -7,6 +7,7 @@ package cli
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -96,7 +97,12 @@ func TestInstallScriptRejectsBadChecksum(t *testing.T) {
 
 	// Build a minimal tarball containing a "teuet" binary stand-in.
 	stage := t.TempDir()
-	if err := os.WriteFile(filepath.Join(stage, "teuet"), []byte("#!/bin/sh\necho fake teuet\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(stage, "teuet"), []byte(`#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = join ] && [ "$2" = "$EXPECTED_INVITATION" ] || exit 27
+[ "$(command -v teuet)" = "$0" ] || exit 28
+echo trial-failed
+exit 19
+`), 0o755); err != nil {
 		t.Fatalf("write fake binary: %v", err)
 	}
 	tarPath := filepath.Join(src, asset)
@@ -129,12 +135,20 @@ func TestInstallScriptRejectsBadChecksum(t *testing.T) {
 		t.Fatalf("expected teuet installed into prefix: %v", err)
 	}
 
+	const link = "https://team.example.invalid/join#member=alice&token=fixture-invitation"
+	stdout, stderr, err := runInstallScript(t, append(env, "EXPECTED_INVITATION="+link), "--version", version, "--prefix", filepath.ToSlash(prefix), "--join", link)
+	var status *exec.ExitError
+	if !errors.As(err, &status) || status.ExitCode() != 19 || !strings.HasSuffix(stdout, "trial-failed\n") ||
+		!strings.Contains(stdout, "add "+filepath.ToSlash(prefix)+" to your PATH") || strings.Contains(stdout+stderr, link) {
+		t.Fatalf("installer did not forward the join result (err=%v)", err)
+	}
+
 	// Corrupt the recorded checksum and reinstall into a clean prefix.
 	if err := os.WriteFile(sumsPath, []byte(strings.Repeat("0", 64)+"  "+asset+"\n"), 0o644); err != nil {
 		t.Fatalf("corrupt SHA256SUMS: %v", err)
 	}
 	badPrefix := t.TempDir()
-	_, stderr, err := runInstallScript(t, env, "--version", version, "--prefix", filepath.ToSlash(badPrefix))
+	_, stderr, err = runInstallScript(t, env, "--version", version, "--prefix", filepath.ToSlash(badPrefix))
 	if err == nil {
 		t.Fatalf("expected install.sh to fail on a bad checksum, it succeeded")
 	}

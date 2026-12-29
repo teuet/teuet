@@ -308,3 +308,23 @@ func TestJoinPageCopyButtonInsideCodeBlock(t *testing.T) {
 	browser.Wait(t, `document.querySelector('[data-panel] .code-block-copy').textContent.includes("Copy failed")`)
 	browser.AssertClean(t)
 }
+
+func TestJoinPlainTextInstructions(t *testing.T) {
+	for _, accept := range []string{"", "*/*", "text/plain", "text/html;q=0, text/plain"} {
+		req := httptest.NewRequest(http.MethodGet, "/join", nil)
+		req.Header.Set("Accept", accept)
+		res := httptest.NewRecorder()
+		webui.Handler().ServeHTTP(res, req)
+		if res.Code != http.StatusOK || !strings.HasPrefix(res.Header().Get("Content-Type"), "text/plain") ||
+			!strings.Contains(res.Body.String(), "teuet join '<whole invitation link>'") {
+			t.Fatalf("Accept %q returned %d, %s", accept, res.Code, res.Header().Get("Content-Type"))
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/join", nil)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9")
+	res := httptest.NewRecorder()
+	webui.Handler().ServeHTTP(res, req)
+	if res.Code != http.StatusOK || !strings.HasPrefix(res.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("browser returned %d, %s", res.Code, res.Header().Get("Content-Type"))
+	}
+}
