@@ -636,6 +636,18 @@ func TestNewsWithUnknownStatusWaitsButNeverIntoACompaction(t *testing.T) {
 	h.woken() // the text would answer the prompt
 }
 
+func TestHostedNewsWaitsForVendorInput(t *testing.T) {
+	h := newNewsHost(t)
+	h.attentionProbe = func(context.Context) domain.L3AttentionKind { return domain.L3AttentionAwaitingInput }
+	h.say("say-1", "My goal")
+	h.ticks(5 * time.Minute)
+	h.woken()
+
+	h.attentionProbe = func(context.Context) domain.L3AttentionKind { return "" }
+	h.ticks(2 * time.Minute)
+	h.woken([]string{"My goal"})
+}
+
 func TestNewsMessageLimits(t *testing.T) {
 	var lines []string
 	for i := range 100 {

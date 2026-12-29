@@ -446,10 +446,14 @@ func TestJoinTextOutputIsClean(t *testing.T) {
 			t.Fatalf("join --text printed stray %q line:\n%s", stray, out)
 		}
 	}
-	if len(strings.Split(strings.TrimSpace(out), "\n")) != 5 {
-		t.Fatalf("join text must report one line per step: %q", out)
+	if len(strings.Split(strings.TrimSpace(out), "\n")) > 15 {
+		t.Fatalf("join text exceeds 15 lines: %q", out)
 	}
-
+	for _, want := range []string{hostQuestion, reserveQuestion, "Your supervisor (L3)", " l3 brief"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("join text missing %q: %s", want, out)
+		}
+	}
 }
 
 func TestWatchHelpDoesNotPrintCredentialDefaults(t *testing.T) {

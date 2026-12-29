@@ -39,6 +39,7 @@ type joinConfig struct {
 	noTrial   bool
 	tokenFile string
 	output    outputMode
+	setup     setupOptions
 }
 
 type joinRepo struct {
@@ -58,6 +59,7 @@ func parseJoinRepo(raw string) (joinRepo, error) {
 func parseJoinArgs(args []string, goos string) (joinConfig, error) {
 	p := newOperatorOptions("join")
 	p.positionalUsage, p.maxPositional = "[<invitation-link> | <server>]", 1
+	setup := setupFlags(p)
 	link := p.String("link-file", "", "private file containing the invitation link")
 	noTrial := p.Bool("no-trial", false, "skip the work readiness trial")
 	noService := p.Bool("no-service", false, "skip installing the background service")
@@ -142,7 +144,7 @@ func parseJoinArgs(args []string, goos string) (joinConfig, error) {
 				Repos: domain.OrderedIDs(reg.Repos), Capabilities: reg.Capabilities, QuotaSharing: reg.QuotaSharing},
 		},
 		link: invitation, linkFile: *link, tokenFile: strings.TrimSpace(*tokenFile), noService: *noService, noTrial: *noTrial,
-		output: p.outputMode(),
+		output: p.outputMode(), setup: setup(),
 	}, nil
 }
 
@@ -238,6 +240,7 @@ type joinOutput struct {
 	NextCommand      string           `json:"next_command"`
 	Ready            bool             `json:"ready"`
 	TrialItem        domain.ID        `json:"trial_item,omitempty"`
+	Setup            setupReport      `json:"setup"`
 }
 
 func inviteLink(raw string) (server, member, token string, err error) {
@@ -438,7 +441,8 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 	} else if err != nil {
 		return err
 	}
-	if err := saveJoinSettings(home, settings); err != nil {
+	setup, err := configureSetup(ctx, home, profile, settings, cfg.setup, cfg.noService, discovered, discover)
+	if err != nil {
 		return err
 	}
 	serviceLine := "background service skipped"
@@ -490,13 +494,28 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 	for _, w := range result.Warnings {
 		text += "warning: " + w + "\n"
 	}
+	setup.checkWorkers(ctx, home, profile)
 	out := joinOutput{
 		JoinResult: result, ActiveRouter: genomeRefOf(result.ActiveRouter), ActivePolicy: genomeRefOf(result.ActivePolicy),
 		RuntimeDetection: report, NodeDoctor: nodeDoctorReport{OK: doctorOK, Checks: checks},
-		NextCommand: hint, Ready: ready, TrialItem: trialID,
+		NextCommand: hint, Ready: ready, TrialItem: trialID, Setup: setup,
+	}
+	if setup.SupervisorNeedsInput {
+		out.NextCommand = setup.FirstStep
+		if setup.FirstCommand != "" {
+			out.NextCommand += " `" + setup.FirstCommand + "`"
+		}
+	}
+	text += trialLine
+	if setup.SupervisorNeedsInput && !success {
+		text += hint + "\n"
+	}
+	text += setup.text()
+	if !setup.SupervisorNeedsInput {
+		text += hint + "\n"
 	}
 	var reportOutput bytes.Buffer
-	if err := writeOperationOutput(&reportOutput, opResult{data: out, text: text + trialLine + hint + "\n"}, jsonOut); err != nil {
+	if err := writeOperationOutput(&reportOutput, opResult{data: out, text: text}, jsonOut); err != nil {
 		return err
 	}
 	if _, err := io.WriteString(stdout, redactJoinSecret(reportOutput.String(), token)); err != nil {
@@ -624,18 +643,6 @@ func publishJoin(home string, profile remoteProfile) error {
 		return err
 	}
 	return cas.SyncDir(home)
-}
-
-func saveJoinSettings(home string, settings nodeagent.NodeConfig) error {
-	data, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(home, nodeagent.NodeConfigName)
-	if current, _ := os.ReadFile(path); bytes.Equal(bytes.TrimSpace(current), data) {
-		return nil
-	}
-	return writePrivateLine(path, string(data))
 }
 
 func joinRepository(ctx context.Context, client *api.Client, home string, roots map[domain.ID]string, selected []domain.ID) (string, error) {

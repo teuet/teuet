@@ -58,6 +58,11 @@ func nodeOptionsSupported(host, tmux bool) error {
 }
 
 // hideTerminalInput turns off the echo of the console on stdin until restore runs.
+func setupTerminal(input *os.File) bool {
+	var mode uint32
+	return windows.GetConsoleMode(windows.Handle(input.Fd()), &mode) == nil
+}
+
 func hideTerminalInput() (restore func(), err error) {
 	console := windows.Handle(os.Stdin.Fd())
 	var mode uint32

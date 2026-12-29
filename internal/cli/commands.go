@@ -42,6 +42,7 @@ func init() {
 		cliEntry("watch", moreHelp, plain((*invocation).watch)),
 		cliEntry("serve", "               Run L0 with a Unix socket and optional authenticated HTTP", plain((*invocation).watch)),
 		cliEntry("join", "                     Join a team on this machine", (*invocation).join),
+		cliEntry("setup", "                    Set this machine supervisor and quota preferences", (*invocation).setup),
 		cliEntry("node join", " --bind-im CMD   Join and set the command that reports server outages", (*invocation).join),
 		cliEntry("home", "                     List project spaces and their repositories", (*invocation).listHomes),
 		cliEntry("calibrate", "                 Report whether a default is binding over a lookback window (--window, --propose)", (*invocation).calibrate),

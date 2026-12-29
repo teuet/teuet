@@ -68,6 +68,23 @@ lists the choices for `--repo ID`. You can also map an existing checkout with
 Items land on the local `main` of the machine that merges them until the server
 registers a shared Git branch for the repository; see [Deployment](DEPLOY.md).
 
+Your workers write and review (L1) and coordinate (L2) on this machine.
+The closing report lists the verified worker CLIs and tells you where your
+supervisor (L3) is running. The server “records decisions, queues work, and
+keeps the team ledger.”
+
+At a terminal, join asks “Is this machine on most of the time?” and
+“How much of each CLI's quota stays unused by the team?” Enter uses the
+shown settings, initially yes and 20%. Without a terminal the command uses
+those settings immediately and reports both answers. Run `teuet setup` in
+the same space to change them, or pass `--host-l3=no --reserve 30` to either
+command. If you answer no, open the supervisor in your own agent when needed.
+Automatic hosting uses a signed-in Claude Code or Codex CLI and tmux.
+If the report says “First, open the session and answer the vendor prompt
+with”, use the printed command to handle the prompt yourself. When it says
+“First, tell your supervisor your goal.”, use the printed `teuet say --to`
+command and substitute your goal.
+
 Artifacts are stored on the team server, in the `cas` directory of its home, or
 in an S3 store. The server's owner chooses with `teuet serve --cas-url`. Your
 node uploads them over HTTP through short-lived signed URLs at the server's

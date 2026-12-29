@@ -885,7 +885,7 @@ Delivery runs the notifier command (§12.1); each request names the `recipient` 
 
 **`teuet invite <name>`** prints one text to pass on: the link `<server>/join#member=<name>&token=<secret>`, the install command with it for Linux or macOS and for Windows, until when it is valid and that it works once. JSON has the same parts. `teuet invite list` and `teuet invite revoke <name>` manage unused invitations (§9.2).
 
-**`teuet join '<link>'`** joins from the whole invitation link without a prompt. Both `install.sh --join '<link>'` and `install.ps1 -Join '<link>'` install and then call the installed program, making the adapters available on PATH for the join. `/join` serves the browser page to clients requesting HTML and plain-text instructions to other clients. The invitation fragment stays on the client.
+**`teuet join '<link>'`** joins from the whole invitation link without asking for the invitation. Both `install.sh --join '<link>'` and `install.ps1 -Join '<link>'` install and then call the installed program, making the adapters available on PATH for the join. `/join` serves the browser page to clients requesting HTML and plain-text instructions to other clients. The invitation fragment stays on the client.
 
 The hidden prompt, `--link-file`, and `teuet join <server> --member <member> --token-file <file>` still work. A second home for an existing member uses a separate `--home` and an invitation that member made, or their own human credential with `--token-file`. Join never logs, prints or saves the invitation. Use the prompt or a private file when the calling shell records commands. In order, join
 
@@ -896,6 +896,9 @@ The hidden prompt, `--link-file`, and `teuet join <server> --member <member> --t
 5. files and follows one repository-free trial item owned by the member and routed to this machine, choosing the cheapest model when declared costs can be compared. It waits at most two minutes. It reports “this machine is ready to work” after confirmation with the trial check passed. `--no-trial` skips the item and reports that work readiness was not tried. If the trial fails or runs out of time, the machine stays joined and the output names the item and the reason.
 
 The final line gives the result or the next action. A failed join, configuration or trial exits nonzero. The legacy join forms with `--no-service` retain their registration-only exit status.
+
+Join and `teuet setup` ask on a terminal whether the machine is usually on (yes) and what quota each CLI keeps unused by the team (20%), with existing `host_l3` and `reserve` settings as defaults and `--host-l3 yes|no` and `--reserve PERCENT` available without a terminal.
+A usually-on machine starts the existing hosted supervisor service when supported, a hostable CLI is signed in and the member has no other host; the closing text and JSON report the checked roles, supervisor location and next command.
 
 ### 7.8 The supervisor's session
 

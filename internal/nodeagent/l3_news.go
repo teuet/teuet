@@ -378,7 +378,7 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 	now := h.now()
 	untold := h.news.untold()
 	hasQuestions := h.questionsDue(l3OpenQuestionInterval)
-	if !now.After(h.quietUntil) || !untold && len(h.news.Told) == 0 && !hasQuestions {
+	if h.attentionKind != "" || !now.After(h.quietUntil) || !untold && len(h.news.Told) == 0 && !hasQuestions {
 		return nil
 	}
 	var session string
@@ -407,7 +407,7 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 				since = at
 			}
 		}
-		idle = h.attentionKind != domain.L3AttentionAwaitingApproval && now.Sub(since) >= l3UnknownIdleDelay
+		idle = now.Sub(since) >= l3UnknownIdleDelay
 	}
 	if !idle {
 		return nil

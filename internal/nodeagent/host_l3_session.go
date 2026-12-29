@@ -16,6 +16,49 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
+// InspectHostedL3 checks the session belonging to this home without sending it input.
+func InspectHostedL3(ctx context.Context, stateDir string, member domain.ID) (live bool, attach string, awaitingInput bool) {
+	if hasTmux() {
+		sessions, _ := hostedTmuxSessions(ctx, stateDir)
+		for _, session := range sessions {
+			if session.member != member {
+				continue
+			}
+			target := "=" + tmuxWindowName(member)
+			out, err := capturePane(ctx, target+":")
+			if err != nil {
+				return false, "", false
+			}
+			return true, "tmux attach -t " + domain.ShellQuote(target),
+				ReadL3Attention(stateDir, member) != "" || hostedStartupPrompt(out) ||
+					ClassifyPaneTailAttention(strings.Split(out, "\n")) != ""
+		}
+	}
+	child, err := recordedHostedChild(stateDir, member)
+	if err != nil || child.path == "" {
+		return false, "", false
+	}
+	live, _ = child.childAlive(ctx)
+	return live, "", live && ReadL3Attention(stateDir, member) != ""
+}
+
+func hostedStartupPrompt(pane string) bool {
+	var lines []string
+	for line := range strings.SplitSeq(pane, "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
+		}
+	}
+	pane = strings.ToLower(strings.Join(lines[max(0, len(lines)-paneTailRecentLines):], "\n"))
+	for _, prompt := range []string{"do you trust", "trust this folder", "trust this directory",
+		"select login method", "sign in with", "please log in", "accept the disclaimer", "press return to continue", "select a login method", "press enter to continue"} {
+		if strings.Contains(pane, prompt) {
+			return true
+		}
+	}
+	return false
+}
+
 const hostedLaunchPrefix = "l3-launched-"
 const hostedAuthorityPrefix = "l3-session-"
 const hostedTmuxOption = "@teuet_l3"

@@ -470,7 +470,7 @@ esac
 	}
 	equal(t, "checkout status after join", checkout.run("status", "--porcelain"), "")
 	for range 2 {
-		out, err = run("join", "--no-trial")
+		out, err = run("join", "--no-trial", "--host-l3=no")
 		check(t, err)
 		if !strings.Contains(out, "background service started") || !strings.Contains(out, "Work readiness was not tried") {
 			t.Fatalf("service setup: %s", out)
@@ -478,7 +478,7 @@ esac
 	}
 	log, err := os.ReadFile(serviceLog)
 	check(t, err)
-	equal(t, "service restarts", strings.Count(string(log), "--user restart "), 1)
+	equal(t, "worker service restarts", strings.Count(string(log), "--user restart "), 1)
 	equal(t, "join requests", joins.Load(), int32(1))
 
 	// The mock service manager has recorded the command. Run that command
