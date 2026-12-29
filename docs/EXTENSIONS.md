@@ -234,7 +234,11 @@ causes no rework.
 Rules, checked by `teuet publisher check` as far as it can (see below):
 
 - The same `op_id` with the same content takes effect once.
-- The same `op_id` with other content updates the same external change.
+- The same `op_id` with other content updates the open change and returns the
+  same `external_ref`, including when the item's goal revision changes or the
+  publishing node changes. Find the open change from `op_id` and `target` even
+  if its source branch was deleted. Restore the source branch for that change
+  as needed. If the change has closed or landed, report its state.
 - `unknown` is only for a change whose fate cannot be determined, including an
   `op_id` that was never published. It is not a rejection.
 - The publisher has fetched `observed_commit` into `repository` before it
@@ -313,7 +317,8 @@ When commits and files need differently shaped targets, check one form per run w
 `--form commit` or `--form files`; the rules of the other form are then `not checked`.
 
 With `--publish` it creates a change at the target for each listed form, sends
-the same content again, then other content, queries the change and withdraws it.
+the same content again, then other content, and checks that each publish returns
+the original reference. It queries the change and withdraws it.
 Use a target where that is welcome. Files are one small text file. Commits add
 that file on top of `HEAD` in a temporary clone of `--repository`, so give a
 checkout of the project the target belongs to. The clone has no remote: a

@@ -103,16 +103,34 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 			se, err := c.persistSideEffectCheck(existing, d, run, req, fenced, staleLeaseEpoch, "", nil)
 			return CheckSideEffectResult{SideEffect: se, Reason: staleLeaseEpoch}, err
 		}
-		if existing != nil {
-			priorGrant := existing.Irreversible && existing.State == domain.SideEffectRequested && !sameSideEffectLease(*existing, run)
+		publication := existing
+		if req.Publish == nil && merge.IsExternal(domain.SideEffect{Action: req.Action, Target: req.Target}) {
+			effects, err := c.tx.SideEffects(ctx, &d.ID)
+			if err != nil {
+				return CheckSideEffectResult{}, err
+			}
+			for _, se := range effects {
+				if se.Action == req.Action && se.Target == req.Target && se.OpID != req.OpID &&
+					(merge.ExternalOpen(se) || se.State == domain.SideEffectRequested ||
+						se.IntentRev == req.IntentRev && se.State == domain.SideEffectCommitted) {
+					publication = &se
+					break
+				}
+			}
+		}
+		if publication != nil {
+			priorGrant := publication.Irreversible && publication.State == domain.SideEffectRequested && !sameSideEffectLease(*publication, run)
 			if priorGrant {
-				se, err := c.reconcileIrreversibleGrant(*existing)
+				se, err := c.reconcileIrreversibleGrant(*publication)
 				if err != nil {
 					return CheckSideEffectResult{}, err
 				}
-				existing = &se
+				publication = &se
+				if se.OpID == req.OpID {
+					existing = publication
+				}
 			}
-			if awaitingSideEffectAuthorization(*existing, d) &&
+			if existing != nil && awaitingSideEffectAuthorization(*existing, d) &&
 				(existing.HeldPredicate == breakerPredicate || strings.Contains(existing.HeldPredicate, defectHoldMark)) {
 				asks, err := c.tx.Asks(ctx, &d.ID)
 				if err != nil {
@@ -124,15 +142,15 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 			}
 			var reason string
 			switch {
-			case existing.State == domain.SideEffectCommitted:
+			case publication.State == domain.SideEffectCommitted:
 				reason = "already_committed"
-			case existing.State == domain.SideEffectOutcomeUnknown:
+			case publication.State == domain.SideEffectOutcomeUnknown:
 				reason = "outcome_unknown"
-			case priorGrant && existing.State == domain.SideEffectRequested:
+			case priorGrant && publication.State == domain.SideEffectRequested:
 				reason = "grant_held"
 			}
 			if reason != "" {
-				return CheckSideEffectResult{SideEffect: *existing, Reason: reason}, nil
+				return CheckSideEffectResult{SideEffect: *publication, Reason: reason}, nil
 			}
 		}
 
@@ -140,7 +158,11 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 			return CheckSideEffectResult{}, err
 		}
 		var decision *domain.DecisionLog
-		rejectReason, held, err := c.sideEffectGuardFailure(d, run, req, fenced, &decision)
+		publicationOp := req.OpID
+		if publication != nil {
+			publicationOp = publication.OpID
+		}
+		rejectReason, held, err := c.sideEffectGuardFailure(d, run, req, publicationOp, fenced, &decision)
 		if err != nil {
 			return CheckSideEffectResult{}, err
 		}
@@ -188,12 +210,15 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 				return CheckSideEffectResult{}, err
 			}
 		}
-		se, err := c.persistSideEffectCheck(existing, d, run, req, fenced, "", "", decision)
+		// Authorization uses the current revision's key. Only the granted publication
+		// uses the key under which the outside change was opened.
+		req.OpID = publicationOp
+		se, err := c.persistSideEffectCheck(publication, d, run, req, fenced, "", "", decision)
 		if err != nil {
 			return CheckSideEffectResult{}, err
 		}
 		result := CheckSideEffectResult{Allowed: true, SideEffect: se}
-		if existing != nil && merge.IsExternal(se) {
+		if publication != nil && merge.IsExternal(se) {
 			history, err := commentHistory(c.ctx, c.tx, d.ID, se.OpID)
 			if err != nil {
 				return CheckSideEffectResult{}, err
@@ -210,7 +235,7 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 	return result, err
 }
 
-func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req CheckSideEffectRequest, fenced bool, decision **domain.DecisionLog) (reason, held string, err error) {
+func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req CheckSideEffectRequest, publicationOp domain.Hash, fenced bool, decision **domain.DecisionLog) (reason, held string, err error) {
 	switch {
 	case run.EndedAt != nil:
 		return "run_ended", "", nil
@@ -294,7 +319,7 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 			if se.State == domain.SideEffectOutcomeUnknown {
 				return "prior_outcome_unknown", "", nil
 			}
-			if se.OpID != req.OpID && (se.Irreversible && se.State == domain.SideEffectRequested || merge.ExternalOpen(se)) {
+			if se.OpID != publicationOp && (se.Irreversible && se.State == domain.SideEffectRequested || merge.ExternalOpen(se)) {
 				return "prior_outcome_requested", "", nil
 			}
 		}
@@ -455,6 +480,14 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 		}
 	}
 
+	if reason == "" && existing != nil && merge.ExternalOpen(*existing) && existing.IntentRev != req.IntentRev {
+		var err error
+		ev.Detail.Changes, err = fieldChange(ev.Detail.Changes, previousPublicationField, (*domain.SideEffect)(nil), existing)
+		if err != nil {
+			return domain.SideEffect{}, err
+		}
+	}
+
 	// A local preliminary grant names no commit and cannot publish. Keep any
 	// grant whose outcome may still arrive.
 	unapplied := existing != nil && existing.State == domain.SideEffectRequested &&
@@ -546,13 +579,38 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 		if run.EndedAt != nil || c.leaseExpired(run) {
 			return domain.SideEffect{}, ErrStaleEpoch
 		}
-		if req.Comments != nil && merge.IsExternal(se) {
+		if merge.IsExternal(se) && (req.Comments != nil || req.ExternalRef != "") {
 			d, err := c.tx.Dossier(ctx, se.DossierID)
 			if err != nil {
 				return domain.SideEffect{}, err
 			}
-			if _, err := c.recordComments(d, se, *req.Comments); err != nil {
+			if req.ExternalRef != "" && se.ResultRef != "" && req.ExternalRef != se.ResultRef {
+				message := fmt.Sprintf("Publisher returned external change %q instead of %q for item %s (op_id %s). The item now follows %q.",
+					req.ExternalRef, se.ResultRef, d.ID, se.OpID, req.ExternalRef)
+				message, _ = domain.RedactText(message)
+				if err := c.tellExternal(d, se, "duplicate", message); err != nil {
+					return domain.SideEffect{}, err
+				}
+			}
+			if req.Comments != nil {
+				if _, err := c.recordComments(d, se, *req.Comments); err != nil {
+					return domain.SideEffect{}, err
+				}
+			}
+		}
+		if merge.IsExternal(se) && (req.CompareEarlier && (req.ResultRef == "" || req.ResultRef == se.ResultRef) || req.Reason == merge.ReasonPublishRefused) {
+			before, err := c.previousPublication(se)
+			if err != nil {
 				return domain.SideEffect{}, err
+			}
+			if before != nil {
+				// The publisher could not establish that the new delivery replaced the earlier one.
+				// Keep the earlier publication's provenance so its landing is compared against it.
+				ev := c.event(domain.EventSideEffectSubmitted, domain.EntitySideEffect, domain.ID(se.OpID), &se.DossierID)
+				ev.Detail.RelatedIDs = []domain.ID{se.RunID, before.RunID}
+				ev.Detail.ReasonCode = req.Reason
+				before.UpdatedAt = later(c.at, se.UpdatedAt)
+				return *before, c.tx.UpdateSideEffect(c.ctx, se.State, *before, ev)
 			}
 		}
 		// The node applied the ref under its lease; L0 records the
@@ -659,7 +717,7 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 func (c command) openOutcomeAsk(d domain.Dossier, se domain.SideEffect) error {
 	asked := !domain.TerminalState(d.State)
 	if merge.IsExternal(se) {
-		asked = externalWanted(d, se)
+		asked = externalKept(d)
 	}
 	if !asked {
 		return nil

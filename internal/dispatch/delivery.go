@@ -547,12 +547,17 @@ func PublicationTarget(ctx context.Context, tx store.Reader, d domain.Dossier, r
 	return ref, nil
 }
 
-// externalTarget keeps the operation of an external change until the change ends (SPEC §12.4).
+// externalTarget keeps the target of an open external change across goal revisions (SPEC §12.4).
 func externalTarget(ctx context.Context, tx store.Reader, d domain.Dossier, entry domain.PublicationTarget) (string, error) {
 	target := entry.External()
 	effects, err := tx.SideEffects(ctx, &d.ID)
 	if err != nil {
 		return "", err
+	}
+	for _, se := range effects {
+		if merge.ExternalOpen(se) && entry.PublishesTo(se.Target) {
+			return se.Target, nil
+		}
 	}
 	matches, err := DeliveryRuns(ctx, tx, d)
 	if err != nil || d.Delivery == nil {

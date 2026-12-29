@@ -572,14 +572,16 @@ type CheckSideEffectResult struct {
 
 // RecordSideEffectRequest records committed or outcome_unknown status for a checked side effect (SPEC §4.10, §8.6).
 type RecordSideEffectRequest struct {
-	Comments   *[]domain.PublicationComment `json:"comments,omitempty"`
-	OpID       domain.Hash
-	RunID      domain.ID
-	LeaseEpoch int64
-	LeaseNonce string
-	State      domain.SideEffectState
-	ResultRef  string
-	Reason     string
+	CompareEarlier bool                         `json:",omitempty"` // the earlier publication may have ended before the attempted update
+	ExternalRef    string                       `json:",omitempty"` // reference in the direct publish reply
+	Comments       *[]domain.PublicationComment `json:"comments,omitempty"`
+	OpID           domain.Hash
+	RunID          domain.ID
+	LeaseEpoch     int64
+	LeaseNonce     string
+	State          domain.SideEffectState
+	ResultRef      string
+	Reason         string
 	// GoLandingBase is the common ancestor of a replayed Go delivery and the published head.
 	GoLandingBase string `json:",omitempty"`
 	// ConflictPaths are the files Git reported as conflicting, untrusted text from the repository.

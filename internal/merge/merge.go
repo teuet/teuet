@@ -150,6 +150,7 @@ type FenceCheckRequest struct {
 
 // FenceCheckResult reports whether L0 authorized the branch update (SPEC §4.10).
 type FenceCheckResult struct {
+	OpID       domain.Hash
 	Allowed    bool
 	State      domain.SideEffectState
 	Reason     string

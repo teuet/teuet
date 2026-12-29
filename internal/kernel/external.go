@@ -36,7 +36,11 @@ type ExternalChange struct {
 
 // externalWanted reports whether the item still wants the external change of se to land.
 func externalWanted(d domain.Dossier, se domain.SideEffect) bool {
-	return !domain.TerminalState(d.State) && d.State != domain.DossierParked && se.IntentRev == d.Intent.Rev
+	return externalKept(d) && se.IntentRev == d.Intent.Rev
+}
+
+func externalKept(d domain.Dossier) bool {
+	return !domain.TerminalState(d.State) && d.State != domain.DossierParked
 }
 
 // landingUnrecorded reports whether L0 does not know the commit a merge put on its branch: the
@@ -93,13 +97,13 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 		if err != nil {
 			return nil, err
 		}
-		wanted := externalWanted(d, se)
+		wanted := externalKept(d)
 		answers, err := externalAnswerer(ctx, r, se.RunID, repo.ID, nodeID)
 		if err != nil {
 			return nil, err
 		}
 		// A refused update that is still wanted is published again by a merge run, which reports itself.
-		if !answers || wanted && se.State == domain.SideEffectFenceRejected {
+		if !answers || externalWanted(d, se) && se.State == domain.SideEffectFenceRejected {
 			continue
 		}
 		change := ExternalChange{
@@ -227,6 +231,30 @@ func externalAnswerer(ctx context.Context, r store.Reader, runID, repoID, nodeID
 		(slices.Contains(self.Repos, repoID) || slices.Contains(self.Repos, "*")), err
 }
 
+const previousPublicationField = "previous_publication"
+
+// previousPublication reads the open change a grant tried to replace across a goal revision.
+func (c command) previousPublication(se domain.SideEffect) (*domain.SideEffect, error) {
+	id := domain.ID(se.OpID)
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{EntityID: &id, Kinds: []domain.EventKind{domain.EventSideEffectRequested}})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range slices.Backward(rows) {
+		if !slices.Contains(row.Detail.RelatedIDs, se.RunID) {
+			continue
+		}
+		for _, change := range row.Detail.Changes {
+			if change.Field == previousPublicationField {
+				var before domain.SideEffect
+				err := json.Unmarshal(change.After, &before)
+				return &before, err
+			}
+		}
+	}
+	return nil, nil
+}
+
 // reportExternal records what the answering node learned about an open external change. An
 // answer that changes nothing writes nothing.
 func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectRequest) (domain.SideEffect, error) {
@@ -261,6 +289,16 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 	if err != nil {
 		return domain.SideEffect{}, err
 	}
+	if se.State == domain.SideEffectOutcomeUnknown && req.State == domain.SideEffectCommitted && req.ObservedArtifact != nil {
+		before, err := c.previousPublication(se)
+		if err != nil {
+			return se, err
+		}
+		if before != nil {
+			// Without a publish receipt, other content may be a landing of the earlier goal.
+			se.RunID, se.IntentRev = before.RunID, before.IntentRev
+		}
+	}
 	acted := false
 	if checkReport && se.State == domain.SideEffectSubmitted {
 		if req.ResultRef != "" && req.ResultRef != se.ResultRef {
@@ -286,7 +324,7 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 	}
 	if req.State == domain.SideEffectCommitted || req.State == domain.SideEffectFenceRejected {
 		if err := c.revokeRunsWhere(d.ID, "external_change_ended", func(run domain.Run) bool {
-			return !run.CommentReview()
+			return !run.CommentReview() && (req.State == domain.SideEffectCommitted || run.IntentRev == se.IntentRev)
 		}); err != nil {
 			return se, err
 		}
@@ -396,7 +434,7 @@ func (c command) deliverExternal(d domain.Dossier, se domain.SideEffect, req Res
 	if err != nil {
 		return false, false, err
 	}
-	if domain.TerminalState(d.State) || se.IntentRev != d.Intent.Rev || !matches[se.RunID] || d.Delivery.ArtifactSHA256 == content.SHA256 {
+	if domain.TerminalState(d.State) || se.IntentRev != d.Intent.Rev || !matches[se.RunID] || d.Delivery == nil || d.Delivery.ArtifactSHA256 == content.SHA256 {
 		return true, false, nil
 	}
 	own, _, err := publishedEntry(c.ctx, c.tx, d, se)
@@ -515,10 +553,10 @@ func (c command) withdrawEffectAsks(se domain.SideEffect, topic domain.AskTopic)
 }
 
 // externalHoldsMerge reports whether publishing the current delivery has to wait: for people,
-// for a new delivery, or for the change of an earlier goal to close.
-func externalHoldsMerge(d domain.Dossier, effects []domain.SideEffect, matches map[domain.ID]bool) bool {
+// for a new delivery, or for an unknown outcome to be resolved.
+func externalHoldsMerge(effects []domain.SideEffect, matches map[domain.ID]bool) bool {
 	return slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-		return merge.ExternalOpen(se) && se.IntentRev != d.Intent.Rev ||
+		return se.State == domain.SideEffectOutcomeUnknown ||
 			matches[se.RunID] && (se.State == domain.SideEffectSubmitted || merge.NeedsNewDelivery(se))
 	})
 }
@@ -585,9 +623,9 @@ func submittedRef(d domain.Dossier, effects []domain.SideEffect) string {
 	ref := cmp.Or(change.ResultRef, string(change.OpID))
 	if change.IntentRev != d.Intent.Rev {
 		if d.State == domain.DossierDelivered && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
-			return ref + ": a newer version is ready; it is published once this change is merged or closed"
+			return ref + ": a newer version is ready to publish here"
 		}
-		return ref + ": a newer version is in work; it is published once this change is merged or closed"
+		return ref + ": a newer version is in work"
 	}
 	if d.State == domain.DossierDelivered {
 		return ref

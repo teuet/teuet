@@ -1755,7 +1755,7 @@ func (c command) reconcileDeliveryOn(d domain.Dossier, pools []domain.PoolSnapsh
 				}
 			}
 		}
-		if progress.Cleared && !externalHoldsMerge(d, effects, matches) {
+		if progress.Cleared && !externalHoldsMerge(effects, matches) {
 			roles = append(roles, domain.RunMerge)
 		}
 	}
