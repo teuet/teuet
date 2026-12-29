@@ -378,7 +378,7 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 	now := h.now()
 	untold := h.news.untold()
 	hasQuestions := h.questionsDue(l3OpenQuestionInterval)
-	if h.attentionKind != "" || !now.After(h.quietUntil) || !untold && len(h.news.Told) == 0 && !hasQuestions {
+	if h.attentionKind != "" || h.pendingCompact != nil || !now.After(h.quietUntil) || !untold && len(h.news.Told) == 0 && !hasQuestions {
 		return nil
 	}
 	var session string

@@ -219,26 +219,30 @@ type hostL3Supervisor struct {
 	proof          string
 	stopErr        error
 
-	mu            sync.Mutex
-	leaseEpoch    int64
-	sessionPath   string
-	child         hostedSession
-	startedAt     time.Time
-	stable        bool
-	resumedFirst  bool // The latest launch resumed a predecessor process's session.
-	restartCount  int
-	nextRestartAt time.Time
-	attentionKind domain.L3AttentionKind
-	useTmux       bool
-	cmd           *exec.Cmd
-	lastCmdline   string
-	lastErr       string
-	startError    string // Why no session is up.
-	briefError    string // Why the session came up without its brief.
+	mu                   sync.Mutex
+	leaseEpoch           int64
+	sessionPath          string
+	child                hostedSession
+	startedAt            time.Time
+	stable               bool
+	resumedFirst         bool // The latest launch resumed a predecessor process's session.
+	restartCount         int
+	nextRestartAt        time.Time
+	attentionKind        domain.L3AttentionKind
+	useTmux              bool
+	cmd                  *exec.Cmd
+	lastCmdline          string
+	lastErr              string
+	startError           string // Why no session is up.
+	briefError           string // Why the session came up without its brief.
+	compactError         string // Why compaction gave up for a journal version.
+	compactErrorBoundary string
 
-	cacheRatio   *float64
-	cacheRatio1h *float64
-	payback      sessionPayback
+	cacheRatio           *float64
+	cacheRatio1h         *float64
+	payback              sessionPayback
+	pendingCompact       *pendingCompaction
+	pendingCompactLoaded bool
 	// invalidReadyVersion is the highest journal version that no longer counts as a safe point
 	// (predates this launch, already used, superseded by work after the save, or predates a
 	// nearly-full request).
@@ -573,6 +577,8 @@ func (h *hostL3Supervisor) problem() string {
 		return "no session is up: " + h.startError
 	case h.briefError != "":
 		return "the session has no brief: " + h.briefError
+	case h.compactError != "":
+		return h.compactError
 	}
 	return ""
 }
@@ -682,13 +688,30 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 			}()
 		}
 	}
+	if rotating {
+		h.pendingCompactLoaded = true
+		h.clearPendingCompact()
+		h.compactError, h.compactErrorBoundary = "", ""
+	} else {
+		h.loadPendingCompact()
+		if h.pendingCompact != nil && baselineKnown && h.pendingCompact.Version < baselineVersion {
+			h.clearPendingCompact()
+		}
+		if adopted.path == "" && h.launchOverride == nil {
+			h.compactError, h.compactErrorBoundary = "", ""
+		}
+	}
 	h.mu.Lock()
 	h.startedAt = h.now()
 	h.stable = false
 	h.resumedFirst = resumedFirst
 	h.attentionKind = ""
 	h.payback = sessionPayback{}
-	h.invalidReadyVersion = max(h.invalidReadyVersion, baselineVersion)
+	if h.pendingCompact != nil && baselineKnown && h.pendingCompact.Version == baselineVersion {
+		h.invalidReadyVersion = max(h.invalidReadyVersion, baselineVersion-1)
+	} else {
+		h.invalidReadyVersion = max(h.invalidReadyVersion, baselineVersion)
+	}
 	h.readyVersion, h.readyCalls, h.readySeenIdle = 0, 0, false
 	h.readyBaselineKnown = baselineKnown
 	h.hardAsked = false
@@ -786,7 +809,9 @@ func (h *hostL3Supervisor) sendWake(ctx context.Context, message string) error {
 	if err := h.deliverWake(ctx, message); err != nil {
 		return err
 	}
-	h.expireReady()
+	if message != compactCommand {
+		h.expireReady()
+	}
 	h.idleSince, h.quietUntil = time.Time{}, h.now()
 	if message == compactCommand {
 		h.quietUntil = h.quietUntil.Add(kernel.HostL3CompactFallbackDelay)
@@ -1112,6 +1137,180 @@ func (h *hostL3Supervisor) observeJournal(journal domain.L3Journal, idle bool) b
 	return safe
 }
 
+// pendingCompaction tracks an in-flight /compact request until the session's own record shows
+// a compaction boundary, new work supersedes it, or two tries pass without compaction (SPEC §7.8).
+type pendingCompaction struct {
+	Version    int       `json:"version"`
+	Boundary   string    `json:"boundary,omitempty"`
+	Session    string    `json:"session,omitempty"`
+	Attempts   int       `json:"attempts"`
+	Calls      int       `json:"calls"`
+	LastWorkAt time.Time `json:"last_work_at,omitzero"`
+	IdleSince  time.Time `json:"idle_since,omitzero"`
+}
+
+func (h *hostL3Supervisor) compactPath() string {
+	if h.cfg.StateDir == "" || h.spec.Member == "" {
+		return ""
+	}
+	return filepath.Join(h.cfg.StateDir, "l3-compact-"+string(h.spec.Member)+".json")
+}
+
+func (h *hostL3Supervisor) loadPendingCompact() {
+	if h.pendingCompactLoaded {
+		return
+	}
+	h.pendingCompactLoaded = true
+	path := h.compactPath()
+	if path == "" {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var p pendingCompaction
+	if json.Unmarshal(data, &p) == nil && p.Version > 0 && p.Attempts > 0 {
+		h.pendingCompact = &p
+	}
+}
+
+func (h *hostL3Supervisor) savePendingCompact() {
+	path := h.compactPath()
+	if path == "" || h.pendingCompact == nil {
+		return
+	}
+	data, err := json.Marshal(h.pendingCompact)
+	if err == nil {
+		err = writePrivateFile(path, data)
+	}
+	if err != nil {
+		h.logError(fmt.Errorf("record pending compaction: %w", err))
+	}
+}
+
+func (h *hostL3Supervisor) clearPendingCompact() {
+	h.pendingCompact = nil
+	if path := h.compactPath(); path != "" {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			h.logError(fmt.Errorf("clear pending compaction: %w", err))
+		}
+	}
+}
+
+func (h *hostL3Supervisor) completePendingCompact() {
+	if p := h.pendingCompact; p != nil {
+		h.invalidReadyVersion = max(h.invalidReadyVersion, p.Version)
+		h.readyBaselineKnown = true
+	}
+	h.readyVersion, h.readyCalls, h.readySeenIdle = 0, 0, false
+	h.hardAsked = false
+	h.hardWokenAt = time.Time{}
+	h.compactError, h.compactErrorBoundary = "", ""
+	h.clearPendingCompact()
+}
+
+func (h *hostL3Supervisor) cancelPendingCompact() {
+	if p := h.pendingCompact; p != nil {
+		h.invalidReadyVersion = max(h.invalidReadyVersion, p.Version)
+		h.readyBaselineKnown = true
+	}
+	h.readyVersion, h.readyCalls, h.readySeenIdle = 0, 0, false
+	h.clearPendingCompact()
+}
+
+func (h *hostL3Supervisor) reconcilePendingCompact() bool {
+	if h.compactError != "" && h.boundary != "" && h.boundary != h.compactErrorBoundary {
+		h.compactError, h.compactErrorBoundary = "", ""
+	}
+	p := h.pendingCompact
+	if p == nil {
+		return false
+	}
+	if h.spec.ContextPolicy == HostL3ContextOff ||
+		(p.Session != "" && h.usage.Session != "" && h.usage.Session != p.Session) {
+		h.cancelPendingCompact()
+		return false
+	}
+	if h.boundary != "" && h.boundary != p.Boundary {
+		h.completePendingCompact()
+		return true
+	}
+	return false
+}
+
+func (h *hostL3Supervisor) compactWorkHappened(p *pendingCompaction, journal domain.L3Journal) bool {
+	return h.payback.calls > p.Calls ||
+		h.payback.lastWorkAt.After(p.LastWorkAt) ||
+		(!journal.CreatedAt.IsZero() && !h.payback.lastWorkAt.IsZero() && h.payback.lastWorkAt.After(journal.CreatedAt))
+}
+
+func (h *hostL3Supervisor) tendPendingCompact(ctx context.Context, idle bool) (bool, error) {
+	p := h.pendingCompact
+	if !idle {
+		if !p.IdleSince.IsZero() {
+			p.IdleSince = time.Time{}
+			h.savePendingCompact()
+		}
+		if journal, err := h.journal(ctx); err == nil && (!journal.Ready || journal.Version != p.Version) {
+			h.cancelPendingCompact()
+			return false, nil
+		}
+		return true, nil
+	}
+	journal, err := h.journal(ctx)
+	if err != nil {
+		return true, fmt.Errorf("read hosted journal: %w", err)
+	}
+	if !journal.Ready || journal.Version != p.Version || h.compactWorkHappened(p, journal) {
+		h.cancelPendingCompact()
+		return false, nil
+	}
+	now := h.now()
+	if p.IdleSince.IsZero() {
+		p.IdleSince = now
+		h.savePendingCompact()
+	}
+	if now.Sub(p.IdleSince) < kernel.HostL3CompactFallbackDelay {
+		return true, nil
+	}
+	pct2, idle2, _ := h.probe(ctx)
+	if h.reconcilePendingCompact() {
+		return true, nil
+	}
+	if !idle2 {
+		p.IdleSince = time.Time{}
+		h.savePendingCompact()
+		return true, nil
+	}
+	if h.compactWorkHappened(p, journal) {
+		h.cancelPendingCompact()
+		return false, nil
+	}
+	if p.Attempts >= 2 {
+		msg := fmt.Sprintf("compaction did not happen for journal v%d after two tries", p.Version)
+		h.compactError, h.compactErrorBoundary = msg, p.Boundary
+		h.cancelPendingCompact()
+		h.logError(errors.New(msg))
+		return true, nil
+	}
+	pays2, _ := h.contextPays()
+	hard2 := pct2 != nil && *pct2 <= kernel.HostL3HardRotateThresholdPct
+	if !pays2 && !(hard2 && h.hardAsked) {
+		return true, nil
+	}
+	if err := h.sendWake(ctx, compactCommand); err != nil {
+		return true, err
+	}
+	p.Attempts++
+	p.IdleSince = h.now()
+	h.savePendingCompact()
+	if hard2 {
+		h.hardWokenAt = p.IdleSince
+	}
+	return true, nil
+}
+
 // shouldRotate applies the configured context policy to a live session (SPEC §7.8): compact or
 // rotate only when the supervisor saved a ready journal for this idle window AND compacting pays,
 // or after a new ready save following the nearly-full (12% left) warning.
@@ -1120,7 +1319,9 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 	if policy == HostL3ContextOff {
 		return false, nil
 	}
-	if h.readyVersion > 0 && ((h.readySeenIdle && !idle) || h.payback.calls > h.readyCalls) {
+	h.loadPendingCompact()
+	h.reconcilePendingCompact()
+	if h.pendingCompact == nil && h.readyVersion > 0 && ((h.readySeenIdle && !idle) || h.payback.calls > h.readyCalls) {
 		h.expireReady()
 	}
 	if pct != nil && *pct > kernel.HostL3HardRotateThresholdPct {
@@ -1134,6 +1335,12 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 	}
 	if h.journal == nil {
 		return false, nil
+	}
+	if h.pendingCompact != nil {
+		handled, err := h.tendPendingCompact(ctx, idle)
+		if handled || err != nil {
+			return false, err
+		}
 	}
 	if !idle {
 		if hard && !h.hardAsked {
@@ -1188,10 +1395,20 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 	if err := h.sendWake(ctx, compactCommand); err != nil {
 		return false, err
 	}
-	h.invalidReadyVersion = max(h.invalidReadyVersion, journal.Version)
-	h.readyVersion, h.readyCalls, h.readySeenIdle = 0, 0, false
+	now := h.now()
+	h.compactError, h.compactErrorBoundary = "", ""
+	h.pendingCompact = &pendingCompaction{
+		Version:    journal.Version,
+		Boundary:   h.boundary,
+		Session:    h.usage.Session,
+		Attempts:   1,
+		Calls:      h.payback.calls,
+		LastWorkAt: h.payback.lastWorkAt,
+		IdleSince:  now,
+	}
+	h.savePendingCompact()
 	if hard2 {
-		h.hardWokenAt = h.now()
+		h.hardWokenAt = now
 	}
 	return false, nil
 }
@@ -1248,6 +1465,8 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 			var pct *float64
 			var idle bool
 			pct, idle, reason = h.probe(ctx)
+			h.loadPendingCompact()
+			h.reconcilePendingCompact()
 			h.ensureCacheRatio(ctx)
 			_, payReason := h.contextPays()
 			h.mu.Lock()

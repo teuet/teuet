@@ -14,7 +14,8 @@ import (
 
 func (h *hostL3Supervisor) idleForUpgrade(ctx context.Context) bool {
 	if ctx.Err() != nil || h.stopErr != nil || h.leaseEpoch == 0 || !h.useTmux ||
-		!h.nextRestartAt.IsZero() || h.now().Before(h.quietUntil.Add(l3UnknownIdleDelay)) ||
+		!h.nextRestartAt.IsZero() || h.pendingCompact != nil ||
+		h.now().Before(h.quietUntil.Add(l3UnknownIdleDelay)) ||
 		h.attentionKind != "" {
 		return false
 	}
