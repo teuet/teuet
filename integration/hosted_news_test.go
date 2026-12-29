@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -50,10 +51,25 @@ func (s *hostedBriefFailure) L3Brief(ctx context.Context, actor domain.Principal
 	return s.Service.L3Brief(ctx, actor, member)
 }
 
+// TestHostedNewsRuntime keeps the pane open with an environment visible to ps
+// on both Linux and macOS.
+func TestHostedNewsRuntime(t *testing.T) {
+	i := slices.Index(os.Args, "--")
+	if i < 0 || len(os.Args) != i+3 {
+		return
+	}
+	check(t, os.WriteFile(os.Args[i+1], nil, 0o600))
+	time.Sleep(time.Hour)
+}
+
 // TestHostWithItsOwnHomeWaitsForItsMember joins twice, as docs/L3.md says: the environment
 // selects one home, and only `--home` of the hosting process names the home of the hosted member.
 func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 	t.Parallel()
+	tmux, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Skip("tmux not on PATH")
+	}
 	f := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{})
 	service := &hostedBriefFailure{Service: f.l0, heartbeat: make(chan struct{}, 1)}
 	service.fail.Store(true)
@@ -85,27 +101,23 @@ func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 	conflict := create(person, "Merge the release notes")
 	carol := domain.Principal{ID: "carol", Kind: domain.PrincipalHuman}
 	otherItem := create(carol, "Review the transfer")
-	check(t, os.WriteFile(filepath.Join(host.home, "node.json"), []byte(`{"host_l3":{"member":"dave","runtime":"claude"}}`), 0o600))
-
 	path := t.TempDir()
 	check(t, os.Symlink(bin, filepath.Join(path, "teuet")))
 	launched := filepath.Join(path, "launched")
-	check(t, os.WriteFile(filepath.Join(path, "tmux"), []byte(`#!/bin/sh
-if [ "$1" = -u ]; then shift; fi
-case "$1" in
-new-session)
-    [ "$3 $4 $5 $6" = '-P -F #{pane_pid} -s' ] || exit 1
-    pane_pid=2147483647
-    printf '$0\t%s\t%s\tbash -lc "%s"\n' "$7" "$pane_pid" "${10}" > "$LAUNCHED"
-    printf '%s\n' "$pane_pid"
-    ;;
-list-panes)
-    if [ -f "$LAUNCHED" ]; then cat "$LAUNCHED"; fi
-    ;;
-esac
-`), 0o700))
-	node := host.startProcess("host", []string{"TEUET_HOME=" + other.home, "PATH=" + path + ":" + os.Getenv("PATH"), "LAUNCHED=" + launched},
-		"node", "run", "--host-l3", "--heartbeat-interval", "100ms")
+	runtime, err := os.Executable()
+	check(t, err)
+	config := fmt.Sprintf(`{"host_l3":{"member":"dave","runtime":%s,"extra_args":["-test.run=^TestHostedNewsRuntime$","--",%s]}}`,
+		strconv.Quote(runtime), strconv.Quote(launched))
+	check(t, os.WriteFile(filepath.Join(host.home, "node.json"), []byte(config), 0o600))
+
+	tmuxEnv := []string{"TMUX=", "TMUX_TMPDIR=" + testutil.SocketDir(t)}
+	t.Cleanup(func() {
+		cmd := exec.Command(tmux, "kill-server")
+		cmd.Env = append(os.Environ(), tmuxEnv...)
+		_ = cmd.Run()
+	})
+	env := append(tmuxEnv, "TEUET_HOME="+other.home, "PATH="+path+string(os.PathListSeparator)+os.Getenv("PATH"))
+	node := host.startProcess("host", env, "node", "run", "--host-l3", "--heartbeat-interval", "100ms")
 	host.watcherLog = node.logPath
 
 	state := func(name string) string {
@@ -120,8 +132,10 @@ esac
 	case <-time.After(testutil.WaitTimeout):
 		t.Fatal("host did not send its first heartbeat after registration")
 	}
-	_, err = os.Stat(launched)
-	check(t, err)
+	host.poll("the hosted runtime to launch", func() bool {
+		_, err := os.Stat(launched)
+		return err == nil
+	})
 	missing := decodeJSON[struct {
 		Reason string `json:"brief_unavailable"`
 	}](t, []byte(state("l3-brief-dave.json")))
