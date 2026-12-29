@@ -1626,7 +1626,18 @@ func TestHostedTmuxProcessOwnership(t *testing.T) {
 		checkFailure(t)
 	})
 	tmux("has-session", "-t", "="+name)
-	t.Run("pane before exec", func(t *testing.T) {
+	t.Run("foreign mark wins over legacy environment", func(t *testing.T) {
+		target := "=" + name + ":"
+		tmux("set-option", "-t", target, hostedTmuxOption, filepath.Join(state+"-other", "l3-session-123"))
+		t.Cleanup(func() { tmux("set-option", "-u", "-t", target, hostedTmuxOption) })
+		if found, err := newHost().findSession(ctx); found.path != "" || err != nil {
+			t.Fatalf("found pane with a foreign mark: %+v, %v", found, err)
+		}
+		if ended, err := EndHostedL3(ctx, state); ended || err != nil {
+			t.Fatalf("ended pane with a foreign mark: ended=%t err=%v", ended, err)
+		}
+	})
+	t.Run("legacy process during exec", func(t *testing.T) {
 		ps, err := exec.LookPath("ps")
 		if err != nil {
 			t.Fatal(err)
@@ -1634,7 +1645,7 @@ func TestHostedTmuxProcessOwnership(t *testing.T) {
 		bin := t.TempDir()
 		seen := domain.ShellQuote(filepath.Join(bin, "first-inspection"))
 		script := "#!/bin/sh\nif [ ! -e " + seen + " ]; then\n" +
-			"  touch " + seen + "\n  echo 'tmux: server'\n  exit 0\nfi\n" +
+			"  touch " + seen + "\n  echo 'runtime without environment'\n  exit 0\nfi\n" +
 			"exec " + domain.ShellQuote(ps) + " \"$@\"\n"
 		if err := os.WriteFile(filepath.Join(bin, "ps"), []byte(script), 0700); err != nil {
 			t.Fatal(err)
@@ -1709,6 +1720,17 @@ func TestHostedTmuxTargetIsExact(t *testing.T) {
 	}
 	if err := h.start(t.Context(), false); err != nil {
 		t.Fatal(err)
+	}
+	mark := func(session string) string {
+		t.Helper()
+		out, err := tmuxCommand(t.Context(), "-u", "list-panes", "-t", "="+session+":", "-F", "#{"+hostedTmuxOption+"}").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSuffix(string(out), "\n")
+	}
+	if own, other := mark(name), mark(name+"2"); own != h.sessionPath || other != "" {
+		t.Fatalf("launch marked the wrong sessions: own=%q longer=%q", own, other)
 	}
 	await()
 	if live, err := h.alive(t.Context()); err != nil || !live {

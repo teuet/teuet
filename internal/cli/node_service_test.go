@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/testutil"
 )
@@ -187,18 +186,35 @@ func TestNodeServiceUninstallEndsOnlyHostedSession(t *testing.T) {
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, session := range []struct{ member, state string }{
-		{"alice", state}, {"alice2", state + "-other"}, {"bob", ""},
-	} {
-		line := "exec sleep 60"
-		if session.state != "" {
-			path := filepath.Join(session.state, "l3-session-123")
-			line = "TEUET_HOST_L3_MEMBER='" + session.member + "' TEUET_L3_SESSION=" + domain.ShellQuote(path) + " " + line
-		}
-		if out, err := exec.Command("tmux", "-f", "/dev/null", "new-session", "-d", "-s", "teuet-l3-"+session.member, "bash", "-lc", line).CombinedOutput(); err != nil {
-			t.Fatalf("tmux new-session: %v: %s", err, out)
+	tmux := func(args ...string) {
+		t.Helper()
+		if out, err := exec.CommandContext(t.Context(), "tmux", args...).CombinedOutput(); err != nil {
+			t.Fatalf("tmux %v: %v: %s", args, err, out)
 		}
 	}
+	for _, session := range []struct {
+		member string
+		mark   string
+		pane   []string
+	}{
+		{"alice2", filepath.Join(state+"-other", "l3-session-123"), []string{"sleep", "60"}},
+		{"alice", filepath.Join(state, "l3-session-123"), []string{"sleep", "60"}},
+		{"bob", "", []string{"sleep", "60"}},
+		{"carol", "", []string{"env", "TEUET_HOST_L3_MEMBER=carol",
+			"TEUET_L3_SESSION=" + filepath.Join(state, "l3-session-456"),
+			"sh", "-c", "tmux wait-for -U legacy-ready; read -r unused"}},
+	} {
+		if session.member == "carol" {
+			tmux("wait-for", "-L", "legacy-ready")
+		}
+		name := "teuet-l3-" + session.member
+		args := append([]string{"-f", "/dev/null", "new-session", "-d", "-s", name}, session.pane...)
+		if session.mark != "" {
+			args = append(args, ";", "set-option", "-t", "="+name+":", "@teuet_l3", session.mark)
+		}
+		tmux(args...)
+	}
+	tmux("wait-for", "-L", "legacy-ready")
 	alive := func(member string) bool {
 		return exec.Command("tmux", "has-session", "-t", "=teuet-l3-"+member).Run() == nil
 	}
@@ -211,8 +227,8 @@ func TestNodeServiceUninstallEndsOnlyHostedSession(t *testing.T) {
 	if err := runNodeService(home, cfg, &out); err != nil {
 		t.Fatal(err)
 	}
-	if alice, alice2, bob := alive("alice"), alive("alice2"), alive("bob"); alice || !alice2 || !bob || !strings.Contains(out.String(), "ended hosted L3 session") {
-		t.Fatalf("hosted uninstall left the wrong sessions or output: alive alice=%t alice2=%t bob=%t, output=%q", alice, alice2, bob, out.String())
+	if alice, alice2, bob, carol := alive("alice"), alive("alice2"), alive("bob"), alive("carol"); alice || !alice2 || !bob || carol || !strings.Contains(out.String(), "ended hosted L3 session") {
+		t.Fatalf("hosted uninstall left the wrong sessions or output: alive alice=%t alice2=%t bob=%t carol=%t, output=%q", alice, alice2, bob, carol, out.String())
 	}
 	out.Reset()
 	if err := runNodeService(home, cfg, &out); err != nil || strings.Contains(out.String(), "ended hosted L3 session") {

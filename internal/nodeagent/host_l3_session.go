@@ -18,6 +18,7 @@ import (
 
 const hostedLaunchPrefix = "l3-launched-"
 const hostedAuthorityPrefix = "l3-session-"
+const hostedTmuxOption = "@teuet_l3"
 
 type hostedSession struct {
 	path   string
@@ -31,11 +32,11 @@ func hostedEnvironment(member domain.ID, path string) string {
 		" TEUET_L3_SESSION=" + domain.ShellQuote(path) + " "
 }
 
-var hostedAuthorityName = regexp.MustCompile(`l3-session-[0-9]+`)
+var hostedAuthorityName = regexp.MustCompile(`^` + hostedAuthorityPrefix + `[0-9]+$`)
 
 func hostedTmuxSessions(ctx context.Context, stateDir string) ([]hostedSession, error) {
 	// Without -u and a UTF-8 locale, tmux replaces tabs and non-ASCII characters with "_".
-	out, err := tmuxCommand(ctx, "-u", "list-panes", "-a", "-F", "#{session_id}\t#{session_name}\t#{pane_pid}").CombinedOutput()
+	out, err := tmuxCommand(ctx, "-u", "list-panes", "-a", "-F", "#{session_id}\t#{session_name}\t#{pane_pid}\t#{"+hostedTmuxOption+"}").CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if tmuxServerAbsent(msg) {
@@ -45,21 +46,28 @@ func hostedTmuxSessions(ctx context.Context, stateDir string) ([]hostedSession, 
 	}
 	var sessions []hostedSession
 	for line := range strings.SplitSeq(string(out), "\n") {
-		fields := strings.Split(line, "\t")
-		if len(fields) != 3 {
+		fields := strings.SplitN(line, "\t", 4)
+		if len(fields) != 4 {
 			continue
 		}
 		member, ok := strings.CutPrefix(fields[1], tmuxWindowName(""))
 		if !ok || member == "" {
 			continue
 		}
+		path := fields[3]
+		name := filepath.Base(path)
+		if path != "" && (!hostedAuthorityName.MatchString(name) || path != filepath.Join(stateDir, name)) {
+			continue
+		}
 		pid, err := strconv.Atoi(fields[2])
 		if err != nil || pid <= 0 {
 			return nil, errors.New("tmux did not report the hosted pane's process ID")
 		}
-		path, err := hostedProcessAuthority(ctx, pid, stateDir, domain.ID(member))
-		if err != nil {
-			return nil, err
+		if path == "" {
+			path, err = hostedProcessAuthority(ctx, pid, stateDir, domain.ID(member))
+			if err != nil {
+				return nil, err
+			}
 		}
 		if path != "" {
 			sessions = append(sessions, hostedSession{path: path, member: domain.ID(member), tmuxID: fields[0], pid: pid})
@@ -83,7 +91,7 @@ func recordedHostedChild(stateDir string, member domain.ID) (hostedSession, erro
 	}
 	pidText, name, _ := strings.Cut(string(record), " ")
 	pid, err := strconv.Atoi(pidText)
-	if err != nil || pid <= 0 || name == "" || hostedAuthorityName.FindString(name) != name {
+	if err != nil || pid <= 0 || !hostedAuthorityName.MatchString(name) {
 		return hostedSession{}, fmt.Errorf("invalid hosted L3 launch record for %s", member)
 	}
 	return hostedSession{path: filepath.Join(stateDir, name), member: member, pid: pid}, nil
@@ -98,32 +106,28 @@ func hostedProcessAuthority(ctx context.Context, pid int, stateDir string, membe
 	if pid == 0 {
 		return "", nil
 	}
-	return waitHostedProcessAuthority(ctx, stateDir, member, func(ctx context.Context) ([]byte, error) {
+	return inspectHostedProcess(ctx, stateDir, member, func(ctx context.Context) ([]byte, error) {
 		return readHostedProcess(ctx, pid)
-	})
+	}, func() bool { return processAlive(pid) })
 }
 
-func waitHostedProcessAuthority(ctx context.Context, stateDir string, member domain.ID, read func(context.Context) ([]byte, error)) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	for ctx.Err() == nil {
+func inspectHostedProcess(ctx context.Context, stateDir string, member domain.ID, read func(context.Context) ([]byte, error), alive func() bool) (string, error) {
+	for pass := 0; ; pass++ {
 		out, err := read(ctx)
-		if ctx.Err() != nil {
-			break
-		}
 		if err != nil {
 			return "", err
 		}
-		path, starting := parseHostedProcess(string(out), stateDir, member)
-		if !starting {
+		path := parseHostedProcess(string(out), stateDir, member)
+		if path != "" || pass == 1 || !alive() {
 			return path, nil
 		}
+		// During exec, ps can show the new command before it sees its environment.
 		select {
 		case <-ctx.Done():
+			return "", ctx.Err()
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	return "", fmt.Errorf("inspect hosted session %s during startup: %w", tmuxWindowName(member), ctx.Err())
 }
 
 // On macOS 27, ps eww shows the user's own programs' environments, including
@@ -147,38 +151,29 @@ func readHostedProcess(ctx context.Context, pid int) ([]byte, error) {
 	return out, nil
 }
 
-func parseHostedProcess(command, stateDir string, member domain.ID) (path string, starting bool) {
+func parseHostedProcess(command, stateDir string, member domain.ID) string {
 	command = strings.TrimSpace(command)
-	// With no command line during exec, ps prints the process name in brackets.
-	if _, rest, ok := strings.Cut(command, "]"); ok && strings.HasPrefix(command, "[") && (rest == "" || strings.HasPrefix(rest, " ")) {
-		return "", true
-	}
 	program, args, _ := strings.Cut(command, " ")
-	program = filepath.Base(program)
-	// A forked pane still displays the tmux server's command line until exec.
-	if program == "tmux" || program == "tmux:" {
-		return "", true
-	}
 
 	prefix := filepath.Join(stateDir, hostedAuthorityPrefix)
-	if program == "bash" && strings.HasPrefix(args, "-lc TEUET_HOST_L3_MEMBER=") {
+	if filepath.Base(program) == "bash" && strings.HasPrefix(args, "-lc TEUET_HOST_L3_MEMBER=") {
 		launch := strings.TrimSuffix(hostedEnvironment(member, prefix), "' ")
 		match := regexp.MustCompile(`^-lc ` + regexp.QuoteMeta(launch) + `([0-9]+)' exec `).FindStringSubmatch(args)
 		if match != nil {
-			return prefix + match[1], false
+			return prefix + match[1]
 		}
-		return "", false
+		return ""
 	}
 	const envEnd = `(?: [^ =]+=|$)`
 	memberEnv := regexp.MustCompile(` TEUET_HOST_L3_MEMBER=` + regexp.QuoteMeta(string(member)) + envEnd)
 	if !memberEnv.MatchString(command) {
-		return "", false
+		return ""
 	}
 	match := regexp.MustCompile(` TEUET_L3_SESSION=` + regexp.QuoteMeta(prefix) + `([0-9]+)` + envEnd).FindStringSubmatch(command)
 	if match == nil {
-		return "", false
+		return ""
 	}
-	return prefix + match[1], false
+	return prefix + match[1]
 }
 
 func (s hostedSession) end(ctx context.Context) (bool, error) {
