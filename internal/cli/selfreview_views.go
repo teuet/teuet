@@ -235,7 +235,7 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 		fmt.Fprintf(&b, "  %d finished rounds, %d runs without token numbers, %d rounds without a kind median\n",
 			share.FinishedRounds, share.Unmeasured, share.KindUnmeasured)
 		for _, part := range share.Parts {
-			fmt.Fprintf(&b, "  %s: %d tokens (%.1f%% of all tokens)\n", part.Cause, part.Tokens, part.Share)
+			fmt.Fprintf(&b, "  %s: %s\n", part.Cause, part.Summary())
 			for _, run := range part.Runs {
 				fmt.Fprintf(&b, "    %s\n", run)
 			}
@@ -511,7 +511,7 @@ func writeTokenWasteChanges(b *strings.Builder, changes []domain.TokenWasteChang
 			fmt.Fprintf(b, ", landed %s", change.LandedAt.Format(time.RFC3339))
 		}
 		if change.Result != "" {
-			fmt.Fprintf(b, ", %s", change.Result)
+			fmt.Fprintf(b, ", %s", change.ResultText())
 		}
 		b.WriteByte('\n')
 		switch {
@@ -519,7 +519,7 @@ func writeTokenWasteChanges(b *strings.Builder, changes []domain.TokenWasteChang
 			fmt.Fprintf(b, "    %s\n", change.Before.Compare(*change.After))
 		case change.Before != nil:
 			fmt.Fprintf(b, "    Before: waste %s, repeated rounds %s, and post-merge problems %s\n",
-				change.Before.Waste, change.Before.Repeated, change.Before.Problems)
+				change.Before.WasteText(), change.Before.Repeated, change.Before.Problems)
 		}
 	}
 }

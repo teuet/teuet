@@ -404,6 +404,15 @@ func shellQuoteAll(args []string) string {
 	return strings.Join(quoted, " ")
 }
 
+func (h *hostL3Supervisor) contextProbe() hostL3ContextProbe {
+	return hostedContextProbe(h.spec, func(ctx context.Context) []int {
+		if !h.useTmux && h.child.pid > 0 {
+			return processTree(h.child.pid)
+		}
+		return paneProcesses(ctx, h.spec.Member)
+	}, h.observeUsage)
+}
+
 func (h *hostL3Supervisor) observeUsage(path, boundary string, usage domain.HostedTokenUsage, payback claudePayback) {
 	if boundary != "" && boundary != h.boundary {
 		h.payHintSent = false
@@ -429,7 +438,11 @@ func (h *hostL3Supervisor) finishUsage() {
 	}
 	usage := h.usage
 	if h.usagePath != "" {
-		_, _, _, usage, _ = readClaudeTranscript(h.usagePath)
+		if isCodexRollout(h.usagePath) {
+			usage = readCodexRollout(h.usagePath)
+		} else {
+			_, _, _, usage, _ = readClaudeTranscript(h.usagePath)
+		}
 	}
 	usage.Session, usage.Final = h.usage.Session, true
 	h.finishedUsage = append(h.finishedUsage, usage)

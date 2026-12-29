@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,7 +42,11 @@ func (c command) tokenWasteAt(at time.Time) ([]domain.TokenWasteShare, error) {
 	if err != nil {
 		return nil, err
 	}
-	return metrics.MeasureTokenWaste(dossiers, runs, usage, at), nil
+	pools, err := c.tx.Pools(c.ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	return metrics.MeasureTokenWaste(dossiers, runs, usage, metrics.ModelPrices(pools), at), nil
 }
 
 type tokenWasteReading struct {
@@ -62,8 +67,12 @@ func wasteReading(s domain.TokenWasteShare) tokenWasteReading {
 	}
 	top := s.Parts[0]
 	r.Cause = top.Cause
-	r.Message = fmt.Sprintf("%d of %d tokens in 24 h counted as waste (%.1f%%). Largest part: %s (%d tokens, %.1f%% of all tokens)",
-		s.Waste, s.Total, s.Share, top.Cause, top.Tokens, top.Share)
+	if s.Unit == domain.WasteUSD {
+		r.Message = s.String()
+	} else {
+		r.Message = fmt.Sprintf("%d of %d tokens in 24 h counted as waste (%.1f%%)", s.Waste, s.Total, s.Share)
+	}
+	r.Message += fmt.Sprintf(". Largest part: %s (%s)", top.Cause, top.Summary())
 	for _, run := range top.Runs {
 		r.Message += "; " + run.String()
 		if run.Item != "" {
@@ -72,6 +81,9 @@ func wasteReading(s domain.TokenWasteShare) tokenWasteReading {
 	}
 	r.DossierIDs = domain.OrderedIDs(r.DossierIDs)
 	r.Message += fmt.Sprintf(". %d runs without token numbers, %d rounds without a kind median.", s.Unmeasured, s.KindUnmeasured)
+	if s.Unit != domain.WasteUSD && s.PricingReason != "" {
+		r.Message += " " + s.PricingReason
+	}
 	return r
 }
 
@@ -117,7 +129,7 @@ func (c command) sweepTokenWaste() error {
 	var desired []domain.Alert
 	for _, owner := range slices.Sorted(maps.Keys(readings)) {
 		reading, current := readings[owner], byOwner[owner]
-		if reading.Message != "" && (current.Answer == nil || current.State == domain.AlertResolved && current.Answer.Option == "accepted") {
+		if reading.Message != "" && !acceptanceUnitChanged(current, reading) && (current.Answer == nil || current.State == domain.AlertResolved && current.Answer.Option == "accepted") {
 			covered, err := c.tx.AcceptedShareAlert(c.ctx, reading.RootCauseKey, reading.Cause)
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return err
@@ -137,9 +149,21 @@ func (c command) sweepTokenWaste() error {
 	return audit.ReconcileAlerts(c.ctx, c.tx, c.s.ids, domain.AlertTokenWaste, desired, c.at)
 }
 
+func acceptanceUnitChanged(current domain.Alert, reading tokenWasteReading) bool {
+	return current.State == domain.AlertResolved && current.Answer != nil && current.Answer.Option == "accepted" &&
+		reading.Share.Unavailable == "" && current.Answer.BaselineUnit.Unit() != reading.Share.Unit.Unit()
+}
+
+func wasteComparisonReason(before, after domain.WasteUnit) string {
+	if before.Unit() != after.Unit() {
+		return fmt.Sprintf("waste units differ (%s and %s)", before.Unit(), after.Unit())
+	}
+	return ""
+}
+
 func acceptanceExceeded(answer *domain.AlertAnswer, reading tokenWasteReading) bool {
 	// Require a 25% relative increase above the answer's baseline.
-	return reading.Value != nil && answer.Baseline != nil && *reading.Value > *answer.Baseline*1.25
+	return reading.Value != nil && answer.Baseline != nil && answer.BaselineUnit.Unit() == reading.Share.Unit.Unit() && *reading.Value > *answer.Baseline*1.25
 }
 
 func (c command) followTokenWaste(current domain.Alert, reading tokenWasteReading) (domain.Alert, error) {
@@ -152,19 +176,21 @@ func (c command) followTokenWaste(current domain.Alert, reading tokenWasteReadin
 	case current.State == domain.AlertOpen:
 		if next.Message != "" {
 			next.Answer = answer
-			next.Message = tokenWasteFollowup(next.Message, reading.Value == nil || answer.Baseline == nil)
+			next.Message = tokenWasteFollowup(next.Message, answer, reading.Value == nil)
 		} else if reading.Value == nil {
-			current.Message = tokenWasteFollowup(current.Message, true)
+			current.Message = tokenWasteFollowup(current.Message, answer, true)
 			return current, nil
 		}
 		return next, nil
 	case answer.Option == "accepted":
-		if next.Message == "" || answer.Cause != reading.Cause {
+		unitChanged := acceptanceUnitChanged(current, reading)
+		if !unitChanged && (next.Message == "" || answer.Cause != reading.Cause) {
 			return next, nil
 		}
-		if reading.Value != nil && answer.Baseline == nil {
+		if unitChanged || reading.Value != nil && answer.Baseline == nil {
 			copy := *answer
-			copy.Baseline = reading.Value
+			copy.Baseline, copy.BaselineUnit = reading.Value, reading.Share.Unit.Unit()
+			copy.Cause = cmp.Or(reading.Cause, answer.Cause)
 			current.Answer = &copy
 			return domain.Alert{}, c.recordTokenWaste(current, domain.AlertResolved, domain.EventInboxAggregated, "baseline")
 		}
@@ -185,10 +211,11 @@ func (c command) followUnlinkedChange(current domain.Alert, reading tokenWasteRe
 	if a.ImprovedAt != nil && (reading.Cause != a.Cause || !c.at.Before(a.ImprovedAt.Add(audit.TokenWasteWindow))) {
 		return reading.Alert, nil
 	}
-	unknown := reading.Value == nil || a.Baseline == nil
+	reason := wasteComparisonReason(a.BaselineUnit, reading.Share.Unit)
+	unknown := reading.Value == nil || a.Baseline == nil || reason != ""
 	improved := !unknown && *reading.Value < *a.Baseline
 	if a.ImprovedAt != nil {
-		if improved || reading.Value == nil {
+		if improved || unknown {
 			return domain.Alert{}, nil
 		}
 	} else if a.After == nil || improved {
@@ -196,7 +223,7 @@ func (c command) followUnlinkedChange(current domain.Alert, reading tokenWasteRe
 		if err != nil {
 			return domain.Alert{}, err
 		}
-		a.After, a.Result = after, "unchanged"
+		a.After, a.Result, a.ResultReason = after, "unchanged", reason
 		switch {
 		case improved:
 			a.ImprovedAt, a.Result = &c.at, "improved"
@@ -231,7 +258,7 @@ func (c command) followLandedChange(current domain.Alert, reading tokenWasteRead
 		if d.State == domain.DossierCancelled || sameTime(a.LandedAt, d.ConfirmedAt) {
 			return current, nil
 		}
-		a.LandedAt, a.After, a.ImprovedAt, a.Result = nil, nil, nil, ""
+		a.LandedAt, a.After, a.ImprovedAt, a.Result, a.ResultReason = nil, nil, nil, "", ""
 		current.State, current.ResolvedAt = domain.AlertResolved, &c.at
 		return domain.Alert{}, c.recordTokenWaste(current, domain.AlertOpen, domain.EventAlertResolved, "landing")
 	}
@@ -251,7 +278,7 @@ func (c command) followLandedChange(current domain.Alert, reading tokenWasteRead
 	}
 	reset := !sameTime(a.LandedAt, landed)
 	if reset {
-		a.LandedAt, a.After, a.ImprovedAt, a.Result = landed, nil, nil, ""
+		a.LandedAt, a.After, a.ImprovedAt, a.Result, a.ResultReason = landed, nil, nil, "", ""
 	}
 	if d.State == domain.DossierParked && reading.Message != "" {
 		if acceptanceExceeded(&a, reading) {
@@ -259,7 +286,7 @@ func (c command) followLandedChange(current domain.Alert, reading tokenWasteRead
 			return c.reopenTokenWaste(current, reading, fmt.Sprintf("Waste rose while change item %s was parked.", d.ID))
 		}
 		if a.Baseline == nil && reading.Value != nil {
-			a.Baseline = reading.Value
+			a.Baseline, a.BaselineUnit = reading.Value, reading.Share.Unit.Unit()
 			reset = true
 		}
 	}
@@ -289,7 +316,10 @@ func (c command) followLandedChange(current domain.Alert, reading tokenWasteRead
 		return domain.Alert{}, err
 	}
 	before, after := *a.Before, *a.After
+	a.ResultReason = wasteComparisonReason(before.Unit, after.Unit)
 	switch {
+	case a.ResultReason != "":
+		a.Result = "unknown"
 	case before.Waste.Percent == nil || after.Waste.Percent == nil ||
 		before.Repeated.Percent == nil || after.Repeated.Percent == nil ||
 		before.Problems.Percent == nil || after.Problems.Percent == nil:
@@ -301,7 +331,7 @@ func (c command) followLandedChange(current domain.Alert, reading tokenWasteRead
 	default:
 		a.Result = "did not improve"
 	}
-	return c.reopenTokenWaste(current, reading, fmt.Sprintf("Change item %s: %s, with %s.", d.ID, a.Result, before.Compare(after)))
+	return c.reopenTokenWaste(current, reading, fmt.Sprintf("Change item %s: %s, with %s.", d.ID, a.ResultText(), before.Compare(after)))
 }
 
 // changeLanded returns when d was confirmed with its commit on every target, or nil.
@@ -329,7 +359,7 @@ func (c command) reopenTokenWaste(current domain.Alert, reading tokenWasteReadin
 	if followup != "" {
 		current.Message = followup + " " + current.Message
 	} else {
-		current.Message = tokenWasteFollowup(current.Message, reading.Value == nil || current.Answer.Baseline == nil)
+		current.Message = tokenWasteFollowup(current.Message, current.Answer, reading.Value == nil)
 	}
 	current.State, current.OpenedAt, current.ResolvedAt = domain.AlertOpen, c.at, nil
 	return current, c.recordTokenWaste(current, domain.AlertResolved, domain.EventAlertOpened, "recheck")
@@ -344,11 +374,15 @@ func ownerWaste(shares []domain.TokenWasteShare, owner domain.ID) domain.TokenWa
 	return domain.TokenWasteShare{Owner: owner, Unavailable: "no finished rounds"}
 }
 
-func tokenWasteFollowup(message string, unknown bool) string {
-	const prefix = "Follow-up unknown (insufficient measurements). "
-	message = strings.TrimPrefix(message, prefix)
-	if unknown {
-		return prefix + message
+func tokenWasteFollowup(message string, answer *domain.AlertAnswer, unmeasured bool) string {
+	const insufficient = "Follow-up unknown (insufficient measurements). "
+	message = strings.TrimPrefix(message, insufficient)
+	if answer.Result == "unknown" && answer.ResultReason != "" {
+		prefix := "Follow-up " + answer.ResultText() + ". "
+		return prefix + strings.TrimPrefix(message, prefix)
+	}
+	if unmeasured || answer.Baseline == nil {
+		return insufficient + message
 	}
 	return message
 }
@@ -420,7 +454,7 @@ func (s *service) AnswerAlert(ctx context.Context, actor domain.Principal, req A
 		share := ownerWaste(shares, actor.ID)
 		reading := wasteReading(share)
 		answer := &domain.AlertAnswer{Option: req.Option, Reason: reason, By: actor, At: c.at,
-			Baseline: reading.Value, Cause: reading.Cause, ChangeItem: req.ChangeItem}
+			Baseline: reading.Value, BaselineUnit: share.Unit.Unit(), Cause: reading.Cause, ChangeItem: req.ChangeItem}
 		before := c.at
 		if req.ChangeItem != "" {
 			d, err := c.tx.Dossier(ctx, req.ChangeItem)

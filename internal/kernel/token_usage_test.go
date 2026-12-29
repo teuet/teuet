@@ -15,11 +15,15 @@ func TestHostedTokenUsageAcrossRestart(t *testing.T) {
 	at := domain.UTC(f.clock.at)
 	report := func(member, session string, minutes int, tokens int64, final bool) {
 		t.Helper()
+		model := "example-old"
+		if final {
+			model = "example-new"
+		}
 		_, err := write(t.Context(), f.svc.(*service), l0, func(c command) (struct{}, error) {
 			c.at = at.Add(time.Duration(minutes) * time.Minute)
 			_, err := c.recordHostedUsage(domain.HostedL3Report{
 				MemberID: domain.ID(member), Usage: []domain.HostedTokenUsage{
-					{Session: session, Tokens: &tokens, Final: final, TokenParts: domain.TokenParts{Input: new(tokens), Output: new(int64(0)), CacheRead: new(int64(0))}},
+					{Session: session, Model: model, Tokens: &tokens, Final: final, TokenParts: domain.TokenParts{Input: new(tokens), Output: new(int64(0)), CacheRead: new(int64(0))}},
 				},
 			}, nil)
 			return struct{}{}, err
@@ -41,6 +45,7 @@ func TestHostedTokenUsageAcrossRestart(t *testing.T) {
 	for i, want := range []int64{100, 40, 20, 10, 5} {
 		equal(t, "token increase", *rows[i].Detail.TokenIncrease.Tokens, want)
 	}
+	equal(t, "model at the latest report", rows[1].Detail.TokenIncrease.Model, "example-new")
 }
 
 func TestHeartbeatRecordsOnlyFinalUsageAfterHostedTakeover(t *testing.T) {

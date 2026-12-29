@@ -80,6 +80,7 @@ type claudeTranscriptEntry struct {
 	} `json:"compactMetadata"`
 	Message *struct {
 		ID         string          `json:"id"`
+		Model      string          `json:"model"`
 		Role       string          `json:"role"`
 		Content    json.RawMessage `json:"content"`
 		StopReason string          `json:"stop_reason"`
@@ -186,6 +187,7 @@ func readClaudeTranscript(path string) (tokens int, reason, boundary string, usa
 	}
 	defer f.Close()
 	var anonymous []claudeCallRecord
+	var modelAt time.Time
 	messages := map[string]claudeCallRecord{}
 	var sinceCompact []claudeUsage
 	sinceIndex := map[string]int{}
@@ -219,6 +221,9 @@ func readClaudeTranscript(path string) (tokens int, reason, boundary string, usa
 			var at time.Time
 			if entry.Timestamp != "" {
 				at, _ = time.Parse(time.RFC3339Nano, entry.Timestamp)
+			}
+			if at.IsZero() || !at.Before(modelAt) {
+				usage.Model, modelAt = entry.Message.Model, at
 			}
 			rec := claudeCallRecord{usage: *entry.Message.Usage, stopReason: entry.Message.StopReason, at: at}
 			if entry.Message.ID == "" {
@@ -334,6 +339,10 @@ func paneProcesses(ctx context.Context, member domain.ID) []int {
 	if err != nil || pid <= 0 {
 		return nil
 	}
+	return processTree(pid)
+}
+
+func processTree(pid int) []int {
 	tree := map[int][]int{}
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -421,6 +430,10 @@ func claudeSessionStatus(ctx context.Context, member domain.ID) string {
 // claudeContextProbe uses process registrations to identify the hosted session,
 // including when its runtime command is a launcher.
 func claudeContextProbe(spec HostL3Spec, observe ...func(path, boundary string, usage domain.HostedTokenUsage, payback claudePayback)) hostL3ContextProbe {
+	return hostedContextProbe(spec, func(ctx context.Context) []int { return paneProcesses(ctx, spec.Member) }, observe...)
+}
+
+func hostedContextProbe(spec HostL3Spec, processes func(context.Context) []int, observe ...func(path, boundary string, usage domain.HostedTokenUsage, payback claudePayback)) hostL3ContextProbe {
 	return func(ctx context.Context) (*float64, bool, string) {
 		if spec.ContextWindow <= 0 && len(observe) == 0 {
 			return nil, false, "context_window_undeclared"
@@ -434,7 +447,7 @@ func claudeContextProbe(spec HostL3Spec, observe ...func(path, boundary string, 
 			}
 			return nil, false, reason
 		}
-		pids := paneProcesses(ctx, spec.Member)
+		pids := processes(ctx)
 		if len(pids) == 0 {
 			return unavailable("", "pane_process_unavailable")
 		}
@@ -445,6 +458,17 @@ func claudeContextProbe(spec HostL3Spec, observe ...func(path, boundary string, 
 		root := filepath.Join(home, ".claude")
 		session, ok := claudeSession(root, pids)
 		if !ok {
+			if path := codexRolloutPath(pids); path != "" {
+				usage := readCodexRollout(path)
+				for _, report := range observe {
+					report(path, "", usage, claudePayback{})
+				}
+				reason := "context_unavailable"
+				if spec.ContextWindow <= 0 {
+					reason = "context_window_undeclared"
+				}
+				return nil, slices.ContainsFunc(pids, runsL3Wait), reason
+			}
 			return unavailable("", "session_registration_unavailable")
 		}
 		escape := strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)

@@ -353,28 +353,28 @@ func TestRegistrationStatusMarksSessionIdle(t *testing.T) {
 
 func TestClaudeTokenUsageAcrossCompaction(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session.jsonl")
-	data := `{"type":"assistant","message":{"id":"first","usage":{"input_tokens":2,"cache_creation_input_tokens":4,"cache_read_input_tokens":10,"output_tokens":3}}}
-{"type":"assistant","message":{"id":"first","usage":{"input_tokens":2,"cache_creation_input_tokens":4,"cache_read_input_tokens":10,"output_tokens":3}}}
+	data := `{"type":"assistant","message":{"id":"first","model":"example-first","usage":{"input_tokens":2,"cache_creation_input_tokens":4,"cache_read_input_tokens":10,"output_tokens":3}}}
+{"type":"assistant","message":{"id":"first","model":"example-first","usage":{"input_tokens":2,"cache_creation_input_tokens":4,"cache_read_input_tokens":10,"output_tokens":3}}}
 {"type":"system","subtype":"compact_boundary","compactMetadata":{"postTokens":5}}
 `
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	contextTokens, reason, _, usage, payback := readClaudeTranscript(path)
-	if contextTokens != 5 || reason != "" || usage.Tokens == nil || *usage.Tokens != 19 ||
+	if usage.Model != "example-first" || contextTokens != 5 || reason != "" || usage.Tokens == nil || *usage.Tokens != 19 ||
 		*usage.Input != 6 || *usage.CacheRead != 10 || *usage.Output != 3 {
 		t.Fatalf("context %d (%s), usage %+v", contextTokens, reason, usage)
 	}
 	if !payback.known || payback.base != 5 || payback.rewritten != 5 || payback.excessRead != 0 || payback.calls != 1 {
 		t.Fatalf("payback after compaction = %+v", payback)
 	}
-	data += `{"type":"assistant","message":{"id":"second","usage":{"input_tokens":7,"cache_read_input_tokens":0,"output_tokens":2}}}
+	data += `{"type":"assistant","message":{"id":"second","model":"example-second","usage":{"input_tokens":7,"cache_read_input_tokens":0,"output_tokens":2}}}
 `
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, _, _, usage, _ = readClaudeTranscript(path)
-	if usage.Tokens == nil || *usage.Tokens != 28 || *usage.Input != 13 || *usage.CacheRead != 10 || *usage.Output != 5 {
+	if usage.Model != "example-second" || usage.Tokens == nil || *usage.Tokens != 28 || *usage.Input != 13 || *usage.CacheRead != 10 || *usage.Output != 5 {
 		t.Fatalf("usage after resume %+v", usage)
 	}
 }

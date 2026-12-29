@@ -10,7 +10,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func tokenWasteChangeFixture(t *testing.T) (*fleetFixture, domain.Dossier, func(), func(int, int64, int, bool), func() domain.Alert) {
+func tokenWasteChangeFixture(t *testing.T, option string) (*fleetFixture, domain.Dossier, func(), func(int, int64, int, bool), func() domain.Alert) {
 	t.Helper()
 	f, item, _, land := preparePostMergeFixture(t, "probe-1")
 	ctx := t.Context()
@@ -29,7 +29,8 @@ func tokenWasteChangeFixture(t *testing.T) (*fleetFixture, domain.Dossier, func(
 			}
 			id := f.ids.NewID()
 			run := domain.Run{ID: id, DossierID: &d.ID, Role: domain.RunWorker, Runtime: "fake", Cause: cause, IntentRev: 1,
-				QueuedAt: at, LeasedAt: &at, EndedAt: &at, Outcome: new(domain.RunSucceeded), Tokens: &tokens}
+				QueuedAt: at, LeasedAt: &at, EndedAt: &at, Outcome: new(domain.RunSucceeded), Tokens: &tokens,
+				Model: new("example-model"), TokenParts: domain.TokenParts{Input: &tokens, CacheRead: new(int64(0)), Output: new(int64(0))}}
 			runCmd(t, f, func(c command) error {
 				if err := c.tx.InsertRun(ctx, run, c.event(domain.EventRunQueued, domain.EntityRun, id, &d.ID)); err != nil {
 					return err
@@ -61,7 +62,10 @@ func tokenWasteChangeFixture(t *testing.T) (*fleetFixture, domain.Dossier, func(
 	// Decode using the request wire shape to exercise compatibility with the earlier service.
 	var answer AlertAnswerRequest
 	check(t, json.Unmarshal([]byte(`{"change_item":"`+string(item.ID)+`"}`), &answer))
-	answer.AlertID, answer.Option, answer.Reason = id, "changed", "I shortened the review instructions."
+	answer.AlertID, answer.Option, answer.Reason = id, option, "The review instructions were considered."
+	if option == "accepted" {
+		answer.ChangeItem = ""
+	}
 	unwrap(f.svc.AnswerAlert(ctx, member, answer))(t)
 	alert := func() domain.Alert { return unwrap(f.db.tx.Alert(ctx, id))(t) }
 
@@ -69,7 +73,7 @@ func tokenWasteChangeFixture(t *testing.T) (*fleetFixture, domain.Dossier, func(
 }
 
 func TestTokenWasteChangeWaitsForLanding(t *testing.T) {
-	f, item, land, sample, alert := tokenWasteChangeFixture(t)
+	f, item, land, sample, alert := tokenWasteChangeFixture(t, "changed")
 	f.clock.at = f.clock.at.Add(10 * time.Hour)
 	land()
 	equal(t, "change confirmed", f.dossier(item.ID).State, domain.DossierConfirmed)
@@ -98,7 +102,7 @@ func TestTokenWasteChangeComparesQuality(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			f, item, land, sample, alert := tokenWasteChangeFixture(t)
+			f, item, land, sample, alert := tokenWasteChangeFixture(t, "changed")
 			equal(t, "change item on answer", alert().Answer.ChangeItem, item.ID)
 			f.clock.at = f.clock.at.Add(10 * time.Hour)
 			land()
@@ -110,7 +114,7 @@ func TestTokenWasteChangeComparesQuality(t *testing.T) {
 			check(t, f.svc.Sweep(ctx))
 			got := alert()
 			if got.Answer.Result != tc.want {
-				t.Fatalf("result %q, want %q: %s", got.Answer.Result, tc.want, got.Answer.After)
+				t.Fatalf("result %q, want %q: %+v", got.Answer.Result, tc.want, got.Answer.After)
 			}
 			equal(t, "landing time", got.Answer.LandedAt.Equal(landed), true)
 			equal(t, "confirmed before", got.Answer.Before.Problems.Total, int64(5))
@@ -147,7 +151,7 @@ func TestTokenWasteChangeComparesQuality(t *testing.T) {
 
 func TestTokenWasteChangeItemLifecycle(t *testing.T) {
 	t.Run("reopened", func(t *testing.T) {
-		f, item, land, sample, alert := tokenWasteChangeFixture(t)
+		f, item, land, sample, alert := tokenWasteChangeFixture(t, "changed")
 		ctx := t.Context()
 		f.clock.at = f.clock.at.Add(time.Hour)
 		land()
@@ -169,7 +173,7 @@ func TestTokenWasteChangeItemLifecycle(t *testing.T) {
 	})
 
 	t.Run("parked", func(t *testing.T) {
-		f, item, _, sample, alert := tokenWasteChangeFixture(t)
+		f, item, _, sample, alert := tokenWasteChangeFixture(t, "changed")
 		f.steer(f.dossier(item.ID), domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Kind: domain.ParkSteer, Text: "Wait on the checks"}})
 		f.clock.at = f.clock.at.Add(24 * time.Hour)
 		sample(1, 100, 5, false)
@@ -182,7 +186,7 @@ func TestTokenWasteChangeItemLifecycle(t *testing.T) {
 	})
 
 	t.Run("cancelled", func(t *testing.T) {
-		f, item, _, sample, alert := tokenWasteChangeFixture(t)
+		f, item, _, sample, alert := tokenWasteChangeFixture(t, "changed")
 		f.steer(f.dossier(item.ID), domain.SteerCancel, domain.SteerPayload{})
 		f.clock.at = f.clock.at.Add(time.Hour)
 		sample(1, 100, 5, false)
@@ -193,7 +197,7 @@ func TestTokenWasteChangeItemLifecycle(t *testing.T) {
 }
 
 func TestTokenWasteChangeAnsweredAfterLanding(t *testing.T) {
-	f, item, land, sample, alert := tokenWasteChangeFixture(t)
+	f, item, land, sample, alert := tokenWasteChangeFixture(t, "changed")
 	ctx := t.Context()
 	f.clock.at = f.clock.at.Add(time.Hour)
 	land()
@@ -212,4 +216,45 @@ func TestTokenWasteChangeAnsweredAfterLanding(t *testing.T) {
 	check(t, f.svc.Sweep(ctx))
 	equal(t, "worse days after landing are no baseline", alert().Answer.Result, "did not improve")
 	equal(t, "alert reopens", alert().State, domain.AlertOpen)
+}
+
+func TestTokenWasteChangeAcrossUnitsIsUnknown(t *testing.T) {
+	f, _, land, sample, alert := tokenWasteChangeFixture(t, "changed")
+	ctx := t.Context()
+	f.clock.at = f.clock.at.Add(time.Hour)
+	land()
+	declareWasteTestPrice(t, f)
+	f.clock.at = f.clock.at.Add(23 * time.Hour)
+	sample(1, 50, 5, false)
+	f.clock.at = f.clock.at.Add(time.Hour)
+	check(t, f.svc.Sweep(ctx))
+	got := alert()
+	if got.State != domain.AlertOpen || got.Answer.Result != "unknown" || !strings.Contains(got.Message, "waste units differ (tokens and usd)") {
+		t.Fatalf("comparison across units = %+v, answer %+v", got, got.Answer)
+	}
+}
+
+func declareWasteTestPrice(t *testing.T, f *fleetFixture) {
+	t.Helper()
+	unwrap(f.svc.ReportProbe(t.Context(), f.nodeAct, ReportProbeRequest{
+		PoolID: "pool-a", NodeID: f.node.ID, Runtime: "fake", OK: true,
+		ModelCapabilities: []domain.ModelCapability{{Name: "example-model", Price: &domain.ModelPrice{Input: 20, CacheRead: 1, Output: 40}}},
+	}))(t)
+}
+
+func TestTokenWasteAcceptanceTakesNewUnitAsBaseline(t *testing.T) {
+	f, _, _, sample, alert := tokenWasteChangeFixture(t, "accepted")
+	ctx := t.Context()
+	equal(t, "original token baseline", *alert().Answer.Baseline, 20.0)
+	declareWasteTestPrice(t, f)
+	f.clock.at = f.clock.at.Add(25 * time.Hour)
+	sample(1, 300, 0, false)
+	for range 2 {
+		check(t, f.svc.Sweep(ctx))
+		got := alert()
+		if got.State != domain.AlertResolved || got.Answer.Baseline == nil || *got.Answer.Baseline < 42 {
+			t.Fatalf("acceptance did not adopt the new baseline: %+v, answer %+v", got, got.Answer)
+		}
+		f.clock.at = f.clock.at.Add(time.Hour)
+	}
 }

@@ -324,7 +324,7 @@ func New(
 	if cfg.HostL3 != nil {
 		l3 := l3CLI{program: ownProgram(cfg), target: cfg.CLITarget, member: cfg.HostL3.Member}
 		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, l3.brief, l3.journal, nil)
-		a.hostL3.probe = claudeContextProbe(*cfg.HostL3, a.hostL3.observeUsage)
+		a.hostL3.probe = a.hostL3.contextProbe()
 		a.hostL3.waitNews = l3.wait
 		a.hostL3.statusLines = l3.statusLines
 		a.hostL3.sessionStatus = func(ctx context.Context) string { return claudeSessionStatus(ctx, cfg.HostL3.Member) }

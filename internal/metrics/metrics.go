@@ -222,7 +222,7 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 				if readErr != nil {
 					return readErr
 				}
-				efficiency.TokenWaste = MeasureTokenWaste(dossiers, runs, hosted, asOf)
+				efficiency.TokenWaste = MeasureTokenWaste(dossiers, runs, hosted, *prices, asOf)
 				efficiency.TokenWasteChanges, err = TokenWasteChanges(actions)
 			}
 		}

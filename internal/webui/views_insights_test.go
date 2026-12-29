@@ -218,3 +218,25 @@ func TestInsightsWindowSwitchKeepsNumbersAndTicks(t *testing.T) {
 	}
 	browser.AssertClean(t)
 }
+
+func TestInsightsShowsTokenWasteUnit(t *testing.T) {
+	chromeBin := cdp.RequireChromium(t)
+	srv := insightsServer(t, func(int) domain.EfficiencyView {
+		eff := liveShapedEfficiency(newGovMockState().efficiency)
+		eff.TokenWaste = []domain.TokenWasteShare{
+			{Owner: "alice", Unit: domain.WasteUSD, Total: 1000, Waste: 700, Share: 25, TotalUSD: new(20.0), WasteUSD: new(5.0)},
+			{Owner: "bob", Unit: domain.WasteTokens, Total: 200, Waste: 70, Share: 35, PricingReason: "Could not price one run."},
+		}
+		return eff
+	})
+	browser := cdp.Start(t, t.Context(), chromeBin)
+	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
+	browser.WaitSelector(t, `[data-section="token-waste"]`)
+	got := browser.EvalString(t, `document.querySelector('[data-section="token-waste"]').textContent`)
+	for _, want := range []string{"25.0% of estimated cost", "$5", "$20", "700 of 1,000 tokens", "70 of 200 tokens", "Could not price one run."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+	browser.AssertClean(t)
+}

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
@@ -37,6 +38,10 @@ func (c command) recordHostedUsage(report domain.HostedL3Report, seen []domain.H
 	}
 	var readings []domain.HostedUsageReading
 	for _, usage := range report.Usage {
+		usage.Model = redact(strings.TrimSpace(usage.Model))
+		if len(usage.Model) > 128 || strings.ContainsFunc(usage.Model, unicode.IsControl) {
+			usage.Model = ""
+		}
 		if usage.Turns != nil || usage.Session == "" || len(usage.Session) > 96 ||
 			strings.ContainsFunc(usage.Session, func(r rune) bool {
 				return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '-')
@@ -95,11 +100,12 @@ func (c command) recordHostedUsage(report domain.HostedL3Report, seen []domain.H
 
 // hostedIncrease is what usage adds to old. A reading without tokens keeps the old ones.
 func hostedIncrease(old, usage *domain.HostedTokenUsage) domain.HostedTokenUsage {
-	increase := domain.HostedTokenUsage{Session: usage.Session}
+	increase := domain.HostedTokenUsage{Session: usage.Session, Model: usage.Model}
 	switch {
 	case usage.Tokens == nil:
 		if old != nil {
 			usage.Tokens, usage.TokenParts = old.Tokens, old.TokenParts
+			usage.Model = old.Model
 		}
 	case old == nil || old.Tokens == nil:
 		increase.Tokens, increase.TokenParts = usage.Tokens, usage.TokenParts
