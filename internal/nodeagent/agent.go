@@ -4514,11 +4514,19 @@ func (a *agent) capacityForRepoLocked(repo domain.ID) (RunCapacity, *domain.Node
 	checkInput := input
 	checkInput.Configured, checkInput.Active, checkInput.CPUCeiling = a.verifierConfigured, a.activeVerifiers, 1
 	checkInput.ExpectedMemory, checkInput.Verifier = expected[domain.RunVerifier], true
-	check := CheckRunCapacity(checkInput)
-	input.PoolUnavailable = a.poolUnavailableLocked()
-	input.Configured, input.Active, input.CPUCeiling = a.concurrency, workers, max(2, machine.UsableCores()/8)
-	input.ExpectedMemory, input.Shared = expected[domain.RunWorker], a.activeModels-workers
-	c := CheckRunCapacity(input)
+	writerInput := input
+	writerInput.PoolUnavailable = a.poolUnavailableLocked()
+	writerInput.Configured, writerInput.Active, writerInput.CPUCeiling = a.concurrency, workers, max(2, machine.UsableCores()/8)
+	writerInput.ExpectedMemory, writerInput.Shared = expected[domain.RunWorker], a.activeModels-workers
+	if expected != nil {
+		_, measuredWriter := a.expectedMemory(repo, domain.RunWorker)
+		_, measuredCheck := a.expectedMemory(repo, domain.RunVerifier)
+		if measuredWriter && measuredCheck {
+			writerInput.HeadroomMemory, checkInput.HeadroomMemory = checkInput.ExpectedMemory, writerInput.ExpectedMemory
+		}
+	}
+	check, c := CheckRunCapacity(checkInput), CheckRunCapacity(writerInput)
+	input.PoolUnavailable = writerInput.PoolUnavailable
 	input.Configured, input.Active, input.CPUCeiling = 0, a.activeModels-workers, 0
 	input.ExpectedMemory, input.Shared = expected[domain.RunReviewer], 0
 	if a.concurrency == 0 {

@@ -853,12 +853,90 @@ func TestRunMemoryCapacityOnBusyNode(t *testing.T) {
 		t.Fatalf("room with 1.5 GiB available = %+v, want no starts", room)
 	}
 	machine.MemoryAvailable = 41 * gib
-	for i := range 10 {
+	for i := range 11 {
 		id := domain.ID(fmt.Sprintf("starting-%d", i))
 		t.Cleanup(a.countRun(domain.Run{ID: id, Role: domain.RunWorker}))
 	}
 	if starting, _ := a.capacity(); starting.Allowed || starting.Limit != LimitMemory {
-		t.Fatalf("room with ten more workers starting = %+v, want no worker starts", starting)
+		t.Fatalf("room with eleven more workers starting = %+v, want no worker starts", starting)
+	}
+}
+
+func TestWriterAndCheckMemoryThreshold(t *testing.T) {
+	const gib = MemoryPerRun
+	for _, tc := range []struct {
+		name                     string
+		available, worker, check uint64
+		idle                     bool
+		wantWorkers, wantChecks  int
+	}{
+		{name: "below shared threshold", available: 7*gib - 1, worker: 4 * gib, check: 2 * gib},
+		{name: "at shared threshold", available: 7 * gib, worker: 4 * gib, check: 2 * gib, wantWorkers: 1, wantChecks: 1},
+		{name: "idle exception", available: 2 * gib, worker: 4 * gib, check: 2 * gib, idle: true, wantWorkers: 1, wantChecks: 1},
+		{name: "no estimates", available: 4 * gib, wantWorkers: 2, wantChecks: 2},
+		{name: "checks only", available: 6 * gib, check: 2 * gib, wantWorkers: 4, wantChecks: 1},
+		{name: "writers only", available: 10 * gib, worker: 4 * gib, wantWorkers: 1, wantChecks: 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			machine := Machine{Cores: 16, MemoryTotal: 32 * gib, MemoryAvailable: tc.available,
+				cpuSome60: new(0.0), runMemory: func([]string) (map[string]uint64, error) { return nil, nil }}
+			a := &agent{cfg: Config{Machine: func() Machine { return machine }}}
+			estimates := map[domain.RunRole]uint64{}
+			if tc.worker > 0 {
+				estimates[domain.RunWorker] = tc.worker
+			}
+			if tc.check > 0 {
+				estimates[domain.RunVerifier] = tc.check
+			}
+			a.memoryEstimates = map[domain.ID]map[domain.RunRole]uint64{"": estimates}
+			if !tc.idle {
+				defer a.countRun(domain.Run{ID: "review", Role: domain.RunReviewer})() // Reserves 1 GiB.
+			}
+			_, room := a.capacity()
+			if room.More != tc.wantWorkers || room.Verifiers != tc.wantChecks {
+				t.Fatalf("room = %d writers and %d checks, want %d and %d", room.More, room.Verifiers, tc.wantWorkers, tc.wantChecks)
+			}
+		})
+	}
+}
+
+func TestWriterLeasesWhenCheckFinishes(t *testing.T) {
+	const gib = MemoryPerRun
+	writer := modelRun("waiting-writer")
+	writer.Run.Role = domain.RunWorker
+	check := kernel.PullLeaseResult{Leased: true, Run: &domain.Run{ID: "waiting-check", Role: domain.RunVerifier}}
+	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{writer, check}}
+	machine := Machine{Cores: 16, MemoryTotal: 32 * gib, MemoryAvailable: 7*gib - 1,
+		cpuSome60: new(0.0), runMemory: func([]string) (map[string]uint64, error) { return nil, nil }}
+	a := aliceNode(t, Config{Machine: func() Machine { return machine }}, client, &fakeRuntime{})
+	a.memoryEstimates = map[domain.ID]map[domain.RunRole]uint64{"": {
+		domain.RunWorker: 4 * gib, domain.RunVerifier: 2 * gib,
+	}}
+	defer a.countRun(domain.Run{ID: "review", Role: domain.RunReviewer})()
+	finishCheck := a.countRun(domain.Run{ID: "running-check", Role: domain.RunVerifier})
+	claim := func() kernel.PullLeaseResult {
+		t.Helper()
+		_, pull, done, err := a.claimRun(t.Context(), t.Context(), "", nil)
+		if done != nil {
+			t.Cleanup(done)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pull
+	}
+	before := claim()
+	finishCheck()
+	machine.MemoryAvailable = 7 * gib
+	if before.Leased {
+		t.Errorf("leased %s while the running check still held its reservation", before.Run.ID)
+	}
+	after := claim()
+	if !after.Leased {
+		t.Fatal("no lease after the check finished")
+	}
+	if after.Run.ID != writer.Run.ID {
+		t.Fatalf("leased %s after the check finished, want %s", after.Run.ID, writer.Run.ID)
 	}
 }
 
@@ -880,7 +958,7 @@ func TestRunMemoryCapacity(t *testing.T) {
 		domain.RunWorker: 4 * gib, domain.RunReviewer: 2 * gib, domain.RunVerifier: 6 * gib,
 	}}
 	_, room := a.capacity()
-	if room.More != 2 || room.ModelRoom(domain.RunReviewer) != 5 || room.Verifiers != 1 {
+	if room.More != 1 || room.ModelRoom(domain.RunReviewer) != 5 || room.Verifiers != 1 {
 		t.Fatalf("room with learned estimates = %+v", room)
 	}
 	for _, want := range []string{"worker 4.00 GiB", "review 2.00 GiB", "check 6.00 GiB", "recent process tree peaks"} {
@@ -894,7 +972,7 @@ func TestRunMemoryCapacity(t *testing.T) {
 	a.markRunMemory(run.ID, "growing-mark")
 	a.settleRun(run.ID)
 	use = gib
-	machine.MemoryAvailable = 10 * gib // 3 GiB are still owed by the worker, plus one estimate kept free.
+	machine.MemoryAvailable = 10 * gib // The worker still reserves 3 GiB, and admission keeps 6 GiB free for a check.
 	_, room = a.capacity()
 	if room.More != 0 || room.ModelRoom(domain.RunReviewer) != 2 || room.Verifiers != 0 {
 		t.Fatalf("room while worker starts = %+v", room)
