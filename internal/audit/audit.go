@@ -211,8 +211,8 @@ type Engine interface {
 	// RunDetectors evaluates the SPEC §5.1 detectors (idle_wait, loop, budget, credential_invalid,
 	// ready_unrunnable, dispatch_stall, run_silent, l3_absent), opening
 	// root-cause-keyed alerts and auto-resolving cleared alerts. waits is what the views say each
-	// live item waits for; one that is absent waits for nothing.
-	RunDetectors(ctx context.Context, tx store.Tx, waits map[domain.ID]domain.DossierWait, pools []domain.PoolSnapshot, now time.Time) (DetectorResult, error)
+	// live item waits for. runWaits carries the scheduler's reasons for each queued run.
+	RunDetectors(ctx context.Context, tx store.Tx, waits, runWaits map[domain.ID]domain.DossierWait, pools []domain.PoolSnapshot, now time.Time) (DetectorResult, error)
 	// SelectTriggers evaluates SPEC §5.2 triggers in priority order under the 8% audit cap (§10.2)
 	// and anti-oscillation provenance=audit suppression (§5.4), returning bounded auditor briefs (§1.4).
 	SelectTriggers(ctx context.Context, r store.Reader, now time.Time) ([]AuditTrigger, error)

@@ -136,6 +136,15 @@ func TestBatchSuiteTakesNextCheckPlace(t *testing.T) {
 		beat(1, 0, false)
 	}
 	check(t, svc.Sweep(ctx))
+	check(t, db.View(ctx, func(r store.Reader) error {
+		alerts := unwrap(r.Alerts(ctx, new(domain.AlertOpen)))(t)
+		for _, a := range alerts {
+			if a.RootCauseKey == "dispatch_stall:verifier" {
+				t.Fatalf("checks waiting behind the live batch suite raised a stall: %s", a.Message)
+			}
+		}
+		return nil
+	}))
 	for _, item := range items {
 		view := unwrap(svc.DossierView(ctx, item.ID))(t)
 		if len(view.Asks) != 0 {

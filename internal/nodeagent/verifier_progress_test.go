@@ -163,7 +163,7 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 				if stored.LastEventAt == nil || !stored.LastEventAt.Equal(wantEvent) {
 					t.Errorf("persisted last_event_at = %v, want %v", stored.LastEventAt, wantEvent)
 				}
-				result, err := eng.RunDetectors(ctx, tx, nil, nil, clock.Now())
+				result, err := eng.RunDetectors(ctx, tx, nil, nil, nil, clock.Now())
 				if err != nil {
 					return err
 				}

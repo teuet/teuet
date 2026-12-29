@@ -17,6 +17,7 @@ func TestDispatchStallSkipsProviderCapacityWait(t *testing.T) {
 	f.update(func(tx store.Tx) error {
 		for _, r := range []domain.Run{
 			{ID: "r-wait", Role: domain.RunCoordinator, QueuedAt: now.Add(-20 * time.Minute)},
+			{ID: "r-busy", Role: domain.RunCoordinator, QueuedAt: now.Add(-20 * time.Minute)},
 			{ID: "r-stuck", Role: domain.RunMerge, QueuedAt: now.Add(-20 * time.Minute)},
 		} {
 			if err := tx.InsertRun(t.Context(), r, f.ev(domain.EventRunQueued, domain.EntityRun, r.ID, nil, r.QueuedAt)); err != nil {
@@ -29,28 +30,30 @@ func TestDispatchStallSkipsProviderCapacityWait(t *testing.T) {
 	pools := []domain.PoolSnapshot{
 		{ID: "p-codex", NodeID: "node-alice", Runtime: "codex", Models: []string{"codex-mid"}, Circuit: domain.CircuitOpen, RetryAt: &retry},
 	}
-	stalled := func() (roots []string) {
+	runWaits := map[domain.ID]domain.DossierWait{"r-busy": {BehindLiveRun: true}}
+	stalled := func() (alerts []domain.Alert) {
 		var res audit.DetectorResult
 		f.update(func(tx store.Tx) error {
 			var err error
-			res, err = f.eng.RunDetectors(t.Context(), tx, waitsOf(tx), pools, now)
+			res, err = f.eng.RunDetectors(t.Context(), tx, waitsOf(tx), runWaits, pools, now)
 			return err
 		})
 		for _, a := range res.Opened {
 			if a.Kind == domain.AlertDispatchStall {
-				roots = append(roots, a.RootCauseKey)
+				alerts = append(alerts, a)
 			}
 		}
-		return roots
+		return alerts
 	}
 	// The merge run needs no pool, so no quota explains its wait.
-	if roots := stalled(); len(roots) != 1 || roots[0] != "dispatch_stall:merge" {
-		t.Fatalf("dispatch_stall roots = %v, want only the merge run", roots)
+	if alerts := stalled(); len(alerts) != 1 || alerts[0].RootCauseKey != "dispatch_stall:merge" {
+		t.Fatalf("dispatch stalls = %v, want only the merge run", alerts)
 	}
 	pools = append(pools, domain.PoolSnapshot{
 		ID: "p-claude", NodeID: "node-alice", Runtime: "claude", Models: []string{"claude-mid"}, Circuit: domain.CircuitClosed,
 	})
-	if roots := stalled(); len(roots) != 1 || roots[0] != "dispatch_stall:coordinator" {
-		t.Fatalf("new dispatch_stall roots = %v, want the coordinator once another pool could serve it", roots)
+	if alerts := stalled(); len(alerts) != 1 || alerts[0].RootCauseKey != "dispatch_stall:coordinator" ||
+		!strings.HasSuffix(alerts[0].Message, "(1 run(s))") {
+		t.Fatalf("new dispatch stalls = %v, want only the coordinator with no known wait", alerts)
 	}
 }

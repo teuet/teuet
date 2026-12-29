@@ -93,6 +93,26 @@ func TestQueuedCheckOnIdleOrOfflineNodeAsks(t *testing.T) {
 			}
 			beat()
 			check(t, svc.Sweep(ctx))
+			hasStall := func() bool {
+				t.Helper()
+				check(t, svc.(*service).update(ctx, l0, command.sweepDetectors))
+				return unwrap(read(ctx, db, func(r store.Reader) (bool, error) {
+					alerts, err := r.Alerts(ctx, new(domain.AlertOpen))
+					return slices.ContainsFunc(alerts, func(a domain.Alert) bool {
+						return a.Kind == domain.AlertDispatchStall && slices.Contains(a.DossierIDs, d.ID)
+					}), err
+				}))(t)
+			}
+			clock.at = at.Add(audit.DispatchStallAfter - time.Second)
+			if tc.online {
+				beat()
+			}
+			equal(t, "stall before 15 minutes", hasStall(), false)
+			clock.at = at.Add(audit.DispatchStallAfter)
+			if tc.online {
+				beat()
+			}
+			equal(t, "stall at 15 minutes", hasStall(), true)
 			clock.at = at.Add(domain.IdleWaitLimit + dispatch.LeaseTTL)
 			if tc.online {
 				beat()
