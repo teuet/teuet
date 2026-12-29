@@ -15,6 +15,21 @@
 
 > **Status:** Current release: v0.10.0. The CLI implements the local ledger, fleet execution, audit, evolution, and team mode. Real-use proof is still maturing, so expect rough edges and breaking changes before 1.0; see [docs/ROADMAP.md](docs/ROADMAP.md). To run a shared server for remote collaborators, see [docs/DEPLOY.md](docs/DEPLOY.md).
 
+| Role | claude | codex | grok | agy | Other CLI |
+| --- | --- | --- | --- | --- | --- |
+| L1 worker and reviewer | Included adapter | Included adapter | Included adapter | Included adapter | Supply an adapter |
+| L2 coordinator | Included adapter | Included adapter | Included adapter | Included adapter | Supply an adapter |
+| Hosted L3 | Direct launch | Direct launch | Direct launch | Direct launch | Compatible interactive launch |
+| Standalone L3 | Terminal | Terminal | Terminal | Terminal | Terminal |
+
+Register L1 and L2 adapters in the node's `runtimes`. L0 routes L2 to an
+eligible pool with a mid-tier or stronger model. To select a CLI for L2,
+offer models at those tiers only in that CLI's pools. Item `not:` rules also
+exclude pools from the coordinator run that reads those items. See the
+[adapter contract](plugins/runtime/README.md) and [routing rules](docs/SPEC.md#43-how-an-item-gets-its-agent).
+A supervisor works from a terminal with the `teuet` command. See the
+[supervisor guide](docs/L3.md) for hosting and standalone setup.
+
 ## Requirements
 
 - Go 1.27.5 (`go.mod`)
