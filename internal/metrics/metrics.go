@@ -15,7 +15,7 @@ import (
 
 // Metric definitions and reporting thresholds are fixed by SPEC §13 and Appendix A.
 const (
-	DefinitionVersion = 5 // 5: cost estimates price cache writes on their own
+	DefinitionVersion = 6 // 6: confirmed-item cost includes prior rounds and hosted supervisor usage
 	Window            = 28 * 24 * time.Hour
 	DefectMaturity    = 30 * 24 * time.Hour
 	HitWindow         = 24 * time.Hour
@@ -77,6 +77,7 @@ type Report struct {
 	BaselineExclusionReason string
 	ConfirmedByBasis        map[domain.ConfirmBasis]int
 	Measurements            []Measurement
+	SharedSupervisorCost    *domain.Reading[float64]
 }
 
 // Reporter reads one consistent L0 measurement snapshot (SPEC §1.3 K4, §13, §14.1).
@@ -105,7 +106,7 @@ var baseEvidenceKinds = []domain.EventKind{
 	domain.EventDossierStateChanged, domain.EventDefectReported, domain.EventDossierReopened,
 	domain.EventAskOpened, domain.EventAskAnswered, domain.EventAskTimedOut,
 	domain.EventRepoScanned, domain.EventObservationRecorded,
-	domain.EventRunCompleted, domain.EventRunReceipt,
+	domain.EventRunCompleted, domain.EventRunReceipt, domain.EventHostedTokenUsage,
 }
 
 func (r *reporter) Report(ctx context.Context, window domain.TimeRange) (Report, error) {
@@ -220,7 +221,8 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 			if err != nil {
 				return err
 			}
-			costPer, metaShare, metaOverheadTotals := costMetrics(runs, prices, confirmed, evidence, window, asOf)
+			costPer, metaShare, metaOverheadTotals, sharedSupervisor := costMetrics(runs, events, prices, confirmed, evidence, window, asOf)
+			report.SharedSupervisorCost = sharedSupervisor
 			report.Measurements = []Measurement{
 				rate(ActiveCorrections, corrections, confirmed, asOf, "no confirmed dossiers in the window"),
 				rate(HumanInterventions, interventions, confirmed, asOf, "no confirmed dossiers in the window"),

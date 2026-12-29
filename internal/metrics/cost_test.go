@@ -55,14 +55,14 @@ func TestCostMetrics(t *testing.T) {
 				{EventID: "receipt-worker", Kind: domain.EventRunReceipt, EntityKind: domain.EntityRun, EntityID: "worker", At: end},
 				{EventID: "ignored-start", Kind: domain.EventRunCompleted, EntityKind: domain.EntityRun, EntityID: "worker", At: start},
 			},
-			cost: new(8.0), share: new(0.25), costN: 1, shareN: 5,
+			cost: new(6.0), share: new(0.25), costN: 1, shareN: 5,
 			costEvents: []domain.ID{"done-worker", "receipt-worker"},
 		},
 		{
 			name: "small confirmation cohort reports dollars and zero meta share",
 			runs: []domain.Run{worker},
 			dossiers: []domain.Dossier{
-				confirmed("c1", end, domain.ConfirmHuman),
+				confirmed(dossier, end, domain.ConfirmHuman),
 				confirmed("c2", end, domain.ConfirmHuman),
 			},
 			cost: new(2.0), share: new(0.0), costN: 2, shareN: 1,
@@ -99,7 +99,7 @@ func TestCostMetrics(t *testing.T) {
 			name:     "open run is left out of both metrics",
 			runs:     append(append([]domain.Run{}, base...), open("still-open", start, new(4.0))),
 			dossiers: []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
-			cost:     new(8.0), share: new(0.25), costN: 1, shareN: 6,
+			cost:     new(6.0), share: new(0.25), costN: 1, shareN: 6,
 		},
 		{
 			name:       "estimated basis is unavailable",
@@ -117,14 +117,14 @@ func TestCostMetrics(t *testing.T) {
 			costReason: "missing-usage", shareReason: "missing-usage", costN: 1, shareN: 1,
 		},
 		{
-			name: "cost settled before the window is ignored",
+			name: "confirmed item run settled before the window counts in cost_per_confirmed but not meta share",
 			runs: []domain.Run{
 				worker,
 				settledRun("ancient", domain.RunWorker, &dossier, from.Add(-2*day), from.Add(-time.Microsecond), 100),
 				{ID: "ancient-open-cost", Role: domain.RunWorker, QueuedAt: from.Add(-3 * day), EndedAt: new(from.Add(-time.Hour))},
 			},
 			dossiers: []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
-			cost:     new(4.0), share: new(0.0), costN: 1, shareN: 1,
+			cost:     new(104.0), share: new(0.0), costN: 1, shareN: 1,
 		},
 		{
 			name:     "settlement at the inclusive window start counts",
@@ -349,4 +349,173 @@ func TestCacheWritePrice(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestConfirmedItemCostIncludesPriorRoundsAndSupervisor(t *testing.T) {
+	window := domain.TimeRange{From: now.Add(-7 * day), To: now}
+	before := window.From.Add(-2 * day)
+	inWin := now.Add(-day)
+	confirmedID := domain.ID("d-confirmed")
+	unconfirmedID := domain.ID("d-open")
+	supModel := "example-supervisor"
+	supPrice := domain.ModelPrice{Output: 2}
+	pools := []domain.PoolSnapshot{{
+		Runtime:           "claude",
+		ModelCapabilities: []domain.ModelCapability{{Name: supModel, Price: &supPrice}},
+	}}
+	hostedEvent := func(id domain.ID, at time.Time, item domain.ID, model string, outTokens int64) domain.AuditRow {
+		return domain.AuditRow{
+			EventID: id, Kind: domain.EventHostedTokenUsage, EntityKind: domain.EntityMember, EntityID: "alice", At: at,
+			Detail: domain.EventDetail{TokenIncrease: &domain.HostedTokenUsage{
+				Session: "s1", Model: model, Item: item,
+				Tokens: new(outTokens), TokenParts: domain.TokenParts{Output: new(outTokens)},
+			}},
+		}
+	}
+
+	t.Run("confirmed item runs plus supervisor", func(t *testing.T) {
+		fixture := &reader{
+			dossiers: []domain.Dossier{confirmed(confirmedID, inWin, domain.ConfirmHuman)},
+			runs: []domain.Run{
+				settledRun("r-work", domain.RunWorker, &confirmedID, inWin.Add(-time.Hour), inWin, 3),
+				settledRun("r-rev", domain.RunReviewer, &confirmedID, inWin.Add(-time.Hour), inWin, 2),
+			},
+			events: []domain.AuditRow{hostedEvent("ev-sup", inWin, "", supModel, 1_000_000)},
+			pools:  pools,
+		}
+		view, err := metrics.New(&snapshot{reader: fixture}, &fixedClock{at: now}, 0).Efficiency(t.Context(), window)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cost := findMetric(t, view, metrics.CostPerConfirmed)
+		assertNear(t, "cost", cost.Reading, 7.0)
+		if cost.Reading.Basis == nil || *cost.Reading.Basis != domain.BasisEstimated {
+			t.Fatalf("basis = %v, want estimated", cost.Reading.Basis)
+		}
+		if view.SharedSupervisorCost == nil {
+			t.Fatal("SharedSupervisorCost = nil, want 2.0")
+		}
+		assertNear(t, "shared supervisor", *view.SharedSupervisorCost, 2.0)
+		if view.SharedSupervisorCost.Basis == nil || *view.SharedSupervisorCost.Basis != domain.BasisEstimated {
+			t.Fatalf("shared supervisor basis = %v, want estimated", view.SharedSupervisorCost.Basis)
+		}
+	})
+
+	t.Run("tied supervisor belongs to item while untied is shared and shown on its own", func(t *testing.T) {
+		secondID := domain.ID("d-confirmed-2")
+		fixture := &reader{
+			dossiers: []domain.Dossier{
+				confirmed(confirmedID, inWin, domain.ConfirmHuman),
+				confirmed(secondID, inWin, domain.ConfirmHuman),
+			},
+			runs: []domain.Run{
+				settledRun("r-1", domain.RunWorker, &confirmedID, inWin.Add(-time.Hour), inWin, 5),
+				settledRun("r-2", domain.RunWorker, &secondID, inWin.Add(-time.Hour), inWin, 5),
+			},
+			events: []domain.AuditRow{
+				hostedEvent("ev-tied", before, confirmedID, supModel, 1_000_000), // $2 tied to confirmedID (before period)
+				hostedEvent("ev-shared", inWin, "", supModel, 1_000_000),         // $2 untied in period
+				hostedEvent("ev-old-shared", before, "", supModel, 5_000_000),    // $10 untied before period (excluded)
+			},
+			pools: pools,
+		}
+		view, err := metrics.New(&snapshot{reader: fixture}, &fixedClock{at: now}, 0).Efficiency(t.Context(), window)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// (5 + 5 + 2 tied + 2 shared) / 2 confirmed = 7.0; shared on its own = 2.0.
+		cost := findMetric(t, view, metrics.CostPerConfirmed)
+		assertNear(t, "cost", cost.Reading, 7.0)
+		if view.SharedSupervisorCost == nil {
+			t.Fatal("SharedSupervisorCost = nil, want 2.0")
+		}
+		assertNear(t, "shared supervisor", *view.SharedSupervisorCost, 2.0)
+	})
+
+	t.Run("rework round before the period", func(t *testing.T) {
+		rework := settledRun("r-rework", domain.RunWorker, &confirmedID, before.Add(-time.Hour), before, 3)
+		rework.Provenance = new(domain.RunFromRework)
+		fixture := &reader{
+			dossiers: []domain.Dossier{confirmed(confirmedID, inWin, domain.ConfirmHuman)},
+			runs: []domain.Run{
+				rework,
+				settledRun("r-final", domain.RunWorker, &confirmedID, inWin.Add(-time.Hour), inWin, 2),
+			},
+		}
+		report := read(t, fixture, window)
+		cost := get(t, report, metrics.CostPerConfirmed)
+		assertValue(t, cost, 5.0)
+	})
+
+	t.Run("unconfirmed item excluded from confirmed cost but visible in dossier costs", func(t *testing.T) {
+		fixture := &reader{
+			dossiers: []domain.Dossier{
+				confirmed(confirmedID, inWin, domain.ConfirmHuman),
+				{ID: unconfirmedID, State: domain.DossierRunning, CreatedAt: before},
+			},
+			runs: []domain.Run{
+				settledRun("r-conf", domain.RunWorker, &confirmedID, inWin.Add(-time.Hour), inWin, 5),
+				settledRun("r-open", domain.RunWorker, &unconfirmedID, inWin.Add(-time.Hour), inWin, 10),
+			},
+			events: []domain.AuditRow{hostedEvent("ev-sup-open", inWin, unconfirmedID, supModel, 1_000_000)},
+			pools:  pools,
+		}
+		view, err := metrics.New(&snapshot{reader: fixture}, &fixedClock{at: now}, 0).Efficiency(t.Context(), window)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cost := findMetric(t, view, metrics.CostPerConfirmed)
+		assertNear(t, "cost", cost.Reading, 5.0)
+		foundOpen := false
+		for _, row := range view.DossierCosts {
+			if row.DossierID == unconfirmedID {
+				foundOpen = true
+				assertNear(t, "open dossier cost", row.CostUSD, 10.0)
+			}
+		}
+		if !foundOpen {
+			t.Fatalf("unconfirmed item %s missing from DossierCosts: %+v", unconfirmedID, view.DossierCosts)
+		}
+	})
+
+	t.Run("no confirmed item", func(t *testing.T) {
+		fixture := &reader{
+			dossiers: []domain.Dossier{{ID: unconfirmedID, State: domain.DossierRunning, CreatedAt: before}},
+			runs:     []domain.Run{settledRun("r-open", domain.RunWorker, &unconfirmedID, inWin.Add(-time.Hour), inWin, 5)},
+			events:   []domain.AuditRow{hostedEvent("ev-sup", inWin, "", supModel, 1_000_000)},
+			pools:    pools,
+		}
+		view, err := metrics.New(&snapshot{reader: fixture}, &fixedClock{at: now}, 0).Efficiency(t.Context(), window)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cost := findMetric(t, view, metrics.CostPerConfirmed)
+		if cost.Reading.Value != nil || !strings.Contains(cost.Reading.Unavailable, "no confirmed dossiers") {
+			t.Fatalf("cost = %+v, want unavailable with no confirmed dossiers", cost.Reading)
+		}
+		if view.SharedSupervisorCost == nil {
+			t.Fatal("SharedSupervisorCost = nil, want 2.0 even with no confirmed items")
+		}
+		assertNear(t, "shared supervisor", *view.SharedSupervisorCost, 2.0)
+	})
+
+	t.Run("missing supervisor model price", func(t *testing.T) {
+		fixture := &reader{
+			dossiers: []domain.Dossier{confirmed(confirmedID, inWin, domain.ConfirmHuman)},
+			runs:     []domain.Run{settledRun("r-conf", domain.RunWorker, &confirmedID, inWin.Add(-time.Hour), inWin, 5)},
+			events:   []domain.AuditRow{hostedEvent("ev-sup-unpriced", inWin, "", "unpriced-supervisor", 1_000_000)},
+		}
+		view, err := metrics.New(&snapshot{reader: fixture}, &fixedClock{at: now}, 0).Efficiency(t.Context(), window)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cost := findMetric(t, view, metrics.CostPerConfirmed)
+		if cost.Reading.Value != nil || !strings.Contains(cost.Reading.Unavailable, "unpriced-supervisor") {
+			t.Fatalf("cost = %+v, want unavailable naming unpriced-supervisor", cost.Reading)
+		}
+		if view.SharedSupervisorCost == nil || view.SharedSupervisorCost.Value != nil ||
+			!strings.Contains(view.SharedSupervisorCost.Unavailable, "unpriced-supervisor") {
+			t.Fatalf("SharedSupervisorCost = %+v, want unavailable naming unpriced-supervisor", view.SharedSupervisorCost)
+		}
+	})
 }

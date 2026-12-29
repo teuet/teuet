@@ -186,6 +186,12 @@ func formatReadingPercent(r domain.Reading[float64]) string {
 	return out
 }
 
+func writeSharedSupervisorCost(b *strings.Builder, cost *domain.Reading[float64]) {
+	if cost != nil {
+		fmt.Fprintf(b, "\nShared supervisor cost: %s\n", formatReadingFloat(*cost, "$%.2f"))
+	}
+}
+
 func formatEfficiencyView(view domain.EfficiencyView) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Efficiency (def v%d, %s to %s UTC)\n\n",
@@ -215,6 +221,7 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 	}
 	_ = tw.Flush()
 
+	writeSharedSupervisorCost(&b, view.SharedSupervisorCost)
 	if len(view.ConfirmedByBasis) > 0 {
 		parts := mapList(slices.Sorted(maps.Keys(view.ConfirmedByBasis)), func(k domain.ConfirmBasis) string {
 			return fmt.Sprintf("%s=%d", k, view.ConfirmedByBasis[k])

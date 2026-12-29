@@ -191,6 +191,7 @@ type metricView struct {
 	DefectSource            string                                    `json:"defect_source"`
 	ConfirmedByBasis        map[domain.ConfirmBasis]int               `json:"confirmed_by_basis"`
 	Measurements            []measurementView                         `json:"measurements"`
+	SharedSupervisorCost    *domain.Reading[float64]                  `json:"shared_supervisor_cost,omitempty"`
 }
 
 func renderMetrics(ctx context.Context, s *operator, window domain.TimeRange) (metricView, error) {
@@ -222,6 +223,7 @@ func renderMetrics(ctx context.Context, s *operator, window domain.TimeRange) (m
 		BaselineExclusionReason: report.BaselineExclusionReason,
 		DefectSource:            "ledger-reported defects",
 		ConfirmedByBasis:        report.ConfirmedByBasis, Measurements: rows,
+		SharedSupervisorCost: report.SharedSupervisorCost,
 	}, nil
 }
 

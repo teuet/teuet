@@ -1021,7 +1021,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		t.Fatalf("efficiency text must not display percentages for small cohorts:\n%s", effText)
 	}
 	for _, want := range []string{
-		"Efficiency (def v5,",
+		"Efficiency (def v6,",
 		"1/5 (small sample) [3333cccc,4444dddd]",
 		"unavailable (no_mature_confirmations)",
 		"estimated",
@@ -1093,10 +1093,11 @@ func TestEfficiencyModelUseCLI(t *testing.T) {
 	now := testTime
 	k := newM2KernelStub()
 	k.efficiencyView = domain.EfficiencyView{
-		ContractVersion: domain.ReadContractVersion,
-		MetricDefVer:    1,
-		AsOf:            now,
-		Window:          domain.TimeRange{From: now.Add(-7 * 24 * time.Hour), To: now},
+		ContractVersion:      domain.ReadContractVersion,
+		MetricDefVer:         1,
+		AsOf:                 now,
+		Window:               domain.TimeRange{From: now.Add(-7 * 24 * time.Hour), To: now},
+		SharedSupervisorCost: &domain.Reading[float64]{Value: ptr(2.0), Basis: ptr(domain.BasisEstimated), Freshness: ptr(now)},
 		TokenReport: &domain.TokenReport{
 			Stages: []domain.TokenGroup{{
 				Name: "rework", Runs: 1,
@@ -1145,8 +1146,12 @@ func TestEfficiencyModelUseCLI(t *testing.T) {
 		got.TokenReport.Confirmed.ByTaskType[1].TaskType != domain.NoTaskType {
 		t.Fatalf("efficiency --json token_report = %+v", got.TokenReport)
 	}
+	if got.SharedSupervisorCost == nil || got.SharedSupervisorCost.Value == nil || *got.SharedSupervisorCost.Value != 2.0 {
+		t.Fatalf("efficiency --json shared_supervisor_cost = %+v", got.SharedSupervisorCost)
+	}
 	effText := runRenderCommand(t, home, "efficiency", "--text")
 	for _, want := range []string{
+		"Shared supervisor cost: $2.00 (estimated)",
 		"Model use (1)", "RUNTIME TOKEN SHARE", "Tokens by stage", "CACHE READ", "rework", "100.0%",
 		"unavailable (transcript unavailable)",
 		"TASK TYPE", "bugfix", "no task type", "300.0", "900.0",

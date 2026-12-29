@@ -320,7 +320,7 @@ function noPriorNote(all, anyPrior) {
 }
 
 // A section whose metrics are all unavailable (and carries no extra body) collapses to one muted line (SPEC §4.3).
-function themeSection(th, list, asOf, ctx, handles, days, anyPrior, extraMetrics = []) {
+function themeSection(th, list, asOf, ctx, handles, days, anyPrior, extraMetrics = [], note = null) {
   const allUnavailable = list.length > 0 && extraMetrics.length === 0 && list.every((m) => m.reading?.unavailable && !m.ratio);
   let body;
   if (list.length === 0 && extraMetrics.length === 0) {
@@ -337,7 +337,7 @@ function themeSection(th, list, asOf, ctx, handles, days, anyPrior, extraMetrics
       : null;
     body = metricsTable(list, asOf, ctx, handles, days, hasDelta, hasTarget, extra);
   }
-  return section(`theme-${th.key}`, t(`efficiency.theme.${th.key}`), t(`efficiency.theme.${th.key}.sub`), body);
+  return section(`theme-${th.key}`, t(`efficiency.theme.${th.key}`), t(`efficiency.theme.${th.key}.sub`), body, note);
 }
 
 function section(name, title, sub, ...children) {
@@ -401,7 +401,11 @@ export function build({ view, handles: handleMap, objectives }, ctx, firstPaint 
       // pair shares that table's own Delta/Target columns, so it is passed as data here, not a
       // pre-built tbody -- themeSection decides those columns from the whole table's rows, pair included.
       const extraMetrics = th.key === 'quality' && ah ? auditPair : [];
-      page.appendChild(themeSection(th, groups[i], asOf, ctx, handles, days, anyPrior, extraMetrics));
+      const note = th.key === 'cost' && view.shared_supervisor_cost
+        ? el('p', { class: 'small', 'data-key': 'shared-supervisor-cost' },
+          t('efficiency.cost.sharedSupervisor'), ' ', renderReading(view.shared_supervisor_cost, fmtUSD))
+        : null;
+      page.appendChild(themeSection(th, groups[i], asOf, ctx, handles, days, anyPrior, extraMetrics, note));
     });
     page.appendChild(el('p', { class: 'muted small', 'data-key': 'scope' }, t('efficiency.weight.scope')));
     if (!ah) page.appendChild(renderUnavailable(t('efficiency.audit.unavailable')));

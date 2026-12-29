@@ -402,6 +402,35 @@ func TestMetrics(t *testing.T) {
 	}
 }
 
+func TestMetricsSharedSupervisorCost(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		count int
+		cost  domain.Reading[float64]
+	}{
+		{"one confirmation", 1, domain.Reading[float64]{Value: ptr(7.0), Basis: ptr(domain.BasisEstimated), Freshness: ptr(testTime)}},
+		{"no confirmations", 0, domain.Unavailable[float64]("no confirmed dossiers in the window", testTime)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := fakeReporter(func(context.Context, domain.TimeRange) (metrics.Report, error) {
+				return metrics.Report{
+					AsOf: testTime,
+					Measurements: []metrics.Measurement{
+						{Name: metrics.CostPerConfirmed, SampleSize: tc.count, Reading: tc.cost},
+					},
+					SharedSupervisorCost: &domain.Reading[float64]{Value: ptr(2.0), Basis: ptr(domain.BasisEstimated), Freshness: ptr(testTime)},
+				}, nil
+			})
+			home := testutil.SocketDir(t)
+			startCommandSocket(t, home, &operator{l0: &projection{}, metrics: report})
+			output := runRenderCommand(t, home, "metrics", "--text")
+			if !strings.Contains(output, "Shared supervisor cost: $2.00 (estimated)") {
+				t.Errorf("metrics text missing shared supervisor cost:\n%s", output)
+			}
+		})
+	}
+}
+
 type summaryRoutes struct{ *routes }
 
 func (summaryRoutes) Outbox(context.Context, int64, int) ([]domain.OutboxRow, error) {

@@ -205,6 +205,7 @@ export const messages = {
   // history)" when a wider window asked for reads back no further than the ledger's own history.
   "efficiency.windowEffective": { en: "Showing the last {days} days (all history)", zh: "显示最近 {days} 天（全部历史）" },
   "efficiency.cost.sub": { en: "Settled execution and meta cost per item in the last {days} days", zh: "最近 {days} 天内每个工作项已结算的执行成本与 meta 成本" },
+  "efficiency.cost.sharedSupervisor": { en: "Shared supervisor cost (not tied to one item):", zh: "未归因到单项的监督者共享成本：" },
   "efficiency.cost.empty": { en: "No items with attributable runs or confirmations in this window.", zh: "此窗口内没有包含可归因 run 或确认的工作项。" },
   "efficiency.cost.dossier": { en: "Item", zh: "Item" },
   "efficiency.cost.state": { en: "State", zh: "状态" },

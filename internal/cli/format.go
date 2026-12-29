@@ -942,6 +942,7 @@ func formatMetrics(view metricView) string {
 	}
 	_ = tw.Flush()
 
+	writeSharedSupervisorCost(&b, view.SharedSupervisorCost)
 	if len(view.ConfirmedByBasis) > 0 {
 		parts := mapList(slices.Sorted(maps.Keys(view.ConfirmedByBasis)), func(k domain.ConfirmBasis) string {
 			return fmt.Sprintf("%s=%d", k, view.ConfirmedByBasis[k])
