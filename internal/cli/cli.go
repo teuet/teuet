@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
@@ -208,6 +210,35 @@ func (c *invocation) runOperator(args []string) int {
 
 func (c *invocation) do(args []string) int {
 	return doCLI(c.ctx, args, c.home, c.target, c.session, c.mode, c.stdout, c.stderr, c.dial, c.watchDeps)
+}
+
+func (c *invocation) scopedTest(args []string) int {
+	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
+		return printError(c.stderr, errors.New("usage: teuet scoped-test <target-ref-or-commit>"), 2)
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return printError(c.stderr, err, 1)
+	}
+	check, err := nodeagent.ScopedWorktreeCheck(c.ctx, dir, args[0])
+	if err != nil {
+		return printError(c.stderr, err, 1)
+	}
+	if check == nil {
+		fmt.Fprintln(c.stdout, "No affected Go packages to test.")
+		return 0
+	}
+	res, err := plugin.RunScopedGoTest(c.ctx, dir, os.Environ(), check.Spec, nil)
+	var exited *exec.ExitError
+	if err != nil && !errors.As(err, &exited) {
+		return printError(c.stderr, err, 1)
+	}
+	if res.ExitCode != 0 {
+		fmt.Fprintln(c.stderr, kernel.ScopedGoTestFailure(res))
+		return 1
+	}
+	fmt.Fprintln(c.stdout, "Scoped Go tests passed.")
+	return 0
 }
 
 func (c *invocation) version(_ []string) int {

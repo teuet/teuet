@@ -2705,14 +2705,25 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		shadowChecks = slices.Clone(d.Intent.Acceptance)
 	}
 
-	if len(d.Intent.Acceptance) > 0 {
+	checks := d.Intent.Acceptance
+	codeWorker := run.Role == domain.RunWorker && !shadow
+	scoped := codeWorker && len(d.RepoTargets) == 1 && !d.Bundled() && !design.AwaitingDesign() && VerifierBeforeMerge(*d)
+	if codeWorker {
+		checks = slices.DeleteFunc(slices.Clone(checks), func(check domain.Check) bool {
+			return check.ID == domain.ScopedCheckID
+		})
+	}
+	if len(checks) > 0 || scoped {
 		b.WriteString("Acceptance checks:\n")
-		for _, chk := range d.Intent.Acceptance {
+		for _, chk := range checks {
 			reqLabel := "optional"
 			if chk.Required {
 				reqLabel = "required"
 			}
 			fmt.Fprintf(&b, "- [%s] %s (%s): %s\n", reqLabel, chk.ID, chk.Kind, chk.Spec)
+		}
+		if scoped {
+			b.WriteString(WorkerScopedCheckLine)
 		}
 	}
 	if run.Role == domain.RunReviewer {

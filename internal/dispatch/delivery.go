@@ -13,6 +13,9 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+// WorkerScopedCheckLine is resolved by the node after it prepares the worker's checkout.
+const WorkerScopedCheckLine = "- [required] " + string(domain.ScopedCheckID) + " (probe): added before merge when this checkout has affected Go packages\n"
+
 // VerifierBeforeMerge reports whether a verifier run gates the merge: for command checks
 // (required probes, any mutation), and always for several repositories, whose bases it looks at
 // (SPEC §4.11). The kernel and the scheduler both use this one predicate.

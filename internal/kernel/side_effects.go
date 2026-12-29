@@ -13,6 +13,7 @@ import (
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -1030,7 +1031,8 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, conflictPaths 
 			"1) Rebase or cherry-pick the previous delivery commit %s onto %s (%s). "+
 			"2) Resolve only the conflicts, keeping both sides' intent: your prior change and whatever "+
 			"moved at %s; do not re-derive or redesign the change, and re-implement from scratch only if "+
-			"the cherry-pick is impossible. 3) Run by name only the tests that cover the lines you resolved.",
+			"the cherry-pick is impossible. 3) Run by name only the tests that cover the lines you resolved while working. "+
+			genome.WorkerFinalChecks,
 		prevCommit, base, conflictFiles(d, conflictPaths), base)
 	// A mechanical rebase is cheap to run compared to the original attempt it is patching:
 	// no new design or implementation decisions are needed (dossier goal).

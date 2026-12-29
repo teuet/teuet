@@ -102,6 +102,15 @@ const (
 	failedTestMin   = 256
 )
 
+// ScopedGoTestFailure formats a local run with the same output bound as the worker brief.
+func ScopedGoTestFailure(res plugin.RunCommandResult) string {
+	if tests, _ := failedTests(briefLines(res.Stdout + "\n" + res.Stderr)); slices.ContainsFunc(tests, hasFailLine) {
+		return failedTestsHead(tests, failedOutputMax)
+	}
+	out := checkOutput{Stdout: res.Stdout, Stderr: res.Stderr, Spec: "go test"}
+	return cmp.Or(outputEnd(out), fmt.Sprintf("exit code %d, no output", res.ExitCode))
+}
+
 // failedOutput is the part of the evidence that names the failure, for a brief: the commit, and the
 // failed tests with their messages or, when there are none, the end of the output.
 func failedOutput(evidence []byte) string {

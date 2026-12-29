@@ -1813,6 +1813,7 @@ type runtimeWorkspace struct {
 	repoRoot, outputDir                                           string
 	preHEAD, patchBase, priorDraft, priorDeliveryOID, replayedOID string
 	prompt                                                        string
+	scopedCheckLine                                               string
 	resumed, bundled                                              bool
 	reviews                                                       []reviewCheckout
 	exposed                                                       []domain.Hit
@@ -1955,8 +1956,17 @@ func (a *agent) prepareRuntimeWorkspace(ctx context.Context, run domain.Run, pul
 				}
 			}
 		}
+		if !readOnly && strings.Contains(w.prompt, dispatch.WorkerScopedCheckLine) {
+			w.scopedCheckLine = workerScopedCheckLine(ctx, w.wt.Path, w.repoRoot, baseRef)
+		}
 	} else {
 		w.wt.Path = run.WorktreePath
+	}
+	if !readOnly {
+		if w.scopedCheckLine == "" {
+			w.prompt = strings.Replace(w.prompt, "Acceptance checks:\n"+dispatch.WorkerScopedCheckLine, "", 1)
+		}
+		w.prompt = strings.Replace(w.prompt, dispatch.WorkerScopedCheckLine, w.scopedCheckLine, 1)
 	}
 	return w, nil
 }
@@ -2446,9 +2456,13 @@ func (a *agent) prepareRuntimeStart(ctx context.Context, run domain.Run, pull ke
 	case !liveReview && sessionID == "":
 		note = a.transferNote(ctx, w.wt.Path, w.patchBase, w.bundled, run.ResumeRunID, pull.Transfer, "")
 	}
+	currentBrief := resumePrompt(prompt, run.ResumeBriefDelta, sessionID, pull.SpaceContext)
+	if sessionID != "" && run.ResumeBriefDelta != "" && w.scopedCheckLine != "" {
+		currentBrief += "\nAcceptance checks:\n" + w.scopedCheckLine
+	}
 	startReq := plugin.StartRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: sessionID,
-		CWD: w.wt.Path, Prompt: reference + note + resumePrompt(prompt, run.ResumeBriefDelta, sessionID, pull.SpaceContext) + resources, NamedModel: pull.NamedModel, Effort: run.Effort, Sandbox: sandbox, Env: env,
+		CWD: w.wt.Path, Prompt: reference + note + currentBrief + resources, NamedModel: pull.NamedModel, Effort: run.Effort, Sandbox: sandbox, Env: env,
 	}
 	if run.Model != nil {
 		startReq.Model = *run.Model
