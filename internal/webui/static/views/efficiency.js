@@ -406,6 +406,7 @@ export function build({ view, handles: handleMap, objectives }, ctx, firstPaint 
     page.appendChild(el('p', { class: 'muted small', 'data-key': 'scope' }, t('efficiency.weight.scope')));
     if (!ah) page.appendChild(renderUnavailable(t('efficiency.audit.unavailable')));
 
+    if (view.token_waste?.length) page.appendChild(tokenWasteSection(view.token_waste));
     if (view.token_report) page.appendChild(tokenReportSection(view.token_report, ctx, handles));
     if (view.model_use) page.appendChild(modelUseSection(view.model_use));
     if (view.profiles) page.appendChild(profilesSection(view.profiles, view.profiles_total));
@@ -441,6 +442,28 @@ export function build({ view, handles: handleMap, objectives }, ctx, firstPaint 
 }
 
 const workTypeLabel = (wt) => (wt === 'all' ? t('efficiency.profiles.allTypes') : wt === 'other' ? t('efficiency.profiles.other') : wt);
+
+function tokenWasteSection(readings) {
+  const msg = (key, args) => t(`efficiency.tokenWaste.${key}`, args);
+  const number = (n) => fmtNum(n, 0);
+  const pct = (n) => fmtPct(n / 100);
+  return section('token-waste', msg('title'), null, el('div', {}, ...readings.map((reading) => {
+    const priced = reading.unit === 'usd';
+    const tokens = msg('tokens', { waste: number(reading.waste_tokens), total: number(reading.total_tokens) });
+    const amount = priced
+      ? msg('estimated', { share: pct(reading.share_percent), waste: fmtUSD(reading.waste_usd), total: fmtUSD(reading.total_usd) })
+      : pct(reading.share_percent);
+    return el('div', {},
+      el('h3', {}, reading.owner),
+      el('p', {}, reading.unavailable || `${amount} · ${tokens}`),
+      reading.pricing_reason ? el('p', { class: 'muted small' }, reading.pricing_reason) : null,
+      reading.parts?.length ? el('ul', {}, ...reading.parts.map((part) => {
+        const tokens = msg('partTokens', { tokens: number(part.tokens) });
+        const amount = priced ? `${fmtUSD(part.usd)} · ${tokens}` : tokens;
+        return el('li', {}, `${part.cause} · ${amount} · ${pct(part.share_percent)}`);
+      })) : null);
+  })));
+}
 
 function tokenReportSection(report, ctx, handles) {
   const msg = (key, args) => t(`efficiency.tokens.${key}`, args);

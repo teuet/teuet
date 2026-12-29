@@ -77,7 +77,8 @@ func hostedTmuxSessions(ctx context.Context, stateDir string) ([]hostedSession, 
 }
 
 func tmuxServerAbsent(msg string) bool {
-	return strings.HasPrefix(msg, "no server running") ||
+	return msg == "server exited unexpectedly" || msg == "lost server" ||
+		strings.HasPrefix(msg, "no server running") ||
 		strings.HasPrefix(msg, "error connecting to ") && strings.HasSuffix(msg, "(No such file or directory)")
 }
 

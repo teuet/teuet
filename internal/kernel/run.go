@@ -946,7 +946,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	}
 	if run.Role == domain.RunWorker && d.Operation() == "" && req.Outcome == domain.RunCancelled &&
 		evidence.delivery == nil && (req.SessionID != "" || req.WorktreePath != "") {
-		d, err := c.continueStopped(d, run, true)
+		d, err := c.continueStopped(d, run)
 		if err != nil {
 			return run, err
 		}

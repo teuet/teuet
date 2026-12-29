@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ type wasteLedger struct {
 	dossiers []domain.Dossier
 	runs     []domain.Run
 	at       time.Time
+	prices   Prices
 }
 
 func newWasteLedger() *wasteLedger {
@@ -42,7 +44,7 @@ func (l *wasteLedger) run(item domain.ID, role domain.RunRole, cause domain.RunC
 }
 
 func (l *wasteLedger) share(usage ...domain.AuditRow) domain.TokenWasteShare {
-	for _, s := range MeasureTokenWaste(l.dossiers, l.runs, usage, l.at) {
+	for _, s := range MeasureTokenWaste(l.dossiers, l.runs, usage, l.prices, l.at) {
 		if s.Owner == "alice" {
 			return s
 		}
@@ -228,5 +230,102 @@ func TestTokenWasteSupervisorWithUnmeasuredWorker(t *testing.T) {
 				t.Fatalf("unexpected supervisor share: %+v, waste %d, unmeasured %d", s, s.Waste, s.Unmeasured)
 			}
 		})
+	}
+}
+
+func TestTokenWasteUsesDeclaredPricesForTheWholeDay(t *testing.T) {
+	l := newWasteLedger()
+	item := l.item("alice", "T-1", domain.DossierRunning)
+	const million = 1_000_000
+	run := func(cause domain.RunCause, input, cache, output int64) *domain.Run {
+		r := l.run(item, domain.RunWorker, cause, domain.RunSucceeded, input+cache+output)
+		r.Runtime, r.Model = "worker", new("example-worker")
+		r.TokenParts = domain.TokenParts{Input: &input, CacheRead: &cache, Output: &output}
+		return r
+	}
+	history := run(domain.RunCauseFirst, 200_000, 9*million, 0)
+	history.MedianStepTokens, history.PeakStepTokens = new(int64(100_000)), new(int64(million))
+	history.WaitingTokens = new(int64(million))
+	run(domain.RunCauseRejected, 0, 0, million)
+	run(domain.RunCauseRejected, 0, 2*million, 0)
+	for range 3 {
+		run(domain.RunCauseFirst, 100_000, 0, 0)
+	}
+	runWithoutUsage := l.run(item, domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, -1)
+	runWithoutUsage.Model = new("unreported")
+	l.run(item, domain.RunVerifier, domain.RunCauseFirst, domain.RunSucceeded, 0)
+	l.run(item, domain.RunMerge, domain.RunCauseFirst, domain.RunSucceeded, 0)
+	l.prices = ModelPrices([]domain.PoolSnapshot{
+		{Runtime: "worker", ModelCapabilities: []domain.ModelCapability{{Name: "example-worker", Price: &domain.ModelPrice{Input: 20, CacheRead: 1, Output: 40}}}},
+		{Runtime: "claude", ModelCapabilities: []domain.ModelCapability{{Name: "example-supervisor", Price: &domain.ModelPrice{Output: 30}}}},
+	})
+	supervisor := domain.HostedTokenUsage{Session: "session-1", Model: "example-supervisor", Tokens: new(int64(million)),
+		TokenParts: domain.TokenParts{Input: new(int64(0)), CacheRead: new(int64(0)), Output: new(int64(million))}}
+	hosted := domain.AuditRow{Kind: domain.EventHostedTokenUsage, EntityID: "alice", At: l.at,
+		Detail: domain.EventDetail{TokenIncrease: &supervisor}}
+	zeroIncrease := hosted
+	zeroIncrease.Detail.TokenIncrease = &domain.HostedTokenUsage{Session: supervisor.Session, Tokens: new(int64(0))}
+
+	// History is 7M of 13.5M tokens. The workers cost $61 and the supervisor
+	// costs $30. Waste is $42 in retries, $11.70 in supervisor excess, $7 in
+	// history and $1 in waiting. The dollar ranking also reverses the retries.
+	s := l.share(hosted, zeroIncrease)
+	checkAmount := func(name string, got *float64, want float64) {
+		t.Helper()
+		if got == nil || math.Abs(*got-want) > 1e-9 {
+			t.Fatalf("%s = %v, want %g", name, got, want)
+		}
+	}
+	if s.Unit != domain.WasteUSD || s.Basis != domain.BasisEstimated || s.Unmeasured != 1 || s.PricingReason != "" ||
+		s.Total != 13_500_000 || s.Waste != 11_000_000 || math.Abs(s.Share-100*61.7/91) > 1e-9 || len(s.Parts) != 4 {
+		t.Fatalf("dollar reading = %+v", s)
+	}
+	checkAmount("total", s.TotalUSD, 91)
+	checkAmount("waste", s.WasteUSD, 61.7)
+	for i, want := range []float64{42, 11.7, 7, 1} {
+		checkAmount(s.Parts[i].Cause, s.Parts[i].USD, want)
+	}
+	first := s.Parts[0].Runs[0]
+	if first.Tokens != million || s.Parts[1].Runs[0].Session != domain.ID(supervisor.Session) {
+		t.Fatalf("contributors = %+v", s.Parts)
+	}
+
+	l.runs[2].Model = new("unpriced")
+	s = l.share(hosted, zeroIncrease)
+	if s.Unit != domain.WasteTokens || s.TotalUSD != nil || s.WasteUSD != nil || s.Parts[0].USD != nil ||
+		s.Parts[0].Cause != "a long history" || s.Parts[0].Tokens != 7_000_000 ||
+		!strings.Contains(s.PricingReason, "1 run (no price for worker/unpriced)") {
+		t.Fatalf("fallback reading = %+v", s)
+	}
+}
+
+func TestTokenWasteDollarMedianExcludesUnpricedHistory(t *testing.T) {
+	l := newWasteLedger()
+	item := l.item("alice", "T-1", domain.DossierRunning)
+	l.prices = Prices{{"worker", "example"}: &domain.ModelPrice{Input: 20, CacheRead: 1}}
+	for range 11 {
+		r := l.run(item, domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 100_000_000)
+		r.EndedAt = new(l.at.Add(-48 * time.Hour))
+	}
+	for i := range 5 {
+		r := l.run(item, domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 100_000)
+		r.Runtime, r.Model = "worker", new("example")
+		r.CacheRead = r.Tokens
+		if i == 4 {
+			r.Input, r.CacheRead = r.Tokens, nil
+		}
+	}
+
+	// The five priced samples have a $0.10 median. The $2 round has $1.70
+	// above its kind even though it uses the same tokens as the other rounds.
+	s := l.share()
+	if s.Unit != domain.WasteUSD || s.KindUnmeasured != 0 || s.Waste != 0 || len(s.Parts) != 1 ||
+		s.Parts[0].Cause != "rounds above their kind" || s.WasteUSD == nil || math.Abs(*s.WasteUSD-1.7) > 1e-9 {
+		t.Fatalf("median reading = %+v", s)
+	}
+	l.runs[len(l.runs)-1].Input = nil
+	s = l.share()
+	if s.Unit != domain.WasteTokens || !strings.Contains(s.PricingReason, "1 run (token split unavailable for worker/example)") {
+		t.Fatalf("missing split reading = %+v", s)
 	}
 }

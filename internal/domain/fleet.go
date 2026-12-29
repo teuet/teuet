@@ -468,6 +468,7 @@ type HostedUsageReading struct {
 type HostedTokenUsage struct {
 	TokenParts
 	Session     string `json:"session"`
+	Model       string `json:"model,omitempty"`
 	Tokens      *int64 `json:"tokens,omitempty"`
 	Final       bool   `json:"final,omitempty"`
 	Unavailable string `json:"unavailable,omitempty"`
@@ -768,18 +769,27 @@ type Alert struct {
 
 // AlertAnswer records the addressee's decision and the measurement it answered.
 type AlertAnswer struct {
-	Option     string              `json:"option"`
-	Reason     string              `json:"reason"`
-	By         Principal           `json:"by"`
-	At         time.Time           `json:"at"`
-	Baseline   *float64            `json:"baseline,omitempty"`
-	Cause      string              `json:"cause,omitempty"`
-	ImprovedAt *time.Time          `json:"improved_at,omitempty"`
-	ChangeItem ID                  `json:"change_item,omitempty"`
-	LandedAt   *time.Time          `json:"landed_at,omitempty"`
-	Before     *TokenWasteMeasures `json:"before,omitempty"`
-	After      *TokenWasteMeasures `json:"after,omitempty"`
-	Result     string              `json:"result,omitempty"`
+	Option       string              `json:"option"`
+	Reason       string              `json:"reason"`
+	By           Principal           `json:"by"`
+	At           time.Time           `json:"at"`
+	BaselineUnit WasteUnit           `json:"baseline_unit,omitempty"`
+	ResultReason string              `json:"result_reason,omitempty"`
+	Baseline     *float64            `json:"baseline,omitempty"`
+	Cause        string              `json:"cause,omitempty"`
+	ImprovedAt   *time.Time          `json:"improved_at,omitempty"`
+	ChangeItem   ID                  `json:"change_item,omitempty"`
+	LandedAt     *time.Time          `json:"landed_at,omitempty"`
+	Before       *TokenWasteMeasures `json:"before,omitempty"`
+	After        *TokenWasteMeasures `json:"after,omitempty"`
+	Result       string              `json:"result,omitempty"`
+}
+
+func (a AlertAnswer) ResultText() string {
+	if a.ResultReason != "" {
+		return a.Result + " (" + a.ResultReason + ")"
+	}
+	return a.Result
 }
 
 // Digest records a daily or P1 batched inbox digest emitted by L0 (SPEC §7.4, §8.2).

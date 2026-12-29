@@ -204,9 +204,24 @@ func (t ItemTokens) String() string {
 	return text
 }
 
+type WasteUnit string
+
+const (
+	WasteTokens WasteUnit = "tokens"
+	WasteUSD    WasteUnit = "usd"
+)
+
+// Unit treats earlier JSON readings without a unit as tokens.
+func (u WasteUnit) Unit() WasteUnit { return cmp.Or(u, WasteTokens) }
+
 // TokenWasteShare is the hourly detector's 24-hour measure for one person.
 type TokenWasteShare struct {
 	Owner          ID               `json:"owner"`
+	Unit           WasteUnit        `json:"unit"`
+	Basis          Basis            `json:"basis,omitempty"`
+	TotalUSD       *float64         `json:"total_usd,omitempty"`
+	WasteUSD       *float64         `json:"waste_usd,omitempty"`
+	PricingReason  string           `json:"pricing_reason,omitempty"`
 	Total          int64            `json:"total_tokens"`
 	Waste          int64            `json:"waste_tokens"`
 	Share          float64          `json:"share_percent"`
@@ -220,22 +235,25 @@ type TokenWasteShare struct {
 
 type TokenWastePart struct {
 	Cause  string          `json:"cause"`
+	USD    *float64        `json:"usd,omitempty"`
 	Tokens int64           `json:"tokens"`
 	Share  float64         `json:"share_percent"`
 	Runs   []TokenWasteRun `json:"largest_runs"`
 }
 
 type TokenWasteRun struct {
-	Item                ID     `json:"item,omitempty"`
-	Handle              string `json:"handle,omitempty"`
-	Round               int    `json:"round,omitempty"`
-	RunID               ID     `json:"run_id,omitempty"`
-	Session             ID     `json:"session,omitempty"`
-	Tokens              int64  `json:"tokens"`
-	Waste               int64  `json:"waste_tokens"`
-	ModelCalls          *int64 `json:"model_calls,omitempty"`
-	MedianTokensPerCall *int64 `json:"median_tokens_per_call,omitempty"`
-	BeforeFirstWrite    *int64 `json:"tokens_before_first_write,omitempty"`
+	Item                ID       `json:"item,omitempty"`
+	Handle              string   `json:"handle,omitempty"`
+	Round               int      `json:"round,omitempty"`
+	RunID               ID       `json:"run_id,omitempty"`
+	Session             ID       `json:"session,omitempty"`
+	Tokens              int64    `json:"tokens"`
+	Waste               int64    `json:"waste_tokens"`
+	USD                 *float64 `json:"usd,omitempty"`
+	WasteUSD            *float64 `json:"waste_usd,omitempty"`
+	ModelCalls          *int64   `json:"model_calls,omitempty"`
+	MedianTokensPerCall *int64   `json:"median_tokens_per_call,omitempty"`
+	BeforeFirstWrite    *int64   `json:"tokens_before_first_write,omitempty"`
 }
 
 func (r TokenWasteRun) String() string {
@@ -245,6 +263,9 @@ func (r TokenWasteRun) String() string {
 		if r.Item != "" {
 			label += " on " + string(r.Item)
 		}
+	}
+	if r.USD != nil && r.WasteUSD != nil {
+		label += fmt.Sprintf(", $%.2f estimated ($%.2f counted)", *r.USD, *r.WasteUSD)
 	}
 	label += fmt.Sprintf(", %d tokens (%d counted)", r.Tokens, r.Waste)
 	for _, field := range []struct {
@@ -263,16 +284,38 @@ func (r TokenWasteRun) String() string {
 }
 
 func (s TokenWasteShare) String() string {
-	text := "Token waste, 24 h: "
-	if s.Unavailable != "" {
-		return text + "no data (" + s.Unavailable + ")"
+	return "Token waste, 24 h: " + s.Summary()
+}
+
+func (s TokenWasteShare) Summary() string {
+	var text string
+	switch {
+	case s.Unavailable != "":
+		text = "no data (" + s.Unavailable + ")"
+	case s.Unit == WasteUSD:
+		text = fmt.Sprintf("%.1f%% of estimated cost ($%.2f of $%.2f), %d of %d tokens", s.Share, *s.WasteUSD, *s.TotalUSD, s.Waste, s.Total)
+	default:
+		text = fmt.Sprintf("%.1f%% of tokens (%d of %d)", s.Share, s.Waste, s.Total)
 	}
-	return text + fmt.Sprintf("%.1f%% of tokens (%d of %d)", s.Share, s.Waste, s.Total)
+	if s.PricingReason != "" {
+		text += ". " + s.PricingReason
+	}
+	return text
+}
+
+func (p TokenWastePart) Summary() string {
+	if p.USD != nil {
+		return fmt.Sprintf("$%.2f (%.1f%% of estimated cost), %d tokens", *p.USD, p.Share, p.Tokens)
+	}
+	return fmt.Sprintf("%d tokens (%.1f%% of all tokens)", p.Tokens, p.Share)
 }
 
 // TokenWasteMeasures records the three shares for one day's comparison.
 type TokenWasteMeasures struct {
 	Waste    CountedShare `json:"waste"`
+	Unit     WasteUnit    `json:"unit"`
+	WasteUSD *float64     `json:"waste_usd,omitempty"`
+	TotalUSD *float64     `json:"total_usd,omitempty"`
 	Repeated CountedShare `json:"repeated_rounds"`
 	Problems CountedShare `json:"post_merge_problems"`
 }
@@ -284,16 +327,28 @@ type CountedShare struct {
 }
 
 func (s CountedShare) String() string {
-	value := "unknown"
-	if s.Percent != nil {
-		value = fmt.Sprintf("%.1f%%", *s.Percent)
+	return fmt.Sprintf("%s (%d/%d)", s.percentText(), s.Count, s.Total)
+}
+
+func (s CountedShare) percentText() string {
+	if s.Percent == nil {
+		return "unknown"
 	}
-	return fmt.Sprintf("%s (%d/%d)", value, s.Count, s.Total)
+	return fmt.Sprintf("%.1f%%", *s.Percent)
+}
+
+func (b TokenWasteMeasures) WasteText() string {
+	value := b.Waste.String()
+	if b.Unit == WasteUSD && b.WasteUSD != nil && b.TotalUSD != nil {
+		return fmt.Sprintf("%s of estimated cost ($%.2f/$%.2f), %d/%d tokens",
+			b.Waste.percentText(), *b.WasteUSD, *b.TotalUSD, b.Waste.Count, b.Waste.Total)
+	}
+	return value + " tokens"
 }
 
 func (b TokenWasteMeasures) Compare(a TokenWasteMeasures) string {
 	return fmt.Sprintf("waste %s to %s, repeated rounds %s to %s, and post-merge problems %s to %s",
-		b.Waste, a.Waste, b.Repeated, a.Repeated, b.Problems, a.Problems)
+		b.WasteText(), a.WasteText(), b.Repeated, a.Repeated, b.Problems, a.Problems)
 }
 
 type TokenWasteChange struct {

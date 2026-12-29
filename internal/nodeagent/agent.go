@@ -324,7 +324,7 @@ func New(
 	if cfg.HostL3 != nil {
 		l3 := l3CLI{program: ownProgram(cfg), target: cfg.CLITarget, member: cfg.HostL3.Member}
 		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, l3.brief, l3.journal, nil)
-		a.hostL3.probe = claudeContextProbe(*cfg.HostL3, a.hostL3.observeUsage)
+		a.hostL3.probe = a.hostL3.contextProbe()
 		a.hostL3.waitNews = l3.wait
 		a.hostL3.statusLines = l3.statusLines
 		a.hostL3.sessionStatus = func(ctx context.Context) string { return claudeSessionStatus(ctx, cfg.HostL3.Member) }
@@ -4514,11 +4514,19 @@ func (a *agent) capacityForRepoLocked(repo domain.ID) (RunCapacity, *domain.Node
 	checkInput := input
 	checkInput.Configured, checkInput.Active, checkInput.CPUCeiling = a.verifierConfigured, a.activeVerifiers, 1
 	checkInput.ExpectedMemory, checkInput.Verifier = expected[domain.RunVerifier], true
-	check := CheckRunCapacity(checkInput)
-	input.PoolUnavailable = a.poolUnavailableLocked()
-	input.Configured, input.Active, input.CPUCeiling = a.concurrency, workers, max(2, machine.UsableCores()/8)
-	input.ExpectedMemory, input.Shared = expected[domain.RunWorker], a.activeModels-workers
-	c := CheckRunCapacity(input)
+	writerInput := input
+	writerInput.PoolUnavailable = a.poolUnavailableLocked()
+	writerInput.Configured, writerInput.Active, writerInput.CPUCeiling = a.concurrency, workers, max(2, machine.UsableCores()/8)
+	writerInput.ExpectedMemory, writerInput.Shared = expected[domain.RunWorker], a.activeModels-workers
+	if expected != nil {
+		_, measuredWriter := a.expectedMemory(repo, domain.RunWorker)
+		_, measuredCheck := a.expectedMemory(repo, domain.RunVerifier)
+		if measuredWriter && measuredCheck {
+			writerInput.HeadroomMemory, checkInput.HeadroomMemory = checkInput.ExpectedMemory, writerInput.ExpectedMemory
+		}
+	}
+	check, c := CheckRunCapacity(checkInput), CheckRunCapacity(writerInput)
+	input.PoolUnavailable = writerInput.PoolUnavailable
 	input.Configured, input.Active, input.CPUCeiling = 0, a.activeModels-workers, 0
 	input.ExpectedMemory, input.Shared = expected[domain.RunReviewer], 0
 	if a.concurrency == 0 {

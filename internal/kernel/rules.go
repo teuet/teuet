@@ -141,7 +141,7 @@ func (c command) workerStopped(d domain.Dossier, run domain.Run, commit domain.H
 	}
 	return c.applyRule(d, ev, func() (domain.Dossier, string, error) {
 		if commit == "" {
-			d, err := c.continueStopped(d, run, true)
+			d, err := c.continueStopped(d, run)
 			return d, ruleResumed, err
 		}
 		d, err := c.deliver(d, commit, "run_receipt", nil, run.ID)
@@ -152,9 +152,8 @@ func (c command) workerStopped(d domain.Dossier, run domain.Run, commit domain.H
 	})
 }
 
-// continueStopped queues the worker run after stopped. here is false when the node with its
-// session and commit is gone: then the run starts again with the last message in its brief.
-func (c command) continueStopped(d domain.Dossier, stopped domain.Run, here bool) (domain.Dossier, error) {
+// continueStopped queues a worker with the stopped run's last message.
+func (c command) continueStopped(d domain.Dossier, stopped domain.Run) (domain.Dossier, error) {
 	ev, err := c.stopEvent(stopped)
 	if err != nil {
 		return d, err
@@ -167,18 +166,7 @@ func (c command) continueStopped(d domain.Dossier, stopped domain.Run, here bool
 	if err != nil {
 		return d, err
 	}
-	cause := domain.RunCauseInterrupted
-	if here && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
-		// The brief of the run says what failed.
-		failed, err := coord.FailedChecks(c.ctx, c.tx, d)
-		if err != nil {
-			return d, err
-		}
-		if failed != "" {
-			cause = domain.RunCauseFailedCheck
-		}
-	}
-	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromScheduled, Pools: pools}
+	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromScheduled, Pools: pools}
 	if !design.AwaitingDesign() {
 		// A design-only run starts again with the full design brief (SPEC §8.7).
 		req.BriefOverride = ev.detail + "\nContinue where that run stopped."
@@ -209,7 +197,7 @@ func (c command) leaveTrial(d domain.Dossier, stopped domain.Run, failed bool) (
 			return d, err
 		}
 	}
-	if d, err = c.continueStopped(d, stopped, failed); err != nil {
+	if d, err = c.continueStopped(d, stopped); err != nil {
 		return d, err
 	}
 	if failed {
@@ -285,10 +273,8 @@ func (c command) enqueueWorker(d domain.Dossier, pools []domain.PoolSnapshot) er
 		if err != nil {
 			return err
 		}
-		runs = slices.DeleteFunc(runs, func(run domain.Run) bool { return run.Role != domain.RunWorker || run.Kind == domain.KindShadow })
-		slices.SortStableFunc(runs, func(a, b domain.Run) int { return a.QueuedAt.Compare(b.QueuedAt) })
-		if last := lastRun(runs); last != nil && handled[last.ID] == ruleResumed {
-			_, err := c.continueStopped(d, *last, true)
+		if last := dispatch.LastLeasedWorker(runs); last != nil && last.IntentRev == d.Intent.Rev && handled[last.ID] == ruleResumed {
+			_, err := c.continueStopped(d, *last)
 			return err
 		}
 	}

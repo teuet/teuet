@@ -34,7 +34,7 @@ func newTestHostL3Supervisor(t *testing.T, probe hostL3ContextProbe) *hostL3Supe
 }
 
 // TestHostedL3ContextCompactionGates covers SPEC §7.8 through the host's own tick loop:
-// (a) it pays, no ready save -> no compaction (and one sentence added to the next outgoing news);
+// (a) it pays, no ready save -> no compaction (and one sentence added to each outgoing news);
 // (b) ready save, does not pay -> no compaction;
 // (c) both ready and pays -> exactly one compaction (and same for rotate policy);
 // (d) ready save, then more work -> old ready save no longer counts;
@@ -70,13 +70,43 @@ func TestHostedL3ContextCompactionGates(t *testing.T) {
 		if len(h.wakes) != 1 || !strings.Contains(h.wakes[0], "Check the release") || !strings.Contains(h.wakes[0], contextPayHintMessage) {
 			t.Fatalf("news wake = %q, want news with one-sentence pay hint", h.wakes)
 		}
-		// A second outgoing news message does not repeat the hint in the same cycle.
+		// A second outgoing news message carries the hint again in the same cycle.
 		h.wakes = nil
 		h.say("say-2", "Second note")
 		h.tick()
 		h.tick()
-		if len(h.wakes) != 1 || strings.Contains(h.wakes[0], contextPayHintMessage) {
-			t.Fatalf("second news wake = %q, want no repeated hint", h.wakes)
+		if len(h.wakes) != 1 || !strings.Contains(h.wakes[0], contextPayHintMessage) {
+			t.Fatalf("second news wake = %q, want repeated hint", h.wakes)
+		}
+	})
+
+	t.Run("hint_repeats_after_work_invalidates_ready_save", func(t *testing.T) {
+		h := newNewsHost(t)
+		journal := domain.L3Journal{}
+		h.hostL3Supervisor.journal = func(context.Context) (domain.L3Journal, error) { return journal, nil }
+		h.cacheRatio = &ratio
+		h.payback = paying
+
+		h.say("say-1", "Check the release")
+		h.ticks(time.Minute)
+		h.woken([]string{"Check the release", contextPayHintMessage})
+
+		h.status = "busy"
+		journal = domain.L3Journal{Version: 1, Ready: true}
+		h.ticks(30 * time.Second)
+		h.payback.calls++
+		h.status = claudeIdle
+		h.ticks(30 * time.Second)
+		h.woken()
+
+		h.say("say-2", "Check the rollout")
+		h.ticks(time.Minute)
+		h.woken([]string{"Check the rollout", contextPayHintMessage})
+
+		journal = domain.L3Journal{Version: 2, Ready: true}
+		h.ticks(time.Minute)
+		if !slices.Equal(h.wakes, []string{"/compact"}) {
+			t.Fatalf("wakes after fresh ready save = %q, want [/compact]", h.wakes)
 		}
 	})
 
@@ -293,6 +323,9 @@ func TestHostedL3ContextCompactionGates(t *testing.T) {
 		i1, i2 := strings.Index(h.wakes[0], "First message"), strings.Index(h.wakes[0], "Second message")
 		if i1 < 0 || i2 < 0 || i1 >= i2 {
 			t.Fatalf("queued news = %q, want First message before Second message", h.wakes[0])
+		}
+		if strings.Contains(h.wakes[0], contextPayHintMessage) {
+			t.Fatalf("first news after compaction = %q, want no pay hint", h.wakes[0])
 		}
 
 		// Subsequent idle tick does not deliver them again.
@@ -1582,6 +1615,7 @@ func TestHostedTmuxProcessOwnership(t *testing.T) {
 	await(ready)
 	t.Setenv("BASH_ENV", "")
 	tmux("set-environment", "-gu", "BASH_ENV")
+	tmux("new-session", "-d", "-s", "unrelated", "sh", "-c", "read -r unused")
 	newHost := func() *hostL3Supervisor {
 		return newHostL3Supervisor(cfg, spec, &fakeKernelClient{}, fixedClock{at: baseTime}, nil, nil, nil)
 	}
@@ -1674,6 +1708,7 @@ func TestHostedTmuxProcessOwnership(t *testing.T) {
 		}
 		tmux("kill-session", "-t", "="+name)
 	}
+	tmux("has-session", "-t", "=unrelated")
 }
 
 func TestHostedTmuxTargetIsExact(t *testing.T) {

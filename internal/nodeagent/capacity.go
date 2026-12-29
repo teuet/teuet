@@ -80,6 +80,7 @@ type RunCapacityInput struct {
 	// Starting charges unsettled model runs and occupied check places without process measurements.
 	Starting          int
 	ExpectedMemory    uint64  // estimate for the next run; zero uses MemoryPerRun
+	HeadroomMemory    uint64  // estimate to keep free; zero uses the current run's estimate or the unmeasured fallback
 	UnallocatedMemory uint64  // outstanding reservations beyond measured use
 	AllowFirstRun     bool    // the node is idle and may use the first-run memory exception
 	Machine           Machine // host cores, CPU set, and memory
@@ -138,7 +139,9 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 			expected = MemoryPerRun
 		}
 		reserve := float64(expected)
-		if in.ExpectedMemory == 0 && m.memoryFull60 == nil {
+		if in.HeadroomMemory > 0 {
+			reserve = float64(in.HeadroomMemory)
+		} else if in.ExpectedMemory == 0 && m.memoryFull60 == nil {
 			reserve = float64(m.MemoryTotal) * minFreeMemoryFraction
 		}
 		spare := float64(m.MemoryAvailable) - reserve - float64(in.UnallocatedMemory) - float64(in.Starting)*float64(MemoryPerRun)

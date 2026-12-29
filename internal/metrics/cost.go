@@ -22,14 +22,32 @@ func ModelPrices(pools []domain.PoolSnapshot) Prices {
 				continue
 			}
 			key := [2]string{pool.Runtime, model.Name}
-			if previous, ok := prices[key]; !ok {
-				prices[key] = model.Price
-			} else if previous != nil && *previous != *model.Price {
-				prices[key] = nil
-			}
+			prices.declare(key, model.Price)
 		}
 	}
 	return prices
+}
+
+func (prices Prices) declare(key [2]string, price *domain.ModelPrice) {
+	if previous, ok := prices[key]; !ok {
+		prices[key] = price
+	} else if price == nil || previous != nil && *previous != *price {
+		prices[key] = nil
+	}
+}
+
+// byModel resolves names across runtimes for hosted sessions, whose launcher name
+// need not match the runtime that declares their model.
+func (prices Prices) byModel() Prices {
+	models := make(Prices)
+	for key, price := range prices {
+		models.declare([2]string{"", key[1]}, price)
+	}
+	return models
+}
+
+func tokenAmount(tokens int64, rate float64) float64 {
+	return float64(tokens) / 1e6 * rate
 }
 
 // RunAmount resolves a completed run's USD amount. An empty reading indicates
@@ -48,6 +66,11 @@ func (prices Prices) RunAmount(run domain.Run) domain.Reading[float64] {
 		*run.Cost >= 0 && !math.IsInf(*run.Cost, 0) && !(*run.Cost == 0 && neverStarted) {
 		return domain.Measured(*run.Cost, at)
 	}
+	return prices.estimatedRunAmount(run)
+}
+
+func (prices Prices) estimatedRunAmount(run domain.Run) domain.Reading[float64] {
+	at := *run.EndedAt
 	if run.Input == nil && run.CacheRead == nil && run.Output == nil && run.Tokens == nil {
 		return domain.Reading[float64]{}
 	}
@@ -80,7 +103,7 @@ func (prices Prices) RunAmount(run domain.Run) domain.Reading[float64] {
 			return domain.Unavailable[float64](reason, at)
 		}
 		tokens += *count
-		amount += float64(*count) / 1e6 * rates[i]
+		amount += tokenAmount(*count, rates[i])
 	}
 	if (missing && run.Tokens == nil) || (run.Tokens != nil && *run.Tokens != tokens) || math.IsInf(amount, 0) {
 		return domain.Unavailable[float64](reason, at)
