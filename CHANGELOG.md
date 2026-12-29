@@ -7,6 +7,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - Writers and checks use the same memory threshold on nodes with estimates for both, so a check can no longer start at a lower memory threshold than a waiting writer.
+- Items waiting for capacity on an online machine with live runs keep their place without an overdue question.
 - Hosted supervisors get the compaction reminder with every news message while compacting pays and the context policy is enabled.
 - Worker rounds that never took a lease no longer affect the cause recorded for later rounds.
 - Token-waste readings rank causes by estimated US dollars when declared prices cover all measured usage, and explain when the whole reading uses tokens.

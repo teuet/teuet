@@ -43,13 +43,18 @@ func TestBatchSuiteTakesNextCheckPlace(t *testing.T) {
 	ctx := t.Context()
 	s := svc.(*service)
 	clock := s.clock.(*manualClock)
+	var leases []domain.LeaseHeartbeat
 	repo := unwrap(svc.RegisterRepository(ctx, owner, t.TempDir()))(t)
 	unwrap(svc.SyncNodeDeclaration(ctx, actor, SyncNodeDeclarationRequest{
 		NodeID: node.ID, Runtimes: node.Runtimes, Repos: []domain.ID{repo.ID},
 	}))(t)
+	unwrap(svc.ReportProbe(ctx, actor, ReportProbeRequest{
+		NodeID: node.ID, PoolID: "pool", Runtime: "test", OK: true,
+		Models: []string{"strong", "test-model"}, AllowedRepos: []domain.ID{repo.ID},
+	}))(t)
 	beat := func(running, free int, memoryLimited bool) {
 		t.Helper()
-		unwrap(svc.Heartbeat(ctx, actor, HeartbeatRequest{NodeID: node.ID, Capacity: &domain.NodeCapacity{
+		unwrap(svc.Heartbeat(ctx, actor, HeartbeatRequest{NodeID: node.ID, Leases: leases, Capacity: &domain.NodeCapacity{
 			Verifying: running, Verifiers: free, CheckMemoryLimited: memoryLimited,
 		}}))(t)
 	}
@@ -110,16 +115,44 @@ func TestBatchSuiteTakesNextCheckPlace(t *testing.T) {
 	suite := pull(nil)
 	equal(t, "batch leased", suite.Leased, true)
 	equal(t, "first check is the batch suite", suite.Run.BatchSuite(), branch)
+	leases = []domain.LeaseHeartbeat{{RunID: suite.Run.ID, LeaseEpoch: suite.Run.LeaseEpoch}}
 	beat(1, 0, false)
 	waitShowsBatch()
 	equal(t, "check starts with the suite still running", pull(nil).Leased, false)
-	finish(suite.Run)
+	check(t, svc.Sweep(ctx))
+	var queued []domain.ID
 	for _, item := range items {
+		runs := runsFor(t, db, item.ID)
+		i := slices.IndexFunc(runs, func(run domain.Run) bool {
+			return run.Role == domain.RunVerifier && run.LeaseEpoch == 0 && run.EndedAt == nil
+		})
+		if i < 0 {
+			t.Fatalf("item %s has no queued check", item.ID)
+		}
+		queued = append(queued, runs[i].ID)
+	}
+	for until := clock.at.Add(domain.IdleWaitLimit); !clock.at.After(until); {
+		clock.at = clock.at.Add(time.Minute)
+		beat(1, 0, false)
+	}
+	check(t, svc.Sweep(ctx))
+	for _, item := range items {
+		view := unwrap(svc.DossierView(ctx, item.ID))(t)
+		if len(view.Asks) != 0 {
+			t.Fatalf("check waiting behind the live batch suite received an Ask: %s", view.Asks[0].Question)
+		}
+		equal(t, "no deadline", view.Wait.Until == nil, true)
+		equal(t, "deadline explanation", view.Wait.UntilUnavailable, "waiting_for_live_runs")
+	}
+	finish(suite.Run)
+	leases = nil
+	for i, item := range items {
 		beat(0, 1, false)
 		checkRun := pull(nil)
 		equal(t, "item check leased", checkRun.Leased, true)
 		equal(t, "item check role", checkRun.Run.Role, domain.RunVerifier)
 		equal(t, "item check order", ptrID(checkRun.Run.DossierID), item.ID)
+		equal(t, "original queued check leased", checkRun.Run.ID, queued[i])
 		finish(checkRun.Run)
 	}
 }

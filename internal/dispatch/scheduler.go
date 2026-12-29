@@ -646,6 +646,7 @@ type leaseQueue struct {
 	liveSampleBusy bool
 	usage          usage
 	liveUsage      usage
+	runningNodes   map[domain.ID]bool
 	first          usage
 	holders        []domain.Run
 	firstRuns      map[domain.ID]bool
@@ -920,6 +921,9 @@ func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, q
 	q.liveSampleBusy = q.sampleBusy
 	q.first = usage{busy: map[domain.ID]int{}}
 	q.firstRuns = map[domain.ID]bool{}
+	if q.reportWaits {
+		q.runningNodes = map[domain.ID]bool{}
+	}
 	workers := slices.ContainsFunc(queued, func(run domain.Run) bool {
 		return itemWorker(run) && (q.reportWaits || keys[run.ID].rank == 2)
 	})
@@ -929,6 +933,10 @@ func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, q
 				continue
 			}
 			q.holders = append(q.holders, run)
+			if stopped, known := offline[run.NodeID]; q.reportWaits && known && !stopped &&
+				run.LeaseExpiresAt != nil && now.Before(*run.LeaseExpiresAt) {
+				q.runningNodes[run.NodeID] = true
+			}
 			if workers && itemWorker(run) {
 				history, err := q.dossierRuns(ctx, *run.DossierID)
 				if err != nil {
@@ -1249,7 +1257,8 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 				reason += " · " + wait.Detail.Token
 			}
 			wait = domain.DossierWait{WaitingOn: domain.WaitNode, LeaseCause: cmp.Or(wait.LeaseCause, cause, domain.WaitCapacity),
-				Detail: &domain.WaitDetail{Token: reason, Resource: cause, Shared: wait.SharedWait(dossier)}}
+				BehindLiveRun: wait.BehindLiveRun,
+				Detail:        &domain.WaitDetail{Token: reason, Resource: cause, Shared: wait.SharedWait(dossier)}}
 		}
 	}
 	if pinned != nil && len(filtered.survivors) == 0 && wait.Detail == nil {

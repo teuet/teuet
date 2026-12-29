@@ -189,6 +189,9 @@ func (w *DossierWait) setDeadline(d Dossier, f WaitFacts) {
 		f.Open[w.Detail.Ref] != DossierCancelled && f.Open[w.Detail.Ref] != DossierParked:
 		w.UntilUnavailable = "dependency_has_no_deadline"
 		return
+	case f.Scheduled.BehindLiveRun && w.Detail == f.Scheduled.Detail:
+		w.UntilUnavailable = "waiting_for_live_runs"
+		return
 	case w.WaitingOn == WaitTime && d.ParkReason != nil && d.ParkReason.ReactivateWhen != nil:
 		w.Until = d.ParkReason.ReactivateWhen
 		return
