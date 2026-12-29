@@ -10,14 +10,14 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 )
 
-func TestItemsBehindOneBusyPlaceGetOneQuestion(t *testing.T) {
+func TestItemsBehindLiveRunsAndKeyResultLimits(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		limited, continued bool
-		cause              string
 	}{
-		"full node":                      {cause: "node:node-bob"},
-		"full node with continued items": {continued: true, cause: "node:node-bob"},
-		"key result limit":               {limited: true, cause: "limit:"},
+		"full node":                      {},
+		"full node with continued items": {continued: true},
+		"key result limit":               {limited: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -32,9 +32,9 @@ func TestItemsBehindOneBusyPlaceGetOneQuestion(t *testing.T) {
 				})
 				check(t, err)
 			}
-			room, cause := 0, tc.cause
+			room := 0
 			if tc.limited {
-				room, cause = 5, cause+string(f.kr())+":1"
+				room = 5
 				check(t, f.l0.SetRunLimit(f.ctx(), owner, f.kr(), new(1), domain.Setting{Reason: "quota"}))
 			}
 			for _, goal := range []string{"Write part one", "Write part two", "Write part three", "Write part four"} {
@@ -70,8 +70,12 @@ func TestItemsBehindOneBusyPlaceGetOneQuestion(t *testing.T) {
 			held := slices.ContainsFunc(f.now().Status, func(l domain.StatusLine) bool { return dispatch.WorkerCapacityHold(l.Detail) })
 			equal(t, "a continued item waits for a holder", held, tc.continued)
 			asks := questions(20)
-			equal(t, "questions after the limit", len(asks), 1)
-			equal(t, "root cause", asks[0].RootCauseKey, domain.AboutEscalation.Key(cause))
+			if tc.limited {
+				equal(t, "questions after the limit", len(asks), 1)
+				equal(t, "root cause", asks[0].RootCauseKey, domain.AboutEscalation.Key("limit:"+string(f.kr())+":1"))
+			} else {
+				equal(t, "no question while the lease is live", len(asks), 0)
+			}
 		})
 	}
 }

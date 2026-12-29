@@ -278,6 +278,18 @@ func (c command) enqueueWorker(d domain.Dossier, pools []domain.PoolSnapshot) er
 			return err
 		}
 	}
+	if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+		rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{
+			domain.EventReworkDecided, domain.EventDossierStateChanged, domain.EventIntentRevised, domain.EventDossierReopened,
+		}})
+		if err != nil {
+			return err
+		}
+		if firstAcceptancePatchPending(rows) {
+			_, err := c.resumeWorkerWithApproach(d, domain.RunFromRework, firstAcceptancePatchBrief(d))
+			return err
+		}
+	}
 	_, err = c.tryEnqueue(d, domain.RunWorker, nil, domain.RunFromScheduled, pools)
 	return err
 }

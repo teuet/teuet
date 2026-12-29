@@ -238,10 +238,14 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 		})
 	}
 
-	t.Run("explicit rejection keeps blocking", func(t *testing.T) {
+	t.Run("second rejection keeps blocking while L2 decides", func(t *testing.T) {
 		ctx := t.Context()
 		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		ff.svc.(*service).cfg.Coord = coord.New(ff.ids)
+		// This delivery follows an earlier acceptance failure in the same goal revision.
+		earlier := processorEvent(ff.ids, domain.EventDossierStateChanged, domain.EntityDossier, d.ID, &d.ID, ff.clock.at)
+		earlier.Detail.ReasonCode = "acceptance_failed"
+		check(t, ff.db.tx.AppendEvent(ctx, earlier))
 		probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 		completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
 		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
@@ -312,25 +316,10 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 		req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:10 misses validation")}
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 
-		unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
-			PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,
-		}))(t)
-		ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow)
-		check(t, ff.svc.Sweep(ctx))
-		coordinator := pullReviewFixtureRole(t, ff, domain.RunCoordinator)
-		cur := ff.dossier(d.ID)
-		res := unwrap(ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
-			RunID: coordinator.Run.ID, LeaseEpoch: coordinator.Run.LeaseEpoch,
-			Decision: domain.CoordinatorDecision{
-				DossierID: d.ID, BaseRev: cur.Rev, Decision: domain.CoordPatch, Brief: "fix validation",
-			},
-		}))(t)
-		equal(t, "coordinator decision applied", res.Applied, true)
-		check(t, ff.svc.Sweep(ctx))
 		activeWorker := pullReviewFixtureRole(t, ff, domain.RunWorker)
 		equal(t, "worker run active", activeWorker.Run.EndedAt == nil, true)
 
-		cur = ff.dossier(d.ID)
+		cur := ff.dossier(d.ID)
 		_, err := approveBy(t, ff, cur, domain.VerdictHuman)
 		if !errors.Is(err, store.ErrConflict) {
 			t.Fatalf("expected conflict error for active worker run after explicit rejection, got %v", err)

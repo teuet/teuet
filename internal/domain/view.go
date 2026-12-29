@@ -71,6 +71,8 @@ type DossierWait struct {
 	// question that holds the item.
 	For ID   `json:"for,omitempty"`
 	Ask *Ask `json:"-"`
+	// BehindLiveRun marks a capacity hold on an online node with a live lease.
+	BehindLiveRun bool `json:"-"`
 }
 
 // CancelledDependency reports whether the wait detail names a cancelled dependency.

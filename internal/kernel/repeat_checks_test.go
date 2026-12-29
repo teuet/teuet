@@ -170,7 +170,7 @@ func TestUndeclaredScopedRegressionIsNotRepeated(t *testing.T) {
 	}
 	d = ff.dossier(d.ID)
 	err := ff.svc.(*service).update(t.Context(), l0, func(c command) error {
-		_, repeated, err := c.repeatFailedChecks(d, "")
+		_, repeated, err := c.repeatFailedChecks(d)
 		if repeated {
 			return errors.New("repeated")
 		}

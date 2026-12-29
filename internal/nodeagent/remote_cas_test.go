@@ -137,7 +137,9 @@ func TestRemoteWorkerUploadsDeliveryBeforeReceipt(t *testing.T) {
 	var commits int
 	runtime := &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
 		commits++
-		testGit(t, req.CWD, "commit", "--allow-empty", "-m", fmt.Sprintf("delivery %d", commits))
+		writeFile(t, req.CWD, "guide.txt", fmt.Sprintf("delivery %d\n", commits))
+		testGit(t, req.CWD, "add", "guide.txt")
+		testGit(t, req.CWD, "commit", "-m", "Write the guide")
 		return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
 	}}
 	host := &fakeHost{
@@ -154,7 +156,7 @@ func TestRemoteWorkerUploadsDeliveryBeforeReceipt(t *testing.T) {
 	}
 	receipt := client.receipts[0]
 	if receipt.Outcome != domain.RunSucceeded || receipt.LeaseEpoch != run.LeaseEpoch || receipt.DeliverySHA256 == nil ||
-		len(receipt.RepoDeliveries) != 2 || len(receipt.Artifacts) != 3 {
+		len(receipt.RepoDeliveries) != 2 || len(receipt.Artifacts) != 5 {
 		t.Fatalf("delivery receipt = %+v", receipt)
 	}
 	uploadMu.Lock()

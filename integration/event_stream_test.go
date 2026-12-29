@@ -35,6 +35,7 @@ func (s observedOutbox) Wait(ctx context.Context, cursor int64) error {
 }
 
 func TestM3EventStreamResumesAtCursor(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
 	defer cancel()
 	f := newFleet(t)
@@ -85,6 +86,7 @@ func TestM3EventStreamResumesAtCursor(t *testing.T) {
 }
 
 func TestM3DigestsAreSentOncePerDay(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	deliveries := 0
 	f.configure(kernel.Config{Notifier: func(context.Context, domain.InboxTier, string) (bool, string, error) {

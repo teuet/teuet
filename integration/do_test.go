@@ -32,7 +32,7 @@ func newDoFixture(t *testing.T) doFixture {
 	t.Helper()
 	bin, err := buildTeuet()
 	check(t, err)
-	home := testutil.SocketDir(t)
+	home := cliTempDir(t)
 	commands := filepath.Join(home, "bin")
 	check(t, os.Mkdir(commands, 0o700))
 	check(t, os.Symlink(fakeBinary(t), filepath.Join(commands, "teuet-runtime-codex")))
@@ -248,6 +248,7 @@ func TestDoSpaceAssignmentAndDetach(t *testing.T) {
 }
 
 func TestDoRemoteDetach(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	g.commit("base")
 	fleet := newM2Fleet(t, t.TempDir())
@@ -467,6 +468,7 @@ func (f doFixture) checkWorkerModel(t *testing.T, g gitRepo, item domain.ID, nod
 }
 
 func TestDoPlacedWorkers(t *testing.T) {
+	t.Parallel()
 	view := decodeJSON[doView](t, []byte(`{"runs":[
 		{"id":"cancelled","role":"worker","outcome":"cancelled"},
 		{"id":"first","role":"worker","leased_at":"2025-01-01T00:00:00Z"},
@@ -499,6 +501,7 @@ func TestDoInterruptAndTerminalClose(t *testing.T) {
 	t.Parallel()
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGHUP} {
 		t.Run(sig.String(), func(t *testing.T) {
+			t.Parallel()
 			g := newGitRepo(t)
 			g.commit("base")
 			f := newDoFixture(t)
@@ -876,6 +879,7 @@ func TestDoNamesModelOnFreshCheckout(t *testing.T) {
 
 // A worker that serves the repository without the named runtime does not hide the installed one.
 func TestDoNamesModelBesideWorkerWithoutItsRuntime(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		worker, serves domain.ID
 		sameHome       bool

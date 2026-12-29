@@ -33,6 +33,7 @@ func reviewFixture(t *testing.T, tier domain.ComplexityTier, lines int) (*fleetF
 	commit := unwrap(plugin.PutCommit(t.TempDir(), reviewDeliveryOID))(t)
 	req := receipt(*worker.Run, commit)
 	req.ChangedPaths = []string{"pkg/example.go"}
+	req.SessionID, req.ContextTokens = "writer-session", ptr(int64(1000))
 	if lines > 0 {
 		req.FileStats = []domain.FileStat{{Path: "pkg/example.go", Added: lines}}
 	}
@@ -104,27 +105,26 @@ func TestReviewRejectionReasonReachesRework(t *testing.T) {
 	req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "synthetic review transcript")}
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 	d = ff.dossier(d.ID)
-	equal(t, "review block waits on L2", d.WaitingOn, domain.WaitL2)
-	equal(t, "redacted reject reason in approach", d.Approach, "Reviewer requested changes:\n"+reason)
-
-	ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow)
-	check(t, ff.svc.Sweep(ctx))
-	coordinator := pullReviewFixtureRole(t, ff, domain.RunCoordinator)
-	var pack coord.ContextPack
-	check(t, json.Unmarshal([]byte(coordinator.Brief), &pack))
-	equal(t, "one triggered dossier", len(pack.Triggered), 1)
-	equal(t, "approach in coordinator pack", pack.Triggered[0].Dossier.Approach, d.Approach)
-	equal(t, "review wake cause", pack.Triggers[0].Cause, domain.WakeReviewBlock)
-
-	res := unwrap(ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
-		RunID: coordinator.Run.ID, LeaseEpoch: coordinator.Run.LeaseEpoch,
-		Decision: domain.CoordinatorDecision{DossierID: d.ID, BaseRev: d.Rev, Decision: domain.CoordPatch, Brief: reason},
-	}))(t)
-	equal(t, "coordinator decision applied", res.Applied, true)
-	check(t, ff.svc.Sweep(ctx))
+	equal(t, "the first rejection charges one rework", domain.ReworkAttempts(d), 1)
+	equal(t, "the first rejection skips the coordinator", len(unwrap(ff.db.tx.WakeTriggers(ctx, "", true))(t)), 0)
 	worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
-	if !strings.Contains(worker.Brief, reason) {
-		t.Fatalf("worker brief missing findings: %q", worker.Brief)
+	equal(t, "rework resumes the writer", worker.Run.SessionID, "writer-session")
+	for _, want := range []string{reason, "leave the delivery unchanged"} {
+		if !strings.Contains(worker.Run.ResumeBriefDelta, want) {
+			t.Fatalf("writer delta missing %q: %s", want, worker.Run.ResumeBriefDelta)
+		}
+	}
+
+	const answer = "The input is filtered as the goal requires."
+	recordUnchangedRework(t, ff, worker, commit.SHA256, answer)
+	d = ff.dossier(d.ID)
+	equal(t, "rejected delivery stays in work", d.State, domain.DossierRunning)
+	equal(t, "the answer adds no rework charge", domain.ReworkAttempts(d), 1)
+	status := unwrap(dispatch.DeliveryReview(ctx, &ff.db.tx, d))(t)
+	equal(t, "the rejection still stands", status.ExplicitRejection, true)
+	pack := reworkWakePack(t, ff, answer)
+	if !strings.Contains(pack.Triggered[0].Dossier.Approach, reason) {
+		t.Fatalf("coordinator did not get the review: %+v", pack.Triggered[0])
 	}
 }
 
@@ -262,8 +262,10 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 			Decision: domain.DecisionModify, Reason: "the synthetic input reaches the affected branch",
 			Provenance: domain.VerdictAgent, IdempotencyKey: "late-request",
 		}))(t)
-		pull := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		equal(t, "pending merge held", pull.Leased, false)
+		writer := pullReviewFixtureRole(t, ff, domain.RunWorker)
+		if !strings.Contains(writer.Run.ResumeBriefDelta, "the synthetic input reaches the affected branch") {
+			t.Fatalf("writer delta missing the change request: %q", writer.Run.ResumeBriefDelta)
+		}
 		equal(t, "review finding enters rework", ff.dossier(d.ID).State, domain.DossierRunning)
 	})
 

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/docs"
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
@@ -646,6 +647,7 @@ type leaseQueue struct {
 	liveSampleBusy bool
 	usage          usage
 	liveUsage      usage
+	runningNodes   map[domain.ID]bool
 	first          usage
 	holders        []domain.Run
 	firstRuns      map[domain.ID]bool
@@ -920,6 +922,9 @@ func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, q
 	q.liveSampleBusy = q.sampleBusy
 	q.first = usage{busy: map[domain.ID]int{}}
 	q.firstRuns = map[domain.ID]bool{}
+	if q.reportWaits {
+		q.runningNodes = map[domain.ID]bool{}
+	}
 	workers := slices.ContainsFunc(queued, func(run domain.Run) bool {
 		return itemWorker(run) && (q.reportWaits || keys[run.ID].rank == 2)
 	})
@@ -929,6 +934,10 @@ func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, q
 				continue
 			}
 			q.holders = append(q.holders, run)
+			if stopped, known := offline[run.NodeID]; q.reportWaits && known && !stopped &&
+				run.LeaseExpiresAt != nil && now.Before(*run.LeaseExpiresAt) {
+				q.runningNodes[run.NodeID] = true
+			}
 			if workers && itemWorker(run) {
 				history, err := q.dossierRuns(ctx, *run.DossierID)
 				if err != nil {
@@ -1249,7 +1258,8 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 				reason += " · " + wait.Detail.Token
 			}
 			wait = domain.DossierWait{WaitingOn: domain.WaitNode, LeaseCause: cmp.Or(wait.LeaseCause, cause, domain.WaitCapacity),
-				Detail: &domain.WaitDetail{Token: reason, Resource: cause, Shared: wait.SharedWait(dossier)}}
+				BehindLiveRun: wait.BehindLiveRun,
+				Detail:        &domain.WaitDetail{Token: reason, Resource: cause, Shared: wait.SharedWait(dossier)}}
 		}
 	}
 	if pinned != nil && len(filtered.survivors) == 0 && wait.Detail == nil {
@@ -1489,12 +1499,18 @@ func (s *scheduler) recordLease(ctx context.Context, tx store.Tx, q *leaseQueue,
 			return PullResult{}, err
 		}
 		out.CommitBundles = append(out.CommitBundles, singleBundles...)
-		out.CanRedeliver, err = DeliveryTakenBackForMessage(ctx, tx, *dossierPtr, leased)
-		if err != nil {
-			return PullResult{}, err
-		}
-		if out.CanRedeliver && len(out.RepoIDs) == 1 {
-			out.ReviewArtifact = dossierPtr.Delivery.ArtifactSHA256
+		if leased.Role == domain.RunWorker && leased.Kind == domain.KindItem && dossierPtr.Delivery != nil &&
+			out.ReviewArtifact != dossierPtr.Delivery.ArtifactSHA256 && len(out.RepoIDs) > 0 {
+			commits, err := reviewerDeliveryCommits(ctx, tx, *dossierPtr, out.RepoIDs)
+			if err != nil {
+				return PullResult{}, err
+			}
+			maps.DeleteFunc(commits, func(id domain.ID, hash domain.Hash) bool {
+				return hash == out.DeliverySHA256s[id]
+			})
+			if len(commits) > 0 {
+				out.EarlierCommits = commits
+			}
 		}
 	}
 	if dossierPtr != nil && leased.ResumeRunID != "" {
@@ -1887,7 +1903,7 @@ const platformRefusalHypothesis = "the model platform refused the content"
 func Failures(cause domain.WakeCause, d domain.Dossier, runs []domain.Run) (n int, final bool) {
 	n = 1
 	switch cause {
-	case domain.WakeAcceptanceFailure, domain.WakeReviewBlock, domain.WakeMergeConflict:
+	case domain.WakeAcceptanceFailure, domain.WakeReviewBlock:
 		n += domain.ReworkAttempts(d)
 	case domain.WakeCombinedFailure:
 		for _, run := range runs {
@@ -2619,7 +2635,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	}
 	// Emit rework text once when it also appears in the queued brief or resume delta.
 	if approach := strings.TrimSpace(d.Approach); run.Role != domain.RunReviewer && !rebaseOnly &&
-		approach != "" && strings.TrimSpace(queued) != approach && !deltaCarries(run.ResumeBriefDelta, d.Approach) {
+		approach != "" && !deltaCarries(queued, d.Approach) && !deltaCarries(run.ResumeBriefDelta, d.Approach) {
 		fmt.Fprintf(&b, "Approach: %s\n", d.Approach)
 	}
 	var later, notes []string
@@ -2733,7 +2749,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			b.WriteString(objections)
 		}
 	} else if !rebaseOnly {
-		history, err := renderWorkerHistory(ctx, tx, *d)
+		history, err := renderWorkerHistory(ctx, tx, *d, queued)
 		if err != nil {
 			return "", err
 		}
@@ -2751,6 +2767,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 		b.WriteString(claims)
 		if review && claims != "" {
+			b.WriteString(docs.AuditFindingRule + "\n")
 			b.WriteString(claimsReview)
 		}
 	}
@@ -3251,10 +3268,14 @@ func workerDeliveryArtifact(ctx context.Context, tx store.Reader, d domain.Dossi
 		return "", nil, nil
 	}
 	if d.Bundled() {
-		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
-			return d.Delivery.ArtifactSHA256, nil, nil
+		if d.Delivery == nil {
+			return "", nil, nil
 		}
-		return "", nil, nil
+		artifact, err := tx.Artifact(ctx, d.Delivery.ArtifactSHA256)
+		if err != nil || artifact.Type != domain.ArtifactBundle {
+			return "", nil, err
+		}
+		return d.Delivery.ArtifactSHA256, nil, nil
 	}
 	if stopped, bundles, err := latestStoppedCommit(ctx, tx, d); err != nil || stopped != "" {
 		return stopped, bundles, err

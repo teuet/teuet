@@ -196,7 +196,7 @@ func TestWorkerHistoryLimitsAndOldestCut(t *testing.T) {
 	}
 	tx.dossiers[d.ID] = d
 
-	block, err := renderWorkerHistory(ctx, tx, d)
+	block, err := renderWorkerHistory(ctx, tx, d, "")
 	if err != nil {
 		t.Fatalf("renderWorkerHistory: %v", err)
 	}
@@ -234,7 +234,7 @@ func TestWorkerHistoryLimitsAndOldestCut(t *testing.T) {
 	}
 	tx.dossiers[d.ID] = d
 
-	bounded, err := renderWorkerHistory(ctx, tx, d)
+	bounded, err := renderWorkerHistory(ctx, tx, d, "")
 	if err != nil {
 		t.Fatalf("renderWorkerHistory(bounded): %v", err)
 	}
@@ -473,7 +473,7 @@ func TestCoordinatorReworkDoesNotBleedRejectionsOrChecks(t *testing.T) {
 		{ID: "probe-2", DossierID: d.ID, IntentRev: d.Intent.Rev, DeliverySHA256: h2, CheckID: "chk-1", RunID: v2.ID, Result: domain.VerificationPass, RecordedAt: now.Add(3 * time.Minute)},
 	}
 
-	hist, err := renderWorkerHistory(ctx, tx, d)
+	hist, err := renderWorkerHistory(ctx, tx, d, "")
 	if err != nil {
 		t.Fatalf("renderWorkerHistory: %v", err)
 	}
@@ -516,7 +516,7 @@ func TestWorkerHistoryQuestionAnsweredByVerdictOnly(t *testing.T) {
 		AnswerVerdict: &vid, OpenedAt: now,
 	}
 
-	hist, err := renderWorkerHistory(ctx, tx, d)
+	hist, err := renderWorkerHistory(ctx, tx, d, "")
 	if err != nil {
 		t.Fatalf("renderWorkerHistory: %v", err)
 	}
@@ -559,7 +559,7 @@ func TestWorkerHistoryAndObjectionsCutByAgeNotID(t *testing.T) {
 	}
 	tx.dossiers[d.ID] = d
 
-	hist, err := renderWorkerHistory(ctx, tx, d)
+	hist, err := renderWorkerHistory(ctx, tx, d, "")
 	if err != nil {
 		t.Fatalf("renderWorkerHistory: %v", err)
 	}

@@ -325,6 +325,8 @@ type NodeUpgradeReport struct {
 	Available string `json:"available,omitempty"`
 	// RollbackReason carries a safe failure reason for the existing owner attention item.
 	RollbackReason string `json:"rollback_reason,omitempty"`
+	// A host running without tmux requires a manual upgrade and restart.
+	HostWithoutTmux bool `json:"host_without_tmux,omitempty"`
 }
 
 // L3Heartbeat records when a member's supervisor last made an authenticated API call, including
@@ -852,11 +854,11 @@ type WakeRule struct {
 var WakeRules = map[WakeCause]WakeRule{
 	WakeWorkerStopped:     {"check the commit left behind, otherwise resume the session", 1, "l2", "the second stop, or a commit whose node is gone"},
 	WakeRunSilent:         {"end and requeue a run whose process is gone", 0, "l2", "a process that lives"},
-	WakeMergeConflict:     {"send the item back to its worker with the conflict named, as a rework", 2, "l3", "the reworks are used up"},
+	WakeMergeConflict:     {"send the item back to its worker with the conflicting files", 4, "l3", "the fifth conflict in the goal revision"},
 	WakePostMergeFailure:  {"repeat the check", 1, "l2", "the repetition fails too"},
 	WakeUpstreamChanged:   {"record the change on each direct dependent", 0, "l2", "an upstream item changed"},
 	WakeClosedFindings:    {"collect the open findings of closed items by key result", 0, "l2", "ten are open or the oldest is a day old"},
-	WakeAcceptanceFailure: {"queue the rework L2 decides", 2, "l2", "a required check fails; the supervisor when the reworks are used up"},
+	WakeAcceptanceFailure: {"patch the first failed check or rejecting review", 2, "l2", "a later failure or the writer disputes the first; the supervisor when the reworks are used up"},
 	WakeReviewBlock:       {"queue the rework L2 decides", 2, "l2", "a review ends without approval; the supervisor when the reworks are used up"},
 	WakeInconclusive:      {"", 0, "l2", "the evidence does not decide"},
 	WakeCoordination:      {"", 0, "l2", "several items need one order"},

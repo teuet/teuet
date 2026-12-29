@@ -239,7 +239,10 @@ func (a *agent) deliverBundle(dir string, previous domain.Hash, answer string, r
 	}
 	manifest, files, list, err := a.putBundle(dir)
 	switch {
-	case errors.Is(err, domain.ErrEmptyBundle), err == nil && manifest.SHA256 == previous:
+	case err == nil && manifest.SHA256 == previous:
+		receipt.UnchangedDelivery = previous
+		failReceipt(receipt, plugin.ErrorFailure, "%s", withAnswer(domain.NoCommitMessage, answer))
+	case errors.Is(err, domain.ErrEmptyBundle):
 		failReceipt(receipt, plugin.ErrorFailure, "%s", withAnswer(noResultMessage, answer))
 	case err != nil:
 		failReceipt(receipt, plugin.ErrorFailure, "%v", err)

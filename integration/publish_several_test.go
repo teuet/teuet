@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,14 +65,15 @@ func (c *committer) Start(ctx context.Context, req plugin.StartRequest, emit fun
 // publisher, which sits behind a wrapper that logs every request.
 type severalDrill struct {
 	*fleet
-	repos   [2]domain.Repository
-	git     [2]gitRepo
-	item    domain.ID
-	node    domain.ID
-	cas     string
-	runtime *committer
-	fake    string
-	log     string
+	repos      [2]domain.Repository
+	git        [2]gitRepo
+	item       domain.ID
+	node       domain.ID
+	cas        string
+	runtime    *committer
+	fake       string
+	outsideDir string
+	log        string
 }
 
 func severalTarget(i int) string {
@@ -79,24 +81,22 @@ func severalTarget(i int) string {
 }
 
 // newSeveralDrill registers two repositories. One that is named in local merges locally.
-func newSeveralDrill(t *testing.T, local ...int) *severalDrill {
+func newSeveralDrill(t *testing.T, bin, fake string, local ...int) *severalDrill {
 	t.Helper()
-	fake, err := buildFakePublisher()
-	check(t, err)
-	bin := t.TempDir()
-	x := &severalDrill{fleet: newFleet(t), node: "node-1", fake: fake, log: filepath.Join(bin, "requests"), runtime: &committer{}}
+	dir := t.TempDir()
+	x := &severalDrill{fleet: newFleet(t), node: "node-1", fake: fake,
+		outsideDir: dir, log: filepath.Join(dir, "requests"), runtime: &committer{}}
 	x.cas = filepath.Join(filepath.Dir(x.path), "cas")
-	script := "#!/bin/sh\nhead -n 1 | tee -a '" + x.log + "' | '" + fake + "'\n"
-	check(t, os.WriteFile(filepath.Join(bin, "teuet-publisher-fake"), []byte(script), 0o755))
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("TEUET_FAKE_PUBLISHER_DIR", t.TempDir())
+	name := "several-" + x.ids.prefix
+	script := fmt.Sprintf("#!/bin/sh\nexport TEUET_FAKE_PUBLISHER_DIR='%s'\nhead -n 1 | tee -a '%s' | '%s'\n", dir, x.log, fake)
+	check(t, os.WriteFile(filepath.Join(bin, "teuet-publisher-"+name), []byte(script), 0o755))
 	x.setCap(1000)
 	var targets []domain.RepoTarget
 	for i := range x.repos {
 		x.git[i] = newGitRepo(t)
 		x.git[i].commit("base")
 		x.repos[i] = x.registerRepo(x.git[i])
-		entry := domain.PublicationTarget{Branch: "refs/heads/main", PublishTo: "fake=" + severalTarget(i)}
+		entry := domain.PublicationTarget{Branch: "refs/heads/main", PublishTo: name + "=" + severalTarget(i)}
 		for _, j := range local {
 			if i == j {
 				entry.PublishTo = ""
@@ -152,6 +152,11 @@ func (x *severalDrill) start() (stop func()) {
 // states runs the node until the two repositories are reported in these states; "" is any state.
 func (x *severalDrill) states(first, second string) []domain.RepositoryPublication {
 	x.t.Helper()
+	return x.reach(first, second, false)
+}
+
+func (x *severalDrill) reach(first, second string, confirmed bool) []domain.RepositoryPublication {
+	x.t.Helper()
 	stop := x.start()
 	var view domain.DossierView
 	defer func() {
@@ -166,7 +171,10 @@ func (x *severalDrill) states(first, second string) []domain.RepositoryPublicati
 	awaitM3(x.t, first+" and "+second, func() bool {
 		x.sweep()
 		view = x.viewDossier(x.item)
-		return len(view.Repositories) == 2 && (first == "" || view.Repositories[0].State == first) && (second == "" || view.Repositories[1].State == second)
+		return len(view.Repositories) == 2 &&
+			(first == "" || view.Repositories[0].State == first) &&
+			(second == "" || view.Repositories[1].State == second) &&
+			(!confirmed || view.Dossier.State == domain.DossierConfirmed)
 	})
 	return view.Repositories
 }
@@ -174,9 +182,7 @@ func (x *severalDrill) states(first, second string) []domain.RepositoryPublicati
 // settled runs the node until the item is confirmed.
 func (x *severalDrill) settled() {
 	x.t.Helper()
-	x.states("landed", "landed")
-	defer x.start()()
-	awaitM3(x.t, "confirmed", func() bool { x.sweep(); return x.dossier(x.item).State == domain.DossierConfirmed })
+	x.reach("landed", "landed", true)
 }
 
 // outside plays the people on the external side of the open change of repository i.
@@ -184,7 +190,9 @@ func (x *severalDrill) outside(i int, verb ...string) {
 	x.t.Helper()
 	for _, se := range x.viewDossier(x.item).SideEffects {
 		if se.State == domain.SideEffectSubmitted && strings.HasPrefix(se.Target, severalTarget(i)) {
-			out, err := exec.CommandContext(x.ctx(), x.fake, append(verb, se.Target[:len(severalTarget(i))], string(se.OpID))...).CombinedOutput()
+			cmd := exec.CommandContext(x.ctx(), x.fake, append(verb, severalTarget(i), string(se.OpID))...)
+			cmd.Env = append(os.Environ(), "TEUET_FAKE_PUBLISHER_DIR="+x.outsideDir)
+			out, err := cmd.CombinedOutput()
 			if err != nil {
 				x.t.Fatalf("%v: %v: %s", verb, err, strings.TrimSpace(string(out)))
 			}
@@ -225,8 +233,13 @@ func (x *severalDrill) worked(first, second int) {
 }
 
 func TestPublishSeveralRepositories(t *testing.T) {
+	fake, err := buildFakePublisher()
+	check(t, err)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Run("both land in order", func(t *testing.T) {
-		x := newSeveralDrill(t)
+		t.Parallel()
+		x := newSeveralDrill(t, bin, fake)
 		repos := x.states("submitted", "not_started")
 		if !strings.HasPrefix(repos[0].Ref, "change-") {
 			t.Fatalf("submitted without its reference: %+v", repos)
@@ -242,7 +255,8 @@ func TestPublishSeveralRepositories(t *testing.T) {
 		x.worked(1, 1)
 	})
 	t.Run("the second is closed", func(t *testing.T) {
-		x := newSeveralDrill(t)
+		t.Parallel()
+		x := newSeveralDrill(t, bin, fake)
 		x.states("submitted", "not_started")
 		x.outside(0, "merge", "squash")
 		x.states("landed", "submitted")
@@ -261,7 +275,8 @@ func TestPublishSeveralRepositories(t *testing.T) {
 		equal(t, "the rework starts from the closed change", x.git[1].run("show", "main:work.txt"), "line\nline")
 	})
 	t.Run("cancelled with the first landed", func(t *testing.T) {
-		x := newSeveralDrill(t)
+		t.Parallel()
+		x := newSeveralDrill(t, bin, fake)
 		x.states("submitted", "not_started")
 		x.outside(0, "merge", "unchanged")
 		x.states("landed", "submitted")
@@ -276,7 +291,8 @@ func TestPublishSeveralRepositories(t *testing.T) {
 		x.published(1, 1)
 	})
 	t.Run("the node restarts after the first landed", func(t *testing.T) {
-		x := newSeveralDrill(t)
+		t.Parallel()
+		x := newSeveralDrill(t, bin, fake)
 		x.states("submitted", "not_started")
 		x.outside(0, "merge", "unchanged")
 		x.states("landed", "") // stopped as soon as the first is known to have landed
@@ -287,8 +303,11 @@ func TestPublishSeveralRepositories(t *testing.T) {
 		x.worked(1, 1)
 	})
 	t.Run("a lost reply", func(t *testing.T) {
-		x := newSeveralDrill(t)
-		out, err := exec.CommandContext(t.Context(), x.fake, "arm", "lose-reply").CombinedOutput()
+		t.Parallel()
+		x := newSeveralDrill(t, bin, fake)
+		cmd := exec.CommandContext(t.Context(), x.fake, "arm", "lose-reply")
+		cmd.Env = append(os.Environ(), "TEUET_FAKE_PUBLISHER_DIR="+x.outsideDir)
+		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("arm: %v\n%s", err, out)
 		}
@@ -301,7 +320,8 @@ func TestPublishSeveralRepositories(t *testing.T) {
 		x.published(1, 1)
 	})
 	t.Run("a local branch waits for the external one before it", func(t *testing.T) {
-		x := newSeveralDrill(t, 1)
+		t.Parallel()
+		x := newSeveralDrill(t, bin, fake, 1)
 		base := x.git[1].run("rev-parse", "main")
 		x.states("submitted", "not_started")
 		equal(t, "local branch while the first is open", x.git[1].run("rev-parse", "main"), base)
@@ -311,7 +331,8 @@ func TestPublishSeveralRepositories(t *testing.T) {
 		equal(t, "local branch", x.git[1].run("show", "main:work.txt"), "line")
 	})
 	t.Run("an external one follows a local branch", func(t *testing.T) {
-		x := newSeveralDrill(t, 0)
+		t.Parallel()
+		x := newSeveralDrill(t, bin, fake, 0)
 		x.states("landed", "submitted")
 		x.outside(1, "merge", "unchanged")
 		x.settled()

@@ -442,7 +442,7 @@ func TestSilentRunThatDeliversEndsItsWake(t *testing.T) {
 	f.mustLease(alice, domain.RunReviewer)
 }
 
-func TestMergeConflictReworksUpToReworkLimit(t *testing.T) {
+func TestMergeConflictsHaveTheirOwnLimit(t *testing.T) {
 	t.Parallel()
 	f := newRuleFleet(t)
 	conflict := func(round string) {
@@ -486,11 +486,41 @@ func TestMergeConflictReworksUpToReworkLimit(t *testing.T) {
 			t.Fatalf("a question is open after second conflict: %+v", ask)
 		}
 	}
-	conflict("three")
+	failCheck := func(round string) *domain.Run {
+		t.Helper()
+		worker := f.mustLease(alice, domain.RunWorker).Run
+		commit := fixtureArtifact(domain.ArtifactCommit, round)
+		f.succeed(alice, *worker, []domain.Artifact{commit}, &commit.SHA256, nil, 0)
+		f.probe(alice, domain.VerificationFail)
+		f.probe(alice, domain.VerificationFail)
+		return worker
+	}
+	worker := failCheck("first failed check")
+	d := f.dossier(f.d.ID)
+	equal(t, "first failed check goes straight back to the writer", d.WaitingOn, domain.WaitNone)
+	equal(t, "first failed check queues no coordinator", len(f.triggers()), 0)
+	equal(t, "first failed check charges one rework", domain.ReworkAttempts(d), 1)
+
+	next := failCheck("second failed check")
+	equal(t, "rework resumes the writer", next.ResumeRunID, worker.ID)
+	equal(t, "second failed check waits on the coordinator", f.dossier(f.d.ID).WaitingOn, domain.WaitL2)
+	run, trigger := f.wake(alice)
+	equal(t, "second failed check wakes coordinator", trigger.Cause, domain.WakeAcceptanceFailure)
+	f.decide(alice, run, domain.CoordPatch)
+	f.sweep()
+	equal(t, "failed checks used both tries", domain.ReworkAttempts(f.dossier(f.d.ID)), 2)
+	for _, round := range []string{"three", "four"} {
+		conflict(round)
+		equal(t, "conflict returns to worker with rework budget spent", f.dossier(f.d.ID).WaitingOn, domain.WaitNone)
+	}
+	conflict("five")
 	f.restart()
 	f.sweep()
-	f.wantRules("merge_conflict:replayed", "merge_conflict:replayed", "merge_conflict:escalated")
-	equal(t, "held at rework limit", f.dossier(f.d.ID).WaitingOn, domain.WaitL3)
+	rules := slices.DeleteFunc(f.rules(f.d.ID), func(rule string) bool { return !strings.HasPrefix(rule, "merge_conflict:") })
+	if want := []string{"merge_conflict:replayed", "merge_conflict:replayed", "merge_conflict:replayed", "merge_conflict:replayed", "merge_conflict:escalated"}; !slices.Equal(rules, want) {
+		t.Fatalf("conflict rules = %q, want %q", rules, want)
+	}
+	equal(t, "held at the conflict limit", f.dossier(f.d.ID).WaitingOn, domain.WaitL3)
 }
 
 func TestUpstreamChangeIsRecordedOnDirectDependents(t *testing.T) {

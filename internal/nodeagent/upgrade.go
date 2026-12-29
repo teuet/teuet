@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -163,9 +164,14 @@ type Upgrader struct {
 	Doctor  DoctorFunc
 	Start   func(binaryPath string) (stop func(), err error)
 	Args    []string
+	// A hosted service checks startup in a child, then execs in place so
+	// its service manager retains the same PID.
+	CheckHostProcess func(context.Context, string) error
+	ExecHost         func(string) error
 }
 
 var (
+	errUpgradeDeferred  = errors.New("upgrade deferred")
 	errUpgradeChecksum  = errors.New("release checksum verification failed")
 	errUpgradeDoctor    = errors.New("doctor failed on candidate")
 	errUpgradeInstall   = errors.New("install failed")
@@ -183,13 +189,37 @@ func defaultDoctor(ctx context.Context, binaryPath string, args []string) error 
 }
 
 func (u *Upgrader) Upgrade(ctx context.Context, currentVersion, targetVersion string) (bool, error) {
-	return u.upgrade(ctx, currentVersion, targetVersion, nil)
+	return u.upgrade(ctx, currentVersion, targetVersion, nil, nil)
 }
 
 // upgrade keeps the install backups until the new process is confirmed.
-func (u *Upgrader) upgrade(ctx context.Context, currentVersion, targetVersion string, confirm func() error) (bool, error) {
+func (u *Upgrader) upgrade(ctx context.Context, currentVersion, targetVersion string, beforeInstall, confirm func() error) (bool, error) {
 	if targetVersion == "" || targetVersion == currentVersion {
 		return false, nil
+	}
+
+	unlock, lockErr := lockUpgradeAttempt(u.Target.BinaryPath)
+	if lockErr == nil {
+		defer unlock()
+	} else if beforeInstall == nil || errors.Is(lockErr, errUpgradeDeferred) {
+		return false, lockErr
+	}
+
+	// A worker or a manual upgrade can already have installed the advertised
+	// release. A host only needs to hand over its session in this case.
+	if beforeInstall != nil {
+		versionCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		out, versionErr := exec.CommandContext(versionCtx, u.Target.BinaryPath, "version").Output()
+		cancel()
+		if versionErr == nil && strings.TrimSpace(string(out)) == targetVersion {
+			if err := beforeInstall(); err != nil {
+				return false, err
+			}
+			return false, confirm()
+		}
+	}
+	if lockErr != nil {
+		return false, lockErr
 	}
 
 	tmp, err := os.MkdirTemp("", "teuet-upgrade-*")
@@ -239,6 +269,11 @@ func (u *Upgrader) upgrade(ctx context.Context, currentVersion, targetVersion st
 		return false, err
 	}
 
+	if beforeInstall != nil {
+		if err := beforeInstall(); err != nil {
+			return false, err
+		}
+	}
 	if err := installUpgrade(u.Target, newBinary, extractDir, tmp, confirm); err != nil {
 		return false, err
 	}

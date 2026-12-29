@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/docs"
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -44,14 +45,17 @@ func TestCoordinatorPromptKeepsFindings(t *testing.T) {
 }
 
 func TestCoordinatorPromptTellsFaultFromWish(t *testing.T) {
+	if docs.AuditFindingRule == "" || !strings.Contains(coordinatorPrompt, docs.AuditFindingRule) {
+		t.Error("coordinator brief lacks the SPEC finding rule")
+	}
 	act, dismiss := strings.Index(coordinatorPrompt, "\n  act: "), strings.Index(coordinatorPrompt, "\n  dismiss: ")
 	unsure := strings.Index(coordinatorPrompt, "\n  unsure: ")
 	if act < 0 || dismiss < act || unsure < dismiss {
 		t.Fatalf("the answers to a finding are at %d, %d and %d", act, dismiss, unsure)
 	}
 	for name, part := range map[string][]string{
-		coordinatorPrompt[act:dismiss]:    {"what the product does wrong now", "Example: "},
-		coordinatorPrompt[dismiss:unsure]: {"one more check, a report, a citation or a record", "Example: "},
+		coordinatorPrompt[act:dismiss]:    {"the finding holds", "reopened"},
+		coordinatorPrompt[dismiss:unsure]: {"the finding does not hold", "the rule above"},
 	} {
 		for _, want := range part {
 			if !strings.Contains(name, want) {

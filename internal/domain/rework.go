@@ -1,9 +1,15 @@
 package domain
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // PostMergeReworkCode marks the goal revision that repairs a merged delivery whose check failed.
 const PostMergeReworkCode = "post_merge_rework"
+
+// MergeConflictHypothesis prefixes a conflict attempt, including older ones charged to the budget.
+const MergeConflictHypothesis = "The delivery conflicts with main again: "
 
 // ReworkAttempts is the rework budget an item has used under its current goal revision
 // (SPEC §4.5): the recorded attempts of the current intent revision that count against
@@ -11,9 +17,13 @@ const PostMergeReworkCode = "post_merge_rework"
 func ReworkAttempts(d Dossier) int {
 	n := 0
 	for _, a := range d.Attempts {
-		if a.IntentRev == d.Intent.Rev && a.CountsAgainstBudget {
-			n++
+		if a.IntentRev != d.Intent.Rev || !a.CountsAgainstBudget {
+			continue
 		}
+		if a.DecidedBy.Kind == PrincipalKernel && strings.HasPrefix(a.LearnedHypothesis, MergeConflictHypothesis) {
+			continue
+		}
+		n++
 	}
 	return n
 }

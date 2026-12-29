@@ -42,7 +42,7 @@ func TestIdleDeliveredDossierRaisesAlert(t *testing.T) {
 	var res audit.DetectorResult
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, liveWaits(t, tx), nil, now)
+		res, err = f.eng.RunDetectors(t.Context(), tx, liveWaits(t, tx), nil, nil, now)
 		return err
 	})
 
@@ -77,7 +77,7 @@ func TestIdleDeliveredDossierRaisesAlert(t *testing.T) {
 	})
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, liveWaits(t, tx), nil, now.Add(time.Minute))
+		res, err = f.eng.RunDetectors(t.Context(), tx, liveWaits(t, tx), nil, nil, now.Add(time.Minute))
 		return err
 	})
 	for _, a := range res.Opened {
@@ -104,7 +104,7 @@ func TestIdleWaitGoesByTheSharedAnswer(t *testing.T) {
 				return err
 			}
 			waits := map[domain.ID]domain.DossierWait{d.ID: d.Wait(domain.WaitFacts{Submitted: submitted})}
-			res, err := f.eng.RunDetectors(t.Context(), tx, waits, nil, now)
+			res, err := f.eng.RunDetectors(t.Context(), tx, waits, nil, nil, now)
 			got := 0
 			for _, a := range res.Opened {
 				if a.Kind == domain.AlertIdleWait {

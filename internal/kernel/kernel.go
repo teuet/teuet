@@ -163,8 +163,8 @@ type RunReceipt struct {
 	Artifacts          []domain.Artifact
 	DeliverySHA256     *domain.Hash
 	RepoDeliveries     []domain.RepositoryDelivery `json:",omitempty"`
-	// UnchangedDelivery pins the prior Git delivery when a clean worker leaves the same
-	// commit or tree and parents, or proves that the same patch was replayed on a newer base.
+	// UnchangedDelivery pins the delivery a clean worker kept, or whose patch it replayed
+	// unchanged on a newer base.
 	UnchangedDelivery domain.Hash `json:",omitempty"`
 	// BundleFiles lists the files of a bundle delivery; DeliverySHA256 is the hash of its manifest.
 	BundleFiles []domain.BundleFile `json:"bundle_files,omitempty"`
@@ -403,8 +403,8 @@ type PullLeaseResult struct {
 	// MayRepair lets the reviewer repair a small problem itself.
 	MayRepair bool `json:",omitempty"`
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories.
-	ReviewArtifact domain.Hash `json:",omitempty"`
-	CanRedeliver   bool        `json:",omitempty"`
+	ReviewArtifact domain.Hash               `json:",omitempty"`
+	EarlierCommits map[domain.ID]domain.Hash `json:",omitempty"`
 	// CommitBundles lists CAS bundle artifacts carrying git objects for stopped-worker commits.
 	CommitBundles []domain.Hash `json:",omitempty"`
 	// ChangedPaths is the current delivery's recorded changed-path list (reviewer leases

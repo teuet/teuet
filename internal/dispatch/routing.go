@@ -808,6 +808,8 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 		modelReason, checkReason, _ := strings.Cut(c.Reason, domain.CheckCapacitySeparator)
 		modelReason, reviewReason, _ := strings.Cut(modelReason, domain.ReviewCapacitySeparator)
 		var reason, resource, cause string
+		live := queue != nil && queue.runningNodes[id]
+		place := false
 		switch {
 		case run.Role == domain.RunMerge:
 			return a, domain.DossierWait{}
@@ -815,6 +817,7 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 			if !known || c.Verifiers > 0 && u.busy["verify/"+id] < c.Verifying+c.Verifiers {
 				return a, domain.DossierWait{}
 			}
+			place = true
 			reason = fmt.Sprintf("waiting for verification on %s", id)
 			resource = domain.WaitCheckPlace
 			if queue != nil && c.Verifiers > 0 && queue.liveUsage.busy["verify/"+id] < c.Verifying+c.Verifiers {
@@ -837,11 +840,13 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 		case u.reached["node/"+id].Scope != "":
 			if wait.Detail == nil {
 				wait = limitWait(u.reached["node/"+id])
+				wait.BehindLiveRun = live
 				if queue != nil && queue.liveUsage.reached["node/"+id].Scope == "" {
 					wait.LeaseCause = domain.WaitQueueTurn
 				}
 			}
 		case known && (more <= 0 || u.busy["node/"+id] >= c.Active+more):
+			place = true
 			limit := modelReason
 			if run.Role != domain.RunWorker && run.Role != "" {
 				if more == 0 && c.More > 0 {
@@ -869,6 +874,7 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 			if hold != nil {
 				reason, cause = hold(a)
 				if reason != "" {
+					place = true
 					break
 				}
 			}
@@ -883,7 +889,8 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 				reason += " · " + c.Memory
 			}
 			wait = domain.DossierWait{WaitingOn: domain.WaitNode, LeaseCause: cmp.Or(cause, resource, domain.WaitCapacity),
-				Detail: &domain.WaitDetail{Token: reason, Resource: resource, Shared: "node:" + string(id)}}
+				BehindLiveRun: live && place && resource != domain.WaitPool && resource != domain.WaitPressure,
+				Detail:        &domain.WaitDetail{Token: reason, Resource: resource, Shared: "node:" + string(id)}}
 		}
 	}
 	return armCandidate{}, wait

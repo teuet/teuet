@@ -147,7 +147,7 @@ func TestProviderDelayNoIdleAlert(t *testing.T) {
 				if retry := retries[d.ID]; !retry.IsZero() {
 					facts.Scheduled = domain.DossierWait{WaitingOn: domain.WaitL2, Until: &retry}
 				}
-				res, err := f.eng.RunDetectors(t.Context(), tx, map[domain.ID]domain.DossierWait{d.ID: d.Wait(facts)}, pools, now)
+				res, err := f.eng.RunDetectors(t.Context(), tx, map[domain.ID]domain.DossierWait{d.ID: d.Wait(facts)}, nil, pools, now)
 				alerts = res.Opened
 				return err
 			})
@@ -185,7 +185,7 @@ func longBuildAlerts(f *auditFixture, pools []domain.PoolSnapshot, now time.Time
 	var result audit.DetectorResult
 	f.update(func(tx store.Tx) error {
 		var err error
-		result, err = f.eng.RunDetectors(f.t.Context(), tx, waitsOf(tx), pools, now)
+		result, err = f.eng.RunDetectors(f.t.Context(), tx, waitsOf(tx), nil, pools, now)
 		return err
 	})
 	return result.Opened

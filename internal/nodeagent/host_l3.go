@@ -188,6 +188,7 @@ func ReadL3Attention(stateDir string, member domain.ID) domain.L3AttentionKind {
 
 type hostL3Supervisor struct {
 	heartbeatMu   sync.Mutex
+	handingOff    bool
 	usagePath     string
 	boundary      string // The latest compaction in the transcript of the session.
 	usage         domain.HostedTokenUsage
@@ -319,6 +320,10 @@ func (h *hostL3Supervisor) shutdown() error {
 			return fmt.Errorf("stop hosted news wait: %w", ctx.Err())
 		}
 	}
+	return h.releaseLease(ctx)
+}
+
+func (h *hostL3Supervisor) releaseLease(ctx context.Context) error {
 	req := h.leaseRequest(h.leaseEpoch)
 	req.Release = true
 	_, err := h.client.RequestHostL3(ctx, req)
@@ -753,6 +758,7 @@ func (h *hostL3Supervisor) sampleAttention(ctx context.Context) domain.L3Attenti
 
 // sendWake sends a message to the session and holds news back until the session has taken it.
 func (h *hostL3Supervisor) sendWake(ctx context.Context, message string) error {
+	h.quietUntil = h.now() // A failed delivery may still have reached the pane.
 	if err := h.deliverWake(ctx, message); err != nil {
 		return err
 	}

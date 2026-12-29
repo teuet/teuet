@@ -166,9 +166,10 @@ type agent struct {
 	probeWakes map[domain.ID]*poolProbeWake
 	probeSync  chan struct{}
 
-	draining       atomic.Bool
-	drainUpdate    chan struct{}
-	upgradePending atomic.Bool
+	draining             atomic.Bool
+	drainUpdate          chan struct{}
+	upgradePending       atomic.Bool
+	hostInstalledUpgrade bool
 
 	// Dynamic worker and verifier concurrency limits, guarded by mu (SPEC §4, §9.3).
 	concurrency        int
@@ -3869,6 +3870,9 @@ func (a *agent) sendHeartbeatReport(ctx context.Context, h *hostL3Supervisor) er
 	if h != nil {
 		h.heartbeatMu.Lock()
 		defer h.heartbeatMu.Unlock()
+		if h.handingOff {
+			return nil
+		}
 		if a.hostOnly() {
 			_ = a.checkHeartbeatConfig(ctx)
 		}
@@ -3926,6 +3930,13 @@ func (a *agent) sendHeartbeatReport(ctx context.Context, h *hostL3Supervisor) er
 	if a.cfg.Version != "" {
 		upgrade = &domain.NodeUpgradeReport{
 			Version: a.cfg.Version, Policy: a.cfg.UpgradePolicy.String(), Available: a.upgradeAvailable,
+		}
+		if h != nil {
+			upgrade.Available = a.upgradeTargetLocked()
+			upgrade.HostWithoutTmux = !h.useTmux && (!h.startedAt.IsZero() || !hasTmux())
+			if a.cfg.UpgradePolicy.Mode == UpgradeModeAuto && !upgrade.HostWithoutTmux {
+				upgrade.Available = ""
+			}
 		}
 		if failure != nil {
 			upgrade.RollbackReason = *failure
@@ -4053,10 +4064,7 @@ func (a *agent) checkUpgrade(ctx context.Context) bool {
 	}
 	a.mu.Lock()
 	policy := a.cfg.UpgradePolicy
-	target := a.targetVersion
-	if target == a.cfg.Version || !policy.AllowsTarget(target) {
-		target = ""
-	}
+	target := a.upgradeTargetLocked()
 	if policy.Mode != UpgradeModeAuto {
 		a.upgradeAvailable = target
 	}
@@ -4064,24 +4072,19 @@ func (a *agent) checkUpgrade(ctx context.Context) bool {
 	if target == "" || policy.Mode != UpgradeModeAuto || a.cfg.Upgrader == nil {
 		return false
 	}
-	upgrader := a.cfg.Upgrader
-	upgraded, err := upgrader.upgrade(ctx, a.cfg.Version, target, func() error {
-		if upgrader.Start == nil {
-			return errUpgradeStart
-		}
-		stopNew, err := upgrader.Start(upgrader.Target.BinaryPath)
-		if err != nil {
-			return fmt.Errorf("%w: %w", errUpgradeStart, err)
-		}
-		a.upgradePending.Store(true)
-		if a.waitForNewProcessHeartbeat(ctx) {
-			return nil
-		}
-		if stopNew != nil {
-			stopNew()
-		}
-		return errUpgradeHeartbeat
-	})
+	u := a.cfg.Upgrader
+	var upgraded bool
+	var err error
+	if a.hostOnly() {
+		upgraded, err = a.upgradeHost(ctx, target)
+	} else {
+		upgraded, err = u.upgrade(ctx, a.cfg.Version, target, nil, func() error {
+			return a.confirmWorkerUpgrade(ctx, u)
+		})
+	}
+	if errors.Is(err, errUpgradeDeferred) {
+		return false
+	}
 	if err == nil {
 		return upgraded
 	}
@@ -4114,6 +4117,33 @@ func (a *agent) checkUpgrade(ctx context.Context) bool {
 		_ = a.sendHeartbeat(ctx)
 	}
 	return false
+}
+
+// upgradeTargetLocked requires a.mu.
+func (a *agent) upgradeTargetLocked() string {
+	target := a.targetVersion
+	if target == a.cfg.Version || !a.cfg.UpgradePolicy.AllowsTarget(target) {
+		return ""
+	}
+	return target
+}
+
+func (a *agent) confirmWorkerUpgrade(ctx context.Context, u *Upgrader) error {
+	if u.Start == nil {
+		return errUpgradeStart
+	}
+	stopNew, err := u.Start(u.Target.BinaryPath)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errUpgradeStart, err)
+	}
+	a.upgradePending.Store(true)
+	if a.waitForNewProcessHeartbeat(ctx) {
+		return nil
+	}
+	if stopNew != nil {
+		stopNew()
+	}
+	return errUpgradeHeartbeat
 }
 
 // deliverLiveMessages pulls pending `teuet say` notes for the node's active leases and
@@ -4408,13 +4438,23 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	if hostingErr != nil {
 		return hostingErr
 	}
-	if h := a.hostL3; h != nil && h.leaseEpoch > 0 && h.stopErr == nil {
+	if h := a.hostL3; h != nil && h.leaseEpoch > 0 && h.stopErr == nil && !h.handingOff {
 		h.logError(h.shutdown())
 	}
 	if initialQualifyErr != nil {
 		return initialQualifyErr
 	}
 	if upgraded {
+		if a.hostOnly() {
+			u := a.cfg.Upgrader
+			if err := u.ExecHost(u.Target.BinaryPath); err != nil {
+				var restoreErr error
+				if a.hostInstalledUpgrade {
+					restoreErr = Rollback(u.Target)
+				}
+				return withRestoreError(fmt.Errorf("%w: %w", errUpgradeStart, err), restoreErr)
+			}
+		}
 		return ErrUpgraded
 	}
 	return nil

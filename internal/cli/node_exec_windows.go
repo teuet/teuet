@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"syscall"
@@ -23,4 +24,8 @@ func startNodeProcess(path string) (func(), error) {
 			_ = cmd.Process.Kill()
 		}
 	}, nil
+}
+
+func execHostProcess(string) error {
+	return errors.New("the hosted supervisor does not run on Windows")
 }

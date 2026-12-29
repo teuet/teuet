@@ -21,12 +21,14 @@ const landedNoticeFor = 48 * time.Hour
 
 // What a notice is about, the head of its root cause key.
 const (
-	noticeL3Attention     = "l3_attention" // <member>
-	noticeExternal        = "external_change"
-	noticeMergeDelayed    = "merge_delayed"
-	noticeNodeConfig      = "node_config" // <node>, as the two below
-	noticeUpgrade         = "upgrade_available"
-	noticeUpgradeRollback = "upgrade_rollback"
+	noticeL3Attention         = "l3_attention" // <member>
+	noticeExternal            = "external_change"
+	noticeMergeDelayed        = "merge_delayed"
+	noticeNodeConfig          = "node_config" // <node>, as the two below
+	noticeUpgrade             = "upgrade_available"
+	noticeUpgradeRollback     = "upgrade_rollback"
+	noticeHostUpgrade         = "host_upgrade_available"
+	noticeHostUpgradeRollback = "host_upgrade_rollback"
 )
 
 // tell opens or updates the alert for what a member has to know and nobody has to choose (SPEC §7.4).
@@ -121,7 +123,7 @@ func (c command) sweepNotices() error {
 		switch topic {
 		case noticeL3Attention:
 			return !stalled[rest]
-		case noticeNodeConfig, noticeUpgrade, noticeUpgradeRollback:
+		case noticeNodeConfig, noticeUpgrade, noticeUpgradeRollback, noticeHostUpgrade, noticeHostUpgradeRollback:
 			return retired[domain.ID(rest)] != nil
 		}
 		return false
@@ -161,7 +163,7 @@ func mergeRetryNotice(d domain.Dossier) string {
 // nodeNotices returns what a heartbeat changes in the notices about its node, by root cause key:
 // the new message, or none when the cause is over. Another service on the machine reports no
 // configuration. A stored notice that says something else keeps its key among the changes.
-func nodeNotices(req HeartbeatRequest, observer bool, target string, open []domain.Alert, asks []domain.Ask) map[string]string {
+func nodeNotices(req HeartbeatRequest, observer, sharesWorker bool, target string, open []domain.Alert, asks []domain.Ask) map[string]string {
 	next := map[string]string{}
 	set := func(topic, message string) { next[topic+":"+string(req.NodeID)] = message }
 	if !observer {
@@ -172,18 +174,32 @@ func nodeNotices(req HeartbeatRequest, observer bool, target string, open []doma
 		set(noticeNodeConfig, problem)
 	}
 	if up := req.Upgrade; up != nil {
+		available, rollback := noticeUpgrade, noticeUpgradeRollback
+		service := fmt.Sprintf("Node %s", req.NodeID)
+		if observer {
+			service = fmt.Sprintf("Hosted supervisor on node %s", req.NodeID)
+			if sharesWorker {
+				available, rollback = noticeHostUpgrade, noticeHostUpgradeRollback
+			}
+		}
 		message := ""
-		if up.Available != "" {
+		if observer && up.Available != "" {
+			message = fmt.Sprintf("%s has upgrade %s available. Run `teuet node upgrade --to %s` on that node and restart the hosted supervisor.",
+				service, up.Available, up.Available)
+			if up.HostWithoutTmux {
+				message += " Automatic upgrades require a tmux session."
+			}
+		} else if up.Available != "" {
 			message = fmt.Sprintf("Node %s has upgrade %s available but its policy is set to notify, not auto-upgrade. "+
 				"Run `teuet node upgrade --to %s` on that node, or set upgrade_policy to auto in its node.json.",
 				req.NodeID, up.Available, up.Available)
 		}
-		set(noticeUpgrade, message)
+		set(available, message)
 		// A node reports a failed upgrade once.
 		if up.RollbackReason != "" {
-			set(noticeUpgradeRollback, fmt.Sprintf("Node %s's self-upgrade failed: %s", req.NodeID, up.RollbackReason))
+			set(rollback, fmt.Sprintf("%s's self-upgrade failed: %s", service, up.RollbackReason))
 		} else if up.Version == target || up.Policy != "auto" {
-			set(noticeUpgradeRollback, "")
+			set(rollback, "")
 		}
 	}
 	now := map[string]string{}

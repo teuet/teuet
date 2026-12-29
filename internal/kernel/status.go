@@ -32,6 +32,7 @@ type workFacts struct {
 	facts      map[domain.ID]*dossierFacts
 	open       map[domain.ID]map[domain.ID]domain.DossierState // dependencies that hold their dependents
 	waits      []domain.DossierWait
+	runWaits   map[domain.ID]domain.DossierWait
 	groups     []domain.InboxGroup
 	members    []domain.TeamMember
 	titles     map[domain.ID]string
@@ -98,10 +99,11 @@ var statusAuditKinds = []domain.EventKind{
 
 func (s *service) loadStatusWaits(ctx context.Context, r store.Reader, w *workFacts) (err error) {
 	asOf := w.asOf
-	holds, err := s.runHolds(ctx, r, w.dossiers, w.runs, w.facts, asOf)
+	holds, runWaits, err := s.runHolds(ctx, r, w.dossiers, w.runs, w.facts, asOf)
 	if err != nil {
 		return err
 	}
+	w.runWaits = runWaits
 	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.krs, w.effects, holds, w.open, w.runs)
 	if w.waits, err = overlayRoutingWaits(ctx, r, w.dossiers, w.waits, w.runs, asOf); err != nil {
 		return err

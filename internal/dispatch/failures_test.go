@@ -23,14 +23,18 @@ func TestFailuresReadTheTable(t *testing.T) {
 	}{
 		{domain.WakeAcceptanceFailure, counted, 3, "l2"},
 		{domain.WakeReviewBlock, counted, 3, "l2"},
-		{domain.WakeMergeConflict, counted, 3, "l3"},
 		{domain.WakeCombinedFailure, nil, 3, "owner"},
 		{domain.WakeEnvironment, broken, 3, "owner"},
 		{domain.WakeNoSession, noSession, 5, "owner"},
 	} {
-		// An older goal revision and an attempt that is no such failure never count.
+		// Older goal revisions and previously charged conflicts leave the acceptance budget intact.
 		item, runs := d, []domain.Run{{Role: domain.RunWorker, IntentRev: 1, Provenance: &rework}, {Role: domain.RunWorker, IntentRev: 2}}
 		item.Attempts = []domain.Attempt{{IntentRev: 1, CountsAgainstBudget: true}}
+		if tc.cause == domain.WakeAcceptanceFailure || tc.cause == domain.WakeReviewBlock {
+			item.Attempts = append(item.Attempts, domain.Attempt{IntentRev: 2, CountsAgainstBudget: true,
+				DecidedBy:         domain.Principal{ID: domain.L0ActorID, Kind: domain.PrincipalKernel},
+				LearnedHypothesis: `The delivery conflicts with main again: Git reports conflicts in "file.go"`})
+		}
 		for n := 1; n <= tc.final; n++ {
 			if got, final := Failures(tc.cause, item, runs); got != n || final != (n == tc.final) {
 				t.Errorf("%s: failure %d counted as %d, final %v", tc.cause, n, got, final)

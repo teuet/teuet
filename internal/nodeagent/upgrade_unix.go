@@ -7,11 +7,27 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/teuet/teuet/internal/cas"
 )
 
 const releaseBinaryName = "teuet"
+
+func lockUpgradeAttempt(binary string) (func(), error) {
+	lock, err := os.OpenFile(binary+".upgrade.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("%w: lock installation: %w", errUpgradeInstall, err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errUpgradeDeferred
+		}
+		return nil, fmt.Errorf("%w: lock installation: %w", errUpgradeInstall, err)
+	}
+	return func() { _ = lock.Close() }, nil
+}
 
 func installUpgrade(target UpgradeTarget, newBinary, extractDir, tmp string, confirm func() error) error {
 	names, err := adapterNames(extractDir)
@@ -39,7 +55,7 @@ func installUpgrade(target UpgradeTarget, newBinary, extractDir, tmp string, con
 		if err := confirm(); err != nil {
 			restoreErr := restoreInstalled(target, names, prev)
 			if binaryChanged {
-				restoreErr = errors.Join(restoreErr, Rollback(target))
+				restoreErr = errors.Join(restoreErr, restorePreviousBinary(target))
 			}
 			return withRestoreError(err, restoreErr)
 		}
@@ -51,6 +67,15 @@ func installUpgrade(target UpgradeTarget, newBinary, extractDir, tmp string, con
 // Rollback restores target.BinaryPath from the ".prev" backup Upgrade kept at its last
 // successful upgrade (the manual `node upgrade --rollback` path, requirement 3).
 func Rollback(target UpgradeTarget) error {
+	unlock, err := lockUpgradeAttempt(target.BinaryPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return restorePreviousBinary(target)
+}
+
+func restorePreviousBinary(target UpgradeTarget) error {
 	backup := target.BinaryPath + ".prev"
 	if _, err := os.Stat(backup); err != nil {
 		return fmt.Errorf("no previous binary to roll back to at %s: %w", backup, err)

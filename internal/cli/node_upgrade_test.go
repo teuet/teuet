@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -16,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/teuet/teuet/internal/kernel"
 )
 
 // TestHelpHasNoBacktickPlaceholdersOrTestHooks covers requirement 5: --help must never
@@ -131,5 +134,42 @@ func TestNodeUpgradeDoctorArgumentsParse(t *testing.T) {
 	}
 	if cfg, _, err := parseNodeDoctorArgs(args[2:]); err != nil || cfg.NodeID != "bob" {
 		t.Fatalf("candidate node = %q, %v", cfg.NodeID, err)
+	}
+}
+
+func TestHostUpgradeProbeHeartbeatsWithoutTakingTheHostLock(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hosted supervisors require Unix")
+	}
+	home, cfg := nodeConfigFixture(t, `{"upgrade_policy":"auto","host_l3":{"member":"alice","runtime":"codex"}}`)
+	lock, err := lockNodeHost(home, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	requests := make(chan kernel.HeartbeatRequest, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req kernel.HeartbeatRequest
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/node/heartbeat") ||
+			json.NewDecoder(r.Body).Decode(&req) != nil {
+			http.Error(w, "unexpected probe request", http.StatusBadRequest)
+			return
+		}
+		requests <- req
+		writeResult(w, r, http.StatusOK, response{}, kernel.HeartbeatResult{}, "encode heartbeat")
+	}))
+	defer srv.Close()
+	cfg.Target.server, cfg.Hosting = srv.URL, true
+	t.Setenv(hostUpgradeProbeEnv, "alice/codex")
+	if err := runNodeAgent(t.Context(), home, cfg, io.Discard, defaultNodeRunDeps()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case req := <-requests:
+		if req.Instance == "" || req.Hosting || req.HostedL3 != nil || req.HostRuntime == nil || *req.HostRuntime != "codex" {
+			t.Fatalf("probe claimed the supervisor or lacked its identity: %+v", req)
+		}
+	default:
+		t.Fatal("probe sent no heartbeat")
 	}
 }

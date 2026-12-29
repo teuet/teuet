@@ -157,12 +157,12 @@ func TestRuntimePromptHistoryAndCorrectionOnce(t *testing.T) {
 				nodeagent.NewGitWorktreeManager(t.TempDir()), f.runner(node.ID), plugin.NewCommandVerifier(cas), f.clock)
 			check(t, ag.Qualify(t.Context()))
 
-			// Round 1: claude worker delivers with closing lines, then reviewer rejects -> WaitL2.
+			// End the loop as soon as the review sends the delivery back to its writer.
 			for range 12 {
 				f.sweep()
-				worked, err := ag.RunOnce(f.ctx())
+				_, err := ag.RunOnce(f.ctx())
 				check(t, err)
-				if !worked && len(f.dossier(d.ID).Attempts) >= 1 && f.dossier(d.ID).WaitingOn == domain.WaitL2 {
+				if domain.ReworkAttempts(f.dossier(d.ID)) == 1 {
 					break
 				}
 			}
@@ -170,16 +170,14 @@ func TestRuntimePromptHistoryAndCorrectionOnce(t *testing.T) {
 
 			// Round 2 goes on in the session of round 1, or onSecondRun steers it to another vendor, whose
 			// round 3 starts new.
-			cur := f.dossier(d.ID)
-			initRework := correction
-			if tc.failover {
-				initRework = "Retry with cleaner parser"
+			if !tc.failover {
+				cur := f.dossier(d.ID)
+				_, err = f.l0.ApplySteer(f.ctx(), owner, steer.Request{
+					DossierID: d.ID, BaseRev: &cur.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
+					Payload: domain.SteerPayload{Approach: new(correction)},
+				})
+				check(t, err)
 			}
-			_, err = f.l0.ApplySteer(f.ctx(), owner, steer.Request{
-				DossierID: d.ID, BaseRev: &cur.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
-				Payload: domain.SteerPayload{Approach: &initRework},
-			})
-			check(t, err)
 
 			for range 8 {
 				f.sweep()

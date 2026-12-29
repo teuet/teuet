@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -41,7 +40,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	pathsKnown, statsKnown := true, true
 	patches := make(map[domain.ID]domain.Hash, len(pull.RepoIDs))
 	patchesKnown := true
-	changed := len(pull.DeliverySHA256s) == 0
+	changed := false
 	allMatching := len(claims) > 0
 	var answers, comparisons []string
 	replayOnly := len(pull.DeliverySHA256s) > 0
@@ -64,7 +63,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		}
 	}
 	for i, claim := range claims {
-		earlier := pull.DeliverySHA256s[claim.RepoID]
+		earlier := cmp.Or(pull.EarlierCommits[claim.RepoID], pull.DeliverySHA256s[claim.RepoID])
 		partRun := run
 		if i > 0 {
 			// Only the first part continues the session; every part keeps its worktree (SPEC §8.7).
@@ -72,7 +71,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		}
 		scopeNote := "\n\nFor this run, implement only the changes for repository " + string(claim.RepoID) + "."
 		one := pull
-		one.ReviewArtifact = earlier
+		one.ReviewArtifact = pull.DeliverySHA256s[claim.RepoID]
 		one.Brief += scopeNote
 		if partRun.ResumeBriefDelta != "" {
 			partRun.ResumeBriefDelta += scopeNote
@@ -86,8 +85,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		} else {
 			tokenParts = tokenParts.Add(part.TokenParts)
 		}
-		repeated := earlier != "" && strings.HasPrefix(part.ErrorMessage, domain.NoCommitMessage) && !pull.CanRedeliver
-		unchanged := pull.CanRedeliver && part.DeliverySHA256 != nil && *part.DeliverySHA256 == earlier
+		repeated := earlier != "" && strings.HasPrefix(part.ErrorMessage, domain.NoCommitMessage)
 		if part.Tokens == nil {
 			tokensKnown = false
 		} else {
@@ -156,9 +154,6 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		receipt.RepoDeliveries = append(receipt.RepoDeliveries, domain.RepositoryDelivery{
 			RepoID: claim.RepoID, CommitSHA256: *part.DeliverySHA256,
 		})
-		if unchanged {
-			part.PatchIdentity = pull.DeliveryPatchIdentities[claim.RepoID]
-		}
 		if part.PatchIdentity != "" {
 			patches[claim.RepoID] = part.PatchIdentity
 		} else {
@@ -169,7 +164,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		for _, p := range part.ChangedPaths {
 			receipt.ChangedPaths = append(receipt.ChangedPaths, path.Join(pull.RepoDirs[claim.RepoID], p))
 		}
-		statsKnown = statsKnown && (repeated || unchanged || len(part.FileStats) > 0)
+		statsKnown = statsKnown && (repeated || len(part.FileStats) > 0)
 		for _, stat := range part.FileStats {
 			stat.Path = path.Join(pull.RepoDirs[claim.RepoID], stat.Path)
 			receipt.FileStats = append(receipt.FileStats, stat)
@@ -324,35 +319,33 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 		case pull.DesignRun:
 			failReceipt(receipt, plugin.ErrorFailure, "design run did not end with %s", dispatch.DesignReviewRequestLine)
 		default:
-			previous := pull.ReviewArtifact
-			if pull.CanRedeliver {
-				previous = ""
-			}
-			a.deliverBundle(outputDir, previous, output, receipt)
+			a.deliverBundle(outputDir, pull.ReviewArtifact, output, receipt)
 		}
 		return
 	}
 
 	tip, err := merge.RunGit(ctx, wt.Path, "rev-parse", "--verify", "HEAD^{commit}")
 	tip = strings.TrimSpace(tip)
-	if resumed && prior == "" && run.Cause == domain.RunCauseGoalChanged && tip != preHEAD {
-		// An untouched commit answers the new goal; only a replay of a recorded one does not.
-		_, digest := cas.CommitEnvelope(preHEAD)
-		if recorded, readErr := a.readCommit(ctx, digest); readErr == nil {
-			prior = recorded
+	earlier := pull.ReviewArtifact
+	for _, claim := range pull.PathClaims {
+		if hash := pull.EarlierCommits[claim.RepoID]; hash != "" {
+			if oid, readErr := a.readCommit(ctx, hash); readErr == nil {
+				earlier, prior = hash, oid
+			}
 		}
 	}
 	newCommit := err == nil && tip != cmp.Or(base, preHEAD) && tip != prior && tip != replayed
 	fork := base
 	var replayPatch domain.Hash
-	if (resumed || replayed != "" && run.Cause == domain.RunCauseFailedCheck) && base != "" && err == nil {
+	if (resumed || prior != "") && base != "" && err == nil {
 		if shared, forkErr := gitLine(ctx, wt.Path, "merge-base", base, tip); forkErr == nil {
 			fork = shared
 			// The protected ref may have advanced past an untouched checkout.
 			newCommit = newCommit && tip != fork
-			if prior != "" && (tip == replayed || newCommit && a.matchesDeliveryReplay(ctx, pull, repoRoot, wt.Path, fork, tip, prior)) {
+			if prior != "" && tip != prior &&
+				(tip == replayed || a.matchesDeliveryReplay(ctx, pull, repoRoot, wt.Path, fork, tip, prior)) {
 				replayed, newCommit = tip, false
-				if succeeded && !pull.CanRedeliver && run.Cause == domain.RunCauseFailedCheck {
+				if succeeded && tip != fork && run.Cause == domain.RunCauseFailedCheck {
 					replayPatch = newerReplayPatch(ctx, wt.Path, fork, tip, prior)
 					newCommit = replayPatch != ""
 				}
@@ -422,23 +415,23 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 		return
 	}
 
-	matching := succeeded && err == nil && matchesDeliveryCommit(ctx, root, tip, prior)
-	if matching {
-		status, statusErr := merge.RunGit(ctx, wt.Path, "status", "--porcelain", "--untracked-files=all")
-		matching = statusErr == nil && status == ""
-		newCommit = newCommit && !matching
-	}
-	repeated := !newCommit && pull.CanRedeliver && prior != "" && (matching || tip == prior || tip == replayed)
-	if err == nil && !newCommit && !repeated {
-		if matching {
-			receipt.UnchangedDelivery = pull.ReviewArtifact
+	if succeeded && err == nil {
+		matching := prior != "" && (tip == replayed && replayPatch == "" || matchesDeliveryCommit(ctx, root, tip, prior))
+		if newCommit && realWorktree {
+			// A commit with no changes relative to its base is no delivery.
+			newCommit = !sameTree(ctx, root, tip, cmp.Or(fork, preHEAD))
 		}
-		failReceipt(receipt, plugin.ErrorFailure, "%s\nCompared tip %s with earlier delivery %s on base %s",
-			withAnswer(domain.NoCommitMessage, output), tip, cmp.Or(prior, "unavailable"), cmp.Or(fork, preHEAD, "unavailable"))
-		return
-	}
-	if repeated {
-		tip = prior
+		if matching || !newCommit {
+			if matching {
+				status, statusErr := merge.RunGit(ctx, wt.Path, "status", "--porcelain", "--untracked-files=all")
+				if statusErr == nil && status == "" {
+					receipt.UnchangedDelivery = earlier
+				}
+			}
+			failReceipt(receipt, plugin.ErrorFailure, "%s\nCompared tip %s with earlier delivery %s on base %s",
+				withAnswer(domain.NoCommitMessage, output), tip, cmp.Or(prior, "unavailable"), cmp.Or(fork, preHEAD, "unavailable"))
+			return
+		}
 	}
 	var art domain.Artifact
 	if err == nil {
@@ -453,12 +446,8 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 	receipt.Artifacts = []domain.Artifact{art}
 	if succeeded {
 		receipt.DeliverySHA256 = &art.SHA256
-		if repeated {
-			receipt.ChangedPaths = nil
-			return
-		}
 		if replayPatch != "" {
-			receipt.UnchangedDelivery = pull.ReviewArtifact
+			receipt.UnchangedDelivery = earlier
 			receipt.ErrorMessage = withAnswer(replayAnswer, output)
 			receipt.PatchIdentity = replayPatch
 		} else {
@@ -471,6 +460,14 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 		}
 	}
 	a.describeChange(ctx, root, tip, base, receipt)
+}
+
+func sameTree(ctx context.Context, root, left, right string) bool {
+	if left == "" || right == "" {
+		return false
+	}
+	out, err := merge.RunGit(ctx, root, "diff", "--quiet", left, right, "--")
+	return err == nil && out == ""
 }
 
 func matchesDeliveryCommit(ctx context.Context, root, tip, prior string) bool {

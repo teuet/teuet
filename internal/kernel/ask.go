@@ -16,6 +16,10 @@ import (
 
 func hasText(s string) bool { return strings.TrimSpace(s) != "" }
 
+func questionItem(d domain.Dossier) string {
+	return fmt.Sprintf("item %s (%q)", d.Handle.Handle, redact(d.DisplayTitle()))
+}
+
 func askDuration(kind domain.AskKind) time.Duration {
 	switch kind {
 	case domain.AskAuthorization, domain.AskIrreversibleRisk:
@@ -774,7 +778,7 @@ func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 		_, err = c.releaseNodeHold(d, nil)
 	case rerun:
 		var repeated bool
-		if _, repeated, err = c.repeatFailedChecks(d, ""); err == nil && !repeated {
+		if _, repeated, err = c.repeatFailedChecks(d); err == nil && !repeated {
 			err = fmt.Errorf("no failed required check of the delivery can run again now: %w", store.ErrConflict)
 		}
 	case option == "retry" && d.State == domain.DossierParked && ask.Is(domain.AboutEscalation):

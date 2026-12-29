@@ -785,7 +785,7 @@ func (c *steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossi
 			}
 		}
 		if plan.priorWorker != nil || d.WaitingOn == domain.WaitL2 {
-			return c.resumeWorkerWithApproach(saved, domain.RunFromSteer)
+			return c.resumeWorkerWithApproach(saved, domain.RunFromSteer, saved.Approach)
 		}
 		return saved, nil
 	case domain.SteerPriority:
@@ -936,14 +936,14 @@ func (c command) resolveWakeWithApproach(before, saved domain.Dossier) (domain.D
 }
 
 // Queue the revised approach immediately; dispatch attaches the predecessor worktree/session.
-func (c command) resumeWorkerWithApproach(d domain.Dossier, provenance domain.RunProvenance) (domain.Dossier, error) {
+func (c command) resumeWorkerWithApproach(d domain.Dossier, provenance domain.RunProvenance, brief string) (domain.Dossier, error) {
 	pools, err := c.currentPools()
 	if err != nil {
 		return domain.Dossier{}, err
 	}
 	req := dispatch.EnqueueRequest{
 		DossierID: d.ID, Role: domain.RunWorker, Cause: domain.RunCauseRejected, Provenance: provenance, Pools: pools,
-		BriefOverride: d.Approach,
+		BriefOverride: brief,
 	}
 	if _, err := c.enqueueRun(&d, req); err != nil {
 		return domain.Dossier{}, err

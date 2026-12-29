@@ -53,7 +53,7 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 			RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at, LeaseNonceHash: run.LeaseNonceHash, NodeID: ff.node.ID,
 		})
 		var paths []string
-		if round == 2 {
+		if round >= 2 {
 			paths = []string{reportedPath}
 		}
 		unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
@@ -106,9 +106,20 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 	d.Delivery = &domain.Delivery{ArtifactSHA256: current.SHA256, IntentRev: d.Intent.Rev, DeliveredAt: ff.clock.at}
 	put(&ff.db.tx.dossiers, d.ID, d)
 	cursor := waitCursor(t, ff.fixture)
-	conflict(2)
-	equal(t, "third conflict hits general rework limit", reworkRuns(), 2)
-	equal(t, "held on L3 at rework limit", d.WaitingOn, domain.WaitL3)
+	for round := 2; round < 4; round++ {
+		conflict(round)
+		equal(t, "conflict goes back to worker", reworkRuns(), round+1)
+		equal(t, "worker not waiting", d.WaitingOn, domain.WaitNone)
+		if brief := briefs[len(briefs)-1]; !strings.Contains(brief, reportedPath) {
+			t.Fatalf("brief %q does not name %q", brief, reportedPath)
+		}
+	}
+	conflict(4)
+	equal(t, "fifth conflict hits conflict limit", reworkRuns(), 4)
+	equal(t, "held on L3 at conflict limit", d.WaitingOn, domain.WaitL3)
+	equal(t, "all five conflicts recorded as attempts", len(d.Attempts), 5)
+	equal(t, "none of the conflicts use rework budget", domain.ReworkAttempts(d), 0)
+	equal(t, "conflicts leave the stored rework count unchanged", d.ReworkCount, 0)
 	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 	equal(t, "one rework_cap question", len(asks), 1)
 	if !asks[0].Is(domain.AboutReworkCap) {
@@ -125,12 +136,13 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 		t.Errorf("news shows the earlier delivery's check: %+v", line)
 	}
 	for _, question := range []string{asks[0].Question, line.Question} {
-		if !strings.Contains(question, "conflicts with refs/heads/main") || !strings.Contains(question, reportedPath) {
-			t.Errorf("question does not name the target and conflicting file: %s", question)
+		if !strings.Contains(question, "conflicts with refs/heads/main") || !strings.Contains(question, reportedPath) ||
+			!strings.Contains(question, "conflict 5") || strings.Contains(question, "rework budget") {
+			t.Errorf("question does not describe the conflict limit: %s", question)
 		}
 	}
 	unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: asks[0].ID, Option: "retry", Reason: "Keep both edits."}))(t)
-	equal(t, "retry queues a worker", reworkRuns(), 3)
+	equal(t, "retry queues a worker", reworkRuns(), 5)
 	retry := ff.dossier(d.ID)
 	if strings.Contains(retry.Approach, "Rebase-only rework") {
 		t.Errorf("retry approach keeps the previous conflict: %s", retry.Approach)

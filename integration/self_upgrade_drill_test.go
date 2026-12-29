@@ -21,24 +21,20 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/store"
-	"github.com/teuet/teuet/internal/testutil"
 )
 
 func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 	t.Parallel()
-	const oldVersion, newVersion = "v0.1.0", "v0.2.0"
+	const oldVersion, newVersion = fixtureVersion, "v0.2.0"
 	dir := t.TempDir()
-	build := func(name, version string) string {
-		path := filepath.Join(dir, name)
-		cmd := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-overlay", machineOverlay, "-ldflags",
-			"-X github.com/teuet/teuet/internal/cli.Version="+version, "-o", path, "./cmd/teuet")
-		cmd.Dir = ".."
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build %s: %v\n%s", version, err, out)
-		}
-		return path
-	}
-	installed, candidate := build("teuet", oldVersion), build("candidate", newVersion)
+	shared, err := buildTeuet()
+	check(t, err)
+	raw, err := os.ReadFile(shared)
+	check(t, err)
+	installed := filepath.Join(dir, "teuet")
+	check(t, os.WriteFile(installed, raw, 0o700))
+	candidate, err := buildBinary("candidate", "./cmd/teuet", "-ldflags", "-X github.com/teuet/teuet/internal/cli.Version="+newVersion)
+	check(t, err)
 	release, corrupt := upgradeRelease(t, candidate, newVersion)
 
 	// Use a joined, idle node regardless of which vendor CLIs are on the host.
@@ -54,7 +50,7 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 	const invite = "fixture-invite"
 	issueTeamToken(t, fleet.l0, alice, alice.ID, invite, domain.TokenScope{InviteOnly: true})
 	team := teamServer(t, api.Config{Service: fleet.l0, Clock: fleet.clock})
-	home := filepath.Join(testutil.SocketDir(t), "home")
+	home := filepath.Join(cliTempDir(t), "home")
 	cmd := func(args ...string) *exec.Cmd {
 		c := exec.CommandContext(t.Context(), installed, args...)
 		c.Env = append(os.Environ(), "PATH="+toolDir, "TEUET_HOME="+home)

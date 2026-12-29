@@ -17,16 +17,12 @@ import (
 func TestCheckedDeliveriesRebaseInPlace(t *testing.T) {
 	t.Parallel()
 	x := newSharedGitFixture(t, true)
-	writer := filepath.Join(t.TempDir(), "writer")
-	gitIn(t, x.alice, "clone", "--branch", "main", x.bare, writer)
-	push := func(file, content string) {
-		writeTestFile(t, filepath.Join(writer, file), content)
-		gitIn(t, writer, "add", file)
-		gitIn(t, writer, "-c", "user.name=alice", "-c", "user.email=alice@example.invalid", "commit", "-m", "advance branch")
-		gitIn(t, writer, "push", "origin", "main")
-	}
-	push("function.go", "package example\n\nfunc Old() int { return 1 }\n")
-	gitIn(t, x.alice, "fetch", "origin", "main")
+	// Switch the remote between the fence and the push without a second checkout.
+	gitIn(t, x.alice, "pull", "--ff-only", "origin", "main")
+	writeTestFile(t, filepath.Join(x.alice, "function.go"), "package example\n\nfunc Old() int { return 1 }\n")
+	gitIn(t, x.alice, "add", "function.go")
+	gitIn(t, x.alice, "commit", "-m", "add old function")
+	gitIn(t, x.alice, "push", "origin", "main")
 	base := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
 	type change struct {
 		file, body, check string
@@ -55,11 +51,18 @@ func TestCheckedDeliveriesRebaseInPlace(t *testing.T) {
 	for _, i := range []int{0, 1, 2, 3, 4, 5, 7, 8, 6} {
 		item := items[i]
 		x.firstForMerge(item.ID)
+		moves := 1
+		if i == 0 {
+			moves = 5 // Exercise repeated stale fences.
+		}
 		client := &movingTargetClient{
 			kernelClient: kernelClient{f: x.f, node: nodePrincipal(x.nodeA.ID)},
 			move: func(attempt int) {
-				gitIn(t, writer, "pull", "--ff-only", "origin", "main")
-				push(fmt.Sprintf("move-%d-%d.txt", i, attempt), "advance\n")
+				if attempt <= moves {
+					parent := gitIn(t, x.bare, "rev-parse", "refs/heads/main")
+					tip := gitIn(t, x.bare, "commit-tree", parent+"^{tree}", "-p", parent, "-m", "advance branch")
+					gitIn(t, x.bare, "update-ref", "refs/heads/main", tip, parent)
+				}
 			},
 		}
 		x.runMergeOn(x.nodeA, x.alice, client)
@@ -67,7 +70,7 @@ func TestCheckedDeliveriesRebaseInPlace(t *testing.T) {
 			equal(t, "conflicting delivery state", x.f.dossier(item.ID).State, domain.DossierRunning)
 			continue
 		}
-		equal(t, "publish attempts", client.attempts, 6)
+		equal(t, "publish attempts", client.attempts, moves+1)
 		equal(t, "landed delivery state", x.f.dossier(item.ID).State, domain.DossierConfirmed)
 	}
 	lines, err := os.ReadFile(marker)
@@ -133,9 +136,7 @@ func (c *movingTargetClient) CheckSideEffect(ctx context.Context, req kernel.Che
 	result, err := c.kernelClient.CheckSideEffect(ctx, req)
 	if err == nil && result.Allowed && req.Publish != nil && c.move != nil {
 		c.attempts++
-		if c.attempts <= 5 {
-			c.move(c.attempts)
-		}
+		c.move(c.attempts)
 	}
 	return result, err
 }

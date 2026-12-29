@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/teuet/teuet/docs"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
@@ -427,25 +428,13 @@ func buildAuditContextBrief(
 		attempts = []domain.Attempt{}
 	}
 	pack := auditContextPack{
-		Instructions: "This brief holds the triggering dossier and its direct dependencies, your complete " +
-			"input; do not explore the repository or any other source. dossier.check_verification states, " +
-			"per required check, the verifier's status as of brief time (pending, pass, fail, or " +
-			"inconclusive) with the probe_result_ids behind it; \"delivered\" means the worker handed the " +
-			"artifact in, nothing more, and acceptance of it is L0's call from probe results, not yours. A " +
-			"check still pending is not evidence of anything; do not raise a finding whose only basis is a " +
-			"pending or missing probe result. Compare the approach and delivery " +
-			"to the intent, judged under gating_rule, the ratified policy: a finding whose only claim is that a " +
-			"check the rule says does not gate did not gate is not drift. Do report a dossier confirmed without a " +
-			"recorded decision on a required human check, a required probe that cannot prove the intent (for " +
-			"example a fail-on-main requirement with no fail_on_base probe), and irreversible actions outside " +
-			"the envelope. Report only process drift. Do not raise a finding whose only claim is about the " +
-			"delivery's own approach-report format or requirement traceability -- for example a missing or " +
-			"malformed \"Approach:\" close-out line, or a gap mapping changes to numbered requirements. That is " +
-			"a presentation detail, not drift from intent, and L0 keeps it out of the finding lifecycle either " +
-			"way. Reply with only a single JSON object {\"findings\": [...]}, findings empty if no drift is " +
-			"supported: no markdown fences, no prose before or after it. " +
+		Instructions: "Use only this brief: do not explore the repository or any other source. " +
+			"Acceptance is L0's call from probe results under the ratified gating_rule. " +
+			"dossier.check_verification gives each required check's status (pending, pass, fail, or inconclusive) and probe_result_ids. " +
+			docs.AuditFindingRule + " No finding is the normal answer. " +
+			"Reply with only a JSON object {\"findings\": [...]}. Use an empty array when the brief supports no finding. " +
 			"Each finding needs category (intent_deviation, over_building, or misprioritization), severity " +
-			"(P0, P1, or P2), evidence_refs, recommended_action, and a scope identifying the recurring pattern.",
+			"(P0, P1, or P2), evidence_refs, a recommended_action naming the problem and repair, and a scope identifying the recurring pattern.",
 		TriggerKind: kind,
 		Dossier: briefDossier{
 			ID:                d.ID,

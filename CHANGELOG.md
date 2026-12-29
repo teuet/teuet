@@ -6,7 +6,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Supervisor hold questions lead with the cause and name the item by handle and display title. Operation permission questions also use the handle and title.
+- Merge conflicts return to the writer without using rework budget. On the fifth conflict in a goal revision, the supervisor gets a question with the count and files.
+- The first failed check or rejecting review of a goal revision goes straight to the writer with its evidence. The coordinator handles later failures and answers that dispute the first.
+- Queued runs waiting for capacity behind live work on an online machine no longer count toward dispatch stall alerts.
+- Auditors and the people or agents deciding audit findings use one rule that requires a concrete problem in the delivered result.
+- Hosted supervisors with automatic upgrades switch versions while their tmux session is idle, keeping the same session and its pending news.
 - Writers and checks use the same memory threshold on nodes with estimates for both, so a check can no longer start at a lower memory threshold than a waiting writer.
+- Items waiting for capacity on an online machine with live runs keep their place without an overdue question.
+- Workers can hand in an unchanged delivery again after rework without making a new commit. Rejections still require changes, and repeat answers go to the coordinator.
 - Hosted supervisors get the compaction reminder with every news message while compacting pays and the context policy is enabled.
 - Worker rounds that never took a lease no longer affect the cause recorded for later rounds.
 - Token-waste readings rank causes by estimated US dollars when declared prices cover all measured usage, and explain when the whole reading uses tokens.

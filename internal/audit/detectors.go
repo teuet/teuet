@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/broker"
@@ -23,14 +22,14 @@ type alertKey struct {
 
 // RunDetectors evaluates the SPEC §5.1 deterministic detectors, opening or updating
 // root-cause-keyed alerts and auto-resolving detector alerts whose conditions cleared.
-func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain.ID]domain.DossierWait, pools []domain.PoolSnapshot, now time.Time) (DetectorResult, error) {
+func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits, runWaits map[domain.ID]domain.DossierWait, pools []domain.PoolSnapshot, now time.Time) (DetectorResult, error) {
 	if err := ctx.Err(); err != nil {
 		return DetectorResult{}, err
 	}
 	if err := e.requireIDs(); err != nil {
 		return DetectorResult{}, err
 	}
-	s := detectorSweep{at: domain.UTC(now), waits: waits, pools: pools}
+	s := detectorSweep{at: domain.UTC(now), waits: waits, runWaits: runWaits, pools: pools}
 	if err := s.readFacts(ctx, tx); err != nil {
 		return DetectorResult{}, err
 	}
@@ -57,7 +56,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, waits map[domain
 
 type detectorSweep struct {
 	at                          time.Time
-	waits                       map[domain.ID]domain.DossierWait
+	waits, runWaits             map[domain.ID]domain.DossierWait
 	dossiers                    []domain.Dossier
 	runs                        []domain.Run
 	asks                        []domain.Ask
@@ -367,51 +366,35 @@ func (s *detectorSweep) detectDispatchStall(ctx context.Context, tx store.Tx) er
 	at := s.at
 	stalledByRole := make(map[string][]domain.ID)
 	stalledCount := make(map[string]int)
-	workerHolds := map[string]bool{}
 	for _, r := range s.runs {
-		if r.LeaseEpoch == 0 && r.EndedAt == nil && r.Kind != domain.KindSample && at.Sub(r.QueuedAt) >= DispatchStallAfter {
-			var detail *domain.WaitDetail
-			if r.DossierID != nil {
-				if d := s.dossierByID[*r.DossierID]; dispatch.ReviewsDelivery(r, d) {
-					checkWait, readyAt, err := dispatch.ReviewCheckWait(ctx, tx, d)
-					if err != nil {
-						return err
-					}
-					if checkWait || !readyAt.IsZero() && at.Sub(readyAt) < DispatchStallAfter {
-						continue
-					}
-				}
-				wait, d := s.waits[*r.DossierID], s.dossierByID[*r.DossierID]
-				// A full node or a run limit has no alert of its own, so its queue still counts as stalled.
-				if wait.SharedWait(d) != "" && wait.Detail.Shared == "" || wait.StoppedNode(d, s.nodes) != "" {
-					continue
-				}
-				detail = wait.Detail
-				if detail != nil && dispatch.RoutingRuleBlocksRole(detail.Token, r.Role) {
-					continue
-				}
-			}
-			capacityHold := r.Role == domain.RunWorker && dispatch.WorkerCapacityHold(detail)
-			if s.providerWait[r.ID] && !capacityHold {
-				continue // idle is not stalled: the run waits on provider capacity
-			}
-			// A run that was never leased has no runtime yet; its role says what is stuck.
-			role := string(r.Role)
-			stalledCount[role]++
-			if capacityHold {
-				workerHolds[detail.Token] = true
-			}
-			if r.DossierID != nil {
-				stalledByRole[role] = append(stalledByRole[role], *r.DossierID)
-			}
+		if r.LeaseEpoch != 0 || r.EndedAt != nil || r.Kind == domain.KindSample || at.Sub(r.QueuedAt) < DispatchStallAfter ||
+			s.runWaits[r.ID].BehindLiveRun || s.providerWait[r.ID] {
+			continue
 		}
+		if r.DossierID != nil {
+			wait, d := s.waits[*r.DossierID], s.dossierByID[*r.DossierID]
+			if wait.WaitingOn != domain.WaitNode && wait.SharedWait(d) != "" && wait.Detail.Shared == "" {
+				continue
+			}
+			if wait.Detail != nil && dispatch.RoutingRuleBlocksRole(wait.Detail.Token, r.Role) {
+				continue
+			}
+			if dispatch.ReviewsDelivery(r, d) {
+				checkWait, readyAt, err := dispatch.ReviewCheckWait(ctx, tx, d)
+				if err != nil {
+					return err
+				}
+				if checkWait || !readyAt.IsZero() && at.Sub(readyAt) < DispatchStallAfter {
+					continue
+				}
+			}
+			stalledByRole[string(r.Role)] = append(stalledByRole[string(r.Role)], *r.DossierID)
+		}
+		stalledCount[string(r.Role)]++
 	}
 	for _, role := range slices.Sorted(maps.Keys(stalledCount)) {
 		ids := domain.OrderedIDs(stalledByRole[role])
 		message := fmt.Sprintf("Queued %s runs waiting >=%s without a lease (%d run(s))", role, DispatchStallAfter, stalledCount[role])
-		if role == string(domain.RunWorker) && len(workerHolds) > 0 {
-			message += ". " + strings.Join(slices.Sorted(maps.Keys(workerHolds)), ". ")
-		}
 		s.add(domain.Alert{
 			Kind:         domain.AlertDispatchStall,
 			RootCauseKey: "dispatch_stall:" + role,

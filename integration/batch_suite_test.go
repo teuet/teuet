@@ -680,6 +680,7 @@ func TestWavers(t *testing.T) {
 }
 
 func TestBatchSuiteChecksCombinedDeliveries(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, firstFile, first, secondFile, second, diagnostic string
 	}{
@@ -704,6 +705,7 @@ func TestSecond(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := &batchFixture{fleet: newFleet(t), heads: filepath.Join(t.TempDir(), "heads")}
 			g := newGitRepo(t)
 			write := func(file, content string) {
@@ -797,8 +799,8 @@ func TestOriginal(t *testing.T) {
 			followUp := ""
 			if tc.name == "tests" {
 				client.before = func() {
-					land("third.go", "package example\nconst third = 3\n")
-					land("fourth.go", "package example\nconst fourth = 4\n")
+					land("third.txt", "third delivery\n")
+					land("fourth.txt", "fourth delivery\n")
 					followUp = g.run("rev-parse", "HEAD")
 					equal(t, "merges during the short pass share its open slot", len(f.batches()), 1)
 				}
@@ -855,6 +857,16 @@ type batchCommandLog struct {
 
 func (v *batchCommandLog) Verify(ctx context.Context, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
 	v.calls = append(v.calls, req)
+	// Keep Go's build cache reusable when the same test tree is checked at
+	// several commits. Test execution and diagnostics still come from Go.
+	flags := req.Env["GOFLAGS"]
+	if flags == "" {
+		flags = os.Getenv("GOFLAGS")
+	}
+	env := make(map[string]string, len(req.Env)+1)
+	maps.Copy(env, req.Env)
+	env["GOFLAGS"] = strings.TrimSpace(flags + " -buildvcs=false -ldflags=-w")
+	req.Env = env
 	return v.Verifier.Verify(ctx, req)
 }
 
@@ -907,6 +919,7 @@ func newShortBatchFixture(t *testing.T, files map[string]string, scripts ...doma
 var fullBatchScript = domain.VerifierScript{ID: "full-suite", Name: "full suite", Spec: "go test -count=1 ./..."}
 
 func TestShortBatchReportsOnlyNewRegressions(t *testing.T) {
+	t.Parallel()
 	source := func(red, blue string) string {
 		return fmt.Sprintf(`package example
 import "testing"
@@ -1011,6 +1024,7 @@ func TestBlue(t *testing.T) { %s }
 }
 
 func TestShortBatchStartsFromTheLastGreenPass(t *testing.T) {
+	t.Parallel()
 	land := func(f *batchFixture, g gitRepo, repo domain.Repository, file, source string) (domain.Dossier, string) {
 		t.Helper()
 		f.advance(time.Second)
@@ -1024,6 +1038,7 @@ func TestShortBatchStartsFromTheLastGreenPass(t *testing.T) {
 	}
 
 	t.Run("without a full suite", func(t *testing.T) {
+		t.Parallel()
 		f, g, repo, verifier, batch := newShortBatchFixture(t, nil)
 		_, one := land(f, g, repo, "one_test.go", newTest("One", ""))
 		batch(true, one)
@@ -1044,6 +1059,7 @@ func TestShortBatchStartsFromTheLastGreenPass(t *testing.T) {
 	})
 
 	t.Run("beside a full suite", func(t *testing.T) {
+		t.Parallel()
 		f, g, repo, _, batch := newShortBatchFixture(t, map[string]string{
 			"value.go": "package example\nconst value = 1\n", "value_test.go": newTest("Value", `if value != 1 { t.Fatal(value) }`),
 		}, fullBatchScript)

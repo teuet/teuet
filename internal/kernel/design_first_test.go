@@ -338,6 +338,7 @@ func TestDesignFirstGoalWrongEscalatesToSupervisor(t *testing.T) {
 	ctx := t.Context()
 
 	draft := ff.draft()
+	draft.Intent.Title, draft.Intent.Goal = "Ship the change", questionTestGoal
 	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
 	draft.Intent.DesignFirst = true
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
@@ -364,6 +365,7 @@ func TestDesignFirstGoalWrongEscalatesToSupervisor(t *testing.T) {
 	if len(asks) != 1 || !asks[0].Is(domain.AboutEscalation) || !strings.Contains(asks[0].Question, finding) {
 		t.Fatalf("expected escalate_intent Ask with finding, got %+v", asks)
 	}
+	checkItemQuestion(t, d, asks[0].Question, "Design review found the goal wrong or contradictory")
 	st, ok := designStepOf(t, ff, d.ID)
 	equal(t, "design stage present", ok, true)
 	equal(t, "design status failed", st.Status, domain.PipelineFailed)

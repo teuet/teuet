@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/audit"
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -65,6 +66,68 @@ func TestOverdueDeliveredNodeWaitAsksOnce(t *testing.T) {
 		t.Fatal("retry left the item on the escalation hold")
 	}
 	equal(t, "retry starts a fresh wait", len(advance(time.Second)), 1)
+}
+
+func TestQueuedCheckOnIdleOrOfflineNodeAsks(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		online       bool
+	}{
+		{"idle", "given limit (1 runs at once)", true},
+		{"offline", "no machine online", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at := time.Date(2030, 2, 1, 0, 0, 0, 0, time.UTC)
+			svc, db, kr, node, actor := newSteerReachFixture(t, at)
+			clock := svc.(*service).clock.(*manualClock)
+			ctx := t.Context()
+			d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+				KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Check the delivery",
+					Acceptance: []domain.Check{{ID: "smoke", Kind: domain.CheckProbe, Required: true, Spec: "true"}}},
+			}))(t)
+			d = DeliverForTest(t, db, svc, d, at)
+			beat := func() {
+				unwrap(svc.Heartbeat(ctx, actor, HeartbeatRequest{NodeID: node.ID, Capacity: &domain.NodeCapacity{
+					Reason: "automatic" + domain.CheckCapacitySeparator + "given limit (1 runs at once)",
+				}}))(t)
+			}
+			beat()
+			check(t, svc.Sweep(ctx))
+			hasStall := func() bool {
+				t.Helper()
+				check(t, svc.(*service).update(ctx, l0, command.sweepDetectors))
+				return unwrap(read(ctx, db, func(r store.Reader) (bool, error) {
+					alerts, err := r.Alerts(ctx, new(domain.AlertOpen))
+					return slices.ContainsFunc(alerts, func(a domain.Alert) bool {
+						return a.Kind == domain.AlertDispatchStall && slices.Contains(a.DossierIDs, d.ID)
+					}), err
+				}))(t)
+			}
+			clock.at = at.Add(audit.DispatchStallAfter - time.Second)
+			if tc.online {
+				beat()
+			}
+			equal(t, "stall before 15 minutes", hasStall(), false)
+			clock.at = at.Add(audit.DispatchStallAfter)
+			if tc.online {
+				beat()
+			}
+			equal(t, "stall at 15 minutes", hasStall(), true)
+			clock.at = at.Add(domain.IdleWaitLimit + dispatch.LeaseTTL)
+			if tc.online {
+				beat()
+			}
+			view := unwrap(svc.DossierView(ctx, d.ID))(t)
+			if view.Wait.Until == nil || !view.Wait.Overdue(clock.at) || !strings.Contains(view.Wait.Detail.Token, tc.reason) {
+				t.Fatalf("expected an overdue wait for %q, got %+v", tc.reason, view.Wait)
+			}
+			check(t, svc.Sweep(ctx))
+			view = unwrap(svc.DossierView(ctx, d.ID))(t)
+			if len(view.Asks) != 1 || !view.Asks[0].Is(domain.AboutEscalation) || !strings.Contains(view.Asks[0].Question, tc.reason) {
+				t.Fatalf("expected one escalation about %q, got %+v", tc.reason, view.Asks)
+			}
+		})
+	}
 }
 
 func TestStoppedNodeAndActiveDependencyShareNoItemAlerts(t *testing.T) {

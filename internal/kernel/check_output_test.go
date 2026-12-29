@@ -66,54 +66,96 @@ func thirtyPassed(failure string) string {
 
 // Whoever decides about a failed check, and the worker who repairs it, read what failed.
 func TestBriefsNameWhatFailedInACheck(t *testing.T) {
-	ff, d, commit := preMergeFixture(t)
-	ctx := t.Context()
-	cfg := &ff.svc.(*service).cfg
-	objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
-	cfg.CAS = objects
-
-	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
-		PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake",
-		ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}}, OK: true,
-	}))(t)
-
-	oid := strings.Repeat("c", 40)
-	evidence := string(unwrap(json.Marshal(map[string]any{"commit": oid, "exit_code": 1, "stdout": thirtyPassed(
-		"--- FAIL: TestAlice (0.02s)\n    alice_test.go:12: got 1, want 2\nFAIL\nFAIL\texample.invalid/broken\t0.1s\n")}))(t))
-	for attempt := range 2 { // the first failure repeats the check
-		lease := ff.leasePreMergeVerifier()
-		a := casArtifact(t, objects, domain.ArtifactAcceptanceReceipt, evidence+strings.Repeat(" ", attempt))
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(lease, commit, a, domain.VerificationFail)))(t)
-	}
-
-	cfg.Dispatch, cfg.Coord = dispatch.New(ff.ids), coord.New(ff.ids)
-	ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow)
-	check(t, ff.svc.Sweep(ctx))
-
-	names := func(role domain.RunRole) *domain.Run {
-		t.Helper()
-		pull := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		if !pull.Leased || pull.Run.Role != role {
-			t.Fatalf("leased %+v, want a %s", pull.Run, role)
-		}
-		for _, want := range []string{"--- FAIL: TestAlice", "example.invalid/broken", "alice_test.go:12: got 1, want 2", oid} {
-			if n := strings.Count(pull.Brief, want); n != 1 {
-				t.Errorf("the brief of the %s has %q %d times, want once:\n%s", role, want, n, pull.Brief)
+	for _, outcome := range []string{"unchanged", "second failure", "L2 off"} {
+		t.Run(outcome, func(t *testing.T) {
+			ff, d, commit := preMergeFixture(t)
+			ctx := t.Context()
+			cfg := &ff.svc.(*service).cfg
+			objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
+			cfg.CAS, cfg.Coord = objects, coord.New(ff.ids)
+			unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+				PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake",
+				ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}}, OK: true,
+			}))(t)
+			if outcome == "L2 off" {
+				check(t, ff.svc.SwitchL2(ctx, owner, d.ID, false, domain.Setting{}))
 			}
-		}
-		if strings.Contains(pull.Brief, "example.invalid/passed") {
-			t.Errorf("the brief of the %s has the output of passed packages:\n%s", role, pull.Brief)
-		}
-		return pull.Run
+			oid := strings.Repeat("c", 40)
+			fail := func(delivery domain.Artifact) {
+				for attempt := range 2 {
+					lease := ff.leasePreMergeVerifier()
+					if attempt == 1 {
+						cfg.Dispatch = dispatch.New(ff.ids)
+					}
+					a := postMergeFailureEvidence(t, objects, oid, "got 1, want 2")
+					unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(lease, delivery, a, domain.VerificationFail)))(t)
+				}
+			}
+			fail(commit)
+			d = ff.dossier(d.ID)
+			equal(t, "the first failure queues no coordinator", len(unwrap(ff.db.tx.WakeTriggers(ctx, "", true))(t)), 0)
+			if outcome == "L2 off" {
+				equal(t, "the supervisor still handles failure with L2 off", d.WaitingOn, domain.WaitL3)
+				equal(t, "no automatic charge", domain.ReworkAttempts(d), 0)
+				equal(t, "no worker queued", len(ff.openRunRoles(d.ID)), 0)
+				return
+			}
+			equal(t, "the first failure charges one rework", domain.ReworkAttempts(d), 1)
+			worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
+			equal(t, "fresh session when the previous session is unavailable", worker.Run.SessionID, "")
+			for _, want := range []string{"--- FAIL: TestAlice", "example.invalid/broken", "alice_test.go:12: got 1, want 2", oid, "leave the delivery unchanged"} {
+				if n := strings.Count(worker.Brief, want); n != 1 {
+					t.Errorf("worker brief has %q %d times, want once:\n%s", want, n, worker.Brief)
+				}
+			}
+			if outcome == "second failure" {
+				cfg.Dispatch, cfg.CAS = ff.dispatch, nil
+				req := workReceipt(t, d, *worker.Run, "replacement after failed check")
+				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+				review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+				approval := dispositionReceipt(t, *review.Run, *req.DeliverySHA256, domain.DecisionApprove)
+				approval.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "review of replacement")}
+				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, approval))(t)
+				cfg.CAS = objects
+				fail(req.Artifacts[0])
+				equal(t, "second failure waits on L2", ff.dossier(d.ID).WaitingOn, domain.WaitL2)
+				equal(t, "only the first failure charged", domain.ReworkAttempts(ff.dossier(d.ID)), 1)
+				pack := reworkWakePack(t, ff, "required acceptance probe failed")
+				equal(t, "second failure wake cause", pack.Triggers[0].Cause, domain.WakeAcceptanceFailure)
+				return
+			}
+			const answer = "The same test fails on the base."
+			recordUnchangedRework(t, ff, worker, commit.SHA256, answer)
+			equal(t, "the check still blocks delivery", ff.dossier(d.ID).State, domain.DossierRunning)
+			equal(t, "the answer adds no rework charge", domain.ReworkAttempts(ff.dossier(d.ID)), 1)
+			pack := reworkWakePack(t, ff, answer)
+			if !strings.Contains(pack.Triggered[0].FailedChecks, "got 1, want 2") {
+				t.Fatalf("coordinator did not get check output: %+v", pack.Triggered[0])
+			}
+		})
 	}
-	run := names(domain.RunCoordinator)
-	unwrap(ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
-		RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
-		Decision: domain.CoordinatorDecision{DossierID: d.ID, BaseRev: ff.dossier(d.ID).Rev, Decision: domain.CoordPatch, Brief: "Repair the count."},
+}
+
+func recordUnchangedRework(t *testing.T, ff *fleetFixture, worker PullLeaseResult, delivery domain.Hash, answer string) {
+	t.Helper()
+	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, RunReceipt{
+		RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunFailed,
+		ErrorClass: "failure", ErrorMessage: domain.NoCommitMessage + ": " + answer, UnchangedDelivery: delivery,
 	}))(t)
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
-	check(t, ff.svc.Sweep(ctx))
-	names(domain.RunWorker)
+}
+
+func reworkWakePack(t *testing.T, ff *fleetFixture, detail string) coord.ContextPack {
+	t.Helper()
+	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+	ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow)
+	check(t, ff.svc.Sweep(t.Context()))
+	run := pullReviewFixtureRole(t, ff, domain.RunCoordinator)
+	var pack coord.ContextPack
+	check(t, json.Unmarshal([]byte(run.Brief), &pack))
+	if len(pack.Triggered) != 1 || len(pack.Triggers) != 1 || !strings.Contains(pack.Triggers[0].Detail, detail) {
+		t.Fatalf("wanted one coordinator wake with %q: %s", detail, run.Brief)
+	}
+	return pack
 }
 
 // postMergeFailureEvidence returns a receipt with a distinct assertion for each attempt.

@@ -154,7 +154,7 @@ func notesAfterDelivery(d domain.Dossier, rows []domain.AuditRow, steers []domai
 	late := make(map[domain.ID]bool)
 	for _, event := range slices.Backward(rows) {
 		if dispatch.DeliveryEvent(event) && event.Detail.ReasonCode != dispatch.ExternalCommitCode ||
-			event.Kind == domain.EventDossierStateChanged && event.Detail.ReasonCode == dispatch.MessageReadCode {
+			event.Kind == domain.EventDossierStateChanged && (event.Detail.ReasonCode == dispatch.DeliveryRestatedCode || event.Detail.ReasonCode == "message_read") {
 			break
 		}
 		if event.Kind == domain.EventSteerApplied {
@@ -370,7 +370,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 				decisions = append(decisions, domain.EffectDecision{OpID: domain.Hash(row.EntityID), EventID: row.EventID, At: row.At, Decision: *row.Detail.Decision})
 			}
 		}
-		holds, err := s.runHolds(ctx, r, []domain.Dossier{d}, runs, nil, asOf)
+		holds, _, err := s.runHolds(ctx, r, []domain.Dossier{d}, runs, nil, asOf)
 		if err != nil {
 			return domain.DossierView{}, err
 		}
@@ -1020,12 +1020,13 @@ func windowsHolds(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 	return holds, nil
 }
 
-// runHolds uses the whole queue even for one item. Earlier choices consume room.
-func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domain.Dossier, runs []domain.Run, facts map[domain.ID]*dossierFacts, now time.Time) (map[domain.ID]domain.DossierWait, error) {
+// runHolds returns item holds and the scheduler's waits by run. It uses the whole queue
+// even for one item, since earlier choices consume room.
+func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domain.Dossier, runs []domain.Run, facts map[domain.ID]*dossierFacts, now time.Time) (holds, runWaits map[domain.ID]domain.DossierWait, err error) {
 	retired := sync.OnceValues(func() (map[domain.ID]*time.Time, error) { return retiredNodes(ctx, r) })
 	out, err := windowsHolds(ctx, r, dossiers, runs, retired)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	verifiers := make(map[domain.ID][]domain.Run)
 	for _, run := range runs {
@@ -1041,7 +1042,7 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 		case d.State == domain.DossierDelivered && d.Delivery != nil:
 			wait, err := verifierRetryWait(ctx, r, d, verifiers[d.ID], now)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if wait.Until != nil {
 				out[d.ID] = wait
@@ -1049,7 +1050,7 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 		case dispatch.WorkerStateReady(d) && len(d.Attempts) > 0:
 			retryAt, err := dispatch.SessionlessRetryAt(ctx, r, d)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if now.Before(retryAt) {
 				out[d.ID] = domain.DossierWait{WaitingOn: domain.WaitTime, Until: &retryAt,
@@ -1060,43 +1061,43 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 	hasQueue := slices.ContainsFunc(runs, func(run domain.Run) bool { return run.LeaseEpoch == 0 && run.EndedAt == nil })
 	hasL2 := slices.ContainsFunc(dossiers, func(d domain.Dossier) bool { return d.WaitingOn == domain.WaitL2 })
 	if !hasQueue && !hasL2 {
-		return out, nil
+		return out, nil, nil
 	}
 	retiredByID, err := retired()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pools, err := s.poolReadings(ctx, r, now)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pools = activeNodePools(pools, retiredByID)
 	if hasL2 {
 		nodes, err := r.Nodes(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		allRuns := runs
 		if len(dossiers) == 1 {
 			allRuns, err = r.Runs(ctx, nil)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		retries, err := dispatch.CoordinatorRetries(ctx, r, indexDossiers(dossiers), allRuns, nodes, pools, now)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for id, at := range retries {
 			out[id] = domain.DossierWait{WaitingOn: domain.WaitL2, Until: &at}
 		}
 	}
 	if !hasQueue {
-		return out, nil
+		return out, nil, nil
 	}
 	waits, err := s.cfg.Dispatch.Waits(ctx, r, dispatch.PullRequest{Now: now, Retired: retiredByID, Pools: pools})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, run := range runs {
 		wait := waits[run.ID]
@@ -1132,7 +1133,7 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 			out[id] = wait
 		}
 	}
-	return out, nil
+	return out, waits, nil
 }
 
 // dossierWaits lists the live items that wait, with what the ledger recorded about it. holds says
@@ -1515,8 +1516,7 @@ func costValue(r domain.Reading[float64]) float64 {
 	return *r.Value
 }
 
-// activeRuns keeps the runs that are executing now. Never-leased runs are queued, not running;
-// the dispatch_stall alert reports them.
+// activeRuns keeps runs that have a lease and have yet to end.
 func activeRuns(runs []domain.Run) []domain.Run {
 	active := []domain.Run{}
 	for _, run := range runs {

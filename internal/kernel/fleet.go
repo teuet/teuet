@@ -684,7 +684,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			ConflictReview:          pulled.ConflictReview,
 			MayRepair:               pulled.MayRepair,
 			ReviewArtifact:          pulled.ReviewArtifact,
-			CanRedeliver:            pulled.CanRedeliver,
+			EarlierCommits:          pulled.EarlierCommits,
 			CommitBundles:           pulled.CommitBundles,
 			ChangedPaths:            pulled.ChangedPaths,
 			WallCap:                 pulled.WallCap,
@@ -762,7 +762,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 				}
 			}
 		}
-		if !drainingSuperseded && !checkingReplacement && (!observer || prior.Instance == "") {
+		if !drainingSuperseded && !checkingReplacement && (!observer || prior.Instance == "" || req.Upgrade != nil && prior.HostInstance == req.Instance) {
 			open := domain.AlertOpen
 			alerts, err := tx.Alerts(writeCtx, &open)
 			if err != nil {
@@ -777,7 +777,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 					return err
 				}
 			}
-			if notices := nodeNotices(req, observer, res.TargetVersion, alerts, asks); len(notices) > 0 {
+			if notices := nodeNotices(req, observer, observer && prior.Instance != "", res.TargetVersion, alerts, asks); len(notices) > 0 {
 				if err := c.recordNodeNotices(node.Owner, notices); err != nil {
 					return err
 				}
@@ -1511,7 +1511,7 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 				if err := cmd.revokeRun(*active, "coordinator_"+string(decision.Decision)); err != nil {
 					return domain.Dossier{}, nil, err
 				}
-				if saved, err = cmd.resumeWorkerWithApproach(saved, domain.RunFromRework); err != nil {
+				if saved, err = cmd.resumeWorkerWithApproach(saved, domain.RunFromRework, saved.Approach); err != nil {
 					return domain.Dossier{}, nil, err
 				}
 			}
@@ -2020,7 +2020,7 @@ func (c command) coordinatorPoolConfigured() (bool, error) {
 
 // escalateReworkCap gives the supervisor the triggering message and previous human rejection.
 func (c command) escalateReworkCap(d domain.Dossier, detail string) error {
-	question := strings.TrimSpace(fmt.Sprintf("Rework budget exhausted without a confirmed delivery for %q.", d.Intent.Goal))
+	question := fmt.Sprintf("Rework budget exhausted without a confirmed delivery for %s.", questionItem(d))
 	if msg := strings.TrimSpace(detail); msg != "" {
 		question = fmt.Sprintf("%s Run's final message: %s.", question, msg)
 	}
@@ -2073,10 +2073,9 @@ func (c command) latestHumanRejectReason(d domain.Dossier) (string, domain.Hash)
 	return latest.Reason, latest.ArtifactSHA256
 }
 
-// l3HoldAskQuestion renders the owner-facing question for a wake-budget or escalate-intent
-// L3 hold Ask: headline names the condition that tripped, d.Intent.Goal says which dossier.
+// l3HoldAskQuestion gives the cause of the hold before naming the item.
 func l3HoldAskQuestion(d domain.Dossier, headline string) string {
-	return fmt.Sprintf("%s for %q without a confirmed delivery. Retry?", headline, d.Intent.Goal)
+	return fmt.Sprintf("%s for %s without a confirmed delivery. Retry?", headline, questionItem(d))
 }
 
 // holdForSupervisor gives the supervisor an event that L2 does not handle: its wakes are spent, or
@@ -2104,10 +2103,10 @@ func (c command) holdForRefusal(d domain.Dossier, role domain.RunRole) error {
 	if _, err := c.setWaiting(d, domain.WaitL3, dispatch.PlatformRefused); err != nil {
 		return err
 	}
-	question := fmt.Sprintf("The platform refused %q in the %s role for safety reasons. Vendors that refused: %s. "+
+	question := fmt.Sprintf("The platform refused to run the %s for safety reasons. This affects %s. Vendors that refused: %s. "+
 		"No other vendor gets it without your decision. The content was not changed. "+
 		"Retry offers the same content again, also to these vendors. Retry or cancel?",
-		d.Intent.Goal, role, strings.Join(vendors, ", "))
+		role, questionItem(d), strings.Join(vendors, ", "))
 	return c.openHoldAsk(d, dispatch.RefusedAskKey(d.ID, role), question, "retry", "cancel")
 }
 

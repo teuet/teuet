@@ -131,7 +131,6 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 				)))(t)
 				d = ff.dossier(d.ID)
 				equal(t, "failed delivery goes to rework", d.State, domain.DossierRunning)
-				ff.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: ptr("Repair the failed scoped check")})
 				earlierReviews++
 			}
 
@@ -201,17 +200,13 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 			d = ff.dossier(d.ID)
 			equal(t, "dossier back with a worker", d.State, domain.DossierRunning)
 
-			var reworkRun domain.Run
-			for _, run := range ff.db.tx.runs {
-				if run.Role == domain.RunWorker && run.Provenance != nil && *run.Provenance == domain.RunFromRework {
-					reworkRun = run
-				}
-			}
-			if reworkRun.ID == "" {
+			runs := unwrap(ff.db.tx.Runs(ctx, &d.ID))(t)
+			reworkRun := activeWorkerRun(runs, d.Intent.Rev)
+			if reworkRun == nil {
 				t.Fatal("no rework worker run was scheduled")
 			}
-
-			lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+			equal(t, "queued worker is for the merge conflict", reworkRun.Cause, domain.RunCauseConflict)
+			lease := pullReviewFixtureRole(t, ff, domain.RunWorker)
 			equal(t, "next lease is the rework worker", lease.Run.ID, reworkRun.ID)
 
 			reworkCommit := casArtifact(t, objects, domain.ArtifactCommit, "rebased-delivery")

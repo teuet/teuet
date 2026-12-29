@@ -249,7 +249,9 @@ func TestResumeFallsBackWhenTheTargetCannotBeFetched(t *testing.T) {
 		if head := testGit(t, req.CWD, "rev-parse", "HEAD"); head != target {
 			t.Errorf("fresh worktree HEAD = %s, want the target %s", head, target)
 		}
-		testGit(t, req.CWD, "commit", "--allow-empty", "-m", "alice starts again")
+		writeFile(t, req.CWD, "guide.txt", "A fresh start\n")
+		testGit(t, req.CWD, "add", "guide.txt")
+		testGit(t, req.CWD, "commit", "-m", "Write the guide")
 	})
 	if len(rt.startReqs) != 1 || len(rt.resumeReqs) != 0 || rt.startReqs[0].CWD == predecessor.Path {
 		t.Fatalf("starts = %+v, resumes = %+v, want one start in a fresh worktree", rt.startReqs, rt.resumeReqs)
@@ -773,9 +775,11 @@ func TestResumedRunDeliversEarlierCommit(t *testing.T) {
 			t.Fatalf("receipt after revised goal = %+v, want delivery of a commit never recorded before", receipt)
 		}
 		testGit(t, wt.Path, "reset", "--hard", replayed)
-		if _, err := plugin.PutCommit(casRoot, replayed); err != nil {
+		prior, err := plugin.PutCommit(casRoot, replayed)
+		if err != nil {
 			t.Fatal(err)
 		}
+		lease.EarlierCommits = map[domain.ID]domain.Hash{"repo-1": prior.SHA256}
 		runB.LeaseEpoch = 4
 		receipt = runOnce(lease)
 		if receipt.Outcome != domain.RunFailed || receipt.DeliverySHA256 != nil || !strings.Contains(receipt.ErrorMessage, domain.NoCommitMessage) {
@@ -783,6 +787,7 @@ func TestResumedRunDeliversEarlierCommit(t *testing.T) {
 		}
 		testGit(t, wt.Path, "reset", "--hard", replayed)
 		lease.ReviewArtifact = delivered.SHA256
+		lease.EarlierCommits = nil
 		runB.ID, runB.LeaseEpoch, runB.SessionID, runB.Cause = "run-D", 5, "edit", ""
 		receipt = runOnce(lease)
 		if receipt.Outcome != domain.RunSucceeded || receipt.DeliverySHA256 == nil {

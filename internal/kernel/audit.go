@@ -447,7 +447,7 @@ func (c command) detectWaitAlerts(w workFacts) error {
 		}
 		waits[wait.DossierID] = wait
 	}
-	res, err := c.s.cfg.Audit.RunDetectors(c.ctx, c.tx, waits, pools, c.at)
+	res, err := c.s.cfg.Audit.RunDetectors(c.ctx, c.tx, waits, w.runWaits, pools, c.at)
 	if err != nil {
 		return err
 	}

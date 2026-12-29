@@ -40,7 +40,7 @@ func newOperationFixture(t *testing.T, budget int) operationFixture {
 	kr := unwrap(f.svc.CreateKeyResult(f.ctx, owner, o.ID, "Send the notes"))(t)
 	f.id = unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
 		KRID: kr.ID, Owner: owner.ID, RepoTargets: []domain.RepoTarget{{RepoID: "place"}},
-		Intent: domain.IntentDraft{Goal: "alice sends bob the notes", Acceptance: []domain.Check{
+		Intent: domain.IntentDraft{Goal: "alice sends bob the notes\n" + goalOnlyMarker + "\nVerify the result.", Acceptance: []domain.Check{
 			{ID: "check", Kind: domain.CheckProbe, Spec: "test -s result.txt", Required: true},
 		}},
 	}))(t).ID
@@ -130,11 +130,7 @@ func TestOperationWaitsForItsAuthorization(t *testing.T) {
 	f.noWorker(t, "before the answer")
 	f.noWorker(t, "after a second sweep")
 	ask := f.question(t, domain.AskAuthorization)
-	for _, part := range []string{f.dossier(t).Handle.Handle, "alice sends bob the notes", operationPlace} {
-		if !strings.Contains(ask.Question, part) {
-			t.Fatalf("question %q does not name %q", ask.Question, part)
-		}
-	}
+	checkItemQuestion(t, f.dossier(t), ask.Question, "Allow a one-time operation on "+operationPlace)
 	f.state(t, authorizationRequired)
 
 	// deny parks the item, and resuming it asks again.
