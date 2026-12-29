@@ -162,6 +162,8 @@ type NodeStatus struct {
 	// CurrentRun names the dossier and pipeline stage this node's active, non-shadow run is executing right
 	// now (Team view, SPEC §14.1); nil means the node is idle.
 	CurrentRun *NodeCurrentRun `json:"current_run,omitempty"`
+	// RuntimeRoles lists the CLIs configured for each Fleet role, independent of transient quota.
+	RuntimeRoles map[RunRole][]string `json:"runtime_roles,omitempty"`
 }
 
 // Online reports whether the node has a live worker or supervisor.

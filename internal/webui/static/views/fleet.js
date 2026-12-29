@@ -1,5 +1,5 @@
 // Fleet: infrastructure only. One sentence (nodes, running, quota), a budget line, then one block per online
-// node (band: name/owner/runtimes/heartbeat; rows: its workers, then its pools), offline nodes collapsed to
+// node (band: name/owner/roles/heartbeat; rows: its workers, then its pools), offline nodes collapsed to
 // one line, and repositories. update() patches in place; a surviving block/row keeps its node.
 import { getNow, getTeam } from "../lib/api.js";
 import { getSnapshotTime, shortID, nodeDisplayID, fmtPct, fmtUSD, parseDate, fmtDurationSec, fmtTime } from "../lib/format.js";
@@ -273,12 +273,12 @@ function nodeBand() {
   return el("div", { class: "fleet-band" },
     el("span", { class: "fleet-band-name mono" }),
     el("span", { class: "fleet-band-owner muted" }),
-    el("span", { class: "fleet-band-runtimes muted" }),
     el("span", { class: "fleet-band-limit muted" }),
     el("span", { class: "fleet-band-quota muted" }),
     el("span", { class: "fleet-band-version muted mono" }),
     el("span", { class: "fleet-band-instance muted mono" }),
-    el("span", { class: "fleet-band-heartbeat muted tabular" }));
+    el("span", { class: "fleet-band-heartbeat muted tabular" }),
+    el("span", { class: "fleet-band-parts muted" }));
 }
 
 // nodeVersionText shows this node's own self-reported running version against the fleet-wide
@@ -301,10 +301,23 @@ function nodeVersionText(node, targetVersion) {
 function nodeInstanceText(node) {
   return node.build ? t("fleet.node.build", { id: shortID(node.build) }) : "";
 }
-// nodeRuntimes names every runtime a node actually serves: the node record's own list, plus the runtime of
-// each pool it hosts (a node can run a pool for a runtime its own record never listed).
-function nodeRuntimes(node, pools) {
-  return [...new Set([...(node.runtimes || []), ...pools.map((p) => p.runtime).filter(Boolean)])];
+function nodeParts(node, supervisors) {
+  const roles = node.runtime_roles;
+  const writers = roles?.worker?.join(", ");
+  const reviewers = roles?.reviewer?.join(", ");
+  const coordinators = roles?.coordinator?.join(", ");
+  const parts = [];
+  if (writers && writers === reviewers) {
+    parts.push(t("fleet.node.writesAndReviews", { clis: writers }));
+  } else {
+    if (writers) parts.push(t("fleet.node.writes", { clis: writers }));
+    if (reviewers) parts.push(t("fleet.node.reviews", { clis: reviewers }));
+  }
+  if (coordinators) parts.push(t("fleet.node.coordinates", { clis: coordinators }));
+  for (const { member, hosted_l3: hosted } of supervisors) {
+    parts.push(t("fleet.node.supervisor", { member: member.id, cli: hosted.runtime }));
+  }
+  return parts.join(" · ");
 }
 
 // nodeOwnerText: the band already names the node once (nodeLabel); the owner span repeats that
@@ -314,13 +327,13 @@ function nodeOwnerText(label, owner) {
   return owner && !label.includes(owner) ? owner : "";
 }
 
-function nodeBandUpdate(band, node, pools, targetVersion) {
-  const [name, owner, runtimes, limit, quota, version, instance, beat] = band.children;
+function nodeBandUpdate(band, node, pools, supervisors, targetVersion) {
+  const [name, owner, limit, quota, version, instance, beat, parts] = band.children;
   const label = nodeLabel(node);
   setText(name, label);
   name.title = String(node.id ?? "");
   setText(owner, nodeOwnerText(label, node.owner));
-  setText(runtimes, nodeRuntimes(node, pools).join(", ") || "—");
+  setText(parts, nodeParts(node, supervisors));
   setText(limit, node.run_limit || "");
   // Said once here instead of on every pool row below when they all share it.
   setText(quota, nodeQuotaStale(pools) ? humanToken("reason", PROBE_STALE) : "");
@@ -340,12 +353,12 @@ function nodeBlock() {
   return blk;
 }
 
-function nodeUpdate(blk, { node, online, runs, pools, targetVersion }) {
+function nodeUpdate(blk, { node, online, runs, pools, supervisors = [], targetVersion }) {
   const changedState = blk.dataset.rail !== "none" && blk.dataset.rail !== (online ? "ok" : "idle");
   blk.classList.toggle("is-offline", !online);
   blk.dataset.rail = online ? "ok" : "idle";
   if (changedState) pulse(blk);
-  nodeBandUpdate(blk.querySelector(".fleet-band"), node, pools, targetVersion);
+  nodeBandUpdate(blk.querySelector(".fleet-band"), node, pools, supervisors, targetVersion);
   const workers = blk.querySelector(".fleet-workers");
   if (node.supervisor_only || runs.length === 0) {
     const mode = node.supervisor_only ? "supervisorOnly" : "idle";
@@ -361,12 +374,13 @@ function nodeUpdate(blk, { node, online, runs, pools, targetVersion }) {
   patchRows(blk.querySelector(".fleet-pools"), pools, { key: (p) => p.id, create: poolRow, update: (row, p) => poolUpdate(row, p, hideStaleReason) });
 }
 
-function groupByNode(items) {
+function groupByNode(items, nodeID = (item) => item.node_id) {
   const map = new Map();
   for (const it of items) {
-    const list = map.get(it.node_id) || [];
+    const id = nodeID(it);
+    const list = map.get(id) || [];
     list.push(it);
-    map.set(it.node_id, list);
+    map.set(id, list);
   }
   return map;
 }
@@ -381,7 +395,7 @@ function offlineSummaryText(nodes, now) {
   return t(nodes.length === 1 ? "fleet.offline.summary" : "fleet.offline.summary.other", { n: nodes.length, list });
 }
 
-function patchFleetArea(area, view, retry, now) {
+function patchFleetArea(area, view, members, retry, now) {
   const nodesReading = view.nodes;
   const nodes = val(nodesReading);
   const mode = nodes == null ? "failed" : nodes.length === 0 ? "empty" : "ok";
@@ -418,6 +432,7 @@ function patchFleetArea(area, view, retry, now) {
 
   const runsByNode = groupByNode(val(view.active_runs) || []);
   const poolsByNode = groupByNode((val(view.pools) || []).map((p) => ({ ...p, profile: view.pool_profiles?.[p.id] })));
+  const supervisorsByNode = groupByNode(members.filter((m) => m.member?.id && m.hosted_l3?.runtime), (m) => m.hosted_l3.node_id);
   const online = nodes.filter((n) => n.healthy || n.supervisor_only);
   const offline = nodes.filter((n) => !n.healthy && !n.supervisor_only);
   // target_version is a plain string field (SPEC requirement 1, 3), not a Reading: L0 either
@@ -427,7 +442,7 @@ function patchFleetArea(area, view, retry, now) {
   patchRows(area.querySelector(".fleet-online"), online, {
     key: (n) => n.id,
     create: nodeBlock,
-    update: (blk, n) => nodeUpdate(blk, { node: n, online: true, runs: runsByNode.get(n.id) || [], pools: poolsByNode.get(n.id) || [], targetVersion }),
+    update: (blk, n) => nodeUpdate(blk, { node: n, online: true, runs: runsByNode.get(n.id) || [], pools: poolsByNode.get(n.id) || [], supervisors: supervisorsByNode.get(n.id), targetVersion }),
   });
 
   const details = area.querySelector(".fleet-offline");
@@ -506,22 +521,11 @@ function l3ShowsLastItem(seen) {
   return notConnected || Boolean(seen?.stale);
 }
 
-// hostedNodeLabel names the node hosting an L3 the same way the Fleet blocks above do (nodeLabel:
-// "<owner> node", never the bare id) when that node is one this Now view actually knows about;
-// a node the Team feed names but Fleet's own node list does not (retired, or a different feed's
-// staleness) falls back to the short id rather than a raw opaque one with nothing to match it to.
-function hostedNodeLabel(nodeID, nodesByID) {
-  const node = nodesByID.get(nodeID);
-  return node ? nodeLabel(node) : nodeDisplayID(nodeID);
-}
-
-// hostedL3Text (SPEC hosted-L3 addendum, requirement 5): the node hosting this member's L3,
-// how long it has been up, and its restart count. Empty when nobody is hosting one for them.
-function hostedL3Text(hosted, now, nodesByID) {
-  if (!hosted?.node_id) return "";
-  const time = hosted.started_at ? durationText(hosted.started_at, now) : t("time.unit.seconds", { n: 0 });
+function hostedL3Text(hosted, now) {
+  if (!hosted?.started_at || hosted.started_at.startsWith("0001-")) return "";
+  const time = durationText(hosted.started_at, now);
   const n = hosted.restarts || 0;
-  return t(n === 1 ? "fleet.l3.hosted" : "fleet.l3.hosted.other", { node: hostedNodeLabel(hosted.node_id, nodesByID), time, n });
+  return t(n === 1 ? "fleet.l3.hosted" : "fleet.l3.hosted.other", { time, n });
 }
 
 const l3Row = () => el("div", { class: "fleet-row fleet-l3" },
@@ -532,10 +536,13 @@ const l3Row = () => el("div", { class: "fleet-row fleet-l3" },
 function l3RowUpdate(row, m, now, nodesByID) {
   const [handle, presence, wake, hosted] = row.children;
   setText(handle, m.member?.id || "");
-  setText(presence, l3PresenceText(m.l3_last_seen, now));
-  const lastItem = l3ShowsLastItem(m.l3_last_seen) && m.last_activity_at;
+  const host = nodesByID.get(m.hosted_l3?.node_id);
+  const online = host && (host.healthy || host.supervisor_only);
+  const seen = host && !online ? null : m.l3_last_seen;
+  setText(presence, l3PresenceText(seen, now));
+  const lastItem = l3ShowsLastItem(seen) && m.last_activity_at;
   setText(wake, lastItem ? t("fleet.l3.lastItem", { time: agoText(m.last_activity_at, now) }) : "");
-  setText(hosted, hostedL3Text(m.hosted_l3, now, nodesByID));
+  setText(hosted, online ? hostedL3Text(m.hosted_l3, now) : "");
 }
 
 // l3Rows splits members into individual rows and a collapsed "No L3: ..." group (members never
@@ -673,7 +680,7 @@ function patch(root, [view, team]) {
   patchSentence(root.querySelector(".fleet-sentence"), view);
   patchBudget(root.querySelector(".fleet-budget"), view);
   const retry = () => refresh(root);
-  patchFleetArea(q("nodes"), view, retry, now);
+  patchFleetArea(q("nodes"), view, team?.members || [], retry, now);
   patchCost(root.querySelector(".fleet-cost"), team);
   if (team) {
     const nodesByID = new Map((val(view.nodes) || []).map((n) => [n.id, n]));

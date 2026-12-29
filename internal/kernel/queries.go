@@ -772,7 +772,6 @@ func (s *service) loadCapacity(ctx context.Context, r store.Reader, view *domain
 		return err
 	}
 
-	view.Nodes = domain.Measured(nodeStatuses, asOf)
 	view.NodeHealth = nodeHealth
 	view.TargetVersion = s.targetVersion()
 
@@ -781,6 +780,8 @@ func (s *service) loadCapacity(ctx context.Context, r store.Reader, view *domain
 		return err
 	}
 	activePools := activeNodePools(pools, retired)
+	dispatch.AttachRuntimeRoles(nodeStatuses, activePools)
+	view.Nodes = domain.Measured(nodeStatuses, asOf)
 	view.Quota = buildQuotaReading(activePools, asOf)
 	if !all {
 		pools = activePools

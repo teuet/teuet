@@ -28,6 +28,8 @@
 .fleet-band { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex-wrap: wrap; }
 .fleet-band-name { font-weight: 600; color: var(--ink); }
 .fleet-band-heartbeat { margin-left: auto; }
+.fleet-band-parts { flex-basis: 100%; min-width: 0; overflow-wrap: break-word; }
+.fleet-band-parts:empty { display: none; }
 /* The node-level quota-staleness note only prints when every pool shares it. */
 .fleet-band-limit:empty, .fleet-band-quota:empty { display: none; }
 /* A node's self-reported version (SPEC requirement 1, 3) is empty on an unstamped build. */
@@ -96,6 +98,7 @@
 /* Hosted-L3 (SPEC hosted-L3 addendum, requirement 5): same slot as the wake text, shown only
    while a hosting lease is live for this member (empty text collapses to nothing). */
 .fleet-l3-hosted { flex: none; margin-left: 8px; }
+.fleet-l3-hosted:empty { display: none; }
 
 @media (max-width: 640px) {
   .fleet-band-heartbeat { margin-left: 0; }

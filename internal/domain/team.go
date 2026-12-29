@@ -158,6 +158,7 @@ type TeamMemberStatus struct {
 // it is not duplicated here.
 type HostedL3Status struct {
 	NodeID    ID        `json:"node_id"`
+	Runtime   string    `json:"runtime,omitempty"`
 	SessionID string    `json:"session_id,omitempty"`
 	StartedAt time.Time `json:"started_at,omitempty"`
 	Restarts  int       `json:"restarts"`

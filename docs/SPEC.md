@@ -938,7 +938,7 @@ L0 tracks the hosted instance apart from the worker. After release the next host
 - A brief that cannot be rendered does not keep the session down: its file holds the reason (`brief_unavailable`), and the host tries again on every tick and tells the session. Only a rotation waits for it.
 - Why no session is up, or that it has no brief, is reported as `problem`: one redacted line of at most 300 characters, also a warning in `teuet status`.
 - An exited session is restarted with the latest brief and, if set, `resume_args` instead of `extra_args`, also on the first launch of a restarted host; when that launch exits before it is stable, the next uses `extra_args` once. Stable means seen alive **10 min** after launch. Earlier exits back off from 5 min, doubling to 60 min; three in a row raise a P0 to the member (`hosted_l3_failed`).
-- A human may attach to the window and type; the kernel does not mediate that. Fleet shows node, uptime and restarts of each hosted L3, and when the supervisor was last seen.
+- A human may attach to the window and type; the kernel does not mediate that. Fleet names the supervisor and CLI in the machine’s role line while the machine is online and holds the hosting lease. The member row shows recorded uptime, restarts and when the supervisor was last seen.
 
 **News.** While the session is up the host keeps `teuet l3 wait` (§7.4) open for the member, with its own home and server. Cursor and untold news are in one private file, written before the next wait; without it the wait starts at the brief's `cursor`.
 - Right before it sends, the host asks L0 what is still open (`teuet l3 brief`, `teuet status`) and leaves out closed words and decisions that are no longer open. What else happened to the item of such a decision stays, with its state of now, and so do the audit findings left in a group. Without other news it sends nothing. What L0 does not answer for goes as it is.
@@ -1070,6 +1070,8 @@ Vendor and repository secrets stay on the owning node, outside the ledger. Runti
 
 ### 9.3 Node acceptance declarations
 A node declares `{accept_from: [principals|team], repos: [...], runtimes: [...], capabilities: [...], quota_sharing ∈ {own_only, team_pool}}`: capabilities, not permissions, which the router MUST honor. `quota_sharing` defaults to `own_only`. The node reports `runtimes` and, as `repos`, the keys of `repo_roots`; an unregistered repository is refused. A human sets `accept_from`, `quota_sharing` and the capabilities at registration. On Windows, `join` and `node register` add `windows` when registering the node. A registered node keeps its capabilities.
+
+Fleet gives each machine one line for writing, reviewing, coordinating and hosted supervision, with the eligible CLIs for each. The line uses declared model pools and their configured eligibility, and omits roles with missing or excluded CLIs.
 
 **`<home>/node.json`** is the only place for a node's settings; nodes of one home share it. Unknown keys or invalid values refuse the whole file, and `teuet node doctor` validates it.
 

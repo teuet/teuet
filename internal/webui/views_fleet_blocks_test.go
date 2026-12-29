@@ -173,7 +173,7 @@ func TestFleetUncappedBudgetAndOfflineNodesCollapse(t *testing.T) {
 		const supervisor = page.querySelector(".fleet-online .fleet-workers").textContent;
 		return [noCap, namesAll, heightOK, expandedBlocks, supervisor].join("|");
 	})()`)
-	if got != "true|true|true|3|Supervisor running, no worker running" {
+	if got != "true|true|true|3|No worker running" {
 		t.Errorf("uncapped budget / offline collapse = %q, want no-cap text, all three names, a <=44px closed line, 3 blocks once expanded, and the supervisor-only node online", got)
 	}
 

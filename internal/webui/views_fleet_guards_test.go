@@ -102,7 +102,7 @@ func TestFleetRunStageNoOrphanSeparator(t *testing.T) {
 }
 
 // TestFleetL3SectionListsMembers: the L3 section lists one row per team member once /views/team has
-// loaded, naming presence and, when hosted, the hosting node and uptime (SPEC §7.8).
+// loaded and naming each member’s presence.
 func TestFleetL3SectionListsMembers(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
@@ -111,7 +111,6 @@ func TestFleetL3SectionListsMembers(t *testing.T) {
 	view.Store(&v)
 
 	seenAt := v.AsOf.Add(-90 * time.Second)
-	startedAt := v.AsOf.Add(-3 * time.Hour)
 	srv := fleetShell(t, view, func(mux *http.ServeMux) {
 		mux.HandleFunc("/api/v1/views/team", func(w http.ResponseWriter, r *http.Request) {
 			writeTestJSON(w, http.StatusOK, domain.TeamView{
@@ -120,7 +119,6 @@ func TestFleetL3SectionListsMembers(t *testing.T) {
 					{
 						Member:     domain.TeamMember{ID: "alice"},
 						L3LastSeen: domain.Reading[time.Time]{Value: &seenAt, Freshness: &v.AsOf, Basis: ptrBasis(domain.BasisMeasured)},
-						HostedL3:   &domain.HostedL3Status{NodeID: "l3-host-1", StartedAt: startedAt, Restarts: 0},
 					},
 					{
 						Member:      domain.TeamMember{ID: "selftest"},
@@ -142,7 +140,7 @@ func TestFleetL3SectionListsMembers(t *testing.T) {
 	browser.Wait(t, `[...document.querySelectorAll('[data-section="l3"]')].length === 1 && document.querySelector('[data-section="l3"]').textContent.includes('alice')`)
 
 	text := js(`return document.querySelector('[data-section="l3"]').textContent`)
-	for _, want := range []string{"alice", "L3 active", "hosted on", "l3-host-1", "selftest"} {
+	for _, want := range []string{"alice", "L3 active", "selftest"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("L3 section text = %q, want it to contain %q", text, want)
 		}

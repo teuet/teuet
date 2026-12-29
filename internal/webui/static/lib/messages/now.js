@@ -40,7 +40,12 @@ export const messages = {
   "fleet.sectionFailed": { en: "Could not be read: {reason}", zh: "无法读取：{reason}" },
   "fleet.nodes.empty": { en: "No registered nodes.", zh: "没有已注册的节点。" },
   "fleet.pools.failed": { en: "Pools could not be read: {reason}", zh: "无法读取资源池：{reason}" },
-  "fleet.node.supervisorOnly": { en: "Supervisor running, no worker running", zh: "主管正在运行，工作进程未运行" },
+  "fleet.node.writesAndReviews": { en: "Writes and reviews: {clis}", zh: "编写与评审：{clis}" },
+  "fleet.node.writes": { en: "Writes: {clis}", zh: "编写：{clis}" },
+  "fleet.node.reviews": { en: "Reviews: {clis}", zh: "评审：{clis}" },
+  "fleet.node.coordinates": { en: "Coordinates: {clis}", zh: "协调：{clis}" },
+  "fleet.node.supervisor": { en: "Supervisor of {member}: {cli}", zh: "{member} 的主管：{cli}" },
+  "fleet.node.supervisorOnly": { en: "No worker running", zh: "工作进程未运行" },
   "fleet.node.idle": { en: "idle", zh: "空闲" },
   "fleet.node.label": { en: "{owner} node", zh: "{owner} 的节点" },
   "fleet.offline.summary": { en: "{n} offline: {list}", zh: "{n} 个离线：{list}" },
@@ -84,8 +89,8 @@ export const messages = {
   "fleet.l3.lastItem": { en: "last item for L3 {time}", zh: "L3 最近一条事项 {time}" },
   // teuet-hosted L3 (SPEC hosted-L3 addendum, requirement 5): shown only while a hosting lease
   // is live for this member, alongside the ordinary presence row above.
-  "fleet.l3.hosted": { en: "hosted on {node}, up {time}, {n} restart", zh: "由 {node} 托管，已运行 {time}，重启 {n} 次" },
-  "fleet.l3.hosted.other": { en: "hosted on {node}, up {time}, {n} restarts", zh: "由 {node} 托管，已运行 {time}，重启 {n} 次" },
+  "fleet.l3.hosted": { en: "up {time}, {n} restart", zh: "已运行 {time}，重启 {n} 次" },
+  "fleet.l3.hosted.other": { en: "up {time}, {n} restarts", zh: "已运行 {time}，重启 {n} 次" },
   // Members with no L3 ever seen and no nodes carry nothing to say individually; they collapse
   // into one muted line naming them, rather than a tall "L3 never seen" block each (L3 rev screenshot #1).
   // Named first, then the plain-language state -- never the "No L3 ever seen, no node run:" phrasing,

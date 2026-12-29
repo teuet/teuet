@@ -10,6 +10,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Efficiency compares elapsed time from first worker start to first confirmation across adjacent windows. The item time breakdown replaces aggregate stage working and waiting times in read contract 8.
 - Status and Fleet show all reported quota windows with their reset times and mark the window that governs routing.
 - Hosted Codex supervisors wake on idle, report context and cache payback from their rollout, and receive compaction and recovery messages.
+- Fleet lists the CLIs each machine can use for writing, reviewing and coordinating, and names the supervisors it hosts online in the same line.
 
 - Supervisor hold questions lead with the cause and name the item by handle and display title. Operation permission questions also use the handle and title.
 - Merge conflicts return to the writer without using rework budget. On the fifth conflict in a goal revision, the supervisor gets a question with the count and files.

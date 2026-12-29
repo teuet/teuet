@@ -691,6 +691,51 @@ func WorkerStateReady(d domain.Dossier) bool {
 	return roleEligibleForState(domain.RunWorker, d.State)
 }
 
+// AttachRuntimeRoles projects the configured model roles for Fleet. Item-specific routing
+// and transient quota or capacity can narrow the choices when an item actually runs.
+func AttachRuntimeRoles(nodes []domain.NodeStatus, pools []domain.PoolSnapshot) {
+	byNode := make(map[domain.ID][]domain.PoolSnapshot)
+	for _, pool := range pools {
+		if pool.Runtime != "" && configuredModelPool(pool) {
+			byNode[pool.NodeID] = append(byNode[pool.NodeID], pool)
+		}
+	}
+	for i := range nodes {
+		node := &nodes[i]
+		if node.SupervisorOnly || node.RetiredAt != nil {
+			continue
+		}
+		takesItems := AcceptsOwner(node.Owner, node.QuotaSharing, node.AcceptFrom, node.Owner) ||
+			node.QuotaSharing == domain.QuotaTeamPool && len(node.AcceptFrom) > 0
+		roles := make(map[domain.RunRole][]string)
+		for _, pool := range byNode[node.ID] {
+			if !slices.Contains(node.Runtimes, pool.Runtime) {
+				continue
+			}
+			for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer, domain.RunCoordinator} {
+				if (takesItems || role == domain.RunCoordinator) && len(configuredModelArms(pool, role)) > 0 {
+					roles[role] = append(roles[role], pool.Runtime)
+				}
+			}
+		}
+		for role, names := range roles {
+			slices.Sort(names)
+			roles[role] = slices.Compact(names)
+		}
+		node.RuntimeRoles = roles
+	}
+}
+
+func configuredModelPool(pool domain.PoolSnapshot) bool {
+	return pool.Unavailable == "" && (pool.ReservePercent == nil || *pool.ReservePercent < 100)
+}
+
+func configuredModelArms(pool domain.PoolSnapshot, role domain.RunRole) []armCandidate {
+	rebase := role == domain.RunWorker
+	floor := tierRank(domain.BaseTier(nil, role, rebase))
+	return modelArms(armCandidate{pool: pool}, floor, floor, nil, nil, rebase)
+}
+
 // CoordinatorPoolConfigured checks the static requirements for the system-scoped
 // coordinator lease, including the exclusions of each triggered item. A pool
 // reserved at 100% needs a configuration change before it can serve a wake.
@@ -702,7 +747,7 @@ func CoordinatorPoolConfigured(nodes []domain.Node, pools []domain.PoolSnapshot,
 	}
 	entries := routingEntries(exclude)
 	for _, pool := range pools {
-		if pool.Unavailable != "" || pool.ReservePercent != nil && *pool.ReservePercent == 100 {
+		if !configuredModelPool(pool) {
 			continue
 		}
 		if !slices.ContainsFunc(nodes, func(node domain.Node) bool {
@@ -710,8 +755,7 @@ func CoordinatorPoolConfigured(nodes []domain.Node, pools []domain.PoolSnapshot,
 		}) {
 			continue
 		}
-		mid := tierRank(domain.TierMid)
-		if slices.ContainsFunc(modelArms(armCandidate{pool: pool}, mid, mid, nil, nil, false), func(arm armCandidate) bool {
+		if slices.ContainsFunc(configuredModelArms(pool, domain.RunCoordinator), func(arm armCandidate) bool {
 			return entriesAllow(entries, domain.RunCoordinator, pool.Runtime, modelName(arm.model), nil)
 		}) {
 			return true
