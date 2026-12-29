@@ -1032,8 +1032,10 @@ func TestHostedLeaseLossStopsOwnSession(t *testing.T) {
 		t.Run(loss.Error(), func(t *testing.T) {
 			var log bytes.Buffer
 			client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}}
-			spec := HostL3Spec{Member: "alice", Runtime: "/bin/sh", ExtraArgs: []string{"-c", "exec /bin/sleep 60"}}
-			cfg := Config{NodeID: "node", StateDir: t.TempDir(), HostL3: &spec, Stderr: &log}
+			state := t.TempDir()
+			started := filepath.Join(state, "started")
+			spec := HostL3Spec{Member: "alice", Runtime: hostedRuntimeForTest(t), ExtraArgs: hostedRuntimeArgs(started, "fresh")}
+			cfg := Config{NodeID: "node", StateDir: state, HostL3: &spec, Stderr: &log}
 			a := New(cfg, client, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
 			h := a.hostL3
 			h.brief = nil
@@ -1051,7 +1053,14 @@ func TestHostedLeaseLossStopsOwnSession(t *testing.T) {
 			}
 			child := h.cmd.Process
 			defer child.Kill()
-			if beat(context.DeadlineExceeded) == nil || !h.alive() || beat(nil) == nil {
+			waitUntil(t, "runtime launch", func() bool {
+				_, err := os.Stat(started)
+				return err == nil
+			})
+			if beat(context.DeadlineExceeded) == nil {
+				t.Fatal("lease renewal did not report failure")
+			}
+			if live, err := h.alive(t.Context()); err != nil || !live || beat(nil) == nil {
 				t.Fatal("transient error interrupted hosting")
 			}
 			client.hostL3Err = loss
@@ -1352,9 +1361,10 @@ func TestHostedRunStopAndResume(t *testing.T) {
 			}
 			client := &hostedRunClient{service: svc, node: node}
 			started := filepath.Join(state, "started")
-			script := `/bin/sleep 60 & printf '%s\n' "$$" "$TEUET_L3_SESSION" "$0" >> ` + domain.ShellQuote(started) + "; wait"
-			spec := HostL3Spec{Member: owner.ID, Runtime: "/bin/sh",
-				ExtraArgs: []string{"-c", script, "fresh"}, ResumeArgs: []string{"-c", script, "resume"}}
+			spec := HostL3Spec{Member: owner.ID, Runtime: hostedRuntimeForTest(t),
+				ExtraArgs: hostedRuntimeArgs(started, "fresh"), ResumeArgs: hostedRuntimeArgs(started, "resume")}
+			spec.ExtraArgs = append(spec.ExtraArgs, "with-child")
+			spec.ResumeArgs = append(spec.ResumeArgs, "with-child")
 			cfg := Config{NodeID: node.ID, StateDir: state, HostL3: &spec}
 			newHost := func() *agent {
 				a := New(cfg, client, nil, nil, nil, nil, clock).(*agent)
@@ -1395,7 +1405,8 @@ func TestHostedRunStopAndResume(t *testing.T) {
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
-			if _, err := os.Stat(path); !os.IsNotExist(err) || first.hostL3.alive() {
+			live, inspectErr := first.hostL3.alive(t.Context())
+			if _, err := os.Stat(path); !os.IsNotExist(err) || inspectErr != nil || live {
 				t.Fatalf("orderly stop left the runtime or its authority in place: %v", err)
 			}
 			second := newHost()
@@ -1485,6 +1496,160 @@ func TestHostedRejectsAmbiguousMemberName(t *testing.T) {
 	}
 }
 
+func hostedRuntimeForTest(t *testing.T) string {
+	t.Helper()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func hostedRuntimeArgs(started, mode string) []string {
+	return []string{"-test.run=^TestHostedRuntimeProcess$", "--", started, mode}
+}
+
+// The test binary exposes its environment to ps on macOS.
+func TestHostedRuntimeProcess(t *testing.T) {
+	i := slices.Index(os.Args, "--")
+	if i < 0 || len(os.Args[i+1:]) < 2 {
+		return
+	}
+	args := os.Args[i+1:]
+	if len(args) == 3 && args[2] == "with-child" {
+		cmd := exec.Command("/bin/sleep", "60")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file, err := os.OpenFile(args[0], os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fmt.Fprintf(file, "%d\n%s\n%s\n", os.Getpid(), os.Getenv("TEUET_L3_SESSION"), args[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Hour)
+}
+
+func TestHostedTmuxProcessOwnership(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
+	if !hasTmux() {
+		t.Skip("tmux not on PATH")
+	}
+	t.Setenv("TMUX_TMPDIR", testutil.SocketDir(t))
+	t.Setenv("TMUX", "")
+	t.Setenv("LC_ALL", "C")
+	t.Cleanup(func() { _ = tmuxCommand(context.Background(), "kill-server").Run() })
+	state := filepath.Join(t.TempDir(), "state with é and '")
+	if err := os.Mkdir(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{StateDir: state}
+	spec := HostL3Spec{Member: "alice"}
+	name := tmuxWindowName(spec.Member)
+	ctx := t.Context()
+	tmux := func(args ...string) string {
+		t.Helper()
+		out, err := tmuxCommand(ctx, args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("tmux %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	start := func(args ...string) string {
+		return tmux(append([]string{"-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_pid}", "-s", name}, args...)...)
+	}
+	started, ready, profile := filepath.Join(state, "started"), filepath.Join(state, "ready"), filepath.Join(state, "profile")
+	if err := os.WriteFile(profile, []byte(": > "+domain.ShellQuote(ready)+"\nread -r unused\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	await := func(path string) {
+		t.Helper()
+		waitUntil(t, filepath.Base(path), func() bool {
+			_, err := os.Stat(path)
+			return err == nil
+		})
+	}
+	runtimeArgs := append([]string{hostedRuntimeForTest(t)}, hostedRuntimeArgs(started, "fresh")...)
+	path := filepath.Join(state, "l3-session-123")
+	t.Setenv("BASH_ENV", profile)
+	pid := start("bash", "-lc", hostedEnvironment(spec.Member, path)+"exec "+shellQuoteAll(runtimeArgs))
+	await(ready)
+	t.Setenv("BASH_ENV", "")
+	tmux("set-environment", "-gu", "BASH_ENV")
+	newHost := func() *hostL3Supervisor {
+		return newHostL3Supervisor(cfg, spec, &fakeKernelClient{}, fixedClock{at: baseTime}, nil, nil, nil)
+	}
+	h := newHost()
+	if _, _, _, err := h.tick(ctx); err != nil || h.sessionPath != path || strconv.Itoa(h.child.pid) != pid {
+		t.Fatalf("adopt pane while its profile is running: path=%q pid=%d err=%v", h.sessionPath, h.child.pid, err)
+	}
+	tmux("send-keys", "-t", "="+name+":", "Enter")
+	await(started)
+
+	h = newHost()
+	if _, _, _, err := h.tick(ctx); err != nil || h.sessionPath != path || strconv.Itoa(h.child.pid) != pid {
+		t.Fatalf("adopt running pane after restart: path=%q pid=%d err=%v", h.sessionPath, h.child.pid, err)
+	}
+	broken := t.TempDir()
+	if err := os.WriteFile(filepath.Join(broken, "ps"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	checkFailure := func(t *testing.T) {
+		t.Helper()
+		if attempted, _, _, err := h.tick(t.Context()); err == nil || attempted || h.sessionPath != path {
+			t.Fatalf("inspection failure changed the session: attempted=%t path=%q err=%v", attempted, h.sessionPath, err)
+		}
+		if h.report(false, false, false).Exited {
+			t.Fatal("inspection failure reported the session as exited")
+		}
+		if ended, err := EndHostedL3(ctx, state); err == nil || ended {
+			t.Fatalf("inspection failure during shutdown: ended=%t err=%v", ended, err)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("inspection failure removed the authority: %v", err)
+		}
+	}
+	t.Run("ps failure", func(t *testing.T) {
+		t.Setenv("PATH", broken+string(os.PathListSeparator)+os.Getenv("PATH"))
+		checkFailure(t)
+	})
+	t.Run("tmux failure", func(t *testing.T) {
+		prior := tmuxSocketArgs
+		t.Cleanup(func() { tmuxSocketArgs = prior })
+		tmuxSocketArgs = func() []string { return []string{"-X-invalid"} }
+		checkFailure(t)
+	})
+	tmux("has-session", "-t", "="+name)
+	if ended, err := EndHostedL3(ctx, state); err != nil || !ended {
+		t.Fatalf("end owned pane: ended=%t err=%v", ended, err)
+	}
+
+	for _, foreignPath := range []string{"", filepath.Join(t.TempDir(), "l3-session-123"), filepath.Join(state, "nested", "l3-session-123"), path + "extra", path + " extra"} {
+		if err := os.Remove(started); err != nil {
+			t.Fatal(err)
+		}
+		if foreignPath == "" {
+			start("bash", "-lc", hostedEnvironment(spec.Member, path)+"exec env -u TEUET_L3_SESSION "+shellQuoteAll(runtimeArgs))
+		} else {
+			start(append([]string{"env", "TEUET_L3_SESSION=" + foreignPath}, runtimeArgs...)...)
+		}
+		await(started)
+		if found, err := newHost().findSession(ctx); err != nil || found.path != "" {
+			t.Fatalf("found foreign pane with authority %q: %+v, %v", foreignPath, found, err)
+		}
+		if ended, err := EndHostedL3(ctx, state); err != nil || ended {
+			t.Fatalf("end foreign pane with authority %q: ended=%t err=%v", foreignPath, ended, err)
+		}
+		tmux("kill-session", "-t", "="+name)
+	}
+}
+
 func TestHostedTmuxTargetIsExact(t *testing.T) {
 	if !hasTmux() {
 		t.Skip("tmux not on PATH")
@@ -1499,25 +1664,40 @@ func TestHostedTmuxTargetIsExact(t *testing.T) {
 	if err := tmuxCommand(t.Context(), "-f", "/dev/null", "new-session", "-d", "-s", name+"2", "sleep", "60").Run(); err != nil {
 		t.Fatal(err)
 	}
-	if h.alive() || h.sendWake(t.Context(), "/compact") == nil {
+	if live, err := h.alive(t.Context()); err != nil || live || h.sendWake(t.Context(), "/compact") == nil {
 		t.Fatal("matched a longer session name")
 	}
 	has := func(s string) bool { return tmuxCommand(t.Context(), "has-session", "-t", "="+s).Run() == nil }
-	h.spec.Runtime = "/bin/sh"
-	h.spec.ExtraArgs = []string{"-c", "exec /bin/sleep 60"}
+	started := filepath.Join(h.cfg.StateDir, "started")
+	h.spec.Runtime = hostedRuntimeForTest(t)
+	h.spec.ExtraArgs = hostedRuntimeArgs(started, "fresh")
+	await := func() {
+		waitUntil(t, "runtime launch", func() bool {
+			_, err := os.Stat(started)
+			return err == nil
+		})
+	}
 	// The server created the session but the launch reply was lost.
 	h.launchOverride = func(ctx context.Context, line string) error {
 		if err := tmuxCommand(ctx, "new-session", "-d", "-s", name, "bash", "-lc", line).Run(); err != nil {
 			t.Fatal(err)
 		}
+		await()
 		return context.DeadlineExceeded
 	}
 	if err := h.start(t.Context(), false); !errors.Is(err, context.DeadlineExceeded) || has(name) {
 		t.Fatal("ambiguous launch left a live session")
 	}
 	h.launchOverride = nil
-	if err := h.start(t.Context(), false); err != nil || !h.alive() {
-		t.Fatalf("start: %v", err)
+	if err := os.Remove(started); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.start(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	await()
+	if live, err := h.alive(t.Context()); err != nil || !live {
+		t.Fatalf("inspect started pane: live=%t err=%v", live, err)
 	}
 	h.client = &hostL3TestClient{hostL3Err: kernel.ErrStaleEpoch}
 	h.tick(t.Context())
