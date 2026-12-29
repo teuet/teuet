@@ -337,7 +337,7 @@ func (h *hostL3Supervisor) alive(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	if h.useTmux {
-		sessions, err := hostedTmuxSessions(ctx, h.cfg.StateDir, h.spec.Member)
+		sessions, err := hostedTmuxSessions(ctx, h.cfg.StateDir)
 		return slices.ContainsFunc(sessions, h.ownsSession), err
 	}
 	return h.child.childAlive(ctx)
@@ -451,7 +451,7 @@ func (h *hostL3Supervisor) stopSession() error {
 	defer cancel()
 	child := h.child
 	if h.useTmux {
-		sessions, err := hostedTmuxSessions(ctx, h.cfg.StateDir, h.spec.Member)
+		sessions, err := hostedTmuxSessions(ctx, h.cfg.StateDir)
 		if err != nil {
 			return err
 		}
@@ -677,7 +677,7 @@ func (h *hostL3Supervisor) sessionAuthority() string {
 }
 
 func (h *hostL3Supervisor) findSession(ctx context.Context) (hostedSession, error) {
-	sessions, err := hostedTmuxSessions(ctx, h.cfg.StateDir, h.spec.Member)
+	sessions, err := hostedTmuxSessions(ctx, h.cfg.StateDir)
 	if err != nil && !errors.Is(err, exec.ErrNotFound) {
 		return hostedSession{}, err
 	}

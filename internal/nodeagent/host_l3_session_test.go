@@ -1,11 +1,62 @@
 package nodeagent
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
+
+func TestWaitHostedProcessAuthority(t *testing.T) {
+	stateDir := "state"
+	path := filepath.Join(stateDir, "l3-session-123")
+	started := "sleep 60 TEUET_L3_SESSION=" + path + " TEUET_HOST_L3_MEMBER=alice"
+	for _, tc := range []struct {
+		name     string
+		next     string
+		cancelIn time.Duration
+		wantTime time.Duration
+		wantPath string
+		wantErr  error
+	}{
+		{name: "starts", next: started, wantTime: 50 * time.Millisecond, wantPath: path},
+		{name: "never starts", next: "[bash]", wantTime: 3 * time.Second, wantErr: context.DeadlineExceeded},
+		{name: "caller cancels", cancelIn: time.Millisecond, wantTime: time.Millisecond, wantErr: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.cancelIn != 0 {
+					defer time.AfterFunc(tc.cancelIn, cancel).Stop()
+				}
+				start := time.Now()
+				calls := 0
+				got, err := waitHostedProcessAuthority(ctx, stateDir, "alice", func(context.Context) ([]byte, error) {
+					calls++
+					if calls == 1 {
+						return []byte("tmux: server"), nil
+					}
+					return []byte(tc.next), nil
+				})
+				if got != tc.wantPath || !errors.Is(err, tc.wantErr) {
+					t.Fatalf("authority = %q, %v, want %q, %v", got, err, tc.wantPath, tc.wantErr)
+				}
+				if err != nil && !strings.Contains(err.Error(), "teuet-l3-alice") {
+					t.Errorf("error omits session name: %v", err)
+				}
+				if elapsed := time.Since(start); elapsed != tc.wantTime || (calls > 1) != (tc.cancelIn == 0) {
+					t.Errorf("made %d inspections in %v, want elapsed time %v", calls, elapsed, tc.wantTime)
+				}
+			})
+		})
+	}
+}
 
 func TestHostedProcessAuthority(t *testing.T) {
 	stateDir := "state with é and '"
@@ -23,6 +74,8 @@ func TestHostedProcessAuthority(t *testing.T) {
 		{"forked own pane", forked, "alice", "", true},
 		{"forked with executable path", "/usr/bin/" + forked, "alice", "", true},
 		{"forked with server title", "tmux: server " + env, "alice", "", true},
+		{"during exec", "[bash]", "alice", "", true},
+		{"during exec with environment", "[tmux: server] " + env, "alice", "", true},
 		{"login shell", shell, "alice", path, false},
 		{"foreign login shell", shell, "bob", "", false},
 		{"started runtime", env, "alice", path, false},

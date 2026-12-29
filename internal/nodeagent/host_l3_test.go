@@ -1619,26 +1619,6 @@ func TestHostedTmuxProcessOwnership(t *testing.T) {
 		t.Setenv("PATH", broken+string(os.PathListSeparator)+os.Getenv("PATH"))
 		checkFailure(t)
 	})
-	t.Run("pane before exec", func(t *testing.T) {
-		bin := t.TempDir()
-		line := "tmux new-session -d -s " + name + " bash -lc " + hostedEnvironment(spec.Member, path) + "exec sleep 60"
-		if err := os.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\nprintf '%s\\n' "+domain.ShellQuote(line)+"\n"), 0700); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-		if found, err := newHost().findSession(ctx); found.path != "" || !errors.Is(err, errHostedPaneStarting) {
-			t.Fatalf("find starting pane: %+v, %v", found, err)
-		}
-		if report := h.report(false, false, false); report.Exited {
-			t.Fatal("reported starting pane as exited")
-		}
-		if attempted, _, _, err := h.tick(ctx); attempted || h.sessionPath != path || !errors.Is(err, errHostedPaneStarting) {
-			t.Fatalf("tick with starting pane: attempted=%t path=%q err=%v", attempted, h.sessionPath, err)
-		}
-		if ended, err := EndHostedL3(ctx, state); ended || err != nil {
-			t.Fatalf("uninstall with starting pane: ended=%t err=%v", ended, err)
-		}
-	})
 	t.Run("tmux failure", func(t *testing.T) {
 		prior := tmuxSocketArgs
 		t.Cleanup(func() { tmuxSocketArgs = prior })
@@ -1646,9 +1626,24 @@ func TestHostedTmuxProcessOwnership(t *testing.T) {
 		checkFailure(t)
 	})
 	tmux("has-session", "-t", "="+name)
-	if ended, err := EndHostedL3(ctx, state); err != nil || !ended {
-		t.Fatalf("end owned pane: ended=%t err=%v", ended, err)
-	}
+	t.Run("pane before exec", func(t *testing.T) {
+		ps, err := exec.LookPath("ps")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin := t.TempDir()
+		seen := domain.ShellQuote(filepath.Join(bin, "first-inspection"))
+		script := "#!/bin/sh\nif [ ! -e " + seen + " ]; then\n" +
+			"  touch " + seen + "\n  echo 'tmux: server'\n  exit 0\nfi\n" +
+			"exec " + domain.ShellQuote(ps) + " \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(bin, "ps"), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if ended, err := EndHostedL3(ctx, state); err != nil || !ended {
+			t.Fatalf("end pane after startup: ended=%t err=%v", ended, err)
+		}
+	})
 
 	for _, foreignPath := range []string{"", filepath.Join(t.TempDir(), "l3-session-123"), filepath.Join(state, "nested", "l3-session-123"), path + "extra", path + " extra"} {
 		if err := os.Remove(started); err != nil {
