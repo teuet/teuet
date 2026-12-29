@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/docs"
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
@@ -2766,6 +2767,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 		b.WriteString(claims)
 		if review && claims != "" {
+			b.WriteString(docs.AuditFindingRule + "\n")
 			b.WriteString(claimsReview)
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/teuet/teuet/docs"
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -27,10 +28,9 @@ decision, brief (always: why you decide so), failure_class, hypothesis, evidence
 - close_as_right: only for a reopened item when evidence proves the prior result was already right.
 - findings: for a closed_findings wake, whose items are closed. Decide no_action and answer every finding in the
   trigger details in findings, a list of {id, decision, reason}.
-  act: it names what the product does wrong now, or how that could show, and it holds. The item is reopened with
-  your reason as the repair to make. Example: "an import of an empty file crashes, see pkg/load.go:12".
-  dismiss: it does not hold, or it only wishes for one more check, a report, a citation or a record. Your reason
-  is noted on the item and nothing else changes. Example: "run the test once more against the old code".
+  %s
+  act: the finding holds. The item is reopened with your reason as the repair to make.
+  dismiss: the finding does not hold or fails the rule above. Your reason is recorded on the item.
   unsure: the supervisor decides.
 - escalate_intent: leave it to the supervisor, with your analysis in the brief. Do so whenever you are unsure,
   or when the goal, its acceptance, a new item, money or anything irreversible is involved.
@@ -46,7 +46,7 @@ For rework, keep every review finding that still needs to be fixed in the brief,
 State the findings directly in the brief. Do not send the worker to look them up.
 Reply with only that JSON array: no markdown fences, no prose before or after it.
 
-`, domain.FailureClasses())
+`, docs.AuditFindingRule, domain.FailureClasses())
 
 func (a *agent) finishCoordinatorRun(ctx context.Context, run domain.Run, brief, output string, receipt *kernel.RunReceipt) {
 	pack, decisions, err := parseCoordinatorDecisions(brief, output)

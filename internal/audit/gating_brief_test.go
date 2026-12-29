@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/docs"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/store"
@@ -39,8 +40,11 @@ func TestAuditBriefGatingRuleComesFromPolicyPack(t *testing.T) {
 		if err := json.Unmarshal([]byte(brief), &pack); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(pack.Instructions, "fail_on_base") {
-			t.Fatalf("instructions omit the defects to keep raising: %s", pack.Instructions)
+		if docs.AuditFindingRule == "" || !strings.Contains(pack.Instructions, docs.AuditFindingRule) {
+			t.Error("auditor brief lacks the SPEC finding rule")
+		}
+		if !strings.Contains(pack.Instructions, "No finding is the normal answer.") || strings.Contains(pack.Instructions, "fail_on_base") {
+			t.Error("auditor brief should default to no finding and stop soliciting baseline runs")
 		}
 		return pack.GatingRule
 	}

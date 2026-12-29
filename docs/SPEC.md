@@ -676,18 +676,20 @@ The addressee answers from their brief or status with `teuet ask answer --alert 
 
 ### 5.2 Auditor
 - An auditor is a run that only reads, preferably on another vendor than the work it audits.
-- It judges **process semantics only**: deviation from OKR or intent, over-building, misprioritization. It does not review code and MUST NOT duplicate detector checks.
+- It judges process semantics (§5.3) without reviewing code or duplicating detector checks.
 - **Triggers**, in priority order: the item crosses 50% of its token or wall-time cap; it is `delivered` and, if it has a required `probe` or `mutation` check, the verifier has reported its first result for that delivery; a random sample of active items (default **5%** per day).
 - Auditors MUST NOT steer L1/L2.
 
 ### 5.3 Finding lifecycle
-Fields: `id`, `dossier_id`, `category ∈ {intent_deviation, over_building, misprioritization}`, `severity ∈ {P0, P1, P2}`, `evidence_refs` (MUST be non-empty), `recommended_action` (MUST be actionable), `scope`, `state`, `auditor_run_id`, `policy_pack_ver`.
+A finding names what the delivered result gets wrong or leaves out against the goal, or what it changed outside the goal, and where to see it. A wish for another check, a baseline run, a report, a citation, a record or stronger acceptance criteria is not a finding. If a check passes despite a wrong result, name the wrong result.
 
-States: `open → acknowledged → acted | dismissed`; a finding never expires. `P0` findings (also straight to the human) and those of a blind sample (§5.6) go to L3 at once. Others depend on the item:
-- **Not closed:** the next code review gets it, marked as a claim that may be wrong, and answers `holds` or `does_not_hold` with evidence. One that holds is `acted` and joins the requested changes, or stays open when the review approves; one that does not is `dismissed`. A worker run that starts first gets it under the same mark.
-- **Closed:** `closed_findings` (§4.2) wakes L2 for up to 20 of one KR, oldest first, when 10 are open or the oldest is 24 h old. L2 answers each with a reason: `act` reopens the item (§3.2), and only for a finding that names what the product does wrong now, or how that could show; `dismiss` also takes a wish for one more check, a report, a citation or a record, which is noted on the item and changes nothing; or `unsure`. What L2 is unsure about, leaves out or cannot repair goes to L3 as one line per KR; where L2 is off, L3 gets the batches.
+Fields: `id`, `dossier_id`, `category ∈ {intent_deviation, over_building, misprioritization}`, `severity ∈ {P0, P1, P2}`, nonempty `evidence_refs`, actionable `recommended_action`, `scope`, `state`, `auditor_run_id`, `policy_pack_ver`.
 
-An L3 dismissal is a provisional label, reported apart from those that go back to a human's own words. A drafted `P2` `intent_deviation` about only the format of the approach report or requirement traceability is recorded as `finding.noted`, not as a finding.
+Findings never expire and move from `open → acknowledged → acted | dismissed`. P0 and blind-sample findings (§5.6) go straight to L3, and P0 also goes to the human. Others depend on the item:
+- **Open item:** the next review and any worker starting first get the claim. The reviewer answers `holds` or `does_not_hold` with evidence. A claim that holds joins requested changes as `acted` or stays open on approval. Other answered claims are `dismissed`.
+- **Closed item:** `closed_findings` (§4.2) wakes L2 for up to 20 of one KR, oldest first, once 10 are open or the oldest is 24 h old. L2 gives a reason for each answer. `act` reopens the item for a finding that holds (§3.2). `dismiss` records the reason on the item. `unsure`, omitted and unrepairable findings go to L3 as one line per KR. If L2 is off, L3 gets the batches.
+
+Report provisional L3 dismissals separately from dismissals grounded in a human's words. Record P2 intent drafts about report format or requirement traceability alone as `finding.noted`.
 
 ### 5.4 Dedupe, cooldown, quotas, anti-oscillation
 - Dedupe key: `(dossier_id, category, evidence hash set)`. Cooldown: one finding per `(dossier, category)` per **4 h**.

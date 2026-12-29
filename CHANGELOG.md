@@ -7,6 +7,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - Queued runs waiting for capacity behind live work on an online machine no longer count toward dispatch stall alerts.
+- Auditors and the people or agents deciding audit findings use one rule that requires a concrete problem in the delivered result.
 - Writers and checks use the same memory threshold on nodes with estimates for both, so a check can no longer start at a lower memory threshold than a waiting writer.
 - Items waiting for capacity on an online machine with live runs keep their place without an overdue question.
 - Workers can hand in an unchanged delivery again after rework without making a new commit. Rejections still require changes, and repeat answers go to the coordinator.
