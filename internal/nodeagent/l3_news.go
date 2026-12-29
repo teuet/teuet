@@ -587,12 +587,14 @@ func (h *hostL3Supervisor) openWords(ctx context.Context) ([]domain.WaitNotice, 
 }
 
 func (h *hostL3Supervisor) sendNewsWake(ctx context.Context, header string, lines []string) (int, error) {
-	suffix, hinted := h.addContextPayHint(ctx, "")
+	suffix := ""
+	if pays, _ := h.contextPays(); pays && h.spec.ContextPolicy != HostL3ContextOff {
+		suffix = "\n" + contextPayHintMessage
+	}
 	message, kept := newsMessage(header, lines, suffix)
 	if err := h.sendWake(ctx, message); err != nil {
 		return 0, err
 	}
-	h.payHintSent = h.payHintSent || hinted
 	return kept, nil
 }
 

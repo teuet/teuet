@@ -237,7 +237,6 @@ type hostL3Supervisor struct {
 	cacheRatio   *float64
 	cacheRatio1h *float64
 	payback      claudePayback
-	payHintSent  bool
 	// invalidReadyVersion is the highest journal version that no longer counts as a safe point
 	// (predates this launch, already used, superseded by work after the save, or predates a
 	// nearly-full request).
@@ -415,7 +414,6 @@ func (h *hostL3Supervisor) contextProbe() hostL3ContextProbe {
 
 func (h *hostL3Supervisor) observeUsage(path, boundary string, usage domain.HostedTokenUsage, payback claudePayback) {
 	if boundary != "" && boundary != h.boundary {
-		h.payHintSent = false
 		h.hardAsked = false
 		h.hardWokenAt = time.Time{}
 	}
@@ -667,7 +665,6 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 	h.resumedFirst = resumedFirst
 	h.attentionKind = ""
 	h.payback = claudePayback{}
-	h.payHintSent = false
 	h.invalidReadyVersion = max(h.invalidReadyVersion, baselineVersion)
 	h.readyVersion, h.readyCalls, h.readySeenIdle = 0, 0, false
 	h.readyBaselineKnown = baselineKnown
@@ -1029,18 +1026,6 @@ func (h *hostL3Supervisor) contextPays() (bool, string) {
 	return float64(h.payback.excessRead) >= cost, ""
 }
 
-// addContextPayHint appends one sentence to an outgoing message when compacting pays.
-func (h *hostL3Supervisor) addContextPayHint(_ context.Context, message string) (string, bool) {
-	if h.spec.ContextPolicy == HostL3ContextOff || h.payHintSent {
-		return message, false
-	}
-	pays, _ := h.contextPays()
-	if !pays {
-		return message, false
-	}
-	return message + "\n" + contextPayHintMessage, true
-}
-
 func (h *hostL3Supervisor) expireReady() {
 	if h.readyVersion > 0 {
 		h.invalidReadyVersion = max(h.invalidReadyVersion, h.readyVersion)
@@ -1113,9 +1098,6 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 		h.hardWokenAt = time.Time{}
 	}
 	pays, _ := h.contextPays()
-	if !pays {
-		h.payHintSent = false
-	}
 	hard := pct != nil && *pct <= kernel.HostL3HardRotateThresholdPct
 	if hard && idle && !h.hardWokenAt.IsZero() {
 		return h.now().Sub(h.hardWokenAt) >= kernel.HostL3CompactFallbackDelay, nil
