@@ -197,7 +197,7 @@ function poolUpdate(row, p, hideStaleReason) {
   const reserve = reservedCompletely ? t("fleet.quotaReservedCompletely") : p.reserve_percent == null ? "" : p.actual_remaining_percent == null || (v == null && units == null)
     ? t("fleet.quotaReserve", { reserve: p.reserve_percent })
     : t("fleet.quotaActualAndReserve", { left: p.actual_remaining_percent, reserve: p.reserve_percent });
-  const sig = JSON.stringify([label, reserve, p.remaining_fraction, p.remaining_units, p.window, p.resets_at, p.probe_ok, p.unavailable, p.circuit, p.retry_at, modelsText, staleShownOnHeader, headline]);
+  const sig = JSON.stringify([label, reserve, p.remaining_fraction, p.remaining_units, p.window, p.resets_at, p.windows, p.probe_ok, p.unavailable, p.circuit, p.retry_at, modelsText, staleShownOnHeader, headline]);
   if (row._sig === sig) return;
   row._sig = sig;
   const uninformative = v == null && p.circuit !== "open" && (reason === PROBE_OMITTED_UNITS || staleShownOnHeader);
@@ -221,7 +221,18 @@ function poolUpdate(row, p, hideStaleReason) {
       el("span", { class: "fleet-pool-reason muted" }, humanToken("reason", reason || t("common.unavailableReason"))),
     );
   }
-  if (!reservedCompletely && (reserve || v != null || units != null)) {
+  if (!reservedCompletely && p.windows?.length) {
+    if (reserve) main.append(el("span", { class: "fleet-pool-reason muted" }, reserve));
+    main.append(el("ul", { class: "fleet-pool-windows small muted" }, ...p.windows.map(window => {
+      const reset = parseDate(window.resets_at);
+      const detail = [
+        t("fleet.quotaWindowReading", { name: window.name, left: window.remaining_percent }),
+        window.governing && t("fleet.quotaGoverning"),
+        reset ? t("fleet.quotaReset", { time: fmtTime(reset) }) : t("fleet.quotaResetMissing"),
+      ].filter(Boolean).join(" · ");
+      return el("li", {}, detail);
+    })));
+  } else if (!reservedCompletely && (reserve || v != null || units != null)) {
     const reset = parseDate(p.resets_at);
     const measured = realRuntime && (p.remaining_fraction?.basis === "measured" || p.remaining_units?.basis === "measured");
     const detail = [

@@ -195,8 +195,8 @@ func TestGrokAdapterWithFakeCLI(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Probe error: %v", err)
 		}
-		if !resp.OK || resp.Error != nil {
-			t.Fatalf("expected OK probe, got %+v", resp)
+		if !resp.OK || resp.Error != nil || len(resp.Windows) != 0 || resp.RemainingPercent != nil {
+			t.Fatalf("expected OK probe without quota figures, got %+v", resp)
 		}
 	})
 

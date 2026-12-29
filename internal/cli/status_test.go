@@ -75,7 +75,11 @@ func TestStatusLines(t *testing.T) {
 		{Group: domain.StatusRunning, DossierID: "id-item-0000bob00004", Title: "Login", Why: "running", Stage: domain.StageWork, Next: "verify", Since: ago(time.Minute)},
 		{Group: domain.StatusWaiting, DossierID: "id-item-0000bob00005", Title: "Logout", Why: "waiting", WaitingOn: domain.WaitDeps, Next: "start", Since: ago(time.Minute),
 			WaitsFor: []domain.StatusBlocker{{Title: "Login", State: domain.DossierRunning}, {Title: "Search", State: domain.DossierRunning}}},
-		{Group: domain.StatusQuota, Ref: "pool-alice", Title: "codex", Why: "quota_left", Left: "40%", Next: "reset", Until: new(testTime.Add(2 * time.Hour)), Since: ago(time.Minute)},
+		{Group: domain.StatusQuota, Ref: "pool-alice", Title: "codex", Why: "quota_left", Left: "40%", Next: "reset", Until: new(testTime.Add(2 * time.Hour)), Since: ago(time.Minute),
+			Windows: []domain.QuotaReading{
+				{Name: "5h", RemainingPercent: new(45.0)},
+				{Name: "weekly", RemainingPercent: new(40.0), ResetsAt: new(testTime.Add(2 * time.Hour)), Governing: true},
+			}},
 	}
 	want := `Status (as of 2026-01-02 03:04 UTC)
 
@@ -95,7 +99,7 @@ Stopped (3)
   Theme [bob00003]  parked: Later  2d ago  next: reactivate it  ` + "`teuet steer --dossier bob00003 --scope reactivate`" + `
 
 Quota (1)
-  codex [pool-alice]  40% left  1m ago  next: resets in 2h
+  codex [pool-alice]  40% left  1m ago  next: resets in 2h · 5h 45% reset not reported · weekly 40% (governing) resets 2026-01-02T05:04:05Z
 `
 	home := statusLedger(t, lines...)
 	if got := runRenderCommand(t, home, "status", "--text"); got != want {

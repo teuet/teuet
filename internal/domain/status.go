@@ -58,6 +58,7 @@ type StatusLine struct {
 	Detail            *WaitDetail     `json:"detail,omitempty"`
 	WaitsFor          []StatusBlocker `json:"waits_for,omitempty"`
 	PoolRunway        *PoolRunway     `json:"pool_runway,omitempty"`
+	Windows           []QuotaReading  `json:"windows,omitempty"`
 	Left              string          `json:"left,omitempty"` // quota left, as a percentage or in units
 	Stale             bool            `json:"stale,omitempty"`
 	Since             time.Time       `json:"since"`

@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -162,7 +162,7 @@ func (a *claudeAdapter) Probe(ctx context.Context, req plugin.ProbeRequest) (plu
 	}
 
 	resp := plugin.ProbeResponse{OK: true}
-	a.applyClaudeUsage(ctx, req.Env, &resp)
+	a.applyClaudeUsage(ctx, req, &resp)
 	return resp, nil
 }
 
@@ -213,21 +213,13 @@ type claudeOAuthCredentials struct {
 	} `json:"claudeAiOauth"`
 }
 
-// claudeOAuthUsageWindow is one window (five_hour or seven_day) of the OAuth usage endpoint's
-// response.
-type claudeOAuthUsageWindow struct {
-	Utilization *float64   `json:"utilization"`
-	ResetsAt    *time.Time `json:"resets_at"`
-}
-
 type claudeOAuthUsageResponse struct {
-	FiveHour *claudeOAuthUsageWindow `json:"five_hour"`
-	SevenDay *claudeOAuthUsageWindow `json:"seven_day"`
+	FiveHour       json.RawMessage `json:"five_hour"`
+	SevenDay       json.RawMessage `json:"seven_day"`
+	SevenDayOpus   json.RawMessage `json:"seven_day_opus"`
+	SevenDaySonnet json.RawMessage `json:"seven_day_sonnet"`
 }
 
-// claudeHomeDir resolves the HOME the claude CLI would use for this request's env: the
-// request's own HOME, else the adapter process's, else the OS default (mirrors
-// runtimecli.CodexHome's precedence for CODEX_HOME).
 func claudeHomeDir(env map[string]string) string {
 	if v := strings.TrimSpace(env["HOME"]); v != "" {
 		return v
@@ -265,7 +257,8 @@ func claudeOAuthAccessToken(env map[string]string) string {
 // no secret leaves the node. When the token is unavailable, the request fails, or the
 // response carries no recognized window, it reports why in resp.QuotaUnavailable rather than
 // guess (K7).
-func (a *claudeAdapter) applyClaudeUsage(ctx context.Context, env map[string]string, resp *plugin.ProbeResponse) {
+func (a *claudeAdapter) applyClaudeUsage(ctx context.Context, req plugin.ProbeRequest, resp *plugin.ProbeResponse) {
+	env := req.Env
 	token := claudeOAuthAccessToken(env)
 	if token == "" {
 		resp.QuotaUnavailable = plugin.QuotaSourceUnavailable
@@ -297,50 +290,41 @@ func (a *claudeAdapter) applyClaudeUsage(ctx context.Context, env map[string]str
 		resp.QuotaUnavailable = plugin.QuotaUnexpectedShape
 		return
 	}
-	applyClaudeOAuthUsage(resp, usage)
+	applyClaudeOAuthUsage(resp, usage, req.QuotaModels())
 }
 
-// applyClaudeOAuthUsage sets resp's reading from usage's governing (lower-remaining) window
-// among five_hour and seven_day, scaled to basis points on RemainingUnits/CapacityUnits so
-// existing unit-based routing already uses it.
-func applyClaudeOAuthUsage(resp *plugin.ProbeResponse, usage claudeOAuthUsageResponse) {
-	windows := []struct {
-		label string
-		w     *claudeOAuthUsageWindow
+func applyClaudeOAuthUsage(resp *plugin.ProbeResponse, usage claudeOAuthUsageResponse, models []string) {
+	for _, win := range []struct {
+		label, model string
+		raw          json.RawMessage
 	}{
-		{"5h", usage.FiveHour},
-		{"7d", usage.SevenDay},
-	}
-	var found, usable bool
-	var bestRemaining float64
-	var bestLabel string
-	var bestResetsAt *time.Time
-	for _, win := range windows {
-		if win.w == nil || win.w.Utilization == nil {
+		{"5h", "", usage.FiveHour},
+		{"7d", "", usage.SevenDay},
+		{"weekly opus", "opus", usage.SevenDayOpus},
+		{"weekly sonnet", "sonnet", usage.SevenDaySonnet},
+	} {
+		var row struct {
+			Utilization *float64        `json:"utilization"`
+			Reset       json.RawMessage `json:"resets_at"`
+		}
+		if json.Unmarshal(win.raw, &row) != nil || row.Utilization == nil || *row.Utilization < 0 || *row.Utilization > 100 {
 			continue
 		}
-		found = true
-		remaining := 100 - *win.w.Utilization
-		if usable && remaining >= bestRemaining {
-			continue
+		applies := win.model == "" || slices.ContainsFunc(models, func(model string) bool {
+			model = strings.ToLower(strings.TrimSpace(model))
+			return model == win.model || (strings.HasPrefix(model, "claude-") && slices.Contains(strings.Split(model, "-"), win.model))
+		})
+		var reset *time.Time
+		var at time.Time
+		if json.Unmarshal(row.Reset, &at) == nil && !at.IsZero() {
+			reset = &at
 		}
-		usable = true
-		bestRemaining, bestLabel, bestResetsAt = remaining, win.label, win.w.ResetsAt
+		resp.Windows = append(resp.Windows, domain.QuotaReading{
+			Name: win.label, RemainingPercent: new(100 - *row.Utilization), ResetsAt: reset, Informational: !applies,
+		})
 	}
-	switch {
-	case !found:
+	if len(resp.Windows) == 0 {
 		resp.QuotaUnavailable = plugin.QuotaUnexpectedShape
-	case !usable:
-		resp.QuotaUnavailable = plugin.QuotaUnexpectedShape
-	default:
-		remaining := bestRemaining
-		resp.RemainingPercent = &remaining
-		resp.Window = bestLabel
-		resp.ResetsAt = bestResetsAt
-		units := int(math.Round(remaining * 100))
-		capacity := 10000
-		resp.RemainingUnits = &units
-		resp.CapacityUnits = &capacity
 	}
 }
 

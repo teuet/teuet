@@ -633,7 +633,7 @@ func (s *service) explain(ctx context.Context, lines []domain.StatusLine) {
 func quotaLines(pools []domain.PoolSnapshot) []domain.StatusLine {
 	lines := make([]domain.StatusLine, 0, len(pools))
 	for _, p := range pools {
-		line := domain.StatusLine{Group: domain.StatusQuota, Ref: p.ID, Title: p.Runtime, Since: p.UpdatedAt, Until: p.ResetsAt}
+		line := domain.StatusLine{Group: domain.StatusQuota, Ref: p.ID, Title: p.Runtime, Since: p.UpdatedAt, Until: p.ResetsAt, Windows: p.Windows}
 		switch fraction, units := p.RemainingFraction, p.RemainingUnits; {
 		case p.Unavailable != "":
 			line.Why, line.ReasonUnavailable, line.Until = "quota_unknown", p.Unavailable, nil

@@ -338,6 +338,20 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 			text += " " + relativeTime(*l.Until, asOf)
 		}
 	}
+	for _, window := range l.Windows {
+		if window.RemainingPercent == nil {
+			continue
+		}
+		text += fmt.Sprintf(" · %s %g%%", window.Name, *window.RemainingPercent)
+		if window.Governing {
+			text += " (governing)"
+		}
+		if window.ResetsAt != nil {
+			text += " resets " + window.ResetsAt.UTC().Format(time.RFC3339)
+		} else {
+			text += " reset not reported"
+		}
+	}
 	if l.PoolRunway != nil {
 		text += formatPoolRunway(*l.PoolRunway)
 	}

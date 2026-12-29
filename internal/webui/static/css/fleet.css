@@ -49,6 +49,7 @@
 .fleet-pool-main { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; }
 .fleet-pool-main .barrow { flex: 1 1 auto; min-width: 0; }
 .fleet-pool-main:has(.fleet-pool-profile) { flex-wrap: wrap; row-gap: 2px; }
+.fleet-pool-windows { flex-basis: 100%; min-width: 0; margin: 0; padding: 0; list-style: none; overflow-x: auto; }
 .fleet-pool-profile { flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .fleet-pool-label { flex: 0 1 auto; min-width: 0; white-space: normal; }
 .fleet-pool-reason { flex: 1 1 auto; min-width: 80px; }

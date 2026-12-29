@@ -892,6 +892,7 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 	} else if rt != nil {
 		for {
 			probe := spec.probeRequest()
+			probe.Models = spec.Models
 			resp, probeErr = rt.Probe(probeCtx, probe)
 			if probeErr == nil && !resp.OK && resp.Error != nil && resp.Error.Class == plugin.ErrorAuth {
 				// SPEC §8.1: before the kernel ever sees this auth failure, try the adapter's
@@ -935,12 +936,13 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 		req.RemainingPercent = resp.RemainingPercent
 		req.QuotaUnavailable = resp.QuotaUnavailable
 		req.QuotaWindow = domain.QuotaWindow{Window: resp.Window, ResetsAt: resp.ResetsAt, QuotaFamily: resp.QuotaFamily}
-		if spec.Reserve != nil {
-			applyQuotaReserve(&req, *spec.Reserve)
-		}
 		if resp.Error != nil {
 			req.ErrorClass = string(resp.Error.Class)
 			req.RetryAt = resp.Error.RetryAt
+		}
+		applyQuotaWindows(&req, resp.Windows)
+		if spec.Reserve != nil {
+			applyQuotaReserve(&req, *spec.Reserve)
 		}
 	}
 	if reportCtx != probeCtx {
@@ -1172,6 +1174,34 @@ func (a *agent) runProbeLoops(ctx context.Context) {
 		case <-a.probeSync:
 			reconcile()
 		}
+	}
+}
+
+func applyQuotaWindows(req *kernel.ReportProbeRequest, windows []domain.QuotaReading) {
+	best := -1
+	for _, window := range windows {
+		window.Name = strings.TrimSpace(window.Name)
+		percent := window.RemainingPercent
+		if window.Name == "" || percent == nil || !(*percent >= 0 && *percent <= 100) {
+			continue
+		}
+		window.Governing = false
+		req.Windows = append(req.Windows, window)
+		if !window.Informational && (best < 0 || *percent < *req.Windows[best].RemainingPercent) {
+			best = len(req.Windows) - 1
+		}
+	}
+	if best < 0 {
+		return
+	}
+	window := &req.Windows[best]
+	window.Governing = true
+	req.Window, req.ResetsAt, req.RemainingPercent = window.Name, window.ResetsAt, window.RemainingPercent
+	req.QuotaUnavailable = ""
+	// Keep the same capacity scale as the single-window percent probes.
+	req.RemainingUnits, req.CapacityUnits = new(int(math.Round(*req.RemainingPercent*100))), new(10000)
+	if broker.IsQuotaClass(req.ErrorClass) {
+		req.RetryAt = window.ResetsAt
 	}
 }
 

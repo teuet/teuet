@@ -27,6 +27,8 @@ export const messages = {
   "fleet.quotaActualAndReserve": { en: "{left}% left, {reserve}% reserved", zh: "剩余 {left}%，预留 {reserve}%" },
   "fleet.quotaReserve": { en: "{reserve}% reserved", zh: "预留 {reserve}%" },
   "fleet.quotaReservedCompletely": { en: "reserved completely", zh: "完全预留" },
+  "fleet.quotaWindowReading": { en: "{name} {left}%", zh: "{name} 剩余 {left}%" },
+  "fleet.quotaGoverning": { en: "governing", zh: "决定调度" },
   "fleet.quotaWindow": { en: "{window} window", zh: "{window} 窗口" },
   "fleet.quotaWindowMissing": { en: "window not reported", zh: "未上报配额窗口" },
   "fleet.quotaReset": { en: "resets {time}", zh: "{time} 重置" },

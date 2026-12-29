@@ -97,7 +97,7 @@ func (d decider) ClassifyProbe(current domain.PoolSnapshot, input ProbeInput) Pr
 		next.RemainingFraction = domain.Unavailable[float64](reason, at)
 		return decision
 	}
-	next.QuotaWindow = input.QuotaWindow
+	next.QuotaWindow = ownedQuotaWindow(input.QuotaWindow)
 	if next.ResetsAt != nil {
 		next.ResetsAt = new(domain.UTC(*next.ResetsAt))
 	}
@@ -114,8 +114,7 @@ func (d decider) ClassifyProbe(current domain.PoolSnapshot, input ProbeInput) Pr
 		// check) proves only that the credential works, not that the vendor's stated
 		// quota window is over: the circuit and its failover alert stay open until recovery (SPEC §8.5).
 		if next.ResetsAt == nil && current.ResetsAt != nil {
-			next.QuotaWindow = current.QuotaWindow
-			next.ResetsAt = copyPtr(current.ResetsAt)
+			next.QuotaWindow = ownedQuotaWindow(current.QuotaWindow)
 		}
 		return decision
 	}
@@ -291,7 +290,7 @@ func ownedSnapshot(pool domain.PoolSnapshot) domain.PoolSnapshot {
 	pool.ModelCapabilities = domain.CloneModelCapabilities(pool.ModelCapabilities)
 	pool.AllowedRepos = slices.Clone(pool.AllowedRepos)
 	pool.RetryAt = copyPtr(pool.RetryAt)
-	pool.ResetsAt = copyPtr(pool.ResetsAt)
+	pool.QuotaWindow = ownedQuotaWindow(pool.QuotaWindow)
 	pool.LastProbeAt = copyPtr(pool.LastProbeAt)
 	pool.ProbeOK = copyPtr(pool.ProbeOK)
 	pool.RemainingUnits.Value = copyPtr(pool.RemainingUnits.Value)
@@ -301,6 +300,20 @@ func ownedSnapshot(pool domain.PoolSnapshot) domain.PoolSnapshot {
 	pool.RemainingFraction.Freshness = copyPtr(pool.RemainingFraction.Freshness)
 	pool.RemainingFraction.Basis = copyPtr(pool.RemainingFraction.Basis)
 	return pool
+}
+
+func ownedQuotaWindow(q domain.QuotaWindow) domain.QuotaWindow {
+	q.ResetsAt = copyPtr(q.ResetsAt)
+	q.ActualRemainingPercent = copyPtr(q.ActualRemainingPercent)
+	q.ReservePercent = copyPtr(q.ReservePercent)
+	q.Windows = slices.Clone(q.Windows)
+	for i := range q.Windows {
+		q.Windows[i].RemainingPercent = copyPtr(q.Windows[i].RemainingPercent)
+		if at := q.Windows[i].ResetsAt; at != nil {
+			q.Windows[i].ResetsAt = new(domain.UTC(*at))
+		}
+	}
+	return q
 }
 
 func copyPtr[T any](value *T) *T {

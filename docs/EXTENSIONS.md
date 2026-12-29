@@ -62,6 +62,10 @@ ends it at once and touches no other token.
   Correlate replies by request ID. Probe without a model turn. Stream events through
   `done`, handle cancellation during a run and require a session ID for resume.
   Advertise optional operations only if implemented. Qualify in a disposable checkout.
+- A quota probe can return a `windows` list with `name`, `remaining_percent`,
+  optional `resets_at`, and optional `informational` for windows that cannot
+  limit the pool. The node supplies `probe.models` when the pool declares models
+  and takes the lowest applicable percentage. See [SPEC §12.2](SPEC.md#122-process-model-and-contract-outline).
 - **Notifier.** Read one JSON line on stdin.
   The tier is also in `TEUET_NOTIFY_TIER`. Deduplicate retries by optional `delivery_id`.
   Resolve an optional `link` against a trusted origin. Map the optional `recipient`

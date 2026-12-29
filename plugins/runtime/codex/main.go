@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -239,7 +239,7 @@ func (a *codexAdapter) Probe(ctx context.Context, req plugin.ProbeRequest) (plug
 	}
 
 	resp := plugin.ProbeResponse{OK: true}
-	a.applyCodexUsage(ctx, tmpDir, bin, env, &resp)
+	a.applyCodexUsage(ctx, tmpDir, bin, env, req.QuotaModels(), &resp)
 	if ctx.Err() != nil {
 		return plugin.ProbeResponse{}, ctx.Err()
 	}
@@ -274,7 +274,7 @@ const codexQuotaTimeout = 5 * time.Second
 
 var errCodexQuotaShape = errors.New("unexpected Codex quota response")
 
-func (a *codexAdapter) applyCodexUsage(ctx context.Context, dir, bin string, env []string, resp *plugin.ProbeResponse) {
+func (a *codexAdapter) applyCodexUsage(ctx context.Context, dir, bin string, env, models []string, resp *plugin.ProbeResponse) {
 	ctx, cancel := context.WithTimeout(ctx, cmp.Or(a.quotaTimeout, codexQuotaTimeout))
 	defer cancel()
 	var result json.RawMessage
@@ -297,7 +297,7 @@ func (a *codexAdapter) applyCodexUsage(ctx context.Context, dir, bin string, env
 		}
 		return
 	}
-	if !parseCodexQuota(result, resp) {
+	if !parseCodexQuota(result, models, resp) {
 		resp.QuotaUnavailable = plugin.QuotaUnexpectedShape
 	}
 }
@@ -340,7 +340,7 @@ func readCodexRPCResult(lines *bufio.Scanner, id string) (json.RawMessage, error
 	return nil, io.EOF
 }
 
-func parseCodexQuota(result json.RawMessage, resp *plugin.ProbeResponse) bool {
+func parseCodexQuota(result json.RawMessage, models []string, resp *plugin.ProbeResponse) bool {
 	var limits struct {
 		ByID map[string]json.RawMessage `json:"rateLimitsByLimitId"`
 		Flat json.RawMessage            `json:"rateLimits"`
@@ -348,54 +348,71 @@ func parseCodexQuota(result json.RawMessage, resp *plugin.ProbeResponse) bool {
 	if json.Unmarshal(result, &limits) != nil {
 		return false
 	}
-	snapshot, keyed := limits.ByID["codex"]
-	if !keyed {
-		snapshot = limits.Flat
+
+	// The flat snapshot can repeat one of the keyed snapshots.
+	var flat struct {
+		ID string `json:"limitId"`
 	}
+	if json.Unmarshal(limits.Flat, &flat) == nil && flat.ID != "" {
+		if limits.ByID == nil {
+			limits.ByID = make(map[string]json.RawMessage)
+		}
+		if _, ok := limits.ByID[flat.ID]; !ok {
+			limits.ByID[flat.ID] = limits.Flat
+		}
+	}
+	if raw, ok := limits.ByID["codex"]; ok {
+		appendCodexWindows(resp, raw, "codex", models)
+		delete(limits.ByID, "codex")
+	}
+	for _, id := range slices.Sorted(maps.Keys(limits.ByID)) {
+		appendCodexWindows(resp, limits.ByID[id], id, models)
+	}
+	return len(resp.Windows) > 0
+}
+
+func appendCodexWindows(resp *plugin.ProbeResponse, snapshot json.RawMessage, id string, models []string) {
 	var windows struct {
 		ID        string          `json:"limitId"`
+		Name      string          `json:"limitName"`
 		Primary   json.RawMessage `json:"primary"`
 		Secondary json.RawMessage `json:"secondary"`
 	}
-	if json.Unmarshal(snapshot, &windows) != nil || (windows.ID != "codex" && !(keyed && windows.ID == "")) {
-		return false
+	if id == "" || json.Unmarshal(snapshot, &windows) != nil || (windows.ID != "" && windows.ID != id) {
+		return
 	}
-
+	applies := id == "codex" || slices.ContainsFunc(models, func(model string) bool {
+		return model != "" && (strings.EqualFold(model, id) || strings.EqualFold(model, windows.Name))
+	})
 	for _, raw := range []json.RawMessage{windows.Primary, windows.Secondary} {
 		var window struct {
-			Used    *float64 `json:"usedPercent"`
-			Minutes int      `json:"windowDurationMins"`
-			Reset   *int64   `json:"resetsAt"`
+			Used    *float64        `json:"usedPercent"`
+			Minutes int             `json:"windowDurationMins"`
+			Reset   json.RawMessage `json:"resetsAt"`
 		}
 		if json.Unmarshal(raw, &window) != nil || window.Used == nil || *window.Used < 0 || *window.Used > 100 || window.Minutes <= 0 {
 			continue
 		}
 		var reset *time.Time
-		if window.Reset != nil {
-			const lastRFC3339Second = 253402300799
-			if *window.Reset <= 0 || *window.Reset > lastRFC3339Second {
-				continue
-			}
-			at := time.Unix(*window.Reset, 0).UTC()
-			reset = &at
+		var seconds int64
+		const lastRFC3339Second = 253402300799
+		if json.Unmarshal(window.Reset, &seconds) == nil && seconds > 0 && seconds <= lastRFC3339Second {
+			reset = new(time.Unix(seconds, 0).UTC())
 		}
-		remaining := 100 - *window.Used
-		if resp.RemainingPercent != nil && remaining >= *resp.RemainingPercent {
-			continue
-		}
-		resp.Window = fmt.Sprintf("%dm", window.Minutes)
+		name := fmt.Sprintf("%dm", window.Minutes)
 		switch window.Minutes {
 		case 300:
-			resp.Window = "5h"
+			name = "5h"
 		case 10080:
-			resp.Window = "weekly"
+			name = "weekly"
 		}
-		resp.ResetsAt = reset
-		resp.RemainingPercent = &remaining
-		units, capacity := int(math.Round(remaining*100)), 10000
-		resp.RemainingUnits, resp.CapacityUnits = &units, &capacity
+		if id != "codex" {
+			name += " " + cmp.Or(windows.Name, id)
+		}
+		resp.Windows = append(resp.Windows, domain.QuotaReading{
+			Name: name, RemainingPercent: new(100 - *window.Used), ResetsAt: reset, Informational: !applies,
+		})
 	}
-	return resp.RemainingPercent != nil
 }
 
 func (a *codexAdapter) Start(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
