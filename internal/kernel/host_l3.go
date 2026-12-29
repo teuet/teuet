@@ -257,7 +257,7 @@ func (c command) liveHost(id, member domain.ID, instance string) error {
 }
 
 func (c command) hostLive(hb domain.NodeHeartbeat, instance string) bool {
-	return hasText(instance) && hb.HostInstance == instance && c.at.Before(hb.HostSeenAt.Add(dispatch.LeaseTTL))
+	return hasText(instance) && hb.HostInstance == instance && dispatch.HostHeartbeatFresh(hb, c.at)
 }
 
 func allowsHostRuntime(lease domain.HostedL3Lease, runtime string) bool {

@@ -148,6 +148,7 @@ func TestFleetUncappedBudgetAndOfflineNodesCollapse(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := offlineCollapseFixture()
+	*view.Nodes.Value = append(*view.Nodes.Value, domain.NodeStatus{ID: "supervisor-node", SupervisorOnly: true})
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
@@ -169,10 +170,11 @@ func TestFleetUncappedBudgetAndOfflineNodesCollapse(t *testing.T) {
 		const heightOK = summary.getBoundingClientRect().height <= 44;
 		summary.click();
 		const expandedBlocks = details.querySelectorAll(".blk").length;
-		return [noCap, namesAll, heightOK, expandedBlocks].join("|");
+		const supervisor = page.querySelector(".fleet-online .fleet-workers").textContent;
+		return [noCap, namesAll, heightOK, expandedBlocks, supervisor].join("|");
 	})()`)
-	if got != "true|true|true|3" {
-		t.Errorf("uncapped budget / offline collapse = %q, want no-cap text, all three names, a <=44px closed line, and 3 blocks once expanded", got)
+	if got != "true|true|true|3|Supervisor running, no worker running" {
+		t.Errorf("uncapped budget / offline collapse = %q, want no-cap text, all three names, a <=44px closed line, 3 blocks once expanded, and the supervisor-only node online", got)
 	}
 
 	browser.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 800, "deviceScaleFactor": 2, "mobile": true}, nil)

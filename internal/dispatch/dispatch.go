@@ -37,6 +37,11 @@ const (
 	RepoWaitPrefix = "no node serves every repository of the item: "
 )
 
+// HostHeartbeatFresh reports whether the supervisor checked in within one lease TTL.
+func HostHeartbeatFresh(hb domain.NodeHeartbeat, at time.Time) bool {
+	return !hb.HostSeenAt.IsZero() && at.Before(hb.HostSeenAt.Add(LeaseTTL))
+}
+
 // TriggerEvidence is what a proposer run is about and the evidence its brief shows.
 type TriggerEvidence struct {
 	Cause string   `json:"cause"`

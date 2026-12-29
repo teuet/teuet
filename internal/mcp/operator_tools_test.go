@@ -88,6 +88,7 @@ func TestMCPNodeHealthReportsStraysBytesLoad(t *testing.T) {
 	nodes := []domain.NodeStatus{
 		{ID: nodeID, Version: "v0.8.0", Healthy: true},
 		{ID: domain.ID("node-2"), Version: "v0.7.9", Healthy: false},
+		{ID: domain.ID("node-3"), SupervisorOnly: true},
 	}
 	fk.now = domain.NowView{Nodes: domain.Reading[[]domain.NodeStatus]{Value: &nodes}, TargetVersion: "v0.8.0"}
 	client := newFakeServer(t, fk, "human-secret")
@@ -105,12 +106,12 @@ func TestMCPNodeHealthReportsStraysBytesLoad(t *testing.T) {
 	if err := json.Unmarshal([]byte(result.Content[0].Text), &reports); err != nil {
 		t.Fatal(err)
 	}
-	if len(reports) != 2 {
-		t.Fatalf("got %d node health reports, want 2: %+v", len(reports), reports)
+	if len(reports) != len(nodes) {
+		t.Fatalf("got %d node health reports, want %d: %+v", len(reports), len(nodes), reports)
 	}
 	for i, want := range nodes {
 		got := reports[i]
-		if got.NodeID != want.ID || got.Version != want.Version || got.Healthy != want.Healthy {
+		if got.NodeID != want.ID || got.Version != want.Version || got.Healthy != want.Online() || got.SupervisorOnly != want.SupervisorOnly {
 			t.Fatalf("report %d = %+v, want node %+v", i, got, want)
 		}
 		if got.TargetVersion != "v0.8.0" {

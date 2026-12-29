@@ -336,10 +336,11 @@ function nodeUpdate(blk, { node, online, runs, pools, targetVersion }) {
   if (changedState) pulse(blk);
   nodeBandUpdate(blk.querySelector(".fleet-band"), node, pools, targetVersion);
   const workers = blk.querySelector(".fleet-workers");
-  if (runs.length === 0) {
-    if (workers.dataset.mode !== "empty") {
-      workers.dataset.mode = "empty";
-      workers.replaceChildren(el("div", { class: "fleet-row muted" }, t("fleet.node.idle")));
+  if (node.supervisor_only || runs.length === 0) {
+    const mode = node.supervisor_only ? "supervisorOnly" : "idle";
+    if (workers.dataset.mode !== mode) {
+      workers.dataset.mode = mode;
+      workers.replaceChildren(el("div", { class: "fleet-row muted" }, t(`fleet.node.${mode}`)));
     }
   } else {
     workers.dataset.mode = "list";
@@ -406,8 +407,8 @@ function patchFleetArea(area, view, retry, now) {
 
   const runsByNode = groupByNode(val(view.active_runs) || []);
   const poolsByNode = groupByNode((val(view.pools) || []).map((p) => ({ ...p, profile: view.pool_profiles?.[p.id] })));
-  const online = nodes.filter((n) => n.healthy);
-  const offline = nodes.filter((n) => !n.healthy);
+  const online = nodes.filter((n) => n.healthy || n.supervisor_only);
+  const offline = nodes.filter((n) => !n.healthy && !n.supervisor_only);
   // target_version is a plain string field (SPEC requirement 1, 3), not a Reading: L0 either
   // advertises one or leaves it empty, there is no separate staleness to report.
   const targetVersion = view.target_version || "";
@@ -605,7 +606,7 @@ function quotaClause(view, now) {
 
 function sentence(view, now) {
   const nodes = val(view.nodes);
-  const online = nodes ? nodes.filter((n) => n.healthy).length : null;
+  const online = nodes ? nodes.filter((n) => n.healthy || n.supervisor_only).length : null;
   const runs = val(view.active_runs)?.length ?? null;
   return [
     online == null ? ["fleet.nodesUnavailable", null] : [online === 1 ? "fleet.nodesOnline" : "fleet.nodesOnline.other", online],
