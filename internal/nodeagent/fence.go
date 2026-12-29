@@ -142,13 +142,7 @@ func (g *localMergeGit) ApplyCandidate(ctx context.Context, repoRoot, tempRef st
 	if err != nil {
 		return "", err
 	}
-	commitOID, err := g.candidateCommit(ctx, repoRoot, candidate)
-	if err != nil {
-		return "", err
-	}
-	if commitOID == "" {
-		return "", errors.New("merge candidate lacks commit oid and branch")
-	}
+	commitOID := candidate.CommitOID
 
 	fastForward, err := canFastForward(ctx, repoRoot, baseOID, commitOID)
 	if err != nil {
@@ -238,14 +232,6 @@ func runScratchGit(ctx context.Context, scratch string, args ...string) (string,
 	return merge.RunGit(ctx, scratch, slices.Concat(scratchConfig, args)...)
 }
 
-// candidateCommit is the delivery commit of candidate, or "" for a zero candidate.
-func (g *localMergeGit) candidateCommit(ctx context.Context, repoRoot string, candidate merge.Candidate) (string, error) {
-	if candidate.CommitOID == "" && candidate.Branch != "" {
-		return resolveLocalRef(ctx, repoRoot, candidate.Branch)
-	}
-	return candidate.CommitOID, nil
-}
-
 // replay cherry-picks the delivery commits, oldest first, onto baseOID in a scratch
 // worktree. It drops patch equivalents, empty commits and merge commits. Each
 // retained commit keeps its author, committer identity and full message. A content
@@ -333,11 +319,7 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 	// the target here would publish a base the merge never saw.
 	oldOID := merge.PublicationBase(ctx)
 	if oldOID == "" {
-		var err error
-		oldOID, err = g.FetchRef(ctx, repoRoot, targetRef)
-		if err != nil {
-			return "", err
-		}
+		return "", merge.ErrPushRejected
 	}
 	newOID, err := resolveLocalRef(ctx, repoRoot, tempRef)
 	if err != nil {

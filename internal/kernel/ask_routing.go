@@ -128,7 +128,7 @@ func irreversibleAsk(ctx context.Context, r store.Reader, a domain.Ask) (bool, e
 			return false, err
 		}
 		effects, err := r.SideEffects(ctx, &id)
-		if err != nil || domain.DeriveRisk(d, hasIrreversibleEffect(effects)).Class == domain.RiskIrreversible {
+		if err != nil || domain.DeriveRisk(d, domain.HasIrreversibleEffect(effects)).Class == domain.RiskIrreversible {
 			return err == nil, err
 		}
 	}

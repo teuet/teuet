@@ -173,7 +173,7 @@ func (c command) checkAcceptance(grant domain.AuthorizationGrant, d domain.Dossi
 	if err != nil {
 		return err
 	}
-	if domain.DeriveRisk(d, hasIrreversibleEffect(effects)).Class == domain.RiskIrreversible {
+	if domain.DeriveRisk(d, domain.HasIrreversibleEffect(effects)).Class == domain.RiskIrreversible {
 		return forbidden("the item is irreversible; only the owner approves it")
 	}
 	ownerAsk, err := c.hasOpenOwnerOnlyAsk(d.ID)

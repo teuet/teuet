@@ -515,7 +515,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		return acceptanceDecision{}, err
 	}
 	verifyPublished := len(publisherTargets) > 0 && !d.Bundled()
-	risk := domain.DeriveRisk(d, hasIrreversibleEffect(effects))
+	risk := domain.DeriveRisk(d, domain.HasIrreversibleEffect(effects))
 	var human domain.Verdict
 	var dismissed []domain.ID
 	var reviewReject *domain.Verdict
@@ -1195,13 +1195,4 @@ func (c command) ownDelivery(d domain.Dossier) (bool, error) {
 		}
 	}
 	return false, nil
-}
-
-// hasIrreversibleEffect reports whether the ledger holds an irreversible effect that was not
-// fence-rejected. It asks the one reversibility classifier: SideEffect.Irreversible marks every
-// fenced effect, including a staged-reversible merge, so it cannot answer this.
-func hasIrreversibleEffect(effects []domain.SideEffect) bool {
-	return slices.ContainsFunc(effects, func(e domain.SideEffect) bool {
-		return reversibilityOf(e.Action, e.Target) == domain.Irreversible && e.State != domain.SideEffectFenceRejected
-	})
 }

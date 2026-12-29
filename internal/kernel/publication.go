@@ -19,37 +19,15 @@ import (
 func (c command) authorizePublish(d domain.Dossier, run domain.Run, req CheckSideEffectRequest) error {
 	// Resolve the target repository by identity — the repository whose canonical
 	// publication target is req.Target — not by the node's checkout path.
-	id, ok, err := c.resolvePublicationRepo(d, req.Target)
+	repo, entry, ok, err := c.resolvePublicationRepo(d, req.Target)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return merge.ErrPushRejected
 	}
-	repos, err := c.tx.Repositories(c.ctx)
-	if err != nil {
-		return err
-	}
-	idx := slices.IndexFunc(repos, func(repo domain.Repository) bool { return repo.ID == id })
-	if idx < 0 {
-		return merge.ErrPushRejected
-	}
-	repo := repos[idx]
 	if _, external := repo.ExternalTarget(req.Target); external {
 		// This branch is published through its publisher, never merged locally.
-		return fmt.Errorf("%w: invalid_merge_target", merge.ErrPushRejected)
-	}
-	if reason, err := c.invalidMergeTarget(d, req.Target); err != nil {
-		return err
-	} else if reason != "" {
-		return fmt.Errorf("%w: %s", merge.ErrPushRejected, reason)
-	}
-	ref, err := dispatch.ProtectedRef(repo, d)
-	if err != nil {
-		return fmt.Errorf("%w: invalid_merge_target", merge.ErrPushRejected)
-	}
-	entry, err := repo.Target(ref)
-	if err != nil {
 		return fmt.Errorf("%w: invalid_merge_target", merge.ErrPushRejected)
 	}
 	if req.Publish.PublishTo != entry.PublishTo {
@@ -59,8 +37,8 @@ func (c command) authorizePublish(d domain.Dossier, run domain.Run, req CheckSid
 }
 
 // publicationMatch counts canonical matches and reports whether any repository
-// could name a target ref. Only a unique match binds the target to an ID.
-func (c command) publicationMatch(d domain.Dossier, target string, repos []domain.Repository) (id domain.ID, matches int, hasProtectedRef bool, err error) {
+// could name a target ref. Only a unique match binds the target to a repository and branch entry.
+func (c command) publicationMatch(d domain.Dossier, target string, repos []domain.Repository) (matchedRepo domain.Repository, entry domain.PublicationTarget, matches int, hasProtectedRef bool, err error) {
 	for _, repo := range repos {
 		if !slices.ContainsFunc(d.RepoTargets, func(t domain.RepoTarget) bool { return t.RepoID == repo.ID }) {
 			continue
@@ -71,22 +49,23 @@ func (c command) publicationMatch(d domain.Dossier, target string, repos []domai
 			continue
 		}
 		hasProtectedRef = true
-		if _, err := repo.Target(ref); err != nil {
+		branch, err := repo.Target(ref)
+		if err != nil {
 			continue // an unlisted branch
 		}
 		scoped, err := dispatch.PublicationTarget(c.ctx, c.tx, d, repo, ref)
 		if err != nil {
-			return "", 0, false, err
+			return domain.Repository{}, domain.PublicationTarget{}, 0, false, err
 		}
 		if scoped == target {
 			matches++
-			id = repo.ID
+			matchedRepo, entry = repo, branch
 		}
 	}
 	if matches != 1 {
-		id = ""
+		return domain.Repository{}, domain.PublicationTarget{}, matches, hasProtectedRef, nil
 	}
-	return id, matches, hasProtectedRef, nil
+	return matchedRepo, entry, matches, hasProtectedRef, nil
 }
 
 // earlierNotLanded reports whether a repository before the one that target names still has to land.
@@ -95,9 +74,9 @@ func (c command) earlierNotLanded(d domain.Dossier, target string) (bool, error)
 	if err != nil || len(d.RepoTargets) <= 1 {
 		return false, err
 	}
-	id, _, err := c.resolvePublicationRepo(d, target)
+	repo, _, _, err := c.resolvePublicationRepo(d, target)
 	for _, prior := range d.RepoTargets {
-		if err != nil || prior.RepoID == id {
+		if err != nil || prior.RepoID == repo.ID {
 			break
 		}
 		if _, done := landed[prior.RepoID]; !done {
@@ -107,18 +86,14 @@ func (c command) earlierNotLanded(d domain.Dossier, target string) (bool, error)
 	return false, err
 }
 
-// resolvePublicationRepo returns the single repository whose canonical publication
-// target is target. Zero or several matches are not a binding.
-func (c command) resolvePublicationRepo(d domain.Dossier, target string) (domain.ID, bool, error) {
+// resolvePublicationRepo returns the unique repository and branch entry for a canonical target.
+func (c command) resolvePublicationRepo(d domain.Dossier, target string) (domain.Repository, domain.PublicationTarget, bool, error) {
 	repos, err := c.tx.Repositories(c.ctx)
 	if err != nil {
-		return "", false, err
+		return domain.Repository{}, domain.PublicationTarget{}, false, err
 	}
-	id, matched, _, err := c.publicationMatch(d, target, repos)
-	if err != nil || matched != 1 {
-		return "", false, err
-	}
-	return id, true, nil
+	repo, entry, matched, _, err := c.publicationMatch(d, target, repos)
+	return repo, entry, matched == 1, err
 }
 
 // invalidMergeTarget rejects a merge target that publication would not accept,
@@ -142,7 +117,7 @@ func (c command) invalidMergeTarget(d domain.Dossier, target string) (string, er
 	if !external && (!strings.HasPrefix(ref, "refs/heads/") || domain.IsFleetBranch(ref)) {
 		return "invalid_merge_target", nil
 	}
-	_, matched, hasProtectedRef, err := c.publicationMatch(d, target, repos)
+	_, _, matched, hasProtectedRef, err := c.publicationMatch(d, target, repos)
 	if err != nil {
 		return "", err
 	}
