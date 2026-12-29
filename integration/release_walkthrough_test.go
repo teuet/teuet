@@ -15,7 +15,6 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/nodeagent"
-	"github.com/teuet/teuet/internal/testutil"
 )
 
 // walkScript plays the agent. The goal of an item and the files it finds decide what it does.
@@ -57,14 +56,14 @@ func newWalk(t *testing.T) *walk {
 	check(t, err)
 	publisher, err := buildFakePublisher()
 	check(t, err)
-	dir := testutil.SocketDir(t)
+	dir := cliTempDir(t)
 	t.Cleanup(func() { // a reviewer gets the files read-only
 		if out, err := exec.Command("chmod", "-R", "u+w", dir).CombinedOutput(); err != nil {
 			t.Errorf("chmod: %v\n%s", err, out)
 		}
 	})
 	w := &walk{
-		cliFixture: &cliFixture{t: t, bin: bin, home: filepath.Join(dir, "home"), tick: 200 * time.Millisecond},
+		cliFixture: &cliFixture{t: t, bin: bin, home: filepath.Join(dir, "home"), tick: 50 * time.Millisecond},
 		server:     &cliFixture{t: t, bin: bin, home: filepath.Join(dir, "server")},
 		publisher:  publisher, outside: filepath.Join(dir, "outside"),
 	}
@@ -74,7 +73,7 @@ func newWalk(t *testing.T) *walk {
 		"PATH=" + filepath.Dir(publisher) + string(os.PathListSeparator) + os.Getenv("PATH")}
 
 	w.server.run("init", "--owner", "alice")
-	serve := w.server.startProcess("watch", nil, "serve", "--listen", "127.0.0.1:0", "--interval", "200ms")
+	serve := w.server.startProcess("watch", nil, "serve", "--listen", "127.0.0.1:0", "--interval", "50ms")
 	w.server.watcherLog = serve.logPath
 	address := regexp.MustCompile(`127\.0\.0\.1:\d+`)
 	w.server.poll("the server to listen", func() bool {
@@ -133,7 +132,7 @@ func (w *walk) join(roots map[string]string) string {
 	check(w.t, err)
 	out := w.run("--text", "join", w.url, "--no-service", "--member", "alice", "--node", "node-alice", "--token-file", file, "--runtime", string(runtime))
 	w.configure(roots, "example")
-	node := w.startProcess("node", w.env, "node", "run", "--heartbeat-interval", "200ms", "--poll-interval", "100ms")
+	node := w.startProcess("node", w.env, "node", "run", "--heartbeat-interval", "100ms", "--poll-interval", "50ms")
 	w.watcherLog = node.logPath
 	return string(out)
 }
@@ -254,18 +253,12 @@ const (
 // TestReleaseWalkthrough does what a person with only the release archive and its documents does:
 // real processes, HTTP, and nothing but the command line. A step that fails here fails for users.
 func TestReleaseWalkthrough(t *testing.T) {
-	for _, key := range gitEnvKeys() {
-		t.Setenv(key, "")
-		check(t, os.Unsetenv(key))
-	}
-	config := filepath.Join(t.TempDir(), "gitconfig")
-	check(t, os.WriteFile(config, []byte("[user]\n\tname = alice\n\temail = alice@example.invalid\n"), 0o600))
-	t.Setenv("GIT_CONFIG_GLOBAL", config)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Parallel()
 	for _, step := range []struct {
 		name string
 		run  func(*testing.T)
 	}{
+		{"publisher check", walkPublisherCheck},
 		{"files for an outside place", walkFiles},
 		{"join and a plain item", walkPlainItem},
 		{"items for two branches", walkBranches},
@@ -273,7 +266,6 @@ func TestReleaseWalkthrough(t *testing.T) {
 		{"an edit outside", walkOutsideEdit},
 		{"a reviewer of another vendor", walkOtherVendor},
 		{"options of do", walkOptions},
-		{"publisher check", walkPublisherCheck},
 	} {
 		t.Run(step.name, func(t *testing.T) { t.Parallel(); step.run(t) })
 	}
@@ -503,7 +495,7 @@ func walkOptions(t *testing.T) {
 		t.Fatalf("item due date = %+v, want its own date of 2099-01-01", deadline)
 	}
 	// The time in the queue counts for the cap, so this item comes when the node is idle.
-	hanging := create("A run that never ends", append([]string{"--wall-cap", "8s"}, base...)...)
+	hanging := create("A run that never ends", append([]string{"--wall-cap", "1s"}, base...)...)
 	help, stderr, err := w.invoke("do", "--help")
 	check(t, err)
 	var options []string
@@ -523,7 +515,7 @@ func walkOptions(t *testing.T) {
 	w.confirmed(report)
 	w.reach(hanging, "the wall cap to end the run", func(v walkView) bool {
 		runs := runsOf(v, domain.RunWorker)
-		return len(runs) > 0 && strings.Contains(runs[0].ErrorMessage, "run exceeded its 8s wall budget")
+		return len(runs) > 0 && strings.Contains(runs[0].ErrorMessage, "run exceeded its 1s wall budget")
 	})
 	view := w.reach(held, "the token cap to hold the review", func(v walkView) bool {
 		return v.Wait != nil && v.Wait.WaitingOn == domain.WaitBudget
@@ -542,7 +534,7 @@ func walkPublisherCheck(t *testing.T) {
 	fake, err := buildFakePublisher()
 	check(t, err)
 	dir := t.TempDir()
-	f := &cliFixture{t: t, bin: bin, home: filepath.Join(dir, "home"), tick: 200 * time.Millisecond}
+	f := &cliFixture{t: t, bin: bin, home: filepath.Join(dir, "home")}
 	for _, tc := range []struct {
 		name, script, want string
 		ok                 bool

@@ -15,6 +15,7 @@ import (
 // TestWallCapOverHTTP creates an item with a wall cap over HTTP and lets a joined node process work
 // on it: the node reads the lease, and the cap stops a run that would not end by itself.
 func TestWallCapOverHTTP(t *testing.T) {
+	t.Parallel()
 	server := newArtifactServer(t)
 	f := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: server.objects})
 	g := newGitRepo(t)

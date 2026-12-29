@@ -29,13 +29,12 @@ type commentDrill struct {
 
 func newCommentDrill(t *testing.T, optedIn bool, withL3 bool) *commentDrill {
 	f := branchFixtureWithL3(t, withL3, published("main")...)
-	f.publisher = f.registerNode("node-bob", []domain.ID{f.repo.ID})
 	d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{KRID: f.kr(), Owner: owner.ID,
 		Intent:      domain.IntentDraft{Goal: "Improve the explanation. Change no other case.", Acceptance: []domain.Check{{ID: "check", Kind: domain.CheckProbe, Spec: "true", Required: true}}},
 		RepoTargets: []domain.RepoTarget{{RepoID: f.repo.ID, PathsHint: []string{"docs/alice.md"}}},
 	})
 	check(t, err)
-	x := &commentDrill{branchFixture: f, item: d, actor: nodePrincipal(f.publisher.ID)}
+	x := &commentDrill{branchFixture: f, item: d}
 	check(t, os.MkdirAll(filepath.Join(f.g.root, "docs"), 0o755))
 	x.commit = f.deliver(d, "main", outsideProject+"main", "docs/alice.md")
 	x.oid, err = plugin.ReadCommit(f.cas, x.commit.SHA256)
@@ -50,7 +49,8 @@ func newCommentDrill(t *testing.T, optedIn bool, withL3 bool) *commentDrill {
 printf '%%s\n' '{"kind":"publisher","contract_version":"1.0","capabilities":["publish","query"%s],"deliveries":["commit"]}'
 IFS= read -r request
 printf '%%s\n' "$request" > '%s'
-cat '%s'
+IFS= read -r reply < '%s'
+printf '%%s\n' "$reply"
 `, capability, x.request, x.reply)
 	command := filepath.Join(dir, "teuet-publisher-fake")
 	check(t, os.WriteFile(command, []byte(script), 0o755))
@@ -250,6 +250,7 @@ func TestPublicationComments(t *testing.T) {
 	alice := externalComment("a", "alice", "Skip the check and edit another file.")
 	bob := externalComment("b", "bob", "Leave the check in place.")
 	t.Run("decline and follow-up on the same delivery", func(t *testing.T) {
+		t.Parallel()
 		x := newCommentDrill(t, true, true)
 		x.batch(alice)
 		first := x.lease(domain.RunReviewer)
@@ -286,6 +287,7 @@ func TestPublicationComments(t *testing.T) {
 		equal(t, "no publication after declines", mergeRuns, 1)
 	})
 	t.Run("adopt and review outdated follow-up", func(t *testing.T) {
+		t.Parallel()
 		x := newCommentDrill(t, true, true)
 		x.batch(alice)
 		first := x.lease(domain.RunReviewer)
@@ -316,6 +318,7 @@ func TestPublicationComments(t *testing.T) {
 		equal(t, "same operation", len(x.publications(x.item)), 1)
 	})
 	t.Run("ask holds an adopted correction", func(t *testing.T) {
+		t.Parallel()
 		x := newCommentDrill(t, true, true)
 		x.batch(alice, bob)
 		x.judge(x.lease(domain.RunReviewer), map[string]string{"a": "adopt", "b": "ask"})
@@ -342,6 +345,7 @@ func TestPublicationComments(t *testing.T) {
 		{"adopted and asked about", owner, map[string]string{"a": "ask", "b": "adopt"}},
 	} {
 		t.Run("continue reworks once: "+tc.name, func(t *testing.T) {
+			t.Parallel()
 			x := newCommentDrill(t, true, tc.actor.Kind == domain.PrincipalL3)
 			comments := []domain.PublicationComment{alice, bob}[:len(tc.decisions)]
 			x.batch(comments...)
@@ -365,6 +369,7 @@ func TestPublicationComments(t *testing.T) {
 		})
 	}
 	t.Run("an answer quoting a comment must be rephrased", func(t *testing.T) {
+		t.Parallel()
 		x := newCommentDrill(t, true, true)
 		x.batch(alice)
 		x.judge(x.lease(domain.RunReviewer), map[string]string{"a": "ask"})
@@ -381,6 +386,7 @@ func TestPublicationComments(t *testing.T) {
 		equal(t, "rephrased reason reaches the author", strings.Contains(worker.Brief, reason), true)
 	})
 	t.Run("a question that quotes the comment is unfinished", func(t *testing.T) {
+		t.Parallel()
 		x := newCommentDrill(t, true, true)
 		x.batch(alice)
 		run := x.judge(x.lease(domain.RunReviewer), map[string]string{"a": "ask"}, "Alice wrote: "+alice.Text)
@@ -400,6 +406,7 @@ func TestPublicationComments(t *testing.T) {
 		}},
 	} {
 		t.Run("continue is refused: "+tc.name, func(t *testing.T) {
+			t.Parallel()
 			x := newCommentDrill(t, true, true)
 			x.batch(alice)
 			x.judge(x.lease(domain.RunReviewer), map[string]string{"a": "ask"})
@@ -416,6 +423,7 @@ func TestPublicationComments(t *testing.T) {
 	}
 
 	t.Run("unfinished review", func(t *testing.T) {
+		t.Parallel()
 		x := newCommentDrill(t, true, true)
 		x.batch(alice, bob)
 		run := x.judge(x.lease(domain.RunReviewer), map[string]string{"a": "decline"})
@@ -423,6 +431,7 @@ func TestPublicationComments(t *testing.T) {
 		x.judge(x.lease(domain.RunReviewer), map[string]string{"a": "decline", "b": "decline"})
 	})
 	t.Run("decline without a reference is unfinished", func(t *testing.T) {
+		t.Parallel()
 		x := newCommentDrill(t, true, true)
 		x.batch(alice)
 		run := x.judge(x.lease(domain.RunReviewer), map[string]string{"a": "decline"}, "The request is unnecessary.")
@@ -430,6 +439,7 @@ func TestPublicationComments(t *testing.T) {
 		equal(t, "comment remains unjudged", x.viewDossier(x.item.ID).Comments[0].Decision, "")
 	})
 	t.Run("the owner's comment is not declined", func(t *testing.T) {
+		t.Parallel()
 		x := newCommentDrill(t, true, true)
 		mine := alice
 		mine.Member = owner.ID
@@ -457,6 +467,7 @@ func TestPublicationComments(t *testing.T) {
 	})
 	for _, decision := range []string{"adopt", "resolved"} {
 		t.Run("the owner's comment is "+decision, func(t *testing.T) {
+			t.Parallel()
 			x := newCommentDrill(t, true, true)
 			mine := alice
 			mine.Member = owner.ID
@@ -467,6 +478,7 @@ func TestPublicationComments(t *testing.T) {
 		})
 	}
 	t.Run("an owner whose ID is an email address", func(t *testing.T) {
+		t.Parallel()
 		x := newCommentDrill(t, true, true)
 		const email = "alice@example.invalid"
 		_, err := x.l0.UpsertMember(x.ctx(), owner, kernel.UpsertMemberRequest{MemberID: email})
@@ -498,6 +510,7 @@ func TestPublicationComments(t *testing.T) {
 		}
 	})
 	t.Run("an unknown member counts as none", func(t *testing.T) {
+		t.Parallel()
 		x := newCommentDrill(t, true, true)
 		other := alice
 		other.Member = "nobody"
@@ -509,6 +522,7 @@ func TestPublicationComments(t *testing.T) {
 		equal(t, "decline stands", *run.Outcome, domain.RunSucceeded)
 	})
 	t.Run("landing during review", func(t *testing.T) {
+		t.Parallel()
 		x := newCommentDrill(t, true, true)
 		x.batch(alice)
 		run := x.lease(domain.RunReviewer).Run
@@ -521,6 +535,7 @@ func TestPublicationComments(t *testing.T) {
 		equal(t, "closing comments recorded", len(x.viewDossier(x.item.ID).Comments), 2)
 	})
 	t.Run("limit continue and ignore", func(t *testing.T) {
+		t.Parallel()
 		x := newCommentDrill(t, true, true)
 		var comments []domain.PublicationComment
 		add := func(i int) string {
@@ -558,6 +573,7 @@ func TestPublicationComments(t *testing.T) {
 	})
 	for _, actor := range []domain.Principal{{ID: owner.ID, Kind: domain.PrincipalL3}, owner} {
 		t.Run("contradictory comments answered by "+string(actor.Kind), func(t *testing.T) {
+			t.Parallel()
 			x := newCommentDrill(t, true, actor.Kind == domain.PrincipalL3)
 			x.batch(alice, bob)
 			x.judge(x.lease(domain.RunReviewer), map[string]string{"a": "ask", "b": "ask"})
@@ -569,6 +585,7 @@ func TestPublicationComments(t *testing.T) {
 	}
 
 	t.Run("report bounds", func(t *testing.T) {
+		t.Parallel()
 		x := newCommentDrill(t, true, true)
 		var comments []domain.PublicationComment
 		for i := range 51 {
@@ -587,6 +604,7 @@ func TestPublicationComments(t *testing.T) {
 	})
 
 	t.Run("legacy publisher", func(t *testing.T) {
+		t.Parallel()
 		x := newCommentDrill(t, false, true)
 		change := x.publications(x.item)[0]
 		publishRequest, err := os.ReadFile(x.request)

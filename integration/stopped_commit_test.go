@@ -61,6 +61,7 @@ func cloneStoppedCommitRepo(t *testing.T, source string) string {
 }
 
 func TestStoppedCommitContinuesOnAnyNode(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		nextNode    domain.ID
@@ -204,6 +205,7 @@ func TestStoppedCommitContinuesOnAnyNode(t *testing.T) {
 }
 
 func TestStoppedCommitMultiRepoContinuesOnAnyNode(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
 	gRepo1, _, _ := protectableRepo(t)
@@ -327,6 +329,7 @@ func TestStoppedCommitMultiRepoContinuesOnAnyNode(t *testing.T) {
 }
 
 func TestStoppedCommitAfterPartialPublication(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
 	gRepo1, _, _ := protectableRepo(t)
@@ -452,6 +455,7 @@ func TestStoppedCommitAfterPartialPublication(t *testing.T) {
 }
 
 func TestStoppedCommitWithSecretWithholdsBundleFromCAS(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
 	gRepo, _, _ := protectableRepo(t)

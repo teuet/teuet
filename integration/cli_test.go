@@ -35,11 +35,15 @@ type cliFixture struct {
 	tick       time.Duration // between two attempts of poll, 25ms when zero
 }
 
+const fixtureVersion = "v0.1.0"
+
 var (
 	binaryDir      string
 	machineOverlay string
-	buildTeuet     = sync.OnceValues(func() (string, error) { return buildBinary("teuet", "./cmd/teuet") })
-	buildFake      = sync.OnceValues(func() (string, error) { return buildBinary("fake", "./plugins/runtime/fake") })
+	buildTeuet     = sync.OnceValues(func() (string, error) {
+		return buildBinary("teuet", "./cmd/teuet", "-ldflags", "-X github.com/teuet/teuet/internal/cli.Version="+fixtureVersion)
+	})
+	buildFake = sync.OnceValues(func() (string, error) { return buildBinary("fake", "./plugins/runtime/fake") })
 )
 
 func TestMain(m *testing.M) {
@@ -124,7 +128,7 @@ func configureFixtures() {
 	testcmd.IsolateGitConfig()
 }
 
-func buildBinary(name, pkg string) (string, error) {
+func buildBinary(name, pkg string, flags ...string) (string, error) {
 	path := filepath.Join(binaryDir, name)
 	ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
 	defer cancel()
@@ -132,7 +136,7 @@ func buildBinary(name, pkg string) (string, error) {
 	if pkg == "./cmd/teuet" {
 		args = append(args, "-overlay", machineOverlay)
 	}
-	cmd := exec.CommandContext(ctx, "go", append(args, pkg)...)
+	cmd := exec.CommandContext(ctx, "go", append(append(args, flags...), pkg)...)
 	cmd.Dir = ".."
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("build %s: %w\n%s", pkg, err, out)
@@ -147,11 +151,24 @@ func fakeBinary(t *testing.T) string {
 	return path
 }
 
+// cliTempDir leaves room for the watcher socket inside a project ledger.
+func cliTempDir(t *testing.T) string {
+	t.Helper()
+	const projectSocket = "/.teuet/projects/checkout-0123456789abcdef/watch.sock"
+	if len(os.TempDir())+1+10+len(projectSocket) >= 104 {
+		return testutil.SocketDir(t)
+	}
+	dir, err := os.MkdirTemp("", "")
+	check(t, err)
+	t.Cleanup(func() { check(t, os.RemoveAll(dir)) })
+	return dir
+}
+
 func newCLI(t *testing.T) *cliFixture {
 	t.Helper()
 	bin, err := buildTeuet()
 	check(t, err)
-	f := &cliFixture{t: t, bin: bin, home: filepath.Join(testutil.SocketDir(t), "home")}
+	f := &cliFixture{t: t, bin: bin, home: filepath.Join(cliTempDir(t), "home")}
 	f.run("init", "--owner", string(owner.ID))
 	return f
 }
@@ -386,13 +403,14 @@ func (f *cliFixture) seedRun() domain.Run {
 // P0-01, P0-30, P0-36–42, P0-44–45, P0-48: a real CLI writer observes
 // ordinary Git commits, catches up on startup, and serves L0's read models.
 func TestCLIReleaseGate(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	history := g.commit("First commit before registration")
 	g.run("branch", "independent")
 
 	f := newCLI(t)
 	run := f.seedRun()
-	stop := f.start("200ms")
+	stop := f.start("50ms")
 	dbPath := filepath.Join(f.home, "ledger.sqlite")
 	db := sqlLedger(t, dbPath, true)
 	_, stderr, err := f.invoke("watch", "--interval", "1h")
@@ -611,6 +629,7 @@ func (f *cliFixture) pollObservations(db *sql.DB, what, where string, want int) 
 }
 
 func TestRetroWindow(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	now := time.Now().UTC()
 	// Create 10 historical commits older than 7d (baseline) and 7 recent commits on refs/heads/feat.
@@ -677,6 +696,7 @@ func TestRetroWindow(t *testing.T) {
 // registered before the dossier, so the dossier targets it by default, and a
 // human approve still confirms the human's own observed commit.
 func TestCLIQuickstartOrder(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	g.commit("Initial commit")
 	f := newCLI(t)

@@ -24,6 +24,7 @@ func TestColdPhoneViews(t *testing.T) {
 }
 
 func TestColdViewTransferBudget(t *testing.T) {
+	t.Parallel()
 	testColdViews(t, false, os.Getenv("TEUET_SCREENSHOTS"))
 }
 

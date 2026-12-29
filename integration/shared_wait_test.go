@@ -11,6 +11,7 @@ import (
 )
 
 func TestItemsBehindLiveRunsAndKeyResultLimits(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		limited, continued bool
 	}{
