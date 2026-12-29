@@ -774,7 +774,7 @@ func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 		_, err = c.releaseNodeHold(d, nil)
 	case rerun:
 		var repeated bool
-		if _, repeated, err = c.repeatFailedChecks(d, ""); err == nil && !repeated {
+		if _, repeated, err = c.repeatFailedChecks(d); err == nil && !repeated {
 			err = fmt.Errorf("no failed required check of the delivery can run again now: %w", store.ErrConflict)
 		}
 	case option == "retry" && d.State == domain.DossierParked && ask.Is(domain.AboutEscalation):

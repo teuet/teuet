@@ -16,6 +16,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -226,7 +227,10 @@ func TestUnchangedWorkerDelivery(t *testing.T) {
 			if tc.reject {
 				x.equal("item after rejecting review", after.State, domain.DossierRunning)
 				x.idle(domain.RunVerifier)
-				x.pull(domain.RunWorker)
+				second := x.pull(domain.RunWorker)
+				x.finish(second.Run, x.node.executeRun(x.ctx, *second.Run, second))
+				x.equal("second answer after rejection", x.dossier(d).State, domain.DossierRunning)
+				x.idle(domain.RunVerifier)
 				return
 			}
 			x.equal("item after unchanged check answer", after.State, domain.DossierDelivered)
@@ -256,43 +260,137 @@ func TestUnchangedWorkerDelivery(t *testing.T) {
 	}
 }
 
-func TestRevisedGoalKeepsFinishedCommit(t *testing.T) {
-	casRoot := t.TempDir()
-	x := newExternalDrill(t, "fake", casRoot)
-	x.node.cfg.CASRoot = casRoot
-	x.node.worktrees = NewGitWorktreeManager(t.TempDir())
-	d := x.create("Document the command", domain.Check{ID: "status", Kind: domain.CheckProbe, Spec: "git status", Required: true})
-	runWorker := func(edit func(plugin.StartRequest)) (*domain.Run, kernel.RunReceipt) {
-		x.node.runtimes["fake"] = &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
-			edit(req)
-			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
-		}}
-		lease := x.pull(domain.RunWorker)
-		receipt := x.node.executeRun(x.ctx, *lease.Run, lease)
-		x.finish(lease.Run, receipt)
-		return lease.Run, receipt
+func TestWorkerHandsInEarlierDelivery(t *testing.T) {
+	for _, cause := range []string{"steer", "new goal", "reopen", "unread message", "message rework", "human rejection"} {
+		t.Run(cause, func(t *testing.T) {
+			casRoot := t.TempDir()
+			x := newExternalDrill(t, "fake", casRoot)
+			x.bind("")
+			x.node.cfg.CASRoot = casRoot
+			x.node.worktrees = NewGitWorktreeManager(t.TempDir())
+			x.node.verifier = plugin.NewCommandVerifier(casRoot)
+			objects, err := cas.NewLocal(cas.LocalConfig{Root: casRoot})
+			x.ok(err)
+			d := x.create("Document the command", domain.Check{ID: "status", Kind: domain.CheckProbe, Spec: "git status", Required: true})
+			commit := x.commit(x.main(), "docs/guide.md=Instructions")
+			testGit(t, x.root, "branch", "fixture-delivery", commit)
+
+			const answer = "The guide already covers the command."
+			runWorker := func(edit func(plugin.StartRequest)) (*domain.Run, kernel.RunReceipt) {
+				x.node.runtimes["fake"] = &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+					edit(req)
+					if err := emit(plugin.Event{Output: answer}); err != nil {
+						return err
+					}
+					return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
+				}}
+				lease := x.pull(domain.RunWorker)
+				receipt := x.node.executeRun(x.ctx, *lease.Run, lease)
+				x.finish(lease.Run, receipt)
+				return lease.Run, receipt
+			}
+			say := func(note string, rework bool) {
+				_, err := x.l0.ApplySteer(x.ctx, x.owner, steer.Request{
+					DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
+					Payload: domain.SteerPayload{Note: &note, Rework: rework},
+				})
+				x.ok(err)
+			}
+			_, first := runWorker(func(req plugin.StartRequest) {
+				testGit(t, req.CWD, "fetch", "--no-tags", "--", x.root, "fixture-delivery")
+				testGit(t, req.CWD, "reset", "--hard", commit)
+				if cause == "unread message" {
+					say("Check whether the guide covers the command.", false)
+				}
+			})
+			if first.DeliverySHA256 == nil {
+				t.Fatalf("initial delivery failed: %s", first.ErrorMessage)
+			}
+			artifact := *first.DeliverySHA256
+			if cause != "unread message" {
+				verifier := x.pull(domain.RunVerifier)
+				x.finish(verifier.Run, x.node.executeRun(x.ctx, *verifier.Run, verifier))
+				if cause == "steer" {
+					for range 2 {
+						x.finish(x.pull(domain.RunReviewer).Run, kernel.RunReceipt{
+							Outcome: domain.RunFailed, ErrorClass: "failure",
+						})
+					}
+				} else {
+					review, err := objects.Put(x.ctx, domain.ArtifactReview, 1, "evidence", []byte("review"))
+					x.ok(err)
+					x.finish(x.pull(domain.RunReviewer).Run, kernel.RunReceipt{
+						Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{review},
+						Review: &kernel.ReviewDisposition{ArtifactSHA256: artifact, Decision: domain.DecisionApprove},
+					})
+				}
+			}
+
+			switch cause {
+			case "steer":
+				x.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: ptr("Read the guide against the command help.")})
+			case "message rework":
+				say("Check whether the guide covers the command.", true)
+			case "new goal":
+				x.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Document how to use the command"}})
+			case "reopen":
+				_, landed := x.merge()
+				x.equal("merge outcome", landed.Outcome, domain.RunSucceeded)
+				x.equal("confirmed", x.dossier(d).State, domain.DossierConfirmed)
+				_, err := x.l0.ReopenDossier(x.ctx, x.owner, kernel.ReopenRequest{
+					DossierID: d.ID, Reason: "Check whether the guide still covers the command", Evidence: []string{commit},
+				})
+				x.ok(err)
+			case "human rejection":
+				x.rework(d)
+				x.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: ptr("Read the rejection and check the guide.")})
+			}
+			_, unchanged := runWorker(func(req plugin.StartRequest) {
+				if cause == "reopen" {
+					x.equal("fresh checkout is at the target", testGit(t, req.CWD, "rev-parse", "HEAD"), x.main())
+				}
+				if cause == "steer" {
+					testGit(t, req.CWD, "commit", "--allow-empty", "-m", "No changes")
+				}
+			})
+			after := x.dossier(d)
+			if cause == "human rejection" {
+				x.equal("rejected delivery stays in work", after.State, domain.DossierRunning)
+				runWorker(func(plugin.StartRequest) {})
+				x.equal("second rejected answer stays in work", x.dossier(d).State, domain.DossierRunning)
+				x.idle(domain.RunVerifier)
+				return
+			}
+			x.equal("unchanged answer returned the delivery", after.State, domain.DossierDelivered)
+			x.equal("same artifact", after.Delivery.ArtifactSHA256, artifact)
+			x.equal("current goal revision", after.Delivery.IntentRev, after.Intent.Rev)
+			x.equal("no new commit", unchanged.DeliverySHA256, (*domain.Hash)(nil))
+			x.idle(domain.RunWorker)
+			switch cause {
+			case "steer":
+				x.idle(domain.RunVerifier)
+				x.pull(domain.RunReviewer)
+			case "message rework":
+				x.idle(domain.RunVerifier)
+				x.idle(domain.RunReviewer)
+			default:
+				verifier := x.pull(domain.RunVerifier)
+				x.finish(verifier.Run, x.node.executeRun(x.ctx, *verifier.Run, verifier))
+				x.pull(domain.RunReviewer)
+			}
+
+			say("Check the guide once more.", true)
+			runWorker(func(plugin.StartRequest) {})
+			x.equal("second answer stays in work", x.dossier(d).State, domain.DossierRunning)
+			x.idle(domain.RunWorker)
+			x.idle(domain.RunVerifier)
+			x.pass(x.node, coord.CoalesceWindow)
+			wake := x.pull(domain.RunCoordinator)
+			if !strings.Contains(wake.Brief, string(domain.WakeWorkerStopped)) || !strings.Contains(wake.Brief, answer) {
+				t.Fatalf("coordinator did not get the second answer: %s", wake.Brief)
+			}
+		})
 	}
-	commit := x.commit(x.main(), "docs/guide.md=Instructions")
-	testGit(t, x.root, "branch", "fixture-delivery", commit)
-	_, first := runWorker(func(req plugin.StartRequest) {
-		testGit(t, req.CWD, "fetch", "--no-tags", "--", x.root, "fixture-delivery")
-		testGit(t, req.CWD, "reset", "--hard", commit)
-	})
-	current := x.dossier(d)
-	checks := append(slices.Clone(current.Intent.Acceptance), domain.Check{ID: "log", Kind: domain.CheckProbe, Spec: "git log -1", Required: true})
-	x.steer(current, domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Acceptance: checks}})
-	x.ok(x.l0.Sweep(x.ctx))
-	run, second := runWorker(func(req plugin.StartRequest) {
-		x.equal("worktree resumed", req.CWD, first.WorktreePath)
-	})
-	x.equal("run cause", run.Cause, domain.RunCauseGoalChanged)
-	if first.DeliverySHA256 == nil || second.DeliverySHA256 == nil {
-		t.Fatalf("finished commit was not delivered for the revised goal: %s", second.ErrorMessage)
-	}
-	x.equal("delivered commit", *second.DeliverySHA256, *first.DeliverySHA256)
-	x.equal("item state", x.dossier(d).State, domain.DossierDelivered)
-	x.idle(domain.RunWorker)
-	x.pull(domain.RunVerifier)
 }
 
 func checkStoppedWake(x *externalDrill, answer string) kernel.PullLeaseResult {

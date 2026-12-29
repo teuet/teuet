@@ -858,31 +858,19 @@ const ExternalCommitCode = "external_commit"
 
 // DeliveryEvent reports whether row made its one artifact the delivery of the item.
 func DeliveryEvent(row domain.AuditRow) bool {
-	return row.Kind == domain.EventDossierStateChanged && len(row.Detail.ArtifactHashes) == 1 &&
-		slices.Contains([]string{"run_receipt", "observed_commit", ExternalCommitCode}, row.Detail.ReasonCode)
+	if row.Kind != domain.EventDossierStateChanged || len(row.Detail.ArtifactHashes) != 1 {
+		return false
+	}
+	if row.Detail.ReasonCode == DeliveryRestatedCode {
+		return slices.ContainsFunc(row.Detail.Changes, func(change domain.FieldChange) bool { return change.Field == "delivery" })
+	}
+	return slices.Contains([]string{"run_receipt", "observed_commit", ExternalCommitCode}, row.Detail.ReasonCode)
 }
 
 const UnreadMessageCode = "unread_message"
-const MessageReadCode = "message_read"
 
-// DeliveryTakenBackForMessage reports whether the current worker is continuing a delivery
-// held for unread words. Read the transition from the ledger so a replacement lease can use it.
-func DeliveryTakenBackForMessage(ctx context.Context, r store.Reader, d domain.Dossier, run domain.Run) (bool, error) {
-	if run.Kind != domain.KindItem || run.Role != domain.RunWorker || d.State != domain.DossierRunning ||
-		d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
-		return false, nil
-	}
-	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
-	if err != nil {
-		return false, err
-	}
-	for _, row := range slices.Backward(rows) {
-		if slices.ContainsFunc(row.Detail.Changes, func(change domain.FieldChange) bool { return change.Field == "state" }) {
-			return row.Detail.ReasonCode == UnreadMessageCode, nil
-		}
-	}
-	return false, nil
-}
+// DeliveryRestatedCode marks a worker's unchanged answer about an earlier delivery.
+const DeliveryRestatedCode = "delivery_restated"
 
 // ChecksRepeatedCode marks the return of an item to its delivery so that the checks that failed
 // on it run again without a worker (SPEC §4.5).

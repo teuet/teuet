@@ -104,7 +104,6 @@ func validateArtifact(a domain.Artifact) error {
 }
 
 type receiptEvidence struct {
-	redelivery    bool
 	delivery      *domain.Hash
 	artifacts     map[domain.Hash]domain.Artifact
 	hashes        []domain.Hash
@@ -514,12 +513,6 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			if err := validateRepositoryDelivery(d, req.RepoDeliveries, evidence, landed); err != nil {
 				return domain.Run{}, err
 			}
-			if d.Delivery != nil && *evidence.delivery == d.Delivery.ArtifactSHA256 {
-				evidence.redelivery, err = dispatch.DeliveryTakenBackForMessage(ctx, c.tx, d, run)
-				if err != nil {
-					return domain.Run{}, err
-				}
-			}
 			if err := c.refuseRepeatedBundle(d, evidence); err != nil {
 				return domain.Run{}, err
 			}
@@ -794,6 +787,30 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			req.Outcome, req.ErrorClass = domain.RunFailed, "failure"
 		}
 	}
+	restated, repeated, err := c.unchangedAnswer(d, run, req, priorDesign)
+	if err != nil {
+		return domain.Run{}, err
+	}
+	publicationHeld := false
+	if restated {
+		publicationHeld, err = c.holdUnchangedPublication(d, run, req.ErrorMessage)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		if publicationHeld {
+			d, err = c.tx.Dossier(c.ctx, d.ID)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			restated = false
+		}
+	}
+	if restated {
+		req.Outcome, req.ErrorClass = domain.RunSucceeded, ""
+		if err := c.linkRunArtifact(d.ID, run.ID, run.IntentRev, req.UnchangedDelivery); err != nil {
+			return domain.Run{}, err
+		}
+	}
 	stopped := run.Role == domain.RunWorker && d.Operation() == "" &&
 		req.Outcome == domain.RunFailed && qualityReceipt(req.ErrorClass)
 	if stopped && !priorDesign.AwaitingDesign() && !priorDesign.AwaitingReview() && !priorDesign.GoalWrong() {
@@ -827,7 +844,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	}
 	// A worker with delivery evidence is scored when that delivery is judged;
 	// a design-only or late-design note run is not a code delivery and does not count in first-pass rate.
-	if run.Role == domain.RunReviewer || evidence.delivery == nil && evidence.stopped == "" && !isDesignRun && !isLateDesign {
+	if run.Role == domain.RunReviewer || evidence.delivery == nil && evidence.stopped == "" && !restated && !isDesignRun && !isLateDesign {
 		if err := c.observeReceipt(d, run, req.ErrorClass); err != nil {
 			return domain.Run{}, err
 		}
@@ -954,7 +971,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	}
 	if stopped {
 		approach := attemptApproachOrNotReported(req.Approach)
-		unchanged := evidence.stopped == "" && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev &&
+		unchanged := evidence.stopped == "" && d.Delivery != nil &&
 			req.UnchangedDelivery == d.Delivery.ArtifactSHA256
 		if unchanged {
 			if answer, ok := strings.CutPrefix(req.ErrorMessage, domain.NoCommitMessage+": "); ok {
@@ -978,20 +995,22 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 				return domain.Run{}, err
 			}
 		}
+		if publicationHeld {
+			return run, nil
+		}
 		if evidence.stopped == "" && strings.HasPrefix(req.ErrorMessage, domain.NoCommitMessage) {
 			held, err := c.holdUnchangedPublication(d, run, req.ErrorMessage)
 			if err != nil || held {
 				return run, err
 			}
 		}
-		if unchanged && d.WaitingOn != domain.WaitL3 {
-			repeated := false
-			if d, repeated, err = c.repeatFailedChecks(d, run.ID); err != nil {
-				return domain.Run{}, err
+		if repeated {
+			ev := ruleEvent{domain.WakeWorkerStopped, run.ID, "The worker left the delivery unchanged again. Its last message: " + redact(req.ErrorMessage)}
+			d, err := c.applyRule(d, ev, nil)
+			if err != nil {
+				return run, err
 			}
-			if repeated {
-				return run, c.touch(d)
-			}
+			return run, c.touch(d)
 		}
 		d, err := c.workerStopped(d, run, evidence.stopped)
 		if err != nil {
@@ -1016,18 +1035,26 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 		return run, c.touch(d)
 	}
-	if run.Role == domain.RunWorker && req.Outcome == domain.RunSucceeded && !evidence.redelivery {
+	if run.Role == domain.RunWorker && req.Outcome == domain.RunSucceeded {
 		var err error
+		approach := attemptApproachOrNotReported(req.Approach)
+		hashes := slices.Clone(evidence.hashes)
+		if restated {
+			hashes = []domain.Hash{req.UnchangedDelivery}
+			if answer, ok := strings.CutPrefix(req.ErrorMessage, domain.NoCommitMessage+": "); ok {
+				approach = redact(answer)
+			}
+		}
 		// A worker's own success receipt and artifact hashes are never sufficient evidence
 		// by themselves (SPEC K7): verification is derived only from the probe results
 		// recorded against this delivery's artifacts, so a required suite probe that fails
 		// later is never masked by an earlier "worker_succeeded" pass.
 		d, err = c.appendAttempt(d, domain.Attempt{
 			IntentRev:           run.IntentRev,
-			Approach:            attemptApproachOrNotReported(req.Approach),
+			Approach:            approach,
 			RunIDs:              []domain.ID{run.ID},
-			ArtifactHashes:      slices.Clone(evidence.hashes),
-			Verification:        deriveAttemptVerification(d.Intent.Acceptance, probes, run.IntentRev, evidence.hashes),
+			ArtifactHashes:      hashes,
+			Verification:        deriveAttemptVerification(d.Intent.Acceptance, probes, run.IntentRev, hashes),
 			CountsAgainstBudget: false,
 			RouterStateVer:      run.RouterStateVer,
 			PolicyPackVer:       run.PolicyPackVer,
@@ -1037,8 +1064,8 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return domain.Run{}, err
 		}
 	}
-	if evidence.redelivery {
-		d, err = c.returnToDelivered(d, dispatch.MessageReadCode, nil)
+	if restated {
+		d, err = c.returnToDelivered(d, dispatch.DeliveryRestatedCode, nil, run.ID)
 		if err == nil {
 			d, err = c.continueMessageRework(d)
 		}
@@ -1079,6 +1106,28 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	return run, c.touch(d)
 }
 
+// unchangedAnswer admits one clean answer for a delivery and goal. The receipt names
+// the delivery it compared, so a later replacement cannot be submitted by mistake.
+func (c command) unchangedAnswer(d domain.Dossier, run domain.Run, req RunReceipt, design dispatch.DesignStatus) (restated, repeated bool, err error) {
+	if run.Kind != domain.KindItem || d.Operation() != "" || d.State != domain.DossierRunning || d.Delivery == nil ||
+		req.DeliverySHA256 != nil || req.UnchangedDelivery != d.Delivery.ArtifactSHA256 || d.WaitingOn == domain.WaitL3 ||
+		design.AwaitingDesign() || design.AwaitingReview() || design.GoalWrong() {
+		return false, false, nil
+	}
+	ready, err := c.readyForDelivery(d)
+	if err != nil || !ready {
+		return false, false, err
+	}
+	if d.Delivery.IntentRev != d.Intent.Rev {
+		return true, false, nil
+	}
+	acc, err := c.acceptance(d)
+	if err != nil || acc.review.ExplicitRejection || acc.human.Decision == domain.DecisionReject {
+		return false, false, err
+	}
+	return !acc.restated, acc.restated, nil
+}
+
 // validateBundle rebuilds the manifest of a bundle delivery from its files. The delivery hash
 // therefore pins the files, so the receipt fingerprint needs no field for them.
 func validateBundle(req RunReceipt, evidence receiptEvidence) error {
@@ -1108,7 +1157,7 @@ func validateBundle(req RunReceipt, evidence receiptEvidence) error {
 // goal revision from counting again for the same bundle. An approval belongs to the content, so
 // an approved bundle may return after another delivery replaced it.
 func (c command) refuseRepeatedBundle(d domain.Dossier, evidence receiptEvidence) error {
-	if evidence.redelivery || evidence.artifacts[*evidence.delivery].Type != domain.ArtifactBundle {
+	if evidence.artifacts[*evidence.delivery].Type != domain.ArtifactBundle {
 		return nil
 	}
 	links, err := c.tx.ArtifactLinks(c.ctx, d.ID)

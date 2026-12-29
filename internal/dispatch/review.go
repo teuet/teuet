@@ -146,15 +146,28 @@ func collectReviewFacts(d domain.Dossier, runs []domain.Run, history []domain.Au
 
 func reviewRoundMatches(rows []domain.AuditRow, artifact domain.Hash) map[domain.ID]bool {
 	matches := make(map[domain.ID]bool)
+	completed := make(map[domain.ID]bool)
+	disposition := make(map[domain.ID]bool)
 	seenDelivery := false
 	for _, ev := range rows {
-		if DeliveryEvent(ev) || reviewReopenedEvent(ev) {
+		switch {
+		case DeliveryEvent(ev) || reviewReopenedEvent(ev):
 			clear(matches)
 			seenDelivery = ev.Detail.ArtifactHashes[0] == artifact
-		}
-		if ev.Kind == domain.EventRunLeased && seenDelivery &&
-			(slices.Contains(ev.Detail.ArtifactHashes, artifact) || len(ev.Detail.ArtifactHashes) == 0) {
+		case ev.Kind == domain.EventRunLeased && seenDelivery &&
+			(slices.Contains(ev.Detail.ArtifactHashes, artifact) || len(ev.Detail.ArtifactHashes) == 0):
 			matches[ev.EntityID] = true
+		case ev.Kind == domain.EventRunCompleted:
+			completed[ev.EntityID] = true
+		case ev.Kind == domain.EventVerdictRecorded && ev.Detail.ReasonCode == ReviewDispositionCode && len(ev.Detail.RelatedIDs) == 1:
+			disposition[ev.Detail.RelatedIDs[0]] = true
+		case ev.Kind == domain.EventDossierStateChanged && ev.Detail.ReasonCode == DeliveryRestatedCode && seenDelivery:
+			// A review without a verdict can run again. A concluded review keeps its verdict.
+			for id := range matches {
+				if completed[id] && !disposition[id] {
+					delete(matches, id)
+				}
+			}
 		}
 	}
 	return matches

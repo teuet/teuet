@@ -301,6 +301,9 @@ func (c command) returnToDelivered(d domain.Dossier, reason string, verdict *dom
 	}
 	next := d
 	next.State, next.WaitingOn = domain.DossierDelivered, domain.WaitNone
+	if reason == dispatch.DeliveryRestatedCode && d.Delivery.IntentRev != d.Intent.Rev {
+		next.Delivery = &domain.Delivery{ArtifactSHA256: d.Delivery.ArtifactSHA256, IntentRev: d.Intent.Rev, DeliveredAt: c.at}
+	}
 	return c.save(d, next, domain.EventDossierStateChanged, detail)
 }
 
@@ -318,19 +321,13 @@ func (c command) repeatable(d domain.Dossier) (*acceptanceDecision, error) {
 	return &acc, nil
 }
 
-// repeatFailedChecks returns d to delivered, where the checks that failed are owed again on the
-// same commit, and queues them without a worker (SPEC §4.5). An unchanged answer from a worker
-// can do this only once for a commit.
-func (c command) repeatFailedChecks(d domain.Dossier, worker domain.ID) (domain.Dossier, bool, error) {
+// repeatFailedChecks handles the explicit rerun_check answer.
+func (c command) repeatFailedChecks(d domain.Dossier) (domain.Dossier, bool, error) {
 	acc, err := c.repeatable(d)
-	if err != nil || acc == nil || worker != "" && acc.repeated {
+	if err != nil || acc == nil {
 		return d, false, err
 	}
-	var related []domain.ID
-	if worker != "" {
-		related = []domain.ID{worker}
-	}
-	if d, err = c.returnToDelivered(d, dispatch.ChecksRepeatedCode, nil, related...); err != nil {
+	if d, err = c.returnToDelivered(d, dispatch.ChecksRepeatedCode, nil); err != nil {
 		return d, false, err
 	}
 	d, err = c.settle(d, "", nil, false)
@@ -430,7 +427,8 @@ type acceptanceDecision struct {
 	failed         bool
 	blockingReview bool
 	probeFailed    bool
-	repeated       bool      // the failed checks ran again on this delivery (repeatFailedChecks)
+	repeated       bool      // the failed checks ran again on this delivery
+	restated       bool      // a worker already returned this delivery unchanged
 	repeatWorker   domain.ID // the worker whose unchanged answer reopened the checks
 	// scopedRegression reports a failed scoped check that the goal does not require (SPEC §4.11).
 	scopedRegression bool
@@ -525,12 +523,12 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	testedCommit := make(map[domain.ID]string)
 	preMergeFailIDs := make(map[domain.ID][]domain.ID)
 	disposed := make(map[domain.ID]bool)
-	repeated := false
+	repeated, restated := false, false
 	var repeatWorker, replayWorker domain.ID
 	priorResults := make(map[domain.ID]domain.VerificationResult)
 	for _, ev := range rows {
 		if dispatch.DeliveryEvent(ev) {
-			repeated, repeatWorker, replayWorker = false, "", ""
+			repeated, restated, repeatWorker, replayWorker = false, false, "", ""
 			clear(priorResults)
 			if previous := dispatch.ChecksReplayedFrom(ev); previous != "" && ev.Detail.ArtifactHashes[0] == d.Delivery.ArtifactSHA256 {
 				replayWorker = ev.Detail.RelatedIDs[0]
@@ -543,16 +541,21 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 				}
 			}
 		}
-		if dispatch.ChecksRepeatedEvent(ev, d.Delivery.ArtifactSHA256) {
-			// The failures so far are open again. They still count, so the next one is final.
+		unchanged := ev.Kind == domain.EventDossierStateChanged && ev.Detail.ReasonCode == dispatch.DeliveryRestatedCode &&
+			slices.Contains(ev.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256)
+		if unchanged || dispatch.ChecksRepeatedEvent(ev, d.Delivery.ArtifactSHA256) {
+			// Open failed checks again and keep passes. Earlier failures still count.
 			repeated = true
 			repeatWorker = ""
 			clear(priorResults)
 			if len(ev.Detail.RelatedIDs) > 0 {
 				repeatWorker = ev.Detail.RelatedIDs[0]
+				restated = true
 			}
-			maps.DeleteFunc(probe, func(_ domain.ID, p domain.ProbeResult) bool { return p.Result == domain.VerificationFail })
+			maps.DeleteFunc(probe, func(_ domain.ID, p domain.ProbeResult) bool { return p.Result != domain.VerificationPass })
+			maps.DeleteFunc(publishedProbe, func(_ domain.ID, p domain.ProbeResult) bool { return p.Result != domain.VerificationPass })
 		}
+
 		switch id, sha, _, _ := parsePostMergeRegressionKey(ev.Detail.ReasonCode); ev.Kind {
 		case domain.EventPostMergeRegressionDisposed:
 			disposed[id] = sha == d.Delivery.ArtifactSHA256 || disposed[id]
@@ -604,6 +607,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		dismissed:     dismissed,
 		merged:        merged,
 		repeated:      repeated,
+		restated:      restated,
 		repeatWorker:  repeatWorker,
 		workerActive:  activeWorkerRun(review.Runs, d.Intent.Rev) != nil,
 		rejection:     reviewReject,
@@ -665,7 +669,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			}
 			disposedRegression := false
 			switch {
-			case p.Result == domain.VerificationFail && postMerge:
+			case p.Result == domain.VerificationFail && postMerge && repeatWorker == "":
 				switch {
 				case disposed[check.ID]:
 					// The owner already answered no_action for this check.
@@ -680,7 +684,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 				}
 			case p.Result == domain.VerificationFail:
 				replayFailed := priorResults[check.ID] == domain.VerificationFail
-				if _, final := domain.WakeCheckFailed.CountFailures(preMergeFailIDs[check.ID], 0); !final && !check.Final && !repeated && !replayFailed {
+				if _, final := domain.WakeCheckFailed.CountFailures(preMergeFailIDs[check.ID], 0); !final && !check.Final && (!repeated || restated && repeatWorker != "") && !replayFailed {
 					// First failure on this delivery: a flake check, not rework. L0 owes the
 					// check one re-run before it costs a rework (SPEC §4.5).
 					result.preMergeRetryChecks = append(result.preMergeRetryChecks, check.ID)
@@ -690,7 +694,9 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 					if replayFailed {
 						result.repeated, result.repeatWorker = true, replayWorker
 					}
-					result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, preMergeFailIDs[check.ID][:len(preMergeFailIDs[check.ID])-1]...)
+					if earlier := preMergeFailIDs[check.ID]; len(earlier) > 1 {
+						result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, earlier[:len(earlier)-1]...)
+					}
 				}
 			case !postMerge && len(preMergeFailIDs[check.ID]) > 0:
 				// Passed after one or more pre-merge failures on this same delivery: the earlier

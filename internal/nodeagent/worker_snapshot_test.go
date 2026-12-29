@@ -128,8 +128,8 @@ func TestWorkerDeliversWorktree(t *testing.T) {
 			}
 			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
 				Leased: true, Run: &run, Title: title, PathClaims: []domain.PathClaim{{RepoID: "repo"}},
-				BaseRefs:     map[domain.ID]string{"repo": "refs/heads/main"},
-				CanRedeliver: prior != "", ReviewArtifact: prior,
+				BaseRefs:       map[domain.ID]string{"repo": "refs/heads/main"},
+				ReviewArtifact: prior,
 			}}}
 			ag := New(Config{
 				NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo},
@@ -163,6 +163,12 @@ func TestWorkerDeliversWorktree(t *testing.T) {
 				}
 				return
 			}
+			if state == "unchanged redelivery" {
+				if receipt.Outcome != domain.RunFailed || receipt.DeliverySHA256 != nil || receipt.UnchangedDelivery != prior {
+					t.Fatalf("wanted an unchanged answer about the earlier delivery, got %+v", receipt)
+				}
+				return
+			}
 			if receipt.Outcome != domain.RunSucceeded || receipt.DeliverySHA256 == nil {
 				t.Fatalf("worktree was not delivered: %s %s", receipt.ErrorClass, receipt.ErrorMessage)
 			}
@@ -173,12 +179,7 @@ func TestWorkerDeliversWorktree(t *testing.T) {
 			if got := testGit(t, repo, "rev-parse", "refs/heads/main"); got != base {
 				t.Fatalf("main moved to %s", got)
 			}
-			if state == "unchanged redelivery" {
-				if *receipt.DeliverySHA256 != prior || len(receipt.ChangedPaths) != 0 || receipt.PatchIdentity != "" {
-					t.Fatalf("wanted the earlier delivery without new change evidence, got %+v", receipt)
-				}
-				return
-			}
+
 			for p, want := range map[string]string{"staged.txt": "final work", "staged-only.txt": "staged work", "new.txt": "new work"} {
 				if got := testGit(t, repo, "show", ref+":"+p); got != want {
 					t.Errorf("%s = %q, want %q", p, got, want)

@@ -150,7 +150,7 @@ func TestReworkOfSeveralRepositoriesMultiCommitLanded(t *testing.T) {
 	if err := a.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	run := domain.Run{ID: "rework-multi", DossierID: ptr(domain.ID("dossier")), Role: domain.RunWorker, Runtime: "fake", LeaseEpoch: 1}
+	run := domain.Run{ID: "rework-multi", DossierID: ptr(domain.ID("dossier")), Role: domain.RunWorker, Runtime: "fake", LeaseEpoch: 1, Cause: domain.RunCauseFailedCheck}
 	got := a.executeRun(t.Context(), run, pull)
 	if got.Outcome != domain.RunSucceeded {
 		t.Fatalf("receipt = %+v", got)

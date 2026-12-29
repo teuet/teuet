@@ -186,8 +186,12 @@ func TestEmptyOutputIsNotADelivery(t *testing.T) {
 	for name, previous := range map[string]domain.Hash{"empty": "", "unchanged": earlier} {
 		t.Run(name, func(t *testing.T) {
 			receipt := n.run(t, domain.RunWorker, kernel.PullLeaseResult{ReviewArtifact: previous})
+			message := noResultMessage
+			if previous != "" {
+				message = domain.NoCommitMessage
+			}
 			if receipt.Outcome != domain.RunFailed || receipt.ErrorClass != string(plugin.ErrorFailure) ||
-				receipt.ErrorMessage != "worker run produced no new result: alice must decide" {
+				receipt.UnchangedDelivery != previous || receipt.ErrorMessage != message+": alice must decide" {
 				t.Fatalf("receipt = %+v", receipt)
 			}
 			if receipt.DeliverySHA256 != nil || receipt.BundleFiles != nil || receipt.ChangedPaths != nil {

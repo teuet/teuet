@@ -1498,12 +1498,18 @@ func (s *scheduler) recordLease(ctx context.Context, tx store.Tx, q *leaseQueue,
 			return PullResult{}, err
 		}
 		out.CommitBundles = append(out.CommitBundles, singleBundles...)
-		out.CanRedeliver, err = DeliveryTakenBackForMessage(ctx, tx, *dossierPtr, leased)
-		if err != nil {
-			return PullResult{}, err
-		}
-		if out.CanRedeliver && len(out.RepoIDs) == 1 {
-			out.ReviewArtifact = dossierPtr.Delivery.ArtifactSHA256
+		if leased.Role == domain.RunWorker && leased.Kind == domain.KindItem && dossierPtr.Delivery != nil &&
+			out.ReviewArtifact != dossierPtr.Delivery.ArtifactSHA256 && len(out.RepoIDs) > 0 {
+			commits, err := reviewerDeliveryCommits(ctx, tx, *dossierPtr, out.RepoIDs)
+			if err != nil {
+				return PullResult{}, err
+			}
+			maps.DeleteFunc(commits, func(id domain.ID, hash domain.Hash) bool {
+				return hash == out.DeliverySHA256s[id]
+			})
+			if len(commits) > 0 {
+				out.EarlierCommits = commits
+			}
 		}
 	}
 	if dossierPtr != nil && leased.ResumeRunID != "" {
@@ -3260,10 +3266,14 @@ func workerDeliveryArtifact(ctx context.Context, tx store.Reader, d domain.Dossi
 		return "", nil, nil
 	}
 	if d.Bundled() {
-		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
-			return d.Delivery.ArtifactSHA256, nil, nil
+		if d.Delivery == nil {
+			return "", nil, nil
 		}
-		return "", nil, nil
+		artifact, err := tx.Artifact(ctx, d.Delivery.ArtifactSHA256)
+		if err != nil || artifact.Type != domain.ArtifactBundle {
+			return "", nil, err
+		}
+		return d.Delivery.ArtifactSHA256, nil, nil
 	}
 	if stopped, bundles, err := latestStoppedCommit(ctx, tx, d); err != nil || stopped != "" {
 		return stopped, bundles, err

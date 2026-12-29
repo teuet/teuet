@@ -172,13 +172,11 @@ func TestUnreadMessageKeepsUnchangedBundle(t *testing.T) {
 		Scope: domain.SteerInfo, Live: true, Payload: domain.SteerPayload{Note: &note, Rework: true}})
 	check(t, err)
 	artifacts, files := testutil.Bundle(t, "the note")
-	for range 2 {
-		f.receipt(node.ID, worker, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts,
-			DeliverySHA256: &artifacts[0].SHA256, BundleFiles: files, ChangedPaths: []string{files[0].Path}})
-		if f.dossier(d.ID).State == domain.DossierRunning {
-			worker, _ = f.pullRole(node.ID, domain.RunWorker)
-		}
-	}
+	f.receipt(node.ID, worker, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts,
+		DeliverySHA256: &artifacts[0].SHA256, BundleFiles: files, ChangedPaths: []string{files[0].Path}})
+	worker, _ = f.pullRole(node.ID, domain.RunWorker)
+	f.receipt(node.ID, worker, kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: "failure",
+		UnchangedDelivery: artifacts[0].SHA256, ErrorMessage: domain.NoCommitMessage + ": The note stands."})
 	equal(t, "delivered", f.dossier(d.ID).State, domain.DossierDelivered)
 	f.pullRole(node.ID, domain.RunReviewer)
 }
@@ -383,7 +381,8 @@ func TestUnreadMessageRedeliversSameCommit(t *testing.T) {
 			again := f.dossier(d.ID)
 			equal(t, "delivered again", again.State, domain.DossierDelivered)
 			equal(t, "same delivery record", *again.Delivery, *first.Delivery)
-			equal(t, "attempt count", len(again.Attempts), len(first.Attempts))
+			equal(t, "attempt count", len(again.Attempts), len(first.Attempts)+1)
+			equal(t, "unchanged answer does not spend rework budget", again.Attempts[len(again.Attempts)-1].CountsAgainstBudget, false)
 			for range 4 {
 				if f.dossier(d.ID).State == domain.DossierConfirmed {
 					break
@@ -472,7 +471,8 @@ func TestUnreadMessageRedeliversSameBundle(t *testing.T) {
 	again := f.dossier(d.ID)
 	equal(t, "delivered again", again.State, domain.DossierDelivered)
 	equal(t, "same delivery record", *again.Delivery, *first.Delivery)
-	equal(t, "attempt count", len(again.Attempts), len(first.Attempts))
+	equal(t, "attempt count", len(again.Attempts), len(first.Attempts)+1)
+	equal(t, "unchanged answer does not spend rework budget", again.Attempts[len(again.Attempts)-1].CountsAgainstBudget, false)
 	for range 3 {
 		if f.dossier(d.ID).State == domain.DossierConfirmed {
 			break
