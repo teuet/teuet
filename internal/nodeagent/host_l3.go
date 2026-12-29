@@ -329,33 +329,22 @@ func (h *hostL3Supervisor) shutdown() error {
 	return nil
 }
 
-// alive reports whether the hosted session is still running: tmux's own liveness for the
-// tmux path, or the tracked child process's exit state for the fallback.
-func (h *hostL3Supervisor) alive() bool {
+func (h *hostL3Supervisor) alive(ctx context.Context) (bool, error) {
 	if h.aliveOverride != nil {
-		return h.aliveOverride()
+		return h.aliveOverride(), nil
 	}
-	h.mu.Lock()
-	useTmux := h.useTmux
-	path := h.sessionPath
-	h.mu.Unlock()
-	if path == "" {
-		return false
+	if h.sessionPath == "" {
+		return false, nil
 	}
-	if useTmux {
-		sessions, _ := hostedTmuxSessions(context.Background(), h.cfg.StateDir)
-		return slices.ContainsFunc(sessions, func(s hostedSession) bool { return s.path == path })
+	if h.useTmux {
+		sessions, err := hostedTmuxSessions(ctx, h.cfg.StateDir)
+		return slices.ContainsFunc(sessions, h.ownsSession), err
 	}
-	if h.cmd == nil {
-		alive, _ := h.child.childAlive(context.Background())
-		return alive
-	}
-	select {
-	case <-h.exited:
-		return false
-	default:
-		return true
-	}
+	return h.child.childAlive(ctx)
+}
+
+func (h *hostL3Supervisor) ownsSession(s hostedSession) bool {
+	return s.member == h.spec.Member && s.path == h.sessionPath
 }
 
 // launchRecord marks that a session was launched for this member, so a restarted
@@ -462,9 +451,6 @@ func (h *hostL3Supervisor) stopSession() error {
 	defer cancel()
 	child := h.child
 	if h.useTmux {
-		if !hasTmux() {
-			return errors.New("tmux is unavailable")
-		}
 		sessions, err := hostedTmuxSessions(ctx, h.cfg.StateDir)
 		if err != nil {
 			return err
@@ -472,11 +458,8 @@ func (h *hostL3Supervisor) stopSession() error {
 		// A remembered process group can outlive the pane. Session IDs
 		// are only valid on the tmux server that issued them.
 		child.tmuxID = ""
-		for _, s := range sessions {
-			if s.path == h.sessionPath {
-				child = s
-				break
-			}
+		if i := slices.IndexFunc(sessions, h.ownsSession); i >= 0 {
+			child = sessions[i]
 		}
 	}
 	if h.cmd != nil {
@@ -493,7 +476,7 @@ func (h *hostL3Supervisor) stopSession() error {
 		if _, err := child.end(ctx); err != nil {
 			return err
 		}
-	} else if child.pid != 0 {
+	} else if child.pid != 0 && !processAlive(child.pid) {
 		if err := stopHostedGroup(ctx, child.pid); err != nil {
 			return err
 		}
@@ -695,13 +678,11 @@ func (h *hostL3Supervisor) sessionAuthority() string {
 
 func (h *hostL3Supervisor) findSession(ctx context.Context) (hostedSession, error) {
 	sessions, err := hostedTmuxSessions(ctx, h.cfg.StateDir)
-	if err != nil {
+	if err != nil && !errors.Is(err, exec.ErrNotFound) {
 		return hostedSession{}, err
 	}
-	for _, s := range sessions {
-		if s.member == h.spec.Member {
-			return s, nil
-		}
+	if i := slices.IndexFunc(sessions, func(s hostedSession) bool { return s.member == h.spec.Member }); i >= 0 {
+		return sessions[i], nil
 	}
 	child, err := recordedHostedChild(h.cfg.StateDir, h.spec.Member)
 	if err != nil {
@@ -1221,7 +1202,11 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 		return false, false, false, nil
 	}
 	waiting := !h.nextRestartAt.IsZero()
-	if !waiting && h.alive() {
+	live, err := h.alive(ctx)
+	if err != nil {
+		return false, false, false, err
+	}
+	if !waiting && live {
 		if now.Sub(h.startedAt) >= 10*time.Minute {
 			h.stable = true
 			h.restartCount = 0
@@ -1261,8 +1246,11 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 	if h.stable || waiting {
 		h.nextRestartAt = time.Time{}
 		err = h.start(ctx, false)
-		if err == nil && h.alive() {
-			return !waiting, !waiting, false, nil
+		if err == nil {
+			live, err = h.alive(ctx)
+			if live || err != nil {
+				return !waiting && live, !waiting && live, false, err
+			}
 		}
 	}
 	err = errors.Join(err, h.stopSession())
@@ -1295,8 +1283,9 @@ func (h *hostL3Supervisor) report(restartAttempted, restartOK, rotated bool) dom
 		usage = append(usage, h.usage)
 	}
 	// The runtime registration identifies the session even without token counts.
+	live, err := h.alive(context.Background())
 	return domain.HostedL3Report{
-		Usage: usage, MemberID: h.spec.Member, Epoch: epoch, SessionID: h.usage.Session, Exited: recovering || !h.alive(),
+		Usage: usage, MemberID: h.spec.Member, Epoch: epoch, SessionID: h.usage.Session, Exited: recovering || err == nil && !live,
 		RestartAttempted: restartAttempted, RestartOK: restartOK, Rotated: rotated && !recovering,
 		AttentionKind: attention, ContextLeftPct: pct, ContextUnavailableReason: reason,
 		Problem: h.problem(),

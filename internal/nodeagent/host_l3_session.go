@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -30,16 +32,10 @@ func hostedEnvironment(member domain.ID, path string) string {
 }
 
 var hostedAuthorityName = regexp.MustCompile(`l3-session-[0-9]+`)
-var tmuxCommandEscapes = strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "$", "\\$", "`", "\\`")
 
-// Match the original pane command, including the profile's authority path, so
-// sessions launched before an upgrade can be identified as well.
 func hostedTmuxSessions(ctx context.Context, stateDir string) ([]hostedSession, error) {
-	if !hasTmux() {
-		return nil, nil
-	}
 	// Without -u and a UTF-8 locale, tmux replaces tabs and non-ASCII characters with "_".
-	out, err := tmuxCommand(ctx, "-u", "list-panes", "-a", "-F", "#{session_id}\t#{session_name}\t#{pane_pid}\t#{pane_start_command}").CombinedOutput()
+	out, err := tmuxCommand(ctx, "-u", "list-panes", "-a", "-F", "#{session_id}\t#{session_name}\t#{pane_pid}").CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if tmuxServerAbsent(msg) {
@@ -49,28 +45,24 @@ func hostedTmuxSessions(ctx context.Context, stateDir string) ([]hostedSession, 
 	}
 	var sessions []hostedSession
 	for line := range strings.SplitSeq(string(out), "\n") {
-		fields := strings.SplitN(line, "\t", 4)
-		if len(fields) != 4 {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 {
 			continue
 		}
 		member, ok := strings.CutPrefix(fields[1], tmuxWindowName(""))
-		if !ok {
+		if !ok || member == "" {
 			continue
 		}
-		env := hostedEnvironment(domain.ID(member), filepath.Join(stateDir, hostedAuthorityPrefix))
-		prefix := "bash -lc \"" + tmuxCommandEscapes.Replace(strings.TrimSuffix(env, "' "))
-		cmd, ok := strings.CutPrefix(fields[3], prefix)
-		if !ok {
-			continue
+		pid, err := strconv.Atoi(fields[2])
+		if err != nil || pid <= 0 {
+			return nil, errors.New("tmux did not report the hosted pane's process ID")
 		}
-		number, rest, _ := strings.Cut(cmd, "'")
-		name := hostedAuthorityPrefix + number
-		if hostedAuthorityName.FindString(name) == name && strings.HasPrefix(rest, " exec ") {
-			pid, err := strconv.Atoi(fields[2])
-			if err != nil || pid <= 0 {
-				return nil, errors.New("tmux did not report the hosted pane's process ID")
-			}
-			sessions = append(sessions, hostedSession{path: filepath.Join(stateDir, name), member: domain.ID(member), tmuxID: fields[0], pid: pid})
+		path, err := hostedProcessAuthority(ctx, pid, stateDir)
+		if err != nil {
+			return nil, err
+		}
+		if path != "" {
+			sessions = append(sessions, hostedSession{path: path, member: domain.ID(member), tmuxID: fields[0], pid: pid})
 		}
 	}
 	return sessions, nil
@@ -98,20 +90,39 @@ func recordedHostedChild(stateDir string, member domain.ID) (hostedSession, erro
 }
 
 func (s hostedSession) childAlive(ctx context.Context) (bool, error) {
-	if s.pid == 0 {
-		return false, nil
+	path, err := hostedProcessAuthority(ctx, s.pid, filepath.Dir(s.path))
+	return path != "" && path == s.path, err
+}
+
+// On macOS 27, ps eww shows the user's own programs' environments, including
+// hardened-runtime builds, but hides those of system programs like /bin/bash
+// and /bin/sleep. Before exec, the login shell has the quoted path in its args.
+func hostedProcessAuthority(ctx context.Context, pid int, stateDir string) (string, error) {
+	if pid == 0 {
+		return "", nil
 	}
-	// The runtime inherits the unique authority path. Check it before treating
-	// a recorded PID as ours, since the OS may have reused the number.
-	out, err := exec.CommandContext(ctx, "ps", "eww", "-p", strconv.Itoa(s.pid), "-o", "command=").Output()
+	cmd := exec.CommandContext(ctx, "ps", "eww", "-p", strconv.Itoa(pid), "-o", "command=")
+	locale := "C.UTF-8"
+	if runtime.GOOS == "darwin" {
+		locale = "en_US.UTF-8"
+	}
+	cmd.Env = append(cmd.Environ(), "LC_ALL="+locale)
+	out, err := cmd.Output()
 	if err != nil {
 		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 1 && len(exit.Stderr) == 0 {
-			return false, nil // ps found no matching process
+		if errors.As(err, &exit) && exit.ExitCode() == 1 && len(exit.Stderr) == 0 && !processAlive(pid) {
+			return "", nil // ps found no matching process
 		}
-		return false, fmt.Errorf("inspect hosted child: %w", err)
+		return "", fmt.Errorf("inspect hosted process: %w", err)
 	}
-	return strings.Contains(strings.TrimSpace(string(out))+" ", " TEUET_L3_SESSION="+s.path+" "), nil
+	prefix := filepath.Join(stateDir, hostedAuthorityPrefix)
+	quoted := strings.TrimSuffix(domain.ShellQuote(prefix), "'")
+	match := regexp.MustCompile(` TEUET_L3_SESSION=(?:` + regexp.QuoteMeta(prefix) + `([0-9]+)(?: [^ =]+=|$)|` +
+		regexp.QuoteMeta(quoted) + `([0-9]+)' exec )`).FindStringSubmatch(strings.TrimSpace(string(out)))
+	if match == nil {
+		return "", nil
+	}
+	return prefix + cmp.Or(match[1], match[2]), nil
 }
 
 func (s hostedSession) end(ctx context.Context) (bool, error) {
@@ -147,7 +158,7 @@ func (s hostedSession) end(ctx context.Context) (bool, error) {
 // EndHostedL3 ends sessions tied to the specified node state directory.
 func EndHostedL3(ctx context.Context, stateDir string) (bool, error) {
 	sessions, err := hostedTmuxSessions(ctx, stateDir)
-	if err != nil {
+	if err != nil && !errors.Is(err, exec.ErrNotFound) {
 		return false, err
 	}
 	entries, err := os.ReadDir(stateDir)
