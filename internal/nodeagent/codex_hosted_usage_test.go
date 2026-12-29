@@ -34,7 +34,7 @@ func TestCodexHostedUsageFromRollout(t *testing.T) {
 	}
 	got := readCodexRollout(path).usage
 	if got.Session != "example-session" || got.Model != "example-first" || got.Unavailable != "" ||
-		got.Tokens == nil || *got.Tokens != 38491 || *got.Input != 1450 || *got.CacheRead != 36765 || *got.Output != 276 {
+		got.Tokens == nil || *got.Tokens != 38491 || *got.Input != 1450 || got.CacheWrite == nil || *got.CacheWrite != 0 || *got.CacheRead != 36765 || *got.Output != 276 {
 		t.Fatalf("reading after duplicate snapshot = %+v", got)
 	}
 
@@ -55,7 +55,7 @@ func TestCodexHostedUsageFromRollout(t *testing.T) {
 		t.Fatalf("append rollout: %v, close: %v", err, closeErr)
 	}
 	got = readCodexRollout(path).usage
-	if got.Model != "example-second" || got.Tokens == nil || *got.Tokens != 38502 {
+	if got.Model != "example-second" || got.Tokens == nil || *got.Tokens != 38502 || *got.Input != 1455 || got.CacheWrite != nil {
 		t.Fatalf("reading after model change = %+v", got)
 	}
 }

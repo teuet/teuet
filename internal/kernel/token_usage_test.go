@@ -243,3 +243,31 @@ func TestSupervisorTokensBetweenHeartbeats(t *testing.T) {
 	spent("a read, then a command on another item", a, 35)
 	spent("the other item after both", b, 0)
 }
+
+func TestHostedCacheWritesAcrossUpgrade(t *testing.T) {
+	parts := func(input int64, write *int64, read int64) domain.TokenParts {
+		return domain.TokenParts{Input: &input, CacheWrite: write, CacheRead: &read, Output: new(int64(0))}
+	}
+	old := domain.HostedTokenUsage{Tokens: new(int64(100)), TokenParts: parts(80, nil, 20)}
+	upgraded := domain.HostedTokenUsage{Tokens: new(int64(150)), TokenParts: parts(5, new(int64(105)), 40)}
+	up := hostedIncrease(&old, &upgraded)
+	equal(t, "tokens across the upgrade", *up.Tokens, int64(50))
+	equal(t, "increase across the upgrade", reflect.DeepEqual(up.TokenParts, parts(30, nil, 20)), true)
+	next := domain.HostedTokenUsage{Tokens: new(int64(200)), TokenParts: parts(6, new(int64(144)), 50)}
+	up = hostedIncrease(&upgraded, &next)
+	equal(t, "increase after the upgrade", reflect.DeepEqual(up.TokenParts, parts(1, new(int64(39)), 10)), true)
+}
+
+func TestSessionCacheWritesAcrossUpgrade(t *testing.T) {
+	split := domain.TokenParts{Input: new(int64(5)), CacheWrite: new(int64(105)), CacheRead: new(int64(40))}
+	var run domain.Run
+	subtractSessionUsage(&run, RunReceipt{Tokens: new(int64(150)), TokenParts: split},
+		&domain.SessionUsage{Tokens: new(int64(100)), TokenParts: domain.TokenParts{Input: new(int64(80)), CacheRead: new(int64(20))}})
+	equal(t, "input with its writes", *run.Input, int64(30))
+	equal(t, "unknown writes", run.CacheWrite == nil, true)
+	subtractSessionUsage(&run, RunReceipt{Tokens: new(int64(200)), TokenParts: domain.TokenParts{
+		Input: new(int64(6)), CacheWrite: new(int64(144)), CacheRead: new(int64(50))}},
+		&domain.SessionUsage{Tokens: new(int64(150)), TokenParts: split})
+	equal(t, "input", *run.Input, int64(1))
+	equal(t, "writes", *run.CacheWrite, int64(39))
+}

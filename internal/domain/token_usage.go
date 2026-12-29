@@ -38,16 +38,18 @@ type SessionUsage struct {
 	Cost   *float64 `json:"cost,omitempty"`
 }
 
-// TokenParts are optional runtime measurements. Input includes cache writes.
+// TokenParts are optional runtime measurements. Input excludes cache writes when CacheWrite is
+// known. Without it, Input includes any writes the runtime did not report on their own.
 type TokenParts struct {
-	Input     *int64 `json:"input,omitempty"`
-	CacheRead *int64 `json:"cache_read,omitempty"`
-	Output    *int64 `json:"output,omitempty"`
-	Turns     *int64 `json:"turns,omitempty"`
+	Input      *int64 `json:"input,omitempty"`
+	CacheWrite *int64 `json:"cache_write,omitempty"`
+	CacheRead  *int64 `json:"cache_read,omitempty"`
+	Output     *int64 `json:"output,omitempty"`
+	Turns      *int64 `json:"turns,omitempty"`
 }
 
 func (p TokenParts) Valid() bool {
-	for _, n := range []*int64{p.Input, p.CacheRead, p.Output, p.Turns} {
+	for _, n := range []*int64{p.Input, p.CacheWrite, p.CacheRead, p.Output, p.Turns} {
 		if n != nil && *n < 0 {
 			return false
 		}
@@ -55,15 +57,47 @@ func (p TokenParts) Valid() bool {
 	return true
 }
 
+// CachedInputParts splits a count whose input includes the cache reads and writes, as Codex reports it.
+func CachedInputParts(input, write, read, output *int64) TokenParts {
+	parts := TokenParts{CacheWrite: write, CacheRead: read, Output: output}
+	if cached := addTokens(cmp.Or(write, new(int64)), read); input != nil && cached != nil && *input >= *cached {
+		parts.Input = new(*input - *cached)
+	}
+	return parts
+}
+
+func addTokens(a, b *int64) *int64 {
+	if a == nil || b == nil || *a < 0 || *b < 0 || *b > math.MaxInt64-*a {
+		return nil
+	}
+	return new(*a + *b)
+}
+
+// Uncached counts all input that was not read from the cache, cache writes included.
+func (p TokenParts) Uncached() *int64 {
+	if p.CacheWrite == nil {
+		return p.Input
+	}
+	return addTokens(p.Input, p.CacheWrite)
+}
+
+// AlignWrites gives Input the same meaning in p and q before they are added or subtracted:
+// when only one knows its cache writes, they count as part of its input again.
+func AlignWrites(p, q TokenParts) (TokenParts, TokenParts) {
+	if (p.CacheWrite == nil) != (q.CacheWrite == nil) {
+		p.Input, p.CacheWrite = p.Uncached(), nil
+		q.Input, q.CacheWrite = q.Uncached(), nil
+	}
+	return p, q
+}
+
 // Add preserves missing measurements when combining two executions.
 func (p TokenParts) Add(q TokenParts) TokenParts {
-	add := func(a, b *int64) *int64 {
-		if a == nil || b == nil || *a < 0 || *b < 0 || *b > math.MaxInt64-*a {
-			return nil
-		}
-		return new(*a + *b)
+	p, q = AlignWrites(p, q)
+	return TokenParts{
+		Input: addTokens(p.Input, q.Input), CacheWrite: addTokens(p.CacheWrite, q.CacheWrite),
+		CacheRead: addTokens(p.CacheRead, q.CacheRead), Output: addTokens(p.Output, q.Output), Turns: addTokens(p.Turns, q.Turns),
 	}
-	return TokenParts{add(p.Input, q.Input), add(p.CacheRead, q.CacheRead), add(p.Output, q.Output), add(p.Turns, q.Turns)}
 }
 
 // StepUsage summarizes model calls in a run. WaitingTokens counts only confirmed wait-only calls.

@@ -26,3 +26,20 @@ func TestTokenReportRunSteps(t *testing.T) {
 		}
 	}
 }
+
+func TestCacheWritesInCLIReadings(t *testing.T) {
+	var report strings.Builder
+	writeTokenReport(&report, domain.TokenReport{Expensive: []domain.ExpensiveRun{
+		{ID: "known", TokenTally: domain.TokenTally{TokenParts: domain.TokenParts{CacheWrite: new(int64(30))}}},
+		{ID: "older"},
+	}})
+	for _, want := range []string{"CACHE WRITE", "cache write=30", "cache write=unavailable (not reported)"} {
+		if !strings.Contains(report.String(), want) {
+			t.Errorf("token report missing %q:\n%s", want, report.String())
+		}
+	}
+	cost := domain.Reading[float64]{Value: new(1.5), Basis: new(domain.BasisEstimated), Note: domain.NoteCacheWritesAsInput}
+	if got := formatReadingFloat(cost, "$%.2f"); got != "$1.50 (estimated, cache writes priced as input)" {
+		t.Errorf("cost = %q", got)
+	}
+}

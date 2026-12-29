@@ -675,21 +675,25 @@ func extractCodexThreadID(line []byte) string {
 
 func extractCodexUsage(line []byte) (*int64, domain.TokenParts) {
 	var row struct {
-		Type  string `json:"type"`
-		Usage *struct {
-			runtimecli.Spend
-			Cached *int64 `json:"cached_input_tokens"`
-		} `json:"usage"`
+		Type  string      `json:"type"`
+		Usage *codexUsage `json:"usage"`
 	}
 	if json.Unmarshal(line, &row) != nil || row.Usage == nil || (row.Type != "turn.completed" && row.Type != "turn.failed") {
 		return nil, domain.TokenParts{}
 	}
-	usage := codexReportedUsage(row.Usage.Spend, row.Usage.Cached)
+	usage := row.Usage.reported()
 	return usage.Tokens, usage.TokenParts
 }
 
-func codexReportedUsage(u runtimecli.Spend, cached *int64) plugin.Usage {
-	usage := runtimecli.ReportedUsage(u)
+// codexUsage is the CLI's own count, whose input_tokens include cache reads and writes.
+type codexUsage struct {
+	runtimecli.Spend
+	CacheRead  *int64 `json:"cached_input_tokens"`
+	CacheWrite *int64 `json:"cache_write_input_tokens"`
+}
+
+func (u codexUsage) reported() plugin.Usage {
+	usage := runtimecli.ReportedUsage(u.Spend)
 	usage.Tokens = u.TotalTokens
 	if usage.Tokens == nil {
 		var input, output int64
@@ -703,13 +707,7 @@ func codexReportedUsage(u runtimecli.Spend, cached *int64) plugin.Usage {
 			usage.Tokens = new(input + output)
 		}
 	}
-	usage.CacheRead = cached
-	if u.Input != nil {
-		usage.Input = nil
-		if cached != nil && *cached >= 0 && *u.Input >= *cached {
-			usage.Input = new(*u.Input - *cached)
-		}
-	}
+	usage.TokenParts = domain.CachedInputParts(u.Input, u.CacheWrite, u.CacheRead, u.Output)
 	return usage
 }
 

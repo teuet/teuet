@@ -234,7 +234,7 @@ func StepSummary(sizes []int64) domain.StepUsage {
 }
 
 func cloneUsage(u plugin.Usage) *plugin.Usage {
-	for _, n := range []**int64{&u.Tokens, &u.BeforeFirstWrite, &u.Context, &u.Input, &u.CacheRead, &u.Output, &u.Turns, &u.MedianStepTokens, &u.PeakStepTokens, &u.WaitingTokens} {
+	for _, n := range []**int64{&u.Tokens, &u.BeforeFirstWrite, &u.Context, &u.Input, &u.CacheWrite, &u.CacheRead, &u.Output, &u.Turns, &u.MedianStepTokens, &u.PeakStepTokens, &u.WaitingTokens} {
 		if *n != nil {
 			*n = new(**n)
 		}
@@ -250,7 +250,7 @@ func cloneUsage(u plugin.Usage) *plugin.Usage {
 
 func sameUsage(a, b plugin.Usage) bool {
 	return sameInt64(a.Tokens, b.Tokens) && sameInt64(a.BeforeFirstWrite, b.BeforeFirstWrite) && sameInt64(a.Context, b.Context) &&
-		sameInt64(a.Input, b.Input) && sameInt64(a.CacheRead, b.CacheRead) &&
+		sameInt64(a.Input, b.Input) && sameInt64(a.CacheWrite, b.CacheWrite) && sameInt64(a.CacheRead, b.CacheRead) &&
 		sameInt64(a.Output, b.Output) && sameInt64(a.Turns, b.Turns) && sameInt64(a.MedianStepTokens, b.MedianStepTokens) &&
 		sameInt64(a.PeakStepTokens, b.PeakStepTokens) && sameInt64(a.WaitingTokens, b.WaitingTokens) &&
 		sameFloat64(a.Cost, b.Cost) && sameBasis(a.Basis, b.Basis)

@@ -367,7 +367,7 @@ func TestClaudeTokenUsageAcrossCompaction(t *testing.T) {
 	r := readClaudeTranscript(path)
 	contextTokens, reason, usage, payback := r.tokens, r.reason, r.usage, r.payback
 	if usage.Model != "example-first" || contextTokens != 5 || reason != "" || usage.Tokens == nil || *usage.Tokens != 19 ||
-		*usage.Input != 6 || *usage.CacheRead != 10 || *usage.Output != 3 {
+		*usage.Input != 2 || *usage.CacheWrite != 4 || *usage.CacheRead != 10 || *usage.Output != 3 {
 		t.Fatalf("context %d (%s), usage %+v", contextTokens, reason, usage)
 	}
 	if !payback.known || payback.base != 5 || payback.rewritten != 5 || payback.excessRead != 0 || payback.calls != 1 {
@@ -380,7 +380,7 @@ func TestClaudeTokenUsageAcrossCompaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	usage = readClaudeTranscript(path).usage
-	if usage.Model != "example-second" || usage.Tokens == nil || *usage.Tokens != 28 || *usage.Input != 13 || *usage.CacheRead != 10 || *usage.Output != 5 {
+	if usage.Model != "example-second" || usage.Tokens == nil || *usage.Tokens != 28 || *usage.Input != 13 || usage.CacheWrite != nil || *usage.CacheRead != 10 || *usage.Output != 5 {
 		t.Fatalf("usage after resume %+v", usage)
 	}
 }
@@ -537,4 +537,13 @@ func TestHostedJournalExpiresAfterNewTurn(t *testing.T) {
 			t.Fatalf("rotate: rotated=%t wakes=%q, want rotated=true wakes=[]", rotated, wakes)
 		}
 	})
+}
+
+// The two usage records are the real CLI's, one with a 1-hour write and one with a 5-minute write.
+func TestClaudeCacheWritesOfBothLifetimes(t *testing.T) {
+	usage := readClaudeTranscript("testdata/claude_cache_lifetimes.jsonl").usage
+	if usage.Tokens == nil || *usage.Tokens != 46648 || *usage.Input != 4 || usage.CacheWrite == nil || *usage.CacheWrite != 30719 ||
+		*usage.CacheRead != 15144 || *usage.Output != 781 {
+		t.Fatalf("usage = %+v", usage)
+	}
 }

@@ -116,6 +116,7 @@ export const messages = {
   "efficiency.tokens.runs": { en: "Runs / sessions", zh: "运行数 / 会话数" },
   "efficiency.tokens.total": { en: "Total tokens", zh: "总 Token 数" },
   "efficiency.tokens.input": { en: "Input", zh: "输入" },
+  "efficiency.tokens.cacheWrite": { en: "Cache write", zh: "缓存写入" },
   "efficiency.tokens.cacheRead": { en: "Cache read", zh: "缓存读取" },
   "efficiency.tokens.output": { en: "Output", zh: "输出" },
   "efficiency.tokens.share": { en: "Share of window tokens", zh: "占本时段 Token 的比例" },

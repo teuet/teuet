@@ -284,7 +284,7 @@ func buildScorecardRow(workType string, samples []scorecardSample, asOf time.Tim
 	successes, reworks, counted, passed := 0, 0, 0, 0
 	var dispatchSecs, costs []float64
 	var reasons []string
-	estimated := false
+	estimated, note := false, ""
 	for _, s := range samples {
 		if s.counted {
 			counted++
@@ -304,6 +304,7 @@ func buildScorecardRow(workType string, samples []scorecardSample, asOf time.Tim
 		if s.cost.Value != nil {
 			costs = append(costs, *s.cost.Value)
 			estimated = estimated || *s.cost.Basis == domain.BasisEstimated
+			note = cmp.Or(note, s.cost.Note)
 		} else if s.cost.Unavailable != "" {
 			reasons = append(reasons, s.cost.Unavailable)
 		}
@@ -330,7 +331,7 @@ func buildScorecardRow(workType string, samples []scorecardSample, asOf time.Tim
 	case len(costs) > 0:
 		row.Cost = domain.Measured(median(costs), asOf)
 		if estimated {
-			row.Cost.Basis = new(domain.BasisEstimated)
+			row.Cost.Basis, row.Cost.Note = new(domain.BasisEstimated), note
 		}
 	default:
 		row.Cost = domain.Unavailable[float64]("no_cost_in_sample", asOf)

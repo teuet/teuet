@@ -82,18 +82,26 @@ type ModelCapability struct {
 	Price   *ModelPrice     `json:"price,omitempty"`
 }
 
-// ModelPrice is the public list price in US dollars per million tokens.
+// ModelPrice is the public list price in US dollars per million tokens. Without CacheWrite,
+// an estimate prices cache writes as input and says so.
 type ModelPrice struct {
-	Input     float64 `json:"input"`
-	CacheRead float64 `json:"cache_read"`
-	Output    float64 `json:"output"`
+	Input      float64  `json:"input"`
+	CacheWrite *float64 `json:"cache_write,omitempty"`
+	CacheRead  float64  `json:"cache_read"`
+	Output     float64  `json:"output"`
+}
+
+func (p ModelPrice) Equal(q ModelPrice) bool {
+	sameWrite := p.CacheWrite == q.CacheWrite || p.CacheWrite != nil && q.CacheWrite != nil && *p.CacheWrite == *q.CacheWrite
+	return sameWrite && p.Input == q.Input && p.CacheRead == q.CacheRead && p.Output == q.Output
 }
 
 func (p *ModelPrice) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		Input     *float64 `json:"input"`
-		CacheRead *float64 `json:"cache_read"`
-		Output    *float64 `json:"output"`
+		Input      *float64 `json:"input"`
+		CacheWrite *float64 `json:"cache_write"`
+		CacheRead  *float64 `json:"cache_read"`
+		Output     *float64 `json:"output"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -101,7 +109,7 @@ func (p *ModelPrice) UnmarshalJSON(data []byte) error {
 	if raw.Input == nil || raw.CacheRead == nil || raw.Output == nil {
 		return fmt.Errorf("model price requires input, cache_read and output")
 	}
-	*p = ModelPrice{*raw.Input, *raw.CacheRead, *raw.Output}
+	*p = ModelPrice{Input: *raw.Input, CacheWrite: raw.CacheWrite, CacheRead: *raw.CacheRead, Output: *raw.Output}
 	return nil
 }
 
@@ -143,6 +151,9 @@ func CloneModelCapabilities(caps []ModelCapability) []ModelCapability {
 		}
 		if c.Price != nil {
 			c.Price = new(*c.Price)
+			if c.Price.CacheWrite != nil {
+				c.Price.CacheWrite = new(*c.Price.CacheWrite)
+			}
 		}
 		out[i] = c
 	}
@@ -163,7 +174,11 @@ func NormalizeModelCapability(c ModelCapability) (ModelCapability, error) {
 		return ModelCapability{}, fmt.Errorf("model %q has negative cost %v", c.Name, *c.Cost)
 	}
 	if p := c.Price; p != nil {
-		for _, amount := range []float64{p.Input, p.CacheRead, p.Output} {
+		amounts := []float64{p.Input, p.CacheRead, p.Output}
+		if p.CacheWrite != nil {
+			amounts = append(amounts, *p.CacheWrite)
+		}
+		for _, amount := range amounts {
 			if !(amount >= 0) || math.IsInf(amount, 0) {
 				return ModelCapability{}, fmt.Errorf("model %q requires finite non-negative prices", c.Name)
 			}

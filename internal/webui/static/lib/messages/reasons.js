@@ -36,6 +36,7 @@ export const messages = {
   "reason.no_session": { en: "no session", zh: "没有会话" },
   "reason.capacity_unreported": { en: "capacity not reported", zh: "未上报容量" },
   "reason.run_cost_unavailable": { en: "run cost not reported", zh: "运行成本未上报" },
+  "reason.cache_writes_priced_as_input": { en: "cache writes are priced as input", zh: "缓存写入按输入价格计算" },
   "reason.evidence_unavailable": { en: "the evidence cannot be read", zh: "无法读取证据" },
   "reason.stop_reason_not_recorded": { en: "no reason was recorded", zh: "未记录原因" },
   "reason.missing": { en: "not reported", zh: "未上报" },

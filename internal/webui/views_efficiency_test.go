@@ -243,11 +243,13 @@ func TestEfficiencyTokenReportBilingual(t *testing.T) {
 	browser := cdp.Start(t, t.Context(), cdp.RequireChromium(t))
 	tally := domain.TokenTally{
 		Tokens:      new(int64(2468)),
-		TokenParts:  domain.TokenParts{Input: new(int64(1000)), Output: new(int64(200)), Turns: new(int64(2))},
+		TokenParts:  domain.TokenParts{Input: new(int64(1000)), CacheWrite: new(int64(1268)), Output: new(int64(200)), Turns: new(int64(2))},
 		Unavailable: "token_parts_not_reported",
 	}
 	srv := insightsServer(t, func(int) domain.EfficiencyView {
 		view := liveShapedEfficiency(newGovMockState().efficiency)
+		view.DossierCosts = []domain.DossierCostRow{{DossierID: "item-bob", CostUSD: domain.Reading[float64]{
+			Value: new(1.5), Basis: new(domain.BasisEstimated), Note: domain.NoteCacheWritesAsInput}}}
 		view.TokenReport = &domain.TokenReport{
 			Stages: []domain.TokenGroup{
 				{Name: "rework", Runs: 1, TokenTally: tally, Share: new(1.0)},
@@ -274,10 +276,11 @@ func TestEfficiencyTokenReportBilingual(t *testing.T) {
 	})
 	for _, locale := range []struct {
 		lang string
+		note string
 		want []string
 	}{
-		{"en", []string{"Tokens by stage", "Rework", "Further rounds by cause", "Conflict", "Task type", "bugfix", "No task type", "Before first write", "After first write", "no data", "1,468", "Unavailable (not reported)", "Unavailable (transcript unavailable)", "Waiting", "Working", "2 turns", "2,468"}},
-		{"zh", []string{"各阶段 Token 用量", "返工", "后续轮次（按原因）", "合并冲突", "任务类型", "bugfix", "无任务类型", "首次写入前", "首次写入后", "无数据", "1,468", "不可用（未报告）", "不可用（会话记录不可用）", "等待", "工作", "2 轮", "2,468"}},
+		{"en", "Estimated value: cache writes are priced as input", []string{"Cache write", "1,268", "Tokens by stage", "Rework", "Further rounds by cause", "Conflict", "Task type", "bugfix", "No task type", "Before first write", "After first write", "no data", "1,468", "Unavailable (not reported)", "Unavailable (transcript unavailable)", "Waiting", "Working", "2 turns", "2,468"}},
+		{"zh", "估算值: 缓存写入按输入价格计算", []string{"缓存写入", "1,268", "各阶段 Token 用量", "返工", "后续轮次（按原因）", "合并冲突", "任务类型", "bugfix", "无任务类型", "首次写入前", "首次写入后", "无数据", "1,468", "不可用（未报告）", "不可用（会话记录不可用）", "等待", "工作", "2 轮", "2,468"}},
 	} {
 		browser.Navigate(t, srv.URL+"/?locale="+locale.lang+"#/insights/efficiency")
 		browser.Eval(t, fmt.Sprintf(`localStorage.setItem("teuet.lang", %q)`, locale.lang))
@@ -290,6 +293,9 @@ func TestEfficiencyTokenReportBilingual(t *testing.T) {
 				if !strings.Contains(got, want) {
 					t.Errorf("%s %d px missing %q in %q", locale.lang, width, want, got)
 				}
+			}
+			if got := browser.EvalString(t, `document.querySelector('[data-section="dossier-costs"] [data-dossier-id="item-bob"] .pill-estimated').title`); got != locale.note {
+				t.Errorf("%s estimate title = %q, want %q", locale.lang, got, locale.note)
 			}
 			if got := browser.EvalInt(t, `document.documentElement.scrollWidth`); got > width {
 				t.Errorf("%s %d px overflows to %d", locale.lang, width, got)

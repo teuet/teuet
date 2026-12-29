@@ -12,11 +12,6 @@ import (
 	runtimecli "github.com/teuet/teuet/plugins/runtime/internal"
 )
 
-type rolloutUsage struct {
-	runtimecli.Spend
-	CacheRead *int64 `json:"cached_input_tokens"`
-}
-
 type rolloutRow struct {
 	Type    string `json:"type"`
 	Payload struct {
@@ -35,8 +30,8 @@ type rolloutRow struct {
 		Arguments string          `json:"arguments"`
 		Output    json.RawMessage `json:"output"`
 		Info      *struct {
-			Last  rolloutUsage `json:"last_token_usage"`
-			Total rolloutUsage `json:"total_token_usage"`
+			Last  codexUsage `json:"last_token_usage"`
+			Total codexUsage `json:"total_token_usage"`
 		} `json:"info"`
 	} `json:"payload"`
 }
@@ -114,7 +109,7 @@ func codexRunUsage(path string, offset int64) plugin.Usage {
 			steps = append(steps, current)
 			sizes = append(sizes, *last)
 			current = &rolloutStep{}
-			usage.TokenParts = codexReportedUsage(p.Info.Total.Spend, p.Info.Total.CacheRead).TokenParts
+			usage.TokenParts = p.Info.Total.reported().TokenParts
 		case !history && row.Type == "event_msg" && p.Type == "patch_apply_end" && p.Success:
 			if call, ok := calls[p.CallID]; ok {
 				call.step.wrote = true

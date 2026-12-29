@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -66,7 +67,7 @@ func TestClaudeStreamParsesRealCapture(t *testing.T) {
 	if peakTokens != 39110 {
 		t.Errorf("peak tokens = %d, want 39110", peakTokens)
 	}
-	if measured == nil || measured.Input == nil || *measured.Input != 27249 || measured.CacheRead == nil || *measured.CacheRead != 11843 || measured.Output == nil || *measured.Output != 18 {
+	if measured == nil || measured.Input == nil || *measured.Input != 2 || measured.CacheWrite == nil || *measured.CacheWrite != 27247 || measured.CacheRead == nil || *measured.CacheRead != 11843 || measured.Output == nil || *measured.Output != 18 {
 		t.Fatalf("token parts = %+v", measured)
 	}
 	if gotCost == nil || *gotCost != 0.2208414 {
@@ -160,5 +161,27 @@ func checkReview(t *testing.T, stream string, structured bool) {
 	if (len(gotStructured) > 0) != structured || review == nil || review.Decision != domain.DecisionReject || len(review.Findings) == 0 ||
 		review.Findings[0].Effect != domain.EffectFails || *review.Findings[0].FixLines != 3 {
 		t.Fatalf("ParseReview = %+v", review)
+	}
+}
+
+func TestClaudeRunCountsCacheWritesOfBothLifetimes(t *testing.T) {
+	stream, err := os.ReadFile("../../../internal/nodeagent/testdata/claude_cache_lifetimes.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	bin := writeScript(t, dir, "claude", "#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n"+string(stream)+"EOF\n")
+	adapter := &claudeAdapter{binary: bin, newID: func() string { return "test-session" }}
+	var last *plugin.Usage
+	if err := adapter.Start(t.Context(), plugin.StartRequest{CWD: dir}, func(ev plugin.Event) error {
+		if ev.Usage != nil && ev.Usage.Tokens != nil {
+			last = ev.Usage
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if last == nil || *last.Tokens != 46648 || *last.Input != 4 || last.CacheWrite == nil || *last.CacheWrite != 30719 {
+		t.Fatalf("usage = %+v", last)
 	}
 }

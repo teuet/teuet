@@ -118,6 +118,7 @@ type Run struct {
 	ErrorMessage string      `json:"error_message,omitempty"`
 
 	CostUnavailable string `json:"cost_unavailable,omitempty"` // read projection only
+	CostNote        string `json:"cost_note,omitempty"`        // read projection only
 	// Shortcuts holds the ways to save tokens this run tried, each with why it failed, empty when it worked.
 	Shortcuts        map[Shortcut]string `json:"shortcuts,omitempty"`
 	FailoverFrom     *ID                 `json:"failover_from,omitempty"`

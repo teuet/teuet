@@ -111,9 +111,17 @@ func hostedIncrease(old, usage *domain.HostedTokenUsage) domain.HostedTokenUsage
 		increase.Tokens, increase.TokenParts = usage.Tokens, usage.TokenParts
 	default:
 		increase.Tokens = new(*usage.Tokens - *old.Tokens)
-		increase.Input = tokenIncrease(&usage.Input, old.Input)
-		increase.CacheRead = tokenIncrease(&usage.CacheRead, old.CacheRead)
-		increase.Output = tokenIncrease(&usage.Output, old.Output)
+		split := usage.TokenParts
+		current, previous := domain.AlignWrites(split, old.TokenParts)
+		increase.Input = tokenIncrease(&current.Input, previous.Input)
+		increase.CacheWrite = tokenIncrease(&current.CacheWrite, previous.CacheWrite)
+		increase.CacheRead = tokenIncrease(&current.CacheRead, previous.CacheRead)
+		increase.Output = tokenIncrease(&current.Output, previous.Output)
+		if old.CacheWrite == nil && split.CacheWrite != nil {
+			// Earlier tokens lacked the part. The next increase starts from the split.
+			current.Input, current.CacheWrite = split.Input, split.CacheWrite
+		}
+		usage.TokenParts = current
 	}
 	return increase
 }

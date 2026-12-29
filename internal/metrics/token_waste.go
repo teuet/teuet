@@ -56,6 +56,7 @@ type wasteShare struct {
 	supervisors                             map[domain.ID]wasteEvidence
 	counted, unpricedRuns, unpricedSessions int
 	priceReasons                            map[string]bool
+	priceNote                               string
 }
 
 func (s *wasteShare) add(cause string, r wasteEvidence, waste wasteWeight) {
@@ -75,7 +76,7 @@ func (s *wasteShare) add(cause string, r wasteEvidence, waste wasteWeight) {
 
 type wastePrice struct {
 	usd, cacheRate float64
-	reason         string
+	reason, note   string
 }
 
 func (prices Prices) wastePrice(r domain.Run) wastePrice {
@@ -104,7 +105,7 @@ func (prices Prices) wastePrice(r domain.Run) wastePrice {
 	if amount.Value == nil {
 		return wastePrice{reason: "token split unavailable for " + name}
 	}
-	return wastePrice{usd: *amount.Value, cacheRate: price.CacheRead}
+	return wastePrice{usd: *amount.Value, cacheRate: price.CacheRead, note: amount.Note}
 }
 
 func (s *wasteShare) count(tokens int64, price wastePrice) wasteWeight {
@@ -113,6 +114,7 @@ func (s *wasteShare) count(tokens int64, price wastePrice) wasteWeight {
 		s.unpricedRuns++
 		s.priceReasons[price.reason] = true
 	}
+	s.priceNote = cmp.Or(s.priceNote, price.note)
 	weight := wasteWeight{tokens, price.usd}
 	s.total = s.total.add(weight)
 	return weight
@@ -258,6 +260,7 @@ func MeasureTokenWaste(dossiers []domain.Dossier, runs []domain.Run, usage []dom
 			}
 			r.unpriced = true
 		}
+		s.priceNote = cmp.Or(s.priceNote, price.note)
 		if !exists {
 			s.counted++
 		}
@@ -310,6 +313,9 @@ func (s *wasteShare) finish() {
 	if priced {
 		s.Unit, s.Basis = domain.WasteUSD, domain.BasisEstimated
 		s.TotalUSD = new(s.total.usd)
+		if s.priceNote == domain.NoteCacheWritesAsInput {
+			s.PricingReason = "Cache writes are priced as input where no price for them is declared"
+		}
 	}
 	if len(s.priceReasons) > 0 {
 		var counts []string

@@ -34,7 +34,7 @@ func mapList[S, T any](entries []S, convert func(S) T) []T {
 }
 
 func mapReading[S, T any](source domain.Reading[[]S], convert func(S) T) domain.Reading[[]T] {
-	result := domain.Reading[[]T]{Unavailable: source.Unavailable, Freshness: source.Freshness, Basis: source.Basis, Stale: source.Stale}
+	result := domain.Reading[[]T]{Unavailable: source.Unavailable, Freshness: source.Freshness, Basis: source.Basis, Stale: source.Stale, Note: source.Note}
 	if source.Value != nil {
 		values := mapList(*source.Value, convert)
 		result.Value, result.Unavailable = &values, ""
@@ -109,7 +109,7 @@ func encodeRun(run domain.Run, asOf time.Time) runJSON {
 		ShadowOfRunID: run.ShadowOfRunID, TriggerKind: run.TriggerKind, IntentRev: run.IntentRev,
 		Resources: run.Resources,
 		Tokens:    displayReading(domain.Reading[int64]{Value: run.Tokens}, asOf, "run token usage is missing"),
-		Cost:      displayReading(domain.Reading[float64]{Value: run.Cost, Basis: run.CostBasis}, asOf, costReason),
+		Cost:      displayReading(domain.Reading[float64]{Value: run.Cost, Basis: run.CostBasis, Note: run.CostNote}, asOf, costReason),
 	}
 }
 
