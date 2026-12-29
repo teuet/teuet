@@ -32,8 +32,7 @@ type workerLimit struct {
 	max   int
 }
 
-// workerLimits describes the same bounds used for ordinary admission. A KR
-// limit applies to its items only, so it does not reserve space for the pool.
+// workerLimits describes the same pool, runtime and node bounds used for ordinary admission.
 func (u usage) workerLimits(arm armCandidate, room map[domain.ID]domain.NodeCapacity, now time.Time) [3]workerLimit {
 	p := arm.pool
 	poolMax := 0
@@ -55,15 +54,6 @@ func (u usage) workerLimits(arm armCandidate, room map[domain.ID]domain.NodeCapa
 		{domain.ID(p.Runtime), u.limits[domain.ID(p.Runtime)].Max},
 		{nodeScope, nodeMax},
 	}
-}
-
-func (u usage) reservesWorker(arm armCandidate, room map[domain.ID]domain.NodeCapacity, first map[domain.ID]int, now time.Time) bool {
-	for _, limit := range u.workerLimits(arm, room, now) {
-		if limit.max > 1 && first[limit.scope] >= limit.max-1 {
-			return true
-		}
-	}
-	return false
 }
 
 // neededByContinued reports that waiting continued workers, counted by scope, can use the pool

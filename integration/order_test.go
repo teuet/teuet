@@ -218,15 +218,6 @@ func TestMachineTotalAcrossRestart(t *testing.T) {
 	start(19)
 	start(0)
 	f.restart()
-	if f.pull(node).Leased {
-		t.Fatal("first rounds took the place reserved for continued work")
-	}
-	ended := f.clock.Now()
-	(&m2Fleet{fleet: f}).insertRun(domain.Run{
-		DossierID: &items[1].ID, IntentRev: items[1].Intent.Rev, Role: domain.RunWorker,
-		NodeID: node, PoolID: "pool-alice", Runtime: m1Runtime, LeaseEpoch: 1,
-		QueuedAt: ended, LeasedAt: &ended, EndedAt: &ended, Outcome: new(domain.RunCancelled),
-	})
 	start(1)
 	if f.pull(node).Leased {
 		t.Fatal("exceeded memory")

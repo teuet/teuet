@@ -8,12 +8,12 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func TestWorkerCapacityKeepsOnePlace(t *testing.T) {
+func TestWorkerCapacityAdmitsFirstWorkersWhenNoReworkWaits(t *testing.T) {
 	for _, scope := range []string{"pool", "runtime", "node limit", "reported total", "single pool", "single total"} {
 		t.Run(scope, func(t *testing.T) {
 			f := newChoiceFleet(t)
 			f.online("bob", false)
-			wantStarts := 2
+			wantStarts := 3
 			switch scope {
 			case "pool":
 				f.pool("pool-alice", func(p *domain.PoolSnapshot) { p.RemainingUnits = intReading(3) })
@@ -37,13 +37,23 @@ func TestWorkerCapacityKeepsOnePlace(t *testing.T) {
 				f.leases("alice", domain.ID("abc"[i:i+1]), 0)
 			}
 			f.waits("alice", 0)
-			if wantStarts == 2 {
-				f.queue("rework")
-				f.ended("previous", "item-rework", "alice", "codex")
-				f.leases("alice", "rework", time.Minute)
-			}
 		})
 	}
+}
+
+func TestWorkerCapacityGivesReworkPlaceBeforeLastFirstRound(t *testing.T) {
+	f := newChoiceFleet(t)
+	f.online("bob", false)
+	f.pool("pool-alice", func(p *domain.PoolSnapshot) { p.RemainingUnits = intReading(3) })
+	for _, id := range []domain.ID{"a", "b"} {
+		f.queue(id)
+		f.leases("alice", id, 0)
+	}
+	f.queue("c", func(d *domain.Dossier, _ *domain.Run) { d.Priority = new(10) })
+	f.queue("rework", func(d *domain.Dossier, _ *domain.Run) { d.Priority = new(20) })
+	f.ended("previous", "item-rework", "alice", "codex")
+	f.leases("alice", "rework", 0)
+	f.waits("alice", 0)
 }
 
 func TestContinuedWorkerTakesEligiblePoolBeforeFirstRound(t *testing.T) {
@@ -114,17 +124,6 @@ func TestContinuedWorkerLeavesUnmatchedPoolOpen(t *testing.T) {
 	f.ended("previous", "item-rework", "alice", "codex")
 	f.leases("bob", "first", 0)
 	f.leases("alice", "rework", 0)
-}
-
-func TestReviewerCanUsePlaceReservedFromFirstWorkers(t *testing.T) {
-	f := newChoiceFleet(t)
-	f.online("bob", false)
-	f.pool("pool-alice", func(p *domain.PoolSnapshot) { p.RemainingUnits = intReading(2) })
-	f.queue("first")
-	f.leases("alice", "first", 0)
-	f.queue("second", func(d *domain.Dossier, _ *domain.Run) { d.Priority = new(10) })
-	f.review("review")
-	f.leases("alice", "review", 0)
 }
 
 func TestContinuedWorkerTakesLastPlaceSharedByPools(t *testing.T) {
