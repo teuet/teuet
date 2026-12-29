@@ -35,7 +35,7 @@ func TestFormatEfficiencyViewTimingsAndActiveRun(t *testing.T) {
 		},
 		TokenWaste: []domain.TokenWasteShare{{
 			Owner: "alice", Total: 100, Waste: 40, Share: 40, FinishedRounds: 5,
-			Parts: []domain.TokenWastePart{{Cause: "rounds above their kind", Tokens: 40, Share: 40,
+			Parts: []domain.TokenWastePart{{Cause: "rounds repeated after rejected", Tokens: 40, Share: 40,
 				Runs: []domain.TokenWasteRun{{Item: "d-1", Round: 1, RunID: "run-1", Tokens: 100, Waste: 40,
 					ModelCalls: new(int64(10)), MedianTokensPerCall: new(int64(9)), BeforeFirstWrite: new(int64(20))}}}},
 		}},
@@ -56,12 +56,16 @@ func TestFormatEfficiencyViewTimingsAndActiveRun(t *testing.T) {
 		"Slowest checks", "suite", "80.0%",
 		"Slowest packages", "example.invalid/slow", "75.0%",
 		"alice — Token waste, 24 h: 40.0% of tokens (40 of 100)",
-		"rounds above their kind: 40 tokens (40.0% of all tokens)",
+		"rounds repeated after rejected: 40 tokens (40.0% of all tokens)",
 		"d-1 round 1 (run run-1), 100 tokens (40 counted), 10 model calls, 9 median tokens per call, 20 tokens before first write",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("formatEfficiencyView missing %q in:\n%s", want, out)
 		}
+	}
+
+	if strings.Contains(out, "kind median") {
+		t.Errorf("formatEfficiencyView contains the removed kind median: %s", out)
 	}
 
 	line := formatActiveRun(nodeagent.ActiveRun{

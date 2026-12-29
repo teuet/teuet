@@ -113,13 +113,17 @@ case "$FAKE_GROK_SCENARIO" in
     exit 2
     ;;
   hang)
+    # Start slowly enough to catch a timeout that fires before the child exists.
+    sleep 1
     sleep 30 &
     if [ -n "$FAKE_GROK_CHILD_PID" ]; then
+      tmp="${FAKE_GROK_CHILD_PID}.tmp"
       if [ -r "/proc/$!/winpid" ]; then
-        cat "/proc/$!/winpid" > "$FAKE_GROK_CHILD_PID"
+        cat "/proc/$!/winpid" > "$tmp"
       else
-        printf '%s' "$!" > "$FAKE_GROK_CHILD_PID"
+        printf '%s' "$!" > "$tmp"
       fi
+      mv "$tmp" "$FAKE_GROK_CHILD_PID"
     fi
     wait
     ;;

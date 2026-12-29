@@ -239,12 +239,29 @@ func (s *service) CreateDossier(ctx context.Context, actor domain.Principal, dra
 	if !canPlan(actor) {
 		return domain.Dossier{}, ErrForbidden
 	}
+	token := draft.ActionToken
+	draft.ActionToken = ""
+	mark, err := actionMark(token, draft)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
 	return plannerWrite(ctx, s, actor, func(c command) (domain.Dossier, error) {
-		return c.createDossier(draft)
+		prior, err := c.priorAction(mark)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if prior != nil {
+			return c.tx.Dossier(ctx, prior.EntityID)
+		}
+		return c.createDossierMarked(draft, mark)
 	})
 }
 
 func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error) {
+	return c.createDossierMarked(draft, nil)
+}
+
+func (c command) createDossierMarked(draft domain.DossierDraft, mark *domain.ActionMark) (domain.Dossier, error) {
 	if draft.Priority != nil && *draft.Priority < 0 {
 		return domain.Dossier{}, invalid("priority must be nonnegative")
 	}
@@ -380,6 +397,7 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	d.WaitingOn = wait.WaitingOn
 	ev := c.event(domain.EventDossierCreated, domain.EntityDossier, d.ID, &d.ID)
 	ev.DossierRev = &d.Rev
+	ev.Detail.Action = mark
 	ev.Detail.RelatedIDs = append([]domain.ID{d.KRID}, d.DependsOn...)
 	ev.Detail.Changes, err = fieldChange[any](nil, "complexity_basis", nil, basis)
 	if err != nil {

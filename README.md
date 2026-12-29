@@ -173,24 +173,13 @@ teuet init --owner lead
 #    The same address serves the API and the web UI. Put TLS in front of it for anything beyond a trusted network.
 teuet serve --listen 0.0.0.0:8080 --cas-url http://server.example.com:8080
 
-# 3. In another terminal on the server, register the server's checkout of the repository.
-#    A teammate's checkout is recognized by the same `origin` URL. When it has none, or a local path,
-#    the teammate joins with --repo ID=/path/to/checkout and the ID printed here
+# 3. In another terminal on the server, register the server's checkout.
 teuet repo add --path /path/to/checkout
-
-# 4. Mint a single-use join invite for a member
-#    (local commands talk to the Unix socket; the raw token and a one-link join URL,
-#    <server>/join#member=<member>&token=<token>, are printed once — hand that whole link to the teammate)
-teuet token mint --invite --member guest --label "guest laptop"
-
-# 5. Mint a human token for yourself to sign in to the web UI
-teuet token mint --member lead --label "lead web"
 ```
 
-On the second machine, run `teuet join` from the team's checkout and paste
-the invitation link at the hidden prompt. The command configures the agent
-CLIs, protects the registered checkout, starts the background service, and
-checks that the machine is ready. See [Setup](docs/SETUP.md).
+[Invite a teammate](docs/SETUP.md#join-a-team) with one sentence to your supervisor.
+The member gives the invitation to their agent. Check that the link
+`<server>/join#member=<member>&token=<token>` names the address the member can reach.
 
 The server stores all artifacts in the `cas` directory of its own home.
 `--cas-url` in step 2 is the address of that L0 server as the other machines
@@ -198,7 +187,9 @@ reach it: their nodes upload artifacts there over HTTP. To keep artifacts in an
 S3-compatible store instead, give `--cas-url s3://BUCKET[/PREFIX]`; see
 [Deployment](docs/DEPLOY.md#artifacts-in-s3).
 
-Open `http://server.example.com:8080/` in a browser and paste the human token from step 5 into the sign-in dialog. It becomes an HttpOnly session cookie. `teuet team` shows the same Team projection from the CLI.
+Open `http://server.example.com:8080/` and sign in with your own joined profile's
+[human credential](docs/DEPLOY.md#joined-credentials). The browser gets an
+HttpOnly session cookie. `teuet team` shows the same Team projection from the CLI.
 
 ## Operating a dossier
 

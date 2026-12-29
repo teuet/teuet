@@ -2277,7 +2277,11 @@ func (c command) retryHeld(d domain.Dossier, ask domain.Ask, reason string) erro
 	}
 	// No resume hint: the delivering worker's session already reported its work done, so
 	// only a full brief, with the failure that caused the hold, gives a run something to do.
-	_, err = c.tryEnqueue(d, domain.RunWorker, nil, domain.RunFromRework, pools)
+	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromRework, Pools: pools}
+	if ask.Is(domain.AboutMergeConflict) {
+		req.Cause = domain.RunCauseConflict
+	}
+	_, err = c.enqueueRun(&d, req)
 	return err
 }
 

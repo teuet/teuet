@@ -25,6 +25,6 @@ func startNodeProcess(path string) (func(), error) {
 	}, nil
 }
 
-func execHostProcess(path string) error {
-	return syscall.Exec(path, os.Args, os.Environ())
+func execHostProcess(path, handover string) error {
+	return syscall.Exec(path, os.Args, append(os.Environ(), hostHandoverEnv+"="+handover))
 }

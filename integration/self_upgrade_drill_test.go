@@ -14,18 +14,27 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
+
+const candidateVersion = "v0.2.0"
+
+var buildCandidate = sync.OnceValues(func() (string, error) {
+	return buildBinary("candidate", "./cmd/teuet", "-ldflags", "-X github.com/teuet/teuet/internal/cli.Version="+candidateVersion)
+})
 
 func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 	t.Parallel()
-	const oldVersion, newVersion = fixtureVersion, "v0.2.0"
+	const oldVersion, newVersion = fixtureVersion, candidateVersion
 	dir := t.TempDir()
 	shared, err := buildTeuet()
 	check(t, err)
@@ -33,7 +42,7 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 	check(t, err)
 	installed := filepath.Join(dir, "teuet")
 	check(t, os.WriteFile(installed, raw, 0o700))
-	candidate, err := buildBinary("candidate", "./cmd/teuet", "-ldflags", "-X github.com/teuet/teuet/internal/cli.Version="+newVersion)
+	candidate, err := buildCandidate()
 	check(t, err)
 	release, corrupt := upgradeRelease(t, candidate, newVersion)
 
@@ -168,6 +177,136 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 		})
 	}
 	check(t, node.Wait())
+}
+
+// TestHostUpgradeKeepsTheSupervisorWriting replaces a real host while its
+// session keeps writing with the authority in its session file.
+func TestHostUpgradeKeepsTheSupervisorWriting(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("reads the replaced process from /proc")
+	}
+	tmux, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Skip("tmux not on PATH")
+	}
+	shared, err := buildTeuet()
+	check(t, err)
+	raw, err := os.ReadFile(shared)
+	check(t, err)
+	installed := filepath.Join(t.TempDir(), "teuet")
+	check(t, os.WriteFile(installed, raw, 0o700))
+	candidate, err := buildCandidate()
+	check(t, err)
+	release, _ := upgradeRelease(t, candidate, candidateVersion)
+	fleet := openFleet(t, t.TempDir())
+	fleet.configure(kernel.Config{TargetVersion: candidateVersion})
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	issueTeamToken(t, fleet.l0, alice, alice.ID, "fixture-invite", domain.TokenScope{InviteOnly: true})
+	server := teamServer(t, api.Config{Service: fleet.l0, Clock: fleet.clock, Outbox: fleet.db})
+	t.Cleanup(server.CloseClientConnections)
+	host := &cliFixture{t: t, bin: installed, home: filepath.Join(testutil.SocketDir(t), "home")}
+	host.run("join", server.URL, "--no-service", "--token-file", writeJoinInput(t, "fixture-invite"), "--member", "alice", "--node", "bob",
+		"--runtime", fakeRuntimeJSON(t, m1Runtime, "bob-pool", fixtureModels(domain.TierLow)))
+
+	self, err := os.Executable()
+	check(t, err)
+	userHome := t.TempDir()
+	launched := filepath.Join(userHome, "launched")
+	configure := func(policy string) {
+		host.writeNodeConfig(fmt.Sprintf(`{"upgrade_policy":%q,"host_l3":{"member":"alice","runtime":%q,"context_policy":"off","extra_args":["-test.run=^TestHostedNewsRuntime$","--",%q]}}`,
+			policy, self, launched))
+	}
+	env := []string{"HOME=" + userHome, "TMUX=", "TMUX_TMPDIR=" + testutil.SocketDir(t)}
+	tmuxRun := func(args ...string) ([]byte, error) {
+		cmd := exec.Command(tmux, args...)
+		cmd.Env = append(os.Environ(), env...)
+		return cmd.Output()
+	}
+	t.Cleanup(func() { _, _ = tmuxRun("kill-server") })
+	start := func(name string) testProcess {
+		p := host.startProcess(name, env, "node", "run", "--host-l3", "--heartbeat-interval", "100ms", "--release-url", release.URL)
+		host.watcherLog = p.logPath
+		return p
+	}
+
+	// The upgrade check follows the first heartbeat, so the session must be
+	// registered as idle before the host starts that will upgrade.
+	configure("notify")
+	first := start("first")
+	host.poll("the hosted session", func() bool { _, err := os.Stat(launched); return err == nil })
+	out, err := tmuxRun("list-panes", "-a", "-F", "#{pane_pid}")
+	check(t, err)
+	pane := strings.TrimSpace(string(out))
+	stat, err := os.ReadFile("/proc/" + pane + "/stat")
+	check(t, err)
+	started := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))[19]
+	sessions := filepath.Join(userHome, ".claude", "sessions")
+	check(t, os.MkdirAll(sessions, 0o700))
+	check(t, os.WriteFile(filepath.Join(sessions, pane+".json"),
+		fmt.Appendf(nil, `{"sessionId":"alice","procStart":%q,"status":"idle"}`, started), 0o600))
+	first.stop()
+	lease, err := fleet.l0.L3Status(t.Context(), alice)
+	check(t, err)
+	_, err = fleet.l0.SwitchL3(t.Context(), alice, kernel.L3SwitchRequest{Mode: domain.L3Hosted, Runtime: self, ExpectedEpoch: &lease.Epoch})
+	check(t, err)
+
+	files, err := filepath.Glob(filepath.Join(host.home, "node-state", "l3-session-*"))
+	check(t, err)
+	if len(files) != 1 {
+		t.Fatalf("session files: %v", files)
+	}
+	before, err := os.ReadFile(files[0])
+	check(t, err)
+	configure("auto")
+	second := start("second")
+	authority := before
+	host.poll("the second host to adopt the session", func() bool {
+		authority, err = os.ReadFile(files[0])
+		return err == nil && !bytes.Equal(authority, before)
+	})
+
+	version, refused := 0, 0
+	last := time.Now()
+	var longest time.Duration
+	host.poll("a write after the new version reported", func() bool {
+		data, err := os.ReadFile(files[0])
+		check(t, err)
+		number, proof, _ := strings.Cut(string(data), ".")
+		epoch, err := strconv.ParseInt(number, 10, 64)
+		check(t, err)
+		ctx := kernel.WithL3Session(t.Context(), epoch, domain.SHA256Hex([]byte(proof)))
+		if _, err := fleet.l0.L3JournalSet(ctx, alice, kernel.L3JournalRequest{Content: "Release", ExpectedVersion: &version}); err != nil {
+			refused++
+			return false
+		}
+		version++
+		longest = max(longest, time.Since(last))
+		last = time.Now()
+		view, err := fleet.l0.Now(t.Context(), "")
+		check(t, err)
+		return view.Nodes.Value != nil && len(*view.Nodes.Value) == 1 && (*view.Nodes.Value)[0].Version == candidateVersion
+	})
+	t.Logf("%d writes accepted, %d refused, longest time between accepted writes %s", version, refused, longest)
+	after, err := os.ReadFile(files[0])
+	check(t, err)
+	if refused != 0 || !bytes.Equal(after, authority) {
+		t.Fatalf("writes refused during the upgrade: %d, same lease: %t", refused, bytes.Equal(after, authority))
+	}
+	out, err = tmuxRun("list-panes", "-a", "-F", "#{pane_pid}")
+	check(t, err)
+	equal(t, "session process", strings.TrimSpace(string(out)), pane)
+	select {
+	case <-second.done:
+		t.Fatal("the host process ended instead of being replaced in place")
+	default:
+	}
+	log, err := os.ReadFile(second.logPath)
+	check(t, err)
+	_, proof, _ := strings.Cut(string(authority), ".")
+	if bytes.Contains(log, []byte(proof)) {
+		t.Fatal("the host log contains the proof")
+	}
 }
 
 func upgradeRelease(t *testing.T, binary, version string) (*httptest.Server, *atomic.Bool) {

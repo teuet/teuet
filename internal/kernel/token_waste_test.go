@@ -206,7 +206,7 @@ func TestTokenWasteAlertLifecycle(t *testing.T) {
 
 }
 
-func TestTokenWasteNamesLargestRunsAndRetiresOldRules(t *testing.T) {
+func TestTokenWasteDropsKindExcessAndRetiresOldRules(t *testing.T) {
 	ctx := t.Context()
 	db := unwrap(store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite")))(t)
 	t.Cleanup(func() { check(t, db.Close()) })
@@ -241,9 +241,8 @@ func TestTokenWasteNamesLargestRunsAndRetiresOldRules(t *testing.T) {
 	run(repeated, time.Hour, domain.RunCauseFailedCheck, 350_000)
 	parked := item()
 	unwrap(svc.ApplySteer(ctx, owner, steer.Request{DossierID: parked.ID, BaseRev: &parked.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerPark, Payload: domain.SteerPayload{Park: &domain.ParkReason{Text: "On hold"}}}))(t)
-	var largest []domain.ID
 	for _, tokens := range []int64{4_000_000, 3_000_000, 2_000_000, 1_000_000} {
-		largest = append(largest, run(item(), time.Hour, domain.RunCauseFirst, tokens))
+		run(item(), time.Hour, domain.RunCauseFirst, tokens)
 	}
 	check(t, db.Update(ctx, func(tx store.Tx) error {
 		ev := processorEvent(ids, domain.EventHostedTokenUsage, domain.EntityMember, owner.ID, nil, clock.at)
@@ -266,42 +265,31 @@ func TestTokenWasteNamesLargestRunsAndRetiresOldRules(t *testing.T) {
 	check(t, svc.Sweep(ctx))
 	alerts := unwrap(read(ctx, db, func(r store.Reader) ([]domain.Alert, error) { return r.Alerts(ctx, new(domain.AlertOpen)) }))(t)
 	waste := slices.DeleteFunc(alerts, func(a domain.Alert) bool { return a.Kind != domain.AlertTokenWaste })
-	if len(waste) != 1 || !strings.Contains(waste[0].Message, "7000000") {
-		t.Fatalf("want a single alert naming the 7000000-token excess, got %+v", waste)
-	}
-	for _, id := range largest[:3] {
-		if !strings.Contains(waste[0].Message, string(id)) {
-			t.Fatalf("missing run %s in %s", id, waste[0].Message)
-		}
-	}
-	if strings.Contains(waste[0].Message, "(run "+string(largest[3])+")") {
-		t.Fatalf("fourth run named in %s", waste[0].Message)
+	if len(waste) != 0 {
+		t.Fatalf("expensive clean rounds triggered a token waste alert: %+v", waste)
 	}
 	view := unwrap(svc.EfficiencyView(ctx, domain.TimeRange{}))(t)
+	data := unwrap(json.Marshal(view))(t)
+	for _, removed := range []string{"unmeasured_kind_rounds", "rounds above their kind"} {
+		if strings.Contains(string(data), removed) {
+			t.Fatalf("efficiency JSON contains %q", removed)
+		}
+	}
 	var decoded domain.EfficiencyView
-	check(t, json.Unmarshal(unwrap(json.Marshal(view))(t), &decoded))
+	check(t, json.Unmarshal(data, &decoded))
 	if len(decoded.TokenWaste) != 1 {
 		t.Fatalf("want one person's token waste in Efficiency JSON: %+v", decoded.TokenWaste)
 	}
 	share := decoded.TokenWaste[0]
-	if share.Total != 11_525_000 || share.Waste != 7_750_000 || len(share.Parts) != 3 {
-		t.Fatalf("want only the kind excess and repeated rounds counted: %+v", share)
+	if share.Total != 11_525_000 || share.Waste != 750_000 || len(share.Parts) != 2 {
+		t.Fatalf("want only repeated rounds counted: %+v", share)
 	}
-	top := share.Parts[0]
-	if top.Tokens != 7_000_000 || len(top.Runs) != 3 || share.KindUnmeasured != 0 {
-		t.Fatalf("unexpected kind evidence: %+v", top)
-	}
-	for i, run := range top.Runs {
-		if run.Item == "" || run.Round != 1 || run.RunID != largest[i] ||
-			run.Tokens != int64(4-i)*1_000_000 || run.ModelCalls == nil || *run.ModelCalls != 10 ||
-			run.MedianTokensPerCall == nil || *run.MedianTokensPerCall != 55_000 ||
-			run.BeforeFirstWrite == nil || *run.BeforeFirstWrite != 200_000 {
-			t.Fatalf("incomplete run evidence: %+v", run)
-		}
-	}
-	for _, part := range share.Parts[1:] {
-		for _, r := range part.Runs {
-			equal(t, "round number includes earlier rounds", r.Round, map[string]int{"rounds repeated after rejected": 2, "rounds repeated after failed check": 3}[part.Cause])
+	for i, part := range share.Parts {
+		r := part.Runs[0]
+		if r.Item != repeated.ID || r.Round != i+2 || r.ModelCalls == nil || *r.ModelCalls != 10 ||
+			r.MedianTokensPerCall == nil || *r.MedianTokensPerCall != 55_000 ||
+			r.BeforeFirstWrite == nil || *r.BeforeFirstWrite != 200_000 {
+			t.Fatalf("incomplete run evidence: %+v", r)
 		}
 	}
 	old := unwrap(read(ctx, db, func(r store.Reader) (domain.Alert, error) { return r.Alert(ctx, "old-answer") }))(t)

@@ -483,6 +483,11 @@ func TestJoinOnServerNamesOwnHome(t *testing.T) {
 
 func joinTestServer(t *testing.T) (string, func() string) {
 	t.Helper()
+	return joinTestServerWithExpiry(t, fixedClock{}, nil)
+}
+
+func joinTestServerWithExpiry(t *testing.T, clock domain.Clock, expiry *time.Time) (string, func() string) {
+	t.Helper()
 	ctx := t.Context()
 	db, err := store.OpenSQLite(ctx, ":memory:")
 	if err != nil {
@@ -490,7 +495,7 @@ func joinTestServer(t *testing.T) (string, func() string) {
 	}
 	t.Cleanup(func() { db.Close() })
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-	svc := kernel.New(db, fixedClock{}, localIDs{owner: bob.ID}, kernel.Config{}, nil, nil)
+	svc := kernel.New(db, clock, localIDs{owner: bob.ID}, kernel.Config{}, nil, nil)
 	srv, err := api.NewServer(api.Config{Service: svc})
 	if err != nil {
 		t.Fatal(err)
@@ -505,7 +510,7 @@ func joinTestServer(t *testing.T) (string, func() string) {
 			t.Fatal(err)
 		}
 		if _, err := svc.IssueToken(ctx, bob, kernel.IssueTokenRequest{
-			Principal: bob, Owner: "alice", TokenHash: hash, Scope: domain.TokenScope{InviteOnly: true},
+			Principal: bob, Owner: "alice", TokenHash: hash, Scope: domain.TokenScope{InviteOnly: true}, ExpiresAt: expiry,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -524,11 +529,12 @@ func TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy(t *testing.T) {
 		return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
 	})
 
-	// First home joins with an invitation.
+	// First home joins with an invitation; a second one was made for the same new name.
+	first, late := mintInvite(), mintInvite()
 	home1 := t.TempDir()
 	var stdout, stderr bytes.Buffer
 	args1 := []string{"--home", home1, "join", server, "--no-service",
-		"--token-file", mintInvite(), "--member", "alice", "--runtime", "qualified=fake", "--text"}
+		"--token-file", first, "--member", "alice", "--runtime", "qualified=fake", "--text"}
 	if code := runCLI(ctx, args1, &stdout, &stderr, dialCommand, watchDeps{}, discover); code != 0 {
 		t.Fatalf("first join exit=%d stderr=%s", code, &stderr)
 	}
@@ -538,13 +544,13 @@ func TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy(t *testing.T) {
 	}
 	humanToken := joinedTokenPath(home1, profile1.TokenDir, domain.PrincipalHuman)
 
-	// Second home with a fresh invitation is refused with the reason and what to do,
+	// Second home with the other invitation is refused with the reason and what to do,
 	// and leaves no staged join-pending behind.
 	home2 := t.TempDir()
 	stdout.Reset()
 	stderr.Reset()
 	args2Invite := []string{"--home", home2, "join", server, "--no-service",
-		"--token-file", mintInvite(), "--member", "alice", "--runtime", "qualified=fake", "--text"}
+		"--token-file", late, "--member", "alice", "--runtime", "qualified=fake", "--text"}
 	if code := runCLI(ctx, args2Invite, &stdout, &stderr, dialCommand, watchDeps{}, discover); code == 0 {
 		t.Fatalf("second join with invite unexpectedly succeeded: stdout=%s", &stdout)
 	}
@@ -669,5 +675,73 @@ func TestJoinWithoutRuntimeRegistersButIsUnready(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), joined.NextCommand) || strings.Contains(stdout.String(), "this machine is ready") {
 		t.Fatalf("join text does not explain the missing runtime: %s", &stdout)
+	}
+}
+
+func TestJoinPositionalLinkFromFreshHome(t *testing.T) {
+	server, mint := joinTestServer(t)
+	raw, err := readTokenFile(mint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := joinURL(server, "alice", raw)
+	home := filepath.Join(t.TempDir(), "fresh")
+	t.Setenv("TEUET_HOME", home)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	run := func(args ...string) (int, string) {
+		t.Helper()
+		var output bytes.Buffer
+		code := Run(t.Context(), append([]string{"join"}, args...), nil, &output, &output)
+		if strings.Contains(output.String(), raw) || strings.Contains(output.String(), link) {
+			t.Fatal("join disclosed the invitation")
+		}
+		return code, output.String()
+	}
+	if code, out := run(link); code != 1 || !strings.Contains(out, "machine joined") || !strings.Contains(out, "install a supported vendor CLI") {
+		t.Fatalf("fresh join = %d: %s", code, out)
+	}
+	profile, err := readRemote(home)
+	if err != nil || profile.MemberID != "alice" || profile.NodeID == "" {
+		t.Fatalf("joined profile = %+v, %v", profile, err)
+	}
+	if code, out := run(link); code != 1 || !strings.Contains(out, "machine joined") {
+		t.Fatalf("resume = %d: %s", code, out)
+	}
+	if resumed, err := readRemote(home); err != nil || resumed != profile {
+		t.Fatalf("resume changed the profile: %+v (%v)", resumed, err)
+	}
+	if err := filepath.WalkDir(home, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if bytes.Contains(data, []byte(raw)) {
+			t.Fatal("join saved the invitation")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEUET_HOME", filepath.Join(t.TempDir(), "other"))
+	if code, out := run(link); code != 1 || !strings.Contains(out, "another machine used this invitation") || !strings.Contains(out, "new invitation") {
+		t.Fatalf("used invitation = %d: %s", code, out)
+	}
+	if code, _ := run("--repo", link, "--unknown"); code == 0 {
+		t.Fatal("invalid arguments succeeded")
+	}
+
+	clock := &stubClock{at: testTime}
+	expiry := clock.at.Add(time.Minute).Truncate(time.Microsecond)
+	expiringServer, mintExpiring := joinTestServerWithExpiry(t, clock, &expiry)
+	raw, err = readTokenFile(mintExpiring())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.at = expiry
+	link = joinURL(expiringServer, "alice", raw)
+	if code, out := run(link); code != 1 || !strings.Contains(out, "invitation expired") || !strings.Contains(out, "new invitation") {
+		t.Fatalf("expired invitation = %d: %s", code, out)
 	}
 }

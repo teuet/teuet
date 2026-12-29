@@ -6,12 +6,20 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- The full suite of a branch runs at most once in 24 hours, and only when something landed. After the repair of a red suite lands, only the checks that failed run again. Branch checks wait among item checks by age instead of going first.
+- A hosted supervisor keeps its lease while its host upgrades, so its commands work throughout. If the server cannot confirm the lease or the new version does not start, the old host goes on. The first upgrade from an older version still changes the lease.
+- Token-waste checks ask the key result’s supervisor once when spending outruns measurable progress, replacing the comparison of rounds against others of their kind.
+
 - Revising an item updates its open external change on the next approved delivery. If the publisher opens a duplicate, the supervisor gets both references.
 - Efficiency compares elapsed time from first worker start to first confirmation across adjacent windows. The item time breakdown replaces aggregate stage working and waiting times in read contract 8.
 - Status and Fleet show all reported quota windows with their reset times and mark the window that governs routing.
 - Hosted Codex supervisors wake on idle, report context and cache payback from their rollout, and receive compaction and recovery messages.
 - Fleet lists the CLIs each machine can use for writing, reviewing and coordinating, and names the supervisors it hosts online in the same line.
 
+- `teuet invite NAME` prints a link and the install commands to pass on. A supervisor can run it with the verified words of its person. `teuet invite list` and `teuet invite revoke NAME` manage unused invitations. Members can invite themselves to add a machine.
+- Every invitation now expires after 24 hours, including those from `teuet token mint --invite` and unused ones made before this version. Nobody else can invite a name that is already a member.
+- Install and join a team from the invitation link in one command. Join can resume, clone a shared checkout and verify that the machine can finish an item.
+- Join shows which agent CLIs do the work and how to reach your supervisor. Use `teuet setup` to change hosting and the quota kept for yourself.
 - Supervisor hold questions lead with the cause and name the item by handle and display title. Operation permission questions also use the handle and title.
 - Merge conflicts return to the writer without using rework budget. On the fifth conflict in a goal revision, the supervisor gets a question with the count and files.
 - The first failed check or rejecting review of a goal revision goes straight to the writer with its evidence. The coordinator handles later failures and answers that dispute the first.

@@ -24,7 +24,7 @@ func (c command) tokenWaste() ([]domain.TokenWasteShare, error) {
 
 func (c command) tokenWasteAt(at time.Time) ([]domain.TokenWasteShare, error) {
 	day := at.Add(-audit.TokenWasteWindow)
-	runs, err := c.tx.TokenWasteRuns(c.ctx, at.Add(-metrics.TokenWasteBaseline), day, at)
+	runs, err := c.tx.TokenWasteRuns(c.ctx, day, day, at)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +80,7 @@ func wasteReading(s domain.TokenWasteShare) tokenWasteReading {
 		}
 	}
 	r.DossierIDs = domain.OrderedIDs(r.DossierIDs)
-	r.Message += fmt.Sprintf(". %d runs without token numbers, %d rounds without a kind median.", s.Unmeasured, s.KindUnmeasured)
+	r.Message += fmt.Sprintf(". %d runs without token numbers.", s.Unmeasured)
 	if s.Unit != domain.WasteUSD && s.PricingReason != "" {
 		r.Message += " " + s.PricingReason
 	}
@@ -93,7 +93,7 @@ func (c command) sweepTokenWaste() error {
 	if err != nil {
 		return err
 	}
-	latest, err := c.tx.LatestShareAlerts(c.ctx, metrics.TokenWasteShareRoot)
+	latest, err := c.tx.LatestAlertsByRoot(c.ctx, metrics.TokenWasteShareRoot)
 	if err != nil {
 		return err
 	}
@@ -106,7 +106,7 @@ func (c command) sweepTokenWaste() error {
 		byOwner[a.Addressee] = a
 	}
 	for _, a := range open {
-		if a.Kind != domain.AlertTokenWaste {
+		if a.Kind != domain.AlertTokenWaste || strings.HasPrefix(a.RootCauseKey, krWasteRoot) {
 			continue
 		}
 		if a.RootCauseKey != metrics.TokenWasteShareRoot+string(a.Addressee) {
@@ -146,7 +146,11 @@ func (c command) sweepTokenWaste() error {
 			desired = append(desired, next)
 		}
 	}
-	return audit.ReconcileAlerts(c.ctx, c.tx, c.s.ids, domain.AlertTokenWaste, desired, c.at)
+	goals, err := c.krWasteAlerts(open)
+	if err != nil {
+		return err
+	}
+	return audit.ReconcileAlerts(c.ctx, c.tx, c.s.ids, domain.AlertTokenWaste, append(desired, goals...), c.at)
 }
 
 func acceptanceUnitChanged(current domain.Alert, reading tokenWasteReading) bool {
@@ -443,6 +447,17 @@ func (s *service) AnswerAlert(ctx context.Context, actor domain.Principal, req A
 				return alert, nil
 			}
 			return domain.Alert{}, store.ErrConflict
+		}
+		if strings.HasPrefix(alert.RootCauseKey, krWasteRoot) {
+			if req.ChangeItem != "" {
+				if _, err := c.tx.Dossier(ctx, req.ChangeItem); err != nil {
+					return domain.Alert{}, err
+				}
+				alert.DossierIDs = domain.OrderedIDs(append(alert.DossierIDs, req.ChangeItem))
+			}
+			alert.Answer = &domain.AlertAnswer{Option: req.Option, Reason: reason, By: actor, At: c.at, ChangeItem: req.ChangeItem}
+			alert.State, alert.ResolvedAt = domain.AlertResolved, &c.at
+			return alert, c.recordTokenWaste(alert, domain.AlertOpen, domain.EventAlertResolved, "kr:"+req.Option)
 		}
 		if alert.RootCauseKey != metrics.TokenWasteShareRoot+string(actor.ID) {
 			return domain.Alert{}, store.ErrConflict

@@ -740,7 +740,7 @@ func checkLoop(d domain.Dossier, rows []domain.AuditRow) (domain.FailureClass, b
 			}
 			var recorded []domain.Attempt
 			if json.Unmarshal(change.After, &recorded) == nil && len(recorded) > 0 {
-				// The conflict appends one attempt. Its audit row can also contain the earlier attempts.
+				// Older ledgers hold one attempt per conflict. Its audit row can also contain the earlier attempts.
 				n := recorded[len(recorded)-1].AttemptNo
 				if n == prev.AttemptNo || n == last.AttemptNo {
 					return "", false

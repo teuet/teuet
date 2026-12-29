@@ -966,50 +966,71 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect, con
 		return d, err
 	}
 	files := conflictFiles(d, conflictPaths)
-	ev := ruleEvent{domain.WakeMergeConflict, se.RunID, domain.MergeConflictHypothesis + files}
-	fc := domain.FailureOther
-	d, err = c.appendAttempt(d, domain.Attempt{
-		Approach:          d.Approach,
-		Verification:      domain.Verification{Result: domain.VerificationFail},
-		FailureClass:      &fc,
-		LearnedHypothesis: ev.detail,
-		RouterStateVer:    dispatch.RouterStateVer,
-	}, string(ev.cause))
+	ev := ruleEvent{domain.WakeMergeConflict, se.RunID, files}
+	var tip []domain.ID // unknown when the node could not read it
+	if domain.ValidOID(se.ResultRef) {
+		tip = append(tip, domain.ID(se.ResultRef))
+	}
+	if len(tip) == 0 || handled[tip[0]] == "" {
+		if d, err = c.sendBack(d, se, conflictPaths, ""); err != nil {
+			return d, err
+		}
+		return d, c.recordRule(d.ID, ev, ruleReplayed, tip...)
+	}
+	if d.State == domain.DossierDelivered {
+		if d, err = c.setState(d, domain.DossierRunning, "merge_conflict"); err != nil {
+			return d, err
+		}
+		if err = c.revokeRunsExcept(d.ID, "merge_conflict", se.RunID); err != nil {
+			return d, err
+		}
+	}
+	target := cmp.Or(se.Target, "the target branch")
+	ev.detail = fmt.Sprintf("The delivery conflicts with %s again, on the same commit %s. %s. Rebase onto the latest %s first.", target, se.ResultRef, files, target)
+	return c.holdConflict(d, ev)
+}
+
+// holdConflict leaves a conflict that is not mechanical to the supervisor.
+func (c command) holdConflict(d domain.Dossier, ev ruleEvent) (domain.Dossier, error) {
+	// The approach so far led to the delivery that conflicts; as in sendBack, the conflict replaces it.
+	next := d
+	next.Approach = redact(ev.detail)
+	d, err := c.save(d, next, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "merge_conflict"})
 	if err != nil {
 		return d, err
 	}
-	conflicts := len(handled) + 1
-	if ev.cause.Final(conflicts) {
-		if d.State == domain.DossierDelivered {
-			if d, err = c.setState(d, domain.DossierRunning, "merge_conflict"); err != nil {
-				return d, err
-			}
-			if err = c.revokeRunsExcept(d.ID, "merge_conflict", se.RunID); err != nil {
-				return d, err
-			}
-		}
-		target := cmp.Or(se.Target, "the target branch")
-		question := fmt.Sprintf("The delivery conflicts with %s. This is conflict %d in this goal revision. %s. Rebase onto the latest %s first.", target, conflicts, files, target)
-		// The approach so far led to the delivery that conflicts; as in sendBack, the conflict replaces it.
-		next := d
-		next.Approach = redact(question)
-		if d, err = c.save(d, next, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "merge_conflict"}); err != nil {
-			return d, err
-		}
-		if err := c.holdAtReworkCap(d, question); err != nil {
-			return d, err
-		}
-		d, err = c.tx.Dossier(c.ctx, d.ID)
-		if err != nil {
-			return d, err
-		}
-		return d, c.recordRule(d.ID, ev, ruleEscalated)
-	}
-	d, err = c.sendBack(d, se, conflictPaths, "")
-	if err != nil {
+	if err := c.holdForMerge(d, domain.AboutMergeConflict, ev.detail); err != nil {
 		return d, err
 	}
-	return d, c.recordRule(d.ID, ev, ruleReplayed)
+	if err := c.recordRule(d.ID, ev, ruleEscalated); err != nil {
+		return d, err
+	}
+	return c.tx.Dossier(c.ctx, d.ID)
+}
+
+// conflictStandsLine is the line of a worker that found no way to keep both sides of a conflict.
+const conflictStandsLine = "Rebase: cannot keep both sides"
+
+// holdReportedConflict gives the supervisor the answer of a worker that ended without a commit
+// because both sides of a conflict cannot be kept.
+func (c command) holdReportedConflict(d domain.Dossier, run domain.Run, message string) (bool, error) {
+	answer, reported := conflictStands(message)
+	if !reported {
+		return false, nil
+	}
+	_, err := c.holdConflict(d, ruleEvent{domain.WakeMergeConflict, run.ID,
+		"The worker cannot keep both sides of the merge conflict: " + cmp.Or(briefText(answer), "no reason given") + ". Which side stands?"})
+	return true, err
+}
+
+// conflictStands reads the answer in the error of a run without a commit. With several repositories
+// the answers of the other parts can follow the line.
+func conflictStands(message string) (answer string, reported bool) {
+	message, clean := strings.CutPrefix(message, domain.NoCommitMessage+": ")
+	message, _, _ = strings.Cut(message, "\nCompared tip ")
+	lines := strings.Split(message, "\n")
+	rest := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return strings.TrimSpace(line) == conflictStandsLine })
+	return strings.Join(rest, "\n"), clean && len(rest) < len(lines)
 }
 
 // maxConflictPathRunes bounds each file name conflictFiles quotes.
@@ -1086,17 +1107,19 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, conflictPaths 
 			"1) Rebase or cherry-pick the previous delivery commit %s onto %s (%s). "+
 			"2) Resolve only the conflicts, keeping both sides' intent: your prior change and whatever "+
 			"moved at %s; do not re-derive or redesign the change, and re-implement from scratch only if "+
-			"the cherry-pick is impossible. 3) Run by name only the tests that cover the lines you resolved while working. "+
+			"the cherry-pick is impossible. If both sides cannot be kept, undo your edits, make no commit, say why "+
+			"and end with one standalone final line: "+conflictStandsLine+". 3) Run by name only the tests that cover the lines you resolved while working. "+
 			genome.WorkerFinalChecks,
 		prevCommit, base, conflictFiles(d, conflictPaths), base)
 	// A mechanical rebase is cheap to run compared to the original attempt it is patching:
 	// no new design or implementation decisions are needed (dossier goal).
-	lowest := true
+	lowest, cause := true, domain.RunCauseConflict
 	if external {
 		if d.Bundled() && d.Delivery != nil {
 			prevCommit = string(d.Delivery.ArtifactSHA256)
 		}
 		finding, lowest = cmp.Or(checkBrief, externalFinding(se, prevCommit))+" Then run by name the tests that cover your change.", false
+		cause = domain.RunCauseRejected
 	}
 	// The approach so far led to the delivery that is sent back; like a rejection, this replaces it.
 	next := d
@@ -1107,7 +1130,6 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, conflictPaths 
 	if d, err = c.save(d, next, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "merge_conflict"}); err != nil {
 		return d, err
 	}
-	cause := domain.RunCauseConflict
 	req := dispatch.EnqueueRequest{
 		DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromRework, Pools: pools,
 		BriefOverride: finding,

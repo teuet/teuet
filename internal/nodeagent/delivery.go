@@ -102,13 +102,10 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		if repeated {
 			message, comparison, _ := strings.Cut(part.ErrorMessage, "\nCompared tip ")
 			comparisons = append(comparisons, comparison+" in repository "+string(claim.RepoID))
-			if part.UnchangedDelivery == earlier {
-				if answer, ok := strings.CutPrefix(message, domain.NoCommitMessage+": "); ok {
-					answers = append(answers, answer)
-				}
-			} else {
-				allMatching = false
+			if answer, ok := strings.CutPrefix(message, domain.NoCommitMessage+": "); ok {
+				answers = append(answers, answer)
 			}
+			allMatching = allMatching && part.UnchangedDelivery == earlier
 			// The rework is about another repository: this one keeps its commit.
 			kept, err := a.keptCommit(ctx, earlier)
 			if err != nil {
@@ -174,11 +171,10 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		}
 	}
 	if !changed && receipt.Outcome == domain.RunSucceeded {
-		message := domain.NoCommitMessage
 		if allMatching && len(receipt.RepoDeliveries) == len(pull.RepoIDs) {
 			receipt.UnchangedDelivery = domain.SHA256Hex(plugin.DeliveryManifest(receipt.RepoDeliveries))
-			message = withAnswer(message, strings.Join(answers, "\n"))
 		}
+		message := withAnswer(domain.NoCommitMessage, strings.Join(answers, "\n"))
 		failReceipt(&receipt, plugin.ErrorFailure, "%s\nCompared tip %s", message, strings.Join(comparisons, "\nCompared tip "))
 	}
 	receipt.TokenParts, receipt.Shortcuts = tokenParts, shortcuts

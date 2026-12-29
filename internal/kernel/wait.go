@@ -361,7 +361,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 					pressingIDs[a.ID] = true
 				}
 				for _, al := range g.Alerts {
-					if al.Kind == domain.AlertTokenWaste {
+					if al.Kind == domain.AlertTokenWaste && !strings.HasPrefix(al.RootCauseKey, krWasteRoot) {
 						continue
 					}
 					pressingIDs[al.ID] = al.Kind != domain.AlertUpstreamChanged
@@ -400,7 +400,15 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			prev := scan
 			scan = row.Cursor
 			ev := row.Event
-			if repeatsAlert(ev) || ev.EntityKind == domain.EntityAlert && strings.HasPrefix(ev.Detail.ReasonCode, string(domain.AlertTokenWaste)+":") {
+			if ev.EntityKind == domain.EntityAlert && strings.HasPrefix(ev.Detail.ReasonCode, string(domain.AlertTokenWaste)+":") {
+				if ev.Kind == domain.EventAlertOpened && strings.HasPrefix(ev.Detail.ReasonCode, krWasteRoot) && domain.WakeRules[domain.WakeInbox].Who == "l3" {
+					if err := noteInboxCandidate(prev, ev); err != nil {
+						return waitCheck{}, err
+					}
+				}
+				continue
+			}
+			if repeatsAlert(ev) {
 				continue
 			}
 			if dossierID != "" && eventDossierID(ev) == dossierID {

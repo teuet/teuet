@@ -91,6 +91,7 @@ func runNodeUpgrade(ctx context.Context, home string, cfg nodeUpgradeConfig, std
 
 const (
 	hostUpgradeProbeEnv = "TEUET_HOST_UPGRADE_PROBE"
+	hostHandoverEnv     = "TEUET_HOST_HANDOVER"
 	hostUpgradeReady    = "host startup checked"
 )
 
@@ -99,7 +100,7 @@ func hostUpgradeIdentity(spec *nodeagent.HostL3Spec) string {
 }
 
 // Use the replacement's normal CLI, configuration and authenticated heartbeat
-// before giving up the old host's grant. The probe never owns the host lock or pane.
+// before the old host hands over its lease. The probe never owns the host lock or pane.
 func checkHostProcess(ctx context.Context, path string, spec *nodeagent.HostL3Spec) error {
 	cmd := exec.CommandContext(ctx, path, os.Args[1:]...)
 	cmd.Env = append(os.Environ(), hostUpgradeProbeEnv+"="+hostUpgradeIdentity(spec))

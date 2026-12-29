@@ -421,6 +421,18 @@ func (c *Client) Tokens(ctx context.Context, owner *domain.ID) ([]domain.Princip
 	return get[[]domain.PrincipalToken](ctx, c, "/api/v1/tokens", q)
 }
 
+func (c *Client) Invite(ctx context.Context, req kernel.InviteRequest) (domain.PrincipalToken, error) {
+	return send[domain.PrincipalToken](ctx, c, "/api/v1/invites", req)
+}
+
+func (c *Client) Invites(ctx context.Context) ([]domain.PrincipalToken, error) {
+	return get[[]domain.PrincipalToken](ctx, c, "/api/v1/invites", nil)
+}
+
+func (c *Client) RevokeInvites(ctx context.Context, req kernel.RevokeInvitesRequest) ([]domain.PrincipalToken, error) {
+	return send[[]domain.PrincipalToken](ctx, c, "/api/v1/invites/revoke", req)
+}
+
 func (c *Client) UpsertMember(ctx context.Context, req kernel.UpsertMemberRequest) (domain.TeamMember, error) {
 	return send[domain.TeamMember](ctx, c, "/api/v1/members/profile", req)
 }
@@ -462,6 +474,17 @@ func (c *Client) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (ke
 // A nil list means the watcher's node RPC has no repository listing route.
 func (c *Client) RepositoryIDs(ctx context.Context) ([]domain.ID, error) {
 	return optionalNodeList[domain.ID](ctx, c, "/node/repositories", struct{}{})
+}
+
+// SharedRepository is a registered repository and one branch a member can clone.
+type SharedRepository struct {
+	ID      domain.ID `json:"id"`
+	Address string    `json:"address"`
+	Branch  string    `json:"branch"`
+}
+
+func (c *Client) SharedRepositories(ctx context.Context) ([]SharedRepository, error) {
+	return optionalNodeList[SharedRepository](ctx, c, "/node/shared-repositories", struct{}{})
 }
 
 func (c *Client) MatchRepository(ctx context.Context, key string) ([]domain.ID, error) {

@@ -123,7 +123,7 @@ func clearable[T ~string](raw string) (T, error) {
 
 func relayFlags(p *options) func() domain.MessageRelay {
 	onBehalfOf := optional(p, "on-behalf-of", "member ID the supervisor is acting for", nonempty[domain.ID])
-	sourceMsgID := p.String("source-msg-id", "", "verified message ID backing the goal change")
+	sourceMsgID := p.String("source-msg-id", "", "verified ID of the person's message")
 	quote := p.String("quote", "", "quoted words from the person's message")
 	return func() domain.MessageRelay {
 		var r domain.MessageRelay

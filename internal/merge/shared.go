@@ -224,6 +224,13 @@ func runRemoteGit(ctx context.Context, root, url string, args ...string) (string
 	return string(stdout), string(stderr), err
 }
 
+// CloneSharedGit uses the machine's Git authentication with interactive prompts disabled.
+func CloneSharedGit(ctx context.Context, dir, address, branch, dest string) error {
+	ctx = WithCommandEnv(ctx, "GIT_ALLOW_PROTOCOL=file:git:http:https:ssh")
+	_, _, err := runRemoteGit(ctx, dir, address, "clone", "--branch", strings.TrimPrefix(branch, "refs/heads/"), "--", address, dest)
+	return err
+}
+
 var (
 	repositoryPathMu    sync.Mutex
 	repositoryPathLocks = map[string]*sync.Mutex{}

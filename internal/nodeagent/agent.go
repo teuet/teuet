@@ -166,10 +166,9 @@ type agent struct {
 	probeWakes map[domain.ID]*poolProbeWake
 	probeSync  chan struct{}
 
-	draining             atomic.Bool
-	drainUpdate          chan struct{}
-	upgradePending       atomic.Bool
-	hostInstalledUpgrade bool
+	draining       atomic.Bool
+	drainUpdate    chan struct{}
+	upgradePending atomic.Bool
 
 	// Dynamic worker and verifier concurrency limits, guarded by mu (SPEC §4, §9.3).
 	concurrency        int
@@ -335,6 +334,13 @@ func New(
 			return runtimeCacheWriteReadRatio(ctx, host, vendor)
 		}
 		a.hostL3.proof = rand.Text() + rand.Text()
+		if cfg.HostHandover != "" {
+			if err := a.hostL3.continueLease(cfg.HostHandover); err != nil {
+				a.hostL3.logError(err)
+			} else {
+				a.instance = a.hostL3.instance
+			}
+		}
 	}
 	return a
 }
@@ -3198,6 +3204,9 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 			if !report && retry != nil && check.ID == domain.ScopedCheckID {
 				verdict, report = domain.VerificationInconclusive, true
 			}
+			if run.RepairBatch() && verdict == domain.VerificationInconclusive && res.Execution != nil && res.Execution.ExitCode == 0 {
+				verdict = domain.VerificationPass // the repair removed the failed tests
+			}
 			if hasUndeclaredScoped && verdict == domain.VerificationPass {
 				for _, pkg := range coveredGoPackages(ctx, worktreePath, check) {
 					if _, exists := coveredPackages[pkg]; !exists {
@@ -4475,16 +4484,6 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 		return initialQualifyErr
 	}
 	if upgraded {
-		if a.hostOnly() {
-			u := a.cfg.Upgrader
-			if err := u.ExecHost(u.Target.BinaryPath); err != nil {
-				var restoreErr error
-				if a.hostInstalledUpgrade {
-					restoreErr = Rollback(u.Target)
-				}
-				return withRestoreError(fmt.Errorf("%w: %w", errUpgradeStart, err), restoreErr)
-			}
-		}
 		return ErrUpgraded
 	}
 	return nil

@@ -300,19 +300,14 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 		equal(t, "nothing written on refused token/join", len(f.db.tx.events), beforeEvents)
 		equal(t, "no tokens written", len(f.db.tx.tokens), beforeTokens)
 
-		// bob issuing an invite-only token for an existing member (alice) cannot be accepted to take over alice.
-		badInvite := unwrap(f.svc.IssueToken(ctx, bob, IssueTokenRequest{
+		// bob cannot invite an existing member (alice) to take her over.
+		if _, err := f.svc.IssueToken(ctx, bob, IssueTokenRequest{
 			Owner: alice.ID, Principal: bob, TokenHash: domain.SHA256Hex([]byte("bad-invite-alice")),
 			Scope: domain.TokenScope{InviteOnly: true},
-		}))(t)
-		badInviteAuth := unwrap(f.svc.AuthenticateToken(ctx, badInvite.TokenHash))(t)
-		eventsBeforeBadJoin := len(f.db.tx.events)
-		if _, err := f.svc.Join(ctx, badInviteAuth.Principal, JoinRequest{
-			MemberID: alice.ID, Timezone: "UTC", HumanTokenHash: domain.SHA256Hex([]byte("stolen-alice-human")),
-		}); !errors.Is(err, ErrForbidden) {
-			t.Fatalf("accepting invite for existing member alice: err = %v, want ErrForbidden", err)
+		}); !errors.Is(err, store.ErrConflict) {
+			t.Fatalf("bob inviting existing member alice: err = %v, want ErrConflict", err)
 		}
-		equal(t, "nothing written on existing-member invite join", len(f.db.tx.events), eventsBeforeBadJoin)
+		equal(t, "nothing written on refused invitation", len(f.db.tx.events), beforeEvents)
 
 		// alice issuing her own L3 token works and that L3 may change her item.
 		newSup := domain.Principal{ID: "alice", Kind: domain.PrincipalL3}

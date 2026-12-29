@@ -168,7 +168,7 @@ const (
 	KindAudit      RunKind = "audit"       // audits an item or a random sample
 	KindSample     RunKind = "sample"      // blind review of a closed item, outside its own review, budget and attempts
 	KindRuleReview RunKind = "rule_review" // judges a rule, without an item
-	KindBatchSuite RunKind = "batch_suite" // tests a branch after a batch of merges, without an item
+	KindBatchSuite RunKind = "batch_suite" // tests a branch after merges, without an item
 	KindFleet      RunKind = "fleet"       // any other run without an item: coordinator, proposer
 )
 
@@ -214,8 +214,7 @@ type RepoBranch struct {
 	Branch string
 }
 
-// BatchSuiteKind is the trigger kind of the verifier run that tests a branch after a batch of
-// merges (SPEC §4.11).
+// BatchSuiteKind is the trigger kind of the full suite on a branch (SPEC §4.11).
 func BatchSuiteKind(b RepoBranch) string { return "batch_suite:" + string(b.RepoID) + ":" + b.Branch }
 
 // ShortBatch marks a batch run that checks the combined Go changes.
@@ -225,10 +224,17 @@ func ShortBatchSuiteKind(b RepoBranch) string {
 	return "batch_suite:short:" + string(b.RepoID) + ":" + b.Branch
 }
 
+// RepairBatch marks a batch run that repeats only the failed checks after their repair landed.
+func (r Run) RepairBatch() bool { return strings.HasPrefix(r.TriggerKind, "batch_suite:repair:") }
+
+func RepairBatchSuiteKind(b RepoBranch) string {
+	return "batch_suite:repair:" + string(b.RepoID) + ":" + b.Branch
+}
+
 // BatchSuite returns the branch a batch run tests, or the zero value for any other run.
 func (r Run) BatchSuite() RepoBranch {
 	rest, ok := strings.CutPrefix(r.TriggerKind, "batch_suite:")
-	rest, _ = strings.CutPrefix(rest, "short:")
+	rest = strings.TrimPrefix(strings.TrimPrefix(rest, "short:"), "repair:")
 	id, ref, named := strings.Cut(rest, ":")
 	if !ok || !named || r.Kind != KindBatchSuite {
 		return RepoBranch{}

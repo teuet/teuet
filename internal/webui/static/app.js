@@ -1129,8 +1129,7 @@ async function startJoinPage() {
   document.title = `${t("join.title")} - teuet`;
   const mod = await import("./views/join.js");
   await mod.render(dom.viewRoot, {
-    server: `${window.location.protocol}//${window.location.host}`,
-    token: decodeURIComponent(window.location.hash.slice(1)),
+    token: window.location.hash.slice(1),
   });
 }
 

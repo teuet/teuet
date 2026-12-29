@@ -18,23 +18,8 @@ import (
 const (
 	TokenWasteRoot      = "token_waste:"
 	TokenWasteShareRoot = TokenWasteRoot + "share:"
-	TokenWasteBaseline  = 7 * 24 * time.Hour
-	roundMedianMultiple = 3
+	TokenWasteKRRoot    = TokenWasteRoot + "kr:"
 )
-
-type wasteKind struct {
-	role domain.RunRole
-	work string
-	tier domain.ComplexityTier
-}
-
-func roundKind(d domain.Dossier, r domain.Run) wasteKind {
-	k := wasteKind{role: r.Role, work: d.TaskType}
-	if d.ComplexityTier != nil {
-		k.tier = *d.ComplexityTier
-	}
-	return k
-}
 
 type wasteWeight struct {
 	tokens int64
@@ -71,7 +56,6 @@ type wasteShare struct {
 	supervisors                             map[domain.ID]wasteEvidence
 	counted, unpricedRuns, unpricedSessions int
 	priceReasons                            map[string]bool
-	tokenKindMissing, priceKindMissing      int
 }
 
 func (s *wasteShare) add(cause string, r wasteEvidence, waste wasteWeight) {
@@ -87,10 +71,6 @@ func (s *wasteShare) add(cause string, r wasteEvidence, waste wasteWeight) {
 	s.waste = s.waste.add(waste)
 	r.waste = waste
 	p.runs = append(p.runs, r)
-}
-
-type wasteMedian struct {
-	tokens, usd *float64
 }
 
 type wastePrice struct {
@@ -138,17 +118,11 @@ func (s *wasteShare) count(tokens int64, price wastePrice) wasteWeight {
 	return weight
 }
 
-func (s *wasteShare) round(d domain.Dossier, r domain.Run, round int, repeat string, median wasteMedian, price wastePrice) {
+func (s *wasteShare) round(d domain.Dossier, r domain.Run, round int, repeat string, price wastePrice) {
 	if !tokenRound(r) {
 		return
 	}
 	s.FinishedRounds++
-	if median.tokens == nil {
-		s.tokenKindMissing++
-	}
-	if median.usd == nil {
-		s.priceKindMissing++
-	}
 	if r.Tokens == nil {
 		s.Unmeasured++
 		s.workersMissing = s.workersMissing || r.Role == domain.RunWorker
@@ -182,19 +156,7 @@ func (s *wasteShare) round(d domain.Dossier, r domain.Run, round int, repeat str
 	left := wasteWeight{tokens - waiting - history, max(0, price.usd-(waitUSD+historyUSD))}
 	if repeat != "" {
 		s.add(repeat, evidence, left)
-		return
 	}
-	var excess wasteWeight
-	if median.tokens != nil {
-		allowance := roundMedianMultiple * *median.tokens
-		if allowance < float64(left.tokens) {
-			excess.tokens = left.tokens - int64(allowance+0.5)
-		}
-	}
-	if median.usd != nil {
-		excess.usd = max(0, left.usd-roundMedianMultiple**median.usd)
-	}
-	s.add("rounds above their kind", evidence, excess)
 }
 
 func tokenRound(r domain.Run) bool {
@@ -210,56 +172,20 @@ func recentWaste(at, end time.Time, window time.Duration) bool {
 }
 
 // MeasureTokenWaste attributes the last day's usage once and ranks it in a single unit per person.
-// The seven-day reference is shared across the project. Earlier runs of today's items
-// supply round numbers and prior reviews.
+// Earlier runs of today's items supply round numbers and prior reviews.
 func MeasureTokenWaste(dossiers []domain.Dossier, runs []domain.Run, usage []domain.AuditRow, prices Prices, at time.Time) []domain.TokenWasteShare {
 	byItem := make(map[domain.ID][]domain.Run)
 	items := make(map[domain.ID]domain.Dossier, len(dossiers))
 	for _, d := range dossiers {
 		items[d.ID] = d
 	}
-	recentItems := map[domain.ID]bool{}
-	for _, r := range runs {
-		if r.DossierID != nil && r.LeasedAt != nil && r.EndedAt != nil && recentWaste(at, *r.EndedAt, audit.TokenWasteWindow) {
-			recentItems[*r.DossierID] = true
-		}
-	}
-	type sample struct{ tokens, usd []float64 }
-	samples := map[wasteKind]sample{}
-	runPrices := map[domain.ID]wastePrice{}
 	for _, r := range runs {
 		if r.DossierID == nil || r.LeasedAt == nil || r.EndedAt == nil || r.EndedAt.After(at) || r.Kind.In(domain.KindShadow, domain.KindSample) {
 			continue
 		}
-		d, ok := items[*r.DossierID]
-		if !ok {
-			continue
+		if _, ok := items[*r.DossierID]; ok {
+			byItem[*r.DossierID] = append(byItem[*r.DossierID], r)
 		}
-		if r.Tokens != nil && tokenRound(r) && recentWaste(at, *r.EndedAt, TokenWasteBaseline) {
-			k := roundKind(d, r)
-			sample := samples[k]
-			sample.tokens = append(sample.tokens, float64(*r.Tokens))
-			price := prices.wastePrice(r)
-			runPrices[r.ID] = price
-			if price.reason == "" {
-				sample.usd = append(sample.usd, price.usd)
-			}
-			samples[k] = sample
-		}
-		if recentItems[d.ID] {
-			byItem[d.ID] = append(byItem[d.ID], r)
-		}
-	}
-	median := func(values []float64) *float64 {
-		if len(values) < audit.TokenWasteMinSample {
-			return nil
-		}
-		slices.Sort(values)
-		return new(medianSorted(values))
-	}
-	medians := map[wasteKind]wasteMedian{}
-	for k, sample := range samples {
-		medians[k] = wasteMedian{median(sample.tokens), median(sample.usd)}
 	}
 	shares := map[domain.ID]*wasteShare{}
 	share := func(owner domain.ID) *wasteShare {
@@ -296,11 +222,8 @@ func MeasureTokenWaste(dossiers []domain.Dossier, runs []domain.Run, usage []dom
 				continue
 			}
 			s := share(d.Owner)
-			price, known := runPrices[r.ID]
+			price := prices.wastePrice(r)
 			if r.Tokens != nil {
-				if !known {
-					price = prices.wastePrice(r)
-				}
 				s.count(*r.Tokens, price)
 			}
 			if repeat != "" && tokenRound(r) {
@@ -309,7 +232,7 @@ func MeasureTokenWaste(dossiers []domain.Dossier, runs []domain.Run, usage []dom
 			if noRoundResult(r) {
 				repeat = "rounds without a result"
 			}
-			s.round(d, r, max(round, 1), repeat, medians[roundKind(d, r)], price)
+			s.round(d, r, max(round, 1), repeat, price)
 		}
 	}
 	hostedPrices := prices.byModel()
@@ -384,10 +307,8 @@ func (s *wasteShare) supervisorExcess(priced bool) {
 func (s *wasteShare) finish() {
 	priced := s.unpricedRuns+s.unpricedSessions == 0 && s.counted > 0
 	s.Unit = domain.WasteTokens
-	s.KindUnmeasured = s.tokenKindMissing
 	if priced {
 		s.Unit, s.Basis = domain.WasteUSD, domain.BasisEstimated
-		s.KindUnmeasured = s.priceKindMissing
 		s.TotalUSD = new(s.total.usd)
 	}
 	if len(s.priceReasons) > 0 {
@@ -529,7 +450,7 @@ func TokenWasteChanges(rows []domain.AuditRow) ([]domain.TokenWasteChange, error
 	var changes []domain.TokenWasteChange
 	latest := map[domain.ID]int{}
 	for _, row := range rows {
-		if row.EntityKind != domain.EntityAlert || !strings.HasPrefix(row.Detail.ReasonCode, TokenWasteRoot) {
+		if row.EntityKind != domain.EntityAlert || !strings.HasPrefix(row.Detail.ReasonCode, TokenWasteRoot) || strings.HasPrefix(row.Detail.ReasonCode, TokenWasteKRRoot) {
 			continue
 		}
 		for _, field := range row.Detail.Changes {

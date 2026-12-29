@@ -1,10 +1,11 @@
 # Install teuet and its adapters for the current Windows 11 user.
-# Usage: .\install.ps1 [-Version vX.Y.Z] [-Repo owner/name] [-Prefix DIR]
+# Usage: .\install.ps1 [-Version vX.Y.Z] [-Repo owner/name] [-Prefix DIR] [-Join LINK]
 [CmdletBinding()]
 param(
     [string]$Version,
     [string]$Repo = 'teuet/teuet',
-    [string]$Prefix = (Join-Path $env:LOCALAPPDATA 'Programs\teuet')
+    [string]$Prefix = (Join-Path $env:LOCALAPPDATA 'Programs\teuet'),
+    [ValidateNotNullOrEmpty()][string]$Join
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,6 +64,7 @@ public static extern IntPtr SendMessageTimeout(
     }
 }
 
+$PathWasMissing = -not (Test-PathEntry $env:Path $Prefix)
 $Source = $env:TEUET_INSTALL_SOURCE_DIR
 $Temp = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('teuet-install-' + [guid]::NewGuid()))
 $SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol
@@ -122,4 +124,11 @@ try {
 }
 
 Write-Host "teuet and its runtime adapters are installed in $Prefix."
+if ($Join) {
+    if ($PathWasMissing) {
+        Write-Host "Added $Prefix to your user PATH. Open a new PowerShell window to use teuet by name."
+    }
+    & (Join-Path $Prefix 'teuet.exe') join $Join
+    exit $LASTEXITCODE
+}
 Write-Host 'Next: open PowerShell in your checkout, run teuet join, and paste your team invitation.'

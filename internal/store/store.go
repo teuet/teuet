@@ -179,7 +179,7 @@ type Reader interface {
 	SideEffects(ctx context.Context, dossierID *domain.ID) ([]domain.SideEffect, error)
 	Alert(context.Context, domain.ID) (domain.Alert, error)
 	Alerts(ctx context.Context, state *domain.AlertState) ([]domain.Alert, error)
-	LatestShareAlerts(ctx context.Context, prefix string) ([]domain.Alert, error)
+	LatestAlertsByRoot(ctx context.Context, prefix string) ([]domain.Alert, error)
 	AcceptedShareAlert(ctx context.Context, root, cause string) (domain.Alert, error)
 	DossierAlerts(context.Context, domain.ID) ([]domain.Alert, error)
 	Digests(ctx context.Context, kind string) ([]domain.Digest, error)

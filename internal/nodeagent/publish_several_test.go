@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -37,6 +38,9 @@ func TestReworkOfSeveralRepositories(t *testing.T) {
 			writeFile(t, req.CWD, "main.go", "package app\n")
 			testGit(t, req.CWD, "add", "main.go")
 			testGit(t, req.CWD, "commit", "-m", "correct the change")
+		}
+		if !changes {
+			return emit(plugin.Event{Output: "main removed the guide", Exit: &plugin.ExitEvent{}})
 		}
 		return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
 	}}
@@ -77,8 +81,14 @@ func TestReworkOfSeveralRepositories(t *testing.T) {
 	if want := merge.ManifestPatchIdentity(wantPatches); got.PatchIdentity != want {
 		t.Fatalf("PatchIdentity = %q, want %q", got.PatchIdentity, want)
 	}
+	// The earlier commit of one repository no longer applies, and the worker says why it stops.
+	testGit(t, roots["changed"], "checkout", "main")
+	writeFile(t, roots["changed"], "docs/guide.md", "other text\n")
+	testGit(t, roots["changed"], "add", "docs/guide.md")
+	testGit(t, roots["changed"], "commit", "-m", "conflicting change")
 	changes, run.ID = false, "idle"
-	if got := a.executeRun(t.Context(), run, pull); got.Outcome != domain.RunFailed || got.ErrorClass != string(plugin.ErrorFailure) {
+	if got := a.executeRun(t.Context(), run, pull); got.Outcome != domain.RunFailed || got.ErrorClass != string(plugin.ErrorFailure) ||
+		got.UnchangedDelivery != "" || !strings.HasPrefix(got.ErrorMessage, domain.NoCommitMessage+": main removed the guide") {
 		t.Fatalf("a run without any change = %+v", got)
 	}
 }

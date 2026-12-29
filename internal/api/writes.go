@@ -185,6 +185,8 @@ func (rt router) writes() {
 	command(rt, "POST /api/v1/known", planners, svc.KnownMutate, nil)
 	command(rt, "POST /api/v1/tokens", human, svc.IssueToken, nil)
 	action(rt, "POST /api/v1/tokens/{id}/revoke", acknowledge(rt.revokeToken))
+	command(rt, "POST /api/v1/invites", planners, svc.Invite, nil)
+	command(rt, "POST /api/v1/invites/revoke", planners, svc.RevokeInvites, nil)
 	command(rt, "POST /api/v1/members/profile", human, svc.UpsertMember, nil)
 	command(rt, "POST /api/v1/grants", human, svc.CreateGrant, nil)
 	action(rt, "POST /api/v1/grants/{id}/revoke", acknowledge(svc.RevokeGrant))

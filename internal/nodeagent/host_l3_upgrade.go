@@ -2,7 +2,11 @@ package nodeagent
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -80,17 +84,64 @@ func (a *agent) upgradeHost(ctx context.Context, target string) (bool, error) {
 				return err
 			}
 		}
-		h.handingOff = true
 		if h.cancelWait != nil {
 			h.cancelWait()
 		}
-		releaseCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		waitCtx, stop := context.WithTimeout(ctx, 5*time.Second)
 		defer stop()
-		// If L0 cannot confirm the release, the adopter waits for the grant to expire.
-		h.logError(h.releaseLease(releaseCtx))
-		return nil
+		if err := h.drainWait(waitCtx); err != nil {
+			h.logError(err)
+			return errUpgradeDeferred
+		}
+		return h.confirmLease(ctx)
 	}
 	swapped, err := u.upgrade(ctx, a.cfg.Version, target, beforeInstall, confirm)
-	a.hostInstalledUpgrade = swapped
-	return h.handingOff, err
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := u.ExecHost(u.Target.BinaryPath, h.instance+" "+h.sessionPath); err != nil {
+		var restoreErr error
+		if swapped {
+			restoreErr = Rollback(u.Target)
+		}
+		return false, withRestoreError(fmt.Errorf("%w: %w", errUpgradeStart, err), restoreErr)
+	}
+	h.handingOff = true
+	return true, nil
+}
+
+// confirmLease renews the lease that the replacement continues. Renewal is
+// idempotent, so asking again settles a lost reply.
+func (h *hostL3Supervisor) confirmLease(ctx context.Context) error {
+	var err error
+	for range 2 {
+		renewCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+		err = h.acquireLease(renewCtx)
+		stop()
+		if err == nil {
+			return nil
+		}
+	}
+	h.logError(fmt.Errorf("upgrade deferred, hosting lease not confirmed: %w", err))
+	return errUpgradeDeferred
+}
+
+// continueLease takes over the lease of the process that this one replaced.
+// The handover names its instance and session file, which holds epoch and proof.
+func (h *hostL3Supervisor) continueLease(handover string) error {
+	instance, path, _ := strings.Cut(handover, " ")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("continue hosting lease: %w", err)
+	}
+	number, proof, _ := strings.Cut(string(data), ".")
+	epoch, err := strconv.ParseInt(number, 10, 64)
+	if err != nil || epoch <= 0 || proof == "" || instance == "" {
+		return errors.New("continue hosting lease: invalid handover")
+	}
+	h.instance, h.leaseEpoch, h.proof = instance, epoch, proof
+	return nil
 }

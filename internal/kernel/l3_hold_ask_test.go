@@ -468,6 +468,7 @@ func TestCallerCannotForgeKernelRootCause(t *testing.T) {
 		"work_request_back:",
 		"merge_remote_refused:",
 		"merge_scope_rejected:",
+		"merge_conflict:",
 		"l2_unavailable:",
 	}
 	for _, prefix := range expectedPrefixes {

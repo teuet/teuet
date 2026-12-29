@@ -50,7 +50,7 @@ func formatGoalsView(view domain.GoalsView, now time.Time) string {
 					shortID(kr.KeyResult.ID), kr.KeyResult.Title, paused, kr.TotalDossiers,
 					kr.OpenCount, kr.RunningCount, kr.DeliveredCount, kr.ConfirmedCount, kr.ParkedCount, kr.CancelledCount, ratio, reopened, checks,
 					goalValue("owner", string(kr.KeyResult.Owner)), goalValue("target", kr.KeyResult.TargetValue),
-					goalValue("current", kr.KeyResult.CurrentValue), goalValue("recheck", kr.KeyResult.Recheck), deadlineText(kr.KeyResult.Deadline))
+					goalValue("current", kr.KeyResult.CurrentValue)+goalValue("value status", kr.KeyResult.CurrentValueStatus), goalValue("recheck", kr.KeyResult.Recheck), deadlineText(kr.KeyResult.Deadline))
 			}
 		}
 	}
@@ -236,8 +236,8 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 	}
 	for _, share := range view.TokenWaste {
 		fmt.Fprintf(&b, "\n%s — %s\n", share.Owner, share)
-		fmt.Fprintf(&b, "  %d finished rounds, %d runs without token numbers, %d rounds without a kind median\n",
-			share.FinishedRounds, share.Unmeasured, share.KindUnmeasured)
+		fmt.Fprintf(&b, "  %d finished rounds, %d runs without token numbers\n",
+			share.FinishedRounds, share.Unmeasured)
 		for _, part := range share.Parts {
 			fmt.Fprintf(&b, "  %s: %s\n", part.Cause, part.Summary())
 			for _, run := range part.Runs {

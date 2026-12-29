@@ -18,25 +18,8 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// BatchSuitePolicy bounds how often the full suite runs on the head of a branch instead of once
-// per merge (SPEC §4.11).
-type BatchSuitePolicy struct {
-	// MergeThreshold triggers a run once this many merges have landed since the last one.
-	MergeThreshold int
-	// IdleWindow triggers a run once this long has passed since the last merge without one.
-	IdleWindow time.Duration
-}
-
-// DefaultBatchSuitePolicy is 10 merges, or 15 minutes after the last merge.
-var DefaultBatchSuitePolicy = BatchSuitePolicy{MergeThreshold: 10, IdleWindow: 15 * time.Minute}
-
-// BatchSuiteDue reports whether merges, the times of those since the last run, make another one due.
-func BatchSuiteDue(merges []time.Time, now time.Time, policy BatchSuitePolicy) bool {
-	if len(merges) == 0 {
-		return false
-	}
-	return len(merges) >= policy.MergeThreshold || !now.Before(slices.MaxFunc(merges, time.Time.Compare).Add(policy.IdleWindow))
-}
+// fullSuiteInterval is the least time between queueing two full suites of one branch (SPEC §4.11).
+const fullSuiteInterval = 24 * time.Hour
 
 type batchMerge struct {
 	domain.SideEffect
@@ -147,8 +130,8 @@ func effectBranch(repos []domain.Repository, targets []domain.RepoTarget, se dom
 	return domain.Repository{}, "", false
 }
 
-// sweepBatchSuite enqueues a verifier run without an item for each branch whose merges since its
-// last run make one due (SPEC §4.11). Both are read from the ledger, so a restart changes nothing.
+// sweepBatchSuite enqueues the batch run each branch is due (SPEC §4.11). Everything is read from
+// the ledger, so a restart changes nothing.
 func (c command) sweepBatchSuite() error {
 	return c.scheduleBatchSuites(domain.RepoBranch{})
 }
@@ -169,8 +152,7 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 		return err
 	}
 	open := map[domain.RepoBranch]bool{}
-	short := map[domain.RepoBranch]domain.Run{}
-	counted := map[domain.RepoBranch]domain.Run{}
+	latest := map[string]domain.Run{} // by trigger kind, which names the pass and the branch
 	byRun := map[domain.ID]domain.RepoBranch{}
 	for _, run := range runs {
 		branch := run.BatchSuite()
@@ -180,18 +162,9 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 		byRun[run.ID] = branch
 		if run.EndedAt == nil {
 			open[branch] = true
-			continue
-		}
-		if run.ShortBatch() {
-			if *run.Outcome != domain.RunLeaseLost && *run.Outcome != domain.RunCancelled &&
-				!run.QueuedAt.Before(short[branch].QueuedAt) {
-				short[branch] = run
-			}
-			continue
-		}
-		if *run.Outcome != domain.RunLeaseLost && *run.Outcome != domain.RunCancelled &&
-			!run.QueuedAt.Before(counted[branch].QueuedAt) {
-			counted[branch] = run
+		} else if *run.Outcome != domain.RunLeaseLost && *run.Outcome != domain.RunCancelled &&
+			!run.QueuedAt.Before(latest[run.TriggerKind].QueuedAt) {
+			latest[run.TriggerKind] = run
 		}
 	}
 	pools, err := c.currentPools()
@@ -205,13 +178,15 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 		if open[branch] || only.RepoID != "" && branch != only {
 			continue
 		}
-		last := counted[branch]
-		priorShort := short[branch]
-		shortHead, _, err := c.batchRunResult(priorShort)
+		last := latest[domain.BatchSuiteKind(branch)]
+		priorShort := latest[domain.ShortBatchSuiteKind(branch)]
+		fullAt := last.QueuedAt.Add(fullSuiteInterval)
+		fullDue := len(policy.VerifierScripts) > 0 && !c.at.Before(fullAt)
+		shortHead, err := c.batchRunHead(priorShort)
 		if err != nil {
 			return err
 		}
-		fullHead, green, err := c.batchRunResult(last)
+		fullHead, err := c.batchRunHead(last)
 		if err != nil {
 			return err
 		}
@@ -223,9 +198,9 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 				from = earliestLanding(merges[branch], shortHead)
 			}
 		}
-		if len(policy.VerifierScripts) > 0 && last.ID == "" {
+		if fullDue && last.ID == "" {
 			from = time.Time{}
-		} else if last.ID != "" && (len(policy.VerifierScripts) > 0 || priorShort.ID == "") {
+		} else if last.ID != "" && (fullDue || priorShort.ID == "") {
 			fullFrom := last.QueuedAt
 			if headAt := earliestLanding(merges[branch], fullHead); !headAt.IsZero() && headAt.Before(fullFrom) {
 				fullFrom = headAt
@@ -238,51 +213,43 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 		if err != nil {
 			return err
 		}
-		if len(pending) == 0 {
-			continue
-		}
-		covered := afterShortBatch(priorShort, shortHead, pending)
-		shortDue := slices.ContainsFunc(covered, func(se batchMerge) bool {
+		shortDue := slices.ContainsFunc(afterShortBatch(priorShort, shortHead, pending), func(se batchMerge) bool {
 			return se.goBase != ""
 		})
+		// A due short pass goes first, but only once ahead of a run that is due since then.
+		hasTurn := func(since time.Time) bool { return !shortDue || !priorShort.QueuedAt.Before(since) }
 		kind := ""
 		if shortDue {
 			kind = domain.ShortBatchSuiteKind(branch)
 		}
-		// Give the full suite its turn after a short pass even if more merges arrived.
-		fullTurn := len(policy.VerifierScripts) > 0 && (!shortDue || short[branch].QueuedAt.After(last.QueuedAt))
-		if fullTurn {
-			repairLanded := false
-			if last.ID != "" && !pending[len(pending)-1].UpdatedAt.Before(last.QueuedAt) {
-				leasedAt := last.QueuedAt
-				if last.LeasedAt != nil {
-					leasedAt = *last.LeasedAt
-				}
-				for _, se := range pending {
-					if se.IntentRev <= 1 || !se.UpdatedAt.After(leasedAt) {
-						continue
-					}
-					reopen, err := c.batchReopen(se.DossierID)
-					if err != nil {
-						return err
-					}
-					if reopen.run != "" && se.IntentRev >= reopen.rev && byRun[reopen.run] == branch {
-						repairLanded = true
-						break
-					}
-				}
+		// Use the tested head when it matches a landing, and queue time otherwise.
+		tested := slices.IndexFunc(pending, func(se batchMerge) bool { return fullHead != "" && se.ResultRef == fullHead })
+		landed := slices.ContainsFunc(pending[tested+1:], func(se batchMerge) bool {
+			return tested >= 0 || se.UpdatedAt.After(last.QueuedAt)
+		})
+		if fullDue && landed && hasTurn(fullAt) {
+			kind = domain.BatchSuiteKind(branch)
+		} else {
+			// Either run may have tested the repair already.
+			if repair := latest[domain.RepairBatchSuiteKind(branch)]; repair.QueuedAt.After(last.QueuedAt) {
+				last = repair
 			}
-			// Use the tested head when it matches a landing, and queue time otherwise.
-			tested := slices.IndexFunc(pending, func(se batchMerge) bool { return fullHead != "" && se.ResultRef == fullHead })
-			var since []time.Time
-			for _, se := range pending[tested+1:] {
-				if tested >= 0 || se.UpdatedAt.After(last.QueuedAt) {
-					since = append(since, se.UpdatedAt)
-				}
+			after := last.QueuedAt
+			if last.LeasedAt != nil {
+				after = *last.LeasedAt
 			}
-			retryDue := last.ID != "" && !green && len(since) > 0
-			if repairLanded || retryDue || BatchSuiteDue(since, c.at, DefaultBatchSuitePolicy) {
-				kind = domain.BatchSuiteKind(branch)
+			repairedAt, err := c.batchRepairLanded(branch, merges[branch], after, byRun)
+			if err != nil {
+				return err
+			}
+			if !repairedAt.IsZero() && hasTurn(repairedAt) {
+				_, _, known, _, err := c.batchHistory(branch, false)
+				if err != nil {
+					return err
+				}
+				if len(batchRepairChecks(policy.VerifierScripts, known)) > 0 {
+					kind = domain.RepairBatchSuiteKind(branch)
+				}
 			}
 		}
 		if kind == "" {
@@ -296,6 +263,53 @@ func (c command) scheduleBatchSuites(only domain.RepoBranch) error {
 		}
 	}
 	return nil
+}
+
+// batchRepairLanded returns when an item that a batch run of branch reopened first landed again
+// after the given time, or zero.
+func (c command) batchRepairLanded(branch domain.RepoBranch, merges []batchMerge, after time.Time, byRun map[domain.ID]domain.RepoBranch) (time.Time, error) {
+	for _, se := range merges {
+		if se.IntentRev <= 1 || !se.UpdatedAt.After(after) {
+			continue
+		}
+		reopen, err := c.batchReopen(se.DossierID)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if reopen.run != "" && se.IntentRev >= reopen.rev && byRun[reopen.run] == branch {
+			return se.UpdatedAt, nil
+		}
+	}
+	return time.Time{}, nil
+}
+
+// batchRepairChecks returns the checks with known failures, narrowed to the failed tests when all
+// of them have names and the command allows it.
+func batchRepairChecks(scripts []domain.VerifierScript, known map[domain.ID][]string) []domain.Check {
+	var checks []domain.Check
+	for _, script := range append(slices.Clone(scripts),
+		domain.VerifierScript{ID: BatchGoBuild, Spec: BatchGoBuildSpec},
+		domain.VerifierScript{ID: BatchGoTests, Spec: "go test ./..."}) {
+		keys := known[script.ID]
+		if len(keys) == 0 {
+			continue
+		}
+		tests := map[string][]string{}
+		for _, key := range keys {
+			pkg, name, named := strings.Cut(key, " ")
+			if !named || pkg == "#" {
+				tests = nil
+				break
+			}
+			tests[pkg] = append(tests[pkg], name)
+		}
+		spec := plugin.NarrowGoTest(script.Spec, tests, false, "-v")
+		if spec == "" && script.ID == BatchGoTests {
+			continue // its whole command would be a full suite
+		}
+		checks = append(checks, domain.Check{ID: script.ID, Kind: domain.CheckProbe, Required: true, Spec: cmp.Or(spec, script.Spec)})
+	}
+	return checks
 }
 
 const batchGoLandingField = "batch_go_landing"
@@ -344,6 +358,9 @@ const (
 	batchReopenedCode  = "batch_reopened"
 	BatchGoBuild       = "batch-go-build"
 	BatchGoTests       = "batch-go-tests"
+	// Go still links every test binary when an executor is supplied. The
+	// executor exits successfully without starting the binaries.
+	BatchGoBuildSpec = "go test -exec=true ./..."
 )
 
 // batchFailureRecord ties a node's evidence to a committed merge in the ledger.
@@ -385,14 +402,13 @@ func (c command) batchReopen(id domain.ID) (batchReopen, error) {
 	return batchReopen{}, nil
 }
 
-func (c command) batchRunResult(run domain.Run) (string, bool, error) {
+func (c command) batchRunHead(run domain.Run) (string, error) {
 	rows, err := c.runReceipts([]domain.Run{run})
 	if err != nil || len(rows) == 0 {
-		return "", false, err
+		return "", err
 	}
-	row := rows[len(rows)-1]
-	head, _ := batchResult(row)
-	return head, batchPassed(run, row, head), nil
+	head, _ := batchResult(rows[len(rows)-1])
+	return head, nil
 }
 
 func batchPassed(run domain.Run, row domain.AuditRow, head string) bool {
@@ -477,7 +493,7 @@ func BatchFailureKnown(known map[domain.ID][]string, check domain.ID, key string
 	return false
 }
 
-func (c command) batchPasses(probes []ProbeEvidence, evidence *receiptEvidence, known map[domain.ID][]string) map[domain.ID][]string {
+func (c command) batchPasses(run domain.Run, probes []ProbeEvidence, evidence *receiptEvidence, known map[domain.ID][]string) map[domain.ID][]string {
 	if len(known) == 0 {
 		return nil
 	}
@@ -486,7 +502,9 @@ func (c command) batchPasses(probes []ProbeEvidence, evidence *receiptEvidence, 
 		if probe.ReusedFrom != "" {
 			continue
 		}
-		if probe.Result == domain.VerificationPass && slices.Contains(known[probe.CheckID], "") {
+		if probe.Result == domain.VerificationPass && run.RepairBatch() {
+			passes[probe.CheckID] = slices.Clone(known[probe.CheckID]) // it repeated all of them
+		} else if probe.Result == domain.VerificationPass && slices.Contains(known[probe.CheckID], "") {
 			passes[probe.CheckID] = append(passes[probe.CheckID], "")
 		}
 		hashes := []domain.Hash{probe.EvidenceSHA256}
@@ -525,12 +543,12 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 	waves := c.waveringChecks(req.Probes, evidence)
 	allGreen := req.Outcome == domain.RunSucceeded && len(failedChecks(req.Probes)) == 0
 	headCommit := batchHead(req.Probes)
-	if !run.ShortBatch() && allGreen && headCommit != "" {
+	if !run.ShortBatch() && !run.RepairBatch() && allGreen && headCommit != "" {
 		if err := c.tellBatchGreen(run, headCommit, items); err != nil {
 			return "", err
 		}
 	}
-	evidence.batchPasses = c.batchPasses(req.Probes, evidence, known)
+	evidence.batchPasses = c.batchPasses(run, req.Probes, evidence, known)
 	probes := slices.DeleteFunc(slices.Clone(req.Probes), func(probe ProbeEvidence) bool {
 		return probe.Result == domain.VerificationFail && probe.BatchFailure != nil &&
 			probe.BatchFailure.Reason == BatchKnown
@@ -915,6 +933,13 @@ func (c command) addBatchBaseline(run domain.Run, brief string) (string, error) 
 		fields["batch_head"], _ = json.Marshal(landed[len(landed)-1].ResultRef)
 		fields["batch_bases"], _ = json.Marshal(bases)
 	}
+	if run.RepairBatch() {
+		_, policy, err := genome.ReadPolicyPack(c.ctx, c.tx, "")
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return "", err
+		}
+		fields["checks"], _ = json.Marshal(batchRepairChecks(policy.VerifierScripts, known))
+	}
 	if len(known) > 0 {
 		fields["batch_known_tests"], _ = json.Marshal(known)
 	}
@@ -1008,7 +1033,7 @@ func (c command) batchHistory(branch domain.RepoBranch, includeShort bool) (time
 			continue
 		}
 		head, failures := batchResult(row)
-		if (includeShort || !run.ShortBatch()) && batchPassed(run, row, head) {
+		if (includeShort || !run.ShortBatch()) && !run.RepairBatch() && batchPassed(run, row, head) {
 			at, green = *run.LeasedAt, head
 			if !run.ShortBatch() {
 				clear(known)

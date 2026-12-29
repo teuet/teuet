@@ -173,6 +173,8 @@ func (c *invocation) inHome(run func(string) error) int {
 		err = run(dir)
 	}
 	switch {
+	case errors.Is(err, errJoinUnready):
+		return 1
 	case errors.Is(err, errNodeIDRequired):
 		return printError(c.stderr, err, 2)
 	case errors.Is(err, errWaitTimedOut):
@@ -300,6 +302,7 @@ func (c *invocation) join(args []string) int {
 	if err != nil {
 		return optionResult(err, c.stdout, c.stderr)
 	}
+	cfg.setup.input, cfg.setup.prompts = c.stdin, c.stderr
 	cfg.tokenFile = cmp.Or(cfg.tokenFile, c.target.tokenFile)
 	if c.target.server != "" || (cfg.profile.Server == "" && cfg.tokenFile != "") {
 		return printError(c.stderr, errors.New("join takes its server as a positional URL and one invite credential"), 2)
@@ -309,7 +312,7 @@ func (c *invocation) join(args []string) int {
 		mode = outputText
 	}
 	return c.withOutput(mode, func(home string, jsonOut bool) error {
-		return runJoin(c.ctx, home, cfg, c.stdout, jsonOut, c.dial, c.discover)
+		return runJoin(c.ctx, home, cfg, c.stdout, c.stderr, jsonOut, c.dial, c.discover)
 	})
 }
 

@@ -31,11 +31,12 @@ function closedText({ confirmed_count, checks } = {}) {
   return t("planning.closed", { n: confirmed_count, parts: parts.join(", ") });
 }
 
-export function patchPlanning(anchor, { owner, deadline, current_value, target_value, recheck, closed } = {}) {
+export function patchPlanning(anchor, { owner, deadline, current_value, current_value_status, target_value, recheck, closed } = {}) {
   const fields = [
     owner && t("work.krOwner", { owner }),
     deadline?.due_on && t(deadline.own === false ? "planning.inherited" : "planning.due", { date: deadline.due_on }),
     current_value && t("planning.current", { value: current_value }),
+    current_value_status && t(`planning.valueStatus.${current_value_status}`),
     target_value && t("planning.target", { value: target_value }),
     recheck && t("planning.recheck", { percent: recheck }),
     closed,

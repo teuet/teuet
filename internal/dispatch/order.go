@@ -59,28 +59,31 @@ func newQueueKey(run domain.Run, d domain.Dossier, objective int, started, weekl
 	return key
 }
 
+// orderQueuedRuns sorts by queue key. A batch run has no item to rank it, so among the
+// verifier positions it follows every older check and precedes every newer one.
 func orderQueuedRuns(queued []domain.Run, keys map[domain.ID]queueKey) {
 	slices.SortFunc(queued, func(a, b domain.Run) int { return keys[a.ID].compare(keys[b.ID]) })
-
-	// Reorder only verifier positions, keeping the ledger order within each group.
+	var batches []time.Time
+	var positions []int
 	var verifiers []domain.Run
-	for _, run := range queued {
-		if run.Kind == domain.KindBatchSuite {
-			verifiers = append(verifiers, run)
-		}
-	}
-	if len(verifiers) == 0 {
-		return
-	}
-	for _, run := range queued {
-		if run.Role == domain.RunVerifier && run.Kind != domain.KindBatchSuite {
-			verifiers = append(verifiers, run)
-		}
-	}
 	for i, run := range queued {
 		if run.Role == domain.RunVerifier {
-			queued[i] = verifiers[0]
-			verifiers = verifiers[1:]
+			positions, verifiers = append(positions, i), append(verifiers, run)
 		}
+		if run.Kind == domain.KindBatchSuite {
+			batches = append(batches, run.QueuedAt)
+		}
+	}
+	older := func(run domain.Run) (n int) {
+		for _, at := range batches {
+			if at.Before(run.QueuedAt) {
+				n++
+			}
+		}
+		return n
+	}
+	slices.SortStableFunc(verifiers, func(a, b domain.Run) int { return cmp.Compare(older(a), older(b)) })
+	for i, at := range positions {
+		queued[at] = verifiers[i]
 	}
 }

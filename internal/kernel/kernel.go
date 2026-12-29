@@ -893,6 +893,9 @@ type Commands interface {
 	// Team commands (SPEC §2.4, §7.5–§7.7, §9.2, §9.7).
 	IssueToken(context.Context, domain.Principal, IssueTokenRequest) (domain.PrincipalToken, error)
 	RevokeToken(ctx context.Context, actor domain.Principal, tokenID domain.ID) error
+	Invite(context.Context, domain.Principal, InviteRequest) (domain.PrincipalToken, error)
+	Invites(context.Context, domain.Principal) ([]domain.PrincipalToken, error)
+	RevokeInvites(context.Context, domain.Principal, RevokeInvitesRequest) ([]domain.PrincipalToken, error)
 	UpsertMember(context.Context, domain.Principal, UpsertMemberRequest) (domain.TeamMember, error)
 	CreateGrant(context.Context, domain.Principal, CreateGrantRequest) (domain.AuthorizationGrant, error)
 	RevokeGrant(ctx context.Context, actor domain.Principal, grantID domain.ID) error

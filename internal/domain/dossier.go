@@ -25,20 +25,21 @@ type Objective struct {
 // KeyResult is a planning record under exactly one Objective (SPEC §2.6). A KR becomes ACHIEVED
 // when a human closes it (`kr close`); ClosedAt records when. Achieved KRs stay visible, never hidden.
 type KeyResult struct {
-	Owner        ID         `json:"owner,omitempty"`
-	DueOn        string     `json:"due_on,omitempty"`
-	TargetValue  string     `json:"target_value,omitempty"`
-	CurrentValue string     `json:"current_value,omitempty"`
-	Recheck      string     `json:"recheck,omitempty"` // percent of closing items checked again (SPEC §5.6), empty for the weekly draw
-	Deadline     *Deadline  `json:"deadline,omitempty"`
-	ID           ID         `json:"id"`
-	ObjectiveID  ID         `json:"objective_id"`
-	Title        string     `json:"title"`
-	Paused       bool       `json:"paused"`
-	Closed       bool       `json:"closed,omitempty"`
-	ClosedAt     *time.Time `json:"closed_at,omitempty"`
-	CreatedBy    Principal  `json:"created_by"`
-	CreatedAt    time.Time  `json:"created_at"`
+	Owner              ID         `json:"owner,omitempty"`
+	DueOn              string     `json:"due_on,omitempty"`
+	TargetValue        string     `json:"target_value,omitempty"`
+	CurrentValue       string     `json:"current_value,omitempty"`
+	CurrentValueStatus string     `json:"current_value_status,omitempty"` // Derived for planning views.
+	Recheck            string     `json:"recheck,omitempty"`              // percent of closing items checked again (SPEC §5.6), empty for the weekly draw
+	Deadline           *Deadline  `json:"deadline,omitempty"`
+	ID                 ID         `json:"id"`
+	ObjectiveID        ID         `json:"objective_id"`
+	Title              string     `json:"title"`
+	Paused             bool       `json:"paused"`
+	Closed             bool       `json:"closed,omitempty"`
+	ClosedAt           *time.Time `json:"closed_at,omitempty"`
+	CreatedBy          Principal  `json:"created_by"`
+	CreatedAt          time.Time  `json:"created_at"`
 	Handle
 }
 
@@ -386,11 +387,12 @@ const WeightRemoved = "the weight of an item was removed: every item is reviewed
 
 // DossierDraft supplies the business fields accepted by T1 (SPEC §2.1, §3.2, §10.3).
 type DossierDraft struct {
-	Priority *int        `json:"priority,omitempty"`
-	DueOn    string      `json:"due_on,omitempty"`
-	KRID     ID          `json:"kr_id"`
-	Owner    ID          `json:"owner"`
-	Intent   IntentDraft `json:"intent"`
+	ActionToken string      `json:"action_token,omitempty"`
+	Priority    *int        `json:"priority,omitempty"`
+	DueOn       string      `json:"due_on,omitempty"`
+	KRID        ID          `json:"kr_id"`
+	Owner       ID          `json:"owner"`
+	Intent      IntentDraft `json:"intent"`
 	// Weight was removed. L0 refuses a draft that names one (WeightRemoved).
 	Weight         string          `json:"weight,omitempty"`
 	ComplexityTier *ComplexityTier `json:"complexity_tier,omitempty"`

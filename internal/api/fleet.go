@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/teuet/teuet/internal/cas"
@@ -77,6 +78,23 @@ func (rt router) fleet() {
 			ids[i] = repo.ID
 		}
 		return ids, nil
+	})
+	post(rt, "POST /node/shared-repositories", node, func(r *http.Request, _ domain.AuthenticatedPrincipal, _ struct{}) ([]SharedRepository, error) {
+		repos, err := svc.Repositories(r.Context())
+		shared := []SharedRepository{}
+		for _, repo := range repos {
+			targets := slices.Clone(repo.Targets)
+			slices.SortStableFunc(targets, func(a, b domain.PublicationTarget) int {
+				return cmp.Or(cmp.Compare(branchOrder(a.Branch), branchOrder(b.Branch)), cmp.Compare(a.Branch, b.Branch))
+			})
+			for _, target := range targets {
+				if address, branch, ok := target.SharedGit(); ok {
+					shared = append(shared, SharedRepository{ID: repo.ID, Address: address, Branch: branch})
+					break
+				}
+			}
+		}
+		return shared, err
 	})
 	post(rt, "POST /node/match-repository", node, func(r *http.Request, _ domain.AuthenticatedPrincipal, key string) ([]domain.ID, error) {
 		ctx := r.Context()
@@ -233,4 +251,11 @@ func (s *Server) artifact(w http.ResponseWriter, r *http.Request, _ domain.Authe
 	w.Header().Set("X-Secret-Scan", string(artifact.SecretScan))
 	w.Header().Set("X-Artifact-Size", strconv.FormatInt(artifact.Size, 10))
 	_, _ = w.Write(body)
+}
+
+func branchOrder(branch string) int {
+	if branch == "refs/heads/main" {
+		return 0
+	}
+	return 1
 }

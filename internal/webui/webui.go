@@ -11,9 +11,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"mime"
 	"net/http"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -157,6 +159,17 @@ func Handler() http.Handler {
 		}
 
 		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if clean == "join" {
+			w.Header().Set("Vary", "Accept")
+			if !acceptsHTML(r.Header.Values("Accept")) {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				if r.Method == http.MethodGet {
+					fmt.Fprint(w, "Run: teuet join '<whole invitation link>'\nPaste the entire link, including the part after #.\nhttps://github.com/teuet/teuet/blob/main/docs/SETUP.md#join-a-team\n")
+				}
+				return
+			}
+		}
 		if clean == startupAsset || clean == portalStylesAsset {
 			serveEmbeddedFile(w, r, root, clean, false)
 			return
@@ -178,6 +191,22 @@ func Handler() http.Handler {
 
 		serveEmbeddedFile(w, r, root, "index.html", true)
 	})
+}
+
+func acceptsHTML(headers []string) bool {
+	for _, header := range headers {
+		for entry := range strings.SplitSeq(header, ",") {
+			media, params, err := mime.ParseMediaType(strings.TrimSpace(entry))
+			if err == nil && media == "text/html" {
+				if quality, ok := params["q"]; !ok {
+					return true
+				} else if q, err := strconv.ParseFloat(quality, 64); err == nil && q > 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func setSecurityHeaders(w http.ResponseWriter) {

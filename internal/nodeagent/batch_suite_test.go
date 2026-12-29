@@ -118,6 +118,32 @@ func TestBatchSuiteVerifierRunChecksOutMainHead(t *testing.T) {
 	})
 }
 
+func TestRepairRunPassesWhenTheFailedTestIsGone(t *testing.T) {
+	t.Parallel()
+	repo, _ := initTestRepo(t)
+	branch := domain.RepoBranch{RepoID: "repo-1", Branch: "refs/heads/main"}
+	for _, tc := range []struct {
+		trigger string
+		want    domain.VerificationResult
+	}{
+		{domain.RepairBatchSuiteKind(branch), domain.VerificationPass},
+		{domain.BatchSuiteKind(branch), domain.VerificationInconclusive},
+	} {
+		run := domain.Run{ID: "run-batch", Role: domain.RunVerifier, TriggerKind: tc.trigger, LeaseEpoch: 1}.Classified()
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run,
+			Brief: `{"repo_id":"repo-1","base_ref":"refs/heads/main","checks":[{"id":"full-suite","kind":"probe","required":true,"spec":"echo 'ok example.invalid/batch 0.01s [no tests to run]' # go test"}]}`}}}
+		casRoot := t.TempDir()
+		ag := New(Config{NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo}},
+			client, nil, nil, nil, plugin.NewCommandVerifier(casRoot), fixedClock{time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)})
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("RunOnce = (%v, %v)", worked, err)
+		}
+		if len(client.receipts) != 1 || len(client.receipts[0].Probes) != 1 || client.receipts[0].Probes[0].Result != tc.want {
+			t.Fatalf("%s: receipts = %+v, want %s", tc.trigger, client.receipts, tc.want)
+		}
+	}
+}
+
 func TestBatchSuiteRetriesOnlyFailedTests(t *testing.T) {
 	t.Parallel()
 	repo, green := initTestRepo(t)

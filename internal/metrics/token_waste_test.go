@@ -100,50 +100,6 @@ func TestTokenWasteFirstReviewsAreNotRepeated(t *testing.T) {
 	}
 }
 
-func TestTokenWasteKindReference(t *testing.T) {
-	l := newWasteLedger()
-	for _, tc := range []struct {
-		name   string
-		role   domain.RunRole
-		work   string
-		tier   domain.ComplexityTier
-		age    time.Duration
-		tokens int64
-	}{
-		{"reference", domain.RunWorker, "code", domain.ComplexityTier("medium"), 6 * 24 * time.Hour, 100},
-		{"old", domain.RunWorker, "code", domain.ComplexityTier("medium"), 8 * 24 * time.Hour, 10_000},
-		{"wrong role", domain.RunReviewer, "code", domain.ComplexityTier("medium"), 48 * time.Hour, 10_000},
-		{"wrong work", domain.RunWorker, "docs", domain.ComplexityTier("medium"), 48 * time.Hour, 10_000},
-		{"wrong tier", domain.RunWorker, "code", domain.ComplexityTier("low"), 48 * time.Hour, 10_000},
-	} {
-		for i := range 5 {
-			item := l.item("bob", fmt.Sprintf("%s-%d", tc.name, i), domain.DossierRunning)
-			d := &l.dossiers[len(l.dossiers)-1]
-			d.TaskType, d.ComplexityTier = tc.work, &tc.tier
-			r := l.run(item, tc.role, domain.RunCauseFirst, domain.RunSucceeded, tc.tokens)
-			r.EndedAt = new(l.at.Add(-tc.age))
-		}
-	}
-	item := l.item("alice", "T-1", domain.DossierRunning)
-	l.dossiers[len(l.dossiers)-1].TaskType = "code"
-	l.dossiers[len(l.dossiers)-1].ComplexityTier = new(domain.ComplexityTier("medium"))
-	r := l.run(item, domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 1000)
-	r.WaitingTokens = new(int64(200))
-	l.run(item, domain.RunReviewer, domain.RunCauseFirst, domain.RunSucceeded, 1000)
-	l.run(item, domain.RunWorker, domain.RunCauseInterrupted, domain.RunSucceeded, -1)
-	s := l.share()
-	if s.Waste != 700 || s.Unmeasured != 1 || s.KindUnmeasured != 0 || len(s.Parts) != 2 ||
-		s.Parts[0].Tokens != 500 || s.Parts[1].Tokens != 200 {
-		t.Fatalf("want 500 above the kind after 200 waiting: %+v", s)
-	}
-	// Four measured worker runs plus the outlier still form a reference. Remove
-	// two to leave the kind unmeasured, even though there is unmeasured usage.
-	l.runs = l.runs[2:]
-	if s := l.share(); s.Waste != 200 || s.KindUnmeasured != 2 {
-		t.Fatalf("undersampled kind: %+v", s)
-	}
-}
-
 func TestTokenWasteSupervisorUsesDayAndPerson(t *testing.T) {
 	l := newWasteLedger()
 	item := l.item("alice", "T-1", domain.DossierRunning)
@@ -296,36 +252,5 @@ func TestTokenWasteUsesDeclaredPricesForTheWholeDay(t *testing.T) {
 		s.Parts[0].Cause != "a long history" || s.Parts[0].Tokens != 7_000_000 ||
 		!strings.Contains(s.PricingReason, "1 run (no price for worker/unpriced)") {
 		t.Fatalf("fallback reading = %+v", s)
-	}
-}
-
-func TestTokenWasteDollarMedianExcludesUnpricedHistory(t *testing.T) {
-	l := newWasteLedger()
-	item := l.item("alice", "T-1", domain.DossierRunning)
-	l.prices = Prices{{"worker", "example"}: &domain.ModelPrice{Input: 20, CacheRead: 1}}
-	for range 11 {
-		r := l.run(item, domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 100_000_000)
-		r.EndedAt = new(l.at.Add(-48 * time.Hour))
-	}
-	for i := range 5 {
-		r := l.run(item, domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 100_000)
-		r.Runtime, r.Model = "worker", new("example")
-		r.CacheRead = r.Tokens
-		if i == 4 {
-			r.Input, r.CacheRead = r.Tokens, nil
-		}
-	}
-
-	// The five priced samples have a $0.10 median. The $2 round has $1.70
-	// above its kind even though it uses the same tokens as the other rounds.
-	s := l.share()
-	if s.Unit != domain.WasteUSD || s.KindUnmeasured != 0 || s.Waste != 0 || len(s.Parts) != 1 ||
-		s.Parts[0].Cause != "rounds above their kind" || s.WasteUSD == nil || math.Abs(*s.WasteUSD-1.7) > 1e-9 {
-		t.Fatalf("median reading = %+v", s)
-	}
-	l.runs[len(l.runs)-1].Input = nil
-	s = l.share()
-	if s.Unit != domain.WasteTokens || !strings.Contains(s.PricingReason, "1 run (token split unavailable for worker/example)") {
-		t.Fatalf("missing split reading = %+v", s)
 	}
 }

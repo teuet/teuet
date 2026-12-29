@@ -67,6 +67,12 @@ func platformToolChecks(context.Context, nodeRunConfig) []doctorCheck {
 func platformWriteChecks(string, nodeRunConfig) []doctorCheck { return nil }
 
 // hideTerminalInput turns off the echo of the terminal on stdin until restore runs.
+func setupTerminal(input *os.File) bool {
+	cmd := exec.Command("stty", "-g")
+	cmd.Stdin = input
+	return cmd.Run() == nil
+}
+
 func hideTerminalInput() (restore func(), err error) {
 	stty := func(args ...string) ([]byte, error) {
 		cmd := exec.Command("stty", args...)

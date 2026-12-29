@@ -26,9 +26,6 @@ func (u usage) charge(scope domain.ID) {
 func (u usage) start(run domain.Run, node, kr, pool domain.ID, runtime string) {
 	if run.Role == domain.RunVerifier {
 		u.charge("verify/" + node)
-		if run.Kind == domain.KindBatchSuite {
-			u.busy["batch/"+node]++
-		}
 		return
 	}
 	if run.Role == domain.RunMerge {

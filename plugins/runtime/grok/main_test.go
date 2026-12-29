@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -449,33 +450,93 @@ func TestGrokAdapterWithFakeCLI(t *testing.T) {
 
 	t.Run("timeout kills the whole process group", func(t *testing.T) {
 		pidFile := filepath.Join(dir, "hang-child.pid")
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		defer cancel()
-		started := time.Now()
-		err := adapter.Start(ctx, plugin.StartRequest{
-			RunID: "r-hang", CWD: t.TempDir(),
-			Env: map[string]string{"FAKE_GROK_SCENARIO": "hang", "FAKE_GROK_CHILD_PID": pidFile},
-		}, func(plugin.Event) error { return nil })
+		// Give the fake child a generous startup budget; only start the timeout once its
+		// PID file is complete so slow runners never time out before the child exists.
+		parentCtx, cancelParent := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancelParent()
+		ctx, expire := newDeadlineContext(parentCtx)
+
+		startDone := make(chan error, 1)
+		go func() {
+			startDone <- adapter.Start(ctx, plugin.StartRequest{
+				RunID: "r-hang", CWD: t.TempDir(),
+				Env: map[string]string{"FAKE_GROK_SCENARIO": "hang", "FAKE_GROK_CHILD_PID": pidFile},
+			}, func(plugin.Event) error { return nil })
+		}()
+
+		pid := waitForPIDFile(t, parentCtx, pidFile, startDone)
+		ended := time.Now()
+		expire()
+
+		err := <-startDone
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("Start hang error = %v, want DeadlineExceeded", err)
 		}
-		if time.Since(started) > 10*time.Second {
+		if time.Since(ended) > 10*time.Second {
 			t.Fatalf("Start did not return promptly after timeout")
 		}
-		assertProcessGone(t, pidFile)
+		assertProcessGone(t, pid)
 	})
 }
 
-func assertProcessGone(t *testing.T, pidFile string) {
+type deadlineContext struct {
+	context.Context
+	mu   sync.Mutex
+	done chan struct{}
+	err  error
+}
+
+// newDeadlineContext returns a context that expires with DeadlineExceeded when the
+// returned trigger is called, or when parent finishes first.
+func newDeadlineContext(parent context.Context) (*deadlineContext, func()) {
+	c := &deadlineContext{Context: parent, done: make(chan struct{})}
+	stop := context.AfterFunc(parent, func() { c.finish(parent.Err()) })
+	return c, func() {
+		stop()
+		c.finish(context.DeadlineExceeded)
+	}
+}
+
+func (c *deadlineContext) finish(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err != nil {
+		return
+	}
+	c.err = err
+	close(c.done)
+}
+
+func (c *deadlineContext) Done() <-chan struct{} { return c.done }
+
+func (c *deadlineContext) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func waitForPIDFile(t *testing.T, ctx context.Context, pidFile string, startDone <-chan error) int {
 	t.Helper()
-	raw, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatalf("read child pid: %v", err)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 0 {
+				return pid
+			}
+		}
+		select {
+		case err := <-startDone:
+			t.Fatalf("Start returned %v before writing child pid", err)
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for child pid file %s: %v", pidFile, ctx.Err())
+		case <-ticker.C:
+		}
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil {
-		t.Fatalf("parse child pid %q: %v", raw, err)
-	}
+}
+
+func assertProcessGone(t *testing.T, pid int) {
+	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if testutil.ProcessGone(pid) {

@@ -863,7 +863,7 @@ type WakeRule struct {
 var WakeRules = map[WakeCause]WakeRule{
 	WakeWorkerStopped:     {"check the commit left behind, otherwise resume the session", 1, "l2", "the second stop, or a commit whose node is gone"},
 	WakeRunSilent:         {"end and requeue a run whose process is gone", 0, "l2", "a process that lives"},
-	WakeMergeConflict:     {"send the item back to its worker with the conflicting files", 4, "l3", "the fifth conflict in the goal revision"},
+	WakeMergeConflict:     {"send the item back to its worker with the conflicting files, however often the branch moves", 0, "l3", "a second conflict on the same tip, or a worker that cannot keep both sides"},
 	WakePostMergeFailure:  {"repeat the check", 1, "l2", "the repetition fails too"},
 	WakeUpstreamChanged:   {"record the change on each direct dependent", 0, "l2", "an upstream item changed"},
 	WakeClosedFindings:    {"collect the open findings of closed items by key result", 0, "l2", "ten are open or the oldest is a day old"},

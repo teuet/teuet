@@ -130,6 +130,7 @@ func TestWorkPlanningFields(t *testing.T) {
 	bob := domain.ID("bob")
 	check(svc.EditObjective(ctx, alice, obj.ID, "", domain.GoalFields{Owner: &alice.ID, DueOn: &date}))
 	check(svc.EditKeyResult(ctx, alice, kr.ID, "", domain.GoalFields{Owner: &bob, DueOn: &soon, CurrentValue: &current, TargetValue: &target}))
+	check(svc.EditKeyResult(ctx, alice, checked.ID, "", domain.GoalFields{CurrentValue: new("Measuring"), TargetValue: new("4")}))
 	_, err = svc.RetitleDossier(ctx, alice, own.ID, "", domain.GoalFields{DueOn: &late})
 	check(err)
 
@@ -143,10 +144,10 @@ func TestWorkPlanningFields(t *testing.T) {
 	}{
 		{"en", "Owner: alice · Due 2030-01-17", "Owner: bob · Due 2030-01-12 · Current 4 checks · Target 10 checks · Due soon",
 			"Due 2030-01-12 (from key result) · Due soon", "Due 2030-01-09 · Overdue",
-			"Recheck 100% · Closed 4: 1 checked right, 1 judged wrong, 1 not checked yet, 1 cannot be checked"},
+			"Current Measuring · Current value or target is non-numeric · Target 4 · Recheck 100% · Closed 4: 1 checked right, 1 judged wrong, 1 not checked yet, 1 cannot be checked"},
 		{"zh", "负责人：alice · 截止 2030-01-17", "负责人：bob · 截止 2030-01-12 · 当前值 4 checks · 目标值 10 checks · 即将到期",
 			"截止 2030-01-12（来自关键结果） · 即将到期", "截止 2030-01-09 · 已逾期",
-			"复查 100% · 已关闭 4：1 复查正确, 1 判为错误, 1 尚未复查, 1 无法复查"},
+			"当前值 Measuring · 当前值或目标值不是数字 · 目标值 4 · 复查 100% · 已关闭 4：1 复查正确, 1 判为错误, 1 尚未复查, 1 无法复查"},
 	} {
 		for _, width := range []int{1280, 390} {
 			t.Run(fmt.Sprintf("%s-%d", lang.id, width), func(t *testing.T) {

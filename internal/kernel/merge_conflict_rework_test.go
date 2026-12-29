@@ -19,9 +19,10 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 	var briefs []string
+	var cause domain.RunCause
 	plain := *ff.dispatch
 	ff.dispatch.enqueueFn = func(ctx context.Context, tx store.Tx, req dispatch.EnqueueRequest) (dispatch.EnqueueResult, error) {
-		briefs = append(briefs, req.BriefOverride)
+		briefs, cause = append(briefs, req.BriefOverride), req.Cause
 		return plain.Enqueue(ctx, tx, req)
 	}
 	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
@@ -30,12 +31,14 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 	draft := ff.repoDraft()
 	draft.RepoTargets[0].PathsHint = []string{"internal/kernel/board.go"}
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
-	base := strings.Repeat("c", 40)
+	tip := func(n int) string { return strings.Repeat(string(rune('a'+n)), 40) }
+	base := tip(0)
 	const reportedPath = "internal/kernel/wait.go"
 
 	// conflict records a rebase conflict for a fresh merge run of the delivered dossier.
 	conflict := func(round int) {
 		t.Helper()
+		base = tip(min(round, 4)) // the sixth conflict comes on the tip of the fifth
 		d = ff.dossier(d.ID)
 		d.State, d.WaitingOn = domain.DossierDelivered, domain.WaitL2
 		put(&ff.db.tx.dossiers, d.ID, d)
@@ -46,7 +49,7 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 			PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at,
 		}
 		put(&ff.db.tx.runs, run.ID, run)
-		opID := domain.Hash(strings.Repeat(string(rune('a'+round)), 64))
+		opID := domain.SHA256Hex([]byte{byte(round)})
 		put(&ff.db.tx.sideEffects, opID, domain.SideEffect{
 			OpID: opID, DossierID: d.ID, RunID: run.ID, LeaseEpoch: 1, IntentRev: d.Intent.Rev,
 			Action: domain.ActionMerge, Target: "refs/heads/main", State: domain.SideEffectRequested,
@@ -106,7 +109,7 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 	d.Delivery = &domain.Delivery{ArtifactSHA256: current.SHA256, IntentRev: d.Intent.Rev, DeliveredAt: ff.clock.at}
 	put(&ff.db.tx.dossiers, d.ID, d)
 	cursor := waitCursor(t, ff.fixture)
-	for round := 2; round < 4; round++ {
+	for round := 2; round < 5; round++ {
 		conflict(round)
 		equal(t, "conflict goes back to worker", reworkRuns(), round+1)
 		equal(t, "worker not waiting", d.WaitingOn, domain.WaitNone)
@@ -114,17 +117,16 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 			t.Fatalf("brief %q does not name %q", brief, reportedPath)
 		}
 	}
-	conflict(4)
-	equal(t, "fifth conflict hits conflict limit", reworkRuns(), 4)
-	equal(t, "held on L3 at conflict limit", d.WaitingOn, domain.WaitL3)
-	equal(t, "all five conflicts recorded as attempts", len(d.Attempts), 5)
-	equal(t, "none of the conflicts use rework budget", domain.ReworkAttempts(d), 0)
+	equal(t, "five conflicts on five tips open no question", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
+	conflict(5)
+	equal(t, "the same tip again queues no worker", reworkRuns(), 5)
+	equal(t, "held on L3", d.WaitingOn, domain.WaitL3)
+	equal(t, "a conflict is no attempt", len(d.Attempts), 0)
 	equal(t, "conflicts leave the stored rework count unchanged", d.ReworkCount, 0)
 	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-	equal(t, "one rework_cap question", len(asks), 1)
-	if !asks[0].Is(domain.AboutReworkCap) {
-		t.Fatalf("ask root cause key = %q, want prefix %q", asks[0].RootCauseKey, domain.AboutReworkCap)
-	}
+	equal(t, "one question", len(asks), 1)
+	equal(t, "question about the conflict", asks[0].Is(domain.AboutMergeConflict), true)
+	equal(t, "supervisor hears of it first", asks[0].Rule().SupervisorFirst, true)
 	equal(t, "earlier delivery's check cannot be rerun", slices.Contains(asks[0].Options, domain.RerunCheckOption), false)
 	news := unwrap(ff.svc.WaitInbox(ctx, owner, WaitInboxRequest{Cursor: cursor}))(t)
 	i := slices.IndexFunc(news.Status, func(line domain.StatusLine) bool { return line.Ref == asks[0].ID })
@@ -137,12 +139,22 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 	}
 	for _, question := range []string{asks[0].Question, line.Question} {
 		if !strings.Contains(question, "conflicts with refs/heads/main") || !strings.Contains(question, reportedPath) ||
-			!strings.Contains(question, "conflict 5") || strings.Contains(question, "rework budget") {
-			t.Errorf("question does not describe the conflict limit: %s", question)
+			!strings.Contains(question, "same commit "+base) || strings.Contains(question, "rework budget") {
+			t.Errorf("question does not describe the repeated conflict: %s", question)
 		}
 	}
-	unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: asks[0].ID, Option: "retry", Reason: "Keep both edits."}))(t)
-	equal(t, "retry queues a worker", reworkRuns(), 5)
+	l3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
+	unwrap(ff.svc.IssueToken(ctx, owner, IssueTokenRequest{
+		Principal: l3, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("alice-l3-token")),
+	}))(t)
+	unwrap(ff.svc.AnswerAsk(ctx, l3, AskAnswer{AskID: asks[0].ID, Option: "retry", Reason: "Keep both edits."}))(t)
+	equal(t, "retry queues a worker", reworkRuns(), 6)
+	equal(t, "the retry is a conflict round", cause, domain.RunCauseConflict)
+	unwrap(write(ctx, ff.svc.(*service), l0, func(c command) (struct{}, error) {
+		retries, err := c.l3ReworkRetries(d.ID)
+		equal(t, "retries that count", retries, 0)
+		return struct{}{}, err
+	}))(t)
 	retry := ff.dossier(d.ID)
 	if strings.Contains(retry.Approach, "Rebase-only rework") {
 		t.Errorf("retry approach keeps the previous conflict: %s", retry.Approach)
@@ -154,4 +166,19 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 	}
 }
 
-// A delivery that fails together with main keeps its limit of two reworks and then asks.
+// Only a clean end without a commit with that line on its own reports that both sides cannot be kept.
+func TestConflictStands(t *testing.T) {
+	none := domain.NoCommitMessage + ": "
+	for message, want := range map[string]bool{
+		none + "Both rename the flag.\n" + conflictStandsLine:                                     true,
+		none + "Both rename the flag.\n" + conflictStandsLine + "\nCompared tip a with earlier b": true,
+		none + conflictStandsLine: true,
+		none + conflictStandsLine + "\nThe other repository needs no change.": true,
+		none + "No reason for " + conflictStandsLine:                          false,
+		"runtime failed: Both rename the flag.\n" + conflictStandsLine:        false,
+	} {
+		if _, got := conflictStands(message); got != want {
+			t.Errorf("conflictStands(%q) = %v, want %v", message, got, want)
+		}
+	}
+}

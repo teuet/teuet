@@ -8,8 +8,8 @@ import (
 // PostMergeReworkCode marks the goal revision that repairs a merged delivery whose check failed.
 const PostMergeReworkCode = "post_merge_rework"
 
-// MergeConflictHypothesis prefixes a conflict attempt, including older ones charged to the budget.
-const MergeConflictHypothesis = "The delivery conflicts with main again: "
+// mergeConflictHypothesis prefixes the attempts that older ledgers hold for merge conflicts.
+const mergeConflictHypothesis = "The delivery conflicts with main again: "
 
 // ReworkAttempts is the rework budget an item has used under its current goal revision
 // (SPEC §4.5): the recorded attempts of the current intent revision that count against
@@ -20,7 +20,7 @@ func ReworkAttempts(d Dossier) int {
 		if a.IntentRev != d.Intent.Rev || !a.CountsAgainstBudget {
 			continue
 		}
-		if a.DecidedBy.Kind == PrincipalKernel && strings.HasPrefix(a.LearnedHypothesis, MergeConflictHypothesis) {
+		if a.DecidedBy.Kind == PrincipalKernel && strings.HasPrefix(a.LearnedHypothesis, mergeConflictHypothesis) {
 			continue
 		}
 		n++

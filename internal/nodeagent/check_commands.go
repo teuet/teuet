@@ -63,7 +63,7 @@ func (a *agent) runChecks(ctx context.Context, count int, parallel bool,
 			running--
 			// The last command uses the lease's own place.
 			if running > 0 {
-				a.releaseCheckSlot(run.ID)
+				a.releaseCheckSlot()
 			}
 			stopped = stopped || stop != nil && stop(done.checkCompletion)
 		case <-changed:
@@ -86,9 +86,6 @@ func (a *agent) admitChecks(pending, running int, parallel bool, run domain.Run)
 	_, room := a.capacityForRepoLocked(run.MemoryRepo)
 	extra := min(pending-base, room.Verifiers, checkDirSlots-running-base)
 	a.activeVerifiers += extra
-	if memory := a.runMemory[run.ID]; memory != nil {
-		memory.extraChecks += extra
-	}
 	return base + extra
 }
 
@@ -108,12 +105,9 @@ func (a *agent) notifyCheckCapacityLocked() {
 	}
 }
 
-func (a *agent) releaseCheckSlot(runID domain.ID) {
+func (a *agent) releaseCheckSlot() {
 	a.mu.Lock()
 	a.activeVerifiers--
-	if memory := a.runMemory[runID]; memory != nil {
-		memory.extraChecks--
-	}
 	a.notifyCheckCapacityLocked()
 	a.mu.Unlock()
 	a.wakePoll()

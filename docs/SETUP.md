@@ -34,34 +34,105 @@ Use `teuet dossier move ITEM --kr KR` to file work or `--kr none` to unfile it.
 
 ## Join a team
 
-## 1. Install
+<!-- The machine setup walkthrough goes here. -->
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.sh | sh
-```
+**Tell your supervisor “Invite alice to the team.”** Or run `teuet invite alice`
+in a terminal on the server or from your joined profile. Use `teuet --text invite alice`
+when redirecting output. If the server cannot verify your message to the supervisor,
+run the command yourself.
 
-For a native Windows node, follow [Windows 11 worker](#windows-11-worker).
-See the [README](../README.md#install) for platform support and source builds.
+**Send Alice the entire output privately.** It starts with
+`Invitation for alice to join the team. It works once, until … UTC.`
+It includes the link `https://fleet.example.com/join#member=<member>&token=<token>`
+and one line each for Linux or macOS and Windows PowerShell. The link expires
+within 24 hours. **Whoever uses it first joins as Alice.** Anyone who sees
+either command also has the link.
 
-## 2. Join
+**Alice gives that message to her own agent.** The agent runs the one line
+for this machine in the team checkout or where it should clone the repository.
 
-The server's owner makes an invitation with
-`teuet token mint --invite --member NAME`. From your team's checkout, run
-`teuet join` and paste the entire invitation link at the hidden prompt. It has the form
-`https://fleet.example.com/join#member=<member>&token=<token>`.
-For unattended setup, save the whole link in a private file (mode `0600`)
-and run `teuet join --link-file invite.link`. Keep the invitation link private.
+### 1. Install
 
-## 3. Done
+The one-line install and join starts with **v0.11.0**. Until that release,
+use the [standalone installer](../README.md#install) or the
+[Windows installer](#windows-11-worker), then join with the same link.
+If teuet is already installed, go straight to joining.
 
-When the command prints `this machine is ready`, it has configured the
-available agent CLIs, protected the registered checkout, and started the
-background service. If it gives a fix, apply it and run `teuet join` again. Read
-the line about the repository too: outside a checkout, or without a matching
-`origin`, the machine is ready but serves no repository until you join with
-`--repo ID=/path/to/checkout`. With `--no-service`, start `teuet node run` yourself.
+### 2. Join
+
+With teuet installed, the one line is `teuet join '<whole invitation link>'`.
+Where the shell records commands, run `teuet join` and paste the full link at
+the hidden `Invitation link:` prompt. An agent can save the whole link in a private file
+(mode `0600`), run `teuet join --link-file invite.link` and remove the file.
+
+For an unattended machine provisioned with a separate invitation token file,
+use `teuet join SERVER --member NAME --token-file invite.token` with the
+server URL, invited name and private file containing just the token.
+
+### 3. Done
+
+`this machine joined … as alice` confirms registration. The report lists
+the runtimes, repository and background service. Join shows progress on
+standard error for up to five minutes. When a worker on this machine delivers
+the trial item and its file check passes, join prints
+`Trial item … passed its file check` and `this machine is ready to work`.
+Review and confirmation can still be pending.
+
+If the trial fails or is still running at the limit, the machine stays joined.
+The report names the item and the reason. Run `teuet join` again in the same
+home to follow a running trial, reuse a passing result or start a new trial
+after a failed check, cancellation or parking without success.
+
+- If the link is incomplete, expired or already used elsewhere, ask for a
+  fresh invitation. If the connection dropped, retry in the same home with
+  the same link.
+- If the machine joined but needs attention, follow the printed action and
+  run `teuet join` again in that home. It resumes without a new link.
+  Install and sign in to a supported agent CLI and put its adapter on PATH
+  if the runtime is missing. For service trouble, use `teuet node doctor`
+  and `teuet node service install`.
+- Outside a checkout, join clones the sole shared repository. For several,
+  select one with `teuet join --repo ID`. If there is no shared address, ask the
+  owner for the registered ID and run `teuet join --repo ID=/path/to/checkout`.
+
+### Another machine or a withdrawn invitation
+
+For another machine, invite yourself from your joined profile or ask your
+supervisor to do it. Use the new link there. On the same computer, give the
+second profile a separate home with `teuet --home second join` and keep using
+that home. Each join creates its own credentials.
+
+`teuet --text invite list` shows unused invitations from you and your supervisor.
+`teuet --text invite revoke alice` withdraws all of those for Alice.
+
+To retire a machine, find its node ID with `teuet --text team --all`.
+The member can run `teuet --text node retire NODE_ID` from a trusted machine.
+The team owner can also retire another member's lost or never-started node.
+Retirement stops new work there. If the credentials were exposed, use
+`teuet --text token list --member alice` and `teuet --text token revoke TOKEN_ID`
+for each affected human and L3 credential as well.
+
+### Repositories and artifacts
+
 Items land on the local `main` of the machine that merges them until the server
 registers a shared Git branch for the repository; see [Deployment](DEPLOY.md).
+
+Your workers write and review (L1) and coordinate (L2) on this machine.
+The closing report lists the verified worker CLIs and tells you where your
+supervisor (L3) is running. The server “records decisions, queues work, and
+keeps the team ledger.”
+
+At a terminal, join asks “Is this machine on most of the time?” and
+“How much of each CLI's quota stays unused by the team?” Enter uses the
+shown settings, initially yes and 20%. Without a terminal the command uses
+those settings immediately and reports both answers. Run `teuet setup` in
+the same space to change them, or pass `--host-l3=no --reserve 30` to either
+command. If you answer no, open the supervisor in your own agent when needed.
+Automatic hosting uses a signed-in Claude Code or Codex CLI and tmux.
+If the report says “First, open the session and answer the vendor prompt
+with”, use the printed command to handle the prompt yourself. When it says
+“First, tell your supervisor your goal.”, use the printed `teuet say --to`
+command and substitute your goal.
 
 Artifacts are stored on the team server, in the `cas` directory of its home, or
 in an S3 store. The server's owner chooses with `teuet serve --cas-url`. Your

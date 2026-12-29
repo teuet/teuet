@@ -52,10 +52,8 @@ func goLandingBase(ctx context.Context, head string) string {
 }
 
 func shortBatchChecks(ctx context.Context, checkout string, payload verifyBriefPayload) ([]domain.Check, error) {
-	// Go still links every test binary when an executor is supplied. The
-	// executor exits successfully without starting the binaries.
 	checks := []domain.Check{{ID: kernel.BatchGoBuild, Kind: domain.CheckProbe, Required: true,
-		Spec: "go test -exec=true ./..."}}
+		Spec: kernel.BatchGoBuildSpec}}
 	bases := slices.Compact(slices.Sorted(slices.Values(payload.BatchBases)))
 	if len(bases) == 0 {
 		return checks, nil

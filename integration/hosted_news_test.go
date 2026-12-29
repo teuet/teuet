@@ -339,7 +339,7 @@ func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 	}
 }
 
-// Start at the last permitted merge attempt and let L0 record the conflict and open the question.
+// Let L0 record a second conflict on the same tip and open the question.
 func (f *m2Fleet) reportAttentionMergeConflict(d domain.Dossier) {
 	f.t.Helper()
 	const nonce = "merge-attention-fixture"
@@ -348,16 +348,14 @@ func (f *m2Fleet) reportAttentionMergeConflict(d domain.Dossier) {
 		NodeID: "merge-node", LeaseEpoch: 1, LeaseNonceHash: dispatch.LeaseNonceHash(nonce),
 		RouterStateVer: "router-v1", PolicyPackVer: d.PolicyPackVer,
 	})
-	target := "refs/heads/main"
+	target, tip := "refs/heads/main", strings.Repeat("c", 40)
 	op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target)
 	f.update(func(tx store.Tx) error {
-		for range domain.WakeRules[domain.WakeMergeConflict].Times {
-			ev := f.event(domain.EventRuleApplied, domain.EntityDossier, d.ID, &d.ID)
-			ev.Detail.ReasonCode = "merge_conflict:replayed"
-			ev.Detail.RelatedIDs = []domain.ID{f.ids.NewID()}
-			if err := tx.AppendEvent(f.ctx(), ev); err != nil {
-				return err
-			}
+		ev := f.event(domain.EventRuleApplied, domain.EntityDossier, d.ID, &d.ID)
+		ev.Detail.ReasonCode = "merge_conflict:replayed"
+		ev.Detail.RelatedIDs = []domain.ID{f.ids.NewID(), domain.ID(tip)}
+		if err := tx.AppendEvent(f.ctx(), ev); err != nil {
+			return err
 		}
 		return tx.InsertSideEffect(f.ctx(), domain.SideEffect{
 			OpID: op, DossierID: d.ID, RunID: run.ID, IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: target,
@@ -367,7 +365,7 @@ func (f *m2Fleet) reportAttentionMergeConflict(d domain.Dossier) {
 	})
 	_, err := f.l0.RecordSideEffect(f.ctx(), nodePrincipal(run.NodeID), kernel.RecordSideEffectRequest{
 		OpID: op, RunID: run.ID, LeaseEpoch: run.LeaseEpoch, LeaseNonce: nonce,
-		State: domain.SideEffectFenceRejected, Reason: merge.ReasonRebaseConflict, ConflictPaths: []string{"release-notes.txt"},
+		State: domain.SideEffectFenceRejected, ResultRef: tip, Reason: merge.ReasonRebaseConflict, ConflictPaths: []string{"release-notes.txt"},
 	})
 	check(f.t, err)
 }

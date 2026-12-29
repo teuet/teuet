@@ -9,18 +9,6 @@ import { t } from "../lib/i18n.js";
 const INSTALL_CMD = "curl -fsSL https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.sh | sh";
 const PLATFORMS = ["macos", "linux", "wsl"];
 
-// A `/join#member=<member>&token=<token>` fragment carries both the member the invite was
-// minted for and the token; an older `/join#<token>` link carries only the token, so the
-// page still falls back to the <member> placeholder for it.
-export function parseFragment(raw) {
-  if (/(^|&)token=/.test(raw)) {
-    const params = new URLSearchParams(raw);
-    const token = params.get("token");
-    if (token) return { member: params.get("member") || "", token };
-  }
-  return { member: "", token: raw };
-}
-
 // renderInlineText turns a message that marks a command with backticks (`cmd`) into the mix of
 // plain text and <code> nodes el() wants as children, so the page never shows a raw backtick.
 function renderInlineText(text) {
@@ -64,8 +52,7 @@ const PLATFORM_NOTES = {
   wsl: { install: "join.install.wsl", service: "join.service.wsl" },
 };
 
-function buildPanel(server, member, platform) {
-  const join = member ? "teuet join" : `teuet join ${server} --member <member> --token-file invite.token`;
+function buildPanel(platform) {
   const notes = PLATFORM_NOTES[platform] || {};
   const note = (key) => (key ? el("p", { class: "small muted" }, ...renderInlineText(t(key))) : null);
   return el(
@@ -83,25 +70,25 @@ function buildPanel(server, member, platform) {
       "div",
       { class: "stack" },
       el("h3", {}, t("join.step.join")),
-      note(member ? "join.pasteLink" : "join.legacyLink"),
-      copyBlock(join),
+      note("join.pasteLink"),
+      copyBlock("teuet join"),
       note(notes.service),
     ),
 
   );
 }
 
-// render(root, ctx): ctx.server is the origin to join (e.g. "https://fleet.example.com"),
-// ctx.token is the raw fragment read from location.hash by the caller (app.js) — either
-// `member=<member>&token=<token>` (current link format) or a bare token (older links).
+// ctx.token is the fragment read from location.hash by app.js.
 export async function render(root, ctx) {
-  const { server } = ctx;
-  const { member, token } = parseFragment(ctx.token);
+  const params = new URLSearchParams(ctx.token);
   const page = el("div", { class: "page stack", dataset: { view: "join" } });
   root.replaceChildren(page);
-  page.append(el("h1", {}, t("join.heading")));
+  page.append(
+    el("h1", {}, t("join.heading")),
+    el("a", { class: "link", href: "https://github.com/teuet/teuet/blob/main/docs/SETUP.md#join-a-team", rel: "noopener" }, t("join.guide")),
+  );
 
-  if (!token) {
+  if (!params.get("member") || !params.get("token")) {
     page.append(
       el("p", { class: "banner banner-danger" }, ...renderInlineText(t("join.missingToken"))),
       el("p", {}, el("a", { class: "link", href: "#/work" }, t("join.goHome"))),
@@ -119,7 +106,7 @@ export async function render(root, ctx) {
   const buttons = new Map();
 
   function paint() {
-    panelHost.replaceChildren(buildPanel(server, member, active));
+    panelHost.replaceChildren(buildPanel(active));
     for (const [id, btn] of buttons) {
       const isActive = id === active;
       btn.className = `btn btn-sm ${isActive ? "btn-primary" : "btn-ghost"}`;
@@ -145,12 +132,4 @@ export async function render(root, ctx) {
     tabs.append(btn);
   }
   paint();
-
-  page.append(
-    el(
-      "p",
-      { class: "small muted" },
-      el("a", { href: "https://github.com/teuet/teuet/blob/main/docs/SETUP.md", rel: "noopener" }, "docs/SETUP.md"),
-    ),
-  );
 }

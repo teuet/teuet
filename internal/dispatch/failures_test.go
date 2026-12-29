@@ -27,8 +27,9 @@ func TestFailuresReadTheTable(t *testing.T) {
 		{domain.WakeEnvironment, broken, 3, "owner"},
 		{domain.WakeNoSession, noSession, 5, "owner"},
 	} {
-		// Older goal revisions and previously charged conflicts leave the acceptance budget intact.
-		item, runs := d, []domain.Run{{Role: domain.RunWorker, IntentRev: 1, Provenance: &rework}, {Role: domain.RunWorker, IntentRev: 2}}
+		// Older goal revisions and conflicts, also previously charged ones, leave the budgets intact.
+		item, runs := d, []domain.Run{{Role: domain.RunWorker, IntentRev: 1, Provenance: &rework}, {Role: domain.RunWorker, IntentRev: 2},
+			{Role: domain.RunWorker, IntentRev: 2, Provenance: &rework, Cause: domain.RunCauseConflict}}
 		item.Attempts = []domain.Attempt{{IntentRev: 1, CountsAgainstBudget: true}}
 		if tc.cause == domain.WakeAcceptanceFailure || tc.cause == domain.WakeReviewBlock {
 			item.Attempts = append(item.Attempts, domain.Attempt{IntentRev: 2, CountsAgainstBudget: true,

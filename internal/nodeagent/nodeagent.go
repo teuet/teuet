@@ -312,6 +312,9 @@ type Config struct {
 	// Nil makes an auto policy a no-op (there is nothing configured to upgrade with), the
 	// same as if it were notify.
 	Upgrader *Upgrader
+	// HostHandover is what the process that this one replaced gave to ExecHost, so
+	// the hosted L3 continues under the same lease. It carries no secret.
+	HostHandover string
 	// UpgradeCheckInterval is how often this node checks the target version its last
 	// heartbeat advertised against its own policy (SPEC requirement 2); defaults to 10
 	// minutes, jittered. Independent of HeartbeatInterval: checking a locally-held target

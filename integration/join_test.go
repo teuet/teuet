@@ -388,7 +388,8 @@ func TestJoinInvitationRepairsAndStartsService(t *testing.T) {
 	serviceLog := filepath.Join(home, "service.log")
 	check(t, os.WriteFile(filepath.Join(commands, "systemctl"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SERVICE_LOG\"\n"), 0o700))
 
-	f := newM2Fleet(t, t.TempDir())
+	artifacts := newArtifactServer(t)
+	f := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: artifacts.objects})
 	checkoutDir, err := os.MkdirTemp(home, "repo-")
 	check(t, err)
 	registered, checkout := newGitRepo(t), newGitRepoAt(t, checkoutDir)
@@ -398,11 +399,11 @@ func TestJoinInvitationRepairsAndStartsService(t *testing.T) {
 	checkout.run("remote", "add", "origin", "bob@example.invalid:team/project")
 	const token = "fixture-invitation-for-bob"
 	issueTeamToken(t, f.l0, owner, "bob", token, domain.TokenScope{InviteOnly: true})
-	server, err := api.NewServer(api.Config{Service: f.l0, Clock: f.clock})
+	server, err := api.NewServer(api.Config{Service: f.l0, Clock: f.clock, CAS: artifacts.objects, SigningSecret: artifacts.key})
 	check(t, err)
 	handler := server.Handler(api.TransportHTTP)
 	var joins atomic.Int32
-	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	artifacts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/join" || joins.Add(1) != 1 {
 			handler.ServeHTTP(w, r)
 			return
@@ -413,30 +414,38 @@ func TestJoinInvitationRepairsAndStartsService(t *testing.T) {
 			t.Errorf("join request returned %d: %s", response.Code, response.Body)
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer httpServer.Close()
+	})
+	artifacts.Start()
+	script := filepath.Join(home, "trial.sh")
+	check(t, os.WriteFile(script, []byte(`case "$TEUET_RUN_ROLE" in
+worker) printf '%s\n' ready > "$TEUET_OUTPUT_DIR/result.txt" ;;
+reviewer) printf '%s\n' 'Reviewed result.txt:1.' 'Review-Disposition: approve' ;;
+esac
+`), 0o700))
+	env := append(os.Environ(), "HOME="+home, "PATH="+commands+":/usr/bin:/bin", "SERVICE_LOG="+serviceLog,
+		"TEUET_FAKE_SCRIPT="+script, "TEUET_FAKE_REMAINING_UNITS=20", "TEUET_FAKE_CAPACITY_UNITS=20")
 	run := func(args ...string) (string, error) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), bin, args...)
 		cmd.Dir = checkout.root
-		cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+commands+":/usr/bin:/bin", "SERVICE_LOG="+serviceLog)
+		cmd.Env = env
 		output, err := cmd.CombinedOutput()
-		if strings.Contains(fmt.Sprint(cmd.Args), token) || strings.Contains(string(output), token) {
+		if strings.Contains(string(output), token) {
 			t.Fatal("invitation token leaked")
 		}
 		return string(output), err
 	}
-	broken := writeJoinInput(t, httpServer.URL+"/broken#token="+token)
+	broken := writeJoinInput(t, artifacts.URL+"/broken#token="+token)
 	if out, err := run("join", "--link-file", broken, "--no-service"); err == nil || !strings.Contains(out, "invalid invitation link") {
 		t.Fatalf("broken link: %q (%v)", out, err)
 	}
-	link := writeJoinInput(t, httpServer.URL+"/join#member=bob&token="+token)
-	if out, err := run("join", "--link-file", link, "--no-service"); err == nil || !strings.Contains(out, "join was not confirmed") {
+	link := artifacts.URL + "/join#member=bob&token=" + token
+	if out, err := run("join", link, "--no-service"); err == nil || !strings.Contains(out, "join was not confirmed") {
 		t.Fatalf("interrupted join: %q (%v)", out, err)
 	}
 	out, err := run("join", "--no-service")
 	check(t, err)
-	for _, want := range []string{"runtime codex: already declared", "serving repository " + string(repo.ID), "background service skipped", "this machine is ready"} {
+	for _, want := range []string{"runtime codex: already declared", "serving repository " + string(repo.ID), "background service skipped", "Work readiness was not tried"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("repaired join missing %q: %s", want, out)
 		}
@@ -461,14 +470,57 @@ func TestJoinInvitationRepairsAndStartsService(t *testing.T) {
 	}
 	equal(t, "checkout status after join", checkout.run("status", "--porcelain"), "")
 	for range 2 {
-		out, err = run("join")
+		out, err = run("join", "--no-trial", "--host-l3=no")
 		check(t, err)
-		if !strings.Contains(out, "background service started") || !strings.Contains(out, "this machine is ready") {
+		if !strings.Contains(out, "background service started") || !strings.Contains(out, "Work readiness was not tried") {
 			t.Fatalf("service setup: %s", out)
 		}
 	}
 	log, err := os.ReadFile(serviceLog)
 	check(t, err)
-	equal(t, "service restarts", strings.Count(string(log), "--user restart "), 1)
+	equal(t, "worker service restarts", strings.Count(string(log), "--user restart "), 1)
 	equal(t, "join requests", joins.Load(), int32(1))
+
+	// The mock service manager has recorded the command. Run that command
+	// under the test's process management and let it execute the real trial.
+	proc := doFixture{bin: bin, home: home, env: env}
+	worker := &cliFixture{t: t, bin: bin, home: profiles[0]}
+	node := worker.startProcess("join-node", env, "node", "run")
+	t.Cleanup(func() {
+		node.stop()
+		// Bundle verification leaves its unpacked delivery read-only.
+		check(t, filepath.WalkDir(filepath.Join(profiles[0], "worktrees"), func(path string, entry os.DirEntry, err error) error {
+			if err == nil && entry.IsDir() {
+				return os.Chmod(path, 0o700)
+			}
+			return err
+		}))
+	})
+	trial := proc.start(t, checkout, "join")
+	var items []domain.Dossier
+	(&cliFixture{t: t, watcherLog: node.logPath}).poll("join trial delivery", func() bool {
+		select {
+		case <-node.done:
+			log, _ := os.ReadFile(node.logPath)
+			t.Fatalf("worker exited during trial: %s", log)
+		default:
+		}
+		f.sweep()
+		f.view(func(r store.Reader) error {
+			var err error
+			items, err = r.Dossiers(t.Context())
+			return err
+		})
+		return len(items) == 1 && items[0].Delivery != nil
+	})
+	if out := trial.wait(t, 0); !bytes.Contains(out, []byte(`"ready": true`)) || bytes.Contains(out, []byte(token)) {
+		t.Fatalf("join did not report its passing trial safely: %s", out)
+	}
+	out, err = run("join", link)
+	check(t, err)
+	if !strings.HasSuffix(out, "this machine is ready to work\n") {
+		t.Fatalf("resumed join did not end with readiness: %s", out)
+	}
+	equal(t, "trial owner", items[0].Owner, domain.ID("bob"))
+	equal(t, "trial repository targets", len(items[0].RepoTargets), 0)
 }

@@ -7,8 +7,8 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// TokenWasteRuns reads the reference window and the earlier round history of items
-// with runs in the reporting window. Both reads start from indexed time ranges.
+// TokenWasteRuns reads finished runs in (baseline, end] and earlier rounds of items
+// with leased runs in (day, end]. Both reads start from indexed time ranges.
 func (r *ledgerReader) TokenWasteRuns(ctx context.Context, baseline, day, end time.Time) ([]domain.Run, error) {
 	return readList(ctx, r.tx, scanRun, "SELECT "+runColumns+` FROM runs WHERE ended_at > ? AND ended_at <= ?
 		UNION ALL SELECT `+runColumns+` FROM runs WHERE ended_at <= ? AND dossier_id IN (
@@ -21,9 +21,8 @@ func (r *ledgerReader) DossiersByID(ctx context.Context, ids []domain.ID) ([]dom
 		" WHERE id IN ("+jsonIDs+") ORDER BY id", jsonArray(ids))
 }
 
-// LatestShareAlerts steps through the index one root at a time, even if a person's
-// last answer was recorded before the current token window.
-func (r *ledgerReader) LatestShareAlerts(ctx context.Context, prefix string) ([]domain.Alert, error) {
+// LatestAlertsByRoot reads the most recent alert for each root with the given prefix.
+func (r *ledgerReader) LatestAlertsByRoot(ctx context.Context, prefix string) ([]domain.Alert, error) {
 	return readList(ctx, r.tx, scanAlert, `WITH RECURSIVE roots(root) AS (
 		SELECT MIN(root_cause_key) FROM alerts WHERE root_cause_key >= ? AND root_cause_key < ?
 		UNION ALL

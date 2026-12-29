@@ -63,14 +63,19 @@ func (c command) handledSubjects(id domain.ID, cause domain.WakeCause) (map[doma
 		if row.Kind == domain.EventIntentRevised || row.Kind == domain.EventDossierReopened {
 			clear(handled)
 		} else if did, ok := strings.CutPrefix(row.Detail.ReasonCode, string(cause)+":"); ok {
-			handled[row.Detail.RelatedIDs[0]] = did
+			for _, subject := range row.Detail.RelatedIDs {
+				handled[subject] = did
+			}
 		}
 	}
 	return handled, err
 }
 
-func (c command) recordRule(id domain.ID, ev ruleEvent, did string) error {
-	return c.tx.AppendEvent(c.ctx, c.ruleRow(domain.EntityDossier, id, id, ev, did))
+// recordRule records what was done about ev, and about what else the same record settles.
+func (c command) recordRule(id domain.ID, ev ruleEvent, did string, also ...domain.ID) error {
+	row := c.ruleRow(domain.EntityDossier, id, id, ev, did)
+	row.Detail.RelatedIDs = append(row.Detail.RelatedIDs, also...)
+	return c.tx.AppendEvent(c.ctx, row)
 }
 
 func (c command) ruleRow(kind domain.EntityKind, entity, dossier domain.ID, ev ruleEvent, did string) domain.AuditRow {
