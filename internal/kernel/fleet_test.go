@@ -2367,7 +2367,7 @@ func TestNowV2AndDossierView(t *testing.T) {
 		t.Fatalf("dossier view evidence incomplete: %+v", dv.Evidence)
 	}
 
-	// K7: an ended run with missing cost marks DossierView.Cost unavailable.
+	// A run without token usage is omitted from the cost.
 	endedMissing := ff.clock.at
 	put(&ff.db.tx.runs, "run-nocost", domain.Run{
 		ID: "run-nocost", DossierID: &d.ID, Role: domain.RunReviewer, Runtime: "fake",
@@ -2376,7 +2376,30 @@ func TestNowV2AndDossierView(t *testing.T) {
 		EndedAt: &endedMissing, Outcome: ptr(domain.RunSucceeded),
 	})
 	dvNoCost := unwrap(ff.svc.DossierView(ctx, d.ID))(t)
-	equal(t, "missing settled cost is unavailable", dvNoCost.Cost.Value == nil && dvNoCost.Cost.Unavailable == "run_cost_unavailable", true)
+	equal(t, "tokenless run is omitted", *dvNoCost.Cost.Value, 20.0)
+
+	price := &domain.ModelPrice{Input: 2, CacheRead: 0.2, Output: 10}
+	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+		PoolID: "pool-a", NodeID: ff.node.ID, Runtime: "fake", OK: true,
+		ModelCapabilities: []domain.ModelCapability{{Name: "example-model", Price: price}},
+	}))(t)
+	run := ff.db.tx.runs["run-nocost"]
+	run.Model = new("example-model")
+	run.TokenParts = domain.TokenParts{Input: new(int64(360_000)), CacheRead: new(int64(28_860_000)), Output: new(int64(64_000))}
+	put(&ff.db.tx.runs, run.ID, run)
+	estimated := unwrap(ff.svc.DossierView(ctx, d.ID))(t)
+	if estimated.Cost.Value == nil || math.Abs(*estimated.Cost.Value-27.132) > 1e-9 || estimated.Cost.Basis == nil || *estimated.Cost.Basis != domain.BasisEstimated {
+		t.Fatalf("item cost = %+v, want estimated $27.132", estimated.Cost)
+	}
+	i := slices.IndexFunc(estimated.Runs, func(r domain.Run) bool { return r.ID == run.ID })
+	if i < 0 {
+		t.Fatal("priced run missing from item view")
+	}
+	projected := estimated.Runs[i]
+	if projected.Cost == nil || math.Abs(*projected.Cost-7.132) > 1e-9 || projected.CostBasis == nil || *projected.CostBasis != domain.BasisEstimated {
+		t.Fatalf("run cost = %+v, want estimated $7.132", projected)
+	}
+	equal(t, "ledger run cost is untouched", ff.db.tx.runs[run.ID].Cost == nil, true)
 }
 
 // Cost is observe-only (SPEC §10.1): a fleet with no team cap dispatches its work.

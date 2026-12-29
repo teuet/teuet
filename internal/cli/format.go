@@ -714,8 +714,8 @@ func formatDossierViewMode(view dossierJSON, now time.Time, all bool) string {
 			b.WriteString("  same vendor as the author")
 		}
 		if r.Cost.Value != nil {
-			fmt.Fprintf(&b, "  cost=$%.2f", *r.Cost.Value)
-		} else if r.Model != nil && *r.Model != "" && (r.ModelTier == nil || *r.ModelTier == "") && r.Cost.Unavailable != "" {
+			fmt.Fprintf(&b, "  cost=%s", formatReadingFloat(r.Cost, "$%.2f"))
+		} else if r.Cost.Unavailable != "" && (r.EndedAt != nil || (r.Model != nil && *r.Model != "" && (r.ModelTier == nil || *r.ModelTier == ""))) {
 			fmt.Fprintf(&b, "  cost=unavailable (%s)", r.Cost.Unavailable)
 		}
 		if r.ErrorClass != "" {

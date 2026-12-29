@@ -2,6 +2,7 @@ package nodeagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -260,5 +261,29 @@ func TestUnusableModelDoesNotDisableOtherModels(t *testing.T) {
 	}
 	if !slices.Equal(client.reports[1].Models, []string{"m-mid"}) {
 		t.Fatalf("models after dropping m-strong = %v, want [m-mid]", client.reports[1].Models)
+	}
+}
+
+func TestProbeCarriesDeclaredModelPrice(t *testing.T) {
+	var spec RuntimeSpec
+	config := []byte(`{"name":"local","command":"example-adapter","models":[{"name":"example-model","cost":4,"price":{"input":2,"cache_read":0.2,"output":10}}]}`)
+	if err := json.Unmarshal(config, &spec); err != nil {
+		t.Fatal(err)
+	}
+	a := agent{cfg: Config{NodeID: "node-a"}}
+	report := a.probeReport(spec)
+	cap := report.ModelCapabilities[0]
+	if cap.Price == nil || *cap.Price != (domain.ModelPrice{Input: 2, CacheRead: .2, Output: 10}) || *cap.Cost != 4 {
+		t.Fatalf("probe declaration = %+v, want list prices and relative cost", cap)
+	}
+	cap.Price.Input = 3
+	if spec.ModelCapabilities[0].Price.Input != 2 {
+		t.Fatal("probe shares the configuration's price pointer")
+	}
+	for _, price := range []string{`{"input":2,"output":10}`, `{"input":-2,"cache_read":0.2,"output":10}`} {
+		data := strings.Replace(string(config), `{"input":2,"cache_read":0.2,"output":10}`, price, 1)
+		if err := json.Unmarshal([]byte(data), &RuntimeSpec{}); err == nil {
+			t.Errorf("accepted invalid price %s", price)
+		}
 	}
 }

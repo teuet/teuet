@@ -45,10 +45,17 @@ func TestReportEmpty(t *testing.T) {
 		}
 	}
 	for _, m := range report.Measurements {
-		assertMeasuredAt(t, m, now)
-		if m.Name == metrics.CoreObjectCount {
+		switch m.Name {
+		case metrics.CostPerConfirmed, metrics.MetaOverheadShare:
+			assertUnavailable(t, m, "no ")
+			if m.Reading.Basis != nil || m.Reading.Freshness == nil || *m.Reading.Freshness != now {
+				t.Errorf("%s reading = %+v, want unavailable at %v without a basis", m.Name, m.Reading, now)
+			}
+		case metrics.CoreObjectCount:
+			assertMeasuredAt(t, m, now)
 			assertValue(t, m, 5)
-		} else {
+		default:
+			assertMeasuredAt(t, m, now)
 			assertUnavailable(t, m, "no ")
 		}
 	}
@@ -243,6 +250,7 @@ func (r *reader) TokenReport(context.Context, domain.TimeRange) (domain.TokenRep
 
 type reader struct {
 	store.Reader
+	pools        []domain.PoolSnapshot
 	dossiers     []domain.Dossier
 	asks         []domain.Ask
 	runs         []domain.Run
@@ -267,6 +275,10 @@ func (r *reader) Dossiers(context.Context) ([]domain.Dossier, error) {
 
 func (r *reader) Asks(context.Context, *domain.ID) ([]domain.Ask, error) {
 	return r.asks, r.readError("Asks")
+}
+
+func (r *reader) Pools(context.Context, *domain.ID) ([]domain.PoolSnapshot, error) {
+	return r.pools, r.readError("pools")
 }
 
 func (r *reader) Runs(context.Context, *domain.ID) ([]domain.Run, error) {

@@ -90,10 +90,10 @@ func TestUnknownModelStopsWithoutRetryOrL2AndTellsNamer(t *testing.T) {
 		t.Fatalf("leased unlisted run = %+v, want model=gpt-99 and nil ModelTier", lease.Run)
 	}
 
-	// While active, DossierView reports cost as unavailable (unlisted_model), never $0.00.
+	// DossierView has no settled usage while the first run is active.
 	activeView := unwrap(f.svc.DossierView(f.ctx, d.ID))(t)
-	if activeView.Cost.Value != nil || activeView.Cost.Unavailable != "unlisted_model" {
-		t.Fatalf("active unlisted cost = %+v, want unavailable (unlisted_model)", activeView.Cost)
+	if activeView.Cost.Value != nil || !strings.Contains(activeView.Cost.Unavailable, string(lease.Run.ID)) {
+		t.Fatalf("active unlisted cost = %+v, want unavailable with the run ID", activeView.Cost)
 	}
 
 	// Vendor refuses the model name.

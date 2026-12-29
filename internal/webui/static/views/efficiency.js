@@ -108,7 +108,8 @@ function metricDelta(m, meta, days) {
   const amount = formatMetricScalar(Math.abs(diff), meta.kind);
   return el('span', { class: 'metric-delta', 'data-delta': tone },
     el('span', { 'aria-hidden': 'true' }, arrow), ` ${amount} `,
-    el('span', { class: 'muted' }, t('efficiency.delta.vsPrior', { days })));
+    el('span', { class: 'muted' }, t('efficiency.delta.vsPrior', { days })),
+    cur.basis === 'estimated' || prior.basis === 'estimated' ? renderBasisPill('estimated') : null);
 }
 
 // The one bold reading of a MetricReading as plain text or an unavailable node (SPEC §13.4, K7).
@@ -119,12 +120,13 @@ function metricValue(m, meta) {
   const reading = m.reading || {};
   const ratio = m.ratio || null;
   const n = m.sample_size ?? 0;
-  if (reading.unavailable) return { node: renderUnavailable(reading.unavailable) };
+  const coverage = ratio && meta.ratioLabel ? t(`efficiency.ratio.${meta.ratioLabel}`, { n: ratio.numerator, of: ratio.denominator }) : null;
+  if (reading.unavailable) return { node: renderUnavailable(reading.unavailable), ratio: coverage };
   if (ratio && ratio.denominator > 0 && n > 0 && n < 10 && !meta.ratioLabel) return { text: `${ratio.numerator}/${ratio.denominator}`, small: true };
   if (reading.value == null) return { node: renderUnavailable(t('efficiency.noMeasurement')) };
   const f = formatMetricScalar(reading.value, meta.kind);
   const ratioText = ratio && ratio.denominator > 0
-    ? (meta.ratioLabel ? t(`efficiency.ratio.${meta.ratioLabel}`, { n: ratio.numerator, of: ratio.denominator }) : `(${ratio.numerator}/${ratio.denominator})`)
+    ? (coverage || `(${ratio.numerator}/${ratio.denominator})`)
     : null;
   return { text: meta.capCount ? `${f} / ${meta.capCount}` : f, ratio: ratioText };
 }
@@ -240,7 +242,7 @@ function metricRows(list, asOf, ctx, handles, days, hasDelta, hasTarget) {
   for (let i = 0; i < list.length;) {
     const reason = list[i].reading?.unavailable;
     let j = i + 1;
-    while (reason && j < list.length && list[j].reading?.unavailable === reason) j++;
+    while (reason && !list[i].ratio && j < list.length && !list[j].ratio && list[j].reading?.unavailable === reason) j++;
     rows.push(j - i > 1 ? unavailableRun(list.slice(i, j), hasDelta, hasTarget) : metricRow(list[i], asOf, ctx, handles, days, hasDelta, hasTarget));
     i = j;
   }
@@ -294,6 +296,7 @@ function verdictSection(all, days, anyPrior) {
     const delta = anyPrior ? metricDelta(m, meta, days) : null;
     if (delta) block.appendChild(delta);
     const value = block.querySelector('.kpi-value');
+    if (m.reading?.basis === 'estimated') value.after(renderBasisPill('estimated'));
     if (!v.node && !v.small && TICK_KINDS.has(meta.kind)) Object.assign(value.dataset, { tick: String(meta.kind === 'pct' ? m.reading.value * 100 : m.reading.value), tickKind: meta.kind, tickKey: m.name });
     return block;
   });
@@ -319,7 +322,7 @@ function noPriorNote(all, anyPrior) {
 
 // A section whose metrics are all unavailable (and carries no extra body) collapses to one muted line (SPEC §4.3).
 function themeSection(th, list, asOf, ctx, handles, days, anyPrior, extraMetrics = []) {
-  const allUnavailable = list.length > 0 && extraMetrics.length === 0 && list.every((m) => m.reading?.unavailable);
+  const allUnavailable = list.length > 0 && extraMetrics.length === 0 && list.every((m) => m.reading?.unavailable && !m.ratio);
   let body;
   if (list.length === 0 && extraMetrics.length === 0) {
     body = el('p', { class: 'small muted', 'data-key': 'unavailable' }, t('efficiency.primary.empty'));
@@ -618,30 +621,15 @@ function predictabilitySection(rows, ctx, handles) {
 const TOP_ITEMS = 10;
 const readingValue = (r) => (r && r.value != null ? r.value : null);
 
-// costCoverage sums one cost column across rows without folding an unmeasured reading into the total
-// as a silent $0 (K7): it reports how many of the rows actually had a value, so the caller can tell
-// a genuine $0 from "nothing measured" or "some of it measured".
-function costCoverage(rows, field) {
-  let sum = 0, measured = 0, reason = null;
-  for (const r of rows) {
-    const v = readingValue(r[field]);
-    if (v != null) { sum += v; measured++; }
-    else reason = reason || r[field]?.unavailable;
+function sumCosts(rows, field) {
+  let value = 0, basis = 'measured';
+  for (const row of rows) {
+    const reading = row[field];
+    if (reading?.value == null) return { unavailable: reading?.unavailable };
+    value += reading.value;
+    if (reading.basis === 'estimated') basis = reading.basis;
   }
-  return { sum, measured, total: rows.length, reason };
-}
-
-// costCell renders a coverage: the real sum when every row had a value, the sum plus a short "*" marker
-// when only some of the rows had one, or the reason plainly when none did -- never a total that silently
-// counts an unmeasured item as $0. The marker stays short (never the full "n of total items
-// measured" sentence) so the number column stays numbers, right-aligned; the sentence itself prints once,
-// in the table's footnote.
-function costCell(cov) {
-  if (cov.measured === 0) return renderUnavailable(cov.reason || t('efficiency.noMeasurement'));
-  const text = fmtUSD(cov.sum);
-  if (cov.measured === cov.total) return text;
-  const title = t('efficiency.cost.coverage', { n: cov.measured, of: cov.total });
-  return el('span', { class: 'cost-partial', 'data-partial': 'true', title }, `${text}${t('efficiency.cost.partialMark')}`);
+  return { value, basis };
 }
 
 function table(name, cols, rows) {
@@ -667,35 +655,24 @@ function costsSection(rows, objectives, handles, days, totals) {
   const known = new Set(objectives.map((o) => o.id));
   const other = rows.filter((r) => !known.has(objOf(r)));
   groups.push({ id: '', label: t('efficiency.cost.other'), title: '', rows: other });
-  // Each Objective reads as a pill (the same handle chip the tree uses) with a 64px share bar for its meta
-  // cost (SPEC §4.3). The title ellipsizes on its own line with the pill -- never wraps onto a second line
-  // -- and a row is flagged partial so the table can print its footnote once, below.
-  let anyPartial = false;
-  const covered = groups.map((g) => ({ g, total: costCoverage(g.rows, 'cost_usd'), meta: costCoverage(g.rows, 'meta_usd') }));
-  for (const { total, meta } of covered) {
-    if (total.measured < total.total || meta.measured < meta.total) anyPartial = true;
-  }
-  // Every row's Share is MetaUSD / the window's total settled cost -- the exact one denominator
-  // meta_overhead_share's own headline divides by (view.meta_overhead_totals, SPEC §13.3) -- never
-  // a row's own local total. The Other row absorbs whatever that total leaves unattributed to a
-  // known Objective (chiefly shadow-proposal run cost, out of scope for Items here, which counts
-  // only dossiers with an attributable row), so summing every row's Share, Other included,
-  // reproduces the headline exactly instead of landing short of it.
-  const addMeasured = (cov, amount) => (amount > 0 ? { ...cov, sum: cov.sum + amount, measured: cov.measured + 1, total: cov.total + 1 } : cov);
+  const covered = groups.map((g) => ({ g, total: sumCosts(g.rows, 'cost_usd'), meta: sumCosts(g.rows, 'meta_usd') }));
   if (settledUSD != null) {
-    let knownTotal = 0, knownMeta = 0;
-    for (const { g, total, meta } of covered) if (g.id !== '') { knownTotal += total.sum; knownMeta += meta.sum; }
-    const otherRow = covered.find(({ g }) => g.id === '');
-    otherRow.total = addMeasured(otherRow.total, Math.max(0, totals.settled_usd - knownTotal));
-    otherRow.meta = addMeasured(otherRow.meta, Math.max(0, totals.meta_usd - knownMeta));
+    const otherRow = covered.at(-1);
+    const knownRows = covered.slice(0, -1);
+    for (const [key, field] of [['total', 'settled_usd'], ['meta', 'meta_usd']]) {
+      if (otherRow[key].value == null || knownRows.some((row) => row[key].value == null)) continue;
+      const value = Math.max(0, totals[field] - knownRows.reduce((sum, row) => sum + row[key].value, 0));
+      const basis = value > otherRow[key].value ? totals.basis : otherRow[key].basis;
+      otherRow[key] = { value, basis };
+    }
   }
-  const rollup = covered.filter(({ g, total, meta }) => g.rows.length > 0 || (g.id === '' && meta.sum > 0 && settledUSD != null)).map(({ g, total, meta }) => {
-    const share = settledUSD != null ? meta.sum / settledUSD : (total.measured > 0 && total.sum > 0 && meta.measured > 0 ? meta.sum / total.sum : null);
+  const rollup = covered.filter(({ g, total }) => g.rows.length > 0 || total.value > 0).map(({ g, total, meta }) => {
+    const share = settledUSD != null && meta.value != null ? meta.value / settledUSD : null;
     const tr = el('tr', { 'data-key': g.id || 'other', 'data-objective-id': g.id },
       cell(L.obj, el('span', { class: 'cost-obj' }, renderChip(g.label), g.title ? el('span', { class: 'cost-obj-title muted' }, g.title) : null)),
-      cell(L.items, String(g.rows.length), true), cell(L.total, costCell(total), true), cell(L.meta, costCell(meta), true),
+      cell(L.items, String(g.rows.length), true), cell(L.total, renderReading(total, fmtUSD), true), cell(L.meta, renderReading(meta, fmtUSD), true),
       cell(L.share, el('span', { class: 'row wrap', 'data-share': share != null ? share.toFixed(3) : null },
-        el('span', { class: 'share-bar' }, renderBar(share ?? 0)), share != null ? fmtPct(share) : dash), true));
+        el('span', { class: 'share-bar' }, renderBar(share ?? 0)), share != null ? renderReading({ value: share, basis: meta.basis === 'estimated' || totals.basis === 'estimated' ? 'estimated' : totals.basis }, fmtPct) : dash), true));
     return tr;
   });
 
@@ -712,7 +689,7 @@ function costsSection(rows, objectives, handles, days, totals) {
   });
 
   const all = rows.map((r) => ({ handle: handles.get(r.dossier_id)?.handle || r.dossier_id, ...r }));
-  const csv = ['handle,state,cost_usd,meta_usd,runs', ...all.map((r) => [r.handle, r.state, readingValue(r.cost_usd) ?? '', readingValue(r.meta_usd) ?? '', r.run_count ?? 0].join(','))].join('\n');
+  const csv = ['handle,state,cost_usd,meta_usd,runs,cost_basis,meta_basis', ...all.map((r) => [r.handle, r.state, readingValue(r.cost_usd) ?? '', readingValue(r.meta_usd) ?? '', r.run_count ?? 0, r.cost_usd?.basis ?? '', r.meta_usd?.basis ?? ''].join(','))].join('\n');
   const download = (name, type, body, label) => el('a', { class: 'evidence-link', download: name, href: `data:${type};charset=utf-8,${encodeURIComponent(body)}` }, label);
   const n = rows.length;
   return section('dossier-costs', t('efficiency.cost.title'), sub,
@@ -722,7 +699,6 @@ function costsSection(rows, objectives, handles, days, totals) {
     // counts), and Meta here excludes shadow-proposal run cost, which the verdict's Meta-overhead
     // share above does include (SPEC §6.4–§6.5, §13.3) — the two numbers answer different questions.
     el('p', { class: 'muted small cost-scope-note' }, t('efficiency.cost.scopeNote')),
-    anyPartial ? el('p', { class: 'muted small cost-partial-note' }, t('efficiency.cost.partialNote')) : null,
     el('h3', { class: 'section-subtitle' }, t('efficiency.cost.top', { n: Math.min(TOP_ITEMS, n) })),
     table('top-items', [{ label: L.item }, { label: L.title }, { label: L.state }, { label: L.total, num: true }, { label: L.meta, num: true }, { label: L.runs, num: true }], top),
     el('p', { class: 'row wrap small', 'data-key': 'all-items' }, t('efficiency.cost.all', { n }), ' ',

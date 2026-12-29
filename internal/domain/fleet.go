@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,6 +79,30 @@ type ModelCapability struct {
 	Efforts []EffortProfile `json:"efforts,omitempty"`
 	Tags    []string        `json:"tags,omitempty"`
 	Cost    *float64        `json:"cost,omitempty"`
+	Price   *ModelPrice     `json:"price,omitempty"`
+}
+
+// ModelPrice is the public list price in US dollars per million tokens.
+type ModelPrice struct {
+	Input     float64 `json:"input"`
+	CacheRead float64 `json:"cache_read"`
+	Output    float64 `json:"output"`
+}
+
+func (p *ModelPrice) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Input     *float64 `json:"input"`
+		CacheRead *float64 `json:"cache_read"`
+		Output    *float64 `json:"output"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.Input == nil || raw.CacheRead == nil || raw.Output == nil {
+		return fmt.Errorf("model price requires input, cache_read and output")
+	}
+	*p = ModelPrice{*raw.Input, *raw.CacheRead, *raw.Output}
+	return nil
 }
 
 // EffortTierCost resolves the effort tier and falls back to the model's cost.
@@ -111,18 +136,15 @@ func CloneModelCapabilities(caps []ModelCapability) []ModelCapability {
 				efforts[j] = EffortProfile{Name: e.Name, Tier: e.Tier, Cost: cost}
 			}
 		}
-		var cost *float64
+		c.Efforts = efforts
+		c.Tags = slices.Clone(c.Tags)
 		if c.Cost != nil {
-			v := *c.Cost
-			cost = &v
+			c.Cost = new(*c.Cost)
 		}
-		out[i] = ModelCapability{
-			Name:    c.Name,
-			Tier:    c.Tier,
-			Efforts: efforts,
-			Tags:    slices.Clone(c.Tags),
-			Cost:    cost,
+		if c.Price != nil {
+			c.Price = new(*c.Price)
 		}
+		out[i] = c
 	}
 	return out
 }
@@ -139,6 +161,13 @@ func NormalizeModelCapability(c ModelCapability) (ModelCapability, error) {
 	}
 	if c.Cost != nil && *c.Cost < 0 {
 		return ModelCapability{}, fmt.Errorf("model %q has negative cost %v", c.Name, *c.Cost)
+	}
+	if p := c.Price; p != nil {
+		for _, amount := range []float64{p.Input, p.CacheRead, p.Output} {
+			if !(amount >= 0) || math.IsInf(amount, 0) {
+				return ModelCapability{}, fmt.Errorf("model %q requires finite non-negative prices", c.Name)
+			}
+		}
 	}
 	if len(c.Efforts) > 0 {
 		seen := make(map[string]struct{}, len(c.Efforts))

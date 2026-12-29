@@ -760,6 +760,7 @@ type AuditHealthReading struct {
 type MetaOverheadTotals struct {
 	SettledUSD float64 `json:"settled_usd"`
 	MetaUSD    float64 `json:"meta_usd"`
+	Basis      *Basis  `json:"basis,omitempty"`
 }
 
 // DossierCostRow reports per-dossier attributable cost alongside fleet cost per confirmed dossier (SPEC §13.1).

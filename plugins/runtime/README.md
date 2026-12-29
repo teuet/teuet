@@ -243,6 +243,11 @@ A plugin writes exactly one handshake line on stdout when it starts:
   and `strong` (`{model, effort?, tier, cost?}`), used only when `node.json` omits
   `models`.
 
+In `node.json`, a model declaration can also carry `price` beside `cost` (SPEC §10).
+The node operator copies the public list rates in USD per million tokens for
+`input`, `cache_read`, and `output`. Teuet ships no price defaults and uses
+these rates only for reporting cost.
+
 The host validates the handshake as soon as the process starts, before
 qualification or routing. This checks the declared kind and version.
 A runtime that exits or sends non-JSON before the handshake is also

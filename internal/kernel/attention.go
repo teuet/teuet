@@ -13,6 +13,7 @@ import (
 	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -39,7 +40,7 @@ func (s *service) AttentionView(ctx context.Context, actor domain.Principal, own
 			return domain.AttentionView{}, err
 		}
 		view.Reminders = append(view.Reminders, stuck...)
-		if reminder := cheaperProfileReminder(w, profileDeclaredCosts(pools)); reminder != "" {
+		if reminder := cheaperProfileReminder(w, metrics.ModelPrices(pools)); reminder != "" {
 			view.Reminders = append(view.Reminders, reminder)
 		}
 		return view, nil
@@ -258,27 +259,29 @@ func routedBySupervisor(ctx context.Context, r store.Reader, rows []domain.Audit
 
 // itemCost is what the worker and reviewer runs of one item cost under one policy version.
 type itemCost struct {
-	policy   string
-	millions float64 // tokens in millions times the declared cost of each run's profile
-	unusable bool    // a run without tokens or declared cost, or under another policy version
+	policy    string
+	usd       float64
+	estimated bool
+	unusable  bool
 }
 
-func itemCosts(runs []domain.Run, declared map[ScorecardKey]*float64) map[domain.ID]itemCost {
+func itemCosts(runs []domain.Run, prices metrics.Prices) map[domain.ID]itemCost {
 	costs := make(map[domain.ID]itemCost)
 	for _, run := range runs {
 		if run.Kind != domain.KindItem || run.Role != domain.RunWorker && run.Role != domain.RunReviewer ||
-			run.LeasedAt == nil && run.Tokens == nil { // never started
+			run.LeasedAt == nil && run.Tokens == nil && run.TokenParts == (domain.TokenParts{}) && run.Cost == nil { // never started
 			continue
 		}
 		c, seen := costs[*run.DossierID]
 		if !seen {
 			c.policy = run.PolicyPackVer
 		}
-		price := declared[profileKey(run)]
-		if price == nil || run.Tokens == nil || *run.Tokens < 0 || run.PolicyPackVer != c.policy {
+		amount := prices.RunAmount(run)
+		if amount.Value == nil || run.PolicyPackVer != c.policy {
 			c.unusable = true
 		} else {
-			c.millions += float64(*run.Tokens) / 1e6 * *price
+			c.usd += *amount.Value
+			c.estimated = c.estimated || *amount.Basis == domain.BasisEstimated
 		}
 		costs[*run.DossierID] = c
 	}
@@ -287,7 +290,7 @@ func itemCosts(runs []domain.Run, declared map[ScorecardKey]*float64) map[domain
 
 // cheaperProfileReminder names the pair of worker profiles with the largest difference between their
 // median costs of a confirmed item (SPEC §4.3).
-func cheaperProfileReminder(w workFacts, declared map[ScorecardKey]*float64) string {
+func cheaperProfileReminder(w workFacts, prices metrics.Prices) string {
 	const minItems = 20
 	type profile struct {
 		key  ScorecardKey
@@ -299,9 +302,13 @@ func cheaperProfileReminder(w workFacts, declared map[ScorecardKey]*float64) str
 			workers[run.ID] = run
 		}
 	}
-	costs := itemCosts(w.runs, declared)
-	samples := make(map[profile]map[string][]float64) // by policy version
-	newest := make(map[string]time.Time)              // an item pins the version in force when it is created
+	costs := itemCosts(w.runs, prices)
+	type sample struct {
+		amounts   []float64
+		estimated bool
+	}
+	samples := make(map[profile]map[string]sample) // by policy version
+	newest := make(map[string]time.Time)           // an item pins the version in force when it is created
 	counted := make(map[domain.ID]bool)
 	for _, row := range w.rows {
 		if row.Detail.ReasonCode != "run_receipt" || len(row.Detail.RelatedIDs) == 0 {
@@ -312,15 +319,19 @@ func cheaperProfileReminder(w workFacts, declared map[ScorecardKey]*float64) str
 			continue
 		}
 		counted[*run.DossierID] = true
-		d, cost := w.byID[*run.DossierID], costs[*run.DossierID]
-		if d.State != domain.DossierConfirmed || d.ComplexityTier == nil || cost.unusable {
+		d := w.byID[*run.DossierID]
+		cost, ok := costs[*run.DossierID]
+		if d.State != domain.DossierConfirmed || d.ComplexityTier == nil || !ok || cost.unusable {
 			continue
 		}
 		p := profile{profileKey(run), *d.ComplexityTier}
 		if samples[p] == nil {
-			samples[p] = make(map[string][]float64)
+			samples[p] = make(map[string]sample)
 		}
-		samples[p][cost.policy] = append(samples[p][cost.policy], cost.millions)
+		s := samples[p][cost.policy]
+		s.amounts = append(s.amounts, cost.usd)
+		s.estimated = s.estimated || cost.estimated
+		samples[p][cost.policy] = s
 		if at, ok := newest[cost.policy]; !ok || d.CreatedAt.After(at) {
 			newest[cost.policy] = d.CreatedAt
 		}
@@ -344,16 +355,20 @@ func cheaperProfileReminder(w workFacts, declared map[ScorecardKey]*float64) str
 				continue
 			}
 			i := slices.IndexFunc(versions, func(v string) bool {
-				return len(samples[cheap][v]) >= minItems && len(samples[dear][v]) >= minItems
+				return len(samples[cheap][v].amounts) >= minItems && len(samples[dear][v].amounts) >= minItems
 			})
 			if i < 0 {
 				continue
 			}
 			a, b := samples[cheap][versions[i]], samples[dear][versions[i]]
-			if low, high := median(a), median(b); high-low > saving {
+			if low, high := median(a.amounts), median(b.amounts); high-low > saving {
 				saving = high - low
-				reminder = fmt.Sprintf("Consider %s for complexity %s (median cost %.4g, %d items) over %s (median cost %.4g, %d items); cost is million tokens times declared cost, rework and review included, under %s",
-					name(cheap.key), cheap.size, low, len(a), name(dear.key), high, len(b), versions[i])
+				basis := "measured"
+				if a.estimated || b.estimated {
+					basis = "estimated"
+				}
+				reminder = fmt.Sprintf("Consider %s for complexity %s (median cost $%.4g, %d items) over %s (median cost $%.4g, %d items). Costs are %s and include rework and review under %s.",
+					name(cheap.key), cheap.size, low, len(a.amounts), name(dear.key), high, len(b.amounts), basis, versions[i])
 			}
 		}
 	}

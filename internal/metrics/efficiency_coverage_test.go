@@ -36,14 +36,14 @@ func TestCoveragePartialCostSumsKnownRuns(t *testing.T) {
 	two, three := 2.0, 3.0
 	runs := []domain.Run{covRun("a", nil, &two), covRun("b", nil, &three), covRun("c", nil, nil)}
 	confirmed := cohort{count: 1}
-	cost, _, _ := costMetrics(runs, confirmed, evidenceIndex{}, costWindow(), time.Now())
+	cost, _, _ := costMetrics(runs, nil, confirmed, evidenceIndex{}, costWindow(), time.Now())
 	if cost.Reading.Value == nil || *cost.Reading.Value != 5 {
 		t.Fatalf("cost = %+v, want 5", cost.Reading)
 	}
 	if cost.Ratio == nil || cost.Ratio.Numerator != 2 || cost.Ratio.Denominator != 3 {
 		t.Fatalf("coverage = %+v, want 2/3", cost.Ratio)
 	}
-	rows := dossierCosts([]domain.Dossier{}, withDossier(runs), costWindow(), time.Now())
+	rows := dossierCosts([]domain.Dossier{}, withDossier(runs), nil, costWindow(), time.Now())
 	if len(rows) != 1 || rows[0].CostUSD.Value == nil || *rows[0].CostUSD.Value != 5 {
 		t.Fatalf("dossier cost rows = %+v, want 5", rows)
 	}
@@ -51,7 +51,7 @@ func TestCoveragePartialCostSumsKnownRuns(t *testing.T) {
 
 func TestCoverageAllCostMissingIsUnavailable(t *testing.T) {
 	runs := []domain.Run{covRun("a", nil, nil), covRun("b", nil, nil)}
-	cost, share, _ := costMetrics(runs, cohort{count: 1}, evidenceIndex{}, costWindow(), time.Now())
+	cost, share, _ := costMetrics(runs, nil, cohort{count: 1}, evidenceIndex{}, costWindow(), time.Now())
 	for _, m := range []Measurement{cost, share} {
 		if m.Reading.Value != nil || m.Reading.Unavailable == "" {
 			t.Fatalf("%s = %+v, want unavailable with a reason", m.Name, m.Reading)
