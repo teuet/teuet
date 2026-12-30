@@ -160,6 +160,8 @@ type NodeStatus struct {
 	// node too old to report them.
 	Version       string `json:"version,omitempty"`
 	UpgradePolicy string `json:"upgrade_policy,omitempty"`
+	// UpgradeCommand is the manual command for a known release mismatch, independent of policy.
+	UpgradeCommand string `json:"upgrade_command,omitempty"`
 	// RunLimit states in one line what limits new runs on this node now (pool, memory,
 	// given limit, or nothing), using "runs at once" (SPEC §9.3).
 	RunLimit string `json:"run_limit,omitempty"`

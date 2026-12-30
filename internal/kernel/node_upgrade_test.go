@@ -25,9 +25,7 @@ func TestL0AdvertisesTargetVersion(t *testing.T) {
 	equal(t, "an operator TargetVersion override wins over BuildVersion", res.TargetVersion, "v0.1.5")
 }
 
-// TestFleetShowsNodeVersionAndTarget covers requirement 3: the Now view (Fleet's data source)
-// carries each node's self-reported running version and policy alongside the fleet-wide target
-// version, so Fleet can show "pinned"/"update available" without a second request.
+// Fleet and Team read the same running version and manual command, even for a pinned node.
 func TestFleetShowsNodeVersionAndTarget(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
@@ -50,6 +48,38 @@ func TestFleetShowsNodeVersionAndTarget(t *testing.T) {
 	}
 	equal(t, "node's own running version", nodes[0].Version, "v0.1.0")
 	equal(t, "node's self-upgrade policy", nodes[0].UpgradePolicy, "pinned v0.1.0")
+	team := unwrap(ff.svc.TeamView(ctx, TeamFilter{}))(t)
+	equal(t, "team version", team.Nodes[0].Version, nodes[0].Version)
+	equal(t, "fleet command", nodes[0].UpgradeCommand, "teuet node upgrade --to v0.2.0")
+	equal(t, "team command", team.Nodes[0].UpgradeCommand, nodes[0].UpgradeCommand)
+	equal(t, "no new notice", len(openNotices(t, ff.fixture, noticeUpgrade)), 0)
+}
+
+func TestNodeUpgradeHintFollowsHeartbeat(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	svc := ff.svc.(*service)
+	svc.cfg.BuildVersion = "v0.2.0"
+	report := func(version, available string) domain.NodeStatus {
+		unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{
+			NodeID: ff.node.ID, Build: "abc123",
+			Upgrade: &domain.NodeUpgradeReport{Version: version, Policy: "notify", Available: available},
+		}))(t)
+		return unwrap(ff.svc.TeamView(ctx, TeamFilter{}))(t).Nodes[0]
+	}
+	node := report("v0.1.0", "")
+	equal(t, "hint before notify check", node.UpgradeCommand, "teuet node upgrade --to v0.2.0")
+	equal(t, "no notice yet", len(openNotices(t, ff.fixture, noticeUpgrade)), 0)
+	report("v0.1.0", "v0.2.0")
+	notice := openNotices(t, ff.fixture, noticeUpgrade)[0]
+	equal(t, "same command in notice", strings.Contains(notice.Message, node.UpgradeCommand), true)
+	equal(t, "after restart", report("v0.2.0", "").UpgradeCommand, "")
+	equal(t, "unversioned node", report("", "").UpgradeCommand, "")
+	equal(t, "unstamped node", report("dev", "").Version, "")
+	svc.cfg.BuildVersion = ""
+	equal(t, "unversioned server", report("v0.1.0", "").UpgradeCommand, "")
+	svc.cfg.TargetVersion = "v0.3.0"
+	equal(t, "advertised release", report("v0.1.0", "").UpgradeCommand, "teuet node upgrade --to v0.3.0")
 }
 
 func TestNowProjectsConfiguredRuntimeRoles(t *testing.T) {
@@ -124,6 +154,7 @@ func TestNodeNoticesFollowTheReports(t *testing.T) {
 
 func TestHostedUpgradeNoticeNamesWorkingSteps(t *testing.T) {
 	ff := newFleetFixture(t)
+	ff.svc.(*service).cfg.BuildVersion = "v0.2.0"
 	report := HeartbeatRequest{
 		NodeID: ff.node.ID, Instance: "host", Hosting: true,
 		Upgrade: &domain.NodeUpgradeReport{Version: "v0.1.0", Policy: "notify", Available: "v0.2.0"},
@@ -142,16 +173,17 @@ func TestHostedUpgradeNoticeNamesWorkingSteps(t *testing.T) {
 
 func TestHostedUpgradeNoticeBesideWorker(t *testing.T) {
 	ff := newFleetFixture(t)
+	ff.svc.(*service).cfg.BuildVersion = "v0.2.0"
 	report := func(req HeartbeatRequest) {
 		req.NodeID = ff.node.ID
 		unwrap(ff.svc.Heartbeat(t.Context(), ff.nodeAct, req))(t)
 	}
-	report(HeartbeatRequest{Instance: "worker", Upgrade: &domain.NodeUpgradeReport{Policy: "notify", Available: "v0.2.0"}})
+	report(HeartbeatRequest{Instance: "worker", Upgrade: &domain.NodeUpgradeReport{Version: "v0.1.0", Policy: "notify", Available: "v0.2.0"}})
 	rt := "codex"
 	hb := HeartbeatRequest{Instance: "host", Hosting: true, HostRuntime: &rt}
 	report(hb)
 	hb.Hosting = false
-	hb.Upgrade = &domain.NodeUpgradeReport{Policy: "auto", Available: "v0.2.0", HostWithoutTmux: true}
+	hb.Upgrade = &domain.NodeUpgradeReport{Version: "v0.1.0", Policy: "auto", Available: "v0.2.0", HostWithoutTmux: true}
 	report(hb)
 	hostNotices := openNotices(t, ff.fixture, noticeHostUpgrade)
 	if len(hostNotices) != 1 || !strings.Contains(hostNotices[0].Message, "require a tmux session") {

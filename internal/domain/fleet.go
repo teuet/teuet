@@ -326,6 +326,15 @@ type NodeHeartbeat struct {
 	UpgradePolicy string `json:"upgrade_policy,omitempty"`
 }
 
+// NodeUpgradeTarget returns the advertised release when both builds have known,
+// different versions. The node's policy governs automatic action separately.
+func NodeUpgradeTarget(running, target string) string {
+	if running == "" || running == "dev" || target == "dev" || running == target {
+		return ""
+	}
+	return target
+}
+
 // NodeUpgradeReport carries one heartbeat's self-upgrade facts for a node (SPEC requirement
 // 1-4): its own running version and policy, and, at most once per event, that an upgrade is
 // available under a notify policy or that an attempted auto-upgrade failed.

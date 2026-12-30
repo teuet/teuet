@@ -816,7 +816,7 @@ func (s *service) loadCapacity(ctx context.Context, r store.Reader, view *domain
 	if err != nil {
 		return err
 	}
-	nodeStatuses, nodeHealth, err := readNodeHealth(ctx, r, asOf, retired, all)
+	nodeStatuses, nodeHealth, err := s.readNodeHealth(ctx, r, asOf, retired, all)
 	if err != nil {
 		return err
 	}
@@ -873,7 +873,7 @@ func completePoolReading[T any](reading *domain.Reading[T], asOf time.Time, reas
 	}
 }
 
-func buildNodeHealth(nodes []domain.Node, hbs []domain.NodeHeartbeat, asOf time.Time, retired map[domain.ID]*time.Time, all bool) ([]domain.NodeStatus, domain.Reading[int]) {
+func buildNodeHealth(nodes []domain.Node, hbs []domain.NodeHeartbeat, asOf time.Time, retired map[domain.ID]*time.Time, all bool, target string) ([]domain.NodeStatus, domain.Reading[int]) {
 	hbByNode := make(map[domain.ID]domain.NodeHeartbeat, len(hbs))
 	for _, hb := range hbs {
 		hbByNode[hb.NodeID] = hb
@@ -887,6 +887,9 @@ func buildNodeHealth(nodes []domain.Node, hbs []domain.NodeHeartbeat, asOf time.
 			continue
 		}
 		hb, hasHB := hbByNode[n.ID]
+		if hb.Version == "dev" {
+			hb.Version = ""
+		}
 		lastHB := domain.Unavailable[time.Time]("no_heartbeat_recorded", asOf)
 		healthy := false
 		if hasHB {
@@ -932,6 +935,7 @@ func buildNodeHealth(nodes []domain.Node, hbs []domain.NodeHeartbeat, asOf time.
 			Build:          hb.Build,
 			Version:        hb.Version,
 			UpgradePolicy:  hb.UpgradePolicy,
+			UpgradeCommand: nodeUpgradeCommand(hb.Version, target),
 		})
 	}
 	if !anyHeartbeat {

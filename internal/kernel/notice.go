@@ -209,6 +209,14 @@ func mergeRetryNotice(d domain.Dossier) string {
 	return fmt.Sprintf("%s:%s:%d", noticeMergeDelayed, d.ID, d.Intent.Rev)
 }
 
+func nodeUpgradeCommand(running, target string) string {
+	target = domain.NodeUpgradeTarget(running, target)
+	if target == "" {
+		return ""
+	}
+	return "teuet node upgrade --to " + target
+}
+
 // nodeNotices returns what a heartbeat changes in the notices about its node, by root cause key:
 // the new message, or none when the cause is over. Another service on the machine reports no
 // configuration. A stored notice that says something else keeps its key among the changes.
@@ -232,16 +240,20 @@ func nodeNotices(req HeartbeatRequest, observer, sharesWorker bool, target strin
 			}
 		}
 		message := ""
-		if observer && up.Available != "" {
-			message = fmt.Sprintf("%s has upgrade %s available. Run `teuet node upgrade --to %s` on that node and restart the hosted supervisor.",
-				service, up.Available, up.Available)
+		cmd := nodeUpgradeCommand(up.Version, target)
+		if up.Available != target {
+			cmd = ""
+		}
+		if observer && cmd != "" {
+			message = fmt.Sprintf("%s has upgrade %s available. Run `%s` on that node and restart the hosted supervisor.",
+				service, target, cmd)
 			if up.HostWithoutTmux {
 				message += " Automatic upgrades require a tmux session."
 			}
-		} else if up.Available != "" {
+		} else if cmd != "" {
 			message = fmt.Sprintf("Node %s has upgrade %s available but its policy is set to notify, not auto-upgrade. "+
-				"Run `teuet node upgrade --to %s` on that node, or set upgrade_policy to auto in its node.json.",
-				req.NodeID, up.Available, up.Available)
+				"Run `%s` on that node, or set upgrade_policy to auto in its node.json.",
+				req.NodeID, target, cmd)
 		}
 		set(available, message)
 		// A node reports a failed upgrade once.

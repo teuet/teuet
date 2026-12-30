@@ -281,16 +281,10 @@ function nodeBand() {
     el("span", { class: "fleet-band-parts muted" }));
 }
 
-// nodeVersionText shows this node's own self-reported running version against the fleet-wide
-// target L0 advertises (SPEC requirement 1, 3): "pinned" for a pinned policy (never behind,
-// whatever the target), "update available" for any other policy once version and target
-// disagree, or just the version when it already matches. Empty on a node that never reported
-// one (an unstamped build, SPEC requirement 1), the same as its own heartbeat.
-function nodeVersionText(node, targetVersion) {
+function nodeVersionText(node) {
   if (!node.version) return "";
-  if ((node.upgrade_policy || "").startsWith("pinned")) return t("fleet.node.versionPinned", { ver: node.version });
-  if (targetVersion && node.version !== targetVersion) return t("fleet.node.versionUpdateAvailable", { ver: node.version, target: targetVersion });
-  return t("fleet.node.version", { ver: node.version });
+  const label = (node.upgrade_policy || "").startsWith("pinned") ? t("fleet.node.versionPinned", { ver: node.version }) : node.version;
+  return node.upgrade_command ? label + " · " + node.upgrade_command : label;
 }
 
 // nodeInstanceText shows this node's self-reported build, so build skew across the fleet is
@@ -327,7 +321,7 @@ function nodeOwnerText(label, owner) {
   return owner && !label.includes(owner) ? owner : "";
 }
 
-function nodeBandUpdate(band, node, pools, supervisors, targetVersion) {
+function nodeBandUpdate(band, node, pools, supervisors) {
   const [name, owner, limit, quota, version, instance, beat, parts] = band.children;
   const label = nodeLabel(node);
   setText(name, label);
@@ -337,7 +331,7 @@ function nodeBandUpdate(band, node, pools, supervisors, targetVersion) {
   setText(limit, node.run_limit || "");
   // Said once here instead of on every pool row below when they all share it.
   setText(quota, nodeQuotaStale(pools) ? humanToken("reason", PROBE_STALE) : "");
-  setText(version, nodeVersionText(node, targetVersion));
+  setText(version, nodeVersionText(node));
   setText(instance, nodeInstanceText(node));
   // The visible text is a labelled, shortened form ("instance {id}"); the full instance id -- the one
   // thing a human ever needs to paste into a search or a bug report -- stays reachable as a copyable
@@ -353,12 +347,12 @@ function nodeBlock() {
   return blk;
 }
 
-function nodeUpdate(blk, { node, online, runs, pools, supervisors = [], targetVersion }) {
+function nodeUpdate(blk, { node, online, runs, pools, supervisors = [] }) {
   const changedState = blk.dataset.rail !== "none" && blk.dataset.rail !== (online ? "ok" : "idle");
   blk.classList.toggle("is-offline", !online);
   blk.dataset.rail = online ? "ok" : "idle";
   if (changedState) pulse(blk);
-  nodeBandUpdate(blk.querySelector(".fleet-band"), node, pools, supervisors, targetVersion);
+  nodeBandUpdate(blk.querySelector(".fleet-band"), node, pools, supervisors);
   const workers = blk.querySelector(".fleet-workers");
   if (node.supervisor_only || runs.length === 0) {
     const mode = node.supervisor_only ? "supervisorOnly" : "idle";
@@ -435,14 +429,10 @@ function patchFleetArea(area, view, members, retry, now) {
   const supervisorsByNode = groupByNode(members.filter((m) => m.member?.id && m.hosted_l3?.runtime), (m) => m.hosted_l3.node_id);
   const online = nodes.filter((n) => n.healthy || n.supervisor_only);
   const offline = nodes.filter((n) => !n.healthy && !n.supervisor_only);
-  // target_version is a plain string field (SPEC requirement 1, 3), not a Reading: L0 either
-  // advertises one or leaves it empty, there is no separate staleness to report.
-  const targetVersion = view.target_version || "";
-
   patchRows(area.querySelector(".fleet-online"), online, {
     key: (n) => n.id,
     create: nodeBlock,
-    update: (blk, n) => nodeUpdate(blk, { node: n, online: true, runs: runsByNode.get(n.id) || [], pools: poolsByNode.get(n.id) || [], supervisors: supervisorsByNode.get(n.id), targetVersion }),
+    update: (blk, n) => nodeUpdate(blk, { node: n, online: true, runs: runsByNode.get(n.id) || [], pools: poolsByNode.get(n.id) || [], supervisors: supervisorsByNode.get(n.id) }),
   });
 
   const details = area.querySelector(".fleet-offline");
@@ -454,7 +444,7 @@ function patchFleetArea(area, view, members, retry, now) {
     patchRows(details.querySelector(".fleet-offline-body"), offline, {
       key: (n) => n.id,
       create: nodeBlock,
-      update: (blk, n) => nodeUpdate(blk, { node: n, online: false, runs: runsByNode.get(n.id) || [], pools: poolsByNode.get(n.id) || [], targetVersion }),
+      update: (blk, n) => nodeUpdate(blk, { node: n, online: false, runs: runsByNode.get(n.id) || [], pools: poolsByNode.get(n.id) || [] }),
     });
   }
 }
