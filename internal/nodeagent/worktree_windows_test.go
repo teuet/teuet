@@ -85,8 +85,11 @@ func TestWindowsWorktreeRootNeedsWriteAccess(t *testing.T) {
 	}
 	icacls("/inheritance:r", "/grant:r", "*"+user.User.Sid.String()+":(OI)(CI)RX")
 	defer icacls("/reset")
-	if _, err := os.ReadDir(dir); err != nil {
-		t.Fatalf("the directory must stay readable: %v", err)
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("the directory must stay readable and empty: %v, %v", entries, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o600); err == nil {
+		t.Fatal("the access list does not keep this account from writing")
 	}
 	if _, err := WorktreeRoot(dir); err == nil {
 		t.Fatal("a directory without write access was accepted")
