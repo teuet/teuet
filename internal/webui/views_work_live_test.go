@@ -396,10 +396,17 @@ func TestWorkHoverPreviewAndKeys(t *testing.T) {
 
 	// Selection keeps the row flat: a bar inside its left edge, no drop shadow.
 	browser.Eval(t, `document.querySelector('.w-row[data-needs="true"]').click()`)
-	if got := js(`const on = getComputedStyle(document.querySelector('.w-row[aria-current="true"]')).boxShadow;
-		const off = getComputedStyle(document.querySelector('.w-row:not([aria-current])')).boxShadow;
-		return [on.endsWith(" 3px 0px 0px 0px inset"), off].join()`); got != "true,none" {
-		t.Errorf("selected has only the inset bar / unselected shadow = %s, want true,none", got)
+	if got := js(`const on = document.querySelector('.w-row[aria-current="true"]');
+		const off = document.querySelector('.w-row:not([aria-current])');
+		const bar = getComputedStyle(on, "::after");
+		const probe = document.createElement("span");
+		probe.style.color = "var(--accent)";
+		on.append(probe);
+		const accent = getComputedStyle(probe).color;
+		probe.remove();
+		return [bar.width, bar.backgroundColor === accent, getComputedStyle(off, "::after").content,
+			getComputedStyle(on).boxShadow, getComputedStyle(off).boxShadow].join()`); got != "3px,true,none,none,none" {
+		t.Errorf("selection bar and row shadows = %s, want 3px accent bar only on the selected row and no shadows", got)
 	}
 
 	// Keys: a approves the delivered item through act() with no modal; r opens the reason field; neither fires while typing.
@@ -543,16 +550,20 @@ func TestWorkMotionRules(t *testing.T) {
 		const orig = Element.prototype.animate;
 		Element.prototype.animate = function(frames, opts) {
 			const dur = typeof opts === "number" ? opts : opts?.duration;
-			window.__m.anims.push({ cls: this.className, key: this.dataset?.key || this.closest?.("[data-key]")?.dataset?.key || "", dur });
+			window.__m.anims.push({ cls: this.className, key: this.dataset?.key || this.closest?.("[data-key]")?.dataset?.key || "", dur, frames, pseudo: opts?.pseudoElement });
 			window.__m.nodes.add(this);
 			return orig.apply(this, arguments);
 		};
 	})()`)
 
-	// 2. Selection animates in 120ms.
+	// 2. Selection animates the bar in 120ms without moving the row.
 	browser.Eval(t, `document.querySelector('[data-key="w:d-O1.KR1.W1"]').click()`)
-	if got := js(`return JSON.stringify(window.__m.anims.filter((a) => a.key === "w:d-O1.KR1.W1").map((a) => a.dur))`); !strings.Contains(got, "120") {
-		t.Errorf("selection animations = %s, want 120ms", got)
+	if got := js(`
+		const selection = window.__m.anims.filter(a => a.key === "w:d-O1.KR1.W1");
+		if (selection.length !== 1 || selection[0].dur !== 120 || selection[0].pseudo !== "::after") return JSON.stringify(selection);
+		return getComputedStyle(document.querySelector('[data-key="w:d-O1.KR1.W1"]'), "::after").width;
+	`); got != "3px" {
+		t.Errorf("selection = %s, want only the 3px bar animated for 120ms", got)
 	}
 
 	// 3. Off-screen rows (O2 below the fold while scrolled to top) are NOT animated.

@@ -73,7 +73,7 @@ func TestWorkKeyboardSelectionDistinguishesFocus(t *testing.T) {
 		const title = row.querySelector(".w-title");
 		const selected = getComputedStyle(row);
 		const focused = getComputedStyle(title);
-		if (!row.matches('.row-selected[aria-current="true"]') || selected.boxShadow === "none") return "lost selection";
+		if (!row.matches('.row-selected[aria-current="true"]') || getComputedStyle(row, "::after").width !== "3px") return "lost selection";
 		if (document.activeElement !== title || focused.outlineStyle !== "solid") return "missing title focus";
 		return selected.outlineStyle;
 	})()`); got != "none" {
@@ -98,7 +98,8 @@ func TestWorkKeyboardSelectionStaysVisible(t *testing.T) {
 			const selected = document.querySelector(".work .row-selected");
 			if (!selected?.matches(`+"`"+selector+"`"+`)) return "selected " + selected?.className;
 			const cs = getComputedStyle(selected.querySelector(":scope > .blk-band") || selected);
-			return cs.outlineStyle + " " + (cs.boxShadow.includes("inset") ? "marked" : "unmarked");
+			const marked = selected.matches(".w-row") ? getComputedStyle(selected, "::after").width === "3px" : cs.boxShadow.includes("inset");
+			return cs.outlineStyle + " " + (marked ? "marked" : "unmarked");
 		})()`); got != "none marked" {
 			t.Errorf("%s = %q, want a flat mark without a ring", selector, got)
 		}

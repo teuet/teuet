@@ -218,7 +218,8 @@
 .work .row-selected:not(:focus-visible) { outline: none; }
 /* The mark hangs on the class, not aria-current, which a live update clears. An objective's header and a block's band
    cover their box, so they carry it; the band's bar starts past the rail that covers its edge. */
-.work .row-selected, .work .row-selected > .o-head { background-color: var(--panel-2); box-shadow: inset 3px 0 0 var(--accent); }
+.work .row-selected, .work .row-selected > .o-head { background-color: var(--panel-2); }
+.work .row-selected:not(.w-row), .work .row-selected > .o-head { box-shadow: inset 3px 0 0 var(--accent); }
 .work .row-selected > .blk-band { background: var(--panel-2); box-shadow: inset calc(var(--rail) + 3px) 0 0 var(--accent); }
 .work .row-selected > .blk-band > .kr-band { background: none; }
 

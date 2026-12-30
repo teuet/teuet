@@ -142,7 +142,10 @@ export function meter(node, from, to, fx = null) {
 }
 
 export function select(node, fx = null) {
-  return emphasize(node, DUR.select, fx);
+  if (!node || reduced()) return Promise.resolve();
+  return run(node, [{ transform: "scaleY(0)" }, { transform: "none" }], {
+    pseudoElement: "::after", duration: DUR.select, easing: cssVar("--ease-out", "ease-out"),
+  }, fx);
 }
 
 export function resize(node, from, to, fx = null) {
