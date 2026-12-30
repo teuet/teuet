@@ -706,9 +706,18 @@ func (f *fakeTx) RecallContext(ctx context.Context, terms []string, cap int) (in
 	return total, reference.RecallFrequencies(rows, terms, cap), known.Content, err
 }
 
-func (f *fakeTx) RecallDossiers(ctx context.Context, terms []string, limit int) ([]domain.Dossier, error) {
+func (f *fakeTx) RecallSources(ctx context.Context, terms []string) ([]store.RecallSource, error) {
 	rows, err := f.Dossiers(ctx)
-	return reference.RecallDossiers(rows, terms, limit), err
+	return reference.RecallSources(rows, terms), err
+}
+
+func (f *fakeTx) RecallHistory(ctx context.Context, ids []domain.ID) ([]domain.AuditRow, error) {
+	return f.Audit(ctx, store.RecallHistoryFilter(ids))
+}
+
+func (f *fakeTx) RecallLabel(ctx context.Context, id domain.ID) (domain.DossierState, string, error) {
+	d, err := f.Dossier(ctx, id)
+	return d.State, d.Intent.Title, err
 }
 
 func (f *fakeTx) RecallChanges(ctx context.Context, after time.Time, except domain.ID, files []string, limit int) ([]domain.AuditRow, error) {

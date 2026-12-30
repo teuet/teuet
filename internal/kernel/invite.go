@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,14 +75,12 @@ func (c command) invite(req IssueTokenRequest) (domain.PrincipalToken, error) {
 	if c.bySupervisor() {
 		return domain.PrincipalToken{}, forbidden("a supervisor invites with `teuet invite`, its own credential and the words of its person; the person can run the same command")
 	}
-	if req.Owner != c.actor.ID {
-		taken, err := knownPerson(c.ctx, c.tx, req.Owner)
-		if err != nil {
-			return domain.PrincipalToken{}, err
-		}
-		if taken {
-			return domain.PrincipalToken{}, fmt.Errorf("%w: %s is already a member; only %s or their supervisor can invite them to add a machine", store.ErrConflict, req.Owner, req.Owner)
-		}
+	taken, err := takenName(c.ctx, c.tx, req.Owner, c.actor.ID)
+	if err != nil {
+		return domain.PrincipalToken{}, err
+	}
+	if taken {
+		return domain.PrincipalToken{}, fmt.Errorf("%w: %s is already a member; only %s or their supervisor can invite them to add a machine", store.ErrConflict, req.Owner, req.Owner)
 	}
 	limit := c.at.Add(inviteLifetime)
 	if req.ExpiresAt == nil {
@@ -90,6 +89,37 @@ func (c command) invite(req IssueTokenRequest) (domain.PrincipalToken, error) {
 		return domain.PrincipalToken{}, invalid("an invitation is valid for at most 24 hours")
 	}
 	return c.issueToken(req)
+}
+
+// takenName reports whether name is known and not actor, so that actor cannot invite it. This also holds
+// for a name without a person: whoever made its credentials would keep them after somebody joined.
+func takenName(ctx context.Context, r store.Reader, name, actor domain.ID) (bool, error) {
+	if name == actor {
+		return false, nil
+	}
+	return knownPerson(ctx, r, name)
+}
+
+// requireOwnName lets only the person called name act for it. A name without a person, new or of an
+// extension, is open to every person (SPEC §9.2).
+func (c command) requireOwnName(name domain.ID, action string) error {
+	if name == c.actor.ID {
+		return nil
+	}
+	person, err := hasPerson(c.ctx, c.tx, name)
+	if err == nil && person {
+		err = forbidden(fmt.Sprintf("%s is already a member; only %s can %s %s", name, name, action, name))
+	}
+	return err
+}
+
+// hasPerson reports whether somebody acts as id: it has a human credential, also a revoked one, or
+// made credentials, as the owner of the ledger did.
+func hasPerson(ctx context.Context, r store.Reader, id domain.ID) (bool, error) {
+	tokens, err := r.Tokens(ctx, nil)
+	return slices.ContainsFunc(tokens, func(tok domain.PrincipalToken) bool {
+		return tok.CreatedBy.ID == id || tok.Owner == id && tok.Principal.Kind == domain.PrincipalHuman && !tok.Scope.InviteOnly
+	}), err
 }
 
 // knownPerson reports whether id already names somebody here. The owner of the ledger may have
@@ -109,7 +139,7 @@ func knownPerson(ctx context.Context, r store.Reader, id domain.ID) (bool, error
 
 // tokenActive also limits invitations of earlier versions, which carry no expiry.
 func tokenActive(tok domain.PrincipalToken, at time.Time) bool {
-	return credentialActive(tok.CreatedAt, tokenExpiry(tok), tok.RevokedAt, at)
+	return credentialActive(tokenExpiry(tok), tok.RevokedAt, at)
 }
 
 func tokenExpiry(tok domain.PrincipalToken) *time.Time {
@@ -120,7 +150,7 @@ func tokenExpiry(tok domain.PrincipalToken) *time.Time {
 	return tok.ExpiresAt
 }
 
-// Invites returns the invitations that actor or their supervisor made and that still work.
+// Invites returns the invitations that actor or their supervisor made and that would be accepted now.
 func (s *service) Invites(ctx context.Context, actor domain.Principal) ([]domain.PrincipalToken, error) {
 	if !authenticated(actor) || !canPlan(actor) {
 		return nil, ErrForbidden
@@ -132,14 +162,23 @@ func (s *service) Invites(ctx context.Context, actor domain.Principal) ([]domain
 
 func openInvites(ctx context.Context, r store.Reader, maker domain.ID, member *domain.ID, at time.Time) ([]domain.PrincipalToken, error) {
 	tokens, err := r.Tokens(ctx, member)
+	if err != nil {
+		return nil, err
+	}
 	open := []domain.PrincipalToken{}
 	for _, tok := range tokens {
-		if tok.Scope.InviteOnly && tok.CreatedBy.ID == maker && canPlan(tok.CreatedBy) && tokenActive(tok, at) {
-			tok.ExpiresAt = tokenExpiry(tok)
-			open = append(open, tok)
+		if !tok.Scope.InviteOnly || tok.CreatedBy.ID != maker || !canPlan(tok.CreatedBy) || !tokenActive(tok, at) {
+			continue
 		}
+		if taken, err := takenName(ctx, r, tok.Owner, maker); err != nil {
+			return nil, err
+		} else if taken {
+			continue
+		}
+		tok.ExpiresAt = tokenExpiry(tok)
+		open = append(open, tok)
 	}
-	return open, err
+	return open, nil
 }
 
 // RevokeInvites withdraws every unused invitation for one name that actor or their supervisor made.

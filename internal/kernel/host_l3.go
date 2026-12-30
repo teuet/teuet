@@ -113,9 +113,10 @@ func (s *service) L3Status(ctx context.Context, actor domain.Principal) (domain.
 	})
 }
 
-// hostedL3Problem is what the host reports as long as it holds the lease.
+// A refused registration can explain an unheld selection without a live session.
 func hostedL3Problem(lease domain.HostedL3Lease, hb domain.HostedL3Heartbeat, at time.Time) string {
-	if lease.Mode != domain.L3Hosted || lease.Epoch != hb.Epoch || !at.Before(lease.ExpiresAt) {
+	waiting := hb.StartedAt.IsZero() && at.Sub(hb.LastSeenAt) < endlessNoticeFor
+	if lease.Mode != domain.L3Hosted || lease.Epoch != hb.Epoch || !at.Before(lease.ExpiresAt) && !waiting {
 		return ""
 	}
 	return hb.Problem

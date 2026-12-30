@@ -114,8 +114,11 @@ type Reader interface {
 	DossierIDSuffix(context.Context, domain.ID) ([]domain.ID, error)
 	// RecallContext returns capped total and per-term item counts, plus the known page content.
 	RecallContext(context.Context, []string, int) (int, map[string]int, string, error)
-	// Positive limits bound the index postings examined per term and the total candidate dossiers.
-	RecallDossiers(context.Context, []string, int) ([]domain.Dossier, error)
+	// RecallSources projects just the inputs to ranking. RecallLabel reads the display
+	// fields of a selected item.
+	RecallSources(context.Context, []string) ([]RecallSource, error)
+	RecallHistory(context.Context, []domain.ID) ([]domain.AuditRow, error)
+	RecallLabel(context.Context, domain.ID) (domain.DossierState, string, error)
 	RecallChanges(context.Context, time.Time, domain.ID, []string, int) ([]domain.AuditRow, error)
 	ReferenceDecisions(context.Context, []domain.ID, []domain.ID, []domain.ID, int) ([]domain.Steer, error)
 	// ActiveDossiers returns only dossiers not yet in a terminal state (SPEC §4.3): the

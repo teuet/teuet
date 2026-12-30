@@ -196,7 +196,8 @@ func (c command) checkGrant(grant domain.AuthorizationGrant, supervisor domain.P
 	if byMember(domain.Principal{ID: grant.GranteeID, Kind: domain.PrincipalL3}) != byMember(supervisor) {
 		return errGrantNotHeld
 	}
-	if !credentialActive(grant.CreatedAt, grant.ExpiresAt, grant.RevokedAt, at) {
+	// at can be the time of an earlier verdict, which a later grant does not cover.
+	if at.Before(grant.CreatedAt) || !credentialActive(grant.ExpiresAt, grant.RevokedAt, at) {
 		return forbidden("the grant has ended; ask the owner of the item for a new one")
 	}
 	// The owner of an older item can be the supervisor under its earlier name.

@@ -139,7 +139,7 @@ func (a *agent) sendHeartbeatReport(ctx context.Context, h *hostL3Supervisor) er
 		}
 		hostRuntime = &h.spec.Runtime
 		// A refused pull asks for another registration, which reads the selection again.
-		register = h.instance == ""
+		register = h.instance == "" && h.leaseEpoch == 0
 		if !register {
 			restartAttempted, restartOK, rotated, err := h.tick(ctx)
 			h.logError(err)
@@ -255,6 +255,12 @@ func (a *agent) sendHeartbeatReport(ctx context.Context, h *hostL3Supervisor) er
 	}
 	if hostedL3 != nil {
 		h.finishedUsage = nil
+	}
+	// Finish reporting the retired grant before registering again.
+	if h != nil && h.instance == "" && h.stopErr != nil {
+		h.mu.Lock()
+		h.leaseEpoch, h.stopErr = 0, nil
+		h.mu.Unlock()
 	}
 	if register {
 		h.instance = a.instance

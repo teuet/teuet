@@ -56,6 +56,12 @@ func (s *service) RetireNode(ctx context.Context, actor domain.Principal, req Re
 		if err := c.tx.AppendEvent(ctx, ev); err != nil {
 			return err
 		}
+		if actor.ID != node.Owner {
+			if err := c.tell(noticeRevoked+":"+string(node.ID), node.Owner, fmt.Sprintf(
+				"%s retired your node %s; its credential is revoked once no run is left there.", actor, node.ID)); err != nil {
+				return err
+			}
+		}
 		open := domain.AlertOpen
 		alerts, err := c.tx.Alerts(ctx, &open)
 		if err != nil {

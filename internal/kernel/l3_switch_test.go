@@ -984,9 +984,12 @@ func TestWaitingHostTakesOverAfterManualSession(t *testing.T) {
 	}
 	notices(0, 2)
 
-	// Another selected runtime is named too, although such a host is not registered.
+	// A mismatched host can explain the block without taking the binding.
 	f.call("alice", "", "l3/switch", choice(44, "hosted", "beta", ""), "")
-	if _, err := try("fourth"); !errors.Is(err, kernel.ErrHostL3LeaseHeld) || !strings.Contains(err.Error(), "`teuet l3 switch --mode hosted --runtime 'alpha' --expected-epoch 45`") {
-		t.Fatalf("host of another runtime: %v", err)
-	}
+	blocked("fourth", "the selected runtime is beta and this host runs alpha", "teuet l3 switch --mode hosted --runtime 'alpha' --expected-epoch 45")
+	notices(1, 3)
+	notices(1, 3)
+	f.call("alice", "", "l3/switch", choice(45, "hosted", "alpha", ""), "")
+	require(try("fourth"))(t)
+	notices(0, 3)
 }

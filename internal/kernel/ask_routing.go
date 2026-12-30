@@ -75,7 +75,7 @@ func routeAskDelivery(ctx context.Context, r store.Reader, asks []domain.Ask, at
 		active[lease.MemberID] = lease.Mode == domain.L3Hosted
 	}
 	for _, tok := range tokens {
-		if tok.Principal.Kind == domain.PrincipalL3 && credentialActive(tok.CreatedAt, tok.ExpiresAt, tok.RevokedAt, at) {
+		if tok.Principal.Kind == domain.PrincipalL3 && credentialActive(tok.ExpiresAt, tok.RevokedAt, at) {
 			active[tok.Owner] = true
 		}
 	}

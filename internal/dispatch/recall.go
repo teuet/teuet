@@ -142,7 +142,8 @@ func relevance(tokens, words []string, weights map[string]float64) (score float6
 
 type recalled struct {
 	kind, text, doubt string
-	item              domain.Dossier // empty for an entry of the page of what holds now
+	key               string
+	item              domain.ID // empty for an entry of the page of what holds now
 	at                time.Time
 	score             float64
 }
@@ -211,7 +212,7 @@ func recall(ctx context.Context, r store.Reader, words []string, limit, candidat
 		}
 	}
 	slices.Sort(terms)
-	dossiers, err := r.RecallDossiers(ctx, slices.Compact(terms), candidates)
+	sources, err := r.RecallSources(ctx, slices.Compact(terms))
 	if err != nil {
 		return "", err
 	}
@@ -222,8 +223,9 @@ func recall(ctx context.Context, r store.Reader, words []string, limit, candidat
 		if e.score = relevance(tokens, words, weights); e.score == 0 || !domain.Said(e.text) {
 			return
 		}
+		e.key = strings.Join(tokens, " ")
 		if slices.Contains(skip, id) {
-			seen[strings.Join(tokens, " ")] = true
+			seen[e.key] = true
 			return
 		}
 		found = append(found, e)
@@ -238,31 +240,26 @@ func recall(ctx context.Context, r store.Reader, words []string, limit, candidat
 		add(domain.KnownMemberID, recalled{kind: "What holds now, " + e.ID, text: e.Text, at: at})
 	}
 
-	dossiers = slices.DeleteFunc(dossiers, func(d domain.Dossier) bool {
-		return !slices.ContainsFunc(d.Attempts, func(a domain.Attempt) bool {
-			return ownWords(a) && relevance(domain.RecallTokens(a.Approach), words, weights) > 0
-		})
-	})
-	if len(dossiers) > 0 {
-		ids := make([]domain.ID, 0, len(dossiers))
-		for _, d := range dossiers {
-			ids = append(ids, d.ID)
+	first, rest, weak := recallCandidates(sources, words, weights, skip)
+	// A skipped item can suppress a duplicate. A doubted match cannot rule
+	// out a weaker clean one. Resolve these cases before discarding any hits.
+	for _, batch := range [][]store.RecallSource{first, rest} {
+		if len(batch) == 0 {
+			continue
 		}
-		rows, err := r.Audit(ctx, store.AuditFilter{DossierIDs: ids, Kinds: append(slices.Clone(conclusionKinds),
-			domain.EventDossierReopened, domain.EventDossierStateChanged, domain.EventBlindSampleReviewed)})
+		history, err := recallHistory(ctx, r, batch)
 		if err != nil {
 			return "", err
 		}
-		byDossier := make(map[domain.ID][]domain.AuditRow, len(ids))
-		for _, row := range rows {
-			if row.DossierID != nil {
-				byDossier[*row.DossierID] = append(byDossier[*row.DossierID], row)
+		for _, source := range batch {
+			for _, e := range conclusionsOf(source, history[source.ID]) {
+				add(source.ID, e)
 			}
 		}
-		for _, d := range dossiers {
-			for _, e := range conclusionsOf(d, byDossier[d.ID]) {
-				add(d.ID, e)
-			}
+		if weak > 0 && slices.ContainsFunc(found, func(e recalled) bool {
+			return e.doubt == "" && e.score/2 > weak && !seen[e.key]
+		}) {
+			break
 		}
 	}
 
@@ -276,12 +273,12 @@ func recall(ctx context.Context, r store.Reader, words []string, limit, candidat
 			}
 			return -1
 		}
-		return b.at.Compare(a.at)
+		return cmp.Or(b.at.Compare(a.at), cmp.Compare(a.item, b.item))
 	})
 	found = slices.DeleteFunc(found, func(e recalled) bool {
-		key := strings.Join(domain.RecallTokens(e.text), " ")
-		defer func() { seen[key] = true }()
-		return seen[key]
+		duplicate := seen[e.key]
+		seen[e.key] = true
+		return duplicate
 	})
 	if len(found) > 0 {
 		minimum := found[0].score / 2
@@ -293,8 +290,21 @@ func recall(ctx context.Context, r store.Reader, words []string, limit, candidat
 	}
 	const more = "%d more; name more words or raise --limit\n"
 	var b strings.Builder
+	// Fetch each displayed label once. The brief limits distinct items,
+	// including all the lines of each selected item.
+	labels := map[domain.ID]string{}
 	for i, e := range found {
-		line, err := e.render(ctx, r, len(dossiers) > 0, candidates)
+		if _, ok := labels[e.item]; e.item != "" && !ok {
+			if candidates > 0 && len(labels) == candidates {
+				continue
+			}
+			state, title, err := r.RecallLabel(ctx, e.item)
+			if err != nil {
+				return "", err
+			}
+			labels[e.item] = fmt.Sprintf(", item %s (%s) %s", e.item, state, cut(quoted(title), 80, "..."))
+		}
+		line, err := e.render(ctx, r, labels[e.item], len(first) > 0, candidates)
 		if err != nil {
 			return "", err
 		}
@@ -311,15 +321,61 @@ func recall(ctx context.Context, r store.Reader, words []string, limit, candidat
 	return b.String(), nil
 }
 
+// A conclusion is a line of one round. The score of that whole round bounds
+// its score, even when the item keeps a line from an earlier round.
+func recallCandidates(sources []store.RecallSource, words []string, weights map[string]float64, skip []domain.ID) (first, rest []store.RecallSource, weak float64) {
+	scores := make(map[domain.ID]float64, len(sources))
+	var highest float64
+	for _, source := range sources {
+		for _, a := range source.Attempts {
+			if ownWords(a) {
+				scores[source.ID] = max(scores[source.ID], relevance(domain.RecallTokens(a.Approach), words, weights))
+			}
+		}
+		highest = max(highest, scores[source.ID])
+	}
+	for _, source := range sources {
+		score := scores[source.ID]
+		if score == 0 {
+			continue
+		}
+		if score >= highest/2 || slices.Contains(skip, source.ID) {
+			first = append(first, source)
+		} else {
+			rest = append(rest, source)
+			weak = max(weak, score)
+		}
+	}
+	return first, rest, weak
+}
+
+func recallHistory(ctx context.Context, r store.Reader, sources []store.RecallSource) (map[domain.ID][]domain.AuditRow, error) {
+	ids := make([]domain.ID, len(sources))
+	for i, source := range sources {
+		ids[i] = source.ID
+	}
+	rows, err := r.RecallHistory(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	history := map[domain.ID][]domain.AuditRow{}
+	for _, row := range rows {
+		if row.DossierID != nil {
+			history[*row.DossierID] = append(history[*row.DossierID], row)
+		}
+	}
+	return history, nil
+}
+
 // conclusionsOf lists what holds of an item after all its rounds.
-func conclusionsOf(d domain.Dossier, rows []domain.AuditRow) (out []recalled) {
+func conclusionsOf(d store.RecallSource, rows []domain.AuditRow) (out []recalled) {
 	c := conclude(d.Attempts, rows)
 	if c == nil {
 		return nil
 	}
 	wrong, wrongAt := doubt(rows)
 	add := func(kind, text string, from domain.Attempt) {
-		e := recalled{kind: kind, text: text, item: d, at: d.CreatedAt}
+		e := recalled{kind: kind, text: text, item: d.ID, at: d.CreatedAt}
 		for _, row := range rows {
 			if row.Kind == domain.EventRunCompleted && slices.Contains(from.RunIDs, row.EntityID) {
 				e.at = row.At
@@ -355,12 +411,8 @@ func doubt(rows []domain.AuditRow) (how string, at time.Time) {
 	return how, at
 }
 
-func (e recalled) render(ctx context.Context, r store.Reader, matched bool, candidates int) (string, error) {
-	source := e.kind
-	if e.item.ID != "" {
-		source += fmt.Sprintf(", item %s (%s) %s", e.item.ID, e.item.State, cut(quoted(e.item.Intent.Title), 80, "..."))
-	}
-	source += ", " + e.at.UTC().Format(time.DateOnly)
+func (e recalled) render(ctx context.Context, r store.Reader, label string, matched bool, candidates int) (string, error) {
+	source := e.kind + label + ", " + e.at.UTC().Format(time.DateOnly)
 	if matched {
 		n, err := e.laterChanges(ctx, r, candidates)
 		if err != nil {
@@ -385,7 +437,7 @@ func (e recalled) laterChanges(ctx context.Context, r store.Reader, candidates i
 	}
 	slices.Sort(files)
 	files = slices.Compact(files)
-	rows, err := r.RecallChanges(ctx, e.at, e.item.ID, files, candidates)
+	rows, err := r.RecallChanges(ctx, e.at, e.item, files, candidates)
 	return len(rows), err
 }
 

@@ -399,6 +399,9 @@ func applySetupHost(ctx context.Context, home string, profile remoteProfile, set
 		return "You chose to open it in your own agent when needed.", writeSetupNodeFile(home, *settings, true)
 	}
 	reason := setupHostingReason(profile, lease, statusErr, noService)
+	if lease.Mode == domain.L3Manual {
+		lease.Runtime = ""
+	}
 	if reason == "" && spec == nil {
 		vendor := setupHostRuntime(ctx, settings.Runtimes, lease.Runtime, discovered, discover)
 		_, tmuxErr := exec.LookPath("tmux")

@@ -9,9 +9,19 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Breaking
 
 - **Removed `teuet join --install-hooks`.** Drop `--install-hooks` from scripts; it had no effect and is now rejected as an unknown option.
+- **Once a person has joined under a name, only that member makes its supervisor and node credentials and changes its profile.** `teuet token mint --kind l3` and `--kind node`, node registration and `teuet member set` refuse everybody else. A name without a person, such as that of an extension, stays open to every person.
+
+### Changed
+
+- **You hear when somebody else revokes your credential or invitation.** Every person can still revoke; the owner gets one notice that says who did it and which one.
+- **Join checks for Git and a working agent before it uses the invitation.** If one is missing, the invitation stays unused and you can run join again. `teuet join --runtime none` registers a machine without an agent.
 
 ### Fixed
 
+- `teuet token mint --kind l3 --member NAME` works for the member of an extension, as [EXTENSIONS](docs/EXTENSIONS.md) describes.
+- Adding a machine with your own `human.token` keeps your time zone and deputy.
+- Credentials and invitations keep working when the clock of the server steps back.
+- `teuet invite list` leaves out invitations for a name that has joined since.
 - **A hosted supervisor comes back by itself after a manual session.** An expired manual lease no longer blocks the host, which claims on its next heartbeat and continues its session. While a pause or a live manual session keeps it away, `teuet l3 status`, the host's log and one notice say so and name the command that starts it. `teuet l3 switch --mode hosted` no longer needs `--runtime`.
 
 ## [0.11.0] - 2026-12-30

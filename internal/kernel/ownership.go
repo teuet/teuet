@@ -34,7 +34,7 @@ func (c command) hasSupervisor(owner domain.ID) (bool, error) {
 	}
 	for _, tok := range tokens {
 		if tok.Principal.Kind == domain.PrincipalL3 && tok.Owner == owner &&
-			credentialActive(tok.CreatedAt, tok.ExpiresAt, tok.RevokedAt, c.at) {
+			credentialActive(tok.ExpiresAt, tok.RevokedAt, c.at) {
 			return true, nil
 		}
 	}

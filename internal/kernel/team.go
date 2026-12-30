@@ -20,27 +20,32 @@ func memberID(id domain.ID) bool {
 	return hasText(string(id)) && id != l0.ID && id != domain.KnownMemberID && !strings.HasPrefix(string(id), invitePrefix)
 }
 
-func credentialActive(created time.Time, expires, revoked *time.Time, at time.Time) bool {
-	return !at.Before(created) && revoked == nil && (expires == nil || at.Before(*expires))
+// credentialActive does not compare at with the time of creation: the clock may have stepped back since.
+func credentialActive(expires, revoked *time.Time, at time.Time) bool {
+	return revoked == nil && (expires == nil || at.Before(*expires))
 }
 
 func (s *service) IssueToken(ctx context.Context, actor domain.Principal, req IssueTokenRequest) (domain.PrincipalToken, error) {
 	if actor.Kind != domain.PrincipalHuman {
 		return domain.PrincipalToken{}, ErrForbidden
 	}
-	switch req.Principal.Kind {
-	case domain.PrincipalHuman:
-		if !req.Scope.InviteOnly && (req.Owner != actor.ID || req.Principal.ID != actor.ID) {
-			return domain.PrincipalToken{}, ErrForbidden
-		}
-	case domain.PrincipalL3:
-		if req.Owner != actor.ID {
-			return domain.PrincipalToken{}, ErrForbidden
-		}
-	}
 	return write(ctx, s, actor, func(c command) (domain.PrincipalToken, error) {
 		if req.Scope.InviteOnly {
 			return c.invite(req)
+		}
+		switch req.Principal.Kind {
+		case domain.PrincipalHuman:
+			member := req.Owner
+			if member == actor.ID {
+				member = req.Principal.ID
+			}
+			if member != actor.ID {
+				return domain.PrincipalToken{}, forbidden(fmt.Sprintf("only %s can make human credentials of %s; a new member gets them by joining with an invitation", member, member))
+			}
+		case domain.PrincipalL3, domain.PrincipalNode:
+			if err := c.requireOwnName(req.Owner, fmt.Sprintf("make %s credentials of", req.Principal.Kind)); err != nil {
+				return domain.PrincipalToken{}, err
+			}
 		}
 		return c.issueToken(req)
 	})
@@ -106,9 +111,10 @@ func validateTokenBinding(ctx context.Context, r store.Reader, token domain.Prin
 		if err != nil {
 			return err
 		}
-		if node.Owner == token.Owner {
-			return nil
+		if node.Owner != token.Owner {
+			return forbidden(fmt.Sprintf("node %s belongs to %s, who can make its credentials", node.ID, node.Owner))
 		}
+		return nil
 	case domain.PrincipalRun:
 		scope := token.Scope
 		if scope.RunID == nil || *scope.RunID != token.Principal.ID || scope.DossierID == nil ||
@@ -146,7 +152,36 @@ func (c command) revokeToken(id domain.ID) error {
 	if err != nil || token.RevokedAt != nil {
 		return err
 	}
-	return c.tx.RevokeToken(c.ctx, id, later(c.at, token.CreatedAt), c.event(domain.EventTokenRevoked, domain.EntityToken, id, nil))
+	if err := c.tx.RevokeToken(c.ctx, id, later(c.at, token.CreatedAt), c.event(domain.EventTokenRevoked, domain.EntityToken, id, nil)); err != nil {
+		return err
+	}
+	return c.tellRevoked(token)
+}
+
+// tellRevoked tells whose credential it was who revoked it, or its maker when no person has that name. L0 revokes only for a retired node,
+// which RetireNode tells.
+func (c command) tellRevoked(token domain.PrincipalToken) error {
+	member, what := token.Owner, fmt.Sprintf("%s credential %s", token.Principal.Kind, token.ID)
+	if token.Principal.Kind == domain.PrincipalNode {
+		what += fmt.Sprintf(" for node %s", token.Principal.ID)
+	}
+	person, err := hasPerson(c.ctx, c.tx, token.Owner)
+	if err != nil {
+		return err
+	}
+	if token.Scope.InviteOnly {
+		member, what = token.CreatedBy.ID, fmt.Sprintf("invitation for %s", token.Owner)
+	} else if !person {
+		member = token.CreatedBy.ID
+		what += fmt.Sprintf(" of %s", token.Owner)
+	}
+	if c.actor == l0 || c.actor.ID == member {
+		return nil
+	}
+	if token.Label != "" {
+		what += fmt.Sprintf(" (%s)", token.Label)
+	}
+	return c.tell(noticeRevoked+":"+string(token.ID), member, fmt.Sprintf("%s revoked your %s.", c.actor, what))
 }
 
 var (
@@ -240,6 +275,9 @@ func (s *service) UpsertMember(ctx context.Context, actor domain.Principal, req 
 		return domain.TeamMember{}, ErrForbidden
 	}
 	return write(ctx, s, actor, func(c command) (domain.TeamMember, error) {
+		if err := c.requireOwnName(req.MemberID, "change the profile of"); err != nil {
+			return domain.TeamMember{}, err
+		}
 		return c.upsertMember(req, domain.EventMemberUpdated)
 	})
 }
@@ -363,21 +401,13 @@ func (s *service) Join(ctx context.Context, actor domain.Principal, req JoinRequ
 			if tok.Owner != req.MemberID {
 				return JoinResult{}, fmt.Errorf("%w: invitation is for %s, not %s", ErrForbidden, tok.Owner, req.MemberID)
 			}
-			if tok.CreatedBy.ID != req.MemberID {
-				// The name may have joined after this invitation was made.
-				taken, err := knownPerson(ctx, c.tx, req.MemberID)
-				if err != nil {
-					return JoinResult{}, err
-				}
-				if taken {
-					return JoinResult{}, fmt.Errorf("%w: %s is already a member; use an invitation that %s made, or join with %s's own human.token using --token-file", ErrForbidden, req.MemberID, req.MemberID, req.MemberID)
-				}
-			}
-			// Another machine leaves the member's profile alone.
-			if member, err := c.tx.TeamMember(ctx, req.MemberID); err == nil {
-				req.Timezone, req.DeputyID = member.Timezone, member.DeputyID
-			} else if !errors.Is(err, store.ErrNotFound) {
+			// The name may have joined after this invitation was made.
+			taken, err := takenName(ctx, c.tx, req.MemberID, tok.CreatedBy.ID)
+			if err != nil {
 				return JoinResult{}, err
+			}
+			if taken {
+				return JoinResult{}, fmt.Errorf("%w: %s is already a member; use an invitation that %s made, or join with %s's own human.token using --token-file", ErrForbidden, req.MemberID, req.MemberID, req.MemberID)
 			}
 			c.actor = tok.CreatedBy
 			event := c.event(domain.EventTokenRevoked, domain.EntityToken, tok.ID, nil)
@@ -395,6 +425,12 @@ func (s *service) Join(ctx context.Context, actor domain.Principal, req JoinRequ
 }
 
 func (c command) join(req JoinRequest) (JoinResult, error) {
+	// Another machine leaves the member's profile alone.
+	if known, err := c.tx.TeamMember(c.ctx, req.MemberID); err == nil {
+		req.Timezone, req.DeputyID = known.Timezone, known.DeputyID
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return JoinResult{}, err
+	}
 	member, err := c.upsertMember(UpsertMemberRequest{
 		MemberID: req.MemberID, Timezone: req.Timezone, DeputyID: req.DeputyID,
 	}, domain.EventMemberJoined)

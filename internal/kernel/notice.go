@@ -17,7 +17,7 @@ import (
 const HostL3AttentionAfter = 5 * time.Minute
 
 // endlessNoticeFor is how long a notice stays when nothing in the ledger ends it: an unwanted
-// landing, or a waiting host that was given up.
+// landing, a revoked credential, or a waiting host that was given up.
 const endlessNoticeFor = 48 * time.Hour
 
 // What a notice is about, the head of its root cause key.
@@ -32,6 +32,7 @@ const (
 	noticeUpgradeRollback     = "upgrade_rollback"
 	noticeHostUpgrade         = "host_upgrade_available"
 	noticeHostUpgradeRollback = "host_upgrade_rollback"
+	noticeRevoked             = "credential_revoked" // <token or retired node>
 )
 
 // tell opens or updates the alert for what a member has to know and nobody has to choose (SPEC §7.4).
@@ -88,7 +89,7 @@ func (c command) endStoredNotices(over func(ask domain.Ask) bool) error {
 
 // sweepHostsAway tells members whose hosted supervisor the selection keeps away, and returns whose
 // supervisor is not back yet.
-func (c command) sweepHostsAway() (map[string]bool, error) {
+func (c command) sweepHostsAway(hosted []domain.HostedL3Heartbeat) (map[string]bool, error) {
 	leases, err := c.tx.HostedL3Leases(c.ctx)
 	if err != nil {
 		return nil, err
@@ -103,6 +104,13 @@ func (c command) sweepHostsAway() (map[string]bool, error) {
 			return nil, err
 		}
 		away[string(lease.MemberID)] = seen
+		i := slices.IndexFunc(hosted, func(h domain.HostedL3Heartbeat) bool { return h.MemberID == lease.MemberID })
+		if i >= 0 && hostedL3Problem(lease, hosted[i], c.at) != "" {
+			away[string(lease.MemberID)] = true
+			if err := c.tell(noticeHostAway+":"+string(lease.MemberID), lease.MemberID, hosted[i].Problem); err != nil {
+				return nil, err
+			}
+		}
 		if !seen || hostBlock(lease, lease.Runtime, c.at) == "" {
 			continue
 		}
@@ -147,7 +155,7 @@ func (c command) sweepNotices() error {
 			return err
 		}
 	}
-	away, err := c.sweepHostsAway()
+	away, err := c.sweepHostsAway(hosted)
 	if err != nil {
 		return err
 	}
@@ -188,6 +196,8 @@ func (c command) sweepNotices() error {
 			return err == nil && c.at.Unix() >= expires
 		case noticeExternal:
 			return strings.HasSuffix(rest, ":landed") && c.at.Sub(a.OpenedAt) >= endlessNoticeFor
+		case noticeRevoked:
+			return c.at.Sub(a.OpenedAt) >= endlessNoticeFor
 		case noticeMergeDelayed:
 			return !live[a.RootCauseKey]
 		}

@@ -536,6 +536,10 @@ func timePredicate(query string, args []any, column string, w domain.TimeRange) 
 
 // auditQuery uses the audit kind, time and dossier indexes to find matching rows.
 func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
+	return auditSelection(filter, postgres, auditColumns)
+}
+
+func auditSelection(filter AuditFilter, postgres bool, fields string) (string, []any) {
 	bounds, args := timePredicate("TRUE", nil, "at", filter.Window)
 	predicate := " WHERE " + bounds
 	if len(filter.HistoryKinds) > 0 && len(args) > 0 {
@@ -602,7 +606,7 @@ func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 	}
 	// Audit rows read in commit order. The append-only table's rowid keeps it, so history
 	// outlives pruned outbox rows (SPEC §11.2).
-	return "SELECT " + auditColumns + " FROM audit_events" + predicate + " ORDER BY rowid", args
+	return "SELECT " + fields + " FROM audit_events" + predicate + " ORDER BY rowid", args
 }
 
 func (r *ledgerReader) Audit(ctx context.Context, filter AuditFilter) ([]domain.AuditRow, error) {

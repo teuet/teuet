@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -259,6 +260,9 @@ func (s *service) RegisterNode(ctx context.Context, actor domain.Principal, req 
 		return domain.Node{}, ErrForbidden
 	}
 	return write(ctx, s, actor, func(c command) (domain.Node, error) {
+		if err := c.requireOwnName(cmp.Or(req.Owner, actor.ID), "make node credentials of"); err != nil {
+			return domain.Node{}, err
+		}
 		return c.registerNode(req)
 	})
 }
@@ -903,6 +907,13 @@ func (c command) hostHeartbeat(req HeartbeatRequest, owner domain.ID) (int64, er
 		if err := c.recordHostedL3Report(req, hb, lease, live && !req.Draining); err != nil || !req.Draining || !live {
 			return 0, err
 		}
+	}
+	if req.Hosting && !req.Draining && !runtimeAllowed && req.HostRuntime != nil && hasText(*req.HostRuntime) && !c.at.Before(lease.ExpiresAt) {
+		// Record the refusal for this selection without binding the instance or reporting a live session.
+		return 0, c.tx.RecordHostedL3Heartbeat(c.ctx, domain.HostedL3Heartbeat{
+			MemberID: owner, NodeID: req.NodeID, Epoch: lease.Epoch, LastSeenAt: c.at,
+			Problem: hostBlock(lease, *req.HostRuntime, c.at),
+		})
 	}
 	if !runtimeAllowed || req.Draining {
 		return 0, nil
