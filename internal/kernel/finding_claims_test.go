@@ -411,7 +411,23 @@ func TestFindingsDoNotExpire(t *testing.T) {
 	equal(t, "open item", f.states(f.d.ID)[domain.FindingOpen], 2)
 	wakes, _ := f.asked()
 	equal(t, "L2 is not asked about an open item", wakes, 0)
-	equal(t, "only the P0 finding is with the supervisor", strings.Contains(f.supervisorLine(), "Keep alice's input"), true)
+
+	// The person's alert takes precedence on the item's single status line during the absence.
+	status := func() *domain.StatusLine {
+		return lineOf(unwrap(f.svc.Now(f.ctx, owner.ID))(t).Status, f.d.ID)
+	}
+	line := status()
+	if line == nil || line.Group != domain.StatusNeedsYou || line.Why != "alert" || !strings.Contains(line.Question, "open-0") || strings.Contains(line.Question, "open-1") {
+		t.Fatalf("expected the absence alert naming only the P0 finding, got %+v", line)
+	}
+
+	s := f.svc.(*service)
+	check(t, s.db.RecordL3Heartbeat(f.ctx, owner.ID, s.clock.Now()))
+	f.pass(time.Second)
+	line = status()
+	if line == nil || line.Group != domain.StatusSupervisor || line.Why != "finding" || line.Ref != "open-0" || line.More != 0 {
+		t.Fatalf("expected only the P0 finding with the returning supervisor, got %+v", line)
+	}
 }
 
 func (tx *testTx) AuditFinding(_ context.Context, id domain.ID) (domain.AuditFinding, error) {
