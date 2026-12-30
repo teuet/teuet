@@ -91,6 +91,8 @@ func doctorForNode(t *testing.T, isolate bool, fields string) []doctorCheck {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/v1/health":
+			testCompatibleHealth(w, r)
 		case "/node/repositories":
 			fmt.Fprint(w, `{"result":[]}`)
 		case "/deadman/notifier-status":

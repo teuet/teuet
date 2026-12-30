@@ -63,21 +63,21 @@ func SnapshotSQLite(ctx context.Context, source, target string) (err error) {
 
 // keepBeforeUpgrade copies the ledger whose writer tx holds to a file beside it, named with the
 // schema version it still has. The copy gets that name only when it is complete and checked.
-func keepBeforeUpgrade(ctx context.Context, tx *sql.Tx, version int) error {
+func keepBeforeUpgrade(ctx context.Context, tx *sql.Tx, version int) (string, error) {
 	var path string
 	var size int64
 	if err := tx.QueryRowContext(ctx, `SELECT file, page_count * page_size
 		FROM pragma_database_list, pragma_page_count, pragma_page_size WHERE name = 'main'`).Scan(&path, &size); err != nil {
-		return fmt.Errorf("locate the ledger to copy: %w", err)
+		return "", fmt.Errorf("locate the ledger to copy: %w", err)
 	}
 	if path == "" {
-		return nil // an in-memory ledger ends with its process
+		return "", nil // an in-memory ledger ends with its process
 	}
 	target := path + upgradeCopyMark + strconv.Itoa(version)
 	if err := writeUpgradeCopy(ctx, path, target); err != nil {
-		return fmt.Errorf("the ledger is not upgraded: its copy %s could not be made (it needs up to %d bytes of free space): %w", target, size, err)
+		return "", fmt.Errorf("the ledger is not upgraded: its copy %s could not be made (it needs up to %d bytes of free space): %w", target, size, err)
 	}
-	return pruneUpgradeCopies(path, target)
+	return target, pruneUpgradeCopies(path, target)
 }
 
 func writeUpgradeCopy(ctx context.Context, path, target string) error {

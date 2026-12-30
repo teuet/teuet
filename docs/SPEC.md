@@ -1895,6 +1895,8 @@ It gets no new leases, those in flight end normally, and then its token is revok
 It stays in history, audit and metrics; Now and Team show it with `--all`.
 
 **Node upgrades.**
+`teuet node run` and `teuet node doctor` check the server's read contract version before starting or reporting the node as ready.
+A mismatch names both contract versions and tells which side to upgrade, as `teuet status` does.
 L0 advertises a target version in heartbeat responses.
 `upgrade_policy` is `notify` (default: an attention item), `auto`, or `pinned <version>`.
 `teuet node upgrade --to <version>` and auto verify the release's checksum, run the candidate's `node doctor`, then swap the binary and keep the previous one, which `--rollback` restores; a failure leaves the installation untouched.
@@ -2363,6 +2365,8 @@ Beside it stands a JSON manifest with the snapshot's SHA-256, the schema version
 A backup older than **26 h**, or none, is a stale or unavailable reading (K7), never an alert.
 
 Before missing migrations run on a SQLite ledger that has a schema, L0 MUST write a private snapshot beside it, `<ledger file>.before-upgrade-v<N>` with N the number of migrations it holds, that passes `PRAGMA quick_check`; otherwise the ledger stays unmigrated and the start fails, and only the newest two of these copies are kept.
+
+`teuet serve` reports the old and new SQLite schema versions and the path to the copy after a ledger upgrade commits.
 
 With `TEUET_PG` set, both commands say that backup and verification are the job of the database, and exit 0.
 

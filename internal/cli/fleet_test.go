@@ -758,8 +758,9 @@ func TestNodeRunRepoAcceptsShortID(t *testing.T) {
 	}
 }
 
-func TestNodeRunWithRepoAgainstOldWatcher(t *testing.T) {
+func TestNodeRunWithRepoWithoutRepositoryListing(t *testing.T) {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/health", testCompatibleHealth)
 	mux.HandleFunc("POST /node/pull-lease", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]json.RawMessage
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {

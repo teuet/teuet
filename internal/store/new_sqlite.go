@@ -21,7 +21,7 @@ var newSQLite = sync.OnceValues(func() (image []byte, err error) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if err := migrateSQLite(ctx, db); err != nil {
+	if err := migrateSQLite(ctx, db, nil); err != nil {
 		return nil, err
 	}
 	err = rawSQLite(ctx, db, func(c sqliteImage) error {

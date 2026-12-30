@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -70,6 +71,18 @@ func TestFinishedReceiptSurvivesServerOutage(t *testing.T) {
 				attempt := attempts[step]
 				mu.Unlock()
 				switch r.URL.Path {
+				case "/api/v1/health":
+					version := domain.ReadContractVersion
+					select {
+					case <-receiptPending:
+						if outage == "receipt" {
+							version++
+						}
+					default:
+					}
+					writeJSON(w, r, http.StatusOK, HealthStatus{OK: true, ContractVersion: version})
+				case "/node/repositories":
+					writeJSON(w, r, http.StatusOK, rpcEnvelope{Result: json.RawMessage(`[]`)})
 				case "/node/pull-lease":
 					brief := fmt.Sprintf(`{"checks":[{"id":"probe"}],"delivery_sha256":%q}`, delivery)
 					result, err := json.Marshal(kernel.PullLeaseResult{Leased: true, Run: &run, Brief: brief})
@@ -161,10 +174,18 @@ func TestFinishedReceiptSurvivesServerOutage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if _, err := client.RepositoryIDs(ctx); err != nil {
+				t.Fatal(err)
+			}
 			node := nodeagent.New(nodeagent.Config{NodeID: "node", CASRoot: root, HeartbeatInterval: 10 * time.Millisecond},
 				client, nil, nil, nil, verifier, nil)
 			if worked, err := node.RunOnce(ctx); !worked || err != nil {
 				t.Fatalf("RunOnce = %v, %v", worked, err)
+			}
+			if outage == "receipt" {
+				if _, err := client.RepositoryIDs(ctx); !errors.Is(err, ErrViewContractMismatch) {
+					t.Fatalf("startup check after the server upgrade = %v, want version mismatch", err)
+				}
 			}
 			want := 3
 			if outage == "presign" {

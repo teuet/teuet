@@ -59,9 +59,8 @@ func (c doctorCheck) line() string {
 
 // nodeDoctorChecks runs every environment check a joining node needs before it is trusted
 // with work (SPEC §9.3): runtime adapters, acceptance-probe tools, the Unix socket path
-// budget, each mapped repository, and server reachability. registered and regErr come from
-// one shared authenticated GET (nodeagent.KernelClient.RepositoryIDs) so reachability and
-// per-repo registration share a single round trip; the caller already made that call.
+// budget, each mapped repository, and server reachability. The caller supplies the result
+// of checking the server version and fetching the registered repositories.
 func nodeDoctorChecks(ctx context.Context, cfg nodeRunConfig, registered []domain.ID, regErr error) []doctorCheck {
 	var checks []doctorCheck
 	for _, spec := range cfg.Runtimes {
@@ -201,6 +200,9 @@ func checkRepoRoot(ctx context.Context, id domain.ID, root string, registered []
 }
 
 func checkServerReachable(regErr error) doctorCheck {
+	if errors.Is(regErr, api.ErrViewContractMismatch) {
+		return doctorCheck{Name: "server", Detail: redactedError(regErr).Error()}
+	}
 	if regErr != nil {
 		return doctorCheck{Name: "server", Hint: fmt.Sprintf("check --server/--token-file and that the L0 server is running: %s", redactedError(regErr))}
 	}

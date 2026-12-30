@@ -214,6 +214,32 @@ the node. On Windows this also restores the adapters replaced by the upgrade.
 On Linux and macOS, reinstall the previous release with
 `install.sh --version vX.Y.Z` to get its adapters back.
 
+### Upgrade a project space
+
+1. Stop the node workers and hosted supervisors while the server is still running.
+   Use one stop signal, or stop the [node service](DEPLOY.md#restart-a-node-service).
+   Wait for workers to finish and report their runs. Then stop the server.
+2. Install the same release on the server and every machine that runs teuet.
+   Use the [installer's version option](../README.md#install) or the
+   [Windows version option](#windows-11-worker). For Postgres, take a database
+   backup before starting the new server.
+3. Start the server with its usual home and options. When the SQLite schema
+   changes, `teuet serve` prints the old and new schema versions and the path
+   of its copy. The copy is in the server home beside `ledger.sqlite` and is
+   named `ledger.sqlite.before-upgrade-v<N>`, where N is the old migration count.
+   The server keeps the two newest copies.
+4. Run `teuet status --all` against the server and check that the expected items
+   are there. Run `teuet node doctor` on each node, start the nodes, and run
+   `teuet team` to check that they are healthy.
+
+To go back, stop the nodes and then the server in the same order. If the
+SQLite schema changed, move `ledger.sqlite` and any `ledger.sqlite-wal` and
+`ledger.sqlite-shm` files aside. Copy the backup named at startup into place
+as `ledger.sqlite`, keeping it private. For a Postgres schema change, restore
+the database backup. Restoring a backup discards ledger changes recorded
+after it. Reinstall the previous release everywhere, then start and check the
+server and nodes in the same order.
+
 ### Upgrade from v0.8.0
 
 Follow the steps in the [changelog](../CHANGELOG.md#upgrade-from-v080).

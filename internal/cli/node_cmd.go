@@ -344,6 +344,9 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 		if err != nil {
 			return err
 		}
+		if _, err := client.RepositoryIDs(ctx); err != nil {
+			return err
+		}
 		_, err = client.Heartbeat(ctx, kernel.HeartbeatRequest{
 			NodeID: cfg.NodeID, Instance: rand.Text(), HostRuntime: &cfg.HostL3.Runtime,
 		})
@@ -375,21 +378,6 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 			nodeagent.CleanupUpgrade(exe)
 		}
 	}
-	// Older watchers may ignore unfamiliar fields. Check support before even
-	// qualifying runtimes (which records pool probes).
-	if cfg.Acceptance != nil {
-		c, err := api.NewClient(target.ClientConfig)
-		if err != nil {
-			return err
-		}
-		status, err := c.Health(ctx)
-		if err != nil {
-			return fmt.Errorf("check acceptance target support: %w", err)
-		}
-		if !status.OK || !status.AcceptanceTarget {
-			return errors.New("the server does not support acceptance targets")
-		}
-	}
 	client, err := deps.newClient(target.ClientConfig)
 	if err != nil {
 		return err
@@ -410,9 +398,25 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 			watchServer(watchCtx, home, cfg.DeadmanNotifier, server, stderr)
 		})
 	}
-	// One authenticated GET serves both the doctor's server-reachability/repo-registration
-	// checks (logged as warnings, never blocking) and the registered-repository validation below.
 	registered, regErr := client.RepositoryIDs(ctx)
+	if errors.Is(regErr, api.ErrViewContractMismatch) {
+		return regErr
+	}
+	// Older watchers may ignore unfamiliar fields. Check support before even
+	// qualifying runtimes (which records pool probes).
+	if cfg.Acceptance != nil {
+		c, err := api.NewClient(target.ClientConfig)
+		if err != nil {
+			return err
+		}
+		status, err := c.Health(ctx)
+		if err != nil {
+			return fmt.Errorf("check acceptance target support: %w", err)
+		}
+		if !status.OK || !status.AcceptanceTarget {
+			return errors.New("the server does not support acceptance targets")
+		}
+	}
 	if regErr == nil {
 		var err error
 		if cfg.RepoRoots, err = resolveRepoRoots(cfg.RepoRoots, registered); err != nil {

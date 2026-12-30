@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- `teuet serve` reports ledger upgrades and the backup path, and node startup, doctor, and status say which side to upgrade when versions differ.
+
 - A question set to keep waiting after its deadline still holds dispatch and stays in the addressee's decisions until answered, withdrawn or superseded.
 - Nodes keep finished deliveries and check results through short server outages by renewing their leases and retrying artifact uploads and receipt submission.
 - Node heartbeats read only merges that may still be open or need their landing recorded.

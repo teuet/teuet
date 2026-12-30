@@ -72,11 +72,11 @@ func readRecordedMigrations(ctx context.Context, tx ledgerSQL, files []migration
 	return recorded, rows.Err()
 }
 
-func migrateSQLite(ctx context.Context, db *sql.DB) error {
-	return migrateSQLiteFrom(ctx, db, migrations, "migrations")
+func migrateSQLite(ctx context.Context, db *sql.DB, report func(from, to int, copyPath string)) error {
+	return migrateSQLiteFrom(ctx, db, migrations, "migrations", report)
 }
 
-func migrateSQLiteFrom(ctx context.Context, db *sql.DB, scripts fs.FS, dir string) (err error) {
+func migrateSQLiteFrom(ctx context.Context, db *sql.DB, scripts fs.FS, dir string, report func(from, to int, copyPath string)) (err error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("acquire migration connection: %w", err)
@@ -102,8 +102,10 @@ func migrateSQLiteFrom(ctx context.Context, db *sql.DB, scripts fs.FS, dir strin
 	if err != nil {
 		return err
 	}
+	var copyPath string
 	if len(recorded) > 0 && len(recorded) < len(files) {
-		if err := keepBeforeUpgrade(ctx, tx, len(recorded)); err != nil {
+		copyPath, err = keepBeforeUpgrade(ctx, tx, len(recorded))
+		if err != nil {
 			return err
 		}
 	}
@@ -116,7 +118,13 @@ func migrateSQLiteFrom(ctx context.Context, db *sql.DB, scripts fs.FS, dir strin
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if copyPath != "" && report != nil {
+		report(len(recorded), len(files), copyPath)
+	}
+	return nil
 }
 
 func checkSQLiteForeignKeys(ctx context.Context, tx *sql.Tx) error {

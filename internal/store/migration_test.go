@@ -483,7 +483,7 @@ func TestTimestampMigrations(t *testing.T) {
 			migrate: func(scripts fs.FS) error {
 				db := openRaw()
 				defer db.Close()
-				return migrateSQLiteFrom(ctx, db, scripts, "migrations")
+				return migrateSQLiteFrom(ctx, db, scripts, "migrations", nil)
 			},
 			query: func(q string, args ...any) []int64 {
 				db := openRaw()

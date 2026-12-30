@@ -641,7 +641,6 @@ func TestWatchComposition(t *testing.T) {
 			keys := make(chan api.TransportKind, 2)
 			tcpAddress := make(chan string, 1)
 			deps := watchDeps{
-				sqlite: store.OpenSQLite,
 				localCAS: func(cfg cas.LocalConfig) (cas.Store, error) {
 					tcpAddress <- cfg.BaseURL
 					if len(cfg.SigningSecret) < 32 || cfg.Root != filepath.Join(home, casName) {

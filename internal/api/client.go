@@ -470,9 +470,12 @@ func (c *Client) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (ke
 	return kernel.PullLeaseResult(res), err
 }
 
-// RepositoryIDs lists the repositories currently registered with the kernel (N7).
+// RepositoryIDs checks the server version and lists its registered repositories (N7).
 // A nil list means the watcher's node RPC has no repository listing route.
 func (c *Client) RepositoryIDs(ctx context.Context) ([]domain.ID, error) {
+	if _, err := getVersionedView[HealthStatus](ctx, c, "/api/v1/health", nil); err != nil {
+		return nil, err
+	}
 	return optionalNodeList[domain.ID](ctx, c, "/node/repositories", struct{}{})
 }
 
@@ -622,7 +625,12 @@ func getVersionedView[T any](ctx context.Context, c *Client, path string, q url.
 		return result, fmt.Errorf("%w: %s: %v", ErrViewContractMismatch, path, err)
 	}
 	if marker.ContractVersion != domain.ReadContractVersion {
-		return result, fmt.Errorf("%w: %s: got %d, want %d", ErrViewContractMismatch, path, marker.ContractVersion, domain.ReadContractVersion)
+		action := "Upgrade the server"
+		if marker.ContractVersion > domain.ReadContractVersion {
+			action = "Upgrade this teuet client"
+		}
+		return result, fmt.Errorf("%w (server v%d, client v%d). %s to match",
+			ErrViewContractMismatch, marker.ContractVersion, domain.ReadContractVersion, action)
 	}
 	if err := json.Unmarshal(body, &result); err != nil {
 		return result, fmt.Errorf("decode API response: %w", err)

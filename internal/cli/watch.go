@@ -145,7 +145,6 @@ func (cfg *watchConfig) chooseStore() error {
 }
 
 type watchDeps struct {
-	sqlite         func(context.Context, string) (store.Database, error)
 	sqliteReadOnly func(context.Context, string) (store.Database, error)
 	localCAS       func(cas.LocalConfig) (cas.Store, error)
 	s3CAS          func(cas.S3Config) (cas.Store, error)
@@ -157,8 +156,8 @@ type watchDeps struct {
 
 func defaultWatchDeps() watchDeps {
 	return watchDeps{
-		sqlite: store.OpenSQLite, sqliteReadOnly: store.OpenSQLiteReadOnly,
-		localCAS: cas.NewLocal, s3CAS: cas.NewS3, webUI: webui.Handler,
+		sqliteReadOnly: store.OpenSQLiteReadOnly,
+		localCAS:       cas.NewLocal, s3CAS: cas.NewS3, webUI: webui.Handler,
 		listen: net.Listen, demoRefresh: demoRefreshInterval,
 		handler: func(cfg api.Config) (func(api.TransportKind) http.Handler, error) {
 			server, err := api.NewServer(cfg)
@@ -187,7 +186,7 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 	if err != nil {
 		return err
 	}
-	db, err := cfg.openLedger(ctx, home, deps)
+	db, err := cfg.openLedger(ctx, home, stderr)
 	if err != nil {
 		return err
 	}
@@ -311,7 +310,7 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 	return serve(ctx, listeners, maintain)
 }
 
-func (cfg watchConfig) openLedger(ctx context.Context, home string, deps watchDeps) (store.Database, error) {
+func (cfg watchConfig) openLedger(ctx context.Context, home string, stderr io.Writer) (store.Database, error) {
 	if cfg.postgres != "" {
 		db, err := store.OpenPostgres(ctx, cfg.postgres)
 		if err != nil {
@@ -323,7 +322,9 @@ func (cfg watchConfig) openLedger(ctx context.Context, home string, deps watchDe
 	if err := checkPrivateFile(path, os.O_RDONLY); err != nil {
 		return nil, err
 	}
-	return deps.sqlite(ctx, path)
+	return store.OpenSQLiteWithUpgradeReport(ctx, path, func(from, to int, copyPath string) {
+		fmt.Fprintf(stderr, "Upgraded SQLite ledger from schema v%d to v%d. Backup: %s\n", from, to, copyPath)
+	})
 }
 
 func watchSigningSecret(home, path string) ([]byte, error) {

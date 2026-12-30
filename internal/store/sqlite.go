@@ -25,6 +25,11 @@ func sqliteURIPath(absolute string) string {
 
 // OpenSQLite opens a local ledger and applies embedded migrations before returning (SPEC §11.1).
 func OpenSQLite(ctx context.Context, path string) (Database, error) {
+	return OpenSQLiteWithUpgradeReport(ctx, path, nil)
+}
+
+// OpenSQLiteWithUpgradeReport calls report after committing an upgrade of an existing ledger.
+func OpenSQLiteWithUpgradeReport(ctx context.Context, path string, report func(from, to int, copyPath string)) (Database, error) {
 	inMemory := path == ":memory:"
 	if path == "" {
 		return nil, errors.New("ledger path is empty")
@@ -76,7 +81,7 @@ func OpenSQLite(ctx context.Context, path string) (Database, error) {
 		}
 	}
 
-	if err := migrateSQLite(ctx, db); err != nil {
+	if err := migrateSQLite(ctx, db, report); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate ledger: %w", err)
 	}
