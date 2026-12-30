@@ -260,6 +260,111 @@ func TestSearchFindsUnfiledItemAndKeyResult(t *testing.T) {
 	}
 }
 
+func TestWorkPaletteNavigationAndKeys(t *testing.T) {
+	t.Parallel()
+	view := portalFixture()
+	view.Archived = view.Lanes[1:]
+	view.Lanes = view.Lanes[:1]
+	h := newWorkShell(t, view)
+	b, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, b, 1280, 800, false)
+	b.Navigate(t, h.srv.URL+"/#/work")
+	b.Wait(t, `document.querySelectorAll(".w-row").length === 37`)
+	press := func(t *testing.T, key string, modifiers int) {
+		t.Helper()
+		for _, kind := range []string{"rawKeyDown", "keyUp"} {
+			b.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": kind, "key": key, "modifiers": modifiers}, nil)
+		}
+	}
+	open := func(t *testing.T, query string) {
+		t.Helper()
+		b.Eval(t, `document.getElementById("btn-search").focus()`)
+		press(t, "k", 2)
+		b.WaitSelector(t, ".palette-input")
+		b.SetInput(t, ".palette-input", query)
+	}
+	command := func(t *testing.T, query, label string) {
+		t.Helper()
+		open(t, query)
+		if !b.Eval(t, fmt.Sprintf(`[...document.querySelectorAll(".palette-item")].find(n => n.firstElementChild.textContent === %q)?.click() === undefined && !document.querySelector("#palette")`, label)).(bool) {
+			press(t, "Escape", 0)
+			t.Fatalf("missing command %q", label)
+		}
+	}
+	t.Run("scope", func(t *testing.T) {
+		for _, jump := range []struct{ query, label, handle, scope, key string }{
+			{"O2", "teuet develops itself through teuet", "O2", "archived", "o:o2"},
+			{"O1.KR1", "All views share one calm instrument panel", "O1.KR1", "open", "kr:kr-1-1"},
+			{"Self review", "Self review", "O2.KR1", "archived", "kr:kr-2-1"},
+			{"polished product", "The portal reads as a polished product where each view answers one question", "O1", "open", "o:o1"},
+		} {
+			command(t, jump.query, jump.label)
+			b.Wait(t, fmt.Sprintf(`location.hash === "#/work/%s"`, jump.handle))
+			b.Eval(t, `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`)
+			if !b.Eval(t, fmt.Sprintf(`document.querySelector('[data-scope="%s"]').ariaPressed === "true" && !!document.querySelector('[data-key="%s"]')?.getClientRects().length`, jump.scope, jump.key)).(bool) {
+				t.Errorf("%s did not reveal %s in %s", jump.query, jump.key, jump.scope)
+				b.Eval(t, fmt.Sprintf(`document.querySelector('[data-scope="%s"]').click()`, jump.scope))
+			}
+		}
+	})
+	t.Run("view", func(t *testing.T) {
+		for _, mode := range []string{"person", "goal"} {
+			command(t, "By "+mode, "By "+mode)
+			if b.Eval(t, `document.querySelector(".work-tree").hidden`) != (mode == "person") {
+				t.Errorf("By %s did not switch the Work view", mode)
+			}
+		}
+	})
+	t.Run("typing", func(t *testing.T) {
+		for _, mod := range []int{2, 4} {
+			open(t, "O2")
+			press(t, "k", mod)
+			if got := b.EvalString(t, `document.querySelector(".palette-input")?.value || ""`); got != "O2" {
+				t.Errorf("modifier %d cleared the query", mod)
+			} else {
+				press(t, "Escape", 0)
+			}
+		}
+	})
+	t.Run("nested escape", func(t *testing.T) {
+		open(t, "Jump to")
+		press(t, "Enter", 0)
+		b.Wait(t, `document.querySelector(".palette-input").value === ""`)
+		press(t, "Escape", 0)
+		if !b.Eval(t, `!document.querySelector("#palette") && document.activeElement.id === "btn-search"`).(bool) {
+			t.Error("Escape did not close the nested palette and restore focus")
+			press(t, "Escape", 0)
+		}
+	})
+	t.Run("sheet", func(t *testing.T) {
+		command(t, "Collapse all", "Collapse all")
+		press(t, "?", 0)
+		b.WaitSelector(t, "#shortcuts")
+		for _, key := range []string{"h / l", "z"} {
+			if !b.Eval(t, fmt.Sprintf(`[...document.querySelectorAll("#shortcuts kbd")].some(k => k.textContent === %q)`, key)).(bool) {
+				t.Errorf("sheet missing %s", key)
+			}
+		}
+		press(t, "e", 0)
+		if b.Eval(t, `!!document.querySelector('.kr[aria-expanded="true"]')`).(bool) {
+			t.Error("e expanded the board behind the sheet")
+		}
+		press(t, "/", 0)
+		if b.Eval(t, `!!document.querySelector("#palette")`).(bool) {
+			t.Error("slash opened the palette over the sheet")
+			press(t, "Escape", 0)
+		}
+		for _, mod := range []int{0, 8} {
+			b.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "rawKeyDown", "key": "Tab", "windowsVirtualKeyCode": 9, "modifiers": mod}, nil)
+			if !b.Eval(t, `document.activeElement === document.querySelector("#shortcuts button")`).(bool) {
+				t.Errorf("Tab with modifier %d left the sheet", mod)
+			}
+		}
+		press(t, "Escape", 0)
+	})
+}
+
 // TestPaletteTopbarKeyAndTouch pins that the application bar shows ⌘K on Mac, Ctrl K elsewhere,
 // and only the search symbol on touch devices (both narrow phones and wider touch screens).
 func TestPaletteTopbarKeyAndTouch(t *testing.T) {

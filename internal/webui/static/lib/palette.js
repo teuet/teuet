@@ -236,18 +236,6 @@ export function createPalette(env) {
     item.run();
   }
 
-  // back leaves one nested level, then closes.
-  function back() {
-    if (levels.length > 1) {
-      levels.pop();
-      input.value = "";
-      active = 0;
-      render();
-    } else {
-      close();
-    }
-  }
-
   function onKey(ev) {
     const move = { ArrowDown: 1, ArrowUp: -1 }[ev.key];
     if (move) {
@@ -256,7 +244,7 @@ export function createPalette(env) {
     } else if (ev.key === "Enter") {
       if (shown[active]) run(shown[active]);
     } else if (ev.key === "Escape") {
-      back();
+      close();
     } else if (ev.key === "Tab") {
       // The input is the only stop in the layer.
     } else {
@@ -318,5 +306,5 @@ export function createPalette(env) {
     if (prev?.isConnected) prev.focus({ preventScroll: true });
   }
 
-  return { open, close, back, isOpen };
+  return { open, close, isOpen };
 }

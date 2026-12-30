@@ -112,6 +112,10 @@ export function createKeys({ viewRoot, go, palette, blocked }) {
       el("dl", { class: "shortcut-list" }, shortcuts().map(([k, msg]) => [el("dt", {}, el("kbd", { class: "palette-kbd mono" }, k)), el("dd", {}, t(msg))])),
     );
     help = el("div", { class: "palette-scrim shortcuts-scrim", onmousedown: (ev) => ev.target === help && toggleHelp(false) }, dialog);
+    help.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape" && ev.key !== "?") ev.stopPropagation();
+      if (ev.key === "Tab") ev.preventDefault();
+    });
     document.body.append(help);
     closeBtn.focus({ preventScroll: true });
   }
@@ -119,7 +123,7 @@ export function createKeys({ viewRoot, go, palette, blocked }) {
   // onKeydown returns true when it consumed the event.
   function onKeydown(ev) {
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
-      if (!palette.isOpen() && (isTyping(ev.target) || blocked())) return false;
+      if (isTyping(ev.target) || blocked()) return false;
       ev.preventDefault();
       if (help) toggleHelp(false);
       palette.isOpen() ? palette.close() : palette.open();
@@ -128,7 +132,7 @@ export function createKeys({ viewRoot, go, palette, blocked }) {
     if (palette.isOpen()) {
       if (ev.key === "Escape") {
         ev.preventDefault();
-        palette.back();
+        palette.close();
         return true;
       }
       return false;

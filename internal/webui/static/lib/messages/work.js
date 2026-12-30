@@ -176,4 +176,6 @@ export const messages = {
   "work.keys.brackets": { en: "Previous / next Objective", zh: "上一个 / 下一个目标" },
   "work.keys.n": { en: "Next item in flight", zh: "下一个进行中的工作" },
   "work.keys.ar": { en: "Approve / reject a delivered item", zh: "批准 / 驳回已交付的工作" },
+  "work.keys.stages": { en: "Previous / next item stage", zh: "上一个 / 下一个工作阶段" },
+  "work.keys.undo": { en: "Undo the latest queued action", zh: "撤销最近排队的操作" },
 };
