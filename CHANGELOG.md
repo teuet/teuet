@@ -6,6 +6,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- When the Git message and item title are unusable, the node saves finished work with an allowed line from the worker or a short message naming a changed area.
 - An upgrade that changes the schema of a SQLite ledger first keeps a copy beside it, `ledger.sqlite.before-upgrade-v<N>`, and does not migrate without one; the newest two copies stay.
 - Cost per confirmed item now averages fully priced items, and overhead uses priced runs. Both show coverage, and the cost note identifies missing shared spending.
 

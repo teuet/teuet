@@ -2793,8 +2793,8 @@ func rewriteBundleCommits(ctx context.Context, repoRoot, worktree, base, title s
 	parent := base
 	commits := strings.Fields(series)
 	for _, oid := range commits {
-		parent, err = writeWorkerCommit(ctx, worktree, oid+"^{tree}", parent, identity,
-			workerCommitMessage(ctx, worktree, oid), title)
+		parent, err = writeWorkerCommit(ctx, worktree, oid+"^{tree}", parent, identity, title, "",
+			workerGitMessages(ctx, worktree, oid))
 		if err != nil {
 			return "", err
 		}

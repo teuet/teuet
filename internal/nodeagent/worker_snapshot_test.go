@@ -14,7 +14,7 @@ import (
 )
 
 func TestWorkerDeliversWorktree(t *testing.T) {
-	for _, state := range []string{"hook blocked", "another branch", "renamed branch", "detached HEAD", "open rebase", "rebase conflict", "earlier message", "unchanged redelivery", "missing identity", "missing message"} {
+	for _, state := range []string{"hook blocked", "another branch", "renamed branch", "detached HEAD", "open rebase", "rebase conflict", "earlier message", "unchanged redelivery", "missing identity", "title fallback", "draft line fallback", "answer fallback", "changed area fallback"} {
 		t.Run(state, func(t *testing.T) {
 			repo, casRoot := testRepository(t), t.TempDir()
 			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -33,11 +33,34 @@ func TestWorkerDeliversWorktree(t *testing.T) {
 			testGit(t, repo, "commit", "-m", "add baseline file")
 			base := testGit(t, repo, "rev-parse", "HEAD")
 			var prior domain.Hash
-			title := "Save the work"
-			if state == "rebase conflict" || state == "earlier message" || state == "missing message" {
+			title, draft, answer, wantMessage := "Save the work", "", "", "Save the work"
+			switch state {
+			case "rebase conflict", "earlier message":
 				title = "What must be true afterwards:"
+				wantMessage = "earlier work\n\nKeep the original explanation."
+			case "hook blocked":
+				wantMessage = "writer subject\n\nwriter body"
+			case "title fallback":
+				draft = "Summary:\n\nPreserve staged changes."
+				answer = "The delivery is ready."
+			case "draft line fallback":
+				title = ""
+				draft = "Summary:\n\nfixup! an earlier commit\nPreserve staged changes.\nA later detail."
+				answer = "The delivery is ready."
+				wantMessage = "Preserve staged changes."
+			case "answer fallback":
+				title = "What must be true afterwards:"
+				draft = "Summary:"
+				answer = "squash! an earlier commit\n\nChanges:\n  Keep the staged changes.  \nA later detail."
+				wantMessage = "Keep the staged changes."
+			case "changed area fallback":
+				title = "squash! an earlier commit"
+				draft = "fixup! an earlier commit\n\nSummary:"
+				answer = "fixup! an earlier commit\nChanges:"
+				wantMessage = `Update ".gitignore".`
 			}
-			if state != "hook blocked" && state != "missing identity" && state != "missing message" {
+			switch state {
+			case "another branch", "renamed branch", "detached HEAD", "open rebase", "rebase conflict", "earlier message", "unchanged redelivery":
 				run.ResumeRunID, run.ResumeNodeID = "previous", "node"
 				wt, err := wm.Prepare(t.Context(), repo, *run.DossierID, run.ResumeRunID, false, "refs/heads/main")
 				if err != nil {
@@ -119,6 +142,15 @@ func TestWorkerDeliversWorktree(t *testing.T) {
 					writeSnapshotFile(t, req.CWD, "new.txt", "new work\n")
 					writeSnapshotFile(t, req.CWD, ".gitignore", "ignored.txt\n")
 					writeSnapshotFile(t, req.CWD, "ignored.txt", "ignored work\n")
+					if draft != "" {
+						gitDir := testGit(t, req.CWD, "rev-parse", "--path-format=absolute", "--git-common-dir")
+						writeSnapshotFile(t, gitDir, "COMMIT_EDITMSG", draft+"\n")
+					}
+					if answer != "" {
+						if err := emit(plugin.Event{Output: answer}); err != nil {
+							return err
+						}
+					}
 					return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
 				},
 			}
@@ -143,11 +175,8 @@ func TestWorkerDeliversWorktree(t *testing.T) {
 			}
 			receipt := client.receipts[0]
 			ref := "refs/heads/" + fleetBranch(*run.DossierID, run.ID)
-			if state == "missing identity" || state == "missing message" {
-				want := "no usable commit message"
-				if state == "missing identity" {
-					want = "no configured Git identity"
-				}
+			if state == "missing identity" {
+				want := "no configured Git identity"
 				if receipt.Outcome != domain.RunFailed || receipt.ErrorClass != string(plugin.ErrorFailure) ||
 					receipt.DeliverySHA256 != nil || !strings.Contains(receipt.ErrorMessage, want) {
 					t.Errorf("receipt = %+v, want failure reporting %q without delivery", receipt, want)
@@ -188,13 +217,6 @@ func TestWorkerDeliversWorktree(t *testing.T) {
 			if got := testGit(t, repo, "ls-tree", "--name-only", ref); strings.Contains(got, "ignored.txt") ||
 				(state != "rebase conflict" && strings.Contains(got, "removed.txt")) {
 				t.Errorf("delivery included an ignored or deleted file: %q", got)
-			}
-			wantMessage := "Save the work"
-			if state == "hook blocked" {
-				wantMessage = "writer subject\n\nwriter body"
-			}
-			if state == "earlier message" || state == "rebase conflict" {
-				wantMessage = "earlier work\n\nKeep the original explanation."
 			}
 			if got := testGit(t, repo, "show", "-s", "--format=%an <%ae>%n%cn <%ce>", ref); got != "alice <alice@example.invalid>\nalice <alice@example.invalid>" {
 				t.Errorf("commit identity = %q", got)
