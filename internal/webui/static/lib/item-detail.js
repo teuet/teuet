@@ -7,9 +7,10 @@ import { allBoardLanes, sameItem, boardView, boardSnapshot, getDossier, getArtif
 import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
-import { el, notesAfterDelivery, oneLine, principal, renderInlineCode, renderReading, visibleItemAsks, askRoutingText, mergeWaitText, mergeWaitDetail, waitDetailText, waitingLabel } from "./components.js";
+import { el, humanToken, notesAfterDelivery, oneLine, principal, renderInlineCode, renderReading, visibleItemAsks, askRoutingText, mergeWaitText, mergeWaitDetail, waitDetailText, waitingLabel } from "./components.js";
 import { t } from "./i18n.js";
-import { fmtDurationSec, fmtRelative, fmtTime, fmtUSD, principalId, shortHash } from "./format.js";
+import { fmtTime, fmtUSD, principalId, shortHash } from "./format.js";
+import { agoText, elapsedText } from "./time.js";
 import { actionBar } from "./action-bar.js";
 import { act, paintPanelPhrase } from "./optimistic.js";
 import { parseUnifiedDiff, renderDiffViewer, renderMarkdown } from "./diff.js";
@@ -163,7 +164,7 @@ function stageFailureReason(view, step) {
     reason = effect?.reason?.includes("cas:sha256:") ? effect.reason : run?.error_message || effect?.reason || run?.error_class;
   } else {
     const run = runs.filter((r) => r.role === STAGE_ROLE[stage]).at(-1);
-    reason = run?.error_message || run?.outcome;
+    reason = run?.error_message || humanToken("status", run?.outcome);
   }
   return reason ? t("detail.failed.reason", { reason: oneLine(String(reason), 100) }) : t("detail.failed.unknown");
 }
@@ -206,22 +207,23 @@ function summaryText(view, stage, cell, me) {
       return t(n === 1 ? "detail.runs.one" : "detail.runs", { n });
     }
     case "verify": { const p = latestProbes(view); return p.length ? t("detail.probes", { p: p.filter((x) => x.result === "pass").length, n: p.length }) : t("detail.probes.unavailable"); }
-    case "review": return (last(agentVerdicts(view).filter((v) => verdictIsCurrent(v, view)))?.repair ? t("detail.review.repaired") : step?.review_decision || word(status)) + why;
+    case "review": return (last(agentVerdicts(view).filter((v) => verdictIsCurrent(v, view)))?.repair ? t("detail.review.repaired") : humanToken("status", step?.review_decision) || word(status)) + why;
     case "audit": {
       const f = (view.findings || []).filter((x) => findingIsCurrent(x, view));
-      return f.length ? `${t(f.length === 1 ? "detail.findings.one" : "detail.findings.n", { n: f.length })}, ${[...new Set(f.map((x) => x.state))].join("/")}` : t("detail.findings.none");
+      const states = [...new Set(f.map((x) => x.state))].map((state) => humanToken("status", state));
+      return f.length ? `${t(f.length === 1 ? "detail.findings.one" : "detail.findings.n", { n: f.length })}, ${states.join("/")}` : t("detail.findings.none");
     }
     case "merge": {
       const s = latestSideEffect((view.side_effects || []).filter((e) => effectIsCurrent(e, view)));
       if (s?.reason === ALREADY_PRESENT) return t("detail.merge.alreadyPresent");
       const landed = s?.state === "committed" && s.result_ref;
-      if (view.merge_name) return s ? (landed ? oneLine(s.result_ref, 40) : s.state) : t("detail.merge.none");
-      return s ? `${s.action} ${landed ? shortHash(s.result_ref).slice(0, 7) : s.state}` : t("detail.merge.none");
+      if (view.merge_name) return s ? (landed ? oneLine(s.result_ref, 40) : humanToken("status", s.state)) : t("detail.merge.none");
+      return s ? `${humanToken("effect", s.action)} ${landed ? shortHash(s.result_ref).slice(0, 7) : humanToken("status", s.state)}` : t("detail.merge.none");
     }
     default: {
       const v = last(humanVerdicts(view).filter((x) => verdictIsCurrent(x, view)));
       if (d.state === "confirmed") return outcomeText(view.outcome) || t("detail.confirmed");
-      if (v) return v.decision;
+      if (v) return humanToken("status", v.decision);
       if (d.state !== "delivered") return t("detail.confirm.none");
       return waitingLabel(view.wait?.for, me, "detail.confirm.waiting");
     }
@@ -239,7 +241,7 @@ function workRun(step, view) {
 }
 
 function runTone(r) {
-  if (r?.outcome) return tone(r.outcome, r.outcome === "succeeded" ? "ok" : "danger");
+  if (r?.outcome) return statusTone(r.outcome, r.outcome === "succeeded" ? "ok" : "danger");
   if (r?.lease_epoch > 0) return tone(word("running"), "l0");
   return tone(t("detail.status.queued"), "warn");
 }
@@ -263,13 +265,14 @@ function phraseOf(cell) {
   const h = cell?.headline;
   if (!h?.stage) return "";
   const label = cell.state === "confirmed" ? outcomeText(cell.outcome) || [t(`detail.stage.${h.name || h.stage}`), t("detail.confirmed")].join(" · ") : phrase(cell, principalId(S.ctx.me));
-  return [label, h.since ? fmtRelative(h.since) : null].filter(Boolean).join(" · ");
+  return [label, h.since ? agoText(h.since) : null].filter(Boolean).join(" · ");
 }
 
 // ---- stage bodies ---------------------------------------------------------------------------------------------------------
 
 const row = (...cells) => el("div", { class: "ip-row" }, cells.map((c) => (c instanceof Node ? c : el("span", {}, c))));
 const tone = (label, kind) => el("span", { class: `pill pill-${kind}`, dataset: { status: kind } }, label);
+const statusTone = (status, kind) => tone(humanToken("status", status), kind);
 // Safari can activate a button without focusing it. Give the drawer the actual opener.
 const openFromButton = (open) => (event) => {
   event.currentTarget.focus({ preventScroll: true });
@@ -323,11 +326,11 @@ function mergeRejection(ctx, view, reason) {
 }
 
 function artifactRow(a, open, checkID) {
-  const label = [a.type, checkID, fmtBytes(a.size), shortHash(a.sha256)].filter(Boolean).join(" · ");
+  const label = [humanToken("artifact", a.type), checkID, fmtBytes(a.size), shortHash(a.sha256)].filter(Boolean).join(" · ");
   const scan = a.secret_scan;
   return el("div", { class: "ip-artifact", dataset: { artifact: a.sha256 } },
     el("span", { class: "ip-artifact-label mono", title: label }, label),
-    scan ? tone(scan, scan === "clean" ? "ok" : "warn") : el("span", {}),
+    scan ? statusTone(scan, scan === "clean" ? "ok" : "warn") : el("span", {}),
     TEXT_ARTIFACT_TYPES.has(a.type)
       ? evidence(t("detail.evidence"), () => open(a))
       : el("a", { class: "btn btn-ghost btn-sm ip-artifact-dl", href: `/api/v1/artifacts/${encodeURIComponent(a.sha256)}`, download: "" }, t("detail.artifacts.download")));
@@ -370,7 +373,7 @@ function artifactsBlock(ctx, view, stage, { currentOnly = false, earlierOnly = f
   const numbered = groups.map((g, i) => ({ ...g, n: i + 1, artifacts: g.artifacts.filter(visible) }))
     .filter((g) => g.artifacts.length);
   if (!numbered.length) return [];
-  const open = (a) => ctx.openArtifact?.(a.sha256, a.type);
+  const open = (a) => ctx.openArtifact?.(a.sha256, humanToken("artifact", a.type));
   return [el("div", { class: "ip-artifacts", dataset: { artifacts: stage } }, ...numbered.map((g) => artifactGroup(g, open, g.n, view)))];
 }
 
@@ -411,7 +414,7 @@ function stageBody(ctx, item, stage, cell) {
         transcript
           ? recordLink(transcriptLabel, () => ctx.openArtifact?.(transcript.sha256, transcriptLabel))
           : el("span", { class: "muted small" }, t("detail.runs.noTranscript")),
-        curDel ? tone("succeeded", "ok") : runTone(last))] : []),
+        curDel ? statusTone("succeeded", "ok") : runTone(last))] : []),
       ...(earlier.length ? [el("details", { class: "ip-fold", dataset: { earlierRound: "" } },
         el("summary", {}, earlier.length === 1 ? t("detail.attempts.fold.one") : t("detail.attempts.more", { n: earlier.length })),
         ...earlier.map((a, i) => attemptRow(ctx, a, view, i + 1)))] : []),
@@ -425,7 +428,7 @@ function stageBody(ctx, item, stage, cell) {
       const { text, mono } = checkPhrase(c);
       return el("div", { class: "ip-row ip-probe" },
         el("span", { class: "ip-probe-label", title: `${id} — ${text}` }, `${id} — `, mono ? el("code", { class: "ip-probe-spec" }, text) : text),
-        tone(p.result, p.result === "pass" ? "ok" : p.result === "fail" ? "danger" : "warn"),
+        statusTone(p.result, p.result === "pass" ? "ok" : p.result === "fail" ? "danger" : "warn"),
         p.evidence_sha256 ? art(p.evidence_sha256, c?.spec || "") : el("span", {}));
     });
   } else if (stage === "review") {
@@ -434,9 +437,9 @@ function stageBody(ctx, item, stage, cell) {
       const reason = found.length ? "" : oneLine(v.reason || "", 100);
       const earlier = i < verdicts.length - 1;
       return [
-        ...(earlier ? [row(tone(v.decision, v.decision === "approve" ? "ok" : "warn"), reason)] : reason ? [row(reason)] : []),
+        ...(earlier ? [row(statusTone(v.decision, v.decision === "approve" ? "ok" : "warn"), reason)] : reason ? [row(reason)] : []),
         ...found.map((f) => el("div", { class: "ip-row ip-finding", dataset: { review: f.blocks ? "blocked" : "noted" } },
-          el("span", { title: f.scenario }, `${f.reach} · ${f.effect} — ${oneLine(f.scenario, 90)} (${f.location})`),
+          el("span", { title: f.scenario }, `${humanToken("detail.review.reach", f.reach)} · ${humanToken("detail.review.effect", f.effect)} — ${oneLine(f.scenario, 90)} (${f.location})`),
           tone(t(f.blocks ? "detail.review.blocked" : "detail.review.noted"), f.blocks ? "warn" : "l0"))),
         ...(v.repair ? [el("div", { class: "ip-row ip-finding", dataset: { review: "repaired" } },
           el("span", {}, t("detail.review.wrote", { model: v.repair.model, files: v.repair.files.map((f) => `${f.path} +${f.added} −${f.deleted}`).join(", ") }),
@@ -462,7 +465,7 @@ function stageBody(ctx, item, stage, cell) {
       const open = f.state === "open" && ctx.isHuman;
       const go = (name) => act(ctx, item, name, { finding: f });
       return el("div", { class: "ip-row ip-finding", dataset: { finding: f.state } },
-        el("span", {}, `${f.severity} ${f.category} — ${oneLine(f.recommended_action || "", 90)}`), tone(f.state, f.state === "open" ? "warn" : "ok"),
+        el("span", {}, `${f.severity} ${humanToken("status", f.category)} — ${oneLine(f.recommended_action || "", 90)}`), statusTone(f.state, f.state === "open" ? "warn" : "ok"),
         open ? el("span", { class: "ip-finding-actions" },
           el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: "acknowledge" }, onclick: () => go("acknowledge") }, t("action.finding.acknowledged")),
           el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: "dismiss" }, onclick: () => go("dismiss") }, t("action.finding.dismissed"))) : null);
@@ -471,7 +474,7 @@ function stageBody(ctx, item, stage, cell) {
     earlierRows = [...oldRuns.map(renderRun), ...oldFindings.map(renderFinding)];
   } else if (stage === "merge") {
     const dec = (view.decisions || []).at(-1)?.decision;
-    const allowed = dec ? t(dec.disposition?.kind === "Proceed" ? "detail.merge.allowed" : "detail.merge.decided", { policy: dec.policy_version || "policy", kind: String(dec.disposition?.kind || "").toLowerCase() }) : "";
+    const allowed = dec ? t(dec.disposition?.kind === "Proceed" ? "detail.merge.allowed" : "detail.merge.decided", { policy: dec.policy_version || "policy", kind: humanToken("status", String(dec.disposition?.kind || "").toLowerCase()) }) : "";
     const allEffects = view.side_effects || [];
     const curEffects = notReached ? [] : allEffects.filter((e) => effectIsCurrent(e, view));
     const oldEffects = allEffects.filter((e) => !curEffects.includes(e));
@@ -488,8 +491,8 @@ function stageBody(ctx, item, stage, cell) {
         const done = s.state === "committed", bad = s.state === "fence_rejected" || s.state === "outcome_unknown";
         const target = mergeTarget(s.target);
         const line = view.merge_name ? (done ? t("detail.publish.done", { target, version: oneLine(s.result_ref, 40) }) : target)
-          : done && s.action === "merge" && s.result_ref ? t(s === current ? "detail.merge.target" : "detail.merge.done", { target, sha: shortHash(s.result_ref).slice(0, 7) }) : `${s.action} ${target}`;
-        const stRow = row([line, allowed].filter(Boolean).join(" · "), done ? "" : tone(s.state, bad ? "danger" : "warn"), s.irreversible && !view.merge_name ? (bad ? tone("irreversible", "danger") : tone(t("detail.merge.push", { target }), "muted")) : "");
+          : done && s.action === "merge" && s.result_ref ? t(s === current ? "detail.merge.target" : "detail.merge.done", { target, sha: shortHash(s.result_ref).slice(0, 7) }) : `${humanToken("effect", s.action)} ${target}`;
+        const stRow = row([line, allowed].filter(Boolean).join(" · "), done ? "" : statusTone(s.state, bad ? "danger" : "warn"), s.irreversible && !view.merge_name ? (bad ? statusTone("irreversible", "danger") : tone(t("detail.merge.push", { target }), "muted")) : "");
         return s.state === "fence_rejected" && s.reason ? [stRow, row(mergeRejection(ctx, view, s.reason))] : [stRow];
       });
     };
@@ -501,7 +504,7 @@ function stageBody(ctx, item, stage, cell) {
     const curVerdicts = notReached ? [] : allVerdicts.filter((v) => verdictIsCurrent(v, view));
     const oldVerdicts = allVerdicts.filter((v) => !curVerdicts.includes(v));
     const renderVerdict = (v) => el("div", { class: "ip-row ip-verdict", dataset: { decision: v.decision } },
-      tone(v.decision, v.decision === "approve" ? "ok" : "warn"), el("span", { class: "muted small mono" }, v.created_at ? fmtRelative(v.created_at, view.as_of) : ""),
+      statusTone(v.decision, v.decision === "approve" ? "ok" : "warn"), el("span", { class: "muted small mono" }, v.created_at ? agoText(v.created_at, view.as_of) : ""),
       el("span", {}, v.principal ? principal(v.principal) : ""), el("span", {}, oneLine(v.reason || "", 100)));
     rows = [
       ...(notReached ? [] : notesAfterDelivery(view)),
@@ -543,7 +546,7 @@ function attemptWorker(a, view) {
 function attemptWhen(a, view) {
   const run = attemptRun(a, view);
   const at = run?.ended_at || run?.leased_at || run?.queued_at;
-  return at ? fmtRelative(at) : "";
+  return at ? agoText(at) : "";
 }
 
 function attemptOutcome(a) {
@@ -576,8 +579,8 @@ function attemptRow(ctx, a, view, n) {
   // .ip-attempt-worker truncates the model/node part at phone width (section 2.8) so the row never wraps.
   const cells = el("div", { class: "ip-row ip-attempt-cells" },
     el("span", {}, label), el("span", { class: "ip-attempt-worker" }, attemptWorker(a, view)),
-    outcome ? tone(outcome, outcome === "pass" ? "ok" : outcome === "fail" ? "danger" : "warn") : el("span", {}),
-    el("span", {}, attemptWhen(a, view)), el("span", { class: "muted small" }, `rev ${a.intent_rev}`),
+    outcome ? statusTone(outcome, outcome === "pass" ? "ok" : outcome === "fail" ? "danger" : "warn") : el("span", {}),
+    el("span", {}, attemptWhen(a, view)), el("span", { class: "muted small" }, t("common.revision", { rev: a.intent_rev })),
     transcript && evidence(t("detail.attempts.transcript"), () => ctx.openArtifact(transcript.sha256, t("detail.attempts.transcript"))));
   return el("div", { class: "ip-attempt", dataset: { attempt: String(n) } }, cells, attemptApproachLine(a));
 }
@@ -691,16 +694,6 @@ function syncNoteSections(cell) {
 // ---- History: the dossier's audit trail, read lazily once the collapsible section opens (goal item 2) ------------
 
 const HISTORY_PAGE = 15;
-const historyCache = new Map(); // dossier id -> Promise<AuditRow[]>
-
-function loadHistory(dossierID) {
-  if (!historyCache.has(dossierID)) {
-    const req = getAudit({ dossier_id: dossierID });
-    historyCache.set(dossierID, req);
-    req.catch(() => historyCache.delete(dossierID));
-  }
-  return historyCache.get(dossierID);
-}
 
 // fmtChangeValue reads one FieldChange side (JSON-encoded) as a short display string; a value too
 // long to show inline (goal item 2: "when small") is signalled by returning null.
@@ -714,25 +707,28 @@ function fmtChangeValue(raw) {
 
 // historyRow shows one audit event in plain words: when, what kind (humanized, not the raw
 // snake_case EventKind), who, and — only for small values — the changed fields' before→after.
-function historyRow(e) {
+function historyRow(e, steerTexts) {
+  const text = e.kind === "steer.applied" && steerTexts.get(e.entity_id);
   const changes = (e.detail?.changes || [])
     .map((c) => ({ field: c.field, before: fmtChangeValue(c.before), after: fmtChangeValue(c.after) }))
     .filter((c) => c.before !== null && c.after !== null)
     .slice(0, 4);
   const parts = [];
-  if (e.detail?.reason_code) parts.push(String(e.detail.reason_code).replace(/_/g, " "));
+  if (e.detail?.reason_code) parts.push(humanToken("status", e.detail.reason_code));
   if (changes.length) parts.push(changes.map((c) => `${c.field}: ${c.before} → ${c.after}`).join("; "));
   return el("div", { class: "ip-row ip-history-row", dataset: { event: e.event_id } },
-    el("span", { class: "muted small mono", title: e.at }, e.at ? fmtRelative(e.at) : ""),
+    el("span", { class: "muted small mono", title: e.at }, e.at ? agoText(e.at) : ""),
     el("span", { class: "ip-history-kind" }, String(e.kind || "").replace(/_/g, " ")),
     el("span", { class: "muted small" }, e.actor ? principal(e.actor) : ""),
-    parts.length ? el("span", { class: "ip-history-changes muted small" }, parts.join(" · ")) : null);
+    parts.length ? el("span", { class: "ip-history-changes muted small" }, parts.join(" · ")) : null,
+    text ? el("span", { class: "ip-history-text" }, text) : null);
 }
 
 // renderHistoryRows folds every event but the latest HISTORY_PAGE behind a disclosure, same
 // convention as attemptsBlock's earlier-attempts fold (goal item 2: "paging for long histories").
-function renderHistoryRows(rows) {
-  const items = rows.map(historyRow);
+function renderHistoryRows(rows, steers) {
+  const texts = new Map(steers.map(s => [s.id, s.text]));
+  const items = rows.map(e => historyRow(e, texts));
   if (items.length <= HISTORY_PAGE) return items;
   const earlier = items.slice(0, -HISTORY_PAGE), latest = items.slice(-HISTORY_PAGE);
   return [el("details", { class: "ip-fold" }, el("summary", {}, t("detail.history.more", { n: earlier.length })), ...earlier), ...latest];
@@ -740,8 +736,8 @@ function renderHistoryRows(rows) {
 
 // historySection builds the collapsible History block; its audit rows are fetched only once it is
 // opened, and only the first time (goal: "load evidence lazily when its section opens").
-function historySection(dossierID, knownCount) {
-  const summary = el("summary", {}, t("detail.history.count", { n: knownCount }));
+function historySection(view) {
+  const summary = el("summary", {}, t("detail.history.count", { n: view.evidence?.event_ids?.length || 0 }));
   const body = el("div", { class: "ip-history-body" });
   const details = el("details", { class: "ip-history", dataset: { history: "" } }, summary, body);
   let loaded = false;
@@ -749,10 +745,10 @@ function historySection(dossierID, knownCount) {
     if (!details.open || loaded) return;
     loaded = true;
     body.replaceChildren(el("p", { class: "muted small" }, t("detail.history.loading")));
-    loadHistory(dossierID).then((rows) => {
+    getAudit({ dossier_id: view.dossier.id }).then((rows) => {
       if (!details.isConnected) return;
       summary.textContent = t("detail.history.count", { n: rows.length });
-      body.replaceChildren(...(rows.length ? renderHistoryRows(rows) : [el("p", { class: "muted small" }, t("detail.history.empty"))]));
+      body.replaceChildren(...(rows.length ? renderHistoryRows(rows, view.steer_texts || []) : [el("p", { class: "muted small" }, t("detail.history.empty"))]));
     }).catch(() => { if (details.isConnected) body.replaceChildren(el("p", { class: "muted small" }, t("detail.history.unavailable"))); });
   });
   return details;
@@ -946,7 +942,7 @@ function paintReturn(ret, asOf) {
   const head = el("div", { class: "ip-return-head" },
     el("span", { class: "ip-return-kind" }, t(`detail.return.${ret.kind}`)),
     ret.by?.id ? el("span", { class: "muted" }, principal(ret.by)) : null,
-    ret.at ? el("span", { class: "muted mono" }, fmtRelative(ret.at, asOf)) : null);
+    ret.at ? el("span", { class: "muted mono" }, agoText(ret.at, asOf)) : null);
   slot.replaceChildren(head, ret.reason ? el("p", { class: "ip-return-reason" }, ret.reason) : null);
 }
 
@@ -979,8 +975,8 @@ function paintShell(ctx) {
     glyph.setAttribute("aria-label", word(status));
     sec.querySelector(".ip-meta").textContent = status === "skipped" ? (step.skip_reason ? t(`detail.skip.${step.skip_reason}`) : word("skipped")) : "";
     const dur = [];
-    if (step?.working_seconds != null) dur.push(`working ${fmtDurationSec(step.working_seconds)}`);
-    if (step?.waiting_seconds != null && (step.waiting_seconds > 0 || step.working_seconds == null)) dur.push(`waiting ${fmtDurationSec(step.waiting_seconds)}`);
+    if (step?.working_seconds != null) dur.push(`${t("run.working")} ${elapsedText(step.working_seconds)}`);
+    if (step?.waiting_seconds != null && (step.waiting_seconds > 0 || step.working_seconds == null)) dur.push(`${t("run.waiting")} ${elapsedText(step.waiting_seconds)}`);
     sec.querySelector(".ip-dur").textContent = dur.join(" · ");
   }
   paintRail(cell);
@@ -1259,7 +1255,7 @@ function paintContent(entry, { quiet = false } = {}) {
   const goalContent = [el("h3", { class: "ip-label" }, t("detail.goal")), ...goalBlocks(d.intent?.goal || "")];
   if (view.wait) {
     const w = view.wait;
-    const wait = [w.detail && waitDetailText(w), w.for && principal({ id: w.for, kind: "human" }), w.since && fmtRelative(w.since, view.as_of),
+    const wait = [w.detail && waitDetailText(w), w.for && principal({ id: w.for, kind: "human" }), w.since && agoText(w.since, view.as_of),
       w.until ? t("wait.until", { time: fmtTime(w.until) }) : w.until_unavailable && t("wait.noDeadline")];
     goalContent.push(el("p", { class: "muted small", dataset: { wait: "" } }, wait.filter(Boolean).join(" · ")));
   }
@@ -1311,7 +1307,7 @@ function paintContent(entry, { quiet = false } = {}) {
     link("decisions", (view.decisions || []).length, (view.decisions || []).map((x) => x.event_id), []),
     recordLink(el("span", {}, t("detail.records.cost", { v: "" }).trim(), " ", renderReading(view.cost, fmtUSD, { showBasis: false })),
       () => open(t("detail.records.cost", { v: "" }).trim(), view.evidence?.event_ids, view.evidence?.artifact_hashes))),
-    historySection(d.id, (view.evidence?.event_ids || []).length));
+    historySection(view));
   if (!S.bar?.querySelector("[data-reason-form]")) {
     S.bar?.remove();
     S.bar = actionBar(ctx, { dossier_id: d.id, handle: S.handle, state: d.state }, view);

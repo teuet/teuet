@@ -147,6 +147,68 @@ window.fetch = (url, opts) => url.endsWith("/views/dossiers/d-w8") ? Promise.rej
 	p.advance(5000, 0)
 }
 
+func TestPanelActionSettlement(t *testing.T) {
+	for _, width := range []int{1280, 390} {
+		for _, lang := range []string{"en", "zh"} {
+			t.Run(fmt.Sprintf("%d/%s", width, lang), func(t *testing.T) {
+				t.Parallel()
+				f := newDetailFixture()
+				f.steerText = "Check the second example after the dependency lands\n<keep this literal>"
+				f.auditOverride = historyRows("d-w8", 1)
+				f.auditOverride[0]["kind"] = "steer.applied"
+				f.auditOverride[0]["entity_id"] = "s1"
+				p := openDetailPage(t, f, "#/work", 844)
+				setViewport(t, p.Page, width, 844, width == 390)
+				p.Eval(t, fmt.Sprintf(`window.__setLang(%q)`, lang))
+				p.open("O4.KR2.W8", "confirm")
+				p.Click(t, "[data-history] summary")
+				p.WaitSelector(t, "[data-event=hev-0]")
+				p.eq("note with author and time", `(() => {
+  const row = document.querySelector('[data-event="hev-0"]');
+  return row.textContent.includes("alice") && row.querySelector("[title]").title === "2026-12-01T08:00:00Z" && row.textContent.includes("Check the second example after the dependency lands\n<keep this literal>") && row.scrollWidth <= row.clientWidth;
+})()`, "true")
+				p.Click(t, "[data-more] summary")
+				p.Click(t, "[data-action=park]")
+				p.WaitSelector(t, "[data-reason-input]")
+				p.SetInput(t, "[data-reason-input]", "Await a decision")
+				p.Eval(t, holdClock)
+				p.Eval(t, `window.__online = window.fetch;
+window.fetch = (url, opts) => opts?.method === "POST" ? Promise.reject(new Error("offline")) : window.__online(url, opts)`)
+				p.Click(t, "[data-reason-send]")
+				p.WaitSelector(t, "[data-undo]")
+				p.eq("menu closed", `String(document.querySelector("[data-more]").open)`, "false")
+				p.eq("footer clear", `String(document.querySelector(".toast").getBoundingClientRect().bottom <= document.querySelector(".action-bar").getBoundingClientRect().top)`, "true")
+				// Layout can put the toast under a stationary pointer without a mouse move.
+				p.Eval(t, `document.querySelector("[data-undo-toast]").dispatchEvent(new MouseEvent("mouseenter"))`)
+				p.advance(5000, 0)
+				if got := p.EvalString(t, `String(!!document.querySelector('[data-toast="warn"]'))`); got != "true" {
+					t.Error("stationary pointer held the write")
+					p.Eval(t, `document.querySelector("[data-undo-toast]").dispatchEvent(new MouseEvent("mouseleave"))`)
+					p.advance(5000, 0)
+				}
+				p.Eval(t, `window.fetch = window.__online`)
+				p.Click(t, "[data-tray-key] button")
+				p.eq("retry has no draft form", `String(document.querySelector("[data-action-reason]").getClientRects().length)`, "0")
+				p.Click(t, "[data-check]")
+				p.Wait(t, `!document.querySelector("[data-send-again]").hidden`)
+				p.Click(t, "[data-send-again]")
+				p.Wait(t, `document.querySelector("#action-tray").hidden`)
+				p.eq("offline warning cleared", toastCount, "0")
+				p.eq("retry sheet closed", `document.querySelector("#modal-root").textContent`, "")
+				p.Click(t, "[data-more] summary")
+				p.Click(t, "[data-action=cancel]")
+				p.WaitSelector(t, "[data-hold]")
+				p.eq("hold label", `document.querySelector("[data-hold]").textContent`, map[string]string{"en": "Press and hold to confirm", "zh": "长按以确认"}[lang])
+				p.SetInput(t, "[data-action-reason]", "No longer needed")
+				p.Eval(t, `document.querySelector("[data-hold]").dispatchEvent(new PointerEvent("pointerdown"))`)
+				p.advance(1000, 2)
+				p.Wait(t, `window.__refreshes >= 2`)
+				p.eq("cancel sheet closed", `document.querySelector("#modal-root").textContent`, "")
+			})
+		}
+	}
+}
+
 func TestOptimisticUnknownAnswer(t *testing.T) {
 	t.Parallel()
 	for _, width := range []int{1280, 390} {
@@ -181,8 +243,11 @@ func TestOptimisticUnknownAnswer(t *testing.T) {
 })()`, "")
 			p.Eval(t, `window.__detail.openItem(window.__ctx, "O4.KR2.W13", "confirm", true)`)
 			p.eq("still unknown after repaint", matchesTray, "true")
-			p.Eval(t, `window.fetch = () => Promise.resolve(Response.json({found: true}));
-window.__wire.check(window.__wire.unresolved()[0])`)
+			p.Click(t, "[data-tray-key] button")
+			p.Eval(t, `window.fetch = () => Promise.resolve(Response.json({found: true}))`)
+			p.Click(t, "[data-check]")
+			p.Wait(t, `!document.querySelector(".action-sheet")`)
+			p.eq("warning cleared", toastCount, "0")
 			p.eq("panel restored after L0 answers", `String(document.querySelector(".ip-phrase").textContent === window.__before)`, "true")
 			p.eq("tray cleared", `String(document.getElementById("action-tray").hidden)`, "true")
 		})

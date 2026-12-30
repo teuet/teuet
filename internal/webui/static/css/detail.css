@@ -234,7 +234,7 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 .ip-history > summary { color: var(--ink); font-weight: 600; cursor: pointer; list-style: none; }
 .ip-history > summary::-webkit-details-marker { display: none; }
 .ip-history-body { margin-top: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2); }
-.ip-history-row { flex-wrap: nowrap; }
+.ip-history-text { flex: 1 0 100%; white-space: pre-wrap; }
 .ip-history-kind { flex: none; text-transform: capitalize; }
 .ip-history-changes { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

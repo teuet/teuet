@@ -583,19 +583,24 @@ func recentFirst(a time.Time, aID domain.ID, b time.Time, bID domain.ID) int {
 	return cmp.Compare(aID, bID)
 }
 
-func teamSteer(event domain.Steer, d domain.Dossier) domain.TeamSteerRow {
-	summary := string(event.Scope)
+func steerText(p domain.SteerPayload) string {
 	switch {
-	case event.Payload.Note != nil:
-		summary = *event.Payload.Note
-	case event.Payload.Intent != nil:
-		summary = cmp.Or(event.Payload.Intent.Goal, event.Payload.Intent.Title, summary)
-	case event.Payload.Approach != nil:
-		summary = *event.Payload.Approach
-	case event.Payload.Priority != nil:
+	case p.Note != nil:
+		return *p.Note
+	case p.Intent != nil:
+		return cmp.Or(p.Intent.Goal, p.Intent.Title)
+	case p.Approach != nil:
+		return *p.Approach
+	case p.Park != nil:
+		return p.Park.Text
+	}
+	return ""
+}
+
+func teamSteer(event domain.Steer, d domain.Dossier) domain.TeamSteerRow {
+	summary := cmp.Or(steerText(event.Payload), string(event.Scope))
+	if event.Payload.Priority != nil {
 		summary = "Priority " + strconv.Itoa(*event.Payload.Priority)
-	case event.Payload.Park != nil:
-		summary = event.Payload.Park.Text
 	}
 	// DossierGoal stays empty (live-budget requirement 2): DossierTitle already names the dossier,
 	// and at a page of teamPageSize rows the full goal text was the largest thing on the Team

@@ -928,7 +928,7 @@ func verifyBases(ctx context.Context, tx store.Reader, d domain.Dossier, rows []
 	if err != nil {
 		return nil, err
 	}
-	round := latestRoundFinding(rows).rev
+	round, _ := latestRoundFinding(rows)
 	for _, target := range d.RepoTargets {
 		repo, err := tx.Repository(ctx, target.RepoID)
 		if err != nil {
@@ -937,7 +937,7 @@ func verifyBases(ctx context.Context, tx store.Reader, d domain.Dossier, rows []
 		var first domain.SideEffect
 		for _, se := range effects {
 			earlier := first.OpID == "" || se.UpdatedAt.Before(first.UpdatedAt)
-			if se.Action == domain.ActionMerge && se.State == domain.SideEffectCommitted && se.IntentRev >= round && earlier &&
+			if se.Action == domain.ActionMerge && se.State == domain.SideEffectCommitted && se.IntentRev >= round.rev && earlier &&
 				mayPublish(d, repo, se) {
 				first = se
 			}
@@ -993,7 +993,7 @@ func deliveryRuns(ctx context.Context, tx store.Reader, d domain.Dossier, pinned
 	if d.Delivery == nil {
 		return map[domain.ID]bool{}, nil
 	}
-	return deliveryRunMatches(rows, d.Delivery.ArtifactSHA256, pinned), nil
+	return deliveryRunMatches(standingRows(rows), d.Delivery.ArtifactSHA256, pinned), nil
 }
 
 func deliveryRunMatches(rows []domain.AuditRow, artifact domain.Hash, pinned bool) map[domain.ID]bool {
@@ -1036,6 +1036,95 @@ func DeliveryEvent(row domain.AuditRow) bool {
 }
 
 const UnreadMessageCode = "unread_message"
+
+// DeliveryWithdrawnCode marks the end of a delivery that its writer took off the branch. Its event
+// names the landed delivery the item stands on again, if there is one.
+const DeliveryWithdrawnCode = "delivery_withdrawn"
+
+// DeliveryWithdrawn reports whether row withdrew the delivery of the item.
+func DeliveryWithdrawn(row domain.AuditRow) bool {
+	return row.Kind == domain.EventDossierStateChanged && row.Detail.ReasonCode == DeliveryWithdrawnCode
+}
+
+// WasWithdrawn reports whether the writer withdrew artifact.
+func WasWithdrawn(rows []domain.AuditRow, artifact domain.Hash) bool {
+	return slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
+		var before domain.Delivery
+		return DeliveryWithdrawn(row) && slices.ContainsFunc(row.Detail.Changes, func(change domain.FieldChange) bool {
+			return change.Field == "delivery" && json.Unmarshal(change.Before, &before) == nil && before.ArtifactSHA256 == artifact
+		})
+	})
+}
+
+// standingRows leaves out what happened from a withdrawn delivery to its withdrawal, so that the
+// landed delivery before it keeps its runs, reviews and landing.
+func standingRows(rows []domain.AuditRow) []domain.AuditRow {
+	if !slices.ContainsFunc(rows, DeliveryWithdrawn) {
+		return rows
+	}
+	var out []domain.AuditRow
+	for _, row := range rows {
+		if !DeliveryWithdrawn(row) {
+			out = append(out, row)
+			continue
+		}
+		cut := len(out)
+		for i, prior := range slices.Backward(out) {
+			if !DeliveryEvent(prior) {
+				continue
+			}
+			if len(row.Detail.ArtifactHashes) == 1 && prior.Detail.ArtifactHashes[0] == row.Detail.ArtifactHashes[0] {
+				break
+			}
+			cut = i
+			if len(row.Detail.ArtifactHashes) == 0 {
+				break
+			}
+		}
+		out = out[:cut]
+	}
+	return out
+}
+
+// WithdrawalBase returns the delivery to restore, if any, and whether withdrawal is allowed.
+func WithdrawalBase(ctx context.Context, tx store.Reader, d domain.Dossier) (*domain.Delivery, bool, error) {
+	landed, err := LandedRepos(ctx, tx, d)
+	if err != nil || len(landed) > 0 && len(landed) == len(d.RepoTargets) {
+		return nil, false, err
+	}
+	rows, err := deliveryReviewHistory(ctx, tx, d.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	end := 0
+	for i, row := range slices.Backward(rows) {
+		if !DeliveryEvent(row) {
+			continue
+		}
+		if end > 0 {
+			earlier := d
+			earlier.Delivery = &domain.Delivery{ArtifactSHA256: row.Detail.ArtifactHashes[0], IntentRev: d.Intent.Rev, DeliveredAt: row.At}
+			matches := deliveryRunMatches(rows[:end], earlier.Delivery.ArtifactSHA256, false)
+			published, err := PublishedTargets(ctx, tx, earlier, matches)
+			if err != nil {
+				return nil, false, err
+			}
+			if len(published) > 0 && len(published) == len(d.RepoTargets) {
+				// Only entries carried over from this landing can stay on their targets.
+				current := manifestEntries(rows, d.Delivery.ArtifactSHA256)
+				previous := manifestEntries(rows, earlier.Delivery.ArtifactSHA256)
+				for _, id := range landed {
+					if current[id] == "" || current[id] != previous[id] {
+						return nil, false, nil
+					}
+				}
+				return earlier.Delivery, true, nil
+			}
+		}
+		end = i
+	}
+	return nil, len(landed) == 0, nil
+}
 
 // DeliveryRestatedCode marks a worker's unchanged answer about an earlier delivery.
 const DeliveryRestatedCode = "delivery_restated"

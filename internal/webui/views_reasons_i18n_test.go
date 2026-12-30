@@ -1,15 +1,237 @@
 package webui_test
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/metrics"
+	"github.com/teuet/teuet/internal/testutil/cdp"
+	"github.com/teuet/teuet/internal/webui"
 )
+
+func TestChineseLedgerLabels(t *testing.T) {
+	p := openDetailPage(t, newDetailFixture(), "#/work", 900)
+	p.Eval(t, fmt.Sprintf(`(async () => {
+		const {setLang} = await import("/lib/i18n.js?v=%[1]s");
+		const {humanToken} = await import("/lib/components.js?v=%[1]s");
+		const {agoText} = await import("/lib/time.js?v=%[1]s");
+		setLang("zh");
+		window.label = humanToken;
+		window.relative = agoText;
+	})()`, webui.AssetsVersion()))
+	p.eq("past", `relative(120000, 300000)`, "3 分钟前")
+	p.eq("future", `relative(600000, 300000)`, "5 分钟后")
+	roles := append(domain.MemoryRoles(), domain.RunMerge, domain.ReaderSupervisor)
+	results := []string{
+		string(domain.RunSucceeded), string(domain.RunFailed), string(domain.RunCancelled), string(domain.RunLeaseLost), string(domain.RunOutcomeUnknown),
+		string(domain.VerificationPass), string(domain.VerificationFail), string(domain.VerificationInconclusive),
+		string(domain.ScanClean), string(domain.ScanRedacted), string(domain.ScanBlocked),
+		string(domain.DecisionApprove), string(domain.DecisionReject), string(domain.DecisionModify),
+		string(domain.WakeReviewBlock),
+	}
+	for _, class := range domain.FailureClasses() {
+		results = append(results, string(class))
+	}
+	for prefix, values := range map[string]any{
+		"run.role":             roles,
+		"principal.kind":       []domain.PrincipalKind{domain.PrincipalHuman, domain.PrincipalL3, domain.PrincipalRun, domain.PrincipalNode, domain.PrincipalKernel, domain.PrincipalViewer},
+		"status":               results,
+		"detail.review.reach":  []domain.FindingReach{domain.ReachOrdinary, domain.ReachUnusual},
+		"detail.review.effect": []domain.FindingEffect{domain.EffectGoalUnmet, domain.EffectFails, domain.EffectDataOrSecurity, domain.EffectOther},
+	} {
+		keys, err := json.Marshal(values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if missing := p.EvalString(t, fmt.Sprintf(`%s.filter(key => !/\p{Script=Han}/u.test(label(%q, key))).join(", ")`, keys, prefix)); missing != "" {
+			t.Errorf("%s missing Chinese for %s", prefix, missing)
+		}
+	}
+	for reason, want := range map[string]string{
+		"no confirmed dossiers in the window":                               "此时段没有已确认的事项",
+		"no price declared (3), unsettled run (1)":                          "未声明价格（3），运行未结算（1）",
+		"3 finished rounds, 5 needed":                                       "已完成 3 轮，需要 5 轮",
+		"7 finished rounds, 12 needed":                                      "已完成 7 轮，需要 12 轮",
+		"missing model (1), no price declared (25), unsettled run (4)":      "缺少模型（1），未声明价格（25），运行未结算（4）",
+		"worker runs only":                                                  "仅限执行者的运行",
+		"awaiting comparison slot":                                          "等待对比名额",
+		"awaiting human approval":                                           "等待人工批准",
+		"Waiting for the router seed.":                                      "等待路由器初始化。",
+		"Waiting for recurring evidence and an eligible mid-tier proposer.": "等待重复出现的证据和符合条件的中级提案者。",
+		"Learning in shadow until 2026-12-15 09:00 UTC. L0 then publishes the accumulated learning automatically.": "影子学习持续到 2026-12-15 09:00 UTC。届时 L0 自动发布学习成果。",
+		"Recording only; using static order. Switch on with `teuet autonomy set --learned-routing on`.":            "仅记录数据，按固定顺序路由。运行 `teuet autonomy set --learned-routing on` 即可启用学习式路由。",
+		"example_name — Awaiting approval.":     "example_name — 等待批准。",
+		"unknown_reason (2), unsettled run (1)": "unknown_reason (2), unsettled run (1)",
+	} {
+		p.eq(reason, fmt.Sprintf(`label("reason", %q)`, reason), want)
+	}
+	p.open("O4.KR2.W12", "verify")
+	p.eq("artifact", `document.querySelector('[data-artifact="art-6"] .ip-artifact-label').textContent`, "提交 · 42 B · art-6")
+	p.eq("scan", `document.querySelector('[data-artifact="art-6"] .pill').textContent`, "未发现敏感信息")
+}
+
+func TestChineseInsights(t *testing.T) {
+	mock := newGovMockState()
+	eff := liveShapedEfficiency(mock.efficiency)
+	eff.ModelUse = []domain.ModelUseRow{
+		{Role: domain.RunWorker, Runtime: "local_runtime", Model: "example_model"},
+		{Role: domain.RunReviewer, FirstPassRate: domain.Unavailable[float64]("worker runs only", eff.AsOf)},
+	}
+	eff.DossierCosts = []domain.DossierCostRow{{Handle: "O1.KR1.W1", Title: "Example_title", State: domain.DossierConfirmed}}
+	eff.TokenWaste = []domain.TokenWasteShare{{Owner: "alice", Unavailable: "3 finished rounds, 5 needed"}}
+	mock.evolution.TrackStatus = map[domain.GenomeTrack]string{
+		domain.TrackRouterState: "Waiting for the router seed.",
+		domain.TrackPolicyPack:  "Example_title — Awaiting approval.",
+	}
+	mock.evolution.TopBlockers = []domain.BlockerTally{{Reason: "awaiting comparison slot", Count: 2}}
+	inner := insightsServer(t, func(int) domain.EfficiencyView { return eff })
+	mux := http.NewServeMux()
+	mux.Handle("/", inner.Config.Handler)
+	mux.HandleFunc("/api/v1/views/evolution", func(w http.ResponseWriter, r *http.Request) {
+		writeTestJSON(w, http.StatusOK, mock.evolution)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	browser := cdp.Start(t, ctx, cdp.RequireChromium(t))
+	browser.Navigate(t, srv.URL+"/#/insights/evolution")
+	browser.WaitSelector(t, "[data-track-status]")
+	for _, lang := range []string{"en", "zh"} {
+		if lang == "zh" {
+			browser.Eval(t, `localStorage.setItem("teuet.lang", "zh")`)
+			browser.Navigate(t, srv.URL+"/#/insights/evolution")
+			browser.WaitSelector(t, "html[lang=zh] [data-track-status]")
+			if got := browser.EvalString(t, `document.querySelector('.auth-principal [data-role="kind"]').textContent`); got != "人类" {
+				t.Errorf("account kind = %q", got)
+			}
+		}
+		text := browser.EvalString(t, `document.querySelector("#view-root").innerText`)
+		for _, leak := range []string{"router_state", "policy_pack"} {
+			if strings.Contains(text, leak) {
+				t.Errorf("%s Evolution shows %q", lang, leak)
+			}
+		}
+		if lang == "zh" {
+			for _, want := range []string{"快轨", "慢轨", "系统近期", "等待路由器初始化", "Example_title — 等待批准", "等待对比名额", "建议移除", "可检出至少 48 个百分点的差异"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("Evolution missing %q in %q", want, text)
+				}
+			}
+		}
+	}
+	browser.Eval(t, `location.hash = "#/insights/efficiency"`)
+	browser.WaitSelector(t, `[data-table="top-items"]`)
+	text := browser.EvalString(t, `document.querySelector("#view-root").innerText`)
+	for _, want := range []string{"事项", "额外开销", "运行数", "执行者", "审阅者", "仅限执行者的运行", "已完成 3 轮，需要 5 轮", "local_runtime", "example_model", "Example_title"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("Efficiency missing %q in %q", want, text)
+		}
+	}
+	for _, leak := range []string{"no mature confirmations", "no reviewed blind samples", "no Git observations", "no historical"} {
+		if strings.Contains(text, leak) {
+			t.Errorf("Efficiency shows %q", leak)
+		}
+	}
+	browser.AssertClean(t)
+}
+
+func TestChineseReviewFindingAndWorkTooltip(t *testing.T) {
+	board := workBoard([]wObj{{title: "Ship", krs: []wKR{
+		{title: "Review", items: []wItem{{state: domain.DossierOpen, title: "Fix labels"}}},
+	}}})
+	row := &board.Lanes[0].KeyResults[0].Rows[0]
+	row.Pipeline[0].Status = domain.PipelineRunning
+	model := "example-model"
+	row.Pipeline[0].Worker = &domain.BoardWorker{Role: domain.RunWorker, Runtime: "claude", Model: &model, NodeID: "node-1"}
+	row.Pipeline[2].Status = domain.PipelineFailed
+	fixTwo, fixOne := 2, 1
+	dossierJSON := map[string]any{
+		"contract_version": 1,
+		"dossier": map[string]any{
+			"id": row.DossierID, "handle": row.Handle, "state": "open", "rev": 1,
+			"intent": map[string]any{"title": "Fix labels", "goal": "Translate labels"},
+		},
+		"verdicts": []any{map[string]any{
+			"id": "v1", "decision": "reject", "provenance": "agent", "intent_rev": 1,
+			"principal": map[string]any{"id": "rev-1", "kind": "run"},
+			"findings": []domain.ReviewFinding{
+				{Location: "a.go:1", Reach: domain.ReachOrdinary, Effect: domain.EffectGoalUnmet, FixLines: &fixTwo, Scenario: "misses requirement", Blocks: true},
+				{Location: "b.go:2", Reach: domain.ReachUnusual, Effect: domain.EffectDataOrSecurity, FixLines: &fixOne, Scenario: "leaks token", Blocks: false},
+			},
+		}},
+		"runs": []any{}, "artifacts": []any{}, "artifact_links": []any{}, "probe_results": []any{}, "asks": []any{}, "conflicts": []any{}, "side_effects": []any{},
+	}
+	h := newWorkShellWith(t, board, false, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/views/dossiers/"+string(row.DossierID) {
+				writeTestJSON(w, http.StatusOK, dossierJSON)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	browser.Call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]any{
+		"source": `localStorage.setItem('teuet.lang', 'en')`,
+	}, nil)
+	setViewport(t, browser, 1280, 900, false)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.WaitSelector(t, `.cell[data-stage="review"]`)
+
+	// English item panel: review findings must not show raw underscore tokens.
+	browser.Click(t, `.cell[data-stage="review"]`)
+	browser.WaitSelector(t, `[data-item-panel] [data-stage="review"] .ip-finding`)
+	enFindings := browser.EvalString(t, `document.querySelector('[data-item-panel] [data-stage="review"]').innerText`)
+	for _, want := range []string{"ordinary · goal unmet", "unusual · data or security"} {
+		if !strings.Contains(enFindings, want) {
+			t.Errorf("en review findings missing %q in %q", want, enFindings)
+		}
+	}
+	for _, leak := range []string{"goal_unmet", "data_or_security"} {
+		if strings.Contains(enFindings, leak) {
+			t.Errorf("en review findings still show %q in %q", leak, enFindings)
+		}
+	}
+
+	// Switch to Chinese and verify both Work stage tooltip role and review findings.
+	browser.Eval(t, `document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`)
+	browser.Wait(t, `!document.querySelector('[data-item-panel]')`)
+	browser.Eval(t, `document.getElementById('btn-lang').click()`)
+	browser.Wait(t, `document.documentElement.lang === "zh"`)
+	browser.WaitSelector(t, `.cell[data-stage="work"]`)
+	browser.Eval(t, `document.querySelector('.cell[data-stage="work"]').dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse" }))`)
+	browser.WaitSelector(t, `.w-tip`)
+	tipText := browser.EvalString(t, `document.querySelector('.w-tip').innerText`)
+	if !strings.Contains(tipText, "执行者") || strings.Contains(tipText, "worker") {
+		t.Errorf("zh work tooltip role = %q, want 执行者 without worker", tipText)
+	}
+
+	browser.Click(t, `.cell[data-stage="review"]`)
+	browser.WaitSelector(t, `[data-item-panel] [data-stage="review"] .ip-finding`)
+	zhFindings := browser.EvalString(t, `document.querySelector('[data-item-panel] [data-stage="review"]').innerText`)
+	for _, want := range []string{"常规 · 未达成目标", "罕见 · 数据或安全问题"} {
+		if !strings.Contains(zhFindings, want) {
+			t.Errorf("zh review findings missing %q in %q", want, zhFindings)
+		}
+	}
+	for _, leak := range []string{"ordinary", "unusual", "goal_unmet", "data_or_security"} {
+		if strings.Contains(zhFindings, leak) {
+			t.Errorf("zh review findings still show %q in %q", leak, zhFindings)
+		}
+	}
+	browser.AssertClean(t)
+}
 
 // metricReasonCases are the K7 "unavailable" reason codes internal/metrics' linkage rate and
 // per-tier predictability emit via metrics.ReasonCode, each with representative parameters. They

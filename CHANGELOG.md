@@ -8,8 +8,6 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A hosted supervisor also returns when its machine slept through a manual session.** `teuet node run --host-l3` no longer exits with `stale lease epoch` when the selection changed between two heartbeats.
   It ends the old session, registers again on the next heartbeat and starts unless a pause, a live manual session or another host holds planning.
-- **A supervisor invites only when your words ask for it.** The quote must be a plain request such as "Invite carol to the team".
-  Words such as "do not invite carol" are refused before an invitation is made, and the refusal says that you can run the same command yourself.
 
 ## [0.12.0] - 2026-12-31
 

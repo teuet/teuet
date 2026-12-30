@@ -1,14 +1,15 @@
 // Activity: reverse-chronological feed (grouped by day, filterable, live-patched) plus Decisions.
 import * as api from '../lib/api.js';
 import { getTeam } from '../lib/api.js';
-import { isHuman, shortID, fmtTime, fmtRelative, zoneAbbr } from '../lib/format.js';
+import { isHuman, shortID, fmtTime, zoneAbbr } from '../lib/format.js';
+import { agoText } from "../lib/time.js";
 import { sync } from '../lib/live.js';
 import { t } from '../lib/i18n.js';
 import { cached, setPrincipal } from '../lib/swr.js';
 import { enter, leave, pulse, reduced, skeleton, whenSlow } from '../lib/motion.js';
 import { hoverIntent, pullToRefresh } from '../lib/gesture.js';
 import {
-  el, renderStatusPill, renderTonePill, renderPageHeader, renderAwaitingHuman,
+  el, principal, renderStatusPill, renderTonePill, renderPageHeader, renderAwaitingHuman,
   renderWorkRow, renderEvidenceInset, renderSectionHeader, oneLine, handleChildren,
 } from '../lib/components.js';
 
@@ -62,8 +63,7 @@ function glyphFor(kind) {
 }
 
 function principalText(p) {
-  const id = p?.id ?? '';
-  return p?.kind ? `${id} (${p.kind})` : (id || '—');
+  return p?.id || p?.kind ? principal(p) : '—';
 }
 
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -82,7 +82,7 @@ function meta(...parts) {
   return el('span', {}, ...out);
 }
 
-const when = (ts, asOf) => el('span', { title: fmtTime(ts) }, fmtRelative(ts, asOf));
+const when = (ts, asOf) => el('span', { title: fmtTime(ts) }, agoText(ts, asOf));
 const mono = (v) => el('span', { class: 'mono' }, v);
 
 // unpagePage replaces one TeamView history field with its own page's items (the server's capped
@@ -654,7 +654,7 @@ function l3Row(ctx, it, { detailText, whyText }) {
     handle ? mono(handle) : el('span', { class: 'mono muted' }, shortID(it.dossier_id || it.ref)),
     el('span', {}, it.title || '—'),
     el('span', { class: 'muted small' }, [whyText(it), detailText(it)].filter(Boolean).join(' · ')),
-    it.since ? el('span', { class: 'muted small' }, fmtRelative(it.since)) : null,
+    it.since ? el('span', { class: 'muted small' }, agoText(it.since)) : null,
   ].filter(Boolean);
   const key = `l3:${it.dossier_id || it.ref}`;
   if (!handle && it.ask && ctx.isHuman) return el('a', { class: 'decisions-l3-row row wrap link', href: `#/now?ask=${encodeURIComponent(it.ref)}`, 'data-key': key }, ...parts);

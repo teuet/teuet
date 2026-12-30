@@ -20,6 +20,10 @@ func NewCommandNotifier(command string, args ...string) Notifier {
 }
 
 func (n *commandNotifier) Notify(ctx context.Context, req NotifyRequest) (NotifyResult, error) {
+	return n.notify(ctx, "", nil, req)
+}
+
+func (n *commandNotifier) notify(ctx context.Context, dir string, env []string, req NotifyRequest) (NotifyResult, error) {
 	if err := ctx.Err(); err != nil {
 		return NotifyResult{Reason: err.Error()}, err
 	}
@@ -30,8 +34,8 @@ func (n *commandNotifier) Notify(ctx context.Context, req NotifyRequest) (Notify
 	if err != nil {
 		return NotifyResult{}, fmt.Errorf("marshal notify request: %w", err)
 	}
-	env := MergeEnv(nil, map[string]string{"TEUET_NOTIFY_TIER": string(req.Tier)})
-	cmdRes, runErr := RunDetachedCommand(ctx, "", env, append(payload, '\n'), 1<<20, n.command, n.args...)
+	env = MergeEnv(env, map[string]string{"TEUET_NOTIFY_TIER": string(req.Tier)})
+	cmdRes, runErr := RunDetachedCommand(ctx, dir, env, append(payload, '\n'), 1<<20, n.command, n.args...)
 	if ctx.Err() != nil {
 		return NotifyResult{Reason: ctx.Err().Error()}, ctx.Err()
 	}

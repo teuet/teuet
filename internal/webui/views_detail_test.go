@@ -33,6 +33,7 @@ type detailFixture struct {
 	posts         []detailPost
 	gets          map[string]int
 	auditOverride []map[string]any
+	steerText     string
 	lateNote      string
 	retainedFrom  string
 }
@@ -424,6 +425,9 @@ func (f *detailFixture) view(id string) map[string]any {
 		}}
 	}
 	if id == "d-w8" {
+		if f.steerText != "" {
+			view["steer_texts"] = []any{map[string]any{"id": "s1", "text": f.steerText}}
+		}
 		view["wait"] = domain.DossierWait{
 			WaitingOn: domain.WaitHuman, For: "alice", Detail: &domain.WaitDetail{Token: domain.HumanDecisionWait},
 			Since: time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC),
@@ -454,6 +458,7 @@ import { act } from "/lib/optimistic.js?v=__V__";
 import { mountTray } from "/lib/action-sheet.js?v=__V__";
 import { getMe, boardView } from "/lib/api.js?v=__V__";
 import { isHuman } from "/lib/format.js?v=__V__";
+import { setLang } from "/lib/i18n.js?v=__V__";
 const me = await getMe();
 const modal = document.getElementById("modal-root");
 const ctx = {
@@ -466,7 +471,7 @@ const ctx = {
   toast: () => {},
 };
 Object.assign(window, { __ctx: ctx, __detail: { openItem, closeItem, prefetchItem }, __act: act, __wire: wire, __refreshes: 0, __opened: [],
-  __warm: () => boardView().fresh });
+  __warm: () => boardView().fresh, __setLang: setLang });
 mountTray(ctx);
 const m = location.hash.match(/^#\/work\/([^/?]+)\?stage=(\w+)/);
 if (m) openItem(ctx, decodeURIComponent(m[1]), m[2]);
@@ -654,7 +659,7 @@ func TestApprovalShowsNotesAfterDelivery(t *testing.T) {
 		t.Fatal("an approval was sent before the sheet showed the updated message")
 	}
 	p.Click(t, `.action-sheet [data-confirm]`)
-	p.Wait(t, `document.querySelector('.sheet-status[data-phase="done"]')`)
+	p.Wait(t, `!document.querySelector('.action-sheet')`)
 	if posts := f.postsNow(); len(posts) != 1 || posts[0].Body["decision"] != "approve" {
 		t.Fatalf("approval writes = %+v", posts)
 	}
@@ -1035,7 +1040,7 @@ func TestActionBarGatesStateChangesAndAskAnswers(t *testing.T) {
 				}
 			}
 			p.Click(t, `[data-confirm]`)
-			p.Wait(t, `document.querySelector('.sheet-status[data-phase="done"]')`)
+			p.Wait(t, `!document.querySelector('.action-sheet')`)
 			posts := f.postsNow()
 			if len(posts) != 1 || posts[0].Path != "/api/v1/asks/ask-wr-item/answer" || posts[0].Body["option"] != "accept" || posts[0].Body["kr_id"] != "kr-alice" {
 				t.Fatalf("work request accept write = %+v", posts)

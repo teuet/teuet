@@ -12,17 +12,9 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
-)
-
-// Outcomes of one publisher rule.
-const (
-	RulePassed     = "passed"
-	RuleFailed     = "failed"
-	RuleNotChecked = "not_checked"
 )
 
 // publisherHandshakeWait is how long the check waits for a handshake before it concludes
@@ -38,27 +30,6 @@ type PublisherCheck struct {
 	OpID       string // each delivery form appends its name
 	Publish    bool   // creates changes at Target
 }
-
-// PublisherRuleResult is one line of the report. Detail says what was expected and what came,
-// or why the rule was not checked.
-type PublisherRuleResult struct {
-	Rule   string `json:"rule"`
-	Form   string `json:"form,omitempty"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
-}
-
-// PublisherReport is the result of a check. Left names what is still at the target.
-type PublisherReport struct {
-	OpID  string                `json:"op_id"`
-	Rules []PublisherRuleResult `json:"rules"`
-	Left  []string              `json:"left"`
-}
-
-// notChecked is the reason a rule could not be shown.
-type notChecked string
-
-func (n notChecked) Error() string { return string(n) }
 
 type publisherRule struct {
 	name      string
@@ -121,8 +92,8 @@ type publisherRun struct {
 
 // Run reports every rule. It returns an error only when the check could not be prepared, which
 // is before anything is published.
-func (c PublisherCheck) Run(ctx context.Context) (PublisherReport, error) {
-	report := PublisherReport{OpID: c.OpID, Rules: []PublisherRuleResult{}, Left: []string{}}
+func (c PublisherCheck) Run(ctx context.Context) (CheckReport, error) {
+	report := CheckReport{OpID: c.OpID, Rules: []RuleResult{}, Left: []string{}}
 	dir, err := os.MkdirTemp("", "teuet-publisher-check-*")
 	if err != nil {
 		return report, err
@@ -131,8 +102,7 @@ func (c PublisherCheck) Run(ctx context.Context) (PublisherReport, error) {
 
 	first := &publisherRun{client: c.Client, target: c.Target, opID: c.OpID, dir: dir}
 	for _, rule := range publisherHandshakeRules {
-		result := first.check(ctx, rule)
-		report.Rules = append(report.Rules, result)
+		result := report.Check(rule.name, "", func() error { return rule.run(first, ctx) })
 		if result.Status == RuleFailed {
 			first.skip = "the handshake failed"
 		}
@@ -158,16 +128,16 @@ func (c PublisherCheck) Run(ctx context.Context) (PublisherReport, error) {
 	for _, run := range runs {
 		for _, rule := range publisherFormRules {
 			if run.client == nil || rule.publishes && run.skip != "" {
-				report.Rules = append(report.Rules, PublisherRuleResult{rule.name, run.form, RuleNotChecked, run.skip})
+				report.Skip(rule.name, run.form, run.skip)
 				continue
 			}
-			report.Rules = append(report.Rules, run.check(ctx, rule))
+			report.Check(rule.name, run.form, func() error { return rule.run(run, ctx) })
 		}
 		report.Left = append(report.Left, run.left()...)
 	}
 	for _, rule := range publisherOutsideRules {
 		if rule.form == "" || first.skip != "" || slices.Contains(first.listed.Deliveries, rule.form) {
-			report.Rules = append(report.Rules, PublisherRuleResult{rule.name, rule.form, RuleNotChecked, rule.reason})
+			report.Skip(rule.name, rule.form, rule.reason)
 		}
 	}
 	return report, nil
@@ -262,29 +232,6 @@ func (r *publisherRun) prepareCommits(ctx context.Context, source string, conten
 			Commit: &PublisherCommit{Repository: r.repository, ID: id, Base: base}})
 	}
 	return nil
-}
-
-func (r *publisherRun) check(ctx context.Context, rule publisherRule) PublisherRuleResult {
-	result := PublisherRuleResult{Rule: rule.name, Form: r.form, Status: RulePassed}
-	if err := rule.run(r, ctx); err != nil {
-		result.Status, result.Detail = RuleFailed, oneLine(err.Error())
-		var skipped notChecked
-		if errors.As(err, &skipped) {
-			result.Status = RuleNotChecked
-		}
-	}
-	return result
-}
-
-// oneLine makes text from outside safe to print as part of a line.
-func oneLine(s string) string {
-	s = strings.Map(func(c rune) rune {
-		if unicode.IsPrint(c) {
-			return c
-		}
-		return ' '
-	}, compactMessage(s))
-	return strings.Join(strings.Fields(s), " ")
 }
 
 func (r *publisherRun) left() []string {

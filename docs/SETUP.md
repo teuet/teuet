@@ -35,8 +35,8 @@ Use `teuet dossier move ITEM --kr KR` to file work or `--kr none` to unfile it.
 
 **Tell your supervisor “Invite alice to the team.”** Or run `teuet invite alice`
 in a terminal on the server or from your joined profile. Use `teuet --text invite alice`
-when redirecting output. If the server cannot verify your message to the supervisor
-or does not read it as a plain request for that name, run the command yourself.
+when redirecting output. If the server cannot verify your message to the supervisor,
+run the command yourself.
 
 **Send Alice the entire output privately.** It starts with
 `Invitation for alice to join the team. It works once, until … UTC.`
@@ -100,7 +100,7 @@ after a failed check, cancellation or parking without success.
 ### Another machine or a withdrawn invitation
 
 For another machine, invite yourself from your joined profile or ask your
-supervisor with “Add my laptop.” Use the new link there. On the same computer, give the
+supervisor to do it. Use the new link there. On the same computer, give the
 second profile a separate home with `teuet --home second join` and keep using
 that home. Each join creates its own credentials.
 

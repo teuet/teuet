@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -1093,7 +1094,7 @@ func TestReplacementKeepsBriefAndEffort(t *testing.T) {
 		}
 		if withBrief {
 			req.BriefOverride = rebaseBrief
-			req.LowestEffort = true
+			req.LowestEffort, req.Cause = true, domain.RunCauseConflict
 		} else {
 			req.Provenance = domain.RunFromScheduled
 		}
@@ -1126,6 +1127,14 @@ func TestReplacementKeepsBriefAndEffort(t *testing.T) {
 		}
 		if brief != wantBrief || lowest != wantLowest {
 			t.Fatalf("queuedBrief = (%q, %v), want (%q, %v)", brief, lowest, wantBrief, wantLowest)
+		}
+		if wantLowest {
+			if rep.Cause != domain.RunCauseConflict {
+				t.Errorf("replacement cause = %q, want %q", rep.Cause, domain.RunCauseConflict)
+			}
+			if n, _ := Failures(domain.WakeCombinedFailure, d, slices.Collect(maps.Values(tx.runs))); n != 1 {
+				t.Errorf("an interrupted conflict round counts as %d external rejections", n-1)
+			}
 		}
 		// Simulate a store reload where LowestEffort is not persisted on the runs row.
 		reloaded := *rep
@@ -1178,6 +1187,18 @@ func TestReplacementKeepsBriefAndEffort(t *testing.T) {
 		}
 		if !pull.Run.LowestEffort || !strings.Contains(pull.Brief, rebaseBrief) {
 			t.Fatalf("leased replacement LowestEffort=%v Brief=%q, want lowest=true and brief containing %q", pull.Run.LowestEffort, pull.Brief, rebaseBrief)
+		}
+	})
+
+	t.Run("only a rejection turns a cancelled conflict round into a counted one", func(t *testing.T) {
+		tx, d, _, _, run, _ := setupRebase(t, true)
+		run.Outcome = new(domain.RunCancelled)
+		for requested, want := range map[domain.RunCause]domain.RunCause{"": domain.RunCauseConflict, domain.RunCauseRejected: domain.RunCauseInterrupted} {
+			got, err := inferRunCause(ctx, tx, d, domain.KindItem, domain.RunWorker,
+				EnqueueRequest{Cause: requested, Provenance: domain.RunFromRework}, []domain.Run{run})
+			if err != nil || got != want {
+				t.Errorf("cause after a request for %q = %q, %v, want %q", requested, got, err, want)
+			}
 		}
 	})
 

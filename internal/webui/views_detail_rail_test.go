@@ -191,8 +191,10 @@ func TestItemDetailStageRailDurationsAndTimedVerdicts(t *testing.T) {
 	workStep := map[string]any{"stage": "work", "status": "passed", "attempts": 2, "run_id": "run-w1", "working_seconds": 65, "ended_at": "2026-12-16T10:01:05Z",
 		"worker": map[string]any{"node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ", "runtime": "claude", "role": "worker",
 			"model": "claude-opus-5-5-extended-thinking-maximum-quality-review-variant"}}
+	verify := step("verify", "passed", 1)
+	verify["working_seconds"], verify["waiting_seconds"] = 0, 1
 	rows := []any{cellOf("d-rail1", "O3.KR2.W1", "Rail item", "delivered", "confirm", "waiting_human", true,
-		workStep, step("verify", "passed", 1), step("review", "passed", 1), step("audit", "passed", 1), step("merge", "passed", 1), step("confirm", "waiting_human", 0))}
+		workStep, verify, step("review", "passed", 1), step("audit", "passed", 1), step("merge", "passed", 1), step("confirm", "waiting_human", 0))}
 	board := map[string]any{"contract_version": 1, "lanes": []any{map[string]any{
 		"objective":   map[string]any{"id": "o3", "handle": "O3", "title": "Rail objective"},
 		"key_results": []any{map[string]any{"progress": map[string]any{"key_result": map[string]any{"id": "kr2", "handle": "O3.KR2", "title": "Rail KR"}}, "rows": rows}},
@@ -236,4 +238,12 @@ func TestItemDetailStageRailDurationsAndTimedVerdicts(t *testing.T) {
 	  const d = document.querySelector('[data-stage="work"] details');
 	  return d ? (d.open ? "open" : "closed") + "|" + d.querySelector("summary").textContent : "missing";
 	})()`, "closed|1 earlier attempt")
+
+	p.Eval(t, `localStorage.setItem("teuet.lang", "zh")`)
+	p.Navigate(t, srv.URL+"/h.html#/work")
+	p.Wait(t, `window.__detail && window.__act`)
+	p.open("O3.KR2.W1", "")
+	p.eq("Chinese durations", `document.querySelector('[data-stage="verify"] .ip-dur').textContent`, "工作 0 秒 · 等待 1 秒")
+	p.eq("Chinese outcome", `document.querySelector('[data-stage="work"] .ip-row .pill').textContent`, "成功")
+	p.eq("Chinese attempt", `document.querySelector('[data-stage="work"] .ip-attempt').textContent.includes("版本 1")`, "true")
 }

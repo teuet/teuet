@@ -3,10 +3,15 @@
 // quantity through t() so a view that must speak the active language can (SPEC zh parity --
 // "relative times stay English" was the gap: a label could be translated while the clock next
 // to it never was).
-import { fmtRelative } from "./format.js";
+import { fmtRelative, fmtDurationSec } from "./format.js";
 import { t } from "./i18n.js";
 
 const UNIT_NAMES = { s: "seconds", m: "minutes", h: "hours", d: "days" };
+
+export function elapsedText(seconds) {
+  return fmtDurationSec(seconds).replace(/(\d+)([smhd])/g, (_, n, unit) =>
+    t(`time.unit.${UNIT_NAMES[unit]}`, { n }));
+}
 
 // splitRelative pulls the quantity and unit out of fmtRelative's "{n}{unit}[ ago]" / "in {n}{unit}"
 // shape. Returns null for "just now" and "unknown", which callers handle as their own whole phrase.

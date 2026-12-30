@@ -773,8 +773,17 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	if err != nil {
 		return domain.Run{}, err
 	}
+	noCommit := run.Role == domain.RunWorker && req.Outcome == domain.RunSucceeded &&
+		req.DeliverySHA256 == nil && strings.HasPrefix(req.ErrorMessage, domain.NoCommitMessage)
+	withdrawn := false
+	var previous *domain.Delivery
+	if noCommit {
+		if previous, withdrawn, err = c.withdrawnAnswer(d, run, req); err != nil {
+			return domain.Run{}, err
+		}
+	}
 	publicationHeld := false
-	if restated {
+	if restated || withdrawn {
 		publicationHeld, err = c.holdUnchangedPublication(d, run, req.ErrorMessage)
 		if err != nil {
 			return domain.Run{}, err
@@ -784,8 +793,11 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			if err != nil {
 				return domain.Run{}, err
 			}
-			restated = false
+			restated, withdrawn = false, false
 		}
+	}
+	if noCommit && !withdrawn {
+		req.Outcome, req.ErrorClass = domain.RunFailed, string(plugin.ErrorFailure)
 	}
 	if restated {
 		req.Outcome, req.ErrorClass = domain.RunSucceeded, ""
@@ -826,7 +838,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	}
 	// A worker with delivery evidence is scored when that delivery is judged;
 	// a design-only or late-design note run is not a code delivery and does not count in first-pass rate.
-	if run.Role == domain.RunReviewer || evidence.delivery == nil && evidence.stopped == "" && !restated && !isDesignRun && !isLateDesign {
+	if run.Role == domain.RunReviewer || evidence.delivery == nil && evidence.stopped == "" && !restated && !withdrawn && !isDesignRun && !isLateDesign {
 		if err := c.observeReceipt(d, run, req.ErrorClass); err != nil {
 			return domain.Run{}, err
 		}
@@ -1037,6 +1049,8 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		hashes := slices.Clone(evidence.hashes)
 		if restated {
 			hashes = []domain.Hash{req.UnchangedDelivery}
+		}
+		if restated || withdrawn {
 			if answer, ok := strings.CutPrefix(req.ErrorMessage, domain.NoCommitMessage+": "); ok {
 				approach = redact(answer)
 			}
@@ -1065,6 +1079,8 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if err == nil {
 			d, err = c.continueMessageRework(d)
 		}
+	} else if withdrawn {
+		d, err = c.withdrawDelivery(d, run, req.ErrorMessage, previous)
 	} else if evidence.delivery != nil {
 		if run.Role == domain.RunReviewer {
 			// The author's delivery was rejected, and its checks prove nothing about the repair.
@@ -1131,6 +1147,50 @@ func (c command) unchangedAnswer(d domain.Dossier, run domain.Run, req RunReceip
 		return false, false, nil
 	}
 	return !acc.restated, acc.restated, nil
+}
+
+// withdrawnAnswer reports whether a worker that took the current delivery off its branch withdraws
+// it. What is landing or has landed in part cannot be withdrawn, and a conflict round has a line
+// of its own to say that the delivery cannot stay.
+func (c command) withdrawnAnswer(d domain.Dossier, run domain.Run, req RunReceipt) (*domain.Delivery, bool, error) {
+	if _, conflict := conflictStands(req.ErrorMessage); conflict || run.Cause == domain.RunCauseConflict ||
+		run.Kind != domain.KindItem || d.Operation() != "" || d.State != domain.DossierRunning || d.Delivery == nil {
+		return nil, false, nil
+	}
+	if landing, err := c.landing(d); err != nil || landing {
+		return nil, false, err
+	}
+	return dispatch.WithdrawalBase(c.ctx, c.tx, d)
+}
+
+// withdrawDelivery takes back what the item holds: it stands on the delivery that landed before,
+// or without one L2 decides on the worker's answer.
+func (c command) withdrawDelivery(d domain.Dossier, run domain.Run, message string, landed *domain.Delivery) (domain.Dossier, error) {
+	if err := c.revokeRuns(d.ID, dispatch.DeliveryWithdrawnCode); err != nil {
+		return d, err
+	}
+	var err error
+	next := d
+	next.Delivery = landed
+	detail := domain.EventDetail{ReasonCode: dispatch.DeliveryWithdrawnCode, RelatedIDs: []domain.ID{run.ID}}
+	if landed == nil {
+		if d, err = c.save(d, next, domain.EventDossierStateChanged, detail); err != nil {
+			return d, err
+		}
+		return c.applyRule(d, ruleEvent{domain.WakeWorkerStopped, run.ID, "The worker withdrew its delivery. Its last message: " + redact(message)}, nil)
+	}
+	if err := c.endWakes(d, detail.RelatedIDs); err != nil {
+		return d, err
+	}
+	if err := c.closeHoldAsks(d.ID, nil); err != nil {
+		return d, err
+	}
+	next.State, next.WaitingOn = domain.DossierDelivered, domain.WaitNone
+	detail.ArtifactHashes = []domain.Hash{landed.ArtifactSHA256}
+	if d, err = c.save(d, next, domain.EventDossierStateChanged, detail); err != nil {
+		return d, err
+	}
+	return c.continueMessageRework(d)
 }
 
 // validateBundle rebuilds the manifest of a bundle delivery from its files. The delivery hash

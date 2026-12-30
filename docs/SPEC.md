@@ -194,7 +194,7 @@ A new item is filed only for a different goal or for follow-up work, linked by `
 | `node_id`, `lease_epoch` | ref, int | §8.3. |
 | `router_state_ver`, `policy_pack_ver`, `known_version`, `intent_rev` | | What the run was actually given: genome (§6.6), space page (§1.4, 0 when empty), goal revision. |
 | `tokens`, `cost`, `cost_basis` | | Of this run only; `cost_basis ∈ {measured, estimated}`. The stored `cost` and `cost_basis` record only what the runtime itself reported; when it reports none they are empty, and views, metrics and the command line estimate the cost from tokens at declared prices when read. Checks (`verifier`) and merges (`merge`) use no model and cost 0. An interrupted run records what it used or marks it unavailable (K7). `turns` counts observed model calls for Codex. `tokens_before_first_write` counts through the first call associated with an observed file write. The optional step measurements include median and peak tokens per call and tokens on wait-only calls. Absent measurements mean unavailable. |
-| `cause` | enum{first, rejected, conflict, failed_check, goal_changed, interrupted} | Why L0 queued it, based for worker rounds on the latest previously leased worker run and relevant delivery evidence. |
+| `cause` | enum{first, rejected, conflict, failed_check, goal_changed, interrupted} | Why L0 queued it, based for worker rounds on the latest previously leased worker run and relevant delivery evidence. A conflict round that is interrupted and queued again stays `conflict`. |
 | `queued_at`, `leased_at?`, `ended_at?` | ts | `leased_at` is the first lease. Waiting ends there, working starts there. |
 | `outcome` | enum{succeeded, failed, cancelled, lease_lost, outcome_unknown} | |
 | `failover_from?` | ref<Run> | The run it replaces after a quota, auth or environment failure; the lease avoids that pool and node. |
@@ -361,6 +361,7 @@ Platform refusal, account failure, cancel and park always end work at once.
 An `info` payload carries a `note`.
 - `teuet say <item> <text>` reaches the active worker if its adapter declares `inject` (§12.2), otherwise it waits for the next worker brief.
   If the worker delivers without reading it, L0 returns the delivery to the worker before review.
+  Its brief says that leaving the commit in place delivers the same result and that putting the branch back to its base withdraws it (§4.5).
   A text that starts with `For the reviewer` waits for the next reviewer brief.
   A run that ends without success leaves its brief's messages unread.
 - After delivery, `say` keeps the message with the item and reviews, checks and merges go on.
@@ -671,6 +672,7 @@ A failed required check ends the queued or running review of its delivery immedi
   No repair with several repositories, without a required command check, of what cannot be undone, or in a design, sample, rule or comment review.
 - **Brief.**
   It holds what the owner or their L3 said after the goal (the later words stand, for the worker too), never the author's closing lines or defence, nor recalled conclusions.
+  For the worker and the reviewer, words of the owner or their L3 after reopening stand where they differ from the reopened finding, and the rest of the finding stands.
   A goal revision gets one full review, in a new session; later rounds go on in it when they can (§8.7), with only the objections to the last reviewed delivery and what changed since.
   What is unsettled blocks again.
   When an approved delivery comes back changed after rework, the next review judges only what changed.
@@ -705,7 +707,11 @@ An identical patch replayed onto a strictly newer target base after a failed che
 A writer disputing a direct rework leaves the delivery unchanged and gives evidence.
 L2 gets the answer and the failed check output or review, and any rejection stands.
 Otherwise a clean unchanged answer can hand in the earlier delivery without charge, keeping applicable passes and reviews and running outstanding checks.
-A rejection or missing delivery leaves the run failed.
+A clean worker that took the current delivery off its branch, leaving only its base, withdraws it, unless it is landing or has landed; no later round starts on it, and it is never restated or merged.
+The item then stands on its last delivery that landed in this goal revision and closes by its checks; without one, L2 gets the answer.
+A withdrawal costs no budget and starts no worker; with several repositories, withdrawing the commit of one withdraws the delivery.
+A tip or tree that cannot be read, a branch that never held the delivery, or a round about a merge conflict withdraws nothing.
+Otherwise a rejection or missing delivery leaves the run failed.
 A repeated answer or another failed check wakes L2 with both sides.
 
 **Merged.**
@@ -2052,10 +2058,8 @@ L0 lets it work once and for at most 24 hours, whatever the client asks for, and
 - A person makes one directly.
   A supervisor MUST pass `--on-behalf-of`, `--source-msg-id` and `--quote`, which L0 verifies as for goals (§7.5) and records with the audit event of the invitation.
   Without verification nothing is made.
-  The whole quote MUST be a plain request to invite that name, such as "Please invite carol to the team", in English or Chinese and compared without case.
-  A person who asks for themselves can say "me" or a machine instead, such as "Add my laptop".
-  L0 knows a fixed set of phrasings and refuses every other quote, such as a negation, a condition, another name or an invitation link, before anything is written; the refusal says that the person can run the same command.
-  The supervisor MUST quote the words with everything that changes their meaning, since the message check confirms only that they were written.
+  The quote MUST contain the invited name as a word of its own, compared without case (next to Chinese characters or punctuation it counts as one), unless the person invites themselves.
+  A quote that holds an invitation link or its token is refused before anything is written.
   The token route (`teuet token mint --invite`, same limits) refuses a supervisor.
 - Joining with it issues the member's own human, L3 and node credentials and gives no authority of the inviter.
 - For a name that is already a member, only that member or their supervisor can make one.
@@ -2506,6 +2510,11 @@ They own their credentials, pairing, checkpoints and retries and add no ledger o
 Before teuet 1.0 any release may break a contract, with a note in the release notes, and older versions are not supported.
 Check version markers and fail explicitly on unsupported ones; where none exists, pin and test the teuet release.
 See the [author guide](EXTENSIONS.md).
+
+`teuet extension check <runtime|notifier|message-verifier> COMMAND` uses the production clients offline with a temporary home and working directory and a five-second deadline.
+It checks the runtime handshake or sends one sample request to the notifier or message verifier.
+Like `teuet publisher check`, it reports passed, failed and not checked rules and exits nonzero on failure.
+Checks needing a live account, model or person are reported as not checked with the reason.
 
 | Contract | Current version marker |
 |---|---|

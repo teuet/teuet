@@ -1005,7 +1005,7 @@ func firstAcceptancePatchPending(rows []domain.AuditRow) bool {
 		case domain.EventIntentRevised, domain.EventDossierReopened:
 			return false
 		}
-		if dispatch.DeliveryEvent(row) {
+		if dispatch.DeliveryEvent(row) || dispatch.DeliveryWithdrawn(row) {
 			return false
 		}
 	}

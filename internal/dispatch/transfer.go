@@ -41,7 +41,8 @@ func predecessor(ctx context.Context, tx store.Reader, d domain.Dossier, role do
 		}
 	}
 	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID})
-	if err != nil || prev.IntentRev < latestRoundFinding(rows).rev {
+	round, _ := latestRoundFinding(rows)
+	if err != nil || prev.IntentRev < round.rev {
 		return nil, err
 	}
 	if hasRuleForRun(rows, string(domain.WakeWorkerStopped)+":restarted", prev.ID) ||
@@ -235,7 +236,7 @@ func buildResumeDelta(ctx context.Context, tx store.Reader, d domain.Dossier, pr
 func workerFailedChecks(ctx context.Context, tx store.Reader, d domain.Dossier) (string, error) {
 	var evidence []string
 	if d.Delivery != nil && d.Delivery.IntentRev != d.Intent.Rev {
-		finding, err := openRoundFinding(ctx, tx, d)
+		finding, _, err := openRoundFinding(ctx, tx, d)
 		if err != nil || finding.said || len(finding.evidence) == 0 {
 			return "", err
 		}

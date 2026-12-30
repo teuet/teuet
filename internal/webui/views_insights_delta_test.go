@@ -205,12 +205,12 @@ func TestEvolutionIsOneTrackPerLayerWithHumanParamsFolded(t *testing.T) {
 		t.Errorf("forbidden-zone summary = %q, want a human-only parameters count line", got)
 	}
 	visibleBefore := browser.EvalString(t, `document.querySelector('[data-view="evolution"]').innerText`)
-	if strings.Contains(visibleBefore, "metric_definitions") {
+	if strings.Contains(visibleBefore, "metric definitions") {
 		t.Errorf("human-only parameter names are visible before the fold is opened")
 	}
 	browser.Eval(t, `document.querySelector('[data-forbidden-zone]').open = true`)
 	visibleAfter := browser.EvalString(t, `document.querySelector('[data-view="evolution"]').innerText`)
-	if !strings.Contains(visibleAfter, "metric_definitions") {
+	if !strings.Contains(visibleAfter, "metric definitions") {
 		t.Errorf("human-only parameter names did not become visible after the fold opened")
 	}
 	browser.AssertClean(t)

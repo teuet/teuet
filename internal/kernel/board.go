@@ -6,35 +6,29 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
 
-func (s *service) readBoardWork(ctx context.Context, r store.Reader, at time.Time) (w workFacts, err error) {
-	dossiers, err := r.Dossiers(ctx)
-	if err != nil {
-		return w, err
-	}
-	if w, err = s.readWork(ctx, readDossiers{r, dossiers}, at); err != nil {
-		return w, err
-	}
-	w.dossiers, w.byID = dossiers, indexDossiers(dossiers)
-	w.goals, err = loadGoals(ctx, r, dossiers, w.open, nil, at)
-	w.titles = dagTitles(w.goals.DAG)
-	return w, err
-}
-
 // BoardView projects the Goals tree onto the real dossier lifecycle: per objective and KR, each dossier is a cell in
 // its state stage, grouped by what it waits on, and a dossier with an active run carries the worker executing it (K4).
 func (s *service) BoardView(ctx context.Context, member domain.ID) (domain.BoardView, error) {
 	board, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.BoardView, error) {
-		w, err := s.readBoardWork(ctx, r, utc(s.clock.Now()))
+		dossiers, err := r.Dossiers(ctx)
 		if err != nil {
 			return domain.BoardView{}, err
 		}
+		w, err := s.readLiveWork(ctx, r, utc(s.clock.Now()), dossiers)
+		if err != nil {
+			return domain.BoardView{}, err
+		}
+		w.goals, err = loadGoals(ctx, r, dossiers, w.open, nil, w.asOf)
+		if err != nil {
+			return domain.BoardView{}, err
+		}
+		w.titles = dagTitles(w.goals.DAG)
 		if err := w.finishedPipelines(ctx, r); err != nil {
 			return domain.BoardView{}, err
 		}

@@ -42,7 +42,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	pathsKnown, statsKnown := true, true
 	patches := make(map[domain.ID]domain.Hash, len(pull.RepoIDs))
 	patchesKnown := true
-	changed := false
+	changed, withdrawn := false, false
 	allMatching := len(claims) > 0
 	var answers, comparisons []string
 	replayOnly := len(pull.DeliverySHA256s) > 0
@@ -91,6 +91,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 				answers = append(answers, answer)
 			}
 			allMatching = allMatching && part.UnchangedDelivery == earlier
+			withdrawn = withdrawn || part.Outcome == domain.RunSucceeded
 			// The rework is about another repository: this one keeps its commit.
 			kept, err := a.keptCommit(ctx, earlier)
 			if err != nil {
@@ -158,12 +159,20 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 			receipt.PatchWithheld = part.PatchWithheld
 		}
 	}
-	if !changed && receipt.Outcome == domain.RunSucceeded {
+	// A delivery covers every repository, so withdrawing the commit of one withdraws it.
+	withdrawn = withdrawn && receipt.Outcome == domain.RunSucceeded
+	if (withdrawn || !changed) && receipt.Outcome == domain.RunSucceeded {
 		if allMatching && len(receipt.RepoDeliveries) == len(pull.RepoIDs) {
 			receipt.UnchangedDelivery = domain.SHA256Hex(plugin.DeliveryManifest(receipt.RepoDeliveries))
 		}
 		message := withAnswer(domain.NoCommitMessage, strings.Join(answers, "\n"))
 		failReceipt(&receipt, plugin.ErrorFailure, "%s\nCompared tip %s", message, strings.Join(comparisons, "\nCompared tip "))
+	}
+	if withdrawn {
+		// The receipt carries nothing of the delivery.
+		receipt.Outcome, receipt.ErrorClass = domain.RunSucceeded, ""
+		receipt.Artifacts, receipt.RepoDeliveries, receipt.DeliveryBases = nil, nil, nil
+		receipt.PatchWithheld, pathsKnown, statsKnown = "", false, false
 	}
 	receipt.TokenParts, receipt.Shortcuts = tokenParts, shortcuts
 	if tokensKnown {
@@ -177,6 +186,9 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	}
 	if !statsKnown {
 		receipt.FileStats = nil
+	}
+	if withdrawn {
+		return receipt
 	}
 	if receipt.Outcome != domain.RunSucceeded {
 		receipt.ChangedPaths, receipt.FileStats = nil, nil
@@ -409,14 +421,21 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 				!sameTree(ctx, wt.Path, tip, superseded)
 		}
 		if matching || !newCommit {
-			if matching {
+			withdrawn := !matching && prior != "" && sameTree(ctx, root, tip, fork) &&
+				holdsWork(ctx, wt.Path, fork, cmp.Or(replayed, preHEAD))
+			if matching || withdrawn {
 				status, statusErr := merge.RunGit(ctx, wt.Path, "status", "--porcelain", "--untracked-files=all")
-				if statusErr == nil && status == "" {
+				clean := statusErr == nil && status == ""
+				withdrawn = withdrawn && clean
+				if matching && clean {
 					receipt.UnchangedDelivery = earlier
 				}
 			}
 			failReceipt(receipt, plugin.ErrorFailure, "%s\nCompared tip %s with earlier delivery %s on base %s",
 				withAnswer(domain.NoCommitMessage, output), tip, cmp.Or(prior, "unavailable"), cmp.Or(fork, preHEAD, "unavailable"))
+			if withdrawn {
+				receipt.Outcome, receipt.ErrorClass = domain.RunSucceeded, ""
+			}
 			return
 		}
 	}
@@ -450,6 +469,12 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 	if fork, err := gitLine(ctx, root, "merge-base", base, tip); err == nil && len(pull.PathClaims) > 0 {
 		receipt.DeliveryBases = map[domain.ID]string{pull.PathClaims[0].RepoID: fork}
 	}
+}
+
+// holdsWork reports whether tip has commits of its own beyond fork.
+func holdsWork(ctx context.Context, root, fork, tip string) bool {
+	shared, err := gitLine(ctx, root, "merge-base", fork, tip)
+	return err == nil && shared != tip
 }
 
 func sameTree(ctx context.Context, root, left, right string) bool {

@@ -31,6 +31,9 @@ func inferRunCause(ctx context.Context, tx store.Reader, d domain.Dossier, kind 
 		}
 		return cmp.Or(req.Cause, domain.RunCauseFirst), nil
 	}
+	if req.Cause == domain.RunCauseConflict {
+		return req.Cause, nil
+	}
 	last := LastLeasedWorker(runs)
 	if last == nil {
 		return domain.RunCauseFirst, nil
@@ -38,11 +41,14 @@ func inferRunCause(ctx context.Context, tx store.Reader, d domain.Dossier, kind 
 	if last.IntentRev != d.Intent.Rev {
 		return domain.RunCauseGoalChanged, nil
 	}
-	if req.FailoverFrom != nil && *req.FailoverFrom == last.ID {
-		return domain.RunCauseInterrupted, nil
+	// An interrupted conflict round stays one, so that it uses no rework budget (SPEC §4.2).
+	// A rejection that ends it is a round of its own.
+	interrupted := domain.RunCauseInterrupted
+	if last.Cause == domain.RunCauseConflict && req.Cause != domain.RunCauseRejected {
+		interrupted = domain.RunCauseConflict
 	}
-	if req.Cause == domain.RunCauseConflict || req.Cause == domain.RunCauseInterrupted {
-		return req.Cause, nil
+	if req.Cause == domain.RunCauseInterrupted || req.FailoverFrom != nil && *req.FailoverFrom == last.ID {
+		return interrupted, nil
 	}
 	if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		verdicts, err := tx.Verdicts(ctx, d.ID)
@@ -67,7 +73,7 @@ func inferRunCause(ctx context.Context, tx store.Reader, d domain.Dossier, kind 
 		}
 	}
 	if last.Outcome != nil && (*last.Outcome == domain.RunCancelled || *last.Outcome == domain.RunLeaseLost || *last.Outcome == domain.RunFailed) {
-		return domain.RunCauseInterrupted, nil
+		return interrupted, nil
 	}
 	if req.Provenance == domain.RunFromRework || req.Provenance == domain.RunFromAudit {
 		return domain.RunCauseRejected, nil

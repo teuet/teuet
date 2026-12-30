@@ -29,11 +29,28 @@ export const messages = {
   // "created by" / "actor" field would otherwise print the ledger's own lowercase kind token
   // ("kernel", "human", ...) to the reader.
   "principal.kind.human": { en: "human", zh: "人类" },
-  "principal.kind.l3": { en: "L3", zh: "L3" },
+  "principal.kind.l3": { en: "L3", zh: "L3 主管" },
   "principal.kind.run": { en: "run", zh: "运行" },
   "principal.kind.node": { en: "node", zh: "节点" },
   "principal.kind.kernel": { en: "kernel", zh: "内核" },
   "principal.kind.viewer": { en: "viewer", zh: "查看者" },
+
+  "run.role.worker": { en: "worker", zh: "执行者" },
+  "run.role.reviewer": { en: "reviewer", zh: "审阅者" },
+  "run.role.verifier": { en: "verifier", zh: "验证者" },
+  "run.role.coordinator": { en: "coordinator", zh: "协调者" },
+  "run.role.auditor": { en: "auditor", zh: "审计者" },
+  "run.role.proposer": { en: "proposer", zh: "提案者" },
+  "run.role.merge": { en: "merge", zh: "合并" },
+  "run.role.supervisor": { en: "supervisor", zh: "主管" },
+  "run.working": { en: "working", zh: "工作" },
+  "run.waiting": { en: "waiting", zh: "等待" },
+  "tier.low": { en: "low", zh: "低" },
+  "tier.mid": { en: "mid", zh: "中" },
+  "tier.high": { en: "high", zh: "高" },
+  "tier.strong": { en: "strong", zh: "强" },
+  "common.scan": { en: "scan:{result}", zh: "扫描结果：{result}" },
+  "common.revision": { en: "rev {rev}", zh: "版本 {rev}" },
 
   // time.* backs lib/time.js's locale-aware wrapper around format.js's fmtRelative: the same
   // English shape ("{n}h ago", "just now") so no caller's existing English text changes, but

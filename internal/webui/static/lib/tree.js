@@ -4,7 +4,8 @@
 
 import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, mergeWaitText, mergeWaitDetail, waitDetailText, waitOnLabel, askRoutingText, waitingLabel } from "./components.js";
 import { t, hasMessage } from "./i18n.js";
-import { fmtDurationSec, fmtRelative, fmtTime, shortID } from "./format.js";
+import { fmtTime, shortID } from "./format.js";
+import { agoText, elapsedText, durationText } from "./time.js";
 import { tick, pulse, enter, leave, flip, reduced, animate } from "./motion.js";
 
 export const STAGES = ["work", "verify", "review", "audit", "merge", "confirm"];
@@ -86,8 +87,7 @@ function shortDate(ts) {
   return `${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 }
 
-// landedAt is the 64px mono figure beside a landed row: a bare relative time ("3h", "1d") dropping fmtRelative's
-// suffix, or the day-month once it is a week old.
+// landedAt is the 64px mono figure beside a landed row: a bare duration or the day-month once it is a week old.
 function landedAt(ts, asOf) {
   if (!ts) return "";
   const d = new Date(ts);
@@ -95,7 +95,7 @@ function landedAt(ts, asOf) {
   if (Number.isNaN(d.getTime())) return "";
   const days = Math.floor((ref.getTime() - d.getTime()) / 86400000);
   if (days >= 7) return shortDate(ts);
-  return fmtRelative(ts, asOf).replace(/ ago$| from now$/, "");
+  return durationText(ts, asOf);
 }
 
 // ---- keyed list patching -------------------------------------------------------------------------------
@@ -528,7 +528,7 @@ export function patchKR(blk, kr, fx, settled, rows, asOf) {
   const outlook = blk.querySelector(".kr-outlook");
   const { owner, eta_seconds: eta } = kr.progress || {};
   const outlookOwner = k.owner ? "" : owner;
-  const etaText = eta?.value == null ? humanToken("reason", eta?.unavailable) : fmtDurationSec(eta.value);
+  const etaText = eta?.value == null ? humanToken("reason", eta?.unavailable) : elapsedText(eta.value);
   outlook.hidden = !outlookOwner && !etaText;
   setText(outlook.querySelector(".kr-owner"), outlookOwner ? t("work.krOwner", { owner: outlookOwner }) : "");
   setText(outlook.querySelector(".kr-eta"), etaText ? t("work.krETA", { eta: etaText }) : "");
@@ -735,7 +735,7 @@ function nextText(l, asOf) {
   if (!l.next) return "";
   const next = hasMessage(`work.next.${l.next}`) ? t(`work.next.${l.next}`) : stageName(l.next);
   const command = l.next === "close" && l.ref && l.group !== "waiting" ? ` · teuet kr close ${shortID(l.ref)}` : "";
-  const reset = l.group === "quota" && l.until ? ` ${fmtRelative(l.until, asOf)}` : "";
+  const reset = l.group === "quota" && l.until ? ` ${agoText(l.until, asOf)}` : "";
   return t("work.next", { next }) + reset + command;
 }
 
@@ -769,7 +769,7 @@ function patchNowRow(node, l, cell, asOf) {
   node.dataset.group = l.group;
   node.querySelector(".now-handle").replaceChildren(...handleChildren(l.handle || ""));
   setText(node.querySelector(".now-title"), l.title || "");
-  setText(node.querySelector(".now-phrase"), `${whyText(l)}${l.stale ? ` · ${t("work.stale")}` : ""} · ${fmtRelative(l.since, asOf)}`);
+  setText(node.querySelector(".now-phrase"), `${whyText(l)}${l.stale ? ` · ${t("work.stale")}` : ""} · ${agoText(l.since, asOf)}`);
   setText(node.querySelector(".now-detail"), detailText(l, asOf));
 }
 

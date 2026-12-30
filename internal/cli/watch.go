@@ -395,41 +395,66 @@ func commandMessageVerifier(command string, args []string) kernel.VerifyMessageF
 	if command == "" {
 		return nil
 	}
+	verifier := messageVerifier{command: command, args: args}
 	return func(ctx context.Context, member domain.ID, id, quote string, at time.Time) (bool, error) {
-		payload, err := json.Marshal(struct {
-			Member domain.ID `json:"on_behalf_of"`
-			ID     string    `json:"source_msg_id"`
-			Quote  string    `json:"quote,omitempty"`
-			Before time.Time `json:"before"`
-		}{member, id, quote, at})
-		if err != nil {
-			return false, err
-		}
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		result, err := plugin.RunDetachedCommand(ctx, "", plugin.MergeEnv(nil, nil), append(payload, '\n'), 4096, command, args...)
-		if err != nil || result.ExitCode != 0 {
+		verified, reason, err := verifier.verify(ctx, member, id, quote, at)
+		if errors.Is(err, kernel.ErrForbidden) {
 			return false, kernel.ErrForbidden
 		}
-		reply, err := strictJSON[struct {
-			Verified *bool           `json:"verified"`
-			Reason   json.RawMessage `json:"reason"`
-		}](strings.NewReader(result.Stdout))
-		if err != nil || reply.Verified == nil {
-			return false, kernel.ErrForbidden
+		if reason != "" {
+			return false, fmt.Errorf("message verification refused: %s", reason)
 		}
-		if reply.Reason == nil {
-			return *reply.Verified, nil
-		}
-		if *reply.Verified {
-			return false, errors.New("invalid message verifier reply: verified true with a reason")
-		}
-		var reason string
-		if json.Unmarshal(reply.Reason, &reason) != nil || (reason != "mismatch" && reason != "unsupported") {
-			return false, errors.New("invalid message verifier refusal reason")
-		}
-		return false, fmt.Errorf("message verification refused: %s", reason)
+		return verified, err
 	}
+}
+
+type messageVerifier struct {
+	command string
+	args    []string
+	dir     string
+	env     []string
+}
+
+func (v messageVerifier) verify(ctx context.Context, member domain.ID, id, quote string, at time.Time) (bool, string, error) {
+	payload, err := json.Marshal(struct {
+		Member domain.ID `json:"on_behalf_of"`
+		ID     string    `json:"source_msg_id"`
+		Quote  string    `json:"quote,omitempty"`
+		Before time.Time `json:"before"`
+	}{member, id, quote, at})
+	if err != nil {
+		return false, "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	result, err := plugin.RunDetachedCommand(ctx, v.dir, plugin.MergeEnv(v.env, nil), append(payload, '\n'), 4096, v.command, v.args...)
+	if err != nil {
+		return false, "", fmt.Errorf("%w: message verifier command failed: %w", kernel.ErrForbidden, err)
+	}
+	if result.ExitCode != 0 {
+		return false, "", fmt.Errorf("%w: message verifier exited with code %d", kernel.ErrForbidden, result.ExitCode)
+	}
+	reply, err := strictJSON[struct {
+		Verified *bool           `json:"verified"`
+		Reason   json.RawMessage `json:"reason"`
+	}](strings.NewReader(result.Stdout))
+	if err != nil {
+		return false, "", fmt.Errorf("%w: invalid message verifier reply: %v", kernel.ErrForbidden, err)
+	}
+	if reply.Verified == nil {
+		return false, "", fmt.Errorf("%w: message verifier reply is missing verified", kernel.ErrForbidden)
+	}
+	if reply.Reason == nil {
+		return *reply.Verified, "", nil
+	}
+	if *reply.Verified {
+		return false, "", errors.New("invalid message verifier reply: verified true with a reason")
+	}
+	var reason string
+	if json.Unmarshal(reply.Reason, &reason) != nil || (reason != "mismatch" && reason != "unsupported") {
+		return false, "", errors.New("invalid message verifier refusal reason")
+	}
+	return false, reason, nil
 }
 
 type httpEndpoint struct {

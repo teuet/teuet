@@ -1429,7 +1429,7 @@ func (s *scheduler) recordLease(ctx context.Context, tx store.Tx, q *leaseQueue,
 		}
 	}
 	if dossierPtr != nil && leased.Role == domain.RunWorker && leased.Kind == domain.KindItem {
-		if out.LandedRepoIDs, err = landedRepos(ctx, tx, *dossierPtr); err != nil {
+		if out.LandedRepoIDs, err = LandedRepos(ctx, tx, *dossierPtr); err != nil {
 			return PullResult{}, err
 		}
 	}
@@ -2337,9 +2337,9 @@ func reviewCheckoutNote(ctx context.Context, tx store.Reader, d domain.Dossier, 
 	return b.String(), nil
 }
 
-// landedRepos lists the repositories whose target holds the last delivery of d. It reads at the
+// LandedRepos lists the repositories whose target holds the last delivery of d. It reads at the
 // revision of that delivery, which a changed goal leaves behind.
-func landedRepos(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.ID, error) {
+func LandedRepos(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.ID, error) {
 	if d.Delivery == nil || !d.HasMerge() || d.Bundled() {
 		return nil, nil
 	}
@@ -2563,32 +2563,52 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	}
 	fmt.Fprintf(&b, "Dossier: %s (intent rev %d)\n", d.ID, d.Intent.Rev)
 	var goal goalText
-	if tx != nil && !rebaseOnly && (run.Role == domain.RunWorker || run.Role == domain.RunReviewer) {
-		if goal, err = lastGoal(ctx, tx, d.ID); err != nil {
+	var finding roundFinding
+	var openedAt time.Time
+	var later []saidWords
+	var notes []string
+	if tx != nil && !rebaseOnly && run.Kind != domain.KindSample {
+		if run.Role == domain.RunWorker || run.Role == domain.RunReviewer {
+			if goal, err = lastGoal(ctx, tx, d.ID); err != nil {
+				return "", err
+			}
+			finding, openedAt, err = openRoundFinding(ctx, tx, *d)
+			if err != nil {
+				return "", err
+			}
+		}
+		if later, notes, err = infoNotes(ctx, tx, *d, goal.at, run.Role); err != nil {
 			return "", err
 		}
-		finding, err := openRoundFinding(ctx, tx, *d)
-		if err != nil {
-			return "", err
+	}
+	if finding.reason != "" {
+		afterReopening := finding.reopened && len(later) > 0 && later[0].at.After(openedAt)
+		fmt.Fprintf(&b, "%s%s\n", findingHead, finding.reason)
+		if len(finding.evidence) > 0 {
+			fmt.Fprintf(&b, "Reopen evidence: %s\n", strings.Join(finding.evidence, ", "))
 		}
-		if finding.reason != "" {
-			fmt.Fprintf(&b, "%s%s\n", findingHead, finding.reason)
-			if len(finding.evidence) > 0 {
-				fmt.Fprintf(&b, "Reopen evidence: %s\n", strings.Join(finding.evidence, ", "))
+		if finding.said && finding.rev >= goal.rev {
+			b.WriteString("It was said after the goal. Where the two differ, the finding is right.\n")
+		}
+		if afterReopening {
+			b.WriteString("Where the owner's or their supervisor's words after reopening differ from the finding, those words stand. The rest of the finding ")
+		} else {
+			b.WriteString("This finding ")
+		}
+		b.WriteString(findingTail)
+		if run.Role == domain.RunWorker && run.Kind != domain.KindShadow {
+			b.WriteString("Where one can be written, add a check that fails before your change and passes after it.\n")
+			if finding.reopened {
+				b.WriteString("If you find with evidence that the prior result was already right, make no change and report the evidence so L2 or the supervisor can close the item as it was.\n")
 			}
-			if finding.said && finding.rev >= goal.rev {
-				b.WriteString("It was said after the goal. Where the two differ, the finding is right.\n")
+		}
+		if run.Role == domain.RunReviewer && !run.CommentReview() {
+			if afterReopening {
+				b.WriteString("Verify that this delivery settles the parts of the reopened finding that still stand.")
+			} else {
+				b.WriteString("Verify that this delivery settles the reopened finding above.")
 			}
-			b.WriteString(findingTail)
-			if run.Role == domain.RunWorker && run.Kind != domain.KindShadow {
-				b.WriteString("Where one can be written, add a check that fails before your change and passes after it.\n")
-				if finding.reopened {
-					b.WriteString("If you find with evidence that the prior result was already right, make no change and report the evidence so L2 or the supervisor can close the item as it was.\n")
-				}
-			}
-			if run.Role == domain.RunReviewer && !run.CommentReview() {
-				b.WriteString("Verify that this delivery settles the reopened finding above. If it does not, that is an ordinary finding with effect goal_unmet.\n")
-			}
+			b.WriteString(" If it does not, that is an ordinary finding with effect goal_unmet.\n")
 		}
 	}
 	if !rebaseOnly {
@@ -2599,16 +2619,10 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		approach != "" && !deltaCarries(queued, d.Approach) && !deltaCarries(run.ResumeBriefDelta, d.Approach) {
 		fmt.Fprintf(&b, "Approach: %s\n", d.Approach)
 	}
-	var later, notes []string
-	if tx != nil && !rebaseOnly && run.Kind != domain.KindSample {
-		if later, notes, err = infoNotes(ctx, tx, *d, goal.at, run.Role); err != nil {
-			return "", err
-		}
-	}
 	if len(later) > 0 {
 		b.WriteString(laterWordsHead)
-		for _, note := range later {
-			fmt.Fprintf(&b, "- %s\n", note)
+		for _, words := range later {
+			fmt.Fprintf(&b, "- %s\n", words.text)
 		}
 		b.WriteString(laterWordsTail)
 	}
@@ -3104,18 +3118,19 @@ func decisionReasons(ctx context.Context, tx store.Reader, d domain.Dossier, goa
 	return out, nil
 }
 
-// infoNotes returns, newest first, all that a person or a supervisor said after goalAt, when the
+// infoNotes returns, newest first, all that the owner or their supervisor said after goalAt, when the
 // goal was written, in an info-scope steer note or with a decision, and the other notes, capped.
 // Only a reviewer gets those addressed to it (SPEC §2.7).
-func infoNotes(ctx context.Context, tx store.Reader, d domain.Dossier, goalAt time.Time, role domain.RunRole) (later, older []string, err error) {
+func infoNotes(ctx context.Context, tx store.Reader, d domain.Dossier, goalAt time.Time, role domain.RunRole) (later []saidWords, older []string, err error) {
 	steers, err := tx.Steers(ctx, d.ID)
 	if err != nil {
 		return nil, nil, err
 	}
-	said, err := decisionReasons(ctx, tx, d, goalAt)
+	later, err = decisionReasons(ctx, tx, d, goalAt)
 	if err != nil {
 		return nil, nil, err
 	}
+	var byMember func(domain.Principal) domain.Principal
 	for i := len(steers) - 1; i >= 0; i-- {
 		s := steers[i]
 		if s.Scope != domain.SteerInfo || s.Payload.Note == nil || s.Payload.Decision || s.Payload.Remark ||
@@ -3123,10 +3138,23 @@ func infoNotes(ctx context.Context, tx store.Reader, d domain.Dossier, goalAt ti
 			continue
 		}
 		note := strings.TrimSpace(*s.Payload.Note)
+		if note == "" {
+			continue
+		}
+		author := s.Author
+		if author.Kind == domain.PrincipalL3 && author.ID != d.Owner {
+			if byMember == nil {
+				byMember, err = store.ByMember(ctx, tx)
+				if err != nil {
+					return nil, nil, err
+				}
+			}
+			author = byMember(author)
+		}
 		switch {
-		case note == "":
-		case s.CreatedAt.After(goalAt) && (s.Author.Kind == domain.PrincipalHuman || s.Author.Kind == domain.PrincipalL3):
-			said = append(said, saidWords{s.CreatedAt, note})
+		case s.CreatedAt.After(goalAt) && (author.Kind == domain.PrincipalHuman || author.Kind == domain.PrincipalL3) &&
+			author.ID == d.Owner && (s.OnBehalfOf == nil || *s.OnBehalfOf == d.Owner):
+			later = append(later, saidWords{s.CreatedAt, note})
 		case len(older) < infoNotesCap:
 			if s.Live { // the view of an item lists only these
 				note = cut(note, workerNoteCap, fmt.Sprintf(" [cut; run: teuet dossier show --json %s]", d.ID))
@@ -3134,10 +3162,7 @@ func infoNotes(ctx context.Context, tx store.Reader, d domain.Dossier, goalAt ti
 			older = append(older, note)
 		}
 	}
-	slices.SortStableFunc(said, func(a, b saidWords) int { return b.at.Compare(a.at) })
-	for _, words := range said {
-		later = append(later, words.text)
-	}
+	slices.SortStableFunc(later, func(a, b saidWords) int { return b.at.Compare(a.at) })
 	return later, older, nil
 }
 
@@ -3178,20 +3203,21 @@ type roundFinding struct {
 	said     bool            // by a person or a supervisor, not by a check or an audit
 }
 
-// openRoundFinding returns the finding of the latest round, or none once the item is closed.
+// openRoundFinding returns the finding and opening time of the latest round, or none once the item is closed.
 // Revisions in between change nothing.
-func openRoundFinding(ctx context.Context, tx store.Reader, d domain.Dossier) (roundFinding, error) {
+func openRoundFinding(ctx context.Context, tx store.Reader, d domain.Dossier) (roundFinding, time.Time, error) {
 	if domain.TerminalState(d.State) {
-		return roundFinding{}, nil
+		return roundFinding{}, time.Time{}, nil
 	}
 	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID})
 	if err != nil {
-		return roundFinding{}, err
+		return roundFinding{}, time.Time{}, err
 	}
-	return latestRoundFinding(rows), nil
+	finding, at := latestRoundFinding(rows)
+	return finding, at, nil
 }
 
-func latestRoundFinding(rows []domain.AuditRow) roundFinding {
+func latestRoundFinding(rows []domain.AuditRow) (roundFinding, time.Time) {
 	for _, row := range slices.Backward(rows) {
 		if row.Kind != domain.EventDossierReopened &&
 			(row.Kind != domain.EventIntentRevised || row.Detail.ReasonCode != domain.PostMergeReworkCode) {
@@ -3214,9 +3240,9 @@ func latestRoundFinding(rows []domain.AuditRow) roundFinding {
 				_ = json.Unmarshal(ch.After, &finding.evidence)
 			}
 		}
-		return finding
+		return finding, row.At
 	}
-	return roundFinding{}
+	return roundFinding{}, time.Time{}
 }
 
 // lowestEffortField marks, on a run's queued event, that it was enqueued with
@@ -3255,7 +3281,7 @@ func workerDeliveryArtifact(ctx context.Context, tx store.Reader, d domain.Dossi
 }
 
 // stoppedWorkerRuns returns failed non-shadow worker runs of d.Intent.Rev that ended after
-// any current delivery of the same intent revision, sorted newest first.
+// any current delivery of the same intent revision and after the last withdrawal, sorted newest first.
 func stoppedWorkerRuns(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.Run, error) {
 	runs, err := tx.Runs(ctx, &d.ID)
 	if err != nil {
@@ -3264,6 +3290,15 @@ func stoppedWorkerRuns(ctx context.Context, tx store.Reader, d domain.Dossier) (
 	var after time.Time
 	if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		after = d.Delivery.DeliveredAt
+	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if DeliveryWithdrawn(row) && row.At.After(after) {
+			after = row.At
+		}
 	}
 	var stopped []domain.Run
 	for _, r := range runs {

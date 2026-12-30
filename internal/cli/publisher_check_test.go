@@ -56,7 +56,7 @@ func TestPublisherCheckCommand(t *testing.T) {
 
 	t.Run("all rules pass", func(t *testing.T) {
 		code, out, errOut, changes := run(t, `exec "$FAKE"`, append(publish, "--json")...)
-		var report plugin.PublisherReport
+		var report plugin.CheckReport
 		if err := json.Unmarshal([]byte(out), &report); err != nil || code != 0 {
 			t.Fatalf("exit %d, %v: %s%s", code, err, out, errOut)
 		}
@@ -179,12 +179,12 @@ esac`
 		t.Run(tc.name, func(t *testing.T) {
 			script := strings.NewReplacer("PUBLISHED", tc.published, "WITHDRAW", tc.withdraw).Replace(ignoresOpID)
 			code, out, errOut, changes := run(t, script, "--publish", "--json")
-			var report plugin.PublisherReport
+			var report plugin.CheckReport
 			if err := json.Unmarshal([]byte(out), &report); err != nil || code != 1 {
 				t.Fatalf("exit %d, %v: %s%s", code, err, out, errOut)
 			}
 			if tc.published == `submitted "$new"` {
-				if !slices.ContainsFunc(report.Rules, func(rule plugin.PublisherRuleResult) bool {
+				if !slices.ContainsFunc(report.Rules, func(rule plugin.RuleResult) bool {
 					return rule.Rule == "the same op_id and content keeps the change" &&
 						rule.Status == plugin.RuleFailed && strings.Contains(rule.Detail, `expected external_ref "change-1", got "change-2"`)
 				}) {

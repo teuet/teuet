@@ -2,7 +2,8 @@
 // did changes help. Order: Live now, Timeline, In the funnel, Held and why; unused components collapse into one line.
 // Every row expands in place to its evidence inset; the only write is the veto of a rule.
 import { getEvolution, getRules } from '../lib/api.js';
-import { shortID, shortHash, fmtTime, fmtRelative, fmtUSD, fmtPct, fmtNum } from '../lib/format.js';
+import { shortID, shortHash, fmtTime, fmtUSD, fmtPct, fmtNum } from '../lib/format.js';
+import { agoText } from "../lib/time.js";
 import {
   el,
   dossierLink,
@@ -111,7 +112,7 @@ function liveSection(view, proposals, versions, asOf) {
 
   if (view.learned_routing && view.cold_start_active) {
     const untilText = view.cold_start_until
-      ? t('evolution.coldStartUntil', { time: fmtTime(view.cold_start_until), relative: fmtRelative(view.cold_start_until, asOf) })
+      ? t('evolution.coldStartUntil', { time: fmtTime(view.cold_start_until), relative: agoText(view.cold_start_until, asOf) })
       : '';
     sec.appendChild(el('div', { class: 'banner banner-warn', 'data-key': 'cold-start', 'data-cold-start': 'active', role: 'status' },
       el('strong', {}, t('evolution.coldStartActive')),
@@ -144,7 +145,10 @@ function changeLine(gv, versions, propById) {
   const after = parseRouterSummary(gv.payload_json);
   if (!before || !after) return t('evolution.changedFrom', { ver: parent.ver });
   const moved = Object.keys(after).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]))
-    .map((k) => (typeof after[k] === 'object' ? k : `${k} ${before[k]}→${after[k]}`));
+    .map((k) => {
+      const label = humanToken('evolution.param', k);
+      return typeof after[k] === 'object' ? label : `${label} ${before[k]}→${after[k]}`;
+    });
   return moved.length > 0 ? moved.join(', ') : t('evolution.noParamChange');
 }
 
@@ -152,7 +156,7 @@ function genomeRow(track, title, gv, versions, propById, asOf) {
   if (!gv) {
     return renderWorkRow({
       key: track,
-      handle: track,
+      handle: trackLabel(track),
       status: 'unavailable',
       tone: 'muted',
       summary: t('evolution.noActiveVersion', { track: trackLabel(track) }),
@@ -168,11 +172,11 @@ function genomeRow(track, title, gv, versions, propById, asOf) {
   });
   const row = renderWorkRow({
     key: track,
-    handle: track,
+    handle: trackLabel(track),
     status: 'active',
     summary: `${title} · ${gv.label || `v${gv.ver}`}`,
     meta: el('span', { title: fmtTime(gv.created_at) },
-      t('evolution.metaBy'), principal(gv.created_by), ' · ', fmtRelative(gv.created_at, asOf), ' · ', changeLine(gv, versions, propById),
+      t('evolution.metaBy'), principal(gv.created_by), ' · ', agoText(gv.created_at, asOf), ' · ', changeLine(gv, versions, propById),
     ),
     detail: renderEvidenceInset(record({
       ver: `v${gv.ver}`,
@@ -229,7 +233,7 @@ function evoDot(gv, versions, propById, asOf) {
     el('div', { class: 'evo-dot-caption small' },
       el('span', { class: 'mono' }, gv.label || `v${gv.ver}`), ' · ',
       el('span', {}, principal(gv.created_by)), ' · ',
-      el('span', { class: 'muted', title: fmtTime(gv.created_at) }, fmtRelative(gv.created_at, asOf)), ' · ',
+      el('span', { class: 'muted', title: fmtTime(gv.created_at) }, agoText(gv.created_at, asOf)), ' · ',
       el('span', { class: 'muted' }, changeLine(gv, versions, propById))));
 }
 
@@ -247,9 +251,9 @@ function comparisonsSection(comparisons) {
       el('div', { class: 'row wrap' },
         el('strong', {}, c.text || shortID(c.change_id)),
         el('span', { class: 'mono muted small' }, shortID(c.change_id)),
-        renderTonePill(c.verdict.replaceAll('_', ' '), tone),
+        renderTonePill(humanToken('evolution.verdict', c.verdict), tone),
       ),
-      el('div', { class: 'small' }, c.summary),
+      el('div', { class: 'small' }, humanToken('reason', c.summary)),
       concurrent.length > 0
         ? el('div', { class: 'small muted' }, t('evolution.alongside', { ids: concurrent.map(shortID).join(', ') }))
         : null,
@@ -328,8 +332,8 @@ function proposalRow(p, blocker, asOf, open) {
     summary: p.title || shortID(p.id),
     open,
     meta: el('span', { title: fmtTime(p.expires_at) },
-      `${trackLabel(p.track)} / ${layerLabel(p.layer)} · ${rung} · ${t('evolution.expires', { relative: fmtRelative(p.expires_at, asOf) })}`,
-      blocker ? ` · ${t('evolution.blockedOn')}${blocker}` : '',
+      `${trackLabel(p.track)} / ${layerLabel(p.layer)} · ${rung} · ${t('evolution.expires', { relative: agoText(p.expires_at, asOf) })}`,
+      blocker ? ` · ${t('evolution.blockedOn')}${humanToken('reason', blocker)}` : '',
       p.state === 'awaiting_approval' ? [' · ', renderAwaitingHuman()] : null,
     ),
     detail: renderEvidenceInset(record({
@@ -360,13 +364,13 @@ function heldSection(trackStatus, topBlockers, forbidden) {
     renderSectionHeader(t('evolution.heldTitle'), { subtitle: t('evolution.heldSubtitle') }),
   );
 
-  // The kernel's own words for what happens to each track next (K4: computed in L0, rendered as-is).
+  // L0 determines the next action for each track.
   const tracks = ['router_state', 'policy_pack'].filter((tr) => trackStatus[tr]);
   if (tracks.length > 0) {
     sec.append(
       el('div', { class: 'stack-sm', 'data-key': 'track-status' },
         tracks.map((tr) => el('div', { class: 'row wrap small', 'data-track-status': tr },
-          el('span', { class: 'mono' }, trackLabel(tr)), el('span', {}, trackStatus[tr])))),
+          el('span', { class: 'mono' }, trackLabel(tr)), el('span', {}, humanToken('reason', trackStatus[tr]))))),
     );
   }
 
@@ -374,7 +378,7 @@ function heldSection(trackStatus, topBlockers, forbidden) {
   if (arr(topBlockers).length > 0) {
     sec.appendChild(el('div', { class: 'row wrap small', 'data-top-blockers': '' },
       renderSubheading(t('evolution.topBlockers')),
-      ...topBlockers.map((b) => renderChip(`${b.reason}: ${b.count}`)),
+      ...topBlockers.map((b) => renderChip(`${humanToken('reason', b.reason)}: ${b.count}`)),
     ));
   }
 
@@ -391,7 +395,7 @@ function forbiddenBlock(targets) {
       el('p', { class: 'small muted', 'data-forbidden-note': '' }, t('evolution.forbiddenNote')),
       targets.length === 0
         ? el('p', { class: 'small muted' }, t('evolution.forbiddenUnavailable'))
-        : el('div', { class: 'chip-list' }, targets.map((name) => el('code', { class: 'mono' }, name))),
+        : el('div', { class: 'chip-list' }, targets.map((name) => el('code', {}, humanToken('evolution.parameter', name)))),
     ),
   );
 }
@@ -403,7 +407,7 @@ function renderReplayReport(r) {
     el('div', { class: 'row wrap' },
       renderSubheading(t('evolution.replayStage')),
       renderStatusPill(r.passed ? 'passed' : 'failed'),
-      el('span', { class: 'mono muted small' }, `cases=${r.total_cases} · blocked ${r.baseline_blocked}→${r.candidate_blocked} · FP=${r.false_positives}`),
+      el('span', { class: 'mono muted small' }, t('evolution.replaySummary', { cases: r.total_cases, before: r.baseline_blocked, after: r.candidate_blocked, fp: r.false_positives })),
     ),
     r.summary ? el('div', { class: 'small' }, r.summary) : null,
     (improved.length > 0 || regressed.length > 0)
@@ -420,7 +424,7 @@ function renderShadowReport(s) {
     el('div', { class: 'row wrap' },
       renderSubheading(t('evolution.shadowStage')),
       renderStatusPill(s.passed ? 'passed' : 'failed'),
-      el('span', { class: 'mono muted small' }, `paired=${s.paired_count} · first-pass ${s.baseline_first_pass}→${s.candidate_first_pass} · blocking ${s.baseline_blocking_p0_p1}→${s.candidate_blocking_p0_p1}`),
+      el('span', { class: 'mono muted small' }, t('evolution.shadowSummary', { paired: s.paired_count, before: s.baseline_first_pass, after: s.candidate_first_pass, blockedBefore: s.baseline_blocking_p0_p1, blockedAfter: s.candidate_blocking_p0_p1 })),
     ),
     metaRow(
       el('span', {}, t('evolution.baselineMeanCost'), renderReading(s.baseline_mean_cost, fmtUSD)),
@@ -446,14 +450,14 @@ function renderRulesSection(rules, asOf, ctx) {
       return el('tr', { 'data-key': `rule:${r.id}`, 'data-rule-id': r.id, 'data-deletion-candidate': r.deletion_candidate ? 'true' : 'false' },
         el('td', { class: 'mono' }, shortID(r.id)),
         el('td', {}, r.text || '—'),
-        el('td', {}, r.role || (row.kind === 'rule' ? '—' : humanToken('evolution.kind', row.kind))),
+        el('td', {}, r.role?.split(',').map(role => humanToken('run.role', role)).join(', ') || (row.kind === 'rule' ? '—' : humanToken('evolution.kind', row.kind))),
         el('td', {},
           person ? el('strong', {}, person) : null, person && relayed ? ` ${t('evolution.via')} ` : null,
           relayed ? principal(r.author) : null, ' · ',
-          el('span', { class: 'muted', title: fmtTime(r.added_at) }, fmtRelative(r.added_at, asOf)),
+          el('span', { class: 'muted', title: fmtTime(r.added_at) }, agoText(r.added_at, asOf)),
           r.relay?.quote ? el('div', { class: 'small muted' }, `“${r.relay.quote}”`) : null),
         el('td', {}, row.times_said ? t('evolution.said', {
-          n: row.times_said, last: fmtRelative(row.last_said_at, asOf), missed: row.not_reached || 0, ignored: row.not_followed || 0,
+          n: row.times_said, last: agoText(row.last_said_at, asOf), missed: row.not_reached || 0, ignored: row.not_followed || 0,
         }) : '—', row.measure ? el('div', { class: 'small muted', 'data-rule-measure': '' }, measureText(row.measure, asOf)) : null),
         el('td', {}, r.deletion_candidate
           ? renderTonePill(t('evolution.deletionCandidate'), 'danger')
@@ -468,7 +472,7 @@ const measureText = (m, asOf) => {
   const key = m.before.items + m.since.items > 0 ? 'evolution.repeatedIn' : 'evolution.repeated'; // a rule for supervisors has no items
   const use = (u) => t(key, { n: u.repeated, items: u.items });
   return m.changed_at
-    ? t('evolution.repeatedSince', { since: use(m.since), changed: fmtRelative(m.changed_at, asOf), before: use(m.before) })
+    ? t('evolution.repeatedSince', { since: use(m.since), changed: agoText(m.changed_at, asOf), before: use(m.before) })
     : use(m.since);
 };
 
@@ -502,7 +506,7 @@ function renderInventorySection(antiPatterns, scripts, lenses, asOf) {
             el('td', {}, el('div', { class: 'row wrap' }, ...(Array.isArray(ap.tags) ? ap.tags : []).map((tag) => renderChip(tag)))),
             el('td', {}, ap.text || '—'),
             el('td', { class: 'tabular' }, String(ap.match_count ?? 0)),
-            el('td', { class: 'muted' }, ap.last_matched_at ? fmtRelative(ap.last_matched_at, asOf) : t('evolution.never')),
+            el('td', { class: 'muted' }, ap.last_matched_at ? agoText(ap.last_matched_at, asOf) : t('evolution.never')),
           )),
         ),
       ),
@@ -521,7 +525,7 @@ function renderInventorySection(antiPatterns, scripts, lenses, asOf) {
             el('td', {}, el('strong', {}, vs.name || '—')),
             el('td', {}, el('div', { class: 'row wrap' }, ...(Array.isArray(vs.tags) ? vs.tags : []).map((tag) => renderChip(tag)))),
             el('td', { class: 'mono' }, vs.spec || '—'),
-            el('td', { class: 'muted', title: fmtTime(vs.added_at) }, fmtRelative(vs.added_at, asOf)),
+            el('td', { class: 'muted', title: fmtTime(vs.added_at) }, agoText(vs.added_at, asOf)),
           )),
         ),
       ),
@@ -537,8 +541,8 @@ function renderInventorySection(antiPatterns, scripts, lenses, asOf) {
         el('tbody', {},
           ...lenses.map((l) => el('tr', {},
             el('td', { class: 'mono' }, shortID(l.id)),
-            el('td', {}, el('strong', {}, l.name || '—'), l.kind ? el('span', { class: 'muted' }, ` (${l.kind})`) : null),
-            el('td', { class: 'mono' }, l.category || '—'),
+            el('td', {}, el('strong', {}, l.name || '—'), l.kind ? el('span', { class: 'muted' }, ` (${humanToken('evolution.kind', l.kind)})`) : null),
+            el('td', { class: 'mono' }, humanToken('status', l.category) || '—'),
             el('td', {}, l.active ? renderTonePill(t('evolution.active'), 'ok') : renderTonePill(t('evolution.inactive'), 'muted')),
             el('td', {}, l.prompt || '—'),
           )),

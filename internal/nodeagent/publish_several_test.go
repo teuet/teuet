@@ -91,6 +91,44 @@ func TestReworkOfSeveralRepositories(t *testing.T) {
 	}
 }
 
+// TestWithdrawOneOfSeveralRepositories: the commit of one repository is off its branch, so the
+// receipt hands in neither the change nor the kept commit of the other.
+func TestWithdrawOneOfSeveralRepositories(t *testing.T) {
+	cas := t.TempDir()
+	roots := map[domain.ID]string{"changed": testRepository(t), "dropped": testRepository(t)}
+	pull := kernel.PullLeaseResult{RepoIDs: []domain.ID{"changed", "dropped"}, DeliverySHA256s: map[domain.ID]domain.Hash{}}
+	for _, id := range pull.RepoIDs {
+		stored, err := plugin.PutCommit(cas, commitFiles(t, roots[id], "main", "docs/guide.md=earlier "+string(id)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pull.DeliverySHA256s[id] = stored.SHA256
+		pull.PathClaims = append(pull.PathClaims, domain.PathClaim{RepoID: id})
+	}
+	started := 0
+	runtime := &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+		if started++; started == 1 {
+			writeFile(t, req.CWD, "main.go", "package app\n")
+			testGit(t, req.CWD, "add", "main.go")
+			testGit(t, req.CWD, "commit", "-m", "correct the change")
+		} else {
+			testGit(t, req.CWD, "reset", "--hard", "HEAD^")
+		}
+		return emit(plugin.Event{Output: "dropped the guide", Exit: &plugin.ExitEvent{}})
+	}}
+	a := New(Config{NodeID: "node", CASRoot: cas, RepoRoots: roots, Runtimes: []RuntimeSpec{{Name: "fake", Command: "fake"}}}, &fakeKernelClient{},
+		&fakeHost{runtimes: map[string]*fakeRuntime{"fake": runtime}, qualifyRes: map[string]plugin.ProbeSuiteResult{"fake": {Passed: true}}}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
+	if err := a.Qualify(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	run := domain.Run{ID: "rework", DossierID: ptr(domain.ID("dossier")), Role: domain.RunWorker, Runtime: "fake", LeaseEpoch: 1}
+	got := a.executeRun(t.Context(), run, pull)
+	if got.Outcome != domain.RunSucceeded || got.DeliverySHA256 != nil || got.UnchangedDelivery != "" || len(got.Artifacts)+len(got.RepoDeliveries) != 0 ||
+		!strings.HasPrefix(got.ErrorMessage, domain.NoCommitMessage+": dropped the guide") || started != 2 {
+		t.Fatalf("receipt = %+v after %d starts", got, started)
+	}
+}
+
 // TestReworkOfSeveralRepositoriesMultiCommitLanded verifies that a repeated landed repository
 // with multiple commits preserves its full original patch identity rather than hashing tip^..tip.
 func TestReworkOfSeveralRepositoriesMultiCommitLanded(t *testing.T) {

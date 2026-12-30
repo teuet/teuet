@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,6 +87,9 @@ func TestShowMatchesOverviewWithoutReadingProjectHistory(t *testing.T) {
 	now, err := svc.Now(ctx, testActor.ID)
 	check(err)
 	op := &operator{l0: svc, actor: testActor, clock: fixedClock{}}
+	const note = "Check the second example after the dependency lands"
+	_, err = runOperatorArgs(ctx, op, []string{"steer", string(waiting.ID), "--scope", "info", "--note", note})
+	check(err)
 	show := func(id domain.ID) opResult {
 		t.Helper()
 		result, err := runOperatorArgs(ctx, op, []string{"show", string(id)})
@@ -123,6 +127,9 @@ func TestShowMatchesOverviewWithoutReadingProjectHistory(t *testing.T) {
 			}
 			counts.rows = [3]int{}
 			got := show(tc.item.ID)
+			if tc.item.ID == waiting.ID && !strings.Contains(got.text, fmt.Sprintf("%s  %s — %s", testTime.Format(time.RFC3339), testActor, note)) {
+				t.Errorf("show omitted the note: %s", got.text)
+			}
 			before[tc.item.ID] = counts.rows
 			for _, json := range []bool{false, true} {
 				expected := opResult{data: want, text: formatDossierViewMode(want, testTime, false)}

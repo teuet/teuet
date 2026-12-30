@@ -57,6 +57,48 @@ export function hasMessage(key) {
   return key in catalog;
 }
 
+// L0 also sends complete sentences. Match the whole English template and pass
+// its values through the same catalog as coded reasons.
+const reasonsBySentence = new Map();
+const reasonTemplates = [];
+for (const [key, { en }] of Object.entries(catalog)) {
+  if (!key.startsWith("reason.")) continue;
+  if (!en.includes("{")) {
+    reasonsBySentence.set(en, key);
+    continue;
+  }
+  const pattern = en.replace(/[.*+?^$()|[\]\\]/g, "\\$&")
+    .replace(/\{(\w+)\}/g, (_, name) => {
+      const value = { title: ".+", date: "[0-9-]+ [0-9:]+ UTC", tier: "[a-zA-Z]+", detection: "[^()]+" }[name] || "\\d+";
+      return "(?<" + name + ">" + value + ")";
+    });
+  reasonTemplates.push([key, new RegExp("^" + pattern + "$")]);
+}
+
+export function translateReason(raw) {
+  if (hasMessage("reason." + raw)) return t("reason." + raw);
+  if (lang === "en") return raw;
+  if (reasonsBySentence.has(raw)) return t(reasonsBySentence.get(raw));
+  for (const [key, pattern] of reasonTemplates) {
+    const match = pattern.exec(raw);
+    if (!match) continue;
+    const params = match.groups;
+    if (params.tier && hasMessage("tier." + params.tier)) params.tier = t("tier." + params.tier);
+    if (params.detection) {
+      const detail = translateReason(params.detection);
+      if (detail === params.detection) return raw;
+      params.detection = detail;
+    }
+    return t(key, params);
+  }
+  // Cost failures can be an arbitrary list of counted causes. Keep the
+  // original sentence if any cause is unknown.
+  const parts = raw.split(", ");
+  if (parts.length === 1 || !parts.every(part => /\(\d+\)$/.test(part))) return raw;
+  const translated = parts.map(translateReason);
+  return translated.some((part, i) => part === parts[i]) ? raw : translated.join("，");
+}
+
 // t returns the active-language message with {name} placeholders filled from params,
 // falling back to English, then to the key itself. Unknown placeholders are left as written.
 export function t(key, params = {}) {
