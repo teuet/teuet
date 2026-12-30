@@ -94,7 +94,7 @@ func TestWebShellHandlerHeadersAndFallback(t *testing.T) {
 		{"root index", http.MethodGet, "/", http.StatusOK, "text/html", `<script data-startup="/startup.js?v=` + webui.AssetsVersion() + `">`},
 		{"explicit index", http.MethodGet, "/index.html", http.StatusOK, "text/html", `id="evidence-drawer"`},
 		{"head index", http.MethodHead, "/", http.StatusOK, "text/html", ""},
-		{"styles css", http.MethodGet, "/styles.css", http.StatusOK, "text/css", "--bg: #f7f8fa;"},
+		{"styles css", http.MethodGet, "/styles.css", http.StatusOK, "text/css", "--bg: #F4F6FA;"},
 		{"app js", http.MethodGet, "/app.js", http.StatusOK, "text/javascript", "export async function start()"},
 		{"lib api", http.MethodGet, "/lib/api.js", http.StatusOK, "text/javascript", "connectEventStream"},
 		{"lib format", http.MethodGet, "/lib/format.js", http.StatusOK, "text/javascript", "export function shortID"},

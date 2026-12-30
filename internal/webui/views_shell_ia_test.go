@@ -116,8 +116,8 @@ func TestShellFourDestinationsRedirectsAndBadge(t *testing.T) {
 			t.Errorf("document still contains %q", banned)
 		}
 	}
-	if browser.EvalString(t, `["--t-o", "--t-kr", "--t-w", "--bar-o", "--bar-kr", "--gutter"].map((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim()).join(" ")`) != "18px 15px 14px 8px 4px 36px" {
-		t.Error("phone tokens are not applied")
+	if got := browser.EvalString(t, `["--t-o", "--t-kr", "--t-w", "--gutter"].map((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim()).join(" ")`); got != "18px 13.5px 13px 36px" {
+		t.Errorf("phone tokens = %q, want %q", got, "18px 13.5px 13px 36px")
 	}
 
 	// With nothing waiting there is no badge element, no title prefix, and the Activity tab carries no count

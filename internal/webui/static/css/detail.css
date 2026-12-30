@@ -40,7 +40,7 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 .ip-phrase { margin: var(--space-1) 0 0; font-size: 13px; color: var(--muted); }
 .ip-phrase:empty { display: none; }
 .ip-return:empty { display: none; }
-.ip-return { margin-top: var(--space-2); padding: var(--space-2) var(--space-3); border-left: 3px solid var(--l0-line); background: var(--panel-2); border-radius: 0 var(--r-ctl) var(--r-ctl) 0; display: flex; flex-direction: column; gap: 2px; }
+.ip-return { margin-top: var(--space-2); padding: var(--space-2) var(--space-3); border-left: 3px solid var(--accent-line); background: var(--panel-2); border-radius: 0 var(--r-ctl) var(--r-ctl) 0; display: flex; flex-direction: column; gap: 2px; }
 .ip-return-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); font-size: 12px; }
 .ip-return-kind { font-weight: 600; color: var(--ink); text-transform: uppercase; letter-spacing: 0.04em; }
 .ip-return-reason { margin: 0; font-size: 13px; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
@@ -165,7 +165,7 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 .ip-glyph { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; font-size: 12px; font-weight: 600; color: var(--muted); background: var(--surface); border: 1px solid var(--line); }
 .ip-glyph[data-status="passed"] { color: var(--ok-text); background: var(--ok-bg); border-color: var(--ok-line); }
 .ip-glyph[data-status="failed"] { color: var(--danger-text); background: var(--danger-bg); border-color: var(--danger-line); }
-.ip-glyph[data-status="running"] { color: var(--l0-text); background: var(--l0-bg); border-color: var(--l0-line); }
+.ip-glyph[data-status="running"] { color: var(--ok-text); background: var(--ok-bg); border-color: var(--ok-line); }
 .ip-glyph[data-status="flagged"], .ip-glyph[data-status="waiting_human"] { color: var(--hold-text); background: var(--hold-bg); border-color: var(--hold-line); }
 /* Stage heads never truncate: the summary wraps, the duration stays right-aligned and mono. */
 .ip-head-main { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); row-gap: 2px; }

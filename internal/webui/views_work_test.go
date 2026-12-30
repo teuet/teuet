@@ -593,13 +593,15 @@ func TestWorkTreeLevelsAreVisuallyOrderedAndExpanded(t *testing.T) {
 	// Size, thickness and containment tell the three levels apart.
 	if got := js(`const px = (s, p) => parseFloat(getComputedStyle(document.querySelector(s))[p]);
 		return [px(".o-title", "fontSize"), px(".kr-title", "fontSize"), px(".w-title", "fontSize"), px(".o-meter-row .meter", "height"), px(".kr-bar", "height"),
-			document.querySelector(".o-meter-row .meter").getBoundingClientRect().width >= 3 * document.querySelector(".kr-bar").getBoundingClientRect().width].join()`); got != "20,15,13,8,4,true" {
-		t.Errorf("sizes = %s, want 20,15,13,8,4,true", got)
+			document.querySelector(".o-meter-row .meter").getBoundingClientRect().width >= 3 * document.querySelector(".kr-bar").getBoundingClientRect().width].join()`); got != "18,13.5,13,8,4,true" {
+		t.Errorf("sizes = %s, want 18,13.5,13,8,4,true", got)
 	}
 	if got := js(`const bad = [];
 		for (const n of document.querySelectorAll(".kr-band, .w-row")) if (!n.closest(".o-block")) bad.push("orphan " + n.className);
 		const obj = document.querySelector(".o-block");
-		if (getComputedStyle(obj).borderTopWidth !== "1px") bad.push("block border " + getComputedStyle(obj).borderTopWidth);
+		if (getComputedStyle(obj).borderTopWidth !== "0px") bad.push("objective border " + getComputedStyle(obj).borderTopWidth);
+		const kr = document.querySelector(".kr.blk");
+		if (getComputedStyle(kr).borderTopWidth !== "1px") bad.push("KR border " + getComputedStyle(kr).borderTopWidth);
 		const left = (s) => document.querySelector(s).getBoundingClientRect().left;
 		if (!(left(".o-title") < left(".kr-title"))) bad.push("objective title not left of KR title");
 		if (!(left(".w-title") >= left(".kr-title"))) bad.push("item title left of KR title");

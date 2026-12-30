@@ -6,7 +6,17 @@
   display: flex; align-items: center; justify-content: space-between; gap: 16px;
   height: var(--topbar); box-sizing: border-box;
   padding: var(--sat) max(20px, var(--sar)) 0 max(20px, var(--sal));
-  background: var(--surface); border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--line);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .topbar {
+    background: var(--surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 .topbar-left, .topbar-right { display: flex; align-items: center; gap: 16px; min-width: 0; height: 100%; }
 .topbar-right { gap: 12px; }
@@ -49,7 +59,7 @@
 .account-summary::-webkit-details-marker { display: none; }
 .account-disc {
   display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%;
-  background: var(--l0-fill); color: var(--on-fill); font-family: var(--font-sans); font-size: 12px; font-weight: 600; text-transform: uppercase;
+  background: var(--accent-fill); color: var(--on-fill); font-family: var(--font-sans); font-size: 12px; font-weight: 600; text-transform: uppercase;
 }
 .account-panel {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; min-width: 220px; max-width: calc(100vw - 24px);

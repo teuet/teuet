@@ -336,3 +336,121 @@ func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
 		t.Errorf("390px stage header alignment: %s", got)
 	}
 }
+
+// TestWorkCalmVisualSystem pins the single calm visual system on Work:
+//  1. Exact type scale (18 / 13.5 / 13 / 20px mono tabular) and radii (10 / 8 / 6px).
+//  2. Containment once, at the Key Result (Objective sits on ground, KR is the one bordered surface).
+//  3. Green only for running (finished work goes quiet), one cobalt accent, nothing moves for ever.
+//  4. One glow only on running dots and the rail mark; translucent blurred topbar only; data areas solid.
+//  5. Under prefers-reduced-transparency: reduce, the topbar turns solid without blur and the glow disappears.
+//  6. Objective rail accent mark tracks the objective in view as the page scrolls, and collapses to a strip on phone.
+func TestWorkCalmVisualSystem(t *testing.T) {
+	t.Parallel()
+	view := workBoard([]wObj{
+		{title: "Work view legibility and keyboard access", krs: []wKR{
+			{title: "Achieved key result", items: landed(18), cancelled: 2, closed: true},
+			{title: "Active key result with every state", items: []wItem{
+				{state: domain.DossierConfirmed, title: "Landed item"},
+				{state: domain.DossierDelivered, needs: true, title: "Waiting on owner decision"},
+				{state: domain.DossierRunning, verify: domain.PipelineFailed, title: "Failed verification check"},
+				{state: domain.DossierRunning, verify: domain.PipelineRunning, title: "Running verification with marks"},
+			}},
+		}},
+		{title: "Second objective for rail navigation", krs: []wKR{
+			{title: "Queued work", items: landed(18)},
+		}},
+	})
+	view.Status = []domain.StatusLine{
+		{Group: "running", Handle: "O1.KR2.W4", Title: "Running verification with marks", Why: "running", Stage: domain.StageVerify, DossierID: view.Lanes[0].KeyResults[1].Rows[3].DossierID},
+		{Group: "needs_you", Handle: "O1.KR2.W2", Title: "Waiting on owner decision", Why: "needs", Stage: domain.StageConfirm, DossierID: view.Lanes[0].KeyResults[1].Rows[1].DossierID},
+	}
+
+	h := newWorkShell(t, view)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
+
+	setViewport(t, browser, 1280, 900, false)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".o-block").length === 2 && document.querySelectorAll(".now-row").length === 2 && document.querySelectorAll(".w-row").length === 40 && Boolean(document.querySelector('.cell[data-status="running"] .glyph')) && !document.querySelector(".rail-mark").hidden`)
+	browser.AssertClean(t)
+
+	for _, theme := range []string{"light", "dark"} {
+		browser.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q`, theme))
+		if got := js(`
+			const bad = [];
+			const cs = (sel) => getComputedStyle(document.querySelector(sel));
+			// Type scale and equal-width mono figure.
+			if (cs(".o-title").fontSize !== "18px") bad.push("o-title=" + cs(".o-title").fontSize);
+			if (cs(".kr-title").fontSize !== "13.5px") bad.push("kr-title=" + cs(".kr-title").fontSize);
+			if (cs(".w-title").fontSize !== "13px") bad.push("w-title=" + cs(".w-title").fontSize);
+			if (cs(".o-num").fontSize !== "20px") bad.push("o-num=" + cs(".o-num").fontSize);
+			if (!cs(".o-num").fontVariantNumeric.includes("tabular-nums")) bad.push("o-num-tabular=" + cs(".o-num").fontVariantNumeric);
+			// Radii: 10px block, 8px control, 6px tag.
+			if (cs(".kr.blk").borderTopLeftRadius !== "10px") bad.push("r-block=" + cs(".kr.blk").borderTopLeftRadius);
+			if (cs(".rail-entry").borderTopLeftRadius !== "8px") bad.push("r-ctl=" + cs(".rail-entry").borderTopLeftRadius);
+			if (cs(".o-pill").borderTopLeftRadius !== "6px") bad.push("r-tag=" + cs(".o-pill").borderTopLeftRadius);
+			// Containment once: Objective has no box border/background; KR is the single bordered surface.
+			if (cs(".o-block").borderTopWidth !== "0px") bad.push("o-block-border=" + cs(".o-block").borderTopWidth);
+			if (cs(".o-block").backgroundColor !== "rgba(0, 0, 0, 0)") bad.push("o-block-bg=" + cs(".o-block").backgroundColor);
+			if (cs(".kr.blk").borderTopWidth !== "1px") bad.push("kr-border=" + cs(".kr.blk").borderTopWidth);
+			// Green only for running; finished work goes quiet (no green on passed/landed/achieved).
+			const okColor = cs('.cell[data-status="running"] .glyph').backgroundColor;
+			if (cs('.w-row[data-landed="true"] .glyph').backgroundColor === okColor) bad.push("landed-uses-green");
+			if (cs('.cell[data-status="passed"] .glyph').borderRightColor === okColor) bad.push("passed-uses-green");
+			if (cs('.kr[data-rail="ok"] .kr-band').backgroundColor !== cs('.kr[data-rail="l0"] .kr-band').backgroundColor) bad.push("achieved-band-tinted");
+			// Nothing moves for ever.
+			for (const sel of ['.cell[data-status="running"] .glyph', '.now-row[data-group="running"] .now-dot', '.pulse-live']) {
+				if (cs(sel).animationName !== "none") bad.push("infinite-anim:" + sel + "=" + cs(sel).animationName);
+			}
+			// One glow only (running dot + rail mark); translucent blurred topbar; solid data areas.
+			for (const sel of ['.cell[data-status="running"] .glyph', '.now-row[data-group="running"] .now-dot', '.rail-mark']) {
+				if (cs(sel).boxShadow === "none") bad.push("missing-glow:" + sel);
+			}
+			if (cs('.now-row[data-group="needs_you"] .now-dot').boxShadow !== "none") bad.push("non-running-dot-glows");
+			if (!cs(".topbar").backdropFilter.includes("blur")) bad.push("topbar-no-blur=" + cs(".topbar").backdropFilter);
+			for (const sel of [".o-head", ".kr.blk", ".kr-band", ".blk-rows"]) {
+				const s = cs(sel);
+				if (s.backdropFilter !== "none") bad.push("data-blur:" + sel);
+				if (s.backgroundColor.startsWith("rgba(") && !s.backgroundColor.endsWith(", 1)")) bad.push("data-translucent:" + sel + "=" + s.backgroundColor);
+			}
+			return bad.join("; ");
+		`); got != "" {
+			t.Errorf("%s theme calm system: %s", theme, got)
+		}
+	}
+
+	// Rail accent mark moves with the objective in view when scrolling.
+	markTop1 := js(`return document.querySelector(".rail-mark").style.transform`)
+	browser.Eval(t, `document.querySelector('.o-block[data-key="o:o2"]').scrollIntoView({ behavior: "instant" })`)
+	browser.Wait(t, `document.querySelector('.rail-entry[data-target="o:o2"]')?.getAttribute("aria-current") === "location"`)
+	markTop2 := js(`return document.querySelector(".rail-mark").style.transform`)
+	if markTop1 == markTop2 {
+		t.Errorf("rail mark did not move on scroll: before=%q after=%q", markTop1, markTop2)
+	}
+
+	// Without transparency: topbar becomes solid with no blur, and the glow is gone.
+	browser.Call(t, "Emulation.setEmulatedMedia", map[string]any{
+		"features": []map[string]string{{"name": "prefers-reduced-transparency", "value": "reduce"}},
+	}, nil)
+	if got := js(`
+		const bad = [];
+		const cs = (sel) => getComputedStyle(document.querySelector(sel));
+		if (cs(".topbar").backdropFilter !== "none") bad.push("topbar-still-blurred=" + cs(".topbar").backdropFilter);
+		if (cs(".topbar").backgroundColor.startsWith("rgba(")) bad.push("topbar-still-translucent=" + cs(".topbar").backgroundColor);
+		for (const sel of ['.cell[data-status="running"] .glyph', '.now-row[data-group="running"] .now-dot', '.rail-mark']) {
+			if (cs(sel).boxShadow !== "none") bad.push("glow-remained:" + sel + "=" + cs(sel).boxShadow);
+		}
+		return bad.join("; ");
+	`); got != "" {
+		t.Errorf("prefers-reduced-transparency: %s", got)
+	}
+	browser.Call(t, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{}}, nil)
+
+	// Phone: rail becomes horizontal bar.
+	setViewport(t, browser, 390, 844, true)
+	browser.Wait(t, `getComputedStyle(document.querySelector(".work-rail")).flexDirection === "row"`)
+	if got := js(`return [getComputedStyle(document.querySelector(".rail-mark")).display, getComputedStyle(document.querySelector(".rail-list")).flexDirection].join()`); got != "none,row" {
+		t.Errorf("phone rail = %s, want none,row", got)
+	}
+}

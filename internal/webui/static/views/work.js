@@ -186,7 +186,7 @@ function watchBlock(obj) {
   compactor.observe(obj.querySelector(".o-sentinel"));
 }
 
-// The rail's "you are here" bar follows the Key Result block nearest under the sticky bars.
+// The rail's accent mark follows the Objective currently in view.
 let here;
 function watchKR(blk) {
   if (typeof IntersectionObserver !== "function") return;
@@ -195,10 +195,10 @@ function watchKR(blk) {
 }
 function markHere() {
   if (!W?.root.isConnected) return;
-  const bands = [...W.tree.querySelectorAll(".kr-band")];
-  const at = bands.filter((h) => h.getBoundingClientRect().top <= 160).pop() || bands[0];
+  const blocks = [...W.tree.querySelectorAll(".o-block")];
+  const atBottom = window.scrollY > 0 && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+  const obj = atBottom ? blocks[blocks.length - 1] : (blocks.filter((b) => b.getBoundingClientRect().top <= 160).pop() || blocks[0]);
   W.rail.querySelectorAll("[aria-current]").forEach((n) => n.removeAttribute("aria-current"));
-  const obj = at?.closest(".o-block");
   const entry = obj && W.rail.querySelector(`[data-target="${CSS.escape(obj.dataset.key)}"]`);
   entry?.setAttribute("aria-current", "location");
   const mark = W.rail.querySelector(".rail-mark");
@@ -208,6 +208,13 @@ function markHere() {
     mark.style.height = `${entry.offsetHeight}px`;
   }
 }
+let scrollPending = false;
+window.addEventListener("scroll", () => {
+  if (!scrollPending && W?.root.isConnected) {
+    scrollPending = true;
+    frame(() => { scrollPending = false; markHere(); });
+  }
+}, { passive: true });
 
 // toggleExpandAll flips every Key Result between fully open and fully shut; syncExpandAllLabel
 // keeps its button's own wording ("Expand all" / "Collapse all") matching the tree's real fold
@@ -342,6 +349,7 @@ function paint(view, budget, fx) {
   else markSelected();
   clearLanded();
   syncExpandAllLabel();
+  frame(markHere);
   return complete;
 }
 

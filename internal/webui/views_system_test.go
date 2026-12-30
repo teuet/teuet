@@ -27,9 +27,9 @@ func TestSystemTokensDefineBandRailAndElevation(t *testing.T) {
 	}
 	css := string(b)
 	for _, want := range []string{
-		"--band:", "--band-done:", "--ok-quiet:", "--ink-2:", "--rail-idle:",
-		"--r-block:", "--r-band:", "--rail:", "--h-o:", "--h-kr:", "--h-w:", "--h-w-live:",
-		"--col-state:", "--col-track:", "--e-stuck:", "--e-raised:",
+		"--band:", "--ink-2:", "--rail-idle:",
+		"--r-block:", "--r-ctl:", "--r-tag:", "--rail:",
+		"--h-o:", "--h-kr:", "--h-w:", "--h-w-live:", "--col-state:",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("styles.css lacks %s", want)
@@ -131,13 +131,13 @@ func TestSharedBlockMeterAndStateChipPrimitives(t *testing.T) {
 		t.Errorf("block() rail geometry = %s, want 3,true", got)
 	}
 
-	// meter(): three equal-width segments, 3px gaps, 8px tall.
+	// meter(): three equal-width segments, 4px gaps, 8px tall.
 	if got := js(`const segs = [...document.querySelectorAll("#meter1 .meter-seg")];
 		const widths = segs.map((s) => s.getBoundingClientRect().width);
 		const equal = Math.max(...widths) - Math.min(...widths) <= 2;
 		const gap = Math.round(segs[1].getBoundingClientRect().left - segs[0].getBoundingClientRect().right);
-		return [segs.length, equal, gap, getComputedStyle(document.getElementById("meter1")).height].join(",")`); got != "3,true,3,8px" {
-		t.Errorf("meter() geometry = %s, want 3,true,3,8px", got)
+		return [segs.length, equal, gap, getComputedStyle(document.getElementById("meter1")).height].join(",")`); got != "3,true,4,8px" {
+		t.Errorf("meter() geometry = %s, want 3,true,4,8px", got)
 	}
 	// The in-progress segment (1 landed of 2) carries --fill: 0.5; its fill is half its own width.
 	if got := js(`const seg = document.querySelector('#meter1 .meter-seg[data-state="in_progress"]');
@@ -147,9 +147,9 @@ func TestSharedBlockMeterAndStateChipPrimitives(t *testing.T) {
 		t.Errorf("meter() --fill segment = %s, want 0.5,true", got)
 	}
 
-	// stateChip("achieved", ...) uses --ok-text.
-	if got, want := js(`return getComputedStyle(document.getElementById("chip1")).color`), varColor("var(--ok-text)"); got != want {
-		t.Errorf("stateChip('achieved', ...) color = %q, want %q (--ok-text)", got, want)
+	// stateChip("achieved", ...) goes quiet (--muted); green is only for running.
+	if got, want := js(`return getComputedStyle(document.getElementById("chip1")).color`), varColor("var(--muted)"); got != want {
+		t.Errorf("stateChip('achieved', ...) color = %q, want %q (--muted)", got, want)
 	}
 	browser.AssertClean(t)
 }
