@@ -72,9 +72,9 @@ func TestNodeRetireCLIAndViews(t *testing.T) {
 	}
 	var refusal bytes.Buffer
 	args := []string{"--home", home, "--server", httpServer.URL, "--token-file", joinTokenFile(t, "bob-fixture"), "node", "retire", retiringID}
-	if code := Run(ctx, args, nil, &refusal, &refusal); code == 0 ||
-		!strings.Contains(refusal.String(), "node owner") ||
-		!strings.Contains(refusal.String(), "teuet --home "+quoteJoinHome(home)+" node retire "+quoteJoinHome(retiringID)) {
+	want := "teuet: only the node owner or, for a lost node, the team owner can retire it. " +
+		"Ask them to run `teuet node retire " + quoteJoinHome(retiringID) + "` with their own credentials\n"
+	if code := Run(ctx, args, nil, &refusal, &refusal); code != 1 || refusal.String() != want {
 		t.Errorf("retirement refusal exit=%d: %s", code, &refusal)
 	}
 	if out := run(0, "node", "retire", retiringID, "--reason", "empty registration"); !strings.Contains(out, retiringID+" retired") {

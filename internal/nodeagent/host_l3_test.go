@@ -1064,57 +1064,54 @@ func TestHostedLeaseLossStopsOwnSession(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin)
-	for _, loss := range []error{kernel.ErrStaleEpoch, kernel.ErrForbidden} {
-		t.Run(loss.Error(), func(t *testing.T) {
-			var log bytes.Buffer
-			client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}}
-			state := t.TempDir()
-			started := filepath.Join(state, "started")
-			spec := HostL3Spec{Member: "alice", Runtime: hostedRuntimeForTest(t), ExtraArgs: hostedRuntimeArgs(started, "fresh")}
-			cfg := Config{NodeID: "node", StateDir: state, HostL3: &spec, Stderr: &log}
-			a := New(cfg, client, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
-			h := a.hostL3
-			h.brief = nil
-			beat := func(err error) *domain.HostedL3Report {
-				t.Helper()
-				client.hostL3Err = err
-				if err := a.sendHeartbeat(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-				return client.heartbeats[len(client.heartbeats)-1].HostedL3
-			}
-			beat(nil)
-			if h.cmd == nil {
-				t.Fatalf("start failed: %s", &log)
-			}
-			child := h.cmd.Process
-			defer child.Kill()
-			waitUntil(t, "runtime launch", func() bool {
-				_, err := os.Stat(started)
-				return err == nil
-			})
-			if beat(context.DeadlineExceeded) == nil {
-				t.Fatal("lease renewal did not report failure")
-			}
-			if live, err := h.alive(t.Context()); err != nil || !live || beat(nil) == nil {
-				t.Fatal("transient error interrupted hosting")
-			}
-			client.hostL3Err = loss
-			ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
-			defer cancel()
-			if err := a.Run(ctx, ctx); !errors.Is(err, loss) {
-				t.Fatalf("host run returned %v after losing its lease, want %v", err, loss)
-			}
-			if last := client.heartbeats[len(client.heartbeats)-1]; last.HostedL3 != nil || last.Draining || client.hostRequests != 4 {
-				t.Fatal("continued reporting or requesting a lost lease")
-			}
-			if strings.Count(log.String(), loss.Error()) != 1 {
-				t.Fatalf("lease loss log: %s", &log)
-			}
-			if !errors.Is(child.Signal(syscall.Signal(0)), os.ErrProcessDone) {
-				t.Fatal("child still running after lease loss")
-			}
-		})
+	loss := kernel.ErrForbidden
+	var log bytes.Buffer
+	client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}}
+	state := t.TempDir()
+	started := filepath.Join(state, "started")
+	spec := HostL3Spec{Member: "alice", Runtime: hostedRuntimeForTest(t), ExtraArgs: hostedRuntimeArgs(started, "fresh")}
+	cfg := Config{NodeID: "node", StateDir: state, HostL3: &spec, Stderr: &log}
+	a := New(cfg, client, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
+	h := a.hostL3
+	h.brief = nil
+	beat := func(err error) *domain.HostedL3Report {
+		t.Helper()
+		client.hostL3Err = err
+		if err := a.sendHeartbeat(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return client.heartbeats[len(client.heartbeats)-1].HostedL3
+	}
+	beat(nil)
+	if h.cmd == nil {
+		t.Fatalf("start failed: %s", &log)
+	}
+	child := h.cmd.Process
+	defer child.Kill()
+	waitUntil(t, "runtime launch", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
+	if beat(context.DeadlineExceeded) == nil {
+		t.Fatal("lease renewal did not report failure")
+	}
+	if live, err := h.alive(t.Context()); err != nil || !live || beat(nil) == nil {
+		t.Fatal("transient error interrupted hosting")
+	}
+	client.hostL3Err = loss
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
+	defer cancel()
+	if err := a.Run(ctx, ctx); !errors.Is(err, loss) {
+		t.Fatalf("host run returned %v after losing its lease, want %v", err, loss)
+	}
+	if last := client.heartbeats[len(client.heartbeats)-1]; last.HostedL3 != nil || last.Draining || client.hostRequests != 4 {
+		t.Fatal("continued reporting or requesting a lost lease")
+	}
+	if strings.Count(log.String(), loss.Error()) != 1 {
+		t.Fatalf("lease loss log: %s", &log)
+	}
+	if !errors.Is(child.Signal(syscall.Signal(0)), os.ErrProcessDone) {
+		t.Fatal("child still running after lease loss")
 	}
 }
 
@@ -1152,8 +1149,8 @@ func TestHostedLeaseLossRetriesFinalUsage(t *testing.T) {
 			t.Fatalf("usage = %+v, want final reading for alice", usage)
 		}
 	}
-	if report := beat(nil); report != nil || client.hostRequests != 2 {
-		t.Fatalf("acknowledged report was sent again or lease was retried: %+v", report)
+	if report := beat(nil); report != nil || client.hostRequests != 3 {
+		t.Fatalf("acknowledged report was sent again or the host did not register: %+v", report)
 	}
 }
 
@@ -2252,5 +2249,45 @@ func checkHostReturns(t *testing.T, restart bool) {
 	beat(a)
 	if !strings.Contains(line, "--continue") {
 		t.Fatalf("the host did not resume after pause: %q", line)
+	}
+
+	// The host sees none of these selections while they block it, only that its grant is gone.
+	returns := func(cause string, want int64) {
+		t.Helper()
+		line = ""
+		for range 2 {
+			beat(a)
+			if a.hostL3.stopErr != nil {
+				t.Fatalf("host would exit after %s: %v", cause, a.hostL3.stopErr)
+			}
+		}
+		if lease, err := svc.L3Status(ctx, owner); err != nil || lease.Epoch != want || !strings.Contains(line, "--continue") {
+			t.Fatalf("after %s: %+v, %v, launched %q", cause, lease, err, line)
+		}
+	}
+	session = manual(78)
+	clock.at = clock.at.Add(time.Hour)
+	returns("a manual session during missed heartbeats", 80)
+	if _, err := svc.RenewL3(session, owner); !errors.Is(err, kernel.ErrStaleEpoch) {
+		t.Fatalf("the missed manual session: %v", err)
+	}
+	for i, mode := range []string{domain.L3Paused, domain.L3Hosted} {
+		epoch := int64(80 + i)
+		if _, err := svc.SwitchL3(ctx, owner, kernel.L3SwitchRequest{Mode: mode, ExpectedEpoch: &epoch}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	returns("a pause between two heartbeats", 83)
+
+	// Another host that took over keeps the lease while the first one waits.
+	clock.at = clock.at.Add(time.Hour)
+	other := host()
+	beat(other)
+	line = ""
+	for range 3 {
+		_ = a.sendHeartbeat(ctx)
+	}
+	if lease, err := svc.L3Status(ctx, owner); err != nil || lease.Epoch != 84 || line != "" || a.hostL3.stopErr != nil || a.hostL3.leaseEpoch != 0 {
+		t.Fatalf("second host: %+v, %v, launched %q, stop %v", lease, err, line, a.hostL3.stopErr)
 	}
 }

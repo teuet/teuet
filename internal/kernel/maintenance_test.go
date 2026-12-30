@@ -96,6 +96,7 @@ func TestAskRootCauseGroupingAuthorityAndWithdrawal(t *testing.T) {
 	otherHuman := domain.Principal{ID: third.Addressee, Kind: domain.PrincipalHuman}
 	_, err := f.svc.AnswerAsk(ctx, otherHuman, AskAnswer{AskID: open.ID, Option: "yes"})
 	equal(t, "only the addressee answers", errors.Is(err, ErrForbidden), true)
+	equal(t, "answer refusal", err.Error(), "kernel command forbidden: this question is addressed to owner")
 	_, err = f.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: open.ID, Option: "unexpected"})
 	equal(t, "answers use listed options", errors.Is(err, ErrInvalid), true)
 	arg := AskAnswer{AskID: open.ID, Option: "yes"}

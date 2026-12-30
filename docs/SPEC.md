@@ -1692,7 +1692,9 @@ A registered, active node of the member hosts with its node credential.
 3. *Renew* every 30 s with `Acquire: false`, the **granted** epoch and otherwise identical fields.
    This also succeeds after expiry while epoch, instance and digest are unchanged, so the session outlives an absence of L0.
    On `stale_epoch`, `host_l3_held` or `forbidden` during renewal, it ends the session and logs the reason.
-   A dedicated host exits with an error; a process with workers keeps them running and reports the hosting failure.
+   After `stale_epoch` or `host_l3_held` a dedicated host keeps running, reports the final usage and registers again on the next heartbeat with a new proof.
+   After `forbidden`, or when it cannot end its session, it exits with an error.
+   A process with workers keeps them running and reports the hosting failure.
    Other errors are retried.
 4. *Launch*: write `<granted epoch>.<proof>` to a fresh 0600 file in the node state directory, named by `TEUET_L3_SESSION` (the default for `--l3-session`) beside `TEUET_HOST_L3_MEMBER`, and remove it when the session ends.
 
@@ -2050,8 +2052,10 @@ L0 lets it work once and for at most 24 hours, whatever the client asks for, and
 - A person makes one directly.
   A supervisor MUST pass `--on-behalf-of`, `--source-msg-id` and `--quote`, which L0 verifies as for goals (§7.5) and records with the audit event of the invitation.
   Without verification nothing is made.
-  The quote MUST contain the invited name as a word of its own, compared without case (next to Chinese characters or punctuation it counts as one), unless the person invites themselves.
-  A quote that holds an invitation link or its token is refused before anything is written.
+  The whole quote MUST be a plain request to invite that name, such as "Please invite carol to the team", in English or Chinese and compared without case.
+  A person who asks for themselves can say "me" or a machine instead, such as "Add my laptop".
+  L0 knows a fixed set of phrasings and refuses every other quote, such as a negation, a condition, another name or an invitation link, before anything is written; the refusal says that the person can run the same command.
+  The supervisor MUST quote the words with everything that changes their meaning, since the message check confirms only that they were written.
   The token route (`teuet token mint --invite`, same limits) refuses a supervisor.
 - Joining with it issues the member's own human, L3 and node credentials and gives no authority of the inviter.
 - For a name that is already a member, only that member or their supervisor can make one.

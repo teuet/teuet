@@ -64,6 +64,10 @@ func TestReopenAuthorizationAndValidation(t *testing.T) {
 		if !errors.Is(err, ErrForbidden) {
 			t.Fatalf("actor %+v reopen err = %v, want ErrForbidden", actor, err)
 		}
+		if actor == bob {
+			want := "kernel command forbidden: owned by owner; ask them with `teuet ask request --back " + d.Handle.Handle + " --reason \"Please reopen this item\"`"
+			equal(t, "reopen refusal", err.Error(), want)
+		}
 	}
 
 	// Deputy of owner MAY reopen.

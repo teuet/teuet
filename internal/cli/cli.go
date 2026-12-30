@@ -209,7 +209,7 @@ func (c *invocation) runOperator(args []string) int {
 			}
 		}
 		if c.command.name == "node retire" && err != nil && (errors.Is(err, kernel.ErrForbidden) || err.Error() == kernel.ErrForbidden.Error()) {
-			command := c.commandPrefix() + " node retire"
+			command := "teuet node retire"
 			for _, arg := range args {
 				command += " " + quoteJoinHome(arg)
 			}
