@@ -61,6 +61,21 @@ type Database interface {
 	Close() error
 }
 
+// SideEffectFilter selects side effects for a dossier and optionally narrows the read
+// to merge probes. The zero value selects all rows.
+type SideEffectFilter struct {
+	DossierID *domain.ID
+	Scope     SideEffectScope
+}
+
+type SideEffectScope int
+
+const (
+	SideEffectsAll SideEffectScope = iota
+	SideEffectsMergeProbes
+	SideEffectsMergeProbesOrRequested
+)
+
 // AuditFilter selects events; empty fields are unbounded and nonempty fields are ANDed (SPEC §7.1, §14.2).
 // HistoryKinds includes those kinds outside Window as well.
 // AfterRev is exclusive and ThroughRev inclusive. A revision bound selects only revision-bearing rows.
@@ -171,7 +186,7 @@ type Reader interface {
 	ActivePathClaims(context.Context) ([]domain.PathClaim, error)
 	DossierPathClaims(context.Context, domain.ID) ([]domain.PathClaim, error)
 	SideEffect(context.Context, domain.Hash) (domain.SideEffect, error)
-	SideEffects(ctx context.Context, dossierID *domain.ID) ([]domain.SideEffect, error)
+	SideEffects(ctx context.Context, filter SideEffectFilter) ([]domain.SideEffect, error)
 	Alert(context.Context, domain.ID) (domain.Alert, error)
 	Alerts(ctx context.Context, state *domain.AlertState) ([]domain.Alert, error)
 	LatestAlertsByRoot(ctx context.Context, prefix string) ([]domain.Alert, error)

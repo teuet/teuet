@@ -118,7 +118,7 @@ func (c command) declareUncertainties(d domain.Dossier, run domain.Run, req Chec
 // window ending at now. The ledger is the only counter state: reversible effects never debit it.
 func (c command) fleetExposure(window time.Duration, self domain.Hash) (domain.IrreversibleBudgetCounter, error) {
 	counter := domain.IrreversibleBudgetCounter{ID: "fleet", WindowStart: c.at.Add(-window)}
-	effects, err := c.tx.SideEffects(c.ctx, nil)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{})
 	if err != nil {
 		return counter, err
 	}
@@ -171,7 +171,7 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 		if shared == "" {
 			continue
 		}
-		effects, err := c.tx.SideEffects(c.ctx, row.DossierID)
+		effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: row.DossierID})
 		if err != nil {
 			return defectCause{}, err
 		}

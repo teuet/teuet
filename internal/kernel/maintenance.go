@@ -203,7 +203,7 @@ func (s *service) sweep(ctx context.Context, cursor int64, runs []domain.Run) er
 }
 
 func (c command) sweepExpiry() error {
-	effects, err := c.tx.SideEffects(c.ctx, nil)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{})
 	if err != nil {
 		return err
 	}
@@ -710,7 +710,7 @@ func (c command) parkInactive(dossiers []domain.Dossier) error {
 			}
 		}
 	}
-	effects, err := c.tx.SideEffects(c.ctx, nil)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{})
 	if err != nil {
 		return err
 	}

@@ -440,7 +440,7 @@ func (c command) dependentBuiltOn(up domain.Dossier, prevDelivery *domain.Delive
 	if up.Bundled() {
 		return false, nil
 	}
-	effects, err := c.tx.SideEffects(c.ctx, &up.ID)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &up.ID})
 	if err != nil {
 		return false, err
 	}

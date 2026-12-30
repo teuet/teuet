@@ -494,7 +494,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	if err != nil {
 		return acceptanceDecision{}, err
 	}
-	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 	if err != nil {
 		return acceptanceDecision{}, err
 	}
@@ -892,7 +892,7 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 			return domain.Dossier{}, err
 		}
 		// The question whether this delivery may merge ends with it, or it would hold the rework.
-		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 		if err != nil {
 			return domain.Dossier{}, err
 		}

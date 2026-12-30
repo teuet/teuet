@@ -1581,7 +1581,7 @@ func (s *scheduler) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []do
 			ended = run.QueuedAt
 		}
 		if unknownRuns == nil {
-			effects, err := tx.SideEffects(ctx, nil)
+			effects, err := tx.SideEffects(ctx, store.SideEffectFilter{})
 			if err != nil {
 				return nil, err
 			}

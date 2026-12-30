@@ -110,7 +110,7 @@ func TestT0NoHumanGate(t *testing.T) {
 		}
 	}
 	f.view(func(r store.Reader) error {
-		effects, err := r.SideEffects(f.ctx(), nil)
+		effects, err := r.SideEffects(f.ctx(), store.SideEffectFilter{})
 		check(t, err)
 		for _, se := range effects {
 			if se.HeldPredicate != "" {

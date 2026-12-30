@@ -125,7 +125,7 @@ func linkageRate(ctx context.Context, rd store.Reader, evidence evidenceIndex, e
 	if err != nil {
 		return Measurement{}, fmt.Errorf("read Git observations: %w", err)
 	}
-	effects, err := rd.SideEffects(ctx, nil)
+	effects, err := rd.SideEffects(ctx, store.SideEffectFilter{})
 	if err != nil {
 		return Measurement{}, fmt.Errorf("read side effects: %w", err)
 	}

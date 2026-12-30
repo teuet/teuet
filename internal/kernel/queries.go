@@ -230,7 +230,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 				liveMessages = append(liveMessages, s)
 			}
 		}
-		sideEffects, err := r.SideEffects(ctx, &d.ID)
+		sideEffects, err := r.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID})
 		if err != nil {
 			return domain.DossierView{}, err
 		}
@@ -358,7 +358,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		}
 		groupEffects := []domain.SideEffect{}
 		for _, gd := range group {
-			effects, err := r.SideEffects(ctx, &gd.ID)
+			effects, err := r.SideEffects(ctx, store.SideEffectFilter{DossierID: &gd.ID})
 			if err != nil {
 				return domain.DossierView{}, err
 			}

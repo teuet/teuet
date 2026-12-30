@@ -299,7 +299,7 @@ func (r *reader) Observations(context.Context, *domain.ID) ([]domain.Observation
 	return r.observations, r.readError("observations")
 }
 
-func (r *reader) SideEffects(context.Context, *domain.ID) ([]domain.SideEffect, error) {
+func (r *reader) SideEffects(context.Context, store.SideEffectFilter) ([]domain.SideEffect, error) {
 	return r.effects, r.readError("side effects")
 }
 

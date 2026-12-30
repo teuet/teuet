@@ -321,7 +321,7 @@ func (c command) askOutlived(ask domain.Ask, sweep bool) (bool, error) {
 		if err != nil || !domain.TerminalState(d.State) {
 			return false, err
 		}
-		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 		if err != nil || slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 			return se.State == domain.SideEffectOutcomeUnknown && strings.Contains(ask.RootCauseKey, string(se.OpID))
 		}) {

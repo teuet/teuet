@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A question set to keep waiting after its deadline still holds dispatch and stays in the addressee's decisions until answered, withdrawn or superseded.
 - Nodes keep finished deliveries and check results through short server outages by renewing their leases and retrying artifact uploads and receipt submission.
+- Node heartbeats read only merges that may still be open or need their landing recorded.
+
 - When the Git message and item title are unusable, the node saves finished work with an allowed line from the worker or a short message naming a changed area.
 - Hosted supervisor usage starts at the first reading for an adopted session, so earlier spending stays out of new totals.
 - An upgrade that changes the schema of a SQLite ledger first keeps a copy beside it, `ledger.sqlite.before-upgrade-v<N>`, and does not migrate without one; the newest two copies stay.

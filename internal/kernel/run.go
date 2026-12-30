@@ -924,7 +924,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if req.Outcome == domain.RunFailed && strings.Contains(req.ErrorMessage, "credential scope rejected") {
 			return run, c.holdForMerge(d, domain.AboutMergeScope, "The broker rejected the credential scope. Fix the repository, action, or branch grant, then retry.")
 		}
-		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 		if err != nil {
 			return run, err
 		}
@@ -1637,7 +1637,7 @@ func (c command) reconcileDeliveryOn(d domain.Dossier, pools []domain.PoolSnapsh
 	if d, err = c.continueMessageRework(d); err != nil || d.State != domain.DossierDelivered {
 		return d, err
 	}
-	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 	if err != nil {
 		return d, err
 	}
@@ -2041,7 +2041,7 @@ func (c command) revocableRuns(id domain.ID, reason string, skip func(domain.Run
 	for _, run := range runs {
 		add(run)
 	}
-	effects, err := c.tx.SideEffects(c.ctx, &id)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &id})
 	if err != nil {
 		return nil, err
 	}

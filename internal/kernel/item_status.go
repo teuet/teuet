@@ -100,7 +100,7 @@ func (s *service) loadItemWaits(ctx context.Context, r store.Reader, w *workFact
 		return err
 	}
 	w.krs = []domain.KeyResult{kr}
-	if w.effects, err = r.SideEffects(ctx, &d.ID); err != nil {
+	if w.effects, err = r.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID}); err != nil {
 		return err
 	}
 	if w.facts, err = collectPipelineFacts(ctx, r, w.dossiers, w.runs, w.byID, &d.ID); err != nil {

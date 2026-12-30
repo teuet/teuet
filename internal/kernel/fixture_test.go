@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
@@ -931,11 +932,15 @@ func (tx *testTx) SideEffect(_ context.Context, opID domain.Hash) (domain.SideEf
 	return get(tx.sideEffects, opID)
 }
 
-func (tx *testTx) SideEffects(_ context.Context, dossierID *domain.ID) ([]domain.SideEffect, error) {
+func (tx *testTx) SideEffects(_ context.Context, filter store.SideEffectFilter) ([]domain.SideEffect, error) {
 	out := make([]domain.SideEffect, 0, len(tx.sideEffects))
 	for _, k := range slices.Sorted(maps.Keys(tx.sideEffects)) {
 		se := tx.sideEffects[k]
-		if dossierID == nil || se.DossierID == *dossierID {
+		if filter.DossierID != nil && se.DossierID != *filter.DossierID {
+			continue
+		}
+		if filter.Scope == store.SideEffectsAll || merge.ExternalOpen(se) || landingUnrecorded(se) ||
+			filter.Scope == store.SideEffectsMergeProbesOrRequested && se.State == domain.SideEffectRequested {
 			out = append(out, se)
 		}
 	}

@@ -385,11 +385,11 @@ func (r firstViewReader) Audit(ctx context.Context, filter store.AuditFilter) ([
 	return r.Reader.Audit(ctx, filter)
 }
 
-func (r firstViewReader) SideEffects(ctx context.Context, id *domain.ID) ([]domain.SideEffect, error) {
-	if id != nil {
+func (r firstViewReader) SideEffects(ctx context.Context, filter store.SideEffectFilter) ([]domain.SideEffect, error) {
+	if filter.DossierID != nil {
 		(*r.perItem)++
 	}
-	return r.Reader.SideEffects(ctx, id)
+	return r.Reader.SideEffects(ctx, filter)
 }
 
 func (r firstViewReader) SideEffect(ctx context.Context, id domain.Hash) (domain.SideEffect, error) {

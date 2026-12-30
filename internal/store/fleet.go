@@ -263,8 +263,35 @@ func (r *ledgerReader) SideEffect(ctx context.Context, opID domain.Hash) (domain
 	return readOne(ctx, r.tx, scanSideEffect, "SELECT "+sideEffectColumns+" FROM side_effects WHERE op_id = ?", opID)
 }
 
-func (r *ledgerReader) SideEffects(ctx context.Context, dossierID *domain.ID) ([]domain.SideEffect, error) {
-	return readFilteredList(ctx, r.tx, scanSideEffect, "SELECT "+sideEffectColumns+" FROM side_effects", "dossier_id = ?", "op_id", dossierID)
+// The partial index uses the same predicate. Keep it in sync when changing the probe candidates.
+const mergeProbePredicate = `(action = 'merge' AND (
+    state = 'outcome_unknown'
+    OR (state = 'committed' AND COALESCE(result_ref, '') = '' AND replace(target, 'refs/heads/', '') <> target)
+    OR (replace(target, 'refs/heads/', '') = target AND (
+        state = 'submitted'
+        OR (state = 'fence_rejected' AND COALESCE(result_ref, '') <> ''
+            AND substr(COALESCE(reason, '') || ':', 1, length('external_closed:')) <> 'external_closed:'
+            AND substr(COALESCE(reason, '') || ':', 1, length('external_withdrawn:')) <> 'external_withdrawn:'
+            AND substr(COALESCE(reason, '') || ':', 1, length('external_content_mismatch:')) <> 'external_content_mismatch:')
+    ))
+)) IS TRUE`
+
+func (r *ledgerReader) SideEffects(ctx context.Context, filter SideEffectFilter) ([]domain.SideEffect, error) {
+	query := "SELECT " + sideEffectColumns + " FROM side_effects"
+	if filter.Scope == SideEffectsAll {
+		return readFilteredList(ctx, r.tx, scanSideEffect, query, "dossier_id = ?", "op_id", filter.DossierID)
+	}
+	predicate := mergeProbePredicate
+	if filter.Scope == SideEffectsMergeProbesOrRequested {
+		predicate = "(" + predicate + " OR state = 'requested')"
+	}
+	query += " WHERE " + predicate
+	var args []any
+	if filter.DossierID != nil {
+		query += " AND dossier_id = ?"
+		args = append(args, *filter.DossierID)
+	}
+	return readList(ctx, r.tx, scanSideEffect, query+" ORDER BY op_id", args...)
 }
 
 const alertColumns = "id, kind, root_cause_key, addressee, tier, message, pool_id, state, opened_at, resolved_at, answer"

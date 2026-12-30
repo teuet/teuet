@@ -360,9 +360,9 @@ func testFleetRecordRoundTripsAndReopen(t *testing.T, open func() *ledgerDB) {
 		checkValue(t, []domain.PathClaim{}, r.PathClaims, ctx, ptr(domain.ID("other-repo")))
 
 		checkValue(t, se, r.SideEffect, ctx, opID)
-		checkValue(t, []domain.SideEffect{se}, r.SideEffects, ctx, nil)
-		checkValue(t, []domain.SideEffect{se}, r.SideEffects, ctx, &d1.ID)
-		checkValue(t, []domain.SideEffect{}, r.SideEffects, ctx, &d2.ID)
+		checkValue(t, []domain.SideEffect{se}, r.SideEffects, ctx, SideEffectFilter{})
+		checkValue(t, []domain.SideEffect{se}, r.SideEffects, ctx, SideEffectFilter{DossierID: &d1.ID})
+		checkValue(t, []domain.SideEffect{}, r.SideEffects, ctx, SideEffectFilter{DossierID: &d2.ID})
 
 		checkValue(t, alert1Want, r.Alert, ctx, alert1.ID)
 		checkValue(t, []domain.Alert{alert1Want}, r.Alerts, ctx, nil)

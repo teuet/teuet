@@ -56,7 +56,7 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 	if err != nil || len(repos) == 0 {
 		return nil, err
 	}
-	effects, err := r.SideEffects(ctx, nil)
+	effects, err := r.SideEffects(ctx, store.SideEffectFilter{Scope: store.SideEffectsMergeProbes})
 	if err != nil {
 		return nil, err
 	}
@@ -723,7 +723,7 @@ func (c command) setTargets(repo domain.Repository, targets []domain.Publication
 
 // openChanges lists the external changes of repo that are open or about to be made.
 func (c command) openChanges(repo domain.Repository) ([]domain.SideEffect, error) {
-	effects, err := c.tx.SideEffects(c.ctx, nil)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{Scope: store.SideEffectsMergeProbesOrRequested})
 	return slices.DeleteFunc(effects, func(se domain.SideEffect) bool {
 		_, external := repo.ExternalTarget(se.Target)
 		return !external || !merge.ExternalOpen(se) && se.State != domain.SideEffectRequested

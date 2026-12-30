@@ -56,7 +56,7 @@ func readWaitFacts(ctx context.Context, r store.Reader, asOf time.Time) (w workF
 	if w.krs, err = r.KeyResults(ctx); err != nil {
 		return w, err
 	}
-	if w.effects, err = r.SideEffects(ctx, nil); err != nil {
+	if w.effects, err = r.SideEffects(ctx, store.SideEffectFilter{}); err != nil {
 		return w, err
 	}
 	w.open, err = openDependencies(ctx, r, w.dossiers)

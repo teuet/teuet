@@ -20,7 +20,7 @@ func (c command) holdOperation(d domain.Dossier) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 	if err != nil {
 		return false, err
 	}
@@ -92,7 +92,7 @@ func (c command) releaseOperationHold(d domain.Dossier) (bool, error) {
 // settleOperation records what the receipt of a worker says about the operation it was permitted.
 // Only a delivered bundle proves the operation; after any other end it may have happened (unknown).
 func (c command) settleOperation(d domain.Dossier, run domain.Run, req RunReceipt) (unknown bool, err error) {
-	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 	if err != nil {
 		return false, err
 	}
