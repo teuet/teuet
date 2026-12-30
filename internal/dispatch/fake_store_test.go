@@ -323,6 +323,9 @@ func (f *fakeTx) Audit(_ context.Context, filter store.AuditFilter) ([]domain.Au
 func (f *fakeTx) ProbeResults(_ context.Context, _ domain.ID) ([]domain.ProbeResult, error) {
 	return slices.Clone(f.probes), nil
 }
+func (f *fakeTx) Tokens(context.Context, *domain.ID) ([]domain.PrincipalToken, error) {
+	return nil, nil
+}
 func (f *fakeTx) AllSteers(context.Context) ([]domain.Steer, error) {
 	return slices.Clone(f.steers), nil
 }

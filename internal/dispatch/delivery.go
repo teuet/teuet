@@ -928,7 +928,7 @@ func verifyBases(ctx context.Context, tx store.Reader, d domain.Dossier, rows []
 	if err != nil {
 		return nil, err
 	}
-	round := latestRoundFinding(rows).rev
+	round, _ := latestRoundFinding(rows)
 	for _, target := range d.RepoTargets {
 		repo, err := tx.Repository(ctx, target.RepoID)
 		if err != nil {
@@ -937,7 +937,7 @@ func verifyBases(ctx context.Context, tx store.Reader, d domain.Dossier, rows []
 		var first domain.SideEffect
 		for _, se := range effects {
 			earlier := first.OpID == "" || se.UpdatedAt.Before(first.UpdatedAt)
-			if se.Action == domain.ActionMerge && se.State == domain.SideEffectCommitted && se.IntentRev >= round && earlier &&
+			if se.Action == domain.ActionMerge && se.State == domain.SideEffectCommitted && se.IntentRev >= round.rev && earlier &&
 				mayPublish(d, repo, se) {
 				first = se
 			}

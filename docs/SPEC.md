@@ -672,6 +672,7 @@ A failed required check ends the queued or running review of its delivery immedi
   No repair with several repositories, without a required command check, of what cannot be undone, or in a design, sample, rule or comment review.
 - **Brief.**
   It holds what the owner or their L3 said after the goal (the later words stand, for the worker too), never the author's closing lines or defence, nor recalled conclusions.
+  For the worker and the reviewer, words of the owner or their L3 after reopening stand where they differ from the reopened finding, and the rest of the finding stands.
   A goal revision gets one full review, in a new session; later rounds go on in it when they can (§8.7), with only the objections to the last reviewed delivery and what changed since.
   What is unsettled blocks again.
   When an approved delivery comes back changed after rework, the next review judges only what changed.

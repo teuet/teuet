@@ -152,6 +152,70 @@ func TestReopenBriefCarriesFindingForWorkerAndReviewer(t *testing.T) {
 	}
 }
 
+func TestLaterWordsStandOverReopenedFinding(t *testing.T) {
+	now := time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC)
+	tx, d, _, _ := seedBasicFixture(now)
+	d.Intent.Rev, d.Intent.Goal = 2, "Read input"
+	tx.audit = []domain.AuditRow{
+		{Kind: domain.EventDossierCreated, DossierID: &d.ID, At: now.Add(-time.Hour),
+			Detail: domain.EventDetail{Changes: []domain.FieldChange{
+				{Field: "intent", After: []byte(`{"rev":1,"goal":"Read input"}`)},
+			}}},
+		{Kind: domain.EventDossierReopened, DossierID: &d.ID, At: now,
+			Detail: domain.EventDetail{Changes: []domain.FieldChange{
+				{Field: "intent", Before: []byte(`{"rev":1,"goal":"Read input"}`), After: []byte(`{"rev":2,"goal":"Read input"}`)},
+				{Field: "reason", After: []byte(`"Handle empty and long inputs"`)},
+			}}},
+	}
+	const exception = "Where the owner's or their supervisor's words after reopening differ from the finding, those words stand."
+	const original = "This finding stands until the item is closed again, also when the goal was changed since."
+	note := "Empty input may be refused."
+	for _, tc := range []struct {
+		name   string
+		author domain.Principal
+		at     time.Time
+		want   bool
+	}{
+		{"supervisor", domain.Principal{ID: d.Owner, Kind: domain.PrincipalL3}, now.Add(time.Minute), true},
+		{"owner", domain.Principal{ID: d.Owner, Kind: domain.PrincipalHuman}, now.Add(time.Minute), true},
+		{"before reopening", domain.Principal{ID: d.Owner, Kind: domain.PrincipalL3}, now.Add(-time.Minute), false},
+		{"at reopening", domain.Principal{ID: d.Owner, Kind: domain.PrincipalL3}, now, false},
+		{"another member", domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}, now.Add(time.Minute), false},
+		{"another supervisor", domain.Principal{ID: "bob", Kind: domain.PrincipalL3}, now.Add(time.Minute), false},
+		{"agent", domain.Principal{ID: "run", Kind: domain.PrincipalRun}, now.Add(time.Minute), false},
+		{"none", domain.Principal{}, time.Time{}, false},
+	} {
+		tx.steers = nil
+		if !tc.at.IsZero() {
+			tx.steers = []domain.Steer{{DossierID: d.ID, Author: tc.author, CreatedAt: tc.at,
+				Scope: domain.SteerInfo, Payload: domain.SteerPayload{Note: &note}}}
+		}
+		for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer} {
+			brief, err := (&scheduler{}).renderLeaseBrief(t.Context(), tx, &d, domain.Run{Role: role, IntentRev: 2}, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finding, _, _ := strings.Cut(brief, "Goal: ")
+			if strings.Contains(finding, original) == tc.want || strings.Contains(finding, exception) != tc.want ||
+				strings.Count(brief, exception) > 1 {
+				t.Errorf("%s, %s: want exception %v in finding, got %q", tc.name, role, tc.want, finding)
+			}
+			if got := strings.Contains(ExtractLaterWords(brief), note); got != (tc.author.ID == d.Owner) {
+				t.Errorf("%s, %s: note among the owner's later words: %v", tc.name, role, got)
+			}
+			if tc.want && !strings.Contains(finding, "The rest of the finding stands") {
+				t.Errorf("%s, %s: missing remaining obligation", tc.name, role)
+			}
+			if tc.want && role == domain.RunWorker && !strings.Contains(ExtractWorkerHistory(brief), exception) {
+				t.Errorf("%s: resumed worker lost the exception", tc.name)
+			}
+			if tc.want && role == domain.RunReviewer && !strings.Contains(finding, "settles the parts of the reopened finding that still stand") {
+				t.Errorf("%s: reviewer must judge only the parts that still stand", tc.name)
+			}
+		}
+	}
+}
+
 // TestReopenFindingOutlivesLaterRevisions gives a reopened item a new, very long goal: the finding
 // still stands before it, until the item closes, whatever has landed.
 func TestReopenFindingOutlivesLaterRevisions(t *testing.T) {
