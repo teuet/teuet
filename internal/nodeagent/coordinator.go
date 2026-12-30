@@ -25,7 +25,6 @@ decision, brief (always: why you decide so), failure_class, hypothesis, evidence
 - order: wait for the items in after, a list that replaces the present one; at_merge holds only the merge.
 - limit: cap the worker runs of the key result at limit.
 - no_action: clearly not affected by upstream_changed; recorded, nobody is woken.
-- close_as_right: only for a reopened item when evidence proves the prior result was already right.
 - findings: for a closed_findings wake, whose items are closed. Decide no_action and answer every finding in the
   trigger details in findings, a list of {id, decision, reason}.
   %s
@@ -39,7 +38,6 @@ FailedChecks holds the failed checks of the present delivery, with the tests or 
 LastActions lists what was done before and why. Do not repeat what did not help, and leave alone what a person
 or the supervisor decided. L0 refuses what is not allowed and tells the supervisor.
 Allowed failure_class values: %v.
-Use close_as_right only for a reopened item when evidence (a non-empty list of artifact, run, check, commit, or file:line references) proves the prior result was already right.
 Upstream items are context only. Do not decide on them or edit the dependency graph.
 Follow IntentGuidance when writing each brief.
 For rework, keep every review finding that still needs to be fixed in the brief, with its file and line.

@@ -173,7 +173,7 @@ func CancelStrandedRuns(ctx context.Context, tx store.Tx, ids domain.IDGenerator
 			if domain.TerminalState(dossier.State) || outdated(dossier, trigger) {
 				continue
 			}
-			if err := w.requeueTriggers(ctx, tx, dossier, []domain.WakeTrigger{trigger}, now, ReasonShardClosed); err != nil {
+			if err := w.requeueTriggers(ctx, tx, dossier, []domain.WakeTrigger{trigger}, now, ReasonShardClosed, ""); err != nil {
 				return err
 			}
 		}

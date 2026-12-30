@@ -415,6 +415,8 @@ Acceptance evidence counts only for its `intent_rev`.
   The first worker starts fresh from the present target.
   The reason stands ahead of the goal in every worker and reviewer brief until the item closes.
 - When the earlier result was right, L2 (`close_as_right`) or the owner or L3 (`teuet reopen --close`) closes the item unchanged, and a blind sample that caused it is marked `wrongly_judged`.
+  This holds also when the current revision delivered the same content again (unchanged or rebased), and is refused once a changed delivery exists on the current revision.
+  L2 is offered `close_as_right` only for an item where this rule allows it.
 - Dependents, closed ones too, hear `upstream_changed:reopened` once.
   Start dependencies stay met.
   Merge dependencies wait again until the present round lands or is confirmed.

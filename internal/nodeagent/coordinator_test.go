@@ -25,10 +25,11 @@ func TestCoordinatorPromptListsFailureClasses(t *testing.T) {
 	if !strings.Contains(coordinatorPrompt, values) {
 		t.Fatalf("prompt lacks allowed failure classes: %s", coordinatorPrompt)
 	}
-	for _, want := range []string{"close_as_right", "evidence"} {
-		if !strings.Contains(coordinatorPrompt, want) {
-			t.Errorf("coordinator prompt missing %q", want)
-		}
+	if !strings.Contains(coordinatorPrompt, "evidence") {
+		t.Errorf("coordinator prompt missing %q", "evidence")
+	}
+	if strings.Contains(coordinatorPrompt, "close_as_right") {
+		t.Errorf("coordinator prompt must not offer close_as_right unconditionally")
 	}
 }
 
@@ -400,6 +401,13 @@ func TestCoordinatorCloseAsRightEndToEnd(t *testing.T) {
 	coordPull, err := svc.PullLease(ctx, nodeAct, kernel.PullLeaseRequest{NodeID: "node-1"})
 	if err != nil || !coordPull.Leased || coordPull.Run == nil {
 		t.Fatalf("pull coordinator: (%+v, %v)", coordPull, err)
+	}
+	var pack coord.ContextPack
+	if err := json.Unmarshal([]byte(coordPull.Brief), &pack); err != nil {
+		t.Fatalf("unmarshal coordinator brief: %v", err)
+	}
+	if !strings.Contains(pack.IntentGuidance, "close_as_right (for "+string(dReopened.ID)+")") || strings.Contains(pack.IntentGuidance, string(dFresh.ID)) {
+		t.Fatalf("expected close_as_right offered only for reopened item %s, got %q", dReopened.ID, pack.IntentGuidance)
 	}
 
 	dReopened, _ = svc.Dossier(ctx, dReopened.ID)

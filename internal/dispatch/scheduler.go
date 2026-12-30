@@ -3631,7 +3631,15 @@ func withCoordinatorContext(ctx context.Context, r store.Reader, brief string) (
 		items []string
 	}
 	byRule := map[domain.ID]*scoped{}
+	var closable []string
 	for _, dc := range pack.Triggered {
+		if !upstreamOnlyInPack(pack.Triggers, dc.Dossier.ID) {
+			if _, refusal, err := CanCloseAsRight(ctx, r, dc.Dossier); err != nil {
+				return "", err
+			} else if refusal == "" {
+				closable = append(closable, string(dc.Dossier.ID))
+			}
+		}
 		bc, err := genome.ResolveBrief(ctx, r, dc.Dossier.PolicyPackVer, domain.RunCoordinator, dc.Dossier.Tags, dc.Dossier.ID)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
@@ -3652,6 +3660,13 @@ func withCoordinatorContext(ctx context.Context, r store.Reader, brief string) (
 			entry.items = append(entry.items, string(dc.Dossier.ID))
 		}
 	}
+	if len(closable) > 0 {
+		if len(pack.Triggered) == 1 {
+			lines = append(lines, "close_as_right: allowed for this item when evidence (a non-empty list of artifact, run, check, commit, or file:line references) proves the prior result was already right.")
+		} else {
+			lines = append(lines, fmt.Sprintf("close_as_right (for %s): allowed only for those items when evidence (a non-empty list of artifact, run, check, commit, or file:line references) proves the prior result was already right.", strings.Join(closable, ", ")))
+		}
+	}
 	for _, id := range slices.Sorted(maps.Keys(byRule)) {
 		entry := byRule[id]
 		lines = append(lines, fmt.Sprintf("Rule (for %s): %s", strings.Join(entry.items, ", "), entry.text))
@@ -3659,6 +3674,20 @@ func withCoordinatorContext(ctx context.Context, r store.Reader, brief string) (
 	pack.IntentGuidance, _ = domain.RedactText(strings.Join(lines, "\n"))
 	out, err := json.Marshal(pack)
 	return string(out), err
+}
+
+func upstreamOnlyInPack(triggers []domain.WakeTrigger, dossierID domain.ID) bool {
+	found := false
+	for _, tr := range triggers {
+		if tr.DossierID != dossierID {
+			continue
+		}
+		if tr.Cause != domain.WakeUpstreamChanged {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // resolveQueuedAuditBrief fills in the audit lenses of the item's pinned pack and half, or the

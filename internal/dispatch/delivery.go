@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
@@ -1080,4 +1081,241 @@ func DeliveredOutside(rows []domain.AuditRow) bool {
 		}
 	}
 	return false
+}
+
+// ReopenedIntentRevision returns the intent revision opened by a dossier.reopened audit row.
+func ReopenedIntentRevision(row domain.AuditRow) domain.Revision {
+	if row.Kind == domain.EventDossierReopened {
+		for _, ch := range row.Detail.Changes {
+			if ch.Field == "intent" {
+				var after domain.Intent
+				if json.Unmarshal(ch.After, &after) == nil {
+					return after.Rev
+				}
+			}
+		}
+	}
+	return 0
+}
+
+// CanCloseAsRight reports whether d may be closed as already right on its current revision,
+// returning the reopening event when allowed or the refusal reason when not (SPEC §3.2).
+// Both the kernel and the coordinator brief use this one rule.
+func CanCloseAsRight(ctx context.Context, r store.Reader, d domain.Dossier) (domain.AuditRow, string, error) {
+	if domain.TerminalState(d.State) {
+		return domain.AuditRow{}, "terminal item cannot be closed as right", nil
+	}
+	reopenRows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierReopened}})
+	if err != nil {
+		return domain.AuditRow{}, "", err
+	}
+	var reopenRow domain.AuditRow
+	found := false
+	for i := len(reopenRows) - 1; i >= 0; i-- {
+		if rev := ReopenedIntentRevision(reopenRows[i]); rev != 0 && rev == d.Intent.Rev {
+			reopenRow, found = reopenRows[i], true
+			break
+		}
+	}
+	if !found {
+		return domain.AuditRow{}, "only a reopened item can be closed as right", nil
+	}
+	if d.State != domain.DossierRunning && d.State != domain.DossierDelivered {
+		return domain.AuditRow{}, "only a running or delivered item can be closed as right", nil
+	}
+	if d.Delivery == nil || d.Delivery.IntentRev < d.Intent.Rev {
+		return reopenRow, "", nil
+	}
+	same, err := deliveryMatchesPriorConfirmed(ctx, r, d, reopenRow)
+	if err != nil {
+		return domain.AuditRow{}, "", err
+	}
+	if !same {
+		return domain.AuditRow{}, "item already has a new delivery on this revision", nil
+	}
+	return reopenRow, "", nil
+}
+
+// deliveryMatchesPriorConfirmed reports whether d's current delivery adds nothing to the delivery
+// that was confirmed before reopenRow, comparing delivered content (artifact digest, landed commit,
+// or patch identity) rather than timestamps or run IDs.
+func deliveryMatchesPriorConfirmed(ctx context.Context, r store.Reader, d domain.Dossier, reopenRow domain.AuditRow) (bool, error) {
+	stateRows, err := r.Audit(ctx, store.AuditFilter{
+		DossierID: &d.ID,
+		Kinds:     []domain.EventKind{domain.EventDossierReopened, domain.EventDossierStateChanged},
+	})
+	if err != nil {
+		return false, err
+	}
+	prior := priorConfirmedDelivery(stateRows, reopenRow.EventID)
+	if prior == nil || prior.ArtifactSHA256 == "" {
+		return false, nil
+	}
+	if d.Delivery.ArtifactSHA256 == prior.ArtifactSHA256 {
+		return true, nil
+	}
+	if len(d.RepoTargets) == 0 {
+		return false, nil
+	}
+	completedRows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRunCompleted}})
+	if err != nil {
+		return false, err
+	}
+	effects, err := r.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID})
+	if err != nil {
+		return false, err
+	}
+	landed := priorLandedCommitDigests(d, effects)
+	if len(d.RepoTargets) == 1 {
+		if digest := landed[d.RepoTargets[0].RepoID]; digest != "" && d.Delivery.ArtifactSHA256 == digest {
+			return true, nil
+		}
+		priorPatch := patchIdentityForArtifact(completedRows, prior.ArtifactSHA256)
+		curPatch := patchIdentityForArtifact(completedRows, d.Delivery.ArtifactSHA256)
+		return priorPatch != "" && curPatch != "" && curPatch == priorPatch, nil
+	}
+	allRows := append(slices.Clone(stateRows), completedRows...)
+	priorRepos := manifestFromHistory(allRows, prior.ArtifactSHA256)
+	curRepos := manifestFromHistory(allRows, d.Delivery.ArtifactSHA256)
+	if len(priorRepos) == 0 || len(curRepos) != len(priorRepos) {
+		return false, nil
+	}
+	priorByRepo := make(map[domain.ID]domain.Hash, len(priorRepos))
+	for _, entry := range priorRepos {
+		priorByRepo[entry.RepoID] = entry.CommitSHA256
+	}
+	priorPatches := repoPatchIdentitiesForArtifact(completedRows, prior.ArtifactSHA256)
+	curPatches := repoPatchIdentitiesForArtifact(completedRows, d.Delivery.ArtifactSHA256)
+	for _, cur := range curRepos {
+		priorCommit, ok := priorByRepo[cur.RepoID]
+		if !ok {
+			return false, nil
+		}
+		if cur.CommitSHA256 == priorCommit {
+			continue
+		}
+		if digest := landed[cur.RepoID]; digest != "" && cur.CommitSHA256 == digest {
+			continue
+		}
+		if p, c := priorPatches[cur.RepoID], curPatches[cur.RepoID]; p != "" && c != "" && p == c {
+			continue
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+func priorConfirmedDelivery(rows []domain.AuditRow, reopenEventID domain.ID) *domain.Delivery {
+	reopenIdx := slices.IndexFunc(rows, func(row domain.AuditRow) bool { return row.EventID == reopenEventID })
+	if reopenIdx < 0 {
+		return nil
+	}
+	// The first delivery change after reopening carries the exact prior delivery in Before.
+	for _, row := range rows[reopenIdx+1:] {
+		if row.Kind != domain.EventDossierStateChanged {
+			continue
+		}
+		for _, ch := range row.Detail.Changes {
+			if ch.Field != "delivery" {
+				continue
+			}
+			var before *domain.Delivery
+			if json.Unmarshal(ch.Before, &before) == nil {
+				return before
+			}
+			return nil
+		}
+	}
+	// Fallback when a delivery was updated outside save: latest delivery recorded before reopening.
+	for _, row := range slices.Backward(rows[:reopenIdx]) {
+		if row.Kind != domain.EventDossierStateChanged {
+			continue
+		}
+		for _, ch := range row.Detail.Changes {
+			if ch.Field == "delivery" {
+				var after *domain.Delivery
+				if json.Unmarshal(ch.After, &after) == nil {
+					return after
+				}
+			}
+		}
+		if DeliveryEvent(row) {
+			return &domain.Delivery{ArtifactSHA256: row.Detail.ArtifactHashes[0]}
+		}
+	}
+	return nil
+}
+
+func priorLandedCommitDigests(d domain.Dossier, effects []domain.SideEffect) map[domain.ID]domain.Hash {
+	type latest struct {
+		rev    domain.Revision
+		digest domain.Hash
+	}
+	byRepo := make(map[domain.ID]latest, len(d.RepoTargets))
+	for _, se := range effects {
+		if se.DossierID != d.ID || se.Action != domain.ActionMerge || se.State != domain.SideEffectCommitted ||
+			se.IntentRev >= d.Intent.Rev || !domain.ValidOID(se.ResultRef) {
+			continue
+		}
+		repoID := sideEffectRepoID(d, se.Target)
+		if repoID == "" {
+			continue
+		}
+		if prev, ok := byRepo[repoID]; ok && se.IntentRev < prev.rev {
+			continue
+		}
+		_, digest := cas.CommitEnvelope(se.ResultRef)
+		byRepo[repoID] = latest{rev: se.IntentRev, digest: digest}
+	}
+	out := make(map[domain.ID]domain.Hash, len(byRepo))
+	for repoID, entry := range byRepo {
+		out[repoID] = entry.digest
+	}
+	return out
+}
+
+func sideEffectRepoID(d domain.Dossier, target string) domain.ID {
+	if len(d.RepoTargets) == 1 {
+		return d.RepoTargets[0].RepoID
+	}
+	if prefix, _, ok := strings.Cut(target, ":"); ok {
+		for _, rt := range d.RepoTargets {
+			if string(rt.RepoID) == prefix {
+				return rt.RepoID
+			}
+		}
+	}
+	return ""
+}
+
+func patchIdentityForArtifact(rows []domain.AuditRow, artifact domain.Hash) domain.Hash {
+	for _, ev := range slices.Backward(rows) {
+		if ev.Kind != domain.EventRunCompleted || !slices.Contains(ev.Detail.ArtifactHashes, artifact) {
+			continue
+		}
+		for _, ch := range ev.Detail.Changes {
+			var patch domain.Hash
+			if ch.Field == PatchIdentityField && json.Unmarshal(ch.After, &patch) == nil && domain.ValidDigest(patch) {
+				return patch
+			}
+		}
+	}
+	return ""
+}
+
+func repoPatchIdentitiesForArtifact(rows []domain.AuditRow, artifact domain.Hash) map[domain.ID]domain.Hash {
+	for _, ev := range slices.Backward(rows) {
+		if ev.Kind != domain.EventRunCompleted || !slices.Contains(ev.Detail.ArtifactHashes, artifact) {
+			continue
+		}
+		for _, ch := range ev.Detail.Changes {
+			if ch.Field == RepoPatchIdentitiesField {
+				var patches map[domain.ID]domain.Hash
+				if json.Unmarshal(ch.After, &patches) == nil && len(patches) > 0 {
+					return patches
+				}
+			}
+		}
+	}
+	return nil
 }

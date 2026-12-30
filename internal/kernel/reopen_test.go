@@ -1,12 +1,15 @@
 package kernel
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/cas"
+	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -562,5 +565,276 @@ func TestUpgradeReleasesHoldOfOwnDefect(t *testing.T) {
 			next := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 			equal(t, "the repair goes on to merge", next.Leased && next.Run.Role == domain.RunMerge, tc.released)
 		})
+	}
+}
+
+func wakeAndPullCoordinator(t *testing.T, ff *fleetFixture, d domain.Dossier, detail string) (PullLeaseResult, coord.ContextPack) {
+	t.Helper()
+	ctx := t.Context()
+	ff.useScheduler()
+	ff.svc.(*service).cfg.Coord = coord.New(ff.ids)
+	runCmd(t, ff, func(c command) error {
+		_, err := c.s.cfg.Coord.NoteTrigger(ctx, c.tx, coord.TriggerRequest{
+			DossierID: d.ID, Cause: domain.WakeAcceptanceFailure, Detail: detail, Now: ff.clock.at,
+		})
+		return err
+	})
+	ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow + time.Second)
+	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
+	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+		PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"strong"},
+		ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}}, OK: true,
+	}))(t)
+	check(t, ff.svc.Sweep(ctx))
+	lease := pullRole(t, ff, domain.RunCoordinator)
+	var pack coord.ContextPack
+	check(t, json.Unmarshal([]byte(lease.Brief), &pack))
+	return lease, pack
+}
+
+func TestCloseAsRightAfterUnchangedDeliveryAndFailedCheck(t *testing.T) {
+	for _, via := range []string{"coordinator", "cli"} {
+		t.Run(via, func(t *testing.T) {
+			ff, d, commit := confirmPostMergeItem(t)
+			ctx := t.Context()
+
+			ff.clock.at = ff.clock.at.Add(time.Minute)
+			d = unwrap(ff.svc.ReopenDossier(ctx, owner, ReopenRequest{
+				DossierID: d.ID, Reason: "recheck suspected regression", Evidence: []string{"pkg/calc.go:10"},
+			}))(t)
+			equal(t, "reopened on rev 2", d.Intent.Rev, domain.Revision(2))
+
+			// Worker finds the earlier result was right and hands the same delivery in again unchanged.
+			worker := pullRole(t, ff, domain.RunWorker)
+			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+				RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunFailed,
+				ErrorClass: "failure", ErrorMessage: domain.NoCommitMessage + ": earlier result is right",
+				UnchangedDelivery: commit.SHA256,
+			}))(t)
+			d = ff.dossier(d.ID)
+			equal(t, "unchanged delivery recorded on rev 2", d.Delivery.IntentRev, domain.Revision(2))
+			equal(t, "same delivery artifact", d.Delivery.ArtifactSHA256, commit.SHA256)
+
+			// Required check fails on the unchanged delivery.
+			verifier := pullRole(t, ff, domain.RunVerifier)
+			failLog := artifact(domain.ArtifactLog, "probe-1 failed")
+			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+				RunID: verifier.Run.ID, LeaseEpoch: verifier.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+				Artifacts: []domain.Artifact{failLog},
+				Probes: []ProbeEvidence{{
+					DeliverySHA256: commit.SHA256, CheckID: "probe-1",
+					EvidenceSHA256: failLog.SHA256, Result: domain.VerificationFail,
+				}},
+			}))(t)
+			d = ff.dossier(d.ID)
+
+			if via == "cli" {
+				closed := unwrap(ff.svc.CloseAsRight(ctx, owner, CloseAsRightRequest{
+					DossierID: d.ID, Reason: "earlier result stood", Evidence: []string{"pkg/calc.go:10"},
+				}))(t)
+				equal(t, "closed as confirmed via CLI", closed.State, domain.DossierConfirmed)
+				return
+			}
+
+			lease, pack := wakeAndPullCoordinator(t, ff, d, "probe-1 failed")
+			if !strings.Contains(pack.IntentGuidance, "close_as_right") {
+				t.Fatalf("coordinator brief did not offer close_as_right for reopened unchanged delivery: %q", pack.IntentGuidance)
+			}
+			d = ff.dossier(d.ID)
+			res := unwrap(ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
+				RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch,
+				Decision: domain.CoordinatorDecision{
+					DossierID: d.ID, BaseRev: d.Rev, Decision: domain.CoordCloseAsRight,
+					Brief: "earlier result was already right", Evidence: []string{"pkg/calc.go:10"},
+				},
+			}))(t)
+			equal(t, "coordinator close_as_right applied", res.Applied, true)
+			equal(t, "closed as confirmed via coordinator", ff.dossier(d.ID).State, domain.DossierConfirmed)
+		})
+	}
+}
+
+func TestCloseAsRightRefusesChangedDeliveryOnReopenedRevision(t *testing.T) {
+	ff, d, _ := confirmPostMergeItem(t)
+	ctx := t.Context()
+
+	ff.clock.at = ff.clock.at.Add(time.Minute)
+	d = unwrap(ff.svc.ReopenDossier(ctx, owner, ReopenRequest{
+		DossierID: d.ID, Reason: "needs fix", Evidence: []string{"pkg/calc.go:10"},
+	}))(t)
+
+	// Worker delivers a new, changed commit on rev 2.
+	worker := pullRole(t, ff, domain.RunWorker)
+	changed := artifact(domain.ArtifactCommit, "new-changed-commit")
+	req := receipt(*worker.Run, changed)
+	req.PatchIdentity = domain.SHA256Hex([]byte("changed-patch"))
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+
+	// Required check fails on the changed delivery.
+	verifier := pullRole(t, ff, domain.RunVerifier)
+	failLog := artifact(domain.ArtifactLog, "probe-1 failed on changed delivery")
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+		RunID: verifier.Run.ID, LeaseEpoch: verifier.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+		Artifacts: []domain.Artifact{failLog},
+		Probes: []ProbeEvidence{{
+			DeliverySHA256: changed.SHA256, CheckID: "probe-1",
+			EvidenceSHA256: failLog.SHA256, Result: domain.VerificationFail,
+		}},
+	}))(t)
+	d = ff.dossier(d.ID)
+
+	if _, err := ff.svc.CloseAsRight(ctx, owner, CloseAsRightRequest{
+		DossierID: d.ID, Reason: "try to close over changed delivery", Evidence: []string{"pkg/calc.go:10"},
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("CloseAsRight on changed delivery err = %v, want ErrInvalid", err)
+	}
+
+	lease, pack := wakeAndPullCoordinator(t, ff, d, "probe-1 failed")
+	if strings.Contains(pack.IntentGuidance, "close_as_right") {
+		t.Fatalf("coordinator brief offered close_as_right for changed delivery: %q", pack.IntentGuidance)
+	}
+	d = ff.dossier(d.ID)
+	if _, err := ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
+		RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch,
+		Decision: domain.CoordinatorDecision{
+			DossierID: d.ID, BaseRev: d.Rev, Decision: domain.CoordCloseAsRight,
+			Brief: "try to close over changed delivery", Evidence: []string{"pkg/calc.go:10"},
+		},
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("coordinator close_as_right on changed delivery err = %v, want ErrInvalid", err)
+	}
+	if ff.dossier(d.ID).State == domain.DossierConfirmed {
+		t.Fatal("changed delivery must not be closed as right")
+	}
+}
+
+func TestCloseAsRightAfterLandedCommitRebased(t *testing.T) {
+	t.Run("same patch identity after rebase", func(t *testing.T) {
+		ff, d, commit := confirmPostMergeItem(t)
+		ctx := t.Context()
+		patchA := domain.SHA256Hex([]byte("patch-a"))
+		// Record the patch identity on the rev 1 worker completion event.
+		for i := range ff.db.tx.events {
+			ev := &ff.db.tx.events[i]
+			if ev.Kind == domain.EventRunCompleted && slices.Contains(ev.Detail.ArtifactHashes, commit.SHA256) {
+				raw, _ := json.Marshal(patchA)
+				ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: "patch_identity", After: raw})
+			}
+		}
+
+		ff.clock.at = ff.clock.at.Add(time.Minute)
+		d = unwrap(ff.svc.ReopenDossier(ctx, owner, ReopenRequest{
+			DossierID: d.ID, Reason: "recheck after rebase", Evidence: []string{"pkg/calc.go:10"},
+		}))(t)
+
+		// Worker delivers a rebased commit with a new SHA256 but the same PatchIdentity.
+		worker := pullRole(t, ff, domain.RunWorker)
+		rebased := artifact(domain.ArtifactCommit, "rebased-commit-oid")
+		req := receipt(*worker.Run, rebased)
+		req.PatchIdentity = patchA
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+		d = ff.dossier(d.ID)
+		if d.Delivery.ArtifactSHA256 == commit.SHA256 {
+			t.Fatal("expected distinct commit artifact hash after rebase")
+		}
+
+		lease, pack := wakeAndPullCoordinator(t, ff, d, "check failed after rebase")
+		if !strings.Contains(pack.IntentGuidance, "close_as_right") {
+			t.Fatalf("coordinator brief did not offer close_as_right for rebased same patch: %q", pack.IntentGuidance)
+		}
+		d = ff.dossier(d.ID)
+		res := unwrap(ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
+			RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch,
+			Decision: domain.CoordinatorDecision{
+				DossierID: d.ID, BaseRev: d.Rev, Decision: domain.CoordCloseAsRight,
+				Brief: "rebased commit has identical patch", Evidence: []string{"pkg/calc.go:10"},
+			},
+		}))(t)
+		equal(t, "coordinator close_as_right applied after rebase", res.Applied, true)
+		equal(t, "closed as confirmed", ff.dossier(d.ID).State, domain.DossierConfirmed)
+	})
+
+	t.Run("landed rebased commit handed back", func(t *testing.T) {
+		ff, d, _ := confirmPostMergeItem(t)
+		ctx := t.Context()
+		// Find the committed merge side effect's ResultRef (the rebased landed commit OID).
+		var landedOID string
+		for _, se := range ff.db.tx.sideEffects {
+			if se.DossierID == d.ID && se.Action == domain.ActionMerge && se.State == domain.SideEffectCommitted {
+				landedOID = se.ResultRef
+				break
+			}
+		}
+		if !domain.ValidOID(landedOID) {
+			t.Fatalf("expected valid landed OID, got %q", landedOID)
+		}
+
+		ff.clock.at = ff.clock.at.Add(time.Minute)
+		d = unwrap(ff.svc.ReopenDossier(ctx, owner, ReopenRequest{
+			DossierID: d.ID, Reason: "recheck landed commit", Evidence: []string{"pkg/calc.go:10"},
+		}))(t)
+
+		worker := pullRole(t, ff, domain.RunWorker)
+		_, landedDigest := cas.CommitEnvelope(landedOID)
+		landedArt := artifact(domain.ArtifactCommit, landedOID+"\n")
+		equal(t, "commit envelope digest", landedArt.SHA256, landedDigest)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, landedArt)))(t)
+
+		closed := unwrap(ff.svc.CloseAsRight(ctx, owner, CloseAsRightRequest{
+			DossierID: d.ID, Reason: "landed commit was already right", Evidence: []string{"pkg/calc.go:10"},
+		}))(t)
+		equal(t, "closed as confirmed for landed commit", closed.State, domain.DossierConfirmed)
+	})
+}
+
+func TestCoordinatorDoesNotOfferCloseAsRightForNeverReopenedItem(t *testing.T) {
+	ff := newFleetFixture(t)
+	d := ff.create()
+	_, pack := wakeAndPullCoordinator(t, ff, d, "probe-1 failed")
+	if strings.Contains(pack.IntentGuidance, "close_as_right") {
+		t.Fatalf("coordinator brief offered close_as_right for never-reopened item: %q", pack.IntentGuidance)
+	}
+}
+
+func TestCoordinatorRefusalToldToNextRunOnSameWake(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	d := ff.create()
+
+	first, _ := wakeAndPullCoordinator(t, ff, d, "probe-1 failed")
+	d = ff.dossier(d.ID)
+	_, err := ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
+		RunID: first.Run.ID, LeaseEpoch: first.Run.LeaseEpoch,
+		Decision: domain.CoordinatorDecision{
+			DossierID: d.ID, BaseRev: d.Rev, Decision: domain.CoordCloseAsRight,
+			Brief: "trying close_as_right on never-reopened item", Evidence: []string{"pkg/calc.go:10"},
+		},
+	})
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected refusal on never-reopened item, got %v", err)
+	}
+
+	// Node reports the failed coordinator receipt with the refusal reason.
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+		RunID: first.Run.ID, LeaseEpoch: first.Run.LeaseEpoch, Outcome: domain.RunFailed,
+		ErrorClass: "failure", ErrorMessage: "submit coordinator decision: " + err.Error(),
+	}))(t)
+
+	// Next run on the same wake is told the reason of the refusal.
+	ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow + time.Second)
+	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
+	check(t, ff.svc.Sweep(ctx))
+	second := pullRole(t, ff, domain.RunCoordinator)
+	var pack coord.ContextPack
+	check(t, json.Unmarshal([]byte(second.Brief), &pack))
+	found := false
+	for _, tr := range pack.Triggers {
+		if strings.Contains(tr.Detail, "only a reopened item can be closed as right") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("next coordinator run triggers did not carry refusal reason: %+v", pack.Triggers)
 	}
 }
