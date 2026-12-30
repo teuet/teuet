@@ -44,12 +44,21 @@ type workFacts struct {
 }
 
 // readWaitFacts reads the inputs to waits without their history.
-func readWaitFacts(ctx context.Context, r store.Reader, asks []domain.Ask, at time.Time) (w workFacts, err error) {
+func readWaitFacts(ctx context.Context, r store.Reader, asks []domain.Ask, at time.Time, cached []domain.Dossier) (w workFacts, err error) {
 	w.asOf, w.asks = at, asks
-	if w.dossiers, err = r.ActiveDossiers(ctx); err != nil {
-		return w, err
+	if cached == nil {
+		if w.dossiers, err = r.ActiveDossiers(ctx); err != nil {
+			return w, err
+		}
+		cached = w.dossiers
+	} else {
+		for _, d := range cached {
+			if !domain.TerminalState(d.State) {
+				w.dossiers = append(w.dossiers, d)
+			}
+		}
 	}
-	w.byID = indexDossiers(w.dossiers)
+	w.byID = indexDossiers(cached)
 	w.ids = dossierIDs(w.dossiers)
 	if err = routeAsks(ctx, r, w.asks, w.asOf); err != nil {
 		return w, err
@@ -69,8 +78,32 @@ const recentRuns = 24 * time.Hour
 
 // Status needs the active graph and the finished items named by a dependency,
 // inbox entry or active run. Only the latest landing matters for each KR.
-func (s *service) readLiveWork(ctx context.Context, r store.Reader, at time.Time) (w workFacts, err error) {
-	if w, err = s.readWork(ctx, r, at); err != nil {
+func (s *service) readLiveWork(ctx context.Context, r store.Reader, at time.Time, cached []domain.Dossier) (w workFacts, err error) {
+	asks, err := r.PendingAsks(ctx)
+	if err != nil {
+		return w, err
+	}
+	if w, err = readWaitFacts(ctx, r, asks, at, cached); err != nil {
+		return w, err
+	}
+	if w.runs, err = r.RunsOf(ctx, w.ids, w.asOf.Add(-recentRuns)); err != nil {
+		return w, err
+	}
+	if w.requesters, err = workRequesters(ctx, r, w.asks); err != nil {
+		return w, err
+	}
+	if err = w.readHistory(ctx, r); err != nil {
+		return w, err
+	}
+	if err = s.loadStatusWaits(ctx, r, &w); err != nil {
+		return w, err
+	}
+	if w.members, err = r.TeamMembers(ctx); err != nil {
+		return w, err
+	}
+	w.groups, err = s.cfg.Inbox.Aggregate(ctx, routedAsks{r, w.asks}, at)
+	if cached != nil || err != nil {
+		w.dossiers = cached
 		return w, err
 	}
 	if w.landed, err = r.KRLandings(ctx); err != nil {
@@ -95,8 +128,7 @@ func (s *service) readLiveWork(ctx context.Context, r store.Reader, at time.Time
 }
 
 func (s *service) readStatusWork(ctx context.Context, r store.Reader, at time.Time) (w workFacts, err error) {
-	w, err = s.readLiveWork(ctx, r, at)
-	if err != nil {
+	if w, err = s.readLiveWork(ctx, r, at, nil); err != nil {
 		return w, err
 	}
 	items := slices.Collect(maps.Values(w.byID))
@@ -106,34 +138,6 @@ func (s *service) readStatusWork(ctx context.Context, r store.Reader, at time.Ti
 		}
 	}
 	w.goals, err = projectGoals(ctx, r, at, slices.Clone(w.krs), items, nil, w.open)
-	return w, err
-}
-
-// readWork reads waits, history and inbox entries for the selected items.
-func (s *service) readWork(ctx context.Context, r store.Reader, at time.Time) (w workFacts, err error) {
-	asks, err := r.PendingAsks(ctx)
-	if err != nil {
-		return w, err
-	}
-	if w, err = readWaitFacts(ctx, r, asks, at); err != nil {
-		return w, err
-	}
-	if w.runs, err = r.RunsOf(ctx, w.ids, w.asOf.Add(-recentRuns)); err != nil {
-		return w, err
-	}
-	if w.requesters, err = workRequesters(ctx, r, w.asks); err != nil {
-		return w, err
-	}
-	if err = w.readHistory(ctx, r); err != nil {
-		return w, err
-	}
-	if err = s.loadStatusWaits(ctx, r, &w); err != nil {
-		return w, err
-	}
-	if w.members, err = r.TeamMembers(ctx); err != nil {
-		return w, err
-	}
-	w.groups, err = s.cfg.Inbox.Aggregate(ctx, routedAsks{r, w.asks}, w.asOf)
 	return w, err
 }
 

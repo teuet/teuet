@@ -24,7 +24,7 @@ func (s *service) AttentionView(ctx context.Context, actor domain.Principal, own
 	}
 	at := utc(s.clock.Now())
 	view, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.AttentionView, error) {
-		w, err := s.readLiveWork(ctx, r, at)
+		w, err := s.readLiveWork(ctx, r, at, nil)
 		if err != nil {
 			return domain.AttentionView{}, err
 		}
@@ -114,50 +114,38 @@ func terminal(s domain.DossierState) bool {
 	return s == domain.DossierConfirmed || s == domain.DossierCancelled
 }
 
-// krWork tallies one Key Result's non-cancelled, non-folded items for krLandedLines.
-type krWork struct {
-	landed    int
-	openOrRun int
-	since     time.Time
-}
-
 // krLandedLines gives one line to each open, unpaused Key Result whose landed items (confirmed
 // dossiers) cover it with nothing open, running, or delivered left (SPEC §2.6): work landed but
 // nobody is asked to close the KR or add more, so it would otherwise look finished forever. A KR
 // with no items at all does not qualify (it shows as no_work on the Board instead), and the line
 // disappears on its own once the KR is closed or paused, or a new item starts.
 func krLandedLines(facts workFacts) []*domain.StatusLine {
-	work := map[domain.ID]*krWork{}
-	for kr, since := range facts.landed {
-		work[kr] = &krWork{landed: 1, since: since}
+	landed := maps.Clone(facts.landed)
+	if landed == nil {
+		landed = map[domain.ID]time.Time{}
 	}
+	open := map[domain.ID]bool{}
 	for _, d := range facts.dossiers {
-		if d.FoldedInto != nil || d.State == domain.DossierCancelled {
+		if d.FoldedInto != nil {
 			continue
-		}
-		w := work[d.KRID]
-		if w == nil {
-			w = &krWork{}
-			work[d.KRID] = w
 		}
 		switch d.State {
 		case domain.DossierConfirmed:
-			w.landed++
-			if d.LastEventAt.After(w.since) {
-				w.since = d.LastEventAt
+			if since, ok := landed[d.KRID]; !ok || d.LastEventAt.After(since) {
+				landed[d.KRID] = d.LastEventAt
 			}
 		case domain.DossierOpen, domain.DossierRunning, domain.DossierDelivered:
-			w.openOrRun++
+			open[d.KRID] = true
 		}
 	}
 	var out []*domain.StatusLine
 	for _, kr := range facts.krs {
-		w := work[kr.ID]
-		if kr.ID == domain.UnfiledKR || kr.Closed || kr.Paused || w == nil || w.landed == 0 || w.openOrRun > 0 {
+		since, ok := landed[kr.ID]
+		if kr.ID == domain.UnfiledKR || kr.Closed || kr.Paused || !ok || open[kr.ID] {
 			continue
 		}
 		out = append(out, &domain.StatusLine{Group: domain.StatusNeedsYou, Ref: kr.ID, Handle: kr.Handle.Handle, Title: kr.Title,
-			Member: kr.Owner, Why: "kr_landed", Next: "close", Since: w.since})
+			Member: kr.Owner, Why: "kr_landed", Next: "close", Since: since})
 	}
 	return out
 }

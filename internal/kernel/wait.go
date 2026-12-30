@@ -271,26 +271,6 @@ type readDossiers struct {
 
 func (r readDossiers) Dossiers(context.Context) ([]domain.Dossier, error) { return r.dossiers, nil }
 
-func (r readDossiers) ActiveDossiers(context.Context) ([]domain.Dossier, error) {
-	var active []domain.Dossier
-	for _, d := range r.dossiers {
-		if !domain.TerminalState(d.State) {
-			active = append(active, d)
-		}
-	}
-	return active, nil
-}
-
-func (r readDossiers) DerivedTitlePeers(_ context.Context, kr domain.ID) ([]domain.DAGNode, error) {
-	var nodes []domain.DAGNode
-	for _, d := range r.dossiers {
-		if d.KRID == kr && d.FoldedInto == nil && d.Intent.Title == "" {
-			nodes = append(nodes, domain.DAGNode{DossierID: d.ID, KRID: kr, Goal: d.Intent.Goal, Handle: d.Handle.Handle})
-		}
-	}
-	return nodes, nil
-}
-
 func (wc waitContext) isCreator(d domain.Dossier) bool {
 	return wc.byMember(d.CreatedBy).ID == wc.owner
 }
@@ -351,6 +331,21 @@ func (wc waitContext) l2OffGoalEvent(ev domain.AuditRow) bool {
 	default:
 		return false
 	}
+}
+
+func (s *service) waitLines(ctx context.Context, r store.Reader, wc waitContext, at time.Time) ([]domain.StatusLine, error) {
+	w, err := s.readLiveWork(ctx, r, at, wc.dossiers)
+	if err != nil {
+		return nil, err
+	}
+	var nodes []domain.DAGNode
+	for _, d := range wc.dossiers {
+		if d.FoldedInto == nil && d.Intent.Title == "" {
+			nodes = append(nodes, domain.DAGNode{DossierID: d.ID, KRID: d.KRID, Goal: d.Intent.Goal, Handle: d.Handle.Handle})
+		}
+	}
+	w.titles = dagTitles(nodes)
+	return statusLines(w, wc.owner), nil
 }
 
 // checkWaitInbox reads outbox pages and matches them in the same ledger snapshot, so no item
@@ -594,12 +589,12 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 	}
 	if len(summaryRows) > 0 {
 		if summaryDue {
-			w, err := s.readLiveWork(ctx, r, at)
+			lines, err := s.waitLines(ctx, r, wc, at)
 			if err != nil {
 				return waitCheck{}, err
 			}
 			summary, cutoff := buildWaitSummary(wc, summaryRows, nil)
-			result.Summary, result.Open = summary, waitsForMember(statusLines(w, wc.owner), wc.owner)
+			result.Summary, result.Open = summary, waitsForMember(lines, wc.owner)
 			result.Count = len(result.Summary)
 			if cutoff > cursor && cutoff < result.Cursor {
 				result.Cursor = cutoff
@@ -868,11 +863,10 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 	if result.Count == 0 {
 		return nil
 	}
-	w, err := s.readLiveWork(ctx, r, at)
+	lines, err := s.waitLines(ctx, r, wc, at)
 	if err != nil {
 		return err
 	}
-	lines := statusLines(w, wc.owner)
 	delete(woke, "")
 	inStatus := map[domain.ID]bool{}
 	for _, line := range lines {

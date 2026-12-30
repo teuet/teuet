@@ -230,7 +230,7 @@ func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.I
 	if brief.Cursor, err = r.LatestOutboxCursor(ctx); err != nil {
 		return brief, err
 	}
-	w, err := s.readLiveWork(ctx, r, at)
+	w, err := s.readLiveWork(ctx, r, at, nil)
 	if err != nil {
 		return brief, err
 	}

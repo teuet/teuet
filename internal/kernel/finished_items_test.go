@@ -236,6 +236,7 @@ func TestDecisionHistoryReads(t *testing.T) {
 	equal(t, "full runs on a repeat read", after["history"]["Runs"], 0)
 	for name := range views {
 		if name == "wait" {
+			equal(t, "wait dependency reloads", before[name]["DossiersByID"], 0)
 			equal(t, "additional wait items", after[name]["Dossiers"]-before[name]["Dossiers"], finished)
 			delete(before[name], "Dossiers")
 			delete(after[name], "Dossiers")
@@ -270,7 +271,9 @@ func TestDecisionHistoryReads(t *testing.T) {
 	// findings on closed items, as well as the counts in the brief.
 	var full workFacts
 	check(t, l.db.View(ctx, func(r store.Reader) error {
-		full = unwrap(svc.readBoardWork(ctx, r, l.clock.at))(t)
+		full = unwrap(svc.readLiveWork(ctx, r, l.clock.at, unwrap(r.Dossiers(ctx))(t)))(t)
+		full.goals = unwrap(loadGoals(ctx, r, full.dossiers, full.open, nil, full.asOf))(t)
+		full.titles = dagTitles(full.goals.DAG)
 		brief := unwrap(svc.buildBrief(ctx, r, "alice", l.clock.at, l3BriefTopLimit))(t)
 		want := briefObjective(full.goals.Objectives[0], l3BriefTopLimit)
 		equal(t, "brief progress", string(unwrap(json.Marshal(brief.Objectives[0]))(t)), string(unwrap(json.Marshal(want))(t)))
@@ -315,6 +318,7 @@ func TestBoardFinishedHistory(t *testing.T) {
 	}
 	before := read()
 	rows := db.rows
+	equal(t, "board dependency reloads", rows["DossiersByID"], 0)
 	l.write(func() {
 		for i := range 30 {
 			id := domain.ID(fmt.Sprintf("past-%05d", i))
@@ -390,8 +394,10 @@ func TestUnfinishedHistoryGivesTheSameWork(t *testing.T) {
 			if all {
 				w = fullHistory(t, svc, r, l.clock.at)
 			} else {
-				w = unwrap(svc.readBoardWork(t.Context(), r, l.clock.at))(t)
+				w = unwrap(svc.readLiveWork(t.Context(), r, l.clock.at, unwrap(r.Dossiers(t.Context()))(t)))(t)
 			}
+			w.goals = unwrap(loadGoals(t.Context(), r, w.dossiers, w.open, nil, w.asOf))(t)
+			w.titles = dagTitles(w.goals.DAG)
 			for _, part := range []any{w.waits, w.goals, peopleLines(w), statusLines(w, "alice"), statusLines(w, "bob"), statusLines(w, "")} {
 				out = append(out, string(unwrap(json.MarshalIndent(part, "", " "))(t)))
 			}
