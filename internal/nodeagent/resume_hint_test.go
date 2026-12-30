@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/audit"
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -1259,4 +1260,487 @@ func TestReopenedWorkerStartsFreshOnAdvancedTarget(t *testing.T) {
 			t.Errorf("reopened worker prompt missing %q:\n%s", want, prompt)
 		}
 	}
+}
+
+// TestResumedWorkerStartsFromRepairedDelivery proves through the node's public surface that
+// when a reviewer repairs a delivery and a subsequent merge conflicts, resuming the worker's
+// clone brings in the repaired commit named in the brief, checks it out on a clean clone,
+// and refuses handing back the pre-repair version.
+func TestResumedWorkerStartsFromRepairedDelivery(t *testing.T) {
+	t.Run("reset to old commit", func(t *testing.T) {
+		checkRepairedDeliveryHandback(t, func(t *testing.T, clone, old string) {
+			testGit(t, clone, "reset", "--hard", old)
+		})
+	})
+	t.Run("restore old files for snapshot", func(t *testing.T) {
+		checkRepairedDeliveryHandback(t, func(t *testing.T, clone, old string) {
+			testGit(t, clone, "restore", "--source", old, "--", "alice.txt")
+		})
+	})
+}
+
+func checkRepairedDeliveryHandback(t *testing.T, handback func(*testing.T, string, string)) {
+	ctx := t.Context()
+	ledger, err := emptyLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(t.TempDir(), "repaired-resume.sqlite")
+	if err := os.WriteFile(dbPath, ledger, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	casRoot := t.TempDir()
+	objects, err := cas.NewLocal(cas.LocalConfig{Root: casRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := &drillClock{at: baseTime}
+	ids := &testIDs{}
+	sched := dispatch.New(ids)
+	svc := kernel.New(db, clock, ids, kernel.Config{
+		LocalOwner: "alice", Dispatch: sched, Audit: testutil.QuietAudit{Engine: audit.New(ids)}, CAS: objects,
+	}, nil, work.New(ids))
+
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	nodePrincipal := domain.Principal{ID: "node-1", Kind: domain.PrincipalNode}
+	if _, err := svc.UpsertMember(ctx, alice, kernel.UpsertMemberRequest{MemberID: "alice", Timezone: "UTC"}); err != nil {
+		t.Fatal(err)
+	}
+	repo := testRepository(t)
+	testGit(t, repo, "config", "user.name", "alice")
+	testGit(t, repo, "config", "user.email", "alice@example.invalid")
+	regRepo, err := svc.RegisterRepository(ctx, alice, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{
+		ID: "node-1", Owner: "alice", TokenHash: domain.SHA256Hex([]byte("node-1")),
+		AcceptFrom: []domain.ID{"alice"}, Repos: []domain.ID{regRepo.ID}, Runtimes: []string{"claude", "codex"}, QuotaSharing: domain.QuotaOwnOnly,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	obj, err := svc.CreateObjective(ctx, alice, "Resume on repaired delivery", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, err := svc.CreateKeyResult(ctx, alice, obj.ID, "Keep resumed clones current")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
+		KRID: kr.ID, Owner: alice.ID,
+		Intent: domain.IntentDraft{
+			Goal: "Write alice.txt",
+			Acceptance: []domain.Check{{
+				ID: "check-status", Kind: domain.CheckProbe, Spec: "git status", Required: true,
+			}},
+		},
+		RepoTargets: []domain.RepoTarget{{RepoID: regRepo.ID}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		workerTurns  int
+		workerClone  string
+		workerOID    string
+		repairedOID  string
+		resumedCWD   string
+		resumedHEAD  string
+		resumedFile  string
+		resumedBrief string
+		repairFound  bool
+	)
+	workerRT := &fakeRuntime{
+		probeResp: plugin.ProbeResponse{OK: true},
+		startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+			workerTurns++
+			if workerTurns == 1 {
+				workerClone = req.CWD
+				if err := emit(plugin.Event{SessionID: "sess-worker"}); err != nil {
+					return err
+				}
+				writeSnapshotFile(t, req.CWD, "alice.txt", "alice v1\n")
+				testGit(t, req.CWD, "add", "alice.txt")
+				testGit(t, req.CWD, "commit", "-m", "alice v1")
+				workerOID = testGit(t, req.CWD, "rev-parse", "HEAD")
+				return finish(emit)
+			}
+			// Resumed after reviewer repair + merge conflict.
+			resumedCWD = req.CWD
+			resumedBrief = req.Prompt
+			resumedHEAD = testGit(t, req.CWD, "rev-parse", "HEAD")
+			if raw, err := os.ReadFile(filepath.Join(req.CWD, "alice.txt")); err == nil {
+				resumedFile = string(raw)
+			}
+			_, catErr := merge.RunGit(ctx, req.CWD, "cat-file", "-e", repairedOID+"^{commit}")
+			repairFound = catErr == nil
+			// Attempting to hand back the pre-repair version must not be accepted as a new delivery.
+			handback(t, req.CWD, workerOID)
+			return finish(emit)
+		},
+	}
+	reviewerRT := &fakeRuntime{
+		probeResp: plugin.ProbeResponse{OK: true},
+		startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+			if req.SessionID == "" {
+				if err := emit(plugin.Event{SessionID: "sess-review"}); err != nil {
+					return err
+				}
+				return emit(plugin.Event{Output: "Finding: ordinary | goal_unmet | 2 | alice.txt:1 | clarify alice.txt\nReview-Disposition: request_changes"})
+			}
+			writeSnapshotFile(t, req.CWD, "alice.txt", "alice repaired\n")
+			testGit(t, req.CWD, "add", "alice.txt")
+			testGit(t, req.CWD, "commit", "-m", "clarify alice.txt")
+			return emit(plugin.Event{Output: "repaired"})
+		},
+	}
+	host := &fakeHost{
+		runtimes: map[string]*fakeRuntime{"claude-cmd": workerRT, "codex-cmd": reviewerRT},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{
+			"claude-cmd": {Passed: true},
+			"codex-cmd":  {Passed: true},
+		},
+	}
+	client := &kernelForwardingClient{fakeKernelClient: &fakeKernelClient{}, l0: svc, actor: nodePrincipal}
+	ag := New(Config{
+		NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{regRepo.ID: repo},
+		Runtimes: []RuntimeSpec{
+			{Name: "claude", Command: "claude-cmd", PoolID: "pool-1"},
+			{Name: "codex", Command: "codex-cmd", PoolID: "pool-2"},
+		},
+	}, client, host, NewGitWorktreeManager(t.TempDir()), merge.NewRunner(NewLocalGit(client), NewFence(client)), plugin.NewCommandVerifier(casRoot), clock)
+	if err := ag.Qualify(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, rt := range []struct{ pool, name, model string }{
+		{"pool-1", "claude", "claude-mid"},
+		{"pool-2", "codex", "codex-mid"},
+	} {
+		if _, err := svc.ReportProbe(ctx, nodePrincipal, kernel.ReportProbeRequest{
+			PoolID: domain.ID(rt.pool), NodeID: "node-1", Runtime: rt.name, AllowedRepos: []domain.ID{regRepo.ID}, OK: true,
+			RemainingUnits: ptr(99), CapacityUnits: ptr(99),
+			ModelCapabilities: []domain.ModelCapability{{Name: rt.model, Tier: domain.TierMid}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := svc.Heartbeat(ctx, nodePrincipal, kernel.HeartbeatRequest{
+		NodeID: "node-1", Runtimes: []string{"claude", "codex"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	step := func() bool {
+		t.Helper()
+		if err := svc.Sweep(ctx); err != nil {
+			t.Fatal(err)
+		}
+		worked, err := ag.RunOnce(ctx)
+		if err != nil {
+			t.Fatalf("RunOnce: %v", err)
+		}
+		return worked
+	}
+
+	// 1. Worker delivers C1.
+	if !step() {
+		t.Fatal("expected worker run")
+	}
+	if workerOID == "" {
+		t.Fatal("worker did not commit")
+	}
+	// 2. Verifier and reviewer run; reviewer repairs C1 into C2.
+	for range 6 {
+		got, err := svc.Dossier(ctx, d.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Delivery != nil {
+			oid, err := plugin.ReadCommit(casRoot, got.Delivery.ArtifactSHA256)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if oid != workerOID {
+				repairedOID = oid
+				break
+			}
+		}
+		if !step() {
+			t.Fatal("stopped before reviewer repaired delivery")
+		}
+	}
+	if repairedOID == "" || repairedOID == workerOID {
+		t.Fatalf("repairedOID = %q (workerOID = %q), want distinct repaired commit", repairedOID, workerOID)
+	}
+	// 3. Advance main with a conflicting edit so the merge of C2 conflicts.
+	writeSnapshotFile(t, repo, "alice.txt", "bob on main\n")
+	testGit(t, repo, "add", "alice.txt")
+	testGit(t, repo, "commit", "-m", "bob conflicts on main")
+
+	// Run verifier for C2, then merge (conflicts), then resumed worker.
+	for range 8 {
+		if workerTurns >= 2 {
+			break
+		}
+		if !step() {
+			view, _ := svc.DossierView(ctx, d.ID)
+			t.Fatalf("stopped before resumed worker ran: state=%s runs=%+v", view.Dossier.State, view.Runs)
+		}
+	}
+	if workerTurns != 2 {
+		t.Fatalf("workerTurns = %d, want 2", workerTurns)
+	}
+	if resumedCWD != workerClone {
+		t.Fatalf("resumed CWD = %q, want worker clone %q", resumedCWD, workerClone)
+	}
+	if !strings.Contains(resumedBrief, repairedOID) {
+		t.Fatalf("resumed brief does not name repaired commit %s:\n%s", repairedOID, resumedBrief)
+	}
+	if !repairFound {
+		t.Fatalf("repaired commit %s is not present in resumed worker clone %s", repairedOID, resumedCWD)
+	}
+	if resumedHEAD != repairedOID {
+		t.Fatalf("resumed HEAD = %s, want repaired commit %s (old worker commit %s)", resumedHEAD, repairedOID, workerOID)
+	}
+	if resumedFile != "alice repaired\n" {
+		t.Fatalf("alice.txt in resumed clone = %q, want %q", resumedFile, "alice repaired\n")
+	}
+	// The ledger must still point to the repair after either handback.
+	got, err := svc.Dossier(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotOID, err := plugin.ReadCommit(casRoot, got.Delivery.ArtifactSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotOID != repairedOID {
+		t.Fatalf("dossier delivery = %s, want repaired commit %s (must not accept old %s)", gotOID, repairedOID, workerOID)
+	}
+}
+
+func TestResumedWorkerDeliverySync(t *testing.T) {
+	t.Run("dirty resumed clone keeps its files", func(t *testing.T) {
+		repo, casRoot := testRepository(t), t.TempDir()
+		wm := NewGitWorktreeManager(t.TempDir())
+		dossierID := domain.ID("d-dirty-resume")
+
+		wt, err := wm.Prepare(t.Context(), repo, dossierID, "run-A", false, "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeSnapshotFile(t, wt.Path, "alice.txt", "alice v1\n")
+		testGit(t, wt.Path, "add", "alice.txt")
+		testGit(t, wt.Path, "commit", "-m", "alice v1")
+		oldOID := testGit(t, wt.Path, "rev-parse", "HEAD")
+
+		// Publish a repaired commit to repo (outside wt's object store).
+		testGit(t, repo, "checkout", "-b", "fleet/d-dirty-resume/run-rev")
+		writeSnapshotFile(t, repo, "alice.txt", "alice repaired\n")
+		testGit(t, repo, "add", "alice.txt")
+		testGit(t, repo, "commit", "-m", "alice repaired")
+		repairedOID := testGit(t, repo, "rev-parse", "HEAD")
+		testGit(t, repo, "checkout", "main")
+		delivered, err := plugin.PutCommit(casRoot, repairedOID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Leave uncommitted tracked and untracked files in the worker's clone.
+		writeSnapshotFile(t, wt.Path, "alice.txt", "alice uncommitted\n")
+		writeSnapshotFile(t, wt.Path, "scratch.txt", "untracked wip\n")
+
+		var gotHEAD, gotTracked, gotUntracked string
+		var repairReachable bool
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				gotHEAD = testGit(t, req.CWD, "rev-parse", "HEAD")
+				if b, err := os.ReadFile(filepath.Join(req.CWD, "alice.txt")); err == nil {
+					gotTracked = string(b)
+				}
+				if b, err := os.ReadFile(filepath.Join(req.CWD, "scratch.txt")); err == nil {
+					gotUntracked = string(b)
+				}
+				_, catErr := merge.RunGit(t.Context(), req.CWD, "cat-file", "-e", repairedOID+"^{commit}")
+				repairReachable = catErr == nil
+				// Discarding dirty files leaves HEAD at the pre-repair commit, which must not deliver.
+				testGit(t, req.CWD, "checkout", "--", "alice.txt")
+				if err := os.Remove(filepath.Join(req.CWD, "scratch.txt")); err != nil {
+					return err
+				}
+				return finish(emit)
+			},
+		}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"cmd": rt},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+		}
+		runB := domain.Run{
+			ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
+			SessionID: "S", ResumeNodeID: "node-1", ResumeRunID: "run-A", ResumeBriefDelta: "Continue with " + repairedOID,
+		}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+			Leased: true, Run: &runB, Brief: "implement alice.txt",
+			BaseRefs: map[domain.ID]string{"repo-1": "refs/heads/main"}, PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
+			ReviewArtifact: delivered.SHA256,
+		}}}
+		ag := New(Config{
+			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+		}, client, host, wm, nil, nil, fixedClock{baseTime})
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("RunOnce = (%v, %v)", worked, err)
+		}
+		if gotHEAD != oldOID {
+			t.Fatalf("dirty clone HEAD = %s, want %s preserved", gotHEAD, oldOID)
+		}
+		if gotTracked != "alice uncommitted\n" {
+			t.Fatalf("tracked file = %q, want %q", gotTracked, "alice uncommitted\n")
+		}
+		if gotUntracked != "untracked wip\n" {
+			t.Fatalf("untracked file = %q, want %q", gotUntracked, "untracked wip\n")
+		}
+		if !repairReachable {
+			t.Fatalf("repaired commit %s not reachable in dirty resumed clone", repairedOID)
+		}
+		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunFailed || client.receipts[0].DeliverySHA256 != nil ||
+			!strings.Contains(client.receipts[0].ErrorMessage, domain.NoCommitMessage) {
+			t.Fatalf("receipt = %+v, want RunFailed with %q and no delivery", client.receipts, domain.NoCommitMessage)
+		}
+	})
+
+	t.Run("resumed clone with newer commits keeps them", func(t *testing.T) {
+		repo, casRoot := testRepository(t), t.TempDir()
+		wm := NewGitWorktreeManager(t.TempDir())
+		dossierID := domain.ID("d-newer-resume")
+
+		wt, err := wm.Prepare(t.Context(), repo, dossierID, "run-A", false, "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeSnapshotFile(t, wt.Path, "alice.txt", "alice v1\n")
+		testGit(t, wt.Path, "add", "alice.txt")
+		testGit(t, wt.Path, "commit", "-m", "alice v1")
+		deliveredOID := testGit(t, wt.Path, "rev-parse", "HEAD")
+		delivered, err := plugin.PutCommit(casRoot, deliveredOID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeSnapshotFile(t, wt.Path, "alice.txt", "alice v2 wip\n")
+		testGit(t, wt.Path, "add", "alice.txt")
+		testGit(t, wt.Path, "commit", "-m", "alice v2 wip")
+		wipOID := testGit(t, wt.Path, "rev-parse", "HEAD")
+
+		var gotHEAD string
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				gotHEAD = testGit(t, req.CWD, "rev-parse", "HEAD")
+				return finish(emit)
+			},
+		}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"cmd": rt},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+		}
+		runB := domain.Run{
+			ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
+			SessionID: "S", ResumeNodeID: "node-1", ResumeRunID: "run-A", ResumeBriefDelta: "Continue.",
+		}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+			Leased: true, Run: &runB, Brief: "implement alice.txt",
+			BaseRefs: map[domain.ID]string{"repo-1": "refs/heads/main"}, PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
+			ReviewArtifact: delivered.SHA256,
+		}}}
+		ag := New(Config{
+			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+		}, client, host, wm, nil, nil, fixedClock{baseTime})
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("RunOnce = (%v, %v)", worked, err)
+		}
+		if gotHEAD != wipOID {
+			t.Fatalf("resumed HEAD = %s, want newer commit %s preserved", gotHEAD, wipOID)
+		}
+		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded || client.receipts[0].DeliverySHA256 == nil {
+			t.Fatalf("receipt = %+v, want RunSucceeded with delivery of %s", client.receipts, wipOID)
+		}
+		if gotOID, err := plugin.ReadCommit(casRoot, *client.receipts[0].DeliverySHA256); err != nil || gotOID != wipOID {
+			t.Fatalf("delivered commit = (%s, %v), want %s", gotOID, err, wipOID)
+		}
+	})
+
+	t.Run("missing delivery fails as environment", func(t *testing.T) {
+		repo, casRoot := testRepository(t), t.TempDir()
+		wm := NewGitWorktreeManager(t.TempDir())
+		dossierID := domain.ID("d-missing-resume")
+
+		wt, err := wm.Prepare(t.Context(), repo, dossierID, "run-A", false, "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeSnapshotFile(t, wt.Path, "alice.txt", "alice v1\n")
+		testGit(t, wt.Path, "add", "alice.txt")
+		testGit(t, wt.Path, "commit", "-m", "alice v1")
+
+		missingOID := "1111111111111111111111111111111111111111"
+		delivered, err := plugin.PutCommit(casRoot, missingOID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		started := false
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+				started = true
+				return finish(emit)
+			},
+		}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"cmd": rt},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+		}
+		runB := domain.Run{
+			ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
+			SessionID: "S", ResumeNodeID: "node-1", ResumeRunID: "run-A", ResumeBriefDelta: "Continue.",
+		}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+			Leased: true, Run: &runB, Brief: "implement alice.txt",
+			BaseRefs: map[domain.ID]string{"repo-1": "refs/heads/main"}, PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
+			ReviewArtifact: delivered.SHA256,
+		}}}
+		ag := New(Config{
+			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+		}, client, host, wm, nil, nil, fixedClock{baseTime})
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("RunOnce = (%v, %v)", worked, err)
+		}
+		if started {
+			t.Fatal("runtime started on old version despite missing current delivery")
+		}
+		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunFailed ||
+			client.receipts[0].ErrorClass != string(plugin.ErrorEnvironment) ||
+			!strings.Contains(client.receipts[0].ErrorMessage, missingOID) {
+			t.Fatalf("receipt = %+v, want environment failure naming %s", client.receipts, missingOID)
+		}
+	})
 }

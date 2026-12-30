@@ -299,7 +299,7 @@ func newerReplayPatch(ctx context.Context, worktree, fork, tip, prior string) do
 
 // finishWorkerDelivery classifies the checkout once and records a delivery or stopped work.
 func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult, wt Worktree,
-	bundled, resumed bool, repoRoot, outputDir, output, base, preHEAD, prior, replayed, priorDraft string, receipt *kernel.RunReceipt) {
+	bundled, resumed bool, repoRoot, outputDir, output, base, preHEAD, prior, replayed, superseded, priorDraft string, receipt *kernel.RunReceipt) {
 	succeeded := receipt.Outcome == domain.RunSucceeded
 	canRecord := a.cfg.CASRoot != "" || a.cfg.CASPresigner != nil
 	designText, design := designRequest(output)
@@ -330,7 +330,8 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 			}
 		}
 	}
-	newCommit := err == nil && tip != cmp.Or(base, preHEAD) && tip != prior && tip != replayed
+	newCommit := err == nil && tip != cmp.Or(base, preHEAD) && tip != prior && tip != replayed &&
+		(superseded == "" || !matchesDeliveryCommit(ctx, wt.Path, tip, superseded))
 	fork := base
 	var replayPatch domain.Hash
 	if (resumed || prior != "") && base != "" && err == nil {
@@ -414,8 +415,9 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 	if succeeded && err == nil {
 		matching := prior != "" && (tip == replayed && replayPatch == "" || matchesDeliveryCommit(ctx, root, tip, prior))
 		if newCommit && realWorktree {
-			// A commit with no changes relative to its base is no delivery.
-			newCommit = !sameTree(ctx, root, tip, cmp.Or(fork, preHEAD))
+			// A snapshot can restore the superseded files with the repair as its parent.
+			newCommit = !sameTree(ctx, root, tip, cmp.Or(fork, preHEAD)) &&
+				!sameTree(ctx, wt.Path, tip, superseded)
 		}
 		if matching || !newCommit {
 			if matching {
