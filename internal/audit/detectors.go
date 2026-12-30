@@ -491,36 +491,61 @@ func (s *detectorSweep) detectL3Absent(ctx context.Context, tx store.Tx) error {
 		return fmt.Errorf("audit: read hosted l3 heartbeats: %w", err)
 	}
 	presence := MemberL3Presence(l3Heartbeats, hostedHeartbeats, at)
-	waitingDossiers := make(map[domain.ID][]domain.ID)
-	waitingSince := make(map[domain.ID]time.Time)
+	findings, err := tx.PendingFindings(ctx)
+	if err != nil {
+		return fmt.Errorf("audit: read pending findings: %w", err)
+	}
+	type waitingWork struct {
+		since    time.Time
+		items    []domain.ID
+		findings []domain.ID
+	}
+	waiting := make(map[domain.ID]*waitingWork)
+	addWork := func(addr domain.ID, opened time.Time, items ...domain.ID) *waitingWork {
+		work := waiting[addr]
+		if work == nil {
+			work = &waitingWork{since: opened}
+			waiting[addr] = work
+		}
+		if opened.Before(work.since) {
+			work.since = opened
+		}
+		work.items = append(work.items, items...)
+		return work
+	}
 	for _, a := range s.asks {
 		if a.State != domain.AskOpen || (a.Tier != domain.InboxP0 && a.Tier != domain.InboxP1) || a.Addressee == "" {
 			continue
 		}
-		waitingDossiers[a.Addressee] = append(waitingDossiers[a.Addressee], a.DossierIDs...)
-		if since, ok := waitingSince[a.Addressee]; !ok || a.OpenedAt.Before(since) {
-			waitingSince[a.Addressee] = a.OpenedAt
+		addWork(a.Addressee, a.OpenedAt, a.DossierIDs...)
+	}
+	for _, f := range findings {
+		if f.State == domain.FindingOpen && f.Severity == domain.SeverityP0 && f.ForSupervisor() {
+			work := addWork(f.Addressee, f.CreatedAt, f.DossierID)
+			work.findings = append(work.findings, f.ID)
 		}
 	}
-	for _, addr := range slices.Sorted(maps.Keys(waitingDossiers)) {
-		if !hasL3Token[addr] || !presence[addr].Absent(at, waitingSince[addr]) {
+	for _, addr := range slices.Sorted(maps.Keys(waiting)) {
+		work := waiting[addr]
+		if !hasL3Token[addr] || !presence[addr].Absent(at, work.since) {
 			continue
 		}
-		ids := domain.OrderedIDs(waitingDossiers[addr])
+		message := fmt.Sprintf("%s's L3 has not been seen for >=%s with P0/P1 work waiting", addr, L3AbsentAfter)
+		if len(work.findings) > 0 {
+			message += " (P0 findings: " + domain.JoinIDs(work.findings) + ")"
+		}
 		s.add(domain.Alert{
 			Kind: domain.AlertL3Absent, RootCauseKey: "l3_absent:" + string(addr),
 			Addressee: addr, Tier: domain.InboxP0,
-			Message: fmt.Sprintf("%s's L3 has not been seen for >=%s with P0/P1 work waiting: your L3 is not picking up work",
-				addr, L3AbsentAfter),
-			DossierIDs: ids,
+			Message:    message + ": your L3 is not picking up work",
+			DossierIDs: work.items,
 		})
 		if m, ok := memberByID[addr]; ok && m.DeputyID != nil {
 			s.add(domain.Alert{
 				Kind: domain.AlertL3Absent, RootCauseKey: "l3_absent:" + string(addr) + ":deputy",
 				Addressee: *m.DeputyID, Tier: domain.InboxP1,
-				Message: fmt.Sprintf("%s's L3 has not been seen for >=%s with P0/P1 work waiting; you are their deputy (SPEC §7.6)",
-					addr, L3AbsentAfter),
-				DossierIDs: ids,
+				Message:    message + "; you are their deputy (SPEC §7.6)",
+				DossierIDs: work.items,
 			})
 		}
 	}

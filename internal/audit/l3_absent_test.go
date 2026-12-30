@@ -84,6 +84,112 @@ func TestL3AbsentAlertsOwnerWhenWorkWaits(t *testing.T) {
 	}
 }
 
+func TestL3AbsentFinding(t *testing.T) {
+	for _, tc := range []struct {
+		name                                 string
+		severity                             domain.Severity
+		noToken, neverSeen, settled, withAsk bool
+		want                                 bool
+	}{
+		{name: "supervisor goes silent", severity: domain.SeverityP0, want: true},
+		{name: "never seen", severity: domain.SeverityP0, neverSeen: true, want: true},
+		{name: "with Ask", severity: domain.SeverityP0, withAsk: true, want: true},
+		{name: "settled", severity: domain.SeverityP0, settled: true},
+		{name: "below P0", severity: domain.SeverityP1},
+		{name: "no token", severity: domain.SeverityP0, noToken: true, neverSeen: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newAuditFixture(t)
+			f.insertDossier(domain.Dossier{ID: "d-finding", State: domain.DossierRunning})
+			run := domain.Run{ID: "auditor", Role: domain.RunAuditor, NodeID: "node-1", LeaseEpoch: 1}
+			f.insertRun(run)
+			if !tc.noToken {
+				f.issueL3Token(t, l3Actor.ID, human.ID)
+			}
+			opened := baseTime.Add(time.Hour)
+			heartbeat := func(at time.Time) {
+				if err := f.db.RecordL3Heartbeat(ctx, human.ID, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tc.neverSeen {
+				heartbeat(opened)
+			}
+			member := domain.TeamMember{ID: human.ID, DeputyID: ptr(domain.ID("deputy")), JoinedAt: baseTime, UpdatedAt: baseTime}
+			var finding domain.AuditFinding
+			f.update(func(tx store.Tx) error {
+				if err := tx.UpsertTeamMember(ctx, member, f.ev(domain.EventMemberJoined, domain.EntityMember, human.ID, nil, baseTime)); err != nil {
+					return err
+				}
+				findings, err := f.eng.SubmitFindings(ctx, tx, run, []audit.FindingDraft{{
+					DossierID: "d-finding", Category: domain.AuditIntentDeviation, Severity: tc.severity,
+					EvidenceRefs: []string{"evidence"}, RecommendedAction: "Restore the missing check",
+				}}, opened)
+				if err == nil {
+					finding = findings[0]
+				}
+				return err
+			})
+			sweep := func(at time.Time) audit.DetectorResult {
+				var res audit.DetectorResult
+				f.update(func(tx store.Tx) error {
+					var err error
+					res, err = f.eng.RunDetectors(ctx, tx, waitsOf(tx), nil, nil, at)
+					return err
+				})
+				return res
+			}
+			limit := opened.Add(audit.L3AbsentAfter)
+			if _, ok := findAlert(sweep(limit.Add(-time.Minute)).Opened, domain.AlertL3Absent, human.ID); ok {
+				t.Fatal("alert before the absence limit")
+			}
+			if tc.settled {
+				f.update(func(tx store.Tx) error {
+					_, err := f.eng.DecideFinding(ctx, tx, l3Actor, audit.FindingDecision{FindingID: finding.ID, Action: domain.FindingActed}, limit.Add(-time.Minute))
+					return err
+				})
+			}
+			items := []domain.ID{finding.DossierID}
+			if tc.withAsk {
+				f.insertDossier(domain.Dossier{ID: "d-ask", State: domain.DossierRunning})
+				ask := domain.Ask{
+					ID: "ask", Kind: domain.AskFieldAcceptance, Addressee: human.ID, DossierIDs: []domain.ID{"d-ask"},
+					Question: "Accept?", Options: []string{"yes", "no"}, Deadline: limit.Add(time.Hour),
+					TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: limit.Add(-time.Minute),
+				}
+				f.update(func(tx store.Tx) error {
+					return tx.InsertAsk(ctx, ask, f.ev(domain.EventAskOpened, domain.EntityAsk, ask.ID, &ask.DossierIDs[0], ask.OpenedAt))
+				})
+				items = []domain.ID{"d-ask", finding.DossierID}
+			}
+			alerts := slices.DeleteFunc(sweep(limit).Opened, func(a domain.Alert) bool { return a.Kind != domain.AlertL3Absent })
+			if !tc.want {
+				if len(alerts) != 0 {
+					t.Fatalf("unexpected l3_absent alerts: %+v", alerts)
+				}
+				return
+			}
+			if len(alerts) != 2 {
+				t.Fatalf("l3_absent alerts = %+v, want one each for owner and deputy", alerts)
+			}
+			for recipient, tier := range map[domain.ID]domain.InboxTier{human.ID: domain.InboxP0, *member.DeputyID: domain.InboxP1} {
+				a, ok := findAlert(alerts, domain.AlertL3Absent, recipient)
+				if !ok || a.Tier != tier || !slices.Equal(a.DossierIDs, items) || !strings.Contains(a.Message, string(finding.ID)) {
+					t.Fatalf("alert for %s = %+v, want %s naming %s and covering %v", recipient, a, tier, finding.ID, items)
+				}
+			}
+			if _, ok := findAlert(sweep(limit.Add(time.Minute)).Opened, domain.AlertL3Absent, human.ID); ok {
+				t.Fatal("second alert during the same absence")
+			}
+			heartbeat(limit.Add(2 * time.Minute))
+			if _, ok := findAlert(sweep(limit.Add(2*time.Minute)).Resolved, domain.AlertL3Absent, human.ID); !ok {
+				t.Fatal("alert still open after the supervisor returned")
+			}
+		})
+	}
+}
+
 // TestL3AbsentQuietWhileHostedL3SessionLive shows the l3_absent detector (SPEC §5.1, §7.8): a
 // hosted L3 session authenticates with the member's human token, not a distinct L3 principal
 // token, so it never advances l3_heartbeats. A live hosted_l3_heartbeats row (seen recently, no

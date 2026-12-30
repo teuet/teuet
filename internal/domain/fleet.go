@@ -740,8 +740,8 @@ const (
 	AlertRunSilent      AlertKind = "run_silent"
 	AlertMergeCheckSlow AlertKind = "merge_check_slow"
 	// AlertL3Absent fires when a team member's L3 has not been seen for
-	// L3AbsentAfter while that member has an open P0/P1 Ask addressed to them: their L3 is not
-	// picking up work (SPEC §5.1, §7.6).
+	// L3AbsentAfter while an open P0/P1 Ask or an open P0 finding waits for that member's L3.
+	// See SPEC §5.1, §7.6.
 	AlertL3Absent AlertKind = "l3_absent"
 	// AlertNodeLost fires after NodeLostGrace when a node goes quiet without draining
 	// or its hosted supervisor's grant expires without being released.
