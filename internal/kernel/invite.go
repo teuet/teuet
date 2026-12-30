@@ -28,33 +28,11 @@ type RevokeInvitesRequest struct {
 	MemberID domain.ID `json:"member_id"`
 }
 
-// invitationSecret finds an invitation link or the bare token made by api.GenerateToken.
-var invitationSecret = regexp.MustCompile(`(?is)#member=.*token=|[0-9a-f]{64}`)
-
-const invitationSecretRefusal = "the quote holds an invitation link or its token; quote only the words that ask for the invitation"
-
 // Invite makes an invitation for one name that works once and expires after 24 hours (SPEC §9.2).
 func (s *service) Invite(ctx context.Context, actor domain.Principal, req InviteRequest) (domain.PrincipalToken, error) {
-	if invitationSecret.MatchString(req.Quote) {
-		return domain.PrincipalToken{}, invalid(invitationSecretRefusal)
-	}
 	return goalMutation(ctx, s, actor, req.MessageRelay, false, func(c command) (domain.PrincipalToken, error) {
-		if c.relay != nil && req.MemberID != c.relay.OnBehalfOf && !saysName(req.Quote, string(req.MemberID)) {
-			return domain.PrincipalToken{}, forbidden(fmt.Sprintf("the quoted words do not name %s; the person says the name or runs the command", req.MemberID))
-		}
-		// The token route also accepts digests of caller-generated bearer tokens.
-		for _, raw := range strings.FieldsFunc(req.Quote, func(r rune) bool { return r <= ' ' || r >= 127 || r == ',' }) {
-			hash := domain.SHA256Hex([]byte(raw))
-			if hash == req.TokenHash {
-				return domain.PrincipalToken{}, invalid(invitationSecretRefusal)
-			}
-			tok, err := c.tx.TokenByHash(c.ctx, hash)
-			if tok.Scope.InviteOnly {
-				return domain.PrincipalToken{}, invalid(invitationSecretRefusal)
-			}
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return domain.PrincipalToken{}, err
-			}
+		if c.relay != nil && !asksToInvite(req.Quote, req.MemberID, req.MemberID == c.relay.OnBehalfOf) {
+			return domain.PrincipalToken{}, forbidden(fmt.Sprintf("the quoted words are not a plain request to invite %[1]s, such as \"Invite %[1]s to the team\"; the person says so or runs the same command", req.MemberID))
 		}
 		return c.invite(IssueTokenRequest{
 			Principal: domain.Principal{ID: req.MemberID, Kind: domain.PrincipalHuman}, Owner: req.MemberID,
@@ -63,11 +41,24 @@ func (s *service) Invite(ctx context.Context, actor domain.Principal, req Invite
 	})
 }
 
-// saysName reports whether text holds name as a word of its own, compared without case.
-func saysName(text, name string) bool {
-	const boundary = `[\p{Han}]|[^\p{L}\p{M}\p{N}]`
-	match, _ := regexp.MatchString(`(?i)(?:^|`+boundary+`)`+regexp.QuoteMeta(name)+`(?:$|`+boundary+`)`, text)
-	return name != "" && match
+// asksToInvite reports whether the whole quote is a plain request to invite name. L0 cannot judge meaning,
+// so it knows a few phrasings and refuses all others, such as a negation, a condition or a second sentence.
+// This also keeps an invitation link out of the ledger. A person who asks for themselves may name a machine.
+func asksToInvite(quote string, name domain.ID, self bool) bool {
+	who := `@?` + regexp.QuoteMeta(string(name))
+	english, chinese := `(?:invite|add) `+who, `邀请 ?`+who
+	if self {
+		english += `|(?:invite|add) (?:me|myself)|add (?:my|a|another)(?: new| other| second)? (?:computer|desktop|laptop|machine|server)`
+		chinese += `|邀请我|添加(?:我的|一台)新?(?:电脑|笔记本|机器|服务器)`
+	}
+	english = `(?:` + english + `)(?: to (?:the|our|my) (?:team|project|space))?`
+	request := `(?i)^(?:` +
+		`(?:please )?` + english + `(?:[,.!]? ?(?:please|thanks|thank you))?[.!]?` +
+		`|(?:can|could|would) you (?:please )?` + english + `(?:,? please)?[.?]?` +
+		`|请?(?:帮我)?(?:` + chinese + `) ?(?:加入)?(?:团队|项目)?(?:[，。！]?谢谢)?[。！]?` +
+		`)$`
+	match, _ := regexp.MatchString(request, strings.Join(strings.Fields(quote), " "))
+	return match
 }
 
 // invite holds the rules of every invitation, also of one made through the token route.

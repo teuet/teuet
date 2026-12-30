@@ -182,7 +182,7 @@ func TestSupervisorInvitesOnlyWithItsPersonsWords(t *testing.T) {
 	unwrap(f.join("carol-invite", "carol", "carol-1"))(t)
 }
 
-func TestSupervisorInvitesOnlyTheNameItsPersonSaid(t *testing.T) {
+func TestSupervisorInvitesOnlyWhenTheWordsAskForIt(t *testing.T) {
 	f := newInviteFixture(t)
 	f.svc.cfg.VerifyMessage = func(context.Context, domain.ID, string, string, time.Time) (bool, error) { return true, nil }
 	for i, tc := range []struct {
@@ -193,18 +193,34 @@ func TestSupervisorInvitesOnlyTheNameItsPersonSaid(t *testing.T) {
 		{"Invite carol", "carol", true},
 		{"invite CAROL, please.", "Carol", true},
 		{"Invite carol.Thanks!", "carol", true},
+		{"Please invite @carol\nto the team.", "carol", true},
+		{"Could you add carol to our project?", "carol", true},
+		{"Invite carol-ann", "carol-ann", true},
 		{"Invite ΝΊΚΟΣ", "νίκος", true},
 		{"邀请carol", "carol", true},
 		{"请邀请carol加入", "carol", true},
 		{"邀请小明。", "小明", true},
-		{"Not carolina but carol.", "carol", true},
-		{"Invite carol", "dave", false},
+		{"Add my laptop", owner.ID, true},
+		{"Invite me, please", owner.ID, true},
+		{"do not invite carol", "carol", false},
+		{"Don't invite carol", "carol", false},
+		{"Never invite carol to the team", "carol", false},
+		{"Invite carol?", "carol", false},
+		{"Invite carol. Actually, don't.", "carol", false},
+		{"Invite carol if bob agrees", "carol", false},
+		{"Invite everyone but carol", "carol", false},
+		{"I did invite carol", "carol", false},
+		{"carol", "carol", false},
+		{"不要邀请carol", "carol", false},
+		{"邀请carol了吗", "carol", false},
+		{"Invite dave", "carol", false},
 		{"Invite carolina", "carol", false},
 		{"Invite carol2", "carol", false},
-		{"Invite carol-ann", "carol", true},
-		{"Invite ann.carol", "carol", true},
-		{"Invite ann_carol", "carol", true},
-		{"Add my laptop", owner.ID, true},
+		{"Invite carol-ann", "carol", false},
+		{"Invite ann.carol", "carol", false},
+		{"Invite me", "carol", false},
+		{"Add my laptop", "carol", false},
+		{"Do not add my laptop", owner.ID, false},
 	} {
 		before := len(f.events())
 		_, err := f.try(ownerL3, tc.name, fmt.Sprint("said-", i), domain.MessageRelay{OnBehalfOf: owner.ID, SourceMsgID: "msg-1", Quote: tc.quote})
@@ -214,7 +230,7 @@ func TestSupervisorInvitesOnlyTheNameItsPersonSaid(t *testing.T) {
 			}
 			continue
 		}
-		if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "do not name "+string(tc.name)) {
+		if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "not a plain request to invite "+string(tc.name)) || !strings.Contains(err.Error(), "runs the same command") {
 			t.Errorf("%q for %s: %v, want a refusal that names %s", tc.quote, tc.name, err, tc.name)
 		}
 		equal(t, "refusal writes nothing", len(f.events()), before)
@@ -233,7 +249,7 @@ func TestSupervisorCannotRecordBareCallerGeneratedInvitationToken(t *testing.T) 
 	_, err := f.try(ownerL3, "dave", "dave-invite", domain.MessageRelay{
 		OnBehalfOf: owner.ID, SourceMsgID: "msg-2", Quote: "Invite dave like " + raw,
 	})
-	wantTeamError(t, err, ErrInvalid)
+	wantTeamError(t, err, ErrForbidden)
 	equal(t, "no new audit event", len(f.events()), before)
 }
 
@@ -256,8 +272,8 @@ func TestOnlyAMemberAddsAMachineForThemselves(t *testing.T) {
 	equal(t, "timezone kept", joined.Member.Timezone, profile.Timezone)
 	equal(t, "deputy kept", *joined.Member.DeputyID, deputy)
 
-	f.verify(true)
-	unwrap(f.try(ownerL3, owner.ID, "owner-second", inviteAsk))(t)
+	f.svc.cfg.VerifyMessage = func(context.Context, domain.ID, string, string, time.Time) (bool, error) { return true, nil }
+	unwrap(f.try(ownerL3, owner.ID, "owner-second", domain.MessageRelay{OnBehalfOf: owner.ID, SourceMsgID: "msg-1", Quote: "Add another machine"}))(t)
 	unwrap(f.join("owner-second", owner.ID, "owner-1"))(t)
 
 	// Two people invite the same new name; the second link is worthless once carol has joined.
