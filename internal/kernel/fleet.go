@@ -2271,16 +2271,21 @@ func (c command) retryHeld(d domain.Dossier, ask domain.Ask, reason string) erro
 		_, err = c.settle(d, "", nil, false)
 		return err
 	}
+	var cause domain.RunCause
+	if ask.Is(domain.AboutMergeConflict) {
+		cause = domain.RunCauseConflict
+	}
+	return c.enqueueReworkWorker(d, cause)
+}
+
+func (c command) enqueueReworkWorker(d domain.Dossier, cause domain.RunCause) error {
 	pools, err := c.currentPools()
 	if err != nil {
 		return err
 	}
 	// No resume hint: the delivering worker's session already reported its work done, so
 	// only a full brief, with the failure that caused the hold, gives a run something to do.
-	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromRework, Pools: pools}
-	if ask.Is(domain.AboutMergeConflict) {
-		req.Cause = domain.RunCauseConflict
-	}
+	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromRework, Pools: pools}
 	_, err = c.enqueueRun(&d, req)
 	return err
 }

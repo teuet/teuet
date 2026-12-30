@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -361,18 +362,30 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 		req.BySupervisor = c.bySupervisor()
 		effects := steerEffects{command: c, now: req.Now}
 		result, err := s.steering.Apply(ctx, c.tx, &effects, actor, req, c.at)
-		if err == nil && req.Payload.Rework && d.State == domain.DossierDelivered {
-			next, err := c.reconcileDelivery(d, nil)
-			if err != nil {
-				return steer.Result{}, err
-			}
-			if next.State == domain.DossierRunning {
-				result.DeliveryTakenBack, err = c.messageTookBackDelivery(d.ID, result.Steer.ID)
+		if err == nil && req.Payload.Rework {
+			if d.State == domain.DossierDelivered {
+				next, err := c.reconcileDelivery(d, nil)
 				if err != nil {
 					return steer.Result{}, err
 				}
+				if next.State == domain.DossierRunning {
+					result.DeliveryTakenBack, err = c.messageTookBackDelivery(d.ID, result.Steer.ID)
+					if err != nil {
+						return steer.Result{}, err
+					}
+				}
+				result.CurrentRev = next.Rev
+			} else if d.WaitingOn == domain.WaitL2 || d.WaitingOn == domain.WaitL3 {
+				note := ""
+				if req.Payload.Note != nil {
+					note = *req.Payload.Note
+				}
+				next, err := c.reworkWaiting(d.ID, note)
+				if err != nil {
+					return steer.Result{}, err
+				}
+				result.CurrentRev = next.Rev
 			}
-			result.CurrentRev = next.Rev
 		}
 		if err == nil && strangerRemark && result.Steer != nil {
 			hasSup, err := c.hasSupervisor(d.Owner)
@@ -911,20 +924,24 @@ func activeWorkerRun(runs []domain.Run, intentRev domain.Revision) *domain.Run {
 	return nil
 }
 
-func (c command) resolveWakeWithApproach(before, saved domain.Dossier) (domain.Dossier, error) {
+func (c command) resolvePendingWakes(d domain.Dossier, reason string) error {
 	triggers, err := c.tx.WakeTriggers(c.ctx, "", false)
 	if err != nil {
-		return domain.Dossier{}, err
+		return err
 	}
-	ev := c.event(domain.EventReworkDecided, domain.EntityDossier, saved.ID, &saved.ID)
-	ev.Detail.ReasonCode = string(domain.SteerApproach)
+	ev := c.event(domain.EventReworkDecided, domain.EntityDossier, d.ID, &d.ID)
+	ev.Detail.ReasonCode = reason
 	for _, trigger := range triggers {
-		if trigger.DossierID == saved.ID && trigger.IntentRev == saved.Intent.Rev && trigger.ConsumedByRunID != nil {
+		if trigger.DossierID == d.ID && trigger.IntentRev == d.Intent.Rev && trigger.ConsumedByRunID != nil {
 			ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, *trigger.ConsumedByRunID)
 		}
 	}
 	ev.Detail.RelatedIDs = domain.OrderedIDs(ev.Detail.RelatedIDs)
-	if err := c.tx.ResolvePendingWakeTriggers(c.ctx, saved.ID, ev); err != nil {
+	return c.tx.ResolvePendingWakeTriggers(c.ctx, d.ID, ev)
+}
+
+func (c command) resolveWakeWithApproach(before, saved domain.Dossier) (domain.Dossier, error) {
+	if err := c.resolvePendingWakes(saved, string(domain.SteerApproach)); err != nil {
 		return domain.Dossier{}, err
 	}
 	failure := domain.FailureOther
@@ -933,6 +950,70 @@ func (c command) resolveWakeWithApproach(before, saved domain.Dossier) (domain.D
 		Verification:        domain.Verification{Result: domain.VerificationFail},
 		CountsAgainstBudget: failure.ConsumesBudget(), RouterStateVer: dispatch.RouterStateVer,
 	}, string(domain.SteerApproach))
+}
+
+// reworkWaiting lets an owner or supervisor's `say --rework` settle an L2 wait or
+// answer an open escalation or rework-cap Ask as retry (SPEC §2.7).
+func (c command) reworkWaiting(id domain.ID, note string) (domain.Dossier, error) {
+	d, err := c.tx.Dossier(c.ctx, id)
+	if err != nil || (d.State != domain.DossierOpen && d.State != domain.DossierRunning) {
+		return d, err
+	}
+	runs, err := c.tx.Runs(c.ctx, &d.ID)
+	if err != nil || activeWorkerRun(runs, d.Intent.Rev) != nil {
+		return d, err
+	}
+	switch d.WaitingOn {
+	case domain.WaitL2:
+		if err := c.resolvePendingWakes(d, dispatch.UnreadMessageCode); err != nil {
+			return d, err
+		}
+		saved, err := c.setWaiting(d, domain.WaitNone, dispatch.UnreadMessageCode)
+		if err != nil || saved.WaitingOn != domain.WaitNone {
+			return saved, err
+		}
+		if err := c.enqueueReworkWorker(saved, ""); err != nil {
+			return saved, err
+		}
+		return c.tx.Dossier(c.ctx, d.ID)
+	case domain.WaitL3:
+		ask, err := c.reworkHoldAsk(d)
+		if err != nil || ask == nil {
+			return d, err
+		}
+		reason := strings.TrimSpace(note)
+		grant, err := c.requireAnswerer(*ask, AskAnswer{AskID: ask.ID, Option: "retry", Reason: reason})
+		if err != nil {
+			return d, err
+		}
+		c.answer = grant
+		option := "retry"
+		if _, err := c.closeAsk(*ask, domain.AskAnswered, &option, nil, grant == nil, ""); err != nil {
+			return d, err
+		}
+		if err := c.applyAnswer(*ask, option, reason); err != nil {
+			return d, err
+		}
+		return c.tx.Dossier(c.ctx, d.ID)
+	default:
+		return d, nil
+	}
+}
+
+func (c command) reworkHoldAsk(d domain.Dossier) (*domain.Ask, error) {
+	asks, err := c.tx.Asks(c.ctx, &d.ID)
+	if err != nil {
+		return nil, err
+	}
+	for i := len(asks) - 1; i >= 0; i-- {
+		ask := asks[i]
+		if ask.State == domain.AskOpen && c.at.Before(ask.Deadline) && !c.at.Before(ask.OpenedAt) &&
+			(ask.Rule().Escalated || ask.Is(domain.AboutReworkCap)) &&
+			slices.Contains(ask.Options, "retry") {
+			return &ask, nil
+		}
+	}
+	return nil, nil
 }
 
 // Queue the revised approach immediately; dispatch attaches the predecessor worktree/session.

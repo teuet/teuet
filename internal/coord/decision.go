@@ -187,7 +187,8 @@ func decisionsForRun(ctx context.Context, tx store.Reader, runID domain.ID) (map
 	for _, ev := range rows {
 		if ev.Kind == domain.EventReworkDecided &&
 			ev.Detail.ReasonCode != string(domain.SteerApproach) &&
-			ev.Detail.ReasonCode != "review_reopened" {
+			ev.Detail.ReasonCode != "review_reopened" &&
+			ev.Detail.ReasonCode != "unread_message" {
 			continue
 		}
 		if ev.DossierID != nil && slices.Contains(ev.Detail.RelatedIDs, runID) {

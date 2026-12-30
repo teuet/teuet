@@ -3,11 +3,13 @@ package kernel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
@@ -355,4 +357,165 @@ func TestSayKeepsDelivery(t *testing.T) {
 	if !strings.Contains(next.Brief, note) || !strings.Contains(next.Brief, rework) || strings.Contains(next.Brief, remark) {
 		t.Fatalf("worker brief did not preserve the owner messages and isolate the remark: %q", next.Brief)
 	}
+}
+
+func TestSayReworkWhileWaiting(t *testing.T) {
+	sayRework := func(f *l2Fixture, actor domain.Principal, text string) (steer.Result, error) {
+		return f.svc.ApplySteer(f.ctx, actor, steer.Request{
+			DossierID: f.d.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Live: true,
+			Payload: domain.SteerPayload{Note: ptr(text), Rework: true},
+		})
+	}
+	waitCursor := func(f *l2Fixture) int64 {
+		var cursor int64
+		f.write(f.t, func(c command) error {
+			rows, err := c.tx.Outbox(c.ctx, 0, 1000)
+			if err == nil && len(rows) > 0 {
+				cursor = rows[len(rows)-1].Cursor
+			}
+			return err
+		})
+		return cursor
+	}
+
+	t.Run("waiting for L2 with coordinator in progress", func(t *testing.T) {
+		f := newL2Fixture(t)
+		// First worker runs and exits without a commit; item waits for L2 with a coordinator in progress.
+		worker := f.lease()
+		equal(t, "first worker", worker.Role, domain.RunWorker)
+		unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{
+			RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, Outcome: domain.RunSucceeded,
+		}))(t)
+		f.event(domain.WakeCoordination)
+		clock := f.svc.(*service).clock.(*manualClock)
+		clock.at = clock.at.Add(coord.CoalesceWindow)
+		unwrap(f.svc.Heartbeat(f.ctx, f.nodeActor, HeartbeatRequest{NodeID: f.node.ID}))(t)
+		coordRun := f.lease()
+		equal(t, "coordinator in progress", coordRun.Role, domain.RunCoordinator)
+		before := f.item()
+		equal(t, "waiting for L2", before.WaitingOn, domain.WaitL2)
+
+		const instruction = "Fix the failing probe by checking nil before dereferencing"
+		res := unwrap(sayRework(f, supervisor, instruction))(t)
+		equal(t, "steer applied", res.Outcome, steer.Applied)
+		after := f.item()
+		equal(t, "no longer waiting for L2", after.WaitingOn, domain.WaitNone)
+
+		// Worker round is queued at once with the message.
+		pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
+		equal(t, "worker leased at once", pull.Leased, true)
+		equal(t, "leased role is worker", pull.Run.Role, domain.RunWorker)
+		if !strings.Contains(pull.Brief, instruction) {
+			t.Fatalf("worker brief missing instruction %q: %q", instruction, pull.Brief)
+		}
+
+		// The coordinator run still in progress later returns escalate_intent and finishes: no effect.
+		cursor := waitCursor(f)
+		dec := unwrap(f.svc.ApplyCoordinatorDecision(f.ctx, f.nodeActor, ApplyCoordinatorDecisionRequest{
+			RunID: coordRun.ID, LeaseEpoch: coordRun.LeaseEpoch,
+			Decision: domain.CoordinatorDecision{
+				DossierID: f.d.ID, BaseRev: before.Rev, Decision: domain.CoordEscalateIntent,
+				Brief: "Need owner input",
+			},
+		}))(t)
+		equal(t, "late coordinator decision not applied", dec.Applied, false)
+		equal(t, "late coordinator decision stale", dec.StaleBaseRev, true)
+		equal(t, "late coordinator decision does not escalate", dec.EscalatedToL3, false)
+		unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{
+			RunID: coordRun.ID, LeaseEpoch: coordRun.LeaseEpoch, Outcome: domain.RunSucceeded,
+		}))(t)
+
+		equal(t, "item still not waiting", f.item().WaitingOn, domain.WaitNone)
+		asks := unwrap(f.svc.DossierView(f.ctx, f.d.ID))(t).Asks
+		equal(t, "no Ask opened", len(asks), 0)
+		waitCtx, cancel := context.WithTimeout(f.ctx, 20*time.Millisecond)
+		defer cancel()
+		inbox := unwrap(f.svc.WaitInbox(waitCtx, supervisor, WaitInboxRequest{Owner: owner.ID, Cursor: cursor}))(t)
+		equal(t, "nobody woken", inbox.TimedOut, true)
+	})
+
+	t.Run("waiting for L3 on escalation", func(t *testing.T) {
+		f := newL2Fixture(t)
+		_, res := f.decide(domain.CoordinatorDecision{Decision: domain.CoordEscalateIntent, Brief: "Unclear edge case"})
+		equal(t, "escalated to L3", res.EscalatedToL3, true)
+		equal(t, "waiting for L3", f.item().WaitingOn, domain.WaitL3)
+		ask := openAskFor(t, f.svc, f.ctx, f.d.ID)
+		equal(t, "escalation ask open", ask.Is(domain.AboutEscalation), true)
+
+		const instruction = "Handle empty input by returning an empty list"
+		applied := unwrap(sayRework(f, supervisor, instruction))(t)
+		equal(t, "steer applied", applied.Outcome, steer.Applied)
+		closed := unwrap(f.svc.Ask(f.ctx, ask.ID))(t)
+		equal(t, "ask answered", closed.State, domain.AskAnswered)
+		equal(t, "ask answered as retry", closed.AnswerOption != nil && *closed.AnswerOption == "retry", true)
+		after := f.item()
+		equal(t, "no longer waiting for L3", after.WaitingOn, domain.WaitNone)
+		if !strings.Contains(after.Approach, instruction) {
+			t.Fatalf("approach missing retry reason %q: %q", instruction, after.Approach)
+		}
+
+		pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
+		equal(t, "worker leased", pull.Leased, true)
+		equal(t, "worker role", pull.Run.Role, domain.RunWorker)
+		if !strings.Contains(pull.Brief, instruction) {
+			t.Fatalf("worker brief missing instruction %q: %q", instruction, pull.Brief)
+		}
+	})
+
+	t.Run("waiting for L3 on rework cap", func(t *testing.T) {
+		f := newL2Fixture(t)
+		f.write(t, func(c command) error {
+			cur, err := c.tx.Dossier(c.ctx, f.d.ID)
+			if err != nil {
+				return err
+			}
+			d, err := c.setWaiting(cur, domain.WaitL3, string(domain.AboutReworkCap))
+			if err != nil {
+				return err
+			}
+			return c.openHoldAsk(d, domain.AboutReworkCap.Key(string(d.ID)), "Rework limit reached. Retry?", "retry", "cancel")
+		})
+		ask := openAskFor(t, f.svc, f.ctx, f.d.ID)
+		equal(t, "rework cap ask open", ask.Is(domain.AboutReworkCap), true)
+
+		// Supervisor without an acceptance grant cannot retry a rework-cap Ask.
+		if _, err := sayRework(f, supervisor, "Try once more"); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("supervisor without grant err = %v, want ErrForbidden", err)
+		}
+		equal(t, "ask stays open after refusal", unwrap(f.svc.Ask(f.ctx, ask.ID))(t).State, domain.AskOpen)
+
+		// Owner answers the rework-cap Ask via say --rework.
+		const instruction = "Reuse the existing parser helper instead"
+		applied := unwrap(sayRework(f, owner, instruction))(t)
+		equal(t, "owner steer applied", applied.Outcome, steer.Applied)
+		closed := unwrap(f.svc.Ask(f.ctx, ask.ID))(t)
+		equal(t, "ask answered", closed.State, domain.AskAnswered)
+		equal(t, "ask answered as retry", closed.AnswerOption != nil && *closed.AnswerOption == "retry", true)
+		equal(t, "no longer waiting for L3", f.item().WaitingOn, domain.WaitNone)
+
+		pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
+		equal(t, "worker leased", pull.Leased, true)
+		if !strings.Contains(pull.Brief, instruction) {
+			t.Fatalf("worker brief missing instruction %q: %q", instruction, pull.Brief)
+		}
+	})
+
+	t.Run("order hold still holds", func(t *testing.T) {
+		f := newL2Fixture(t)
+		blocker := f.createDossier(t)
+		unwrap(f.svc.SetDependencies(f.ctx, owner, f.d.ID, f.item().Rev,
+			domain.Order{After: []domain.ID{blocker.ID}, Setting: domain.Setting{Reason: "wait for blocker"}},
+		))(t)
+		equal(t, "held by order", f.item().WaitingOn, domain.WaitDeps)
+
+		unwrap(sayRework(f, supervisor, "Start when ready"))(t)
+		equal(t, "still held by order", f.item().WaitingOn, domain.WaitDeps)
+		var runs []domain.Run
+		f.write(t, func(c command) (err error) { runs, err = c.tx.Runs(c.ctx, &f.d.ID); return err })
+		for _, r := range runs {
+			if r.Role == domain.RunWorker && r.EndedAt == nil {
+				t.Fatalf("order hold was bypassed: queued worker %s", r.ID)
+			}
+		}
+	})
 }
