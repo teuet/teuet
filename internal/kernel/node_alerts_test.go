@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -47,6 +48,57 @@ func (f *fixture) openAlert(kind domain.AlertKind, rootCauseKey string) (domain.
 		}
 	}
 	return domain.Alert{}, false
+}
+
+func TestSweepLedgerSpace(t *testing.T) {
+	f := newNodeFixture(t)
+	s := f.svc.(*service)
+	s.cfg.LocalOwner = "alice"
+	space := LedgerSpace{Directory: "ledger-home", Size: 500_000_000, Free: 1_700_000_000}
+	var readErr error
+	reads := 0
+	s.cfg.ReadLedgerSpace = func() (LedgerSpace, error) {
+		reads++
+		return space, readErr
+	}
+	sweep := func(elapsed time.Duration) {
+		t.Helper()
+		f.clock.at = f.clock.at.Add(elapsed)
+		check(t, f.svc.Sweep(t.Context()))
+	}
+	f.clock.at = f.clock.at.Add(59 * time.Minute)
+	sweep(0)
+	first, ok := f.openAlert(domain.AlertNotice, noticeLedgerSpace)
+	if !ok || first.Addressee != "alice" || !strings.Contains(first.Message, "1.70 GB") ||
+		!strings.Contains(first.Message, space.Directory) || !strings.Contains(first.Message, "Writes and upgrades fail") {
+		t.Fatalf("ledger notice = %+v", first)
+	}
+	space.Free = 1_500_000_000
+	sweep(2 * time.Minute)
+	equal(t, "reads across the hour boundary", reads, 1)
+	sweep(58 * time.Minute)
+	equal(t, "hourly reads", reads, 2)
+	space.Free = 2_000_000_000
+	readErr = errors.New("unavailable")
+	sweep(time.Hour)
+	sweep(time.Minute)
+	equal(t, "reads after failure", reads, 3)
+	equal(t, "notices during shortage", len(f.db.tx.alerts), 1)
+	equal(t, "unchanged opening message", f.db.tx.alerts[first.ID].Message, first.Message)
+	equal(t, "state after failed reading", f.db.tx.alerts[first.ID].State, domain.AlertOpen)
+
+	readErr = nil
+	sweep(59 * time.Minute)
+	equal(t, "at four times the file size", f.db.tx.alerts[first.ID].State, domain.AlertResolved)
+	space.Size, space.Free = 100_000_000, 999_999_999
+	sweep(time.Hour)
+	second, ok := f.openAlert(domain.AlertNotice, noticeLedgerSpace)
+	if !ok || second.ID == first.ID {
+		t.Fatal("expected a new notice below 1 GB")
+	}
+	space.Free = 1_000_000_000
+	sweep(time.Hour)
+	equal(t, "at 1 GB", f.db.tx.alerts[second.ID].State, domain.AlertResolved)
 }
 
 // TestDrainedNodeGoingQuietRaisesNoAlert: a node's final heartbeat sets draining=true; once it

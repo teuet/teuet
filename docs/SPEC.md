@@ -2349,6 +2349,7 @@ Cost never downgrades a run's model tier; the floors are in §4.3.
 ### 11.1 Topologies
 One L0 process serves one project space, for one person or a team.
 It runs the sweeps and is the only writer of the ledger, a SQLite file in its home that also holds the audit log.
+At most once an hour a sweep checks the SQLite ledger disk and opens one notice for the space owner when free space falls below the larger of 1 GB and four times the ledger file size, resolving it on recovery and leaving it alone if the reading fails.
 The command line on the same machine uses a Unix socket.
 A team adds an HTTP listener (`--listen`) for nodes and other people.
 

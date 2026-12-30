@@ -33,7 +33,53 @@ const (
 	noticeHostUpgrade         = "host_upgrade_available"
 	noticeHostUpgradeRollback = "host_upgrade_rollback"
 	noticeRevoked             = "credential_revoked" // <token or retired node>
+	noticeLedgerSpace         = "ledger_space"
 )
+
+// LedgerSpace is a reading in bytes from the filesystem holding the SQLite ledger.
+type LedgerSpace struct {
+	Directory  string
+	Size, Free uint64
+}
+
+// Sample outside the write transaction, spacing even failed attempts an hour apart.
+func (s *service) readLedgerSpace() *LedgerSpace {
+	if s.cfg.ReadLedgerSpace == nil {
+		return nil
+	}
+	s.spaceMu.Lock()
+	defer s.spaceMu.Unlock()
+	now := s.clock.Now()
+	if now.Before(s.spaceChecked.Add(time.Hour)) {
+		return nil
+	}
+	s.spaceChecked = now
+	space, err := s.cfg.ReadLedgerSpace()
+	if err != nil {
+		return nil
+	}
+	return &space
+}
+
+func (c command) checkLedgerSpace(space LedgerSpace) error {
+	if space.Free >= 1_000_000_000 && space.Free/4 >= space.Size {
+		return c.resolveOperationalAlert(domain.AlertNotice, noticeLedgerSpace, "condition_cleared")
+	}
+	// Keep the opening measurement throughout the shortage.
+	open := domain.AlertOpen
+	alerts, err := c.tx.Alerts(c.ctx, &open)
+	if err != nil {
+		return err
+	}
+	for _, a := range alerts {
+		if a.Kind == domain.AlertNotice && a.RootCauseKey == noticeLedgerSpace {
+			return nil
+		}
+	}
+	return c.tell(noticeLedgerSpace, c.s.cfg.LocalOwner, fmt.Sprintf(
+		"The SQLite ledger in %s has %.2f GB free on its disk. Writes and upgrades fail when the disk is full.",
+		space.Directory, float64(space.Free)/1e9))
+}
 
 // tell opens or updates the alert for what a member has to know and nobody has to choose (SPEC §7.4).
 func (c command) tell(key string, to domain.ID, message string, items ...domain.ID) error {

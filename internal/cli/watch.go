@@ -194,6 +194,7 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 	clock, ids := wallClock{}, localIDs{owner}
 	kcfg := buildKernelConfig(commandNotifier(cfg.notifier, cfg.notifierArgs), cfg.interval)
 	kcfg.LocalOwner = owner
+	kcfg.ReadLedgerSpace = cfg.ledgerSpaceReader(home)
 	kcfg.VerifyMessage = commandMessageVerifier(cfg.verifyMessage, cfg.verifyArgs)
 	// L0 advertises a target version in its heartbeat response (SPEC requirement 1), never
 	// pushing anything: "dev" (an unstamped build, cli.version.go) means no version, so an
@@ -308,6 +309,21 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 	}
 	announceWatch(stderr, home, listeners)
 	return serve(ctx, listeners, maintain)
+}
+
+func (cfg watchConfig) ledgerSpaceReader(home string) func() (kernel.LedgerSpace, error) {
+	if cfg.postgres != "" {
+		return nil
+	}
+	path := filepath.Join(home, ledgerName)
+	return func() (kernel.LedgerSpace, error) {
+		info, err := os.Stat(path)
+		if err != nil {
+			return kernel.LedgerSpace{}, err
+		}
+		free, err := freeDiskBytes(home)
+		return kernel.LedgerSpace{Directory: home, Size: uint64(info.Size()), Free: free}, err
+	}
 }
 
 func (cfg watchConfig) openLedger(ctx context.Context, home string, stderr io.Writer) (store.Database, error) {

@@ -70,10 +70,11 @@ type Config struct {
 	Evolution evolution.Engine
 	Metrics   metrics.Reporter
 	// Team services.
-	LocalOwner    domain.ID         // owner of the local ledger home, including before team registration
-	ReadDB        store.Store       // optional read replica for views and metrics (SPEC §11.1); defaults to the ledger itself
-	CAS           cas.Store         // optional CAS store for artifact verification and redacted drill-down reads (SPEC §11.3)
-	VerifyMessage VerifyMessageFunc // optional command verifier for human-relayed writes (SPEC §7.5); the CLI wires --verify-message, not the notifier
+	LocalOwner      domain.ID                   // owner of the local ledger home, including before team registration
+	ReadLedgerSpace func() (LedgerSpace, error) // SQLite watcher only
+	ReadDB          store.Store                 // optional read replica for views and metrics (SPEC §11.1); defaults to the ledger itself
+	CAS             cas.Store                   // optional CAS store for artifact verification and redacted drill-down reads (SPEC §11.3)
+	VerifyMessage   VerifyMessageFunc           // optional command verifier for human-relayed writes (SPEC §7.5); the CLI wires --verify-message, not the notifier
 }
 
 // VerifyMessageFunc reports whether sourceMsgID came from onBehalfOf before at

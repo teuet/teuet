@@ -43,6 +43,8 @@ a standby, not before, and give it an empty database, or move your ledger there
 ([§2.1](#21-moving-a-sqlite-ledger-to-postgres)). A Postgres ledger older than the baseline migration in `internal/store/pgmigrations` is not converted; from there on, the server applies missing migrations at startup. What several servers must share is in
 [SPEC §11.1](SPEC.md#111-topologies).
 
+When the SQLite ledger disk has less than 1 GB free or less than four times the ledger file size, L0 shows the space owner one notice with the directory and free space because writes and upgrades fail on a full disk.
+
 ```sh
 teuet init --owner bob
 teuet serve --listen 0.0.0.0:8080 --interval 5s --cas-url https://fleet.example.com
