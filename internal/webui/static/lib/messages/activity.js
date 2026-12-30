@@ -7,12 +7,9 @@ export const messages = {
   // (SPEC §14.1) has more: fetches the next page instead of revealing anything already local.
   "team.decisions.showMore": { en: "Show more", zh: "显示更多" },
   // Every team.did.* string reads as one plain, self-contained sentence (SPEC §4.1): no trailing preposition
-  // ("acted on a finding for") and no trailing colon that depends on a list of handles printed after it. A kind
-  // that always lands (approve_landed) shares its wording with "landed" verbatim, so "approved and landed" and
-  // "landed" never appear as two different verbs for the same outcome; "approved" is reserved for a verdict that
-  // did not land.
-  "team.did.landed": { en: "Landed", zh: "已落地" },
-  "team.did.landedN": { en: "{n} items landed", zh: "{n} 项已落地" },
+  // ("acted on a finding for") and no trailing colon that depends on a list of handles printed after it.
+  "team.did.landed": { en: "Confirmed", zh: "已确认" },
+  "team.did.landedN": { en: "{n} items confirmed", zh: "{n} 项已确认" },
   "activity.new": { en: "{n} new", zh: "{n} 条新动态" },
   "activity.moreItems": { en: "+{n} more", zh: "还有 {n} 项" },
   "activity.loadFailed": { en: "Could not load activity: {error}", zh: "无法加载动态：{error}" },
@@ -31,8 +28,6 @@ export const messages = {
   "team.did.goal_acceptanceN": { en: "{n} goals revised", zh: "{n} 个目标已修订" },
   "team.did.approach": { en: "Approach revised", zh: "方法已设定" },
   "team.did.approachN": { en: "{n} approaches revised", zh: "{n} 项方法已设定" },
-  "team.did.approve_landed": { en: "Landed", zh: "已落地" },
-  "team.did.approve_landedN": { en: "{n} items landed", zh: "{n} 项已落地" },
   "team.did.approve": { en: "Approved", zh: "已批准" },
   "team.did.approveN": { en: "{n} deliveries approved", zh: "{n} 项交付已批准" },
   "team.did.reject": { en: "Rejected", zh: "已驳回" },
@@ -59,12 +54,12 @@ export const messages = {
   "team.did.knownN": { en: "Space context updated ({n})", zh: "当前共识已更新（{n}）" },
   "activity.today": { en: "Today", zh: "今天" },
   "activity.yesterday": { en: "Yesterday", zh: "昨天" },
-  "activity.summary.landed": { en: "{n} landed", zh: "{n} 项落地" },
+  "activity.summary.landed": { en: "{n} confirmed", zh: "{n} 项确认" },
   "activity.summary.rejected": { en: "{n} rejected", zh: "{n} 项驳回" },
   "activity.summary.findings": { en: "{n} findings handled", zh: "{n} 条发现已处理" },
   "activity.summary.goals": { en: "{n} goals revised", zh: "{n} 个目标修订" },
   "activity.filter.all": { en: "All", zh: "全部" },
-  "activity.filter.landed": { en: "Landed", zh: "已落地" },
+  "activity.filter.landed": { en: "Confirmed", zh: "已确认" },
   // "decisions" stays the filter's internal id (and hash query value) for compatibility; the label reads "Other"
   // so it never repeats the "Decisions" tab name next to it (SPEC review: two things named "Decisions").
   "activity.filter.decisions": { en: "Other", zh: "其他" },

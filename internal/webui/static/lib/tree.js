@@ -775,7 +775,7 @@ function nowGroup(group) {
 
 // patchNow fills the strip from the status lines and its empty line when there is none. cells maps a
 // dossier to its tree cell; a line without one opens where its subject lives.
-export function patchNow(strip, empty, lines, cells, asOf, lastLandedText, fx, onPick) {
+export function patchNow(strip, empty, lines, cells, asOf, lastConfirmedText, fx, onPick) {
   const groups = NOW_GROUPS.map((group) => ({ group, rows: lines.filter((l) => l.group === group) })).filter((g) => g.rows.length);
   patchList(strip, groups, {
     key: (g) => g.group,
@@ -793,5 +793,5 @@ export function patchNow(strip, empty, lines, cells, asOf, lastLandedText, fx, o
   });
   const idle = !lines.some((l) => l.group !== "quota");
   empty.hidden = !idle;
-  if (idle) setText(empty, lastLandedText ? `${t("work.now.empty")} · ${lastLandedText}` : t("work.now.empty"));
+  if (idle) setText(empty, lastConfirmedText ? `${t("work.now.empty")} · ${lastConfirmedText}` : t("work.now.empty"));
 }

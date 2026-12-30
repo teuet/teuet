@@ -216,7 +216,7 @@ function summaryText(view, stage, cell) {
     }
     default: {
       const v = last(humanVerdicts(view));
-      if (d.state === "confirmed") return outcomeText(view.outcome) || t("detail.landed");
+      if (d.state === "confirmed") return outcomeText(view.outcome) || t("detail.confirmed");
       return v ? v.decision : d.state === "delivered" ? t("detail.confirm.waiting") : t("detail.confirm.none");
     }
   }
@@ -243,7 +243,7 @@ const runLabel = (r) => (r ? [r.model, r.effort, r.node_id ? t("detail.node", { 
 function phraseOf(cell) {
   const h = cell?.headline;
   if (!h?.stage) return "";
-  const label = cell.state === "confirmed" ? outcomeText(cell.outcome) || [t(`detail.stage.${h.name || h.stage}`), t("detail.landed")].join(" · ") : phrase(cell);
+  const label = cell.state === "confirmed" ? outcomeText(cell.outcome) || [t(`detail.stage.${h.name || h.stage}`), t("detail.confirmed")].join(" · ") : phrase(cell);
   return [label, h.since ? fmtRelative(h.since) : null].filter(Boolean).join(" · ");
 }
 
@@ -463,8 +463,8 @@ function stageBody(ctx, item, stage, cell) {
     ];
   }
   // A stage not reached yet, or whose own run failed with nothing else to show, says so instead of whatever
-  // its own case above produced for the empty case (goal item 3); "landed with no verdict" states the one
-  // genuine contradiction a confirmed item with no verdict row would otherwise read as ("landed" above a
+  // its own case above produced for the empty case (goal item 3); "confirmed with no verdict" states the one
+  // genuine contradiction a confirmed item with no verdict row would otherwise read as ("confirmed" above a
   // body that says nothing was recorded).
   let body;
   if (rows.length) body = rows;

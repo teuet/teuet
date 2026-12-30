@@ -631,12 +631,12 @@ func TestItemDetailStagesOutputAndStickyActions(t *testing.T) {
 	p.Eval(t, `history.back()`)
 	p.Wait(t, `!document.querySelector("[data-item-panel]") && location.hash === "#/work"`)
 
-	// A landed item takes only a note; its human verdict sits under Confirm.
+	// A confirmed item takes only a note; its human verdict sits under Confirm.
 	p.open("O4.KR2.W9", "")
 	p.Wait(t, `document.querySelector(".ab-main [data-action]")`)
-	p.eq("landed actions", `[...document.querySelectorAll("[data-action-bar] [data-action]")].map((b) => b.dataset.action).join()`, "info")
+	p.eq("confirmed actions", `[...document.querySelectorAll("[data-action-bar] [data-action]")].map((b) => b.dataset.action).join()`, "info")
 	p.eq("verdict under confirm", `String(/alice/.test(document.querySelector('[data-stage="confirm"]').innerText))`, "true")
-	p.eq("landed phrase", `String(/landed/.test(document.querySelector("[data-item-panel] .ip-phrase").textContent))`, "true")
+	p.eq("confirmed phrase", `String(/confirmed/.test(document.querySelector("[data-item-panel] .ip-phrase").textContent))`, "true")
 	p.pressEscape()
 	p.Wait(t, `!document.querySelector("[data-item-panel]")`)
 

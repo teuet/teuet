@@ -281,8 +281,8 @@ type DossierView struct {
 	// ReviewRetainedFrom is the earlier approved delivery whose approval counts for the current
 	// delivery because the patch is unchanged apart from positions (SPEC §4.4).
 	ReviewRetainedFrom Hash `json:"review_retained_from,omitempty"`
-	// LandedCommits lists what an item that is not confirmed has on its target branches. It stays
-	// there when the item is parked or cancelled.
+	// LandedCommits lists commits on the item's target branches since its last confirmation,
+	// across goal revisions, including for a parked or cancelled item.
 	LandedCommits []LandedCommit `json:"landed_commits,omitempty"`
 	// Outcome is set once the item is confirmed.
 	Outcome *Outcome `json:"outcome,omitempty"`

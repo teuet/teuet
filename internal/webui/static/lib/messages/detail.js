@@ -8,7 +8,7 @@ export const messages = {
   "detail.next": { en: "Next item", zh: "下一项" },
   "detail.position": { en: "{i} of {n} in {kr}", zh: "{kr} 中第 {i}/{n} 项" },
   "detail.needsYou": { en: "Needs you", zh: "待你处理" },
-  "detail.landed": { en: "landed and confirmed", zh: "已落地并确认" },
+  "detail.confirmed": { en: "confirmed", zh: "已确认" },
   "detail.landed.open": { en: "{commit} landed on {branch}, not yet confirmed", zh: "{commit} 已落地到 {branch}，尚未确认" },
   "detail.landed.stays": { en: "{commit} stays on {branch}, never confirmed", zh: "{commit} 留在 {branch} 上，未经确认" },
   "detail.outcome.seen": { en: "done, seen by the L3, no separate review", zh: "已完成，L3 已阅，未另行评审" },

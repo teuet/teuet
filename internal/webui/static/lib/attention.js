@@ -73,7 +73,11 @@ function idleLine(i) {
   if (i && "l3" in i) return i.l3 > 0 ? t("attention.emptyL3", { n: i.l3 }) : t("attention.empty");
   const parts = [t("attention.empty")];
   if (i?.running > 0) parts.push(t("attention.running", { n: i.running }));
-  if (i?.last_landed) parts.push(t("attention.lastLanded", { handle: i.last_landed.handle, ago: fmtRelative(i.last_landed.since) }));
+  const last = i?.last_landed;
+  if (last) {
+    const key = last.state === "confirmed" ? "attention.lastConfirmed" : "attention.lastDelivered";
+    parts.push(t(key, { handle: last.handle, ago: fmtRelative(last.since) }));
+  }
   return parts.join(" · ");
 }
 

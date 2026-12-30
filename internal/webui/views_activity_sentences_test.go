@@ -13,8 +13,7 @@ import (
 )
 
 // Every verb line in the feed reads as one plain sentence: no entry ends in a dangling preposition ("of", "to",
-// "for", "on" immediately before nothing) or a trailing colon, and an item that landed always says "Landed" —
-// never "approved and landed" for one kind and "approved" for another when both actually landed (SPEC §4.1).
+// "for", "on" immediately before nothing) or a trailing colon, and both confirmation kinds say "Confirmed" (SPEC §4.1).
 func TestActivityEntriesReadAsSentencesWithoutDanglingWords(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
@@ -40,8 +39,8 @@ func TestActivityEntriesReadAsSentencesWithoutDanglingWords(t *testing.T) {
 	cases := map[string]string{
 		"decision:goal-1":           "Goal revised",
 		"decision:finding-1":        "Finding acted on",
-		"decision:landed-1":         "Landed",
-		"decision:approve-landed-1": "Landed", // same outcome, same word as a plain "landed" line
+		"decision:landed-1":         "Confirmed",
+		"decision:approve-landed-1": "Confirmed",
 		"decision:finding-bulk":     "2 findings acted on",
 		"decision:approve-bulk":     "2 deliveries approved",
 	}

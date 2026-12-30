@@ -101,8 +101,8 @@ func TestWorkObjectiveShowsKRsAchievedNotItemPercent(t *testing.T) {
 		return [segs.length, achieved.length, open.length, open.length === 2 && colour(open[0]) !== colour(achieved[0])].join()`); got != "3,1,2,true" {
 		t.Errorf("meter = %s, want 3,1,2,true", got)
 	}
-	if got := js(`return document.querySelector('[data-key="o:o1"] .o-items').textContent`); !strings.Contains(got, "24/24") || !strings.Contains(got, "items") {
-		t.Errorf("items figure = %q, want 24/24 and the word items", got)
+	if got := js(`return document.querySelector('[data-key="o:o1"] .o-items').textContent`); got != "24/24 items confirmed" {
+		t.Errorf("items figure = %q, want 24/24 items confirmed", got)
 	}
 	for _, name := range []string{"lib/tree.js"} {
 		src := staticSource(t, name)

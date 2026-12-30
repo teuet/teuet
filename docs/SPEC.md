@@ -770,8 +770,9 @@ A failed check or a rejecting review sends the same item back to its writer and 
 - Dependents that started on the landed commit are told once (§4.2).
 - A pass and a review count for the delivery that landed, also when it was replayed on a newer base (§4.4, §4.11).
   A publisher delivery is checked again on the published content before the item closes.
-- An item cancelled or parked after a landing keeps its commits on the branch.
-  Its view names them (`landed_commits`) and says that they were never confirmed.
+- The item view names the commits on its branches since its last confirmation, or since it began (`landed_commits`).
+  This includes commits from earlier goal revisions and commits that stay on a branch when the item is cancelled or parked.
+  Questions at the rework and wake limits name these branches and commits when present.
 - Regression questions, receipts and dispositions from ledgers of earlier versions stay as history.
 
 **One evaluation.**

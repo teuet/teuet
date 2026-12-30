@@ -101,11 +101,8 @@ func boardWithConfirmedRow(dossierID, handle, title string) *domain.BoardView {
 	}}}
 }
 
-// TestActivityConfirmLandedItemReadsLanded: a plain "approve" verdict decision (the kernel
-// did not pair it with the landing within its window) whose item is already confirmed on the Board
-// reads and glyphs as a landing ("✓ Landed"), not the generic KR/objective "◆ Approved" --
-// ◆ is reserved for KR/objective changes, never a delivery that in fact landed.
-func TestActivityConfirmLandedItemReadsLanded(t *testing.T) {
+// An approval keeps its recorded verb when the Board later shows the item as confirmed.
+func TestActivityApprovalKeepsItsRecordedVerb(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	board := boardWithConfirmedRow("d-O3.KR1.W5", "O3.KR1.W5", "Ship the thing")
@@ -121,11 +118,11 @@ func TestActivityConfirmLandedItemReadsLanded(t *testing.T) {
 
 	glyph := browser.EvalString(t, `document.querySelector('.feed-entry .feed-glyph').textContent`)
 	verbs := browser.EvalString(t, `document.querySelector('.feed-entry .feed-verbs').textContent`)
-	if glyph != "✓" {
-		t.Errorf("glyph = %q, want ✓ (landed) for an approve verdict whose item is already confirmed", glyph)
+	if glyph == "✓" {
+		t.Errorf("glyph = %q, approval displays the confirmation glyph", glyph)
 	}
-	if !strings.Contains(verbs, "Landed") || strings.Contains(verbs, "Approved") {
-		t.Errorf("verbs = %q, want \"Landed\", not \"Approved\"", verbs)
+	if verbs != "Approved" {
+		t.Errorf("verbs = %q, want \"Approved\"", verbs)
 	}
 }
 

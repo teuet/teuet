@@ -2213,6 +2213,23 @@ func (c command) openHoldAsk(d domain.Dossier, key, question string, options ...
 		Deadline: c.at.Add(askDuration(domain.AskProductTradeoff)), TimeoutDefault: domain.TimeoutKeepWaiting,
 		Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
 	}
+	if ask.Is(domain.AboutReworkCap) || ask.Is(domain.AboutWakeBudget) {
+		effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
+		if err != nil {
+			return err
+		}
+		rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierReopened}})
+		if err != nil {
+			return err
+		}
+		var places []string
+		for _, landed := range landedCommits(d, effects, rows) {
+			places = append(places, fmt.Sprintf("%s on %s", landed.Commit, landed.Branch))
+		}
+		if len(places) > 0 {
+			ask.Question += " Unconfirmed work remains at " + strings.Join(places, ", ") + "."
+		}
+	}
 	if ask.Rule().Escalated {
 		analysis, err := c.l2Analysis(d)
 		if err != nil {
