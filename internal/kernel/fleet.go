@@ -345,12 +345,15 @@ func (s *service) SyncNodeDeclaration(ctx context.Context, actor domain.Principa
 }
 
 // ServeTeam sets whose work a node takes (accept_from, quota_sharing) to the whole team or to its
-// owner alone (SPEC §9.3). Only the owner may, and leased runs finish.
+// owner alone (SPEC §9.3). Only the owner in person may, and leased runs finish.
 func (s *service) ServeTeam(ctx context.Context, actor domain.Principal, req ServeTeamRequest) (domain.Node, error) {
 	if actor.Kind != domain.PrincipalHuman {
 		return domain.Node{}, ErrForbidden
 	}
 	return write(ctx, s, actor, func(c command) (domain.Node, error) {
+		if c.bySupervisor() {
+			return domain.Node{}, forbidden("only the person who owns the machine can change whose items it runs, not their supervisor")
+		}
 		before, err := c.tx.Node(ctx, req.NodeID)
 		if err != nil {
 			return domain.Node{}, err

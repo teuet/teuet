@@ -177,8 +177,8 @@ Use the printed ID in each Git item with `--repo-target '{"repo_id":"<REPO_ID>",
 Keep release branches out of the target list. Use the committed ref from `teuet show ITEM` to pick a release candidate.
 Confirm every item in the range and run the full checks on that exact commit before you fast-forward the release branch. See the [worked example](docs/SETUP.md#working-and-release-branches).
 
-[Ask your supervisor to invite a teammate](docs/SETUP.md#join-a-team). Everyone shares this server, and each person
-has their own supervisor and does their own work on their own machine. Check that the invitation
+[Ask your supervisor to invite a teammate](docs/SETUP.md#join-a-team). The member joins this shared server and has their
+own supervisor for their own work. [Running items of teammates](docs/SETUP.md#run-items-of-teammates) is an option, off by default. Check that the invitation
 `<server>/join#member=<member>&token=<token>` uses an address the member can reach.
 
 The server stores all artifacts in the `cas` directory of its own home.

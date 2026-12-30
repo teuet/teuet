@@ -39,8 +39,10 @@ type setupOptions struct {
 	host      *bool
 	reserve   *float64
 	serveTeam *bool
-	input     io.Reader
-	prompts   io.Writer
+	// switchTeam applies serveTeam on a registered machine once every answer is good.
+	switchTeam func() error
+	input      io.Reader
+	prompts    io.Writer
 }
 
 func setupFlags(p *options) func() setupOptions {
@@ -97,10 +99,11 @@ func (c *invocation) setup(args []string) int {
 			return errors.New("run teuet join before teuet setup")
 		}
 		if cfg.serveTeam != nil {
-			if err := c.setServeTeam(home, profile, *cfg.serveTeam); err != nil {
-				return err
-			}
+			cfg.switchTeam = func() error { return c.setServeTeam(home, profile, *cfg.serveTeam) }
 			if cfg.host == nil && cfg.reserve == nil {
+				if err := cfg.switchTeam(); err != nil {
+					return err
+				}
 				report := newServeTeamReport(home, cfg.serveTeam)
 				return writeOperationOutput(c.stdout, opResult{data: report, text: report.text()}, jsonOut)
 			}
@@ -211,9 +214,6 @@ func (c *invocation) setServeTeam(home string, profile remoteProfile, on bool) e
 	}
 	if !sameServer(target.BaseURL, profile.Server) {
 		return errors.New("--serve-team requires the server this machine joined")
-	}
-	if target.L3Session != "" {
-		return kernel.ErrForbidden
 	}
 	viewer, err := api.NewClient(target.ClientConfig)
 	if err != nil {
@@ -431,6 +431,11 @@ func configureSetup(ctx context.Context, home string, profile remoteProfile, set
 	host, reserve, err := setupAnswers(opts, !off, settings.Runtimes)
 	if err != nil {
 		return fail(err)
+	}
+	if opts.switchTeam != nil {
+		if err := opts.switchTeam(); err != nil {
+			return fail(err)
+		}
 	}
 	settings.Runtimes = slices.Clone(settings.Runtimes)
 	for i := range settings.Runtimes {

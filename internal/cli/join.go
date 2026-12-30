@@ -510,9 +510,7 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 	} else {
 		if cfg.setup.serveTeam != nil {
 			caller := invocation{ctx: ctx, target: targetOptions{server: cfg.profile.Server, tokenFile: cfg.tokenFile}, session: cfg.session}
-			if err := caller.setServeTeam(home, profile, *cfg.setup.serveTeam); err != nil {
-				return err
-			}
+			cfg.setup.switchTeam = func() error { return caller.setServeTeam(home, profile, *cfg.setup.serveTeam) }
 		}
 		if err := saveJoinSettings(home, settings); err != nil {
 			return err

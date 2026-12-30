@@ -41,6 +41,12 @@ func TestServeTeamSwitch(t *testing.T) {
 		equal(t, "refused for "+string(actor.Kind)+" "+string(actor.ID), errors.Is(err, ErrForbidden), true)
 	}
 
+	person := domain.Principal{ID: owner.ID, Kind: domain.PrincipalHuman}
+	proof := domain.SHA256Hex([]byte("proof"))
+	selected := unwrap(ff.svc.SwitchL3(ctx, person, L3SwitchRequest{ExpectedEpoch: new(int64(0)), Mode: domain.L3Manual, Runtime: "alpha", ProofHash: proof}))(t)
+	_, err := ff.svc.ServeTeam(WithL3Session(ctx, selected.Epoch, proof), person, ServeTeamRequest{NodeID: node.ID, On: true})
+	equal(t, "refused for a supervisor with the credential of its person", errors.Is(err, ErrForbidden), true)
+
 	on := unwrap(ff.svc.ServeTeam(ctx, owner, ServeTeamRequest{NodeID: node.ID, On: true}))(t)
 	equal(t, "both fields set", slices.Equal(on.AcceptFrom, []domain.ID{"team"}) && on.QuotaSharing == domain.QuotaTeamPool, true)
 	event := ff.db.tx.events[len(ff.db.tx.events)-1]
