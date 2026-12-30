@@ -332,11 +332,6 @@ func (s *service) RequestHostL3(ctx context.Context, actor domain.Principal, req
 		if err != nil {
 			return domain.HostedL3Lease{}, err
 		}
-		// The process that replaces a host knows the grant from the session file, but not its instance.
-		asked := req.Instance == "" && !req.Acquire && !req.Release
-		if asked {
-			req.Instance = prior.Instance
-		}
 		holder := prior.Mode == domain.L3Hosted && prior.Epoch == req.Epoch && prior.NodeID == req.NodeID &&
 			prior.Instance == req.Instance && prior.ProofHash == req.ProofHash
 		if req.Release {
@@ -375,11 +370,7 @@ func (s *service) RequestHostL3(ctx context.Context, actor domain.Principal, req
 			if !holder {
 				return domain.HostedL3Lease{}, ErrStaleEpoch
 			}
-			lease, err := c.saveL3(prior, prior)
-			if asked {
-				lease.Holder = req.Instance
-			}
-			return lease, err
+			return c.saveL3(prior, prior)
 		}
 		if c.at.Before(prior.ExpiresAt) || prior.ProofHash == req.ProofHash {
 			return domain.HostedL3Lease{}, ErrHostL3LeaseHeld

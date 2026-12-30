@@ -131,7 +131,7 @@ func TestNodeServiceReinstallRestarts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildServiceSpec: %v", err)
 	}
-	if hint := nodeRestartHint(spec.Args[2], spec.Args[0], false); hint != "restart the node to run it" {
+	if hint := nodeRestartHint(spec.Args[2], spec.Args[0]); hint != "restart the node to run it" {
 		t.Fatalf("without a service got %q", hint)
 	}
 

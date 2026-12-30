@@ -10,8 +10,6 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   It ends the old session, registers again on the next heartbeat and starts unless a pause, a live manual session or another host holds planning.
 - **A supervisor invites only when your words ask for it.** The quote must be a plain request such as "Invite carol to the team".
   Words such as "do not invite carol" are refused before an invitation is made, and the refusal says that you can run the same command yourself.
-- **Upgrade a hosted supervisor from v0.10.0 or earlier without losing its session or lease.** Upgrade the server, install the new version with `teuet node upgrade --to`, then run `teuet node upgrade --host-l3`.
-  The old host serves until the new version has renewed its lease. A host that crashed also continues its live session at once instead of waiting up to two minutes.
 
 ## [0.12.0] - 2026-12-31
 

@@ -10,9 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/nodeagent"
 )
@@ -30,7 +28,6 @@ func (p *options) releaseURL() *string {
 type nodeUpgradeConfig struct {
 	To         string
 	Rollback   bool
-	HostL3     bool
 	ReleaseURL string
 	NodeID     domain.ID
 	Target     targetOptions
@@ -40,7 +37,6 @@ func parseNodeUpgradeArgs(args []string) (nodeUpgradeConfig, error) {
 	p := newOptions("node upgrade")
 	to := p.String("to", "", "release version to upgrade to, e.g. v0.12.0 (required unless --rollback)")
 	rollback := p.Bool("rollback", false, "restore the binary node upgrade last replaced, instead of upgrading")
-	hostL3 := p.Bool("host-l3", false, "after an upgrade, replace the running host of this home's supervisor by this version; the session and its lease go on")
 	releaseURL := p.releaseURL()
 	nodeID := p.String("node", "", "registered node ID, passed through to the candidate's own node doctor check")
 	if err := p.parse(args); err != nil {
@@ -49,13 +45,10 @@ func parseNodeUpgradeArgs(args []string) (nodeUpgradeConfig, error) {
 	if *rollback && strings.TrimSpace(*to) != "" {
 		return nodeUpgradeConfig{}, errors.New("--to and --rollback cannot be used together")
 	}
-	if *hostL3 && (*rollback || strings.TrimSpace(*to) != "") {
-		return nodeUpgradeConfig{}, errors.New("--host-l3 replaces the running host after an upgrade; it takes neither --to nor --rollback")
-	}
-	if !*rollback && !*hostL3 && strings.TrimSpace(*to) == "" {
+	if !*rollback && strings.TrimSpace(*to) == "" {
 		return nodeUpgradeConfig{}, errors.New("--to VERSION is required (or pass --rollback)")
 	}
-	return nodeUpgradeConfig{To: strings.TrimSpace(*to), Rollback: *rollback, HostL3: *hostL3, ReleaseURL: *releaseURL, NodeID: domain.ID(strings.TrimSpace(*nodeID))}, nil
+	return nodeUpgradeConfig{To: strings.TrimSpace(*to), Rollback: *rollback, ReleaseURL: *releaseURL, NodeID: domain.ID(strings.TrimSpace(*nodeID))}, nil
 }
 
 // nodeUpgrader checks a candidate with the identity of this process. Doctor reads empty values
@@ -69,9 +62,7 @@ func nodeUpgrader(exe, releaseURL, home string, nodeID domain.ID, target targetO
 	}
 }
 
-// nodeRestartHint names how to run the installed binary. After a rollback it may
-// be too old to continue the lease of a hosted supervisor, so that service restarts.
-func nodeRestartHint(home, exe string, rollback bool) string {
+func nodeRestartHint(home, exe string) string {
 	var commands []string
 	for _, host := range []bool{false, true} {
 		spec, err := buildServiceSpec(nodeServiceConfig{HostL3: host}, exe, os.Getenv("PATH"), home)
@@ -79,9 +70,6 @@ func nodeRestartHint(home, exe string, rollback bool) string {
 			break
 		}
 		if cmd := serviceRestartCommand(spec); cmd != "" {
-			if host && !rollback {
-				cmd = quoteJoinHome(exe) + " --home " + quoteJoinHome(spec.Args[2]) + " node upgrade --host-l3"
-			}
 			commands = append(commands, cmd)
 		}
 	}
@@ -91,66 +79,7 @@ func nodeRestartHint(home, exe string, rollback bool) string {
 	return "restart the node to run it"
 }
 
-// replaceNodeHost lets a host that cannot upgrade itself, as before v0.11.0, go on
-// under the same lease in this version. The old host serves until this version has
-// renewed the lease from the session file. It is killed because a stop signal would
-// end the session and release the lease. Its service manager starts the new host,
-// which continues the lease in the same way.
-func replaceNodeHost(ctx context.Context, home string, cfg nodeUpgradeConfig, stdout io.Writer) error {
-	run, target, err := resolveNodeRunTarget(home, nodeRunConfig{NodeID: cfg.NodeID, Target: cfg.Target, Hosting: true})
-	if err != nil {
-		return err
-	}
-	member := run.HostL3.Member
-	lock, err := acquireFileLock(nodeHostLockPath(home, member))
-	if err == nil {
-		lock.Close()
-		return fmt.Errorf("no host runs for the supervisor of %s; start it with `teuet node run --host-l3`", member)
-	}
-	if !errors.Is(err, errWriterActive) {
-		return err
-	}
-	old, err := nodeHostPID(home, member)
-	if err != nil {
-		return fmt.Errorf("find the running host: %w", err)
-	}
-	client, err := defaultNodeRunDeps().newClient(target.ClientConfig)
-	if err != nil {
-		return err
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, dispatch.LeaseTTL/4)
-	defer cancel()
-	if err := nodeagent.CheckHostSuccession(checkCtx, nodeagent.Config{
-		NodeConfig: run.NodeConfig, NodeID: run.NodeID, StateDir: filepath.Join(home, stateName),
-	}, client); err != nil {
-		return fmt.Errorf("the running host stays: %w", err)
-	}
-	process, err := os.FindProcess(old)
-	if err != nil {
-		return err
-	}
-	if err := process.Kill(); err != nil {
-		return fmt.Errorf("replace host PID %d: %w", old, err)
-	}
-	waitCtx, stop := context.WithTimeout(ctx, dispatch.LeaseTTL/4)
-	defer stop()
-	for {
-		if pid, err := nodeHostPID(home, member); err == nil && pid != old {
-			fmt.Fprintf(stdout, "host PID %d of the supervisor of %s was replaced by PID %d; the session goes on under its lease\n", old, member, pid)
-			return nil
-		}
-		select {
-		case <-waitCtx.Done():
-			return fmt.Errorf("host PID %d ended and no service started another; run `teuet node run --host-l3` now to continue the session under its lease", old)
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-}
-
 func runNodeUpgrade(ctx context.Context, home string, cfg nodeUpgradeConfig, stdout io.Writer) error {
-	if cfg.HostL3 {
-		return replaceNodeHost(ctx, home, cfg, stdout)
-	}
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve this node's own binary: %w", err)
@@ -160,7 +89,7 @@ func runNodeUpgrade(ctx context.Context, home string, cfg nodeUpgradeConfig, std
 		if err := nodeagent.Rollback(u.Target); err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "rolled back %s to its previous binary; %s\n", exe, nodeRestartHint(home, exe, true))
+		fmt.Fprintf(stdout, "rolled back %s to its previous binary; %s\n", exe, nodeRestartHint(home, exe))
 		return nil
 	}
 
@@ -170,9 +99,9 @@ func runNodeUpgrade(ctx context.Context, home string, cfg nodeUpgradeConfig, std
 		return err
 	}
 	if upgraded {
-		fmt.Fprintf(stdout, "upgraded %s from %s to %s; %s\n", exe, current, cfg.To, nodeRestartHint(home, exe, false))
+		fmt.Fprintf(stdout, "upgraded %s from %s to %s; %s\n", exe, current, cfg.To, nodeRestartHint(home, exe))
 	} else {
-		fmt.Fprintf(stdout, "no upgrade: already at target version; %s\n", nodeRestartHint(home, exe, false))
+		fmt.Fprintf(stdout, "no upgrade: already at target version; %s\n", nodeRestartHint(home, exe))
 	}
 	return nil
 }
