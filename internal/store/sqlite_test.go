@@ -97,6 +97,51 @@ func TestMetricAuditSelection(t *testing.T) {
 	})
 }
 
+func TestMetricAuditProjectsRunHistory(t *testing.T) {
+	onBothStores(t, func(t *testing.T, open func() *ledgerDB) {
+		db := open()
+		ctx := t.Context()
+		queued := event("queued", domain.EventRunQueued, domain.EntityRun, "a")
+		queued.At = testTime.Add(-time.Hour)
+		queued.Detail.Changes = []domain.FieldChange{{Field: "brief", After: []byte(`"` + strings.Repeat("x", 3072) + `"`)}}
+		queued.Detail.HumanIntervention = true
+		failover := event("failover", domain.EventRunFailover, domain.EntityRun, "b")
+		failover.Detail.Changes = queued.Detail.Changes
+		done := event("done", domain.EventRunCompleted, domain.EntityRun, "a")
+		done.Detail.Changes = queued.Detail.Changes
+		done.Detail.ArtifactHashes = []domain.Hash{"evidence"}
+		flagged := event("flagged", domain.EventRunQueued, domain.EntityRun, "c")
+		flagged.Detail.HumanIntervention = true
+		must(t, db.Update(ctx, func(tx Tx) error {
+			for _, row := range []domain.AuditRow{queued, failover, done, flagged} {
+				if err := tx.AppendEvent(ctx, row); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		got := readValue(t, db, func(r Reader) ([]domain.AuditRow, error) {
+			return r.Audit(ctx, AuditFilter{
+				Window:        domain.TimeRange{From: testTime, To: testTime.Add(time.Hour)},
+				HistoryKinds:  []domain.EventKind{domain.EventRunQueued, domain.EventRunFailover, domain.EventRunCompleted},
+				MetricActions: []domain.EventKind{domain.EventRunFailover},
+			})
+		})
+		equal(t, len(got), 4)
+		for i, row := range []domain.AuditRow{queued, failover, done, flagged} {
+			equal(t, got[i].EntityID, row.EntityID)
+			equal(t, got[i].At, row.At)
+			equal(t, len(got[i].Detail.Changes), 0)
+		}
+		equal(t, got[2].Detail.ArtifactHashes[0], domain.Hash("evidence"))
+		equal(t, got[3].Detail.HumanIntervention, true)
+		original := readValue(t, db, func(r Reader) ([]domain.AuditRow, error) {
+			return r.Audit(ctx, AuditFilter{EventIDs: []domain.ID{queued.EventID}})
+		})
+		equal(t, len(original[0].Detail.Changes[0].After), 3074)
+	})
+}
+
 func openTestLedger(t *testing.T, path string) *ledgerDB {
 	t.Helper()
 	db, err := OpenSQLite(t.Context(), path)

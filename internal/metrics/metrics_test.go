@@ -244,8 +244,8 @@ func (s *snapshot) View(ctx context.Context, f func(store.Reader) error) error {
 	return f(s.reader)
 }
 
-func (r *reader) TokenReport(context.Context, domain.TimeRange, domain.TimeRange) (domain.TokenReport, error) {
-	return domain.TokenReport{}, nil
+func (r *reader) ResourceReport(context.Context, domain.TimeRange) (*domain.ResourceReport, error) {
+	return nil, nil
 }
 
 type reader struct {
@@ -268,6 +268,14 @@ func (r *reader) readError(stage string) error {
 		return r.err
 	}
 	return nil
+}
+
+func (r *reader) MetricDossiers(ctx context.Context) ([]domain.Dossier, error) {
+	return r.Dossiers(ctx)
+}
+
+func (r *reader) MetricRuns(ctx context.Context, _ domain.TimeRange, _ []domain.ID, _ domain.TimeRange) ([]domain.Run, error) {
+	return r.Runs(ctx, nil)
 }
 
 func (r *reader) Dossiers(context.Context) ([]domain.Dossier, error) {

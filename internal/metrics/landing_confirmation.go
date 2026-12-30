@@ -109,7 +109,7 @@ func landingToConfirmation(dossiers []domain.Dossier, effects []domain.SideEffec
 		out.MedianSeconds = domain.Unavailable[float64](reason, asOf)
 	} else {
 		slices.Sort(seconds)
-		out.MedianSeconds = domain.Measured(medianSorted(seconds), asOf)
+		out.MedianSeconds = domain.Measured(MedianSorted(seconds), asOf)
 	}
 	return out, facts.evidence
 }

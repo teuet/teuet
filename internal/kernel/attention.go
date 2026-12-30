@@ -24,7 +24,7 @@ func (s *service) AttentionView(ctx context.Context, actor domain.Principal, own
 	}
 	at := utc(s.clock.Now())
 	view, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.AttentionView, error) {
-		w, err := s.readWork(ctx, r, at, false)
+		w, err := s.readLiveWork(ctx, r, at)
 		if err != nil {
 			return domain.AttentionView{}, err
 		}
@@ -34,17 +34,28 @@ func (s *service) AttentionView(ctx context.Context, actor domain.Principal, own
 		}
 		member := cmp.Or(owner, actor.ID)
 		view := buildAttentionView(w, member)
+		if view.Idle != nil {
+			d, err := r.LastConfirmed(ctx, at.Add(-landedWindow), at)
+			if err != nil {
+				return view, err
+			}
+			view.Idle.LastLanded = lastLanded(append(w.dossiers, d), at)
+		}
 		view.Reminders = modelCostReminders(pools, at)
 		stuck, err := s.stuckRuntimeReminders(ctx, r, w, pools, member)
 		if err != nil {
 			return domain.AttentionView{}, err
 		}
 		view.Reminders = append(view.Reminders, stuck...)
+		items, err := r.ProfileDossiers(ctx)
+		if err != nil {
+			return view, err
+		}
 		runs, delivered, err := s.runHistory.read(ctx, r)
 		if err != nil {
 			return domain.AttentionView{}, err
 		}
-		if reminder := cheaperProfileReminder(w.byID, runs, delivered, metrics.ModelPrices(pools)); reminder != "" {
+		if reminder := cheaperProfileReminder(items, runs, delivered, metrics.ModelPrices(pools)); reminder != "" {
 			view.Reminders = append(view.Reminders, reminder)
 		}
 		return view, nil
@@ -115,9 +126,12 @@ type krWork struct {
 // nobody is asked to close the KR or add more, so it would otherwise look finished forever. A KR
 // with no items at all does not qualify (it shows as no_work on the Board instead), and the line
 // disappears on its own once the KR is closed or paused, or a new item starts.
-func krLandedLines(krs []domain.KeyResult, dossiers []domain.Dossier) []*domain.StatusLine {
+func krLandedLines(facts workFacts) []*domain.StatusLine {
 	work := map[domain.ID]*krWork{}
-	for _, d := range dossiers {
+	for kr, since := range facts.landed {
+		work[kr] = &krWork{landed: 1, since: since}
+	}
+	for _, d := range facts.dossiers {
 		if d.FoldedInto != nil || d.State == domain.DossierCancelled {
 			continue
 		}
@@ -137,7 +151,7 @@ func krLandedLines(krs []domain.KeyResult, dossiers []domain.Dossier) []*domain.
 		}
 	}
 	var out []*domain.StatusLine
-	for _, kr := range krs {
+	for _, kr := range facts.krs {
 		w := work[kr.ID]
 		if kr.ID == domain.UnfiledKR || kr.Closed || kr.Paused || w == nil || w.landed == 0 || w.openOrRun > 0 {
 			continue
@@ -302,8 +316,9 @@ func cheaperProfileReminder(dossiers map[domain.ID]domain.Dossier, runs []domain
 		key  ScorecardKey
 		size domain.ComplexityTier
 	}
-	workers := make(map[domain.ID]domain.Run)
-	for _, run := range runs {
+	workers := make(map[domain.ID]*domain.Run)
+	for i := range runs {
+		run := &runs[i]
 		if run.Role == domain.RunWorker && run.Kind == domain.KindItem {
 			workers[run.ID] = run
 		}
@@ -328,7 +343,7 @@ func cheaperProfileReminder(dossiers map[domain.ID]domain.Dossier, runs []domain
 		if d.State != domain.DossierConfirmed || d.ComplexityTier == nil || !ok || cost.unusable {
 			continue
 		}
-		p := profile{profileKey(run), *d.ComplexityTier}
+		p := profile{profileKey(*run), *d.ComplexityTier}
 		if samples[p] == nil {
 			samples[p] = make(map[string]sample)
 		}

@@ -1,12 +1,37 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
+
+func readTokenReport(ctx context.Context, r Reader, w domain.TimeRange) (domain.TokenReport, error) {
+	dossiers, err := r.MetricDossiers(ctx)
+	if err != nil {
+		return domain.TokenReport{}, err
+	}
+	runs, err := r.MetricRuns(ctx, domain.TimeRange{}, nil, domain.TimeRange{})
+	if err != nil {
+		return domain.TokenReport{}, err
+	}
+	rows, err := r.Audit(ctx, AuditFilter{})
+	if err != nil {
+		return domain.TokenReport{}, err
+	}
+	verdicts, err := r.VerdictsOf(ctx, nil)
+	if err != nil {
+		return domain.TokenReport{}, err
+	}
+	byID := map[domain.ID]domain.Verdict{}
+	for _, v := range verdicts {
+		byID[v.ID] = v
+	}
+	return TokenReport(w, dossiers, runs, rows, byID), nil
+}
 
 func TestTokenReportStagesAndWaste(t *testing.T) { onBothStores(t, testTokenReportStagesAndWaste) }
 
@@ -76,7 +101,7 @@ func testTokenReportStagesAndWaste(t *testing.T, open func() *ledgerDB) {
 	}))
 	report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
 		w := domain.TimeRange{From: testTime, To: at.Add(time.Second)}
-		return r.TokenReport(ctx, w, w)
+		return readTokenReport(ctx, r, w)
 	})
 	var total int64
 	var share float64
@@ -151,7 +176,7 @@ func TestTokenReportCountsRejectionWithReviewerRepair(t *testing.T) {
 		}))
 		report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
 			w := domain.TimeRange{From: testTime, To: reviewedAt.Add(time.Second)}
-			return r.TokenReport(ctx, w, w)
+			return readTokenReport(ctx, r, w)
 		})
 		rejected := report.Waste[3]
 		equal(t, rejected.Runs, 1)
@@ -194,7 +219,7 @@ func testTokenReportAvailability(t *testing.T, open func() *ledgerDB) {
 	}))
 	report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
 		w := domain.TimeRange{From: testTime, To: testTime.Add(time.Second)}
-		return r.TokenReport(ctx, w, w)
+		return readTokenReport(ctx, r, w)
 	})
 	groups := map[string]domain.TokenGroup{}
 	for _, group := range append(report.Stages, report.Waste...) {
@@ -267,7 +292,7 @@ func testTokenReportFurtherRoundsAndFirstWrite(t *testing.T, open func() *ledger
 	}))
 	report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
 		w := domain.TimeRange{From: testTime, To: testTime.Add(time.Second)}
-		return r.TokenReport(ctx, w, w)
+		return readTokenReport(ctx, r, w)
 	})
 	equal(t, *report.Total, int64(1000))
 	causes := map[string]domain.TokenGroup{}
@@ -357,7 +382,7 @@ func testTokenReportConfirmedByTaskType(t *testing.T, open func() *ledgerDB) {
 
 	report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
 		w := domain.TimeRange{From: testTime, To: at.Add(time.Second)}
-		return r.TokenReport(ctx, w, w)
+		return readTokenReport(ctx, r, w)
 	})
 
 	equal(t, report.Confirmed.Count, 6)
@@ -410,7 +435,7 @@ func TestTokenReportMixesKnownAndUnknownCacheWrites(t *testing.T) {
 		}))
 		report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
 			w := domain.TimeRange{From: testTime, To: testTime.Add(time.Second)}
-			return r.TokenReport(ctx, w, w)
+			return readTokenReport(ctx, r, w)
 		})
 		for _, g := range report.Stages {
 			switch g.Name {

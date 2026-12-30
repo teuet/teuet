@@ -19,18 +19,18 @@ var m2EvidenceKinds = slices.Concat(findingEvidenceKinds, []domain.EventKind{
 	domain.EventRunLeased, domain.EventIntentRevised,
 	domain.EventSideEffectCommitted,
 	domain.EventBlindSampleSelected, domain.EventBlindSampleReviewed,
-	domain.EventL2Decision, domain.EventSteerApplied, domain.EventVerdictRecorded,
-	domain.EventRouterUpdated, domain.EventRouterRolledBack, domain.EventPolicyPromoted, domain.EventPolicyRolledBack,
+	domain.EventSteerApplied, domain.EventVerdictRecorded,
+	domain.EventPolicyPromoted, domain.EventPolicyRolledBack,
 })
 
 func (r *reporter) Efficiency(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {
-	return r.EfficiencyAt(ctx, window, window)
+	return r.EfficiencyAt(ctx, window, window, nil)
 }
 
 // EfficiencyAt keeps resource intervals on the requested edges when other aggregates are minute-aligned.
-func (r *reporter) EfficiencyAt(ctx context.Context, window, resources domain.TimeRange) (domain.EfficiencyView, error) {
+func (r *reporter) EfficiencyAt(ctx context.Context, window, resources domain.TimeRange, profiles ProfileFunc) (domain.EfficiencyView, error) {
 	var view domain.EfficiencyView
-	_, err := r.measure(ctx, window, resources, &view)
+	_, err := r.measure(ctx, window, resources, &view, profiles)
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
@@ -145,16 +145,17 @@ func loadDecisions(ctx context.Context, rd store.Reader, dossiers []domain.Dossi
 	return d, nil
 }
 
-func projectEfficiency(ctx context.Context, rd store.Reader, report Report, dossiers []domain.Dossier, runs []domain.Run,
+func projectEfficiency(ctx context.Context, rd store.Reader, readFindings func() ([]domain.AuditFinding, error),
+	readRules func() (Measurement, error), report Report, dossiers []domain.Dossier, runs []domain.Run,
 	events []domain.AuditRow, evidence evidenceIndex, decisions decisions, corrections []Correction, confirmed cohort,
-	prices Prices, metaOverheadTotals *domain.MetaOverheadTotals, details bool,
+	prices Prices, metaOverheadTotals *domain.MetaOverheadTotals, details bool, pools []domain.PoolSnapshot, profiles ProfileFunc,
 ) (domain.EfficiencyView, error) {
-	findings, err := rd.AuditFindings(ctx, nil)
+	findings, err := readFindings()
 	if err != nil {
 		return domain.EfficiencyView{}, fmt.Errorf("read audit findings: %w", err)
 	}
 	window, asOf := report.Window, report.AsOf
-	rules, err := activeGlobalRuleCount(ctx, rd, evidence, asOf)
+	rules, err := readRules()
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
@@ -202,6 +203,9 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 	view.Predictability = TierPredictability(dossiers, runs, window, asOf)
 	view.DossierCosts = dossierCosts(dossiers, runs, prices, window, asOf)
 	view.ModelUse = modelUse(dossiers, runs, passes, prices, window, asOf)
+	if profiles != nil {
+		profiles(&view, dossiers, runs, passes, pools, prices)
+	}
 	health, auditEvidence := auditHealthMetrics(findings, samples, corrections, confirmed, evidence, window, asOf)
 	view.AuditHealth = health
 	view.MetaOverheadTotals = metaOverheadTotals
@@ -360,7 +364,7 @@ func ratioDistribution(hist, win []float64, kind string, asOf time.Time) (expect
 		return domain.Unavailable[float64](reason, asOf), domain.Unavailable[float64](reason, asOf), domain.Unavailable[float64](reason, asOf)
 	}
 	slices.Sort(hist)
-	exp := medianSorted(hist)
+	exp := MedianSorted(hist)
 	expected = domain.Measured(exp, asOf)
 	if len(win) == 0 {
 		reason := ReasonCode("no_window_tier_measurements_"+kindCode, nil)
@@ -375,7 +379,7 @@ func ratioDistribution(hist, win []float64, kind string, asOf time.Time) (expect
 		ratios[i] = actual / exp
 	}
 	slices.Sort(ratios)
-	return expected, domain.Measured(medianSorted(ratios), asOf), domain.Measured(p95Sorted(ratios), asOf)
+	return expected, domain.Measured(MedianSorted(ratios), asOf), domain.Measured(p95Sorted(ratios), asOf)
 }
 
 // aiOverturnRate computes SPEC §13.2: decisions by L2/L3/reviewer/auditor/router later overturned by a human / decisions.

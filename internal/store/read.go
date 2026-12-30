@@ -322,17 +322,48 @@ func (r *ledgerReader) RunsOf(ctx context.Context, dossiers []domain.ID, since t
 		jsonArray(dossiers), auditBound(since))
 }
 
-// WorkingRuns projects the lease intervals of confirmed, tiered items in run ID order.
-// An unfinished run invalidates the item's total, even if it has no lease yet.
-func (r *ledgerReader) WorkingRuns(ctx context.Context, at time.Time) ([]domain.Run, error) {
-	return readList(ctx, r.tx, func(row scanner) (domain.Run, error) {
-		var run domain.Run
-		err := row.Scan(&run.DossierID, &run.Role, textColumn(&run.TriggerKind), timestampColumn{&run.LeasedAt}, timestampColumn{&run.EndedAt})
-		return run.Classified(), err
-	}, `SELECT dossier_id, role, trigger_kind, leased_at, ended_at
- FROM runs WHERE shadow_proposal_id IS NULL AND dossier_id IN (
- SELECT id FROM dossiers WHERE state = 'confirmed' AND complexity_tier IS NOT NULL AND confirmed_at < ?
- ) ORDER BY id`, auditBound(at))
+// WorkingSeconds adds lease intervals in run ID order, exactly as the
+// historical tier calculation does. SUM can round fractional seconds differently.
+func (r *ledgerReader) WorkingSeconds(ctx context.Context, at time.Time) (map[domain.ID]float64, error) {
+	const query = `WITH RECURSIVE intervals AS (
+		SELECT dossier_id, id, ended_at, leased_at,
+			CASE WHEN ended_at > leased_at THEN ended_at - leased_at ELSE 0 END AS us
+		FROM runs WHERE shadow_proposal_id IS NULL AND
+			(role <> 'reviewer' OR trigger_kind IS NULL OR trigger_kind <> 'random_sample')
+			AND dossier_id IN (SELECT id FROM dossiers WHERE state = 'confirmed'
+				AND complexity_tier IS NOT NULL AND confirmed_at < ?)
+	), groups AS (
+		SELECT dossier_id, SUM(us / 1000000) AS whole, MAX(us % 1000000) AS fraction
+		FROM intervals GROUP BY dossier_id
+		HAVING count(ended_at) = count(*) AND count(leased_at) > 0
+	), elapsed AS (
+		SELECT dossier_id, row_number() OVER (PARTITION BY dossier_id ORDER BY id) AS n,
+			count(*) OVER (PARTITION BY dossier_id) AS total,
+			us / 1000000 + CAST(us % 1000000 AS DOUBLE PRECISION) / 1000000.0 AS seconds
+		FROM intervals WHERE dossier_id IN (SELECT dossier_id FROM groups WHERE fraction > 0)
+	), totals AS (
+		SELECT dossier_id, n, total, seconds FROM elapsed WHERE n = 1
+		UNION ALL
+		SELECT e.dossier_id, e.n, e.total, t.seconds + e.seconds
+		FROM totals t JOIN elapsed e ON e.dossier_id = t.dossier_id AND e.n = t.n + 1
+	)
+	SELECT dossier_id, CAST(whole AS DOUBLE PRECISION) FROM groups WHERE fraction = 0
+	UNION ALL SELECT dossier_id, seconds FROM totals WHERE n = total`
+	rows, err := r.tx.QueryContext(ctx, query, auditBound(at))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[domain.ID]float64)
+	for rows.Next() {
+		var id domain.ID
+		var seconds float64
+		if err := rows.Scan(&id, &seconds); err != nil {
+			return nil, err
+		}
+		out[id] = seconds
+	}
+	return out, rows.Err()
 }
 
 func (r *ledgerReader) RecentResourceRuns(ctx context.Context, repo domain.ID, role domain.RunRole) ([]domain.Run, error) {
@@ -580,6 +611,9 @@ func timePredicate(query string, args []any, column string, w domain.TimeRange) 
 	return query, args
 }
 
+const metricFlags = `(CAST(json_extract(detail_json, '$.active_correction') AS TEXT) IN ('1','true')
+ OR CAST(json_extract(detail_json, '$.human_intervention') AS TEXT) IN ('1','true'))`
+
 // auditQuery uses the audit kind, time and dossier indexes to find matching rows.
 func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 	columns := auditColumns
@@ -590,14 +624,13 @@ func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 	if filter.Limit > 0 {
 		columns = "rowid, " + columns
 	}
-	return auditSelection(filter, postgres, columns)
+	return auditSelection(filter, postgres, columns, "")
 }
 
-func auditSelection(filter AuditFilter, postgres bool, fields string) (string, []any) {
+func auditSelection(filter AuditFilter, postgres bool, fields, extra string) (string, []any) {
 	bounds, args := timePredicate("TRUE", nil, "at", filter.Window)
 	if filter.MetricActions != nil {
-		bounds += ` AND (CAST(json_extract(detail_json, '$.active_correction') AS TEXT) IN ('1','true')
- OR CAST(json_extract(detail_json, '$.human_intervention') AS TEXT) IN ('1','true')`
+		bounds += " AND (" + metricFlags
 		if len(filter.MetricActions) > 0 {
 			bounds += " OR entity_kind = ? OR kind IN (" + placeholders(len(filter.MetricActions)) + ")"
 			args = append(args, domain.EntityAlert)
@@ -609,9 +642,19 @@ func auditSelection(filter AuditFilter, postgres bool, fields string) (string, [
 	}
 	predicate := " WHERE " + bounds
 	if len(filter.HistoryKinds) > 0 && (len(args) > 0 || filter.MetricActions != nil) {
-		predicate = " WHERE ((" + bounds + ") OR kind IN (" + placeholders(len(filter.HistoryKinds)) + "))"
+		history := "kind IN (" + placeholders(len(filter.HistoryKinds)) + ")"
+		var kinds []any
 		for _, kind := range filter.HistoryKinds {
-			args = append(args, kind)
+			kinds = append(kinds, kind)
+		}
+		if filter.MetricActions != nil {
+			// Read in commit order. An indexed OR can fetch and sort the entire
+			// history before it returns the first row.
+			predicate = " WHERE CASE WHEN " + history + " THEN TRUE ELSE (" + bounds + ") END"
+			args = append(kinds, args...)
+		} else {
+			predicate = " WHERE ((" + bounds + ") OR " + history + ")"
+			args = append(args, kinds...)
 		}
 	}
 	if len(filter.At) > 0 {
@@ -660,6 +703,7 @@ func auditSelection(filter AuditFilter, postgres bool, fields string) (string, [
 		predicate += " AND dossier_rev <= ?"
 		args = append(args, *filter.ThroughRev)
 	}
+	predicate += extra
 	// SQLite can spill a sort of full audit rows to disk. Collect only the matching rowids
 	// and let SQLite look up their payloads in rowid order. A single kind without time or
 	// revision bounds is already ordered by rowid in the kind (or dossier+kind) index.
@@ -668,7 +712,7 @@ func auditSelection(filter AuditFilter, postgres bool, fields string) (string, [
 	if filter.Limit > 0 {
 		order += " LIMIT ?"
 	}
-	if !postgres && filter.AfterPosition == 0 && len(args) > 0 && (len(filter.Kinds) != 1 || hasRange) {
+	if !postgres && (filter.MetricActions == nil || len(filter.HistoryKinds) == 0) && filter.AfterPosition == 0 && len(args) > 0 && (len(filter.Kinds) != 1 || hasRange) {
 		table := "audit_events"
 		if filter.DossierID == nil && len(filter.DossierIDs) == 0 && len(filter.HistoryKinds) == 0 &&
 			(len(filter.At) > 0 || !filter.Window.From.IsZero()) {
@@ -692,6 +736,9 @@ func auditSelection(filter AuditFilter, postgres bool, fields string) (string, [
 }
 
 func (r *ledgerReader) Audit(ctx context.Context, filter AuditFilter) ([]domain.AuditRow, error) {
+	if len(filter.HistoryKinds) > 0 && filter.MetricActions != nil && filter.Limit == 0 && !filter.Summary {
+		return r.metricAudit(ctx, filter)
+	}
 	query, args := auditQuery(filter, r.tx.postgres)
 	if filter.Limit > 0 {
 		return readList(ctx, r.tx, scanPositionedAudit, query, args...)

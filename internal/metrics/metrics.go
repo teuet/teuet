@@ -81,13 +81,16 @@ type Report struct {
 	SharedSupervisorCost    *domain.Reading[float64]
 }
 
+// ProfileFunc projects the kernel's scorecard from the same facts as model use.
+type ProfileFunc func(*domain.EfficiencyView, []domain.Dossier, []domain.Run, map[domain.ID]bool, []domain.PoolSnapshot, Prices)
+
 // Reporter reads one consistent L0 measurement snapshot (SPEC §1.3 K4, §13, §14.1).
 // A zero window requests the default window ending at the injected clock.
 type Reporter interface {
 	Report(context.Context, domain.TimeRange) (Report, error)
 	// Efficiency reports cost, predictability, and governance (SPEC §5.5–§5.6, §13, §14.1–§14.2).
 	Efficiency(context.Context, domain.TimeRange) (domain.EfficiencyView, error)
-	EfficiencyAt(ctx context.Context, window, resources domain.TimeRange) (domain.EfficiencyView, error)
+	EfficiencyAt(ctx context.Context, window, resources domain.TimeRange, profiles ProfileFunc) (domain.EfficiencyView, error)
 }
 
 // New constructs a read-only reporter using ledger snapshots and deterministic time (SPEC §1.3 K2, §13).
@@ -104,19 +107,38 @@ type reporter struct {
 	scanInterval time.Duration
 }
 
-var baseEvidenceKinds = []domain.EventKind{
+// Earlier openings, scans and run events can supply evidence for a window.
+var historicalEvidence = []domain.EventKind{
 	domain.EventDossierStateChanged, domain.EventDefectReported, domain.EventDossierReopened,
-	domain.EventAskOpened, domain.EventAskAnswered, domain.EventAskTimedOut,
-	domain.EventRepoScanned, domain.EventObservationRecorded,
+	domain.EventAskOpened, domain.EventRepoScanned,
 	domain.EventRunCompleted, domain.EventRunReceipt, domain.EventHostedTokenUsage,
 }
 
+var windowEvidence = []domain.EventKind{
+	domain.EventAskAnswered, domain.EventAskTimedOut, domain.EventObservationRecorded,
+}
+
+func efficiencyEvidence(window domain.TimeRange) (store.AuditFilter, []domain.EventKind) {
+	history := slices.Concat(historicalEvidence, m2EvidenceKinds)
+	current := slices.Concat(windowEvidence, []domain.EventKind{
+		domain.EventL2Decision, domain.EventRouterUpdated, domain.EventRouterRolledBack,
+	})
+	return store.AuditFilter{
+		Window:       window,
+		HistoryKinds: append(history, domain.EventRunQueued, domain.EventRunFailover),
+		MetricActions: append(current,
+			domain.EventDependencyChanged, domain.EventDossierFirstSet, domain.EventLimitSet, domain.EventRunFailover,
+			domain.EventDossierSteered, domain.EventIntentRevised, domain.EventRunRevoked, domain.EventRuleApplied,
+		),
+	}, slices.Concat(history, current)
+}
+
 func (r *reporter) Report(ctx context.Context, window domain.TimeRange) (Report, error) {
-	return r.measure(ctx, window, window, nil)
+	return r.measure(ctx, window, window, nil, nil)
 }
 
 // measure uses one ledger snapshot for the selected window and its comparison.
-func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRange, efficiency *domain.EfficiencyView) (Report, error) {
+func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRange, efficiency *domain.EfficiencyView, profiles ProfileFunc) (Report, error) {
 	asOf := domain.UTC(r.clock.Now())
 	window, err := normalizeWindow(window, asOf)
 	if err != nil {
@@ -124,7 +146,7 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 	}
 	var report Report
 	err = r.db.View(ctx, func(rd store.Reader) error {
-		dossiers, err := rd.Dossiers(ctx)
+		dossiers, err := rd.MetricDossiers(ctx)
 		if err != nil {
 			return fmt.Errorf("read dossiers: %w", err)
 		}
@@ -132,11 +154,7 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 		if err != nil {
 			return fmt.Errorf("read Asks: %w", err)
 		}
-		runs, err := rd.Runs(ctx, nil)
-		if err != nil {
-			return fmt.Errorf("read runs: %w", err)
-		}
-		kinds := baseEvidenceKinds
+		kinds := slices.Concat(historicalEvidence, windowEvidence)
 		prior, hasPrior := priorWindowOf(window)
 		actionWindow := window
 		if efficiency != nil && window.To.Equal(asOf) {
@@ -144,12 +162,7 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 		}
 		filter := store.AuditFilter{Kinds: kinds}
 		if efficiency != nil {
-			kinds = slices.Concat(kinds, m2EvidenceKinds)
-			filter = store.AuditFilter{Window: actionWindow, HistoryKinds: kinds, MetricActions: []domain.EventKind{
-				domain.EventDependencyChanged, domain.EventDossierFirstSet, domain.EventLimitSet, domain.EventRunFailover,
-				domain.EventDossierSteered, domain.EventIntentRevised, domain.EventRunRevoked, domain.EventRuleApplied,
-				domain.EventL2Decision, domain.EventAskAnswered,
-			}}
+			filter, kinds = efficiencyEvidence(actionWindow)
 			if hasPrior {
 				filter.Window.From = prior.From
 			}
@@ -158,22 +171,39 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 		if err != nil {
 			return fmt.Errorf("read metric evidence: %w", err)
 		}
-		events := auditRows
-		if efficiency != nil {
-			events = make([]domain.AuditRow, 0, len(auditRows))
-			for _, row := range auditRows {
-				if slices.Contains(kinds, row.Kind) {
-					events = append(events, row)
-				}
+		evidence := indexEvidence(auditRows, kinds)
+		bounds := window
+		if hasPrior && efficiency != nil {
+			bounds.From = prior.From
+		}
+		var history []domain.ID
+		for _, d := range dossiers {
+			confirmed := d.ConfirmedAt != nil && InWindow(*d.ConfirmedAt, bounds)
+			if efficiency != nil && !confirmed {
+				first, _ := firstConfirmation(d, evidence)
+				confirmed = !first.IsZero() && InWindow(first, bounds) || d.State == domain.DossierConfirmed &&
+					d.ComplexityTier != nil && d.ConfirmedAt != nil && (window.To.IsZero() || d.ConfirmedAt.Before(window.To))
+			}
+			if confirmed {
+				history = append(history, d.ID)
 			}
 		}
-		evidence := indexEvidence(events)
+		waste := wasteWindow(asOf)
+		runs, err := rd.MetricRuns(ctx, bounds, history, waste)
+		if err != nil {
+			return fmt.Errorf("read runs: %w", err)
+		}
 		pools, err := rd.Pools(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("read model prices: %w", err)
 		}
 		prices := ModelPrices(pools)
-		// Linkage and landing times share one bulk read across the snapshot.
+		// Both windows share the same facts. Only the actions and cohorts differ.
+		repos := sync.OnceValues(func() ([]domain.Repository, error) { return rd.Repositories(ctx) })
+		observations := sync.OnceValues(func() ([]domain.Observation, error) { return rd.Observations(ctx, nil) })
+		findings := sync.OnceValues(func() ([]domain.AuditFinding, error) { return rd.AuditFindings(ctx, nil) })
+		rules := sync.OnceValues(func() (Measurement, error) { return activeGlobalRuleCount(ctx, rd, evidence, asOf) })
+		var decisions decisions
 		sideEffects := sync.OnceValues(func() ([]domain.SideEffect, error) {
 			return rd.SideEffects(ctx, store.SideEffectFilter{})
 		})
@@ -197,14 +227,16 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 					bounds = actionWindow
 				}
 				for _, row := range auditRows {
-					if InWindow(row.At, bounds) {
+					if InWindow(row.At, bounds) && filter.IncludesAction(row) {
 						actions = append(actions, row)
 					}
 				}
 			}
-			decisions, err := loadDecisions(ctx, rd, dossiers, actions, efficiency != nil)
-			if err != nil {
-				return err
+			if decisions.verdicts == nil {
+				decisions, err = loadDecisions(ctx, rd, dossiers, actions, efficiency != nil)
+				if err != nil {
+					return err
+				}
 			}
 
 			confirmed, mature, defects := confirmationCohorts(dossiers, evidence, report)
@@ -227,11 +259,11 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 				}
 			}
 			median, p95 := askResponseTimes(asks, evidence, window, asOf)
-			linkage, err := linkageRate(ctx, rd, sideEffects, evidence, events, window, asOf, r.scanInterval, report)
+			linkage, err := linkageRate(repos, observations, sideEffects, evidence, auditRows, window, asOf, r.scanInterval, report)
 			if err != nil {
 				return err
 			}
-			costPer, metaShare, metaOverheadTotals, sharedSupervisor := costMetrics(runs, events, prices, confirmed, evidence, window, asOf)
+			costPer, metaShare, metaOverheadTotals, sharedSupervisor := costMetrics(runs, auditRows, prices, confirmed, evidence, window, asOf)
 			report.SharedSupervisorCost = sharedSupervisor
 			report.Measurements = []Measurement{
 				rate(ActiveCorrections, corrections, confirmed, asOf, "no confirmed dossiers in the window"),
@@ -242,7 +274,7 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 			if efficiency == nil {
 				return nil
 			}
-			*efficiency, err = projectEfficiency(ctx, rd, *report, dossiers, runs, events, evidence, decisions, active, confirmed, prices, metaOverheadTotals, includeUsage)
+			*efficiency, err = projectEfficiency(ctx, rd, findings, rules, *report, dossiers, runs, auditRows, evidence, decisions, active, confirmed, prices, metaOverheadTotals, includeUsage, pools, profiles)
 			if err != nil || !includeUsage {
 				return err
 			}
@@ -256,14 +288,17 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 			} else if resources.To.IsZero() || resources.To.After(asOf) {
 				resources.To = asOf
 			}
-			usage, err := rd.TokenReport(ctx, usageWindow, resources)
+			usage := store.TokenReport(usageWindow, dossiers, runs, auditRows, decisions.verdicts)
+			usage.Resources, err = rd.ResourceReport(ctx, resources)
 			if err != nil {
-				return fmt.Errorf("read token report: %w", err)
+				return fmt.Errorf("read resources: %w", err)
 			}
 			efficiency.TokenReport = &usage
-			hosted, err := TokenWasteUsage(ctx, rd, asOf)
-			if err != nil {
-				return err
+			var hosted []domain.AuditRow
+			for _, row := range auditRows {
+				if row.Kind == domain.EventHostedTokenUsage && InWindow(row.At, waste) {
+					hosted = append(hosted, row)
+				}
 			}
 			efficiency.TokenWaste = MeasureTokenWaste(dossiers, runs, hosted, prices, asOf)
 			efficiency.TokenWasteChanges, err = TokenWasteChanges(actions)
@@ -278,7 +313,7 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 		if err != nil {
 			return fmt.Errorf("read landing side effects: %w", err)
 		}
-		landing, landingEvidence := landingToConfirmation(dossiers, effects, events, window, asOf)
+		landing, landingEvidence := landingToConfirmation(dossiers, effects, auditRows, window, asOf)
 		efficiency.LandingToConfirmation = &landing
 		efficiency.Evidence = mergeEvidence(efficiency.Evidence, elapsedEvidence, landingEvidence)
 		if !hasPrior {
@@ -370,7 +405,7 @@ func InWindow(at time.Time, window domain.TimeRange) bool {
 	return (window.From.IsZero() || !at.Before(window.From)) && (window.To.IsZero() || at.Before(window.To))
 }
 
-func medianSorted(values []float64) float64 {
+func MedianSorted(values []float64) float64 {
 	n := len(values)
 	return (values[(n-1)/2] + values[n/2]) / 2
 }

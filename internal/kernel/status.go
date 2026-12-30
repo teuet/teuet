@@ -32,6 +32,7 @@ type workFacts struct {
 	requesters map[domain.ID]domain.ID // of the open requests for work, by Ask
 	goals      domain.GoalsView
 	krs        []domain.KeyResult
+	landed     map[domain.ID]time.Time // latest landing by KR for status
 	facts      map[domain.ID]*dossierFacts
 	open       map[domain.ID]map[domain.ID]domain.DossierState // dependencies that hold their dependents
 	waits      []domain.DossierWait
@@ -50,6 +51,10 @@ func readWaitFacts(ctx context.Context, r store.Reader, asks []domain.Ask, asOf 
 	if w.dossiers, err = r.Dossiers(ctx); err != nil {
 		return w, err
 	}
+	return w.waitFacts(ctx, r, finished)
+}
+
+func (w workFacts) waitFacts(ctx context.Context, r store.Reader, finished bool) (_ workFacts, err error) {
 	w.byID = indexDossiers(w.dossiers)
 	w.items = w.dossiers
 	if !finished {
@@ -60,7 +65,7 @@ func readWaitFacts(ctx context.Context, r store.Reader, asks []domain.Ask, asOf 
 			}
 		}
 	}
-	if err = routeAsks(ctx, r, w.asks, asOf); err != nil {
+	if err = routeAsks(ctx, r, w.asks, w.asOf); err != nil {
 		return w, err
 	}
 	if w.krs, err = r.KeyResults(ctx); err != nil {
@@ -76,9 +81,70 @@ func readWaitFacts(ctx context.Context, r store.Reader, asks []domain.Ask, asOf 
 // recentRuns is how far back the budget, the quota runways and the shortcuts look at the runs of any item.
 const recentRuns = 24 * time.Hour
 
-// readWork reads the work for a view. The history of finished items is only for the board, which
-// shows their pipelines: what the other views show of them follows from the items themselves, the
-// inbox and the runs of the last day, so their cost does not grow with the finished items.
+// Status needs the active graph and the finished items named by a dependency,
+// inbox entry or active run. Only the latest landing matters for each KR.
+func (s *service) readLiveWork(ctx context.Context, r store.Reader, at time.Time) (w workFacts, err error) {
+	w.asOf = at
+	if w.dossiers, err = r.ActiveDossiers(ctx); err != nil {
+		return w, err
+	}
+	if w.asks, err = r.PendingAsks(ctx); err != nil {
+		return w, err
+	}
+	if w, err = w.waitFacts(ctx, r, false); err != nil {
+		return w, err
+	}
+	if w, err = s.completeWork(ctx, r, w); err != nil {
+		return w, err
+	}
+	if w.landed, err = r.KRLandings(ctx); err != nil {
+		return w, err
+	}
+	var refs []domain.ID
+	for _, g := range w.groups {
+		refs = append(refs, g.DossierIDs...)
+	}
+	for _, run := range activeRuns(w.runs) {
+		if run.DossierID != nil {
+			refs = append(refs, *run.DossierID)
+		}
+	}
+	for _, id := range refs {
+		if err = loadStatusDossier(ctx, r, w.byID, id); err != nil {
+			return w, err
+		}
+	}
+	w.titles, err = itemStatusTitles(ctx, r, w.byID)
+	return w, err
+}
+
+func (s *service) readStatusWork(ctx context.Context, r store.Reader, at time.Time) (w workFacts, err error) {
+	w, err = s.readLiveWork(ctx, r, at)
+	if err != nil {
+		return w, err
+	}
+	objectives, err := r.Objectives(ctx)
+	if err != nil {
+		return w, err
+	}
+	items := slices.Collect(maps.Values(w.byID))
+	krs := slices.Clone(w.krs)
+	reader := deadlineReader{ctx, r, at, make(map[domain.ID]*time.Location)}
+	if err = reader.project(objectives, krs, items, remainingByKR(items)); err != nil {
+		return w, err
+	}
+	for i, d := range items {
+		if title := w.titles[d.ID]; title != "" {
+			items[i].Intent.Title = title
+		}
+	}
+	w.goals = buildGoalsView(objectives, krs, items, nil, at, w.open)
+	w.titles = dagTitles(w.goals.DAG)
+	return w, nil
+}
+
+// readWork reads live waits, the inbox and recent runs. The board adds the
+// evidence for finished pipelines separately, after settling the live waits.
 func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, finished bool) (w workFacts, err error) {
 	asks, err := r.PendingAsks(ctx)
 	if err != nil {
@@ -87,10 +153,18 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, 
 	if w, err = readWaitFacts(ctx, r, asks, asOf, finished); err != nil {
 		return w, err
 	}
-	if finished {
+	if w.goals, err = loadGoals(ctx, r, w.dossiers, w.open, nil, asOf); err != nil {
+		return w, err
+	}
+	w.titles = dagTitles(w.goals.DAG)
+	return s.completeWork(ctx, r, w)
+}
+
+func (s *service) completeWork(ctx context.Context, r store.Reader, w workFacts) (_ workFacts, err error) {
+	if w.ids == nil {
 		w.runs, err = r.Runs(ctx, nil)
 	} else {
-		w.runs, err = r.RunsOf(ctx, w.ids, asOf.Add(-recentRuns))
+		w.runs, err = r.RunsOf(ctx, w.ids, w.asOf.Add(-recentRuns))
 	}
 	if err != nil {
 		return w, err
@@ -98,20 +172,16 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, 
 	if w.requesters, err = workRequesters(ctx, r, w.asks); err != nil {
 		return w, err
 	}
-	if w.goals, err = loadGoals(ctx, r, w.dossiers, w.open, nil, asOf); err != nil {
-		return w, err
-	}
 	if err = w.readHistory(ctx, r); err != nil {
 		return w, err
 	}
-	w.titles = dagTitles(w.goals.DAG)
 	if err = s.loadStatusWaits(ctx, r, &w); err != nil {
 		return w, err
 	}
 	if w.members, err = r.TeamMembers(ctx); err != nil {
 		return w, err
 	}
-	w.groups, err = s.cfg.Inbox.Aggregate(ctx, routedAsks{r, w.asks}, asOf)
+	w.groups, err = s.cfg.Inbox.Aggregate(ctx, routedAsks{r, w.asks}, w.asOf)
 	return w, err
 }
 
@@ -121,7 +191,7 @@ func (w *workFacts) readHistory(ctx context.Context, r store.Reader) error {
 	if w.ids == nil || len(w.ids) > 0 {
 		kinds := slices.Concat(statusAuditKinds, pipelineAuditKinds)
 		if w.ids == nil {
-			kinds = append(kinds, landedAuditKinds...)
+			kinds = append(kinds, domain.EventProbeRecorded)
 		}
 		var err error
 		if rows, err = r.Audit(ctx, store.AuditFilter{DossierIDs: w.ids, Kinds: kinds}); err != nil {
@@ -288,7 +358,7 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 		}
 	}
 	if item == "" {
-		lines = append(lines, krLandedLines(w.krs, w.dossiers)...)
+		lines = append(lines, krLandedLines(w)...)
 	}
 	lines = slices.DeleteFunc(lines, func(l *domain.StatusLine) bool {
 		if (l.Group != domain.StatusNeedsYou && l.Group != domain.StatusStopped) || l.WaitsForMember(member) {

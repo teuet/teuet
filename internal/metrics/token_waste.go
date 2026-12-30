@@ -368,9 +368,11 @@ func (s *wasteShare) finish() {
 
 // TokenWasteUsage reads only hosted usage in the detector's reporting window.
 func TokenWasteUsage(ctx context.Context, rd store.Reader, at time.Time) ([]domain.AuditRow, error) {
-	return rd.Audit(ctx, store.AuditFilter{Window: domain.TimeRange{
-		From: at.Add(-audit.TokenWasteWindow), To: at.Add(time.Microsecond),
-	}, Kinds: []domain.EventKind{domain.EventHostedTokenUsage}})
+	return rd.Audit(ctx, store.AuditFilter{Window: wasteWindow(at), Kinds: []domain.EventKind{domain.EventHostedTokenUsage}})
+}
+
+func wasteWindow(at time.Time) domain.TimeRange {
+	return domain.TimeRange{From: at.Add(-audit.TokenWasteWindow), To: at.Add(time.Microsecond)}
 }
 
 // WasteMeasures counts the owner's rounds and confirmations in the same day as the token reading.

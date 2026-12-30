@@ -2,174 +2,103 @@ package store
 
 import (
 	"cmp"
-	"context"
-	"math"
+	"encoding/json"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// Keep ranking and grouping on the ledger side.
-const tokenFacts = `WITH
- deliveries AS (
-  SELECT a.dossier_id, CAST(json_extract(ch.value, '$.after.intent_rev') AS BIGINT) AS intent_rev, a.at, a.rowid AS seq, json_extract(a.detail_json, '$.artifact_hashes[0]') AS hash,
-   CASE WHEN json_extract(a.detail_json, '$.reason_code') = 'run_receipt' THEN json_extract(a.detail_json, '$.related_ids[0]') END AS run_id
-  FROM audit_events a CROSS JOIN json_each(a.detail_json, '$.changes') ch
-  WHERE a.kind = 'dossier.state_changed' AND json_extract(ch.value, '$.field') = 'delivery'
-    AND json_extract(a.detail_json, '$.reason_code') IN ('run_receipt','observed_commit','external_commit')
- ),
- first_deliveries AS (
-  SELECT dossier_id,intent_rev, MIN(seq) AS seq, MIN(at) AS at
-  FROM deliveries GROUP BY dossier_id,intent_rev
- ),
-`
-
-const rejectedDeliveries = ` ranked_deliveries AS (
-  SELECT deliveries.*, LEAD(at) OVER (PARTITION BY dossier_id, intent_rev ORDER BY seq) AS next_at
-  FROM deliveries
- ),
- rejected_deliveries AS (
-  SELECT d.run_id FROM ranked_deliveries d
-  JOIN verdicts v ON v.dossier_id=d.dossier_id AND v.intent_rev=d.intent_rev AND v.artifact_sha256=d.hash
-  WHERE d.run_id IS NOT NULL AND v.decision='reject' AND v.denied_at IS NULL
-    AND v.created_at >= d.at AND (d.next_at IS NULL OR v.created_at <= d.next_at) AND v.created_at < ?
- ),
-`
-
-const tokenRuns = ` run_times AS (
-  SELECT entity_id, MIN(rowid) AS queued_seq
-  FROM audit_events WHERE kind IN ('run.queued','run.failover') GROUP BY entity_id
- ),
- facts AS (
-  SELECT r.id, r.dossier_id, r.model, r.outcome, r.queued_at, r.ended_at, r.cause, r.tokens, r.input_tokens, r.cache_write_tokens, r.cache_read_tokens, r.output_tokens, r.runtime, r.turns, r.tokens_before_first_write, r.step_usage,
-   CASE WHEN r.leased_at IS NOT NULL AND r.ended_at IS NOT NULL
-        THEN CASE WHEN r.ended_at > r.leased_at THEN (r.ended_at - r.leased_at)/1000000.0 ELSE 0.0 END END AS working_seconds,
-   CASE WHEN r.leased_at IS NOT NULL
-        THEN CASE WHEN r.leased_at > r.queued_at THEN (r.leased_at - r.queued_at)/1000000.0 ELSE 0.0 END
-        WHEN r.ended_at IS NOT NULL
-        THEN CASE WHEN r.ended_at > r.queued_at THEN (r.ended_at - r.queued_at)/1000000.0 ELSE 0.0 END END AS waiting_seconds,
-   CASE r.role
-    WHEN 'worker' THEN CASE WHEN r.provenance='rework' OR
-      COALESCE(t.queued_seq > d.seq, r.queued_at > d.at, FALSE) THEN 'rework' ELSE 'first_writing' END
-    WHEN 'reviewer' THEN CASE WHEN r.trigger_kind='random_sample' THEN 'recheck' ELSE 'review' END
-    WHEN 'verifier' THEN CASE WHEN r.model IS NOT NULL THEN 'checks' ELSE 'other' END
-    WHEN 'auditor' THEN 'audit'
-    WHEN 'coordinator' THEN 'coordination' ELSE 'other' END AS stage
-  FROM runs r LEFT JOIN run_times t ON t.entity_id=r.id
-  LEFT JOIN first_deliveries d ON d.dossier_id=r.dossier_id AND d.intent_rev=r.intent_rev
- )`
-
-func (r *ledgerReader) TokenReport(ctx context.Context, w, resources domain.TimeRange) (view domain.TokenReport, err error) {
-	from, to := int64(math.MinInt64), int64(math.MaxInt64)
-	if !w.From.IsZero() {
-		from = auditBound(w.From)
+func TokenReport(w domain.TimeRange, dossiers []domain.Dossier, runs []domain.Run, rows []domain.AuditRow, verdicts map[domain.ID]domain.Verdict) domain.TokenReport {
+	view := domain.TokenReport{Expensive: []domain.ExpensiveRun{}}
+	view.Confirmed = confirmedTokens(w, dossiers, runs)
+	stages, rejected := tokenStages(w, runs, rows, verdicts)
+	byName := make(map[string]domain.TokenGroup)
+	add := func(name string, tokens *int64, parts domain.TokenParts, unavailable string) {
+		group := byName[name]
+		group.Runs++
+		if tokens != nil {
+			if group.Tokens == nil {
+				group.Tokens = new(int64)
+				group.TokenParts = parts
+			} else {
+				group.TokenParts = group.TokenParts.Add(parts)
+			}
+			*group.Tokens += *tokens
+			group.Turns = nil
+			group.Unavailable = ""
+		} else if group.Tokens == nil && (group.Unavailable == "" || unavailable < group.Unavailable) {
+			group.Unavailable = unavailable
+		}
+		byName[name] = group
 	}
-	if !w.To.IsZero() {
-		to = auditBound(w.To)
-	}
-	confirmed := `WITH totals AS (
-  SELECT COALESCE(NULLIF(LOWER(TRIM(d.task_type)), ''), '` + domain.NoTaskType + `') AS task_type, SUM(r.tokens) AS tokens
-  FROM runs r JOIN dossiers d ON d.id=r.dossier_id
-  WHERE d.confirmed_at >= ? AND d.confirmed_at < ? AND r.ended_at < ? AND r.tokens IS NOT NULL
-  GROUP BY d.id,d.task_type
- ), ranked AS (
-  SELECT tokens, ROW_NUMBER() OVER (ORDER BY tokens DESC) AS rank, COUNT(*) OVER () AS n FROM totals
- ), ranked_by_type AS (
-  SELECT task_type, tokens,
-   ROW_NUMBER() OVER (PARTITION BY task_type ORDER BY tokens DESC) AS rank,
-   COUNT(*) OVER (PARTITION BY task_type) AS n
-  FROM totals
- )`
-	type confirmedRow struct {
-		taskType     string
-		count        int
-		mean         *float64
-		median       *float64
-		topTenthMean *float64
-	}
-	confirmedRows, err := readList(ctx, r.tx, func(s scanner) (confirmedRow, error) {
-		var row confirmedRow
-		err := s.Scan(&row.taskType, &row.count, &row.mean, &row.median, &row.topTenthMean)
-		return row, err
-	}, confirmed+`SELECT '', COUNT(*), AVG(tokens),
-  AVG(CASE WHEN rank IN ((n+1)/2,(n+2)/2) THEN tokens END),
-  AVG(CASE WHEN rank <= (n+9)/10 THEN tokens END) FROM ranked
- UNION ALL
- SELECT task_type, COUNT(*), AVG(tokens),
-  AVG(CASE WHEN rank IN ((n+1)/2,(n+2)/2) THEN tokens END),
-  NULL FROM ranked_by_type GROUP BY task_type`, from, to, to)
-	if err != nil {
-		return view, err
-	}
-	for _, row := range confirmedRows {
-		if row.taskType == "" {
-			view.Confirmed.Count = row.count
-			view.Confirmed.Mean = row.mean
-			view.Confirmed.Median = row.median
-			view.Confirmed.TopTenthMean = row.topTenthMean
-		} else {
-			view.Confirmed.ByTaskType = append(view.Confirmed.ByTaskType, domain.ConfirmedTaskTypeTokens{
-				TaskType: row.taskType,
-				Count:    row.count,
-				Mean:     row.mean,
-				Median:   row.median,
-			})
+	var expensive []*domain.Run
+	for i := range runs {
+		run := &runs[i]
+		at := run.QueuedAt
+		if run.EndedAt != nil {
+			at = *run.EndedAt
+		}
+		if !tokenInWindow(at, w) {
+			continue
+		}
+		add(stages[run.ID], run.Tokens, run.TokenParts, "")
+		if run.EndedAt != nil && run.Tokens != nil {
+			expensive = append(expensive, run)
+		}
+		if run.Outcome != nil && (*run.Outcome == domain.RunFailed || *run.Outcome == domain.RunCancelled || *run.Outcome == domain.RunLeaseLost) {
+			add(string(*run.Outcome), run.Tokens, domain.TokenParts{}, "")
+		} else if rejected[run.ID] {
+			add("rejected", run.Tokens, domain.TokenParts{}, "")
+		}
+		if run.Cause != "" && run.Cause != domain.RunCauseFirst {
+			add("cause:"+string(run.Cause), run.Tokens, domain.TokenParts{}, "")
 		}
 	}
-	slices.SortFunc(view.Confirmed.ByTaskType, func(a, b domain.ConfirmedTaskTypeTokens) int {
-		if a.TaskType == b.TaskType {
-			return 0
+	sessions := make(map[string]bool)
+	for _, row := range rows {
+		if row.Kind != domain.EventHostedTokenUsage || !tokenInWindow(row.At, w) {
+			continue
 		}
-		if a.TaskType == domain.NoTaskType {
-			return 1
+		u := row.Detail.TokenIncrease
+		if u == nil {
+			u = &domain.HostedTokenUsage{}
 		}
-		if b.TaskType == domain.NoTaskType {
-			return -1
+		var unavailable string
+		if h := row.Detail.HostedTokenUsage; h != nil {
+			unavailable = h.Unavailable
 		}
-		return cmp.Compare(a.TaskType, b.TaskType)
+		if u.Tokens == nil && unavailable == "" {
+			continue
+		}
+		add("supervisor", u.Tokens, u.TokenParts, unavailable)
+		if u.Session != "" {
+			sessions[string(row.EntityID)+":"+u.Session] = true
+		}
+		if u.Item == "" {
+			add("cause:not_assigned", u.Tokens, domain.TokenParts{}, "")
+		}
+	}
+	if group, ok := byName["supervisor"]; ok {
+		group.Runs = len(sessions)
+		byName["supervisor"] = group
+	}
+	slices.SortFunc(expensive, func(a, b *domain.Run) int {
+		return cmp.Or(cmp.Compare(*b.Tokens, *a.Tokens), cmp.Compare(a.ID, b.ID))
 	})
-	window := tokenFacts + rejectedDeliveries + tokenRuns + `, usage AS (
-  SELECT stage, CASE WHEN outcome IN ('failed','cancelled','lease_lost') THEN outcome
-   WHEN id IN (SELECT run_id FROM rejected_deliveries) THEN 'rejected' END AS waste, cause,id,tokens,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,CAST(NULL AS TEXT) AS unavailable
-  FROM facts WHERE COALESCE(ended_at,queued_at) >= ? AND COALESCE(ended_at,queued_at) < ?
-  UNION ALL SELECT 'supervisor', NULL, CASE WHEN json_extract(detail_json, '$.token_increase.item') IS NULL THEN 'not_assigned' END,
-   entity_id || ':' || json_extract(detail_json, '$.token_increase.session'),
-   CAST(json_extract(detail_json, '$.token_increase.tokens') AS BIGINT), CAST(json_extract(detail_json, '$.token_increase.input') AS BIGINT),
-   CAST(json_extract(detail_json, '$.token_increase.cache_write') AS BIGINT),
-   CAST(json_extract(detail_json, '$.token_increase.cache_read') AS BIGINT), CAST(json_extract(detail_json, '$.token_increase.output') AS BIGINT),
-   json_extract(detail_json, '$.hosted_token_usage.unavailable')
-  FROM audit_events WHERE kind='hosted_l3.token_usage' AND at >= ? AND at < ?
-   AND (json_extract(detail_json, '$.token_increase.tokens') IS NOT NULL
-     OR json_extract(detail_json, '$.hosted_token_usage.unavailable') IS NOT NULL))`
-	groups, err := readList(ctx, r.tx, scanTokenGroup, window+`
- SELECT stage, COUNT(DISTINCT id), SUM(tokens),
-  CASE WHEN COUNT(input_tokens) FILTER (WHERE tokens IS NOT NULL)<COUNT(tokens) THEN NULL
-   WHEN COUNT(cache_write_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(input_tokens) FILTER (WHERE tokens IS NOT NULL)
-   ELSE SUM(input_tokens+COALESCE(cache_write_tokens,0)) FILTER (WHERE tokens IS NOT NULL) END,
-  CASE WHEN COUNT(cache_write_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(cache_write_tokens) FILTER (WHERE tokens IS NOT NULL) END,
-  CASE WHEN COUNT(cache_read_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(cache_read_tokens) FILTER (WHERE tokens IS NOT NULL) END,
-  CASE WHEN COUNT(output_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(output_tokens) FILTER (WHERE tokens IS NOT NULL) END,
-  CASE WHEN COUNT(tokens)=0 THEN COALESCE(MIN(unavailable),'') ELSE '' END
- FROM usage GROUP BY stage
- UNION ALL SELECT waste,COUNT(*),SUM(tokens),NULL,NULL,NULL,NULL,'' FROM usage WHERE waste IS NOT NULL GROUP BY waste
- UNION ALL SELECT 'cause:' || cause,COUNT(*),SUM(tokens),NULL,NULL,NULL,NULL,'' FROM usage
-  WHERE cause IN ('rejected','conflict','failed_check','goal_changed','interrupted','not_assigned') GROUP BY cause`, to, from, to, from, to)
-	if err != nil {
-		return view, err
-	}
-	byName := map[string]domain.TokenGroup{}
-	for _, group := range groups {
-		byName[group.Name] = group
+	for _, r := range expensive[:min(10, len(expensive))] {
+		view.Expensive = append(view.Expensive, expensiveRun(*r, stages[r.ID]))
 	}
 	var total int64
-	stages := []string{"first_writing", "rework", "review", "checks", "audit", "recheck", "coordination", "supervisor", "other"}
-	for _, name := range stages {
+	names := []string{"first_writing", "rework", "review", "checks", "audit", "recheck", "coordination", "supervisor", "other"}
+	for _, name := range names {
 		if n := byName[name].Tokens; n != nil {
 			view.Total = &total
 			total += *n
 		}
 	}
-	for _, name := range stages {
+	for _, name := range names {
 		group := tokenGroup(byName, name)
 		if total > 0 && group.Tokens != nil {
 			group.Share = new(float64(*group.Tokens) / float64(total))
@@ -188,17 +117,162 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w, resources domain.Time
 	for _, name := range []string{"failed", "cancelled", "lease_lost", "rejected"} {
 		view.Waste = append(view.Waste, tokenGroup(byName, name))
 	}
-	// Historical Codex receipts counted CLI turns. Step statistics identify measured model calls.
-	view.Expensive, err = readList(ctx, r.tx, scanExpensiveRun, tokenFacts+tokenRuns+`
- SELECT id,COALESCE(dossier_id,''),stage,COALESCE(model,''),tokens,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,
-  CASE WHEN runtime='codex' AND step_usage IS NULL THEN NULL ELSE turns END,tokens_before_first_write,step_usage,
-  working_seconds, waiting_seconds
- FROM facts WHERE ended_at >= ? AND ended_at < ? AND tokens IS NOT NULL
- ORDER BY tokens DESC,id LIMIT 10`, from, to)
-	if err == nil {
-		view.Resources, err = r.ResourceReport(ctx, resources)
+	return view
+}
+
+func tokenInWindow(t time.Time, w domain.TimeRange) bool {
+	return (w.From.IsZero() || !t.Before(w.From)) && (w.To.IsZero() || t.Before(w.To))
+}
+
+func confirmedTokens(w domain.TimeRange, dossiers []domain.Dossier, runs []domain.Run) domain.ConfirmedTokenCost {
+	totals := map[domain.ID]int64{}
+	for _, r := range runs {
+		if r.DossierID != nil && r.Tokens != nil && r.EndedAt != nil && (w.To.IsZero() || r.EndedAt.Before(w.To)) {
+			totals[*r.DossierID] += *r.Tokens
+		}
 	}
-	return view, err
+	var all []int64
+	types := map[string][]int64{}
+	for _, d := range dossiers {
+		n, ok := totals[d.ID]
+		if !ok || d.ConfirmedAt == nil || !tokenInWindow(*d.ConfirmedAt, w) {
+			continue
+		}
+		kind := cmp.Or(strings.ToLower(strings.Trim(d.TaskType, " ")), domain.NoTaskType)
+		types[kind] = append(types[kind], n)
+		all = append(all, n)
+	}
+	result := domain.ConfirmedTokenCost{Count: len(all)}
+	if len(all) == 0 {
+		return result
+	}
+	stats := func(ns []int64) (*float64, *float64) {
+		slices.Sort(ns)
+		var total float64
+		for _, n := range ns {
+			total += float64(n)
+		}
+		return new(total / float64(len(ns))), new((float64(ns[(len(ns)-1)/2]) + float64(ns[len(ns)/2])) / 2)
+	}
+	result.Mean, result.Median = stats(all)
+	result.TopTenthMean, _ = stats(all[len(all)-(len(all)+9)/10:])
+	for kind, ns := range types {
+		mean, median := stats(ns)
+		result.ByTaskType = append(result.ByTaskType, domain.ConfirmedTaskTypeTokens{TaskType: kind, Count: len(ns), Mean: mean, Median: median})
+	}
+	slices.SortFunc(result.ByTaskType, func(a, b domain.ConfirmedTaskTypeTokens) int {
+		if a.TaskType == b.TaskType {
+			return 0
+		}
+		if a.TaskType == domain.NoTaskType {
+			return 1
+		}
+		if b.TaskType == domain.NoTaskType {
+			return -1
+		}
+		return cmp.Compare(a.TaskType, b.TaskType)
+	})
+	return result
+}
+
+type deliveryKey struct {
+	item domain.ID
+	rev  domain.Revision
+}
+type deliveryTime struct {
+	seq int
+	at  time.Time
+}
+
+// Scan backwards to find the next delivery in commit order. Rework uses
+// queue order when available and the earliest delivery time otherwise.
+func tokenStages(w domain.TimeRange, runs []domain.Run, rows []domain.AuditRow, verdicts map[domain.ID]domain.Verdict) (map[domain.ID]string, map[domain.ID]bool) {
+	type rejectionKey struct {
+		deliveryKey
+		hash domain.Hash
+	}
+	rejects := map[rejectionKey][]time.Time{}
+	for _, v := range verdicts {
+		if v.Decision == domain.DecisionReject && v.DeniedAt == nil && (w.To.IsZero() || v.CreatedAt.Before(w.To)) {
+			key := rejectionKey{deliveryKey{v.DossierID, v.IntentRev}, v.ArtifactSHA256}
+			rejects[key] = append(rejects[key], v.CreatedAt)
+		}
+	}
+	for _, dates := range rejects {
+		slices.SortFunc(dates, time.Time.Compare)
+	}
+	queued := map[domain.ID]int{}
+	first := map[deliveryKey]deliveryTime{}
+	next := map[deliveryKey]time.Time{}
+	rejected := map[domain.ID]bool{}
+	for i := len(rows) - 1; i >= 0; i-- {
+		row := rows[i]
+		if row.Kind == domain.EventRunQueued || row.Kind == domain.EventRunFailover {
+			queued[row.EntityID] = i + 1
+		}
+		if row.Kind != domain.EventDossierStateChanged || row.DossierID == nil {
+			continue
+		}
+		reason := row.Detail.ReasonCode
+		if reason != "run_receipt" && reason != "observed_commit" && reason != "external_commit" {
+			continue
+		}
+		for _, ch := range row.Detail.Changes {
+			if ch.Field != "delivery" {
+				continue
+			}
+			var delivery domain.Delivery
+			if json.Unmarshal(ch.After, &delivery) != nil {
+				continue
+			}
+			key := deliveryKey{*row.DossierID, delivery.IntentRev}
+			at := row.At
+			if prev, ok := first[key]; ok && prev.at.Before(at) {
+				at = prev.at
+			}
+			first[key] = deliveryTime{i + 1, at}
+			until := next[key]
+			next[key] = row.At
+			if reason != "run_receipt" || len(row.Detail.RelatedIDs) == 0 || len(row.Detail.ArtifactHashes) == 0 {
+				continue
+			}
+			dates := rejects[rejectionKey{key, row.Detail.ArtifactHashes[0]}]
+			pos, _ := slices.BinarySearchFunc(dates, row.At, time.Time.Compare)
+			if pos < len(dates) && (until.IsZero() || !dates[pos].After(until)) {
+				rejected[row.Detail.RelatedIDs[0]] = true
+			}
+		}
+	}
+	stages := make(map[domain.ID]string, len(runs))
+	for _, r := range runs {
+		stage := "other"
+		switch r.Role {
+		case domain.RunWorker:
+			stage = "first_writing"
+			var d deliveryTime
+			if r.DossierID != nil {
+				d = first[deliveryKey{*r.DossierID, r.IntentRev}]
+			}
+			if r.Provenance != nil && *r.Provenance == domain.RunFromRework || d.seq != 0 && (queued[r.ID] > d.seq || queued[r.ID] == 0 && r.QueuedAt.After(d.at)) {
+				stage = "rework"
+			}
+		case domain.RunReviewer:
+			stage = "review"
+			if r.TriggerKind == string(domain.TriggerRandomSample) {
+				stage = "recheck"
+			}
+		case domain.RunVerifier:
+			if r.Model != nil {
+				stage = "checks"
+			}
+		case domain.RunAuditor:
+			stage = "audit"
+		case domain.RunCoordinator:
+			stage = "coordination"
+		}
+		stages[r.ID] = stage
+	}
+	return stages, rejected
 }
 
 func tokenGroup(groups map[string]domain.TokenGroup, name string) domain.TokenGroup {
@@ -212,15 +286,23 @@ func tokenGroup(groups map[string]domain.TokenGroup, name string) domain.TokenGr
 	return g
 }
 
-func scanTokenGroup(s scanner) (domain.TokenGroup, error) {
-	var g domain.TokenGroup
-	err := s.Scan(&g.Name, &g.Runs, &g.Tokens, &g.Input, &g.CacheWrite, &g.CacheRead, &g.Output, &g.Unavailable)
-	return g, err
-}
-
-func scanExpensiveRun(s scanner) (domain.ExpensiveRun, error) {
-	var run domain.ExpensiveRun
-	err := s.Scan(&run.ID, &run.Item, &run.Stage, &run.Model, &run.Tokens, &run.Input, &run.CacheWrite, &run.CacheRead, &run.Output, &run.Turns, &run.BeforeFirstWrite, jsonColumn{value: &run.StepUsage, nullable: true}, &run.WorkingSeconds, &run.WaitingSeconds)
+func expensiveRun(r domain.Run, stage string) domain.ExpensiveRun {
+	run := domain.ExpensiveRun{ID: r.ID, Stage: stage, TokenTally: domain.TokenTally{Tokens: r.Tokens, TokenParts: r.TokenParts}, BeforeFirstWrite: r.TokensBeforeFirstWrite, StepUsage: r.StepUsage}
+	if r.DossierID != nil {
+		run.Item = *r.DossierID
+	}
+	if r.Model != nil {
+		run.Model = *r.Model
+	}
+	if r.Runtime == "codex" && r.StepUsage == (domain.StepUsage{}) {
+		run.Turns = nil
+	}
+	waitEnd := r.EndedAt
+	if r.LeasedAt != nil {
+		waitEnd = r.LeasedAt
+		run.WorkingSeconds = new(float64(max(0, r.EndedAt.UnixMicro()-r.LeasedAt.UnixMicro())) / 1e6)
+	}
+	run.WaitingSeconds = new(float64(max(0, waitEnd.UnixMicro()-r.QueuedAt.UnixMicro())) / 1e6)
 	run.Unavailable = tokenUnavailable(run.TokenTally)
 	if run.Tokens != nil && run.BeforeFirstWrite != nil {
 		before := min(*run.BeforeFirstWrite, *run.Tokens)
@@ -230,7 +312,7 @@ func scanExpensiveRun(s scanner) (domain.ExpensiveRun, error) {
 	if input := run.Uncached(); input != nil && run.Turns != nil && *run.Turns > 0 {
 		run.InputPerTurn = new(float64(*input) / float64(*run.Turns))
 	}
-	return run, err
+	return run
 }
 
 func tokenUnavailable(t domain.TokenTally) string {

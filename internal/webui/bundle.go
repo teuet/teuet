@@ -116,6 +116,9 @@ func buildBundle(root fs.FS, view string) bundle {
 		sources[name] = source
 	}
 	add("app.js")
+	// Every signed-in operator gets the pending tray. Keep its imports lazy
+	// until authentication, but serve them with the shell.
+	add("lib/actions.js")
 	add("views/" + view + ".js")
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
 		source := dynamicJS.ReplaceAllStringFunc(sources[name], func(expr string) string {

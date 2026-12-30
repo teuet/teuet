@@ -103,6 +103,11 @@ func (h *runHistory) read(ctx context.Context, r store.Reader) (runs []domain.Ru
 	if err != nil {
 		return nil, nil, err
 	}
+	// Only the cost comparison uses this history. Heartbeats change leases
+	// without an event, but cannot change a price, delivery or run outcome.
+	if cursor != 0 && cursor == h.cursor {
+		return h.runs, h.delivered, nil
+	}
 	var events []domain.AuditRow
 	if h.cursor == 0 {
 		if runs, err = r.Runs(ctx, nil); err == nil {

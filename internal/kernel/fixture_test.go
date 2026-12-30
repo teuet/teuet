@@ -395,11 +395,6 @@ func (tx *testTx) ResourceReport(_ context.Context, w domain.TimeRange) (*domain
 	return &domain.ResourceReport{Window: w}, nil
 }
 
-func (tx *testTx) TokenReport(ctx context.Context, _ domain.TimeRange, resources domain.TimeRange) (domain.TokenReport, error) {
-	report, err := tx.ResourceReport(ctx, resources)
-	return domain.TokenReport{Resources: report}, err
-}
-
 type testTx struct {
 	store.Tx
 
@@ -450,6 +445,9 @@ type testTx struct {
 	teamScanCalls    int
 	headlineReads    int
 	resourceReads    int
+	dossierReads     int
+	runReads         int
+	metricAuditReads int
 	allVerdictsCalls int // counts VerdictsOf() calls, to pin EfficiencyView's cache (see efficiency_cache_test.go)
 	allSteersCalls   int // counts AllSteers() calls, to pin loadDecisions' bulk read (see efficiency_cache_test.go)
 	// grantCalls and grantsCalls count Grant() (per-id) and Grants() (bulk) reads, to pin
@@ -487,7 +485,16 @@ func (tx *testTx) Dossier(_ context.Context, id domain.ID) (domain.Dossier, erro
 	return get(tx.dossiers, id)
 }
 
+func (tx *testTx) MetricDossiers(ctx context.Context) ([]domain.Dossier, error) {
+	return tx.Dossiers(ctx)
+}
+
+func (tx *testTx) MetricRuns(ctx context.Context, _ domain.TimeRange, _ []domain.ID, _ domain.TimeRange) ([]domain.Run, error) {
+	return tx.Runs(ctx, nil)
+}
+
 func (tx *testTx) Dossiers(context.Context) ([]domain.Dossier, error) {
+	tx.dossierReads++
 	return ordered(tx.dossiers), nil
 }
 
@@ -531,6 +538,58 @@ func (tx *testTx) DerivedTitlePeers(_ context.Context, kr domain.ID) ([]domain.D
 	return nodes, nil
 }
 
+func (tx *testTx) KRLandings(context.Context) (map[domain.ID]time.Time, error) {
+	out := map[domain.ID]time.Time{}
+	for _, d := range tx.dossiers {
+		if d.State == domain.DossierConfirmed && d.FoldedInto == nil && d.LastEventAt.After(out[d.KRID]) {
+			out[d.KRID] = d.LastEventAt
+		}
+	}
+	return out, nil
+}
+
+func (tx *testTx) PoolProfiles(ctx context.Context, pools []domain.PoolSnapshot) ([]store.PoolProfile, error) {
+	runs, _ := tx.Runs(ctx, nil)
+	latest := map[domain.ID]domain.Run{}
+	for _, pool := range pools {
+		for _, r := range runs {
+			if r.PoolID != pool.ID || r.Runtime != pool.Runtime || r.NodeID == "" || modelNameOf(r.Model) == "" {
+				continue
+			}
+			prev := latest[pool.ID]
+			if prev.ID == "" || r.QueuedAt.After(prev.QueuedAt) || r.QueuedAt.Equal(prev.QueuedAt) && r.ID > prev.ID {
+				latest[pool.ID] = r
+			}
+		}
+	}
+	var out []store.PoolProfile
+	for id, route := range latest {
+		p := store.PoolProfile{PoolID: id, Model: *route.Model, Effort: route.Effort}
+		var times []int64
+		for _, r := range runs {
+			d, ok := tx.dossiers[ptrID(r.DossierID)]
+			if !ok || r.Outcome == nil || r.EndedAt == nil || profileKey(r) != profileKey(route) {
+				continue
+			}
+			p.Runs++
+			if *r.Outcome == domain.RunSucceeded {
+				p.Successes++
+			}
+			if d.ConfirmedAt != nil && d.ConfirmedAt.After(r.QueuedAt) {
+				times = append(times, d.ConfirmedAt.Sub(r.QueuedAt).Microseconds())
+			}
+		}
+		if len(times) > 0 {
+			slices.Sort(times)
+			p.Low, p.High = &times[(len(times)-1)/2], &times[len(times)/2]
+		}
+		if p.Runs > 0 {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
 func (tx *testTx) ActiveDossiers(context.Context) ([]domain.Dossier, error) {
 	rows := ordered(tx.dossiers)
 	return slices.DeleteFunc(rows, func(d domain.Dossier) bool { return domain.TerminalState(d.State) }), nil
@@ -550,19 +609,55 @@ func (tx *testTx) Run(_ context.Context, id domain.ID) (domain.Run, error) {
 }
 
 func (tx *testTx) Runs(_ context.Context, dossier *domain.ID) ([]domain.Run, error) {
+	tx.runReads++
 	rows := classified(ordered(tx.runs))
 	return slices.DeleteFunc(rows, func(r domain.Run) bool { return dossier != nil && !sameOptional(r.DossierID, dossier) }), nil
 }
 
-func (tx *testTx) WorkingRuns(ctx context.Context, at time.Time) ([]domain.Run, error) {
-	runs, err := tx.Runs(ctx, nil)
-	return slices.DeleteFunc(runs, func(run domain.Run) bool {
-		if run.DossierID == nil || run.Kind == domain.KindShadow {
-			return true
+func (tx *testTx) PipelineEvents(ctx context.Context, ids []domain.ID) ([]domain.AuditRow, error) {
+	return tx.Audit(ctx, store.AuditFilter{DossierIDs: ids, Kinds: slices.Concat(pipelineAuditKinds, []domain.EventKind{domain.EventProbeRecorded, domain.EventDossierReopened})})
+}
+
+func (tx *testTx) PipelineRuns(ctx context.Context, scopes []store.PipelineScope) ([]store.PipelineRun, error) {
+	var out []store.PipelineRun
+	for _, scope := range scopes {
+		runs, err := tx.Runs(ctx, &scope.ID)
+		if err != nil {
+			return nil, err
 		}
-		d := tx.dossiers[*run.DossierID]
-		return d.State != domain.DossierConfirmed || d.ComplexityTier == nil || d.ConfirmedAt == nil || !d.ConfirmedAt.Before(at)
-	}), err
+		for _, r := range runs {
+			if r.Kind == domain.KindShadow || scope.WorkersOnly && r.Role != domain.RunWorker || scope.Rev != 0 && (r.IntentRev != scope.Rev || !scope.WorkersOnly && r.EndedAt != nil && r.QueuedAt.UnixMicro() < scope.Since) {
+				continue
+			}
+			out = append(out, store.PipelineRun{Run: r})
+		}
+	}
+	return out, nil
+}
+
+func (tx *testTx) WorkingSeconds(ctx context.Context, at time.Time) (map[domain.ID]float64, error) {
+	runs, err := tx.Runs(ctx, nil)
+	totals := map[domain.ID]float64{}
+	unfinished := map[domain.ID]bool{}
+	for _, run := range runs {
+		if run.DossierID == nil || run.Kind.In(domain.KindShadow, domain.KindSample) {
+			continue
+		}
+		id := *run.DossierID
+		d := tx.dossiers[id]
+		if d.State != domain.DossierConfirmed || d.ComplexityTier == nil || d.ConfirmedAt == nil || !d.ConfirmedAt.Before(at) {
+			continue
+		}
+		if run.EndedAt == nil {
+			unfinished[id] = true
+		} else if elapsed, ok := run.WorkingTime(*run.EndedAt); ok {
+			totals[id] += elapsed.Seconds()
+		}
+	}
+	for id := range unfinished {
+		delete(totals, id)
+	}
+	return totals, err
 }
 
 func (tx *testTx) TokenWasteRuns(ctx context.Context, baseline, day, end time.Time) ([]domain.Run, error) {
@@ -753,6 +848,9 @@ func (tx *testTx) Observations(_ context.Context, repo *domain.ID) ([]domain.Obs
 }
 
 func (tx *testTx) Audit(_ context.Context, f store.AuditFilter) ([]domain.AuditRow, error) {
+	if f.MetricActions != nil || slices.Contains(f.Kinds, domain.EventHostedTokenUsage) {
+		tx.metricAuditReads++
+	}
 	if slices.Contains(f.Kinds, domain.EventFindingDismissed) && slices.Contains(f.Kinds, domain.EventProbeRecorded) {
 		tx.acceptanceReads++
 	}
@@ -1494,4 +1592,87 @@ func (tx *testTx) RecallChanges(ctx context.Context, after time.Time, except dom
 
 func (tx *testTx) ReferenceDecisions(_ context.Context, items, upstream, krs []domain.ID, limit int) ([]domain.Steer, error) {
 	return reference.ReferenceDecisions(tx.dossiers, tx.steers, items, upstream, krs, limit), nil
+}
+
+func (tx *testTx) GoalDossiers(ctx context.Context, limit int) ([]domain.Dossier, error) {
+	return tx.Dossiers(ctx)
+}
+
+func (tx *testTx) EvidenceIDs(ctx context.Context, f store.AuditFilter) ([]domain.ID, error) {
+	rows, err := tx.Audit(ctx, f)
+	var ids []domain.ID
+	for _, row := range rows {
+		ids = append(ids, row.EventID)
+	}
+	return ids, err
+}
+
+func (tx *testTx) LastConfirmed(_ context.Context, from, to time.Time) (domain.Dossier, error) {
+	var last domain.Dossier
+	for _, d := range ordered(tx.dossiers) {
+		if d.State == domain.DossierConfirmed && d.ConfirmedAt != nil && !d.ConfirmedAt.Before(from) && !d.ConfirmedAt.After(to) &&
+			(last.ConfirmedAt == nil || d.ConfirmedAt.After(*last.ConfirmedAt)) {
+			last = d
+		}
+	}
+	return last, nil
+}
+
+func (tx *testTx) ClosedProgress(ctx context.Context) (map[domain.ID]domain.KRProgress, error) {
+	samples, err := tx.BlindSamples(ctx, "")
+	items := ordered(tx.dossiers)
+	checks := closedChecks(items, samples)
+	out := map[domain.ID]domain.KRProgress{}
+	for _, d := range items {
+		if d.FoldedInto != nil {
+			continue
+		}
+		p := out[d.KRID]
+		p.Checks = checks[d.KRID]
+		switch d.State {
+		case domain.DossierConfirmed:
+			p.ConfirmedCount++
+		case domain.DossierCancelled:
+			p.CancelledCount++
+		}
+		out[d.KRID] = p
+	}
+	return out, err
+}
+
+// countChecks splits the confirmed items of each Key Result by the newest blind sample that covers
+// their present delivery.
+func closedChecks(dossiers []domain.Dossier, samples []domain.BlindSample) map[domain.ID]domain.ClosedChecks {
+	closed := make(map[domain.ID]domain.Dossier)
+	for _, d := range dossiers {
+		if d.State == domain.DossierConfirmed && d.FoldedInto == nil {
+			closed[d.ID] = d
+		}
+	}
+	newest := make(map[domain.ID]domain.BlindSample)
+	for _, s := range samples {
+		if s.Covers(closed[s.DossierID]) && s.SelectedAt.After(newest[s.DossierID].SelectedAt) {
+			newest[s.DossierID] = s
+		}
+	}
+	checks := make(map[domain.ID]domain.ClosedChecks)
+	for _, d := range closed {
+		n := checks[d.KRID]
+		switch state := newest[d.ID].State; {
+		case state == domain.BlindSampleMissedDrift:
+			n.Wrong++
+		case state == domain.BlindSampleReviewedClean, state == domain.BlindSampleWronglyJudged:
+			n.Right++
+		case len(d.RepoTargets) != 1:
+			n.Impossible++
+		default:
+			n.NotYet++
+		}
+		checks[d.KRID] = n
+	}
+	return checks
+}
+
+func (tx *testTx) ProfileDossiers(context.Context) (map[domain.ID]domain.Dossier, error) {
+	return tx.dossiers, nil
 }
