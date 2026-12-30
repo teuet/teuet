@@ -239,14 +239,15 @@ To go back, stop the nodes and then every server in the same order. If the
 SQLite schema changed, move `ledger.sqlite` and any `ledger.sqlite-wal` and
 `ledger.sqlite-shm` files aside. Copy the backup named at startup into place
 as `ledger.sqlite`, keeping it private. For a Postgres schema change, restore
-the dump into a new empty database, never into the migrated one, and start the
-old server with its address and the same home and artifacts. Restoring a
+the dump into a new empty database, never into the migrated one. Restoring a
 backup discards ledger changes recorded after it, and does not take back Git
 commits or anything published outside that landed after the backup. Compare
 target branch tips with the ones noted at backup and settle later landings
-before starting the old workers. Reinstall the previous release everywhere,
-then start and check the server and nodes in the same order. For
-version-specific steps, see the [changelog](../CHANGELOG.md).
+before starting the old workers. Reinstall the previous release everywhere.
+If you restored a Postgres dump, point the server at the restored database.
+Start the old server with the same home and artifacts. Check the server,
+then start and check the nodes. For version-specific steps, see the
+[changelog](../CHANGELOG.md).
 
 ### Upgrade from v0.8.0
 
