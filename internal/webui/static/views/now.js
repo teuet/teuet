@@ -1,5 +1,5 @@
 // The page of one question, where a pushed item leads. What waits for the reader stands on Activity > Decisions.
-import { getAsk } from "../lib/api.js";
+import { getAsk, getAttention } from "../lib/api.js";
 import { el, askRoutingText } from "../lib/components.js";
 import { openAskSheet } from "../lib/action-sheet.js";
 import { t } from "../lib/i18n.js";
@@ -15,7 +15,12 @@ export async function render(root, ctx) {
     return status("inbox.missingAsk");
   }
   if (ask.addressee !== ctx.me?.auth?.owner) return status("inbox.otherAsk");
-  if (ask.state !== "open") return status("inbox.closedAsk");
+  if (ask.state === "timed_out") {
+    const view = await getAttention();
+    if (![...(view.owner || []), ...(view.l3 || [])].some(line => line.ask?.id === ask.id)) return status("inbox.closedAsk");
+  } else if (ask.state !== "open") {
+    return status("inbox.closedAsk");
+  }
   const routing = askRoutingText(ask);
   root.append(el("article", { id: "linked-ask", class: "queue-face", tabindex: "-1", dataset: { askTarget: "" },
     style: { overflowWrap: "anywhere", outline: "2px solid var(--focus)" } },

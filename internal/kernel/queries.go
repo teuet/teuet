@@ -1171,6 +1171,9 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 			if run.IntentRev != d.Intent.Rev {
 				continue
 			}
+			if d.State == domain.DossierDelivered && (run.Role == domain.RunVerifier || run.Role == domain.RunReviewer) {
+				facts.Role = run.Role
+			}
 			if run.LeaseEpoch > 0 {
 				facts.Active = true
 			} else if facts.QueuedAt.IsZero() || run.QueuedAt.Before(facts.QueuedAt) {

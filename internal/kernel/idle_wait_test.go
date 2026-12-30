@@ -203,15 +203,15 @@ func TestUnfinishedItemsHaveARoundOrAnExplainedWait(t *testing.T) {
 		case 3:
 			check(t, f.svc.Sweep(ctx))
 		case 4:
-			if d.State == domain.DossierOpen && domain.BlockingAsk(view.Asks, id) == nil {
+			if d.State == domain.DossierOpen && d.BlockingAsk(domain.RunWorker, view.Asks) == nil {
 				unwrap(f.svc.OpenAsk(ctx, owner, askRequest(d)))(t)
 			}
 		case 5:
-			if a := domain.BlockingAsk(view.Asks, id); a != nil && a.State == domain.AskOpen {
+			if a := d.BlockingAsk(domain.RunWorker, view.Asks); a != nil && a.State == domain.AskOpen {
 				unwrap(f.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: a.ID, Option: a.Options[0]}))(t)
 			}
 		case 6:
-			if (d.State == domain.DossierOpen || d.State == domain.DossierRunning) && domain.BlockingAsk(view.Asks, id) == nil {
+			if (d.State == domain.DossierOpen || d.State == domain.DossierRunning) && d.BlockingAsk(domain.RunWorker, view.Asks) == nil {
 				f.deliver(d)
 			}
 		case 7:

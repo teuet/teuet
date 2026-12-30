@@ -1669,7 +1669,7 @@ func (c command) reconcileDeliveryOn(d domain.Dossier, pools []domain.PoolSnapsh
 			return d, err
 		}
 	}
-	if ask := domain.BlockingAsk(asks, ""); ask != nil {
+	if ask := d.BlockingAsk(domain.RunWorker, asks); ask != nil {
 		if ask.Is(domain.AboutInconclusive) {
 			return c.releaseNodeHold(d, ask)
 		}

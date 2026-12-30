@@ -169,13 +169,10 @@ func itemHold(ctx context.Context, r store.Reader, d domain.Dossier, kr domain.K
 	}
 	facts := domain.WaitFacts{Paused: kr.Paused}
 	var err error
-	if role != domain.RunAuditor && !shadow {
+	if !shadow {
 		if facts.Asks, err = r.Asks(ctx, &d.ID); err != nil {
 			return domain.DossierWait{}, err
 		}
-		facts.Asks = slices.DeleteFunc(facts.Asks, func(a domain.Ask) bool {
-			return a.State != domain.AskOpen || !domain.AskBlocksRun(a, role, d)
-		})
 	}
 	if facts.Open, err = ItemDependencies(ctx, r, d, d.After(role)); err != nil {
 		return domain.DossierWait{}, err

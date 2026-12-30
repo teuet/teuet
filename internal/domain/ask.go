@@ -123,36 +123,41 @@ const L3RetryReason = "l3_retry"
 // delivered commit. It decides nothing, so the owner's L3 may choose it (SPEC §4.5).
 const RerunCheckOption = "rerun_check"
 
-// AskBlocksRun reports whether ask keeps a run of role from starting on d.
-func AskBlocksRun(ask Ask, role RunRole, d Dossier) bool {
-	rule := ask.Rule()
-	return !rule.Informs && !(rule.AllowsChecks && (role == RunVerifier || role == RunReviewer) && d.State == DossierDelivered)
-}
-
-// BlockingAsk returns the Ask that holds an item, or nil. An empty dossier ID means the caller already scoped the Ask history.
-func BlockingAsk(asks []Ask, dossierID ID) *Ask {
+// BlockingAsk returns the question that keeps a run of role from starting.
+func (d Dossier) BlockingAsk(role RunRole, asks []Ask) *Ask {
+	if role == RunAuditor {
+		return nil
+	}
 	for i := range asks {
 		ask := &asks[i]
-		if (dossierID != "" && !slices.Contains(ask.DossierIDs, dossierID)) || ask.Rule().Informs {
+		rule := ask.Rule()
+		if !slices.Contains(ask.DossierIDs, d.ID) || rule.Informs ||
+			rule.AllowsChecks && d.State == DossierDelivered && (role == RunVerifier || role == RunReviewer) {
 			continue
 		}
-		if ask.State == AskOpen {
+		if ask.State == AskOpen || ask.KeepsWaiting(asks, d.ID) {
 			return ask
-		}
-		if ask.State == AskTimedOut && ask.TimeoutDefault == TimeoutKeepWaiting &&
-			!ask.Is(AboutWorkRequest) {
-			superseded := slices.ContainsFunc(asks, func(other Ask) bool {
-				return (dossierID == "" || slices.Contains(other.DossierIDs, dossierID)) &&
-					other.ID != ask.ID && ask.ClosedAt != nil && !other.OpenedAt.Before(*ask.ClosedAt) &&
-					(SameQuestion(*ask, other) || SameMergeAuthorization(*ask, other)) &&
-					(other.State == AskAnswered || other.State == AskWithdrawn)
-			})
-			if !superseded {
-				return ask
-			}
 		}
 	}
 	return nil
+}
+
+// KeepsWaiting reports whether a timed-out question still needs an answer for this item.
+// An empty dossier ID checks all its items.
+// A work request expires so the requester can proceed without its answer.
+func (a Ask) KeepsWaiting(asks []Ask, dossierID ID) bool {
+	if a.State != AskTimedOut || a.TimeoutDefault != TimeoutKeepWaiting || a.Rule().Informs || a.Is(AboutWorkRequest) {
+		return false
+	}
+	if dossierID == "" {
+		return slices.ContainsFunc(a.DossierIDs, func(id ID) bool { return a.KeepsWaiting(asks, id) })
+	}
+	return !slices.ContainsFunc(asks, func(other Ask) bool {
+		return other.ID != a.ID && slices.Contains(other.DossierIDs, dossierID) &&
+			a.ClosedAt != nil && !other.OpenedAt.Before(*a.ClosedAt) &&
+			(other.State != AskTimedOut || other.OpenedAt.After(a.OpenedAt)) &&
+			(SameQuestion(a, other) || SameMergeAuthorization(a, other))
+	})
 }
 
 func SameQuestion(a, b Ask) bool {

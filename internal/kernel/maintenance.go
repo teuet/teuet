@@ -657,7 +657,7 @@ func (c command) sweepEnqueue() error {
 		if err != nil {
 			return err
 		}
-		if waitingForAsk(asks) {
+		if d.BlockingAsk(domain.RunWorker, asks) != nil {
 			released, err := c.releaseOperationHold(d)
 			if err == nil && !released {
 				_, err = c.refreshWait(d)

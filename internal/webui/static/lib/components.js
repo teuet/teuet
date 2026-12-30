@@ -51,6 +51,11 @@ export function waitDetailText(w) {
   return key === "reason" && !token ? t("wait.waitingFor", { what: waitOnLabel(w.waiting_on) }) : t(`wait.detail.${key}`, { token: word });
 }
 
+export function visibleItemAsks(view) {
+  const held = view.wait?.waiting_on === "human" && view.wait?.detail?.ref;
+  return (view.asks || []).filter((ask) => ask.state === "open" || ask.state === "timed_out" && ask.id === held);
+}
+
 export function askRoutingText(ask) {
   if (ask.supervisor_since) {
     return t("inbox.supervisorSince", { time: fmtTime(ask.supervisor_since) });

@@ -174,7 +174,7 @@ Otherwise L2 has 2 hours, L3 has 8 hours, and other system waits, including a qu
 A person without an Ask and an active dependency have no known deadline.
 A wait for a place, memory, machine load or a run limit on an online machine with a live lease has no deadline of its own.
 The view names the live runs as the reason for having no deadline.
-The first that applies counts: an open Ask, a dependency, a paused KR, a cap, a decision only a person can make, a time or outside party (behind a quota or L3 hold), a recorded hold.
+The first that applies counts: an Ask that holds the run (including a timed-out `keep_waiting` question until answered, withdrawn or superseded, except expired work requests), a dependency, a paused KR, a cap, a decision only a person can make, a time or outside party (behind a quota or L3 hold), a recorded hold.
 `secondary_detail` names the other cause.
 
 Invariants: **D1** an item belongs to exactly one KR.

@@ -16,6 +16,7 @@ import (
 )
 
 const askTarget = "ask-review"
+const expiredAskTarget = "ask-expired"
 const continueReason = "Keep the check and revise the explanation."
 
 func askDeepLinkBrowsers(t *testing.T, signedOut bool, check func(*testing.T, *cdp.Page, string, *atomic.Int32)) {
@@ -62,6 +63,11 @@ func askDeepLinkBrowsers(t *testing.T, signedOut bool, check func(*testing.T, *c
 							ask.State = domain.AskAnswered
 						}
 						writeTestJSON(w, 200, ask)
+					case "/api/v1/asks/" + expiredAskTarget:
+						writeTestJSON(w, 200, domain.Ask{ID: expiredAskTarget, Addressee: "alice", State: domain.AskTimedOut,
+							Question: "Ship this revision?", Options: []string{"Wait"}, TimeoutDefault: domain.TimeoutKeepWaiting})
+					case "/api/v1/views/attention":
+						writeTestJSON(w, 200, domain.AttentionView{Owner: []domain.StatusLine{{Ask: &domain.Ask{ID: expiredAskTarget}}}})
 					case "/api/v1/asks/ask-closed":
 						writeTestJSON(w, 200, domain.Ask{ID: "ask-closed", Addressee: "alice", State: domain.AskAnswered})
 					case "/api/v1/asks/ask-bob":
@@ -120,6 +126,16 @@ func TestAskDeepLinkFocusesWithoutWrite(t *testing.T) {
 		page.Navigate(t, link+askTarget)
 		waitForLinkedAsk(t, page)
 		page.Wait(t, fmt.Sprintf("location.hash === %q", "#/now?ask="+askTarget))
+		requireAskWrites(t, writes, 0)
+	})
+}
+
+func TestAskDeepLinkShowsExpiredQuestionStillInDecisions(t *testing.T) {
+	t.Parallel()
+	askDeepLinkBrowsers(t, false, func(t *testing.T, page *cdp.Page, link string, writes *atomic.Int32) {
+		page.Navigate(t, link+expiredAskTarget)
+		waitForLinkedAsk(t, page)
+		page.WaitSelector(t, linkedAsk+` [data-option="Wait"]`)
 		requireAskWrites(t, writes, 0)
 	})
 }

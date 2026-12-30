@@ -34,7 +34,7 @@ func (c command) holdOperation(d domain.Dossier) (bool, error) {
 			}
 		}
 		if se.State == domain.SideEffectOutcomeUnknown {
-			if waitingForAsk(asks) {
+			if d.BlockingAsk(domain.RunWorker, asks) != nil {
 				return true, nil
 			}
 			return true, c.openOutcomeAsk(d, se)
