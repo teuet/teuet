@@ -22,6 +22,7 @@ import (
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // joinDiscover returns a discovery fake whose result for each candidate comes from outcome.
@@ -675,7 +676,11 @@ func TestJoinRefusals(t *testing.T) {
 	offline.Close()
 	t.Run("checkout assignment", func(t *testing.T) {
 		// The default home is selected by the checkout, even without --home.
-		base := setEmptyGitHome(t)
+		testcmd.EmptyGitHome(t)
+		base, err := homePath("")
+		if err != nil {
+			t.Fatal(err)
+		}
 		runGit(t, ".", "init")
 		var out bytes.Buffer
 		args := []string{"join", joinURL(server, "bob", raw), "--runtime", "none"}
@@ -683,7 +688,7 @@ func TestJoinRefusals(t *testing.T) {
 			!strings.Contains(out.String(), "invitation is for") {
 			t.Fatalf("checkout join exit=%d: %s", code, &out)
 		}
-		if _, err := os.Stat(filepath.Join(base, ".teuet", "projects.json")); !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(filepath.Join(base, "projects.json")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("refused join assigned a project: %v", err)
 		}
 	})
