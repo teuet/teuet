@@ -7,7 +7,8 @@
 import { openAskSheet } from "./action-sheet.js";
 import { el } from "./components.js";
 import { drag } from "./gesture.js";
-import { fmtRelative, principalId } from "./format.js";
+import { principalId } from "./format.js";
+import { agoText } from "./time.js";
 import { t } from "./i18n.js";
 import { enter, flip, leave, tick } from "./motion.js";
 import { openItem } from "./item-detail.js";
@@ -76,7 +77,7 @@ function idleLine(i) {
   const last = i?.last_landed;
   if (last) {
     const key = last.state === "confirmed" ? "attention.lastConfirmed" : "attention.lastDelivered";
-    parts.push(t(key, { handle: last.handle, ago: fmtRelative(last.since) }));
+    parts.push(t(key, { handle: last.handle, ago: agoText(last.since) }));
   }
   return parts.join(" · ");
 }

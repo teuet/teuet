@@ -235,7 +235,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 		}
 
 		// The folded forbidden-zone list is still in the DOM, not in the visible text.
-		if got := browser.EvalString(t, `document.querySelector('[data-view="evolution"] details[data-forbidden-zone]').textContent`); !strings.Contains(got, "metric_definitions") || !strings.Contains(got, "budget_caps") {
+		if got := browser.EvalString(t, `document.querySelector('[data-view="evolution"] details[data-forbidden-zone]').textContent`); !strings.Contains(got, "metric definitions") || !strings.Contains(got, "budget caps") {
 			t.Errorf("forbidden-zone details missing targets: %q", got)
 		}
 
@@ -814,6 +814,7 @@ func (m *govMockState) handler(t *testing.T) http.Handler {
 		writeStatic(w, "text/javascript; charset=utf-8", testFakeLibFormatJS)
 	})
 	mux.Handle("/lib/components.js", webui.Handler())
+	mux.Handle("/lib/time.js", webui.Handler())
 	mux.Handle("/lib/actions.js", webui.Handler())
 	mux.Handle("/lib/live.js", webui.Handler())
 	mux.Handle("/lib/motion.js", webui.Handler())

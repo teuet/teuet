@@ -3,7 +3,7 @@
 
 import * as api from "./lib/api.js";
 import { fmtTime, setSnapshotTime, isHuman, shortHash, shortID } from "./lib/format.js";
-import { el, renderEmptyState, renderStatusPill, renderUnavailable } from "./lib/components.js";
+import { el, humanToken, principal, renderEmptyState, renderStatusPill, renderTonePill, renderUnavailable } from "./lib/components.js";
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
 import { createKeys } from "./lib/keys.js";
 import { frame, reduced, skeleton } from "./lib/motion.js";
@@ -283,7 +283,7 @@ function renderAuthBar() {
     return;
   }
   const kindClass = info.kind === "human" ? "pill pill-ok" : info.kind === "l3" ? "pill pill-relayed" : "pill pill-l0";
-  const kindLabel = info.kind || "principal";
+  const kindLabel = humanToken("principal.kind", info.kind) || "principal";
   dom.authBar.append(
     el(
       "span",
@@ -481,7 +481,7 @@ function openLoginModal(notice = "") {
           state.loginPrompted = false;
           if (!await startSession()) return;
           const p = principalInfo(state.me);
-          toast(p ? t("shell.signedInAs", { id: p.id, kind: p.kind }) : t("shell.signedIn"), "ok");
+          toast(p ? t("shell.signedInAs", { id: p.id, kind: humanToken("principal.kind", p.kind) }) : t("shell.signedIn"), "ok");
         } catch {
           // Never show the raw API error text here (it talks about Bearer tokens and HTTP status
           // codes): whatever went wrong, the reader just needs to know the token didn't work.
@@ -596,23 +596,21 @@ function renderAuditRowBlock(row) {
   const entityID = row.entity_id || "";
   const dossierRev = row.dossier_rev;
   const actor = row.actor || {};
-  const actorID = actor.id || "—";
-  const actorKind = actor.kind || "";
   const at = row.at;
   const detail = row.detail || {};
 
   const badges = [renderStatusPill(kind, "l0")];
   if (dossierRev !== undefined && dossierRev !== null) {
-    badges.push(el("span", { class: "pill pill-muted mono" }, `rev ${dossierRev}`));
+    badges.push(el("span", { class: "pill pill-muted mono" }, t("common.revision", { rev: dossierRev })));
   }
   if (detail.reason_code) {
-    badges.push(el("span", { class: "pill pill-warn" }, detail.reason_code));
+    badges.push(el("span", { class: "pill pill-warn" }, humanToken("status", detail.reason_code)));
   }
   if (detail.active_correction) {
-    badges.push(el("span", { class: "pill pill-danger" }, "active_correction"));
+    badges.push(el("span", { class: "pill pill-danger" }, t("status.active_correction")));
   }
   if (detail.human_intervention) {
-    badges.push(el("span", { class: "pill pill-dark" }, "human"));
+    badges.push(el("span", { class: "pill pill-dark" }, t("principal.kind.human")));
   }
 
   const changes = Array.isArray(detail.changes) ? detail.changes : [];
@@ -635,7 +633,7 @@ function renderAuditRowBlock(row) {
     el(
       "div",
       { class: "small mono" },
-      t("shell.auditLine", { event: shortID(eventID), entity: `${entityKind}:${shortID(entityID)}`, actor: `${actorID}${actorKind ? ` (${actorKind})` : ""}` }),
+      t("shell.auditLine", { event: shortID(eventID), entity: `${humanToken("status", entityKind)}:${shortID(entityID)}`, actor: principal(actor) }),
     ),
     detailsNode,
   );
@@ -661,8 +659,8 @@ function renderArtifactBlock(sha256, { autoLoad = false } = {}) {
         const type = meta.Type || meta.type;
         const scan = meta.SecretScan || meta.secret_scan;
         const size = meta.Size ?? meta.size;
-        if (type) metaPills.push(renderStatusPill(type, "rsi"));
-        if (scan) metaPills.push(renderStatusPill(`scan:${scan}`, scan === "clean" ? "ok" : scan === "redacted" ? "warn" : "danger"));
+        if (type) metaPills.push(renderStatusPill(humanToken("artifact", type), "rsi"));
+        if (scan) metaPills.push(renderTonePill(t("common.scan", { result: humanToken("status", scan) }), scan === "clean" ? "ok" : scan === "redacted" ? "warn" : "danger"));
         if (size !== undefined) metaPills.push(el("span", { class: "pill pill-muted mono tabular" }, `${size} B`));
       }
       if (metaPills.length > 0) {

@@ -146,7 +146,7 @@ func TestMergeHeaderNamesCommittedSideEffect(t *testing.T) {
 		p.open("O3.KR9.W64", "merge")
 		p.Wait(t, `document.querySelector('[data-stage="merge"] .ip-stage-body')?.textContent.length > 0`)
 		p.eq("the header names the committed push, not the earlier rejection", `document.querySelector('[data-stage="merge"] .ip-meta').textContent`, "merge 4e17df5")
-		p.eq("the body still lists the rejected attempt too", `String(document.querySelector('[data-stage="merge"] .ip-stage-body').textContent.includes("fence_rejected"))`, "true")
+		p.eq("the body still lists the rejected attempt too", `String(document.querySelector('[data-stage="merge"] .ip-stage-body').textContent.includes("fence rejected"))`, "true")
 	})
 
 	t.Run("already present", func(t *testing.T) {
@@ -177,7 +177,7 @@ func TestAcceptanceReceiptNamesItsCheck(t *testing.T) {
 	p := openDetailPage(t, f, "#/work", 900)
 	p.open("O3.KR9.W65", "verify")
 	p.Wait(t, `document.querySelector('[data-stage="verify"] [data-artifact]')`)
-	p.eq("the receipt's label names check t1", `String(/acceptance_receipt · t1 ·/.test(document.querySelector('[data-stage="verify"] [data-artifact]').textContent))`, "true")
+	p.eq("the receipt's label names check t1", `String(/acceptance receipt · t1 ·/.test(document.querySelector('[data-stage="verify"] [data-artifact]').textContent))`, "true")
 }
 
 // ---- requirement 2: real routes for an Objective and a Key Result ---------------------------------------------

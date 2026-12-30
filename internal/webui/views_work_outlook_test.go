@@ -52,7 +52,7 @@ func TestWorkKRHeaderShowsOutlook(t *testing.T) {
 			assertHeader(1, "Owner: alice", "ETA: no confirmed wall-time history for tier M")
 			browser.Eval(t, `document.getElementById('btn-lang').click()`)
 			browser.Wait(t, `document.querySelector('.kr-owner')?.innerText.includes('负责人')`)
-			assertHeader(0, "负责人：bob", "预计耗时：1h 30m")
+			assertHeader(0, "负责人：bob", "预计耗时：1 小时 30 分钟")
 			assertHeader(1, "负责人：alice", "预计耗时：M 级没有已确认工作的历史耗时")
 			browser.AssertClean(t)
 		})

@@ -161,18 +161,18 @@ Export|Waiting · 3h ago|Waits for “Login” to finish merging · Next: Merge 
 Quota · 1
 codex|40% left · just now|`,
 		"zh": `等你或 L3 · 2
-Import|待决策 · 3h ago|下一步：批准或驳回
-Is the fleet ready?|提问 · 1h ago|主管当前不在线。 · 下一步：回答
+Import|待决策 · 3 小时前|下一步：批准或驳回
+Is the fleet ready?|提问 · 1 小时前|主管当前不在线。 · 下一步：回答
 已停下 · 2
-Search|失败 · 合并 · 3h ago|` + reason + ` · 下一步：决定如何继续
-Index|失败 · 验证 · 3h ago|suite · 无法读取证据 · 下一步：由协调者决定
+Search|失败 · 合并 · 3 小时前|` + reason + ` · 下一步：决定如何继续
+Index|失败 · 验证 · 3 小时前|suite · 无法读取证据 · 下一步：由协调者决定
 进行中 · 1
-Login|运行中 · 构建 · 3h ago|下一步：验证
+Login|运行中 · 构建 · 3 小时前|下一步：验证
 等待中 · 2
-Logout|等待中 · 3h ago|等待 “Login”（进行中） · 下一步：自动开始
-Export|等待中 · 3h ago|等待 “Login” 完成合并 · 下一步：合并 · 截至2026-12-15 10:00:00 UTC
+Logout|等待中 · 3 小时前|等待 “Login”（进行中） · 下一步：自动开始
+Export|等待中 · 3 小时前|等待 “Login” 完成合并 · 下一步：合并 · 截至2026-12-15 10:00:00 UTC
 配额 · 1
-codex|剩余 40% · just now|`,
+codex|剩余 40% · 刚刚|`,
 	} {
 		for _, width := range []int{1280, 390} {
 			name := fmt.Sprintf("%s-%d", lang, width)

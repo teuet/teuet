@@ -4,7 +4,8 @@ import { DEFAULT_DAYS, efficiencyRange } from '../lib/efficiency-window.js';
 import * as api from '../lib/api.js';
 import { t } from '../lib/i18n.js';
 import { frame } from '../lib/motion.js';
-import { getSnapshotTime, shortID, fmtTime, fmtRelative, fmtUSD, fmtPct, fmtNum, fmtDurationSec } from '../lib/format.js';
+import { getSnapshotTime, shortID, fmtTime, fmtUSD, fmtPct, fmtNum } from '../lib/format.js';
+import { agoText, elapsedText } from "../lib/time.js";
 import {
   el,
   dossierLink,
@@ -48,7 +49,7 @@ function formatMetricScalar(value, kind) {
   switch (kind) {
     case 'pct': return fmtPct(value);
     case 'usd': return fmtUSD(value);
-    case 'duration': return fmtDurationSec(value);
+    case 'duration': return elapsedText(value);
     case 'count': return fmtNum(value, 0);
     default: return fmtNum(value, 2);
   }
@@ -210,7 +211,7 @@ function metricRow(m, asOf, ctx, handles, days, hasDelta, hasTarget) {
     v.node || el('span', { class: 'num', 'data-small-sample': v.small ? 'true' : null }, v.text),
     v.ratio ? el('span', { class: 'muted mono small num' }, v.ratio) : null,
     !reading.unavailable && reading.basis ? renderBasisPill(reading.basis, reading.note) : null,
-    old ? el('span', { class: 'muted small' }, ` ${fmtRelative(reading.freshness, asOf)}`) : null,
+    old ? el('span', { class: 'muted small' }, ` ${agoText(reading.freshness, asOf)}`) : null,
     v.small ? renderTonePill(t('efficiency.smallSampleN', { n: m.sample_size ?? 0 }), 'warn') : null,
     TONE_LABEL[tone] ? renderTonePill(t(TONE_LABEL[tone]), tone) : null);
   const deltaCell = hasDelta ? el('td', { class: 'metric-delta-cell' }, metricDelta(m, meta, days)) : null;
@@ -447,7 +448,7 @@ const workTypeLabel = (wt) => (wt === 'all' ? t('efficiency.profiles.allTypes') 
 
 function landingToConfirmationSection(landing) {
   return section('landing-to-confirmation', t('efficiency.landing.title'), null, renderFactStrip([
-    { label: t('efficiency.elapsed.median'), value: renderReading(landing.median_seconds, fmtDurationSec) },
+    { label: t('efficiency.elapsed.median'), value: renderReading(landing.median_seconds, elapsedText) },
     { label: t('efficiency.landing.confirmed'), value: fmtNum(landing.confirmed, 0) },
     { label: t('efficiency.landing.pending'), value: fmtNum(landing.pending, 0) },
   ]));
@@ -456,7 +457,7 @@ function landingToConfirmationSection(landing) {
 function itemElapsedSection(elapsed) {
   const msg = (key, args) => t(`efficiency.elapsed.${key}`, args);
   const header = (key) => el('th', { scope: 'col' }, msg(key));
-  const reading = (value) => renderReading(value, fmtDurationSec);
+  const reading = (value) => renderReading(value, elapsedText);
   const summaryRow = (key, value) => el('tr', {},
     el('th', { scope: 'row' }, msg(key)),
     el('td', {}, value(elapsed.current)),
@@ -482,8 +483,8 @@ function itemElapsedSection(elapsed) {
         el('thead', {}, el('tr', {}, header('part'), header('median'), header('total'))),
         el('tbody', {}, ...parts.map((p) => el('tr', {},
           el('th', { scope: 'row' }, msg(p.name)),
-          el('td', {}, p.name === 'merge' ? dash : fmtDurationSec(p.median_seconds)),
-          el('td', {}, fmtDurationSec(p.total_seconds)))))) : null);
+          el('td', {}, p.name === 'merge' ? dash : elapsedText(p.median_seconds)),
+          el('td', {}, elapsedText(p.total_seconds)))))) : null);
   };
   return section('item-elapsed', msg('title'), null,
     el('div', { class: 'stack-sm' }, summary, breakdown('current', elapsed.current),
@@ -502,12 +503,12 @@ function tokenWasteSection(readings) {
       : pct(reading.share_percent);
     return el('div', {},
       el('h3', {}, reading.owner),
-      el('p', {}, reading.unavailable || `${amount} · ${tokens}`),
-      reading.pricing_reason ? el('p', { class: 'muted small' }, reading.pricing_reason) : null,
+      el('p', {}, humanToken('reason', reading.unavailable) || `${amount} · ${tokens}`),
+      reading.pricing_reason ? el('p', { class: 'muted small' }, humanToken('reason', reading.pricing_reason)) : null,
       reading.parts?.length ? el('ul', {}, ...reading.parts.map((part) => {
         const tokens = msg('partTokens', { tokens: number(part.tokens) });
         const amount = priced ? `${fmtUSD(part.usd)} · ${tokens}` : tokens;
-        return el('li', {}, `${part.cause} · ${amount} · ${pct(part.share_percent)}`);
+        return el('li', {}, `${humanToken('reason', part.cause)} · ${amount} · ${pct(part.share_percent)}`);
       })) : null);
   })));
 }
@@ -529,8 +530,8 @@ function tokenReportSection(report, ctx, handles) {
   const confirmed = report.confirmed;
   const explanation = (run) => [
     ['turns', run.turns, count],
-    ['working', run.working_seconds, fmtDurationSec],
-    ['waiting', run.waiting_seconds, fmtDurationSec],
+    ['working', run.working_seconds, elapsedText],
+    ['waiting', run.waiting_seconds, elapsedText],
     ['perTurn', run.input_per_turn, count],
   ].filter(([, value]) => value != null)
     .map(([key, value, format]) => msg(key, { value: format(value) })).join(' · ');
@@ -569,7 +570,7 @@ function modelUseSection(rows) {
   const cols = [
     ['runtime', (r) => r.runtime, 'mono'],
     ['model', (r) => [r.model, r.effort].filter(Boolean).join('@'), 'mono model-name'],
-    ['role', (r) => r.role],
+    ['role', (r) => humanToken('run.role', r.role)],
     ['runs', (r) => String(r.runs ?? 0), 'mono num'],
     ['tokens', (r) => renderReading(r.tokens, (v) => fmtNum(v, 0)), 'mono num'],
     ['share', (r) => renderReading(r.runtime_token_share, fmtPct), 'mono num'],
@@ -593,7 +594,7 @@ function profilesSection(profiles, total) {
   const columns = [
     ['firstPassOrSuccess', 'success_rate', fmtPct],
     ['rework', 'rework_rate', fmtPct],
-    ['time', 'median_dispatch_to_confirmed_seconds', fmtDurationSec],
+    ['time', 'median_dispatch_to_confirmed_seconds', elapsedText],
     ['cost', 'cost_usd', fmtUSD],
     ['costShare', 'declared_cost_share', fmtPct],
   ].map(([label, key, format]) => [t(`efficiency.profiles.${label}`), key, format]);
@@ -658,7 +659,7 @@ const fmtRatioX = (v) => `${fmtNum(v, 2)}×`;
 // Per tier: samples, expected working time and tokens, and how far the p95 overruns them.
 function predictabilitySection(rows, ctx, handles) {
   const cols = [
-    ['expectedWorking', 'expected_working_seconds', fmtDurationSec],
+    ['expectedWorking', 'expected_working_seconds', elapsedText],
     ['workingP95', 'p95_working_ratio', fmtRatioX],
     ['expectedTokens', 'expected_tokens', (v) => fmtNum(v, 0)],
     ['tokensP95', 'p95_tokens_ratio', fmtRatioX],

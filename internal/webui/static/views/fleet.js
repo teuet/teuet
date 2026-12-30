@@ -2,8 +2,8 @@
 // node (band: name/owner/roles/heartbeat; rows: its workers, then its pools), offline nodes collapsed to
 // one line, and repositories. update() patches in place; a surviving block/row keeps its node.
 import { getNow, getTeam } from "../lib/api.js";
-import { getSnapshotTime, shortID, nodeDisplayID, fmtPct, fmtUSD, parseDate, fmtDurationSec, fmtTime } from "../lib/format.js";
-import { agoText, durationText } from "../lib/time.js";
+import { getSnapshotTime, shortID, nodeDisplayID, fmtPct, fmtUSD, parseDate, fmtTime } from "../lib/format.js";
+import { agoText, durationText, elapsedText } from "../lib/time.js";
 import { t } from "../lib/i18n.js";
 import { el, renderUnavailable, renderBarRow, renderTonePill, renderBasisPill, humanToken, block } from "../lib/components.js";
 import { tick, pulse, enter, leave, flip, skeleton, whenSlow } from "../lib/motion.js";
@@ -184,7 +184,7 @@ function poolUpdate(row, p, hideStaleReason) {
   const headline = success == null ? '' : [
     [profile.model, profile.effort].filter(Boolean).join('@'),
     t("fleet.profileSuccess", { rate: fmtPct(success, 0) }),
-    median == null ? '' : t("fleet.profileMedian", { time: fmtDurationSec(median) }),
+    median == null ? '' : t("fleet.profileMedian", { time: elapsedText(median) }),
   ].filter(Boolean).join(' · ');
   const realRuntime = quotaRuntimes.has(p.runtime);
   const units = failed ? null : remaining;

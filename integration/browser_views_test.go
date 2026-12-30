@@ -62,7 +62,7 @@ func TestM3BrowserViewsAndLiveWrites(t *testing.T) {
 		case "item":
 			page.Wait(t, fmt.Sprintf(`document.querySelector('[data-item-panel] [data-ask="%s"]')
 				&& document.querySelector('[data-item-panel] [data-stage="confirm"]').innerText.includes(%q)
-				&& document.querySelector('[data-item-panel] [data-section="attempts"]').innerText.includes('wrong_approach')`, f.ask.ID, webQuestion))
+				&& document.querySelector('[data-item-panel] [data-section="attempts"]').innerText.includes('wrong approach')`, f.ask.ID, webQuestion))
 			history := f.viewDossier(f.dossier.ID).IntentHistory
 			equal(t, "intent revisions behind the diff", len(history), 2)
 			page.Click(t, `[data-item-panel] [data-section="records"] [data-evidence]`) // the first record: intent revisions

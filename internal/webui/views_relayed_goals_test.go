@@ -135,7 +135,8 @@ func TestActivityRelayedGoalsPageAndTakeBack(t *testing.T) {
 			browser.WaitSelector(t, `[data-section="relayed-goals"] [data-action="revert-relayed-goal"]`)
 
 			sectionText := browser.EvalString(t, `document.querySelector('[data-section="relayed-goals"]').innerText`)
-			for _, want := range []string{tc.want.heading, "Ship onboarding flow", "alice (l3)", "alice", tc.want.button, tc.want.superseded} {
+			actor := map[string]string{"en": "alice (L3)", "zh": "alice (L3 主管)"}[tc.lang]
+			for _, want := range []string{tc.want.heading, "Ship onboarding flow", actor, tc.want.button, tc.want.superseded} {
 				if !strings.Contains(sectionText, want) {
 					t.Errorf("relayed-goals section missing %q:\n%s", want, sectionText)
 				}

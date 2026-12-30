@@ -1,7 +1,8 @@
 // Reusable white-box DOM builders (SPEC §14.2: K7 unavailable badges, measured/estimated pills, evidence drill-down).
 
-import { fmtTime, shortID, shortHash, fmtNum, fmtUSD, fmtDurationSec } from "./format.js";
-import { t, hasMessage } from "./i18n.js";
+import { fmtTime, shortID, shortHash, fmtNum, fmtUSD } from "./format.js";
+import { elapsedText } from "./time.js";
+import { t, hasMessage, translateReason } from "./i18n.js";
 
 // humanToken turns a ledger code into its plain phrase. A JSON-coded reason ({"code":...,
 // ...params}, K7) is decoded and its code+params looked up and filled in first (SPEC §1.3 K7:
@@ -18,6 +19,7 @@ export function humanToken(prefix, token) {
       // Not a reason-code payload; fall through to plain-token handling below.
     }
   }
+  if (prefix === "reason") return translateReason(raw);
   if (hasMessage(`${prefix}.${raw}`)) return t(`${prefix}.${raw}`);
   return /^[a-z0-9]+(_[a-z0-9]+)+$/.test(raw) ? raw.replace(/_/g, " ") : raw;
 }
@@ -495,7 +497,7 @@ export function renderEvidenceInset(record, title) {
     "section",
     { class: "evidence-inset" },
     title ? el("div", { class: "evidence-inset-title" }, title) : null,
-    el("dl", { class: "mono" }, Object.entries(record || {}).map(([k, v]) => el("div", {}, el("dt", {}, k), el("dd", {}, show(v))))),
+    el("dl", { class: "mono" }, Object.entries(record || {}).map(([k, v]) => el("div", {}, el("dt", {}, humanToken("field", k)), el("dd", {}, show(v))))),
   );
 }
 
@@ -629,15 +631,15 @@ export function outputRows(view, rel, wrap = (row) => row) {
   const runs = (view?.runs || []).map((r) => {
     const parts = [];
     if (r.leased_at && r.ended_at) {
-      parts.push(`working ${fmtDurationSec(Math.max(0, Math.round((new Date(r.ended_at) - new Date(r.leased_at)) / 1000)))}`);
+      parts.push(`${t("run.working")} ${elapsedText(Math.max(0, Math.round((new Date(r.ended_at) - new Date(r.leased_at)) / 1000)))}`);
     } else if (r.leased_at) {
-      parts.push("working");
+      parts.push(t("run.working"));
     }
     if (r.queued_at && (r.leased_at || r.ended_at)) {
       const w = Math.max(0, Math.round((new Date(r.leased_at || r.ended_at) - new Date(r.queued_at)) / 1000));
-      if (w > 0 || !r.leased_at) parts.push(`waiting ${fmtDurationSec(w)}`);
+      if (w > 0 || !r.leased_at) parts.push(`${t("run.waiting")} ${elapsedText(w)}`);
     } else if (!r.leased_at && !r.ended_at) {
-      parts.push("waiting");
+      parts.push(t("run.waiting"));
     }
     const secs = parts.join(" · ") || t("dossier.durationRunning");
     const since = r.leased_at || r.queued_at;
@@ -649,7 +651,7 @@ export function outputRows(view, rel, wrap = (row) => row) {
       key: `run:${r.id}`,
       handle: shortID(r.id),
       status: r.outcome || (r.lease_epoch ? "active" : "queued"),
-      summary: `${r.role || "run"} · ${r.runtime || "-"}${r.model ? ` / ${r.model}` : ""}${r.effort ? ` · ${r.effort}` : ""}${tier}${r.reviewer_independence === "session_only" ? ` · ${t("detail.sameVendor")}` : ""}`,
+      summary: `${humanToken("run.role", r.role) || t("principal.kind.run")} · ${r.runtime || "-"}${r.model ? ` / ${r.model}` : ""}${r.effort ? ` · ${r.effort}` : ""}${tier}${r.reviewer_independence === "session_only" ? ` · ${t("detail.sameVendor")}` : ""}`,
       meta: [since ? `${rel(since)} (${secs})` : secs, el("span", { class: "num" }, tokens), el("span", { class: "num" }, cost)],
       detail: renderEvidenceInset(record({ id: r.id, node: `${r.node_id || "-"} · e${r.lease_epoch ?? 0}`, provenance: r.provenance, reviewer_independence: r.reviewer_independence, tokens, cost })),
     });
@@ -657,16 +659,16 @@ export function outputRows(view, rel, wrap = (row) => row) {
 
   const artifacts = (view?.artifacts || []).map((a) => {
     const scan = a.secret_scan || "clean";
-    const revs = [...new Set((linksBySha.get(a.sha256) || []).map((l) => `rev ${l.intent_rev}`))].join(", ");
+    const revs = [...new Set((linksBySha.get(a.sha256) || []).map((l) => t("common.revision", { rev: l.intent_rev })))].join(", ");
     return wrap(
       renderWorkRow({
         key: `artifact:${a.sha256}`,
         handle: shortHash(a.sha256),
-        status: `scan:${scan}`,
+        status: scan,
         tone: scanTone(scan),
-        summary: `${a.type || "artifact"} · ${fmtNum(a.size ?? 0)} B`,
+        summary: `${humanToken("artifact", a.type || "artifact")} · ${fmtNum(a.size ?? 0)} B`,
         meta: [a.retention_class, revs],
-        detail: renderEvidenceInset(record({ sha256: a.sha256, type: a.type, size: a.size, secret_scan: scan, retention_class: a.retention_class, linked: revs })),
+        detail: renderEvidenceInset(record({ sha256: a.sha256, type: humanToken("artifact", a.type), size: a.size, secret_scan: humanToken("status", scan), retention_class: a.retention_class, linked: revs })),
       }),
       "artifact",
       a.sha256
