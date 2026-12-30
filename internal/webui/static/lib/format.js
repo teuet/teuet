@@ -127,3 +127,7 @@ export function fmtDurationSec(seconds) {
 export function isHuman(me) {
   return me?.auth?.principal?.kind === "human";
 }
+
+export function principalId(me) {
+  return me?.auth?.principal?.id || me?.auth?.owner || "";
+}

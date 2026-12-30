@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -123,8 +125,22 @@ func (f *detailFixture) board() map[string]any {
 			step("work", "passed", 1), step("verify", "passed", 1), step("review", "passed", 1), step("audit", "passed", 1), step("merge", "passed", 1), step("confirm", "waiting_human", 0)),
 		cellOf("d-receipt", "O3.KR9.W65", "Verify artifact names its check", "delivered", "confirm", "waiting_human", true,
 			step("work", "passed", 1), step("verify", "passed", 1), step("review", "passed", 1), step("audit", "passed", 1), step("merge", "passed", 1), step("confirm", "waiting_human", 0)),
+		cellOf("d-bob", "O4.KR2.W13", "Bob's delivered item", "delivered", "confirm", "waiting_human", true, delivered...),
+		cellOf("d-workreq", "O4.KR2.W14", "Work request from Bob", "running", "work", "passed", true, running...),
 	}
-	return map[string]any{"contract_version": 1, "lanes": []any{map[string]any{"objective": map[string]any{"id": "o4", "title": "O4"}, "key_results": []any{map[string]any{"rows": rows}}}}}
+	return map[string]any{"contract_version": 1, "lanes": []any{map[string]any{
+		"objective": map[string]any{"id": "o4", "title": "O4"},
+		"key_results": []any{
+			map[string]any{
+				"progress": map[string]any{"owner": "alice", "key_result": map[string]any{"id": "kr-alice", "handle": "O4.KR2", "title": "KR2", "owner": "alice"}},
+				"rows":     rows,
+			},
+			map[string]any{
+				"progress": map[string]any{"owner": "bob", "key_result": map[string]any{"id": "kr-bob", "handle": "O4.KR3", "title": "Bob's KR", "owner": "bob"}},
+				"rows":     []any{},
+			},
+		},
+	}}}
 }
 
 // stageArtifact builds one domain.Artifact (as the webui's JSON contract renders it) for the
@@ -308,6 +324,34 @@ func (f *detailFixture) view(id string) map[string]any {
 		return f.viewMergeFix(id)
 	case "d-receipt":
 		return f.viewReceiptCheck(id)
+	case "d-bob":
+		return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
+			"dossier": map[string]any{"id": id, "handle": "O4.KR2.W13", "owner": "bob", "state": "delivered", "waiting_on": "human", "rev": 2,
+				"intent":   map[string]any{"goal": "Bob owns this item.", "acceptance": []any{}},
+				"delivery": map[string]any{"artifact_sha256": hashA, "intent_rev": 1, "delivered_at": "2026-12-15T08:00:00Z"}},
+			"risk":           map[string]any{"class": "code_config", "why": "recorded by L0", "requires": "probe"},
+			"intent_history": []any{map[string]any{"event_id": "ev1"}}, "attempts": []any{}, "moves": []any{},
+			"runs": []any{}, "artifacts": []any{}, "artifact_links": []any{}, "probe_results": []any{}, "verdicts": []any{},
+			"asks": []any{
+				map[string]any{"id": "ask-bob-item", "kind": "product_tradeoff", "addressee": "bob", "state": "open", "question": "Should Bob ship this?", "options": []string{"ship", "wait"}},
+				map[string]any{"id": "ask-alice-item", "kind": "product_tradeoff", "addressee": "alice", "state": "open", "question": "Rerun the flaky check?", "options": []string{"rerun_check"}},
+			},
+			"conflicts": []any{}, "side_effects": []any{}, "decisions": []any{}, "findings": []any{},
+			"cost": map[string]any{"value": 0.1}, "evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{}}}
+	case "d-workreq":
+		return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
+			"dossier": map[string]any{"id": id, "handle": "O4.KR2.W14", "owner": "bob", "state": "running", "waiting_on": "human", "rev": 1,
+				"intent": map[string]any{"goal": "Bob requested work from Alice.", "acceptance": []any{}}},
+			"risk":           map[string]any{"class": "code_config", "why": "recorded by L0", "requires": "probe"},
+			"intent_history": []any{map[string]any{"event_id": "ev1"}}, "attempts": []any{}, "moves": []any{},
+			"runs": []any{}, "artifacts": []any{}, "artifact_links": []any{}, "probe_results": []any{}, "verdicts": []any{},
+			"asks": []any{
+				map[string]any{"id": "ask-wr-item", "kind": "product_tradeoff", "addressee": "alice", "state": "open",
+					"root_cause_key": domain.AboutWorkRequest.Key("d-workreq:alice"),
+					"question":       "bob asks alice for work: Add audit index", "options": []string{"accept", "refuse"}},
+			},
+			"conflicts": []any{}, "side_effects": []any{}, "decisions": []any{}, "findings": []any{},
+			"cost": map[string]any{"value": 0.1}, "evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{}}}
 	}
 	state, risk := "delivered", "code_config"
 	if id == "d-w9" {
@@ -328,7 +372,7 @@ func (f *detailFixture) view(id string) map[string]any {
 		verdicts = append(verdicts, map[string]any{"id": "v1", "decision": "approve", "provenance": "human", "principal": map[string]any{"id": "alice", "kind": "human"}, "reason": "looks right", "created_at": "2026-12-15T08:30:00Z"})
 	}
 	view := map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
-		"dossier": map[string]any{"id": id, "handle": "x", "state": state, "waiting_on": "human", "rev": 3,
+		"dossier": map[string]any{"id": id, "handle": "x", "owner": "alice", "state": state, "waiting_on": "human", "rev": 3,
 			"intent":   map[string]any{"goal": "Render everything expanded. The full goal text lives here.", "acceptance": checks},
 			"delivery": map[string]any{"artifact_sha256": hashA, "intent_rev": 1, "delivered_at": "2026-12-15T08:00:00Z"}},
 		"risk":           map[string]any{"class": risk, "why": "recorded by L0", "requires": "probe"},
@@ -852,4 +896,69 @@ func TestDetailAuditStageShowsAuditorRun(t *testing.T) {
 	p.eq("its outcome reads succeeded/passed", `String(/opus/.test(document.querySelector('[data-stage="audit"] [data-audit-run]').textContent))`, "true")
 	p.eq("no findings is stated, not implied by silence", `document.querySelector('[data-stage="audit"] .ip-meta')?.textContent`, "no findings")
 	p.eq("the run's own artifact is listed under audit", `String(document.querySelectorAll('[data-stage="audit"] [data-artifact]').length)`, "1")
+}
+
+// TestActionBarGatesStateChangesAndAskAnswers pins both principal gating (state changes only for the owner;
+// ask answer buttons only for the addressee while keeping the question, notes and allowed verdicts visible)
+// and work-request vs simple-choice Ask flows at 1280 and 390 pixels.
+func TestActionBarGatesStateChangesAndAskAnswers(t *testing.T) {
+	t.Parallel()
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			t.Parallel()
+			f := newDetailFixture()
+			p := openDetailPage(t, f, "#/work", 800)
+			setViewport(t, p.Page, width, 800, width == 390)
+
+			// Own item: owner sees state-changing steers alongside verdicts and notes.
+			p.open("O4.KR2.W8", "confirm")
+			p.eq("owner actions", `[...document.querySelectorAll("[data-action-bar] [data-action]")].map((b) => b.dataset.action).join()`, "approve,reject,park,priority,info,cancel")
+
+			// Another member's item: Park, Priority, Cancel are hidden; verdicts, Note and the question stay visible;
+			// only the question addressed to alice gets an answer button.
+			p.open("O4.KR2.W13", "confirm")
+			p.Wait(t, `document.querySelector('[data-action-bar="d-bob"]')`)
+			p.eq("non-owner actions", `[...document.querySelectorAll("[data-action-bar] [data-action]")].map((b) => b.dataset.action).join()`, "approve,reject,info")
+			p.eq("bob's question stays visible", `String(document.querySelector('[data-stage="confirm"]').textContent.includes("Should Bob ship this?"))`, "true")
+			p.eq("no answer buttons for bob's ask", `String(document.querySelectorAll('[data-action-bar] [data-ask="ask-bob-item"]').length)`, "0")
+			p.eq("answer button for alice's ask", `[...document.querySelectorAll('[data-action-bar] [data-ask]')].map((b) => b.dataset.ask + ":" + b.dataset.option).join()`, "ask-alice-item:rerun_check")
+			p.eq("no horizontal overflow on bob's item", `String(document.documentElement.scrollWidth <= innerWidth)`, "true")
+			if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" && !t.Failed() {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("action-bar-other-member-%d.png", width)), p.Screenshot(t), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Simple choice like rerun_check stays one tap (undo toast, no action sheet).
+			p.Eval(t, holdClock)
+			p.Click(t, `[data-action-bar] [data-ask="ask-alice-item"][data-option="rerun_check"]`)
+			p.Wait(t, `document.querySelector('#toast-stack [data-undo-toast="answer"]')`)
+			p.eq("rerun_check opens no sheet", `String(document.querySelectorAll("form[data-action-sheet]").length)`, "0")
+			p.Click(t, `#toast-stack [data-undo]`)
+			p.Wait(t, `!document.querySelector('#toast-stack [data-undo]')`)
+
+			// Work request on an item: accept opens the sheet with a Key Result selector (no one-tap write).
+			p.open("O4.KR2.W14", "confirm")
+			p.Wait(t, `document.querySelector('[data-action-bar="d-workreq"]')`)
+			p.Click(t, `[data-action-bar] [data-ask="ask-wr-item"][data-option="accept"]`)
+			p.WaitSelector(t, `form[data-action-sheet] [data-action-kr]`)
+			p.Wait(t, `document.querySelectorAll('[data-action-kr] option').length === 2`)
+			p.eq("confirm disabled without KR", `String(document.querySelector('[data-confirm]').disabled)`, "true")
+			p.eq("only alice's open KR listed", `[...document.querySelectorAll('[data-action-kr] option')].map((o) => o.value).join()`, ",kr-alice")
+			p.Eval(t, `(() => { const s = document.querySelector('[data-action-kr]'); s.value = "kr-alice"; s.dispatchEvent(new Event("change")); })()`)
+			p.Wait(t, `!document.querySelector('[data-confirm]').disabled`)
+			p.eq("no horizontal overflow on accept sheet", `String(document.documentElement.scrollWidth <= innerWidth)`, "true")
+			if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" && !t.Failed() {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("work-request-accept-sheet-%d.png", width)), p.Screenshot(t), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.Click(t, `[data-confirm]`)
+			p.Wait(t, `document.querySelector('.sheet-status[data-phase="done"]')`)
+			posts := f.postsNow()
+			if len(posts) != 1 || posts[0].Path != "/api/v1/asks/ask-wr-item/answer" || posts[0].Body["option"] != "accept" || posts[0].Body["kr_id"] != "kr-alice" {
+				t.Fatalf("work request accept write = %+v", posts)
+			}
+		})
+	}
 }

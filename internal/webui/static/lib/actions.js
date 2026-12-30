@@ -27,9 +27,9 @@ export const ROUTES = Object.freeze({
 
 // ---- request builders: fields identical to the CLI, each pinning what the operator saw ----------------------------
 
-export const askAnswerRequest = ({ askId, option, reason }) => ({
+export const askAnswerRequest = ({ askId, option, reason, krId }) => ({
   path: ROUTES.answerAsk(askId), field: "action_token",
-  body: { ask_id: askId, option, ...(reason ? { reason } : {}) },
+  body: { ask_id: askId, option, ...(reason ? { reason } : {}), ...(krId ? { kr_id: krId } : {}) },
 });
 
 export const verdictRequest = ({ dossierId, artifactSha, intentRev, decision, reason }) => ({

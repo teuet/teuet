@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -74,6 +76,79 @@ func askDeepLinkBrowsers(t *testing.T, signedOut bool, check func(*testing.T, *c
 						writeTestJSON(w, 200, domain.Ask{ID: "ask-bob", Addressee: "bob", State: domain.AskOpen, Question: "Bob's question", Options: []string{"Yes"}})
 					case "/api/v1/asks/ask-missing":
 						writeTestJSON(w, 404, map[string]string{"error": "not found"})
+					case "/api/v1/asks/ask-work-req":
+						ask := domain.Ask{
+							ID: "ask-work-req", Addressee: "alice", State: domain.AskOpen, Kind: domain.AskProductTradeoff,
+							RootCauseKey: domain.AboutWorkRequest.Key("bob:alice:1"),
+							Question:     "bob asks alice for work: Add search index", Options: []string{"accept", "refuse"},
+						}
+						if answered.Load() {
+							ask.State = domain.AskAnswered
+						}
+						writeTestJSON(w, 200, ask)
+					case "/api/v1/asks/ask-work-back":
+						ask := domain.Ask{
+							ID: "ask-work-back", Addressee: "alice", State: domain.AskOpen, Kind: domain.AskProductTradeoff,
+							RootCauseKey: domain.AboutWorkBack.Key("d-1:bob"),
+							Question:     "bob reports that alice's item did not meet what was needed: Missing header", Options: []string{"change", "open_item", "explain"},
+						}
+						if answered.Load() {
+							ask.State = domain.AskAnswered
+						}
+						writeTestJSON(w, 200, ask)
+					case "/api/v1/views/board":
+						writeTestJSON(w, 200, map[string]any{
+							"contract_version": 1,
+							"lanes": []any{
+								map[string]any{
+									"objective": map[string]any{"id": "o1", "title": "O1"},
+									"key_results": []any{
+										map[string]any{"progress": map[string]any{"owner": "alice", "key_result": map[string]any{"id": "kr-alice-1", "handle": "O1.KR1", "title": "Search", "owner": "alice"}}},
+										map[string]any{"progress": map[string]any{"owner": "alice", "key_result": map[string]any{"id": "kr-alice-closed", "handle": "O1.KR2", "title": "Done", "owner": "alice", "closed": true}}},
+										map[string]any{"progress": map[string]any{"owner": "bob", "key_result": map[string]any{"id": "kr-bob-1", "handle": "O1.KR3", "title": "Bob's KR", "owner": "bob"}}},
+									},
+								},
+							},
+						})
+					case "/api/v1/asks/ask-work-req/answer":
+						var body struct {
+							Option string `json:"option"`
+							Reason string `json:"reason"`
+							KRID   string `json:"kr_id"`
+						}
+						if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil {
+							http.Error(w, "bad request", http.StatusBadRequest)
+							return
+						}
+						switch body.Option {
+						case "accept":
+							if body.KRID != "kr-alice-1" {
+								writeTestJSON(w, 400, map[string]string{"error": "accepting a work request requires --kr"})
+								return
+							}
+						case "refuse":
+							if body.Reason == "" || body.KRID != "" {
+								writeTestJSON(w, 400, map[string]string{"error": "refusing a work request requires a reason"})
+								return
+							}
+						default:
+							writeTestJSON(w, 400, map[string]string{"error": "unexpected option"})
+							return
+						}
+						answered.Store(true)
+						writeTestJSON(w, 200, map[string]string{"state": "answered"})
+					case "/api/v1/asks/ask-work-back/answer":
+						var body struct {
+							Option string `json:"option"`
+							Reason string `json:"reason"`
+						}
+						if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil ||
+							body.Option != "explain" || body.Reason == "" {
+							writeTestJSON(w, 400, map[string]string{"error": "explaining a returned item requires a reason"})
+							return
+						}
+						answered.Store(true)
+						writeTestJSON(w, 200, map[string]string{"state": "answered"})
 					case "/api/v1/asks/" + askTarget + "/answer":
 						var body struct{ Option, Reason string }
 						if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil ||
@@ -208,5 +283,82 @@ func TestAskDeepLinkSurvivesLogin(t *testing.T) {
 		waitForLinkedAsk(t, page)
 		page.Wait(t, fmt.Sprintf("location.hash === %q", hash))
 		requireAskWrites(t, writes, 0)
+	})
+}
+
+func TestAskDeepLinkWorkRequestAcceptRefuseExplain(t *testing.T) {
+	t.Parallel()
+	t.Run("accept", func(t *testing.T) {
+		t.Parallel()
+		askDeepLinkBrowsers(t, false, func(t *testing.T, page *cdp.Page, link string, writes *atomic.Int32) {
+			page.Navigate(t, link+"ask-work-req")
+			page.WaitSelector(t, linkedAsk+` [data-option="accept"]`)
+			page.Click(t, linkedAsk+` [data-option="accept"]`)
+			page.WaitSelector(t, `form[data-action-sheet] [data-action-kr]`)
+			page.Wait(t, `document.querySelectorAll('[data-action-kr] option').length === 2`)
+			if got := page.EvalString(t, `[...document.querySelectorAll('[data-action-kr] option')].map((o) => o.value).join()`); got != ",kr-alice-1" {
+				t.Fatalf("KR options = %q, want ,kr-alice-1", got)
+			}
+			if disabled := page.EvalString(t, `String(document.querySelector('[data-confirm]').disabled)`); disabled != "true" {
+				t.Fatalf("confirm disabled before KR = %s, want true", disabled)
+			}
+			page.Eval(t, `(() => { const s = document.querySelector('[data-action-kr]'); s.value = "kr-alice-1"; s.dispatchEvent(new Event("change")); })()`)
+			page.Wait(t, `!document.querySelector('[data-confirm]').disabled`)
+			if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" && !t.Failed() {
+				w := page.EvalInt(t, `innerWidth`)
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("work-request-accept-%d.png", w)), page.Screenshot(t), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			page.Click(t, `[data-confirm]`)
+			page.Wait(t, `document.querySelector('[data-ask-status]')?.textContent === 'This question was already answered'`)
+			requireAskWrites(t, writes, 1)
+		})
+	})
+	t.Run("refuse", func(t *testing.T) {
+		t.Parallel()
+		askDeepLinkBrowsers(t, false, func(t *testing.T, page *cdp.Page, link string, writes *atomic.Int32) {
+			page.Navigate(t, link+"ask-work-req")
+			page.WaitSelector(t, linkedAsk+` [data-option="refuse"]`)
+			page.Click(t, linkedAsk+` [data-option="refuse"]`)
+			page.WaitSelector(t, `form[data-action-sheet][data-weight="reason"] [data-action-reason]`)
+			if disabled := page.EvalString(t, `String(document.querySelector('[data-confirm]').disabled)`); disabled != "true" {
+				t.Fatalf("confirm disabled before reason = %s, want true", disabled)
+			}
+			page.SetInput(t, `[data-action-reason]`, "Out of scope for this quarter")
+			page.Wait(t, `!document.querySelector('[data-confirm]').disabled`)
+			if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" && !t.Failed() {
+				w := page.EvalInt(t, `innerWidth`)
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("work-request-refuse-%d.png", w)), page.Screenshot(t), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			page.Click(t, `[data-confirm]`)
+			page.Wait(t, `document.querySelector('[data-ask-status]')?.textContent === 'This question was already answered'`)
+			requireAskWrites(t, writes, 1)
+		})
+	})
+	t.Run("explain", func(t *testing.T) {
+		t.Parallel()
+		askDeepLinkBrowsers(t, false, func(t *testing.T, page *cdp.Page, link string, writes *atomic.Int32) {
+			page.Navigate(t, link+"ask-work-back")
+			page.WaitSelector(t, linkedAsk+` [data-option="explain"]`)
+			page.Click(t, linkedAsk+` [data-option="explain"]`)
+			page.WaitSelector(t, `form[data-action-sheet][data-weight="reason"] [data-action-reason]`)
+			if disabled := page.EvalString(t, `String(document.querySelector('[data-confirm]').disabled)`); disabled != "true" {
+				t.Fatalf("confirm disabled before reason = %s, want true", disabled)
+			}
+			page.SetInput(t, `[data-action-reason]`, "Header is sent on paginated responses only")
+			page.Wait(t, `!document.querySelector('[data-confirm]').disabled`)
+			if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" && !t.Failed() {
+				w := page.EvalInt(t, `innerWidth`)
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("work-request-explain-%d.png", w)), page.Screenshot(t), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			page.Click(t, `[data-confirm]`)
+			page.Wait(t, `document.querySelector('[data-ask-status]')?.textContent === 'This question was already answered'`)
+			requireAskWrites(t, writes, 1)
+		})
 	})
 }
