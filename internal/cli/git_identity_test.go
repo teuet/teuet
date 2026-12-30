@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -244,4 +245,32 @@ func TestGitIdentityReportedBeforeRuntimeTrial(t *testing.T) {
 			t.Fatalf("repo .git/config was modified:\nbefore:\n%s\nafter:\n%s", before, after)
 		}
 	})
+}
+
+func TestMainProvidesGitIdentityWithGlobalConfig(t *testing.T) {
+	if os.Getenv("TEUET_TEST_MAIN_IDENTITY_HELPER") == "1" {
+		if check, failed := checkGitIdentity(t.Context(), nil); failed {
+			t.Fatalf("unexpected missing git identity: %+v", check)
+		}
+		out, err := exec.CommandContext(t.Context(), "git", "config", "--get", "core.hooksPath").Output()
+		if err != nil {
+			t.Fatalf("git config --get core.hooksPath: %v", err)
+		}
+		if got := strings.TrimSpace(string(out)); got != ".husky" {
+			t.Fatalf("core.hooksPath = %q, want %q", got, ".husky")
+		}
+		return
+	}
+
+	setEmptyGitHome(t)
+	globalCfg := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(globalCfg, []byte("[core]\n\thooksPath = .husky\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", globalCfg)
+	t.Setenv("TEUET_TEST_MAIN_IDENTITY_HELPER", "1")
+	cmd := exec.CommandContext(t.Context(), testExecutable(t), "-test.run=^TestMainProvidesGitIdentityWithGlobalConfig$")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("test binary with global core.hooksPath failed: %v\n%s", err, out)
+	}
 }

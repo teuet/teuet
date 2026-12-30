@@ -65,12 +65,14 @@ func TestMain(m *testing.M) {
 	if err := setTestHome(home); err != nil {
 		panic(err)
 	}
-	if os.Getenv("GIT_CONFIG_GLOBAL") == os.DevNull {
-		gitconfig := filepath.Join(home, ".gitconfig")
-		if err := os.WriteFile(gitconfig, []byte("[user]\n\tname = alice\n\temail = alice@example.invalid\n"), 0o600); err != nil {
-			panic(err)
-		}
-		if err := os.Setenv("GIT_CONFIG_GLOBAL", gitconfig); err != nil {
+	// Give package tests a Git identity without replacing an explicit GIT_CONFIG_GLOBAL.
+	for _, kv := range [][2]string{
+		{"GIT_AUTHOR_NAME", "alice"},
+		{"GIT_AUTHOR_EMAIL", "alice@example.invalid"},
+		{"GIT_COMMITTER_NAME", "alice"},
+		{"GIT_COMMITTER_EMAIL", "alice@example.invalid"},
+	} {
+		if err := os.Setenv(kv[0], kv[1]); err != nil {
 			panic(err)
 		}
 	}
