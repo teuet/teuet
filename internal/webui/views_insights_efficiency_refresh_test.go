@@ -37,7 +37,7 @@ func insightsEfficiencyServer(t *testing.T) (*httptest.Server, chan struct{}, *a
 		writeTestJSON(w, http.StatusOK, map[string]any{"items": []any{}})
 	})
 	mux.HandleFunc("/api/v1/audit", func(w http.ResponseWriter, r *http.Request) {
-		writeTestJSON(w, http.StatusOK, map[string]any{"events": []any{}})
+		writeTestJSON(w, http.StatusOK, map[string]any{"items": []any{}})
 	})
 	mux.HandleFunc("/api/v1/views/goals", func(w http.ResponseWriter, r *http.Request) {
 		writeTestJSON(w, http.StatusOK, map[string]any{"as_of": eff.AsOf})

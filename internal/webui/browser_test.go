@@ -142,7 +142,7 @@ func TestWebShellHeadlessBrowser(t *testing.T) {
 			writeTestJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 			return
 		}
-		writeTestJSON(w, http.StatusOK, []map[string]any{
+		writeTestJSON(w, http.StatusOK, map[string]any{"items": []map[string]any{
 			{
 				"event_id":    "ev-audit-001",
 				"kind":        "verdict.recorded",
@@ -161,7 +161,7 @@ func TestWebShellHeadlessBrowser(t *testing.T) {
 					},
 				},
 			},
-		})
+		}})
 	})
 
 	mux.HandleFunc("/api/v1/artifacts/", func(w http.ResponseWriter, r *http.Request) {

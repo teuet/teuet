@@ -551,6 +551,12 @@ func scanAudit(row scanner) (domain.AuditRow, error) {
 	return d, err
 }
 
+func scanPositionedAudit(row scanner) (domain.AuditRow, error) {
+	var d domain.AuditRow
+	err := row.Scan(append([]any{&d.Position}, auditDestinations(&d)...)...)
+	return d, err
+}
+
 // Both edges of a half-open interval round up when compared with stored microseconds.
 func auditBound(value time.Time) int64 {
 	micros := value.UnixMicro()
@@ -580,6 +586,9 @@ func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 	if filter.Summary {
 		columns = `event_id, kind, entity_kind, entity_id, dossier_id, NULL, '', '', at,
  CASE WHEN entity_kind = 'key_result' THEN detail_json ELSE '{}' END`
+	}
+	if filter.Limit > 0 {
+		columns = "rowid, " + columns
 	}
 	return auditSelection(filter, postgres, columns)
 }
@@ -612,6 +621,10 @@ func auditSelection(filter AuditFilter, postgres bool, fields string) (string, [
 	if filter.EntityID != nil {
 		predicate += " AND entity_id = ?"
 		args = append(args, *filter.EntityID)
+	}
+	if len(filter.EventIDs) > 0 {
+		predicate += " AND event_id IN (" + jsonIDs + ")"
+		args = append(args, jsonArray(filter.EventIDs))
 	}
 	if len(filter.EntityIDs) > 0 {
 		predicate += " AND entity_id IN (" + jsonIDs + ")"
@@ -651,6 +664,10 @@ func auditSelection(filter AuditFilter, postgres bool, fields string) (string, [
 	// and let SQLite look up their payloads in rowid order. A single kind without time or
 	// revision bounds is already ordered by rowid in the kind (or dossier+kind) index.
 	hasRange := len(filter.At) > 0 || !filter.Window.From.IsZero() || !filter.Window.To.IsZero() || filter.AfterRev != nil || filter.ThroughRev != nil
+	order := " ORDER BY rowid"
+	if filter.Limit > 0 {
+		order += " LIMIT ?"
+	}
 	if !postgres && filter.AfterPosition == 0 && len(args) > 0 && (len(filter.Kinds) != 1 || hasRange) {
 		table := "audit_events"
 		if filter.DossierID == nil && len(filter.DossierIDs) == 0 && len(filter.HistoryKinds) == 0 &&
@@ -659,19 +676,31 @@ func auditSelection(filter AuditFilter, postgres bool, fields string) (string, [
 			// occurrence of a common event, despite a narrow time bound.
 			table += " INDEXED BY audit_window"
 		}
+		if filter.Limit > 0 {
+			// Bound the rowids before fetching their payloads.
+			predicate += order
+			order = " ORDER BY rowid"
+		}
 		predicate = " WHERE rowid IN (SELECT rowid FROM " + table + predicate + ")"
+	}
+	if filter.Limit > 0 {
+		args = append(args, filter.Limit)
 	}
 	// Audit rows read in commit order. The append-only table's rowid keeps it, so history
 	// outlives pruned outbox rows (SPEC §11.2).
-	return "SELECT " + fields + " FROM audit_events" + predicate + " ORDER BY rowid", args
+	return "SELECT " + fields + " FROM audit_events" + predicate + order, args
 }
 
 func (r *ledgerReader) Audit(ctx context.Context, filter AuditFilter) ([]domain.AuditRow, error) {
 	query, args := auditQuery(filter, r.tx.postgres)
+	if filter.Limit > 0 {
+		return readList(ctx, r.tx, scanPositionedAudit, query, args...)
+	}
 	return readList(ctx, r.tx, scanAudit, query, args...)
 }
 
 func (r *ledgerReader) LatestAudit(ctx context.Context, filter AuditFilter) (domain.AuditRow, error) {
+	filter.Limit = 0
 	query, args := auditQuery(filter, r.tx.postgres)
 	return readOne(ctx, r.tx, scanAudit, query+" DESC LIMIT 1", args...)
 }

@@ -791,7 +791,7 @@ func (f *evidenceKernel) NodeArtifact(_ context.Context, actor domain.Principal,
 
 func (f *evidenceKernel) Audit(_ context.Context, filter store.AuditFilter) ([]domain.AuditRow, error) {
 	f.filter = filter
-	return []domain.AuditRow{{EventID: "first"}, {EventID: "second"}}, nil
+	return []domain.AuditRow{{EventID: "second"}}, nil
 }
 
 func TestCASAndEvidence(t *testing.T) {
@@ -852,12 +852,13 @@ func TestCASAndEvidence(t *testing.T) {
 		t.Fatalf("artifact drill-down = %d, %q", res.Code, res.Body.String())
 	}
 	res = hit(handler, "GET", "/api/v1/audit?dossier_id=dossier-1&kinds=steer.applied,ask.opened&after_rev=2&event_ids=second", "human-secret", "")
-	var rows []domain.AuditRow
-	if err := json.Unmarshal(res.Body.Bytes(), &rows); err != nil || res.Code != 200 || len(rows) != 1 || rows[0].EventID != "second" {
+	var page auditPage
+	if err := json.Unmarshal(res.Body.Bytes(), &page); err != nil || res.Code != 200 || len(page.Items) != 1 || page.Items[0].EventID != "second" {
 		t.Fatalf("audit drill-down = %d, %s, %v", res.Code, res.Body, err)
 	}
 	if f.filter.DossierID == nil || *f.filter.DossierID != dossierID || len(f.filter.Kinds) != 2 ||
-		f.filter.AfterRev == nil || *f.filter.AfterRev != 2 {
+		f.filter.AfterRev == nil || *f.filter.AfterRev != 2 || !slices.Equal(f.filter.EventIDs, []domain.ID{"second"}) ||
+		f.filter.Limit != eventBatch+1 {
 		t.Fatalf("audit filter = %+v", f.filter)
 	}
 }

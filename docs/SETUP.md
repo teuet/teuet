@@ -157,7 +157,7 @@ supported agent CLI such as Claude Code or Codex. Open Windows PowerShell
 
 The installer verifies the release ZIP and adds
 `%LOCALAPPDATA%\Programs\teuet` to your user PATH. To choose a release or
-directory, download the script and run `.\install.ps1 -Version v0.11.0 -Prefix 'C:\path\to\bin'`.
+directory, download the script and run `.\install.ps1 -Version v0.12.0 -Prefix 'C:\path\to\bin'`.
 
 In your own Windows checkout, run these commands and paste the whole team
 invitation when prompted.
@@ -204,7 +204,7 @@ item.
 To override policy and upgrade by hand:
 
 ```sh
-teuet node upgrade --to v0.11.0
+teuet node upgrade --to v0.12.0
 ```
 
 Restart the node after a manual upgrade. An automatic upgrade starts a

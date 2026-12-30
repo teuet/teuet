@@ -5,7 +5,7 @@ Pin a teuet release. Check its markers before processing work and report mismatc
 Keep implementation, secrets and state in your own project. Use the host app's existing
 channels, push service and scheduler. No installation in L0 is needed.
 
-Unmarked contracts are tested against teuet `v0.11.0`.
+Unmarked contracts are tested against teuet `v0.12.0`.
 This pin covers bare notifier replies, message verifiers, verifier scripts,
 event payloads, MCP tools, action tokens, and CAS backend behavior.
 
@@ -55,7 +55,7 @@ ends it at once and touches no other token.
 
 - **Runtime adapter.** Follow the [stdio protocol](../plugins/runtime/README.md#wire-protocol-v1).
   Start stdout with `{"kind":"runtime","contract_version":"1.0","capabilities":[]}`.
-  Pin teuet `v0.11.0` for this contract. The handshake keeps marker `1.0`,
+  Pin teuet `v0.12.0` for this contract. The handshake keeps marker `1.0`,
   uses `default_models`, and may report optional `cache_write_read_ratio` and
   `cache_write_read_ratio_1h` values. The node can send an optional
   `probe.effort` string with the model it is qualifying.
@@ -87,9 +87,9 @@ ends it at once and touches no other token.
   reply without a reason, an invalid reply or a failed command also refuses the write.
 - **Verifier script.** Run trusted checks via `sh -c` in the worktree. Read
   `TEUET_CHECK_ID` and `TEUET_DELIVERY_SHA256` for context. Exit zero for success.
+  For a single repository, `git diff "$TEUET_ITEM_BASE"` compares with the first delivery's recorded base across rebases, landings and reopening, while `fail_on_base` uses the current round's comparison base (§4.11), and the variable is absent if the first base is unknown.
   Missing commands and empty Go test selections can be inconclusive. Passing
-  results may be reused by tree and command (except the built-in scoped Go test
-  check), so avoid mutable external inputs.
+  results may be reused by tree, command and item base, so avoid mutable external inputs.
 - **Policy pack.** Start with an export. Preserve lineage and provenance. Hash the
   compact, HTML-escaped JSON of `content` as in `internal/genome/archive.go` of the
   source repository.
@@ -112,6 +112,7 @@ ends it at once and touches no other token.
   silently at the oldest retained row (§11.2). Viewers get redacted SSE only.
   Concurrent SSE streams are capped per credential (default 4, returning HTTP 429
   with `Retry-After: 1`), and revoking a token closes its active streams.
+- **Audit.** Read `items` from `GET /api/v1/audit?after=0&limit=100` (100 rows maximum) and repeat the same filters with `after` set to the decimal string `next_cursor` until it is absent.
 - **MCP.** Initialize over stdio, then use `tools/list` and `tools/call`.
   L0 scopes the available tools per credential via `GET /api/v1/views/mcp-tools`,
   and calls to disallowed or unknown tools return JSON-RPC error `-32001`

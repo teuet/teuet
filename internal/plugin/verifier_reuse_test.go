@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,6 +37,9 @@ import (
 )
 
 func TestReuseFixture(t *testing.T) {
+	if os.Getenv("TEUET_ITEM_BASE") != os.Getenv("TEST_EXPECTED_BASE") {
+		t.Fatal("unexpected item base")
+	}
 	if path := os.Getenv("TEST_COUNTER"); path != "" {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
@@ -79,6 +83,16 @@ func readCounter(t *testing.T, path string) int {
 	return len(strings.Split(strings.TrimRight(string(data), "\n"), "\n"))
 }
 
+func TestVerifyEnvOmitsUnknownItemBase(t *testing.T) {
+	t.Setenv("TEUET_ITEM_BASE", strings.Repeat("a", 40))
+	for _, base := range []string{"", "main"} {
+		env := VerifyEnv(VerifyRequest{ItemBase: base, Env: map[string]string{"TEUET_ITEM_BASE": "override"}})
+		if slices.ContainsFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "TEUET_ITEM_BASE=") }) {
+			t.Fatalf("unexpected item base for %q", base)
+		}
+	}
+}
+
 func TestLegacyProbePassIsNotReused(t *testing.T) {
 	const spec = "go test -json -run '^TestRenamed$' ./..."
 	casRoot := t.TempDir()
@@ -96,20 +110,18 @@ func TestLegacyProbePassIsNotReused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rawKey := range []string{tree + "\x00" + spec, "probe-v3\x00" + tree + "\x00" + spec} {
+	for _, rawKey := range []string{tree + "\x00" + spec, "probe-v3\x00" + tree + "\x00" + spec, "probe-v4\x00" + tree + "\x00" + spec} {
 		_, key := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, []byte(rawKey))
 		if err := os.WriteFile(filepath.Join(dir, string(key)), entry, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, reused := reusedProbeResult(casRoot, tree, spec, false); reused {
+	if _, reused := reusedProbeResult(casRoot, tree, "", spec, false); reused {
 		t.Fatal("reused probe pass stored under an older cache rule")
 	}
 }
 
-// TestProbeResultReusedForSameTreeAndPlainGoCommand proves a plain Go command keyed by
-// (tree SHA, command) is reused rather than re-run on the same tree, and that the reuse
-// is recorded on the result as ReusedFrom (SPEC §4.11).
+// Reuse of a plain Go command requires the same tree, item base and command (SPEC §4.11).
 func TestProbeResultReusedForSameTreeAndPlainGoCommand(t *testing.T) {
 	for _, spec := range []string{"go test ./...", "go test -cover ./..."} {
 		t.Run(spec, func(t *testing.T) {
@@ -161,6 +173,16 @@ func checkPlainGoReuse(t *testing.T, spec string) {
 		t.Fatalf("probe ran %d times after the second verify, want still 1 (command must not re-run)", got)
 	}
 
+	base, err := merge.RunGit(t.Context(), repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ItemBase = strings.TrimSpace(base)
+	req.Env["TEST_EXPECTED_BASE"] = req.ItemBase
+	withBase, err := verifier.Verify(t.Context(), req)
+	if err != nil || withBase.Result != domain.VerificationPass || withBase.ReusedFrom != "" || readCounter(t, counter) != 2 {
+		t.Fatalf("new item base must run the check again: %+v, %v", withBase, err)
+	}
 	// A different plain Go command against the same tree is a cache miss: it must run.
 	otherCounter := filepath.Join(t.TempDir(), "other-counter")
 	other, err := verifier.Verify(t.Context(), VerifyRequest{

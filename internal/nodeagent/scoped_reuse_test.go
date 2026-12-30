@@ -24,12 +24,12 @@ func TestDeclaredScopedCheckReusesPassThatCoversItsPackages(t *testing.T) {
 	ag := New(Config{NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-1": m.repo}, CASRoot: casRoot},
 		&fakeKernelClient{}, nil, NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(casRoot), fixedClock{baseTime}).(*agent)
 	runs := 0
-	verify := func(commit, base string) kernel.ProbeEvidence {
+	verify := func(commit, base, itemBase string) kernel.ProbeEvidence {
 		t.Helper()
 		runs++
 		hash := storeCommitEnvelope(t, casRoot, commit)
 		brief, err := json.Marshal(verifyBriefPayload{
-			DeliverySHA256: hash, CommitSHA256: hash, RepoID: "repo-1", BaseRef: base,
+			DeliverySHA256: hash, CommitSHA256: hash, RepoID: "repo-1", BaseRef: base, ItemBase: itemBase,
 			Checks: []domain.Check{{ID: domain.ScopedCheckID, Kind: domain.CheckProbe, Required: true, Spec: domain.ScopedCheckSpec}},
 		})
 		if err != nil {
@@ -43,25 +43,28 @@ func TestDeclaredScopedCheckReusesPassThatCoversItsPackages(t *testing.T) {
 		return receipt.Probes[0]
 	}
 
-	onlyB := verify(head, afterC)
+	onlyB := verify(head, afterC, root)
 	if onlyB.Result != domain.VerificationPass || onlyB.ReusedFrom != "" {
 		t.Fatalf("first run = %+v, want a fresh pass", onlyB)
 	}
-	if again := verify(head, afterC); again.Result != domain.VerificationPass || again.ReusedFrom != onlyB.EvidenceSHA256 {
+	if again := verify(head, afterC, root); again.Result != domain.VerificationPass || again.ReusedFrom != onlyB.EvidenceSHA256 {
 		t.Fatalf("same packages = %+v, want a reuse of %s", again, onlyB.EvidenceSHA256)
 	}
-	both := verify(head, root)
+	if other := verify(head, afterC, afterC); other.Result != domain.VerificationPass || other.ReusedFrom != "" {
+		t.Fatalf("different item base = %+v, want a fresh pass", other)
+	}
+	both := verify(head, root, root)
 	if both.Result != domain.VerificationPass || both.ReusedFrom != "" {
 		t.Fatalf("one more package = %+v, want a fresh pass", both)
 	}
-	if again := verify(head, root); again.ReusedFrom != both.EvidenceSHA256 {
+	if again := verify(head, root, root); again.ReusedFrom != both.EvidenceSHA256 {
 		t.Fatalf("both packages again = %+v, want a reuse of %s", again, both.EvidenceSHA256)
 	}
-	if fewer := verify(head, afterC); fewer.ReusedFrom == "" {
+	if fewer := verify(head, afterC, root); fewer.ReusedFrom == "" {
 		t.Fatalf("fewer packages = %+v, want a reuse", fewer)
 	}
 	for range 2 {
-		if failed := verify(broken, head); failed.Result != domain.VerificationFail || failed.ReusedFrom != "" {
+		if failed := verify(broken, head, root); failed.Result != domain.VerificationFail || failed.ReusedFrom != "" {
 			t.Fatalf("broken tree = %+v, want a fresh failure", failed)
 		}
 	}

@@ -28,7 +28,7 @@ func insightsServer(t *testing.T, eff func(days int) domain.EfficiencyView) *htt
 		writeTestJSON(w, http.StatusOK, map[string]any{"items": []any{}})
 	})
 	mux.HandleFunc("/api/v1/audit", func(w http.ResponseWriter, r *http.Request) {
-		writeTestJSON(w, http.StatusOK, map[string]any{"events": []any{}})
+		writeTestJSON(w, http.StatusOK, map[string]any{"items": []any{}})
 	})
 	mux.HandleFunc("/api/v1/events/stream", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

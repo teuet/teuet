@@ -32,18 +32,25 @@ func eventCursor(raw string) (int64, error) {
 	return cursor, nil
 }
 
-func (s *Server) outbox(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.OutboxRow, error) {
-	q := r.URL.Query()
+func eventPage(q url.Values) (int64, int, error) {
 	cursor, err := eventCursor(q.Get("after"))
 	if err != nil {
-		return nil, err
+		return 0, 0, err
 	}
 	limit := eventBatch
 	if raw := q.Get("limit"); raw != "" {
 		limit, err = strconv.Atoi(raw)
 		if err != nil || limit <= 0 {
-			return nil, invalidQuery("limit")
+			return 0, 0, invalidQuery("limit")
 		}
+	}
+	return cursor, limit, nil
+}
+
+func (s *Server) outbox(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.OutboxRow, error) {
+	cursor, limit, err := eventPage(r.URL.Query())
+	if err != nil {
+		return nil, err
 	}
 	rows, err := s.cfg.Service.Outbox(r.Context(), cursor, limit)
 	return list(rows), err

@@ -555,6 +555,79 @@ func TestCompleteReserveRaisesNoAlert(t *testing.T) {
 	report(0, 10, domain.CircuitOpen, true)
 }
 
+func TestSilentRunsAcrossNodeReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		drainingFirst, drainingGone bool
+	}{
+		{"draining_first_gone", true, true},
+		{"current_first_gone", false, true},
+		{"draining_first_alive", true, false},
+		{"current_first_alive", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ff := newFleetFixture(t)
+			ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+			ctx := t.Context()
+			node := ff.node.ID
+			unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+				PoolID: "pool", NodeID: node, Runtime: "fake", Models: []string{"fake-model"}, OK: true,
+			}))(t)
+			ff.create()
+			ff.create()
+			check(t, ff.svc.Sweep(ctx))
+			heartbeat := func(req HeartbeatRequest) {
+				unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, req))(t)
+			}
+			start := func(instance string) domain.Run {
+				heartbeat(HeartbeatRequest{NodeID: node, Instance: instance})
+				pull := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: node, Instance: instance}))(t)
+				if !pull.Leased {
+					t.Fatalf("%s did not get a lease", instance)
+				}
+				return *pull.Run
+			}
+			old, fresh := start("old"), start("new")
+			report := func(instance string, run domain.Run, gone bool) HeartbeatRequest {
+				return HeartbeatRequest{
+					NodeID: node, Instance: instance, Draining: instance == "old",
+					Leases: []domain.LeaseHeartbeat{{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, ProcessGone: gone}},
+				}
+			}
+			// Renew both leases without a single progress event.
+			for elapsed := time.Minute; elapsed <= audit.RunSilentAfter; elapsed += time.Minute {
+				ff.clock.at = ff.clock.at.Add(time.Minute)
+				first := report("old", old, elapsed == audit.RunSilentAfter && tc.drainingGone)
+				second := report("new", fresh, elapsed == audit.RunSilentAfter && !tc.drainingGone)
+				if !tc.drainingFirst {
+					first, second = second, first
+				}
+				heartbeat(first)
+				heartbeat(second)
+			}
+			check(t, ff.svc.Sweep(ctx))
+			gone, alive := old, fresh
+			if !tc.drainingGone {
+				gone, alive = alive, gone
+			}
+			equal(t, "gone run ended", ff.run(gone.ID).EndedAt != nil, true)
+			equal(t, "living run ended", ff.run(alive.ID).EndedAt != nil, false)
+			wakes := unwrap(ff.db.tx.WakeTriggers(ctx, "", false))(t)
+			if !slices.ContainsFunc(wakes, func(w domain.WakeTrigger) bool {
+				return w.DossierID == *alive.DossierID && w.Cause == domain.WakeRunSilent
+			}) {
+				t.Fatal("missing coordinator wake for living process")
+			}
+			retry := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: node, Instance: "new"}))(t)
+			if !retry.Leased || retry.Run.Role != domain.RunWorker || *retry.Run.DossierID != *gone.DossierID {
+				t.Fatalf("expected replacement worker for %s, got %+v", gone.ID, retry.Run)
+			}
+			check(t, ff.svc.Sweep(ctx))
+			equal(t, "answers retained for active leases", len(ff.svc.(*service).processGone), 1)
+		})
+	}
+}
+
 // TestDrainingInstanceOnlyRenewsItsLeases covers SPEC §8.1 and §8.3: once a new instance
 // becomes current for a node, a draining heartbeat from the superseded instance renews only
 // its own leases and changes nothing else about the node (not instance, draining, last_seen_at,

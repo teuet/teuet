@@ -97,11 +97,18 @@ disk, and refuse mismatched server contracts. SQLite ledgers keep a backup copy
 before schema changes, and efficiency tracks elapsed time to first confirmation
 alongside prompt cache writes and priced token waste. See [CHANGELOG](../CHANGELOG.md).
 
+## Shipped in v0.12.0
+
+Members control their own credentials and profiles. Hosted supervisors resume
+after manual leases expire. Status and reports read less history, and writers
+see failed landings on their branches. Work shows the current round, offers
+actions by role and state, and fits the phone screen. See [CHANGELOG](../CHANGELOG.md).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel
-stays deterministic with five core objects. Integrations live in independent
-repositories. See [Extension contracts](SPEC.md#123-extension-contracts).
+stays deterministic. Integrations live in independent repositories.
+See [Extension contracts](SPEC.md#123-extension-contracts).
 
 This file names each milestone's objective and exit criterion only. Individual work items and
 their progress live in the ledger as Objectives, KRs and dossiers (the Goals view). Edit this file
@@ -128,9 +135,7 @@ Operators can recover failed work and maintain nodes without custom supervision.
 Operators can spot a blocker quickly and small changes land with little overhead.
 
 - Render all four cold views in under two seconds on a throttled 390 px phone.
-  The latest run under host load measured Work at 1714 ms, Activity at 1616 ms,
-  Fleet at 1514 ms and Insights at 1373 ms.
-- Show ownership, coverage gaps and complete delivery evidence.
+- Show coverage gaps and complete delivery evidence.
 - Reduce delays from dispatch through confirmation.
 
 **Exit** — All four views meet the budget, a small item's median delivery time is at most 25 minutes and review, verification and audit consume at most 15% of fleet time.
@@ -170,7 +175,7 @@ Prove shared operation across machines and repositories when the workload warran
 These were considered and rejected because each adds a core object, a dossier state or a
 subsystem, or duplicates what L0 already guarantees:
 
-- Incident, capacity-remediation or extension objects in the ledger (five-object budget).
+- Ledger objects for incidents, capacity remediation or extensions.
 - A per-item step axis or phase states on the Board (SPEC §3.1); worker-authored live status
   surfaces (receipts and attempt history carry progress); interactive-session probes.
 - An active, stateful exception handler beside L0, or a multi-writer-on-one-commit protocol

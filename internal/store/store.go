@@ -95,6 +95,8 @@ type AuditFilter struct {
 	MetricActions []domain.EventKind
 	// Summary keeps the event identity and key-result changes needed by Goals.
 	Summary       bool
+	EventIDs      []domain.ID
+	Limit         int
 	AfterPosition int64 // exclusive audit position, independent of outbox retention
 	AfterRev      *domain.Revision
 	ThroughRev    *domain.Revision

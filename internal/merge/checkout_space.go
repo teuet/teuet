@@ -86,7 +86,11 @@ func CheckoutCommit(ctx context.Context, source, path, head, base string, extra 
 	if base != "" && base != head {
 		refs = append(refs, base)
 	}
-	refs = append(refs, extra...)
+	for _, oid := range extra {
+		if oid != "" && oid != head && oid != base {
+			refs = append(refs, oid)
+		}
+	}
 	if _, err := RunGit(ctx, path, append([]string{"-c", "fetch.unpackLimit=1", "fetch", "--update-head-ok", "--update-shallow", "--no-tags", "--no-write-fetch-head", "--", source}, refs...)...); err != nil {
 		return err
 	}
@@ -96,7 +100,7 @@ func CheckoutCommit(ctx context.Context, source, path, head, base string, extra 
 
 // CheckoutScratch shares the verifier's objects for a comparison. A retry on
 // disk needs private metadata because the source's filesystem may be full.
-func CheckoutScratch(ctx context.Context, source, oid, prefix string) (scratchCtx context.Context, path string, cleanup func(), err error) {
+func CheckoutScratch(ctx context.Context, source, oid, prefix string, extra ...string) (scratchCtx context.Context, path string, cleanup func(), err error) {
 	primary := TempDir(ctx)
 	err = PrepareCheckout(ctx, func(ctx context.Context) error {
 		scratchCtx = ctx
@@ -113,7 +117,7 @@ func CheckoutScratch(ctx context.Context, source, oid, prefix string) (scratchCt
 		path = filepath.Join(realRoot, "checkout")
 		cleanup = func() { _ = os.RemoveAll(root) }
 		if TempDir(ctx) != primary {
-			err = CheckoutCommit(ctx, source, path, oid, "")
+			err = CheckoutCommit(ctx, source, path, oid, "", extra...)
 		} else {
 			remove := cleanup
 			cleanup = func() {

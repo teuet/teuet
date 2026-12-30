@@ -148,7 +148,7 @@ func TestDetailPhoneEvidenceDrawerAbovePanelAndReturnsFocus(t *testing.T) {
 	browser.Eval(t, `(() => {
 		const o = window.fetch;
 		window.fetch = async (u, ...a) => String(u).includes("/api/v1/audit")
-			? new Response(JSON.stringify({ events: [] }), { status: 200, headers: { "content-type": "application/json" } })
+			? new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "content-type": "application/json" } })
 			: o(u, ...a);
 		return true;
 	})()`)

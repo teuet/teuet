@@ -251,9 +251,15 @@ export function getRules(opts) {
   return requestJSON("/api/v1/rules", opts);
 }
 
-export function getAudit({ dossier_id, kinds, from, to, after_rev, through_rev, event_ids } = {}, opts) {
-  const qs = buildQuery({ dossier_id, kinds, from, to, after_rev, through_rev, event_ids });
-  return requestJSON(`/api/v1/audit${qs}`, opts);
+export async function getAudit(filters = {}, opts) {
+  const rows = [];
+  let after;
+  do {
+    const page = await requestJSON(`/api/v1/audit${buildQuery({ ...filters, after })}`, opts);
+    rows.push(...page.items);
+    after = page.next_cursor;
+  } while (after);
+  return rows;
 }
 
 export async function getArtifact(sha256, opts = {}) {

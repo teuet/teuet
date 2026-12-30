@@ -2796,6 +2796,7 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 		BaseRefs       map[domain.ID]string      `json:"base_refs,omitempty"`
 		BaseRef        string                    `json:"base_ref,omitempty"`
 		Bases          map[domain.ID]string      `json:"bases,omitempty"`
+		ItemBase       string                    `json:"item_base,omitempty"`
 		ScopedRetry    *domain.ScopedRetry       `json:"scoped_retry,omitempty"`
 	}
 	if d != nil {
@@ -2838,9 +2839,18 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 				}
 			}
 		}
-		if len(published) == 0 && !d.Bundled() {
-			var err error
-			if verifier.Bases, err = verifyBases(ctx, tx, *d); err != nil {
+		if !d.Bundled() && (len(published) == 0 || verifier.CommitSHA256 != "") {
+			rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID})
+			if err != nil {
+				return "", err
+			}
+			if verifier.CommitSHA256 != "" {
+				verifier.ItemBase = firstDeliveryBase(rows, verifier.RepoID)
+			}
+			if len(published) == 0 {
+				verifier.Bases, err = verifyBases(ctx, tx, *d, rows)
+			}
+			if err != nil {
 				return "", err
 			}
 		}
