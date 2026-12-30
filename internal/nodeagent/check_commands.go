@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -244,4 +246,243 @@ func (a *agent) prepareCheckWorkspace(source string, bundle domain.Hash, commits
 		}
 		return path, nil
 	}
+}
+
+func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload verifyBriefPayload, request plugin.VerifyRequest, baseOID, testedCommit, commit string, prepare func(context.Context, string) (string, error)) (receipt kernel.RunReceipt, err error) {
+	worktreePath, checks := request.Worktree, payload.Checks
+	batchSuite := run.Kind == domain.KindBatchSuite
+	request.BaseOID = baseOID
+	hasScope := slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == domain.ScopedCheckID })
+	retry := payload.ScopedRetry
+	declaredScope := hasScope && (retry == nil || !retry.Implicit)
+	request.ReuseScoped, request.Fresh, request.Bundle, request.Commit = declaredScope, batchSuite, payload.BundleSHA256 != "", commit
+	if scoped, err := ScopedVerifyCheck(ctx, worktreePath, baseOID); err != nil {
+		return receipt, fmt.Errorf("compute scoped verify packages: %v", err)
+	} else if hasScope {
+		for i, check := range checks {
+			if check.ID == domain.ScopedCheckID && scoped != nil {
+				resolved := *scoped
+				resolved.Final = check.Final
+				checks[i] = resolved
+			}
+		}
+	} else if scoped != nil {
+		index := slices.IndexFunc(checks, func(c domain.Check) bool { return c.Kind == domain.CheckMutation })
+		if index < 0 {
+			index = len(checks)
+		}
+		checks = slices.Insert(checks, index, *scoped)
+	}
+
+	seenArtifacts := make(map[domain.Hash]bool)
+	receipt.Probes = make([]kernel.ProbeEvidence, 0, len(checks))
+	batchTests := make(map[domain.ID]map[string][]string)
+	probesPassed := true
+	var brokenOnBase []string
+	addEvidence := func(res plugin.VerifyResult) domain.Hash {
+		for _, art := range res.Evidence {
+			if !seenArtifacts[art.SHA256] {
+				seenArtifacts[art.SHA256] = true
+				receipt.Artifacts = append(receipt.Artifacts, art)
+			}
+		}
+		if len(res.Evidence) > 0 {
+			return res.Evidence[0].SHA256
+		}
+		return ""
+	}
+	var probesToRun, deferredScoped, afterProbes []plugin.VerifyRequest
+	hasUndeclaredScoped := !hasScope && payload.BundleSHA256 == "" && worktreePath != "" &&
+		slices.ContainsFunc(checks, func(c domain.Check) bool {
+			return c.ID == domain.ScopedCheckID && strings.HasPrefix(c.Spec, "go test ")
+		})
+	hasPlainGoProbe := false
+	coveredPackages := make(map[string]domain.ID)
+	for _, check := range checks {
+		if declaredScope && retry == nil && check.ID == domain.ScopedCheckID && check.Spec == domain.ScopedCheckSpec &&
+			(worktreePath == "" || !domain.ValidOID(baseOID)) {
+			return receipt, fmt.Errorf("cannot identify the delivery base for scoped Go tests")
+		}
+		req := request
+		req.Check = check
+		if retry != nil && check.ID == domain.ScopedCheckID {
+			req.Fresh = true
+			if check.Spec == domain.ScopedCheckSpec {
+				req.Unavailable = "cannot identify affected Go packages for the scoped retry"
+			}
+			if retry.PreviousBase != "" || retry.BaseOID != "" {
+				previous := cmp.Or(retry.PreviousBase, baseOID)
+				if scopedBaseAdvanced(ctx, worktreePath, previous, retry.BaseOID) {
+					// Package selection still uses the delivery's merge base.
+					req.BaseOID = retry.BaseOID
+				} else {
+					req.BaseOID = previous
+					req.Unavailable = domain.ScopedMoveUnavailable
+				}
+			}
+		}
+		if check.FailOnBase && payload.BaseRef != "" && baseOID == "" {
+			req.Unavailable = "cannot identify the delivery merge base for fail_on_base"
+		}
+		if check.Kind == domain.CheckMutation || run.ShortBatch() && check.ID == kernel.BatchGoTests {
+			afterProbes = append(afterProbes, req)
+		} else if hasUndeclaredScoped && check.ID == domain.ScopedCheckID && hasPlainGoProbe {
+			deferredScoped = append(deferredScoped, req)
+		} else {
+			if hasUndeclaredScoped && check.ID != domain.ScopedCheckID {
+				if cmd, ok := domain.ParseGoTest(check.Spec); ok && cmd.Plain {
+					hasPlainGoProbe = true
+				}
+			}
+			probesToRun = append(probesToRun, req)
+		}
+	}
+	if len(checks) <= 1 {
+		prepare = nil
+	}
+	type checkWave struct {
+		requests      []plugin.VerifyRequest
+		requireProbes bool
+		narrowScoped  bool
+	}
+	for _, wave := range []checkWave{
+		{requests: probesToRun},
+		{requests: deferredScoped, narrowScoped: true},
+		{requests: afterProbes, requireProbes: true},
+	} {
+		if len(wave.requests) == 0 || wave.requireProbes && !probesPassed {
+			continue
+		}
+		if wave.narrowScoped {
+			for i := range wave.requests {
+				wave.requests[i].Check, wave.requests[i].CoveredBy = omitCoveredScopedPackages(wave.requests[i].Check, coveredPackages)
+			}
+		}
+		results, err := a.runChecks(ctx, len(wave.requests), prepare != nil, run, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
+			req := wave.requests[i]
+			if retry != nil && retry.BaseOID != "" && req.Check.ID == domain.ScopedCheckID && req.Unavailable == "" {
+				return a.verifyOnMovedBase(ctx, run, req, baseOID)
+			}
+			return a.verifyInCheckWorkspace(ctx, run, req, prepare)
+		}, func(done checkCompletion) bool { return !batchSuite && done.err != nil })
+		if err != nil {
+			return receipt, fmt.Errorf("verify delivery: %v", err)
+		}
+		if retry != nil && retry.BaseOID != "" {
+			for i, done := range results {
+				var conflict *merge.TextConflict
+				if wave.requests[i].Check.ID == domain.ScopedCheckID && errors.As(done.err, &conflict) {
+					return kernel.RunReceipt{
+						Outcome: domain.RunSucceeded, WorktreePath: worktreePath,
+						ScopedConflict: &kernel.ScopedConflict{
+							DeliverySHA256: payload.DeliverySHA256, BaseOID: retry.BaseOID, Paths: conflict.Paths,
+						},
+					}, nil
+				}
+			}
+		}
+		for i, done := range results {
+			check := wave.requests[i].Check
+			res, err := done.result, done.err
+			if err != nil {
+				if !batchSuite || ctx.Err() != nil {
+					return receipt, fmt.Errorf("verify check %s: %v", check.ID, err)
+				}
+				res.Result = domain.VerificationInconclusive
+			}
+			brokenOnBase = append(brokenOnBase, res.BrokenOnBase...)
+			verdict, report := checkVerdict(check, res, declaredScope)
+			if !report && retry != nil && check.ID == domain.ScopedCheckID {
+				verdict, report = domain.VerificationInconclusive, true
+			}
+			if run.RepairBatch() && verdict == domain.VerificationInconclusive && res.Execution != nil && res.Execution.ExitCode == 0 {
+				verdict = domain.VerificationPass // the repair removed the failed tests
+			}
+			if hasUndeclaredScoped && verdict == domain.VerificationPass {
+				for _, pkg := range coveredGoPackages(ctx, worktreePath, check) {
+					if _, exists := coveredPackages[pkg]; !exists {
+						coveredPackages[pkg] = check.ID
+					}
+				}
+			}
+			if res.ScopedTimeout != nil || check.Kind != domain.CheckMutation && check.Required && verdict != domain.VerificationPass {
+				probesPassed = false
+			}
+			evidenceHash := addEvidence(res)
+			if !report {
+				continue
+			}
+			if batchSuite && len(res.FailedTests) > 0 {
+				batchTests[check.ID] = res.FailedTests
+			}
+			receipt.Probes = append(receipt.Probes, kernel.ProbeEvidence{
+				DeliverySHA256:   payload.DeliverySHA256,
+				CheckID:          check.ID,
+				EvidenceSHA256:   evidenceHash,
+				Result:           verdict,
+				ScopedTimeout:    res.ScopedTimeout,
+				ReusedFrom:       res.ReusedFrom,
+				TestedCommit:     testedCommit,
+				DurationMs:       res.DurationMs,
+				PackageDurations: res.PackageDurations,
+			})
+			if check.ID == domain.ScopedCheckID {
+				receipt.Probes[len(receipt.Probes)-1].ScopedBase = wave.requests[i].BaseOID
+			}
+			if batchSuite && verdict == domain.VerificationInconclusive && res.Execution != nil {
+				switch res.Execution.ExitCode {
+				case 126, 127:
+					receipt.Probes[len(receipt.Probes)-1].BatchFailure = &kernel.BatchFailure{Reason: kernel.BatchCannotRun}
+				}
+			}
+		}
+	}
+
+	if batchSuite {
+		a.traceBatchFailures(ctx, payload, testedCommit, worktreePath, run, checks, receipt.Probes, batchTests, addEvidence)
+	}
+	receipt.Outcome, receipt.WorktreePath = domain.RunSucceeded, worktreePath
+	receipt.PackagesBrokenOnBase = brokenPackages(brokenOnBase, domain.MaxPackagesBrokenOnBase)
+	return receipt, nil
+}
+
+// findBrokenBases runs the scoped check in each repository of a delivery over several and reports
+// the packages that also fail on that repository's base. It never judges the item, since one
+// repository of a change may not build without what the others publish: what cannot be checked is
+// left out (SPEC §4.11).
+func (a *agent) findBrokenBases(ctx context.Context, req plugin.VerifyRequest, run domain.Run, bases map[domain.ID]string, receipt *kernel.RunReceipt) {
+	root, room := req.Worktree, domain.MaxPackagesBrokenOnBase
+	for _, id := range slices.Sorted(maps.Keys(bases)) {
+		req.Worktree = filepath.Join(root, domain.FleetPathSegment(string(id)))
+		req.BaseOID = bases[id]
+		check, err := ScopedVerifyCheck(ctx, req.Worktree, req.BaseOID)
+		if err != nil || check == nil {
+			continue
+		}
+		req.Check = *check
+		res, err := a.verifyCheck(ctx, run, req)
+		if err != nil {
+			continue
+		}
+		broken := brokenPackages(res.BrokenOnBase, room)
+		if len(broken) == 0 {
+			continue
+		}
+		room -= len(broken)
+		if receipt.RepoPackagesBrokenOnBase == nil {
+			receipt.RepoPackagesBrokenOnBase = map[domain.ID][]string{}
+		}
+		receipt.RepoPackagesBrokenOnBase[id] = broken
+		for _, art := range res.Evidence {
+			if !slices.ContainsFunc(receipt.Artifacts, func(b domain.Artifact) bool { return b.SHA256 == art.SHA256 }) {
+				receipt.Artifacts = append(receipt.Artifacts, art)
+			}
+		}
+	}
+}
+
+// brokenPackages sorts packages for the receipt and keeps at most limit.
+func brokenPackages(packages []string, limit int) []string {
+	packages = slices.Compact(slices.Sorted(slices.Values(packages)))
+	return packages[:min(len(packages), limit)]
 }

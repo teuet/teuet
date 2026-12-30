@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -523,4 +525,220 @@ func readCommitDraft(gitDir, filename string) string {
 	}
 	raw, _ := os.ReadFile(draft)
 	return strings.TrimSpace(string(raw))
+}
+
+// describeChange adds the patch and file stats of a worker's commit to its receipt.
+func (a *agent) describeChange(ctx context.Context, root, tip, base string, receipt *kernel.RunReceipt) {
+	patch, stats, withheld, err := a.collectWorkerChange(ctx, root, tip, base)
+	receipt.FileStats = stats
+	if err != nil {
+		return
+	}
+	if patch != nil {
+		receipt.Artifacts = append(receipt.Artifacts, *patch)
+	}
+	receipt.PatchWithheld = withheld
+}
+
+// replayEarlierDelivery replays the item's unmerged delivery commit onto the prepared base
+// when its Git object exists on this node (or can be applied from a scanned CAS patch) and
+// replays cleanly. Missing commits or conflicts leave the fresh worktree at its prepared base (SPEC §8.7).
+func (a *agent) replayEarlierDelivery(ctx context.Context, repoRoot, wtPath, baseOID, commitOID, title string, bundles []domain.Hash) (string, error) {
+	if commitOID == "" || repoRoot == "" || wtPath == "" || baseOID == "" {
+		return "", nil
+	}
+	if _, err := merge.RunGit(ctx, repoRoot, "cat-file", "-e", commitOID+"^{commit}"); err != nil {
+		return a.applyCommitFromBundles(ctx, repoRoot, wtPath, baseOID, commitOID, title, bundles)
+	}
+	replayedOID, err := replay(ctx, repoRoot, baseOID, commitOID)
+	if err != nil || replayedOID == "" || replayedOID == baseOID {
+		return "", nil
+	}
+	if err := fetchCommit(ctx, wtPath, repoRoot, replayedOID); err != nil {
+		return "", nil
+	}
+	if _, err := merge.RunGit(ctx, wtPath, "reset", "--hard", replayedOID); err != nil {
+		return "", nil
+	}
+	return replayedOID, nil
+}
+
+// withAnswer appends the end of the worker's answer, which often says why it stopped.
+func withAnswer(message, output string) string {
+	tail := tailUTF8(strings.TrimSpace(output), domain.MaxErrorDetailBytes)
+	if tail == "" {
+		return message
+	}
+	return message + ": " + tail
+}
+
+func tailUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
+}
+
+// maxPatchBytes caps the delivery diff uploaded to CAS so oversized generated files
+// cannot inflate storage or viewer payloads.
+const maxPatchBytes = 256 << 10
+
+// docDiffContextLines is the unified-diff context width for markdown doc paths (SPEC detail
+// polish, owner decision): wider than code's default so "Read the design" shows more of the
+// document around each change, while code hunks keep git's normal 3-line context.
+const docDiffContextLines = 10
+
+func (a *agent) collectWorkerChange(ctx context.Context, root, tip, base string) (*domain.Artifact, []domain.FileStat, string, error) {
+	if (a.cfg.CASRoot == "" && a.cfg.CASPresigner == nil) || base == "" {
+		return nil, nil, "", nil
+	}
+	rangeSpec := base + ".." + tip
+	numstatOut, err := merge.RunGit(ctx, root, "diff", "--numstat", "-z", "--no-renames", rangeSpec, "--")
+	if err != nil {
+		return nil, nil, "", err
+	}
+	stats := domain.ParseGitNumstat(numstatOut)
+	diffOut, err := diffWithWideDocContext(ctx, root, rangeSpec, stats)
+	if err != nil {
+		return nil, stats, "", err
+	}
+	if diffOut == "" {
+		return nil, stats, "", nil
+	}
+	if testsByFile := domain.ExtractDiffTests([]byte(diffOut)); len(testsByFile) > 0 {
+		for i := range stats {
+			if names := testsByFile[stats[i].Path]; len(names) > 0 {
+				stats[i].Tests = names
+			}
+		}
+	}
+	scan := a.scanContent
+	if scan == nil {
+		scan = cas.ScanContent
+	}
+	sanitized, status := scan(domain.ArtifactPatch, capPatchBytes([]byte(diffOut), maxPatchBytes))
+	if status == domain.ScanBlocked {
+		return nil, stats, domain.PatchWithheldSecretScan, nil
+	}
+	framed, digest := cas.Envelope(domain.ArtifactPatch, 1, sanitized)
+	art, err := a.putArtifact(domain.ArtifactPatch, framed, digest, "evidence", status)
+	if err != nil {
+		return nil, stats, "", err
+	}
+	return &art, stats, "", nil
+}
+
+// diffWithWideDocContext renders rangeSpec's unified diff, widening the context lines around
+// markdown doc paths (domain.IsDocFile) to docDiffContextLines while leaving every other path at
+// git's normal context, by splitting into two diff calls over disjoint pathspecs and
+// concatenating their output (SPEC detail polish, owner decision). With no doc paths changed,
+// this is exactly the one call collectWorkerChange made before.
+func diffWithWideDocContext(ctx context.Context, root, rangeSpec string, stats []domain.FileStat) (string, error) {
+	var docPaths []string
+	for _, st := range stats {
+		if domain.IsDocFile(st.Path) {
+			docPaths = append(docPaths, st.Path)
+		}
+	}
+	if len(docPaths) == 0 {
+		return merge.RunGit(ctx, root, "diff", "--no-color", "--no-ext-diff", rangeSpec, "--")
+	}
+
+	codeArgs := []string{"diff", "--no-color", "--no-ext-diff", rangeSpec, "--", "."}
+	for _, p := range docPaths {
+		codeArgs = append(codeArgs, ":(exclude)"+p)
+	}
+	codeDiff, err := merge.RunGit(ctx, root, codeArgs...)
+	if err != nil {
+		return "", err
+	}
+
+	docArgs := append([]string{"diff", "--no-color", "--no-ext-diff", fmt.Sprintf("-U%d", docDiffContextLines), rangeSpec, "--"}, docPaths...)
+	docDiff, err := merge.RunGit(ctx, root, docArgs...)
+	if err != nil {
+		return "", err
+	}
+
+	switch {
+	case codeDiff == "":
+		return docDiff, nil
+	case docDiff == "":
+		return codeDiff, nil
+	default:
+		return codeDiff + docDiff, nil
+	}
+}
+
+func capPatchBytes(data []byte, limit int) []byte {
+	if limit <= 0 || len(data) <= limit {
+		return data
+	}
+	const marker = "\n... [diff truncated]\n"
+	if limit <= len(marker) {
+		return data[:limit]
+	}
+	cut := limit - len(marker)
+	for cut > 0 && !utf8.Valid(data[:cut]) {
+		cut--
+	}
+	out := make([]byte, 0, cut+len(marker))
+	out = append(out, data[:cut]...)
+	out = append(out, marker...)
+	return out
+}
+
+// designRequest returns the design text when a worker ends its output with the
+// standalone Design-Review: request line.
+func designRequest(output string) (string, bool) {
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	if len(lines) < 2 || strings.TrimSpace(lines[len(lines)-1]) != dispatch.DesignReviewRequestLine {
+		return "", false
+	}
+	text := strings.TrimSpace(strings.Join(lines[:len(lines)-1], "\n"))
+	if text == "" {
+		return "", false
+	}
+	return text, true
+}
+
+func dirEmpty(dir string) bool {
+	if dir == "" {
+		return true
+	}
+	entries, err := os.ReadDir(dir)
+	return err == nil && len(entries) == 0
+}
+
+func (a *agent) attachDesignArtifact(text string, receipt *kernel.RunReceipt) {
+	if a.cfg.CASRoot == "" {
+		failReceipt(receipt, plugin.ErrorEnvironment, "CASRoot is required to stage design artifacts")
+		return
+	}
+	scan := a.scanContent
+	if scan == nil {
+		scan = cas.ScanContent
+	}
+	sanitized, status := scan(domain.ArtifactDesign, []byte(text))
+	if status == domain.ScanBlocked {
+		failReceipt(receipt, plugin.ErrorFailure, "design artifact blocked by secret scan")
+		return
+	}
+	framed, digest := cas.Envelope(domain.ArtifactDesign, 1, sanitized)
+	if err := stageCASBytes(a.cfg.CASRoot, digest, framed); err != nil {
+		failReceipt(receipt, plugin.ErrorEnvironment, "stage design artifact: %v", err)
+		return
+	}
+	receipt.Artifacts = append(receipt.Artifacts, domain.Artifact{
+		SHA256:         digest,
+		Type:           domain.ArtifactDesign,
+		SchemaVer:      1,
+		CASRef:         "cas:sha256:" + string(digest),
+		Size:           int64(len(framed)),
+		RetentionClass: "evidence",
+		SecretScan:     status,
+	})
 }

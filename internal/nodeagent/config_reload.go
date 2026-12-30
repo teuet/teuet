@@ -517,3 +517,31 @@ func appliedSummary(c NodeConfig) string {
 	}
 	return fmt.Sprintf("concurrency %s, verifier limit %s, runtimes %s", limit(c.Concurrency), limit(c.VerifierConcurrency), strings.Join(names, ","))
 }
+
+// repoRoots returns the current repo_roots. A reload replaces the map and never changes it, so a
+// run that takes it once keeps the paths it started with.
+func (a *agent) repoRoots() map[domain.ID]string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg.RepoRoots
+}
+
+func (a *agent) allowedRepos() []domain.ID {
+	return append([]domain.ID{}, slices.Sorted(maps.Keys(a.repoRoots()))...)
+}
+
+// Configuration reads run on the heartbeat cadence, independently of renewal.
+func (a *agent) runHeartbeatConfig(ctx context.Context) {
+	if !a.hostOnly() {
+		_ = a.checkHeartbeatConfig(ctx)
+		runPeriodic(ctx, a.cfg.HeartbeatInterval, a.checkHeartbeatConfig)
+	}
+}
+
+func (a *agent) checkHeartbeatConfig(ctx context.Context) error {
+	if !a.Draining() && !a.upgradePending.Load() {
+		a.maybeReloadConfig(ctx)
+
+	}
+	return nil
+}

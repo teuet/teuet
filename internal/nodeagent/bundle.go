@@ -388,3 +388,111 @@ func removeTree(dir string) error {
 	})
 	return cas.RetrySharing(func() error { return os.RemoveAll(dir) })
 }
+
+func (a *agent) putCommitBundle(ctx context.Context, root, base, tip string) (domain.Artifact, error) {
+	args := []string{"format-patch", "--stdout", "--binary"}
+	if base != "" {
+		args = append(args, base+".."+tip)
+	} else {
+		args = append(args, "-1", tip)
+	}
+	patchOut, err := merge.RunGit(ctx, root, args...)
+	if err != nil {
+		return domain.Artifact{}, err
+	}
+	if strings.TrimSpace(patchOut) == "" {
+		return domain.Artifact{}, errors.New("empty commit patch")
+	}
+	scan := a.scanContent
+	if scan == nil {
+		scan = cas.ScanContent
+	}
+	sanitized, status := scan(domain.ArtifactPatch, []byte(patchOut))
+	if status == domain.ScanBlocked {
+		return domain.Artifact{}, errors.New(domain.PatchWithheldSecretScan)
+	}
+	framed, digest := cas.Envelope(domain.ArtifactOther, 1, sanitized)
+	return a.putArtifact(domain.ArtifactOther, framed, digest, "evidence", status)
+}
+
+func (a *agent) applyCommitFromBundles(ctx context.Context, repoRoot, wtPath, baseOID, commitOID, title string, bundles []domain.Hash) (string, error) {
+	prefix := []byte("other\x001\x00")
+	marker := []byte("From " + commitOID + " ")
+	for _, hash := range bundles {
+		content, err := a.store.get(ctx, a.cfg.CASRoot, a.client, hash)
+		if err != nil {
+			continue
+		}
+		raw, ok := bytes.CutPrefix(content, prefix)
+		if !ok || !bytes.Contains(raw, marker) {
+			continue
+		}
+		// Git am materializes the patch series, even if the repository has no
+		// configured identity. Only the rewritten series is a worker replay.
+		baseIdent, err := merge.RunGit(ctx, wtPath, "show", "-s", "--format=%cn%n%ce", baseOID)
+		if err != nil {
+			return "", err
+		}
+		name, email, _ := strings.Cut(strings.TrimSpace(baseIdent), "\n")
+		hooks := "core.hooksPath=" + os.DevNull
+		if _, err := merge.RunGitInput(ctx, wtPath, bytes.NewReader(raw), "-c", hooks,
+			"-c", "committer.name="+name, "-c", "committer.email="+email,
+			"-c", "commit.gpgsign=false", "am", "--3way"); err != nil {
+			_, _ = merge.RunGit(ctx, wtPath, "am", "--abort")
+			_, _ = merge.RunGit(ctx, wtPath, "reset", "--hard", baseOID)
+			continue
+		}
+		head, err := rewriteBundleCommits(ctx, repoRoot, wtPath, baseOID, title)
+		if err != nil {
+			// Leave the applied files staged so the next worker can commit them.
+			_, resetErr := merge.RunGit(ctx, wtPath, "-c", hooks, "reset", "--soft", baseOID)
+			return "", errors.Join(err, resetErr)
+		}
+		return head, nil
+	}
+	return "", nil
+}
+
+func rewriteBundleCommits(ctx context.Context, repoRoot, worktree, base, title string) (string, error) {
+	series, err := merge.RunGit(ctx, worktree, "rev-list", "--reverse", base+"..HEAD")
+	if err != nil || series == "" {
+		return "", err
+	}
+	identity, err := workerCommitIdentity(ctx, repoRoot)
+	if err != nil {
+		return "", err
+	}
+	parent := base
+	commits := strings.Fields(series)
+	for _, oid := range commits {
+		parent, err = writeWorkerCommit(ctx, worktree, oid+"^{tree}", parent, identity, title, "",
+			workerGitMessages(ctx, worktree, oid))
+		if err != nil {
+			return "", err
+		}
+	}
+	_, err = merge.RunGit(ctx, worktree, "-c", "core.hooksPath="+os.DevNull,
+		"update-ref", "HEAD", parent, commits[len(commits)-1])
+	return parent, err
+}
+
+func stageCASBytes(casRoot string, digest domain.Hash, data []byte) error {
+	if err := os.MkdirAll(casRoot, 0o700); err != nil {
+		return err
+	}
+	dst := filepath.Join(casRoot, string(digest))
+	tmp, err := os.CreateTemp(casRoot, ".patch-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer cas.RetrySharing(func() error { return os.Remove(tmpName) })
+	err = errors.Join(tmp.Chmod(0o600), cas.RestrictAccess(tmpName))
+	if err == nil {
+		_, err = tmp.Write(data)
+	}
+	if err := errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	return cas.RetrySharing(func() error { return os.Rename(tmpName, dst) })
+}

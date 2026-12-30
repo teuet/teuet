@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/teuet/teuet/internal/domain"
 )
 
 const (
@@ -244,4 +246,169 @@ func parseMemInfo(data []byte) (total, avail uint64) {
 		avail = free + buffers + cached
 	}
 	return total, avail
+}
+
+// settleRun ends the startup charge when process memory cannot be measured.
+func (a *agent) settleRun(id domain.ID) {
+	a.mu.Lock()
+	if run := a.runMemory[id]; run != nil && !run.settled {
+		run.settled = true
+		a.wakePoll()
+	}
+	a.mu.Unlock()
+}
+
+func (a *agent) readMachine() Machine {
+	if a.cfg.Machine != nil {
+		return a.cfg.Machine()
+	}
+	return CurrentMachine()
+}
+
+// Sample before pulling a lease. Keep the starting charge from before the read
+// until a newer sample can account for those processes in system memory.
+func (a *agent) capacity() (RunCapacity, *domain.NodeCapacity) {
+	a.mu.Lock()
+	starts := a.startingRunsLocked()
+	a.mu.Unlock()
+
+	machine := a.readMachine()
+	if machine.runMemory != nil {
+		// Read host memory after refreshing process use so the host reading
+		// accounts for allocations already reflected in the process sample.
+		a.readRunMemory(machine.runMemory)
+		machine = a.readMachine()
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.machine, a.machineRead, a.machineStarts = machine, true, starts
+	return a.capacityLocked()
+}
+
+func (a *agent) capacityLocked() (RunCapacity, *domain.NodeCapacity) {
+	c, room := a.capacityForRepoLocked("")
+	for repo := range a.memoryEstimates {
+		if repo == "" {
+			continue
+		}
+		_, scoped := a.capacityForRepoLocked(repo)
+		if room.ByRepo == nil {
+			room.ByRepo = make(map[domain.ID]domain.NodeCapacity)
+		}
+		room.ByRepo[repo] = *scoped
+	}
+	return c, room
+}
+
+func (a *agent) capacityForRepoLocked(repo domain.ID) (RunCapacity, *domain.NodeCapacity) {
+	if !a.machineRead {
+		c := RunCapacity{Reason: "waiting for machine capacity"}
+		return c, &domain.NodeCapacity{Active: a.activeModels, Reason: c.Reason,
+			Checking: a.uncheckedRuntimesLocked(), Verifying: a.activeVerifiers}
+	}
+	machine := a.machine
+	expected, reserved, memory := a.memoryCapacity(machine, repo)
+	workers := 0
+	for _, run := range a.runMemory {
+		if run.role == domain.RunWorker {
+			workers++
+		}
+	}
+	input := RunCapacityInput{
+		Machine: machine, HostingL3: a.cfg.HostL3 != nil,
+		UnallocatedMemory: reserved, AllowFirstRun: len(a.runMemory) == 0,
+	}
+	if expected == nil {
+		input.Starting = max(a.machineStarts, a.startingRunsLocked()) + a.activeVerifiers
+	}
+	checkInput := input
+	checkInput.Configured, checkInput.Active, checkInput.CPUCeiling = a.verifierConfigured, a.activeVerifiers, 1
+	checkInput.ExpectedMemory, checkInput.Verifier = expected[domain.RunVerifier], true
+	writerInput := input
+	writerInput.PoolUnavailable = a.poolUnavailableLocked()
+	writerInput.Configured, writerInput.Active, writerInput.CPUCeiling = a.concurrency, workers, max(2, machine.UsableCores()/8)
+	writerInput.ExpectedMemory, writerInput.Shared = expected[domain.RunWorker], a.activeModels-workers
+	if expected != nil {
+		_, measuredWriter := a.expectedMemory(repo, domain.RunWorker)
+		_, measuredCheck := a.expectedMemory(repo, domain.RunVerifier)
+		if measuredWriter && measuredCheck {
+			writerInput.HeadroomMemory, checkInput.HeadroomMemory = checkInput.ExpectedMemory, writerInput.ExpectedMemory
+		}
+	}
+	check, c := CheckRunCapacity(checkInput), CheckRunCapacity(writerInput)
+	input.PoolUnavailable = writerInput.PoolUnavailable
+	input.Configured, input.Active, input.CPUCeiling = 0, a.activeModels-workers, 0
+	input.ExpectedMemory, input.Shared = expected[domain.RunReviewer], 0
+	if a.concurrency == 0 {
+		input.Shared = workers
+	}
+	review := CheckRunCapacity(input)
+	unqualified := len(a.specs) > 0 && len(a.runtimes) == 0
+	if unqualified && (c.Allowed || review.Allowed) {
+		c = RunCapacity{Reason: "waiting for runtime qualification"}
+		review = c
+	}
+	room := &domain.NodeCapacity{Active: a.activeModels, More: c.More, Reason: c.Reason, Memory: memory,
+		Checking: a.uncheckedRuntimesLocked(), Verifying: a.activeVerifiers, Verifiers: check.More, CheckMemoryLimited: check.Limit == LimitMemory}
+	if !review.Allowed && review.Reason != c.Reason {
+		room.Reason += domain.ReviewCapacitySeparator + review.Reason
+	}
+	if !check.Allowed {
+		room.Reason += domain.CheckCapacitySeparator + check.Reason
+	}
+	if review.More != c.More {
+		room.ReviewMore = new(review.More)
+	}
+	for _, role := range domain.MemoryRoles() {
+		if expected == nil || unqualified || role == domain.RunWorker || role == domain.RunReviewer || role == domain.RunVerifier {
+			continue
+		}
+		input.ExpectedMemory = expected[role]
+		if more := CheckRunCapacity(input).More; more != review.More {
+			if room.ByRole == nil {
+				room.ByRole = make(map[domain.RunRole]int)
+			}
+			room.ByRole[role] = more
+		}
+	}
+	return c, room
+}
+
+// Count the grant before the next pull, including while the goroutine is starting.
+func (a *agent) countRun(run domain.Run) func() {
+	if run.Role == domain.RunMerge {
+		a.mu.Lock()
+		if a.mergeMemory == nil {
+			a.mergeMemory = make(map[domain.ID]*runMemory)
+		}
+		a.mergeMemory[run.ID] = &runMemory{}
+		a.mu.Unlock()
+		return func() {
+			a.mu.Lock()
+			delete(a.mergeMemory, run.ID)
+			a.mu.Unlock()
+			a.wakePoll()
+		}
+	}
+	count := &a.activeModels
+	if run.Role == domain.RunVerifier {
+		count = &a.activeVerifiers
+	}
+	memory := &runMemory{role: run.Role, repo: run.MemoryRepo}
+	a.mu.Lock()
+	if a.runMemory == nil {
+		a.runMemory = make(map[domain.ID]*runMemory)
+	}
+	a.runMemory[run.ID] = memory
+	*count++
+	a.mu.Unlock()
+	return func() {
+		a.mu.Lock()
+		*count--
+		delete(a.runMemory, run.ID)
+		a.notifyCheckCapacityLocked()
+		a.mu.Unlock()
+		a.wakePoll()
+	}
 }
