@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -107,6 +108,28 @@ func TestGitIdentityReportedBeforeRuntimeTrial(t *testing.T) {
 		}
 	})
 
+	t.Run("first join uses the current checkout identity", func(t *testing.T) {
+		setEmptyGitHome(t)
+		repo := t.TempDir()
+		runGit(t, repo, "init")
+		runGit(t, repo, "config", "user.name", "Alice")
+		runGit(t, repo, "config", "user.email", "alice@example.invalid")
+		cfg, err := parseJoinArgs([]string{"https://example.invalid", "--member", "alice",
+			"--token-file", joinTokenFile(t, "invite-fixture"), "--runtime", "agy=teuet-runtime-agy"}, runtime.GOOS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(repo)
+		trial := errors.New("reached runtime discovery")
+		discover := func(context.Context, plugin.Host, []nodeagent.RuntimeSpec) ([]nodeagent.DiscoveredRuntime, error) {
+			return nil, trial
+		}
+		var stdout, stderr bytes.Buffer
+		if err := runJoin(t.Context(), t.TempDir(), cfg, &stdout, &stderr, false, nil, discover); !errors.Is(err, trial) {
+			t.Fatalf("join with checkout identity: %v", err)
+		}
+	})
+
 	t.Run("node doctor reports missing Git identity once and skips runtime trial", func(t *testing.T) {
 		setEmptyGitHome(t)
 		runtimes := []nodeagent.RuntimeSpec{
@@ -121,6 +144,12 @@ func TestGitIdentityReportedBeforeRuntimeTrial(t *testing.T) {
 		}
 		if len(host.started) > 0 {
 			t.Fatalf("runtime qualification ran %d times before reporting missing Git identity", len(host.started))
+		}
+		for _, spec := range runtimes {
+			check := findDoctorCheck(t, checks, "runtime "+spec.Name)
+			if check.OK || !strings.Contains(check.Detail, "qualification skipped") {
+				t.Errorf("want skipped qualification for %s, got %+v", spec.Name, check)
+			}
 		}
 		var matches []doctorCheck
 		for _, c := range checks {

@@ -396,9 +396,16 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 	gitIdentityMissing := slices.ContainsFunc(checks, func(c doctorCheck) bool {
 		return c.Name == "git identity" && !c.OK
 	})
-	if len(cfg.Runtimes) > 0 && !gitIdentityMissing {
+	// The environment report starts with runtime checks, in declaration order.
+	if gitIdentityMissing {
+		for i := range cfg.Runtimes {
+			if checks[i].OK {
+				checks[i].OK = false
+				checks[i].Detail += " — qualification skipped because Git identity is missing"
+			}
+		}
+	} else if len(cfg.Runtimes) > 0 {
 		host := deps.newHost()
-		// The environment report starts with runtime checks, in declaration order.
 		for i, spec := range cfg.Runtimes {
 			if checks[i].OK {
 				checks[i] = checkRuntimeQualification(ctx, host, spec, checks[i])

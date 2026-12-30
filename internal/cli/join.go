@@ -386,6 +386,12 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 			roots = make(map[domain.ID]string, len(cfg.repoRoots))
 		}
 		maps.Copy(roots, cfg.repoRoots)
+		// First join matches the current checkout to a repository ID only after discovery.
+		if len(roots) == 0 {
+			if root, err := observer.NewGit("").Discover(ctx, "."); err == nil {
+				roots[""] = root
+			}
+		}
 		if check, missing := checkGitIdentity(ctx, roots); missing {
 			return errors.New(check.Hint)
 		}
