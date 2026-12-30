@@ -264,14 +264,22 @@
 .palette-input { font: inherit; font-size: 16px; color: var(--ink); background: transparent; border: 0; border-bottom: 1px solid var(--line); padding: 14px 16px; outline: none; }
 .palette-input:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .palette-list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; overscroll-behavior: contain; }
-.palette-item { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: var(--r-ctl); cursor: pointer; }
+.palette-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 10px; border-radius: var(--r-ctl); cursor: pointer; }
 .palette-item.is-active { background: var(--surface-sunk); box-shadow: inset 2px 0 0 var(--focus); }
 .palette-hint { color: var(--muted); font-size: 12px; }
+.palette-kbd { color: var(--muted); font-size: 12px; padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--r-tag); background: var(--surface-sunk); white-space: nowrap; flex-shrink: 0; }
 .palette-empty { padding: 10px; color: var(--muted); }
-.shortcuts { position: fixed; z-index: 80; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(420px, calc(100vw - 24px)); padding: 18px 22px; }
-.shortcut-list { display: grid; grid-template-columns: auto 1fr; gap: 6px 18px; margin: 12px 0 0; }
+.shortcuts-scrim { align-items: center; padding-top: 0; }
+.shortcuts { width: min(440px, calc(100vw - 24px)); max-height: 80vh; overflow-y: auto; padding: 18px 22px; }
+.shortcuts-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.shortcut-list { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 8px 18px; margin: 12px 0 0; }
 .shortcut-list dd { margin: 0; }
 .row-selected { outline: 2px solid color-mix(in srgb, var(--focus) 60%, transparent); outline-offset: 2px; }
+
+@media (prefers-reduced-transparency: reduce) {
+  :root, :root[data-theme="light"] { --scrim: #d8dde6; }
+  :root[data-theme="dark"] { --scrim: #080a0e; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

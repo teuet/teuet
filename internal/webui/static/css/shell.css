@@ -78,8 +78,10 @@
   .nav-tab.active, .nav-tab[aria-current="page"] { border-bottom-color: var(--accent); }
   .account-panel { position: fixed; right: max(12px, var(--sar)); top: calc(var(--topbar) + 6px); }
   #health-banner { padding-left: max(14px, var(--sal)); padding-right: max(14px, var(--sar)); }
-  /* The phone header keeps its two rows (brand/status/account, then the four destinations); there is no "/" key
-     on a touch keyboard, so search stays reachable as a bare icon button the same size as the account disc. */
+}
+
+/* On narrow phones and touch devices there is no desktop shortcut key, so search stays a bare icon button. */
+@media (max-width: 640px), (hover: none) and (pointer: coarse) {
   #btn-search { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; }
   .btn-search-icon { display: block; }
   .btn-search-label, #btn-search kbd { display: none; }
