@@ -344,6 +344,12 @@ func gatedVerifierPull(t *testing.T, id domain.ID) kernel.PullLeaseResult {
 	return kernel.PullLeaseResult{Leased: true, Run: &run, Brief: string(brief)}
 }
 
+func (c *fakeKernelClient) heartbeatCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.heartbeats)
+}
+
 func TestConcurrencyChangeKeepsRunningWork(t *testing.T) {
 	t.Run("worker concurrency lowers and raises", func(t *testing.T) {
 		dir := t.TempDir()
@@ -416,11 +422,9 @@ func TestConcurrencyChangeKeepsRunningWork(t *testing.T) {
 			return len(client.receipts) == 1
 		})
 		// Wait for at least two heartbeats to confirm no 3rd run starts while second is running.
-		hbBefore := len(client.heartbeats)
+		hbBefore := client.heartbeatCount()
 		waitUntil(t, "two heartbeats while second still runs", func() bool {
-			client.mu.Lock()
-			defer client.mu.Unlock()
-			return len(client.heartbeats) >= hbBefore+2
+			return client.heartbeatCount() >= hbBefore+2
 		})
 		if gate.activeCount() != 1 {
 			t.Fatalf("active workers = %d while lowered to 1, want 1", gate.activeCount())
@@ -501,15 +505,9 @@ func TestConcurrencyChangeKeepsRunningWork(t *testing.T) {
 			defer client.mu.Unlock()
 			return len(client.receipts) == 1
 		})
-		hbBefore := func() int {
-			client.mu.Lock()
-			defer client.mu.Unlock()
-			return len(client.heartbeats)
-		}()
+		hbBefore := client.heartbeatCount()
 		waitUntil(t, "two heartbeats while second verifier still runs", func() bool {
-			client.mu.Lock()
-			defer client.mu.Unlock()
-			return len(client.heartbeats) >= hbBefore+2
+			return client.heartbeatCount() >= hbBefore+2
 		})
 		if gate.activeCount() != 1 {
 			t.Fatalf("active verifiers = %d while lowered to 1, want 1", gate.activeCount())
@@ -595,15 +593,9 @@ func TestInvalidConfigKeepsRunningOne(t *testing.T) {
 		return strings.Contains(hb.ConfigError, "unknown_knob") && slices.Equal(hb.Runtimes, []string{"alice"})
 	})
 	// Wait for 3 more heartbeats and confirm stderr logged the error only once for this change.
-	hbCount := func() int {
-		client.mu.Lock()
-		defer client.mu.Unlock()
-		return len(client.heartbeats)
-	}()
+	hbCount := client.heartbeatCount()
 	waitUntil(t, "three more heartbeats on unchanged broken file", func() bool {
-		client.mu.Lock()
-		defer client.mu.Unlock()
-		return len(client.heartbeats) >= hbCount+3
+		return client.heartbeatCount() >= hbCount+3
 	})
 	if n := strings.Count(stderr.String(), "unknown_knob"); n != 1 {
 		t.Fatalf("stderr logged unknown_knob %d times, want 1:\n%s", n, stderr.String())
@@ -631,15 +623,9 @@ func TestInvalidConfigKeepsRunningOne(t *testing.T) {
 			slices.Equal(hb.Runtimes, []string{"alice"}) &&
 			slices.Equal(hb.PoolIDs, []domain.ID{"pool-alice"})
 	})
-	hbCount = func() int {
-		client.mu.Lock()
-		defer client.mu.Unlock()
-		return len(client.heartbeats)
-	}()
+	hbCount = client.heartbeatCount()
 	waitUntil(t, "two more heartbeats on unchanged missing program", func() bool {
-		client.mu.Lock()
-		defer client.mu.Unlock()
-		return len(client.heartbeats) >= hbCount+2
+		return client.heartbeatCount() >= hbCount+2
 	})
 	if n := strings.Count(stderr.String(), "cmd-missing"); n != 1 {
 		t.Fatalf("stderr logged missing program %d times, want 1:\n%s", n, stderr.String())

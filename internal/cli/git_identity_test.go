@@ -16,6 +16,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func doctorRuntimesJSON(t *testing.T, runtimes []nodeagent.RuntimeSpec) string {
@@ -29,36 +30,6 @@ func doctorRuntimesJSON(t *testing.T, runtimes []nodeagent.RuntimeSpec) string {
 	return string(raw)
 }
 
-func unsetCLIEnvForTest(t *testing.T, keys ...string) {
-	t.Helper()
-	for _, key := range keys {
-		prev, had := os.LookupEnv(key)
-		if err := os.Unsetenv(key); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if had {
-				_ = os.Setenv(key, prev)
-			} else {
-				_ = os.Unsetenv(key)
-			}
-		})
-	}
-}
-
-func setEmptyGitHome(t *testing.T) string {
-	t.Helper()
-	emptyHome := t.TempDir()
-	t.Setenv("HOME", emptyHome)
-	unsetCLIEnvForTest(t,
-		"XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
-		"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
-		"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL",
-	)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	return emptyHome
-}
-
 func TestGitIdentityReportedBeforeRuntimeTrial(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("empty-home Linux test")
@@ -68,7 +39,7 @@ func TestGitIdentityReportedBeforeRuntimeTrial(t *testing.T) {
 	const wantEmailCmd = `git config --global user.email "..."`
 
 	t.Run("join stops before runtime trial in an empty home", func(t *testing.T) {
-		setEmptyGitHome(t)
+		testcmd.EmptyGitHome(t)
 		home := t.TempDir()
 		tokenFile := filepath.Join(t.TempDir(), "invite.token")
 		if err := os.WriteFile(tokenFile, []byte("invite-secret\n"), 0o600); err != nil {
@@ -110,7 +81,7 @@ func TestGitIdentityReportedBeforeRuntimeTrial(t *testing.T) {
 	})
 
 	t.Run("first join uses the current checkout identity", func(t *testing.T) {
-		setEmptyGitHome(t)
+		testcmd.EmptyGitHome(t)
 		repo := t.TempDir()
 		runGit(t, repo, "init")
 		runGit(t, repo, "config", "user.name", "Alice")
@@ -132,7 +103,7 @@ func TestGitIdentityReportedBeforeRuntimeTrial(t *testing.T) {
 	})
 
 	t.Run("node doctor reports missing Git identity once and skips runtime trial", func(t *testing.T) {
-		setEmptyGitHome(t)
+		testcmd.EmptyGitHome(t)
 		runtimes := []nodeagent.RuntimeSpec{
 			{Name: "agy", Command: testExecutable(t), Args: []string{"agy"}, PoolID: "pool-agy", Models: []string{"gemini-4-hydrogen"}},
 			{Name: "claude", Command: testExecutable(t), Args: []string{"claude"}, PoolID: "pool-claude", Models: []string{"claude-sonnet"}},
@@ -167,7 +138,7 @@ func TestGitIdentityReportedBeforeRuntimeTrial(t *testing.T) {
 	})
 
 	t.Run("nothing is said when identity comes from environment", func(t *testing.T) {
-		setEmptyGitHome(t)
+		testcmd.EmptyGitHome(t)
 		t.Setenv("GIT_AUTHOR_NAME", "Alice")
 		t.Setenv("GIT_AUTHOR_EMAIL", "alice@example.invalid")
 		t.Setenv("GIT_COMMITTER_NAME", "Alice")
@@ -193,7 +164,7 @@ func TestGitIdentityReportedBeforeRuntimeTrial(t *testing.T) {
 	})
 
 	t.Run("nothing is said when identity comes from another Git config file", func(t *testing.T) {
-		setEmptyGitHome(t)
+		testcmd.EmptyGitHome(t)
 		cfgFile := filepath.Join(t.TempDir(), "other.gitconfig")
 		if err := os.WriteFile(cfgFile, []byte("[user]\n\tname = Alice\n\temail = alice@example.invalid\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -220,7 +191,7 @@ func TestGitIdentityReportedBeforeRuntimeTrial(t *testing.T) {
 	})
 
 	t.Run("teuet never writes user.name or user.email to the user's own repository", func(t *testing.T) {
-		setEmptyGitHome(t)
+		testcmd.EmptyGitHome(t)
 		repo := t.TempDir()
 		runGit(t, repo, "init")
 		before, err := os.ReadFile(filepath.Join(repo, ".git", "config"))
@@ -262,7 +233,7 @@ func TestMainProvidesGitIdentityWithGlobalConfig(t *testing.T) {
 		return
 	}
 
-	setEmptyGitHome(t)
+	testcmd.EmptyGitHome(t)
 	globalCfg := filepath.Join(t.TempDir(), "gitconfig")
 	if err := os.WriteFile(globalCfg, []byte("[core]\n\thooksPath = .husky\n"), 0o600); err != nil {
 		t.Fatal(err)

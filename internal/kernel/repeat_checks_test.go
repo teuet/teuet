@@ -157,7 +157,7 @@ func TestCorrectionWithoutCommitRepeatsFailedCheckOnce(t *testing.T) {
 func TestUndeclaredScopedRegressionIsNotRepeated(t *testing.T) {
 	ff, d, commit := preMergeFixture(t, domain.RepoTarget{RepoID: "repo-1"})
 	lease := pullRole(t, ff, domain.RunVerifier)
-	req := preMergeProbeReceipt(lease, commit, artifact(domain.ArtifactLog, "scoped"), domain.VerificationPass)
+	req := deliveryProbeReceipt(lease, commit, artifact(domain.ArtifactLog, "scoped"), domain.VerificationPass)
 	scoped := req.Probes[0]
 	scoped.CheckID, scoped.Result = domain.ScopedCheckID, domain.VerificationFail
 	req.Probes = append(req.Probes, scoped)
@@ -189,13 +189,13 @@ func TestFinalCheckCanBeRerunAfterInconclusiveAndFailure(t *testing.T) {
 
 	ctx := t.Context()
 	first := pullRole(t, ff, domain.RunVerifier)
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(first, commit, artifact(domain.ArtifactLog, "unavailable"), domain.VerificationInconclusive)))(t)
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, deliveryProbeReceipt(first, commit, artifact(domain.ArtifactLog, "unavailable"), domain.VerificationInconclusive)))(t)
 	equal(t, "inconclusive leaves the delivery pending", ff.dossier(d.ID).State, domain.DossierDelivered)
 	ff.clock.at = ff.clock.at.Add(environmentRetryBackoff[0])
 	check(t, ff.svc.Sweep(ctx))
 
 	second := pullRole(t, ff, domain.RunVerifier)
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(second, commit, artifact(domain.ArtifactLog, "first failure"), domain.VerificationFail)))(t)
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, deliveryProbeReceipt(second, commit, artifact(domain.ArtifactLog, "first failure"), domain.VerificationFail)))(t)
 	equal(t, "the first final failure sends the item back", ff.dossier(d.ID).State, domain.DossierRunning)
 	if roles := ff.openRunRoles(d.ID); slices.Contains(roles, domain.RunVerifier) {
 		t.Fatalf("a final failure queued another verifier: %v", roles)
@@ -203,6 +203,6 @@ func TestFinalCheckCanBeRerunAfterInconclusiveAndFailure(t *testing.T) {
 	ask := ff.openRerunAsk(d.ID)
 	unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: domain.RerunCheckOption}))(t)
 	third := pullRole(t, ff, domain.RunVerifier)
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(third, commit, artifact(domain.ArtifactLog, "explicit pass"), domain.VerificationPass)))(t)
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, deliveryProbeReceipt(third, commit, artifact(domain.ArtifactLog, "explicit pass"), domain.VerificationPass)))(t)
 	equal(t, "a person can rerun a final check", ff.dossier(d.ID).State, domain.DossierConfirmed)
 }

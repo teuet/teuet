@@ -5,34 +5,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
-func unsetGitEnvForTest(t *testing.T, keys ...string) {
-	t.Helper()
-	for _, key := range keys {
-		prev, had := os.LookupEnv(key)
-		if err := os.Unsetenv(key); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if had {
-				_ = os.Setenv(key, prev)
-			} else {
-				_ = os.Unsetenv(key)
-			}
-		})
-	}
-}
-
 func TestConfiguredGitIdentFromEnvironmentAndConfig(t *testing.T) {
-	emptyHome := t.TempDir()
-	t.Setenv("HOME", emptyHome)
-	unsetGitEnvForTest(t,
-		"XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
-		"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
-		"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL",
-	)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	testcmd.EmptyGitHome(t)
 
 	repo := t.TempDir()
 	if _, err := RunGit(t.Context(), repo, "init"); err != nil {

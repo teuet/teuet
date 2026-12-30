@@ -66,6 +66,11 @@ For an unattended machine provisioned with a separate invitation token file,
 use `teuet join SERVER --member NAME --token-file invite.token` with the
 server URL, invited name and private file containing just the token.
 
+Join checks for Git and a working agent before it uses the link. To register
+a machine without an agent, run `teuet join --runtime none` and paste the link.
+This skips the background service and trial. Install an agent and its adapter
+later and run `teuet join` again in the same home.
+
 ### 3. Done
 
 `this machine joined … as alice` confirms registration. The report lists
@@ -80,7 +85,7 @@ The report names the item and the reason. Run `teuet join` again in the same
 home to follow a running trial, reuse a passing result or start a new trial
 after a failed check, cancellation or parking without success.
 
-- If the link is incomplete, expired or already used elsewhere, ask for a
+- If the link is incomplete, revoked, expired or already used elsewhere, ask for a
   fresh invitation. If the connection dropped, retry in the same home with
   the same link.
 - If the machine joined but needs attention, follow the printed action and

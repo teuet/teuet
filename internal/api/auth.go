@@ -73,7 +73,7 @@ func (rt router) handle(pattern string, permitted access, handler func(http.Resp
 	rt.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		auth, err := rt.authenticate(r)
 		if err != nil {
-			if pattern == "POST /api/v1/join" && (errors.Is(err, kernel.ErrInvitationUsed) || errors.Is(err, kernel.ErrInvitationExpired)) {
+			if pattern == "POST /api/v1/join" && (errors.Is(err, kernel.ErrInvitationUsed) || errors.Is(err, kernel.ErrInvitationExpired) || errors.Is(err, kernel.ErrInvitationRevoked)) {
 				failCall(w, r, err)
 				return
 			}

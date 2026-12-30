@@ -58,6 +58,7 @@ var rpcErrors = []struct {
 	{kernel.ErrStaleEpoch, "stale_epoch", http.StatusConflict},
 	{kernel.ErrInvitationUsed, "invitation_used", http.StatusForbidden},
 	{kernel.ErrInvitationExpired, "invitation_expired", http.StatusForbidden},
+	{kernel.ErrInvitationRevoked, "invitation_revoked", http.StatusForbidden},
 	{kernel.ErrForbidden, "forbidden", http.StatusForbidden},
 	{genome.ErrForbiddenZone, "forbidden_zone", http.StatusForbidden},
 	{genome.ErrRuleCapExceeded, "rule_cap_exceeded", http.StatusUnprocessableEntity},

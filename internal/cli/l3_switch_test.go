@@ -101,6 +101,8 @@ func TestL3ManualSwitchCLI(t *testing.T) {
 	status(3, "paused")
 	run(1, "second", "l3", "renew")
 	run(1, "second", dispatch...)
+	run(0, "", "l3", "switch", "--mode", "hosted", "--expected-epoch", "3")
+	status(4, "hosted")
 }
 
 func TestL3SessionDefaultsFromEnvironment(t *testing.T) {

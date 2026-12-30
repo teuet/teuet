@@ -439,8 +439,7 @@ import { openItem, closeItem, prefetchItem } from "/lib/item-detail.js?v=__V__";
 import * as wire from "/lib/actions.js?v=__V__";
 import { act } from "/lib/optimistic.js?v=__V__";
 import { mountTray } from "/lib/action-sheet.js?v=__V__";
-import { getMe, getBoard } from "/lib/api.js?v=__V__";
-import { cached } from "/lib/swr.js?v=__V__";
+import { getMe, boardView } from "/lib/api.js?v=__V__";
 import { isHuman } from "/lib/format.js?v=__V__";
 const me = await getMe();
 const modal = document.getElementById("modal-root");
@@ -454,7 +453,7 @@ const ctx = {
   toast: () => {},
 };
 Object.assign(window, { __ctx: ctx, __detail: { openItem, closeItem, prefetchItem }, __act: act, __wire: wire, __refreshes: 0, __opened: [],
-  __warm: () => cached("board", getBoard).fresh });
+  __warm: () => boardView().fresh });
 mountTray(ctx);
 const m = location.hash.match(/^#\/work\/([^/?]+)\?stage=(\w+)/);
 if (m) openItem(ctx, decodeURIComponent(m[1]), m[2]);

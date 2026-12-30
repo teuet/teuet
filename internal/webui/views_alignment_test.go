@@ -120,6 +120,7 @@ func alignmentFleetFixture() domain.NowView {
 func TestListColumnsAlignAcrossRows(t *testing.T) {
 	t.Parallel()
 	t.Run("fleet_run_and_pool_rows", func(t *testing.T) {
+		t.Parallel()
 		chromeBin := cdp.RequireChromium(t)
 		view := alignmentFleetFixture()
 		var served atomic.Pointer[domain.NowView]
@@ -142,6 +143,7 @@ func TestListColumnsAlignAcrossRows(t *testing.T) {
 	})
 
 	t.Run("activity_feed_rows_mixed_handle_lengths", func(t *testing.T) {
+		t.Parallel()
 		chromeBin := cdp.RequireChromium(t)
 		longHandle := "O999.KR123.A-Conspicuously-Long-Handle-Over-130px-W1"
 		bulk := feedLine("bulk", "landed", time.Minute, "O1.W1", longHandle, "O2.W2", "O3.W3")
@@ -166,6 +168,7 @@ func TestListColumnsAlignAcrossRows(t *testing.T) {
 	})
 
 	t.Run("detail_diffstat_and_probe_rows", func(t *testing.T) {
+		t.Parallel()
 		f := newChangeDetailFixture()
 		f.checksByID["d-w8"] = []any{
 			map[string]any{"id": "t1", "kind": "probe", "spec": `go test ./internal/dispatch -run "^TestA$"`, "required": true},
@@ -204,6 +207,7 @@ func TestListColumnsAlignAcrossRows(t *testing.T) {
 	})
 
 	t.Run("insights_metric_tables", func(t *testing.T) {
+		t.Parallel()
 		chromeBin := cdp.RequireChromium(t)
 		srv := insightsServer(t, func(int) domain.EfficiencyView { return liveShapedEfficiency(newGovMockState().efficiency) })
 		ctx, cancel := context.WithCancel(t.Context())
@@ -225,6 +229,7 @@ func TestListColumnsAlignAcrossRows(t *testing.T) {
 	})
 
 	t.Run("work_tree_rows_and_now_strip", func(t *testing.T) {
+		t.Parallel()
 		view := portalFixture()
 		h := newWorkShell(t, view)
 		browser, cancel := workBrowser(t)

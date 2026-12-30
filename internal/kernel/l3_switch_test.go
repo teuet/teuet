@@ -3,12 +3,14 @@ package kernel_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -124,7 +126,7 @@ func choice(epoch int64, mode, runtime, proof string) map[string]any {
 func (f *plannerFixture) pull(r kernel.HostPullForTest, want error) int64 {
 	f.t.Helper()
 	lease, err := f.svc.RequestHostL3(f.t.Context(), domain.Principal{ID: r.NodeID, Kind: domain.PrincipalNode}, r.Request(f.t))
-	if err != want {
+	if !errors.Is(err, want) {
 		f.t.Fatalf("pull at %d: %v, want %v", r.Epoch, err, want)
 	}
 	return lease.Epoch
@@ -246,7 +248,7 @@ func TestL3MemberSwitchFence(t *testing.T) {
 	f.at = renewed.ExpiresAt
 	f.call("alice", "8."+proof, "l3/renew", struct{}{}, "stale_epoch")
 	beat(b.NodeID, b.Instance)
-	f.pull(b, kernel.ErrHostL3LeaseHeld)
+	f.pull(b, kernel.ErrStaleEpoch) // The ended session blocks nobody, but this host saw an older epoch.
 	paused := selectMode(8, "paused", "")
 	f.restart()
 	if paused.Runtime != "alpha" || f.call("alice", "", "l3/status", nil, "") != paused {
@@ -763,7 +765,7 @@ func TestLiveHostedLeaseSurvivesSecondRegistration(t *testing.T) {
 	reply = require(f.svc.Heartbeat(ctx, node, second))(t)
 	pull.Instance, pull.Epoch, pull.Acquire = second.Instance, reply.L3Epoch, true
 	pull.ProofHash = api.TokenHash("after-pause")
-	f.pull(pull, kernel.ErrStaleEpoch)
+	f.pull(pull, kernel.ErrHostL3LeaseHeld)
 	if got := f.call("alice", "", "l3/status", nil, ""); got != paused {
 		t.Fatal("a restarted host changed the paused selection")
 	}
@@ -863,5 +865,128 @@ func TestHostedLeaseConcurrentAcquireAndReleaseFence(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A host waits for a manual session or a pause, says what it waits for, and claims with one
+// acquisition once nothing blocks it.
+func TestWaitingHostTakesOverAfterManualSession(t *testing.T) {
+	f := newPlannerFixture(t)
+	ctx := t.Context()
+	node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
+	require(f.svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{ID: node.ID, TokenHash: api.TokenHash("node")}))(t)
+	try := func(instance string) (domain.HostedL3Lease, error) {
+		t.Helper()
+		reg := require(f.svc.Heartbeat(ctx, node, kernel.HeartbeatRequest{NodeID: node.ID, Instance: instance, Hosting: true, HostRuntime: new("alpha")}))(t)
+		return f.svc.RequestHostL3(ctx, node, kernel.HostL3Request{NodeID: node.ID, MemberID: alice.ID, Runtime: "alpha",
+			Instance: instance, Acquire: true, Epoch: reg.L3Epoch, ProofHash: api.TokenHash(instance)})
+	}
+	problem := func() string { return require(f.svc.L3Status(ctx, alice))(t).Problem }
+	blocked := func(instance, cause, command string) {
+		t.Helper()
+		_, err := try(instance)
+		if !errors.Is(err, kernel.ErrHostL3LeaseHeld) {
+			t.Fatalf("blocked host: %v", err)
+		}
+		for _, words := range []string{err.Error(), problem()} {
+			if !strings.Contains(words, cause) || !strings.Contains(words, "`"+command+"`") {
+				t.Fatalf("%q does not name %q and %q", words, cause, command)
+			}
+		}
+	}
+	notices := func(open, all int) {
+		t.Helper()
+		if err := f.svc.Sweep(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.View(ctx, func(r store.Reader) error {
+			gotOpen, gotAll := 0, 0
+			for _, a := range require(r.Alerts(ctx, nil))(t) {
+				if a.RootCauseKey == "host_away:"+string(alice.ID) {
+					gotAll++
+					if a.State == domain.AlertOpen {
+						gotOpen++
+					}
+				}
+			}
+			if gotOpen != open || gotAll != all {
+				t.Fatalf("notices: %d open of %d, want %d of %d", gotOpen, gotAll, open, all)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proof := func(epoch int64) string { return strings.Repeat("m", 32) + strconv.FormatInt(epoch, 10) }
+	manual := func(epoch int64) {
+		t.Helper()
+		f.call("alice", "", "l3/switch", choice(epoch, "manual", "beta", proof(epoch+1)), "")
+	}
+
+	// A person who plans by hand without a host hears nothing about one.
+	manual(0)
+	if problem() != "" {
+		t.Fatalf("problem without a host: %q", problem())
+	}
+	notices(0, 0)
+	f.at = f.at.Add(dispatch.LeaseTTL)
+	if lease := require(try("first"))(t); lease.Epoch != 2 {
+		t.Fatalf("grant at epoch %d, want 2", lease.Epoch)
+	}
+	notices(0, 0)
+
+	// The selection moves on many times while the host is stopped.
+	for epoch := int64(2); epoch < 40; epoch++ {
+		manual(epoch)
+	}
+	command := "teuet l3 switch --mode hosted --expected-epoch 40"
+	blocked("second", "a manual session plans until "+f.at.Add(dispatch.LeaseTTL).Format(time.RFC3339), command)
+	notices(1, 1)
+	f.restart()
+	f.at = f.at.Add(dispatch.LeaseTTL - time.Second)
+	f.call("planner", "40."+proof(40), "l3/renew", struct{}{}, "")
+	f.at = f.at.Add(dispatch.LeaseTTL - time.Second)
+	blocked("second", "a manual session plans until "+f.at.Add(time.Second).Format(time.RFC3339), command)
+	notices(1, 1)
+	f.at = f.at.Add(time.Second)
+	notices(1, 1) // not back yet
+	if problem() != "" {
+		t.Fatalf("problem after the session ended: %q", problem())
+	}
+	lease := require(try("second"))(t)
+	if lease.Epoch != 41 || lease.Mode != domain.L3Hosted || lease.Runtime != "alpha" {
+		t.Fatalf("grant after the manual session: %+v", lease)
+	}
+	notices(0, 1)
+	f.call("planner", "40."+proof(40), "l3/renew", struct{}{}, "stale_epoch")
+	f.call("planner", "40."+proof(40), "l3/journal", kernel.L3JournalRequest{Content: "late", ExpectedVersion: new(0)}, "stale_epoch")
+	if err := f.View(ctx, func(r store.Reader) error {
+		rows := require(r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventHostL3Leased}}))(t)
+		if !slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
+			return row.Actor.ID == node.ID && len(row.Detail.Changes) == 1 && bytes.Contains(row.Detail.Changes[0].After, []byte(`"epoch":41`))
+		}) {
+			t.Fatal("the takeover was not audited")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A pause does not end by itself, and the printed command ends it.
+	since := f.at
+	f.call("alice", "", "l3/switch", choice(41, "paused", "", ""), "")
+	f.at = f.at.Add(24 * time.Hour)
+	blocked("third", "planning is paused since "+since.Format(time.RFC3339), "teuet l3 switch --mode hosted --expected-epoch 42")
+	notices(1, 2)
+	f.call("alice", "", "l3/switch", choice(42, "hosted", "", ""), "")
+	if lease := require(try("third"))(t); lease.Epoch != 44 || lease.Runtime != "alpha" {
+		t.Fatalf("grant after the pause: %+v", lease)
+	}
+	notices(0, 2)
+
+	// Another selected runtime is named too, although such a host is not registered.
+	f.call("alice", "", "l3/switch", choice(44, "hosted", "beta", ""), "")
+	if _, err := try("fourth"); !errors.Is(err, kernel.ErrHostL3LeaseHeld) || !strings.Contains(err.Error(), "`teuet l3 switch --mode hosted --runtime 'alpha' --expected-epoch 45`") {
+		t.Fatalf("host of another runtime: %v", err)
 	}
 }

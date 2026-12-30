@@ -146,6 +146,7 @@ func TestScopedCheckComparesFailuresOnRedBase(t *testing.T) {
 		{"delivery names no tests", named, unnamed, "delivery named no failing tests", domain.VerificationInconclusive},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newScopedFixture(t,
 				map[string]string{"a/a.go": "package a\n", "a/a_test.go": tc.base},
 				map[string]string{"a/a.go": "package a\nconst Changed = 1\n", "a/a_test.go": tc.delivery})

@@ -18,20 +18,7 @@ type hostL3Fixture struct {
 
 func newHostL3Fixture(t *testing.T) *hostL3Fixture {
 	t.Helper()
-	clock := &manualClock{at: time.Date(2030, 6, 1, 10, 0, 0, 0, time.UTC)}
-	ids := &sequentialIDs{}
-	db := &testStore{}
-	svc := New(db, clock, ids, Config{}, testSteer{ids: ids}, nil)
-	return &hostL3Fixture{&fixture{t: t, db: db, clock: clock, svc: svc}}
-}
-
-func (f *hostL3Fixture) registerNode(id string) domain.Node {
-	f.t.Helper()
-	return unwrap(f.svc.RegisterNode(f.t.Context(), owner, RegisterNodeRequest{
-		ID:        domain.ID(id),
-		Owner:     owner.ID,
-		TokenHash: domain.SHA256Hex([]byte("secret-token-" + id)),
-	}))(f.t)
+	return &hostL3Fixture{newNodeFixture(t)}
 }
 
 // Use the node wire format so the same probes run against the previous server.
@@ -94,15 +81,6 @@ func (f *hostL3Fixture) heartbeatHostL3(nodeID domain.ID, report domain.HostedL3
 	_, err := f.svc.Heartbeat(f.t.Context(), domain.Principal{ID: nodeID, Kind: domain.PrincipalNode},
 		HeartbeatRequest{NodeID: nodeID, Instance: string(nodeID), HostedL3: &report})
 	return err
-}
-
-func (f *hostL3Fixture) openAlert(kind domain.AlertKind, rootCauseKey string) (domain.Alert, bool) {
-	for _, a := range f.db.tx.alerts {
-		if a.Kind == kind && a.RootCauseKey == rootCauseKey && a.State == domain.AlertOpen {
-			return a, true
-		}
-	}
-	return domain.Alert{}, false
 }
 
 // TestHostL3LeaseIsExclusivePerMember covers requirement 2: the hosting lease is

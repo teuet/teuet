@@ -1078,19 +1078,31 @@ func TestSteerCapabilityWithoutGoal(t *testing.T) {
 	}
 }
 
-func TestSteerMinModelTierNeedsGoalScope(t *testing.T) {
+func TestSteerFieldsNeedGoalScope(t *testing.T) {
 	for _, tc := range []struct {
 		args string
 		err  string
-		want *domain.ModelTier
+		want domain.SteerPayload
 	}{
-		{"--scope info --note revised --min-model-tier low", "different scope", nil},
-		{"--scope priority --base-rev 3 --priority 2 --min-model-tier none", "different scope", nil},
-		{"--scope goal_acceptance --base-rev 3 --goal revised --min-model-tier ultra", "must be low", nil},
-		{"--scope goal_acceptance --base-rev 3 --min-model-tier low", "", ptr(domain.TierLow)},
-		{"--scope goal_acceptance --base-rev 3 --goal revised --min-model-tier low", "", ptr(domain.TierLow)},
-		{"--scope goal_acceptance --base-rev 3 --goal revised --min-model-tier none", "", ptr(domain.SteerClearModelTier)},
-		{"--scope goal_acceptance --base-rev 3 --goal revised", "", nil},
+		{"--scope info --note revised --min-model-tier low", "different scope", domain.SteerPayload{}},
+		{"--scope priority --base-rev 3 --priority 2 --min-model-tier none", "different scope", domain.SteerPayload{}},
+		{"--scope goal_acceptance --base-rev 3 --goal revised --min-model-tier ultra", "must be low", domain.SteerPayload{}},
+		{"--scope goal_acceptance --base-rev 3 --min-model-tier low", "", domain.SteerPayload{MinModelTier: ptr(domain.TierLow)}},
+		{"--scope goal_acceptance --base-rev 3 --goal revised --min-model-tier low", "", domain.SteerPayload{MinModelTier: ptr(domain.TierLow)}},
+		{"--scope goal_acceptance --base-rev 3 --goal revised --min-model-tier none", "", domain.SteerPayload{MinModelTier: ptr(domain.SteerClearModelTier)}},
+		{"--scope goal_acceptance --base-rev 3 --goal revised", "", domain.SteerPayload{}},
+		{"--scope info --note revised --depends-on d-2", "different scope", domain.SteerPayload{}},
+		{"--scope priority --base-rev 3 --priority 2 --depends-on none", "different scope", domain.SteerPayload{}},
+		{"--scope goal_acceptance --base-rev 3 --depends-on none", "", domain.SteerPayload{DependsOn: ptr([]domain.ID{})}},
+		{"--scope goal_acceptance --base-rev 3 --goal revised --depends-on none --depends-on d-2", "must be used alone", domain.SteerPayload{}},
+		{"--scope goal_acceptance --base-rev 3 --goal revised --depends-on d-2 --depends-on d-3", "", domain.SteerPayload{DependsOn: ptr([]domain.ID{"d-2", "d-3"})}},
+		{"--scope goal_acceptance --base-rev 3 --goal revised --depends-on none", "", domain.SteerPayload{DependsOn: ptr([]domain.ID{})}},
+		{"--scope info --note revised --capability bob-rt", "different scope", domain.SteerPayload{}},
+		{"--scope priority --base-rev 3 --priority 2 --capability none", "different scope", domain.SteerPayload{}},
+		{"--scope goal_acceptance --base-rev 3 --capability none", "", domain.SteerPayload{RequiredCapabilities: ptr([]string{})}},
+		{"--scope goal_acceptance --base-rev 3 --goal revised --capability none --capability bob-rt", "must be used alone", domain.SteerPayload{}},
+		{"--scope goal_acceptance --base-rev 3 --goal revised --capability bob-rt --capability gpu", "", domain.SteerPayload{RequiredCapabilities: ptr([]string{"bob-rt", "gpu"})}},
+		{"--scope goal_acceptance --base-rev 3 --goal revised --capability none", "", domain.SteerPayload{RequiredCapabilities: ptr([]string{})}},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			op, err := parseOperator(strings.Fields("steer --dossier d-1 " + tc.args))
@@ -1107,83 +1119,15 @@ func TestSteerMinModelTierNeedsGoalScope(t *testing.T) {
 			if _, err := op.run(t.Context(), &operator{l0: l0, actor: testActor}, "/fixture/current"); err != nil {
 				t.Fatal(err)
 			}
-			request := l0.invoked[2].(steer.Request)
-			if !reflect.DeepEqual(request.Payload.MinModelTier, tc.want) {
-				t.Fatalf("minimum model tier = %v, want %v", request.Payload.MinModelTier, tc.want)
+			got := l0.invoked[len(l0.invoked)-1].(steer.Request).Payload
+			if !reflect.DeepEqual(got.MinModelTier, tc.want.MinModelTier) {
+				t.Errorf("minimum model tier = %v, want %v", got.MinModelTier, tc.want.MinModelTier)
 			}
-		})
-	}
-}
-
-func TestSteerDependsOnNeedsGoalScope(t *testing.T) {
-	for _, tc := range []struct {
-		args string
-		err  string
-		want *[]domain.ID
-	}{
-		{"--scope info --note revised --depends-on d-2", "different scope", nil},
-		{"--scope priority --base-rev 3 --priority 2 --depends-on none", "different scope", nil},
-		{"--scope goal_acceptance --base-rev 3 --depends-on none", "", ptr([]domain.ID{})},
-		{"--scope goal_acceptance --base-rev 3 --goal revised --depends-on none --depends-on d-2", "must be used alone", nil},
-		{"--scope goal_acceptance --base-rev 3 --goal revised --depends-on d-2 --depends-on d-3", "", ptr([]domain.ID{"d-2", "d-3"})},
-		{"--scope goal_acceptance --base-rev 3 --goal revised --depends-on none", "", ptr([]domain.ID{})},
-		{"--scope goal_acceptance --base-rev 3 --goal revised", "", nil},
-	} {
-		t.Run(tc.args, func(t *testing.T) {
-			op, err := parseOperator(strings.Fields("steer --dossier d-1 " + tc.args))
-			if tc.err != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.err) {
-					t.Fatalf("parse error = %v, want %q", err, tc.err)
-				}
-				return
+			if !reflect.DeepEqual(got.DependsOn, tc.want.DependsOn) {
+				t.Errorf("dependencies = %v, want %v", got.DependsOn, tc.want.DependsOn)
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			l0 := new(routes)
-			if _, err := op.run(t.Context(), &operator{l0: l0, actor: testActor}, "/fixture/current"); err != nil {
-				t.Fatal(err)
-			}
-			request := l0.invoked[len(l0.invoked)-1].(steer.Request)
-			if !reflect.DeepEqual(request.Payload.DependsOn, tc.want) {
-				t.Fatalf("dependencies = %v, want %v", request.Payload.DependsOn, tc.want)
-			}
-		})
-	}
-}
-
-func TestSteerCapabilityNeedsGoalScope(t *testing.T) {
-	for _, tc := range []struct {
-		args string
-		err  string
-		want *[]string
-	}{
-		{"--scope info --note revised --capability bob-rt", "different scope", nil},
-		{"--scope priority --base-rev 3 --priority 2 --capability none", "different scope", nil},
-		{"--scope goal_acceptance --base-rev 3 --capability none", "", ptr([]string{})},
-		{"--scope goal_acceptance --base-rev 3 --goal revised --capability none --capability bob-rt", "must be used alone", nil},
-		{"--scope goal_acceptance --base-rev 3 --goal revised --capability bob-rt --capability gpu", "", ptr([]string{"bob-rt", "gpu"})},
-		{"--scope goal_acceptance --base-rev 3 --goal revised --capability none", "", ptr([]string{})},
-		{"--scope goal_acceptance --base-rev 3 --goal revised", "", nil},
-	} {
-		t.Run(tc.args, func(t *testing.T) {
-			op, err := parseOperator(strings.Fields("steer --dossier d-1 " + tc.args))
-			if tc.err != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.err) {
-					t.Fatalf("parse error = %v, want %q", err, tc.err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			l0 := new(routes)
-			if _, err := op.run(t.Context(), &operator{l0: l0, actor: testActor}, "/fixture/current"); err != nil {
-				t.Fatal(err)
-			}
-			request := l0.invoked[len(l0.invoked)-1].(steer.Request)
-			if !reflect.DeepEqual(request.Payload.RequiredCapabilities, tc.want) {
-				t.Fatalf("required_capabilities = %v, want %v", request.Payload.RequiredCapabilities, tc.want)
+			if !reflect.DeepEqual(got.RequiredCapabilities, tc.want.RequiredCapabilities) {
+				t.Errorf("required_capabilities = %v, want %v", got.RequiredCapabilities, tc.want.RequiredCapabilities)
 			}
 		})
 	}

@@ -61,13 +61,15 @@ func doctorArgumentRelease(t *testing.T, version string) *httptest.Server {
 		t.Fatal(err)
 	}
 	tw := tar.NewWriter(gz)
-	content, err := os.ReadFile(testExecutable(t))
-	if err != nil {
-		t.Fatal(err)
-	}
 	name := "teuet"
+	content := []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 1\n")
 	if runtime.GOOS == "windows" {
+		t.Setenv(testUpgradeDoctor, "1")
 		name += ".exe"
+		content, err = os.ReadFile(testExecutable(t))
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(content))}); err != nil {
 		t.Fatalf("tar header: %v", err)
@@ -113,7 +115,6 @@ func TestParseNodeUpgradeArgs(t *testing.T) {
 }
 
 func TestNodeUpgradeDoctorArgumentsParse(t *testing.T) {
-	t.Setenv(testUpgradeDoctor, "1")
 	const version = "v0.2.0"
 	release := doctorArgumentRelease(t, version)
 	home := t.TempDir()

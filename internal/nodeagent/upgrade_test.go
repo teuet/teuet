@@ -286,9 +286,7 @@ func TestUpgradeKeepsOldProcessWhenNewOneFails(t *testing.T) {
 		t.Errorf("candidate-only adapter still present: %v", err)
 	}
 
-	client.mu.Lock()
-	hbs := append([]kernel.HeartbeatRequest(nil), client.heartbeats...)
-	client.mu.Unlock()
+	hbs := client.heartbeatSnapshot()
 	if len(hbs) == 0 {
 		t.Fatal("expected heartbeats while waiting for new process")
 	}

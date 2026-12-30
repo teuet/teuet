@@ -138,7 +138,7 @@ func (a *agent) sendHeartbeatReport(ctx context.Context, h *hostL3Supervisor) er
 			_ = a.checkHeartbeatConfig(ctx)
 		}
 		hostRuntime = &h.spec.Runtime
-		// A refused pull leaves no report. It must not trigger another registration.
+		// A refused pull asks for another registration, which reads the selection again.
 		register = h.instance == ""
 		if !register {
 			restartAttempted, restartOK, rotated, err := h.tick(ctx)

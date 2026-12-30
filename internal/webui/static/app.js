@@ -28,6 +28,7 @@ const state = {
   sse: null,
   lastCursor: 0,
   refreshTimer: null,
+  changedItems: new Set(),
   pollTimer: null,
   loginPrompted: false,
   attention: 0, // items waiting on the human; the Needs-you badge, the title prefix and the Activity tab count
@@ -802,6 +803,7 @@ function stopSSE() {
   if (state.refreshTimer) {
     clearTimeout(state.refreshTimer);
     state.refreshTimer = null;
+    state.changedItems.clear();
   }
 }
 
@@ -824,12 +826,15 @@ function stopPolling() {
 // Coalesce SSE events for 2s from the first event so a steady stream still refreshes the view.
 const LIVE_REFRESH_DELAY_MS = 2000;
 
-function scheduleRefresh() {
+function scheduleRefresh(id) {
+  state.changedItems.add(id);
   if (state.refreshTimer) return;
   state.refreshTimer = setTimeout(() => {
     state.refreshTimer = null;
+    const changed = state.changedItems;
+    state.changedItems = new Set();
     refreshHealth();
-    renderActiveRoute({ silent: true });
+    renderActiveRoute({ silent: true, changed: changed.has(undefined) ? null : changed });
   }, LIVE_REFRESH_DELAY_MS);
 }
 
@@ -849,7 +854,7 @@ function connectSSE() {
       if (ev?.cursor && Number.isFinite(ev.cursor)) {
         state.lastCursor = Math.max(state.lastCursor, ev.cursor);
       }
-      scheduleRefresh();
+      scheduleRefresh(ev.data?.event?.dossier_id || undefined);
       import("./lib/actions.js").then((m) => m.witness());
     },
   });
@@ -1026,7 +1031,7 @@ async function swapPage(page, fade) {
   await vt.updateCallbackDone;
 }
 
-async function renderActiveRoute({ silent = false } = {}) {
+async function renderActiveRoute({ silent = false, changed = null, navigation = false } = {}) {
   if (!state.loaded) return;
   const seq = ++state.renderSeq;
   const route = parseHash(window.location.hash);
@@ -1041,7 +1046,9 @@ async function renderActiveRoute({ silent = false } = {}) {
 
   const load = VIEWS[route.view];
   const title = viewTitle(route.view);
-  if (!silent) {
+  const shown = dom.viewRoot.firstElementChild;
+  const inPlace = navigation && shown?.dataset.view === route.view && !shown.querySelector("[data-skeleton]");
+  if (!silent && !inPlace) {
     const sk = skeleton("table");
     sk.dataset.skeleton = "page";
     dom.viewRoot.replaceChildren(sk);
@@ -1055,11 +1062,11 @@ async function renderActiveRoute({ silent = false } = {}) {
     if (typeof mod?.render !== "function") {
       throw new Error(`View module for ${route.view} does not export render(root, ctx)`);
     }
+    if (inPlace && mod.followHash?.(shown, ctx)) return;
     // Live refresh: a view that exports update() morphs its shown page in place, one patch per frame.
-    const shown = dom.viewRoot.firstElementChild;
     if (silent && typeof mod.update === "function" && shown?.dataset.view === route.view) {
       await nextFrame();
-      if (seq === state.renderSeq) await mod.update(shown, ctx);
+      if (seq === state.renderSeq) await mod.update(shown, ctx, changed);
       return;
     }
     const staging = el("div", { class: "page", dataset: { view: route.view } });
@@ -1188,7 +1195,7 @@ export async function start() {
   });
 
   window.addEventListener("hashchange", () => {
-    renderActiveRoute();
+    renderActiveRoute({ navigation: true });
   });
 
   // Demo config and the auth check race the network together instead of chaining through it (W70

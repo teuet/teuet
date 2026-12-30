@@ -82,7 +82,7 @@ func (ff *fleetFixture) finishChecks(commit domain.Artifact) {
 			return
 		}
 		log := artifact(domain.ArtifactLog, "pkg/example.go:1 "+string(lease.Run.ID))
-		req := publishedProbeReceipt(lease, commit, log, domain.VerificationPass)
+		req := deliveryProbeReceipt(lease, commit, log, domain.VerificationPass)
 		if lease.Run.Role == domain.RunReviewer {
 			req = dispositionReceipt(ff.t, *lease.Run, commit.SHA256, domain.DecisionApprove)
 			req.Artifacts = []domain.Artifact{log}

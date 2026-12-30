@@ -47,6 +47,7 @@ func TestJoinPageShowsCommandsFromFragment(t *testing.T) {
 		"go install github.com/teuet/teuet/cmd/teuet@latest",
 		"teuet join",
 		"whole link",
+		"On a shared machine",
 	} {
 		if body := text(); !strings.Contains(body, want) {
 			t.Errorf("join page missing %q in:\n%s", want, body)
@@ -309,6 +310,7 @@ func TestJoinPlainTextInstructions(t *testing.T) {
 		webui.Handler().ServeHTTP(res, req)
 		if res.Code != http.StatusOK || !strings.HasPrefix(res.Header().Get("Content-Type"), "text/plain") ||
 			!strings.Contains(res.Body.String(), "teuet join '<whole invitation link>'") ||
+			!strings.Contains(res.Body.String(), "On a shared machine, run teuet join alone and paste the link") ||
 			!strings.Contains(res.Body.String(), "SETUP.md#join-a-team") {
 			t.Fatalf("Accept %q returned %d, %s", accept, res.Code, res.Header().Get("Content-Type"))
 		}

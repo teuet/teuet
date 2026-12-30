@@ -39,7 +39,7 @@ func TestScopedRetryReportsWaveringTest(t *testing.T) {
 				return true, "", nil
 			}
 			evidence := casArtifact(t, objects, domain.ArtifactAcceptanceReceipt, tc.receipt)
-			req := preMergeProbeReceipt(pullRole(t, ff, domain.RunVerifier), commit, evidence, tc.result)
+			req := deliveryProbeReceipt(pullRole(t, ff, domain.RunVerifier), commit, evidence, tc.result)
 			req.Probes[0].CheckID = domain.ScopedCheckID
 			for range 2 {
 				unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
@@ -88,7 +88,7 @@ func TestBriefsNameWhatFailedInACheck(t *testing.T) {
 						cfg.Dispatch = dispatch.New(ff.ids)
 					}
 					a := postMergeFailureEvidence(t, objects, oid, "got 1, want 2")
-					unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(lease, delivery, a, domain.VerificationFail)))(t)
+					unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, deliveryProbeReceipt(lease, delivery, a, domain.VerificationFail)))(t)
 				}
 			}
 			fail(commit)

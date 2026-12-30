@@ -771,11 +771,16 @@ func (h *hostL3Supervisor) logError(err error) {
 		return
 	}
 	msg, _ := domain.RedactText(err.Error())
-	if msg == h.lastErr {
+	// The end of a manual lease moves with each renewal and makes no other error.
+	same := strings.Join(slices.DeleteFunc(strings.Fields(msg), func(word string) bool {
+		_, err := time.Parse(time.RFC3339, word)
+		return err == nil
+	}), " ")
+	if same == h.lastErr {
 		h.mu.Unlock()
 		return
 	}
-	h.lastErr = msg
+	h.lastErr = same
 	w := h.cfg.Stderr
 	h.mu.Unlock()
 	if w == nil {
@@ -1422,7 +1427,7 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 		return false, false, false, fmt.Errorf("hosted L3 member %q cannot contain tmux target separators '.' or ':'", h.spec.Member)
 	}
 	if err := h.acquireLease(ctx); err != nil {
-		if h.leaseEpoch == 0 && errors.Is(err, kernel.ErrStaleEpoch) {
+		if h.leaseEpoch == 0 && (errors.Is(err, kernel.ErrStaleEpoch) || errors.Is(err, kernel.ErrHostL3LeaseHeld)) {
 			h.instance = "" // Observe the current selection before the next pull.
 		}
 		if h.leaseEpoch > 0 && (errors.Is(err, kernel.ErrStaleEpoch) || errors.Is(err, kernel.ErrHostL3LeaseHeld) || errors.Is(err, kernel.ErrForbidden)) {

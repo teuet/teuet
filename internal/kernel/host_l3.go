@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -96,6 +97,13 @@ func (s *service) L3Status(ctx context.Context, actor domain.Principal) (domain.
 			return lease, err
 		}
 		lease.ProofHash, lease.Instance = "", ""
+		if block := hostBlock(lease, lease.Runtime, at); block != "" {
+			seen, err := hostSeen(ctx, r, actor.ID, at)
+			if seen {
+				lease.Problem = "the hosted supervisor waits: " + block
+			}
+			return lease, err
+		}
 		hb, err := r.HostedL3Heartbeat(ctx, actor.ID)
 		if errors.Is(err, store.ErrNotFound) {
 			return lease, nil
@@ -160,7 +168,7 @@ func (s *service) SwitchL3(ctx context.Context, actor domain.Principal, req L3Sw
 		switch {
 		case req.Mode == domain.L3Paused && req.Runtime == "" && req.ProofHash == "":
 			next.Runtime = prior.Runtime
-		case req.Mode == domain.L3Hosted && hasText(req.Runtime) && req.ProofHash == "",
+		case req.Mode == domain.L3Hosted && (req.Runtime == "" || hasText(req.Runtime)) && req.ProofHash == "",
 			req.Mode == domain.L3Manual && hasText(req.Runtime) && validHash(req.ProofHash) && req.ProofHash != prior.ProofHash:
 		default:
 			return domain.HostedL3Lease{}, invalid("invalid L3 selection or session digest")
@@ -260,8 +268,52 @@ func (c command) hostLive(hb domain.NodeHeartbeat, instance string) bool {
 	return hasText(instance) && hb.HostInstance == instance && dispatch.HostHeartbeatFresh(hb, c.at)
 }
 
-func allowsHostRuntime(lease domain.HostedL3Lease, runtime string) bool {
-	return lease.Epoch == 0 || lease.Mode == domain.L3Hosted && (lease.Runtime == "" || lease.Runtime == runtime)
+// selectsHost reports whether the selection leaves the runtime of a host open or names it. The
+// runtime of a manual or paused selection says nothing about the host.
+func selectsHost(lease domain.HostedL3Lease, runtime string) bool {
+	return lease.Mode != domain.L3Hosted || lease.Runtime == "" || lease.Runtime == runtime
+}
+
+// hostCommand is what the person runs to hand planning to a host. Without a runtime the
+// selection takes the host's own.
+func hostCommand(lease domain.HostedL3Lease, runtime string) string {
+	if runtime != "" {
+		runtime = " --runtime " + domain.ShellQuote(runtime)
+	}
+	return fmt.Sprintf("`teuet l3 switch --mode hosted%s --expected-epoch %d`", runtime, lease.Epoch)
+}
+
+// hostBlock says why the selection keeps a host with this runtime from the lease and how to
+// change that, "" when it does not.
+func hostBlock(lease domain.HostedL3Lease, runtime string, at time.Time) string {
+	switch {
+	case lease.Mode == domain.L3Paused:
+		return fmt.Sprintf("planning is paused since %s; %s starts the host",
+			lease.UpdatedAt.UTC().Format(time.RFC3339), hostCommand(lease, ""))
+	case lease.Mode == domain.L3Manual && at.Before(lease.ExpiresAt):
+		return fmt.Sprintf("a manual session plans until %s unless it renews its lease, then the host starts; %s starts it now",
+			lease.ExpiresAt.UTC().Format(time.RFC3339), hostCommand(lease, ""))
+	case !selectsHost(lease, runtime):
+		return fmt.Sprintf("the selected runtime is %s and this host runs %s; %s selects this host",
+			lease.Runtime, runtime, hostCommand(lease, runtime))
+	}
+	return ""
+}
+
+// hostSeen reports whether a host of the member registered lately, so that they have a hosted supervisor.
+func hostSeen(ctx context.Context, r store.Reader, member domain.ID, at time.Time) (bool, error) {
+	nodes, err := r.Nodes(ctx)
+	if err != nil {
+		return false, err
+	}
+	heartbeats, err := r.NodeHeartbeats(ctx)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(heartbeats, func(hb domain.NodeHeartbeat) bool {
+		return !hb.HostSeenAt.IsZero() && at.Sub(hb.HostSeenAt) < endlessNoticeFor &&
+			slices.ContainsFunc(nodes, func(n domain.Node) bool { return n.ID == hb.NodeID && n.Owner == member })
+	}), nil
 }
 
 func (s *service) RequestHostL3(ctx context.Context, actor domain.Principal, req HostL3Request) (domain.HostedL3Lease, error) {
@@ -302,11 +354,13 @@ func (s *service) RequestHostL3(ctx context.Context, actor domain.Principal, req
 				}
 			}
 		}
-		if err := c.liveHost(req.NodeID, req.MemberID, req.Instance); err != nil {
-			return domain.HostedL3Lease{}, err
+		err = c.liveHost(req.NodeID, req.MemberID, req.Instance)
+		// A host that the selection does not fit is not registered: name the cause.
+		if block := hostBlock(prior, req.Runtime, c.at); block != "" && (err == nil || errors.Is(err, ErrStaleEpoch)) {
+			err = fmt.Errorf("%w: %s", ErrHostL3LeaseHeld, block)
 		}
-		if !allowsHostRuntime(prior, req.Runtime) {
-			return domain.HostedL3Lease{}, ErrHostL3LeaseHeld
+		if err != nil {
+			return domain.HostedL3Lease{}, err
 		}
 		if req.Epoch != prior.Epoch {
 			return domain.HostedL3Lease{}, ErrStaleEpoch

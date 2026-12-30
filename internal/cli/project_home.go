@@ -37,7 +37,8 @@ func selectHome(ctx context.Context, explicit, reason, command string) (string, 
 	common, _ := observer.CommonDir(ctx, cwd)
 	create := command == "init" || command == "join" || command == "do"
 	if common != "" {
-		return selectProject(ctx, base, common, create, command == "join")
+		// A join can find the checkout's home before it commits the assignment.
+		return selectProject(ctx, base, common, create && command != "join", command == "join")
 	}
 	why, err := existingHome(ctx, base, "", true)
 	if why == "" && err == nil && !create {
@@ -135,11 +136,14 @@ func selectProject(ctx context.Context, base, common string, create, join bool, 
 	if why == "joined team profile" {
 		return base, why, nil
 	}
-	if assignedWhy != "" || assigned != "" && create {
+	if assignedWhy != "" || assigned != "" && (create || join) {
 		return assigned, cmp.Or(assignedWhy, "project space"), nil
 	}
 	if why != "" && !join {
 		return base, why, nil
+	}
+	if join && !create {
+		return dir, "project space", nil
 	}
 	if !create {
 		return "", "", errNoProjectHome

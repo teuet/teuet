@@ -457,7 +457,7 @@ func TestLeasesRenewWhileRootScanStalls(t *testing.T) {
 			t.Helper()
 			expiry := after.Add(dispatch.LeaseTTL)
 			count := 0
-			for _, hb := range client.heartbeats {
+			for _, hb := range client.heartbeatSnapshot() {
 				if !hb.NodeNow.After(after) {
 					continue
 				}
@@ -574,6 +574,12 @@ func runNode(t *testing.T, ag *agent) (stop func()) {
 			t.Errorf("Run = %v", err)
 		}
 	}
+}
+
+func (c *fakeKernelClient) heartbeatSnapshot() []kernel.HeartbeatRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.heartbeats)
 }
 
 func (c *fakeKernelClient) lastHeartbeat() kernel.HeartbeatRequest {
@@ -713,11 +719,16 @@ func TestPoolGateFollowsDispatch(t *testing.T) {
 			defer stop()
 			time.Sleep(time.Minute)
 			closed(t, client, started)
+			client.mu.Lock()
 			probes := len(client.probes)
+			client.mu.Unlock()
 			time.Sleep(2 * time.Minute)
 			synctest.Wait()
-			if len(started) != 1 || len(client.probes) != probes {
-				t.Fatalf("after RetryAt %d runs started with %d new probes, want 1 and 0", len(started), len(client.probes)-probes)
+			client.mu.Lock()
+			newProbes := len(client.probes) - probes
+			client.mu.Unlock()
+			if len(started) != 1 || newProbes != 0 {
+				t.Fatalf("after RetryAt %d runs started with %d new probes, want 1 and 0", len(started), newProbes)
 			}
 		})
 	})
@@ -777,9 +788,7 @@ func TestLeasesRenewWhileAReloadQualifies(t *testing.T) {
 				writeConfigFile(t, path, `{"runtimes":[`+alice+`,`+bob+`]}`)
 				time.Sleep(dispatch.LeaseTTL + 30*time.Second)
 				synctest.Wait()
-				client.mu.Lock()
-				beats := slices.Clone(client.heartbeats)
-				client.mu.Unlock()
+				beats := client.heartbeatSnapshot()
 				if want := int((dispatch.LeaseTTL + 30*time.Second) / (10 * time.Second)); len(beats) < want {
 					t.Fatalf("%d heartbeats, want at least %d", len(beats), want)
 				}

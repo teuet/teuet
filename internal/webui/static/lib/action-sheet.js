@@ -3,13 +3,12 @@
 // the client; a fact that is unavailable takes the heaviest weight (K7). Between tap and projection it shows only its
 // own pending marker, labelled as this device's, never fleet state (K4).
 
-import { getBoard } from "./api.js";
+import { boardView } from "./api.js";
 import { el, notesAfterDelivery, renderTonePill } from "./components.js";
 import { fmtTime, principalId } from "./format.js";
 import { t } from "./i18n.js";
 import * as act from "./actions.js";
 import { recentReasons as recent, rememberReason as remember } from "./action-bar.js";
-import { cached } from "./swr.js";
 
 export const HOLD_MS = 1000;
 
@@ -275,7 +274,7 @@ export function openAskSheet(ctx, ask, option, settled) {
       kind: "select",
       label: t("action.kr.required"),
       load: (onOptions) => {
-        const { stale, fresh } = cached("board", getBoard);
+        const { stale, fresh } = boardView();
         if (stale) onOptions(openKeyResults(stale, addressee));
         fresh.then((b) => onOptions(openKeyResults(b, addressee)), () => { if (!stale) onOptions([]); });
       },

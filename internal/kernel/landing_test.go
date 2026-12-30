@@ -63,7 +63,7 @@ func (ff *fleetFixture) probe(delivery domain.Artifact, result domain.Verificati
 	ff.t.Helper()
 	verifier := pullRole(ff.t, ff, domain.RunVerifier)
 	log := artifact(domain.ArtifactLog, string(verifier.Run.ID)+" "+string(result))
-	unwrap(ff.svc.RecordReceipt(ff.t.Context(), ff.nodeAct, publishedProbeReceipt(verifier, delivery, log, result)))(ff.t)
+	unwrap(ff.svc.RecordReceipt(ff.t.Context(), ff.nodeAct, deliveryProbeReceipt(verifier, delivery, log, result)))(ff.t)
 }
 
 // What cannot be undone or is published outside still needs its checks and review first. An
@@ -137,7 +137,7 @@ func TestDeliveryWithoutBaseLandsAfterItsChecks(t *testing.T) {
 			landing := func() bool { return slices.Contains(ff.openRunRoles(d.ID), domain.RunMerge) }
 			equal(t, "landing before the checks", landing(), false)
 			log := artifact(domain.ArtifactLog, "checked")
-			checked := publishedProbeReceipt(pullRole(t, ff, domain.RunVerifier), delivery, log, domain.VerificationPass)
+			checked := deliveryProbeReceipt(pullRole(t, ff, domain.RunVerifier), delivery, log, domain.VerificationPass)
 			checked.Probes = append(checked.Probes, ProbeEvidence{DeliverySHA256: delivery.SHA256, CheckID: domain.ScopedCheckID,
 				EvidenceSHA256: log.SHA256, Result: scoped})
 			unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, checked))(t)

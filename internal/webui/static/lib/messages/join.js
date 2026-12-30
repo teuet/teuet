@@ -24,8 +24,8 @@ export const messages = {
   "join.step.install": { en: "1. Install the CLI", zh: "1. 安装命令行工具" },
   "join.step.join": { en: "2. Join the team", zh: "2. 加入团队" },
   "join.pasteLink": {
-    en: "In your team's checkout, paste the whole link at the hidden prompt. Look for “this machine is ready to work” or follow the next action.",
-    zh: "在团队仓库中运行，并在隐藏输入提示处粘贴完整链接。等到程序提示此机器已就绪，或按提示完成下一步。",
+    en: "In your team's checkout, paste the whole link at the hidden prompt. On a shared machine, run `teuet join` alone and paste the link at the hidden prompt. Look for “this machine is ready to work” or follow the next action.",
+    zh: "在团队仓库中运行，并在隐藏输入提示处粘贴完整链接。使用共享机器时，只运行 `teuet join`，然后在隐藏输入提示处粘贴链接。等到程序提示此机器已就绪，或按提示完成下一步。",
   },
   "join.installFallback": {
     en: "Fallback: build from source with `go install github.com/teuet/teuet/cmd/teuet@latest`.",

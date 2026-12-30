@@ -27,7 +27,7 @@ func parseL3Control(action string, args []string) (l3Options, outputMode, error)
 	if action == "switch" {
 		p.StringVar(&req.Mode, "mode", domain.L3Manual, "manual or hosted")
 		p.StringVar(&req.newSession, "new-session", "", "create a private manual session file")
-		p.StringVar(&req.Runtime, "runtime", "", "selected runtime")
+		p.StringVar(&req.Runtime, "runtime", "", "selected runtime, required for a manual session; a hosted one defaults to that of the host")
 	}
 	if err := p.parse(args); err != nil {
 		return req, outputAuto, err
@@ -35,8 +35,8 @@ func parseL3Control(action string, args []string) (l3Options, outputMode, error)
 	if req.ExpectedEpoch != nil && *req.ExpectedEpoch < 0 {
 		return req, outputAuto, errors.New("--expected-epoch is required")
 	}
-	if action == "switch" && (req.Runtime == "" || req.Mode != domain.L3Manual && req.Mode != domain.L3Hosted) {
-		return req, outputAuto, errors.New("switch requires --runtime NAME and manual or hosted mode")
+	if action == "switch" && req.Mode != domain.L3Hosted && (req.Mode != domain.L3Manual || req.Runtime == "") {
+		return req, outputAuto, errors.New("switch requires hosted mode, or manual mode and --runtime NAME")
 	}
 	if (req.Mode == domain.L3Manual) != (req.newSession != "") {
 		return req, outputAuto, errors.New("--new-session FILE is required only for manual switch")

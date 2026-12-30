@@ -2,10 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"context"
-	"errors"
-	"io"
-	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -77,7 +73,7 @@ func TestDemoModeNeverWritesTheLedger(t *testing.T) {
 		t.Fatal("seed ledger is empty; test would vacuously pass")
 	}
 
-	base, stop := startDemo(t, home)
+	base, stop := startDemo(t, home, defaultWatchDeps())
 	client := &http.Client{Timeout: testcmd.WaitTimeout}
 	// Every read-only view route, plus the SSE stream, must be reachable without any credential.
 	for _, route := range []string{
@@ -132,44 +128,6 @@ func TestDemoModeNeverWritesTheLedger(t *testing.T) {
 	}
 	if !bytes.Equal(before, after) {
 		t.Fatal("demo mode changed the ledger file's bytes")
-	}
-}
-
-func startDemo(t *testing.T, home string) (string, func()) {
-	t.Helper()
-	cfg, err := parseWatchArgs("serve", []string{"--demo", "--listen", "127.0.0.1:0"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	addrCh := make(chan string, 1)
-	deps := defaultWatchDeps()
-	deps.listen = func(network, address string) (net.Listener, error) {
-		l, err := net.Listen(network, address)
-		if err == nil {
-			addrCh <- l.Addr().String()
-		}
-		return l, err
-	}
-
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	done := make(chan error, 1)
-	go func() { done <- demoServe(ctx, home, cfg, io.Discard, deps) }()
-
-	var addr string
-	select {
-	case err := <-done:
-		t.Fatalf("demoServe exited at startup: %v", err)
-	case addr = <-addrCh:
-	case <-time.After(testcmd.WaitTimeout):
-		t.Fatal("demoServe did not start")
-	}
-
-	return "http://" + addr, func() {
-		cancel()
-		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
-			t.Fatalf("demoServe: %v", err)
-		}
 	}
 }
 
@@ -245,7 +203,7 @@ func TestDemoViewsUseSnapshotClock(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	base, stop := startDemo(t, home)
+	base, stop := startDemo(t, home, defaultWatchDeps())
 	defer stop()
 	check(base, true)
 }

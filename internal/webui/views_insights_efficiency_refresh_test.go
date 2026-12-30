@@ -68,13 +68,13 @@ func insightsEfficiencyServer(t *testing.T) (*httptest.Server, chan struct{}, *a
 	return srv, events, &efficiencyRequests
 }
 
-func TestInsightsRefreshesEfficiencyAtMostPerMinute(t *testing.T) {
-	t.Parallel()
+func loadInsightsEfficiency(t *testing.T) (*cdp.Page, chan struct{}, *atomic.Int64) {
+	t.Helper()
 	chromeBin := cdp.RequireChromium(t)
 	srv, events, efficiencyRequests := insightsEfficiencyServer(t)
 
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	t.Cleanup(cancel)
 	browser := cdp.Start(t, ctx, chromeBin)
 
 	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
@@ -83,6 +83,11 @@ func TestInsightsRefreshesEfficiencyAtMostPerMinute(t *testing.T) {
 		t.Fatalf("cold load issued %d efficiency requests, want 1", got)
 	}
 
+	return browser, events, efficiencyRequests
+}
+
+func holdInsightsClock(t *testing.T, browser *cdp.Page) func(int) {
+	t.Helper()
 	// Freeze the page's own clock (not real time) so both app.js's 2s refresh debounce and
 	// the 60s live-refresh boundary move only when this test moves them, deterministically.
 	browser.Eval(t, holdClock)
@@ -102,11 +107,18 @@ func TestInsightsRefreshesEfficiencyAtMostPerMinute(t *testing.T) {
 			return p;
 		};
 	})()`)
-	waitSettled := func(healthBefore int) {
+	return func(healthBefore int) {
+		t.Helper()
 		browser.Wait(t, fmt.Sprintf(`window.__healthReads > %d && window.__inFlight === 0`, healthBefore))
 		browser.Eval(t, `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`)
 		browser.Wait(t, `window.__inFlight === 0`)
 	}
+}
+
+func TestInsightsRefreshesEfficiencyAtMostPerMinute(t *testing.T) {
+	t.Parallel()
+	browser, events, efficiencyRequests := loadInsightsEfficiency(t)
+	waitSettled := holdInsightsClock(t, browser)
 
 	// A burst of live SSE ticks within the same 60s window can start at most one extra refetch
 	// even though several ticks landed.
