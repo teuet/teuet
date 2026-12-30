@@ -117,9 +117,7 @@ var emptyLedger = sync.OnceValues(func() ([]byte, error) {
 func openTestLedger(t *testing.T, path string) store.Database {
 	t.Helper()
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		schema, err := emptyLedger()
-		check(t, err)
-		check(t, os.WriteFile(path, schema, 0o600))
+		copyEmptyLedger(t, path)
 	} else {
 		check(t, err)
 	}
@@ -127,6 +125,13 @@ func openTestLedger(t *testing.T, path string) store.Database {
 	check(t, err)
 	t.Cleanup(func() { check(t, db.Close()) })
 	return db
+}
+
+func copyEmptyLedger(t *testing.T, path string) {
+	t.Helper()
+	schema, err := emptyLedger()
+	check(t, err)
+	check(t, os.WriteFile(path, schema, 0o600))
 }
 
 func decodeJSON[T any](t *testing.T, raw []byte) T {
@@ -329,9 +334,14 @@ func newGitRepoAt(t *testing.T, root string) gitRepo {
 	g := gitRepo{t: t, root: filepath.Join(root, "checkout")}
 	check(t, os.Mkdir(g.root, 0o700))
 	g.run("init", "--quiet", "--initial-branch=main", "--object-format=sha1")
-	g.run("config", "core.hooksPath", filepath.Join(root, "empty-hooks"))
-	g.run("config", "user.name", "alice")
-	g.run("config", "user.email", "alice@example.invalid")
+	// Keep repository-local defaults for commands that clear the Git environment.
+	config, err := os.OpenFile(filepath.Join(g.root, ".git", "config"), os.O_WRONLY|os.O_APPEND, 0)
+	check(t, err)
+	_, err = fmt.Fprintf(config, "\n[core]\n\thooksPath = %q\n[user]\n\tname = alice\n\temail = alice@example.invalid\n",
+		filepath.ToSlash(filepath.Join(root, "empty-hooks")))
+	closeErr := config.Close()
+	check(t, err)
+	check(t, closeErr)
 	return g
 }
 

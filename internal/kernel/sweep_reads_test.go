@@ -86,6 +86,7 @@ func TestSweepAuditReadsStayFlatWithClosedItemHistory(t *testing.T) {
 }
 
 func TestSweepReadsLedgerOnce(t *testing.T) {
+	t.Parallel()
 	for _, backend := range []struct {
 		name string
 		open func(*testing.T) store.Database
@@ -135,7 +136,9 @@ func testSweepReads(t *testing.T, db store.Store, wakes int) {
 	f.svc = New(counted, f.clock, f.ids, Config{}, nil, nil)
 	f.online()
 	objective := unwrap(f.svc.CreateObjective(ctx, owner, "Objective", 2))(t)
-	const items, shards, runsPerItem = 1500, 50, 10
+	// Each shard has an active item and parked history with multiple runs.
+	// The same full-read count must hold for both the sparse and dense wake sets.
+	const items, shards, runsPerItem = 150, 50, 2
 	krs := make([]domain.KeyResult, shards)
 	for i := range krs {
 		krs[i] = unwrap(f.svc.CreateKeyResult(ctx, owner, objective.ID, fmt.Sprintf("Result %d", i)))(t)

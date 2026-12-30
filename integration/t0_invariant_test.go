@@ -13,6 +13,7 @@ import (
 // all-auto T=0 envelope an objective completes with zero human touch. If any code path waits on a
 // human outside the autonomy policy, this drill fails. The race matrix runs it in CI.
 func TestT0NoHumanGate(t *testing.T) {
+	t.Parallel()
 	f := newM2Fleet(t, t.TempDir())
 	f.setCap(1000)
 

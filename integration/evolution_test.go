@@ -22,6 +22,7 @@ func scopedProposal(failures []domain.ID) evolution.ProposalDraft {
 }
 
 func TestM2ForbiddenZone(t *testing.T) {
+	t.Parallel()
 	f := newM2Fleet(t, t.TempDir())
 	d := f.create(domain.DossierDraft{Intent: domain.IntentDraft{Goal: "Protect fixed evaluation criteria"}})
 	run := f.insertRun(domain.Run{

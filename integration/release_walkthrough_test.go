@@ -72,7 +72,7 @@ func newWalk(t *testing.T) *walk {
 	w.env = []string{"TEUET_FAKE_SCRIPT=" + script, "TEUET_FAKE_PUBLISHER_DIR=" + w.outside,
 		"PATH=" + filepath.Dir(publisher) + string(os.PathListSeparator) + os.Getenv("PATH")}
 
-	w.server.run("init", "--owner", "alice")
+	w.server.initLedger("alice")
 	serve := w.server.startProcess("watch", nil, "serve", "--listen", "127.0.0.1:0", "--interval", "50ms")
 	w.server.watcherLog = serve.logPath
 	address := regexp.MustCompile(`127\.0\.0\.1:\d+`)

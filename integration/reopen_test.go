@@ -15,6 +15,7 @@ import (
 // TestReopenAcrossL0Restart verifies reopening a confirmed item on a real SQLite ledger,
 // restarting L0 in between, closing as right or repairing, and verifying persisted counts.
 func TestReopenAcrossL0Restart(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newLedger(t)
 
@@ -142,6 +143,7 @@ func (f *fleet) commitMerge(node domain.ID, lease kernel.PullLeaseResult, d doma
 // reopened, the production scheduler grants real leases to a queued dependent and to the next
 // stage of a running dependent, while a dependent whose upstream was never confirmed stays blocked.
 func TestReopenDependentsLeaseFromProductionScheduler(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	ctx := f.ctx()
 	f.registerTestRepo("repo-1")

@@ -31,28 +31,13 @@ func (f *ruleTestFixture) openAlerts() []domain.Alert {
 func (f *ruleTestFixture) deliverWorkerRun(d domain.Dossier, seq int, tokens int64) {
 	f.t.Helper()
 	ctx := f.t.Context()
-	check(f.t, f.svc.Sweep(ctx))
-	var leased PullLeaseResult
-	for range 30 {
-		res := unwrap(f.svc.PullLease(ctx, f.node, PullLeaseRequest{NodeID: f.node.ID}))(f.t)
-		if !res.Leased || res.Run == nil {
-			break
-		}
-		if res.Run.Role == domain.RunWorker && res.Run.DossierID != nil && *res.Run.DossierID == d.ID {
-			leased = res
-			break
-		}
-		unwrap(f.svc.RecordReceipt(ctx, f.node, RunReceipt{
-			RunID: res.Run.ID, LeaseEpoch: res.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		}))(f.t)
-	}
-	if leased.Run == nil {
-		f.t.Fatalf("failed to lease worker for %s", d.ID)
-	}
+	// Comparison uses the completed worker's usage and delivery. Create the
+	// lease directly so building each cohort doesn't repeatedly sweep the ledger.
+	leased := testutil.SeedRun(f.t, f.db, d, domain.RunWorker, f.node.ID, f.clock.at)
 	shipped, files := testutil.Bundle(f.t, fmt.Sprintf("%s-%d-%d", d.ID, d.Intent.Rev, seq))
 	tok := tokens
 	unwrap(f.svc.RecordReceipt(ctx, f.node, RunReceipt{
-		RunID: leased.Run.ID, LeaseEpoch: leased.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+		RunID: leased.ID, LeaseEpoch: leased.LeaseEpoch, Outcome: domain.RunSucceeded,
 		Tokens:         &tok,
 		DeliverySHA256: &shipped[0].SHA256,
 		BundleFiles:    files,
@@ -77,24 +62,12 @@ func (f *ruleTestFixture) finishComparedItem(d domain.Dossier, firstPass bool, t
 	}
 	f.deliverWorkerRun(d, 2, tokens)
 	cur := unwrap(f.svc.Dossier(ctx, d.ID))(f.t)
-	check(f.t, f.svc.Sweep(ctx))
-	for range 30 {
-		res := unwrap(f.svc.PullLease(ctx, f.node, PullLeaseRequest{NodeID: f.node.ID}))(f.t)
-		if !res.Leased || res.Run == nil {
-			break
-		}
-		if res.Run.Role == domain.RunReviewer && res.Run.DossierID != nil && *res.Run.DossierID == d.ID {
-			unwrap(f.svc.RecordReceipt(ctx, f.node, RunReceipt{
-				RunID: res.Run.ID, LeaseEpoch: res.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-				Artifacts: []domain.Artifact{artifact(domain.ArtifactLog, "reviewed")},
-				Review:    &ReviewDisposition{ArtifactSHA256: cur.Delivery.ArtifactSHA256, Decision: domain.DecisionApprove},
-			}))(f.t)
-			break
-		}
-		unwrap(f.svc.RecordReceipt(ctx, f.node, RunReceipt{
-			RunID: res.Run.ID, LeaseEpoch: res.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		}))(f.t)
-	}
+	reviewer := testutil.SeedRun(f.t, f.db, cur, domain.RunReviewer, f.node.ID, f.clock.at)
+	unwrap(f.svc.RecordReceipt(ctx, f.node, RunReceipt{
+		RunID: reviewer.ID, LeaseEpoch: reviewer.LeaseEpoch, Outcome: domain.RunSucceeded,
+		Artifacts: []domain.Artifact{artifact(domain.ArtifactLog, "reviewed")},
+		Review:    &ReviewDisposition{ArtifactSHA256: cur.Delivery.ArtifactSHA256, Decision: domain.DecisionApprove},
+	}))(f.t)
 	v := unwrap(f.svc.RecordVerdict(ctx, f.owner, VerdictRequest{
 		DossierID: d.ID, IntentRev: cur.Intent.Rev, ArtifactSHA256: cur.Delivery.ArtifactSHA256,
 		Decision: domain.DecisionApprove, Reason: "looks good", Provenance: domain.VerdictHuman,
@@ -148,6 +121,7 @@ func (f *ruleTestFixture) onlyComparison() domain.RuleComparison {
 }
 
 func TestRuleComparisonBetterProposesKeep(t *testing.T) {
+	t.Parallel()
 	f := newRuleFixture(t)
 	ctx := t.Context()
 
@@ -202,6 +176,7 @@ func TestRuleComparisonBetterProposesKeep(t *testing.T) {
 }
 
 func TestRuleComparisonWorseStopsAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		worseProb bool
@@ -275,6 +250,7 @@ func TestRuleComparisonWorseStopsAtOnce(t *testing.T) {
 }
 
 func TestRuleComparisonNothingShownAtSevenDays(t *testing.T) {
+	t.Parallel()
 	f := newRuleFixture(t)
 	ctx := t.Context()
 
@@ -316,6 +292,7 @@ func TestRuleComparisonNothingShownAtSevenDays(t *testing.T) {
 }
 
 func TestRuleComparisonTooFewItemsAndHumanRuleNeverCompared(t *testing.T) {
+	t.Parallel()
 	f := newRuleFixture(t)
 	ctx := t.Context()
 
@@ -376,6 +353,7 @@ func TestRuleComparisonTooFewItemsAndHumanRuleNeverCompared(t *testing.T) {
 }
 
 func TestRuleComparisonGoalChangedItem(t *testing.T) {
+	t.Parallel()
 	f := newRuleFixture(t)
 	ctx := t.Context()
 
@@ -429,6 +407,7 @@ func TestRuleComparisonGoalChangedItem(t *testing.T) {
 }
 
 func TestRuleComparisonParkedAndCancelledItems(t *testing.T) {
+	t.Parallel()
 	f := newRuleFixture(t)
 	ctx := t.Context()
 
@@ -481,6 +460,7 @@ func TestRuleComparisonParkedAndCancelledItems(t *testing.T) {
 }
 
 func TestRuleComparisonTwoRulesNameEachOther(t *testing.T) {
+	t.Parallel()
 	f := newRuleFixture(t)
 	ctx := t.Context()
 
@@ -515,6 +495,7 @@ func TestRuleComparisonTwoRulesNameEachOther(t *testing.T) {
 }
 
 func TestRuleComparisonReadsUnfinishedItemsAfterOneDay(t *testing.T) {
+	t.Parallel()
 	f := newRuleFixture(t)
 	ctx := t.Context()
 	rule, _, err := f.svc.AddRule(ctx, f.l3, AddRuleRequest{
@@ -541,6 +522,7 @@ func TestRuleComparisonReadsUnfinishedItemsAfterOneDay(t *testing.T) {
 }
 
 func TestRuleComparisonEarlierReportsInOneHalfStopNothing(t *testing.T) {
+	t.Parallel()
 	f := newRuleFixture(t)
 	ctx := t.Context()
 	rule, _, err := f.svc.AddRule(ctx, f.l3, AddRuleRequest{
@@ -567,6 +549,7 @@ func TestRuleComparisonEarlierReportsInOneHalfStopNothing(t *testing.T) {
 }
 
 func TestRuleComparisonLaterReopeningChangesNoResult(t *testing.T) {
+	t.Parallel()
 	f := newRuleFixture(t)
 	ctx := t.Context()
 	rule, _, err := f.svc.AddRule(ctx, f.l3, AddRuleRequest{
@@ -590,6 +573,7 @@ func TestRuleComparisonLaterReopeningChangesNoResult(t *testing.T) {
 }
 
 func TestRuleComparisonPostMergeCheckFailureRegressions(t *testing.T) {
+	t.Parallel()
 	f := newRuleFixture(t)
 	ctx := t.Context()
 
@@ -693,6 +677,7 @@ func (tx comparisonReadTx) Audit(ctx context.Context, f store.AuditFilter) ([]do
 }
 
 func TestSweepComparisonReadsOnlyMatureEnrolledItems(t *testing.T) {
+	t.Parallel()
 	f := newRuleFixture(t)
 	ctx := t.Context()
 	unenrolled := f.createComparedItem("A task from before the rule")

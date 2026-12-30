@@ -46,6 +46,7 @@ func (f *ledger) confirm(d domain.Dossier, key string) domain.Dossier {
 
 // P0-46–49: confirm or exclude actual L0 dossiers, and keep evidence with the measurements.
 func TestMetricCohorts(t *testing.T) {
+	t.Parallel()
 	f := newLedger(t)
 	ctx := t.Context()
 	reporter := metrics.New(f.db, f.time, 0)

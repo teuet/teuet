@@ -74,6 +74,7 @@ func (r *historyPromptRuntime) run(req plugin.StartRequest, emit func(plugin.Eve
 // -> dispatch (renderLeaseBrief) -> nodeagent (resumePrompt) -> runtime Start/Resume path for
 // both a successful resume and a fresh start after vendor failover.
 func TestRuntimePromptHistoryAndCorrectionOnce(t *testing.T) {
+	t.Parallel()
 	const correction = "Preserve leading tabs in alice.txt"
 	for _, tc := range []struct {
 		name        string

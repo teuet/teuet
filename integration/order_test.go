@@ -185,6 +185,7 @@ func TestLimitsHoldNewWorkersOnly(t *testing.T) {
 }
 
 func TestMachineTotalAcrossRestart(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
 	node := f.registerNode(alice, nil).ID

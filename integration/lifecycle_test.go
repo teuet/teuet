@@ -182,6 +182,7 @@ func TestAcceptanceUsesCurrentEvidence(t *testing.T) {
 }
 
 func TestFailedProbeRequiresFreshDelivery(t *testing.T) {
+	t.Parallel()
 	f := newLedger(t)
 	draft := f.draft("Pass the required fixture check")
 	draft.Intent.Acceptance = []domain.Check{{ID: "sample-check", Kind: domain.CheckProbe, Required: true, Spec: "Validate the delivery"}}
@@ -285,6 +286,7 @@ func TestReceiptRejectionLeavesNoEvidence(t *testing.T) {
 
 // P0-34: concurrent commands with a shared base produce one mutation and one ordered delta.
 func TestConcurrentSteerCAS(t *testing.T) {
+	t.Parallel()
 	f := newLedger(t)
 	d := f.create(f.draft("Choose one revision"))
 	ctx := t.Context()
@@ -334,6 +336,7 @@ func TestConcurrentSteerCAS(t *testing.T) {
 
 // P0-35: a stranger cannot steer another owner's item; owner and their supervisor use CAS.
 func TestOwnerAndSupervisorCAS(t *testing.T) {
+	t.Parallel()
 	f := newLedger(t)
 	d := f.create(f.draft("Owner's initial brief"))
 	ctx := t.Context()
@@ -371,6 +374,7 @@ func openAsk(f *ledger, d domain.Dossier, deadline time.Time) domain.Ask {
 
 // P0-44, P0-45, P0-50: Now exposes L0 waits and safe, clock-driven maintenance.
 func TestNowAndAutoPark(t *testing.T) {
+	t.Parallel()
 	f := newLedger(t)
 	ctx := t.Context()
 	limit, err := f.l0.SetRollingCap(ctx, owner, kernel.SetRollingCapRequest{Scope: "team", DailyCapUSD: 20})

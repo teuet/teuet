@@ -384,20 +384,15 @@ func TestM1DeliveryProcesses(t *testing.T) {
 	db := sqlLedger(t, filepath.Join(p.home, "ledger.sqlite"), true)
 	checkSQLPairs(t, db)
 
-	reviewerSeen := false
-	deadline := time.Now().Add(testutil.WaitTimeout)
-	for time.Now().Before(deadline) {
+	p.poll("queued reviewer", func() bool {
 		view := p.showFleetDossier(dossierID)
 		for _, run := range view.Runs {
 			if run.Role == domain.RunReviewer {
-				reviewerSeen = true
+				return true
 			}
 		}
-		if reviewerSeen {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return false
+	})
 
 	beforeAttempts := len(succeeded.Attempts)
 	stopWatch()
@@ -427,21 +422,11 @@ func TestM1DeliveryProcesses(t *testing.T) {
 	checkSQLPairs(t, db)
 
 	t.Run("confirmation", func(t *testing.T) {
-		if !reviewerSeen {
-			t.Fatal("successful delivery did not queue a reviewer")
-		}
 		var final m1Show
-		for end := time.Now().Add(testutil.WaitTimeout); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
-			if final = p.showFleetDossier(dossierID); final.Dossier.State == domain.DossierConfirmed {
-				break
-			}
-		}
-		if final.Dossier.State != domain.DossierConfirmed {
-			for _, r := range final.Runs {
-				t.Logf("run %s role=%s outcome=%v", r.ID, r.Role, r.Outcome)
-			}
-			t.Fatalf("dossier state = %s, want confirmed", final.Dossier.State)
-		}
+		p.poll("dossier confirmation", func() bool {
+			final = p.showFleetDossier(dossierID)
+			return final.Dossier.State == domain.DossierConfirmed
+		})
 		if final.Dossier.ConfirmBasis == nil {
 			t.Fatal("confirmed dossier has no confirmation basis")
 		}

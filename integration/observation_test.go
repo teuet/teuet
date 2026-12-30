@@ -62,6 +62,7 @@ func (f *ledger) link(d domain.Dossier, obs domain.Observation) {
 }
 
 func TestIntakePrefersOrdinaryReachability(t *testing.T) {
+	t.Parallel()
 	f := newLedger(t)
 	g := newGitRepo(t)
 	g.commit("Anchor")
@@ -194,6 +195,7 @@ func TestObservedWork(t *testing.T) {
 }
 
 func TestBoundScanDeliversTip(t *testing.T) {
+	t.Parallel()
 	for _, wait := range []bool{false, true} {
 		name := "ready"
 		if wait {
@@ -260,6 +262,7 @@ func TestBoundScanDeliversTip(t *testing.T) {
 }
 
 func TestBoundScanOnlyLinksTargetRepository(t *testing.T) {
+	t.Parallel()
 	f := newLedger(t)
 	target := newGitRepo(t)
 	target.commit("Target starting point")
@@ -288,6 +291,7 @@ func TestBoundScanOnlyLinksTargetRepository(t *testing.T) {
 }
 
 func TestBoundCommitWaitsForDependencies(t *testing.T) {
+	t.Parallel()
 	f := newLedger(t)
 	g := newGitRepo(t)
 	anchor := g.commit("Anchor")
@@ -337,6 +341,7 @@ func sorted[T ~string](values []T) []T {
 
 // P0-29: fail the checkpoint's outbox insert after intake has written its records.
 func TestScanRollsBackOnOutboxFailure(t *testing.T) {
+	t.Parallel()
 	f := newLedger(t)
 	g := newGitRepo(t)
 	g.commit("Stable scan")
@@ -397,6 +402,7 @@ func TestScanRollsBackOnOutboxFailure(t *testing.T) {
 }
 
 func TestStickyBindingSuspension(t *testing.T) {
+	t.Parallel()
 	f := newLedger(t)
 	g := newGitRepo(t)
 	ctx := t.Context()
