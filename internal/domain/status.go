@@ -44,11 +44,12 @@ type StatusLine struct {
 	Round         int           `json:"round,omitempty"`
 	Model         string        `json:"model,omitempty"`
 	MergeQueuePos int           `json:"merge_queue_pos,omitempty"`
-	Landed        bool          `json:"landed,omitempty"`   // on its target, but not confirmed
-	Return        *RoundReturn  `json:"return,omitempty"`   // set when the present round came back (reopened / sent_back)
-	Question      string        `json:"question,omitempty"` // what the inbox entry asks
-	More          int           `json:"more,omitempty"`     // further inbox entries on the same item
-	Ask           *Ask          `json:"ask,omitempty"`      // the Ask that Ref names
+	Landed        bool          `json:"landed,omitempty"`       // on its target, but not confirmed
+	Return        *RoundReturn  `json:"return,omitempty"`       // the open reason for the present round (reopened / sent_back)
+	CheckAlerts   []string      `json:"check_alerts,omitempty"` // informational check waits
+	Question      string        `json:"question,omitempty"`     // what the inbox entry asks
+	More          int           `json:"more,omitempty"`         // further inbox entries on the same item
+	Ask           *Ask          `json:"ask,omitempty"`          // the Ask that Ref names
 	// SupervisorSince and OwnerReason are the routing of the Ask, as on Ask.
 	SupervisorSince *time.Time `json:"supervisor_since,omitempty"`
 	OwnerReason     string     `json:"owner_reason,omitempty"`

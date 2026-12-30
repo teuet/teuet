@@ -362,15 +362,37 @@ func (s *detectorSweep) detectCredentials(ctx context.Context, tx store.Tx) erro
 	return nil
 }
 
+// A check can wait its turn on a working node. The scheduler leaves a
+// runnable run out of its wait map and names the cause when it cannot run.
+func (s *detectorSweep) checkTier(r domain.Run) domain.InboxTier {
+	if liveRunLease(r, s.at) {
+		return domain.InboxFYI
+	}
+	if r.LeaseEpoch == 0 && s.runWaits != nil {
+		wait, blocked := s.runWaits[r.ID]
+		if !blocked || wait.BehindLiveRun || wait.Detail.MergeBusy() || wait.WaitingOn == domain.WaitQuota ||
+			wait.LeaseCause == domain.WaitQueueTurn || wait.LeaseCause == domain.WaitEarlierRun ||
+			wait.LeaseCause == domain.WaitCheckPlace {
+			return domain.InboxFYI
+		}
+	}
+	return domain.InboxP1
+}
+
 func (s *detectorSweep) detectDispatchStall(ctx context.Context, tx store.Tx) error {
 	at := s.at
-	stalledByRole := make(map[string][]domain.ID)
-	stalledCount := make(map[string]int)
+	type stall struct {
+		alert domain.Alert
+		role  domain.RunRole
+		count int
+	}
+	stalled := map[string]stall{}
 	for _, r := range s.runs {
 		if r.LeaseEpoch != 0 || r.EndedAt != nil || r.Kind == domain.KindSample || at.Sub(r.QueuedAt) < DispatchStallAfter ||
 			s.runWaits[r.ID].BehindLiveRun || s.providerWait[r.ID] {
 			continue
 		}
+		tier := domain.InboxP1
 		if r.DossierID != nil {
 			wait, d := s.waits[*r.DossierID], s.dossierByID[*r.DossierID]
 			if wait.WaitingOn != domain.WaitNode && wait.SharedWait(d) != "" && wait.Detail.Shared == "" {
@@ -379,27 +401,33 @@ func (s *detectorSweep) detectDispatchStall(ctx context.Context, tx store.Tx) er
 			if wait.Detail != nil && dispatch.RoutingRuleBlocksRole(wait.Detail.Token, r.Role) {
 				continue
 			}
-			stalledByRole[string(r.Role)] = append(stalledByRole[string(r.Role)], *r.DossierID)
+			if r.Role == domain.RunVerifier || r.Role == domain.RunMerge {
+				tier = s.checkTier(r)
+			}
 		}
-		stalledCount[string(r.Role)]++
+		root := "dispatch_stall:" + string(r.Role)
+		if tier == domain.InboxFYI {
+			root += ":waiting"
+		}
+		group := stalled[root]
+		group.role, group.count = r.Role, group.count+1
+		group.alert.Kind, group.alert.Tier, group.alert.RootCauseKey = domain.AlertDispatchStall, tier, root
+		if r.DossierID != nil {
+			group.alert.DossierIDs = append(group.alert.DossierIDs, *r.DossierID)
+		}
+		stalled[root] = group
 	}
-	for _, role := range slices.Sorted(maps.Keys(stalledCount)) {
-		ids := domain.OrderedIDs(stalledByRole[role])
-		message := fmt.Sprintf("Queued %s runs waiting >=%s without a lease (%d run(s))", role, DispatchStallAfter, stalledCount[role])
-		s.add(domain.Alert{
-			Kind:         domain.AlertDispatchStall,
-			RootCauseKey: "dispatch_stall:" + role,
-			Tier:         domain.InboxP1,
-			Message:      message,
-			DossierIDs:   ids,
-		})
+	for _, root := range slices.Sorted(maps.Keys(stalled)) {
+		group := stalled[root]
+		group.alert.Message = fmt.Sprintf("Queued %s runs waiting >=%s without a lease (%d run(s))", group.role, DispatchStallAfter, group.count)
+		s.add(group.alert)
 	}
 	return nil
 }
 
 // The classification of checks is shared with run silence, even when no slow alert is due.
 func (s *detectorSweep) detectMergeChecksAndSilence(ctx context.Context, tx store.Tx) error {
-	slowChecks, checkRuns, err := mergeCheckAlerts(ctx, tx, s.dossiers, s.runs, s.waits, s.at)
+	slowChecks, checkRuns, err := s.mergeCheckAlerts(ctx, tx)
 	if err != nil {
 		return err
 	}

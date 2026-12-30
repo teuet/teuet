@@ -317,10 +317,21 @@ func (h *hostL3Supervisor) settle(ctx context.Context, refresh bool) (l3News, []
 				lines = []domain.StatusLine{}
 			}
 			now := h.now()
-			for _, line := range lines {
+			for i := range lines {
+				line := &lines[i]
+				// The wait answer selected the evidence for this batch. Refresh
+				// its state without bringing older reasons back from status.
+				pending := lineOf(news.Status, *line)
+				line.CheckAlerts = nil
+				if pending == nil || pending.Return == nil || line.Return == nil || *pending.Return != *line.Return {
+					line.Return = nil
+				}
+				if line.Stage == domain.StageVerify && line.Evidence != "" && (pending == nil || pending.Evidence != line.Evidence) {
+					line.Reason, line.ReasonUnavailable, line.Evidence = "", "", ""
+				}
 				if line.WaitsForMember(h.spec.Member) &&
-					(lineOf(news.Open, line) != nil || untold && blockingItem(line.Ask, lines, h.spec.Member, now) != nil) {
-					open = append(open, line)
+					(lineOf(news.Open, *line) != nil || untold && blockingItem(line.Ask, lines, h.spec.Member, now) != nil) {
+					open = append(open, *line)
 				}
 			}
 			news.add(domain.WaitInboxResult{Open: open})

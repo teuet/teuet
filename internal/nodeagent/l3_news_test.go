@@ -49,6 +49,9 @@ func (h *newsHost) start(stateDir string) {
 		var b strings.Builder
 		for _, line := range res.Status {
 			fmt.Fprintf(&b, "  %s: %s %s", line.Title, line.Why, line.Question)
+			if line.Return != nil {
+				fmt.Fprintf(&b, " %s", line.Return.Reason)
+			}
 			if line.Ask != nil {
 				fmt.Fprintf(&b, "  teuet ask answer --ask %s --option OPTION", line.Ref)
 			}
@@ -217,6 +220,21 @@ func (h *newsHost) lacks(texts ...string) {
 			h.t.Fatalf("wakes = %q, want no %q", h.wakes, text)
 		}
 	}
+}
+
+func TestNewsRefreshKeepsOnlyUntoldReasons(t *testing.T) {
+	h := newNewsHost(t)
+	old, fresh := alertLine("a", "new question"), alertLine("b", "new rejection")
+	fresh.Return = &domain.RoundReturn{Kind: "sent_back", Reason: "Missing guard"}
+	lines := []domain.StatusLine{old, fresh}
+	h.events = append(h.events, domain.WaitInboxResult{Count: 2, Status: lines, Open: lines})
+	h.statusLines = func(context.Context) ([]domain.StatusLine, error) {
+		old.Return = &domain.RoundReturn{Kind: "reopened", Reason: "Old finding"}
+		return []domain.StatusLine{old, fresh}, nil
+	}
+	h.ticks(time.Minute)
+	h.woken([]string{"new question", "new rejection", "Missing guard"})
+	h.lacks("Old finding")
 }
 
 func TestCollectedNewsStatesEachThingOnce(t *testing.T) {

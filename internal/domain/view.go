@@ -309,7 +309,7 @@ type DossierView struct {
 	Deliveries    int `json:"deliveries"`
 	GoalRevisions int `json:"goal_revisions"`
 	ReopenedCount int `json:"reopened_count,omitempty"`
-	// Return is set when the present round came back after an earlier one (reopened or sent back).
+	// Return holds the open reason for the present round (reopened or sent back).
 	Return *RoundReturn `json:"return,omitempty"`
 	// Present names which records in this view belong to the present round, computed by L0 (K4).
 	Present       *PresentRound  `json:"present,omitempty"`
@@ -582,7 +582,7 @@ type CellHeadline struct {
 	WaitingOn          WaitingOn    `json:"waiting_on"`
 	BlockedBy          []string     `json:"blocked_by"`
 	MergeWait          *string      `json:"merge_wait,omitempty"` // blocking item title or ID, empty if unknown
-	Return             *RoundReturn `json:"return,omitempty"`     // set when the present round came back
+	Return             *RoundReturn `json:"return,omitempty"`     // open reason for the present round
 }
 
 // TreeProgress is the one progress definition of the Work tree. Scope excludes cancelled items;

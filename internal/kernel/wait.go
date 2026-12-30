@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -173,6 +174,10 @@ func filed(d domain.Dossier) bool {
 }
 
 type waitContext struct {
+	// The cursor belongs to this supervisor. Only evidence in this batch is news.
+	fresh     map[domain.ID]bool
+	failed    map[domain.ID]domain.ProbeResult
+	probes    map[domain.ID]map[domain.ID]domain.ProbeResult
 	owner     domain.ID
 	dossiers  []domain.Dossier
 	byID      map[domain.ID]domain.Dossier
@@ -198,6 +203,9 @@ func loadWaitContext(ctx context.Context, r store.Reader, owner domain.ID) (wait
 		return waitContext{}, err
 	}
 	wc := waitContext{
+		fresh:     map[domain.ID]bool{},
+		failed:    map[domain.ID]domain.ProbeResult{},
+		probes:    map[domain.ID]map[domain.ID]domain.ProbeResult{},
 		owner:     owner,
 		dossiers:  dossiers,
 		byMember:  byMember,
@@ -337,7 +345,25 @@ func (s *service) waitLines(ctx context.Context, r store.Reader, wc waitContext,
 		}
 	}
 	w.titles = dagTitles(nodes)
-	return statusLines(w, wc.owner), nil
+	lines := statusLines(w, wc.owner)
+	for i := range lines {
+		line := &lines[i]
+		line.CheckAlerts = nil
+		f := w.facts[line.DossierID]
+		if f == nil {
+			continue
+		}
+		if !wc.fresh[f.returnID] {
+			line.Return = nil
+		}
+		if line.Stage == domain.StageVerify && line.Evidence != "" && wc.failed[line.DossierID].ID == "" {
+			line.Reason, line.ReasonUnavailable, line.Evidence = "", "", ""
+		}
+		if p := wc.failed[line.DossierID]; p.ID != "" && line.Reason == "" {
+			line.Reason, line.Evidence = string(p.CheckID), p.EvidenceSHA256
+		}
+	}
+	return lines, nil
 }
 
 // checkWaitInbox reads outbox pages and matches them in the same ledger snapshot, so no item
@@ -448,6 +474,10 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 						return waitCheck{}, err
 					}
 				}
+				// Alerts take their urgency from the inbox, even with L2 off.
+				if ev.EntityKind == domain.EntityAlert && !inboxChanged[ev.EntityID] {
+					continue
+				}
 			}
 			if ev.Kind == domain.EventSupervisorTold && ev.EntityID == owner {
 				open, err := openWords(ctx, r, owner)
@@ -510,6 +540,16 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 				continue
 			}
 			cause, settled := classifyWaitEvent(ev, d, wc.awaited[d.ID], krClosed)
+			var fresh bool
+			if mine && !domain.TerminalState(d.State) {
+				fresh, err = wc.newFailure(ctx, r, d, ev)
+				if err != nil {
+					return waitCheck{}, err
+				}
+				if fresh {
+					cause, settled = domain.WakeAcceptanceFailure, false
+				}
+			}
 			if cause == "" && refusal(ev) {
 				if n, err := refusals(ctx, r, ev); err != nil {
 					return waitCheck{}, err
@@ -519,7 +559,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			}
 			rule := domain.WakeRules[cause]
 			switch {
-			case rule.Who == "l3" && !settled || off:
+			case fresh || rule.Who == "l3" && !settled || off:
 				if cause == domain.WakeAwaited || cause == domain.WakeKRClosed || cause == domain.WakeItemClosed {
 					hold(&informedAt, prev, ev)
 				} else {
@@ -598,6 +638,44 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 	return waitCheck{result: result, scanCursor: scan, pendingCursor: scan}, nil
 }
 
+// A receipt also records successful checks and approvals. Match the exact
+// evidence in the outbox before waking, even when a worker has already resumed.
+func (wc waitContext) newFailure(ctx context.Context, r store.Reader, d domain.Dossier, ev domain.AuditRow) (bool, error) {
+	switch ev.Kind {
+	case domain.EventDossierReopened:
+		wc.fresh[ev.EventID] = true
+	case domain.EventVerdictRecorded:
+		wc.fresh[ev.EntityID] = true
+		if ev.Actor.Kind == domain.PrincipalHuman || ev.Detail.ReasonCode == "" {
+			break
+		}
+		v, err := r.Verdict(ctx, ev.EntityID)
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return v.DossierID == d.ID && v.IntentRev == d.Intent.Rev && v.DeniedAt == nil &&
+			(v.Decision == domain.DecisionReject || v.Decision == domain.DecisionModify), err
+	case domain.EventProbeRecorded:
+		if d.Delivery == nil {
+			break
+		}
+		if _, loaded := wc.probes[d.ID]; !loaded {
+			probes, err := dispatch.LatestCommandResults(ctx, r, d, nil)
+			if err != nil {
+				return false, err
+			}
+			wc.probes[d.ID] = probes
+		}
+		for _, p := range wc.probes[d.ID] {
+			if p.ID == ev.EntityID && p.Result == domain.VerificationFail {
+				wc.failed[d.ID] = p
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // ownNews reports whether ev, which woke for its item, stays news once nothing about the item needs
 // a decision. A stop, a transfer, a wait and what the inbox shows do not: the status has them for
 // as long as they stand.
@@ -617,7 +695,10 @@ func repeatsAlert(ev domain.AuditRow) bool {
 	case domain.EventInboxAggregated:
 		return !strings.HasPrefix(ev.Detail.ReasonCode, string(domain.AlertUpstreamChanged)+":") &&
 			!slices.ContainsFunc(ev.Detail.Changes, func(ch domain.FieldChange) bool {
-				return ch.Field == "kind" || ch.Field == "addressee" || ch.Field == "tier" && string(ch.Before) != `"P0"`
+				if ch.Field != "tier" {
+					return ch.Field == "kind" || ch.Field == "addressee"
+				}
+				return string(ch.After) == `"P0"` || string(ch.After) == `"P1"` && string(ch.Before) == `"FYI"`
 			})
 	}
 	return false

@@ -21,11 +21,10 @@ type mergeCheck struct {
 	first, lastEnded, current domain.Run
 }
 
-func mergeCheckAlerts(ctx context.Context, tx store.Reader, dossiers []domain.Dossier, runs []domain.Run,
-	waits map[domain.ID]domain.DossierWait, at time.Time,
-) ([]domain.Alert, map[domain.ID]bool, error) {
+func (s *detectorSweep) mergeCheckAlerts(ctx context.Context, tx store.Reader) ([]domain.Alert, map[domain.ID]bool, error) {
+	at := s.at
 	byItem := map[domain.ID][]domain.Run{}
-	for _, run := range runs {
+	for _, run := range s.runs {
 		if run.Kind == domain.KindItem && run.DossierID != nil && (run.Role == domain.RunMerge || run.Role == domain.RunVerifier) {
 			byItem[*run.DossierID] = append(byItem[*run.DossierID], run)
 		}
@@ -34,11 +33,11 @@ func mergeCheckAlerts(ctx context.Context, tx store.Reader, dossiers []domain.Do
 	silent := map[domain.ID]bool{}
 	active := map[domain.ID]bool{}
 	due := false
-	for _, d := range dossiers {
+	for _, d := range s.dossiers {
 		if d.State != domain.DossierDelivered || d.Delivery == nil || !d.HasMerge() {
 			continue
 		}
-		wait := waits[d.ID]
+		wait := s.waits[d.ID]
 		switch wait.WaitingOn {
 		case "", domain.WaitNone, domain.WaitNode, domain.WaitQuota:
 		default:
@@ -121,22 +120,38 @@ func mergeCheckAlerts(ctx context.Context, tx store.Reader, dossiers []domain.Do
 			sent[domain.ID(key)] = true
 		}
 		if alert.State == domain.AlertOpen && slices.ContainsFunc(keys, func(key string) bool { return active[domain.ID(key)] }) {
+			for _, id := range alert.DossierIDs {
+				if check, ok := checks[id]; ok && slices.Contains(keys, string(check.first.ID)) {
+					tier := s.checkTier(check.current)
+					if alert.Tier != tier {
+						alert.Tier = tier
+						alert.Message = check.message(id, s.waits[id], at)
+					}
+					if tier == domain.InboxP1 {
+						break
+					}
+				}
+			}
 			alerts = append(alerts, alert)
 		}
 	}
-	for _, d := range dossiers {
+	for _, d := range s.dossiers {
 		check, ok := checks[d.ID]
 		if !ok || sent[check.first.ID] || at.Sub(*check.first.LeasedAt) <= MergeCheckAfter {
 			continue
 		}
 		alerts = append(alerts, domain.Alert{
 			Kind: domain.AlertMergeCheckSlow, RootCauseKey: mergeCheckRoot + string(check.first.ID),
-			Addressee: d.Owner, Tier: domain.InboxP1, DossierIDs: []domain.ID{d.ID},
-			Message: fmt.Sprintf("Check for %s since %s. %s", d.ID,
-				check.first.LeasedAt.Format(time.RFC3339), mergeCheckStatus(check, waits[d.ID], at)),
+			Addressee: d.Owner, Tier: s.checkTier(check.current), DossierIDs: []domain.ID{d.ID},
+			Message: check.message(d.ID, s.waits[d.ID], at),
 		})
 	}
 	return alerts, silent, nil
+}
+
+func (check mergeCheck) message(id domain.ID, wait domain.DossierWait, at time.Time) string {
+	return fmt.Sprintf("Check for %s since %s. %s", id,
+		check.first.LeasedAt.Format(time.RFC3339), mergeCheckStatus(check, wait, at))
 }
 
 func mergeCheckStatus(check mergeCheck, wait domain.DossierWait, at time.Time) string {
