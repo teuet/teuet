@@ -86,6 +86,28 @@ func TestSayStopsDoNotSpendAttemptsOrCorrections(t *testing.T) {
 	equal(t, "correction still available", res.Outcome, steer.Applied)
 }
 
+func TestWorkerStartRepeatsForSameLease(t *testing.T) {
+	ctx := t.Context()
+	svc, _, kr, node, actor := newSteerReachFixture(t, time.Date(2030, 5, 1, 0, 0, 0, 0, time.UTC))
+	unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+		KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Ship across repositories"},
+	}))(t)
+	check(t, svc.Sweep(ctx))
+	lease := unwrap(svc.PullLease(ctx, actor, PullLeaseRequest{NodeID: node.ID}))(t)
+	equal(t, "worker leased", lease.Leased, true)
+	req := LiveMessagesRequest{NodeID: node.ID, Start: &WorkerStart{
+		RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch,
+	}}
+	unwrap(svc.LiveMessages(ctx, actor, req))(t)
+	again := unwrap(svc.LiveMessages(ctx, actor, req))(t)
+	equal(t, "second start brief", again.Brief, "")
+
+	req.Start.CanInject = true
+	if _, err := svc.LiveMessages(ctx, actor, req); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("mismatched capability start = %v, want ErrInvalid", err)
+	}
+}
+
 // TestSayRecordsLiveSteerAndHandsItToNode covers SPEC §2.7: `teuet say` (ApplySteer with Live set) records an append-only info
 // steer targeted at the dossier's active worker run, attributed and audited exactly like
 // any other info steer, and idempotent under the same action-token replay rule; L0 then

@@ -1112,8 +1112,11 @@ func (c command) startWorker(nodeID domain.ID, start WorkerStart) (string, error
 	if err := c.requireLiveSubmission(run, start.LeaseEpoch, "worker"); err != nil {
 		return "", err
 	}
-	if _, err := c.workerStart(run.ID); err == nil {
-		return "", invalid("worker already started")
+	if prior, err := c.workerStart(run.ID); err == nil {
+		if (prior.Detail.ReasonCode == workerInject) != start.CanInject {
+			return "", invalid("worker already started with a different capability")
+		}
+		return "", nil
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return "", err
 	}
