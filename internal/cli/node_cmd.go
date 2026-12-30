@@ -259,31 +259,10 @@ func checkRepoRoots(ctx context.Context, roots map[domain.ID]string, registered 
 	return served, ctx.Err()
 }
 
-// A worker started by teuet do needs exclusive use of the process registry.
-func lockNodeWorker(home string, node domain.ID, exclusive bool) (*os.File, error) {
-	return lockFile(filepath.Join(home, "worker-"+sanitizeFileToken(string(node))+".lock"), exclusive)
-}
-
-const workerHandoverEnv = "TEUET_WORKER_HANDOVER"
-
-func lockStartingNodeWorker(home string, node domain.ID) (*os.File, error) {
-	handover := os.Getenv(workerHandoverEnv) == "1"
-	_ = os.Unsetenv(workerHandoverEnv)
-	if !handover {
-		// Serialize ordinary starts across the exclusive check and shared acquisition.
-		start, err := acquireFileLock(filepath.Join(home, "worker-"+sanitizeFileToken(string(node))+".start.lock"))
-		if err != nil {
-			return nil, err
-		}
-		defer start.Close()
-		active, err := lockNodeWorker(home, node, true)
-		if err != nil {
-			return nil, err
-		}
-		active.Close()
-	}
-	// The upgrade successor can start before its predecessor drains.
-	return lockNodeWorker(home, node, false)
+// Background workers share the lock so an upgrade can start its replacement.
+// A foreground worker needs exclusive use of the node and its process registry.
+func lockNodeWorker(home string, node domain.ID, foreground bool) (*os.File, error) {
+	return lockFile(filepath.Join(home, "worker-"+sanitizeFileToken(string(node))+".lock"), foreground)
 }
 
 func lockNodeHost(home string, member domain.ID) (*os.File, error) {
@@ -355,6 +334,11 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 		}
 		return err
 	}
+	if !cfg.Hosting && cfg.foreground == nil {
+		if exe, err := os.Executable(); err == nil {
+			nodeagent.CleanupUpgrade(exe)
+		}
+	}
 	var hostHandover string
 	if cfg.Hosting {
 		// The session and its commands must not inherit the handover.
@@ -366,17 +350,14 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 		}
 		defer lock.Close()
 	} else if cfg.foreground == nil {
-		lock, err := lockStartingNodeWorker(home, cfg.NodeID)
+		lock, err := lockNodeWorker(home, cfg.NodeID, false)
 		if errors.Is(err, errWriterActive) {
-			return fmt.Errorf("another node is already running for this home. Run `teuet --home %s node service status` to check whether the service is running", quoteJoinHome(home))
+			return errors.New("this machine is already serving work through teuet do")
 		}
 		if err != nil {
 			return err
 		}
 		defer lock.Close()
-		if exe, err := os.Executable(); err == nil {
-			nodeagent.CleanupUpgrade(exe)
-		}
 	}
 	client, err := deps.newClient(target.ClientConfig)
 	if err != nil {

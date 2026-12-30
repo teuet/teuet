@@ -11,7 +11,7 @@ import (
 
 func startNodeProcess(path string) (func(), error) {
 	cmd := exec.Command(path, os.Args[1:]...)
-	cmd.Env = append(os.Environ(), workerHandoverEnv+"=1")
+	cmd.Env = os.Environ()
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP, HideWindow: true}
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
