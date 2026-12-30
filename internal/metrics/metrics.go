@@ -15,7 +15,7 @@ import (
 
 // Metric definitions and reporting thresholds are fixed by SPEC §13 and Appendix A.
 const (
-	DefinitionVersion = 6 // 6: confirmed-item cost includes prior rounds and hosted supervisor usage
+	DefinitionVersion = 7 // 7: cost and overhead report priced coverage
 	Window            = 28 * 24 * time.Hour
 	DefectMaturity    = 30 * 24 * time.Hour
 	HitWindow         = 24 * time.Hour
@@ -48,7 +48,7 @@ const (
 )
 
 // Measurement carries a value or reason, raw counts for ratios, and source evidence.
-// For ratios below MinSample, Ratio has raw counts and Reading.Value stays nil (SPEC §13.4, §14.2).
+// Rates below MinSample show raw counts. Cost ratios describe coverage (SPEC §13.4).
 type Measurement struct {
 	Name           Name
 	Reading        domain.Reading[float64]

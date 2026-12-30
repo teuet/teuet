@@ -10,6 +10,64 @@ import (
 	"github.com/teuet/teuet/internal/metrics"
 )
 
+func TestConfirmedCostCoverage(t *testing.T) {
+	at := now.Add(-day)
+	first, second := domain.ID("first"), domain.ID("second")
+	unknown := domain.Run{ID: "unknown", Role: domain.RunWorker, DossierID: &second,
+		Model: new("retired"), Tokens: new(int64(100)), QueuedAt: at, EndedAt: &at}
+	fixture := &reader{
+		dossiers: []domain.Dossier{confirmed(first, at, domain.ConfirmHuman), confirmed(second, at, domain.ConfirmHuman)},
+		runs: []domain.Run{
+			settledRun("first", domain.RunWorker, &first, at, at, 4),
+			settledRun("second", domain.RunWorker, &second, at, at, 9),
+			unknown,
+		},
+	}
+	check := func(want float64) metrics.Measurement {
+		t.Helper()
+		report := read(t, fixture, domain.TimeRange{})
+		cost := get(t, report, metrics.CostPerConfirmed)
+		if cost.SampleSize != 2 || cost.Ratio == nil || *cost.Ratio != (metrics.Ratio{Numerator: 1, Denominator: 2}) {
+			t.Errorf("item coverage = %+v", cost)
+		}
+		assertValue(t, cost, want)
+		return cost
+	}
+	check(4)
+	unknown.ID, unknown.DossierID = "shared", nil
+	fixture.runs = append(fixture.runs, unknown, settledRun("coord", domain.RunCoordinator, nil, at, at, 2))
+	if cost := check(5); !strings.Contains(cost.Reading.Note, "missing shared run") {
+		t.Errorf("shared run note = %q", cost.Reading.Note)
+	}
+	share := get(t, read(t, fixture, domain.TimeRange{}), metrics.MetaOverheadShare)
+	assertValue(t, share, 2.0/15)
+	if share.SampleSize != 5 || share.Ratio == nil || *share.Ratio != (metrics.Ratio{Numerator: 3, Denominator: 5}) {
+		t.Errorf("run coverage = %+v", share)
+	}
+}
+
+func TestConfirmedCostMissingCauses(t *testing.T) {
+	at := now.Add(-day)
+	id := domain.ID("item")
+	fixture := &reader{dossiers: []domain.Dossier{confirmed(id, at, domain.ConfirmHuman)}}
+	for _, model := range []string{"old", "older", "oldest", "", "", "priced", "priced", "conflict"} {
+		fixture.runs = append(fixture.runs, domain.Run{ID: domain.ID(model), DossierID: &id, Role: domain.RunWorker,
+			Model: new(model), QueuedAt: at, EndedAt: &at, Tokens: new(int64(1))})
+	}
+	for _, rate := range []float64{1, 2} {
+		fixture.pools = append(fixture.pools, domain.PoolSnapshot{ModelCapabilities: []domain.ModelCapability{
+			{Name: "priced", Price: &domain.ModelPrice{Input: 1}}, {Name: "conflict", Price: &domain.ModelPrice{Input: rate}},
+		}})
+	}
+	report := read(t, fixture, domain.TimeRange{})
+	for _, name := range []metrics.Name{metrics.CostPerConfirmed, metrics.MetaOverheadShare} {
+		m := get(t, report, name)
+		if m.Reading.Value != nil || m.Reading.Unavailable != "no price declared (3), missing model (2), missing token breakdown (2)" {
+			t.Errorf("%s = %+v", name, m.Reading)
+		}
+	}
+}
+
 func TestCostMetrics(t *testing.T) {
 	from := now.Add(-28 * day)
 	start := from.Add(day)
@@ -60,12 +118,12 @@ func TestCostMetrics(t *testing.T) {
 		},
 		{
 			name: "small confirmation cohort reports dollars and zero meta share",
-			runs: []domain.Run{worker},
+			runs: []domain.Run{worker, settledRun("check", domain.RunVerifier, new(domain.ID("c2")), start, end, 0)},
 			dossiers: []domain.Dossier{
 				confirmed(dossier, end, domain.ConfirmHuman),
 				confirmed("c2", end, domain.ConfirmHuman),
 			},
-			cost: new(2.0), share: new(0.0), costN: 2, shareN: 1,
+			cost: new(2.0), share: new(0.0), costN: 2, shareN: 2,
 		},
 		{
 			name:       "no confirmations leave the share defined",
@@ -88,7 +146,7 @@ func TestCostMetrics(t *testing.T) {
 					TokenParts: domain.TokenParts{Input: new(int64(100))}},
 			},
 			dossiers:   []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
-			costReason: "unpriced-model", shareReason: "unpriced-model", costN: 1, shareN: 2,
+			costReason: "no price declared (1)", shareReason: "no price declared (1)", costN: 1, shareN: 2,
 		},
 		{
 			name:       "no in-window runs",
@@ -96,16 +154,16 @@ func TestCostMetrics(t *testing.T) {
 			costReason: "no settled cost", shareReason: "no settled cost", costN: 1,
 		},
 		{
-			name:     "open run is left out of both metrics",
-			runs:     append(append([]domain.Run{}, base...), open("still-open", start, new(4.0))),
-			dossiers: []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
-			cost:     new(6.0), share: new(0.25), costN: 1, shareN: 6,
+			name:       "open run excludes its item but leaves priced overhead",
+			runs:       append(append([]domain.Run{}, base...), open("still-open", start, new(4.0))),
+			dossiers:   []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
+			costReason: "unsettled run (1)", share: new(0.25), costN: 1, shareN: 6,
 		},
 		{
 			name:       "estimated basis is unavailable",
 			runs:       []domain.Run{estimated},
 			dossiers:   []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
-			costReason: "estimated", shareReason: "estimated", costN: 1, shareN: 1,
+			costReason: "missing run cost (1)", shareReason: "missing run cost (1)", costN: 1, shareN: 1,
 		},
 		{
 			name: "nil cost on a finished run is unavailable",
@@ -114,7 +172,7 @@ func TestCostMetrics(t *testing.T) {
 				QueuedAt: start, EndedAt: &end, Outcome: new(domain.RunSucceeded),
 			}},
 			dossiers:   []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
-			costReason: "missing-usage", shareReason: "missing-usage", costN: 1, shareN: 1,
+			costReason: "missing run cost (1)", shareReason: "missing run cost (1)", costN: 1, shareN: 1,
 		},
 		{
 			name: "confirmed item run settled before the window counts in cost_per_confirmed but not meta share",
@@ -128,7 +186,7 @@ func TestCostMetrics(t *testing.T) {
 		},
 		{
 			name:     "settlement at the inclusive window start counts",
-			runs:     []domain.Run{settledRun("boundary", domain.RunCoordinator, nil, from.Add(-day), from, 4)},
+			runs:     []domain.Run{settledRun("boundary", domain.RunCoordinator, &dossier, from.Add(-day), from, 4)},
 			dossiers: []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
 			cost:     new(4.0), share: new(1.0), costN: 1, shareN: 1,
 		},
@@ -136,7 +194,7 @@ func TestCostMetrics(t *testing.T) {
 			name:       "settlement at the exclusive window end blocks",
 			runs:       []domain.Run{settledRun("edge", domain.RunWorker, &dossier, start, now, 4)},
 			dossiers:   []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
-			costReason: "edge", shareReason: "edge", costN: 1, shareN: 1,
+			costReason: "unsettled run (1)", shareReason: "unsettled run (1)", costN: 1, shareN: 1,
 		},
 		{
 			name:     "run starting at the window end is outside",
@@ -145,16 +203,16 @@ func TestCostMetrics(t *testing.T) {
 			cost:     new(4.0), share: new(0.0), costN: 1, shareN: 1,
 		},
 		{
-			name:     "open run that started before the window is counted as missing coverage",
-			runs:     []domain.Run{worker, open("held", from.Add(-day), nil)},
-			dossiers: []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
-			cost:     new(4.0), share: new(0.0), costN: 1, shareN: 2,
+			name:       "open run that started before the window is counted as missing coverage",
+			runs:       []domain.Run{worker, open("held", from.Add(-day), nil)},
+			dossiers:   []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
+			costReason: "unsettled run (1)", share: new(0.0), costN: 1, shareN: 2,
 		},
 		{
 			name:       "run still open at the window end blocks even if it later has a timestamp",
 			runs:       []domain.Run{settledRun("straddle", domain.RunWorker, &dossier, start, now.Add(time.Hour), 9)},
 			dossiers:   []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
-			costReason: "straddle", shareReason: "straddle", costN: 1, shareN: 1,
+			costReason: "unsettled run (1)", shareReason: "unsettled run (1)", costN: 1, shareN: 1,
 		},
 		{
 			name: "confirmation outside the window is not the denominator",
@@ -166,19 +224,19 @@ func TestCostMetrics(t *testing.T) {
 			cost: new(5.0), share: new(1.0 / 5.0), costN: 1, shareN: 2,
 		},
 		{
-			name: "missing run ids are ordered in the reason",
+			name: "unsettled runs are counted together",
 			runs: []domain.Run{
 				open("run-b", start, nil),
 				open("run-a", start, nil),
 			},
 			dossiers:   []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
-			costReason: "run-a, run-b", shareReason: "run-a, run-b", costN: 1, shareN: 2,
+			costReason: "unsettled run (2)", shareReason: "unsettled run (2)", costN: 1, shareN: 2,
 		},
 		{
 			name:       "non-finite cost is unavailable",
 			runs:       []domain.Run{settledRun("nan", domain.RunWorker, &dossier, start, end, math.NaN())},
 			dossiers:   []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
-			costReason: "nan", shareReason: "nan", costN: 1, shareN: 1,
+			costReason: "missing run cost (1)", shareReason: "missing run cost (1)", costN: 1, shareN: 1,
 		},
 		{
 			name: "settled shadow run is excluded from primary cost_per_confirmed but counted as meta overhead",
@@ -213,6 +271,11 @@ func TestCostMetrics(t *testing.T) {
 			report := read(t, &reader{dossiers: tc.dossiers, runs: tc.runs, events: tc.events}, domain.TimeRange{})
 			cost := get(t, report, metrics.CostPerConfirmed)
 			share := get(t, report, metrics.MetaOverheadShare)
+			for _, m := range []metrics.Measurement{cost, share} {
+				if m.SampleSize > 0 && (m.Ratio == nil || m.Ratio.Denominator != m.SampleSize) {
+					t.Errorf("%s coverage = %+v, sample = %d", m.Name, m.Ratio, m.SampleSize)
+				}
+			}
 			if tc.cost == nil {
 				cost.Ratio = nil
 				assertUnavailable(t, cost, tc.costReason)
@@ -260,7 +323,7 @@ func TestEstimatedCostAcrossPeriods(t *testing.T) {
 	}
 	fixture := &reader{
 		dossiers: []domain.Dossier{confirmed(currentID, current, domain.ConfirmHuman), confirmed(previousID, previous, domain.ConfirmHuman)},
-		runs:     []domain.Run{later, earlier, check, measured, interrupted},
+		runs:     []domain.Run{later, earlier, check, measured},
 		pools:    []domain.PoolSnapshot{pool("local", price), pool("local", price), pool("other", domain.ModelPrice{})},
 	}
 	reporter := metrics.New(&snapshot{reader: fixture}, &fixedClock{at: now}, 0)
@@ -278,8 +341,8 @@ func TestEstimatedCostAcrossPeriods(t *testing.T) {
 	cost := findMetric(t, view, metrics.CostPerConfirmed)
 	assertEstimate("current", cost.Reading, 9.132)
 	assertEstimate("prior", cost.Prior, 7.132)
-	if cost.Ratio == nil || cost.Ratio.Numerator != 3 || cost.Ratio.Denominator != 4 {
-		t.Fatalf("coverage = %+v, want 3/4", cost.Ratio)
+	if cost.Ratio == nil || cost.Ratio.Numerator != 1 || cost.Ratio.Denominator != 1 {
+		t.Fatalf("coverage = %+v, want 1/1", cost.Ratio)
 	}
 	assertEstimate("item", view.DossierCosts[0].CostUSD, 9.132)
 	assertEstimate("model use", view.ModelUse[0].CostPerConfirmed, 9.132)
@@ -294,8 +357,8 @@ func TestEstimatedCostAcrossPeriods(t *testing.T) {
 	}
 	fixture.pools = append(fixture.pools, pool("local", domain.ModelPrice{Input: 3}))
 	conflict := report().Reading
-	if conflict.Value != nil || !strings.Contains(conflict.Unavailable, "conflicting prices for local/example-model") {
-		t.Fatalf("conflict = %+v, want unavailable with model name", conflict)
+	if conflict.Value != nil || !strings.Contains(conflict.Unavailable, "conflicting prices (1)") {
+		t.Fatalf("conflict = %+v, want counted price conflict", conflict)
 	}
 
 	fixture.runs = []domain.Run{check}
@@ -305,8 +368,8 @@ func TestEstimatedCostAcrossPeriods(t *testing.T) {
 	fixture.runs = append(fixture.runs, interrupted)
 	costWithMissing := report()
 	if costWithMissing.Reading.Value != nil || costWithMissing.Ratio == nil ||
-		costWithMissing.Ratio.Numerator != 1 || costWithMissing.Ratio.Denominator != 2 {
-		t.Fatalf("check plus interrupted model run = %+v, want unavailable with 1/2 settled", costWithMissing)
+		costWithMissing.Ratio.Numerator != 0 || costWithMissing.Ratio.Denominator != 1 {
+		t.Fatalf("check plus interrupted model run = %+v, want unavailable with 0/1 items priced", costWithMissing)
 	}
 }
 
@@ -432,6 +495,35 @@ func TestConfirmedItemCostIncludesPriorRoundsAndSupervisor(t *testing.T) {
 		assertNear(t, "shared supervisor", *view.SharedSupervisorCost, 2.0)
 	})
 
+	t.Run("unpriced tied usage excludes the whole item", func(t *testing.T) {
+		second := domain.ID("second")
+		fixture := &reader{
+			dossiers: []domain.Dossier{confirmed(confirmedID, inWin, domain.ConfirmHuman), confirmed(second, inWin, domain.ConfirmHuman)},
+			runs: []domain.Run{
+				settledRun("first", domain.RunWorker, &confirmedID, inWin, inWin, 5),
+				settledRun("second", domain.RunWorker, &second, inWin, inWin, 9),
+			},
+			events: []domain.AuditRow{
+				hostedEvent("tied", before, second, "retired", 1_000_000),
+				hostedEvent("shared", inWin, "", supModel, 1_000_000),
+				hostedEvent("missing", inWin, "", "retired", 1_000_000),
+			},
+			pools: pools,
+		}
+		view, err := metrics.New(&snapshot{reader: fixture}, &fixedClock{at: now}, 0).Efficiency(t.Context(), window)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cost := findMetric(t, view, metrics.CostPerConfirmed)
+		assertNear(t, "cost", cost.Reading, 6)
+		if cost.Ratio == nil || *cost.Ratio != (domain.MetricRatio{Numerator: 1, Denominator: 2}) ||
+			cost.Reading.Basis == nil || *cost.Reading.Basis != domain.BasisEstimated ||
+			!strings.Contains(cost.Reading.Note, "missing shared supervisor usage") {
+			t.Fatalf("cost = %+v", cost)
+		}
+		assertNear(t, "shared supervisor", *view.SharedSupervisorCost, 2)
+	})
+
 	t.Run("rework round before the period", func(t *testing.T) {
 		rework := settledRun("r-rework", domain.RunWorker, &confirmedID, before.Add(-time.Hour), before, 3)
 		rework.Provenance = new(domain.RunFromRework)
@@ -510,12 +602,13 @@ func TestConfirmedItemCostIncludesPriorRoundsAndSupervisor(t *testing.T) {
 			t.Fatal(err)
 		}
 		cost := findMetric(t, view, metrics.CostPerConfirmed)
-		if cost.Reading.Value != nil || !strings.Contains(cost.Reading.Unavailable, "unpriced-supervisor") {
-			t.Fatalf("cost = %+v, want unavailable naming unpriced-supervisor", cost.Reading)
+		assertNear(t, "cost", cost.Reading, 5)
+		if !strings.Contains(cost.Reading.Note, "missing shared supervisor usage") {
+			t.Fatalf("cost = %+v, want missing shared supervisor usage", cost.Reading)
 		}
 		if view.SharedSupervisorCost == nil || view.SharedSupervisorCost.Value != nil ||
-			!strings.Contains(view.SharedSupervisorCost.Unavailable, "unpriced-supervisor") {
-			t.Fatalf("SharedSupervisorCost = %+v, want unavailable naming unpriced-supervisor", view.SharedSupervisorCost)
+			!strings.Contains(view.SharedSupervisorCost.Unavailable, "no price declared (1)") {
+			t.Fatalf("SharedSupervisorCost = %+v, want counted missing price", view.SharedSupervisorCost)
 		}
 	})
 }

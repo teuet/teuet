@@ -836,6 +836,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 				Name: string(metrics.CostPerConfirmed), Category: "primary",
 				Reading:    domain.Reading[float64]{Value: ptr(3.40), Basis: &estimated, Freshness: ptr(testTime)},
 				SampleSize: 5,
+				Ratio:      &domain.MetricRatio{Numerator: 3, Denominator: 5},
 				Evidence:   domain.EmptyEvidence(),
 			},
 		},
@@ -1021,7 +1022,8 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		t.Fatalf("efficiency text must not display percentages for small cohorts:\n%s", effText)
 	}
 	for _, want := range []string{
-		"Efficiency (def v6,",
+		"Efficiency (def v7,",
+		"3.40 (3/5 items priced)",
 		"1/5 (small sample) [3333cccc,4444dddd]",
 		"unavailable (no_mature_confirmations)",
 		"estimated",

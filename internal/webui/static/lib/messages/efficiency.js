@@ -32,9 +32,8 @@ export const messages = {
   "efficiency.elapsed.review": { en: "Review", zh: "评审" },
   "efficiency.elapsed.landing": { en: "Landing", zh: "合并" },
   "efficiency.smallSampleN": { en: "n={n} (<10, raw fraction)", zh: "n={n}（<10，原始分数）" },
-  // Run-settlement coverage behind cost_per_confirmed_dossier / meta_overhead_share: how many of
-  // the window's intersecting runs settled, not the numerator/denominator of the value itself.
-  "efficiency.ratio.runsSettled": { en: "({n}/{of} runs settled)", zh: "（已结算 {of} 个 run 中的 {n} 个）" },
+  "efficiency.ratio.itemsPriced": { en: "({n}/{of} items priced)", zh: "（{of} 个工作项中有 {n} 个成本已知）" },
+  "efficiency.ratio.runsPriced": { en: "({n}/{of} runs priced)", zh: "（{of} 次运行中有 {n} 次成本已知）" },
   "efficiency.target.cap": { en: "≤ {cap}", zh: "≤ {cap}" },
   "efficiency.delta.vsPrior": { en: "vs prior {days}d", zh: "对比前 {days} 天" },
   "efficiency.noPriorWindow": { en: "No earlier period to compare yet", zh: "暂无可比较的以往周期" },

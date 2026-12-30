@@ -257,7 +257,7 @@ func TestTokenWasteUsesDeclaredPricesForTheWholeDay(t *testing.T) {
 	s = l.share(hosted, zeroIncrease)
 	if s.Unit != domain.WasteTokens || s.TotalUSD != nil || s.WasteUSD != nil || s.Parts[0].USD != nil ||
 		s.Parts[0].Cause != "a long history" || s.Parts[0].Tokens != 7_000_000 ||
-		!strings.Contains(s.PricingReason, "1 run (no price for worker/unpriced)") {
+		!strings.Contains(s.PricingReason, "1 run (no price declared for worker/unpriced)") {
 		t.Fatalf("fallback reading = %+v", s)
 	}
 }

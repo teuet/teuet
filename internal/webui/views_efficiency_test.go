@@ -20,18 +20,15 @@ import (
 
 func ptrTime(t time.Time) *time.Time { return &t }
 
-// coverageShapedEfficiency gives cost_per_confirmed_dossier and meta_overhead_share a Ratio that
-// is run-settlement coverage, not the fraction behind their own dollar/percentage value — the
-// shape a live payload takes whenever some intersecting runs in the window are unsettled.
 func coverageShapedEfficiency(base domain.EfficiencyView) domain.EfficiencyView {
 	now := base.AsOf
 	measured := domain.BasisMeasured
 	base.Primary = []domain.MetricReading{
 		{
 			Name: "cost_per_confirmed_dossier", Category: "primary",
-			Reading:    domain.Reading[float64]{Value: ptrFloat(6.07), Basis: &measured, Freshness: &now},
-			Ratio:      &domain.MetricRatio{Numerator: 2405, Denominator: 3094},
-			SampleSize: 3094, Evidence: domain.EmptyEvidence(),
+			Reading:    domain.Reading[float64]{Value: ptrFloat(6.07), Basis: &measured, Freshness: &now, Note: "missing shared run cost: no price declared (1)"},
+			Ratio:      &domain.MetricRatio{Numerator: 1, Denominator: 2},
+			SampleSize: 2, Evidence: domain.EmptyEvidence(),
 		},
 	}
 	base.Weight = []domain.MetricReading{
@@ -46,11 +43,6 @@ func coverageShapedEfficiency(base domain.EfficiencyView) domain.EfficiencyView 
 	return base
 }
 
-// TestInsightsFractionsMatchValues: cost_per_confirmed_dossier and meta_overhead_share carry a
-// Ratio that counts run-settlement coverage, a different fraction from the value shown beside it
-// ($6.07, 28.9%). Printed as a bare "(n/d)" that fraction reads as if it were that value's own
-// numerator/denominator, when 2405/3094 and 2425/3122 are neither — the row must label what the
-// counts are, not leave them bare (SPEC §4.3, §13.1, §13.3).
 func TestInsightsFractionsMatchValues(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
@@ -74,20 +66,24 @@ func TestInsightsFractionsMatchValues(t *testing.T) {
 
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
 
+	verdict := js(`return document.querySelector('[data-verdict="cost_per_confirmed_dossier"]').innerText`)
+	if !strings.Contains(verdict, "1/2 items priced") || !strings.Contains(verdict, "missing shared run cost") {
+		t.Errorf("cost verdict missing coverage: %s", verdict)
+	}
 	cost := js(`return document.querySelector('tr[data-metric="cost_per_confirmed_dossier"]').innerText`)
 	if !strings.Contains(cost, "$6.07") {
 		t.Errorf("cost row missing its value: %s", cost)
 	}
-	if !strings.Contains(cost, "2405/3094") || !strings.Contains(cost, "runs settled") {
-		t.Errorf("cost row's 2405/3094 coverage ratio is not labelled as runs settled: %s", cost)
+	if !strings.Contains(cost, "1/2") || !strings.Contains(cost, "items priced") {
+		t.Errorf("cost row's 1/2 coverage ratio is not labelled as items priced: %s", cost)
 	}
 
 	share := js(`return document.querySelector('tr[data-metric="meta_overhead_share"]').innerText`)
 	if !strings.Contains(share, "28.9%") {
 		t.Errorf("meta-overhead row missing its value: %s", share)
 	}
-	if !strings.Contains(share, "2425/3122") || !strings.Contains(share, "runs settled") {
-		t.Errorf("meta-overhead row's 2425/3122 coverage ratio is not labelled as runs settled: %s", share)
+	if !strings.Contains(share, "2425/3122") || !strings.Contains(share, "runs priced") {
+		t.Errorf("meta-overhead row's 2425/3122 coverage ratio is not labelled as runs priced: %s", share)
 	}
 	browser.AssertClean(t)
 }

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -919,25 +918,7 @@ func formatMetrics(view metricView) string {
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "METRIC\tVALUE / STATUS\tSAMPLES\tBASIS")
 	for _, m := range view.Measurements {
-		status := "unavailable"
-		switch {
-		case m.Reading.Unavailable != "":
-			status = fmt.Sprintf("unavailable (%s)", m.Reading.Unavailable)
-		case m.Reading.Value != nil:
-			v := *m.Reading.Value
-			if m.Fraction != "" {
-				status = fmt.Sprintf("%.2f (%s)", v, m.Fraction)
-			} else if math.Trunc(v) == v {
-				status = fmt.Sprintf("%.0f", v)
-			} else {
-				status = fmt.Sprintf("%.2f", v)
-			}
-		case m.Fraction != "":
-			status = m.Fraction + " (small sample)"
-			if len(m.NamedDossiers) > 0 {
-				status += " [" + formatShortIDs(m.NamedDossiers) + "]"
-			}
-		}
+		status := metricStatus(m.Name, m.Reading, m.Fraction, m.NamedDossiers)
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", m.Name, status, m.SampleSize, formatBasis(m.Reading))
 	}
 	_ = tw.Flush()

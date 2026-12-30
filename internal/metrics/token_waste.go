@@ -83,29 +83,11 @@ func (prices Prices) wastePrice(r domain.Run) wastePrice {
 	if r.Tokens == nil || *r.Tokens == 0 {
 		return wastePrice{}
 	}
-	model := ""
-	if r.Model != nil {
-		model = strings.TrimSpace(*r.Model)
-	}
-	if model == "" {
-		return wastePrice{reason: "model missing"}
-	}
-	name := model
-	if r.Runtime != "" {
-		name = r.Runtime + "/" + model
-	}
-	price, declared := prices[[2]string{r.Runtime, model}]
-	switch {
-	case !declared:
-		return wastePrice{reason: "no price for " + name}
-	case price == nil:
-		return wastePrice{reason: "conflicting prices for " + name}
-	}
 	amount := prices.estimatedRunAmount(r)
 	if amount.Value == nil {
-		return wastePrice{reason: "token split unavailable for " + name}
+		return wastePrice{reason: amount.Unavailable}
 	}
-	return wastePrice{usd: *amount.Value, cacheRate: price.CacheRead, note: amount.Note}
+	return wastePrice{usd: *amount.Value, cacheRate: amount.cacheRate, note: amount.Note}
 }
 
 func (s *wasteShare) count(tokens int64, price wastePrice) wasteWeight {

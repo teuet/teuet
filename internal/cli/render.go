@@ -207,7 +207,7 @@ func renderMetrics(ctx context.Context, s *operator, window domain.TimeRange) (m
 		}
 		if m.Ratio != nil && m.Ratio.Denominator > 0 {
 			row.Fraction = fmt.Sprintf("%d/%d", m.Ratio.Numerator, m.Ratio.Denominator)
-			if m.SampleSize < metrics.MinSample && m.Reading.Unavailable == "" {
+			if coverageLabel(m.Name) == "" && m.SampleSize < metrics.MinSample && m.Reading.Unavailable == "" {
 				row.Reading.Value, row.Reading.Unavailable = nil, ""
 			}
 		}

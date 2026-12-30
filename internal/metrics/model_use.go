@@ -244,7 +244,7 @@ func modelUse(dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID
 				cs.reported++
 				cs.tokens += *run.Tokens
 			}
-			cs.cost.add(run, prices.RunAmount(run))
+			cs.cost.add(run, prices.runAmount(run))
 		}
 	}
 

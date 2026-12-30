@@ -700,7 +700,7 @@ type BoardView struct {
 	Known *KnownPage `json:"known,omitempty"`
 }
 
-// MetricRatio carries raw counts alongside a rate reading so n < 10 never displays a percentage (SPEC §13.4).
+// MetricRatio carries raw counts for rates or priced coverage for cost metrics (SPEC §13.4).
 type MetricRatio struct {
 	Numerator   int `json:"numerator"`
 	Denominator int `json:"denominator"`

@@ -578,7 +578,8 @@ function patchCost(node, team) {
   } else {
     const msg = team.cost_window_all_history ? "fleet.costPerConfirmedAllHistory" : "fleet.costPerConfirmed";
     node.replaceChildren(el("span", {}, t(msg, { days: team.cost_window_days, amount: fmtUSD(v) })),
-      ...(reading.basis === "estimated" ? [" ", renderBasisPill(reading.basis, reading.note)] : []));
+      ...(reading.basis === "estimated" ? [" ", renderBasisPill(reading.basis, reading.note)] : []),
+      ...(reading.note ? [" ", el("span", { class: "muted small" }, humanToken("reason", reading.note))] : []));
   }
 }
 

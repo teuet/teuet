@@ -408,7 +408,7 @@ func TestMetricsSharedSupervisorCost(t *testing.T) {
 		count int
 		cost  domain.Reading[float64]
 	}{
-		{"one confirmation", 1, domain.Reading[float64]{Value: ptr(7.0), Basis: ptr(domain.BasisEstimated), Freshness: ptr(testTime)}},
+		{"partial coverage", 2, domain.Reading[float64]{Value: ptr(7.0), Basis: ptr(domain.BasisEstimated), Freshness: ptr(testTime)}},
 		{"no confirmations", 0, domain.Unavailable[float64]("no confirmed dossiers in the window", testTime)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -416,7 +416,7 @@ func TestMetricsSharedSupervisorCost(t *testing.T) {
 				return metrics.Report{
 					AsOf: testTime,
 					Measurements: []metrics.Measurement{
-						{Name: metrics.CostPerConfirmed, SampleSize: tc.count, Reading: tc.cost},
+						{Name: metrics.CostPerConfirmed, SampleSize: tc.count, Reading: tc.cost, Ratio: &metrics.Ratio{Numerator: 1, Denominator: tc.count}},
 					},
 					SharedSupervisorCost: &domain.Reading[float64]{Value: ptr(2.0), Basis: ptr(domain.BasisEstimated), Freshness: ptr(testTime)},
 				}, nil
@@ -424,6 +424,17 @@ func TestMetricsSharedSupervisorCost(t *testing.T) {
 			home := testutil.SocketDir(t)
 			startCommandSocket(t, home, &operator{l0: &projection{}, metrics: report})
 			output := runRenderCommand(t, home, "metrics", "--text")
+			if tc.count > 0 {
+				var view metricView
+				raw := runRenderCommand(t, home, "metrics", "--json")
+				if err := json.Unmarshal([]byte(raw), &view); err != nil || view.Measurements[0].Fraction != "1/2" ||
+					view.Measurements[0].SampleSize != 2 || view.Measurements[0].Reading.Value == nil {
+					t.Errorf("cost JSON = %s", raw)
+				}
+				if !strings.Contains(output, "7.00 (1/2 items priced)") {
+					t.Errorf("cost coverage missing from %s", output)
+				}
+			}
 			if !strings.Contains(output, "Shared supervisor cost: $2.00 (estimated)") {
 				t.Errorf("metrics text missing shared supervisor cost:\n%s", output)
 			}
