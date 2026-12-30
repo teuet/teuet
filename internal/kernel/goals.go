@@ -17,7 +17,7 @@ func (s *service) GoalsView(ctx context.Context) (domain.GoalsView, error) {
 		if err != nil {
 			return domain.GoalsView{}, err
 		}
-		rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
+		rows, err := r.Audit(ctx, store.AuditFilter{Summary: true, Kinds: []domain.EventKind{
 			domain.EventOKREntered, domain.EventOKRPrioritySet,
 			domain.EventOKREdited, domain.EventOKRClosed, domain.EventOKRReopened, domain.EventOKRMoved, domain.EventDossierMoved,
 			domain.EventDossierCreated, domain.EventDependencyChanged,
@@ -38,7 +38,7 @@ func (s *service) GoalsView(ctx context.Context) (domain.GoalsView, error) {
 		if slices.ContainsFunc(dossiers, func(d domain.Dossier) bool {
 			return isRemainingDossier(d) && d.ComplexityTier != nil
 		}) {
-			runs, err = r.Runs(ctx, nil)
+			runs, err = r.WorkingRuns(ctx, view.AsOf)
 			if err != nil {
 				return domain.GoalsView{}, err
 			}

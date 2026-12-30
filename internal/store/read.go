@@ -322,6 +322,19 @@ func (r *ledgerReader) RunsOf(ctx context.Context, dossiers []domain.ID, since t
 		jsonArray(dossiers), auditBound(since))
 }
 
+// WorkingRuns projects the lease intervals of confirmed, tiered items in run ID order.
+// An unfinished run invalidates the item's total, even if it has no lease yet.
+func (r *ledgerReader) WorkingRuns(ctx context.Context, at time.Time) ([]domain.Run, error) {
+	return readList(ctx, r.tx, func(row scanner) (domain.Run, error) {
+		var run domain.Run
+		err := row.Scan(&run.DossierID, &run.Role, textColumn(&run.TriggerKind), timestampColumn{&run.LeasedAt}, timestampColumn{&run.EndedAt})
+		return run.Classified(), err
+	}, `SELECT dossier_id, role, trigger_kind, leased_at, ended_at
+ FROM runs WHERE shadow_proposal_id IS NULL AND dossier_id IN (
+ SELECT id FROM dossiers WHERE state = 'confirmed' AND complexity_tier IS NOT NULL AND confirmed_at < ?
+ ) ORDER BY id`, auditBound(at))
+}
+
 func (r *ledgerReader) RecentResourceRuns(ctx context.Context, repo domain.ID, role domain.RunRole) ([]domain.Run, error) {
 	return readList(ctx, r.tx, scanRun, "SELECT "+runColumns+`
 		FROM runs WHERE memory_repo = ? AND role = ? AND ended_at IS NOT NULL AND lease_epoch > 0
@@ -561,13 +574,30 @@ func timePredicate(query string, args []any, column string, w domain.TimeRange) 
 
 // auditQuery uses the audit kind, time and dossier indexes to find matching rows.
 func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
-	return auditSelection(filter, postgres, auditColumns)
+	columns := auditColumns
+	if filter.Summary {
+		columns = `event_id, kind, entity_kind, entity_id, dossier_id, NULL, '', '', at,
+ CASE WHEN entity_kind = 'key_result' THEN detail_json ELSE '{}' END`
+	}
+	return auditSelection(filter, postgres, columns)
 }
 
 func auditSelection(filter AuditFilter, postgres bool, fields string) (string, []any) {
 	bounds, args := timePredicate("TRUE", nil, "at", filter.Window)
+	if filter.MetricActions != nil {
+		bounds += ` AND (CAST(json_extract(detail_json, '$.active_correction') AS TEXT) IN ('1','true')
+ OR CAST(json_extract(detail_json, '$.human_intervention') AS TEXT) IN ('1','true')`
+		if len(filter.MetricActions) > 0 {
+			bounds += " OR entity_kind = ? OR kind IN (" + placeholders(len(filter.MetricActions)) + ")"
+			args = append(args, domain.EntityAlert)
+			for _, kind := range filter.MetricActions {
+				args = append(args, kind)
+			}
+		}
+		bounds += ")"
+	}
 	predicate := " WHERE " + bounds
-	if len(filter.HistoryKinds) > 0 && len(args) > 0 {
+	if len(filter.HistoryKinds) > 0 && (len(args) > 0 || filter.MetricActions != nil) {
 		predicate = " WHERE ((" + bounds + ") OR kind IN (" + placeholders(len(filter.HistoryKinds)) + "))"
 		for _, kind := range filter.HistoryKinds {
 			args = append(args, kind)

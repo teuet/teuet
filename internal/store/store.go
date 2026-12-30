@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -81,18 +82,27 @@ const (
 // HistoryKinds includes those kinds outside Window as well.
 // AfterRev is exclusive and ThroughRev inclusive. A revision bound selects only revision-bearing rows.
 type AuditFilter struct {
-	Window        domain.TimeRange
-	TokenItem     domain.ID
-	EntityID      *domain.ID
-	EntityIDs     []domain.ID
-	At            []int64 // exact timestamps in ledger microseconds
-	DossierID     *domain.ID
-	DossierIDs    []domain.ID
-	Kinds         []domain.EventKind
-	HistoryKinds  []domain.EventKind
+	Window       domain.TimeRange
+	TokenItem    domain.ID
+	EntityID     *domain.ID
+	EntityIDs    []domain.ID
+	At           []int64 // exact timestamps in ledger microseconds
+	DossierID    *domain.ID
+	DossierIDs   []domain.ID
+	Kinds        []domain.EventKind
+	HistoryKinds []domain.EventKind
+	// MetricActions selects flagged actions plus these additional kinds inside Window.
+	MetricActions []domain.EventKind
+	// Summary keeps the event identity and key-result changes needed by Goals.
+	Summary       bool
 	AfterPosition int64 // exclusive audit position, independent of outbox retention
 	AfterRev      *domain.Revision
 	ThroughRev    *domain.Revision
+}
+
+func (f AuditFilter) IncludesAction(row domain.AuditRow) bool {
+	return f.MetricActions == nil || row.Detail.ActiveCorrection || row.Detail.HumanIntervention ||
+		slices.Contains(f.MetricActions, row.Kind) || (len(f.MetricActions) > 0 && row.EntityKind == domain.EntityAlert)
 }
 
 // Note is the link of a plan or design artifact to an item.
@@ -107,7 +117,7 @@ type Reader interface {
 	ArtifactAuditCursor(context.Context) (int64, error)
 	ArtifactAudit(context.Context, *int64) ([]ArtifactAuditRow, error)
 	GenomeVersionByLabel(context.Context, string) (domain.GenomeVersion, error)
-	TokenReport(context.Context, domain.TimeRange) (domain.TokenReport, error)
+	TokenReport(context.Context, domain.TimeRange, domain.TimeRange) (domain.TokenReport, error)
 	MemoryPeaks(ctx context.Context, node, repo domain.ID, role domain.RunRole) ([]uint64, error)
 	ResourceReport(context.Context, domain.TimeRange) (*domain.ResourceReport, error)
 	Objective(context.Context, domain.ID) (domain.Objective, error)
@@ -137,6 +147,7 @@ type Reader interface {
 	// RunsOf returns every run of the given items, and of any other item or none those that have
 	// not ended before since.
 	RunsOf(ctx context.Context, dossiers []domain.ID, since time.Time) ([]domain.Run, error)
+	WorkingRuns(context.Context, time.Time) ([]domain.Run, error)
 	TokenWasteRuns(ctx context.Context, baseline, day, end time.Time) ([]domain.Run, error)
 	RecentResourceRuns(context.Context, domain.ID, domain.RunRole) ([]domain.Run, error)
 	// ActiveRuns returns every run across the ledger that has not ended (SPEC §4.3): the

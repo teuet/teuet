@@ -244,7 +244,7 @@ func (s *snapshot) View(ctx context.Context, f func(store.Reader) error) error {
 	return f(s.reader)
 }
 
-func (r *reader) TokenReport(context.Context, domain.TimeRange) (domain.TokenReport, error) {
+func (r *reader) TokenReport(context.Context, domain.TimeRange, domain.TimeRange) (domain.TokenReport, error) {
 	return domain.TokenReport{}, nil
 }
 
@@ -328,6 +328,9 @@ func (r *reader) Audit(_ context.Context, filter store.AuditFilter) ([]domain.Au
 	var rows []domain.AuditRow
 	for _, event := range r.events {
 		if !metrics.InWindow(event.At, filter.Window) && !slices.Contains(filter.HistoryKinds, event.Kind) {
+			continue
+		}
+		if !slices.Contains(filter.HistoryKinds, event.Kind) && !filter.IncludesAction(event) {
 			continue
 		}
 		if len(filter.Kinds) == 0 || slices.Contains(filter.Kinds, event.Kind) {

@@ -75,7 +75,8 @@ func testTokenReportStagesAndWaste(t *testing.T, open func() *ledgerDB) {
 		return tx.UpdateDossier(ctx, 1, d, dossierEvent("confirmed", domain.EventDossierStateChanged, d))
 	}))
 	report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
-		return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: at.Add(time.Second)})
+		w := domain.TimeRange{From: testTime, To: at.Add(time.Second)}
+		return r.TokenReport(ctx, w, w)
 	})
 	var total int64
 	var share float64
@@ -149,7 +150,8 @@ func TestTokenReportCountsRejectionWithReviewerRepair(t *testing.T) {
 			return nil
 		}))
 		report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
-			return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: reviewedAt.Add(time.Second)})
+			w := domain.TimeRange{From: testTime, To: reviewedAt.Add(time.Second)}
+			return r.TokenReport(ctx, w, w)
 		})
 		rejected := report.Waste[3]
 		equal(t, rejected.Runs, 1)
@@ -191,7 +193,8 @@ func testTokenReportAvailability(t *testing.T, open func() *ledgerDB) {
 		return tx.AppendEvent(ctx, baseline)
 	}))
 	report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
-		return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: testTime.Add(time.Second)})
+		w := domain.TimeRange{From: testTime, To: testTime.Add(time.Second)}
+		return r.TokenReport(ctx, w, w)
 	})
 	groups := map[string]domain.TokenGroup{}
 	for _, group := range append(report.Stages, report.Waste...) {
@@ -263,7 +266,8 @@ func testTokenReportFurtherRoundsAndFirstWrite(t *testing.T, open func() *ledger
 		return nil
 	}))
 	report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
-		return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: testTime.Add(time.Second)})
+		w := domain.TimeRange{From: testTime, To: testTime.Add(time.Second)}
+		return r.TokenReport(ctx, w, w)
 	})
 	equal(t, *report.Total, int64(1000))
 	causes := map[string]domain.TokenGroup{}
@@ -352,7 +356,8 @@ func testTokenReportConfirmedByTaskType(t *testing.T, open func() *ledgerDB) {
 	}
 
 	report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
-		return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: at.Add(time.Second)})
+		w := domain.TimeRange{From: testTime, To: at.Add(time.Second)}
+		return r.TokenReport(ctx, w, w)
 	})
 
 	equal(t, report.Confirmed.Count, 6)
@@ -404,7 +409,8 @@ func TestTokenReportMixesKnownAndUnknownCacheWrites(t *testing.T) {
 			return tx.AppendEvent(ctx, e)
 		}))
 		report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
-			return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: testTime.Add(time.Second)})
+			w := domain.TimeRange{From: testTime, To: testTime.Add(time.Second)}
+			return r.TokenReport(ctx, w, w)
 		})
 		for _, g := range report.Stages {
 			switch g.Name {

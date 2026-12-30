@@ -87,6 +87,7 @@ type Reporter interface {
 	Report(context.Context, domain.TimeRange) (Report, error)
 	// Efficiency reports cost, predictability, and governance (SPEC §5.5–§5.6, §13, §14.1–§14.2).
 	Efficiency(context.Context, domain.TimeRange) (domain.EfficiencyView, error)
+	EfficiencyAt(ctx context.Context, window, resources domain.TimeRange) (domain.EfficiencyView, error)
 }
 
 // New constructs a read-only reporter using ledger snapshots and deterministic time (SPEC §1.3 K2, §13).
@@ -111,11 +112,11 @@ var baseEvidenceKinds = []domain.EventKind{
 }
 
 func (r *reporter) Report(ctx context.Context, window domain.TimeRange) (Report, error) {
-	return r.measure(ctx, window, nil)
+	return r.measure(ctx, window, window, nil)
 }
 
 // measure uses one ledger snapshot for the selected window and its comparison.
-func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficiency *domain.EfficiencyView) (Report, error) {
+func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRange, efficiency *domain.EfficiencyView) (Report, error) {
 	asOf := domain.UTC(r.clock.Now())
 	window, err := normalizeWindow(window, asOf)
 	if err != nil {
@@ -144,7 +145,11 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 		filter := store.AuditFilter{Kinds: kinds}
 		if efficiency != nil {
 			kinds = slices.Concat(kinds, m2EvidenceKinds)
-			filter = store.AuditFilter{Window: actionWindow, HistoryKinds: kinds}
+			filter = store.AuditFilter{Window: actionWindow, HistoryKinds: kinds, MetricActions: []domain.EventKind{
+				domain.EventDependencyChanged, domain.EventDossierFirstSet, domain.EventLimitSet, domain.EventRunFailover,
+				domain.EventDossierSteered, domain.EventIntentRevised, domain.EventRunRevoked, domain.EventRuleApplied,
+				domain.EventL2Decision, domain.EventAskAnswered,
+			}}
 			if hasPrior {
 				filter.Window.From = prior.From
 			}
@@ -182,7 +187,7 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 			}
 			var actions []domain.AuditRow
 			if efficiency == nil {
-				actions, err = rd.Audit(ctx, store.AuditFilter{Window: window})
+				actions, err = rd.Audit(ctx, store.AuditFilter{Window: window, MetricActions: []domain.EventKind{}})
 				if err != nil {
 					return fmt.Errorf("read metric audit facts: %w", err)
 				}
@@ -246,7 +251,12 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 			if usageWindow.To.IsZero() || usageWindow.To.After(asOf) {
 				usageWindow.To = asOf
 			}
-			usage, err := rd.TokenReport(ctx, usageWindow)
+			if resources == (domain.TimeRange{}) {
+				resources = usageWindow
+			} else if resources.To.IsZero() || resources.To.After(asOf) {
+				resources.To = asOf
+			}
+			usage, err := rd.TokenReport(ctx, usageWindow, resources)
 			if err != nil {
 				return fmt.Errorf("read token report: %w", err)
 			}

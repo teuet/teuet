@@ -1344,6 +1344,23 @@ func effCacheKeyOf(window domain.TimeRange) effCacheKey {
 	return key
 }
 
+func (s *service) lookupEfficiency(key effCacheKey, cursor int64, now time.Time) (domain.EfficiencyView, bool) {
+	s.effCacheMu.Lock()
+	entry, ok := s.effCache[key]
+	s.effCacheMu.Unlock()
+	if ok {
+		if entry.cursor == cursor {
+			return entry.view, true
+		}
+		if now.Sub(entry.computedAt) < effRecomputeInterval {
+			stale := entry.view
+			stale.Stale = true
+			return stale, true
+		}
+	}
+	return domain.EfficiencyView{}, false
+}
+
 // cachedEfficiencyView returns the memoized EfficiencyView for window when the ledger has not
 // mutated since it was computed, or when it has but less than effRecomputeInterval has passed
 // since that computation (SPEC §1.3 K4: L0 still computes it, just not on every request, and at
@@ -1354,6 +1371,7 @@ func effCacheKeyOf(window domain.TimeRange) effCacheKey {
 // (s.clock), not wall time, decides whether the interval has elapsed, so the throttle stays
 // deterministic under test (K2).
 func (s *service) cachedEfficiencyView(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {
+	requested := window
 	window = alignWindow(window)
 	key := effCacheKeyOf(window)
 	cursor, err := s.LatestCursor(ctx)
@@ -1361,20 +1379,10 @@ func (s *service) cachedEfficiencyView(ctx context.Context, window domain.TimeRa
 		return domain.EfficiencyView{}, err
 	}
 	now := s.clock.Now()
-	s.effCacheMu.Lock()
-	entry, ok := s.effCache[key]
-	s.effCacheMu.Unlock()
-	if ok {
-		if entry.cursor == cursor {
-			return entry.view, nil
-		}
-		if now.Sub(entry.computedAt) < effRecomputeInterval {
-			stale := entry.view
-			stale.Stale = true
-			return stale, nil
-		}
+	if view, ok := s.lookupEfficiency(key, cursor, now); ok {
+		return view, nil
 	}
-	view, err := s.cfg.Metrics.Efficiency(ctx, window)
+	view, err := s.cfg.Metrics.EfficiencyAt(ctx, window, requested)
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
@@ -1450,12 +1458,16 @@ func (s *service) EfficiencyView(ctx context.Context, window domain.TimeRange) (
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
-	if view.TokenReport != nil && window != alignWindow(window) {
+	if view.TokenReport != nil && window != (domain.TimeRange{}) {
+		unaligned := window != alignWindow(window)
 		// Resource intervals use the requested edges even when general
 		// efficiency aggregates come from the minute cache.
 		now := utc(s.clock.Now())
 		if window.To.IsZero() || window.To.After(now) {
 			window.To = now
+		}
+		if view.TokenReport.Resources != nil && view.TokenReport.Resources.Window == window && (!view.Stale || !unaligned) {
+			return trimEfficiencyEvidence(view), nil
 		}
 		resources, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (*domain.ResourceReport, error) {
 			return r.ResourceReport(ctx, window)
@@ -1528,7 +1540,7 @@ func (s *service) ViewEvidence(ctx context.Context, scope string, window domain.
 // for just them instead of re-fetching the whole (already-summarized) view.
 func (s *service) goalsEvidence(ctx context.Context) (domain.Evidence, error) {
 	return read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.Evidence, error) {
-		rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
+		rows, err := r.Audit(ctx, store.AuditFilter{Summary: true, Kinds: []domain.EventKind{
 			domain.EventOKREntered, domain.EventOKRPrioritySet,
 			domain.EventOKREdited, domain.EventOKRClosed, domain.EventOKRReopened, domain.EventOKRMoved, domain.EventDossierMoved,
 			domain.EventDossierCreated, domain.EventDependencyChanged,

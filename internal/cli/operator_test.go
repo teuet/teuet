@@ -299,6 +299,10 @@ func (f fakeReporter) Efficiency(context.Context, domain.TimeRange) (domain.Effi
 	return domain.EfficiencyView{ContractVersion: domain.ReadContractVersion, MetricDefVer: metrics.DefinitionVersion}, nil
 }
 
+func (f fakeReporter) EfficiencyAt(ctx context.Context, window, _ domain.TimeRange) (domain.EfficiencyView, error) {
+	return f.Efficiency(ctx, window)
+}
+
 func TestOperatorRouting(t *testing.T) {
 	tests := []struct {
 		args string

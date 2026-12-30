@@ -390,12 +390,14 @@ func (tx *testTx) MemoryPeaks(context.Context, domain.ID, domain.ID, domain.RunR
 	return nil, nil
 }
 
-func (tx *testTx) ResourceReport(context.Context, domain.TimeRange) (*domain.ResourceReport, error) {
-	return nil, nil
+func (tx *testTx) ResourceReport(_ context.Context, w domain.TimeRange) (*domain.ResourceReport, error) {
+	tx.resourceReads++
+	return &domain.ResourceReport{Window: w}, nil
 }
 
-func (tx *testTx) TokenReport(context.Context, domain.TimeRange) (domain.TokenReport, error) {
-	return domain.TokenReport{}, nil
+func (tx *testTx) TokenReport(ctx context.Context, _ domain.TimeRange, resources domain.TimeRange) (domain.TokenReport, error) {
+	report, err := tx.ResourceReport(ctx, resources)
+	return domain.TokenReport{Resources: report}, err
 }
 
 type testTx struct {
@@ -446,6 +448,8 @@ type testTx struct {
 	// bounded history pages (SPEC §14.1) must avoid once a cached aggregate or an indexed Recent*
 	// query covers the same read.
 	teamScanCalls    int
+	headlineReads    int
+	resourceReads    int
 	allVerdictsCalls int // counts VerdictsOf() calls, to pin EfficiencyView's cache (see efficiency_cache_test.go)
 	allSteersCalls   int // counts AllSteers() calls, to pin loadDecisions' bulk read (see efficiency_cache_test.go)
 	// grantCalls and grantsCalls count Grant() (per-id) and Grants() (bulk) reads, to pin
@@ -548,6 +552,17 @@ func (tx *testTx) Run(_ context.Context, id domain.ID) (domain.Run, error) {
 func (tx *testTx) Runs(_ context.Context, dossier *domain.ID) ([]domain.Run, error) {
 	rows := classified(ordered(tx.runs))
 	return slices.DeleteFunc(rows, func(r domain.Run) bool { return dossier != nil && !sameOptional(r.DossierID, dossier) }), nil
+}
+
+func (tx *testTx) WorkingRuns(ctx context.Context, at time.Time) ([]domain.Run, error) {
+	runs, err := tx.Runs(ctx, nil)
+	return slices.DeleteFunc(runs, func(run domain.Run) bool {
+		if run.DossierID == nil || run.Kind == domain.KindShadow {
+			return true
+		}
+		d := tx.dossiers[*run.DossierID]
+		return d.State != domain.DossierConfirmed || d.ComplexityTier == nil || d.ConfirmedAt == nil || !d.ConfirmedAt.Before(at)
+	}), err
 }
 
 func (tx *testTx) TokenWasteRuns(ctx context.Context, baseline, day, end time.Time) ([]domain.Run, error) {
@@ -744,11 +759,14 @@ func (tx *testTx) Audit(_ context.Context, f store.AuditFilter) ([]domain.AuditR
 	if slices.Contains(f.Kinds, domain.EventNodeRetired) {
 		tx.auditCalls++
 	}
+	if slices.Equal(f.Kinds, []domain.EventKind{domain.EventHostedTokenUsage}) {
+		tx.headlineReads++
+	}
 	if slices.Equal(f.Kinds, teamDecisionAuditKinds) {
 		tx.teamScanCalls++
 	}
 	return slices.DeleteFunc(slices.Clone(tx.events[min(f.AfterPosition, int64(len(tx.events))):]), func(ev domain.AuditRow) bool {
-		return (f.TokenItem != "" && (ev.Detail.TokenIncrease == nil || f.TokenItem != ev.Detail.TokenIncrease.Item)) ||
+		return (!slices.Contains(f.HistoryKinds, ev.Kind) && !f.IncludesAction(ev)) || (f.TokenItem != "" && (ev.Detail.TokenIncrease == nil || f.TokenItem != ev.Detail.TokenIncrease.Item)) ||
 			(f.EntityID != nil && *f.EntityID != ev.EntityID) ||
 			(len(f.EntityIDs) > 0 && !slices.Contains(f.EntityIDs, ev.EntityID)) ||
 			(len(f.At) > 0 && !slices.Contains(f.At, ev.At.UnixMicro())) || (f.DossierID != nil && !sameOptional(f.DossierID, ev.DossierID)) ||

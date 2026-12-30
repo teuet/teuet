@@ -82,6 +82,17 @@ func TestEfficiencyCacheKeyIgnoresSubMinuteTo(t *testing.T) {
 	}
 }
 
+func TestEfficiencyReadsExactResourcesOnce(t *testing.T) {
+	f := newFixture(t)
+	at := utc(f.clock.at)
+	window := domain.TimeRange{From: at.Add(-time.Hour), To: at}
+	for i, w := range []domain.TimeRange{window, window, alignWindow(window)} {
+		view := unwrap(f.svc.EfficiencyView(t.Context(), w))(t)
+		equal(t, "resource window", view.TokenReport.Resources.Window, w)
+		equal(t, "resource reads", f.db.tx.resourceReads, 1+i/2)
+	}
+}
+
 // TestEfficiencyCacheDropsOldWindows pins that storing a new efficiency window evicts entries
 // computed longer ago than effRecomputeInterval, while two requests in the same minute compute
 // once and an older entry with an unchanged ledger cursor remains a valid hit until evicted.

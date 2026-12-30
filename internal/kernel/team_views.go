@@ -53,13 +53,8 @@ func activePolicyPayload(policy *domain.GenomeVersion) (domain.PolicyPackPayload
 // same "28d" default Insights' own Efficiency window opens on.
 const teamHeadlineCostWindowDays = 28
 
-// teamHeadlineCost restores the fleet headline's confirmed-item cost figure (SPEC §5.2 item 6)
-// from the same metrics computation Insights' Efficiency view uses, over a trailing window ending
-// at `at` (minute-aligned by cachedEfficiencyView, so the cache key is stable), plus the effective
-// window it actually answers from when the ledger's own history is younger than that (SPEC §5.2
-// item 7). Both are memoized for effRecomputeInterval: within that interval every team read gets
-// the same figures and its as_of, and the aggregate runs at most once.
-func (s *service) teamHeadlineCost(ctx context.Context, at time.Time) (domain.Reading[float64], int, bool, error) {
+// teamHeadlineCost uses the existing snapshot and shares Insights' aligned cost window.
+func (s *service) teamHeadlineCost(ctx context.Context, r store.Reader, at time.Time, cursor int64, dossiers []domain.Dossier, runs []domain.Run) (domain.Reading[float64], int, bool, error) {
 	s.headlineMu.Lock()
 	memo := s.headline
 	s.headlineMu.Unlock()
@@ -67,24 +62,33 @@ func (s *service) teamHeadlineCost(ctx context.Context, at time.Time) (domain.Re
 		return memo.reading, memo.days, memo.allHistory, nil
 	}
 	window := domain.TimeRange{From: at.Add(-teamHeadlineCostWindowDays * 24 * time.Hour), To: at}
-	eff, err := s.cachedEfficiencyView(ctx, window)
-	if err != nil {
-		return domain.Reading[float64]{}, 0, false, err
-	}
-	reading := domain.Unavailable[float64]("cost_per_confirmed_dossier not reported", at)
-	for _, m := range eff.Primary {
-		if m.Name == string(metrics.CostPerConfirmed) {
-			reading = m.Reading
-			if m.Ratio != nil && reading.Value != nil {
-				coverage := fmt.Sprintf("%d/%d items priced", m.Ratio.Numerator, m.Ratio.Denominator)
-				if reading.Note != "" {
-					coverage += ", " + reading.Note
-				}
-				reading.Note = coverage
+	aligned := alignWindow(window)
+	history := metrics.EarliestDossier(dossiers)
+	var cost domain.MetricReading
+	if eff, ok := s.lookupEfficiency(effCacheKeyOf(aligned), cursor, at); ok {
+		history = eff.HistorySince
+		for _, m := range eff.Primary {
+			if m.Name == string(metrics.CostPerConfirmed) {
+				cost = m
+				break
 			}
 		}
+	} else {
+		var err error
+		cost, err = metrics.ConfirmedCost(ctx, r, dossiers, runs, aligned, at)
+		if err != nil {
+			return domain.Reading[float64]{}, 0, false, err
+		}
 	}
-	days, allHistory := effectiveWindowDays(eff.HistorySince, window.From, at, teamHeadlineCostWindowDays)
+	reading := cost.Reading
+	if cost.Ratio != nil && reading.Value != nil {
+		coverage := fmt.Sprintf("%d/%d items priced", cost.Ratio.Numerator, cost.Ratio.Denominator)
+		if reading.Note != "" {
+			coverage += ", " + reading.Note
+		}
+		reading.Note = coverage
+	}
+	days, allHistory := effectiveWindowDays(history, window.From, at, teamHeadlineCostWindowDays)
 	s.headlineMu.Lock()
 	s.headline = &headlineMemo{computedAt: at, reading: reading, days: days, allHistory: allHistory}
 	s.headlineMu.Unlock()
@@ -238,10 +242,6 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 		return domain.TeamView{}, invalid("team window starts after it ends")
 	}
 	at := utc(s.clock.Now())
-	cost, costDays, costAllHistory, err := s.teamHeadlineCost(ctx, at)
-	if err != nil {
-		return domain.TeamView{}, err
-	}
 	steersCursor, err := parseTeamCursor(filter.Cursors[TeamPageSteers])
 	if err != nil {
 		return domain.TeamView{}, err
@@ -257,7 +257,6 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 	return read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.TeamView, error) {
 		view := domain.TeamView{
 			ContractVersion: domain.ReadContractVersion, AsOf: at, Evidence: domain.EmptyEvidence(),
-			CostPerConfirmedItem: cost, CostWindowDays: costDays, CostWindowAllHistory: costAllHistory,
 		}
 		dossiers, err := r.Dossiers(ctx)
 		if err != nil {
@@ -306,6 +305,10 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 		}
 
 		cursor, err := r.LatestOutboxCursor(ctx)
+		if err != nil {
+			return view, err
+		}
+		view.CostPerConfirmedItem, view.CostWindowDays, view.CostWindowAllHistory, err = s.teamHeadlineCost(ctx, r, at, cursor, dossiers, runs)
 		if err != nil {
 			return view, err
 		}
