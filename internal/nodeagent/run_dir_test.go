@@ -22,11 +22,6 @@ import (
 	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
-func exists(path string) bool {
-	_, err := os.Lstat(path)
-	return err == nil
-}
-
 // besideRuns gives the runs of a test a TMPDIR of their own, short enough for sockets, and makes a
 // file of another program there.
 func besideRuns(t *testing.T) string {

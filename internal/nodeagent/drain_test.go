@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -196,63 +197,178 @@ func (ids *atomicIDs) NewID() domain.ID {
 	return domain.ID(fmt.Sprintf("id-%d", ids.next.Add(1)))
 }
 
+// drainLedger is a ledger with one node of alice and one repository.
+type drainLedger struct {
+	t       *testing.T
+	db      store.Database
+	clock   domain.Clock
+	svc     kernel.Service
+	client  directLedgerClient
+	alice   domain.Principal
+	kr      domain.ID
+	repo    domain.ID
+	repoDir string
+}
+
+func newDrainLedger(t *testing.T, start time.Time) drainLedger {
+	ctx, ids := t.Context(), &atomicIDs{}
+	l := drainLedger{t: t, db: openTestLedger(t), clock: newAnchoredClock(start), repoDir: testRepository(t),
+		alice: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}}
+	l.svc = kernel.New(l.db, l.clock, ids, kernel.Config{}, nil, work.New(ids))
+	l.client = directLedgerClient{&fakeKernelClient{}, l.svc, domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode}}
+	repo, err := l.svc.RegisterRepository(ctx, l.alice, l.repoDir)
+	l.check(err)
+	l.repo = repo.ID
+	_, err = l.svc.RegisterNode(ctx, l.alice, kernel.RegisterNodeRequest{
+		ID: l.client.node.ID, Owner: l.alice.ID, TokenHash: domain.SHA256Hex([]byte("alice-token")),
+		AcceptFrom: []domain.ID{l.alice.ID}, Repos: []domain.ID{repo.ID}, Runtimes: []string{"fake"},
+	})
+	l.check(err)
+	obj, err := l.svc.CreateObjective(ctx, l.alice, "Rolling restart", 1)
+	l.check(err)
+	kr, err := l.svc.CreateKeyResult(ctx, l.alice, obj.ID, "Zero idle gap")
+	l.check(err)
+	l.kr = kr.ID
+	return l
+}
+
+func (l drainLedger) check(err error) {
+	l.t.Helper()
+	if err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+func (l drainLedger) item(goal, path string) domain.Dossier {
+	l.t.Helper()
+	d, err := l.svc.CreateDossier(l.t.Context(), l.alice, domain.DossierDraft{
+		KRID: l.kr, Owner: l.alice.ID, Intent: domain.IntentDraft{Goal: goal},
+		RepoTargets: []domain.RepoTarget{{RepoID: l.repo, PathsHint: []string{path}}},
+	})
+	l.check(err)
+	return d
+}
+
+// process is a qualified process of the node whose runs all go to handler.
+func (l drainLedger) process(cfg Config, worktrees string, handler func(context.Context, plugin.StartRequest, func(plugin.Event) error) error) *agent {
+	l.t.Helper()
+	host := &fakeHost{
+		runtimes:   map[string]*fakeRuntime{"cmd": {probeResp: plugin.ProbeResponse{OK: true}, startHandler: handler}},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+	}
+	cfg.NodeID, cfg.RepoRoots = l.client.node.ID, map[domain.ID]string{l.repo: l.repoDir}
+	cfg.Runtimes = []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-alice", Models: []string{"m-1"}}}
+	ag := New(cfg, l.client, host, NewGitWorktreeManager(worktrees), nil, nil, l.clock).(*agent)
+	l.check(ag.Qualify(l.t.Context()))
+	return ag
+}
+
+func commitFile(ctx context.Context, dir, name string) error {
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(name+"\n"), 0o600); err != nil {
+		return err
+	}
+	if _, err := runTestGit(ctx, dir, "add", name); err != nil {
+		return err
+	}
+	_, err := runTestGit(ctx, dir, "commit", "-m", "add "+name)
+	return err
+}
+
+// TestAuditOfTheDayRunsBeforeTheWorker forces the order in which a rolling restart once stood still.
+// On this day the audit sample draws alice's item, so the process that is about to drain first runs
+// an audit, which never has a checkout, and takes alice's work beside it. A handler that then ends the
+// goroutine of the audit leaves its lease open: the two leases fill both places of the new process.
+func TestAuditOfTheDayRunsBeforeTheWorker(t *testing.T) {
+	l := newDrainLedger(t, time.Date(2026, time.December, 30, 0, 13, 0, 0, time.UTC))
+	ctx := t.Context()
+	l.item("Long run for alice", "alice.txt")
+
+	started, endAudit, release := make(chan plugin.StartRequest, 1), make(chan struct{}), make(chan struct{})
+	old := l.process(Config{StateDir: t.TempDir(), CASRoot: t.TempDir(), Concurrency: 1}, t.TempDir(),
+		func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+			started <- req
+			if req.Env["TEUET_RUN_ROLE"] == string(domain.RunAuditor) {
+				<-endAudit
+				runtime.Goexit() // as t.Fatal does
+			}
+			<-release
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+		})
+	l.check(old.sendHeartbeat(ctx))
+	l.check(l.svc.Sweep(ctx))
+	runOnce := func() <-chan struct{} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = old.RunOnce(ctx)
+		}()
+		return done
+	}
+	auditDone := runOnce()
+	audit := <-started
+	workerDone := runOnce()
+	defer func() { close(release); <-workerDone }()
+	deadline := time.Now().Add(testcmd.WaitTimeout)
+	for workerLeased := false; !workerLeased; time.Sleep(5 * time.Millisecond) {
+		l.check(l.db.View(ctx, func(r store.Reader) error {
+			runs, err := r.ActiveRuns(ctx)
+			workerLeased = slices.ContainsFunc(runs, func(r domain.Run) bool { return r.Role == domain.RunWorker && r.NodeID != "" })
+			return err
+		}))
+		if time.Now().After(deadline) {
+			close(endAudit)
+			t.Fatal("alice's work was not leased beside the audit")
+		}
+	}
+	noCheckout := checkCheckout(ctx, audit.CWD)
+	close(endAudit)
+	if role := audit.Env["TEUET_RUN_ROLE"]; role != string(domain.RunAuditor) || noCheckout == nil {
+		t.Fatalf("first run = %s in %s, want an audit without a checkout", role, audit.CWD)
+	}
+	<-auditDone
+	worker := <-started
+	l.check(checkCheckout(ctx, worker.CWD))
+
+	bob := l.item("Second run for bob", "bob.txt")
+	l.check(l.svc.Sweep(ctx))
+	pull := func() kernel.PullLeaseResult {
+		res, err := l.client.PullLease(ctx, kernel.PullLeaseRequest{NodeID: l.client.node.ID, Capacity: &domain.NodeCapacity{More: 2}})
+		l.check(err)
+		return res
+	}
+	if res := pull(); res.Leased {
+		t.Fatalf("leased %+v beside the open audit", res.Run)
+	}
+	_, err := l.client.RecordReceipt(ctx, kernel.RunReceipt{RunID: audit.RunID, LeaseEpoch: 1, Outcome: domain.RunFailed, ErrorClass: string(plugin.ErrorFailure)})
+	l.check(err)
+	if res := pull(); !res.Leased || *res.Run.DossierID != bob.ID {
+		t.Fatalf("leased %+v after the audit ended, want bob's run", res.Run)
+	}
+}
+
 // TestNewProcessWorksWhileOldDrains runs two agents of one node against one ledger:
 // the old one finishes a long run and delivers it while the new one starts first,
 // takes another run, and finishes it without waiting for the old one to drain.
 func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 	ctx := t.Context()
-	check := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	db := openTestLedger(t)
-
-	clock := newAnchoredClock(liveClockStart)
-	ids := &atomicIDs{}
-	svc := kernel.New(db, clock, ids, kernel.Config{}, nil, work.New(ids))
-
-	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	nodeActor := domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode}
-
-	repoDir := testRepository(t)
-	repo, err := svc.RegisterRepository(ctx, alice, repoDir)
-	check(err)
-	_, err = svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{
-		ID: nodeActor.ID, Owner: alice.ID, TokenHash: domain.SHA256Hex([]byte("alice-token")),
-		AcceptFrom: []domain.ID{alice.ID}, Repos: []domain.ID{repo.ID}, Runtimes: []string{"fake"},
-	})
-	check(err)
-
-	obj, err := svc.CreateObjective(ctx, alice, "Rolling restart", 1)
-	check(err)
-	kr, err := svc.CreateKeyResult(ctx, alice, obj.ID, "Zero idle gap")
-	check(err)
-	dAlice, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
-		KRID:        kr.ID,
-		Owner:       alice.ID,
-		Intent:      domain.IntentDraft{Goal: "Long run for alice"},
-		RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"alice.txt"}}},
-	})
-	check(err)
+	l := newDrainLedger(t, liveClockStart)
+	db, svc, check := l.db, l.svc, l.check
+	dAlice := l.item("Long run for alice", "alice.txt")
 
 	stateDir := t.TempDir()
 	wtDir := t.TempDir()
 	casDir := t.TempDir()
-	client := directLedgerClient{fakeKernelClient: &fakeKernelClient{}, svc: svc, node: nodeActor}
 
 	oldStarted := make(chan domain.ID, 1)
 	releaseOld := make(chan struct{})
-	oldRT := &fakeRuntime{
-		probeResp: plugin.ProbeResponse{OK: true},
-		startHandler: func(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
-			if err := os.WriteFile(filepath.Join(req.CWD, "alice.txt"), []byte("alice\n"), 0o600); err != nil {
+	oldAg := l.process(Config{
+		StateDir: stateDir, CASRoot: casDir,
+		Concurrency: 1, HeartbeatInterval: 10 * time.Millisecond, PollInterval: 5 * time.Millisecond,
+	}, wtDir,
+		func(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+			if err := commitFile(ctx, req.CWD, "alice.txt"); err != nil {
 				return err
 			}
-			testGit(t, req.CWD, "add", "alice.txt")
-			testGit(t, req.CWD, "commit", "-m", "alice change")
 			oldStarted <- req.RunID
 			select {
 			case <-releaseOld:
@@ -260,19 +376,7 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 				return ctx.Err()
 			}
 			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
-		},
-	}
-	oldHost := &fakeHost{
-		runtimes:   map[string]*fakeRuntime{"cmd": oldRT},
-		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
-	}
-	spec := RuntimeSpec{Name: "fake", Command: "cmd", PoolID: "pool-alice", Models: []string{"m-1"}}
-	oldAg := New(Config{
-		NodeID: nodeActor.ID, StateDir: stateDir, CASRoot: casDir,
-		Concurrency: 1, HeartbeatInterval: 10 * time.Millisecond, PollInterval: 5 * time.Millisecond,
-		Runtimes: []RuntimeSpec{spec}, RepoRoots: map[domain.ID]string{repo.ID: repoDir},
-	}, client, oldHost, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
-	check(oldAg.Qualify(ctx))
+		})
 	check(svc.Sweep(ctx))
 
 	oldClaimCtx, cancelOldClaim := context.WithCancel(ctx)
@@ -296,41 +400,24 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 	}
 
 	// Queue a second dossier for bob before starting the new process.
-	dBob, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
-		KRID:        kr.ID,
-		Owner:       alice.ID,
-		Intent:      domain.IntentDraft{Goal: "Second run for bob"},
-		RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"bob.txt"}}},
-	})
-	check(err)
+	dBob := l.item("Second run for bob", "bob.txt")
 	check(svc.Sweep(ctx))
 
 	newFinished := make(chan domain.ID, 1)
 	var newCommitted atomic.Bool
-	newRT := &fakeRuntime{
-		probeResp: plugin.ProbeResponse{OK: true},
-		startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+	newAg := l.process(Config{
+		StateDir: stateDir, CASRoot: casDir,
+		Concurrency: 2, HeartbeatInterval: 20 * time.Millisecond, PollInterval: 5 * time.Millisecond,
+	}, wtDir,
+		func(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
 			if newCommitted.CompareAndSwap(false, true) {
-				if err := os.WriteFile(filepath.Join(req.CWD, "bob.txt"), []byte("bob\n"), 0o600); err != nil {
+				if err := commitFile(ctx, req.CWD, "bob.txt"); err != nil {
 					return err
 				}
-				testGit(t, req.CWD, "add", "bob.txt")
-				testGit(t, req.CWD, "commit", "-m", "bob change")
 				newFinished <- req.RunID
 			}
 			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
-		},
-	}
-	newHost := &fakeHost{
-		runtimes:   map[string]*fakeRuntime{"cmd": newRT},
-		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
-	}
-	newAg := New(Config{
-		NodeID: nodeActor.ID, StateDir: stateDir, CASRoot: casDir,
-		Concurrency: 2, HeartbeatInterval: 20 * time.Millisecond, PollInterval: 5 * time.Millisecond,
-		Runtimes: []RuntimeSpec{spec}, RepoRoots: map[domain.ID]string{repo.ID: repoDir},
-	}, client, newHost, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
-	check(newAg.Qualify(ctx))
+		})
 
 	// Start the new process FIRST, then immediately send drain (SIGTERM) to the old one.
 	newClaimCtx, cancelNewClaim := context.WithCancel(ctx)
@@ -353,7 +440,7 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 	for {
 		var inst string
 		_ = db.View(ctx, func(r store.Reader) error {
-			if hb, err := r.NodeHeartbeat(ctx, nodeActor.ID); err == nil {
+			if hb, err := r.NodeHeartbeat(ctx, l.client.node.ID); err == nil {
 				inst = hb.Instance
 			}
 			return nil

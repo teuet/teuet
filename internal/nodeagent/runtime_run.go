@@ -55,6 +55,11 @@ func resumePrompt(brief, delta, sessionID, spaceContext string) string {
 	return brief + "\n\n" + delta
 }
 
+// predecessorPoll is how often a run looks whether another process of the node still holds its predecessor.
+const predecessorPoll = 200 * time.Millisecond
+
+// stopPredecessor returns once no process of the node holds priorRunID. A process that drains
+// hears from L0 that the run ended and stops it itself.
 func (a *agent) stopPredecessor(ctx context.Context, priorRunID domain.ID) error {
 	a.mu.Lock()
 	prior, active := a.activeRuntimes[priorRunID]
@@ -62,14 +67,26 @@ func (a *agent) stopPredecessor(ctx context.Context, priorRunID domain.ID) error
 		prior.stop(errRunEnded)
 	}
 	a.mu.Unlock()
-	if !active {
-		return nil
+	if active {
+		select {
+		case <-prior.done:
+		case <-ctx.Done():
+			return fmt.Errorf("wait for predecessor cleanup: %w", ctx.Err())
+		}
 	}
-	select {
-	case <-prior.done:
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("wait for predecessor cleanup: %w", ctx.Err())
+	for {
+		runs, err := ListActiveRuns(a.cfg.StateDir)
+		if err != nil {
+			return fmt.Errorf("read which runs the node holds: %w", err)
+		}
+		if !slices.ContainsFunc(runs, func(r ActiveRun) bool { return r.RunID == priorRunID && r.NodePID != os.Getpid() }) {
+			return nil
+		}
+		select {
+		case <-time.After(predecessorPoll):
+		case <-ctx.Done():
+			return fmt.Errorf("wait for predecessor cleanup: %w", ctx.Err())
+		}
 	}
 }
 
@@ -276,6 +293,11 @@ func (a *agent) prepareRuntimeWorkspace(ctx context.Context, run domain.Run, pul
 		}
 	} else {
 		w.wt.Path = run.WorktreePath
+	}
+	if _, ok := a.worktrees.(*gitWorktreeManager); ok && !run.SelfContained() && !w.bundled && !reviewsCommit {
+		if err := checkCheckout(ctx, w.wt.Path); err != nil {
+			return w, err
+		}
 	}
 	if !readOnly {
 		if scopedCheckLine == "" {
