@@ -51,10 +51,10 @@ for this machine in the team checkout or where it should clone the repository.
 
 ### 1. Install
 
-The one-line install and join starts with **v0.11.0**. Until that release,
-use the [standalone installer](../README.md#install) or the
-[Windows installer](#windows-11-worker), then join with the same link.
-If teuet is already installed, go straight to joining.
+Run the one-line install and join command from the invitation, or install
+teuet first with the [standalone installer](../README.md#install) or the
+[Windows installer](#windows-11-worker). If teuet is already installed, go
+straight to joining.
 
 ### 2. Join
 
@@ -153,7 +153,7 @@ supported agent CLI such as Claude Code or Codex. Open Windows PowerShell
 
 The installer verifies the release ZIP and adds
 `%LOCALAPPDATA%\Programs\teuet` to your user PATH. To choose a release or
-directory, download the script and run `.\install.ps1 -Version v0.10.0 -Prefix 'C:\path\to\bin'`.
+directory, download the script and run `.\install.ps1 -Version v0.11.0 -Prefix 'C:\path\to\bin'`.
 
 In your own Windows checkout, run these commands and paste the whole team
 invitation when prompted.
@@ -200,7 +200,7 @@ item.
 To override policy and upgrade by hand:
 
 ```sh
-teuet node upgrade --to v0.10.0
+teuet node upgrade --to v0.11.0
 ```
 
 Restart the node after a manual upgrade. An automatic upgrade starts a

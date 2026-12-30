@@ -87,6 +87,16 @@ and small deliveries keep review after a failed base check. Hosted supervisors
 keep their live sessions, and a supervisor-only node stays visible. Status and
 item details show wait deadlines when known. See [CHANGELOG](../CHANGELOG.md).
 
+## Shipped in v0.11.0
+
+Ordinary Git deliveries land on the working branch first while checks and review
+decide confirmation. Teammates join with one expiring invitation link, and
+hosted supervisors upgrade without losing their session or lease. Nodes keep
+finished work through short server outages, can place working copies on another
+disk, and refuse mismatched server contracts. SQLite ledgers keep a backup copy
+before schema changes, and efficiency tracks elapsed time to first confirmation
+alongside prompt cache writes and priced token waste. See [CHANGELOG](../CHANGELOG.md).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel
@@ -121,7 +131,7 @@ Operators can spot a blocker quickly and small changes land with little overhead
   The latest run under host load measured Work at 1714 ms, Activity at 1616 ms,
   Fleet at 1514 ms and Insights at 1373 ms.
 - Show ownership, coverage gaps and complete delivery evidence.
-- Measure and reduce delays from dispatch through confirmation.
+- Reduce delays from dispatch through confirmation.
 
 **Exit** — All four views meet the budget, a small item's median delivery time is at most 25 minutes and review, verification and audit consume at most 15% of fleet time.
 
