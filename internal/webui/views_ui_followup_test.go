@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -267,31 +269,88 @@ func liveShapedWorkBoard() domain.BoardView {
 }
 
 // TestWorkPhoneShowsStageLabelsAndTwoLineTitles (goal 2): at 390px the stage track carries a
-// compact column label per stage (never just six bare dots), and a long item title wraps to two
-// lines before truncating instead of cutting at ~20 characters where the dots begin.
+// distinct compact column label per stage in both languages (never just six bare dots or
+// duplicate Chinese 审), a live row with a retry count keeps all six stages in one line with
+// the count beside the title, and long titles in both the tree and Now strip wrap to two lines.
 func TestWorkPhoneShowsStageLabelsAndTwoLineTitles(t *testing.T) {
 	t.Parallel()
-	h := newWorkShell(t, liveShapedWorkBoard())
+	view := workBoard([]wObj{
+		{title: "The portal reads as a polished product", krs: []wKR{
+			{title: "Every view answers one question", items: []wItem{
+				{state: domain.DossierConfirmed, title: "final UI (A): phone layout Fleet/Work, title truncation, model lists"},
+				{state: domain.DossierRunning, title: "Retry-heavy work item whose six stages must stay on one line on a phone"},
+			}},
+		}},
+	})
+	view.Lanes[0].KeyResults[0].Rows[1].Pipeline[0].Attempts = 2
+	view.Status = []domain.StatusLine{{
+		Group:     domain.StatusRunning,
+		DossierID: "d-1-1-2",
+		Handle:    "O1.KR1.W2",
+		Title:     "A long title in the Now strip that must wrap onto a second line instead of cutting short",
+		Why:       "running",
+		Stage:     domain.StageWork,
+		Since:     view.AsOf.Add(-3 * time.Minute),
+	}}
+	h := newWorkShell(t, view)
 	browser, cancel := workBrowser(t)
 	defer cancel()
 	setViewport(t, browser, 390, 844, true)
-	browser.Navigate(t, h.srv.URL+"/#/work")
-	browser.WaitSelector(t, `[data-view="work"] .w-row`)
-	browser.AssertClean(t)
-
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
-	if got := js(`const heads = [...document.querySelectorAll('.o-stages .w-head')];
-		if (heads.length !== 6) return "count " + heads.length;
-		if (getComputedStyle(heads[0]).fontSize !== "0px") return "full word not hidden";
-		const shorts = new Set(heads.map((h) => getComputedStyle(h, "::after").content));
-		if ([...shorts].some((s) => s === '""' || s === "none")) return "empty compact label";
-		return "ok"`); got != "ok" {
-		t.Errorf("phone compact stage labels: %s", got)
-	}
-	if got := js(`const title = document.querySelector('.w-title');
-		const cs = getComputedStyle(title);
-		return [cs.whiteSpace, cs.webkitLineClamp].join("|")`); got != "normal|2" {
-		t.Errorf("item title wrap style = %q, want \"normal|2\" (wraps up to two lines before truncating)", got)
+
+	for _, lang := range []string{"en", "zh"} {
+		browser.Navigate(t, h.srv.URL+"/#/work")
+		browser.WaitSelector(t, `[data-view="work"] .w-row`)
+		if lang == "zh" {
+			browser.Eval(t, `localStorage.setItem("teuet.lang", "zh"); location.reload()`)
+			browser.Wait(t, `document.documentElement.lang === "zh" && document.querySelectorAll('[data-view="work"] .w-row').length === 2`)
+		}
+		browser.AssertClean(t)
+
+		if got := js(`const heads = [...document.querySelectorAll('.o-stages .w-head')];
+			if (heads.length !== 6) return "count " + heads.length;
+			if (getComputedStyle(heads[0]).fontSize !== "0px") return "full word not hidden";
+			const raw = heads.map((h) => getComputedStyle(h, "::after").content);
+			if (raw.some((s) => s === '""' || s === "none")) return "empty compact label";
+			if (new Set(raw).size !== 6) return "duplicate labels: " + raw.join(",");
+			return "ok"`); got != "ok" {
+			t.Errorf("%s phone compact stage labels: %s", lang, got)
+		}
+		if got := js(`const live = document.querySelector('.w-row[data-landed="false"]');
+			const cells = [...live.querySelectorAll('.w-track .cell')];
+			const tops = cells.map((c) => Math.round(c.getBoundingClientRect().top));
+			if (Math.max(...tops) - Math.min(...tops) > 2) return "stages wrapped: " + tops.join(",");
+			const reruns = live.querySelector('.w-reruns').getBoundingClientRect();
+			const title = live.querySelector('.w-title').getBoundingClientRect();
+			if (Math.abs(reruns.top - title.top) > 4 || reruns.left < title.right - 1) return "reruns not beside title";
+			return "ok"`); got != "ok" {
+			t.Errorf("%s live row with retry count: %s", lang, got)
+		}
+		if got := js(`const title = document.querySelector('.w-title');
+			const cs = getComputedStyle(title);
+			return [cs.whiteSpace, cs.webkitLineClamp].join("|")`); got != "normal|2" {
+			t.Errorf("%s item title wrap style = %q, want \"normal|2\"", lang, got)
+		}
+		if got := js(`const title = document.querySelector('.now-title');
+			const cs = getComputedStyle(title);
+			const lines = Math.round(title.getBoundingClientRect().height / parseFloat(cs.lineHeight));
+			return [cs.whiteSpace, cs.webkitLineClamp, lines >= 2].join("|")`); got != "normal|2|true" {
+			t.Errorf("%s now-title wrap style|two-lines = %q, want \"normal|2|true\"", lang, got)
+		}
+		if got := js(`return document.documentElement.scrollWidth <= document.documentElement.clientWidth`); got != "true" {
+			t.Errorf("%s phone work page scrolls sideways", lang)
+		}
+		if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" && !t.Failed() {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("work-%s-390.png", lang)), browser.Screenshot(t), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			setViewport(t, browser, 1280, 900, false)
+			browser.Wait(t, `innerWidth === 1280`)
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("work-%s-1280.png", lang)), browser.Screenshot(t), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			setViewport(t, browser, 390, 844, true)
+		}
 	}
 }
 

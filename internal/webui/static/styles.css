@@ -653,7 +653,7 @@ code, pre, .mono, .tabular, .brand-mark, .auth-principal, .kpi-value, .input.mon
 .code-block-copy { position: absolute; top: 6px; right: 6px; }
 
 /* ---------- Floating layers: the only elements with radius and shadow ---------- */
-.backdrop { position: fixed; inset: 0; z-index: 40; background: var(--scrim); animation: fade-in 160ms ease-out; }
+.backdrop { position: fixed; inset: 0; z-index: 45; background: var(--scrim); animation: fade-in 160ms ease-out; }
 
 .drawer {
   position: fixed;

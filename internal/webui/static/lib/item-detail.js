@@ -443,12 +443,19 @@ function stageBody(ctx, item, stage, cell) {
     const allowed = dec ? t(dec.disposition?.kind === "Proceed" ? "detail.merge.allowed" : "detail.merge.decided", { policy: dec.policy_version || "policy", kind: String(dec.disposition?.kind || "").toLowerCase() }) : "";
     const effects = view.side_effects || [];
     const current = latestSideEffect(effects);
+    const mergeTarget = (rawTarget) => {
+      const raw = String(rawTarget || "");
+      const m = raw.match(/^(.*)@([0-9a-f]{8,})$/i);
+      const base = (m ? m[1] : raw).replace(/^(?:id-[A-Z2-7]+:)?refs\/heads\//, "");
+      return oneLine(m ? `${base}@${m[2].slice(0, 7)}` : base, 60);
+    };
     rows = effects.flatMap((s) => {
       if (s.reason === ALREADY_PRESENT) return [row(t("detail.merge.alreadyPresent"))];
       const done = s.state === "committed", bad = s.state === "fence_rejected" || s.state === "outcome_unknown";
-      const line = view.merge_name ? (done ? t("detail.publish.done", { target: oneLine(s.target, 60), version: oneLine(s.result_ref, 40) }) : oneLine(s.target, 60))
-        : done && s.action === "merge" && s.result_ref ? t(s === current ? "detail.merge.target" : "detail.merge.done", { target: oneLine(s.target, 60), sha: shortHash(s.result_ref).slice(0, 7) }) : `${s.action} ${oneLine(s.target, 60)}`;
-      const status = row([line, allowed].filter(Boolean).join(" · "), done ? "" : tone(s.state, bad ? "danger" : "warn"), s.irreversible && !view.merge_name ? (bad ? tone("irreversible", "danger") : tone(t("detail.merge.push", { target: oneLine(s.target, 60) }), "muted")) : "");
+      const target = mergeTarget(s.target);
+      const line = view.merge_name ? (done ? t("detail.publish.done", { target, version: oneLine(s.result_ref, 40) }) : target)
+        : done && s.action === "merge" && s.result_ref ? t(s === current ? "detail.merge.target" : "detail.merge.done", { target, sha: shortHash(s.result_ref).slice(0, 7) }) : `${s.action} ${target}`;
+      const status = row([line, allowed].filter(Boolean).join(" · "), done ? "" : tone(s.state, bad ? "danger" : "warn"), s.irreversible && !view.merge_name ? (bad ? tone("irreversible", "danger") : tone(t("detail.merge.push", { target }), "muted")) : "");
       return s.state === "fence_rejected" && s.reason ? [status, row(mergeRejection(ctx, view, s.reason))] : [status];
     });
   } else {

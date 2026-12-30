@@ -167,6 +167,7 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 .ip-stage[data-current="true"] .ip-word { color: var(--accent); }
 .ip-stage-body { display: flex; flex-direction: column; gap: var(--space-2); padding: 0 0 var(--space-3) 32px; font-size: 13px; }
 .ip-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; overflow-wrap: anywhere; }
+.ip-row .pill { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 /* An attempt line and a probe line each stay on one row at every width, desktop included (section 2.8):
    the model/node or check phrase shrinks and ellipsizes instead of wrapping the whole row into a ragged
    two- or three-line block. */
@@ -250,14 +251,13 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 [data-pending] .m-pending-dot { margin-right: var(--space-1); }
 
 /* Scrim and phone sheet. */
-.ip-scrim { position: fixed; inset: 0; z-index: 55; background: var(--scrim); }
+.ip-scrim { position: fixed; inset: 0; z-index: 35; background: var(--scrim); }
 @media (max-width: 640px) {
-  .item-panel { top: 0; left: 0; right: 0; bottom: 0; z-index: 60; width: auto; border-left: 0; box-shadow: none; padding-top: var(--sat); }
+  .item-panel { top: 0; left: 0; right: 0; bottom: 0; width: auto; border-left: 0; box-shadow: none; padding-top: var(--sat); }
   .ip-head { padding-left: max(var(--space-4), var(--sal)); padding-right: max(var(--space-2), var(--sar)); }
   .ip-grabber { display: block; }
   .ip-head [data-expand] { display: none; }
   .ip-pos { padding-top: 10px; }
-  .toast-stack { z-index: 70; }
   body[data-item-open] .nav-tabs { visibility: hidden; }
   body[data-item-open] .view-root { margin-right: 0; }
   .ip-change-areas { grid-template-columns: minmax(0, 1fr) 48px 4.5em; }
