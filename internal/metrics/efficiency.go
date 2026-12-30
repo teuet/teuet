@@ -19,8 +19,8 @@ var m2EvidenceKinds = slices.Concat(findingEvidenceKinds, []domain.EventKind{
 	domain.EventRunLeased, domain.EventIntentRevised,
 	domain.EventSideEffectCommitted,
 	domain.EventBlindSampleSelected, domain.EventBlindSampleReviewed,
-	domain.EventL2Decision, domain.EventSteerApplied, domain.EventVerdictRecorded,
-	domain.EventRouterUpdated, domain.EventRouterRolledBack, domain.EventPolicyPromoted, domain.EventPolicyRolledBack,
+	domain.EventSteerApplied, domain.EventVerdictRecorded,
+	domain.EventPolicyPromoted, domain.EventPolicyRolledBack,
 })
 
 func (r *reporter) Efficiency(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {

@@ -17,11 +17,12 @@ type evidenceKey struct {
 	id   domain.ID
 }
 
-type evidenceIndex map[evidenceKey][]domain.AuditRow
+type evidenceIndex map[evidenceKey][]*domain.AuditRow
 
 func indexEvidence(events []domain.AuditRow, kinds []domain.EventKind) evidenceIndex {
 	index := make(evidenceIndex)
-	for _, event := range events {
+	for i := range events {
+		event := &events[i]
 		if !slices.Contains(kinds, event.Kind) {
 			continue
 		}
@@ -38,7 +39,7 @@ func indexEvidence(events []domain.AuditRow, kinds []domain.EventKind) evidenceI
 func (e evidenceIndex) add(c *cohort, id domain.ID, kinds ...domain.EventKind) {
 	for _, kind := range kinds {
 		for _, event := range e[evidenceKey{kind, id}] {
-			c.addEvent(event)
+			c.addEvent(*event)
 		}
 	}
 }
@@ -46,7 +47,7 @@ func (e evidenceIndex) add(c *cohort, id domain.ID, kinds ...domain.EventKind) {
 func (e evidenceIndex) at(kind domain.EventKind, id domain.ID, at time.Time, c *cohort) {
 	for _, event := range e[evidenceKey{kind, id}] {
 		if event.At.Equal(at) {
-			c.addEvent(event)
+			c.addEvent(*event)
 		}
 	}
 }
@@ -92,7 +93,7 @@ func confirmationCohorts(dossiers []domain.Dossier, evidence evidenceIndex, repo
 		for _, kind := range []domain.EventKind{domain.EventDefectReported, domain.EventDossierReopened} {
 			for _, event := range evidence[evidenceKey{kind, dossier.ID}] {
 				if !event.At.Before(at) && event.At.Before(end) {
-					defects.addEvent(event)
+					defects.addEvent(*event)
 					reported = true
 				}
 			}
@@ -121,7 +122,7 @@ func (c *cohort) addConfirmation(dossier domain.Dossier, evidence evidenceIndex)
 		}) {
 			continue
 		}
-		c.addEvent(event)
+		c.addEvent(*event)
 	}
 }
 

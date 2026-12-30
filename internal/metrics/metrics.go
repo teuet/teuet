@@ -107,11 +107,30 @@ type reporter struct {
 	scanInterval time.Duration
 }
 
-var baseEvidenceKinds = []domain.EventKind{
+// Earlier openings, scans and run events can supply evidence for a window.
+var historicalEvidence = []domain.EventKind{
 	domain.EventDossierStateChanged, domain.EventDefectReported, domain.EventDossierReopened,
-	domain.EventAskOpened, domain.EventAskAnswered, domain.EventAskTimedOut,
-	domain.EventRepoScanned, domain.EventObservationRecorded,
+	domain.EventAskOpened, domain.EventRepoScanned,
 	domain.EventRunCompleted, domain.EventRunReceipt, domain.EventHostedTokenUsage,
+}
+
+var windowEvidence = []domain.EventKind{
+	domain.EventAskAnswered, domain.EventAskTimedOut, domain.EventObservationRecorded,
+}
+
+func efficiencyEvidence(window domain.TimeRange) (store.AuditFilter, []domain.EventKind) {
+	history := slices.Concat(historicalEvidence, m2EvidenceKinds)
+	current := slices.Concat(windowEvidence, []domain.EventKind{
+		domain.EventL2Decision, domain.EventRouterUpdated, domain.EventRouterRolledBack,
+	})
+	return store.AuditFilter{
+		Window:       window,
+		HistoryKinds: append(history, domain.EventRunQueued, domain.EventRunFailover),
+		MetricActions: append(current,
+			domain.EventDependencyChanged, domain.EventDossierFirstSet, domain.EventLimitSet, domain.EventRunFailover,
+			domain.EventDossierSteered, domain.EventIntentRevised, domain.EventRunRevoked, domain.EventRuleApplied,
+		),
+	}, slices.Concat(history, current)
 }
 
 func (r *reporter) Report(ctx context.Context, window domain.TimeRange) (Report, error) {
@@ -135,7 +154,7 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 		if err != nil {
 			return fmt.Errorf("read Asks: %w", err)
 		}
-		kinds := baseEvidenceKinds
+		kinds := slices.Concat(historicalEvidence, windowEvidence)
 		prior, hasPrior := priorWindowOf(window)
 		actionWindow := window
 		if efficiency != nil && window.To.Equal(asOf) {
@@ -143,12 +162,7 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 		}
 		filter := store.AuditFilter{Kinds: kinds}
 		if efficiency != nil {
-			kinds = slices.Concat(kinds, m2EvidenceKinds)
-			filter = store.AuditFilter{Window: actionWindow, HistoryKinds: slices.Concat(kinds, []domain.EventKind{domain.EventRunQueued, domain.EventRunFailover}), MetricActions: []domain.EventKind{
-				domain.EventDependencyChanged, domain.EventDossierFirstSet, domain.EventLimitSet, domain.EventRunFailover,
-				domain.EventDossierSteered, domain.EventIntentRevised, domain.EventRunRevoked, domain.EventRuleApplied,
-				domain.EventL2Decision, domain.EventAskAnswered,
-			}}
+			filter, kinds = efficiencyEvidence(actionWindow)
 			if hasPrior {
 				filter.Window.From = prior.From
 			}

@@ -6,6 +6,28 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
+// Queue order determines rework. Evidence can also carry hashes, and a
+// delivery manifest can be attached to another event with the same hash.
+func (r *ledgerReader) metricAudit(ctx context.Context, filter AuditFilter) ([]domain.AuditRow, error) {
+	window, bounds := timePredicate("TRUE", nil, "at", filter.Window)
+	fields := `event_id, kind, entity_kind, entity_id, dossier_id, actor_kind, at,
+ CASE
+ WHEN kind IN ('dossier.state_changed','hosted_l3.token_usage','side_effect.committed') THEN detail_json
+ WHEN ` + window + ` AND (entity_kind = 'alert' OR kind IN ('dossier.steered','dossier.intent_revised',
+      'run.revoked','rule.applied','l2.decision') OR ` + metricFlags + `) THEN detail_json
+ WHEN json_extract(detail_json, '$.artifact_hashes') IS NOT NULL AND detail_json LIKE '%"repo_deliveries"%' THEN detail_json
+ WHEN kind IN ('run.queued','run.failover') THEN NULL
+ ELSE '{"artifact_hashes":' || json_extract(detail_json, '$.artifact_hashes') || '}'
+ END`
+	query, args := auditSelection(filter, r.tx.postgres, fields, "")
+	return readList(ctx, r.tx, func(row scanner) (domain.AuditRow, error) {
+		var d domain.AuditRow
+		err := row.Scan(&d.EventID, &d.Kind, &d.EntityKind, &d.EntityID, &d.DossierID, &d.Actor.Kind,
+			timestampColumn{&d.At}, jsonColumn{value: &d.Detail, nullable: true})
+		return d, err
+	}, query, append(bounds, args...)...)
+}
+
 // The report needs the full item population for history, ownership and landing
 // status. It never needs the acceptance, attempt or dependency documents.
 func (r *ledgerReader) MetricDossiers(ctx context.Context) ([]domain.Dossier, error) {

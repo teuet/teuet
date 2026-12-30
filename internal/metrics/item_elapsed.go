@@ -99,8 +99,8 @@ func itemElapsed(dossiers []domain.Dossier, runs []domain.Run, evidence evidence
 func firstConfirmation(d domain.Dossier, evidence evidenceIndex) (time.Time, *domain.AuditRow) {
 	var first *domain.AuditRow
 	for _, event := range evidence[evidenceKey{domain.EventDossierStateChanged, d.ID}] {
-		if isConfirmation(event) && (first == nil || event.At.Before(first.At)) {
-			first = &event
+		if isConfirmation(*event) && (first == nil || event.At.Before(first.At)) {
+			first = event
 		}
 	}
 	if first != nil {

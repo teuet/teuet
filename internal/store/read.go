@@ -611,12 +611,12 @@ func timePredicate(query string, args []any, column string, w domain.TimeRange) 
 	return query, args
 }
 
+const metricFlags = `(CAST(json_extract(detail_json, '$.active_correction') AS TEXT) IN ('1','true')
+ OR CAST(json_extract(detail_json, '$.human_intervention') AS TEXT) IN ('1','true'))`
+
 // auditQuery uses the audit kind, time and dossier indexes to find matching rows.
 func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 	columns := auditColumns
-	if len(filter.HistoryKinds) > 0 && filter.MetricActions != nil {
-		columns = "event_id, kind, entity_kind, entity_id, dossier_id, NULL, '', actor_kind, at, detail_json"
-	}
 	if filter.Summary {
 		columns = `event_id, kind, entity_kind, entity_id, dossier_id, NULL, '', '', at,
  CASE WHEN entity_kind = 'key_result' THEN detail_json ELSE '{}' END`
@@ -630,8 +630,7 @@ func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 func auditSelection(filter AuditFilter, postgres bool, fields, extra string) (string, []any) {
 	bounds, args := timePredicate("TRUE", nil, "at", filter.Window)
 	if filter.MetricActions != nil {
-		bounds += ` AND (CAST(json_extract(detail_json, '$.active_correction') AS TEXT) IN ('1','true')
- OR CAST(json_extract(detail_json, '$.human_intervention') AS TEXT) IN ('1','true')`
+		bounds += " AND (" + metricFlags
 		if len(filter.MetricActions) > 0 {
 			bounds += " OR entity_kind = ? OR kind IN (" + placeholders(len(filter.MetricActions)) + ")"
 			args = append(args, domain.EntityAlert)
@@ -643,9 +642,19 @@ func auditSelection(filter AuditFilter, postgres bool, fields, extra string) (st
 	}
 	predicate := " WHERE " + bounds
 	if len(filter.HistoryKinds) > 0 && (len(args) > 0 || filter.MetricActions != nil) {
-		predicate = " WHERE ((" + bounds + ") OR kind IN (" + placeholders(len(filter.HistoryKinds)) + "))"
+		history := "kind IN (" + placeholders(len(filter.HistoryKinds)) + ")"
+		var kinds []any
 		for _, kind := range filter.HistoryKinds {
-			args = append(args, kind)
+			kinds = append(kinds, kind)
+		}
+		if filter.MetricActions != nil {
+			// Read in commit order. An indexed OR can fetch and sort the entire
+			// history before it returns the first row.
+			predicate = " WHERE CASE WHEN " + history + " THEN TRUE ELSE (" + bounds + ") END"
+			args = append(kinds, args...)
+		} else {
+			predicate = " WHERE ((" + bounds + ") OR " + history + ")"
+			args = append(args, kinds...)
 		}
 	}
 	if len(filter.At) > 0 {
@@ -703,7 +712,7 @@ func auditSelection(filter AuditFilter, postgres bool, fields, extra string) (st
 	if filter.Limit > 0 {
 		order += " LIMIT ?"
 	}
-	if !postgres && filter.AfterPosition == 0 && len(args) > 0 && (len(filter.Kinds) != 1 || hasRange) {
+	if !postgres && (filter.MetricActions == nil || len(filter.HistoryKinds) == 0) && filter.AfterPosition == 0 && len(args) > 0 && (len(filter.Kinds) != 1 || hasRange) {
 		table := "audit_events"
 		if filter.DossierID == nil && len(filter.DossierIDs) == 0 && len(filter.HistoryKinds) == 0 &&
 			(len(filter.At) > 0 || !filter.Window.From.IsZero()) {
@@ -727,6 +736,9 @@ func auditSelection(filter AuditFilter, postgres bool, fields, extra string) (st
 }
 
 func (r *ledgerReader) Audit(ctx context.Context, filter AuditFilter) ([]domain.AuditRow, error) {
+	if len(filter.HistoryKinds) > 0 && filter.MetricActions != nil && filter.Limit == 0 && !filter.Summary {
+		return r.metricAudit(ctx, filter)
+	}
 	query, args := auditQuery(filter, r.tx.postgres)
 	if filter.Limit > 0 {
 		return readList(ctx, r.tx, scanPositionedAudit, query, args...)
