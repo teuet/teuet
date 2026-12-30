@@ -51,7 +51,10 @@ func TestCancelledVerifierReleasesSlot(t *testing.T) {
 		runs.Wait()
 	}()
 	t.Cleanup(func() { cancel(); <-stopped })
-	waitUntil(t, "verifier child to install its signal handler", func() bool { return exists(ready) })
+	waitUntil(t, "verifier child to install its signal handler", func() bool {
+		_, err := os.Stat(ready)
+		return err == nil
+	})
 	client.mu.Lock()
 	client.liveResult.EndedRunIDs = []domain.ID{"alice"}
 	client.mu.Unlock()
