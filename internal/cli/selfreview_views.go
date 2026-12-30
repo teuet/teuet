@@ -111,19 +111,38 @@ func formatGoalsView(view domain.GoalsView, now time.Time) string {
 	return b.String()
 }
 
+func coverageLabel(name metrics.Name) string {
+	switch name {
+	case metrics.CostPerConfirmed:
+		return "items priced"
+	case metrics.MetaOverheadShare:
+		return "runs priced"
+	default:
+		return ""
+	}
+}
+
 func formatMetricReadingStatus(m domain.MetricReading) string {
 	fraction := ""
 	if m.Ratio != nil && m.Ratio.Denominator > 0 {
 		fraction = fmt.Sprintf("%d/%d", m.Ratio.Numerator, m.Ratio.Denominator)
 	}
+	return metricStatus(metrics.Name(m.Name), m.Reading, fraction, m.NamedDossiers)
+}
+
+func metricStatus(name metrics.Name, reading domain.Reading[float64], fraction string, named []domain.ID) string {
+	label := coverageLabel(name)
+	if fraction != "" && label != "" {
+		fraction += " " + label
+	}
 	switch {
-	case m.Reading.Unavailable != "":
-		if fraction != "" && (m.Name == string(metrics.CostPerConfirmed) || m.Name == string(metrics.MetaOverheadShare)) {
-			return fmt.Sprintf("unavailable (%s, %s runs settled)", m.Reading.Unavailable, fraction)
+	case reading.Unavailable != "":
+		if fraction != "" && label != "" {
+			return fmt.Sprintf("unavailable (%s, %s)", reading.Unavailable, fraction)
 		}
-		return fmt.Sprintf("unavailable (%s)", m.Reading.Unavailable)
-	case m.Reading.Value != nil:
-		v := *m.Reading.Value
+		return fmt.Sprintf("unavailable (%s)", reading.Unavailable)
+	case reading.Value != nil:
+		v := *reading.Value
 		if fraction != "" {
 			return fmt.Sprintf("%.2f (%s)", v, fraction)
 		}
@@ -133,8 +152,8 @@ func formatMetricReadingStatus(m domain.MetricReading) string {
 		return fmt.Sprintf("%.2f", v)
 	case fraction != "":
 		status := fraction + " (small sample)"
-		if len(m.NamedDossiers) > 0 {
-			status += " [" + formatShortIDs(m.NamedDossiers) + "]"
+		if len(named) > 0 {
+			status += " [" + formatShortIDs(named) + "]"
 		}
 		return status
 	default:
@@ -186,6 +205,12 @@ func formatReadingPercent(r domain.Reading[float64]) string {
 	return out
 }
 
+func writeSharedSupervisorCost(b *strings.Builder, cost *domain.Reading[float64]) {
+	if cost != nil {
+		fmt.Fprintf(b, "\nShared supervisor cost: %s\n", formatReadingFloat(*cost, "$%.2f"))
+	}
+}
+
 func formatEfficiencyView(view domain.EfficiencyView) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Efficiency (def v%d, %s to %s UTC)\n\n",
@@ -215,6 +240,7 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 	}
 	_ = tw.Flush()
 
+	writeSharedSupervisorCost(&b, view.SharedSupervisorCost)
 	if len(view.ConfirmedByBasis) > 0 {
 		parts := mapList(slices.Sorted(maps.Keys(view.ConfirmedByBasis)), func(k domain.ConfirmBasis) string {
 			return fmt.Sprintf("%s=%d", k, view.ConfirmedByBasis[k])

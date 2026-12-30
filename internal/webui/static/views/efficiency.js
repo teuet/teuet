@@ -33,15 +33,12 @@ const renderBasisPill = (basis, reason) => (String(basis).toLowerCase() === 'mea
 const METRIC_META = {
   active_corrections_per_confirmed: { better: 'lower', kind: 'ratio_per' },
   post_confirmation_defect_rate: { better: 'lower', kind: 'pct' },
-  // Their Ratio is run-settlement coverage (settled/total intersecting runs), not the fraction
-  // behind the dollar value, so it needs its own label — a bare "(n/d)" next to a $ or % value
-  // reads as if it were that value's own numerator/denominator, and for these two it never is.
-  cost_per_confirmed_dossier: { better: 'lower', kind: 'usd', ratioLabel: 'runsSettled' },
+  cost_per_confirmed_dossier: { better: 'lower', kind: 'usd', ratioLabel: 'itemsPriced' },
   ask_response_median_seconds: { better: 'lower', kind: 'duration' },
   ask_response_p95_seconds: { better: 'lower', kind: 'duration' },
   human_interventions_per_confirmed: { better: 'lower', kind: 'ratio_per' },
   ai_decision_overturn_rate: { better: 'lower', kind: 'pct' },
-  meta_overhead_share: { better: 'lower', kind: 'pct', cap: 0.15, ratioLabel: 'runsSettled' },
+  meta_overhead_share: { better: 'lower', kind: 'pct', cap: 0.15, ratioLabel: 'runsPriced' },
   linkage_rate: { better: 'higher', kind: 'pct' },
   active_global_rule_count: { better: 'lower', kind: 'count', capCount: 15 },
   audit_precision: { better: 'higher', kind: 'pct' },
@@ -295,6 +292,8 @@ function verdictSection(all, days, anyPrior) {
     const delta = anyPrior ? metricDelta(m, meta, days) : null;
     if (delta) block.appendChild(delta);
     const value = block.querySelector('.kpi-value');
+    if (meta.ratioLabel && v.ratio) value.after(el('span', { class: 'muted small' }, v.ratio));
+    if (meta.ratioLabel && m.reading?.note) block.appendChild(el('span', { class: 'muted small' }, humanToken('reason', m.reading.note)));
     if (m.reading?.basis === 'estimated') value.after(renderBasisPill('estimated', m.reading.note));
     if (!v.node && !v.small && TICK_KINDS.has(meta.kind)) Object.assign(value.dataset, { tick: String(meta.kind === 'pct' ? m.reading.value * 100 : m.reading.value), tickKind: meta.kind, tickKey: m.name });
     return block;
@@ -320,7 +319,7 @@ function noPriorNote(all, anyPrior) {
 }
 
 // A section whose metrics are all unavailable (and carries no extra body) collapses to one muted line (SPEC §4.3).
-function themeSection(th, list, asOf, ctx, handles, days, anyPrior, extraMetrics = []) {
+function themeSection(th, list, asOf, ctx, handles, days, anyPrior, extraMetrics = [], note = null) {
   const allUnavailable = list.length > 0 && extraMetrics.length === 0 && list.every((m) => m.reading?.unavailable && !m.ratio);
   let body;
   if (list.length === 0 && extraMetrics.length === 0) {
@@ -337,7 +336,7 @@ function themeSection(th, list, asOf, ctx, handles, days, anyPrior, extraMetrics
       : null;
     body = metricsTable(list, asOf, ctx, handles, days, hasDelta, hasTarget, extra);
   }
-  return section(`theme-${th.key}`, t(`efficiency.theme.${th.key}`), t(`efficiency.theme.${th.key}.sub`), body);
+  return section(`theme-${th.key}`, t(`efficiency.theme.${th.key}`), t(`efficiency.theme.${th.key}.sub`), body, note);
 }
 
 function section(name, title, sub, ...children) {
@@ -401,7 +400,11 @@ export function build({ view, handles: handleMap, objectives }, ctx, firstPaint 
       // pair shares that table's own Delta/Target columns, so it is passed as data here, not a
       // pre-built tbody -- themeSection decides those columns from the whole table's rows, pair included.
       const extraMetrics = th.key === 'quality' && ah ? auditPair : [];
-      page.appendChild(themeSection(th, groups[i], asOf, ctx, handles, days, anyPrior, extraMetrics));
+      const note = th.key === 'cost' && view.shared_supervisor_cost
+        ? el('p', { class: 'small', 'data-key': 'shared-supervisor-cost' },
+          t('efficiency.cost.sharedSupervisor'), ' ', renderReading(view.shared_supervisor_cost, fmtUSD))
+        : null;
+      page.appendChild(themeSection(th, groups[i], asOf, ctx, handles, days, anyPrior, extraMetrics, note));
     });
     page.appendChild(el('p', { class: 'muted small', 'data-key': 'scope' }, t('efficiency.weight.scope')));
     if (!ah) page.appendChild(renderUnavailable(t('efficiency.audit.unavailable')));

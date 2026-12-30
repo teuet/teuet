@@ -12,8 +12,9 @@ import (
 	"github.com/teuet/teuet/internal/merge"
 )
 
-// setupReuseRepo creates a one-commit repository: its tree never changes across the
-// calls this test makes.
+// setupReuseRepo creates a one-commit Go module repository: its tree never changes across the
+// calls this test makes. The test inside the module optionally appends to TEST_COUNTER and
+// fails when TEST_FAIL=1 so tests can observe real execution vs cache reuse.
 func setupReuseRepo(t *testing.T) string {
 	t.Helper()
 	repo := t.TempDir()
@@ -25,8 +26,34 @@ func setupReuseRepo(t *testing.T) string {
 		}
 		return strings.TrimSpace(out)
 	}
-	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("tree\n"), 0o600); err != nil {
-		t.Fatal(err)
+	files := map[string]string{
+		"go.mod": "module example.invalid/reuse\n\ngo 1.24\n",
+		"reuse_test.go": `package reuse
+
+import (
+	"os"
+	"testing"
+)
+
+func TestReuseFixture(t *testing.T) {
+	if path := os.Getenv("TEST_COUNTER"); path != "" {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.WriteString("run\n")
+		_ = f.Close()
+	}
+	if os.Getenv("TEST_FAIL") == "1" {
+		t.Fatal("forced failure")
+	}
+}
+`,
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	git("init", "-b", "main")
 	git("add", "-A")
@@ -52,7 +79,7 @@ func readCounter(t *testing.T, path string) int {
 	return len(strings.Split(strings.TrimRight(string(data), "\n"), "\n"))
 }
 
-func TestLegacyJSONProbePassIsNotReused(t *testing.T) {
+func TestLegacyProbePassIsNotReused(t *testing.T) {
 	const spec = "go test -json -run '^TestRenamed$' ./..."
 	casRoot := t.TempDir()
 	tree := probeTreeSHA(t.Context(), setupReuseRepo(t), "HEAD")
@@ -69,29 +96,38 @@ func TestLegacyJSONProbePassIsNotReused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, key := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, []byte(tree+"\x00"+spec))
-	if err := os.WriteFile(filepath.Join(dir, string(key)), entry, 0o600); err != nil {
-		t.Fatal(err)
+	for _, rawKey := range []string{tree + "\x00" + spec, "probe-v3\x00" + tree + "\x00" + spec} {
+		_, key := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, []byte(rawKey))
+		if err := os.WriteFile(filepath.Join(dir, string(key)), entry, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, reused := reusedProbeResult(casRoot, tree, spec, false); reused {
-		t.Fatal("reused legacy JSON probe pass")
+		t.Fatal("reused probe pass stored under an older cache rule")
 	}
 }
 
-// TestProbeResultReusedForSameTreeAndCommand proves a probe result keyed by (tree
-// SHA, probe command) is reused rather than re-run on the same tree, and that the
-// reuse is recorded on the result as ReusedFrom (SPEC §4, requirement 2). It covers
-// the exact scenarios the dossier calls out: pre-merge vs. post-merge verification of
-// an identical tree, and a re-verify after a no-op rebase.
-func TestProbeResultReusedForSameTreeAndCommand(t *testing.T) {
+// TestProbeResultReusedForSameTreeAndPlainGoCommand proves a plain Go command keyed by
+// (tree SHA, command) is reused rather than re-run on the same tree, and that the reuse
+// is recorded on the result as ReusedFrom (SPEC §4.11).
+func TestProbeResultReusedForSameTreeAndPlainGoCommand(t *testing.T) {
+	for _, spec := range []string{"go test ./...", "go test -cover ./..."} {
+		t.Run(spec, func(t *testing.T) {
+			checkPlainGoReuse(t, spec)
+		})
+	}
+}
+
+func checkPlainGoReuse(t *testing.T, spec string) {
+	t.Helper()
 	repo := setupReuseRepo(t)
 	casRoot := t.TempDir()
 	counter := filepath.Join(t.TempDir(), "counter")
-	spec := countedProbe(counter)
 	verifier := NewCommandVerifier(casRoot)
 	req := VerifyRequest{
 		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: spec},
 		Worktree: repo,
+		Env:      map[string]string{"TEST_COUNTER": counter},
 	}
 
 	first, err := verifier.Verify(t.Context(), req)
@@ -125,12 +161,12 @@ func TestProbeResultReusedForSameTreeAndCommand(t *testing.T) {
 		t.Fatalf("probe ran %d times after the second verify, want still 1 (command must not re-run)", got)
 	}
 
-	// A different command against the same tree is a cache miss (key includes the
-	// command): it must actually run, never silently report someone else's result.
+	// A different plain Go command against the same tree is a cache miss: it must run.
 	otherCounter := filepath.Join(t.TempDir(), "other-counter")
 	other, err := verifier.Verify(t.Context(), VerifyRequest{
-		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: countedProbe(otherCounter)},
+		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: "go test -v ./..."},
 		Worktree: repo,
+		Env:      map[string]string{"TEST_COUNTER": otherCounter},
 	})
 	if err != nil {
 		t.Fatalf("different-command verify: %v", err)
@@ -141,32 +177,25 @@ func TestProbeResultReusedForSameTreeAndCommand(t *testing.T) {
 	if got := readCounter(t, otherCounter); got != 1 {
 		t.Fatalf("different-command probe ran %d times, want 1", got)
 	}
-
 }
 
-// TestFailedProbeIsNotReused proves a failed probe runs again on the same tree and command,
-// so the one retry L0 grants a failed check can see a repaired script outside the tree, and
-// that the pass which follows is reused.
+// TestFailedProbeIsNotReused proves a failed reusable probe runs again on the same tree
+// and command, and that the pass which follows is reused.
 func TestFailedProbeIsNotReused(t *testing.T) {
 	repo := setupReuseRepo(t)
-	outside := t.TempDir()
-	counter := filepath.Join(outside, "counter")
-	script := filepath.Join(outside, "check.sh")
-	write := func(body string) {
-		t.Helper()
-		if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(countedProbe(counter) + "\nexit 1\n")
+	counter := filepath.Join(t.TempDir(), "counter")
 	verifier := NewCommandVerifier(t.TempDir())
-	req := VerifyRequest{
-		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: "sh " + domain.ShellQuote(filepath.ToSlash(script))},
-		Worktree: repo,
-	}
-	verify := func(want domain.VerificationResult, runs int, reused bool) {
+	verify := func(fail bool, want domain.VerificationResult, runs int, reused bool) {
 		t.Helper()
-		res, err := verifier.Verify(t.Context(), req)
+		env := map[string]string{"TEST_COUNTER": counter}
+		if fail {
+			env["TEST_FAIL"] = "1"
+		}
+		res, err := verifier.Verify(t.Context(), VerifyRequest{
+			Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: "go test ./..."},
+			Worktree: repo,
+			Env:      env,
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,9 +204,106 @@ func TestFailedProbeIsNotReused(t *testing.T) {
 				res.Result, res.ReusedFrom, readCounter(t, counter), want, reused, runs)
 		}
 	}
-	verify(domain.VerificationFail, 1, false)
-	verify(domain.VerificationFail, 2, false)
-	write(countedProbe(counter) + "\nexit 0\n")
-	verify(domain.VerificationPass, 3, false)
-	verify(domain.VerificationPass, 3, true)
+	verify(true, domain.VerificationFail, 1, false)
+	verify(true, domain.VerificationFail, 2, false)
+	verify(false, domain.VerificationPass, 3, false)
+	verify(false, domain.VerificationPass, 3, true)
+}
+
+// TestOutsideScriptProbeIsNotReused proves a probe running an outside script is never reused,
+// both when the script changes on disk and when it stays unchanged (because it may read other
+// files outside the tested tree).
+func TestOutsideScriptProbeIsNotReused(t *testing.T) {
+	repo := setupReuseRepo(t)
+	outside := t.TempDir()
+	counter := filepath.Join(outside, "counter")
+	rules := filepath.Join(outside, "rules.txt")
+	script := filepath.Join(outside, "check.sh")
+	if err := os.WriteFile(rules, []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeScript := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scriptBody := countedProbe(counter) + "\ngrep -qx ok " + domain.ShellQuote(filepath.ToSlash(rules)) + "\n"
+	writeScript(scriptBody)
+
+	verifier := NewCommandVerifier(t.TempDir())
+	req := VerifyRequest{
+		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: "sh " + domain.ShellQuote(filepath.ToSlash(script))},
+		Worktree: repo,
+	}
+	verify := func(want domain.VerificationResult, runs int) {
+		t.Helper()
+		res, err := verifier.Verify(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Result != want || res.ReusedFrom != "" || readCounter(t, counter) != runs {
+			t.Fatalf("result %v reused %q runs %d, want %v reused '' runs %d",
+				res.Result, res.ReusedFrom, readCounter(t, counter), want, runs)
+		}
+	}
+
+	// First run passes.
+	verify(domain.VerificationPass, 1)
+	// Script is unchanged, yet may read other files: must run again.
+	verify(domain.VerificationPass, 2)
+	// An outside file read by the unchanged script changes: the check runs and fails.
+	if err := os.WriteFile(rules, []byte("reject\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	verify(domain.VerificationFail, 3)
+	// Restore rules so it passes, then change only the script itself: must run again and fail.
+	if err := os.WriteFile(rules, []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	verify(domain.VerificationPass, 4)
+	writeScript(countedProbe(counter) + "\nexit 1\n")
+	verify(domain.VerificationFail, 5)
+}
+
+func TestReusableGoCommand(t *testing.T) {
+	for _, tc := range []struct {
+		spec string
+		want bool
+	}{
+		{"go test ./...", true},
+		{"go test -race -v -count=1 ./internal/plugin", true},
+		{"go test -run '^TestFoo$' ./...", true},
+		{"go test -run='TestFoo|TestBar' ./...", true},
+		{"go test -run=TestFoo|/outside/check ./...", false},
+		{"go test -run TestFoo|/outside/check ./...", false},
+		{"go test -run=TestFoo -timeout=2m -parallel=2 ./pkg/...", true},
+		{"go test -short -failfast -vet=off -tags=integration .", true},
+		{"go vet ./...", true},
+		{"go vet -tags=linux ./internal/...", true},
+		{"go build ./...", true},
+		{"go build -race ./cmd/teuet", true},
+		{"sh /outside/check.sh", false},
+		{"/outside/check-words", false},
+		{"./scripts/check.sh", false},
+		{"make check", false},
+		{"go test ./... && /outside/check.sh", false},
+		{"go test ./...\ngo vet ./...", false},
+		{"FOO=/outside/rules go test ./...", false},
+		{"go test -exec=/outside/script ./...", false},
+		{"go test -C /outside ./...", false},
+		{"go vet -vettool=/outside/vet ./...", false},
+		{"go build -overlay=/outside/overlay.json ./...", false},
+		{"go build -o /outside/bin ./...", false},
+		{"go test ../other", false},
+		{"go test ./pkg/../..", false},
+		{"go test /abs/pkg", false},
+		{"go test ./... -custom=/outside/file", false},
+		{"go test -run='$(evil)' ./...", false},
+		{"go test -run=$EVIL ./...", false},
+	} {
+		if got := reusableGoCommand(tc.spec); got != tc.want {
+			t.Errorf("reusableGoCommand(%q) = %v, want %v", tc.spec, got, tc.want)
+		}
+	}
 }

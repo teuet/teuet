@@ -34,8 +34,6 @@ Use `teuet dossier move ITEM --kr KR` to file work or `--kr none` to unfile it.
 
 ## Join a team
 
-<!-- The machine setup walkthrough goes here. -->
-
 **Tell your supervisor “Invite alice to the team.”** Or run `teuet invite alice`
 in a terminal on the server or from your joined profile. Use `teuet --text invite alice`
 when redirecting output. If the server cannot verify your message to the supervisor,

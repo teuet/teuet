@@ -504,6 +504,12 @@ timer, as a health check. A Postgres ledger (`TEUET_PG` set) prints that
 backup and verification are the database's own job and exits 0; back it up
 with your usual Postgres tooling instead.
 
+To go back after an upgrade that changed the schema of a SQLite ledger, stop
+the server, move `ledger.sqlite` and any `ledger.sqlite-wal` and
+`ledger.sqlite-shm` aside, put the copy `ledger.sqlite.before-upgrade-v<N>` that
+the upgrade left beside them in place as `ledger.sqlite`, and start the older
+binary. Work recorded since the upgrade is lost.
+
 ## 7. Public read-only demo
 
 `teuet serve --demo` lets outsiders watch the real web UI against near-live

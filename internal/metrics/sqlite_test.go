@@ -33,7 +33,9 @@ func TestSQLiteCostMetrics(t *testing.T) {
 	assertMeasuredAt(t, share, asOf)
 	assertValue(t, cost, 8)
 	assertValue(t, share, 0.25)
-	if cost.Ratio != nil || share.Ratio != nil || cost.SampleSize != 1 || share.SampleSize != 2 {
+	if cost.Ratio == nil || *cost.Ratio != (metrics.Ratio{Numerator: 1, Denominator: 1}) ||
+		share.Ratio == nil || *share.Ratio != (metrics.Ratio{Numerator: 2, Denominator: 2}) ||
+		cost.SampleSize != 1 || share.SampleSize != 2 {
 		t.Fatalf("cost=%+v ratio=%v share=%+v ratio=%v", cost, cost.Ratio, share, share.Ratio)
 	}
 	if !slices.Equal(cost.NamedDossiers, []domain.ID{"d-cost"}) || !slices.Equal(share.NamedDossiers, []domain.ID{"d-cost"}) {
@@ -53,9 +55,11 @@ func TestSQLiteCostMetrics(t *testing.T) {
 	}
 	cost = get(t, partial, metrics.CostPerConfirmed)
 	share = get(t, partial, metrics.MetaOverheadShare)
-	assertValue(t, cost, 8)
+	if cost.Reading.Value != nil || cost.Reading.Unavailable != "unsettled run (1)" {
+		t.Fatalf("partial cost = %+v", cost)
+	}
 	assertValue(t, share, 0.25)
-	if cost.Ratio == nil || cost.Ratio.Numerator != 2 || cost.Ratio.Denominator != 3 {
+	if cost.Ratio == nil || cost.Ratio.Numerator != 0 || cost.Ratio.Denominator != 1 {
 		t.Fatalf("blocked cost coverage = %+v", cost.Ratio)
 	}
 	if cost.SampleSize != 1 || share.SampleSize != 3 {

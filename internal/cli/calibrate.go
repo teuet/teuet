@@ -2,11 +2,9 @@ package cli
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,14 +98,8 @@ func viewCalibrationLedger(ctx context.Context, home string, read func(store.Rea
 	}
 	defer os.RemoveAll(dir)
 	snapshot := filepath.Join(dir, ledgerName)
-	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}
-	source, err := sql.Open("sqlite", dsn.String())
-	if err != nil {
+	if err := store.SnapshotSQLite(ctx, path, snapshot); err != nil {
 		return err
-	}
-	_, err = source.ExecContext(ctx, "VACUUM INTO ?", snapshot)
-	if err := errors.Join(err, source.Close()); err != nil {
-		return fmt.Errorf("snapshot SQLite ledger: %w", err)
 	}
 	db, err := store.OpenSQLite(ctx, snapshot)
 	if err != nil {

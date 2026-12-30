@@ -82,6 +82,52 @@ func VerifyEnv(req VerifyRequest) []string {
 	return MergeEnv(nil, extra)
 }
 
+var (
+	plainGoPkg       = regexp.MustCompile(`^(\./)?[A-Za-z0-9_][A-Za-z0-9_./-]*$`)
+	plainGoValueFlag = regexp.MustCompile(`^-(timeout|parallel|count|p)=[A-Za-z0-9_./:-]+$`)
+	plainGoTagsFlag  = regexp.MustCompile(`^-tags=[A-Za-z0-9_,.-]+$`)
+	plainGoRunValue  = regexp.MustCompile(`^([A-Za-z0-9_./:^()+-]+|'([A-Za-z0-9_./:^|()+-]|\$[|)])*\$?')$`)
+)
+
+// reusableGoCommand reports whether spec is a plain `go test`, `go vet`, or `go build`
+// command whose inputs stay within the tested tree without shell syntax, environment
+// overrides, or flags that invoke external tools or paths.
+func reusableGoCommand(spec string) bool {
+	if strings.ContainsAny(strings.TrimSpace(spec), "\r\n") {
+		return false
+	}
+	fields := strings.Fields(spec)
+	if len(fields) < 2 || fields[0] != "go" {
+		return false
+	}
+	sub := fields[1]
+	if sub != "test" && sub != "vet" && sub != "build" {
+		return false
+	}
+	for i := 2; i < len(fields); i++ {
+		arg := fields[i]
+		switch {
+		case arg == "-v", arg == "-json", plainGoTagsFlag.MatchString(arg):
+		case (sub == "test" || sub == "build") && arg == "-race":
+		case sub == "test" && (arg == "-cover" || arg == "-short" || arg == "-failfast" || arg == "-vet=off" || plainGoValueFlag.MatchString(arg)):
+		case sub == "test" && strings.HasPrefix(arg, "-run="):
+			if !plainGoRunValue.MatchString(strings.TrimPrefix(arg, "-run=")) {
+				return false
+			}
+		case sub == "test" && arg == "-run":
+			i++
+			if i >= len(fields) || !plainGoRunValue.MatchString(fields[i]) {
+				return false
+			}
+		case arg == ".", arg == "./", arg == "./...":
+		case plainGoPkg.MatchString(arg) && !strings.HasSuffix(arg, ".go") && !slices.Contains(strings.Split(arg, "/"), ".."):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func reusableCheck(check domain.Check, reuseScoped bool) bool {
 	if check.Kind == domain.CheckMutation || check.Kind == domain.CheckProbe && check.FailOnBase {
 		return false
@@ -89,7 +135,7 @@ func reusableCheck(check domain.Check, reuseScoped bool) bool {
 	if check.ID == domain.ScopedCheckID {
 		return reuseScoped && check.Spec != domain.ScopedCheckSpec
 	}
-	return check.Kind == "" || check.Kind == domain.CheckProbe
+	return (check.Kind == "" || check.Kind == domain.CheckProbe) && reusableGoCommand(check.Spec)
 }
 
 func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error) {
@@ -118,15 +164,12 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	if err := req.Check.Validate(); err != nil {
 		return VerifyResult{}, err
 	}
-	// Probe result reuse (SPEC §4, requirement 2): a plain probe's outcome depends
-	// only on the code tree it runs against and the exact command, so the same tree
-	// and command reuse the recorded result instead of re-running it -- the same
-	// pre-merge tree re-verified post-merge, or a re-verify after a no-op rebase.
-	// Mutation and fail_on_base checks run two legs against two different trees and
-	// are not covered.
-	// A declared scoped check reuses a pass that tested at least its packages; without a
-	// package to test there is nothing to reuse. A bundle has no Git tree of its own: a .git
-	// directory in it says nothing about its files.
+	// Probe result reuse (SPEC §4.11): only commands whose inputs are confined to the
+	// tested Git tree (plain `go test`, `go vet`, or `go build` commands without shell
+	// syntax, env overrides, or external paths, and declared `scoped-go-test` runs)
+	// reuse a prior pass on the same tree. Any other command, including outside scripts,
+	// runs again. A bundle has no Git tree of its own: a .git directory in it says
+	// nothing about its files.
 	scoped := req.Check.ID == domain.ScopedCheckID
 	reusable := req.Unavailable == "" && !req.Bundle && !req.Fresh && reusableCheck(req.Check, req.ReuseScoped)
 	var probeTree string
@@ -623,8 +666,9 @@ type probeCacheEntry struct {
 // probeCachePath locates a probe's cache entry: content-addressed on the delivery
 // tree and the exact command text, so two different commands or trees never collide.
 func probeCachePath(casRoot, tree, spec string) string {
-	// Earlier verifier receipts may contain paths that CAS refuses.
-	key := "probe-v3\x00" + tree + "\x00" + spec
+	// Bump the prefix whenever the reuse rule tightens so entries stored under an
+	// earlier rule are never reused.
+	key := "probe-v4\x00" + tree + "\x00" + spec
 	_, digest := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, []byte(key))
 	return filepath.Join(casRoot, "probe-cache", string(digest))
 }
@@ -649,7 +693,7 @@ func probeTreeSHA(ctx context.Context, worktree, ref string) string {
 // is reused: a failure may be a script defect that has since been repaired, so entries stored
 // as failures by earlier versions are ignored.
 func reusedProbeResult(casRoot, tree, spec string, scoped bool) (VerifyResult, bool) {
-	if casRoot == "" || tree == "" {
+	if casRoot == "" || tree == "" || !scoped && !reusableGoCommand(spec) {
 		return VerifyResult{}, false
 	}
 	paths := []string{probeCachePath(casRoot, tree, spec)}
@@ -687,7 +731,7 @@ func coversPackages(passed, spec string) bool {
 // same tree. Best-effort: a write failure only costs a future reuse,
 // never the already-computed and already-stored result this call is given.
 func recordProbeResult(casRoot, tree, spec string, scoped bool, result domain.VerificationResult, artifact domain.Artifact) {
-	if casRoot == "" || tree == "" {
+	if casRoot == "" || tree == "" || !scoped && !reusableGoCommand(spec) {
 		return
 	}
 	entry, path := probeCacheEntry{Result: result, Artifact: artifact}, probeCachePath(casRoot, tree, spec)

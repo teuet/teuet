@@ -648,7 +648,6 @@ type leaseQueue struct {
 	usage          usage
 	liveUsage      usage
 	runningNodes   map[domain.ID]bool
-	first          usage
 	holders        []domain.Run
 	firstRuns      map[domain.ID]bool
 	continued      map[domain.ID]int
@@ -669,7 +668,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 	if err != nil || len(queued) == 0 {
 		return PullResult{}, err
 	}
-	ready, err := q.loadOffers(ctx, req, allRuns, queued, keys)
+	ready, err := q.loadOffers(ctx, req, allRuns, queued)
 	if err != nil || !ready {
 		return PullResult{}, err
 	}
@@ -716,14 +715,14 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 			if grant != nil && node == req.NodeID {
 				return s.recordLease(ctx, grant, &q, prior)
 			}
-			q.takePlace(prior, keys[prior.run.ID].rank == 2)
+			q.takePlace(prior)
 			index--
 			continue
 		}
 		if grant != nil && node == req.NodeID {
 			return s.recordLease(ctx, grant, &q, choice)
 		}
-		q.takePlace(choice, itemWorker(run) && key.rank == 2)
+		q.takePlace(choice)
 	}
 	if prior, ok := deferred[req.NodeID]; grant != nil && ok {
 		return s.recordLease(ctx, grant, &q, prior)
@@ -871,7 +870,7 @@ func (q *leaseQueue) annotateMergeWaits(queued []domain.Run, waits map[domain.ID
 	}
 }
 
-func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, queued []domain.Run, keys map[domain.ID]queueKey) (bool, error) {
+func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, queued []domain.Run) (bool, error) {
 	tx, now := q.reader, q.now
 	var err error
 	q.nodes, err = tx.Nodes(ctx)
@@ -919,21 +918,16 @@ func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, q
 		return q.weekly(r) && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
 	})
 	q.liveSampleBusy = q.sampleBusy
-	q.first = usage{busy: map[domain.ID]int{}}
-	q.firstRuns = map[domain.ID]bool{}
 	if q.reportWaits {
+		q.firstRuns = map[domain.ID]bool{}
 		q.runningNodes = map[domain.ID]bool{}
-	}
-	workers := slices.ContainsFunc(queued, func(run domain.Run) bool {
-		return itemWorker(run) && (q.reportWaits || keys[run.ID].rank == 2)
-	})
-	if workers || q.reportWaits {
+		workers := slices.ContainsFunc(queued, itemWorker)
 		for _, run := range allRuns {
 			if run.LeaseEpoch == 0 || run.EndedAt != nil {
 				continue
 			}
 			q.holders = append(q.holders, run)
-			if stopped, known := offline[run.NodeID]; q.reportWaits && known && !stopped &&
+			if stopped, known := offline[run.NodeID]; known && !stopped &&
 				run.LeaseExpiresAt != nil && now.Before(*run.LeaseExpiresAt) {
 				q.runningNodes[run.NodeID] = true
 			}
@@ -944,7 +938,6 @@ func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, q
 				}
 				if !startedWorker(run, history) {
 					q.firstRuns[run.ID] = true
-					q.first.start(run, run.NodeID, q.dossiers[*run.DossierID].KRID, run.PoolID, run.Runtime)
 				}
 			}
 		}
@@ -959,16 +952,13 @@ func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, q
 	return true, nil
 }
 
-func (q *leaseQueue) takePlace(choice leaseChoice, firstRound bool) {
+func (q *leaseQueue) takePlace(choice leaseChoice) {
 	run, arm := choice.run, choice.arm
 	var krID domain.ID
 	if choice.dossier != nil {
 		krID = choice.dossier.KRID
 	}
 	q.usage.start(run, arm.node.ID, krID, arm.pool.ID, arm.pool.Runtime)
-	if firstRound {
-		q.first.start(run, arm.node.ID, krID, arm.pool.ID, arm.pool.Runtime)
-	}
 	q.sampleBusy = q.sampleBusy || q.weekly(run)
 	q.inFlight[arm.pool.ID]++
 }
@@ -1153,13 +1143,10 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 		ranked = slices.DeleteFunc(ranked, func(a armCandidate) bool { return a.node.ID != req.NodeID })
 	}
 	var holdFirst func(armCandidate) (string, string)
-	if firstRound {
+	if firstRound && key.firstBy == 2 {
 		holdFirst = func(arm armCandidate) (string, string) {
-			switch {
-			case key.firstBy == 2 && q.usage.neededByContinued(arm, q.room, q.continued, now):
+			if q.usage.neededByContinued(arm, q.room, q.continued, now) {
 				return "waiting for continued work to take its turn", domain.WaitQueueTurn
-			case q.usage.reservesWorker(arm, q.room, q.first.busy, now):
-				return "waiting for a place beyond the one reserved for continued work", domain.WaitCapacity
 			}
 			return "", ""
 		}

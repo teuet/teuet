@@ -3,6 +3,7 @@ package metrics
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -50,45 +51,68 @@ func tokenAmount(tokens int64, rate float64) float64 {
 	return float64(tokens) / 1e6 * rate
 }
 
+// Keep the cause independent of the run and model named in an individual reading.
+type amount struct {
+	domain.Reading[float64]
+	cause     string
+	cacheRate float64
+}
+
+func unpriced(at time.Time, cause, detail string) amount {
+	return amount{Reading: domain.Unavailable[float64](detail, at), cause: cause}
+}
+
 // RunAmount resolves a completed run's USD amount. An empty reading indicates
 // no billable usage was recorded. A reason indicates usage that could not be priced.
 func (prices Prices) RunAmount(run domain.Run) domain.Reading[float64] {
+	return prices.runAmount(run).Reading
+}
+
+func (prices Prices) runAmount(run domain.Run) amount {
 	if run.EndedAt == nil {
-		return domain.Reading[float64]{}
+		return amount{cause: "unsettled run"}
 	}
 	at := *run.EndedAt
 	if run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
-		return domain.Measured(0.0, at)
+		return amount{Reading: domain.Measured(0.0, at)}
 	}
 	neverStarted := run.Outcome != nil && *run.Outcome == domain.RunCancelled && run.NodeID == "" && run.LeasedAt == nil
 	// Revoking an unleased run records a zero reservation, not a runtime receipt.
 	if run.Cost != nil && run.CostBasis != nil && *run.CostBasis == domain.BasisMeasured &&
 		*run.Cost >= 0 && !math.IsInf(*run.Cost, 0) && !(*run.Cost == 0 && neverStarted) {
-		return domain.Measured(*run.Cost, at)
+		return amount{Reading: domain.Measured(*run.Cost, at)}
 	}
 	return prices.estimatedRunAmount(run)
 }
 
-func (prices Prices) estimatedRunAmount(run domain.Run) domain.Reading[float64] {
+func modelLabel(runtime, model string) string {
+	if runtime == "" {
+		return model
+	}
+	return runtime + "/" + model
+}
+
+func (prices Prices) estimatedRunAmount(run domain.Run) amount {
 	at := *run.EndedAt
 	if run.Input == nil && run.CacheWrite == nil && run.CacheRead == nil && run.Output == nil && run.Tokens == nil {
-		return domain.Reading[float64]{}
+		return amount{cause: "missing run cost"}
 	}
 	model := ""
 	if run.Model != nil {
 		model = strings.TrimSpace(*run.Model)
 	}
 	if model == "" {
-		return domain.Unavailable[float64](fmt.Sprintf("run %s did not record a model", run.ID), at)
+		return unpriced(at, "missing model", fmt.Sprintf("run %s did not record a model", run.ID))
 	}
+	label := modelLabel(run.Runtime, model)
 	price, declared := prices[[2]string{run.Runtime, model}]
 	switch {
 	case !declared:
-		return domain.Unavailable[float64](fmt.Sprintf("no price declared for %s/%s", run.Runtime, model), at)
+		return unpriced(at, "no price declared", fmt.Sprintf("no price declared for %s", label))
 	case price == nil:
-		return domain.Unavailable[float64](fmt.Sprintf("conflicting prices for %s/%s", run.Runtime, model), at)
+		return unpriced(at, "conflicting prices", fmt.Sprintf("conflicting prices for %s", label))
 	}
-	var amount float64
+	var usd float64
 	// An unknown count of cache writes is not a missing part: Input includes them then.
 	writes, writeRate, note := int64(0), price.Input, ""
 	if run.CacheWrite != nil {
@@ -103,22 +127,44 @@ func (prices Prices) estimatedRunAmount(run domain.Run) domain.Reading[float64] 
 	rates := [...]float64{price.Input, writeRate, price.CacheRead, price.Output}
 	var tokens int64
 	missing := false
-	reason := fmt.Sprintf("token breakdown is unavailable for %s/%s (run %s)", run.Runtime, model, run.ID)
+	reason := fmt.Sprintf("token breakdown is unavailable for %s (run %s)", label, run.ID)
 	for i, count := range counts {
 		if count == nil {
 			missing = true
 			continue
 		}
 		if *count < 0 || *count > math.MaxInt64-tokens {
-			return domain.Unavailable[float64](reason, at)
+			return unpriced(at, "missing token breakdown", reason)
 		}
 		tokens += *count
-		amount += tokenAmount(*count, rates[i])
+		usd += tokenAmount(*count, rates[i])
 	}
-	if (missing && run.Tokens == nil) || (run.Tokens != nil && *run.Tokens != tokens) || math.IsInf(amount, 0) {
-		return domain.Unavailable[float64](reason, at)
+	if (missing && run.Tokens == nil) || (run.Tokens != nil && *run.Tokens != tokens) || math.IsInf(usd, 0) {
+		return unpriced(at, "missing token breakdown", reason)
 	}
-	return domain.Reading[float64]{Value: &amount, Basis: new(domain.BasisEstimated), Freshness: &at, Note: note}
+	return amount{Reading: domain.Reading[float64]{Value: &usd, Basis: new(domain.BasisEstimated), Freshness: &at, Note: note}, cacheRate: price.CacheRead}
+}
+
+func (prices Prices) hostedAmount(ev domain.AuditRow) amount {
+	up := ev.Detail.TokenIncrease
+	if up.Input == nil && up.CacheWrite == nil && up.CacheRead == nil && up.Output == nil {
+		if up.Tokens == nil {
+			return amount{}
+		}
+		if *up.Tokens == 0 {
+			return amount{Reading: domain.Measured(0.0, ev.At)}
+		}
+	}
+	return prices.estimatedRunAmount(domain.Run{
+		ID: ev.EventID, Model: &up.Model, Tokens: up.Tokens, TokenParts: up.TokenParts, EndedAt: &ev.At,
+	})
+}
+
+// Keep one record per missing amount. Individual totals identify runs and models,
+// while the headline metrics count the same failures by cause.
+type costFailure struct {
+	cause, detail string
+	runID         domain.ID
 }
 
 type costTotal struct {
@@ -127,115 +173,230 @@ type costTotal struct {
 	missingModel, settledModel bool
 	estimated                  bool
 	note                       string
-	missing                    []string
-	reasons                    []string
+	missing                    []costFailure
 }
 
-func (c *costTotal) add(run domain.Run, amount domain.Reading[float64]) {
-	if amount.Value == nil {
-		c.missing = append(c.missing, string(run.ID))
-		if amount.Unavailable != "" {
-			c.reasons = append(c.reasons, amount.Unavailable)
-		}
-		if run.Role != domain.RunVerifier && run.Role != domain.RunMerge {
-			c.missingModel = true
-		}
+func (c *costTotal) add(run domain.Run, a amount) {
+	model := run.Role != domain.RunVerifier && run.Role != domain.RunMerge
+	if a.Value == nil {
+		c.missing = append(c.missing, costFailure{a.cause, a.Unavailable, run.ID})
+		c.missingModel = c.missingModel || model
 		return
 	}
 	c.settled++
-	c.settledModel = c.settledModel || (run.Role != domain.RunVerifier && run.Role != domain.RunMerge)
-	c.total += *amount.Value
+	c.settledModel = c.settledModel || model
+	c.total += *a.Value
 	if run.Overhead() {
-		c.meta += *amount.Value
+		c.meta += *a.Value
 	}
-	c.estimated = c.estimated || *amount.Basis == domain.BasisEstimated
-	c.note = cmp.Or(c.note, amount.Note)
+	c.estimated = c.estimated || *a.Basis == domain.BasisEstimated
+	c.note = cmp.Or(c.note, a.Note)
 }
 
+func (c costTotal) reason() string {
+	counts := make(map[string]int)
+	for _, failure := range c.missing {
+		counts[failure.cause]++
+	}
+	keys := slices.Sorted(maps.Keys(counts))
+	slices.SortStableFunc(keys, func(a, b string) int { return cmp.Compare(counts[b], counts[a]) })
+	keys = keys[:min(3, len(keys))]
+	for i, key := range keys {
+		keys[i] = fmt.Sprintf("%s (%d)", key, counts[key])
+	}
+	return strings.Join(keys, ", ")
+}
+
+// Attributable and per-model totals still require all recorded usage to be priced.
 func (c costTotal) reading(value float64, at time.Time) domain.Reading[float64] {
-	switch {
-	case len(c.reasons) > 0:
-		reasons := slices.Clone(c.reasons)
-		slices.Sort(reasons)
-		return domain.Unavailable[float64](strings.Join(slices.Compact(reasons), "; "), at)
-	case c.settled == 0 && len(c.missing) > 0, !c.settledModel && c.missingModel:
-		slices.Sort(c.missing)
-		return domain.Unavailable[float64]("run cost is unavailable for "+strings.Join(c.missing, ", "), at)
-	case c.settled == 0:
-		return domain.Unavailable[float64]("no settled cost in the window", at)
-	case math.IsInf(c.total, 0):
+	var details []string
+	for _, failure := range c.missing {
+		if failure.detail != "" {
+			details = append(details, failure.detail)
+		}
+	}
+	if len(details) > 0 {
+		slices.Sort(details)
+		return domain.Unavailable[float64](strings.Join(slices.Compact(details), "; "), at)
+	}
+	if len(c.missing) > 0 && (c.settled == 0 || c.missingModel && !c.settledModel) {
+		ids := make([]string, len(c.missing))
+		for i, failure := range c.missing {
+			ids[i] = string(failure.runID)
+		}
+		slices.Sort(ids)
+		return domain.Unavailable[float64]("run cost is unavailable for "+strings.Join(ids, ", "), at)
+	}
+	return c.priced(value, at)
+}
+
+func (c costTotal) priced(value float64, at time.Time) domain.Reading[float64] {
+	if c.settled == 0 {
+		return domain.Unavailable[float64](cmp.Or(c.reason(), "no settled cost in the window"), at)
+	}
+	if math.IsInf(value, 0) {
 		return domain.Unavailable[float64]("total cost exceeds the supported range", at)
-	case c.estimated:
-		return domain.Reading[float64]{Value: &value, Basis: new(domain.BasisEstimated), Freshness: &at, Note: c.note}
-	default:
-		return domain.Measured(value, at)
 	}
+	r := domain.Measured(value, at)
+	if c.estimated {
+		r.Basis = new(domain.BasisEstimated)
+	}
+	r.Note = c.note
+	return r
 }
 
-func (c costTotal) ratio() *Ratio {
-	if len(c.missing) == 0 {
-		return nil
+func (prices Prices) settledAmount(run domain.Run, window domain.TimeRange) amount {
+	if run.EndedAt != nil && !InWindow(*run.EndedAt, window) {
+		return amount{cause: "unsettled run"}
 	}
-	return &Ratio{Numerator: c.settled, Denominator: c.settled + len(c.missing)}
+	return prices.runAmount(run)
 }
 
-func (prices Prices) settledAmount(run domain.Run, window domain.TimeRange) domain.Reading[float64] {
-	if run.EndedAt == nil || !InWindow(*run.EndedAt, window) {
-		return domain.Reading[float64]{}
-	}
-	return prices.RunAmount(run)
-}
-
-// CostPerConfirmed excludes shadow runs, which are included in meta overhead.
-func costMetrics(runs []domain.Run, prices Prices, confirmed cohort, evidence evidenceIndex, window domain.TimeRange, asOf time.Time) (Measurement, Measurement, *domain.MetaOverheadTotals) {
-	var primary, overhead costTotal
+// CostPerConfirmed counts all non-shadow runs of items confirmed in window (whenever they ran,
+// up to window.To), non-item non-shadow runs overlapping window, and hosted supervisor usage
+// (item-tied for those confirmed items up to window.To, plus untied usage in window, which is
+// also returned on its own). Shadow runs are excluded from CostPerConfirmed and included in
+// MetaOverheadShare.
+func costMetrics(runs []domain.Run, events []domain.AuditRow, prices Prices, confirmed cohort, evidence evidenceIndex, window domain.TimeRange, asOf time.Time) (Measurement, Measurement, *domain.MetaOverheadTotals, *domain.Reading[float64]) {
+	var overhead, sharedRuns, sharedSupervisor costTotal
 	var shareNames []domain.ID
 	var primaryEvidence, shareEvidence cohort
+	items := make(map[domain.ID]*costTotal, len(confirmed.dossiers))
+	for _, id := range confirmed.dossiers {
+		items[id] = &costTotal{}
+	}
+	throughWindow := domain.TimeRange{To: window.To}
 	for _, run := range runs {
-		if !runOverlaps(run, window) {
-			continue
-		}
-		amount := prices.settledAmount(run, window)
-		overhead.add(run, amount)
-		isShadow := run.Kind == domain.KindShadow
-		if !isShadow {
-			primary.add(run, amount)
-		}
-		if run.EndedAt != nil {
-			evidence.at(domain.EventRunCompleted, run.ID, *run.EndedAt, &shareEvidence)
-			evidence.at(domain.EventRunReceipt, run.ID, *run.EndedAt, &shareEvidence)
-			if !isShadow {
-				evidence.at(domain.EventRunCompleted, run.ID, *run.EndedAt, &primaryEvidence)
-				evidence.at(domain.EventRunReceipt, run.ID, *run.EndedAt, &primaryEvidence)
+		var a amount
+		inWindow := runOverlaps(run, window)
+		if inWindow {
+			a = prices.settledAmount(run, window)
+			overhead.add(run, a)
+			evidence.addRun(run, &shareEvidence)
+			if a.Value != nil && run.DossierID != nil {
+				shareNames = append(shareNames, *run.DossierID)
 			}
 		}
-		if amount.Value != nil && run.DossierID != nil {
-			shareNames = append(shareNames, *run.DossierID)
+		if run.Kind == domain.KindShadow {
+			continue
 		}
+		if run.DossierID == nil {
+			if !inWindow {
+				continue
+			}
+			sharedRuns.add(run, a)
+		} else {
+			item := items[*run.DossierID]
+			if item == nil || !runOverlaps(run, throughWindow) {
+				continue
+			}
+			if !inWindow {
+				a = prices.settledAmount(run, throughWindow)
+			}
+			item.add(run, a)
+		}
+		evidence.addRun(run, &primaryEvidence)
+	}
+	hostedPrices := prices.byModel()
+	for _, ev := range events {
+		up := ev.Detail.TokenIncrease
+		if ev.Kind != domain.EventHostedTokenUsage || up == nil {
+			continue
+		}
+		target := items[up.Item]
+		bounds := throughWindow
+		if up.Item == "" {
+			target, bounds = &sharedSupervisor, window
+		}
+		if target == nil || !InWindow(ev.At, bounds) {
+			continue
+		}
+		amount := hostedPrices.hostedAmount(ev)
+		if amount.Value == nil && amount.cause == "" {
+			continue
+		}
+		target.add(domain.Run{}, amount)
+		primaryEvidence.addEvent(ev)
+	}
+	var sharedCost *domain.Reading[float64]
+	if sharedSupervisor.settled+len(sharedSupervisor.missing) > 0 {
+		r := sharedSupervisor.priced(sharedSupervisor.total, asOf)
+		if r.Value != nil {
+			r.Note = missingSharedNote(r.Note, "supervisor usage", sharedSupervisor)
+		}
+		sharedCost = &r
 	}
 	cost := measurement(CostPerConfirmed, asOf, confirmed, primaryEvidence)
-	cost.Ratio = primary.ratio()
-	if confirmed.count == 0 && len(primary.reasons) == 0 {
-		cost.Reading = domain.Unavailable[float64]("no confirmed dossiers in the window", asOf)
-	} else {
-		cost.Reading = primary.reading(primary.total/float64(max(1, confirmed.count)), asOf)
-	}
+	cost.Ratio, cost.Reading = confirmedCost(confirmed, items, sharedRuns, sharedSupervisor, asOf)
 	share := measurement(MetaOverheadShare, asOf, cohort{
 		count: overhead.settled + len(overhead.missing), dossiers: shareNames, evidence: shareEvidence.evidence,
 	}, cohort{})
-	share.Ratio = overhead.ratio()
-	share.Reading = overhead.reading(0, asOf)
+	if share.SampleSize > 0 {
+		share.Ratio = &Ratio{Numerator: overhead.settled, Denominator: share.SampleSize}
+	}
+	share.Reading = overhead.priced(overhead.total, asOf)
 	if share.Reading.Value == nil {
-		return cost, share, nil
+		return cost, share, nil, sharedCost
 	}
 	if overhead.total == 0 {
-		share.Reading = domain.Unavailable[float64]("settled cost in the window is zero", asOf)
-		return cost, share, nil
+		share.Reading = domain.Unavailable[float64](cmp.Or(overhead.reason(), "settled cost in the window is zero"), asOf)
+		return cost, share, nil, sharedCost
 	}
 	share.Reading.Value = new(overhead.meta / overhead.total)
 	return cost, share, &domain.MetaOverheadTotals{
 		SettledUSD: overhead.total, MetaUSD: overhead.meta, Basis: share.Reading.Basis, Note: share.Reading.Note,
+	}, sharedCost
+}
+
+func (e evidenceIndex) addRun(run domain.Run, sample *cohort) {
+	if run.EndedAt != nil {
+		e.at(domain.EventRunCompleted, run.ID, *run.EndedAt, sample)
+		e.at(domain.EventRunReceipt, run.ID, *run.EndedAt, sample)
 	}
+}
+
+func missingSharedNote(note, label string, shared costTotal) string {
+	if len(shared.missing) == 0 {
+		return note
+	}
+	if note != "" {
+		note += ", "
+	}
+	return note + "missing shared " + label + ": " + shared.reason()
+}
+
+func confirmedCost(confirmed cohort, items map[domain.ID]*costTotal, runs, supervisor costTotal, at time.Time) (*Ratio, domain.Reading[float64]) {
+	if confirmed.count == 0 {
+		return nil, domain.Unavailable[float64]("no confirmed dossiers in the window", at)
+	}
+	ratio := &Ratio{Denominator: confirmed.count}
+	var known costTotal
+	for _, id := range confirmed.dossiers {
+		item := items[id]
+		if item.settled+len(item.missing) == 0 {
+			known.missing = append(known.missing, costFailure{cause: "no settled cost"})
+			continue
+		}
+		if len(item.missing) > 0 {
+			known.missing = append(known.missing, item.missing...)
+			continue
+		}
+		known.settled++
+		known.total += item.total
+		known.estimated = known.estimated || item.estimated
+		known.note = cmp.Or(known.note, item.note)
+	}
+	ratio.Numerator = known.settled
+	if known.settled == 0 {
+		return ratio, known.priced(0, at)
+	}
+	// Shared spending is allocated to every confirmation, including excluded items.
+	known.estimated = known.estimated || runs.estimated || supervisor.estimated
+	known.note = cmp.Or(known.note, runs.note, supervisor.note)
+	known.note = missingSharedNote(known.note, "run cost", runs)
+	known.note = missingSharedNote(known.note, "supervisor usage", supervisor)
+	mean := known.total/float64(ratio.Numerator) + (runs.total+supervisor.total)/float64(ratio.Denominator)
+	return ratio, known.priced(mean, at)
 }
 
 func runOverlaps(run domain.Run, window domain.TimeRange) bool {
@@ -253,7 +414,7 @@ func (prices Prices) DossierCost(runs []domain.Run, asOf time.Time) domain.Readi
 	var total costTotal
 	for _, run := range runs {
 		if run.Kind != domain.KindShadow {
-			total.add(run, prices.RunAmount(run))
+			total.add(run, prices.runAmount(run))
 		}
 	}
 	return total.reading(total.total, asOf)

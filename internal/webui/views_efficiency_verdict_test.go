@@ -42,6 +42,8 @@ func TestEfficiencyVerdictStripAndCollapse(t *testing.T) {
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	eff := liveShapedEfficiency(mock.efficiency)
+	estimated := domain.BasisEstimated
+	eff.SharedSupervisorCost = &domain.Reading[float64]{Value: ptrFloat(2.0), Basis: &estimated, Freshness: &eff.AsOf}
 	base := mock.handler(t)
 	mux := http.NewServeMux()
 	mux.Handle("/", base)
@@ -91,6 +93,9 @@ func TestEfficiencyVerdictStripAndCollapse(t *testing.T) {
 	}
 	if got := js(`return (document.querySelector('[data-section="theme-cost"]').innerText.match(/\$5\.07/g) || []).length`); got != "1" {
 		t.Errorf("cost value appears %s times in its group, want 1", got)
+	}
+	if got := js(`return document.querySelector('[data-section="theme-cost"] [data-key="shared-supervisor-cost"]')?.innerText`); !strings.Contains(got, "$2.00") || !strings.Contains(got, "est.") {
+		t.Errorf("shared supervisor cost line = %q, want $2.00 and est.", got)
 	}
 
 	// A section whose metrics are all unavailable for the same reason collapses to one muted line

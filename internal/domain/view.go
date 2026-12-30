@@ -700,7 +700,7 @@ type BoardView struct {
 	Known *KnownPage `json:"known,omitempty"`
 }
 
-// MetricRatio carries raw counts alongside a rate reading so n < 10 never displays a percentage (SPEC §13.4).
+// MetricRatio carries raw counts for rates or priced coverage for cost metrics (SPEC §13.4).
 type MetricRatio struct {
 	Numerator   int `json:"numerator"`
 	Denominator int `json:"denominator"`
@@ -888,11 +888,14 @@ type EfficiencyView struct {
 	DossierCostsTotal ListCount        `json:"dossier_costs_total"`
 	// MetaOverheadTotals is nil only when meta_overhead_share itself has nothing settled to report (K7).
 	MetaOverheadTotals *MetaOverheadTotals `json:"meta_overhead_totals,omitempty"`
-	Profiles           []ModelProfile      `json:"profiles"`
-	ProfilesTotal      ListCount           `json:"profiles_total"`
-	ModelUse           []ModelUseRow       `json:"model_use"`
-	Repositories       []RepositoryStatus  `json:"repositories"`
-	Evidence           Evidence            `json:"evidence"`
+	// SharedSupervisorCost is hosted supervisor spending in the window not tied to one item.
+	// It is shared across confirmed items in cost_per_confirmed_dossier and shown on its own too.
+	SharedSupervisorCost *Reading[float64]  `json:"shared_supervisor_cost,omitempty"`
+	Profiles             []ModelProfile     `json:"profiles"`
+	ProfilesTotal        ListCount          `json:"profiles_total"`
+	ModelUse             []ModelUseRow      `json:"model_use"`
+	Repositories         []RepositoryStatus `json:"repositories"`
+	Evidence             Evidence           `json:"evidence"`
 	// Stale marks a window served from the at-most-once-per-60s recompute cache (SPEC §13,
 	// live-budget requirement 5) while the ledger has since moved past the cursor AsOf was
 	// computed at: the numbers are still the last ones L0 computed, just not the very latest.

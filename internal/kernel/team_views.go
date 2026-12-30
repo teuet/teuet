@@ -75,6 +75,13 @@ func (s *service) teamHeadlineCost(ctx context.Context, at time.Time) (domain.Re
 	for _, m := range eff.Primary {
 		if m.Name == string(metrics.CostPerConfirmed) {
 			reading = m.Reading
+			if m.Ratio != nil && reading.Value != nil {
+				coverage := fmt.Sprintf("%d/%d items priced", m.Ratio.Numerator, m.Ratio.Denominator)
+				if reading.Note != "" {
+					coverage += ", " + reading.Note
+				}
+				reading.Note = coverage
+			}
 		}
 	}
 	days, allHistory := effectiveWindowDays(eff.HistorySince, window.From, at, teamHeadlineCostWindowDays)

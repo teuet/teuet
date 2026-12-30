@@ -32,9 +32,8 @@ export const messages = {
   "efficiency.elapsed.review": { en: "Review", zh: "评审" },
   "efficiency.elapsed.landing": { en: "Landing", zh: "合并" },
   "efficiency.smallSampleN": { en: "n={n} (<10, raw fraction)", zh: "n={n}（<10，原始分数）" },
-  // Run-settlement coverage behind cost_per_confirmed_dossier / meta_overhead_share: how many of
-  // the window's intersecting runs settled, not the numerator/denominator of the value itself.
-  "efficiency.ratio.runsSettled": { en: "({n}/{of} runs settled)", zh: "（已结算 {of} 个 run 中的 {n} 个）" },
+  "efficiency.ratio.itemsPriced": { en: "({n}/{of} items priced)", zh: "（{of} 个工作项中有 {n} 个成本已知）" },
+  "efficiency.ratio.runsPriced": { en: "({n}/{of} runs priced)", zh: "（{of} 次运行中有 {n} 次成本已知）" },
   "efficiency.target.cap": { en: "≤ {cap}", zh: "≤ {cap}" },
   "efficiency.delta.vsPrior": { en: "vs prior {days}d", zh: "对比前 {days} 天" },
   "efficiency.noPriorWindow": { en: "No earlier period to compare yet", zh: "暂无可比较的以往周期" },
@@ -205,6 +204,7 @@ export const messages = {
   // history)" when a wider window asked for reads back no further than the ledger's own history.
   "efficiency.windowEffective": { en: "Showing the last {days} days (all history)", zh: "显示最近 {days} 天（全部历史）" },
   "efficiency.cost.sub": { en: "Settled execution and meta cost per item in the last {days} days", zh: "最近 {days} 天内每个工作项已结算的执行成本与 meta 成本" },
+  "efficiency.cost.sharedSupervisor": { en: "Shared supervisor cost (not tied to one item):", zh: "未归因到单项的监督者共享成本：" },
   "efficiency.cost.empty": { en: "No items with attributable runs or confirmations in this window.", zh: "此窗口内没有包含可归因 run 或确认的工作项。" },
   "efficiency.cost.dossier": { en: "Item", zh: "Item" },
   "efficiency.cost.state": { en: "State", zh: "状态" },

@@ -165,9 +165,10 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 	}
 	view := domain.EfficiencyView{
 		ContractVersion: report.ContractVersion, MetricDefVer: report.MetricDefVer, AsOf: asOf, Window: window,
-		Primary:    rows("primary", ActiveCorrections, ReportedDefectRate, CostPerConfirmed),
-		Diagnostic: rows("diagnostic", AskResponseMedian, AskResponseP95, HumanInterventions, AIOverturnRate),
-		Weight:     rows("weight", MetaOverheadShare, LinkageRate, ActiveGlobalRuleCount),
+		Primary:              rows("primary", ActiveCorrections, ReportedDefectRate, CostPerConfirmed),
+		Diagnostic:           rows("diagnostic", AskResponseMedian, AskResponseP95, HumanInterventions, AIOverturnRate),
+		Weight:               rows("weight", MetaOverheadShare, LinkageRate, ActiveGlobalRuleCount),
+		SharedSupervisorCost: report.SharedSupervisorCost,
 	}
 	if !details {
 		return view, nil

@@ -30,7 +30,7 @@ func TestFleetCostOnFirstRender(t *testing.T) {
 			cost domain.Reading[float64]
 			want string
 		}{
-			{"measured", domain.Measured(5.07, view.AsOf), "Cost / confirmed item (last 28 days): $5.07"},
+			{"measured", domain.Reading[float64]{Value: new(5.07), Basis: new(domain.BasisMeasured), Note: "1/2 items priced"}, "Cost / confirmed item (last 28 days): $5.07 1/2 items priced"},
 			{"estimated", domain.Reading[float64]{Value: new(7.132), Basis: new(domain.BasisEstimated)}, "Cost / confirmed item (last 28 days): $7.13 est."},
 			{"unavailable", domain.Unavailable[float64]("no_confirmed_dossiers", view.AsOf), "Cost / confirmed item: Unavailable — nothing confirmed yet"},
 		} {

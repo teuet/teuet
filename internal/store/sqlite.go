@@ -144,6 +144,10 @@ func SQLiteSchemaVersion(ctx context.Context, path string) (int, error) {
 // file and returns the first reported problem, or "" when the file is structurally sound. It
 // opens its own short-lived strictly read-only connection, like SQLiteSchemaVersion.
 func SQLiteIntegrityCheck(ctx context.Context, path string) (string, error) {
+	return checkSQLite(ctx, path, "integrity_check")
+}
+
+func checkSQLite(ctx context.Context, path, pragma string) (string, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return "", fmt.Errorf("resolve ledger path: %w", err)
@@ -155,7 +159,7 @@ func SQLiteIntegrityCheck(ctx context.Context, path string) (string, error) {
 	}
 	defer db.Close()
 	var result string
-	if err := db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&result); err != nil {
+	if err := db.QueryRowContext(ctx, "PRAGMA "+pragma).Scan(&result); err != nil {
 		return "", fmt.Errorf("check ledger snapshot integrity: %w", err)
 	}
 	if result == "ok" {

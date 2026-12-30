@@ -98,6 +98,15 @@ func migrateSQLiteFrom(ctx context.Context, db *sql.DB, scripts fs.FS, dir strin
 	if _, err := tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY CHECK (version > 0)) STRICT"); err != nil {
 		return err
 	}
+	files, recorded, err := readMigrations(ctx, ledgerSQL{Tx: tx}, scripts, dir)
+	if err != nil {
+		return err
+	}
+	if len(recorded) > 0 && len(recorded) < len(files) {
+		if err := keepBeforeUpgrade(ctx, tx, len(recorded)); err != nil {
+			return err
+		}
+	}
 	changed, err := applyMigrations(ctx, ledgerSQL{Tx: tx}, scripts, dir)
 	if err != nil {
 		return err
