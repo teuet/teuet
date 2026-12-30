@@ -2729,6 +2729,7 @@ The report uses existing ledger records and shares a single bulk run read across
 The view and CLI also show token shares by stage, the ten largest runs and the slowest checks and Go test packages.
 Worker runs after the first delivery of the intent revision or recorded as rework count as rework.
 Stage shares include hosted supervisor usage.
+A rejection counts for a delivered run when the verdict matches the item, intent revision and delivery artifact and is recorded from that delivery through the next delivery of the same revision, inclusive.
 Failed, cancelled and lost runs take precedence over rejected deliveries in wasted tokens.
 
 The CLI also shows run CPU and peak memory by role and work type, waits by cause, and token costs of confirmed items with measured usage (count, mean, median and mean of the highest tenth, plus count, mean and median by work type).
