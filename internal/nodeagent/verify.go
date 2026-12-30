@@ -366,6 +366,8 @@ type verifyBriefPayload struct {
 	BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
 	// Bases names the commit each repository is compared with. The branch may hold the delivery already.
 	Bases map[domain.ID]string `json:"bases,omitempty"`
+	// ItemBase spans all rounds of a single-repository item.
+	ItemBase string `json:"item_base,omitempty"`
 }
 
 func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
@@ -477,7 +479,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 
 	request := plugin.VerifyRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, IntentRev: run.IntentRev,
-		DeliverySHA256: payload.DeliverySHA256, Worktree: worktreePath,
+		DeliverySHA256: payload.DeliverySHA256, Worktree: worktreePath, ItemBase: payload.ItemBase,
 		OnOutput: func() { a.touchLastEvent(run.ID, run.LeaseEpoch, a.now()) },
 	}
 	if run.DossierID != nil {
@@ -486,7 +488,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	commit := cmp.Or(testedCommit, strings.TrimSpace(workspaceCommits.String()))
 	var prepare func(context.Context, string) (string, error)
 	if ownedCheckout && worktreePath != "" {
-		prepare = a.prepareCheckWorkspace(worktreePath, payload.BundleSHA256, commits, baseOID)
+		prepare = a.prepareCheckWorkspace(worktreePath, payload.BundleSHA256, commits, baseOID, request.ItemBase)
 	}
 	receipt, err := a.runDeliveryChecks(ctx, run, payload, request, baseOID, testedCommit, commit, prepare)
 	if err != nil {
@@ -516,7 +518,7 @@ func (a *agent) checkoutVerifyDelivery(ctx context.Context, payload verifyBriefP
 	}
 	tip, err := fetchSharedForVerify(ctx, repoID, source, sharedTargets, ref)
 	retry := payload.ScopedRetry
-	var extra []string
+	extra := []string{payload.ItemBase}
 	if retry != nil && retry.PreviousBase != "" {
 		// A shared branch is read at its publication target. The queued commit is
 		// the minimum advance the lease should be able to see.
@@ -587,6 +589,9 @@ func decodeVerifyBrief(brief string) (verifyBriefPayload, error) {
 		return 0
 	})
 	payload.Checks = checks
+	if payload.CommitSHA256 == "" || !domain.ValidOID(payload.ItemBase) {
+		payload.ItemBase = ""
+	}
 	return payload, nil
 }
 

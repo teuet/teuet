@@ -966,6 +966,7 @@ Only a human may set or change them.
 1. **Delivery verification.**
    Required command checks run on the delivered commit, beside its landing and its review (§4.9).
    An item with several repositories checks its delivered commits together.
+   For a single repository, each command check gets `TEUET_ITEM_BASE` as the full commit ID of the first delivery's recorded base, available in its checkout across rebases, landings, later rounds and reopening, or the variable is absent if that base is unknown.
    The scope and `fail_on_base` compare with the commit the delivery was written on, which the run that delivered it reports, because the target may hold the delivery by then.
    After a landing in the same round they compare with the base of the first delivery that landed, so what the item itself broke never counts as red on the base.
    A delivery without a recorded base uses the merge base with its target, and lands only after its checks passed (§4.9), so its target cannot hold it yet.
@@ -1048,6 +1049,7 @@ Only a human may set or change them.
      A person or supervisor can still use `rerun_check`.
      Machine interruptions and inconclusive results keep their usual retry rules.
 2. **Probe result reuse.**
+   Reuse requires the same `TEUET_ITEM_BASE` in both runs, including when it is absent in both.
    A `pass` is reused on the node that ran it only when the command's inputs are confined to the tested Git tree: a plain `go test`, `go vet`, or `go build` command with no shell syntax, environment overrides, or external paths reuses a `pass` for the same tree and command text, and a declared `scoped-go-test` reuses a `pass` on the same tree that tested every package it would test now and excused no failures on the base; the receipt sets `reused_from`.
    Any other command (including outside scripts, shell commands, `mutation`, `fail_on_base`, an undeclared scoped probe, a bundle, or an item with several repositories) runs again.
 3. **Batch suite.**

@@ -815,12 +815,16 @@ func deliveryChangeFromHistory(rows []domain.AuditRow, artifact domain.Hash, fie
 		if ev.Kind != domain.EventRunCompleted || !slices.Contains(ev.Detail.ArtifactHashes, artifact) {
 			continue
 		}
-		for _, change := range ev.Detail.Changes {
-			if change.Field == field {
-				return change.After
-			}
+		return deliveryField(ev, field)
+	}
+	return nil
+}
+
+func deliveryField(row domain.AuditRow, field string) json.RawMessage {
+	for _, change := range row.Detail.Changes {
+		if change.Field == field {
+			return change.After
 		}
-		return nil
 	}
 	return nil
 }
@@ -892,19 +896,35 @@ func decodeBases(raw json.RawMessage) map[domain.ID]string {
 	return bases
 }
 
+// firstDeliveryBase follows the first delivery to its own receipt, even if a
+// later run delivered the same artifact. An unrecorded base stays unknown.
+func firstDeliveryBase(rows []domain.AuditRow, repo domain.ID) string {
+	first := slices.IndexFunc(rows, DeliveryEvent)
+	if first < 0 {
+		return ""
+	}
+	detail := rows[first].Detail
+	if detail.ReasonCode != "run_receipt" || len(detail.RelatedIDs) != 1 {
+		return ""
+	}
+	for _, row := range slices.Backward(rows[:first]) {
+		if row.Kind == domain.EventRunCompleted && row.EntityID == detail.RelatedIDs[0] &&
+			slices.Contains(row.Detail.ArtifactHashes, detail.ArtifactHashes[0]) {
+			return decodeBases(deliveryField(row, DeliveryBasesField))[repo]
+		}
+	}
+	return ""
+}
+
 // verifyBases returns the commits a verifier compares the current delivery with: the bases of the
 // first delivery that landed in this round, else its own. What an earlier delivery of the item
 // broke is therefore never excused as a failure of the base.
-func verifyBases(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.ID]string, error) {
-	bases, err := DeliveryBases(ctx, tx, d)
-	if err != nil {
-		return nil, err
+func verifyBases(ctx context.Context, tx store.Reader, d domain.Dossier, rows []domain.AuditRow) (map[domain.ID]string, error) {
+	var bases map[domain.ID]string
+	if d.Delivery != nil {
+		bases = decodeBases(deliveryChangeFromHistory(rows, d.Delivery.ArtifactSHA256, DeliveryBasesField))
 	}
 	effects, err := tx.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID})
-	if err != nil {
-		return nil, err
-	}
-	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID})
 	if err != nil {
 		return nil, err
 	}

@@ -87,9 +87,9 @@ ends it at once and touches no other token.
   reply without a reason, an invalid reply or a failed command also refuses the write.
 - **Verifier script.** Run trusted checks via `sh -c` in the worktree. Read
   `TEUET_CHECK_ID` and `TEUET_DELIVERY_SHA256` for context. Exit zero for success.
+  For a single repository, `git diff "$TEUET_ITEM_BASE"` compares with the first delivery's recorded base across rebases, landings and reopening, while `fail_on_base` uses the current round's comparison base (§4.11), and the variable is absent if the first base is unknown.
   Missing commands and empty Go test selections can be inconclusive. Passing
-  results may be reused by tree and command (except the built-in scoped Go test
-  check), so avoid mutable external inputs.
+  results may be reused by tree, command and item base, so avoid mutable external inputs.
 - **Policy pack.** Start with an export. Preserve lineage and provenance. Hash the
   compact, HTML-escaped JSON of `content` as in `internal/genome/archive.go` of the
   source repository.

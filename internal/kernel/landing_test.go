@@ -137,7 +137,11 @@ func TestDeliveryWithoutBaseLandsAfterItsChecks(t *testing.T) {
 			landing := func() bool { return slices.Contains(ff.openRunRoles(d.ID), domain.RunMerge) }
 			equal(t, "landing before the checks", landing(), false)
 			log := artifact(domain.ArtifactLog, "checked")
-			checked := deliveryProbeReceipt(pullRole(t, ff, domain.RunVerifier), delivery, log, domain.VerificationPass)
+			lease := pullRole(t, ff, domain.RunVerifier)
+			if strings.Contains(lease.Brief, "item_base") {
+				t.Fatalf("unrecorded item base in %s", lease.Brief)
+			}
+			checked := deliveryProbeReceipt(lease, delivery, log, domain.VerificationPass)
 			checked.Probes = append(checked.Probes, ProbeEvidence{DeliverySHA256: delivery.SHA256, CheckID: domain.ScopedCheckID,
 				EvidenceSHA256: log.SHA256, Result: scoped})
 			unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, checked))(t)

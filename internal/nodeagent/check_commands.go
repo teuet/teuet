@@ -187,7 +187,7 @@ func (a *agent) verifyOnMovedBase(ctx context.Context, run domain.Run, req plugi
 	if err != nil {
 		return plugin.VerifyResult{}, err
 	}
-	ctx, path, cleanup, err := merge.CheckoutScratch(ctx, req.Worktree, head, "teuet-moved-base-")
+	ctx, path, cleanup, err := merge.CheckoutScratch(ctx, req.Worktree, head, "teuet-moved-base-", req.ItemBase)
 	if err != nil {
 		return plugin.VerifyResult{}, err
 	}
@@ -221,7 +221,7 @@ func makeCheckDir(runDir string) (string, error) {
 	return "", fmt.Errorf("no free check directory under %q", runDir)
 }
 
-func (a *agent) prepareCheckWorkspace(source string, bundle domain.Hash, commits map[domain.ID]string, base string) func(context.Context, string) (string, error) {
+func (a *agent) prepareCheckWorkspace(source string, bundle domain.Hash, commits map[domain.ID]string, base, itemBase string) func(context.Context, string) (string, error) {
 	return func(ctx context.Context, dir string) (string, error) {
 		path := filepath.Join(dir, "checkout")
 		if bundle != "" {
@@ -233,7 +233,7 @@ func (a *agent) prepareCheckWorkspace(source string, bundle domain.Hash, commits
 			if err != nil {
 				return "", err
 			}
-			return path, merge.CheckoutCommit(ctx, source, path, oid, base)
+			return path, merge.CheckoutCommit(ctx, source, path, oid, base, itemBase)
 		}
 		if err := os.Mkdir(path, 0o700); err != nil {
 			return "", err

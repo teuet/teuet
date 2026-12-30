@@ -357,6 +357,8 @@ type VerifyRequest struct {
 	Fresh    bool   `json:"fresh,omitempty"`
 	Worktree string `json:"worktree"`
 	BaseOID  string `json:"base_oid,omitempty"`
+	// ItemBase is the recorded base of the item's first delivery, across rounds.
+	ItemBase string `json:"item_base,omitempty"`
 	// Commit names what Worktree has checked out, for the evidence only.
 	Commit string `json:"commit,omitempty"`
 	// Bundle says that Worktree holds an unpacked bundle, not a Git checkout.

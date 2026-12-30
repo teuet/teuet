@@ -79,7 +79,15 @@ func VerifyEnv(req VerifyRequest) []string {
 		// Batch receipts need to distinguish passing tests from tests never selected.
 		extra["GOFLAGS"] = strings.TrimSpace(cmp.Or(extra["GOFLAGS"], os.Getenv("GOFLAGS")) + " -v")
 	}
-	return MergeEnv(nil, extra)
+	const itemBase = "TEUET_ITEM_BASE"
+	if domain.ValidOID(req.ItemBase) {
+		extra[itemBase] = req.ItemBase
+		return MergeEnv(nil, extra)
+	}
+	// An inherited value would give a check a fictitious starting point.
+	return slices.DeleteFunc(MergeEnv(nil, extra), func(entry string) bool {
+		return strings.HasPrefix(entry, itemBase+"=")
+	})
 }
 
 var (
@@ -175,7 +183,7 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	var probeTree string
 	if reusable {
 		probeTree = probeTreeSHA(ctx, req.Worktree, "HEAD")
-		if cached, ok := reusedProbeResult(v.casRoot, probeTree, req.Check.Spec, scoped); ok {
+		if cached, ok := reusedProbeResult(v.casRoot, probeTree, req.ItemBase, req.Check.Spec, scoped); ok {
 			return cached, nil
 		}
 	}
@@ -269,7 +277,7 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	// L0 grants a failed check must run the command again.
 	// A pass with excused failures depends on the base as well as the delivery tree.
 	if reusable && probeTree != "" && evidence.Result == domain.VerificationPass && len(result.BrokenOnBase) == 0 {
-		recordProbeResult(v.casRoot, probeTree, req.Check.Spec, scoped, evidence.Result, art)
+		recordProbeResult(v.casRoot, probeTree, req.ItemBase, req.Check.Spec, scoped, evidence.Result, art)
 	}
 	return result, nil
 }
@@ -498,7 +506,7 @@ func (v *commandVerifier) verifyMutation(ctx context.Context, req VerifyRequest,
 	if err != nil {
 		return unavailable(domain.FailureEnvironment, "resolve delivery tree: "+err.Error())
 	}
-	ctx, scratch, cleanup, err := merge.CheckoutScratch(ctx, req.Worktree, e.Delivery, "teuet-mutation-")
+	ctx, scratch, cleanup, err := merge.CheckoutScratch(ctx, req.Worktree, e.Delivery, "teuet-mutation-", req.ItemBase)
 	if err != nil {
 		return unavailable(domain.FailureEnvironment, "checkout mutation worktree: "+err.Error())
 	}
@@ -663,12 +671,11 @@ type probeCacheEntry struct {
 	Artifact domain.Artifact           `json:"artifact"`
 }
 
-// probeCachePath locates a probe's cache entry: content-addressed on the delivery
-// tree and the exact command text, so two different commands or trees never collide.
-func probeCachePath(casRoot, tree, spec string) string {
+// A Go test can read TEUET_ITEM_BASE even when the command text never mentions it.
+func probeCachePath(casRoot, tree, itemBase, spec string) string {
 	// Bump the prefix whenever the reuse rule tightens so entries stored under an
 	// earlier rule are never reused.
-	key := "probe-v4\x00" + tree + "\x00" + spec
+	key := "probe-v5\x00" + tree + "\x00" + itemBase + "\x00" + spec
 	_, digest := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, []byte(key))
 	return filepath.Join(casRoot, "probe-cache", string(digest))
 }
@@ -686,19 +693,19 @@ func probeTreeSHA(ctx context.Context, worktree, ref string) string {
 	return strings.TrimSpace(tree)
 }
 
-// reusedProbeResult looks up a prior result for this exact (tree, command) pair, or for the
-// scoped check one on this tree whose run tested every package that spec names. A hit returns
+// reusedProbeResult looks up a prior result for this exact (tree, item base, command), or for the
+// scoped check one on this tree and item base whose run tested every package that spec names. A hit returns
 // the originally recorded evidence artifact with ReusedFrom set to its hash, so the receipt
 // records the reuse (SPEC §4, requirement 2) without the command running again. Only a pass
 // is reused: a failure may be a script defect that has since been repaired, so entries stored
 // as failures by earlier versions are ignored.
-func reusedProbeResult(casRoot, tree, spec string, scoped bool) (VerifyResult, bool) {
+func reusedProbeResult(casRoot, tree, itemBase, spec string, scoped bool) (VerifyResult, bool) {
 	if casRoot == "" || tree == "" || !scoped && !reusableGoCommand(spec) {
 		return VerifyResult{}, false
 	}
-	paths := []string{probeCachePath(casRoot, tree, spec)}
+	paths := []string{probeCachePath(casRoot, tree, itemBase, spec)}
 	if scoped {
-		dir := probeCachePath(casRoot, tree, domain.ScopedCheckSpec)
+		dir := probeCachePath(casRoot, tree, itemBase, domain.ScopedCheckSpec)
 		files, _ := os.ReadDir(dir)
 		paths = nil
 		for _, file := range files {
@@ -730,14 +737,14 @@ func coversPackages(passed, spec string) bool {
 // recordProbeResult stores a fresh probe result for reuse by a later verify of the
 // same tree. Best-effort: a write failure only costs a future reuse,
 // never the already-computed and already-stored result this call is given.
-func recordProbeResult(casRoot, tree, spec string, scoped bool, result domain.VerificationResult, artifact domain.Artifact) {
+func recordProbeResult(casRoot, tree, itemBase, spec string, scoped bool, result domain.VerificationResult, artifact domain.Artifact) {
 	if casRoot == "" || tree == "" || !scoped && !reusableGoCommand(spec) {
 		return
 	}
-	entry, path := probeCacheEntry{Result: result, Artifact: artifact}, probeCachePath(casRoot, tree, spec)
+	entry, path := probeCacheEntry{Result: result, Artifact: artifact}, probeCachePath(casRoot, tree, itemBase, spec)
 	if scoped {
 		entry.Spec = spec
-		path = filepath.Join(probeCachePath(casRoot, tree, domain.ScopedCheckSpec), string(artifact.SHA256))
+		path = filepath.Join(probeCachePath(casRoot, tree, itemBase, domain.ScopedCheckSpec), string(artifact.SHA256))
 	}
 	raw, err := json.Marshal(entry)
 	if err != nil {
@@ -752,7 +759,7 @@ func recordProbeResult(casRoot, tree, spec string, scoped bool, result domain.Ve
 const failOnBaseTimeout = 5 * time.Minute
 
 func checkoutBase(ctx context.Context, req VerifyRequest) (context.Context, string, func(), error) {
-	ctx, path, cleanup, err := merge.CheckoutScratch(ctx, req.Worktree, req.BaseOID, "teuet-failonbase-")
+	ctx, path, cleanup, err := merge.CheckoutScratch(ctx, req.Worktree, req.BaseOID, "teuet-failonbase-", req.ItemBase)
 	if err != nil {
 		err = fmt.Errorf("checkout base commit: %w", err)
 	}
