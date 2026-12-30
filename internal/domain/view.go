@@ -768,10 +768,11 @@ type OverviewBlocker struct {
 
 // BoardOverview is the L0-computed plan summary rendered at the top of Work (K4).
 type BoardOverview struct {
-	All        OverviewRow      `json:"all"`
-	Objectives []OverviewRow    `json:"objectives,omitempty"`
-	TopBlocker *OverviewBlocker `json:"top_blocker,omitempty"`
-	AtRisk     []string         `json:"at_risk,omitempty"`
+	All         OverviewRow      `json:"all"`
+	Objectives  []OverviewRow    `json:"objectives,omitempty"`
+	BehindCount int              `json:"behind_count,omitempty"`
+	TopBlocker  *OverviewBlocker `json:"top_blocker,omitempty"`
+	AtRisk      []string         `json:"at_risk,omitempty"`
 }
 
 // BoardView is the L0-computed Board read contract: the ordered stage axis with fleet totals, then objective -> KR

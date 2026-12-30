@@ -219,6 +219,24 @@ func TestWorkPlanOverview(t *testing.T) {
 				browser.Navigate(t, h.srv.URL+"/#/work")
 				browser.Wait(t, `document.querySelectorAll(".plan-overview .ov-row").length === 4 && document.querySelector('.w-row[data-landed="false"] .w-track') !== null`)
 
+				if width == 390 {
+					// Phone starts closed as one short summary line so the first work row stays inside the first screen.
+					closed := browser.EvalString(t, `(() => {
+						const ov = document.querySelector(".plan-overview");
+						const det = ov.querySelector("details.ov-details");
+						const sum = ov.querySelector(".ov-summary");
+						const firstRowTop = document.querySelector(".w-row a.w-title").getBoundingClientRect().top;
+						return JSON.stringify([det.open, ov.getBoundingClientRect().height <= 44, sum.textContent.includes("2 of 7 met"), sum.textContent.includes("1 behind"), sum.textContent.includes("Most open work is in Review"), firstRowTop < 844]);
+					})()`)
+					if closed != `[false,true,true,true,true,true]` {
+						t.Fatalf("phone closed overview = %s, want [false,true,true,true,true,true]", closed)
+					}
+					browser.Click(t, ".plan-overview .ov-summary")
+					browser.Wait(t, `document.querySelector(".plan-overview details.ov-details").open === true`)
+				} else if open := browser.EvalString(t, `String(document.querySelector(".plan-overview details.ov-details").open)`); open != "true" {
+					t.Fatalf("desktop overview open = %s, want true", open)
+				}
+
 				got := browser.EvalString(t, fmt.Sprintf(`(() => {
 					const errors = [];
 					const ov = document.querySelector(".plan-overview");
@@ -328,12 +346,13 @@ func TestWorkPlanOverview(t *testing.T) {
 				h.push()
 				browser.Wait(t, fmt.Sprintf(`document.querySelector('.plan-overview [data-ov-key="%s"] .ov-diff')?.textContent === "±0"`, o1Key))
 				if kept := browser.EvalString(t, fmt.Sprintf(`(() => {
+					const det = document.querySelector(".plan-overview details.ov-details");
 					const o2 = document.querySelector('.plan-overview [data-ov-key="%s"]');
 					const o1 = document.querySelector('.plan-overview [data-ov-key="%s"]');
 					const rows = [...document.querySelectorAll(".plan-overview .ov-row")].map((n) => n.dataset.ovKey);
-					return JSON.stringify([o2 === window.__ovRow, document.activeElement === window.__ovLink, rows[1] === "%s", o1.querySelector(".ov-meter-hatch").hidden]);
-				})()`, o2Key, o1Key, o2Key)); kept != `[true,true,true,true]` {
-					t.Errorf("[same row, focus kept across move earlier, moved first, hatch hidden] = %s", kept)
+					return JSON.stringify([det.open, o2 === window.__ovRow, document.activeElement === window.__ovLink, rows[1] === "%s", o1.querySelector(".ov-meter-hatch").hidden]);
+				})()`, o2Key, o1Key, o2Key)); kept != `[true,true,true,true,true]` {
+					t.Errorf("[details open kept, same row, focus kept across move earlier, moved first, hatch hidden] = %s", kept)
 				}
 				browser.AssertClean(t)
 			})

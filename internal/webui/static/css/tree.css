@@ -33,6 +33,9 @@
 /* ---- Plan overview: neutral progress, optional expectation mark, six stage totals, top blocker. ---- */
 .plan-overview { display: flex; flex-direction: column; border-bottom: 1px solid var(--line); padding-bottom: 8px; min-width: 0; }
 .plan-overview[hidden] { display: none; }
+.ov-details { min-width: 0; }
+.ov-summary { display: none; }
+.ov-body { display: flex; flex-direction: column; min-width: 0; }
 .ov-head { display: grid; grid-template-columns: minmax(0, 1fr) 264px; column-gap: 16px; align-items: baseline; padding: 0 calc(92px + var(--pad) + 1px) 6px 0; }
 .ov-head[hidden], .ov-rows[hidden] { display: none; }
 .ov-head-left { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
@@ -312,7 +315,7 @@
 @media (max-width: 640px) {
   .work { --pad: 12px; }
   .work-layout { display: block; }
-  .work-main { padding-left: 0; }
+  .work-main { padding-left: 0; gap: var(--space-3); }
   /* The chip strip (.rail-list) and the Open/Archived switch are two separate controls in one sticky row: the
      switch keeps its own natural size (flex: none) and the chip strip alone scrolls horizontally in the space
      left over, so a long objective list never pushes the switch into the chips (SPEC §2.6, §2.7). */
@@ -323,6 +326,16 @@
   .rail-entry { flex: none; flex-direction: row; width: auto; gap: 6px; height: 36px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; white-space: nowrap; }
   .work-scope { flex: none; flex-direction: row; margin: 0 0 0 4px; margin-top: 0; padding: 0; border: 0; }
   .plan-overview { padding: 0 var(--pad) 4px; }
+  .ov-summary { display: flex; align-items: baseline; gap: 8px; min-height: 24px; padding: 2px 0; font-size: 12px; line-height: 20px; cursor: pointer; list-style: none; white-space: nowrap; overflow: hidden; }
+  .ov-summary::-webkit-details-marker { display: none; }
+  .ov-summary::before { content: "▸"; flex: none; color: var(--muted); }
+  .ov-details[open] > .ov-summary::before { content: "▾"; }
+  .ov-summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-tag); }
+  .ov-summary-fig { flex: none; font-family: var(--font-mono); font-weight: 600; font-variant-numeric: var(--numeric); color: var(--ink); }
+  .ov-summary-behind { flex: none; font-weight: 500; color: var(--ink); }
+  .ov-summary-behind[hidden], .ov-summary-peak[hidden] { display: none; }
+  .ov-summary-peak { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+  .ov-details[open] > .ov-body { padding-top: 4px; }
   .ov-head:not([hidden]) { display: block; padding: 0 0 4px; }
   .ov-head-stages { display: none; }
   .ov-row { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 6px 0; }

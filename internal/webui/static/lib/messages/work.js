@@ -181,6 +181,7 @@ export const messages = {
   "work.overview.dueUnknown": { en: "Due date unknown", zh: "截止日期未知" },
   "work.overview.estimate": { en: "Estimate", zh: "估算" },
   "work.overview.behind": { en: "behind expected", zh: "落后于预期" },
+  "work.overview.behindCount": { en: "{n} behind", zh: "{n} 项落后" },
   "work.overview.expectedBy": { en: "expected set by {who} on {date}", zh: "预期由 {who} 于 {date} 设定" },
   "work.overview.expectedEnded": { en: "Expected ended {date}", zh: "预期于 {date} 结束" },
   "work.overview.peak": { en: "Most open work is in {stage} ({n})", zh: "未完成的工作最多在{stage}（{n}）" },

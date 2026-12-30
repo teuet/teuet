@@ -878,6 +878,10 @@ function patchOverviewRow(row, item) {
 }
 
 export function createOverview(onJump) {
+  const summary = el("summary", { class: "ov-summary" },
+    el("span", { class: "ov-summary-fig mono tabular" }),
+    el("span", { class: "ov-summary-behind", hidden: true }),
+    el("span", { class: "ov-summary-peak", hidden: true }));
   const head = el("div", { class: "ov-head" },
     el("div", { class: "ov-head-left" },
       el("span", { class: "ov-heading" }, t("work.overview.label")),
@@ -886,8 +890,13 @@ export function createOverview(onJump) {
       STAGES.map((stage) => el("span", { class: "ov-stage-head", dataset: { stage } }, stageName(stage)))));
   const rows = el("div", { class: "ov-rows" });
   const blocker = el("p", { class: "ov-blocker", hidden: true });
+  const body = el("div", { class: "ov-body" }, head, rows, blocker);
+  const details = el("details", { class: "ov-details" }, summary, body);
+  const phoneMQ = window.matchMedia?.("(max-width: 640px)");
+  details.open = !phoneMQ?.matches;
+  phoneMQ?.addEventListener?.("change", (e) => { details.open = !e.matches; });
   const section = el("section", { class: "plan-overview", dataset: { section: "overview" }, "aria-label": t("work.overview.label"), hidden: true },
-    head, rows, blocker);
+    details);
   section._onJump = onJump;
   return section;
 }
@@ -901,11 +910,21 @@ export function patchOverview(section, view, fx) {
   if (section.hidden) return;
   const head = section.querySelector(".ov-head");
   const rows = section.querySelector(".ov-rows");
+  const sumFig = section.querySelector(".ov-summary-fig");
+  const sumBehind = section.querySelector(".ov-summary-behind");
+  const sumPeak = section.querySelector(".ov-summary-peak");
   head.hidden = !hasObjectives;
   rows.hidden = !hasObjectives;
   if (hasObjectives) {
     const laneByID = new Map((view.lanes || []).map((l) => [l.objective.id, l]));
     const allPeak = ov.all?.peak || null;
+    const allMet = t("work.overview.met", { reached: planNumber.format(ov.all?.reached ?? 0), target: planNumber.format(ov.all?.target ?? 0) });
+    setText(sumFig, allMet);
+    const behindCount = ov.behind_count || 0;
+    sumBehind.hidden = behindCount === 0;
+    setText(sumBehind, behindCount > 0 ? t("work.overview.behindCount", { n: behindCount }) : "");
+    sumPeak.hidden = !allPeak;
+    setText(sumPeak, allPeak ? t("work.overview.peak", { stage: stageName(allPeak.stage), n: allPeak.count }) : "");
     const peakNode = section.querySelector(".ov-peak");
     peakNode.hidden = !allPeak;
     setText(peakNode, allPeak ? t("work.overview.peak", { stage: stageName(allPeak.stage), n: allPeak.count }) : "");
@@ -939,6 +958,10 @@ export function patchOverview(section, view, fx) {
     }
     for (const gone of have.values()) gone.remove();
     if (focused && focused.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
+  } else {
+    setText(sumFig, sentence);
+    sumBehind.hidden = true;
+    sumPeak.hidden = true;
   }
   const blocker = section.querySelector(".ov-blocker");
   blocker.hidden = !sentence;
