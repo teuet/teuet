@@ -74,6 +74,7 @@ func TestQueuedCheckOnIdleOrOfflineNodeAsks(t *testing.T) {
 		online       bool
 	}{
 		{"idle", "given limit (1 runs at once)", true},
+		{"external pressure", "memory pressure (11.00% full stalls over one minute)", true},
 		{"offline", "no machine online", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,7 +89,7 @@ func TestQueuedCheckOnIdleOrOfflineNodeAsks(t *testing.T) {
 			d = DeliverForTest(t, db, svc, d, at)
 			beat := func() {
 				unwrap(svc.Heartbeat(ctx, actor, HeartbeatRequest{NodeID: node.ID, Capacity: &domain.NodeCapacity{
-					Reason: "automatic" + domain.CheckCapacitySeparator + "given limit (1 runs at once)",
+					Reason: "automatic" + domain.CheckCapacitySeparator + tc.reason,
 				}}))(t)
 			}
 			unwrap(svc.Heartbeat(ctx, actor, HeartbeatRequest{NodeID: node.ID, Capacity: &domain.NodeCapacity{More: 1}}))(t)

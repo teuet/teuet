@@ -931,7 +931,7 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 				reason += " · " + c.Memory
 			}
 			wait = domain.DossierWait{WaitingOn: domain.WaitNode, LeaseCause: cmp.Or(cause, resource, domain.WaitCapacity),
-				BehindLiveRun: live && place && resource != domain.WaitPool && resource != domain.WaitPressure,
+				BehindLiveRun: live && place && resource != domain.WaitPool,
 				Detail:        &domain.WaitDetail{Token: reason, Resource: resource, Shared: "node:" + string(id)}}
 		}
 	}
