@@ -193,14 +193,25 @@ function watchKR(blk) {
   here ??= new IntersectionObserver(() => frame(markHere), { rootMargin: "-120px 0px 0px 0px", threshold: [0, 1] });
   here.observe(blk.querySelector(".kr-band"));
 }
+function currentObjective(blocks) {
+  return blocks.filter((b) => b.getBoundingClientRect().top <= 140).length - 1;
+}
 function markHere() {
   if (!W?.root.isConnected) return;
   const blocks = [...W.tree.querySelectorAll(".o-block")];
-  const atBottom = window.scrollY > 0 && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
-  const obj = atBottom ? blocks[blocks.length - 1] : (blocks.filter((b) => b.getBoundingClientRect().top <= 160).pop() || blocks[0]);
-  W.rail.querySelectorAll("[aria-current]").forEach((n) => n.removeAttribute("aria-current"));
+  const obj = blocks[Math.max(0, currentObjective(blocks))];
+  const previous = W.rail.querySelector("[aria-current]");
   const entry = obj && W.rail.querySelector(`[data-target="${CSS.escape(obj.dataset.key)}"]`);
-  entry?.setAttribute("aria-current", "location");
+  if (previous !== entry) {
+    previous?.removeAttribute("aria-current");
+    entry?.setAttribute("aria-current", "location");
+    if (entry && W.rail.scrollHeight > W.rail.clientHeight) {
+      const rail = W.rail.getBoundingClientRect();
+      const active = entry.getBoundingClientRect();
+      if (active.top < rail.top) W.rail.scrollTop += active.top - rail.top;
+      else if (active.bottom > rail.bottom) W.rail.scrollTop += active.bottom - rail.bottom;
+    }
+  }
   const mark = W.rail.querySelector(".rail-mark");
   mark.hidden = !entry;
   if (entry) {
@@ -566,7 +577,7 @@ function onKey(e) {
     const next = rows[(at + 1) % rows.length];
     if (next) { pick(next._cell); next.scrollIntoView({ block: "center", behavior: "auto" }); next.focus({ preventScroll: true }); }
   } else if (e.key === previous || e.key === nextObjective) {
-    const now = blocks.filter((x) => x.getBoundingClientRect().top <= 140).length - 1;
+    const now = currentObjective(blocks);
     const to = blocks[Math.max(0, Math.min(blocks.length - 1, now + (e.key === nextObjective ? 1 : -1)))];
     if (to) scrollToAndFlash(to);
   } else if (e.key === fold) {

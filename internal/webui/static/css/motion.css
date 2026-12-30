@@ -12,6 +12,7 @@
 .m-pulse::after, .m-new::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
 .m-pulse::after { inset: -2px; border: 2px solid var(--focus); animation: m-ring 600ms var(--ease-out) both; }
 .m-new::before { background: var(--hold-bg); animation: m-highlight 1200ms var(--ease-out) both; }
+.m-new.m-nav::before { background: var(--accent-bg); }
 
 /* Pending dot and one-shot shake for a refused action. */
 .m-pending-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--focus); animation: m-pulse 1200ms var(--ease-in-out) infinite; }

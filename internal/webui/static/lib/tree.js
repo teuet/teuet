@@ -571,6 +571,7 @@ export function patchKR(blk, kr, fx, settled, rows, asOf) {
     blk.querySelector(".kr-bar-fill").style.width = `${(p.landed / p.scope) * 100}%`;
   }
   blk.dataset.rail = KR_RAIL[kr.state] || "idle";
+  blk.toggleAttribute("data-running", p.running > 0);
   if (kr.state === "no_work") blk.dataset.dashed = "true";
   else delete blk.dataset.dashed;
   blk.querySelector(".kr-state").replaceChildren(krChip(kr, p));
@@ -712,7 +713,9 @@ function patchRailEntry(node, lane, scrollToKR) {
   // An Objective's own handle ("O3") keeps the leading O in the page's sans font -- see .handle-o -- so it
   // never reads like "03" in the rail's mono face (SPEC review).
   node.querySelector(".rail-handle").replaceChildren(...handleChildren(lastSeg(o.handle)));
-  node.querySelector(".rail-glyph").dataset.status = lane.status || "in_progress";
+  const glyph = node.querySelector(".rail-glyph");
+  glyph.dataset.status = lane.status || "in_progress";
+  glyph.toggleAttribute("data-running", lane.progress?.running > 0);
   patchMeter(node.querySelector(".rail-meter .meter"), (lane.key_results || []).map((kr) => ({
     state: kr.state, landed: kr.tree?.landed, scope: kr.tree?.scope, title: objMeterTitle(kr),
     onClick: () => scrollToKR(kr.progress?.key_result?.id),

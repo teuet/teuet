@@ -357,7 +357,7 @@ func TestWorkCalmVisualSystem(t *testing.T) {
 			}},
 		}},
 		{title: "Second objective for rail navigation", krs: []wKR{
-			{title: "Queued work", items: landed(18)},
+			{title: "Queued work", items: landed(26)},
 		}},
 	})
 	view.Status = []domain.StatusLine{
@@ -372,7 +372,7 @@ func TestWorkCalmVisualSystem(t *testing.T) {
 
 	setViewport(t, browser, 1280, 900, false)
 	browser.Navigate(t, h.srv.URL+"/#/work")
-	browser.Wait(t, `document.querySelectorAll(".o-block").length === 2 && document.querySelectorAll(".now-row").length === 2 && document.querySelectorAll(".w-row").length === 40 && Boolean(document.querySelector('.cell[data-status="running"] .glyph')) && !document.querySelector(".rail-mark").hidden`)
+	browser.Wait(t, `document.querySelectorAll(".o-block").length === 2 && document.querySelectorAll(".now-row").length === 2 && document.querySelectorAll(".w-row").length === 48 && Boolean(document.querySelector('.cell[data-status="running"] .glyph')) && !document.querySelector(".rail-mark").hidden`)
 	browser.AssertClean(t)
 
 	for _, theme := range []string{"light", "dark"} {
@@ -452,5 +452,80 @@ func TestWorkCalmVisualSystem(t *testing.T) {
 	browser.Wait(t, `getComputedStyle(document.querySelector(".work-rail")).flexDirection === "row"`)
 	if got := js(`return [getComputedStyle(document.querySelector(".rail-mark")).display, getComputedStyle(document.querySelector(".rail-list")).flexDirection].join()`); got != "none,row" {
 		t.Errorf("phone rail = %s, want none,row", got)
+	}
+}
+
+func TestWorkRailAndStatusTones(t *testing.T) {
+	t.Parallel()
+	objects := []wObj{
+		{title: "Queued", krs: []wKR{{title: "Waiting", items: append(landed(1), wItem{state: domain.DossierOpen})}}},
+		{title: "Running", krs: []wKR{{title: "Active", items: []wItem{{state: domain.DossierRunning}}}}},
+	}
+	for len(objects) < 14 {
+		objects = append(objects, wObj{title: "Finished", krs: []wKR{{title: "Done", items: landed(1)}}})
+	}
+	objects = append(objects, wObj{title: "Long", krs: []wKR{{title: "Main", items: landed(25)}}},
+		wObj{title: "Short", krs: []wKR{{title: "Tail", items: landed(2)}}})
+	view := workBoard(objects)
+	view.People = []domain.PersonStatus{{Member: "alice", OnCriticalPath: true}}
+	h := newWorkShell(t, view)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, browser, 1280, 900, false)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".w-row").length === 42 && document.querySelector(".rail-entry[aria-current]")`)
+
+	for _, theme := range []string{"light", "dark"} {
+		browser.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q`, theme))
+		if got := browser.EvalString(t, `(() => {
+			const bg = n => getComputedStyle(n).backgroundColor;
+			const green = bg(document.querySelector('.cell[data-status="running"] .glyph'));
+			const queued = document.querySelectorAll('[data-target="o:o1"] :is(.rail-glyph,.meter-fill), [data-key="o:o1"] :is(.blk-rail,.kr-bar-fill,.meter-fill)');
+			const active = document.querySelectorAll('[data-target="o:o2"] .rail-glyph, [data-key="o:o2"] .blk-rail');
+			return [...queued].filter(n => bg(n) === green).map(n => n.className)
+				.concat([...active].filter(n => bg(n) !== green).map(n => "missing " + n.className)).join();
+		})()`); got != "" {
+			t.Errorf("%s running colours: %s", theme, got)
+		}
+	}
+	for _, selector := range []string{".rail-entry", ".o-meter-row .meter-seg"} {
+		if got := browser.EvalString(t, fmt.Sprintf(`(() => {
+			const button = document.querySelector(%q);
+			button.click();
+			const target = document.querySelector(button.matches(".rail-entry") ? ".o-block" : ".kr-band");
+			const tint = getComputedStyle(target, "::before").backgroundColor;
+			target.style.backgroundColor = "var(--hold-bg)";
+			const amber = getComputedStyle(target).backgroundColor;
+			target.style.removeProperty("background-color");
+			return tint === amber ? "amber" : "ok";
+		})()`, selector)); got != "ok" {
+			t.Errorf("%s navigation highlight: %s", selector, got)
+		}
+	}
+	browser.Wait(t, `!document.querySelector(".m-new")`)
+	browser.Eval(t, `window.scrollTo(0, document.documentElement.scrollHeight)`)
+	browser.Wait(t, `document.querySelector(".rail-entry[aria-current]").dataset.target !== "o:o1" &&
+		!document.querySelector(".rail-mark").getAnimations().length`)
+	if got := browser.EvalString(t, `String(document.querySelector('[data-key="o:o15"] .o-head').getBoundingClientRect().top)`); got != "48" {
+		t.Errorf("expected the long objective under the top bar, got top %s", got)
+	}
+	if got := browser.EvalString(t, `document.querySelector(".rail-entry[aria-current]").dataset.target`); got != "o:o15" {
+		t.Errorf("at bottom, sticky objective is o:o15 but rail marks %s", got)
+	}
+	if got := browser.EvalString(t, `(() => {
+		const rail = document.querySelector(".work-rail").getBoundingClientRect();
+		const mark = document.querySelector(".rail-mark").getBoundingClientRect();
+		return String(mark.top >= rail.top && mark.bottom <= rail.bottom);
+	})()`); got != "true" {
+		t.Error("active mark is outside the visible rail")
+	}
+	browser.Eval(t, `document.querySelector('[data-view-mode="people"]').click()`)
+	browser.Wait(t, `!document.querySelector(".work-people").hidden`)
+	if got := browser.EvalString(t, `(() => {
+		const tag = getComputedStyle(document.querySelector(".people-critical"));
+		const button = getComputedStyle(document.querySelector(".now-expand"));
+		return String(tag.color === button.color || tag.borderColor === button.borderColor || tag.backgroundColor === button.backgroundColor);
+	})()`); got != "false" {
+		t.Error("critical path label uses the interaction accent")
 	}
 }

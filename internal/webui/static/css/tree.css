@@ -18,7 +18,7 @@
 .rail-entry:hover, .rail-entry[aria-current] { background: var(--panel-2); }
 .rail-handle { font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 4px; border-radius: var(--r-tag); background: var(--panel-2); }
 .rail-glyph { width: 7px; height: 7px; border-radius: 50%; background: var(--rail-idle); }
-.rail-glyph[data-status="in_progress"] { background: var(--ok); }
+.rail-glyph[data-status="in_progress"][data-running] { background: var(--ok); }
 .rail-glyph[data-status="done"] { background: var(--rail-idle); }
 .rail-glyph[data-status="idle"] { background: var(--ink-2); }
 .rail-glyph[data-status="next"] { background: var(--rail-idle); }
@@ -84,7 +84,7 @@
 .people-item:hover { color: var(--accent-text); }
 .people-due { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .people-tag { display: inline-flex; align-items: center; padding: 0 8px; border-radius: var(--r-tag); border: 1px solid transparent; font-size: 11px; line-height: 20px; overflow-wrap: anywhere; }
-.people-critical { color: var(--accent-text); background: var(--accent-bg); border-color: var(--accent-line); }
+.people-critical { color: var(--ink-2); background: var(--panel-2); border-color: var(--line); }
 .people-risk { color: var(--danger-text); background: var(--danger-bg); border-color: var(--danger-line); }
 
 /* The segmented KR meter travels on the Objective header and (smaller) on the rail: shared CSS lives in
@@ -150,7 +150,7 @@
 .kr-bar { flex: none; display: block; width: 72px; height: 4px; border-radius: 2px; background: var(--track); overflow: hidden; }
 .kr-bar[hidden] { display: none; }
 .kr-bar-fill { display: block; height: 100%; width: 0; background: var(--muted); transition: width 400ms var(--ease-in-out); }
-.blk[data-rail="l0"] .kr-bar-fill { background: var(--ok); }
+.blk[data-rail="l0"][data-running] .kr-bar-fill { background: var(--ok); }
 .kr-state { flex: none; width: var(--col-state); display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .kr-chips { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .kr-band[aria-expanded="false"] .chev { transform: rotate(-45deg) translate(-1px, -1px); }

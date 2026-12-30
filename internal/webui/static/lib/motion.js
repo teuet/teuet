@@ -60,14 +60,15 @@ export function tick(node, toNumber, { dur = 400, format = String } = {}) {
   step();
 }
 
-// pulse marks a change: a 600ms accent ring, or for "new" a 1200ms --l0-bg highlight.
+// New data and navigation share the highlight timing but signal different events.
 export function pulse(node, kind = "change") {
-  const [cls, ms] = kind === "new" ? ["m-new", 1200] : ["m-pulse", 600];
+  const [cls, ms] = kind === "change" ? ["m-pulse", 600] : ["m-new", 1200];
   clearTimeout(node._pulse);
   node.classList.remove("m-new", "m-pulse");
+  node.classList.toggle("m-nav", kind === "navigation");
   void node.offsetWidth; // restart on rapid repeats
   node.classList.add(cls);
-  node._pulse = setTimeout(() => node.classList.remove(cls), ms);
+  node._pulse = setTimeout(() => node.classList.remove(cls, "m-nav"), ms);
 }
 
 // enter animates a freshly inserted node open (height 0 to full, opacity 0 to 1, 200ms).
@@ -119,7 +120,7 @@ export function slide(node, { from, open }) {
 export function scrollToAndFlash(node, { instant = false } = {}) {
   const far = Math.abs(node.getBoundingClientRect().top) > 4000;
   node.scrollIntoView?.({ block: "start", behavior: instant || far || reduced() ? "auto" : "smooth" });
-  pulse(node, "new");
+  pulse(node, "navigation");
 }
 
 const el = (cls) => Object.assign(document.createElement("div"), { className: cls });

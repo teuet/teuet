@@ -898,7 +898,7 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
 .blk-rail { position: absolute; top: 0; bottom: 0; left: 0; width: var(--rail); background: var(--rail-idle); }
 .blk[data-rail="ok"] > .blk-rail { background: var(--rail-idle); }
 .blk[data-rail="ok-quiet"] > .blk-rail { background: var(--rail-idle); }
-.blk[data-rail="l0"] > .blk-rail { background: var(--ok); }
+.blk[data-rail="l0"][data-running] > .blk-rail { background: var(--ok); }
 .blk[data-rail="idle"] > .blk-rail { background: var(--rail-idle); }
 .blk[data-rail="none"] > .blk-rail { background: transparent; }
 .blk[data-dashed] > .blk-rail { width: 0; background: transparent; border-left: 1px dashed var(--rail-idle); }
@@ -918,7 +918,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
 .meter-fill { position: absolute; inset: 0; width: calc(var(--fill, 0) * 100%); background: var(--muted); }
 .meter-seg[data-state="achieved"] .meter-fill { background: var(--muted); }
 .meter-seg[data-state="landed_open"] .meter-fill { background: var(--rail-idle); }
-.meter-seg[data-state="in_progress"] .meter-fill { background: var(--ok); }
 .meter-seg[data-state="paused"] .meter-fill { background: var(--track); }
 
 /* A state chip (SPEC 2.4): one tone per Objective/KR state, never hue alone (the kind is in data-kind for AT). */
