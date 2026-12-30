@@ -18,7 +18,6 @@ import (
 
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/nodeagent"
 )
 
@@ -376,21 +375,20 @@ func TestServeTeamSwitchAndReportOrder(t *testing.T) {
 		t.Fatalf("the switch changed node.json: %s (%v)", after, err)
 	}
 
-	// The supervisor's credential of the same member is refused at the server.
+	// An explicit supervisor credential must never fall back to the saved human token.
 	profile, err := readRemote(home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := readTokenFile(joinedTokenPath(home, profile.TokenDir, domain.PrincipalL3))
-	if err != nil {
-		t.Fatal(err)
-	}
-	supervisor, err := api.NewClient(api.ClientConfig{BaseURL: server, Token: token})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := supervisor.ServeTeam(t.Context(), kernel.ServeTeamRequest{NodeID: profile.NodeID, On: true}); !errors.Is(err, kernel.ErrForbidden) {
-		t.Fatalf("supervisor = %v", err)
+	token := joinedTokenPath(home, profile.TokenDir, domain.PrincipalL3)
+	for _, extra := range [][]string{nil, {"--host-l3", "no"}} {
+		args := []string{"--home", home, "--server", server, "--token-file", token, "setup", "--serve-team", "yes"}
+		var out, stderr bytes.Buffer
+		code := Run(t.Context(), append(args, extra...), nil, &out, &stderr)
+		report := decodeSetup(t, invokeSetup(t, home, nil, "--json"))
+		if code == 0 || !strings.Contains(stderr.String(), "forbidden") || report.ServeTeam == nil || *report.ServeTeam {
+			t.Fatalf("supervisor setup %v exited %d, stderr=%q, sharing=%v", extra, code, &stderr, report.ServeTeam != nil && *report.ServeTeam)
+		}
 	}
 
 	server, invite = joinTestServer(t)

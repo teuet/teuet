@@ -96,13 +96,14 @@ func (c *invocation) setup(args []string) int {
 		if profile.Server == "" || profile.NodeID == "" {
 			return errors.New("run teuet join before teuet setup")
 		}
-		if cfg.serveTeam != nil && cfg.host == nil && cfg.reserve == nil {
-			// The switch alone asks nothing and leaves the services as they are.
-			if err := setServeTeam(c.ctx, home, profile, *cfg.serveTeam); err != nil {
+		if cfg.serveTeam != nil {
+			if err := c.setServeTeam(home, profile, *cfg.serveTeam); err != nil {
 				return err
 			}
-			report := newServeTeamReport(home, cfg.serveTeam)
-			return writeOperationOutput(c.stdout, opResult{data: report, text: report.text()}, jsonOut)
+			if cfg.host == nil && cfg.reserve == nil {
+				report := newServeTeamReport(home, cfg.serveTeam)
+				return writeOperationOutput(c.stdout, opResult{data: report, text: report.text()}, jsonOut)
+			}
 		}
 		settings, err := readNodeConfig(home)
 		if err != nil {
@@ -203,12 +204,22 @@ func (r serveTeamReport) text() string {
 	return "Option, off: " + option + ". Turn it on with `" + r.ServeTeamCommand + "`\n"
 }
 
-func setServeTeam(ctx context.Context, home string, profile remoteProfile, on bool) error {
-	viewer, err := setupViewer(home)
+func (c *invocation) setServeTeam(home string, profile remoteProfile, on bool) error {
+	target, err := c.resolve(home, domain.PrincipalHuman)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, setupStatusTimeout)
+	if !sameServer(target.BaseURL, profile.Server) {
+		return errors.New("--serve-team requires the server this machine joined")
+	}
+	if target.L3Session != "" {
+		return kernel.ErrForbidden
+	}
+	viewer, err := api.NewClient(target.ClientConfig)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, setupStatusTimeout)
 	defer cancel()
 	if _, err := viewer.ServeTeam(ctx, kernel.ServeTeamRequest{NodeID: profile.NodeID, On: on}); err != nil {
 		return fmt.Errorf("could not change --serve-team: %w", err)
@@ -409,11 +420,6 @@ type hostProblem struct{ reason, command string }
 func configureSetup(ctx context.Context, home string, profile remoteProfile, settings nodeagent.NodeConfig, opts setupOptions,
 	noService bool, discovered []nodeagent.DiscoveredRuntime, discover runtimeDiscovery) (setupReport, supervisorStart, error) {
 	fail := func(err error) (setupReport, supervisorStart, error) { return setupReport{}, supervisorStart{}, err }
-	if opts.serveTeam != nil {
-		if err := setServeTeam(ctx, home, profile, *opts.serveTeam); err != nil {
-			return fail(err)
-		}
-	}
 	file, err := readSetupNodeFile(home)
 	if err != nil {
 		return fail(err)
