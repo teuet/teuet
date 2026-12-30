@@ -639,32 +639,15 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 	if c.actor.ID != ask.Addressee || req.VerdictID != nil {
 		return nil, ErrForbidden
 	}
-	needsGrant := ask.Rule().RetryNeedsGrant
 	switch {
-	case ask.Rule().Reserved && req.Option == domain.RerunCheckOption:
-		return nil, nil
 	case domain.WorkRequestAsk(ask):
 		return nil, c.requireWorkRequestNotTransferred(ask)
-	case ask.Is(domain.AboutExternalComments) && !strings.Contains(ask.RootCauseKey, ":owner:"):
-		if req.Option != "park" {
-			return nil, nil
+	case ask.SupervisorMayAnswer(req.Option):
+		if ask.Rule().Escalated && req.Option == "retry" {
+			return nil, c.checkL3RetryLimit(ask)
 		}
-		return nil, ErrForbidden
-	case ask.Is(domain.AboutMergeConflict):
-		if req.Option != "retry" {
-			return nil, ErrForbidden
-		}
-		return nil, nil // the branch moved: no failure of the item, so no limit
-	case ask.Rule().Escalated:
-		if req.Option != "retry" {
-			return nil, ErrForbidden
-		}
-		return nil, c.checkL3RetryLimit(ask)
-	case needsGrant:
-		if req.Option != "retry" {
-			return nil, ErrForbidden
-		}
-	default:
+		return nil, nil
+	case !ask.Rule().RetryNeedsGrant || req.Option != "retry":
 		return nil, ErrForbidden
 	}
 	grant, err := c.answeringGrant(ask)
@@ -677,10 +660,8 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 	if !hasText(req.Reason) {
 		return nil, invalid("an L3 answering under a grant must give a reason")
 	}
-	if needsGrant {
-		if err := c.checkL3RetryLimit(ask); err != nil {
-			return nil, err
-		}
+	if err := c.checkL3RetryLimit(ask); err != nil {
+		return nil, err
 	}
 	return &delegatedAnswer{grant: grant, reason: strings.TrimSpace(req.Reason)}, nil
 }
@@ -749,16 +730,7 @@ func (c command) answeringGrant(ask domain.Ask) (domain.ID, error) {
 
 // actingGrant finds a grant under which the approval of the acting L3 confirms d, or "".
 func (c command) actingGrant(d domain.Dossier) (domain.ID, error) {
-	grants, err := c.tx.Grants(c.ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	for _, grant := range grants {
-		if ok, err := c.grantAccepts(grant, c.actor, d, c.at); err != nil || ok {
-			return grant.ID, err
-		}
-	}
-	return "", nil
+	return c.grants().accepting(func(domain.AuthorizationGrant) domain.Principal { return c.actor }, d, c.at)
 }
 
 // applyAnswer applies what an answered hold or operation Ask means for

@@ -69,7 +69,7 @@ func buildAttentionView(w workFacts, member domain.ID) domain.AttentionView {
 	view := domain.AttentionView{ContractVersion: domain.ReadContractVersion, AsOf: w.asOf,
 		Owner: []domain.StatusLine{}, L3: []domain.StatusLine{}}
 	for _, line := range waitsForMember(statusLines(w, member), member) {
-		if line.Ask == nil && line.OwnerReason != "" || line.Ask != nil && line.Ask.NeedsPerson() {
+		if line.Group == domain.StatusNeedsYou {
 			view.Owner = append(view.Owner, line)
 		} else {
 			view.L3 = append(view.L3, line)
@@ -114,28 +114,21 @@ func terminal(s domain.DossierState) bool {
 	return s == domain.DossierConfirmed || s == domain.DossierCancelled
 }
 
-// krLandedLines gives one line to each open, unpaused Key Result whose landed items (confirmed
-// dossiers) cover it with nothing open, running, or delivered left (SPEC §2.6): work landed but
-// nobody is asked to close the KR or add more, so it would otherwise look finished forever. A KR
-// with no items at all does not qualify (it shows as no_work on the Board instead), and the line
+// krLandedLines gives one line to each open, unpaused Key Result of member with confirmed items and
+// none left to do (SPEC §2.6): it is to be closed or gets more work, or has none until its due date.
+// A KR with no items at all does not qualify (it shows as no_work on the Board instead), and the line
 // disappears on its own once the KR is closed or paused, or a new item starts.
-func krLandedLines(facts workFacts) []*domain.StatusLine {
+func krLandedLines(facts workFacts, member domain.ID) []*domain.StatusLine {
 	landed := maps.Clone(facts.landed)
 	if landed == nil {
 		landed = map[domain.ID]time.Time{}
 	}
 	open := map[domain.ID]bool{}
 	for _, d := range facts.dossiers {
-		if d.FoldedInto != nil {
-			continue
-		}
-		switch d.State {
-		case domain.DossierConfirmed:
-			if since, ok := landed[d.KRID]; !ok || d.LastEventAt.After(since) {
-				landed[d.KRID] = d.LastEventAt
-			}
-		case domain.DossierOpen, domain.DossierRunning, domain.DossierDelivered:
+		if isRemainingDossier(d) {
 			open[d.KRID] = true
+		} else if d.FoldedInto == nil && d.State == domain.DossierConfirmed && d.LastEventAt.After(landed[d.KRID]) {
+			landed[d.KRID] = d.LastEventAt
 		}
 	}
 	var out []*domain.StatusLine
@@ -144,10 +137,29 @@ func krLandedLines(facts workFacts) []*domain.StatusLine {
 		if kr.ID == domain.UnfiledKR || kr.Closed || kr.Paused || !ok || open[kr.ID] {
 			continue
 		}
-		out = append(out, &domain.StatusLine{Group: domain.StatusNeedsYou, Ref: kr.ID, Handle: kr.Handle.Handle, Title: kr.Title,
-			Member: kr.Owner, Why: "kr_landed", Next: "close", Since: since})
+		line := &domain.StatusLine{Group: domain.StatusNeedsYou, Ref: kr.ID, Handle: kr.Handle.Handle, Title: kr.Title,
+			Member: goalPerson(kr, facts.members), Why: "kr_landed", Next: "close", Since: since}
+		if line.Member != "" {
+			line.Group = domain.StatusSupervisor
+			if line.Member != member {
+				continue
+			}
+		}
+		if kr.Deadline != nil && !kr.Deadline.Overdue {
+			line.Group, line.Member, line.Why, line.Next, line.Deadline = domain.StatusWaiting, "", "kr_idle", "", kr.Deadline
+		}
+		out = append(out, line)
 	}
 	return out
+}
+
+// goalPerson is the person a Key Result without work belongs to: its owner, else the member who
+// created it, else nobody. Only their supervisor may close it (SPEC §2.6.1).
+func goalPerson(kr domain.KeyResult, members []domain.TeamMember) domain.ID {
+	if kr.Owner == "" && slices.ContainsFunc(members, func(m domain.TeamMember) bool { return m.ID == kr.CreatedBy.ID }) {
+		return kr.CreatedBy.ID
+	}
+	return kr.Owner
 }
 
 func modelCostReminders(pools []domain.PoolSnapshot, at time.Time) []string {

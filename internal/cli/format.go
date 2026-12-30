@@ -66,7 +66,7 @@ const (
 )
 
 var statusHeadings = map[domain.StatusGroup]string{
-	domain.StatusNeedsYou: "Needs you or L3", domain.StatusStopped: "Stopped", domain.StatusRunning: "Running",
+	domain.StatusNeedsYou: "Needs you", domain.StatusSupervisor: "With the supervisor", domain.StatusRunning: "Running",
 	domain.StatusWaiting: "Waiting", domain.StatusQuota: "Quota",
 }
 
@@ -98,10 +98,10 @@ func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, 
 			}
 		}
 	}
-	statusOrder := []domain.StatusGroup{domain.StatusRunning, domain.StatusWaiting, domain.StatusNeedsYou, domain.StatusStopped, domain.StatusQuota}
+	statusOrder := []domain.StatusGroup{domain.StatusRunning, domain.StatusWaiting, domain.StatusNeedsYou, domain.StatusSupervisor, domain.StatusQuota}
 	display := map[domain.StatusGroup][]string{}
 	counts := map[domain.StatusGroup]int{}
-	landedCount := 0
+	landed := map[domain.StatusGroup]int{} // goals to close, collapsed into one line of their group
 	nonEmpty := 0
 	for _, group := range statusOrder {
 		rows := slices.DeleteFunc(slices.Clone(lines), func(l domain.StatusLine) bool { return l.Group != group })
@@ -111,18 +111,18 @@ func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, 
 		nonEmpty++
 		counts[group] = len(rows)
 		for _, line := range rows {
-			if group == domain.StatusNeedsYou && !all && line.Why == "kr_landed" {
-				landedCount++
+			if !all && line.Why == "kr_landed" {
+				landed[group]++
 				continue
 			}
 			display[group] = append(display[group], statusText(line, asOf))
 		}
-		if group == domain.StatusNeedsYou && !all && landedCount > 0 {
+		if n := landed[group]; n > 0 {
 			word := "goals have"
-			if landedCount == 1 {
+			if n == 1 {
 				word = "goal has"
 			}
-			display[group] = append(display[group], fmt.Sprintf("%d %s no remaining work  `teuet status --all`", landedCount, word))
+			display[group] = append(display[group], fmt.Sprintf("%d %s no remaining work  `teuet status --all`", n, word))
 		}
 	}
 	shown := map[domain.StatusGroup]int{}
@@ -146,7 +146,7 @@ func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, 
 			shown[domain.StatusRunning], shown[domain.StatusWaiting] = rShow, wShow
 			budget -= rShow + wShow
 		}
-		for _, g := range []domain.StatusGroup{domain.StatusNeedsYou, domain.StatusStopped} {
+		for _, g := range []domain.StatusGroup{domain.StatusNeedsYou, domain.StatusSupervisor} {
 			n := min(len(display[g]), budget)
 			shown[g] = n
 			budget -= n
@@ -165,9 +165,7 @@ func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, 
 			fmt.Fprintf(&b, "  %s\n", text)
 		}
 		if rest := len(rows) - shown[group]; rest > 0 {
-			if group == domain.StatusNeedsYou && !all && landedCount > 1 {
-				rest += landedCount - 1
-			}
+			rest += max(0, landed[group]-1)
 			fmt.Fprintf(&b, "  … %d more, `teuet status --all`\n", rest)
 		}
 	}
@@ -305,6 +303,8 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 		if l.Stage != "" {
 			why += ", " + string(l.Stage) + " failed"
 		}
+	case "kr_idle":
+		why = "has no work until " + l.Deadline.DueOn
 	case "quota_left":
 		why = l.Left + " left"
 	case "quota_units":
@@ -412,7 +412,7 @@ func statusCommands(l domain.StatusLine) []string {
 	case l.Next == "acknowledge":
 		return []string{"teuet finding ack " + ref}
 	case l.Next == "close" && ref != "":
-		return []string{"teuet kr close " + ref}
+		return []string{"teuet kr close " + ref + pick(l.Group == domain.StatusSupervisor, " --reason REASON", "")}
 	case item == "":
 		return nil
 	case l.Next == "approve":

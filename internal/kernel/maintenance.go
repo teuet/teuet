@@ -502,11 +502,14 @@ func (c command) sweepDigests() error {
 	if err != nil {
 		return err
 	}
-	if err := routeAsks(c.ctx, c.tx, asks, c.at); err != nil {
+	supervisors, err := readSupervisors(c.ctx, c.tx, c.at)
+	if err != nil {
 		return err
 	}
-	// What the supervisor goes first with is no news for the person.
-	tx := routedAsksTx{c.tx, slices.DeleteFunc(asks, func(a domain.Ask) bool { return a.SupervisorSince != nil })}
+	if err := supervisors.route(c.ctx, c.tx, asks); err != nil {
+		return err
+	}
+	tx := personalTx{c.tx, asks, supervisors}
 	addressees, err := c.digestAddressees()
 	if err != nil {
 		return err

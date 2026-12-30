@@ -6,6 +6,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **"Needs you" holds only what you alone can settle.** The Work page, the phone, `teuet status` and the supervisor's brief show the same two groups.
+  What your supervisor can settle stands in one closed line with a count, without a badge or a place in your digests. Without an active supervisor, everything is yours.
+  A delivery that no grant covers and a question that your supervisor may not answer now count as yours. The group "Stopped" is gone: stopped work stands in one of the two groups.
+- **Your supervisor can close a finished key result.** All its items must be done or cancelled, and either the due date has passed or `teuet kr close --reason` says how the target was met.
+  Activity shows who closed it and why, and `teuet kr reopen` opens it again. A key result without open work before its due date says so and no longer asks to be closed.
+- **Read contract 9.** Versioned HTTP views report `contract_version: 9`. The status group `stopped` is replaced by `supervisor`. Upgrade the server, command line and nodes together.
 - **A hosted supervisor also returns when its machine slept through a manual session.** `teuet node run --host-l3` no longer exits with `stale lease epoch` when the selection changed between two heartbeats.
   It ends the old session, registers again on the next heartbeat and starts unless a pause, a live manual session or another host holds planning.
 

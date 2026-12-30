@@ -9,15 +9,15 @@ import (
 type StatusGroup string
 
 const (
-	StatusNeedsYou StatusGroup = "needs_you"
-	StatusStopped  StatusGroup = "stopped"
-	StatusRunning  StatusGroup = "running"
-	StatusWaiting  StatusGroup = "waiting"
-	StatusQuota    StatusGroup = "quota"
+	StatusNeedsYou   StatusGroup = "needs_you"  // only the person can settle it
+	StatusSupervisor StatusGroup = "supervisor" // their active supervisor can
+	StatusRunning    StatusGroup = "running"
+	StatusWaiting    StatusGroup = "waiting"
+	StatusQuota      StatusGroup = "quota"
 )
 
 // StatusGroups is the order in which every surface shows the groups.
-var StatusGroups = []StatusGroup{StatusNeedsYou, StatusStopped, StatusRunning, StatusWaiting, StatusQuota}
+var StatusGroups = []StatusGroup{StatusNeedsYou, StatusSupervisor, StatusRunning, StatusWaiting, StatusQuota}
 
 // ReasonMax bounds StatusLine.Question and StatusLine.Reason, in runes.
 const ReasonMax = 300
@@ -33,10 +33,10 @@ type StatusLine struct {
 	Root   string `json:"root,omitempty"`
 	Handle string `json:"handle,omitempty"`
 	Title  string `json:"title"`
-	// Member is whose move it is, in the groups needs you and stopped and where another member
+	// Member is whose move it is, in the groups needs you and supervisor and where another member
 	// holds the item up; empty means everybody's.
 	Member ID `json:"member,omitempty"`
-	// Why is ask, alert, finding, decision, kr_landed, failed, parked, running, waiting, or
+	// Why is ask, alert, finding, decision, kr_landed, kr_idle, failed, parked, running, waiting, or
 	// quota_left, quota_units, quota_reserved, quota_paused, quota_unknown.
 	Why           string        `json:"why"`
 	Stage         PipelineStage `json:"stage,omitempty"`
@@ -69,6 +69,7 @@ type StatusLine struct {
 	Next             string     `json:"next,omitempty"`
 	Until            *time.Time `json:"until,omitempty"`
 	UntilUnavailable string     `json:"until_unavailable,omitempty"`
+	Deadline         *Deadline  `json:"deadline,omitempty"` // of a Key Result without work
 }
 
 // Key names what the line is about: its item, or what stands there without one.
@@ -81,7 +82,7 @@ func (l StatusLine) Same(other StatusLine) bool {
 
 // WaitsForMember reports whether the line waits for member or their supervisor.
 func (l StatusLine) WaitsForMember(member ID) bool {
-	return (l.Group == StatusNeedsYou || l.Group == StatusStopped) && (l.Member == "" || l.Member == member)
+	return (l.Group == StatusNeedsYou || l.Group == StatusSupervisor) && (l.Member == "" || l.Member == member)
 }
 
 // StatusBlocker is an item that another one waits for. State is empty when the ledger does not know it.

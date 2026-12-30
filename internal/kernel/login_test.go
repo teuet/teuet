@@ -31,7 +31,7 @@ func TestDeviceLoginAndFailedProbeShowOneAlert(t *testing.T) {
 	ff.clock.at = ff.clock.at.Add(15 * time.Minute)
 	check(t, ff.svc.Sweep(ctx))
 	view = unwrap(ff.svc.AttentionView(ctx, owner, ""))(t)
-	if !slices.ContainsFunc(view.L3, func(line domain.StatusLine) bool {
+	if !slices.ContainsFunc(view.Owner, func(line domain.StatusLine) bool {
 		return strings.Contains(line.Title, "Credential pool pool-a failed health probe")
 	}) {
 		t.Fatal("the credential failure should remain visible after the link expires")

@@ -288,6 +288,9 @@ An Ask that goes to the supervisor first keeps its human addressee and shows `su
 Humans add and edit Objectives and Key Results directly.
 An L3 does so (title, owner, due date, target value, priority, close, reopen, move) only for its own person and with a verified relayed message (§7.5).
 A KR owner's L3 may update `current_value` and the recheck rate without a quote.
+It may also close a key result of its person without one when the key result has had items, all are confirmed or cancelled, and either its due date has passed or `--reason` says how the target was met.
+A key result without an owner belongs to the member who created it.
+The event records the reason, or that the date has passed, and the supervisor; Activity shows both, and `teuet kr reopen` of the person opens it again.
 
 | Command | Event | Rule |
 |---|---|---|
@@ -1496,12 +1499,13 @@ Dependencies given when an item is filed belong to nobody.
 ### 7.4 Inbox
 **Notices.**
 What a member only has to know is an alert of kind `notice`, which ends with its cause.
-One without an item is about the member's machine, session or credentials and stands with the person.
+One without an item is about the member's machine, session or credentials and stands with the person, as do `credential_invalid`, `l3_absent` and `hosted_l3_failed` alerts.
 A stored question about a sign-in, session or node that can only be acknowledged ends the same way, as `condition_cleared`.
 
 **Sources:** Asks, audit findings that wait for L3 (§5.3), detector alerts, the daily relayed-verdict digest.
 In digests, items that share a `root_cause_key` count as one; resolving the cause resolves it.
 What waits for a member is decided once, by the status lines (§14.1).
+Digests to the person leave out what their active supervisor settles; an immediate P0 push goes out all the same.
 There is **no** per-person cap on pending items.
 
 **Supervisor-first delivery.**
@@ -2530,7 +2534,7 @@ Checks needing a live account, model or person are reported as not checked with 
 | Publisher | Required handshake `contract_version: "1.0"`, kind `publisher` |
 | Message verifier and verifier scripts | Separate commands, neither has a wire version |
 | Policy pack | Archive `format: "teuet.policy_pack/v1"`, independent of genome revision |
-| HTTP API | `/api/v1`, with `contract_version: 8` on versioned views (§14.2) |
+| HTTP API | `/api/v1`, with `contract_version: 9` on versioned views (§14.2) |
 | Events watch | HTTP v1, no separate event version (§11.2) |
 | Operator and node MCP | JSON-RPC 2.0, protocol `2024-11-05`, server version `1`, no separate tool version |
 | Action tokens | HTTP v1, no separate token version |
@@ -2745,20 +2749,24 @@ The Board clears `NeedsHuman` for both states.
 Only a merge reads as landed.
 An unconfirmed item whose delivery is on its target reads "landed, not yet confirmed" (`landed` in the status line, `landed_commits` in the item view); no view says that a landed item is done before it is confirmed.
 
-**Status lines** are computed by L0 for one member and their supervisor (K4), in the groups needs you, stopped, running, waiting, quota, longest standing first.
+**Status lines** are computed by L0 for one member and their supervisor (K4), in the groups `needs_you`, `supervisor`, `running`, `waiting`, `quota`, longest standing first.
 `teuet status`, `teuet show`, Work, Activity > Decisions (`GET /api/v1/views/attention`), the L3 brief and `l3 wait` show the same lines, with the same name, reason and next step.
 Except for the board, which shows finished pipelines, they read history only for unfinished items: a finished item adds its own row and what still waits on it.
-- **What waits for a member** in "needs you" and "stopped" includes requests to them, their stopped items or ones awaiting decisions, and their KRs with all non-cancelled items confirmed.
+- **What waits for a member** stands under `needs_you` or `supervisor`: requests to them, their stopped items or ones awaiting decisions, and their open KRs with confirmed items and none left to do.
   What names no person is everybody's.
   An item that needs another member stands under "waiting" with that name.
-- **Who goes first.**
-  Only the person settles an authorization, an irreversible risk, a question that needs their own knowledge, or an Ask that the supervisor handed over or does not have (§7.4).
-  The supervisor goes first with everything else.
+- **Who settles it.**
+  `supervisor` holds what the member's supervisor may settle by the rules that accept its commands: an Ask that is with it (§7.4) or offers an answer it may give with its own token (§4.5), a delivery that an `acceptance` grant lets it approve (§2.4), an audit finding, any alert that is not the person's (§7.4), stopped work, and a KR to close (§2.6.1).
+  `needs_you` holds the rest, such as an authorization, an approval without a grant, or a question after a platform refusal.
+  Without an active supervisor (none assigned, or absent, §5.1) everything stands under `needs_you`.
+  Work and the phone show `supervisor` as one closed line with its count; only `needs_you` counts for the badge.
+- A KR with confirmed items, none left to do and its due date ahead stands under `waiting` and says that it has no work until then.
+  A stopped item that L2 has stands under `waiting` too.
 - Each live item has one line: title, ID, why, since when, what comes next.
   Running and waiting lines also carry role, round, model, and merge queue position when present.
   A waiting one names what it waits for and its state; an Ask with the supervisor (§7.4) says so.
-- An Ask or P0/P1 alert or finding moves its one item to "needs you", or has its own line for none or several.
-  The line of an item with several names a question that only the person can settle first, then any other question, then an alert or finding, and counts the rest.
+- An Ask or P0/P1 alert or finding moves its one item to the group that settles it, or has its own line for none or several.
+  The line of an item with several names what only the person can settle first, then any other question, then an alert or finding, and counts the rest.
 - The reason of a stop comes from evidence of the current goal revision (failed tests with the first error lines, the first P0/P1 finding, or what the run said last), redacted and at most 300 characters; unreadable evidence is named (K7).
 - Without `--all` at most 60 lines are printed and the rest counted: running and waiting items claim room before less important groups, and goals without remaining work collapse into one line with a count; `--since` keeps changes.
   `teuet status` also counts failed reviewer repairs and continued sessions of 24 hours, and warns of a hosted supervisor without a session or brief.

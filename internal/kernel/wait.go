@@ -861,7 +861,7 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 	delete(woke, "")
 	inStatus := map[domain.ID]bool{}
 	for _, line := range lines {
-		if woke[line.DossierID] || woke[line.Ref] || wokeKRs[line.Ref] && line.Next == "close" {
+		if woke[line.DossierID] || woke[line.Ref] || wokeKRs[line.Ref] {
 			result.Status = append(result.Status, line)
 			inStatus[line.Key()] = true
 		}

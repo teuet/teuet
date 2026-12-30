@@ -69,9 +69,9 @@ func TestStatusLines(t *testing.T) {
 	lines := []domain.StatusLine{
 		{Group: domain.StatusNeedsYou, DossierID: "id-item-0000alice001", Ref: "id-ask-00000ask00001", Title: "Import", Why: "ask", Next: "answer", Question: "Which way?", More: 1, Since: ago(time.Hour)},
 		{Group: domain.StatusNeedsYou, DossierID: "id-item-0000alice002", Title: "Export", Why: "decision", Next: "approve", Stage: domain.StageReview, Reason: "P1: lost row", Since: ago(time.Hour)},
-		{Group: domain.StatusStopped, DossierID: "id-item-0000bob00001", Title: "Search", Why: "failed", Next: "decide", Stage: domain.StageVerify, Reason: "suite: TestAlice: a_test.go:12: got 1", Since: ago(3 * time.Hour)},
-		{Group: domain.StatusStopped, DossierID: "id-item-0000bob00002", Title: "Index", Why: "failed", Next: "decide", Stage: domain.StageVerify, Reason: "suite", ReasonUnavailable: "evidence_unavailable", Since: ago(3 * time.Hour)},
-		{Group: domain.StatusStopped, DossierID: "id-item-0000bob00003", Title: "Theme", Why: "parked", Next: "reactivate", Reason: "Later", Since: ago(48 * time.Hour)},
+		{Group: domain.StatusSupervisor, DossierID: "id-item-0000bob00001", Title: "Search", Why: "failed", Next: "decide", Stage: domain.StageVerify, Reason: "suite: TestAlice: a_test.go:12: got 1", Since: ago(3 * time.Hour)},
+		{Group: domain.StatusSupervisor, DossierID: "id-item-0000bob00002", Title: "Index", Why: "failed", Next: "decide", Stage: domain.StageVerify, Reason: "suite", ReasonUnavailable: "evidence_unavailable", Since: ago(3 * time.Hour)},
+		{Group: domain.StatusSupervisor, DossierID: "id-item-0000bob00003", Title: "Theme", Why: "parked", Next: "reactivate", Reason: "Later", Since: ago(48 * time.Hour)},
 		{Group: domain.StatusRunning, DossierID: "id-item-0000bob00004", Title: "Login", Why: "running", Stage: domain.StageWork, Next: "verify", Since: ago(time.Minute)},
 		{Group: domain.StatusWaiting, DossierID: "id-item-0000bob00005", Title: "Logout", Why: "waiting", WaitingOn: domain.WaitDeps, Next: "start", Since: ago(time.Minute),
 			WaitsFor: []domain.StatusBlocker{{Title: "Login", State: domain.DossierRunning}, {Title: "Search", State: domain.DossierRunning}}},
@@ -89,11 +89,11 @@ Running (1)
 Waiting (1)
   Logout [bob00005]  waits for "Login" (running), "Search" (running)  1m ago  next: starts by itself
 
-Needs you or L3 (2)
+Needs you (2)
   Import [alice001]  asks: Which way? (+1)  1h ago  next: answer it  ` + "`teuet ask answer --ask ask00001 --option OPTION`" + `
   Export [alice002]  waits for a decision, review failed: P1: lost row  1h ago  next: approve or reject  ` + "`teuet approve alice002`" + `
 
-Stopped (3)
+With the supervisor (3)
   Search [bob00001]  verify failed: suite: TestAlice: a_test.go:12: got 1  3h ago  next: decide how it goes on  ` + "`teuet show bob00001`" + `
   Index [bob00002]  verify failed: suite (evidence unavailable)  3h ago  next: decide how it goes on  ` + "`teuet show bob00002`" + `
   Theme [bob00003]  parked: Later  2d ago  next: reactivate it  ` + "`teuet steer --dossier bob00003 --scope reactivate`" + `
@@ -107,7 +107,7 @@ Quota (1)
 	}
 
 	recent := runRenderCommand(t, home, "status", "--text", "--since", "90m")
-	if strings.Contains(recent, "Search [") || strings.Contains(recent, "Stopped") || !strings.Contains(recent, "Import") || !strings.Contains(recent, "Login") {
+	if strings.Contains(recent, "Search [") || strings.Contains(recent, "With the supervisor") || !strings.Contains(recent, "Import") || !strings.Contains(recent, "Login") {
 		t.Errorf("status --since 90m =\n%s", recent)
 	}
 	var data domain.NowView
@@ -124,7 +124,7 @@ Quota (1)
 // TestShowCarriesTheStatusLine: `teuet show` starts with the item's line and names its evidence;
 // `dossier show` is JSON, also with --text.
 func TestShowCarriesTheStatusLine(t *testing.T) {
-	line := domain.StatusLine{Group: domain.StatusStopped, DossierID: "d-1", Title: "Search", Why: "failed", Next: "decide",
+	line := domain.StatusLine{Group: domain.StatusSupervisor, DossierID: "d-1", Title: "Search", Why: "failed", Next: "decide",
 		Stage: domain.StageVerify, Reason: "suite: TestAlice", Evidence: "abc", Since: testTime.Add(-time.Hour)}
 	k := newFleetKernelStub()
 	k.dossierViewValue = domain.DossierView{AsOf: testTime, Dossier: domain.Dossier{ID: "d-1", Rev: 1}}
@@ -212,9 +212,21 @@ func TestStatusCloseCommand(t *testing.T) {
 	if !strings.Contains(woke, "  "+want+"\n") {
 		t.Errorf("l3 wait = %q, want %q", woke, want)
 	}
+	line.Group = domain.StatusSupervisor
+	if got := statusCommand(line); got != "teuet kr close kr000001 --reason REASON" {
+		t.Errorf("statusCommand for the supervisor = %q, want one with a reason", got)
+	}
 	line.Group = domain.StatusWaiting
 	if got := statusCommand(line); got != "" {
 		t.Errorf("statusCommand for waiting line = %q, want empty", got)
+	}
+}
+
+func TestStatusSaysAGoalHasNoWorkUntilItsDate(t *testing.T) {
+	line := domain.StatusLine{Group: domain.StatusWaiting, Ref: "id-kr-000000kr000001", Title: "Ship v1", Why: "kr_idle", Since: testTime.Add(-time.Hour),
+		Deadline: &domain.Deadline{DueOn: "2026-02-01"}}
+	if got, want := statusText(line, testTime), "Ship v1 [kr000001]  has no work until 2026-02-01  1h ago"; got != want {
+		t.Errorf("statusText = %q, want %q", got, want)
 	}
 }
 
@@ -236,7 +248,7 @@ func TestStatusFitsTheScreen(t *testing.T) {
 		}
 	}
 	add(domain.StatusNeedsYou, 10)
-	add(domain.StatusStopped, 10)
+	add(domain.StatusSupervisor, 10)
 	add(domain.StatusRunning, 200)
 	add(domain.StatusWaiting, 30)
 	add(domain.StatusQuota, 20)
@@ -248,7 +260,7 @@ func TestStatusFitsTheScreen(t *testing.T) {
 	if n := strings.Count(formatStatus(lines, []string{"alice"}, testTime, false, nil), "\n"); n > 60 {
 		t.Errorf("status with a warning takes %d lines, want at most 60", n)
 	}
-	for _, want := range []string{"Needs you or L3 (10)", "Stopped (10)", "Running (200)", "… 178 more, `teuet status --all`", "Waiting (30)", "… 8 more", "Quota (20)", "… 20 more"} {
+	for _, want := range []string{"Needs you (10)", "With the supervisor (10)", "Running (200)", "… 178 more, `teuet status --all`", "Waiting (30)", "… 8 more", "Quota (20)", "… 20 more"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("status lacks %q:\n%s", want, text)
 		}
@@ -296,13 +308,13 @@ func TestStatusPriorityAndGoals(t *testing.T) {
 	if n := strings.Count(text, "\n"); n > 60 {
 		t.Fatalf("status takes %d lines, want <= 60:\n%s", n, text)
 	}
-	runIdx, waitIdx, needsIdx := strings.Index(text, "Running (12)"), strings.Index(text, "Waiting (7)"), strings.Index(text, "Needs you or L3 (25)")
+	runIdx, waitIdx, needsIdx := strings.Index(text, "Running (12)"), strings.Index(text, "Waiting (7)"), strings.Index(text, "Needs you (25)")
 	if runIdx < 0 || waitIdx < 0 || needsIdx < 0 || !(runIdx < waitIdx && waitIdx < needsIdx) {
-		t.Errorf("Running and Waiting must appear above Needs you or L3:\n%s", text)
+		t.Errorf("Running and Waiting must appear above Needs you:\n%s", text)
 	}
 	nodes := []domain.NodeStatus{{ID: "alice", RunLimit: "memory (3 runs at once)"}}
 	withNodes := formatStatus(lines, nil, testTime, false, &nodes)
-	if strings.Index(withNodes, "alice  memory") < strings.Index(withNodes, "Needs you or L3 (25)") {
+	if strings.Index(withNodes, "alice  memory") < strings.Index(withNodes, "Needs you (25)") {
 		t.Errorf("node run-limit lines must appear after status groups:\n%s", withNodes)
 	}
 	if !strings.Contains(text, "25 goals have no remaining work") {

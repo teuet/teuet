@@ -30,7 +30,7 @@ func TestOKRPruneRemovesOnlyEmptyClosedRecords(t *testing.T) {
 	// A: a hollow shell. Never had a dossier. Eligible.
 	objA := unwrap(svc.CreateObjective(ctx, owner, "tmp-dup", 1))(t)
 	krA := unwrap(svc.CreateKeyResult(ctx, owner, objA.ID, "Never touched"))(t)
-	check(t, svc.SetKeyResultClosed(ctx, owner, krA.ID, true))
+	check(t, svc.SetKeyResultClosed(ctx, owner, krA.ID, true, ""))
 	check(t, svc.SetObjectiveClosed(ctx, owner, objA.ID, true))
 
 	// B: closed, but its Key Result holds a confirmed dossier that an open alert names. Kept.
@@ -46,7 +46,7 @@ func TestOKRPruneRemovesOnlyEmptyClosedRecords(t *testing.T) {
 			Tier: domain.InboxP1, Message: "stuck", DossierIDs: []domain.ID{dB.ID}, State: domain.AlertOpen, OpenedAt: clock.at},
 			domain.AuditRow{EventID: "ev-alert-1", Kind: domain.EventAlertOpened, EntityKind: domain.EntityAlert, EntityID: "alert-1", Actor: l0, At: clock.at})
 	}))
-	check(t, svc.SetKeyResultClosed(ctx, owner, krB.ID, true))
+	check(t, svc.SetKeyResultClosed(ctx, owner, krB.ID, true, ""))
 	check(t, svc.SetObjectiveClosed(ctx, owner, objB.ID, true))
 
 	// C: open and empty. Never closed, so never a candidate.
@@ -142,7 +142,7 @@ func TestOKRPruneRemovesClosedShellsWhoseDossiersMovedAway(t *testing.T) {
 	d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: krOld.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Rehome me"}}))(t)
 	d = unwrap(svc.MoveDossier(ctx, owner, d.ID, d.Rev, krCurrent.ID))(t)
 
-	check(t, svc.SetKeyResultClosed(ctx, owner, krOld.ID, true))
+	check(t, svc.SetKeyResultClosed(ctx, owner, krOld.ID, true, ""))
 	check(t, svc.SetObjectiveClosed(ctx, owner, objOld.ID, true))
 
 	applied := unwrap(svc.OKRPrune(ctx, owner, true))(t)
@@ -228,7 +228,7 @@ func TestOKRPruneRemovesShellWithOnlyCancelledDossiers(t *testing.T) {
 	equal(t, "d1 state", d1.State, domain.DossierCancelled)
 	equal(t, "d2 state", d2.State, domain.DossierCancelled)
 
-	check(t, svc.SetKeyResultClosed(ctx, owner, kr.ID, true))
+	check(t, svc.SetKeyResultClosed(ctx, owner, kr.ID, true, ""))
 	check(t, svc.SetObjectiveClosed(ctx, owner, obj.ID, true))
 
 	// Dry run: lists the KR and Objective, and the KR's record names both cancelled dossiers.
@@ -311,7 +311,7 @@ func TestOKRPruneKeepsShellWithConfirmedDossier(t *testing.T) {
 	d = unwrap(svc.Dossier(ctx, d.ID))(t)
 	equal(t, "dossier state", d.State, domain.DossierConfirmed)
 
-	check(t, svc.SetKeyResultClosed(ctx, owner, kr.ID, true))
+	check(t, svc.SetKeyResultClosed(ctx, owner, kr.ID, true, ""))
 	check(t, svc.SetObjectiveClosed(ctx, owner, obj.ID, true))
 
 	report := unwrap(svc.OKRPrune(ctx, owner, true))(t)

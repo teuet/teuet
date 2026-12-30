@@ -6,7 +6,7 @@ import (
 )
 
 // ReadContractVersion identifies the visibility contract shared by CLI and web SPA (SPEC §14.2).
-const ReadContractVersion = 8
+const ReadContractVersion = 9
 
 // Reading contains a value or an unavailable reason, with freshness and basis when known (SPEC §14.2).
 // Value is a pointer so a known empty collection or zero can be distinguished from missing data.
@@ -566,9 +566,11 @@ type RoundReturn struct {
 // CellHeadline is the one-line state of a cell: the stage that holds it, that stage's status, and since when
 // (zero when the stage left no timestamp). BlockedBy lists the handles of the dependencies it waits on.
 type CellHeadline struct {
-	WaitingFor ID            `json:"waiting_for,omitempty"` // DossierWait.For for a human decision
-	Stage      PipelineStage `json:"stage"`
-	Name       string        `json:"name,omitempty"` // PipelineStep.Name of that stage
+	WaitingFor ID `json:"waiting_for,omitempty"` // DossierWait.For for a human decision
+	// WithSupervisor is true when the item's status line stands in the group supervisor.
+	WithSupervisor bool          `json:"with_supervisor,omitempty"`
+	Stage          PipelineStage `json:"stage"`
+	Name           string        `json:"name,omitempty"` // PipelineStep.Name of that stage
 	// Status is the headline stage's PipelineStatus.
 	Status PipelineStatus `json:"status"`
 	// Kind is the L0-computed display kind (K4): landed, cancelled, parked, needs, running,

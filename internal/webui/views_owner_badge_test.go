@@ -61,32 +61,11 @@ func TestWorkHasNoQueueAndBadgeCountsOwnerOnly(t *testing.T) {
 func TestWorkCountsTheOwnerLinesOfTheBoard(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
-	asks := []domain.Ask{
-		{Kind: domain.AskProductTradeoff},
-		{Kind: domain.AskProductTradeoff, OwnerReason: "handed over"},
-		{Kind: domain.AskProductTradeoff, UniquelyHuman: "taste"},
-		{Kind: domain.AskIrreversibleRisk},
-		{Kind: domain.AskAuthorization},
-		{Kind: domain.AskAuthorization, SupervisorSince: &since},
+	view, owner := workBoard(nil), 2
+	for i, group := range []domain.StatusGroup{domain.StatusNeedsYou, domain.StatusNeedsYou, domain.StatusSupervisor, domain.StatusSupervisor, domain.StatusSupervisor, domain.StatusWaiting} {
+		view.Status = append(view.Status, domain.StatusLine{Group: group, DossierID: domain.ID(fmt.Sprintf("item-%d", i)), Title: fmt.Sprintf("Item %d", i),
+			Why: "failed", Since: since})
 	}
-	view, owner := workBoard(nil), 0
-	for i, ask := range asks {
-		ask.ID = domain.ID(fmt.Sprintf("ask-%d", i))
-		if ask.NeedsPerson() {
-			owner++
-		}
-		view.Status = append(view.Status, domain.StatusLine{Group: domain.StatusNeedsYou, Ref: ask.ID, Title: string(ask.ID), Why: "ask", Next: "answer",
-			Ask: &ask, OwnerReason: ask.OwnerReason, SupervisorSince: ask.SupervisorSince, Since: since})
-	}
-	for i, line := range []domain.StatusLine{
-		{Group: domain.StatusStopped, Why: "failed", OwnerReason: "handed over"}, // the person's
-		{Group: domain.StatusStopped, Why: "failed"},
-		{Group: domain.StatusWaiting, Why: "waiting", OwnerReason: "handed over", Member: "bob"},
-	} {
-		line.DossierID, line.Title, line.Since = domain.ID(fmt.Sprintf("item-%d", i)), fmt.Sprintf("Item %d", i), since
-		view.Status = append(view.Status, line)
-	}
-	owner++
 
 	var attention atomic.Int32
 	h := newWorkShellWith(t, view, true, func(next http.Handler) http.Handler {

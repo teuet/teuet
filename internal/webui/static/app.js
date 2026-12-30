@@ -137,8 +137,7 @@ function renderTitle() {
 }
 
 // --- Needs-you badge: only what L0's attention split (K4) says only the owner can settle, on every page.
-// Everything else — findings, deliveries awaiting confirmation, field-acceptance asks without human context — is
-// L3's job and never raises this badge.
+// What their supervisor can settle never raises this badge.
 
 function renderBadge() {
   dom.topbarRight.querySelector("#needs-badge")?.remove();
@@ -165,13 +164,8 @@ function renderActivityTabCount() {
   }
 }
 
-// ownerLines picks the lines that only the person settles out of the board's, as L0 does for the attention
-// view (domain.Ask.NeedsPerson): needs you and stopped are the reader's own, an Ask goes by its routing.
-export function ownerLines(lines) {
-  return (lines || []).filter(({ group, ask, owner_reason }) => (group === "needs_you" || group === "stopped") && (ask
-    ? !ask.supervisor_since && (ask.owner_reason || ask.uniquely_human || ["irreversible_risk", "authorization"].includes(ask.kind))
-    : owner_reason));
-}
+// ownerLines picks the lines that L0 leaves to the person alone out of the board's.
+export const ownerLines = (lines) => (lines || []).filter((l) => l.group === "needs_you");
 
 function setAttention(owner) {
   state.attention = owner?.length || 0;

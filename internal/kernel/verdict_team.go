@@ -105,14 +105,14 @@ func (c command) verifyVerdict(req VerdictRequest, d domain.Dossier, verify func
 	if err != nil {
 		return nil, err
 	}
-	if err := c.checkGrant(grant, c.actor, d, c.at); err != nil {
+	if err := c.grants().check(grant, c.actor, d, c.at); err != nil {
 		return nil, err
 	}
 	if grant.Scope != "verdict" && grant.Scope != "verdict:"+string(req.Decision) {
 		if req.Decision != domain.DecisionApprove {
 			return nil, errGrantDecision
 		}
-		if err := c.checkAcceptance(grant, d); err != nil {
+		if err := c.grants().checkAcceptance(grant, d); err != nil {
 			return nil, err
 		}
 	}
@@ -122,8 +122,30 @@ func (c command) verifyVerdict(req VerdictRequest, d domain.Dossier, verify func
 	return &grant.HumanID, nil
 }
 
-func (c command) hasOpenOwnerOnlyAsk(dossierID domain.ID) (bool, error) {
-	asks, err := c.tx.Asks(c.ctx, &dossierID)
+// grantReader decides what a grant allows, for a command and for what the views say about it.
+type grantReader struct {
+	ctx context.Context
+	r   store.Reader
+}
+
+func (c command) grants() grantReader { return grantReader{c.ctx, c.tx} }
+
+// accepting returns the first grant under which the approval of the given supervisor confirms d, or "".
+func (g grantReader) accepting(supervisor func(domain.AuthorizationGrant) domain.Principal, d domain.Dossier, at time.Time) (domain.ID, error) {
+	grants, err := g.r.Grants(g.ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	for _, grant := range grants {
+		if ok, err := g.accepts(grant, supervisor(grant), d, at); err != nil || ok {
+			return grant.ID, err
+		}
+	}
+	return "", nil
+}
+
+func (g grantReader) hasOpenOwnerOnlyAsk(dossierID domain.ID) (bool, error) {
+	asks, err := g.r.Asks(g.ctx, &dossierID)
 	if err != nil {
 		return false, err
 	}
@@ -143,15 +165,15 @@ func (c command) verdictGrantsAcceptance(v domain.Verdict, d domain.Dossier) (bo
 	if err != nil {
 		return false, err
 	}
-	return c.grantAccepts(grant, v.Principal, d, v.CreatedAt)
+	return c.grants().accepts(grant, v.Principal, d, v.CreatedAt)
 }
 
-// grantAccepts reports whether an acceptance grant lets its grantee's approval confirm item d
+// accepts reports whether an acceptance grant lets its grantee's approval confirm item d
 // at time at (SPEC §7.5).
-func (c command) grantAccepts(grant domain.AuthorizationGrant, supervisor domain.Principal, d domain.Dossier, at time.Time) (bool, error) {
-	err := c.checkGrant(grant, supervisor, d, at)
+func (g grantReader) accepts(grant domain.AuthorizationGrant, supervisor domain.Principal, d domain.Dossier, at time.Time) (bool, error) {
+	err := g.check(grant, supervisor, d, at)
 	if err == nil {
-		err = c.checkAcceptance(grant, d)
+		err = g.checkAcceptance(grant, d)
 	}
 	if errors.Is(err, ErrForbidden) {
 		return false, nil
@@ -159,9 +181,9 @@ func (c command) grantAccepts(grant domain.AuthorizationGrant, supervisor domain
 	return err == nil, err
 }
 
-// checkAcceptance holds the conditions an acceptance grant adds to checkGrant: exclusions, no
+// checkAcceptance holds the conditions an acceptance grant adds to check: exclusions, no
 // irreversible item, no open owner-only Ask.
-func (c command) checkAcceptance(grant domain.AuthorizationGrant, d domain.Dossier) error {
+func (g grantReader) checkAcceptance(grant domain.AuthorizationGrant, d domain.Dossier) error {
 	isAcceptance, excluded, err := domain.ParseAcceptanceGrantScope(grant.Scope)
 	if err != nil || !isAcceptance {
 		return errGrantDecision
@@ -169,14 +191,14 @@ func (c command) checkAcceptance(grant domain.AuthorizationGrant, d domain.Dossi
 	if domain.AcceptanceGrantExcludes(excluded, d) {
 		return forbidden("the grant excludes the task type or a tag of this item; leave the verdict to the owner")
 	}
-	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
+	effects, err := g.r.SideEffects(g.ctx, store.SideEffectFilter{DossierID: &d.ID})
 	if err != nil {
 		return err
 	}
 	if domain.DeriveRisk(d, domain.HasIrreversibleEffect(effects)).Class == domain.RiskIrreversible {
 		return forbidden("the item is irreversible; only the owner approves it")
 	}
-	ownerAsk, err := c.hasOpenOwnerOnlyAsk(d.ID)
+	ownerAsk, err := g.hasOpenOwnerOnlyAsk(d.ID)
 	if err != nil {
 		return err
 	}
@@ -186,10 +208,10 @@ func (c command) checkAcceptance(grant domain.AuthorizationGrant, d domain.Dossi
 	return nil
 }
 
-// checkGrant holds the conditions common to every grant scope. It checks the grantee first:
+// check holds the conditions common to every grant scope. It checks the grantee first:
 // nobody else learns anything about the grant.
-func (c command) checkGrant(grant domain.AuthorizationGrant, supervisor domain.Principal, d domain.Dossier, at time.Time) error {
-	byMember, err := store.ByMember(c.ctx, c.tx)
+func (g grantReader) check(grant domain.AuthorizationGrant, supervisor domain.Principal, d domain.Dossier, at time.Time) error {
+	byMember, err := store.ByMember(g.ctx, g.r)
 	if err != nil {
 		return err
 	}

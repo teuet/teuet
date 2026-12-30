@@ -418,10 +418,9 @@ type Ask struct {
 	AnswerSummary   string     `json:"answer_summary,omitempty"`
 }
 
-// NeedsPerson reports whether only the person can settle the Ask: a question that needs their own
-// knowledge, an irreversible risk, an authorization, or one that their supervisor passed on or does
-// not handle. The supervisor goes first with everything else that waits (SPEC §7.4).
+// NeedsPerson reports whether only the person can settle an Ask whose routing is known: it is not
+// with the supervisor (SPEC §7.4), and the supervisor may choose none of its answers.
 func (a Ask) NeedsPerson() bool {
 	return a.SupervisorSince == nil &&
-		(a.OwnerReason != "" || a.UniquelyHuman != "" || a.Kind == AskIrreversibleRisk || a.Kind == AskAuthorization)
+		(a.OwnerReason != "" || a.Rule().SupervisorFirst || !slices.ContainsFunc(a.Options, a.SupervisorMayAnswer))
 }

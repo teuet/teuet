@@ -119,7 +119,7 @@ func TestStatusPlacesEveryItemInItsGroup(t *testing.T) {
 	for id, want := range map[domain.ID]string{
 		"approve": "needs_you decision approve", "planner": "needs_you decision decide", "asked": "needs_you ask answer",
 		"ask-3": "needs_you ask answer", "overdue": "needs_you alert look",
-		"failed": "stopped failed decide", "parked": "stopped parked reactivate", "orphan": "stopped waiting decide",
+		"failed": "needs_you failed decide", "parked": "needs_you parked reactivate", "orphan": "needs_you waiting decide",
 		"working": "running running verify",
 		"blocked": "waiting waiting start", "timed": "waiting parked resume", "quota": "waiting failed retry",
 		"pool-1": "quota quota_left ",
@@ -152,7 +152,7 @@ func TestStatusPlacesEveryItemInItsGroup(t *testing.T) {
 		if line.DossierID == "done" || line.DossierID == "dropped" {
 			t.Errorf("a finished item has a line: %+v", line)
 		}
-		at := map[domain.StatusGroup]int{"needs_you": 0, "stopped": 1, "running": 2, "waiting": 3, "quota": 4}[line.Group]
+		at := map[domain.StatusGroup]int{"needs_you": 0, "supervisor": 1, "running": 2, "waiting": 3, "quota": 4}[line.Group]
 		if at < seen {
 			t.Errorf("%s comes after a later group", line.Group)
 		}
@@ -202,7 +202,7 @@ func TestStatusReasonOfAStop(t *testing.T) {
 			f := newStatusFixture(t)
 			tc.stop(f, f.item("d", domain.DossierRunning, domain.WaitL2))
 			line := f.line("d")
-			equal(t, "group", line.Group, domain.StatusStopped)
+			equal(t, "group", line.Group, domain.StatusWaiting) // the coordinator is at it
 			equal(t, "reason", line.Reason, tc.want)
 			equal(t, "unavailable", line.ReasonUnavailable, tc.unavailable)
 			board := unwrap(f.svc.BoardView(t.Context(), owner.ID))(t)
@@ -241,7 +241,7 @@ func TestStatusShowsAnAskWithTheSupervisor(t *testing.T) {
 	view := unwrap(f.svc.Now(t.Context(), aliceOwner.ID))(t)
 	equal(t, "lines", len(view.Status), 1)
 	line := view.Status[0]
-	if line.Group != domain.StatusNeedsYou || line.Ref != a.ID || line.DossierID != d.ID || line.SupervisorSince == nil {
+	if line.Group != domain.StatusSupervisor || line.Ref != a.ID || line.DossierID != d.ID || line.SupervisorSince == nil {
 		t.Errorf("line = %+v, want the Ask with the supervisor", line)
 	}
 	res := unwrap(f.svc.WaitInbox(t.Context(), aliceSupervisor, WaitInboxRequest{Owner: aliceOwner.ID, Cursor: cursor}))(t)
@@ -421,7 +421,7 @@ func TestParkedItemWaitsForItsOwner(t *testing.T) {
 			}
 			want := domain.StatusWaiting
 			if member == owner.ID {
-				want = domain.StatusStopped
+				want = domain.StatusNeedsYou
 			}
 			equal(t, string(member)+" group", line.Group, want)
 			equal(t, string(member)+" responsible member", line.Member, owner.ID)

@@ -246,7 +246,7 @@ export function phrase(c, me) {
     case "parked":
       return t("work.phrase.parked");
     case "needs":
-      text = t("work.phrase.needs", { stage, label: waitingLabel(h.waiting_for, me, "work.needsYou") });
+      text = t("work.phrase.needs", { stage, label: h.with_supervisor ? t("inbox.withSupervisor") : waitingLabel(h.waiting_for, me, "work.needsYou") });
       break;
     case "failed":
       text = t("work.phrase.failed", { stage });
@@ -420,7 +420,7 @@ function krChip(kr, p) {
       chip = stateChip("achieved", `✓ ${t("work.achieved")}${k.closed_at ? ` ${shortDate(k.closed_at)}` : ""}`);
       break;
     case "landed_open":
-      chip = stateChip("landed_open", t("work.chip.landedOpen"));
+      chip = stateChip("landed_open", k.deadline && !k.deadline.overdue ? t("work.why.kr_idle", { date: k.deadline.due_on }) : t("work.chip.landedOpen"));
       break;
     case "paused":
       chip = stateChip("paused", t("work.paused"));
@@ -709,15 +709,15 @@ export function patchRail(list, lanes, fx, scrollToKR) {
 
 // ---- the Now strip (2.6): BoardView.status, the lines `teuet status` prints, in L0's groups and order -----
 
-const NOW_GROUPS = ["needs_you", "stopped", "running", "waiting", "quota"];
-const FOLDED_GROUPS = ["waiting", "quota"]; // they need nobody; their counts still show
+const NOW_GROUPS = ["needs_you", "supervisor", "running", "waiting", "quota"];
+const FOLDED_GROUPS = ["supervisor", "waiting", "quota"]; // they do not need the reader; their counts still show
 
 export function whyText(l) {
   let why;
   if (l.why === "running" || l.why === "failed") why = t(`work.phrase.${l.why}`, { stage: stageName(l.stage || "work") });
   else if (l.why === "waiting") why = t("work.phrase.waiting");
   else if (l.group === "waiting" && l.member) why = t("work.why.member", { why: t(`work.why.${l.why}`), member: l.member });
-  else why = t(`work.why.${l.why}`, { left: l.left || "" });
+  else why = t(`work.why.${l.why}`, { left: l.left || "", date: l.deadline?.due_on || "" });
   return l.return?.kind ? `${t(`work.phrase.${l.return.kind}`)} · ${why}` : why;
 }
 
@@ -734,7 +734,7 @@ function waitText(l) {
 function nextText(l, asOf) {
   if (!l.next) return "";
   const next = hasMessage(`work.next.${l.next}`) ? t(`work.next.${l.next}`) : stageName(l.next);
-  const command = l.next === "close" && l.ref && l.group !== "waiting" ? ` · teuet kr close ${shortID(l.ref)}` : "";
+  const command = l.next === "close" && l.ref && l.group !== "waiting" ? ` · teuet kr close ${shortID(l.ref)}${l.group === "supervisor" ? " --reason REASON" : ""}` : "";
   const reset = l.group === "quota" && l.until ? ` ${agoText(l.until, asOf)}` : "";
   return t("work.next", { next }) + reset + command;
 }

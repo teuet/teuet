@@ -100,7 +100,7 @@ function pick(c, stage = "") {
 
 // pickLine opens what a status line is about: its item (at the stage that stopped it), its Ask, the fleet for quota, else what waits for the reader.
 function pickLine(line, c) {
-  if (c) return void pick(c, line.group === "stopped" ? line.stage : "");
+  if (c) return void pick(c, line.why === "failed" ? line.stage : "");
   window.location.hash = line.handle ? `#/work/${encodeURIComponent(line.handle)}`
     : line.why === "ask" ? `#/now?ask=${encodeURIComponent(line.ref)}`
       : line.group === "quota" ? "#/fleet" : "#/activity/decisions";

@@ -192,7 +192,7 @@ HttpOnly session cookie. `teuet team` shows the same Team projection from the CL
 
 ## Operating a dossier
 
-See what needs you, what stopped and why with `teuet status`; inspect one or more dossiers, including their runs timeline and check results, with `teuet show <dossier> ...` (`--all` for the full goal and history). Short IDs (last 8 characters) work everywhere. Without a server, `teuet status` and every answer need a running `teuet do` or `teuet watch` in another terminal.
+See what needs you, what your supervisor settles, and why work stopped with `teuet status`; inspect one or more dossiers, including their runs timeline and check results, with `teuet show <dossier> ...` (`--all` for the full goal and history). Short IDs (last 8 characters) work everywhere. Without a server, `teuet status` and every answer need a running `teuet do` or `teuet watch` in another terminal.
 
 
 ## Beyond the quickstart

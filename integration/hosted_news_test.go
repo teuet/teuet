@@ -310,7 +310,7 @@ func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 				page.SetInput(t, "#login-token-input", token)
 				page.Click(t, "#modal-root form button[type=submit]")
 				for _, view := range []struct{ route, rows string }{
-					{"work", ".now-row[data-group=needs_you]"},
+					{"work", ".now-row[data-group=needs_you], .now-row[data-group=supervisor]"},
 					{"activity/decisions", "[data-attention-item], .decisions-l3-row"},
 				} {
 					showBrowserView(t, page, view.route)

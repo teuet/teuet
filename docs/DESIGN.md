@@ -335,7 +335,7 @@ When a patch is available, a human can select “View changes” to load the dif
 | **Fleet** | Inspect machines, pools, open circuits, model tiers and supported effort levels. |
 | **Insights** | Compare effort and quality in Efficiency and trace routing and policy changes in Evolution. |
 
-`teuet status` shows on one screen what needs the reader, what stopped and why, what runs, and what waits for what.
+`teuet status` shows on one screen what only the reader can settle, what their supervisor settles, what runs, and what waits for what.
 A view by person shows who waits for whom and which dates are at risk.
 
 Acceptance relies on verifier evidence and human verdicts over worker self-report.

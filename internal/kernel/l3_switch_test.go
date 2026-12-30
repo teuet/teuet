@@ -410,7 +410,7 @@ func TestPersonChangesGoalsBesideHostedSupervisor(t *testing.T) {
 			ok(f.svc.MoveKeyResult(ctx, alice, kr.ID, other.ID))
 			for _, closed := range []bool{true, false} {
 				ok(f.svc.SetObjectiveClosed(ctx, alice, o.ID, closed))
-				ok(f.svc.SetKeyResultClosed(ctx, alice, kr.ID, closed))
+				ok(f.svc.SetKeyResultClosed(ctx, alice, kr.ID, closed, ""))
 			}
 			require(f.svc.OKRPrune(ctx, alice, true))(t)
 			ok(f.View(ctx, func(r store.Reader) error {

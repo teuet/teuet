@@ -119,6 +119,19 @@ func WorkRequestAsk(ask Ask) bool {
 // attempt," so no separate reset counter or dossier field is needed.
 const L3RetryReason = "l3_retry"
 
+// SupervisorMayAnswer reports whether the addressee's supervisor may choose option with its own
+// token (SPEC §4.5). An answer that needs a grant is not among them.
+func (a Ask) SupervisorMayAnswer(option string) bool {
+	rule := a.Rule()
+	switch {
+	case WorkRequestAsk(a), rule.Reserved && option == RerunCheckOption:
+		return true
+	case a.Is(AboutExternalComments):
+		return option != "park" && !strings.Contains(a.RootCauseKey, ":owner:")
+	}
+	return option == "retry" && (rule.Escalated || a.Is(AboutMergeConflict))
+}
+
 // RerunCheckOption answers an Ask about a failed required check: the check runs again on the
 // delivered commit. It decides nothing, so the owner's L3 may choose it (SPEC §4.5).
 const RerunCheckOption = "rerun_check"

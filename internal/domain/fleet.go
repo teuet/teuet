@@ -805,6 +805,16 @@ type Alert struct {
 	Answer       *AlertAnswer `json:"answer,omitempty"`
 }
 
+// NeedsPerson reports whether only the person can settle the alert: it is about their machine,
+// session or credentials (SPEC §7.4), or about their supervisor itself.
+func (a Alert) NeedsPerson() bool {
+	switch a.Kind {
+	case AlertCredentialInvalid, AlertHostedL3Failed, AlertL3Absent:
+		return true
+	}
+	return a.Kind == AlertNotice && len(a.DossierIDs) == 0
+}
+
 // AlertAnswer records the addressee's decision and the measurement it answered.
 type AlertAnswer struct {
 	Option       string              `json:"option"`

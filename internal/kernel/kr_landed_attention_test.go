@@ -17,9 +17,9 @@ func TestAttentionSurfacesKRWithAllWorkLanded(t *testing.T) {
 	at := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 	landedAt := at.Add(-time.Hour)
 
-	allLanded := domain.KeyResult{ID: "kr-landed", ObjectiveID: "o1", Title: "Ship the thing", Handle: domain.NewHandle("O1", "KR", 1)}
-	closedAllLanded := domain.KeyResult{ID: "kr-closed", ObjectiveID: "o1", Title: "Closed already", Closed: true, Handle: domain.NewHandle("O1", "KR", 2)}
-	stillInFlight := domain.KeyResult{ID: "kr-inflight", ObjectiveID: "o1", Title: "Still cooking", Handle: domain.NewHandle("O1", "KR", 3)}
+	allLanded := domain.KeyResult{ID: "kr-landed", ObjectiveID: "o1", Owner: "u", Title: "Ship the thing", Handle: domain.NewHandle("O1", "KR", 1)}
+	closedAllLanded := domain.KeyResult{ID: "kr-closed", ObjectiveID: "o1", Owner: "u", Title: "Closed already", Closed: true, Handle: domain.NewHandle("O1", "KR", 2)}
+	stillInFlight := domain.KeyResult{ID: "kr-inflight", ObjectiveID: "o1", Owner: "u", Title: "Still cooking", Handle: domain.NewHandle("O1", "KR", 3)}
 	krs := []domain.KeyResult{allLanded, closedAllLanded, stillInFlight}
 
 	dossiers := []domain.Dossier{
@@ -70,8 +70,8 @@ func TestAttentionSurfacesKRWithAllWorkLanded(t *testing.T) {
 func TestAttentionSkipsKRWithNoItemsOrOpenWork(t *testing.T) {
 	at := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 
-	noItems := domain.KeyResult{ID: "kr-empty", ObjectiveID: "o1", Title: "Not started", Handle: domain.NewHandle("O1", "KR", 1)}
-	paused := domain.KeyResult{ID: "kr-paused", ObjectiveID: "o1", Title: "Paused", Paused: true, Handle: domain.NewHandle("O1", "KR", 2)}
+	noItems := domain.KeyResult{ID: "kr-empty", ObjectiveID: "o1", Owner: "u", Title: "Not started", Handle: domain.NewHandle("O1", "KR", 1)}
+	paused := domain.KeyResult{ID: "kr-paused", ObjectiveID: "o1", Owner: "u", Title: "Paused", Paused: true, Handle: domain.NewHandle("O1", "KR", 2)}
 	krs := []domain.KeyResult{noItems, paused}
 
 	dossiers := []domain.Dossier{

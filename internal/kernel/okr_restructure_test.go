@@ -56,7 +56,7 @@ func TestObjectiveCloseRejectsOpenWork(t *testing.T) {
 	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), d.Handle.Handle) {
 		t.Fatalf("close with open work = %v, want invalid listing %s", err, d.Handle.Handle)
 	}
-	if err := f.svc.SetKeyResultClosed(ctx, owner, f.kr.ID, true); !errors.Is(err, ErrInvalid) {
+	if err := f.svc.SetKeyResultClosed(ctx, owner, f.kr.ID, true, ""); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("KR close with open work = %v", err)
 	}
 
@@ -127,7 +127,7 @@ func TestOKRRestructureRequiresHuman(t *testing.T) {
 			"edit objective": f.svc.EditObjective(ctx, actor, o2.ID, "x"),
 			"close":          f.svc.SetObjectiveClosed(ctx, actor, o2.ID, true),
 			"edit kr":        f.svc.EditKeyResult(ctx, actor, kr2.ID, "x"),
-			"close kr":       f.svc.SetKeyResultClosed(ctx, actor, kr2.ID, true),
+			"close kr":       f.svc.SetKeyResultClosed(ctx, actor, kr2.ID, true, ""),
 			"move kr":        f.svc.MoveKeyResult(ctx, actor, kr2.ID, f.kr.ObjectiveID),
 			"move dossier":   unwrapErr2(f.svc.MoveDossier(ctx, actor, d.ID, d.Rev, kr2.ID)),
 		} {
@@ -170,7 +170,7 @@ func TestUnfiledItemsShareOneDestinationOutsideGoals(t *testing.T) {
 	equal(t, "unfiled count", len(view.Unfiled), 2)
 	equal(t, "objective count", len(view.Objectives), 1)
 	equal(t, "goal progress", view.Objectives[0].KeyResults[0].TotalDossiers, 0)
-	if err := f.svc.SetKeyResultClosed(ctx, owner, alice.KRID, true); !errors.Is(err, ErrInvalid) {
+	if err := f.svc.SetKeyResultClosed(ctx, owner, alice.KRID, true, ""); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("close Unfiled: %v", err)
 	}
 	filed := unwrap(f.svc.MoveDossier(ctx, owner, alice.ID, alice.Rev, f.kr.ID))(t)

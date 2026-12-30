@@ -3,8 +3,10 @@ package kernel
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/domain"
@@ -55,6 +57,13 @@ func TestEveryViewSaysTheSameWaits(t *testing.T) {
 		}
 		return c.reworkMergeConflict(conflict, domain.SideEffect{RunID: "merge", ResultRef: tip, Reason: merge.ReasonRebaseConflict}, []string{"release.txt"}, publicationRework{})
 	}))(t)
+	item("granted", alice.ID, domain.DossierDelivered, domain.WaitHuman)
+	granted := f.db.tx.dossiers["granted"]
+	granted.RepoTargets = []domain.RepoTarget{{RepoID: "repo-granted"}}
+	put(&f.db.tx.dossiers, granted.ID, granted)
+	unwrap(f.svc.CreateGrant(ctx, alice, CreateGrantRequest{GranteeID: alice.ID, Scope: "acceptance", Repos: []domain.ID{"repo-granted"}}))(t)
+	refused := item("refused", alice.ID, domain.DossierRunning, domain.WaitNone)
+	f.system(func(c command) error { return c.holdForRefusal(refused, domain.RunWorker) })
 	item("escalated", alice.ID, domain.DossierRunning, domain.WaitL3)
 	f.endRun(item("failed", alice.ID, domain.DossierRunning, domain.WaitNone), domain.RunWorker, domain.RunFailed, "out of ideas")
 	item("dropped", alice.ID, domain.DossierCancelled, domain.WaitNone)
@@ -77,6 +86,12 @@ func TestEveryViewSaysTheSameWaits(t *testing.T) {
 	item("shared", alice.ID, domain.DossierRunning, domain.WaitHuman)
 	open(ask("ask-bob", "Bob, which way?", "shared"), bob.ID)
 	item("bobs", bob.ID, domain.DossierDelivered, domain.WaitHuman)
+	idle := unwrap(f.svc.CreateKeyResult(ctx, alice, f.kr.ObjectiveID, "All landed early"))(t)
+	idle.Owner, idle.DueOn = alice.ID, at.AddDate(0, 0, 1).Format(time.DateOnly)
+	put(&f.db.tx.krs, idle.ID, idle)
+	early := item("early", alice.ID, domain.DossierConfirmed, domain.WaitNone)
+	early.KRID = idle.ID
+	put(&f.db.tx.dossiers, early.ID, early)
 	landed := item("landed", alice.ID, domain.DossierConfirmed, domain.WaitNone)
 	landed.KRID = kr.ID
 	put(&f.db.tx.dossiers, landed.ID, landed)
@@ -86,13 +101,13 @@ func TestEveryViewSaysTheSameWaits(t *testing.T) {
 		want               map[domain.ID]string
 	}{
 		{alice, aliceL3, map[domain.ID]string{
-			"approve": "L3 decision approve", "conflict": "L3 ask answer", "escalated": "L3 decision decide",
+			"approve": "person decision approve", "granted": "L3 decision approve", "refused": "person ask answer", "conflict": "L3 ask answer", "escalated": "L3 decision decide",
 			"failed": "L3 failed decide", "orphan": "L3 waiting decide", "audited": "L3 finding acknowledge",
 			"late": "L3 alert look", alone: "L3 alert look", sharedAlert: "L3 alert look",
 			"risky": "person ask answer", kr.ID: "L3 kr_landed close",
 		}},
 		{bob, bobL3, map[domain.ID]string{
-			"shared": "L3 ask answer", "bobs": "L3 decision approve", sharedAlert: "L3 alert look",
+			"shared": "person ask answer", "bobs": "person decision approve", sharedAlert: "L3 alert look",
 		}},
 	} {
 		t.Run(string(tc.person.ID), func(t *testing.T) {
@@ -129,10 +144,25 @@ func TestEveryViewSaysTheSameWaits(t *testing.T) {
 				}
 			}
 			equal(t, "missing rows", len(wantFor), 0)
-			waiting := waitsForMember(status, member)
+			waiting := waitsForMember(slices.Clone(status), member)
 			for _, l := range status {
-				if l.Group == domain.StatusNeedsYou && !l.WaitsForMember(member) {
-					t.Errorf("%s stands under needs you for %s", l.Key(), member)
+				if (l.Group == domain.StatusNeedsYou || l.Group == domain.StatusSupervisor) && !l.WaitsForMember(member) {
+					t.Errorf("%s stands under %s for %s", l.Key(), l.Group, member)
+				}
+			}
+			if member == alice.ID {
+				l := lineOf(status, idle.ID)
+				if l == nil || l.Group != domain.StatusWaiting || l.Why != "kr_idle" || l.Next != "" || l.Deadline.DueOn != idle.DueOn {
+					t.Errorf("goal without work before its due date = %+v", l)
+				}
+			}
+			for _, lane := range board.Lanes {
+				for _, kr := range lane.KeyResults {
+					for _, row := range kr.Rows {
+						if l := lineOf(status, row.DossierID); l != nil && row.NeedsHuman {
+							equal(t, "cell of "+string(row.DossierID), row.Headline.WithSupervisor, l.Group == domain.StatusSupervisor)
+						}
+					}
 				}
 			}
 			byKey := map[domain.ID]domain.StatusLine{}
@@ -175,6 +205,15 @@ func TestEveryViewSaysTheSameWaits(t *testing.T) {
 			}
 		})
 	}
+
+	// Once her supervisor is gone, everything is the person's.
+	f.clock.at = f.clock.at.Add(audit.L3AbsentAfter)
+	attention := unwrap(f.svc.AttentionView(ctx, alice, ""))(t)
+	equal(t, "with an absent supervisor", len(attention.L3), 0)
+	for _, l := range attention.Owner {
+		equal(t, string(l.Key())+" group", l.Group, domain.StatusNeedsYou)
+	}
+	equal(t, "nothing lost", len(attention.Owner), 13)
 
 	// Alice sees whom her item waits for, and Bob's question does not stand with hers.
 	for _, l := range unwrap(f.svc.Now(ctx, alice.ID))(t).Status {
