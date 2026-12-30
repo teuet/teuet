@@ -139,6 +139,9 @@ func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossie
 	if info, err := os.Stat(wtDir); err != nil || !info.IsDir() {
 		return Worktree{}, false
 	}
+	if checkCheckout(ctx, wtDir) != nil {
+		return Worktree{}, false
+	}
 	commonDir, err := merge.GitCommonDir(ctx, wtDir)
 	if err != nil {
 		return Worktree{}, false
@@ -152,6 +155,28 @@ func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossie
 		return Worktree{}, false
 	}
 	return Worktree{Path: filepath.ToSlash(wtDir), CommonGitDir: filepath.ToSlash(commonDir)}, true
+}
+
+// checkCheckout refuses a directory without a complete checkout of its own. Inside another
+// repository Git answers for that one, and a clone gets its index only once its files are there.
+func checkCheckout(ctx context.Context, dir string) error {
+	if dir == "" {
+		return errors.New("the run has no checkout: the node has no directory for its repository")
+	}
+	out, err := merge.RunGit(ctx, dir, "rev-parse", "--path-format=absolute", "--show-prefix", "--git-path", "index", "HEAD^{commit}")
+	if err == nil {
+		prefix, rest, _ := strings.Cut(out, "\n")
+		index, _, _ := strings.Cut(rest, "\n")
+		if prefix != "" {
+			err = errors.New("it lies inside another checkout")
+		} else {
+			_, err = os.Stat(index)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("the directory %s of the run is not a complete checkout: %w", filepath.ToSlash(dir), err)
+	}
+	return nil
 }
 
 func (m *gitWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossierID, runID domain.ID, readOnly bool, baseRef string) (Worktree, error) {
@@ -535,7 +560,8 @@ func (a *agent) checkWorktrees() error {
 	return err
 }
 
-// reclaimWorktrees removes worktrees of dossiers the kernel reports terminal, sparing runs this node still leases.
+// reclaimWorktrees removes worktrees of dossiers the kernel reports terminal, sparing runs this node still
+// leases and dossiers with a run in any process of the node: it may go on in the directory of an earlier run.
 func (a *agent) reclaimWorktrees(ctx context.Context) error {
 	a.sweepEndedRuns()
 	m, ok := a.worktrees.(*gitWorktreeManager)
@@ -555,12 +581,13 @@ func (a *agent) reclaimWorktrees(ctx context.Context) error {
 	for _, l := range a.snapshotLeases() {
 		busy[domain.ID(domain.FleetPathSegment(string(l.RunID)))] = true
 	}
-	if rows, err := a.activeRuns.load(); err == nil {
-		for _, r := range rows {
-			if activeRunAlive(r) {
-				busy[domain.ID(domain.FleetPathSegment(string(r.RunID)))] = true
-			}
-		}
+	active, err := ListActiveRuns(a.cfg.StateDir)
+	if err != nil {
+		return err
+	}
+	held := make(map[domain.ID]bool)
+	for _, r := range active {
+		held[domain.ID(domain.FleetPathSegment(string(cmp.Or(r.DossierID, r.RunID))))] = true
 	}
 	if rows, err := a.registry.load(); err == nil {
 		for _, r := range rows {
@@ -570,6 +597,9 @@ func (a *agent) reclaimWorktrees(ctx context.Context) error {
 		}
 	}
 	for _, id := range terminal {
+		if held[id] {
+			continue
+		}
 		for _, runID := range m.reclaim(id, busy) {
 			_ = removeRunStream(a.cfg.StateDir, runID)
 		}

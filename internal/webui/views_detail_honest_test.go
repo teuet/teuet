@@ -664,7 +664,7 @@ func TestPresentRoundMatchesCLI(t *testing.T) {
 // TestPresentRoundReviewFixes covers the five follow-up review cases end-to-end:
 //   - Reopened bundle item with a queued writer counts as waiting (not running) on its KR and hides old bundle files.
 //   - Rejected item replaced by a new delivery awaiting approval shows "Waiting for approval" (not "reject") in Confirm's summary.
-//   - Rejected item rewritten and confirmed keeps its Sent back banner, does not show a failed Audit, and folds the old rejection.
+//   - Confirmation clears the Sent back banner and the failed Audit while keeping the earlier rejection folded.
 func TestPresentRoundReviewFixes(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -835,10 +835,10 @@ func TestPresentRoundReviewFixes(t *testing.T) {
 		t.Errorf("awaiting-approval Confirm summary = %q, want waiting for approval (never reject)", got)
 	}
 
-	// Finding 2: Confirmed after rejection keeps Sent back banner, Audit is not failed, old rejection is folded.
+	// Finding 2: Confirmation clears the return banner and keeps the old rejection folded.
 	openItem(dConf.Handle.Handle)
-	if got := js(`return document.querySelector('[data-item-panel] [data-item-return]')?.textContent || ""`); !strings.Contains(got, "Sent back") || !strings.Contains(got, "Old rejection") {
-		t.Errorf("confirmed-after-rejection banner = %q, want Sent back + Old rejection", got)
+	if got := js(`return document.querySelector('[data-item-panel] [data-item-return]')?.textContent || ""`); got != "" {
+		t.Errorf("confirmed-after-rejection banner = %q, want no open reason", got)
 	}
 	if got := js(`return document.querySelector('[data-item-panel] [data-stage="audit"]').dataset.status`); got == "failed" {
 		t.Errorf("confirmed-after-rejection Audit status = %q, must not resurrect earlier failed audit", got)

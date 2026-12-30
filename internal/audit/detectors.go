@@ -362,15 +362,37 @@ func (s *detectorSweep) detectCredentials(ctx context.Context, tx store.Tx) erro
 	return nil
 }
 
+// A check can wait its turn on a working node. The scheduler leaves a
+// runnable run out of its wait map and names the cause when it cannot run.
+func (s *detectorSweep) checkTier(r domain.Run) domain.InboxTier {
+	if liveRunLease(r, s.at) {
+		return domain.InboxFYI
+	}
+	if r.LeaseEpoch == 0 && s.runWaits != nil {
+		wait, blocked := s.runWaits[r.ID]
+		if !blocked || wait.BehindLiveRun || wait.Detail.MergeBusy() || wait.WaitingOn == domain.WaitQuota ||
+			wait.LeaseCause == domain.WaitQueueTurn || wait.LeaseCause == domain.WaitEarlierRun ||
+			wait.LeaseCause == domain.WaitCheckPlace {
+			return domain.InboxFYI
+		}
+	}
+	return domain.InboxP1
+}
+
 func (s *detectorSweep) detectDispatchStall(ctx context.Context, tx store.Tx) error {
 	at := s.at
-	stalledByRole := make(map[string][]domain.ID)
-	stalledCount := make(map[string]int)
+	type stall struct {
+		alert domain.Alert
+		role  domain.RunRole
+		count int
+	}
+	stalled := map[string]stall{}
 	for _, r := range s.runs {
 		if r.LeaseEpoch != 0 || r.EndedAt != nil || r.Kind == domain.KindSample || at.Sub(r.QueuedAt) < DispatchStallAfter ||
 			s.runWaits[r.ID].BehindLiveRun || s.providerWait[r.ID] {
 			continue
 		}
+		tier := domain.InboxP1
 		if r.DossierID != nil {
 			wait, d := s.waits[*r.DossierID], s.dossierByID[*r.DossierID]
 			if wait.WaitingOn != domain.WaitNode && wait.SharedWait(d) != "" && wait.Detail.Shared == "" {
@@ -379,27 +401,33 @@ func (s *detectorSweep) detectDispatchStall(ctx context.Context, tx store.Tx) er
 			if wait.Detail != nil && dispatch.RoutingRuleBlocksRole(wait.Detail.Token, r.Role) {
 				continue
 			}
-			stalledByRole[string(r.Role)] = append(stalledByRole[string(r.Role)], *r.DossierID)
+			if r.Role == domain.RunVerifier || r.Role == domain.RunMerge {
+				tier = s.checkTier(r)
+			}
 		}
-		stalledCount[string(r.Role)]++
+		root := "dispatch_stall:" + string(r.Role)
+		if tier == domain.InboxFYI {
+			root += ":waiting"
+		}
+		group := stalled[root]
+		group.role, group.count = r.Role, group.count+1
+		group.alert.Kind, group.alert.Tier, group.alert.RootCauseKey = domain.AlertDispatchStall, tier, root
+		if r.DossierID != nil {
+			group.alert.DossierIDs = append(group.alert.DossierIDs, *r.DossierID)
+		}
+		stalled[root] = group
 	}
-	for _, role := range slices.Sorted(maps.Keys(stalledCount)) {
-		ids := domain.OrderedIDs(stalledByRole[role])
-		message := fmt.Sprintf("Queued %s runs waiting >=%s without a lease (%d run(s))", role, DispatchStallAfter, stalledCount[role])
-		s.add(domain.Alert{
-			Kind:         domain.AlertDispatchStall,
-			RootCauseKey: "dispatch_stall:" + role,
-			Tier:         domain.InboxP1,
-			Message:      message,
-			DossierIDs:   ids,
-		})
+	for _, root := range slices.Sorted(maps.Keys(stalled)) {
+		group := stalled[root]
+		group.alert.Message = fmt.Sprintf("Queued %s runs waiting >=%s without a lease (%d run(s))", group.role, DispatchStallAfter, group.count)
+		s.add(group.alert)
 	}
 	return nil
 }
 
 // The classification of checks is shared with run silence, even when no slow alert is due.
 func (s *detectorSweep) detectMergeChecksAndSilence(ctx context.Context, tx store.Tx) error {
-	slowChecks, checkRuns, err := mergeCheckAlerts(ctx, tx, s.dossiers, s.runs, s.waits, s.at)
+	slowChecks, checkRuns, err := s.mergeCheckAlerts(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -463,36 +491,61 @@ func (s *detectorSweep) detectL3Absent(ctx context.Context, tx store.Tx) error {
 		return fmt.Errorf("audit: read hosted l3 heartbeats: %w", err)
 	}
 	presence := MemberL3Presence(l3Heartbeats, hostedHeartbeats, at)
-	waitingDossiers := make(map[domain.ID][]domain.ID)
-	waitingSince := make(map[domain.ID]time.Time)
+	findings, err := tx.PendingFindings(ctx)
+	if err != nil {
+		return fmt.Errorf("audit: read pending findings: %w", err)
+	}
+	type waitingWork struct {
+		since    time.Time
+		items    []domain.ID
+		findings []domain.ID
+	}
+	waiting := make(map[domain.ID]*waitingWork)
+	addWork := func(addr domain.ID, opened time.Time, items ...domain.ID) *waitingWork {
+		work := waiting[addr]
+		if work == nil {
+			work = &waitingWork{since: opened}
+			waiting[addr] = work
+		}
+		if opened.Before(work.since) {
+			work.since = opened
+		}
+		work.items = append(work.items, items...)
+		return work
+	}
 	for _, a := range s.asks {
 		if a.State != domain.AskOpen || (a.Tier != domain.InboxP0 && a.Tier != domain.InboxP1) || a.Addressee == "" {
 			continue
 		}
-		waitingDossiers[a.Addressee] = append(waitingDossiers[a.Addressee], a.DossierIDs...)
-		if since, ok := waitingSince[a.Addressee]; !ok || a.OpenedAt.Before(since) {
-			waitingSince[a.Addressee] = a.OpenedAt
+		addWork(a.Addressee, a.OpenedAt, a.DossierIDs...)
+	}
+	for _, f := range findings {
+		if f.State == domain.FindingOpen && f.Severity == domain.SeverityP0 && f.ForSupervisor() {
+			work := addWork(f.Addressee, f.CreatedAt, f.DossierID)
+			work.findings = append(work.findings, f.ID)
 		}
 	}
-	for _, addr := range slices.Sorted(maps.Keys(waitingDossiers)) {
-		if !hasL3Token[addr] || !presence[addr].Absent(at, waitingSince[addr]) {
+	for _, addr := range slices.Sorted(maps.Keys(waiting)) {
+		work := waiting[addr]
+		if !hasL3Token[addr] || !presence[addr].Absent(at, work.since) {
 			continue
 		}
-		ids := domain.OrderedIDs(waitingDossiers[addr])
+		message := fmt.Sprintf("%s's L3 has not been seen for >=%s with P0/P1 work waiting", addr, L3AbsentAfter)
+		if len(work.findings) > 0 {
+			message += " (P0 findings: " + domain.JoinIDs(work.findings) + ")"
+		}
 		s.add(domain.Alert{
 			Kind: domain.AlertL3Absent, RootCauseKey: "l3_absent:" + string(addr),
 			Addressee: addr, Tier: domain.InboxP0,
-			Message: fmt.Sprintf("%s's L3 has not been seen for >=%s with P0/P1 work waiting: your L3 is not picking up work",
-				addr, L3AbsentAfter),
-			DossierIDs: ids,
+			Message:    message + ": your L3 is not picking up work",
+			DossierIDs: work.items,
 		})
 		if m, ok := memberByID[addr]; ok && m.DeputyID != nil {
 			s.add(domain.Alert{
 				Kind: domain.AlertL3Absent, RootCauseKey: "l3_absent:" + string(addr) + ":deputy",
 				Addressee: *m.DeputyID, Tier: domain.InboxP1,
-				Message: fmt.Sprintf("%s's L3 has not been seen for >=%s with P0/P1 work waiting; you are their deputy (SPEC §7.6)",
-					addr, L3AbsentAfter),
-				DossierIDs: ids,
+				Message:    message + "; you are their deputy (SPEC §7.6)",
+				DossierIDs: work.items,
 			})
 		}
 	}

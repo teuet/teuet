@@ -288,6 +288,22 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 		line.Group, line.Ref, line.Why, line.Next, line.Question, line.Since, line.Member = group, ref, why, next, text, since, member
 		return line
 	}
+	// A slow or queued check is visible without turning its item into a decision.
+	for _, g := range w.groups {
+		if g.Addressee != member && !audit.Unowned(g.Addressee) {
+			continue
+		}
+		for _, a := range g.Alerts {
+			if a.Tier != domain.InboxFYI || a.Kind != domain.AlertMergeCheckSlow && a.Kind != domain.AlertDispatchStall {
+				continue
+			}
+			for _, id := range a.DossierIDs {
+				if line := items[id]; line != nil {
+					line.CheckAlerts = append(line.CheckAlerts, reasonText(a.Message))
+				}
+			}
+		}
+	}
 	groups := pressing(w.groups, member)
 	for _, group := range []domain.StatusGroup{domain.StatusNeedsYou, domain.StatusSupervisor} {
 		person := group == domain.StatusNeedsYou
@@ -403,7 +419,7 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 		line.Since = wait.Since
 	}
 	line.Landed = len(landedCommits(d, f.effects, f.reopens)) > 0
-	line.Return = f.roundReturn
+	line.Return = f.openReturn()
 	cur := f.present()
 	rounds := domain.RunRounds(f.runs)
 	attachQueued := func() {

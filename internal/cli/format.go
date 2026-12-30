@@ -323,6 +323,9 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 	if l.Question != "" {
 		why += ": " + l.Question
 	}
+	for _, alert := range l.CheckAlerts {
+		why += " · " + alert
+	}
 	if l.More > 0 {
 		why += fmt.Sprintf(" (+%d)", l.More)
 	}

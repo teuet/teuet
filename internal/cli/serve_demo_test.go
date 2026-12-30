@@ -261,6 +261,8 @@ func TestDemoServeSwapsToReplacedLedgerWithoutRestart(t *testing.T) {
 
 	replaceLedger(t, before, afterBytes)
 
+	// Wait for the goals endpoint to serve the replacement objective after the retry.
+	// Each handler needs its own snapshot to avoid sharing WAL files while old requests finish.
 	deadline := time.Now().Add(testcmd.WaitTimeout)
 	var body string
 	for time.Now().Before(deadline) {

@@ -269,7 +269,7 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 			}
 			var ret *domain.RoundReturn
 			if f != nil {
-				ret = f.roundReturn
+				ret = f.openReturn()
 			}
 			cell.Pipeline = pipeline(n.State, wait, f)
 			cell.NeedsHuman = needsHuman(n.State, wait)

@@ -31,15 +31,16 @@ type dossierFacts struct {
 	probed        bool // the intent declares probe checks, so a verify stage applies
 	requirement   noteFacts
 	design        noteFacts
-	reviewNot     string            // the author's vendor while the queued review waits for another one
-	delivery      domain.Hash       // the delivery on the current intent, if any
-	reviewReason  string            // why that delivery, if small, skips or needs review (dispatch.ReasonSmallDelivery*)
-	seen          bool              // a supervisor's approval replaced the review of that delivery
-	auditNot      string            // the same for the queued audit
-	defects       []domain.AuditRow // defect reports (EventDefectReported)
-	reopens       []domain.AuditRow // reopenings (EventDossierReopened)
-	roundReturn   *domain.RoundReturn
-	cur           *dossierFacts // present-round view when roundReturn != nil
+	reviewNot     string              // the author's vendor while the queued review waits for another one
+	delivery      domain.Hash         // the delivery on the current intent, if any
+	reviewReason  string              // why that delivery, if small, skips or needs review (dispatch.ReasonSmallDelivery*)
+	seen          bool                // a supervisor's approval replaced the review of that delivery
+	auditNot      string              // the same for the queued audit
+	defects       []domain.AuditRow   // defect reports (EventDefectReported)
+	reopens       []domain.AuditRow   // reopenings (EventDossierReopened)
+	roundReturn   *domain.RoundReturn // boundary of the present round, even after approval
+	returnID      domain.ID           // the reopening event or verdict that started it
+	cur           *dossierFacts       // present-round view when roundReturn != nil
 }
 
 func (f *dossierFacts) present() *dossierFacts {
@@ -62,19 +63,18 @@ func reopenReason(row domain.AuditRow) string {
 	return row.Detail.ReasonCode
 }
 
-// deriveRoundReturn reports why the present round came back after an earlier one (reopened or sent back),
-// or nil for a first-round or cancelled item. Confirmed items keep their return so earlier-round failures
-// and rejections stay separated from the confirmed delivery.
-func deriveRoundReturn(d domain.Dossier, runs []domain.Run, verdicts []domain.Verdict, reopens []domain.AuditRow, designHashes []domain.Hash) *domain.RoundReturn {
+// splitRound keeps earlier evidence out of the pipeline even when the reason is settled.
+func (f *dossierFacts) splitRound(d domain.Dossier, rows []domain.AuditRow, designHashes []domain.Hash) {
 	if d.State == domain.DossierCancelled {
-		return nil
+		return
 	}
 	var best *domain.RoundReturn
-	for _, row := range reopens {
+	for _, row := range rows {
 		if row.Kind != domain.EventDossierReopened {
 			continue
 		}
 		if best == nil || !row.At.Before(best.At) {
+			f.returnID = row.EventID
 			best = &domain.RoundReturn{
 				Kind:   "reopened",
 				Reason: reasonText(reopenReason(row)),
@@ -83,7 +83,7 @@ func deriveRoundReturn(d domain.Dossier, runs []domain.Run, verdicts []domain.Ve
 			}
 		}
 	}
-	for _, v := range verdicts {
+	for _, v := range f.verdicts {
 		if v.DeniedAt != nil || (v.Decision != domain.DecisionReject && v.Decision != domain.DecisionModify) {
 			continue
 		}
@@ -97,12 +97,13 @@ func deriveRoundReturn(d domain.Dossier, runs []domain.Run, verdicts []domain.Ve
 		}
 		// A rejection that stopped the item (e.g. waiting on L2 with no worker run queued after it)
 		// belongs to the present round as a stop reason, not a sent-back rework round.
-		if d.WaitingOn == domain.WaitL2 && !slices.ContainsFunc(runs, func(r domain.Run) bool {
+		if d.WaitingOn == domain.WaitL2 && !slices.ContainsFunc(f.runs, func(r domain.Run) bool {
 			return r.Role == domain.RunWorker && r.IntentRev == d.Intent.Rev && !r.QueuedAt.Before(v.CreatedAt)
 		}) {
 			continue
 		}
 		if best == nil || v.CreatedAt.After(best.At) {
+			f.returnID = v.ID
 			best = &domain.RoundReturn{
 				Kind:   "sent_back",
 				Reason: reasonText(cmp.Or(findingTitle(v.Reason), v.Reason)),
@@ -111,7 +112,33 @@ func deriveRoundReturn(d domain.Dossier, runs []domain.Run, verdicts []domain.Ve
 			}
 		}
 	}
-	return best
+	f.roundReturn = best
+	f.cur = presentRoundFacts(d, f)
+}
+
+// openReturn reports only an outstanding reason. Approval settles the previous
+// round even when the delivery still owes checks or has yet to land.
+func (f *dossierFacts) openReturn() *domain.RoundReturn {
+	if f == nil || f.roundReturn == nil || f.confirmedAt != nil {
+		return nil
+	}
+	cur := f.present()
+	if cur.delivery == "" {
+		return f.roundReturn
+	}
+	if cur.seen || cur.reviewReason == dispatch.ReasonSmallDeliverySkipsReviewer {
+		return nil
+	}
+	for _, v := range cur.verdicts {
+		if v.DeniedAt != nil || v.CreatedAt.Before(f.roundReturn.At) {
+			continue
+		}
+		if v.Decision == domain.DecisionApprove && v.ArtifactSHA256 == cur.delivery ||
+			v.Repair != nil && v.Repair.DeliverySHA256 == cur.delivery {
+			return nil
+		}
+	}
+	return f.roundReturn
 }
 
 // presentRoundFacts narrows f to evidence from the present round when f.roundReturn is set.
@@ -433,8 +460,7 @@ func (w *workFacts) collectPipelineHistory(ctx context.Context, r store.Reader, 
 	}
 	for _, d := range w.dossiers {
 		f := facts[d.ID]
-		f.roundReturn = deriveRoundReturn(d, f.runs, f.verdicts, f.reopens, f.design.hashes)
-		f.cur = presentRoundFacts(d, f)
+		f.splitRound(d, f.reopens, f.design.hashes)
 		f.seen = dispatch.SeenByL3(d, approvals[d.ID], f.present().verdicts) != nil
 		if f.cur != nil {
 			f.cur.seen = f.seen && f.cur.delivery != ""
@@ -1001,7 +1027,7 @@ func headline(state domain.DossierState, steps []domain.PipelineStep, wait domai
 	var ret *domain.RoundReturn
 	var curRuns []domain.Run
 	if f != nil {
-		ret = f.roundReturn
+		ret = f.openReturn()
 		curRuns = f.present().runs
 	}
 	candidates := []domain.PipelineStatus{domain.PipelineWaitingHuman, domain.PipelineRunning, domain.PipelineFailed, domain.PipelinePending}

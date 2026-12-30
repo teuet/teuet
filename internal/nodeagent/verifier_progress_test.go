@@ -52,13 +52,6 @@ func TestLeaseTrackingStartsWithoutProgress(t *testing.T) {
 
 func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 	t.Parallel()
-	// Git's shell can emit a startup warning before it runs a silent command.
-	// Account for that output at the start of the simulated lease.
-	startup, err := plugin.RunDetachedCommand(t.Context(), "", nil, nil, 0, "sh", "-c", ":")
-	if err != nil || startup.ExitCode != 0 {
-		t.Fatalf("start verifier shell: exit %d, %v\n%s", startup.ExitCode, err, startup.Stderr)
-	}
-	startsWithOutput := startup.Stdout != "" || startup.Stderr != ""
 	// Send enough output to require multiple reads at each checkpoint while
 	// keeping the evidence scan small under the race detector.
 	const output = `head -c 131072 /dev/zero | tr '\000' .; printf '\nphase %s complete\n' "$phase"`
@@ -73,12 +66,14 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			// The marker also changes in the silent case while the child stays alive.
+			// The ready line follows any Git shell startup warning on the same
+			// stream. After that, even the silent child signals each phase on disk.
 			spec := fmt.Sprintf(`cd %q || exit 1
+				printf 'ready\n' >&2
 				for phase in 10 21; do
 					while ! test -f "go-$phase"; do sleep .01; done
 					%s
-					touch "done-$phase"
+					: >"done-$phase"
 				done
 				while ! test -f finish; do sleep .01; done`, dir, tc.command)
 			pull := verifierRunPull(t, "run-1")
@@ -120,23 +115,20 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 			// Renew the effective lease at each simulated minute while the same child runs.
 			for minute := int64(0); minute <= 21; minute++ {
 				clock.minutes.Store(minute)
-				switch minute {
-				case 0:
-					waitVerifierProgress(t, ctx, func() bool {
-						leases := a.snapshotLeases()
-						return len(leases) == 1 && len(leases[0].Checks) == 1 &&
-							(!startsWithOutput || leases[0].LastEventAt.Equal(baseTime))
-					})
-				case 10, 21:
+				if minute == 0 {
+					waitVerifierProgress(t, ctx, a, "ready")
+				} else if minute == 10 || minute == 21 {
 					signal(fmt.Sprintf("go-%d", minute))
-					waitVerifierProgress(t, ctx, func() bool {
-						_, err := os.Stat(filepath.Join(dir, fmt.Sprintf("done-%d", minute)))
-						if err != nil || tc.silent {
-							return err == nil
-						}
-						checks := a.snapshotLeases()[0].Checks
-						return len(checks) == 1 && checks[0].LastLine == fmt.Sprintf("phase %d complete", minute)
-					})
+					marker := filepath.Join(dir, fmt.Sprintf("done-%d", minute))
+					if err := testcmd.WaitFor(ctx, func() bool {
+						_, err := os.Stat(marker)
+						return err == nil
+					}); err != nil {
+						t.Fatalf("wait for phase %d marker: %v, leases %+v", minute, err, a.snapshotLeases())
+					}
+					if !tc.silent {
+						waitVerifierProgress(t, ctx, a, fmt.Sprintf("phase %d complete", minute))
+					}
 				}
 				if err := a.sendHeartbeat(ctx); err != nil {
 					t.Fatal(err)
@@ -153,12 +145,12 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				wantCheck := domain.CheckProgress{ID: "probe", Since: baseTime}
+				wantCheck := domain.CheckProgress{ID: "probe", Since: baseTime, LastLine: "ready"}
 				if !tc.silent {
 					wantCheck.LastLine = "phase 21 complete"
 				}
 				if len(stored.Checks) != 1 || stored.Checks[0].ID != wantCheck.ID ||
-					!stored.Checks[0].Since.Equal(wantCheck.Since) || !tc.silent && stored.Checks[0].LastLine != wantCheck.LastLine {
+					!stored.Checks[0].Since.Equal(wantCheck.Since) || stored.Checks[0].LastLine != wantCheck.LastLine {
 					t.Errorf("persisted check progress = %+v, want %+v", stored.Checks, wantCheck)
 				}
 				wantEvent := clock.Now()
@@ -166,7 +158,7 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 					wantEvent = baseTime
 				}
 				if stored.LastEventAt == nil || !stored.LastEventAt.Equal(wantEvent) {
-					t.Errorf("persisted last_event_at = %v, want %v", stored.LastEventAt, wantEvent)
+					t.Errorf("persisted last_event_at = %v, want %v, checks %+v", stored.LastEventAt, wantEvent, stored.Checks)
 				}
 				result, err := eng.RunDetectors(ctx, tx, nil, nil, nil, clock.Now())
 				if err != nil {
@@ -193,16 +185,13 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 	}
 }
 
-func waitVerifierProgress(t *testing.T, ctx context.Context, ready func() bool) {
+func waitVerifierProgress(t *testing.T, ctx context.Context, a *agent, line string) {
 	t.Helper()
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for !ready() {
-		select {
-		case <-ctx.Done():
-			t.Fatal("subprocess progress fixture did not reach its checkpoint")
-		case <-ticker.C:
-		}
+	if err := testcmd.WaitFor(ctx, func() bool {
+		leases := a.snapshotLeases()
+		return len(leases) == 1 && len(leases[0].Checks) == 1 && leases[0].Checks[0].LastLine == line
+	}); err != nil {
+		t.Fatalf("wait for %q: %v, leases %+v", line, err, a.snapshotLeases())
 	}
 }
 

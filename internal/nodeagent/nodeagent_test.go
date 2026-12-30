@@ -57,6 +57,11 @@ func newAnchoredClock(start time.Time) anchoredClock {
 
 func (c anchoredClock) Now() time.Time { return c.start.Add(time.Since(c.real)) }
 
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
 func ptr[T any](v T) *T { return &v }
 
 func uniqueRunID(t *testing.T) domain.ID {
@@ -1351,8 +1356,17 @@ func TestRunUntilLeasedReportsNoRunWithinBound(t *testing.T) {
 
 func testGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	out, err := merge.RunGitCombined(t.Context(), func() *exec.Cmd {
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+	out, err := runTestGit(t.Context(), dir, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// runTestGit is testGit for a runtime handler, which must not end the goroutine of its run.
+func runTestGit(ctx context.Context, dir string, args ...string) (string, error) {
+	out, err := merge.RunGitCombined(ctx, func() *exec.Cmd {
+		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 		cmd.Env = append(cmd.Environ(),
 			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.invalid",
 			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.invalid",
@@ -1360,9 +1374,9 @@ func testGit(t *testing.T, dir string, args ...string) string {
 		return cmd
 	})
 	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
+		err = fmt.Errorf("git %v: %w\n%s", args, err, out)
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(string(out)), err
 }
 
 func testRepository(t *testing.T) string {

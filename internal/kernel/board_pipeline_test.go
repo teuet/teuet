@@ -431,10 +431,10 @@ func TestPresentRoundConfirmedSeparationAndConcurrentStage(t *testing.T) {
 		rows[c.DossierID] = c
 	}
 
-	// Confirmed item after rejection keeps its Return and never resurrects the old failed Audit.
+	// Approval settles the reason while the round boundary still excludes the old failed Audit.
 	cCell := rows[confRej.ID]
-	if cCell.Headline.Return == nil || cCell.Headline.Return.Kind != "sent_back" {
-		t.Fatalf("confirmed after rejection Return = %+v, want sent_back", cCell.Headline.Return)
+	if cCell.Headline.Return != nil {
+		t.Fatalf("confirmed after rejection Return = %+v, want nil", cCell.Headline.Return)
 	}
 	if i := slices.IndexFunc(cCell.Pipeline, func(s domain.PipelineStep) bool { return s.Stage == domain.StageAudit }); i >= 0 && cCell.Pipeline[i].Status == domain.PipelineFailed {
 		t.Fatalf("confirmed after rejection Audit step = %+v, must not be failed from earlier round", cCell.Pipeline[i])
