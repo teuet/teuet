@@ -154,7 +154,7 @@ func notesAfterDelivery(d domain.Dossier, rows []domain.AuditRow, steers []domai
 	}
 	late := make(map[domain.ID]bool)
 	for _, event := range slices.Backward(rows) {
-		if dispatch.DeliveryEvent(event) && event.Detail.ReasonCode != dispatch.ExternalCommitCode ||
+		if dispatch.DeliveryWithdrawn(event) || dispatch.DeliveryEvent(event) && event.Detail.ReasonCode != dispatch.ExternalCommitCode ||
 			event.Kind == domain.EventDossierStateChanged && (event.Detail.ReasonCode == dispatch.DeliveryRestatedCode || event.Detail.ReasonCode == "message_read") {
 			break
 		}

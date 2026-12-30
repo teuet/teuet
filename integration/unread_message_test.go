@@ -5,15 +5,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/work"
 )
 
 // TestUnreadMessageHoldsDelivery covers SPEC §2.7 for a runtime without inject: a message sent
@@ -595,4 +599,189 @@ func TestInformationNoteLeavesTenDeliveriesReady(t *testing.T) {
 	equal(t, "worker continued its session", workers[10].resumed, true)
 	equal(t, "addressed delivery ready again", f.dossier(d.ID).State, domain.DossierDelivered)
 	step(false)
+}
+
+// TestWithdrawnDeliveryNeverLands: a writer that puts its branch back to the base withdraws the
+// delivery that was taken back. An earlier landed delivery then closes the item.
+func TestWithdrawnDeliveryNeverLands(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                       string
+		landed, unreadable, revert bool
+	}{{name: "nothing landed"}, {name: "reverted by a commit", revert: true}, {name: "earlier delivery landed", landed: true}, {name: "tree unreadable", unreadable: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFleet(t)
+			f.setCap(1000)
+			g := newGitRepo(t)
+			g.commit("base")
+			repo := f.registerRepo(g)
+			node := f.registerNode("node-alice", []domain.ID{repo.ID})
+			f.reportProbe(node.ID, "pool-1", 99, true, "", nil)
+			f.heartbeat(node.ID, nil)
+			count := filepath.Join(t.TempDir(), "runs")
+			tier := domain.ComplexityM
+			d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{
+				KRID: f.kr(), Owner: owner.ID, ComplexityTier: &tier,
+				RepoTargets: []domain.RepoTarget{{RepoID: repo.ID}},
+				Intent: domain.IntentDraft{Goal: "Write the result", Acceptance: []domain.Check{
+					{ID: "probe", Kind: domain.CheckProbe, Required: true, Spec: fmt.Sprintf("echo pass >> %q", count)},
+					{ID: "human", Kind: domain.CheckHuman, Required: true, Spec: "alice accepts the result"}}},
+			})
+			check(t, err)
+			script := []string{"echo dropped > dropped.txt && git add . && git commit -qm 'write what is dropped'", "git reset -q --hard HEAD^"}
+			if tc.revert {
+				script[1] = "git revert --no-edit HEAD"
+			}
+			if tc.unreadable {
+				script[1] += " && echo broken > \"$(git rev-parse --git-path index)\""
+			}
+			if tc.landed {
+				script = append([]string{"echo result > delivery.txt && git add . && git commit -qm 'write result'"}, script...)
+			}
+			const bound = "refs/heads/fleet/alice-writes"
+			scan := func() {
+				t.Helper()
+				f.view(func(r store.Reader) (err error) {
+					repo, err = r.Repository(f.ctx(), repo.ID)
+					return err
+				})
+				seen, err := observer.NewGit(filepath.Join(filepath.Dir(f.path), "cas")).Scan(f.ctx(), repo)
+				check(t, err)
+				check(t, f.l0.Ingest(f.ctx(), seen))
+			}
+			g.run("update-ref", bound, "main")
+			scan()
+			f.view(func(r store.Reader) (err error) {
+				repo, err = r.Repository(f.ctx(), repo.ID)
+				return err
+			})
+			_, err = f.l0.BindRef(f.ctx(), owner, work.BindRequest{RepoID: repo.ID, RepoRev: repo.Rev, Ref: bound, DossierID: d.ID, BaseRev: f.dossier(d.ID).Rev})
+			check(t, err)
+			var droppedCommit string
+			var held []bool // whether a worker found the dropped file
+			rt := &scriptRuntime{handler: func(ctx context.Context, req plugin.StartRequest, _ bool, emit func(plugin.Event) error) error {
+				output := "I dropped this change."
+				switch domain.RunRole(req.Env["TEUET_RUN_ROLE"]) {
+				case domain.RunWorker:
+					_, statErr := os.Stat(filepath.Join(req.CWD, "dropped.txt"))
+					held = append(held, statErr == nil)
+					if len(held) <= len(script) {
+						if len(held) == len(script) {
+							equal(t, "brief says how to withdraw", strings.Contains(req.Prompt, "put the branch back to its base to withdraw it"), true)
+						}
+						if len(held) == len(script) {
+							droppedCommit = (gitRepo{t: t, root: req.CWD}).run("rev-parse", "HEAD")
+						}
+						check(t, runSh(ctx, req.CWD, script[len(held)-1]))
+					}
+					check(t, emit(plugin.Event{SessionID: "alice-session"}))
+					check(t, emit(plugin.Event{Usage: &plugin.Usage{Context: new(int64(1000))}}))
+				case domain.RunReviewer:
+					output = "Checked delivery.txt:1.\nReview-Disposition: approve"
+				default:
+					return fmt.Errorf("unexpected role %q", req.Env["TEUET_RUN_ROLE"])
+				}
+				check(t, emit(plugin.Event{Output: output}))
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
+			}}
+			ag := newTransferAgent(t, f, node.ID, map[domain.ID]string{repo.ID: g.root}, rt)
+			step := func() bool {
+				t.Helper()
+				f.advance(time.Second)
+				f.sweep()
+				worked, err := ag.RunOnce(f.ctx())
+				check(t, err)
+				return worked
+			}
+			say := func(note string) {
+				t.Helper()
+				_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{
+					DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
+					Payload: domain.SteerPayload{Note: &note, Rework: true},
+				})
+				check(t, err)
+			}
+			workers := func() (ended, open int) {
+				for _, run := range f.runs(d.ID) {
+					if run.Role == domain.RunWorker && run.EndedAt != nil {
+						ended++
+					} else if run.Role == domain.RunWorker {
+						open++
+					}
+				}
+				return ended, open
+			}
+			var first domain.Dossier
+			if tc.landed {
+				for range 4 {
+					step()
+				}
+				first = f.dossier(d.ID)
+				equal(t, "first delivery landed", g.run("show", "main:delivery.txt"), "result")
+				say("Add another file")
+			}
+			step()
+			main := g.run("rev-parse", "main")
+			dropped := f.dossier(d.ID)
+			equal(t, "delivered", dropped.State, domain.DossierDelivered)
+			say("Drop this change and end without a commit")
+			step()
+
+			after := f.dossier(d.ID)
+			if tc.unreadable {
+				equal(t, "delivery kept after an environment fault", *after.Delivery, *dropped.Delivery)
+				return
+			}
+			runs := f.runs(d.ID)
+			for _, run := range runs {
+				if run.Role == domain.RunWorker {
+					equal(t, "worker outcome", *run.Outcome, domain.RunSucceeded)
+				}
+			}
+			equal(t, "budget spent", after.ReworkCount, dropped.ReworkCount)
+			f.sweep()
+			ended, open := workers()
+			equal(t, "worker rounds", ended, len(script))
+			equal(t, "queued worker rounds", open, 0)
+			if tc.landed {
+				equal(t, "stands as delivered", after.State, domain.DossierDelivered)
+				equal(t, "on the landed delivery", *after.Delivery, *first.Delivery)
+				_, err = f.l0.RecordVerdict(f.ctx(), owner, approval(after, "alice-accepts"))
+				check(t, err)
+				for range 4 {
+					if f.dossier(d.ID).State == domain.DossierConfirmed {
+						break
+					}
+					step()
+				}
+				equal(t, "confirmed", f.dossier(d.ID).State, domain.DossierConfirmed)
+				equal(t, "reviews", len(rt.callsOf(domain.RunReviewer)), 1)
+				checks, err := os.ReadFile(count)
+				check(t, err)
+				equal(t, "check executions", string(checks), "pass\n")
+			} else {
+				equal(t, "no delivery left", after.Delivery, (*domain.Delivery)(nil))
+				equal(t, "waits for a decision", after.State == domain.DossierRunning && (after.WaitingOn == domain.WaitL2 || after.WaitingOn == domain.WaitL3), true)
+				// A late scan sees the old commit; a later round starts without it and cannot restate it.
+				g.run("update-ref", bound, droppedCommit)
+				f.advance(time.Second)
+				scan()
+				linked := 0
+				for _, row := range f.audit() {
+					if row.Kind == domain.EventArtifactLinked && len(row.Detail.RelatedIDs) == 1 && slices.Contains(row.Detail.ArtifactHashes, dropped.Delivery.ArtifactSHA256) {
+						linked++
+					}
+				}
+				equal(t, "the scan linked the commit", linked > 0, true)
+				equal(t, "delivery after a scan", f.dossier(d.ID).Delivery, (*domain.Delivery)(nil))
+				say("Is anything left to do?")
+				step()
+				equal(t, "another round ran", len(held), len(script)+1)
+				equal(t, "it found the dropped file", held[len(held)-1], false)
+				equal(t, "nothing restated", f.dossier(d.ID).Delivery, (*domain.Delivery)(nil))
+			}
+			equal(t, "main", g.run("rev-parse", "main"), main)
+		})
+	}
 }

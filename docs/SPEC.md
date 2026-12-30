@@ -361,6 +361,7 @@ Platform refusal, account failure, cancel and park always end work at once.
 An `info` payload carries a `note`.
 - `teuet say <item> <text>` reaches the active worker if its adapter declares `inject` (§12.2), otherwise it waits for the next worker brief.
   If the worker delivers without reading it, L0 returns the delivery to the worker before review.
+  Its brief says that leaving the commit in place delivers the same result and that putting the branch back to its base withdraws it (§4.5).
   A text that starts with `For the reviewer` waits for the next reviewer brief.
   A run that ends without success leaves its brief's messages unread.
 - After delivery, `say` keeps the message with the item and reviews, checks and merges go on.
@@ -705,7 +706,11 @@ An identical patch replayed onto a strictly newer target base after a failed che
 A writer disputing a direct rework leaves the delivery unchanged and gives evidence.
 L2 gets the answer and the failed check output or review, and any rejection stands.
 Otherwise a clean unchanged answer can hand in the earlier delivery without charge, keeping applicable passes and reviews and running outstanding checks.
-A rejection or missing delivery leaves the run failed.
+A clean worker that took the current delivery off its branch, leaving only its base, withdraws it, unless it is landing or has landed; no later round starts on it, and it is never restated or merged.
+The item then stands on its last delivery that landed in this goal revision and closes by its checks; without one, L2 gets the answer.
+A withdrawal costs no budget and starts no worker; with several repositories, withdrawing the commit of one withdraws the delivery.
+A tip or tree that cannot be read, a branch that never held the delivery, or a round about a merge conflict withdraws nothing.
+Otherwise a rejection or missing delivery leaves the run failed.
 A repeated answer or another failed check wakes L2 with both sides.
 
 **Merged.**

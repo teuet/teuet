@@ -43,6 +43,10 @@ func (c command) deliverObserved(d domain.Dossier, link domain.ArtifactLink) (do
 	if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev && d.Delivery.ArtifactSHA256 == link.ArtifactSHA256 {
 		return d, nil
 	}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+	if err != nil || dispatch.WasWithdrawn(rows, link.ArtifactSHA256) {
+		return d, err
+	}
 	match, err := c.observedInRepository(link, d.RepoTargets[0].RepoID)
 	if err != nil || !match {
 		return d, err
@@ -147,10 +151,14 @@ func (c command) continueMessageRework(d domain.Dossier) (domain.Dossier, error)
 	if d, err = c.save(d, next, domain.EventDossierStateChanged, detail); err != nil {
 		return d, err
 	}
+	answer := "if it changes nothing, deliver the same result."
+	if !d.Bundled() {
+		answer = "leave the commit in place to deliver the same result, or put the branch back to its base to withdraw it."
+	}
 	if _, err := c.enqueueRun(&d, dispatch.EnqueueRequest{
 		DossierID: d.ID, Role: domain.RunWorker, Cause: domain.RunCauseGoalChanged, Provenance: domain.RunFromSteer,
 		BriefOverride: "Your delivery was taken back because a message about this item had not been read. " +
-			"Work the message in and deliver again; if it changes nothing, deliver the same result.",
+			"Work the message in and deliver again; " + answer,
 	}); err != nil {
 		return d, err
 	}
@@ -291,11 +299,14 @@ func (c command) pendingObservation(d domain.Dossier) (*domain.ArtifactLink, err
 	}
 	for i := len(rows) - 1; i >= 0; i-- {
 		row := rows[i]
+		if dispatch.DeliveryWithdrawn(row) {
+			break
+		}
 		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev &&
 			row.Kind == domain.EventDossierStateChanged && row.Detail.ReasonCode != "acceptance_failed" && slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256) {
 			break
 		}
-		if link, ok := byID[row.EntityID]; row.Kind == domain.EventArtifactLinked && ok {
+		if link, ok := byID[row.EntityID]; row.Kind == domain.EventArtifactLinked && ok && !dispatch.WasWithdrawn(rows, link.ArtifactSHA256) {
 			match, err := c.observedInRepository(link, d.RepoTargets[0].RepoID)
 			if err != nil {
 				return nil, err

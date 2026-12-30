@@ -80,11 +80,12 @@ func DeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier) (Del
 }
 
 func deliveryReviewHistory(ctx context.Context, tx store.Reader, id domain.ID) ([]domain.AuditRow, error) {
-	return tx.Audit(ctx, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{
 		domain.EventDossierStateChanged, domain.EventRunLeased, domain.EventRunCompleted,
 		domain.EventVerdictRecorded, domain.EventRunQueued, domain.EventRunFailover, domain.EventReworkDecided,
 		domain.EventSideEffectRequested, domain.EventSideEffectFenceRejected,
 	}})
+	return standingRows(rows), err
 }
 
 // MayRepair reports whether the reviewer of d may repair a small problem itself (SPEC §4.4). Its

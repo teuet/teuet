@@ -1429,7 +1429,7 @@ func (s *scheduler) recordLease(ctx context.Context, tx store.Tx, q *leaseQueue,
 		}
 	}
 	if dossierPtr != nil && leased.Role == domain.RunWorker && leased.Kind == domain.KindItem {
-		if out.LandedRepoIDs, err = landedRepos(ctx, tx, *dossierPtr); err != nil {
+		if out.LandedRepoIDs, err = LandedRepos(ctx, tx, *dossierPtr); err != nil {
 			return PullResult{}, err
 		}
 	}
@@ -2337,9 +2337,9 @@ func reviewCheckoutNote(ctx context.Context, tx store.Reader, d domain.Dossier, 
 	return b.String(), nil
 }
 
-// landedRepos lists the repositories whose target holds the last delivery of d. It reads at the
+// LandedRepos lists the repositories whose target holds the last delivery of d. It reads at the
 // revision of that delivery, which a changed goal leaves behind.
-func landedRepos(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.ID, error) {
+func LandedRepos(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.ID, error) {
 	if d.Delivery == nil || !d.HasMerge() || d.Bundled() {
 		return nil, nil
 	}
@@ -3255,7 +3255,7 @@ func workerDeliveryArtifact(ctx context.Context, tx store.Reader, d domain.Dossi
 }
 
 // stoppedWorkerRuns returns failed non-shadow worker runs of d.Intent.Rev that ended after
-// any current delivery of the same intent revision, sorted newest first.
+// any current delivery of the same intent revision and after the last withdrawal, sorted newest first.
 func stoppedWorkerRuns(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.Run, error) {
 	runs, err := tx.Runs(ctx, &d.ID)
 	if err != nil {
@@ -3264,6 +3264,15 @@ func stoppedWorkerRuns(ctx context.Context, tx store.Reader, d domain.Dossier) (
 	var after time.Time
 	if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		after = d.Delivery.DeliveredAt
+	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if DeliveryWithdrawn(row) && row.At.After(after) {
+			after = row.At
+		}
 	}
 	var stopped []domain.Run
 	for _, r := range runs {

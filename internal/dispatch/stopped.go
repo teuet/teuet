@@ -28,7 +28,7 @@ func deliveredBy(ctx context.Context, r store.Reader, d domain.Dossier) (*domain
 	if err != nil {
 		return nil, err
 	}
-	for _, row := range slices.Backward(rows) {
+	for _, row := range slices.Backward(standingRows(rows)) {
 		if !DeliveryEvent(row) {
 			continue
 		}

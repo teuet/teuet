@@ -165,7 +165,8 @@ type RunReceipt struct {
 	DeliverySHA256     *domain.Hash
 	RepoDeliveries     []domain.RepositoryDelivery `json:",omitempty"`
 	// UnchangedDelivery pins the delivery a clean worker kept, or whose patch it replayed
-	// unchanged on a newer base.
+	// unchanged on a newer base. A worker that took the delivery off its branch reports success
+	// with domain.NoCommitMessage and neither hash.
 	UnchangedDelivery domain.Hash `json:",omitempty"`
 	// BundleFiles lists the files of a bundle delivery; DeliverySHA256 is the hash of its manifest.
 	BundleFiles []domain.BundleFile `json:"bundle_files,omitempty"`
