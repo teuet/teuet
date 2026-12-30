@@ -4,6 +4,8 @@ name: macOS
 # calls it, and scripts/macos-gate.sh decides from its result whether to publish.
 on:
   push:
+    branches: ['**']
+    tags-ignore: ['v*']
   pull_request:
   workflow_call:
 
