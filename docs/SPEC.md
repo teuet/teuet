@@ -2065,6 +2065,7 @@ L0 lets it work once and for at most 24 hours, whatever the client asks for, and
   A supervisor MUST pass `--on-behalf-of`, `--source-msg-id` and `--quote`, which L0 verifies as for goals (§7.5) and records with the audit event of the invitation.
   Without verification nothing is made.
   The quote MUST contain the invited name as a word of its own, compared without case (next to Chinese characters or punctuation it counts as one), unless the person invites themselves.
+  L0 does not judge what the words ask for: the supervisor who reads them does, the audit event keeps the quote, and the invitation can be revoked.
   A quote that holds an invitation link or its token is refused before anything is written.
   The token route (`teuet token mint --invite`, same limits) refuses a supervisor.
 - Joining with it issues the member's own human, L3 and node credentials and gives no authority of the inviter.
