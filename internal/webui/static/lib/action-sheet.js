@@ -8,27 +8,9 @@ import { el, notesAfterDelivery, renderTonePill } from "./components.js";
 import { fmtTime, principalId } from "./format.js";
 import { t } from "./i18n.js";
 import * as act from "./actions.js";
+import { recentReasons as recent, rememberReason as remember } from "./action-bar.js";
 
 export const HOLD_MS = 1000;
-const RECENT = "teuet.reasons";
-
-// ---- recent reasons (offered as chips, never pre-filled) ------------------------------------------------------------
-
-export function recentReasons() {
-  try {
-    return JSON.parse(localStorage.getItem(RECENT) || "[]").slice(0, 5);
-  } catch {
-    return [];
-  }
-}
-export function rememberReason(reason) {
-  if (!reason) return;
-  try {
-    localStorage.setItem(RECENT, JSON.stringify([reason, ...recentReasons().filter((r) => r !== reason)].slice(0, 5)));
-  } catch {
-    // Best effort.
-  }
-}
 
 // ---- weight from L0 facts -------------------------------------------------------------------------------------------
 
@@ -174,7 +156,7 @@ export function openActionSheet(ctx, spec) {
     if (result.phase === "unknown") setPhase("unknown", { time: fmtTime(rec.attemptAt) });
     else if (result.phase === "refused") setPhase("refused", { reason: result.message || "" });
     else setPhase(result.phase);
-    if (result.phase === "done") rememberReason(reason.value.trim());
+    if (result.phase === "done") remember(reason.value.trim());
     if (result.phase === "auth") ctx.openLogin?.();
     else if (result.phase === "done" || result.phase === "changed") {
       spec.settled?.(result);
@@ -201,7 +183,7 @@ export function openActionSheet(ctx, spec) {
     el("summary", {}, t("action.holdAlt")),
     el("label", { class: "field", for: "action-typed" }, el("span", { class: "field-label" }, t("action.holdWord", { word: holdWord })), typed),
     typedBtn);
-  const chips = recentReasons().map((text) => el("button", { type: "button", class: "chip reason-chip", onclick: () => { reason.value = text; reason.dispatchEvent(new Event("input")); reason.focus(); } }, text));
+  const chips = recent().map((text) => el("button", { type: "button", class: "chip reason-chip", onclick: () => { reason.value = text; reason.dispatchEvent(new Event("input")); reason.focus(); } }, text));
   const reasonField = el("div", { class: "field" },
     el("label", { class: "field-label", for: "action-reason" }, t(spec.reasonLabel || (needsReason ? "action.reason.required" : "action.reason.optional"))),
     reason,
@@ -363,4 +345,23 @@ export function openSteerSheet(ctx, cell, view, scope, settled) {
 
 export function openBarAction(ctx, cell, view, name, settled) {
   return name === "approve" || name === "reject" ? openVerdictSheet(ctx, cell, view, name, settled) : openSteerSheet(ctx, cell, view, name, settled);
+}
+
+// ---- the pending tray: intents whose result the client does not know --------------------------------------------------
+
+export function mountTray(ctx) {
+  const host = document.getElementById("action-tray");
+  if (!host) return;
+  const paint = () => {
+    const rows = act.unresolved();
+    host.hidden = rows.length === 0;
+    host.replaceChildren(...(rows.length ? [
+      el("strong", { class: "small" }, t("action.tray.title")),
+      ...rows.map((r) => el("div", { class: "tray-item row wrap", dataset: { trayKey: r.key, phase: r.state } },
+        renderTonePill(t("action.tray.item", { label: r.label || r.key, time: fmtTime(r.attemptAt) }), "warn"),
+        el("button", { type: "button", class: "btn btn-ghost", onclick: () => openActionSheet(ctx, { key: r.key, label: r.label, title: r.label, weight: "tap", confirm: t("action.confirm"), build: () => r }) }, t("action.tray.open")))),
+    ] : []));
+  };
+  act.subscribe(paint);
+  paint();
 }
