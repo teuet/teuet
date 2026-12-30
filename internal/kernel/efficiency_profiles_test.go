@@ -101,8 +101,7 @@ func addProfileRun(f *fixture, d domain.Dossier, model string, offset time.Durat
 	return run
 }
 
-func recordProfileDelivery(f *fixture, run domain.Run, confirm bool) domain.Hash {
-	hash := domain.Hash(run.ID)
+func recordProfileDelivery(f *fixture, run domain.Run, hash domain.Hash, confirm bool) {
 	delivery := &domain.Delivery{IntentRev: run.IntentRev, ArtifactSHA256: hash, DeliveredAt: *run.EndedAt}
 	changes := unwrap(fieldChange(nil, "delivery", nil, delivery))(f.t)
 	f.db.tx.events = append(f.db.tx.events, domain.AuditRow{
@@ -119,10 +118,9 @@ func recordProfileDelivery(f *fixture, run domain.Run, confirm bool) domain.Hash
 		d.State, d.ConfirmedAt, d.Delivery = domain.DossierConfirmed, &at, delivery
 		put(&f.db.tx.dossiers, d.ID, d)
 		f.db.tx.verdicts = append(f.db.tx.verdicts, domain.Verdict{
-			DossierID: d.ID, IntentRev: run.IntentRev, ArtifactSHA256: hash, Decision: domain.DecisionApprove, CreatedAt: at,
+			ID: "approval-" + run.ID, DossierID: d.ID, IntentRev: run.IntentRev, ArtifactSHA256: hash, Decision: domain.DecisionApprove, CreatedAt: at,
 		})
 	}
-	return hash
 }
 
 func (f *fixture) completeProfileRun(run domain.Run, model string, deliver bool) {
@@ -145,7 +143,7 @@ func TestFirstPassRateCountsRevisions(t *testing.T) {
 		{"replaced delivery", ptr(0.0), nil},
 		{"open revision", nil, nil},
 		{"rejection", ptr(0.0), nil},
-		{"failed check", ptr(0.0), nil},
+		{"check passed on retry", ptr(1.0), nil},
 		{"rework run", ptr(0.0), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -166,23 +164,24 @@ func TestFirstPassRateCountsRevisions(t *testing.T) {
 				bob := addProfileRun(f, d, "bob", -5*time.Minute)
 				switch tc.name {
 				case "open revision":
-					recordProfileDelivery(f, alice, false)
+					recordProfileDelivery(f, alice, domain.Hash(alice.ID), false)
 				default:
 					if tc.name == "rework run" {
 						bob.Provenance = ptr(domain.RunFromRework)
 						put(&f.db.tx.runs, bob.ID, bob)
 					}
-					hash := recordProfileDelivery(f, alice, true)
+					hash := domain.Hash(alice.ID)
+					recordProfileDelivery(f, alice, hash, tc.name != "rejection")
 					// Earlier intent evidence for the same artifact never affects the new revision.
 					f.db.tx.probes = append(f.db.tx.probes, domain.ProbeResult{
 						DossierID: d.ID, IntentRev: 1, DeliverySHA256: hash, Result: domain.VerificationFail, RecordedAt: *alice.EndedAt,
 					})
 					if tc.name == "rejection" {
 						f.db.tx.verdicts = append(f.db.tx.verdicts, domain.Verdict{
-							DossierID: d.ID, IntentRev: 2, ArtifactSHA256: hash, Decision: domain.DecisionReject, CreatedAt: *alice.EndedAt,
+							ID: "rejection", DossierID: d.ID, IntentRev: 2, ArtifactSHA256: hash, Decision: domain.DecisionReject, CreatedAt: *alice.EndedAt,
 						})
 					}
-					if tc.name == "failed check" {
+					if tc.name == "check passed on retry" {
 						f.db.tx.probes[0].IntentRev = 2
 					}
 				}
@@ -202,13 +201,57 @@ func TestFirstPassRateCountsRevisions(t *testing.T) {
 	}
 }
 
+func TestFirstPassRateKeepsFailureAfterGoalEdit(t *testing.T) {
+	for _, unchanged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unchanged=%v", unchanged), func(t *testing.T) {
+			f := newFixture(t)
+			d := domain.Dossier{ID: "build", Intent: domain.Intent{Rev: 1}}
+			alice := addProfileRun(f, d, "alice", -11*time.Minute)
+			hash := domain.Hash(alice.ID)
+			recordProfileDelivery(f, alice, hash, false)
+			failedAt := f.clock.at.Add(-8 * time.Minute)
+			f.db.tx.events = append(f.db.tx.events,
+				domain.AuditRow{Kind: domain.EventDossierStateChanged, DossierID: &d.ID, At: failedAt,
+					Detail: domain.EventDetail{ReasonCode: "acceptance_failed", ArtifactHashes: []domain.Hash{hash}}},
+				domain.AuditRow{Kind: domain.EventIntentRevised, DossierID: &d.ID, At: failedAt.Add(time.Minute)},
+			)
+			d.Intent.Rev++
+			bob := addProfileRun(f, d, "bob", -5*time.Minute)
+			bobHash, bobWant := domain.Hash(bob.ID), ptr(1.0)
+			if unchanged {
+				bobHash, bobWant = hash, nil
+			}
+			recordProfileDelivery(f, bob, bobHash, true)
+			assertRates := func(view domain.EfficiencyView, want map[string]*float64) {
+				t.Helper()
+				for _, row := range view.ModelUse {
+					if !sameOptional(row.FirstPassRate.Value, want[row.Model]) {
+						t.Errorf("%s model use first-pass = %+v, want %v", row.Model, row.FirstPassRate, want[row.Model])
+					}
+				}
+				for _, profile := range view.Profiles {
+					rate := profile.ByWorkType[0].SuccessRate
+					if !sameOptional(rate.Value, want[profile.Model]) {
+						t.Errorf("%s profile first-pass = %+v, want %v", profile.Model, rate, want[profile.Model])
+					}
+				}
+				equal(t, "model use rows", len(view.ModelUse), len(want))
+				equal(t, "profiles", len(view.Profiles), len(want))
+			}
+			assertRates(unwrap(f.svc.EfficiencyView(t.Context(), domain.TimeRange{To: failedAt.Add(-time.Minute)}))(t), map[string]*float64{"alice": nil})
+			assertRates(unwrap(f.svc.EfficiencyView(t.Context(), domain.TimeRange{To: failedAt.Add(time.Minute)}))(t), map[string]*float64{"alice": ptr(0.0)})
+			assertRates(unwrap(f.svc.EfficiencyView(t.Context(), domain.TimeRange{}))(t), map[string]*float64{"alice": ptr(0.0), "bob": bobWant})
+		})
+	}
+}
+
 func TestProfilesSplitByComplexity(t *testing.T) {
 	f := newFixture(t)
 	sizes := []domain.ComplexityTier{domain.ComplexityS, domain.ComplexityM, domain.ComplexityL}
 	for _, size := range sizes {
 		d := domain.Dossier{ID: domain.ID(size), TaskType: "build", ComplexityTier: &size, Intent: domain.Intent{Rev: 1}}
 		run := addProfileRun(f, d, "alice", -5*time.Minute)
-		recordProfileDelivery(f, run, true)
+		recordProfileDelivery(f, run, domain.Hash(run.ID), true)
 	}
 	view := unwrap(f.svc.EfficiencyView(t.Context(), domain.TimeRange{}))(t)
 	if len(view.Profiles) != 1 || len(view.Profiles[0].ByWorkType) != len(sizes) {
@@ -310,7 +353,7 @@ func TestAttentionSuggestsCheaperProfile(t *testing.T) {
 						}
 						put(&f.db.tx.runs, worker.ID, worker)
 						put(&f.db.tx.runs, review.ID, review)
-						recordProfileDelivery(f, worker, round == b.reworks)
+						recordProfileDelivery(f, worker, domain.Hash(worker.ID), round == b.reworks)
 					}
 					delete(f.db.tx.runs, first.ID)
 				}

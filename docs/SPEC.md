@@ -1359,11 +1359,12 @@ Halves are compared only for changes no person asked for and for two wordings of
   For one of a supervisor or proposal L0 first queues a reviewer run without an item on another vendor than its author's, repeated an hour after a run without an answer: `approve` starts the comparison, `request_changes` drops the rule.
   One that also reaches supervisors or replaces a person's rule waits for a person, who can keep or drop it at any time.
 - **Results.**
-  At 24 hours each enrolled item yields first-delivery acceptance, tokens if confirmed and whether the item had a problem.
+  At 24 hours each enrolled item yields its first-pass results (§14.1), tokens if confirmed and whether the item had a problem.
   An item counts once if a delivery was committed on any target and the same artifact in the same goal revision later failed a required check or was rejected within those 24 hours.
   Problems include reported defects, reopenings and pre-0.11 post-merge failures or regression questions.
   Unfinished items count as they stood.
   L0 pairs the halves in creation order for the sequential test.
+  For first-pass acceptance each pair contributes the difference in the two items' rates, provided both have a result.
 
   | Result | What follows |
   |---|---|
@@ -2740,7 +2741,14 @@ A rejection counts for a delivered run when the verdict matches the item, intent
 Failed, cancelled and lost runs take precedence over rejected deliveries in wasted tokens.
 
 The CLI also shows run CPU and peak memory by role and work type, waits by cause, and token costs of confirmed items with measured usage (count, mean, median and mean of the highest tenth, plus count, mean and median by work type).
-Model profiles show first-pass rates by work type and tier (one per confirmed intent revision, using its first delivery without rejection, failed check or rework); other roles show run success.
+Model profiles show worker first-pass rates by work type and tier and run success for other roles.
+The model table, profiles and rule comparisons use the same first-pass measure through the inclusive cut-off of the report.
+The model views group runs ending in the window and read results through its end, while a rule comparison reads each item at age 24 hours (§6.5).
+Count the first worker delivery of each intent revision once, even if the goal later changes.
+An unchanged resubmission adds no delivery to the count.
+A final check failure or rejection is a miss as soon as it occurs.
+Acceptance is a pass only for the first delivery without an earlier failure, rejection or rework.
+Exclude deliveries still awaiting a result and divide passes by all scored deliveries.
 Declared cost share uses current declared cost.
 `model_use` groups runtime, model, effort and role, excluding verifier and merge.
 It shows runs, tokens, runtime share, first-pass rate and per-confirmation tokens and cost.

@@ -110,7 +110,7 @@ func TestModelUse(t *testing.T) {
 		{
 			EventID: "e1", Kind: domain.EventDossierStateChanged, DossierID: &d1, At: t2.Add(time.Minute),
 			Detail: domain.EventDetail{
-				ReasonCode: "run_receipt", RelatedIDs: []domain.ID{"r3"},
+				ReasonCode: "run_receipt", RelatedIDs: []domain.ID{"r3"}, ArtifactHashes: []domain.Hash{"hash-d1"},
 				Changes: []domain.FieldChange{{Field: "delivery", After: deliveryJSON("hash-d1")}},
 			},
 		},
@@ -121,7 +121,7 @@ func TestModelUse(t *testing.T) {
 		{
 			EventID: "e3", Kind: domain.EventDossierStateChanged, DossierID: &d2, At: t2.Add(time.Minute),
 			Detail: domain.EventDetail{
-				ReasonCode: "run_receipt", RelatedIDs: []domain.ID{"r4"},
+				ReasonCode: "run_receipt", RelatedIDs: []domain.ID{"r4"}, ArtifactHashes: []domain.Hash{"hash-d2"},
 				Changes: []domain.FieldChange{{Field: "delivery", After: deliveryJSON("hash-d2")}},
 			},
 		},

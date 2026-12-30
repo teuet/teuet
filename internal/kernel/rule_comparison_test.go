@@ -398,12 +398,14 @@ func TestRuleComparisonGoalChangedItem(t *testing.T) {
 	f.passReadingTime()
 
 	comp := f.onlyComparison()
-	// Item counted once (not twice) and accepted at first delivery of its confirmed goal revision.
+	// One item contributed a miss and a pass across its two goal revisions.
 	equal(t, "with enrolled items", comp.With.Items, 1)
 	equal(t, "with compared items", comp.With.ComparedItems, 1)
-	if comp.With.FirstPassRate.Value == nil || *comp.With.FirstPassRate.Value != 1.0 {
-		t.Fatalf("goal-changed item first-pass = %+v, want 1.0", comp.With.FirstPassRate)
+	if comp.With.FirstPassRate.Value == nil {
+		t.Fatal("missing first-pass rate")
 	}
+	equal(t, "first-pass rate", *comp.With.FirstPassRate.Value, 0.5)
+	equal(t, "tokens per confirmed item", *comp.With.TokensPerClosed.Value, 1200.0)
 }
 
 func TestRuleComparisonParkedAndCancelledItems(t *testing.T) {
@@ -438,25 +440,14 @@ func TestRuleComparisonParkedAndCancelledItems(t *testing.T) {
 	comp := f.onlyComparison()
 	equal(t, "with enrolled includes parked & cancelled", comp.With.Items, len(with))
 	equal(t, "parked & cancelled are compared", comp.With.ComparedItems, len(with))
-	if comp.With.FirstPassRate.Value == nil || *comp.With.FirstPassRate.Value != 0.0 {
-		t.Fatalf("with first-pass = %+v, want 0.0", comp.With.FirstPassRate)
+	if comp.With.FirstPassRate.Value != nil || comp.With.FirstPassRate.Unavailable == "" {
+		t.Fatalf("with first-pass = %+v, want unavailable", comp.With.FirstPassRate)
 	}
 	if comp.With.TokensPerClosed.Value != nil {
 		t.Fatalf("no treatment item closed, got tokens/closed %+v", comp.With.TokensPerClosed)
 	}
 	check(t, f.svc.Sweep(ctx))
-	equal(t, "worse rule removed from active pack", len(unwrap(f.svc.EvolutionView(ctx))(t).GlobalRules), 0)
-	rules := unwrap(f.svc.Rules(ctx))(t)
-	equal(t, "stopped rule preserved in rules view", len(rules), 1)
-	equal(t, "stopped rule state", rules[0].Rule.State, domain.RuleStopped)
-	if rules[0].Comparison == nil || rules[0].Comparison.Verdict != evolution.ComparisonVerdictStopWorse {
-		t.Fatalf("expected stopped comparison after park/cancel: %+v", rules[0].Comparison)
-	}
-	if !slices.ContainsFunc(f.openAlerts(), func(a domain.Alert) bool {
-		return a.Kind == domain.AlertRuleComparison && strings.Contains(a.Message, "stopped:")
-	}) {
-		t.Fatalf("missing supervisor alert after park/cancel stop-loss")
-	}
+	equal(t, "rule still comparing", f.onlyComparison().Verdict, evolution.ComparisonVerdictComparing)
 }
 
 func TestRuleComparisonTwoRulesNameEachOther(t *testing.T) {
@@ -502,7 +493,8 @@ func TestRuleComparisonReadsUnfinishedItemsAfterOneDay(t *testing.T) {
 		Text: "Rule with slower treatment half", Role: domain.RunWorker, Why: "trial",
 	})
 	check(t, err)
-	_, without := f.createHalfItems(rule.ID, 7, 7)
+	with, without := f.createHalfItems(rule.ID, 7, 7)
+	f.deliverWorkerRun(with[0], 1, 500)
 	for _, d := range without {
 		f.finishComparedItem(d, true, 1000, false)
 	}
@@ -515,10 +507,20 @@ func TestRuleComparisonReadsUnfinishedItemsAfterOneDay(t *testing.T) {
 	equal(t, "enrolled", comp.Without.Items, len(without))
 	equal(t, "compared", comp.Without.ComparedItems, 0)
 
-	// At one day unfinished items count as they stand.
+	// At one day unfinished items enter the comparison without a first-pass result.
 	f.clock.at = f.clock.at.Add(time.Second)
 	check(t, f.svc.Sweep(ctx))
-	equal(t, "verdict at one day", f.onlyComparison().Verdict, evolution.ComparisonVerdictStopWorse)
+	comp = f.onlyComparison()
+	equal(t, "compared", comp.With.ComparedItems, 7)
+	equal(t, "verdict at one day", comp.Verdict, evolution.ComparisonVerdictComparing)
+	if comp.With.FirstPassRate.Value != nil {
+		t.Fatal("unfinished items counted as misses")
+	}
+	f.clock.at = f.clock.at.Add(time.Second)
+	f.finishComparedItem(with[0], true, 700, false)
+	if f.onlyComparison().With.FirstPassRate.Value != nil {
+		t.Fatal("a later confirmation changed the 24-hour result")
+	}
 }
 
 func TestRuleComparisonEarlierReportsInOneHalfStopNothing(t *testing.T) {
