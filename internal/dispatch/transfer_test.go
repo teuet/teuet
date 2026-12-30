@@ -1,8 +1,6 @@
 package dispatch
 
 import (
-	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
@@ -106,7 +104,7 @@ func TestWorkerContinuationRule(t *testing.T) {
 		}
 	})
 
-	t.Run("fresh worktree after delivery landed", func(t *testing.T) {
+	t.Run("same worktree and session after the delivery landed", func(t *testing.T) {
 		ctx := t.Context()
 		tx, d, node, pool := seedBasicFixture(now)
 		done := domain.RunSucceeded
@@ -122,76 +120,8 @@ func TestWorkerContinuationRule(t *testing.T) {
 		if err != nil || !enq.Queued {
 			t.Fatalf("Enqueue = %+v, %v", enq, err)
 		}
-		if enq.Run.ResumeRunID != "" || enq.Run.ResumeNodeID != "" || enq.Run.SessionID != "" {
-			t.Fatalf("after landed delivery got %+v, want fresh worktree", enq.Run)
-		}
-	})
-
-	t.Run("multi-repo partial landing keeps predecessor until all changed repos land", func(t *testing.T) {
-		ctx := t.Context()
-		tx, d, node, pool := seedBasicFixture(now)
-		tx.repos["repo-1"] = domain.Repository{ID: "repo-1"}
-		tx.repos["repo-2"] = domain.Repository{ID: "repo-2"}
-		node.Repos = []domain.ID{"repo-1", "repo-2"}
-		tx.nodes[node.ID] = node
-		pool.AllowedRepos = []domain.ID{"repo-1", "repo-2"}
-		tx.pools[pool.ID] = pool
-		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}, {RepoID: "repo-2"}}
-		tx.dossiers[d.ID] = d
-
-		done := domain.RunSucceeded
-		end := now.Add(time.Minute)
-		manifestHash := domain.Hash(strings.Repeat("m", 64))
-		rawManifest, _ := json.Marshal([]domain.RepositoryDelivery{
-			{RepoID: "repo-1", CommitSHA256: domain.Hash(strings.Repeat("1", 64))},
-			{RepoID: "repo-2", CommitSHA256: domain.Hash(strings.Repeat("2", 64))},
-		})
-		tx.runs["w1"] = domain.Run{
-			ID: "w1", DossierID: &d.ID, Role: domain.RunWorker, NodeID: node.ID, Runtime: pool.Runtime,
-			IntentRev: d.Intent.Rev, SessionID: "s1", QueuedAt: now, EndedAt: &end, Outcome: &done,
-		}
-		tx.audit = append(tx.audit,
-			domain.AuditRow{
-				Kind: domain.EventRunCompleted, EntityID: "w1", DossierID: &d.ID, At: end,
-				Detail: domain.EventDetail{
-					ArtifactHashes: []domain.Hash{manifestHash},
-					Changes:        []domain.FieldChange{{Field: RepoDeliveriesField, After: rawManifest}},
-				},
-			},
-			domain.AuditRow{
-				Kind: domain.EventRunLeased, EntityID: "m1", DossierID: &d.ID, At: end.Add(time.Second),
-				Detail: domain.EventDetail{ArtifactHashes: []domain.Hash{manifestHash}},
-			},
-		)
-		// Repo 1 landed, repo 2 conflicted.
-		tx.sideEffects = append(tx.sideEffects,
-			domain.SideEffect{OpID: "se-a", DossierID: d.ID, RunID: "m1", IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: "repo-1:refs/heads/main", State: domain.SideEffectCommitted, UpdatedAt: end.Add(time.Second)},
-			domain.SideEffect{OpID: "se-b", DossierID: d.ID, RunID: "m1", IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: "repo-2:refs/heads/main", State: domain.SideEffectFenceRejected, UpdatedAt: end.Add(2 * time.Second)},
-		)
-		// Even if the item is revised to keep only repo-2, delivery m1's manifest had both repos.
-		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-2"}}
-		tx.dossiers[d.ID] = d
-		enqPartial, err := New(&seqIDs{prefix: "mp"}).Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromRework, Pools: []domain.PoolSnapshot{pool}, Now: end.Add(3 * time.Second)})
-		if err != nil || !enqPartial.Queued {
-			t.Fatalf("partial Enqueue = %+v, %v", enqPartial, err)
-		}
-		if enqPartial.Run.ResumeRunID != "w1" || enqPartial.Run.ResumeNodeID != node.ID {
-			t.Fatalf("after partial landing got %+v, want predecessor w1 kept", enqPartial.Run)
-		}
-
-		// Now repo 2 also lands for the same manifest: next round gets a fresh worktree.
-		tx.sideEffects[1].State = domain.SideEffectCommitted
-		tx.sideEffects[1].UpdatedAt = end.Add(4 * time.Second)
-		tx.runs[enqPartial.Run.ID] = domain.Run{
-			ID: enqPartial.Run.ID, DossierID: &d.ID, Role: domain.RunWorker, NodeID: node.ID, Runtime: pool.Runtime,
-			IntentRev: d.Intent.Rev, QueuedAt: end.Add(3 * time.Second), EndedAt: new(end.Add(4 * time.Second)), Outcome: &done,
-		}
-		enqFull, err := New(&seqIDs{prefix: "mf"}).Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromScheduled, Pools: []domain.PoolSnapshot{pool}, Now: end.Add(5 * time.Second)})
-		if err != nil || !enqFull.Queued {
-			t.Fatalf("full Enqueue = %+v, %v", enqFull, err)
-		}
-		if enqFull.Run.ResumeRunID != "" || enqFull.Run.ResumeNodeID != "" || enqFull.Run.SessionID != "" {
-			t.Fatalf("after full landing got %+v, want fresh worktree", enqFull.Run)
+		if enq.Run.ResumeRunID != "w1" || enq.Run.ResumeNodeID != node.ID {
+			t.Fatalf("after landed delivery got %+v, want predecessor w1 kept", enq.Run)
 		}
 	})
 }

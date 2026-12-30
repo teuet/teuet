@@ -19,8 +19,6 @@ type l2Refusal struct{ error }
 
 func (r l2Refusal) Unwrap() error { return r.error }
 
-const checkClosed = "check_closed"
-
 const upstreamEscalatedReason = "l2_upstream_escalated"
 
 func (c command) escalateUpstreamOnly(runID, dossierID domain.ID) error {
@@ -52,9 +50,6 @@ func (c command) isUpstreamOnlyWake(run domain.Run, dossierID domain.ID) (bool, 
 func (c command) applyL2Action(d domain.Dossier, dec domain.CoordinatorDecision) (domain.Dossier, error) {
 	if !hasText(dec.Brief) {
 		return d, invalid("the decision gives no reason")
-	}
-	if dec.Decision == domain.CoordCloseCheck {
-		return c.recheckForL2(d, dec)
 	}
 	if d.State != domain.DossierOpen && d.State != domain.DossierRunning {
 		return d, invalid(fmt.Sprintf("the item is %s", d.State))
@@ -257,30 +252,6 @@ func (c command) moveRuntime(allowed []string, target string) ([]string, error) 
 	return kept, nil
 }
 
-// recheckForL2 repeats a check that failed after the merge, because L2 found its repair on main.
-// The commit L2 names is only the reason: a pass on the present main closes the question.
-func (c command) recheckForL2(d domain.Dossier, dec domain.CoordinatorDecision) (domain.Dossier, error) {
-	if d.State != domain.DossierDelivered || d.Delivery == nil || !hasText(dec.Commit) {
-		return d, invalid("closing a check needs a merged delivery and the commit with the repair")
-	}
-	acc, err := c.acceptance(d)
-	if err != nil {
-		return d, err
-	}
-	if !slices.ContainsFunc(acc.regressions, func(reg postMergeRegression) bool { return reg.CheckID == dec.CheckID }) {
-		return d, invalid(fmt.Sprintf("check %q did not fail after the merge", dec.CheckID))
-	}
-	if grant, err := c.ownerGrant(d); err != nil {
-		return d, err
-	} else if grant == "" {
-		return d, fmt.Errorf("%w: the owner has not granted acceptance", ErrForbidden)
-	}
-	if d, err = c.setWaiting(d, domain.WaitNone, "l2_"+string(dec.Decision)); err != nil {
-		return d, err
-	}
-	return d, c.scheduleProbeRetry(d)
-}
-
 // ownerGrant returns a grant of the owner under which the approval of a supervisor confirms d.
 func (c command) ownerGrant(d domain.Dossier) (domain.ID, error) {
 	grants, err := c.tx.Grants(c.ctx, nil)
@@ -293,41 +264,6 @@ func (c command) ownerGrant(d domain.Dossier) (domain.ID, error) {
 		}
 	}
 	return "", nil
-}
-
-// noteCheckClosed records as L2 that the check it had repeated passes on the present main.
-func (c command) noteCheckClosed(d domain.Dossier, probe domain.ProbeResult, tested string) error {
-	if d.Delivery == nil || tested == "" {
-		return nil
-	}
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventL2Decision}})
-	if err != nil {
-		return err
-	}
-	var asked *domain.AuditRow
-	for i, row := range rows {
-		if dec := domain.L2DecisionOf(row); dec != nil && dec.Decision == domain.CoordCloseCheck && dec.CheckID == probe.CheckID && !row.At.Before(d.Delivery.DeliveredAt) {
-			asked = &rows[i]
-			if row.Detail.ReasonCode == checkClosed {
-				asked = nil
-			}
-		}
-	}
-	if asked == nil {
-		return nil
-	}
-	grant, err := c.ownerGrant(d)
-	if err != nil || grant == "" {
-		return err
-	}
-	c.actor = asked.Actor
-	ev := c.event(domain.EventL2Decision, domain.EntityDossier, d.ID, &d.ID)
-	ev.Detail.ReasonCode = checkClosed
-	ev.Detail.RelatedIDs = []domain.ID{asked.Actor.ID, probe.ID, grant}
-	if ev.Detail.Changes, err = fieldChange(slices.Clone(asked.Detail.Changes), domain.TestedCommitField, "", tested); err != nil {
-		return err
-	}
-	return c.tx.AppendEvent(c.ctx, ev)
 }
 
 // l2Analysis is what L2 last said about the item for its present goal, for the question to the

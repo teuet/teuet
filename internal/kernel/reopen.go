@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -290,63 +288,6 @@ func (c command) needsReauthOnNewRev(d domain.Dossier) (bool, error) {
 		}
 	}
 	return false, nil
-}
-
-func (c command) deliveryLandedCompletely(d domain.Dossier) (bool, error) {
-	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || (!d.HasMerge() && d.Operation() == "") {
-		return false, nil
-	}
-	progress, err := dispatch.DeliveryProgress(c.ctx, c.tx, d)
-	return progress.Published, err
-}
-
-func postMergeFinding(regressions []postMergeRegression) (string, []string) {
-	checks := make([]string, 0, len(regressions))
-	evidence := make([]string, 0, len(regressions)*2)
-	for _, reg := range regressions {
-		checks = append(checks, string(reg.CheckID))
-		evidence = append(evidence, "check:"+string(reg.CheckID), "probe:"+string(reg.ProbeID))
-	}
-	return fmt.Sprintf("Required check %s failed again after the merge", strings.Join(checks, ", ")), evidence
-}
-
-// advanceLandedRound opens a new intent revision with the same goal and checks when L2
-// answers patch or redesign on an unconfirmed item whose delivery has landed completely.
-func (c command) advanceLandedRound(d, next domain.Dossier, runID domain.ID, brief string) (domain.Dossier, error) {
-	acc, err := c.acceptance(d)
-	if err != nil {
-		return domain.Dossier{}, err
-	}
-	var reason string
-	var evidence []string
-	if len(acc.regressions) > 0 {
-		reason, evidence = postMergeFinding(acc.regressions)
-	} else {
-		reason = strings.TrimSpace(brief)
-		if reason == "" {
-			reason = "Post-merge regression after landing"
-		}
-		evidence = []string{"run:" + string(runID)}
-	}
-	next.Intent.Rev = d.Intent.Rev + 1
-	next.State = domain.DossierRunning
-	next.WaitingOn = domain.WaitNone
-
-	detail := domain.EventDetail{ReasonCode: domain.PostMergeReworkCode, RelatedIDs: []domain.ID{runID}}
-	if detail.Changes, err = fieldChange[any](detail.Changes, "reason", nil, reason); err != nil {
-		return domain.Dossier{}, err
-	}
-	if detail.Changes, err = fieldChange[any](detail.Changes, "evidence", nil, evidence); err != nil {
-		return domain.Dossier{}, err
-	}
-	saved, err := c.save(d, next, domain.EventIntentRevised, detail)
-	if err != nil {
-		return domain.Dossier{}, err
-	}
-	if _, err := c.tryEnqueue(saved, domain.RunWorker, nil, domain.RunFromRework, nil); err != nil {
-		return domain.Dossier{}, err
-	}
-	return c.tx.Dossier(c.ctx, saved.ID)
 }
 
 func priorConfirmBasis(row domain.AuditRow) domain.ConfirmBasis {

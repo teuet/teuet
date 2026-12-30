@@ -97,12 +97,6 @@ func TestQueuedWorkerModelAndMergeWaitSince(t *testing.T) {
 	ff, held, commit := reviewFixture(t, domain.ComplexityS, 10)
 	ctx := t.Context()
 	deliveredAt := ff.clock.at
-	probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
-
-	// Verification finishes 1 minute after delivery, enqueueing the merge run later.
-	ff.clock.at = deliveredAt.Add(time.Minute)
-	mergeQueuedAt := ff.clock.at
-	completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
 
 	// Another item holds an active merge on repo-1, so held's merge waits in the queue.
 	running := unwrap(ff.svc.CreateDossier(ctx, owner, ff.repoDraft()))(t)
@@ -117,12 +111,19 @@ func TestQueuedWorkerModelAndMergeWaitSince(t *testing.T) {
 		Paths: []string{"internal/cli"}, ClaimedAt: deliveredAt,
 	})
 
+	probe := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, acceptancePull(ff.node.ID, held, domain.RunVerifier)))(t)
+
+	// Verification finishes 1 minute after delivery, which queued the merge.
+	ff.clock.at = deliveredAt.Add(time.Minute)
+	checkedAt := ff.clock.at
+	completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
+
 	// A queued worker (with no Model/Runtime stored yet, as scheduler.Enqueue writes) waiting for a busy node.
 	waiting := unwrap(ff.svc.CreateDossier(ctx, owner, ff.repoDraft()))(t)
 	waitingRunID := ff.ids.NewID()
 	put(&ff.db.tx.runs, waitingRunID, domain.Run{
 		ID: waitingRunID, DossierID: &waiting.ID, Role: domain.RunWorker,
-		IntentRev: waiting.Intent.Rev, QueuedAt: mergeQueuedAt, LeaseEpoch: 0,
+		IntentRev: waiting.Intent.Rev, QueuedAt: checkedAt, LeaseEpoch: 0,
 	})
 	unwrap(ff.svc.Heartbeat(ctx, domain.Principal{ID: ff.node.ID, Kind: domain.PrincipalNode}, HeartbeatRequest{
 		NodeID:   ff.node.ID,

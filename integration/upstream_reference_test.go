@@ -401,6 +401,10 @@ func TestWorkerStartOfALongItemStaysSmall(t *testing.T) {
 	t.Parallel()
 	const newestWords, newestKnown = "print it in one column", "the newest entry holds"
 	f := newReferenceFixture(t, 1, 3)
+	// The child lands after an item no machine can work on, so its whole change stays in the transfer note.
+	release := f.openDossier("Agree on the release", nil, []domain.RepoTarget{{RepoID: f.registerRepo(newGitRepo(t)).ID}}, nil)
+	_, err := f.l0.SetDependencies(f.ctx(), principalBob, f.child.ID, f.dossier(f.child.ID).Rev, domain.Order{After: []domain.ID{release.ID}, AtMerge: true})
+	check(t, err)
 	f.rt.long = strings.Repeat("some words ", 60)
 	gm := genome.New(f.ids)
 	f.configure(kernel.Config{Dispatch: dispatch.NewWithGenome(f.ids, longRules{gm}), Genome: gm})
@@ -433,7 +437,7 @@ func TestWorkerStartOfALongItemStaysSmall(t *testing.T) {
 	}
 	goal := goalRequest(d, domain.IntentDraft{Goal: "Build the client again", Acceptance: d.Intent.Acceptance})
 	goal.Payload.RepoTargets = &targets
-	_, err := f.l0.ApplySteer(f.ctx(), principalBob, goal)
+	_, err = f.l0.ApplySteer(f.ctx(), principalBob, goal)
 	check(t, err)
 	f.advance(time.Second)
 	say(newestWords)

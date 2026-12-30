@@ -120,12 +120,7 @@ func (f *branchFixture) bind(d domain.Dossier, ref string) error {
 
 func (f *branchFixture) lease(role domain.RunRole) kernel.PullLeaseResult {
 	f.t.Helper()
-	res, err := f.l0.PullLease(f.ctx(), nodePrincipal(f.node.ID), kernel.PullLeaseRequest{NodeID: f.node.ID})
-	check(f.t, err)
-	if !res.Leased || res.Run.Role != role {
-		f.t.Fatalf("want %s, got %+v", role, res.Run)
-	}
-	return res
+	return f.pullOnlyRole(f.node.ID, role)
 }
 
 // deliver hands in a commit that adds file for d, which has to start on branch, with an approving

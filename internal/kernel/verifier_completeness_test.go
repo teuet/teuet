@@ -87,7 +87,7 @@ func TestOptionalInconclusiveProbeDoesNotBlockMerge(t *testing.T) {
 	commit := artifact(domain.ArtifactCommit, "optional-inconclusive-work")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
 
-	review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+	review := pullRole(t, ff, domain.RunReviewer)
 	equal(t, "reviewer leased before the pre-merge verifier", review.Run.Role, domain.RunReviewer)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: review.Run.ID, LeaseEpoch: review.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -95,7 +95,7 @@ func TestOptionalInconclusiveProbeDoesNotBlockMerge(t *testing.T) {
 		Review:    &ReviewDisposition{ArtifactSHA256: commit.SHA256, Decision: domain.DecisionApprove},
 	}))(t)
 
-	verifier := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+	verifier := pullRole(t, ff, domain.RunVerifier)
 	equal(t, "pre-merge verifier gates the merge", verifier.Run.Role, domain.RunVerifier)
 	evProbe := artifact(domain.ArtifactLog, "probe-pass")
 	evMutation := artifact(domain.ArtifactLog, "mutation-inconclusive")
@@ -110,7 +110,7 @@ func TestOptionalInconclusiveProbeDoesNotBlockMerge(t *testing.T) {
 
 	// All required evidence passed on the very first verifier round; the optional check's
 	// Inconclusive result must not block merge or schedule another verifier round.
-	merge := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+	merge := pullRole(t, ff, domain.RunMerge)
 	equal(t, "merge leased once required evidence passes, despite the optional inconclusive", merge.Run.Role, domain.RunMerge)
 
 	opID := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")

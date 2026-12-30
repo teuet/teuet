@@ -18,22 +18,6 @@ const (
 	AuditMisprioritization AuditCategory = "misprioritization"
 )
 
-// PostMergeRegressionSeverity derives the severity L0 records when a required check keeps
-// failing on a delivery that already merged, after its one flake retry (SPEC §4.5:
-// a post-merge probe failure never re-enters rework; L3 decides on a fix-forward item instead).
-// Severity follows the dossier's own risk floor rather than a human or model opinion, so the same
-// facts always score the same way (K2).
-func PostMergeRegressionSeverity(risk Risk) Severity {
-	switch risk.Class {
-	case RiskIrreversible:
-		return SeverityP0
-	case RiskCodeConfig:
-		return SeverityP1
-	default:
-		return SeverityP2
-	}
-}
-
 // Valid reports whether c is one of the three process-audit categories (SPEC §5.3).
 func (c AuditCategory) Valid() bool {
 	switch c {

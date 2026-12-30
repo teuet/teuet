@@ -31,14 +31,14 @@ func TestReviewedReworkPublishesPastItsCap(t *testing.T) {
 	pull := func() PullLeaseResult {
 		return unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 	}
-	completeReviewProbe(t, ff, *pullReviewFixtureRole(t, ff, domain.RunVerifier).Run, commit.SHA256)
-	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	completeReviewProbe(t, ff, *pullRole(t, ff, domain.RunVerifier).Run, commit.SHA256)
+	review := pullRole(t, ff, domain.RunReviewer)
 	reject := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionReject)
 	reject.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "first review")}
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, reject))(t)
 
 	check(t, ff.setCaps(owner, d.ID, domain.SteerPayload{WallCap: ptr(time.Minute)}))
-	worker := *pullReviewFixtureRole(t, ff, domain.RunWorker).Run
+	worker := *pullRole(t, ff, domain.RunWorker).Run
 	ff.clock.at = ff.clock.at.Add(time.Minute)
 	next := artifact(domain.ArtifactCommit, "reworked delivery")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(worker, next)))(t)
@@ -47,7 +47,7 @@ func TestReviewedReworkPublishesPastItsCap(t *testing.T) {
 	if wait.WaitingOn != domain.WaitBudget || wait.Detail == nil || wait.Detail.Token != "dossier wall-time cap reached" {
 		t.Fatalf("shown wait = %+v, detail %+v", wait, wait.Detail)
 	}
-	completeReviewProbe(t, ff, *pullReviewFixtureRole(t, ff, domain.RunVerifier).Run, next.SHA256)
+	completeReviewProbe(t, ff, *pullRole(t, ff, domain.RunVerifier).Run, next.SHA256)
 	check(t, ff.svc.Sweep(ctx))
 	equal(t, "review over the cap after its checks", ff.dossier(d.ID).WaitingOn, domain.WaitBudget)
 	if got := pull(); got.Leased && got.Run.Role != domain.RunCoordinator { // it is no work of the item
@@ -60,14 +60,14 @@ func TestReviewedReworkPublishesPastItsCap(t *testing.T) {
 	equal(t, "goal revision", after.Intent.Rev, before.Intent.Rev)
 	equal(t, "delivery", after.Delivery.ArtifactSHA256, before.Delivery.ArtifactSHA256)
 	check(t, ff.svc.Sweep(ctx))
-	review = pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	review = pullRole(t, ff, domain.RunReviewer)
 	ff.clock.at = ff.clock.at.Add(time.Minute)
 	equal(t, "cap used up again", unwrap(command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, at: ff.clock.at}.budgetBlocked(after))(t), "dossier wall-time cap reached")
 	approve := dispositionReceipt(t, *review.Run, next.SHA256, domain.DecisionApprove)
 	approve.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 second review")}
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, approve))(t)
 
-	merging := pullReviewFixtureRole(t, ff, domain.RunMerge)
+	merging := pullRole(t, ff, domain.RunMerge)
 	req := reviewPublicationRequest(ff.dossier(d.ID), merging, next.SHA256)
 	permit := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
 	equal(t, "publication refused because of", permit.Reason, "")
@@ -103,7 +103,7 @@ func TestCapHoldsReviewOfOpenChange(t *testing.T) {
 		t.Fatalf("token cap = %d, want none", *got)
 	}
 	check(t, x.svc.Sweep(ctx))
-	completeReviewProbe(t, x.fleetFixture, *pullReviewFixtureRole(t, x.fleetFixture, domain.RunVerifier).Run, open.SHA256)
+	completeReviewProbe(t, x.fleetFixture, *pullRole(t, x.fleetFixture, domain.RunVerifier).Run, open.SHA256)
 	x.review(open, domain.DecisionApprove)
 	equal(t, "wait after the review", x.dossier(x.d.ID).WaitingOn, domain.WaitExternal)
 }

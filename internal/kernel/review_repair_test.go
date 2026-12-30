@@ -8,6 +8,7 @@ import (
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 func changed(path string, added int) domain.FileStat {
@@ -20,13 +21,14 @@ func repairReceipt(t *testing.T, run domain.Run, judged, repair domain.Artifact,
 	req := dispositionReceipt(t, run, judged.SHA256, domain.DecisionReject)
 	req.Review.Findings, req.Review.Repair = found, files
 	req.Artifacts, req.DeliverySHA256 = []domain.Artifact{artifact(domain.ArtifactLog, "review"), repair}, &repair.SHA256
+	req.DeliveryBases = testutil.DeliveryBases(domain.Dossier{RepoTargets: []domain.RepoTarget{{RepoID: "repo-1"}}})
 	return req
 }
 
 func TestReviewerRepairLandsWithoutAnotherReview(t *testing.T) {
 	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 	passReviewProbe(t, ff, commit.SHA256)
-	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	review := pullRole(t, ff, domain.RunReviewer)
 	equal(t, "the lease allows a repair", review.MayRepair, true)
 	repair := artifact(domain.ArtifactCommit, "repair")
 	files := []domain.FileStat{changed("pkg/example.go", domain.RepairMaxLines), changed("pkg/example_test.go", 80)}
@@ -37,17 +39,17 @@ func TestReviewerRepairLandsWithoutAnotherReview(t *testing.T) {
 	equal(t, "one repair delivery event", countAuditRows(events, func(row domain.AuditRow) bool {
 		return dispatch.DeliveryEvent(row) && slices.Contains(row.Detail.ArtifactHashes, repair.SHA256)
 	}), 1)
-	equal(t, "one run queued for the repair", countAuditRows(events, func(row domain.AuditRow) bool {
+	equal(t, "a check and a landing queued for the repair", countAuditRows(events, func(row domain.AuditRow) bool {
 		return row.Kind == domain.EventRunQueued && row.DossierID != nil && *row.DossierID == d.ID
-	}), 1)
+	}), 2)
 	// Saving the delivery and updating its wait each read acceptance; settlement adds one read.
 	equal(t, "repair acceptance ledger reads", ff.db.tx.acceptanceReads-reads, 3)
 
 	d = ff.dossier(d.ID)
 	equal(t, "state", d.State, domain.DossierDelivered)
 	equal(t, "delivery", d.Delivery.ArtifactSHA256, repair.SHA256)
-	completeReviewProbe(t, ff, *pullReviewFixtureRole(t, ff, domain.RunVerifier).Run, repair.SHA256)
-	merge := pullReviewFixtureRole(t, ff, domain.RunMerge)
+	completeReviewProbe(t, ff, *pullRole(t, ff, domain.RunVerifier).Run, repair.SHA256)
+	merge := pullRole(t, ff, domain.RunMerge)
 	if !strings.Contains(merge.Brief, string(repair.SHA256)) || !strings.Contains(merge.Brief, "/"+domain.FleetPathSegment(string(review.Run.ID))) {
 		t.Errorf("the merge does not name the repair and its branch:\n%s", merge.Brief)
 	}
@@ -82,7 +84,7 @@ func TestReviewerRepairGoesBackToTheAuthor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 			passReviewProbe(t, ff, commit.SHA256)
-			run := pullReviewFixtureRole(t, ff, domain.RunReviewer).Run
+			run := pullRole(t, ff, domain.RunReviewer).Run
 			found := findings("alice gets an error")
 			unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, repairReceipt(t, *run, commit, artifact(domain.ArtifactCommit, "repair"), found, tc.files...)))(t)
 			d = ff.dossier(d.ID)
@@ -95,12 +97,12 @@ func TestReviewerRepairGoesBackToTheAuthor(t *testing.T) {
 	t.Run("a failing check", func(t *testing.T) {
 		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		passReviewProbe(t, ff, commit.SHA256)
-		run := pullReviewFixtureRole(t, ff, domain.RunReviewer).Run
+		run := pullRole(t, ff, domain.RunReviewer).Run
 		repair, found := artifact(domain.ArtifactCommit, "repair"), findings("alice gets an error")
 		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, repairReceipt(t, *run, commit, repair, found, source, test)))(t)
 		for range 2 { // the first failure is repeated once, like every check before the merge
 			equal(t, "state", ff.dossier(d.ID).State, domain.DossierDelivered)
-			verifier := pullReviewFixtureRole(t, ff, domain.RunVerifier).Run
+			verifier := pullRole(t, ff, domain.RunVerifier).Run
 			evidence := artifact(domain.ArtifactLog, "failed "+string(verifier.ID))
 			unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, RunReceipt{
 				RunID: verifier.ID, LeaseEpoch: verifier.LeaseEpoch, Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{evidence},
@@ -117,7 +119,7 @@ func TestReviewerRepairGoesBackToTheAuthor(t *testing.T) {
 	t.Run("a lost reviewer", func(t *testing.T) {
 		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		passReviewProbe(t, ff, commit.SHA256)
-		run := pullReviewFixtureRole(t, ff, domain.RunReviewer).Run
+		run := pullRole(t, ff, domain.RunReviewer).Run
 		ff.clock.at = run.LeaseExpiresAt.Add(1)
 		req := repairReceipt(t, *run, commit, artifact(domain.ArtifactCommit, "repair"), findings("alice gets an error"), source, test)
 		_, err := ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req)

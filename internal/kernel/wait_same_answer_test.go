@@ -43,7 +43,7 @@ func TestEveryPlaceNamesTheSameWait(t *testing.T) {
 			unwrap(write(ctx, ff.svc.(*service), l0, func(c command) (bool, error) {
 				return c.tryEnqueue(delivered, domain.RunVerifier, nil, domain.RunFromScheduled, nil)
 			}))(t)
-			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+			probe := pullRole(t, ff, domain.RunVerifier)
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 				RunID: probe.Run.ID, LeaseEpoch: probe.Run.LeaseEpoch,
 				Outcome: domain.RunFailed, ErrorClass: "failure",

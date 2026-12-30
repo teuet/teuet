@@ -347,66 +347,6 @@ func (c command) sweepSilentRuns(pools []domain.PoolSnapshot) error {
 	return nil
 }
 
-// wakeForRegressions wakes L2 once per delivery for a check that failed again after the merge. The
-// question for the owner waits until L2 leaves it open (SPEC §4.5).
-func (c command) wakeForRegressions(d domain.Dossier, regressions []postMergeRegression) (domain.Dossier, error) {
-	if runs, err := c.tx.Runs(c.ctx, &d.ID); err != nil || probesRunning(runs, d) {
-		return d, err // the check is being repeated: its result decides
-	}
-	notified := false
-	if d.WaitingOn != domain.WaitL2 {
-		checks := make([]string, len(regressions))
-		for i, reg := range regressions {
-			checks[i] = string(reg.CheckID)
-		}
-		handled, err := c.handledSubjects(d.ID, domain.WakePostMergeFailure)
-		if err != nil {
-			return d, err
-		}
-		subject := domain.ID(d.Delivery.ArtifactSHA256)
-		wasHandled := handled[subject] != ""
-		if d, err = c.applyRule(d, ruleEvent{domain.WakePostMergeFailure, subject,
-			"Failed twice on the merged delivery: required check " + strings.Join(checks, ", ")}, nil); err != nil {
-			return d, err
-		}
-		notified = !wasHandled
-	}
-	if d.WaitingOn != domain.WaitL2 {
-		var opened bool
-		var err error
-		if d, opened, err = c.notePostMergeRegressions(d, regressions); err != nil {
-			return d, err
-		}
-		notified = notified || opened
-	}
-	if notified {
-		if err := c.noteUpstream(d, d.Delivery, string(domain.WakePostMergeFailure)); err != nil {
-			return d, err
-		}
-		if err := c.reconcileDependents(d.ID); err != nil {
-			return d, err
-		}
-	}
-	return d, nil
-}
-
-// askRegressions opens the question about a check that fails after the merge, in place of a hold,
-// once L2 did not settle it. It reports whether there was one to ask.
-func (c command) askRegressions(d domain.Dossier) (domain.Dossier, bool, error) {
-	if (d.State != domain.DossierDelivered && d.State != domain.DossierParked) || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
-		return d, false, nil
-	}
-	acc, err := c.acceptance(d)
-	if err != nil || len(acc.regressions) == 0 {
-		return d, false, err
-	}
-	if d, err = c.setWaiting(d, domain.WaitNone, string(domain.WakePostMergeFailure)); err != nil {
-		return d, false, err
-	}
-	d, _, err = c.notePostMergeRegressions(d, acc.regressions)
-	return d, true, err
-}
-
 // upstreamChange names what a direct dependent must know about a changed item, or "".
 func upstreamChange(before, after domain.Dossier, reason string) string {
 	switch {
@@ -433,11 +373,11 @@ func upstreamChange(before, after domain.Dossier, reason string) string {
 }
 
 // upstreamCanMatter reports whether change on up can affect dep, based on recorded facts
-// (SPEC §4.2). Only rework, delivery_replaced, and post_merge_failure are filtered, waking only
+// (SPEC §4.2). Only rework and delivery_replaced are filtered, waking only
 // when dep has a commit of up in its base or was given a brief after that delivery.
 func (c command) upstreamCanMatter(up domain.Dossier, prevDelivery *domain.Delivery, dep domain.Dossier, change string) (bool, error) {
 	switch change {
-	case "rework", "delivery_replaced", string(domain.WakePostMergeFailure):
+	case "rework", "delivery_replaced":
 		lastBriefAt, started, err := c.dependentStarted(dep)
 		if err != nil || !started {
 			return false, err

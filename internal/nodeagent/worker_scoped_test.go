@@ -48,7 +48,7 @@ func TestWorkerBriefScopedGoCheck(t *testing.T) {
 			if tc.module {
 				cmd := "Run from the checkout root: teuet scoped-test " + tip
 				if strings.Count(prompt, string(domain.ScopedCheckID)) != 1 ||
-					!strings.Contains(prompt, "scoped-go-test (probe): added before merge") || !strings.Contains(prompt, cmd) {
+					!strings.Contains(prompt, "scoped-go-test (probe): added when there are affected Go packages") || !strings.Contains(prompt, cmd) {
 					t.Fatalf("want one runnable scoped check:\n%s", prompt)
 				}
 				testGit(t, req.CWD, "cat-file", "-e", tip+"^{commit}")

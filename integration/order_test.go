@@ -22,14 +22,7 @@ func (f *fleet) restart() {
 // pullItem leases one run of role for d, or none when d has to wait.
 func (f *fleet) pullItem(node domain.ID, role domain.RunRole, d domain.Dossier) *domain.Run {
 	f.t.Helper()
-	res, err := f.l0.PullLease(f.ctx(), nodePrincipal(node), kernel.PullLeaseRequest{NodeID: node})
-	check(f.t, err)
-	if !res.Leased {
-		return nil
-	}
-	equal(f.t, "leased role", res.Run.Role, role)
-	equal(f.t, "leased item", *res.Run.DossierID, d.ID)
-	f.nonces[res.Run.ID] = res.LeaseNonce
+	res, _ := f.next(node, func(run domain.Run) bool { return run.Role == role && *run.DossierID == d.ID })
 	return res.Run
 }
 
@@ -112,7 +105,7 @@ func TestOrderHoldsStartAndMergeAcrossRestart(t *testing.T) {
 	check(t, err)
 	lateStart := f.openDossier("Use the format in another report", nil, targets, nil)
 	startOrder := f.order(lateStart, first, false)
-	equal(t, "start order reports release", startOrder.Released[first.ID], "already released")
+	equal(t, "start order reports release", startOrder.Released[first.ID], "confirmed before it was reopened")
 	equal(t, "new start order is met", f.waitOf(lateStart).WaitingOn == domain.WaitDeps, false)
 	equal(t, "existing merge order holds again", f.waitOf(merged).WaitingOn, domain.WaitDeps)
 	mergeOrder := f.order(merged, first, true)

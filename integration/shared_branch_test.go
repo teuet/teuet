@@ -160,17 +160,7 @@ func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, c
 	x.f.advance(time.Second)
 	x.f.sweep()
 
-	pull := func(role domain.RunRole) domain.Run {
-		res, err := x.f.l0.PullLease(x.f.ctx(), nodePrincipal(node.ID), kernel.PullLeaseRequest{NodeID: node.ID})
-		check(x.t, err)
-		if !res.Leased || res.Run == nil || res.Run.Role != role {
-			x.t.Fatalf("expected %s lease for %s: %+v", role, goal, res)
-		}
-		x.f.nonces[res.Run.ID] = res.LeaseNonce
-		return *res.Run
-	}
-
-	wRun := pull(domain.RunWorker)
+	wRun := x.f.pullRole(node.ID, domain.RunWorker)
 	branch := "fleet/" + string(d.ID) + "/" + string(wRun.ID)
 	wt := filepath.Join(x.t.TempDir(), "wt")
 	gitIn(x.t, checkout, "worktree", "add", "--quiet", "-b", branch, wt, baseOID)
@@ -184,7 +174,7 @@ func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, c
 	check(x.t, err)
 	x.f.receipt(node.ID, wRun, kernel.RunReceipt{
 		Outcome: domain.RunSucceeded, DeliverySHA256: &art.SHA256, Artifacts: []domain.Artifact{art},
-		ChangedPaths: []string{file},
+		ChangedPaths: []string{file}, DeliveryBases: map[domain.ID]string{x.repo.ID: baseOID},
 	})
 
 	if len(beforeVerify) > 0 {
@@ -204,7 +194,7 @@ func (x *sharedGitFixture) deliverItemWithCheck(goal string, node domain.Node, c
 		}}, 0)
 	}
 
-	reviewer := pull(domain.RunReviewer)
+	reviewer := x.f.pullTarget(node.ID, domain.RunReviewer, d, art.SHA256)
 	x.f.approveReview(node.ID, reviewer, art.SHA256, nil)
 
 	x.authorizeOp(d, "refs/heads/main")

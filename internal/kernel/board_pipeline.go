@@ -37,6 +37,24 @@ type dossierFacts struct {
 	defects       []domain.AuditRow // defect.reported events; a confirmed dossier is never reopened, so every one postdates landing
 }
 
+// landedCommits lists what the item has on its target branches before it is confirmed. An ended
+// item lists every goal revision, because all of it stays there.
+func landedCommits(d domain.Dossier, effects []domain.SideEffect) []domain.LandedCommit {
+	if d.State == domain.DossierConfirmed || d.Bundled() {
+		return nil
+	}
+	ended := d.State == domain.DossierCancelled || d.State == domain.DossierParked
+	var out []domain.LandedCommit
+	for _, e := range slices.SortedStableFunc(slices.Values(effects), func(a, b domain.SideEffect) int { return a.UpdatedAt.Compare(b.UpdatedAt) }) {
+		if e.Action != domain.ActionMerge || e.State != domain.SideEffectCommitted || e.ResultRef == "" || !ended && e.IntentRev != d.Intent.Rev {
+			continue
+		}
+		branch, _, _ := strings.Cut(e.Target, "@")
+		out = append(out, domain.LandedCommit{Branch: strings.Replace(branch, "refs/heads/", "", 1), Commit: e.ResultRef})
+	}
+	return out
+}
+
 // itemOutcome names how a confirmed item ended, or is nil before that. seen is dossierFacts.seen.
 func itemOutcome(d domain.Dossier, effects []domain.SideEffect, seen bool) *domain.Outcome {
 	switch {
@@ -206,7 +224,7 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 		if len(f.probes) > 0 && d.Delivery.IntentRev == d.Intent.Rev {
 			reader.history[d.ID] = nil
 			reader.probes[d.ID] = f.probes
-			needsPublication = needsPublication || dispatch.VerifierBeforeMerge(d)
+			needsPublication = needsPublication || dispatch.NeedsVerifier(d)
 		}
 	}
 	kinds := []domain.EventKind{domain.EventDefectReported, domain.EventDossierTouched, domain.EventDossierReopened, domain.EventVerdictRecorded}

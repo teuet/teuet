@@ -539,3 +539,52 @@ func (m *prepareHookWorktreeManager) Prepare(ctx context.Context, repoRoot strin
 	}
 	return wt, err
 }
+
+// A kept worktree at the landed delivery goes to the tip of its target. Later commits, edits and
+// files of the worker stay where they are.
+func TestWorktreeMovesToTheLanding(t *testing.T) {
+	for name, tc := range map[string]struct {
+		script []string
+		moved  bool
+	}{
+		"clean":           {nil, true},
+		"notes":           {[]string{"notes.txt=remember\n"}, true},
+		"edit":            {[]string{"delivery.txt=half done\n"}, false},
+		"file in the way": {[]string{"landed.txt=mine\n"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, casRoot := testRepository(t), t.TempDir()
+			delivered := commitFiles(t, root, "main", "delivery.txt=done\n")
+			artifact, err := plugin.PutCommit(casRoot, delivered)
+			if err != nil {
+				t.Fatal(err)
+			}
+			worktree := filepath.Join(t.TempDir(), "worktree")
+			testGit(t, root, "worktree", "add", "--detach", worktree, delivered)
+			tip := commitFiles(t, root, delivered, "landed.txt=other work\n")
+			testGit(t, root, "update-ref", "refs/heads/target", tip)
+			for _, file := range tc.script {
+				path, text, _ := strings.Cut(file, "=")
+				writeFile(t, worktree, path, text)
+			}
+			a := &agent{cfg: Config{CASRoot: casRoot}}
+			moved, err := a.moveToTip(t.Context(), root, worktree, artifact.SHA256, "refs/heads/target")
+			if err != nil || moved != tc.moved {
+				t.Fatalf("moved = %t, %v, want %t", moved, err, tc.moved)
+			}
+			want := delivered
+			if tc.moved {
+				want = tip
+			}
+			if head := testGit(t, worktree, "rev-parse", "HEAD"); head != want {
+				t.Fatalf("worktree at %s, want %s", head, want)
+			}
+			for _, file := range tc.script {
+				path, text, _ := strings.Cut(file, "=")
+				if got, err := os.ReadFile(filepath.Join(worktree, path)); err != nil || string(got) != text {
+					t.Fatalf("%s = %q, %v, want %q", path, got, err, text)
+				}
+			}
+		})
+	}
+}

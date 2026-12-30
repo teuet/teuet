@@ -73,7 +73,7 @@ func TestM2Detectors(t *testing.T) {
 			})
 			f.advance(15 * time.Minute)
 			return func() {
-				leased, _ := f.pullRole("stall-node", domain.RunWorker) // the daily audit sample may come first
+				leased := f.pullRole("stall-node", domain.RunWorker) // the daily audit sample may come first
 				equal(f.t, "stalled run leased", leased.ID, run.ID)
 			}
 		}},

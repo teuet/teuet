@@ -33,10 +33,7 @@ func TestM1DeliveryKernel(t *testing.T) {
 		ID: "probe-1", Kind: domain.CheckProbe, Spec: "true", Required: true,
 	}}, []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"delivery.txt"}}}, nil)
 
-	mergeRun, d, held := f.deliverThroughMerge(node.ID, d, 0.05)
-	if len(held) != 0 {
-		t.Fatalf("work leased ahead of protected publication: %+v", held)
-	}
+	mergeRun, d := f.deliverThroughMerge(node.ID, d, 0.05)
 	beforePublication, err := f.l0.PullLease(f.ctx(), nodePrincipal(node.ID), kernel.PullLeaseRequest{NodeID: node.ID})
 	check(t, err)
 	equal(t, "verification is complete before publication", beforePublication.Leased, false)
@@ -136,7 +133,7 @@ func TestM1AcceptanceFailureWithoutBaseTierPool(t *testing.T) {
 			f.sweep()
 			var worker domain.Run
 			for range 2 { // the first stop resumes, the second wakes L2
-				worker, _ = f.pullRole(node.ID, domain.RunWorker)
+				worker = f.pullRole(node.ID, domain.RunWorker)
 				_, err = f.l0.RecordReceipt(f.ctx(), nodePrincipal(node.ID), kernel.RunReceipt{
 					RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, Outcome: domain.RunFailed,
 					ErrorClass: string(plugin.ErrorFailure), ErrorMessage: "acceptance check failed: missing output",
@@ -182,7 +179,7 @@ func TestM1AcceptanceFailureWithoutBaseTierPool(t *testing.T) {
 			_, err = f.l0.AnswerAsk(f.ctx(), owner, kernel.AskAnswer{AskID: view.Asks[0].ID, Option: "retry"})
 			check(t, err)
 			f.sweep()
-			retry, _ := f.pullRole(node.ID, domain.RunWorker)
+			retry := f.pullRole(node.ID, domain.RunWorker)
 			if retry.ID == worker.ID {
 				t.Fatal("retry reused the failed run")
 			}
@@ -197,7 +194,7 @@ func TestM1SweepRetriesReviewWhenPoolRecovers(t *testing.T) {
 	f.reportProbe(node.ID, "pool-review-recovery", 8, true, "", nil)
 	d := f.openDossier("Review after pool recovery", nil, nil, nil)
 	f.sweep()
-	worker, _ := f.pullRole(node.ID, domain.RunWorker)
+	worker := f.pullRole(node.ID, domain.RunWorker)
 	retryAt := f.clock.at.Add(time.Minute)
 	f.reportProbe(node.ID, "pool-review-recovery", 0, false, "quota", &retryAt)
 	artifacts, files := testutil.Bundle(t, "review after recovery")
@@ -213,15 +210,15 @@ func TestM1SweepRetriesReviewWhenPoolRecovers(t *testing.T) {
 	f.sweep()
 	runs := f.runs(d.ID)
 	equal(t, "one reviewer queued on recovery", len(runs), 2)
-	_, _ = f.pullRole(node.ID, domain.RunReviewer)
+	_ = f.pullRole(node.ID, domain.RunReviewer)
 }
 
 func TestM1MultiRepoDelivery(t *testing.T) {
 	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
-	first, _, tipA := protectableRepo(t)
-	second, _, tipB := protectableRepo(t)
+	first, baseA, tipA := protectableRepo(t)
+	second, baseB, tipB := protectableRepo(t)
 	a, b := f.registerRepo(first), f.registerRepo(second)
 	node := f.registerNode("node-multi-repo", []domain.ID{a.ID, b.ID})
 	f.reportProbe(node.ID, "pool-multi-repo", 8, true, "", nil)
@@ -235,7 +232,7 @@ func TestM1MultiRepoDelivery(t *testing.T) {
 	})
 	check(t, err)
 	f.sweep()
-	worker, _ := f.pullRole(node.ID, domain.RunWorker)
+	worker := f.pullRole(node.ID, domain.RunWorker)
 	art := fixtureArtifact(domain.ArtifactCommit, "only the first repository")
 	_, err = f.l0.RecordReceipt(f.ctx(), nodePrincipal(node.ID), kernel.RunReceipt{
 		RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -257,6 +254,7 @@ func TestM1MultiRepoDelivery(t *testing.T) {
 	_, err = f.l0.RecordReceipt(f.ctx(), nodePrincipal(node.ID), kernel.RunReceipt{
 		RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, Outcome: domain.RunSucceeded,
 		Artifacts: []domain.Artifact{artA, artB, manifest}, DeliverySHA256: &manifest.SHA256, RepoDeliveries: repos,
+		DeliveryBases: map[domain.ID]string{a.ID: baseA, b.ID: baseB},
 		FileStats: []domain.FileStat{
 			{Path: string(a.ID) + "/delivery.txt", Added: 1},
 			{Path: string(b.ID) + "/delivery.txt", Added: 1},
@@ -283,7 +281,7 @@ func TestM1MultiRepoDelivery(t *testing.T) {
 	worked, err := agent.RunOnce(f.ctx())
 	check(t, err)
 	equal(t, "pre-merge verifier executed", worked, true)
-	reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
+	reviewer := f.pullRole(node.ID, domain.RunReviewer)
 	revLog := fixtureArtifact(domain.ArtifactLog, "reviewed both repositories")
 	_, err = f.l0.RecordReceipt(f.ctx(), nodePrincipal(node.ID), kernel.RunReceipt{
 		RunID: reviewer.ID, LeaseEpoch: reviewer.LeaseEpoch, Outcome: domain.RunSucceeded,

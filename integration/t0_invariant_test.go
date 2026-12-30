@@ -52,7 +52,7 @@ func TestT0NoHumanGate(t *testing.T) {
 		}
 	}
 
-	mergeRun, d, _ := f.deliverThroughMerge(node.ID, d, 0.05)
+	mergeRun, d := f.deliverThroughMerge(node.ID, d, 0.05)
 	noHumanWait("delivered")
 	f.view(func(r store.Reader) error {
 		probes, err := r.ProbeResults(f.ctx(), d.ID)

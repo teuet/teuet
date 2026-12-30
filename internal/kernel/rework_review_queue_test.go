@@ -75,9 +75,8 @@ func TestReworkDeliveryQueuesReviewerNotVerifier(t *testing.T) {
 			queuedRoles = append(queuedRoles, run.Role)
 		}
 	}
-	hasReviewer := slices.Contains(queuedRoles, domain.RunReviewer)
-	hasVerifier := slices.Contains(queuedRoles, domain.RunVerifier)
-	if len(queuedRoles) != 2 || !hasReviewer || !hasVerifier {
-		t.Fatalf("queued roles for the new delivery = %v, want exactly [reviewer verifier]", queuedRoles)
+	slices.Sort(queuedRoles)
+	if want := []domain.RunRole{domain.RunMerge, domain.RunReviewer, domain.RunVerifier}; !slices.Equal(queuedRoles, want) {
+		t.Fatalf("queued roles for the new delivery = %v, want %v", queuedRoles, want)
 	}
 }

@@ -37,15 +37,15 @@ func TestReviewWithoutConclusionIsRepeatedOnce(t *testing.T) {
 			ctx := t.Context()
 			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 			ff.svc.(*service).cfg.Coord = coord.New(ff.ids)
-			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+			probe := pullRole(t, ff, domain.RunVerifier)
 			completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
-			first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+			first := pullRole(t, ff, domain.RunReviewer)
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, tc.receipt(*first.Run)))(t)
 			equal(t, "state", ff.dossier(d.ID).State, domain.DossierDelivered)
 			equal(t, "no wake", len(unwrap(ff.db.tx.WakeTriggers(ctx, "", true))(t)), 0)
 			assertOneQueuedReview(t, &ff.db.tx, d)
 
-			second := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+			second := pullRole(t, ff, domain.RunReviewer)
 			req := tc.receipt(*second.Run)
 			if tc.approve {
 				req = dispositionReceipt(t, *second.Run, commit.SHA256, domain.DecisionApprove)
@@ -57,7 +57,7 @@ func TestReviewWithoutConclusionIsRepeatedOnce(t *testing.T) {
 			workers, _ := countRunsByRole(t, &ff.db.tx, d.ID, domain.RunWorker)
 			equal(t, "no additional worker run", workers, 1)
 			if tc.approve {
-				pullReviewFixtureRole(t, ff, domain.RunMerge)
+				pullRole(t, ff, domain.RunMerge)
 				return
 			}
 			equal(t, "second miss enters rework", got.State, domain.DossierRunning)
@@ -123,14 +123,14 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 			cur.Attempts = countedAttempts(cur, domain.WakeRules[domain.WakeAcceptanceFailure].Times)
 			put(&ff.db.tx.dossiers, d.ID, cur)
 		}
-		probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+		probe := pullRole(t, ff, domain.RunVerifier)
 		completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
-		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+		first := pullRole(t, ff, domain.RunReviewer)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: first.Run.ID, LeaseEpoch: first.Run.LeaseEpoch,
 			Outcome: domain.RunFailed, ErrorClass: "failure",
 		}))(t)
-		second := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+		second := pullRole(t, ff, domain.RunReviewer)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: second.Run.ID, LeaseEpoch: second.Run.LeaseEpoch,
 			Outcome: domain.RunFailed, ErrorClass: "failure",
@@ -211,12 +211,12 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 			reviewers, queued := countRunsByRole(t, &ff.db.tx, d.ID, domain.RunReviewer)
 			equal(t, "third reviewer queued", reviewers, 3)
 			equal(t, "one queued reviewer", queued, 1)
-			fresh := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+			fresh := pullRole(t, ff, domain.RunReviewer)
 			req := dispositionReceipt(t, *fresh.Run, commit.SHA256, domain.DecisionApprove)
 			req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 
-			merge := pullReviewFixtureRole(t, ff, domain.RunMerge)
+			merge := pullRole(t, ff, domain.RunMerge)
 			workers, _ = countRunsByRole(t, &ff.db.tx, d.ID, domain.RunWorker)
 			equal(t, "still no additional worker run", workers, 1)
 			equal(t, "rework count still unchanged", ff.dossier(d.ID).ReworkCount, reworkBefore)
@@ -246,9 +246,9 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 		earlier := processorEvent(ff.ids, domain.EventDossierStateChanged, domain.EntityDossier, d.ID, &d.ID, ff.clock.at)
 		earlier.Detail.ReasonCode = "acceptance_failed"
 		check(t, ff.db.tx.AppendEvent(ctx, earlier))
-		probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+		probe := pullRole(t, ff, domain.RunVerifier)
 		completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
-		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+		first := pullRole(t, ff, domain.RunReviewer)
 
 		req := dispositionReceipt(t, *first.Run, commit.SHA256, domain.DecisionReject)
 		req.Review.Reason = "pkg/example.go:10 misses validation"
@@ -279,7 +279,7 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 		}))(t)
 		ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow)
 		check(t, ff.svc.Sweep(ctx))
-		coordinator := pullReviewFixtureRole(t, ff, domain.RunCoordinator)
+		coordinator := pullRole(t, ff, domain.RunCoordinator)
 		cur := ff.dossier(d.ID)
 		res := unwrap(ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
 			RunID: coordinator.Run.ID, LeaseEpoch: coordinator.Run.LeaseEpoch,
@@ -289,7 +289,7 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 		}))(t)
 		equal(t, "coordinator decision applied", res.Applied, true)
 		check(t, ff.svc.Sweep(ctx))
-		activeWorker := pullReviewFixtureRole(t, ff, domain.RunWorker)
+		activeWorker := pullRole(t, ff, domain.RunWorker)
 		equal(t, "worker run active", activeWorker.Run.EndedAt == nil, true)
 
 		cur = ff.dossier(d.ID)
@@ -307,16 +307,16 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 		ctx := t.Context()
 		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		ff.svc.(*service).cfg.Coord = coord.New(ff.ids)
-		probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+		probe := pullRole(t, ff, domain.RunVerifier)
 		completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
-		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+		first := pullRole(t, ff, domain.RunReviewer)
 
 		req := dispositionReceipt(t, *first.Run, commit.SHA256, domain.DecisionReject)
 		req.Review.Reason = "pkg/example.go:10 misses validation"
 		req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:10 misses validation")}
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 
-		activeWorker := pullReviewFixtureRole(t, ff, domain.RunWorker)
+		activeWorker := pullRole(t, ff, domain.RunWorker)
 		equal(t, "worker run active", activeWorker.Run.EndedAt == nil, true)
 
 		cur := ff.dossier(d.ID)
@@ -345,7 +345,7 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 			}))(t)
 			ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow)
 			check(t, ff.svc.Sweep(ctx))
-			coordinator := pullReviewFixtureRole(t, ff, domain.RunCoordinator)
+			coordinator := pullRole(t, ff, domain.RunCoordinator)
 			baseRev := ff.dossier(d.ID).Rev
 			reworkBefore := ff.dossier(d.ID).ReworkCount
 
@@ -382,11 +382,11 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 			equal(t, "third reviewer queued", reviewers, 3)
 			equal(t, "one queued reviewer", queued, 1)
 
-			fresh := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+			fresh := pullRole(t, ff, domain.RunReviewer)
 			req := dispositionReceipt(t, *fresh.Run, commit.SHA256, domain.DecisionApprove)
 			req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
-			pullReviewFixtureRole(t, ff, domain.RunMerge)
+			pullRole(t, ff, domain.RunMerge)
 		})
 	}
 }
@@ -421,13 +421,13 @@ func TestRelayedApprovalIsBoundToDelivery(t *testing.T) {
 		// Record an earlier relayed approval for the same delivery (e.g. before an upgrade).
 		unwrap(relayApprove(ff, d, d.Intent.Rev, commit.SHA256, "msg-alice-same", "key-1"))(t)
 
-		probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+		probe := pullRole(t, ff, domain.RunVerifier)
 		completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
-		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+		first := pullRole(t, ff, domain.RunReviewer)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: first.Run.ID, LeaseEpoch: first.Run.LeaseEpoch, Outcome: domain.RunFailed, ErrorClass: "failure",
 		}))(t)
-		second := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+		second := pullRole(t, ff, domain.RunReviewer)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: second.Run.ID, LeaseEpoch: second.Run.LeaseEpoch, Outcome: domain.RunFailed, ErrorClass: "failure",
 		}))(t)
@@ -449,7 +449,7 @@ func TestRelayedApprovalIsBoundToDelivery(t *testing.T) {
 
 		// Send back to running and deliver a new artifact on the same intent rev.
 		passReviewProbe(t, ff, commitA.SHA256)
-		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+		first := pullRole(t, ff, domain.RunReviewer)
 		rejectReq := dispositionReceipt(t, *first.Run, commitA.SHA256, domain.DecisionReject)
 		rejectReq.Review.Reason = "pkg/example.go:1 needs fix"
 		rejectReq.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 needs fix")}
@@ -460,7 +460,7 @@ func TestRelayedApprovalIsBoundToDelivery(t *testing.T) {
 			DossierID: d.ID, BaseRev: &cur.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
 			Payload: domain.SteerPayload{Approach: ptr("fix the validation")},
 		}))(t)
-		worker2 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+		worker2 := pullRole(t, ff, domain.RunWorker)
 		commitB := artifact(domain.ArtifactCommit, "second delivery")
 		rec := receipt(*worker2.Run, commitB)
 		rec.ChangedPaths = []string{"pkg/example.go"}
@@ -494,7 +494,7 @@ func TestRelayedApprovalIsBoundToDelivery(t *testing.T) {
 			}},
 		}))(t)
 		check(t, ff.svc.Sweep(ctx))
-		worker2 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+		worker2 := pullRole(t, ff, domain.RunWorker)
 		commitC := artifact(domain.ArtifactCommit, "revised intent delivery")
 		rec := receipt(*worker2.Run, commitC)
 		rec.ChangedPaths = []string{"pkg/example.go"}

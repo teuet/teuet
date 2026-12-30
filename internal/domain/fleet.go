@@ -842,7 +842,7 @@ const (
 	WakeWorkerStopped     WakeCause = "worker_stopped"
 	WakeRunSilent         WakeCause = "run_silent"
 	WakeMergeConflict     WakeCause = "merge_conflict"
-	WakePostMergeFailure  WakeCause = "post_merge_failure"
+	WakePostMergeFailure  WakeCause = "post_merge_failure" // only in ledgers from before 0.11
 	WakeUpstreamChanged   WakeCause = "upstream_changed"
 	WakeClosedFindings    WakeCause = "closed_findings"
 	WakeL2Transfer        WakeCause = "l2_transfer"
@@ -879,7 +879,6 @@ var WakeRules = map[WakeCause]WakeRule{
 	WakeWorkerStopped:     {"check the commit left behind, otherwise resume the session", 1, "l2", "the second stop, or a commit whose node is gone"},
 	WakeRunSilent:         {"end and requeue a run whose process is gone", 0, "l2", "a process that lives"},
 	WakeMergeConflict:     {"send the item back to its worker with the conflicting files, however often the branch moves", 0, "l3", "a second conflict on the same tip, or a worker that cannot keep both sides"},
-	WakePostMergeFailure:  {"repeat the check", 1, "l2", "the repetition fails too"},
 	WakeUpstreamChanged:   {"record the change on each direct dependent", 0, "l2", "an upstream item changed"},
 	WakeClosedFindings:    {"collect the open findings of closed items by key result", 0, "l2", "ten are open or the oldest is a day old"},
 	WakeAcceptanceFailure: {"patch the first failed check or rejecting review", 2, "l2", "a later failure or the writer disputes the first; the supervisor when the reworks are used up"},
@@ -896,7 +895,7 @@ var WakeRules = map[WakeCause]WakeRule{
 	WakeInbox:             {"", 0, "l3", "an alert, finding, question, remark, or transfer addressed to the supervisor"},
 	WakeItemClosed:        {"include title and result in the next summary", 0, "summary", "with the next wake or after 30 minutes"},
 	WakeRuntimeChanged:    {"include runtime change in the next summary", 0, "summary", "with the next wake or after 30 minutes"},
-	WakeCheckFailed:       {"repeat a check that failed before the merge; then it is an acceptance_failure", 1, "", ""},
+	WakeCheckFailed:       {"repeat a check that failed; then it is an acceptance_failure", 1, "", ""},
 	WakeReviewUnfinished:  {"repeat a review without a conclusion; a delivery review then becomes review_block", 1, "owner", "a second failed design review in the goal revision holds on L3 and opens an escalate_intent Ask"},
 	WakeCombinedFailure:   {"send back a delivery that was turned down outside", 2, "owner", "the reworks are used up"},
 	WakeEnvironment:       {"retry a reported environment failure or reroute a lost lease from the third failure", 2, "owner", "the third failure in a row if it cannot reroute; parks with a backoff"},
@@ -950,7 +949,6 @@ const (
 	CoordRoute          CoordinatorAction = "route"          // another allowed runtime or tier
 	CoordOrder          CoordinatorAction = "order"          // what the item waits for, in its key result
 	CoordLimit          CoordinatorAction = "limit"          // the worker runs of its key result
-	CoordCloseCheck     CoordinatorAction = "close_check"    // a check that failed after the merge
 	CoordNoAction       CoordinatorAction = "no_action"      // clearly not affected by upstream_changed
 	CoordCloseAsRight   CoordinatorAction = "close_as_right" // close a reopened item as already right
 )
@@ -958,7 +956,7 @@ const (
 // CoordinatorActions lists every decision L0 accepts from L2.
 func CoordinatorActions() []CoordinatorAction {
 	return []CoordinatorAction{CoordPatch, CoordRedesign, CoordEscalateIntent, CoordStop,
-		CoordSay, CoordRestart, CoordRoute, CoordOrder, CoordLimit, CoordCloseCheck, CoordNoAction, CoordCloseAsRight}
+		CoordSay, CoordRestart, CoordRoute, CoordOrder, CoordLimit, CoordNoAction, CoordCloseAsRight}
 }
 
 func (a CoordinatorAction) Valid() bool { return slices.Contains(CoordinatorActions(), a) }
@@ -981,8 +979,6 @@ type CoordinatorDecision struct {
 	After        []ID              `json:"after,omitempty"`    // order: replaces the present one
 	AtMerge      bool              `json:"at_merge,omitempty"` // order
 	Limit        *int              `json:"limit,omitempty"`    // limit
-	CheckID      ID                `json:"check_id,omitempty"` // close_check
-	Commit       string            `json:"commit,omitempty"`   // close_check: the repair L2 found on main
 	Findings     []CommentAnswer   `json:"findings,omitempty"` // closed_findings: act, dismiss or unsure for each
 }
 

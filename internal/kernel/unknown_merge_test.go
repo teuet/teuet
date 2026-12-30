@@ -29,7 +29,7 @@ func loseMergeLease(t *testing.T, probe bool) (*fleetFixture, domain.Dossier, Ch
 	}
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
-	worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	worker := pullRole(t, ff, domain.RunWorker)
 	commit := artifact(domain.ArtifactCommit, "reviewed commit")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
 	if probe {
@@ -37,7 +37,7 @@ func loseMergeLease(t *testing.T, probe bool) (*fleetFixture, domain.Dossier, Ch
 	}
 	ff.passReview()
 
-	merge := pullReviewFixtureRole(t, ff, domain.RunMerge)
+	merge := pullRole(t, ff, domain.RunMerge)
 	const target = "refs/heads/main"
 	req := CheckSideEffectRequest{
 		OpID:      domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target),
@@ -107,7 +107,7 @@ func TestResolveMergeAfterLeaseLoss(t *testing.T) {
 			OpID: req.OpID, RunID: req.RunID, State: domain.SideEffectCommitted, ResultRef: recoveredMergeOID,
 		}))(t)
 		equal(t, "Ask withdrawn", unwrap(ff.svc.Ask(ctx, ask.ID))(t).State, domain.AskWithdrawn)
-		next := pullReviewFixtureRole(t, ff, domain.RunMerge)
+		next := pullRole(t, ff, domain.RunMerge)
 		req.RunID, req.LeaseEpoch, req.LeaseNonce = next.Run.ID, next.Run.LeaseEpoch, next.LeaseNonce
 		fence := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
 		equal(t, "operation already committed", fence.SideEffect.State, domain.SideEffectCommitted)
@@ -122,7 +122,7 @@ func TestResolveMergeAfterLeaseLoss(t *testing.T) {
 		ctx := t.Context()
 		unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "resolved_not_applied"}))(t)
 		check(t, ff.svc.Sweep(ctx))
-		retry := pullReviewFixtureRole(t, ff, domain.RunMerge)
+		retry := pullRole(t, ff, domain.RunMerge)
 		if retry.Run.ID == req.RunID {
 			t.Fatal("expected a new merge run")
 		}

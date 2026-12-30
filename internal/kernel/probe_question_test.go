@@ -43,6 +43,7 @@ func TestInconclusiveProbeQuestion(t *testing.T) {
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 			if name == "red base" {
 				ff.passReview()
+				ff.land(d.ID, "refs/heads/main", strings.Repeat("a", 40))
 			}
 			objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
 			ff.svc.(*service).cfg.CAS = objects
@@ -174,7 +175,7 @@ func TestInconclusiveProbeQuestion(t *testing.T) {
 			unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: domain.RerunCheckOption}))(t)
 			equal(t, "one final rerun", verifiers(), 5)
 			record(`{"exit_code":0}`, domain.VerificationPass)
-			review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+			review := pullRole(t, ff, domain.RunReviewer)
 			if !review.Leased || review.Run.Role != domain.RunReviewer {
 				t.Fatalf("wanted review after the check passed, got %+v", review)
 			}

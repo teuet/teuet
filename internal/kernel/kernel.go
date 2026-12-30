@@ -191,11 +191,13 @@ type RunReceipt struct {
 	FileStats                []domain.FileStat         `json:"file_stats,omitempty"`
 	PatchIdentity            domain.Hash               `json:"patch_identity,omitempty"`
 	RepoPatchIdentities      map[domain.ID]domain.Hash `json:"repo_patch_identities,omitempty"`
-	PatchWithheld            string                    `json:"patch_withheld,omitempty"`
-	ErrorClass               string
-	ErrorMessage             string
-	Shortcuts                map[domain.Shortcut]string `json:",omitempty"` // Run.Shortcuts
-	RetryAt                  *time.Time
+	// DeliveryBases names the commit each delivered repository was written on (SPEC §4.11).
+	DeliveryBases map[domain.ID]string `json:"delivery_bases,omitempty"`
+	PatchWithheld string               `json:"patch_withheld,omitempty"`
+	ErrorClass    string
+	ErrorMessage  string
+	Shortcuts     map[domain.Shortcut]string `json:",omitempty"` // Run.Shortcuts
+	RetryAt       *time.Time
 	// InstructionSurfaceDigest is the adapter's own report (plugin.Handshake) of the digest
 	// of the node owner's user-level instructions, memory, skills, hooks, and MCP config it
 	// would load outside the project (dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means the
@@ -396,6 +398,9 @@ type PullLeaseResult struct {
 	// dossier's base ref (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D).
 	DeliverySHA256s         map[domain.ID]domain.Hash `json:",omitempty"`
 	DeliveryPatchIdentities map[domain.ID]domain.Hash `json:",omitempty"`
+	// DeliveryBases and LandedRepoIDs: see dispatch.PullResult.
+	DeliveryBases map[domain.ID]string `json:",omitempty"`
+	LandedRepoIDs []domain.ID          `json:",omitempty"`
 	// ReviewedSHA256s is what the review before this one judged: see dispatch.PullResult.
 	ReviewedSHA256s map[domain.ID]domain.Hash `json:",omitempty"`
 	// ConflictReview reports that this review judges only the changes since an approved patch.

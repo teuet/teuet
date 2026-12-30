@@ -207,6 +207,22 @@ func TestStoppedWorkerCommitThatFailsResumesTheSession(t *testing.T) {
 	equal(t, "second stop", f.dossier(f.d.ID).WaitingOn, domain.WaitL2)
 }
 
+// The commit a stopped worker left behind lands only after its checks have passed.
+func TestStoppedWorkerCommitLandsAfterItsChecks(t *testing.T) {
+	t.Parallel()
+	f := newRuleFleet(t)
+	f.stop(alice, *f.mustLease(alice, domain.RunWorker).Run, fixtureArtifact(domain.ArtifactCommit, "left behind"))
+	landing := func() bool {
+		return slices.ContainsFunc(f.runs(f.d.ID), func(run domain.Run) bool { return run.Role == domain.RunMerge })
+	}
+	f.restart()
+	f.sweep()
+	equal(t, "landing before the checks", landing(), false)
+	f.probe(alice, domain.VerificationPass)
+	equal(t, "landing after the checks", landing(), true)
+	equal(t, "not confirmed", f.dossier(f.d.ID).State, domain.DossierDelivered)
+}
+
 // The continued worker finds the commit right: its failed check runs once more, on the same node.
 func TestStoppedWorkerCommitIsCheckedAgainWithoutChange(t *testing.T) {
 	t.Parallel()
@@ -450,7 +466,7 @@ func (f ruleFleet) land(round string, state domain.SideEffectState, tip string) 
 	f.succeed(alice, *worker, []domain.Artifact{commit}, &commit.SHA256, nil, 0)
 	f.probe(alice, domain.VerificationPass)
 	f.approveReview(alice, *f.mustLease(alice, domain.RunReviewer).Run, commit.SHA256, nil)
-	run, _ := f.pullRole(alice, domain.RunMerge)
+	run := f.pullRole(alice, domain.RunMerge)
 	op := domain.SideEffectOpID(f.d.ID, f.d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
 	key := "side_effect_authorization:" + string(op)
 	if !slices.ContainsFunc(f.asks(&f.d.ID), func(ask domain.Ask) bool { return ask.RootCauseKey == key }) {

@@ -89,12 +89,9 @@ func (f *fleet) registerTestRepo(id domain.ID) {
 
 func (f *fleet) pullOnlyRole(node domain.ID, role domain.RunRole) kernel.PullLeaseResult {
 	f.t.Helper()
-	res, err := f.l0.PullLease(f.ctx(), nodePrincipal(node), kernel.PullLeaseRequest{
-		NodeID: node,
-	})
-	check(f.t, err)
-	if !res.Leased || res.Run == nil || res.Run.Role != role {
-		f.t.Fatalf("pullOnlyRole(%s) got leased=%v run=%+v", role, res.Leased, res.Run)
+	res, ok := f.next(node, func(run domain.Run) bool { return run.Role == role })
+	if !ok {
+		f.t.Fatalf("pull returned no %s lease", role)
 	}
 	return res
 }
@@ -291,7 +288,7 @@ func TestReopenedItemWithoutChecksLandsAgainInGit(t *testing.T) {
 	}
 
 	d := f.openDossier("Deliver the reviewed change", nil, []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"docs/guide.md"}}}, nil)
-	first, d, _ := f.deliverThroughMerge(node.ID, d, 0)
+	first, d := f.deliverThroughMerge(node.ID, d, 0)
 	land(first, write("first\n"))
 	_, err := f.l0.RecordVerdict(f.ctx(), owner, approval(d, "approve-first"))
 	check(t, err)
@@ -302,7 +299,7 @@ func TestReopenedItemWithoutChecksLandsAgainInGit(t *testing.T) {
 	check(t, err)
 	repair := write("repaired\n")
 
-	again, _, _ := f.deliverThroughMerge(node.ID, d, 0)
+	again, _ := f.deliverThroughMerge(node.ID, d, 0)
 	land(again, repair)
 	_, err = f.l0.RecordVerdict(f.ctx(), owner, approval(f.dossier(d.ID), "approve-repair"))
 	check(t, err)

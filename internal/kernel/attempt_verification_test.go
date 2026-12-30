@@ -85,7 +85,7 @@ func TestAttemptVerificationFollowsProbeResults(t *testing.T) {
 		ff := newFleetFixture(t)
 		d, commit := twoProbeDossier(t, ff)
 		ctx := ff.t.Context()
-		verifier := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		verifier := pullRole(t, ff, domain.RunVerifier)
 		equal(t, "verifier leased", verifier.Run.Role, domain.RunVerifier)
 		targetedArtifact, targetedProbe := probeArtifactAndEvidence(commit.SHA256, "targeted", domain.VerificationPass)
 		suiteArtifact, suiteProbe := probeArtifactAndEvidence(commit.SHA256, "suite", domain.VerificationFail)
@@ -111,7 +111,7 @@ func TestAttemptVerificationFollowsProbeResults(t *testing.T) {
 		ff := newFleetFixture(t)
 		d, commit := twoProbeDossier(t, ff)
 		ctx := ff.t.Context()
-		verifier := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		verifier := pullRole(t, ff, domain.RunVerifier)
 		targetedArtifact, targetedProbe := probeArtifactAndEvidence(commit.SHA256, "targeted", domain.VerificationPass)
 		suiteArtifact, suiteProbe := probeArtifactAndEvidence(commit.SHA256, "suite", domain.VerificationPass)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
@@ -141,7 +141,7 @@ func TestAttemptVerificationUpdatedWithLateProbeResults(t *testing.T) {
 	ctx := ff.t.Context()
 	d, commit := twoProbeDossier(t, ff)
 
-	verifier1 := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+	verifier1 := pullRole(t, ff, domain.RunVerifier)
 	targetedArtifact, targetedProbe := probeArtifactAndEvidence(commit.SHA256, "targeted", domain.VerificationPass)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: verifier1.Run.ID, LeaseEpoch: verifier1.Run.LeaseEpoch, Outcome: domain.RunSucceeded,

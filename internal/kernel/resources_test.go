@@ -213,7 +213,7 @@ func TestQueuedRunWaitCauses(t *testing.T) {
 	clock.at = start.Add(2 * time.Minute)
 	check(t, svc.Sweep(ctx))
 	report := unwrap(svc.EfficiencyView(ctx, domain.TimeRange{From: start, To: clock.at}))(t).TokenReport.Resources
-	for cause, minutes := range map[string]float64{domain.WaitEarlierRun: 3, domain.WaitCheckPlace: 1} {
+	for cause, minutes := range map[string]float64{domain.WaitEarlierRun: 1, domain.WaitCheckPlace: 1} {
 		if got := report.WaitMinutes[cause]; got != minutes {
 			t.Errorf("%s minutes = %g, want %g", cause, got, minutes)
 		}
@@ -223,7 +223,6 @@ func TestQueuedRunWaitCauses(t *testing.T) {
 		role  domain.RunRole
 		cause string
 	}{
-		{checking.ID, domain.RunReviewer, domain.WaitEarlierRun},
 		{reviewing.ID, domain.RunAuditor, domain.WaitEarlierRun},
 		{waiting.ID, domain.RunVerifier, domain.WaitCheckPlace},
 	} {

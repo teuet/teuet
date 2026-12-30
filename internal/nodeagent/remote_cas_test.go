@@ -330,6 +330,9 @@ func TestWithheldEvidenceIsNotEnvironment(t *testing.T) {
 			RepoRoots: map[domain.ID]string{repo.ID: repoDir},
 		}, uploadClient, nil, NewGitWorktreeManager(t.TempDir()), nil, verifier, clk)
 
+		if landing, err := svc.PullLease(ctx, nodeActor, kernel.PullLeaseRequest{NodeID: nodeActor.ID}); err != nil || landing.Run == nil || landing.Run.Role != domain.RunMerge {
+			t.Fatalf("landing lease = %+v, %v", landing.Run, err)
+		}
 		if worked, err := verifierAg.RunOnce(ctx); !worked || err != nil {
 			t.Fatalf("verifier RunOnce = %v, %v", worked, err)
 		}

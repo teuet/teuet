@@ -34,7 +34,7 @@ func TestApprovalReportsWhyItemStaysOpen(t *testing.T) {
 		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 		commit := artifact(domain.ArtifactCommit, "review-pending")
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
-		review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		review := pullRole(t, ff, domain.RunReviewer)
 		equal(t, "reviewer is running", review.Run.Role, domain.RunReviewer)
 
 		v := unwrap(ff.svc.RecordVerdict(ctx, owner, verdict(ff.dossier(d.ID), "approve", domain.DecisionApprove)))(t)
@@ -87,9 +87,9 @@ func TestApprovalReportsWhyItemStaysOpen(t *testing.T) {
 func TestApprovalNamesTheMerge(t *testing.T) {
 	ctx := t.Context()
 	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
-	probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+	probe := pullRole(t, ff, domain.RunVerifier)
 	completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
-	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	review := pullRole(t, ff, domain.RunReviewer)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID:      review.Run.ID,
 		LeaseEpoch: review.Run.LeaseEpoch,
@@ -113,9 +113,9 @@ func TestReplayedApprovalKeepsOpenReason(t *testing.T) {
 		v := unwrap(ff.svc.RecordVerdict(ctx, owner, req))(t)
 		equal(t, "initial reason", v.OpenReason, "waiting for the review")
 
-		probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+		probe := pullRole(t, ff, domain.RunVerifier)
 		completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
-		review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+		review := pullRole(t, ff, domain.RunReviewer)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID:      review.Run.ID,
 			LeaseEpoch: review.Run.LeaseEpoch,

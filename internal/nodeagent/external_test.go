@@ -89,6 +89,7 @@ type externalDrill struct {
 	node  *agent
 	repo  domain.Repository
 	kr    domain.KeyResult
+	kept  []kernel.PullLeaseResult // leased while a test asked for another role
 }
 
 // newExternalDrill registers a repository and optionally binds a fake publisher.
@@ -256,14 +257,57 @@ func (x *externalDrill) create(goal string, checks ...domain.Check) domain.Dossi
 	return d
 }
 
+// pull leases a run of role. The landing, checks and review of a delivery start together, so leases
+// of other roles are kept for the call that asks for them.
 func (x *externalDrill) pull(role domain.RunRole) kernel.PullLeaseResult {
 	x.t.Helper()
-	res, err := x.node.client.PullLease(x.ctx, kernel.PullLeaseRequest{NodeID: x.node.cfg.NodeID})
-	x.ok(err)
-	if !res.Leased || res.Run.Role != role {
-		x.t.Fatalf("want %s, got %+v", role, res.Run)
+	for i, kept := range x.kept {
+		if kept.Run.Role == role && x.live(*kept.Run) {
+			x.kept = slices.Delete(x.kept, i, i+1)
+			return kept
+		}
 	}
-	return res
+	for {
+		res, err := x.node.client.PullLease(x.ctx, kernel.PullLeaseRequest{NodeID: x.node.cfg.NodeID, Target: x.target(role)})
+		x.ok(err)
+		if !res.Leased {
+			x.t.Fatalf("want %s, got no lease", role)
+		}
+		if res.Run.Role == role {
+			return res
+		}
+		x.kept = append(x.kept, res)
+	}
+}
+
+// target names the oldest delivery that waits for a check or a review.
+func (x *externalDrill) target(role domain.RunRole) (out *dispatch.AcceptanceTarget) {
+	x.t.Helper()
+	x.ok(x.db.View(x.ctx, func(tx store.Reader) error {
+		runs, err := tx.ActiveRuns(x.ctx)
+		for _, run := range runs {
+			if run.Role != role || run.LeaseEpoch != 0 || run.DossierID == nil || role != domain.RunReviewer && role != domain.RunVerifier {
+				continue
+			}
+			d, err := tx.Dossier(x.ctx, *run.DossierID)
+			if err == nil && d.Delivery != nil {
+				out = &dispatch.AcceptanceTarget{Role: role, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: d.Delivery.ArtifactSHA256}
+				return nil
+			}
+		}
+		return err
+	}))
+	return out
+}
+
+func (x *externalDrill) live(run domain.Run) (live bool) {
+	x.t.Helper()
+	x.ok(x.db.View(x.ctx, func(tx store.Reader) error {
+		now, err := tx.Run(x.ctx, run.ID)
+		live = now.EndedAt == nil && now.LeaseEpoch == run.LeaseEpoch
+		return err
+	}))
+	return live
 }
 
 func (x *externalDrill) finish(run *domain.Run, receipt kernel.RunReceipt) {

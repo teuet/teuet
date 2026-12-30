@@ -68,8 +68,7 @@ func (ff *fleetFixture) deliverSeveral(d domain.Dossier, manifest domain.Artifac
 }
 
 // TestSeveralRepositoriesChangedOutside: the first of two repositories lands with other content.
-// Only its entry changes, the new manifest owes a review and its checks before the second starts,
-// and what landed is final from then on.
+// Only its entry changes, and the new manifest owes a review and its checks before the second starts.
 func TestSeveralRepositoriesChangedOutside(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
@@ -132,7 +131,7 @@ func TestSeveralRepositoriesChangedOutside(t *testing.T) {
 	equal(t, "review queued", slices.ContainsFunc(view.Runs, func(r domain.Run) bool { return r.Role == domain.RunReviewer && r.EndedAt == nil }), true)
 	review := unwrap(dispatch.DeliveryReview(ctx, &ff.db.tx, d))(t)
 	equal(t, "cleared", review.Cleared, false)
-	equal(t, "old checks count", unwrap(dispatch.MutationAllowsMerge(ctx, &ff.db.tx, d))(t), false)
+	equal(t, "old checks count", unwrap(dispatch.DeliveryChecksPass(ctx, &ff.db.tx, d))(t), false)
 	lease()
 	equal(t, "the second before the review", permit(second).Reason, "delivery_review_not_cleared")
 
@@ -143,16 +142,6 @@ func TestSeveralRepositoriesChangedOutside(t *testing.T) {
 	equal(t, "rework cleared by its size", unwrap(dispatch.DeliveryReview(ctx, &ff.db.tx, d))(t).Cleared, false)
 
 	c := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: l0, at: ff.clock.at}
-	final := unwrap(c.landedEntries(d))(t)
-	accept := func(commits ...domain.Artifact) error {
-		manifest, entries := manifestOf(commits...)
-		return validateRepositoryDelivery(d, entries, receiptEvidence{delivery: &manifest.SHA256, artifacts: map[domain.Hash]domain.Artifact{
-			manifest.SHA256: manifest, commits[1].SHA256: commits[1], alice.SHA256: alice}}, final)
-	}
-	check(t, accept(edited, bob))
-	if err := accept(alice, bob); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "repo-1") {
-		t.Fatalf("a manifest that changes a landed entry = %v, want it refused", err)
-	}
 	if _, err := c.setTargets(ff.db.tx.repositories[0], entry("example.invalid/alice/other:main")); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("moving the target of a landed repository = %v, want a conflict", err)
 	}

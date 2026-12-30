@@ -19,7 +19,7 @@ func countAuditRows(rows []domain.AuditRow, match func(domain.AuditRow) bool) in
 }
 
 // preMergeFixture builds a dossier with one required probe check and optional repository targets, and
-// carries it through worker delivery. With no repository target, VerifierBeforeMerge is false
+// carries it through worker delivery. With no repository target, NeedsVerifier is false
 // (SPEC §3.4), so there is no publisher result to gate and PublishedVerifierRuns always reports
 // nil: every probe result recorded from here on is judged on the pre-merge leg.
 func preMergeFixture(t *testing.T, targets ...domain.RepoTarget) (*fleetFixture, domain.Dossier, domain.Artifact) {
@@ -41,7 +41,7 @@ func preMergeFixture(t *testing.T, targets ...domain.RepoTarget) (*fleetFixture,
 	commit := req.Artifacts[0]
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 
-	review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+	review := pullRole(t, ff, domain.RunReviewer)
 	equal(t, "reviewer leased before the pre-merge verifier", review.Run.Role, domain.RunReviewer)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: review.Run.ID, LeaseEpoch: review.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -56,13 +56,6 @@ func preMergeFixture(t *testing.T, targets ...domain.RepoTarget) (*fleetFixture,
 func returnedAfter(rows []domain.AuditRow) domain.Returns {
 	return domain.TallyDeliveries(append(rows, domain.AuditRow{Kind: domain.EventDossierStateChanged,
 		Detail: domain.EventDetail{ReasonCode: "run_receipt", ArtifactHashes: []domain.Hash{"next"}}})).Returned
-}
-
-func (ff *fleetFixture) leasePreMergeVerifier() PullLeaseResult {
-	ff.t.Helper()
-	lease := unwrap(ff.svc.PullLease(ff.t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(ff.t)
-	equal(ff.t, "a pre-merge verifier checks the required probe", lease.Run.Role, domain.RunVerifier)
-	return lease
 }
 
 func preMergeProbeReceipt(lease PullLeaseResult, commit, evidence domain.Artifact, result domain.VerificationResult) RunReceipt {
@@ -84,7 +77,7 @@ func TestPreMergeProbeFlakeRerunsOnceBeforeRework(t *testing.T) {
 		ff, d, commit := preMergeFixture(t)
 		ctx := ff.t.Context()
 
-		first := ff.leasePreMergeVerifier()
+		first := pullRole(t, ff, domain.RunVerifier)
 		evFail := artifact(domain.ArtifactLog, "pre-merge-probe-fail")
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(first, commit, evFail, domain.VerificationFail)))(t)
 
@@ -100,7 +93,7 @@ func TestPreMergeProbeFlakeRerunsOnceBeforeRework(t *testing.T) {
 		}
 		equal(t, "exactly one retry verifier queued", retryRuns, 1)
 
-		second := ff.leasePreMergeVerifier()
+		second := pullRole(t, ff, domain.RunVerifier)
 		evPass := artifact(domain.ArtifactLog, "pre-merge-probe-pass")
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(second, commit, evPass, domain.VerificationPass)))(t)
 
@@ -146,14 +139,14 @@ func TestPreMergeProbeFlakeRerunsOnceBeforeRework(t *testing.T) {
 		ff, d, commit := preMergeFixture(t)
 		ctx := ff.t.Context()
 
-		first := ff.leasePreMergeVerifier()
+		first := pullRole(t, ff, domain.RunVerifier)
 		evFail1 := artifact(domain.ArtifactLog, "pre-merge-probe-fail-1")
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(first, commit, evFail1, domain.VerificationFail)))(t)
 
 		d = ff.dossier(d.ID)
 		equal(t, "first failure retries, not rework", d.State, domain.DossierDelivered)
 
-		second := ff.leasePreMergeVerifier()
+		second := pullRole(t, ff, domain.RunVerifier)
 		evFail2 := artifact(domain.ArtifactLog, "pre-merge-probe-fail-2")
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(second, commit, evFail2, domain.VerificationFail)))(t)
 
@@ -212,11 +205,11 @@ func TestPreMergeFlakyMarkIsFindingAndDoesNotBlockConfirm(t *testing.T) {
 	ff, d, commit := preMergeFixture(t)
 	ctx := ff.t.Context()
 
-	first := ff.leasePreMergeVerifier()
+	first := pullRole(t, ff, domain.RunVerifier)
 	evFail := artifact(domain.ArtifactLog, "pre-merge-probe-fail")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(first, commit, evFail, domain.VerificationFail)))(t)
 
-	second := ff.leasePreMergeVerifier()
+	second := pullRole(t, ff, domain.RunVerifier)
 	evPass := artifact(domain.ArtifactLog, "pre-merge-probe-pass")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(second, commit, evPass, domain.VerificationPass)))(t)
 
@@ -228,7 +221,7 @@ func TestPreMergeFlakyMarkIsFindingAndDoesNotBlockConfirm(t *testing.T) {
 	// No Ask exists for the flaky mark, so nothing about it can gate waitingForAsk.
 	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 	for _, ask := range asks {
-		if strings.HasPrefix(ask.RootCauseKey, preMergeProbeFlakeRootCause) {
+		if strings.HasPrefix(ask.RootCauseKey, flakyCheckRootCause) {
 			t.Fatalf("the flaky mark must not be an Ask, got %+v", ask)
 		}
 	}
@@ -251,7 +244,7 @@ func TestPreMergeFlakyMarkIsFindingAndDoesNotBlockConfirm(t *testing.T) {
 
 	// Recording the same check id again on the same dossier is a no-op: it dedupes.
 	unwrap(write(ctx, ff.svc.(*service), l0, func(c command) (struct{}, error) {
-		_, err := c.notePreMergeFlakes(d, []domain.ID{"probe-1"}, map[domain.ID][]domain.ID{"probe-1": {first.Run.ID}})
+		_, err := c.noteFlakyChecks(d, []domain.ID{"probe-1"}, map[domain.ID][]domain.ID{"probe-1": {first.Run.ID}})
 		return struct{}{}, err
 	}))(t)
 

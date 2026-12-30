@@ -84,7 +84,7 @@ func (s *service) sweep(ctx context.Context, cursor int64, runs []domain.Run) er
 			return err
 		}
 		c.tx = tx
-		for _, step := range []func() error{c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepStoppedCommits, c.sweepCoalesce, c.sweepPostMergeInvariant, c.sweepBatchSuite} {
+		for _, step := range []func() error{c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepStoppedCommits, c.sweepCoalesce, c.sweepBatchSuite} {
 			if err := step(); err != nil {
 				return err
 			}
@@ -459,23 +459,6 @@ func (c command) escalateBlockedWakes(nodes []domain.Node, pools []domain.PoolSn
 		}
 		if d.WaitingOn == domain.WaitL2 && d.Intent.Rev == trigger.IntentRev {
 			if err := c.escalateUnavailableCoordinator(d, coordinatorUnavailable); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// sweepPostMergeInvariant evaluates the items in rework, so one whose delivery merged with
-// nothing against it returns to delivered (SPEC §4.5).
-func (c command) sweepPostMergeInvariant() error {
-	dossiers, err := c.tx.Dossiers(c.ctx)
-	if err != nil {
-		return err
-	}
-	for _, d := range dossiers {
-		if d.State == domain.DossierRunning {
-			if _, err := c.evaluateAcceptance(d, ""); err != nil {
 				return err
 			}
 		}

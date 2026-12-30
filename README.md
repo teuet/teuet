@@ -9,7 +9,7 @@
 ## What it is
 
 - **Superagent:** Humans set OKRs and priorities, L3 supervisors break KRs into dossiers, stateless L2 coordinators handle exceptions, and L1 workers and reviewers of any vendor are routed by declared capability (tier, reasoning effort, and node capabilities). Each L1 run uses one sandbox. Workers produce artifacts and reviewers critique them.
-- **Long-running, self-supervised:** A deterministic L0 kernel is the sole state writer and never calls a model; deliveries are probed, cross-vendor reviewed when required, audited, and merged by exact commit SHA; failures retry, re-route, or stop with a stated reason, asking humans only for real decisions.
+- **Long-running, self-supervised:** A deterministic L0 kernel is the sole state writer and never calls a model; deliveries are probed, cross-vendor reviewed when required, audited, and landed by exact commit SHA; failures retry, re-route, or stop with a stated reason, asking humans only for real decisions.
 - **White-box:** Every goal, item, decision, piece of evidence, and code change is visible live across Work, Activity, Fleet, and Insights — plus a read-only public demo mode.
 - **Recursive self-improvement:** Audits and human corrections turn recurring failures into harness proposals. A proposed rule is compared on half of the new items before it stays, other changes wait for approval, and one command rolls back.
 
@@ -89,8 +89,8 @@ From a Git checkout with at least one commit, with teuet and an authenticated ag
 teuet do "show an error message on the login page"
 ```
 
-Teuet selects the project space, creates an item, and follows it through review
-and merge. Add `--check 'COMMAND'` to verify the delivery, or `--detach` to leave
+Teuet selects the project space, creates an item, and follows it through landing,
+checks and review. Add `--check 'COMMAND'` to verify the delivery, or `--detach` to leave
 it queued for a background service. The command prints how to inspect the result.
 From then on teuet protects the branches of the checkout and refuses your own
 direct commits there; see

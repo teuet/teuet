@@ -88,9 +88,9 @@ func deliveryReviewHistory(ctx context.Context, tx store.Reader, id domain.ID) (
 }
 
 // MayRepair reports whether the reviewer of d may repair a small problem itself (SPEC §4.4). Its
-// commit gets no second review, so the item must have a check before the merge and be reversible.
+// commit gets no second review, so the item must have a check and be reversible.
 func MayRepair(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
-	if len(d.RepoTargets) != 1 || !VerifierBeforeMerge(d) {
+	if len(d.RepoTargets) != 1 || !NeedsVerifier(d) {
 		return false, nil
 	}
 	final, _, err := irreversible(ctx, tx, d)

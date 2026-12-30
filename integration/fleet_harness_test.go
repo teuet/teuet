@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -42,6 +43,7 @@ type fleet struct {
 	l0     kernel.Service
 	broker broker.Broker
 	nonces map[domain.ID]string
+	kept   []kernel.PullLeaseResult // leased while a test asked for another run
 }
 
 func newFleet(t *testing.T) *fleet {
@@ -272,33 +274,60 @@ func (f *fleet) leaseContext(run domain.Run) context.Context {
 // pullVerifier leases the single delivery whose probe receipt the test will supply.
 func (f *fleet) pullVerifier(node domain.ID, d domain.Dossier, artifact domain.Hash) domain.Run {
 	f.t.Helper()
+	return f.pullTarget(node, domain.RunVerifier, d, artifact)
+}
+
+// pullTarget leases the check or review of one delivery and leaves its landing queued.
+func (f *fleet) pullTarget(node domain.ID, role domain.RunRole, d domain.Dossier, artifact domain.Hash) domain.Run {
+	f.t.Helper()
 	res, err := f.l0.PullLease(f.ctx(), nodePrincipal(node), kernel.PullLeaseRequest{
 		NodeID: node,
-		Target: &dispatch.AcceptanceTarget{Role: domain.RunVerifier, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: artifact},
+		Target: &dispatch.AcceptanceTarget{Role: role, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: artifact},
 	})
 	check(f.t, err)
 	if !res.Leased {
-		f.t.Fatalf("expected verifier for %s, got %+v", d.ID, res)
+		f.t.Fatalf("expected %s for %s, got %+v", role, d.ID, res)
 	}
 	f.nonces[res.Run.ID] = res.LeaseNonce
 	return *res.Run
 }
 
-func (f *fleet) pullRole(node domain.ID, role domain.RunRole) (domain.Run, []domain.Run) {
+// next leases on node the run that match accepts, or none. The landing, checks and review of a
+// delivery start together, so other leases are kept for the call that asks for them.
+func (f *fleet) next(node domain.ID, match func(domain.Run) bool) (kernel.PullLeaseResult, bool) {
 	f.t.Helper()
-	var held []domain.Run
-	for range 6 {
-		res := f.pull(node)
-		if !res.Leased || res.Run == nil {
-			f.t.Fatalf("pull returned no %s lease (held %d)", role, len(held))
+	for i, kept := range f.kept {
+		if kept.Run.NodeID == node && match(*kept.Run) && f.live(*kept.Run) {
+			f.kept = slices.Delete(f.kept, i, i+1)
+			return kept, true
 		}
-		if res.Run.Role == role {
-			return *res.Run, held
-		}
-		held = append(held, *res.Run)
 	}
-	f.t.Fatalf("did not pull a %s run", role)
-	return domain.Run{}, nil
+	for {
+		res := f.pull(node)
+		if !res.Leased || match(*res.Run) {
+			return res, res.Leased
+		}
+		f.kept = append(f.kept, res)
+	}
+}
+
+func (f *fleet) live(run domain.Run) (live bool) {
+	f.t.Helper()
+	f.view(func(tx store.Reader) error {
+		now, err := tx.Run(f.ctx(), run.ID)
+		live = err == nil && now.EndedAt == nil && now.LeaseEpoch == run.LeaseEpoch
+		return err
+	})
+	return live
+}
+
+func (f *fleet) pullRole(node domain.ID, role domain.RunRole) domain.Run {
+	f.t.Helper()
+	res, ok := f.next(node, func(run domain.Run) bool { return run.Role == role })
+	if !ok {
+		f.t.Fatalf("pull returned no %s lease", role)
+	}
+	return *res.Run
 }
 
 func measuredPtr(v float64) (*float64, *domain.Basis) {
@@ -310,6 +339,9 @@ func (f *fleet) receipt(node domain.ID, run domain.Run, req kernel.RunReceipt) d
 	f.t.Helper()
 	req.RunID = run.ID
 	req.LeaseEpoch = run.LeaseEpoch
+	if req.DeliverySHA256 != nil && req.DeliveryBases == nil && run.DossierID != nil {
+		req.DeliveryBases = testutil.DeliveryBases(f.dossier(*run.DossierID))
+	}
 	finished, err := f.l0.RecordReceipt(f.ctx(), nodePrincipal(node), req)
 	check(f.t, err)
 	return finished
@@ -433,28 +465,27 @@ func (f *fleet) sideEffect(actor domain.Principal, run domain.Run, d domain.Doss
 
 // deliverThroughMerge records a delivery, passes its checks and review, and returns
 // the leased merge run.
-func (f *fleet) deliverThroughMerge(node domain.ID, d domain.Dossier, workerCost float64) (domain.Run, domain.Dossier, []domain.Run) {
+func (f *fleet) deliverThroughMerge(node domain.ID, d domain.Dossier, workerCost float64) (domain.Run, domain.Dossier) {
 	f.t.Helper()
 	f.sweep()
-	worker, _ := f.pullRole(node, domain.RunWorker)
+	worker := f.pullRole(node, domain.RunWorker)
 	art := fixtureArtifact(domain.ArtifactCommit, "m1 delivery "+string(d.ID))
 	f.succeed(node, worker, []domain.Artifact{art}, &art.SHA256, nil, workerCost)
 	d = f.dossier(d.ID)
 	equal(f.t, "worker delivery", d.State, domain.DossierDelivered)
-	if dispatch.VerifierBeforeMerge(f.dossier(d.ID)) {
+	if dispatch.NeedsVerifier(f.dossier(d.ID)) {
 		f.passRequiredChecks(node, f.dossier(d.ID))
 	}
-	reviewer, held := f.pullRole(node, domain.RunReviewer)
+	reviewer := f.pullRole(node, domain.RunReviewer)
 	note := fixtureArtifact(domain.ArtifactReview, "non-blocking review note "+string(d.ID))
 	f.approveReview(node, reviewer, d.Delivery.ArtifactSHA256, []domain.Artifact{note})
-	mergeRun, more := f.pullRole(node, domain.RunMerge)
-	return mergeRun, f.dossier(d.ID), append(held, more...)
+	return f.pullRole(node, domain.RunMerge), f.dossier(d.ID)
 }
 
-// passRequiredChecks leases the pre-merge verifier and records a pass for every required command check.
+// passRequiredChecks leases the verifier and records a pass for every required command check.
 func (f *fleet) passRequiredChecks(node domain.ID, d domain.Dossier) {
 	f.t.Helper()
-	verifier, _ := f.pullRole(node, domain.RunVerifier)
+	verifier := f.pullRole(node, domain.RunVerifier)
 	evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "required checks pass "+string(d.ID))
 	var probes []kernel.ProbeEvidence
 	for _, c := range d.Intent.Acceptance {

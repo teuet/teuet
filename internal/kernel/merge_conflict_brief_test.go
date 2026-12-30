@@ -108,17 +108,17 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 				reportPool("pool-mid-b", "bob", domain.TierMid, 8, 0)
 				reportPool("pool-high", "carol", domain.TierHigh, 8, 0)
 				check(t, ff.svc.Sweep(ctx))
-				writer := pullReviewFixtureRole(t, ff, domain.RunWorker)
+				writer := pullRole(t, ff, domain.RunWorker)
 				failed := casArtifact(t, objects, domain.ArtifactCommit, "failed-delivery")
 				req := receipt(*writer.Run, failed)
 				req.SessionID = "first-worker"
 				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 				pass := casArtifact(t, objects, domain.ArtifactLog, "declared check passed")
-				passProbe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+				passProbe := pullRole(t, ff, domain.RunVerifier)
 				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, scopedReceipt(passProbe, failed, []domain.Artifact{pass},
 					ProbeEvidence{DeliverySHA256: failed.SHA256, CheckID: "probe-1", EvidenceSHA256: pass.SHA256, Result: domain.VerificationPass},
 				)))(t)
-				review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+				review := pullRole(t, ff, domain.RunReviewer)
 				approved := dispositionReceipt(t, *review.Run, failed.SHA256, domain.DecisionApprove)
 				approved.Artifacts = []domain.Artifact{casArtifact(t, objects, domain.ArtifactLog, "first approval")}
 				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, approved))(t)
@@ -135,11 +135,11 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 			}
 
 			check(t, ff.svc.Sweep(ctx))
-			worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
+			worker := pullRole(t, ff, domain.RunWorker)
 			req := receipt(*worker.Run, commitArtifact)
 			req.ChangedPaths = []string{"pkg/a.go"}
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
-			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+			probe := pullRole(t, ff, domain.RunVerifier)
 			evidence := casArtifact(t, objects, domain.ArtifactLog, "passed")
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 				RunID: probe.Run.ID, LeaseEpoch: probe.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -147,7 +147,7 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 				Probes: []ProbeEvidence{{DeliverySHA256: commitArtifact.SHA256, CheckID: "probe-1",
 					EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass}},
 			}))(t)
-			review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+			review := pullRole(t, ff, domain.RunReviewer)
 			if tc.earlierMiss {
 				if review.Run.ModelTier == nil || *review.Run.ModelTier != string(domain.TierHigh) {
 					t.Fatalf("repair reviewer did not use the free high tier: %+v", review.Run)
@@ -157,7 +157,7 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 			reviewReceipt := dispositionReceipt(t, *review.Run, commitArtifact.SHA256, domain.DecisionApprove)
 			reviewReceipt.Artifacts = []domain.Artifact{casArtifact(t, objects, domain.ArtifactLog, "pkg/a.go:1 reviewed")}
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, reviewReceipt))(t)
-			mergeLease := pullReviewFixtureRole(t, ff, domain.RunMerge)
+			mergeLease := pullRole(t, ff, domain.RunMerge)
 			opID := domain.Hash(strings.Repeat("a", 64))
 			put(&ff.db.tx.sideEffects, opID, domain.SideEffect{
 				OpID: opID, DossierID: d.ID, RunID: mergeLease.Run.ID, LeaseEpoch: 1, IntentRev: d.Intent.Rev,
@@ -203,7 +203,7 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 				t.Fatal("no rework worker run was scheduled")
 			}
 			equal(t, "queued worker is for the merge conflict", reworkRun.Cause, domain.RunCauseConflict)
-			lease := pullReviewFixtureRole(t, ff, domain.RunWorker)
+			lease := pullRole(t, ff, domain.RunWorker)
 			equal(t, "next lease is the rework worker", lease.Run.ID, reworkRun.ID)
 
 			reworkCommit := casArtifact(t, objects, domain.ArtifactCommit, "rebased-delivery")
@@ -219,12 +219,12 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 			equal(t, "reviewer scheduling", counts[domain.RunReviewer], 1+earlierReviews+tc.wantReviewers)
 			equal(t, "verifier scheduling", counts[domain.RunVerifier], 1+2*earlierReviews+tc.wantVerifiers)
 			if tc.earlierMiss {
-				probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+				probe := pullRole(t, ff, domain.RunVerifier)
 				evidence := casArtifact(t, objects, domain.ArtifactLog, "rebase passed")
 				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, scopedReceipt(probe, reworkCommit, []domain.Artifact{evidence},
 					ProbeEvidence{DeliverySHA256: reworkCommit.SHA256, CheckID: "probe-1", EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass},
 				)))(t)
-				review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+				review := pullRole(t, ff, domain.RunReviewer)
 				if !review.ConflictReview || review.Run.ModelTier == nil || *review.Run.ModelTier != string(domain.TierMid) ||
 					review.Run.ReviewerIndependence != domain.ReviewerCrossVendor {
 					t.Fatalf("expected a mid-tier conflict review from another vendor: %+v", review)

@@ -281,6 +281,9 @@ type DossierView struct {
 	// ReviewRetainedFrom is the earlier approved delivery whose approval counts for the current
 	// delivery because the patch is unchanged apart from positions (SPEC §4.4).
 	ReviewRetainedFrom Hash `json:"review_retained_from,omitempty"`
+	// LandedCommits lists what an item that is not confirmed has on its target branches. It stays
+	// there when the item is parked or cancelled.
+	LandedCommits []LandedCommit `json:"landed_commits,omitempty"`
 	// Outcome is set once the item is confirmed.
 	Outcome *Outcome `json:"outcome,omitempty"`
 	// MergeName is what clients call the merge stage when it is not a merge; see PipelineStep.Name.
@@ -326,6 +329,12 @@ type DossierView struct {
 	// produced them (SPEC §1.3 K4, §14.1): the detail panel lists each stage's evidence without
 	// deriving the run -> stage mapping itself.
 	StageArtifacts []StageArtifactGroup `json:"stage_artifacts"`
+}
+
+// LandedCommit is the tip of a delivery on the branch it landed on.
+type LandedCommit struct {
+	Branch string `json:"branch"`
+	Commit string `json:"commit"`
 }
 
 // OperationStatus names the state of an item's operation: not_started, authorization_required, or

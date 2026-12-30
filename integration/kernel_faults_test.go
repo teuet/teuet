@@ -343,7 +343,7 @@ func TestM1ReclaimPreservesUnknownMergeOutcome(t *testing.T) {
 	node := f.registerNode("node-merge", []domain.ID{repo.ID})
 	f.reportProbe(node.ID, "pool-merge", 8, true, "", nil)
 	d := f.openDossier("Land the change", nil, []domain.RepoTarget{{RepoID: repo.ID}}, nil)
-	run, d, _ := f.deliverThroughMerge(node.ID, d, 0.05)
+	run, d := f.deliverThroughMerge(node.ID, d, 0.05)
 	grant := f.sideEffect(owner, run, d, run.LeaseEpoch)
 	if !grant.Allowed {
 		t.Fatalf("merge fence refused: %+v", grant)
@@ -371,7 +371,7 @@ func TestM1ReclaimRetriesUnpublishedMerge(t *testing.T) {
 	node := f.registerNode("node-merge", []domain.ID{repo.ID})
 	f.reportProbe(node.ID, "pool-merge", 8, true, "", nil)
 	d := f.openDossier("Land the change", nil, []domain.RepoTarget{{RepoID: repo.ID}}, nil)
-	run, d, _ := f.deliverThroughMerge(node.ID, d, 0.05)
+	run, d := f.deliverThroughMerge(node.ID, d, 0.05)
 	grant := f.sideEffect(owner, run, d, run.LeaseEpoch)
 	equal(t, "merge granted", grant.Allowed, true)
 	f.advance(dispatch.LeaseTTL)
@@ -384,7 +384,7 @@ func TestM1ReclaimRetriesUnpublishedMerge(t *testing.T) {
 	})
 	equal(t, "nobody is asked", len(f.asks(&d.ID)), 0)
 	f.reportProbe(node.ID, "pool-merge", 8, true, "", nil)
-	next, _ := f.pullRole(node.ID, domain.RunMerge)
+	next := f.pullRole(node.ID, domain.RunMerge)
 	equal(t, "the next merge may publish", f.sideEffect(owner, next, f.dossier(d.ID), next.LeaseEpoch).Allowed, true)
 	pairedEvents(t, f.db)
 }
@@ -399,7 +399,7 @@ func TestM1StaleEpochSideEffect(t *testing.T) {
 	d := f.openDossier("Fence the protected ref", nil, []domain.RepoTarget{{
 		RepoID: repo.ID, PathsHint: []string{"delivery.txt"},
 	}}, nil)
-	mergeRun, d, _ := f.deliverThroughMerge(node.ID, d, 0.05)
+	mergeRun, d := f.deliverThroughMerge(node.ID, d, 0.05)
 	epoch := mergeRun.LeaseEpoch
 
 	passed := f.sideEffect(owner, mergeRun, d, epoch)
@@ -466,7 +466,7 @@ func TestM1RevocationAfterFinalCheckCannotMoveProtectedRef(t *testing.T) {
 	node := f.registerNode("node-ref-fence", []domain.ID{repo.ID})
 	f.reportProbe(node.ID, "pool-ref-fence", 8, true, "", nil)
 	d := f.openDossier("Fence the ref transaction", nil, []domain.RepoTarget{{RepoID: repo.ID}}, nil)
-	run, d, _ := f.deliverThroughMerge(node.ID, d, 0.05)
+	run, d := f.deliverThroughMerge(node.ID, d, 0.05)
 	opID := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
 	ask, err := f.l0.OpenAsk(f.ctx(), owner, kernel.AskRequest{
 		Kind: domain.AskAuthorization, DossierIDs: []domain.ID{d.ID},
@@ -502,13 +502,13 @@ func TestM1OutstandingIrreversibleGrantSurvivesReclaim(t *testing.T) {
 	// A bundle still reaches delivery, and ActionDeploy does not require
 	// a merge run. The reviewer stays leased so reclaim can recover its grant.
 	f.sweep()
-	worker, _ := f.pullRole(node.ID, domain.RunWorker)
+	worker := f.pullRole(node.ID, domain.RunWorker)
 	artifacts, files := testutil.Bundle(t, "m1 deploy "+string(d.ID))
 	f.receipt(node.ID, worker, kernel.RunReceipt{
 		Outcome: domain.RunSucceeded, Artifacts: artifacts, BundleFiles: files, DeliverySHA256: &artifacts[0].SHA256,
 	})
 	d = f.dossier(d.ID)
-	run, _ := f.pullRole(node.ID, domain.RunReviewer)
+	run := f.pullRole(node.ID, domain.RunReviewer)
 	initial := kernel.CheckSideEffectRequest{
 		DossierID: d.ID, RunID: run.ID, LeaseEpoch: run.LeaseEpoch, LeaseNonce: f.nonces[run.ID], IntentRev: d.Intent.Rev,
 		Action: domain.ActionDeploy, Target: "prod/first",

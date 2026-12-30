@@ -13,6 +13,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A hosted supervisor keeps its lease while its host upgrades, so its commands work throughout. If the server cannot confirm the lease or the new version does not start, the old host goes on. The first upgrade from an older version still changes the lease.
 - Removed the constant `core_object_count` metric from `teuet metrics`, the efficiency view, and the documentation.
 - Tokens written to the prompt cache are counted on their own for runs and hosted supervisors, and a declared `price` can add a `cache_write` rate. Without that rate, estimates price cache writes as input and say so. Earlier runs show the part as not reported. The migration `202612301200_cache_write_tokens.sql` adds one column to `runs`.
+- **Breaking: deliveries land before they are confirmed.** A Git delivery rebases and lands on the item's target branch as soon as it is there. Its checks and review start at the same time and decide only whether the item is confirmed.
+  - The target of an item is a working branch and can hold unconfirmed commits. If you release from that branch, create an integration branch, register it with `teuet repo add --target` and name it in new items. Move the release branch yourself, to a commit whose items are confirmed and whose full checks passed.
+  - A failed check or rejection after landing returns the same item to its writer and session, who adds commits on top. Nothing is reverted. This also holds when all of several repositories landed; each of them can land again.
+  - Dependents start once the work they build on has landed, and are told once if it is sent back.
+  - Irreversible items, publisher targets and external places still need their checks, review and authorization first. The commit of a stopped worker still lands only after its checks, and so does a commit made by hand or a delivery that was in flight during the upgrade.
+  - `teuet say --rework` also takes back a delivery that landed. `teuet reopen` is for confirmed items.
+  - Status shows `landed, not yet confirmed`. The API adds `landed` to status lines and `landed_commits` to the item view, which also names what a cancelled or parked item leaves on the branch.
+  - The coordinator decision `close_check`, the wake cause `post_merge_failure` and the question `post_merge_regression:` are gone; a failure after landing is an ordinary failed check. Ledgers keep their old records readable. Upgrade the server and nodes together.
+
 - Token-waste checks ask the key result’s supervisor once when spending outruns measurable progress, replacing the comparison of rounds against others of their kind.
 
 - Revising an item updates its open external change on the next approved delivery. If the publisher opens a duplicate, the supervisor gets both references.

@@ -65,6 +65,13 @@ func (a *agent) reviewCheckouts(ctx context.Context, pull kernel.PullLeaseResult
 				}
 			}
 		}
+		// The review compares with the commit the delivery was written on: the target may hold the
+		// delivery already.
+		if base := pull.DeliveryBases[id]; base != "" && r.targetRef != "" {
+			if r.targetOID, err = resolveLocalRef(ctx, r.root, base+"^{commit}"); err != nil {
+				return nil, fmt.Errorf("resolve delivery base: %w", err)
+			}
+		}
 		out = append(out, r)
 	}
 	return out, nil
@@ -317,11 +324,11 @@ const continuedReview = "This is the session of your last review of this item. I
 const repairPrompt = "Your review is recorded. Now repair what blocks yourself, in this worktree, as one new commit on top of HEAD.\n" +
 	"Change only what the findings below name, at most %d changed lines outside tests. " +
 	"For each one that is a wrong behaviour add a test, and see it fail before your change and pass after it. " +
-	"Follow the instructions of the repository. The commit is folded into the one of the author, whose message stays. Do not amend, push or change branches. " +
+	"Follow the instructions of the repository. The commit lands on top of the author's, so give it a message as the repository asks. Do not amend, push or change branches. " +
 	"If it needs more than that, commit nothing: the author then gets the findings.\n%s"
 
-// takeRepair folds the one commit a reviewer put on top of the delivery into the delivery's last
-// commit, and makes that the delivery of its receipt.
+// takeRepair makes the one commit a reviewer put on top of the delivery the delivery of its
+// receipt. It stays a commit of its own, because the author's may have landed already.
 // L0 decides whether the commit counts (SPEC §4.4).
 func (a *agent) takeRepair(ctx context.Context, run domain.Run, clone string, r reviewCheckout, receipt *kernel.RunReceipt) error {
 	manager, ok := a.worktrees.(*gitWorktreeManager)
@@ -339,7 +346,7 @@ func (a *agent) takeRepair(ctx context.Context, run domain.Run, clone string, r 
 	if err != nil {
 		return err
 	}
-	meta, err := readCommitMetadata(ctx, clone, r.oid)
+	meta, err := readCommitMetadata(ctx, clone, "HEAD")
 	if err != nil {
 		return err
 	}
@@ -373,6 +380,7 @@ func (a *agent) takeRepair(ctx context.Context, run domain.Run, clone string, r 
 	receipt.DeliverySHA256, receipt.Review.Repair = &commit.SHA256, files
 	// The rest describes the whole delivery, as the receipt of its author did.
 	if base, err := gitLine(ctx, clone, "merge-base", tip, r.targetOID); err == nil {
+		receipt.DeliveryBases = map[domain.ID]string{r.repoID: base}
 		receipt.PatchIdentity = merge.PatchIdentity(ctx, clone, base, tip)
 		a.describeChange(ctx, clone, tip, base, receipt)
 		for _, f := range receipt.FileStats {
@@ -391,7 +399,7 @@ func worktreeOwner(run domain.Run) domain.ID {
 }
 
 // commitWithTree writes a commit over tree with the parents, author, committer and message of
-// meta, so a change is folded into the delivery's own commit and not landed on top of it.
+// meta.
 func commitWithTree(ctx context.Context, repoRoot, tree string, meta commitMetadata) (string, error) {
 	args := []string{"commit-tree", tree}
 	for _, parent := range meta.parents {

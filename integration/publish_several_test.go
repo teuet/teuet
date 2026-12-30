@@ -21,7 +21,8 @@ import (
 // committer is a runtime whose every run leaves one commit in the worktree it gets.
 type committer struct {
 	mu   sync.Mutex
-	runs []string // the prompt of each worker run
+	runs []string  // the prompt of each worker run
+	keep domain.ID // a repository whose content is right already: its runs change nothing
 }
 
 func (c *committer) StartRuntime(context.Context, string, ...string) (plugin.Runtime, error) {
@@ -52,7 +53,11 @@ func (c *committer) Start(ctx context.Context, req plugin.StartRequest, emit fun
 	}
 	c.mu.Lock()
 	c.runs = append(c.runs, req.Prompt)
+	done := c.keep != "" && strings.Contains(req.Prompt, "only the changes for repository "+string(c.keep))
 	c.mu.Unlock()
+	if done {
+		return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
+	}
 	cmd := exec.CommandContext(ctx, "sh", "-c", `echo line >> work.txt && git add work.txt && git commit --quiet -m "Add a line"`)
 	cmd.Dir = req.CWD
 	if err := cmd.Run(); err != nil {
@@ -262,6 +267,7 @@ func TestPublishSeveralRepositories(t *testing.T) {
 		x.states("landed", "submitted")
 		landed := x.git[0].run("rev-parse", "main")
 		x.outside(1, "reject", "needs a test")
+		x.runtime.keep = x.repos[0].ID
 		repos := x.states("landed", "closed")
 		if !strings.Contains(repos[1].Reason, "needs a test") {
 			t.Fatalf("closed without the reason: %+v", repos)
@@ -270,7 +276,7 @@ func TestPublishSeveralRepositories(t *testing.T) {
 		x.outside(1, "merge", "unchanged")
 		x.settled()
 		x.published(1, 2)
-		x.worked(1, 2)
+		x.worked(2, 2)
 		equal(t, "first repository", x.git[0].run("rev-parse", "main"), landed)
 		equal(t, "the rework starts from the closed change", x.git[1].run("show", "main:work.txt"), "line\nline")
 	})

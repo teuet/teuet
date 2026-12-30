@@ -740,6 +740,7 @@ export function detailText(l, asOf) {
   return [
     l.question && l.question + (l.more ? ` (+${l.more})` : ""), askRoutingText(l),
     l.why === "decision" && l.stage && t("work.phrase.failed", { stage: stageName(l.stage) }),
+    l.landed && t("work.phrase.landed"),
     l.reason, l.reason_unavailable && humanToken("reason", l.reason_unavailable), waitText(l), nextText(l, asOf),
     l.until && l.group !== "quota" ? t("wait.until", { time: fmtTime(l.until) }) : l.until_unavailable && t("wait.noDeadline"),
   ].filter(Boolean).join(" · ");

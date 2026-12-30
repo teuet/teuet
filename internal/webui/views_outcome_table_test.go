@@ -23,7 +23,7 @@ func TestConfirmedItemSaysWhatHappened(t *testing.T) {
 		{map[string]any{"kind": "published", "version": "version-2"}, "published · version-2", "已发布 · version-2", ""},
 		{map[string]any{"kind": "published"}, "published", "已发布", ""},
 		{map[string]any{"kind": "operated"}, "done", "已完成", ""},
-		{map[string]any{"kind": "merged"}, "Confirm · landed", "确认 · 已落地", "landed"},
+		{map[string]any{"kind": "merged"}, "Confirm · landed and confirmed", "确认 · 已落地并确认", "landed and confirmed"},
 	} {
 		f := newChangeDetailFixture()
 		f.boardOverride = f.board()

@@ -5,7 +5,8 @@ import (
 	"strings"
 )
 
-// PostMergeReworkCode marks the goal revision that repairs a merged delivery whose check failed.
+// PostMergeReworkCode marks the goal revision that repaired a merged delivery whose check failed. It
+// is only in ledgers from before 0.11.
 const PostMergeReworkCode = "post_merge_rework"
 
 // mergeConflictHypothesis prefixes the attempts that older ledgers hold for merge conflicts.

@@ -48,20 +48,22 @@ func TestAnswer(t *testing.T) {
 		{ID: "mutation", Kind: domain.CheckMutation, Spec: `{"command":"go test ./...","assertion":"incorrect answer"}`, Required: true},
 	}, []domain.RepoTarget{{RepoID: repo.ID}}, nil)
 	f.sweep()
-	worker, _ := f.pullRole(node.ID, domain.RunWorker)
+	worker := f.pullRole(node.ID, domain.RunWorker)
 	cas := t.TempDir()
 	art, err := plugin.PutCommit(cas, tip)
 	check(t, err)
-	f.succeed(node.ID, worker, []domain.Artifact{art}, &art.SHA256, nil, 0)
+	f.receipt(node.ID, worker, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{art}, DeliverySHA256: &art.SHA256,
+		DeliveryBases: map[domain.ID]string{repo.ID: g.run("rev-parse", "main")}})
 	d = f.dossier(d.ID)
 	agent := nodeagent.New(nodeagent.Config{NodeID: node.ID, CASRoot: cas, RepoRoots: map[domain.ID]string{repo.ID: g.root}},
 		kernelClient{f: f, node: nodePrincipal(node.ID)}, nil, nodeagent.NewGitWorktreeManager(t.TempDir()),
 		f.runner(node.ID), plugin.NewCommandVerifier(cas), f.clock)
+	merge := f.pullOnlyRole(node.ID, domain.RunMerge)
+	reviewer := f.pullRole(node.ID, domain.RunReviewer)
 	worked, err := agent.RunOnce(f.ctx())
 	check(t, err)
 	equal(t, "worker commit verified", worked, true)
 
-	reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
 	f.approveReview(node.ID, reviewer, art.SHA256, nil)
 
 	write("incompatible.txt", "landed while delivery was being verified\n")
@@ -76,9 +78,9 @@ func TestAnswer(t *testing.T) {
 	check(t, err)
 	_, err = f.l0.AnswerAsk(f.ctx(), owner, kernel.AskAnswer{AskID: ask.ID, Option: "approve"})
 	check(t, err)
-	worked, err = agent.RunOnce(f.ctx())
+	_, err = f.runner(node.ID).Execute(f.leaseContext(*merge.Run), g.root, merge.Run.ID, merge.Run.LeaseEpoch, "", mergeCandidate(d, *merge.Run, tip))
 	check(t, err)
-	equal(t, "merge ran", worked, true)
+	f.succeed(node.ID, *merge.Run, nil, nil, nil, 0)
 	equal(t, "rebased delivery preserves the branch move", g.run("rev-parse", "HEAD^"), concurrent)
 	equal(t, "passes on the delivery confirm the item", f.dossier(d.ID).State, domain.DossierConfirmed)
 }

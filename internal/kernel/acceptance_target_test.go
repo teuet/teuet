@@ -45,7 +45,6 @@ func TestPullAcceptanceTarget(t *testing.T) {
 	miss(target, false)
 	target.Role = domain.RunReviewer
 	miss(target, false)
-	passReviewProbe(t, ff, next.SHA256)
 	target.ArtifactSHA256 = next.SHA256
 	res := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID, Target: &target}))(t)
 	if !res.Leased || res.Run.Role != target.Role || res.ReviewArtifact != next.SHA256 {

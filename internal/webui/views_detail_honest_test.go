@@ -93,7 +93,7 @@ func TestFutureStagesRenderNotReached(t *testing.T) {
 	checkConfirmNoVerdict := func() {
 		p.open("O3.KR9.W62", "confirm")
 		p.Wait(t, `document.querySelector('[data-stage="confirm"] .ip-stage-body')?.textContent.length > 0`)
-		p.eq("confirm summary still reads landed", `document.querySelector('[data-stage="confirm"] .ip-meta').textContent`, "landed")
+		p.eq("confirm summary still reads landed", `document.querySelector('[data-stage="confirm"] .ip-meta').textContent`, "landed and confirmed")
 		p.eq("confirm body states the actual gap, not a bare contradiction", `String(document.querySelector('[data-stage="confirm"] .ip-stage-body').textContent.includes("Nothing recorded"))`, "false")
 		p.eq("confirm body names the gap", `String(document.querySelector('[data-stage="confirm"]').textContent.toLowerCase().includes("no verdict recorded"))`, "true")
 	}

@@ -180,7 +180,7 @@ func (a *agent) readScopedTips(ctx context.Context, watches []kernel.ScopedWatch
 
 // verifyOnMovedBase checks the delivery merged with req.BaseOID, so that a failure it
 // inherited from its old base is not taken for its own.
-func (a *agent) verifyOnMovedBase(ctx context.Context, run domain.Run, req plugin.VerifyRequest) (plugin.VerifyResult, error) {
+func (a *agent) verifyOnMovedBase(ctx context.Context, run domain.Run, req plugin.VerifyRequest, writtenOn string) (plugin.VerifyResult, error) {
 	head, err := resolveLocalRef(ctx, req.Worktree, "HEAD")
 	if err != nil {
 		return plugin.VerifyResult{}, err
@@ -192,6 +192,12 @@ func (a *agent) verifyOnMovedBase(ctx context.Context, run domain.Run, req plugi
 	defer cleanup()
 	if err := mergeUncommitted(ctx, path, req.BaseOID); err != nil {
 		return plugin.VerifyResult{}, err
+	}
+	if out, err := merge.RunGit(ctx, path, "diff", "--name-only", req.BaseOID, "--"); err != nil {
+		return plugin.VerifyResult{}, err
+	} else if out == "" {
+		// The newer base holds the delivery itself, so it excuses none of its failures.
+		req.BaseOID = writtenOn
 	}
 	req.Worktree = path
 	return a.verifyCheck(ctx, run, req)

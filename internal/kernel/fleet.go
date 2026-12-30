@@ -680,6 +680,8 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			Place:                   pulled.Place,
 			DeliverySHA256s:         pulled.DeliverySHA256s,
 			DeliveryPatchIdentities: pulled.DeliveryPatchIdentities,
+			DeliveryBases:           pulled.DeliveryBases,
+			LandedRepoIDs:           pulled.LandedRepoIDs,
 			ReviewedSHA256s:         pulled.ReviewedSHA256s,
 			ConflictReview:          pulled.ConflictReview,
 			MayRepair:               pulled.MayRepair,
@@ -1486,34 +1488,25 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		if hasText(decision.Brief) {
 			next.Approach = decision.Brief
 		}
-		if landed, err := cmd.deliveryLandedCompletely(d); err != nil {
+		if next.State == domain.DossierDelivered {
+			next.State = domain.DossierRunning
+		}
+		next.WaitingOn = domain.WaitNone
+		saved, err = cmd.save(d, next, domain.EventL2Decision, detail)
+		if err != nil {
 			return domain.Dossier{}, nil, err
-		} else if landed {
-			saved, err = cmd.advanceLandedRound(d, next, run.ID, decision.Brief)
-			if err != nil {
+		}
+		// Woken for a silent run: the decision replaces the worker that is still leased, also one
+		// that finishes its round on an earlier goal.
+		if i := slices.IndexFunc(runs, func(r domain.Run) bool {
+			return r.Role == domain.RunWorker && r.Kind != domain.KindShadow && r.EndedAt == nil
+		}); i >= 0 {
+			active := &runs[i]
+			if err := cmd.revokeRun(*active, "coordinator_"+string(decision.Decision)); err != nil {
 				return domain.Dossier{}, nil, err
 			}
-		} else {
-			if next.State == domain.DossierDelivered {
-				next.State = domain.DossierRunning
-			}
-			next.WaitingOn = domain.WaitNone
-			saved, err = cmd.save(d, next, domain.EventL2Decision, detail)
-			if err != nil {
+			if saved, err = cmd.resumeWorkerWithApproach(saved, domain.RunFromRework, saved.Approach); err != nil {
 				return domain.Dossier{}, nil, err
-			}
-			// Woken for a silent run: the decision replaces the worker that is still leased, also one
-			// that finishes its round on an earlier goal.
-			if i := slices.IndexFunc(runs, func(r domain.Run) bool {
-				return r.Role == domain.RunWorker && r.Kind != domain.KindShadow && r.EndedAt == nil
-			}); i >= 0 {
-				active := &runs[i]
-				if err := cmd.revokeRun(*active, "coordinator_"+string(decision.Decision)); err != nil {
-					return domain.Dossier{}, nil, err
-				}
-				if saved, err = cmd.resumeWorkerWithApproach(saved, domain.RunFromRework, saved.Approach); err != nil {
-					return domain.Dossier{}, nil, err
-				}
 			}
 		}
 	case domain.CoordEscalateIntent:
@@ -1528,12 +1521,8 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		if err := tx.AppendEvent(ctx, escEv); err != nil {
 			return domain.Dossier{}, nil, err
 		}
-		var asked bool
-		if saved, asked, err = cmd.askRegressions(saved); err == nil && !asked {
-			err = cmd.openHoldAsk(saved, domain.AboutEscalation.Key(string(saved.ID)),
-				l3HoldAskQuestion(saved, "L2 escalated the item to L3"), "retry")
-		}
-		if err != nil {
+		if err := cmd.openHoldAsk(saved, domain.AboutEscalation.Key(string(saved.ID)),
+			l3HoldAskQuestion(saved, "L2 escalated the item to L3"), "retry"); err != nil {
 			return domain.Dossier{}, nil, err
 		}
 	case domain.CoordStop:
@@ -1550,9 +1539,6 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 			next.WaitingOn = domain.WaitNone
 		}
 		saved, err = cmd.save(d, next, domain.EventL2Decision, detail)
-		if err == nil {
-			saved, _, err = cmd.askRegressions(saved)
-		}
 		if err != nil {
 			return domain.Dossier{}, nil, err
 		}
@@ -2081,9 +2067,6 @@ func l3HoldAskQuestion(d domain.Dossier, headline string) string {
 // holdForSupervisor gives the supervisor an event that L2 does not handle: its wakes are spent, or
 // it is off (SPEC §4.2).
 func (c command) holdForSupervisor(d domain.Dossier, topic domain.AskTopic, headline string) (domain.Dossier, error) {
-	if d, asked, err := c.askRegressions(d); asked || err != nil {
-		return d, err
-	}
 	d, err := c.setWaiting(d, domain.WaitL3, string(topic))
 	if err != nil {
 		return domain.Dossier{}, err
@@ -2294,9 +2277,6 @@ var coordinatorUnavailable = fmt.Sprintf("L2 unavailable: no %s-tier pool", doma
 
 func (c command) escalateUnavailableCoordinator(d domain.Dossier, reason string) error {
 	c.actor = l0
-	if _, asked, err := c.askRegressions(d); asked || err != nil {
-		return err
-	}
 	ev := c.event(domain.EventL3Escalated, domain.EntityDossier, d.ID, &d.ID)
 	ev.Detail.ReasonCode = reason
 	if err := c.tx.AppendEvent(c.ctx, ev); err != nil {

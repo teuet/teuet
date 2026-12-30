@@ -298,7 +298,7 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 				}
 			case 2:
 				// Satisfy the probe check.
-				if err := runSh(ctx, req.CWD, `echo ok > ready.txt && git add ready.txt && git commit --quiet -m "add ready"`); err != nil {
+				if err := runSh(ctx, req.CWD, `echo ok > ready.txt && echo "alice v2" > work.txt && git add ready.txt work.txt && git commit --quiet -m "add ready"`); err != nil {
 					return err
 				}
 			case 3:
@@ -341,12 +341,6 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 		}
 		equal(t, "round 2 worker ran after failed check", len(rt.workerCalls()), 2)
 
-		// Verifier passes on round 2 delivery -> queues merge.
-		f.sweep()
-		worked, err := ag.RunOnce(f.ctx())
-		check(t, err)
-		equal(t, "round 2 verifier", worked, true)
-
 		// Move main with a conflicting edit to work.txt before merge runs.
 		check(t, os.WriteFile(filepath.Join(g.root, "work.txt"), []byte("bob conflict\n"), 0o644))
 		g.run("add", "work.txt")
@@ -355,7 +349,7 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 		// Merge hits rebase conflict -> sendBack queues worker rework -> round 3 worker resumes.
 		for range 6 {
 			f.sweep()
-			worked, err = ag.RunOnce(f.ctx())
+			worked, err := ag.RunOnce(f.ctx())
 			check(t, err)
 			if !worked || len(rt.workerCalls()) == 3 {
 				break
@@ -409,7 +403,7 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 		authorizeTarget(t, f, d.ID, d.Intent.Rev, merge.RepositoryTarget(repoB.ID, "refs/heads/main"))
 
 		var cwdA1, cwdB1, cwdB2, sawWIPB, cwdA3, cwdB3 string
-		var bCalls int
+		var aCalls, bCalls int
 		rt := &scriptRuntime{handler: func(ctx context.Context, req plugin.StartRequest, _ bool, emit func(plugin.Event) error) error {
 			if req.Env["TEUET_RUN_ROLE"] == string(domain.RunReviewer) {
 				_ = emit(plugin.Event{Output: "Checked 1-checkout/a.txt:1 and 2-checkout/b.txt:1.\nReview-Disposition: approve"})
@@ -417,6 +411,9 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 			}
 			forRepoA := strings.Contains(req.Prompt, string(repoA.ID)) && strings.Contains(req.Prompt, "implement only the changes for repository "+string(repoA.ID))
 			if forRepoA {
+				if aCalls++; aCalls == 2 {
+					return emit(plugin.Event{Exit: &plugin.ExitEvent{}}) // A landed as it should be
+				}
 				if cwdA1 == "" {
 					cwdA1 = filepath.Clean(req.CWD)
 					if err := runSh(ctx, req.CWD, `echo "alice A1" > a.txt && git add a.txt && git commit --quiet -m "A1"`); err != nil {
@@ -460,18 +457,11 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 		}}
 		ag := newTransferAgent(t, f, node.ID, map[domain.ID]string{repoA.ID: gA.root, repoB.ID: gB.root}, rt)
 
-		// Round 1: worker delivers A and B -> pre-merge verifier passes.
+		// Round 1: worker delivers A and B.
 		f.sweep()
 		worked, err := ag.RunOnce(f.ctx())
 		check(t, err)
 		equal(t, "round 1 worker", worked, true)
-		// Small items are reviewed too: run the pre-merge review and verifier, whichever comes first.
-		for range 2 {
-			f.sweep()
-			worked, err = ag.RunOnce(f.ctx())
-			check(t, err)
-			equal(t, "round 1 review or verifier", worked, true)
-		}
 
 		// Introduce a conflicting commit on B's main so A lands and B conflicts.
 		check(t, os.WriteFile(filepath.Join(gB.root, "b.txt"), []byte("bob conflict B\n"), 0o644))
@@ -496,7 +486,7 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 			t.Fatalf("B uncommitted edit = %q, want %q", sawWIPB, "alice uncommitted edit in B\n")
 		}
 
-		// Now verifier and merge land B as well and close the delivery.
+		// Now B lands as well, and the check and the review close the delivery.
 		bothLanded := func() bool {
 			n := 0
 			for _, se := range f.viewDossier(d.ID).SideEffects {
@@ -510,7 +500,7 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 			f.sweep()
 			worked, err = ag.RunOnce(f.ctx())
 			check(t, err)
-			if bothLanded() || !worked {
+			if f.dossier(d.ID).State == domain.DossierConfirmed || !worked {
 				break
 			}
 		}
@@ -605,18 +595,11 @@ func TestWorkerContinuationEndToEnd(t *testing.T) {
 		}}
 		ag := newTransferAgent(t, f, node.ID, map[domain.ID]string{repoA.ID: gA.root, repoB.ID: gB.root}, rt)
 
-		// Round 1: worker delivers A and B -> pre-merge verifier passes.
+		// Round 1: worker delivers A and B.
 		f.sweep()
 		worked, err := ag.RunOnce(f.ctx())
 		check(t, err)
 		equal(t, "round 1 worker", worked, true)
-		// Small items are reviewed too: run the pre-merge review and verifier, whichever comes first.
-		for range 2 {
-			f.sweep()
-			worked, err = ag.RunOnce(f.ctx())
-			check(t, err)
-			equal(t, "round 1 review or verifier", worked, true)
-		}
 
 		// Introduce a conflicting commit on B's main so A lands and B conflicts.
 		check(t, os.WriteFile(filepath.Join(gB.root, "b.txt"), []byte("bob conflict B\n"), 0o644))

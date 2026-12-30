@@ -11,7 +11,6 @@ import (
 
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -43,9 +42,6 @@ func predecessor(ctx context.Context, tx store.Reader, d domain.Dossier, role do
 	}
 	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID})
 	if err != nil || prev.IntentRev < latestRoundFinding(rows).rev {
-		return nil, err
-	}
-	if landed, err := deliveryLanded(ctx, tx, d, rows, func(se domain.SideEffect) bool { return !se.UpdatedAt.Before(prev.QueuedAt) }); err != nil || landed {
 		return nil, err
 	}
 	if hasRuleForRun(rows, string(domain.WakeWorkerStopped)+":restarted", prev.ID) ||
@@ -92,53 +88,6 @@ func continueSession(ctx context.Context, tx store.Reader, d domain.Dossier, pre
 	}
 	leased.SessionID, leased.WorktreePath = prev.SessionID, prev.WorktreePath
 	return nil
-}
-
-// deliveryLanded reports whether a merge that counts belongs to a delivery that landed completely.
-func deliveryLanded(ctx context.Context, tx store.Reader, d domain.Dossier, rows []domain.AuditRow, counts func(domain.SideEffect) bool) (bool, error) {
-	effects, err := tx.SideEffects(ctx, &d.ID)
-	if err != nil {
-		return false, err
-	}
-	var committed []domain.SideEffect
-	for _, se := range effects {
-		if se.Action == domain.ActionMerge && se.State == domain.SideEffectCommitted {
-			committed = append(committed, se)
-		}
-	}
-	for _, recent := range committed {
-		if !counts(recent) {
-			continue
-		}
-		var repos []domain.RepositoryDelivery
-		if art := leasedDelivery(recent.RunID, rows); art != "" {
-			repos = manifestFromHistory(rows, art)
-		}
-		if len(repos) == 0 {
-			return true, nil
-		}
-		allLanded := true
-		for _, rd := range repos {
-			repo, err := tx.Repository(ctx, rd.RepoID)
-			if err != nil {
-				return false, err
-			}
-			if !slices.ContainsFunc(committed, func(se domain.SideEffect) bool {
-				if se.IntentRev != recent.IntentRev {
-					return false
-				}
-				_, external := repo.ExternalTarget(se.Target)
-				return external || strings.HasPrefix(se.Target, merge.RepositoryTarget(repo.ID, ""))
-			}) {
-				allLanded = false
-				break
-			}
-		}
-		if allLanded {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // leasedDelivery returns the delivery a run was leased for.

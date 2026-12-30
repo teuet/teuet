@@ -444,14 +444,12 @@ const (
 	EventRunFailover     EventKind = "run.failover"
 	EventAttemptRecorded EventKind = "attempt.recorded"
 	EventReworkDecided   EventKind = "rework.decided"
-	// EventProbeFlakyNoted marks a required pre-merge probe check as flaky after it failed once
+	// EventProbeFlakyNoted marks a required check as flaky after it failed once
 	// on a delivery and then passed on L0's one re-run (SPEC §4.5): a passive record
 	// for L3, not an Ask, so it never gates waitingForAsk or reaches the owner's Needs-you list.
 	EventProbeFlakyNoted EventKind = "probe.flaky_noted"
-	// EventPostMergeRegressionDisposed records the owner's no_action answer to a post_merge_regression
-	// Ask (SPEC §4.5), disposing of
-	// the failed post-merge evidence so acceptance stops treating it as pending and the merged
-	// delivery can reach confirmed on its other evidence.
+	// EventPostMergeRegressionDisposed is only in ledgers from before 0.11, where a check could fail
+	// on a merged delivery without sending the item back.
 	EventPostMergeRegressionDisposed EventKind = "probe.post_merge_regression_disposed"
 	EventArtifactScanBlocked         EventKind = "artifact.scan_blocked"
 	EventArtifactExpiryRequested     EventKind = "artifact.expiry_requested"

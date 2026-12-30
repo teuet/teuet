@@ -155,11 +155,17 @@ type PullResult struct {
 	// delivery pins there: the node checks the reviewer's worktree out at this exact commit
 	// instead of leaving it at BaseRefs, so review evidence is never taken from a checkout that
 	// never saw the delivery. A worker on several repositories starts from these commits and
-	// repeats the entry of each repository without a path claim, because that one landed.
+	// repeats the entry of each repository it leaves unchanged.
 	DeliverySHA256s map[domain.ID]domain.Hash
 	// DeliveryPatchIdentities maps each repository to the full patch identity recorded for the
-	// earlier multi-repository delivery so repeated landed or kept entries keep their original proof.
+	// earlier multi-repository delivery so kept entries keep their original proof.
 	DeliveryPatchIdentities map[domain.ID]domain.Hash
+	// DeliveryBases names the commit each repository of the delivery was written on. It stays the
+	// base of a review and of kept entries when the target moves, also by the delivery's landing.
+	DeliveryBases map[domain.ID]string
+	// LandedRepoIDs lists for a worker the repositories whose target holds the last delivery, so it
+	// goes on at the present tip.
+	LandedRepoIDs []domain.ID
 	// ReviewedSHA256s maps each repository to its commit in the delivery that the review before
 	// this one judged and that was sent back; a bundle has the key "". The node shows what changed since.
 	ReviewedSHA256s map[domain.ID]domain.Hash

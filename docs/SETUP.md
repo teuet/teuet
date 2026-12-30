@@ -7,7 +7,7 @@ teuet do "show an error message on the login page"
 ```
 
 The command finds the project space for the checkout and creates one if needed.
-It follows the item through the normal work, review, checks, and merge.
+It follows the item through the normal work, landing, checks and review.
 An available background service can take the work in a local or joined project
 space. If none can take it, this machine can serve while the command runs.
 Closing the terminal lets the command finish its work. Ctrl-C stops runs
@@ -26,8 +26,8 @@ Use `--detach` to create an item for a background service without following it.
 Use `teuet do --continue ITEM` to follow it again. `teuet say ITEM "message"`
 reaches a running worker whose adapter supports live messages, or waits for
 the next worker brief. After delivery, it leaves a message with the item
-while review, checks and merge continue. Use `teuet say --rework ITEM "message"`
-to return the delivery to the worker. To request changes after landing, use
+while landing, checks and review continue. Use `teuet say --rework ITEM "message"`
+to return the delivery to the worker, also after it landed. Once the item is confirmed, use
 `teuet reopen ITEM --reason "…" --evidence FILE:LINE`, then `teuet do --continue ITEM`.
 Without `--kr`, items go to **Unfiled**.
 Use `teuet dossier move ITEM --kr KR` to file work or `--kr none` to unfile it.
@@ -410,7 +410,7 @@ teuet do --detach --kr <KR_ID> --check '{"id":"read","kind":"human","spec":"alic
 ```
 
 **The person is asked after the publication, not before.** The check holds only the
-confirmation: the reviewed delivery is merged or published first, then the item waits on
+confirmation: the delivery lands or is published first, then the item waits on
 `human`. Read messages sent after delivery in Confirm or `teuet dossier show <item>`,
 then use `teuet approve <item>` or `teuet reject <item> --reason "..."`. A rejection
 does not take back what was published. When a person has to agree before anything is
@@ -442,12 +442,20 @@ rework begins. The item page and `teuet show` display the author,
 decision, reason and delivery for each comment.
 
 
-When several people or machines share one repository, register the shared Git
+Items land on a **working branch** as soon as they rebase cleanly, and are checked
+and reviewed there. It can therefore hold work that is not confirmed yet, and a
+failed check or a rejection brings the item back to repair it with further commits.
+A **release branch** moves only forward, to a commit whose items are confirmed and
+whose full checks passed. Moving it is a release, a step of its own that no item
+triggers. If your team has a single branch, create an integration branch from it
+and give that to your items; keep the other as the release branch.
+
+When several people or machines share one repository, register the integration
 branch so every node fetches before work and fast-forward pushes to the same
 line:
 
 ```sh
-teuet repo add --path /path/to/checkout --target "main:git=ssh://git@example.invalid/alice/project.git#main"
+teuet repo add --path /path/to/checkout --target "integration:git=ssh://git@example.invalid/alice/project.git#integration"
 ```
 
 Only a person can set or change targets (L0 refuses a supervisor). The URL must
@@ -458,7 +466,7 @@ nodes serve such a repository, `teuet join`, `teuet node register`, and
 `teuet status` warn once until a target (including `--target "main:local"`) is
 registered.
 
-When deliveries are reviewed and merged elsewhere, bind the repository to a
+When deliveries are reviewed and merged elsewhere, or a release needs approval first, bind the repository to a
 [publisher](EXTENSIONS.md#publisher) on the machine that holds the
 ledger:
 
@@ -468,7 +476,7 @@ teuet repo add --path /path/to/checkout --target "refs/heads/main:fake=example.i
 
 Put `teuet-publisher-<name>` (here `teuet-publisher-fake`) on the `PATH` of
 every node that serves the repository. The publisher keeps its own credentials.
-Reviewed deliveries then go to the external target, and the local branch follows
+Deliveries then go to the external target only after their checks and review, and the local branch follows
 only after the landed content was compared.
 
 Repeat `--target` for every branch items may land on. The list replaces the
@@ -476,13 +484,13 @@ previous one and is complete: a branch that is not in it is refused. A branch
 marked `local` merges locally:
 
 ```sh
-teuet repo add --path /path/to/checkout --target "refs/heads/main:fake=example.invalid/alice/project:main" --target "refs/heads/release/1:local"
+teuet repo add --path /path/to/checkout --target "refs/heads/main:fake=example.invalid/alice/project:main" --target "refs/heads/integration:local"
 ```
 
 An item lands on `refs/heads/main` unless it names another branch when it is created:
 
 ```sh
-teuet do --detach --kr <KR_ID> --repo-target '{"repo_id":"<REPO_ID>","branch":"release/1"}' "Fix the release"
+teuet do --detach --kr <KR_ID> --repo-target '{"repo_id":"<REPO_ID>","branch":"integration"}' "Fix the login page"
 ```
 
 A supervisor or an extension sets the same `branch` in `repo_targets`. Several items can name
@@ -504,7 +512,7 @@ Each goes to the target of its own branch, and the next starts only when the one
 before has landed. `teuet show` has one line for each. Outside systems
 give no transaction over several repositories, so the first may have landed while
 the second is still open, was closed, or never starts because you cancelled the
-item. What landed stays. If the parts must not depend on each other this way,
+item. What landed stays, and a rejected item goes on from it. If the parts must not depend on each other this way,
 create one item for each repository and tie them with `--depends-on`.
 
 The checks of such an item run in a directory that holds one clone for each

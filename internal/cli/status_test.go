@@ -513,18 +513,22 @@ func TestSupervisorTokensText(t *testing.T) {
 	}
 }
 
-func TestReviewCheckWaitText(t *testing.T) {
-	detail := &domain.WaitDetail{Token: domain.ReviewWaitingForChecks}
-	line := domain.StatusLine{Group: domain.StatusRunning, Why: "running", Stage: domain.StageVerify,
-		Role: domain.RunVerifier, Detail: detail, Since: testTime}
-	view := encodeDossier(domain.DossierView{Wait: &domain.DossierWait{Detail: detail, Since: testTime}})
-	view.Status = &line
-	for surface, got := range map[string]string{
-		"show":   formatDossierView(view, testTime),
-		"status": runRenderCommand(t, statusLedger(t, line), "status", "--text"),
+// Nobody should read "landed" as "confirmed".
+func TestLandedText(t *testing.T) {
+	line := domain.StatusLine{Group: domain.StatusRunning, Why: "running", Stage: domain.StageReview,
+		Role: domain.RunReviewer, Landed: true, Since: testTime}
+	if got := runRenderCommand(t, statusLedger(t, line), "status", "--text"); !strings.Contains(got, "landed, not yet confirmed") {
+		t.Errorf("status hides the landing:\n%s", got)
+	}
+	for state, want := range map[domain.DossierState]string{
+		domain.DossierDelivered: "abc1234 on main (not yet confirmed)",
+		domain.DossierCancelled: "abc1234 on main (stays there, never confirmed)",
+		domain.DossierParked:    "abc1234 on main (stays there, never confirmed)",
 	} {
-		if strings.Count(got, detail.Token) != 1 {
-			t.Errorf("%s should show the review wait once:\n%s", surface, got)
+		view := encodeDossier(domain.DossierView{Dossier: domain.Dossier{State: state},
+			LandedCommits: []domain.LandedCommit{{Branch: "main", Commit: "abc1234"}}})
+		if got := formatDossierView(view, testTime); !strings.Contains(got, want) {
+			t.Errorf("%s: show lacks %q:\n%s", state, want, got)
 		}
 	}
 }

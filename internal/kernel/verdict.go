@@ -308,14 +308,13 @@ func (c command) returnToDelivered(d domain.Dossier, reason string, verdict *dom
 }
 
 // repeatable returns the acceptance of an item in rework because a required check failed on its
-// delivery, or nil. A scoped regression the goal does not declare never is: the merge would not
-// wait for its repetition.
+// delivery, or nil. A scoped regression the goal does not declare never is.
 func (c command) repeatable(d domain.Dossier) (*acceptanceDecision, error) {
 	if d.State != domain.DossierRunning || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
 		return nil, nil
 	}
 	acc, err := c.acceptance(d)
-	if err != nil || acc.workerActive || acc.scopedRegression || !acc.probeFailed && len(acc.preMergeRetryChecks) == 0 {
+	if err != nil || acc.workerActive || acc.scopedRegression || !acc.probeFailed && len(acc.retryChecks) == 0 {
 		return nil, err
 	}
 	return &acc, nil
@@ -422,7 +421,6 @@ type acceptanceDecision struct {
 	review         dispatch.DeliveryReviewStatus
 	human          domain.Verdict // latest decision with authority to accept or reject
 	dismissed      []domain.ID    // audit findings of the item that were dismissed
-	merged         bool           // mergedDelivery
 	workerActive   bool           // a worker run of this revision has not ended
 	workerSince    bool           // a worker run of this revision was leased after this delivery, in ledger order
 	basis          domain.ConfirmBasis
@@ -439,24 +437,15 @@ type acceptanceDecision struct {
 	missing          string // the first thing still owed before the item closes; empty when nothing is
 	evidence         domain.EventDetail
 	rejection        *domain.Verdict // rejection to carry into the rework brief
-	regressions      []postMergeRegression
-	// preMergeRetryChecks lists required pre-merge probe checks whose latest result is their
-	// first failure on this delivery: L0 owes them one re-run before rework (SPEC §4.5, pre-merge leg).
-	preMergeRetryChecks []domain.ID
-	// flakyChecks lists required pre-merge probe checks that failed once on this delivery and
+	// retryChecks lists required checks whose latest result is their first failure on this
+	// delivery: L0 owes them one re-run before rework (SPEC §4.5).
+	retryChecks []domain.ID
+	// flakyChecks lists required checks that failed once on this delivery and
 	// then passed on L0's one re-run: the check is marked flaky for L3 instead of reworking.
 	flakyChecks []domain.ID
 	// flakyReceipts carries, per flaky check id, the probe receipt ids (the earlier failure and
 	// the passing re-run) that the flaky note and confirm evidence both cite.
 	flakyReceipts map[domain.ID][]domain.ID
-}
-
-// postMergeRegression is one required check that failed twice in a row on a delivery already
-// merged (SPEC §4.5). It never sends the item back to rework.
-type postMergeRegression struct {
-	CheckID  domain.ID
-	ProbeID  domain.ID
-	Severity domain.Severity
 }
 
 // Acceptance facts are read in durable event order, which also breaks ties when
@@ -465,10 +454,6 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	var review dispatch.DeliveryReviewStatus
 	var err error
 	review, err = dispatch.DeliveryReview(c.ctx, c.tx, d)
-	if err != nil {
-		return acceptanceDecision{}, err
-	}
-	merged, err := c.mergedDelivery(d)
 	if err != nil {
 		return acceptanceDecision{}, err
 	}
@@ -497,7 +482,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
 		DossierID: &d.ID, Kinds: []domain.EventKind{
 			domain.EventVerdictRecorded, domain.EventProbeRecorded,
-			domain.EventPostMergeRegressionDisposed, domain.EventFindingDismissed,
+			domain.EventFindingDismissed,
 			domain.EventDossierStateChanged, domain.EventIntentRevised, domain.EventDossierReopened,
 			domain.EventReworkDecided,
 		},
@@ -532,8 +517,8 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	retainedProbe := make(map[domain.ID]domain.ProbeResult)
 	publishedProbe := make(map[domain.ID]domain.ProbeResult)
 	testedCommit := make(map[domain.ID]string)
-	preMergeFailIDs := make(map[domain.ID][]domain.ID)
-	disposed := make(map[domain.ID]bool)
+	failIDs := make(map[domain.ID][]domain.ID)
+	publishedFailIDs := make(map[domain.ID][]domain.ID)
 	repeated, restated := false, false
 	var repeatWorker, replayWorker domain.ID
 	failedBefore := false
@@ -574,10 +559,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			maps.DeleteFunc(publishedProbe, func(_ domain.ID, p domain.ProbeResult) bool { return p.Result != domain.VerificationPass })
 		}
 
-		switch id, sha, _, _ := parsePostMergeRegressionKey(ev.Detail.ReasonCode); ev.Kind {
-		case domain.EventPostMergeRegressionDisposed:
-			disposed[id] = sha == d.Delivery.ArtifactSHA256 || disposed[id]
-		case domain.EventFindingDismissed:
+		if ev.Kind == domain.EventFindingDismissed {
 			dismissed = append(dismissed, ev.EntityID)
 		}
 		if v, ok := verdictByID[ev.EntityID]; ev.Kind == domain.EventVerdictRecorded && ev.Detail.ReasonCode != spotCheckConfirmed && ok {
@@ -608,13 +590,13 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		}
 		if p, ok := probeByID[ev.EntityID]; ev.Kind == domain.EventProbeRecorded && ok {
 			testedCommit[p.ID] = auditTestedCommit(ev)
+			latest, failures := probe, failIDs
 			if publishedRuns[p.RunID] {
-				publishedProbe[p.CheckID] = p
-			} else {
-				probe[p.CheckID] = p
-				if p.Result == domain.VerificationFail {
-					preMergeFailIDs[p.CheckID] = append(preMergeFailIDs[p.CheckID], p.ID)
-				}
+				latest, failures = publishedProbe, publishedFailIDs
+			}
+			latest[p.CheckID] = p
+			if p.Result == domain.VerificationFail {
+				failures[p.CheckID] = append(failures[p.CheckID], p.ID)
 			}
 		} else if p, ok := retainedProbeByID[ev.EntityID]; ev.Kind == domain.EventProbeRecorded && ok {
 			retainedProbe[p.CheckID] = p
@@ -626,7 +608,6 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		directPatch:   firstAcceptancePatchPending(rows),
 		human:         human,
 		dismissed:     dismissed,
-		merged:        merged,
 		repeated:      repeated,
 		restated:      restated,
 		repeatWorker:  repeatWorker,
@@ -672,10 +653,9 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		switch check.Kind {
 		case domain.CheckReview:
 		case domain.CheckProbe, domain.CheckMutation:
-			p := probe[check.ID]
-			postMerge := check.Kind == domain.CheckProbe && verifyPublished
-			if postMerge {
-				p = publishedProbe[check.ID]
+			p, failures := probe[check.ID], failIDs[check.ID]
+			if check.Kind == domain.CheckProbe && verifyPublished {
+				p, failures = publishedProbe[check.ID], publishedFailIDs[check.ID]
 			} else if check.Kind == domain.CheckMutation && p.ID == "" && retainedProbe[check.ID].ID != "" &&
 				retainedProbe[check.ID].Result == domain.VerificationPass {
 				p = retainedProbe[check.ID]
@@ -688,46 +668,32 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 					result.evidence.Changes = append(result.evidence.Changes, domain.FieldChange{Field: domain.TestedCommitField, After: raw})
 				}
 			}
-			disposedRegression := false
 			switch {
-			case p.Result == domain.VerificationFail && postMerge && repeatWorker == "":
-				switch {
-				case disposed[check.ID]:
-					// The owner already answered no_action for this check.
-					// The disposition is the evidence for the check on the merged delivery.
-					disposedRegression = true
-				default:
-					// A final failure is a post-merge regression. The item stays
-					// delivered; L3, not L0, decides whether to file a fix-forward item.
-					result.regressions = append(result.regressions, postMergeRegression{
-						CheckID: check.ID, ProbeID: p.ID, Severity: domain.PostMergeRegressionSeverity(risk),
-					})
-				}
 			case p.Result == domain.VerificationFail:
 				replayFailed := priorResults[check.ID] == domain.VerificationFail
-				if _, final := domain.WakeCheckFailed.CountFailures(preMergeFailIDs[check.ID], 0); !final && !check.Final && (!repeated || restated && repeatWorker != "") && !replayFailed {
+				if _, final := domain.WakeCheckFailed.CountFailures(failures, 0); !final && !check.Final && (!repeated || restated && repeatWorker != "") && !replayFailed {
 					// First failure on this delivery: a flake check, not rework. L0 owes the
 					// check one re-run before it costs a rework (SPEC §4.5).
-					result.preMergeRetryChecks = append(result.preMergeRetryChecks, check.ID)
+					result.retryChecks = append(result.retryChecks, check.ID)
 				} else {
 					result.failed = true
 					result.probeFailed = true
 					if replayFailed {
 						result.repeated, result.repeatWorker = true, replayWorker
 					}
-					if earlier := preMergeFailIDs[check.ID]; len(earlier) > 1 {
-						result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, earlier[:len(earlier)-1]...)
+					if len(failures) > 1 {
+						result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, failures[:len(failures)-1]...)
 					}
 				}
-			case !postMerge && len(preMergeFailIDs[check.ID]) > 0:
-				// Passed after one or more pre-merge failures on this same delivery: the earlier
+			case len(failures) > 0:
+				// Passed after one or more failures on this same delivery: the earlier
 				// failure was a flake. Proceed normally, keep both receipts, and flag the check
 				// for L3 instead of reworking.
 				result.flakyChecks = append(result.flakyChecks, check.ID)
-				result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, preMergeFailIDs[check.ID]...)
-				result.flakyReceipts[check.ID] = append([]domain.ID{p.ID}, preMergeFailIDs[check.ID]...)
+				result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, failures...)
+				result.flakyReceipts[check.ID] = append([]domain.ID{p.ID}, failures...)
 			}
-			if p.Result != domain.VerificationPass && !disposedRegression {
+			if p.Result != domain.VerificationPass {
 				pending = true
 				miss("required check " + string(check.ID))
 			}
@@ -819,7 +785,9 @@ func (c command) openReason(d domain.Dossier) (string, error) {
 		return "", err
 	}
 	if acc.missing == "" {
-		if d.HasMerge() && !acc.merged {
+		if landed, err := c.mergedDelivery(d); err != nil {
+			return "", err
+		} else if d.HasMerge() && !landed {
 			return "waiting for the merge", nil
 		}
 		return "the delivery is not yet ready to close", nil
@@ -860,38 +828,13 @@ func (c command) evaluateAcceptance(d domain.Dossier, decision domain.ID) (domai
 				return d, err
 			}
 			return c.evaluateAcceptance(d, decision) // no review is left that would close the item
-		case !acc.merged || !acc.review.Cleared:
-			return d, nil
-		case full && acc.human.Provenance != domain.VerdictL3Delegated:
-			// The human waives the checks still open: no rework can change what has merged.
-			if err := c.revokeRuns(d.ID, "confirmed"); err != nil {
-				return domain.Dossier{}, err
-			}
-			if d, err = c.returnToDelivered(d, "merged_rework_accepted", &decision); err != nil {
-				return domain.Dossier{}, err
-			}
-			return c.confirmDelivery(d, domain.ConfirmHuman, domain.EventDetail{
-				ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}, RelatedIDs: []domain.ID{decision},
-			})
-		case acc.failed || (len(acc.regressions) > 0 && !full):
-			return d, nil // L2 sent a failed check after the merge to rework
 		}
-		reason, verdict := "merged_rework_accepted", &decision
-		if !full {
-			reason, verdict = "post_merge_invariant_repair", nil
-			asks, err := c.tx.Asks(c.ctx, &d.ID)
-			if err != nil || waitingForAsk(asks) {
-				return d, err
-			}
-			if reported, err := dispatch.DeliveryPublished(c.ctx, c.tx, d, acc.review); err != nil || !reported {
-				return d, err
-			}
-		}
-		if err := c.revokeRuns(d.ID, reason); err != nil {
-			return domain.Dossier{}, err
-		}
-		if d, err = c.returnToDelivered(d, reason, verdict); err != nil {
-			return domain.Dossier{}, err
+		return d, nil // the rework goes on, whatever has landed
+	}
+	if acc.failed {
+		// A landing that has begun ends first, so the rework starts from what it left.
+		if publishing, err := c.publishing(d); err != nil || publishing {
+			return d, err
 		}
 	}
 	if d.WaitingOn == domain.WaitL3 && (full || slices.Contains(acc.dismissed, decision)) {
@@ -909,7 +852,7 @@ func (c command) evaluateAcceptance(d domain.Dossier, decision domain.ID) (domai
 
 // applyAcceptance is the delivered part of the table.
 func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (domain.Dossier, error) {
-	if !result.repeated && (result.probeFailed || len(result.preMergeRetryChecks) > 0) {
+	if !result.repeated && (result.probeFailed || len(result.retryChecks) > 0) {
 		stopped, err := dispatch.OnTrial(c.ctx, c.tx, d)
 		if err != nil {
 			return domain.Dossier{}, err
@@ -926,13 +869,8 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 			return domain.Dossier{}, err
 		}
 	}
-	if !result.failed && len(result.preMergeRetryChecks) > 0 {
+	if !result.failed && len(result.retryChecks) > 0 {
 		if err := c.scheduleProbeRetry(d); err != nil {
-			return domain.Dossier{}, err
-		}
-	}
-	if len(result.regressions) > 0 {
-		if d, err = c.wakeForRegressions(d, result.regressions); err != nil {
 			return domain.Dossier{}, err
 		}
 	}
@@ -1000,7 +938,7 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 	// then would block reconcileDelivery's merge scheduling (waitingForAsk), stalling a delivery
 	// the flake itself does not hold up.
 	if len(result.flakyChecks) > 0 {
-		if d, err = c.notePreMergeFlakes(d, result.flakyChecks, result.flakyReceipts); err != nil {
+		if d, err = c.noteFlakyChecks(d, result.flakyChecks, result.flakyReceipts); err != nil {
 			return domain.Dossier{}, err
 		}
 	}
@@ -1011,7 +949,7 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 // rework can start. The existing wake path owns subsequent failures and supervisor holds.
 func (c command) routeAcceptanceFailure(d domain.Dossier, result acceptanceDecision, cause domain.WakeCause, detail string) (domain.Dossier, error) {
 	_, atCap := dispatch.Failures(cause, d, nil)
-	if result.failedBefore || result.repeated || result.merged || atCap || d.Operation() != "" ||
+	if result.failedBefore || result.repeated || atCap || d.Operation() != "" ||
 		(cause == domain.WakeReviewBlock && result.rejection == nil) ||
 		d.WaitingOn == domain.WaitL2 || d.WaitingOn == domain.WaitL3 || d.WaitingOn == domain.WaitHuman || d.WaitingOn == domain.WaitBudget {
 		return d, c.noteWakeTrigger(d, cause, detail)
@@ -1074,97 +1012,16 @@ func firstAcceptancePatchPending(rows []domain.AuditRow) bool {
 	return false
 }
 
-// notePostMergeRegressions opens one Ask per final check failure after its delivery
-// already merged (SPEC §4.5): the merge stands, the item stays delivered, and it is L3
-// — not L0 — who decides whether a fix-forward item is filed. Dedupes on RootCauseKey so a repeat
-// evaluation of the same delivery never opens the same Ask twice.
-func (c command) notePostMergeRegressions(d domain.Dossier, regressions []postMergeRegression) (domain.Dossier, bool, error) {
-	asks, err := c.tx.Asks(c.ctx, &d.ID)
-	if err != nil {
-		return domain.Dossier{}, false, err
-	}
-	analysis, err := c.l2Analysis(d)
-	if err != nil {
-		return domain.Dossier{}, false, err
-	}
-	opened := false
-	for _, reg := range regressions {
-		key := domain.PostMergeRegressionKey(reg.CheckID, d.Delivery.ArtifactSHA256, reg.ProbeID)
-		if slices.ContainsFunc(asks, func(a domain.Ask) bool { return a.RootCauseKey == key }) {
-			continue
-		}
-		tier := domain.InboxFYI
-		switch reg.Severity {
-		case domain.SeverityP0:
-			tier = domain.InboxP0
-		case domain.SeverityP1:
-			tier = domain.InboxP1
-		}
-		question := fmt.Sprintf(
-			"Required check %s failed on the merged delivery. The merge "+
-				"already landed and stays; this item stays delivered. Run the check again, or accept with no action?",
-			reg.CheckID) + analysis
-		prev := c.actor
-		c.actor = l0
-		_, err := c.openAsk(domain.Ask{
-			Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
-			RootCauseKey: key, Question: question, Options: []string{domain.RerunCheckOption, "no_action"},
-			Deadline: c.at.Add(askDuration(domain.AskProductTradeoff)), TimeoutDefault: domain.TimeoutKeepWaiting,
-			Tier: tier, State: domain.AskOpen, OpenedAt: c.at,
-		})
-		c.actor = prev
-		if err != nil {
-			return domain.Dossier{}, false, err
-		}
-		opened = true
-	}
-	next, err := c.tx.Dossier(c.ctx, d.ID)
-	return next, opened, err
-}
+const flakyCheckRootCause = "pre_merge_probe_flaky:"
 
-// withdrawRegressionAsks closes every open post_merge_regression Ask of d for checkID as
-// obsolete once that check passes: the system withdraws them, the owner answered nothing.
-func (c command) withdrawRegressionAsks(d domain.Dossier, checkID domain.ID) error {
-	asks, err := c.tx.Asks(c.ctx, &d.ID)
-	if err != nil {
-		return err
-	}
-	for _, ask := range asks {
-		id, _, _, ok := parsePostMergeRegressionKey(ask.RootCauseKey)
-		if !ok || id != checkID || (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) {
-			continue
-		}
-		if _, err := c.closeAskWithReason(ask, domain.AskWithdrawn, nil, nil, false, d.ID, "obsolete"); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// parsePostMergeRegressionKey recovers the check, delivery, and probe receipt a
-// post_merge_regression Ask's RootCauseKey names (domain.PostMergeRegressionKey's inverse).
-func parsePostMergeRegressionKey(key string) (checkID domain.ID, sha domain.Hash, probeID domain.ID, ok bool) {
-	topic, rest := domain.Ask{RootCauseKey: key}.About()
-	if topic != domain.AboutRegression {
-		return "", "", "", false
-	}
-	parts := strings.SplitN(rest, ":", 3)
-	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
-		return "", "", "", false
-	}
-	return domain.ID(parts[0]), domain.Hash(parts[1]), domain.ID(parts[2]), true
-}
-
-const preMergeProbeFlakeRootCause = "pre_merge_probe_flaky:"
-
-// notePreMergeFlakes records one audit event per required pre-merge probe check that failed once
-// on this delivery and then passed on L0's one re-run (SPEC §4.5, pre-merge leg): the
+// noteFlakyChecks records one audit event per required check that failed once
+// on this delivery and then passed on L0's one re-run (SPEC §4.5): the
 // delivery proceeds normally, and the check is flagged as a finding for L3 to fix the test. This
 // is a passive record, not an Ask: nothing about a flaky test needs anyone's decision, and only an
 // open Ask gates waitingForAsk or reaches the person first (domain.Ask.NeedsPerson), so the mark must never become one. Dedupes per (dossier, check id) against the
 // dossier's own audit trail, so a repeat evaluation of the same delivery never records the same
 // check twice.
-func (c command) notePreMergeFlakes(d domain.Dossier, checks []domain.ID, receipts map[domain.ID][]domain.ID) (domain.Dossier, error) {
+func (c command) noteFlakyChecks(d domain.Dossier, checks []domain.ID, receipts map[domain.ID][]domain.ID) (domain.Dossier, error) {
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeFlakyNoted}})
 	if err != nil {
 		return domain.Dossier{}, err
@@ -1174,7 +1031,7 @@ func (c command) notePreMergeFlakes(d domain.Dossier, checks []domain.ID, receip
 		noted[row.Detail.ReasonCode] = true
 	}
 	for _, checkID := range checks {
-		key := preMergeProbeFlakeRootCause + string(checkID)
+		key := flakyCheckRootCause + string(checkID)
 		if noted[key] {
 			continue
 		}
@@ -1231,6 +1088,8 @@ func (c command) confirmationReadyWithReview(d domain.Dossier, basis domain.Conf
 		if err != nil || !own {
 			return false, err
 		}
+	} else if passed, err := dispatch.DeliveryChecksPass(c.ctx, c.tx, d); err != nil || !passed {
+		return false, err // the landing did not wait for the verifier run
 	}
 	return c.unblocked(d, domain.RunMerge)
 }

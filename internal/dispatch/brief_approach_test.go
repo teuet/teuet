@@ -153,7 +153,7 @@ func TestReopenBriefCarriesFindingForWorkerAndReviewer(t *testing.T) {
 }
 
 // TestReopenFindingOutlivesLaterRevisions gives a reopened item a new, very long goal: the finding
-// still stands before it, until a delivery of the round lands or the item closes.
+// still stands before it, until the item closes, whatever has landed.
 func TestReopenFindingOutlivesLaterRevisions(t *testing.T) {
 	now := time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)
 	tx, d, _, _ := seedBasicFixture(now)
@@ -179,7 +179,7 @@ func TestReopenFindingOutlivesLaterRevisions(t *testing.T) {
 		want    bool
 	}{
 		{"after a goal change", domain.DossierRunning, landed(1), true},
-		{"after the round landed", domain.DossierDelivered, landed(3), false},
+		{"after the round landed", domain.DossierDelivered, landed(3), true},
 		{"after the item closed", domain.DossierConfirmed, nil, false},
 	} {
 		d.State, tx.sideEffects = tc.state, tc.effects

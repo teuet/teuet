@@ -23,7 +23,7 @@ func TestAttemptApproachRecordedFromWorkerReceipt(t *testing.T) {
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 		ff.passReview()
 
-		verifier := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		verifier := pullRole(t, ff, domain.RunVerifier)
 		suiteArtifact, suiteProbe := probeArtifactAndEvidence(*req.DeliverySHA256, "suite", domain.VerificationPass)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: verifier.Run.ID, LeaseEpoch: verifier.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -49,7 +49,7 @@ func TestAttemptApproachRecordedFromWorkerReceipt(t *testing.T) {
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 		ff.passReview()
 
-		verifier := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		verifier := pullRole(t, ff, domain.RunVerifier)
 		suiteArtifact, suiteProbe := probeArtifactAndEvidence(*req.DeliverySHA256, "suite", domain.VerificationFail)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: verifier.Run.ID, LeaseEpoch: verifier.Run.LeaseEpoch, Outcome: domain.RunSucceeded,

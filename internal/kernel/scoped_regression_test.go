@@ -20,7 +20,7 @@ func scopedReceipt(lease PullLeaseResult, commit domain.Artifact, evidence []dom
 func TestScopedRegressionSendsItemToRework(t *testing.T) {
 	t.Run("failed scoped probe reworks although declared checks pass", func(t *testing.T) {
 		ff, d, commit := preMergeFixture(t)
-		lease := ff.leasePreMergeVerifier()
+		lease := pullRole(t, ff, domain.RunVerifier)
 		ev := artifact(domain.ArtifactLog, "declared-pass")
 		scoped := artifact(domain.ArtifactLog, "scoped-regression")
 		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, scopedReceipt(lease, commit, []domain.Artifact{ev, scoped},
@@ -32,7 +32,7 @@ func TestScopedRegressionSendsItemToRework(t *testing.T) {
 	})
 	t.Run("passing scoped probe records timing without changing acceptance", func(t *testing.T) {
 		ff, d, commit := preMergeFixture(t)
-		lease := ff.leasePreMergeVerifier()
+		lease := pullRole(t, ff, domain.RunVerifier)
 		scoped := artifact(domain.ArtifactLog, "scoped-pass")
 		dur := int64(750)
 		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, scopedReceipt(lease, commit, []domain.Artifact{scoped},
@@ -55,7 +55,7 @@ func TestScopedRegressionSendsItemToRework(t *testing.T) {
 	})
 	t.Run("other undeclared check ids are rejected", func(t *testing.T) {
 		ff, d, commit := preMergeFixture(t)
-		lease := ff.leasePreMergeVerifier()
+		lease := pullRole(t, ff, domain.RunVerifier)
 		ev := artifact(domain.ArtifactLog, "undeclared")
 		probe := ProbeEvidence{DeliverySHA256: commit.SHA256, CheckID: "bob-check", EvidenceSHA256: ev.SHA256, Result: domain.VerificationFail}
 		_, err := ff.svc.RecordReceipt(t.Context(), ff.nodeAct, scopedReceipt(lease, commit, []domain.Artifact{ev}, probe))
@@ -70,7 +70,7 @@ func TestBaseBrokenReportDoesNotAffectAcceptance(t *testing.T) {
 	packages := []string{"example.invalid/alice/ui", "example.invalid/bob/db"}
 	state := func(reported []string) (domain.DossierState, []domain.AuditRow) {
 		ff, d, commit := preMergeFixture(t, domain.RepoTarget{RepoID: "repo-1"})
-		lease := ff.leasePreMergeVerifier()
+		lease := pullRole(t, ff, domain.RunVerifier)
 		r := preMergeProbeReceipt(lease, commit, artifact(domain.ArtifactLog, "probe-pass"), domain.VerificationPass)
 		r.PackagesBrokenOnBase = reported
 		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, r))(t)
@@ -98,7 +98,7 @@ func TestBaseBrokenReportDoesNotAffectAcceptance(t *testing.T) {
 	}
 
 	ff, _, commit := preMergeFixture(t)
-	r := preMergeProbeReceipt(ff.leasePreMergeVerifier(), commit, artifact(domain.ArtifactLog, "probe-pass"), domain.VerificationPass)
+	r := preMergeProbeReceipt(pullRole(t, ff, domain.RunVerifier), commit, artifact(domain.ArtifactLog, "probe-pass"), domain.VerificationPass)
 	r.PackagesBrokenOnBase = make([]string, domain.MaxPackagesBrokenOnBase+1)
 	if _, err := ff.svc.RecordReceipt(t.Context(), ff.nodeAct, r); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("an over-long list: err = %v, want ErrInvalid", err)

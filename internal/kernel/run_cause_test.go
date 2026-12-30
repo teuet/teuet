@@ -107,7 +107,7 @@ func TestWorkerCauseKeepsFailedCheckAfterQueuedCancellation(t *testing.T) {
 	ff.steer(ff.dossier(d.ID), domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Text: "Hold the repair"}})
 	ff.steer(ff.dossier(d.ID), domain.SteerReactivate, domain.SteerPayload{})
 	check(t, ff.svc.Sweep(t.Context()))
-	rework := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	rework := pullRole(t, ff, domain.RunWorker)
 	if rework.Run.ID == queued {
 		t.Fatal("expected a replacement worker")
 	}

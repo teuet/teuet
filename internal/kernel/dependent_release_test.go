@@ -24,275 +24,54 @@ func TestDependentStartsAfterLanding(t *testing.T) {
 	equal(t, "dependent worker starts", *lease.Run.DossierID, dep.ID)
 }
 
-func TestDependentReleasedOnLandingTransition(t *testing.T) {
-	ff := newFleetFixture(t)
-	ctx := t.Context()
-	ff.db.tx.repositories = append(ff.db.tx.repositories, domain.Repository{ID: "repo-1"})
+// A dependent starts when every repository of the item it builds on carries the delivery, before
+// that item's checks, review or person have confirmed it.
+func TestDependentReleasedOnLanding(t *testing.T) {
+	human := domain.Check{ID: "human-1", Kind: domain.CheckHuman, Spec: "alice approves", Required: true}
+	for name, tc := range map[string]struct {
+		repos  []domain.Repository
+		checks []domain.Check
+	}{
+		"one repository":   {[]domain.Repository{{ID: "repo-1"}}, nil},
+		"human acceptance": {[]domain.Repository{{ID: "repo-1"}}, []domain.Check{human}},
+		"two repositories": {[]domain.Repository{{ID: "repo-1"}, {ID: "repo-2"}}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ff := newFleetFixture(t)
+			ctx := t.Context()
+			ff.db.tx.repositories = append(ff.db.tx.repositories, tc.repos...)
+			draft := ff.draft()
+			for _, repo := range tc.repos {
+				draft.RepoTargets = append(draft.RepoTargets, domain.RepoTarget{RepoID: repo.ID})
+			}
+			draft.Intent.Acceptance = append([]domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}, tc.checks...)
+			upstream := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
+			draft = ff.draft(upstream.ID)
+			draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
+			dep := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 
-	upDraft := ff.draft()
-	upDraft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
-	upDraft.Intent.Acceptance = []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}
-	upstream := unwrap(ff.svc.CreateDossier(ctx, owner, upDraft))(t)
+			check(t, ff.svc.Sweep(ctx))
+			delivery := ff.deliverWork("alice-work", len(tc.repos))
+			for i, repo := range tc.repos {
+				equal(t, "dependent before the landing", ff.dossier(dep.ID).WaitingOn, domain.WaitDeps)
+				target := "refs/heads/main"
+				if len(tc.repos) > 1 {
+					target = string(repo.ID) + ":" + target
+				}
+				ff.land(upstream.ID, target, strings.Repeat(string(rune('a'+i)), 40))
+			}
+			equal(t, "upstream is not confirmed", ff.dossier(upstream.ID).State, domain.DossierDelivered)
+			equal(t, "dependent after the landing", ff.dossier(dep.ID).WaitingOn, domain.WaitNone)
 
-	depDraft := ff.draft(upstream.ID)
-	depDraft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
-	dep := unwrap(ff.svc.CreateDossier(ctx, owner, depDraft))(t)
-	equal(t, "dependent waits before landing", ff.dossier(dep.ID).WaitingOn, domain.WaitDeps)
-
-	check(t, ff.svc.Sweep(ctx))
-	worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	commit := artifact(domain.ArtifactCommit, "alice-work")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
-
-	review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-		RunID: review.Run.ID, LeaseEpoch: review.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{artifact(domain.ArtifactLog, "pkg/a.go:1 ok")},
-		Review:    &ReviewDisposition{ArtifactSHA256: commit.SHA256, Decision: domain.DecisionApprove},
-	}))(t)
-
-	verifier := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	ev := artifact(domain.ArtifactLog, "pre-merge-pass")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-		RunID: verifier.Run.ID, LeaseEpoch: verifier.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{ev},
-		Probes:    probesFor(commit, ev, domain.VerificationPass, "probe-1"),
-	}))(t)
-	equal(t, "still waiting before merge lands", ff.dossier(dep.ID).WaitingOn, domain.WaitDeps)
-
-	mergeRun := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	opID := domain.SideEffectOpID(upstream.ID, upstream.Intent.Rev, domain.ActionMerge, "refs/heads/main")
-	put(&ff.db.tx.sideEffects, opID, domain.SideEffect{
-		OpID: opID, DossierID: upstream.ID, RunID: mergeRun.Run.ID, LeaseEpoch: 1, IntentRev: upstream.Intent.Rev,
-		Action: domain.ActionMerge, Target: "refs/heads/main", State: domain.SideEffectRequested,
-		RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at, LeaseNonceHash: mergeRun.Run.LeaseNonceHash, NodeID: ff.node.ID,
-	})
-	unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
-		OpID: opID, RunID: mergeRun.Run.ID, LeaseEpoch: 1, LeaseNonce: mergeRun.LeaseNonce,
-		State: domain.SideEffectCommitted, ResultRef: strings.Repeat("a", 40),
-	}))(t)
-	firstEvent := len(ff.db.tx.events)
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-		RunID: mergeRun.Run.ID, LeaseEpoch: mergeRun.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-	}))(t)
-
-	equal(t, "upstream confirmed", ff.dossier(upstream.ID).State, domain.DossierConfirmed)
-	equal(t, "dependent released immediately on landing", ff.dossier(dep.ID).WaitingOn, domain.WaitNone)
-	events := ff.db.tx.events[firstEvent:]
-	confirmed := slices.IndexFunc(events, func(row domain.AuditRow) bool {
-		return row.EntityID == upstream.ID && row.Detail.ReasonCode == "acceptance_satisfied"
-	})
-	released := slices.IndexFunc(events, func(row domain.AuditRow) bool {
-		return row.EntityID == dep.ID && row.Kind == domain.EventDossierWaitingChanged
-	})
-	if confirmed < 0 || released <= confirmed {
-		t.Fatalf("expected confirmation before dependent release, got event indexes %d and %d", confirmed, released)
+			ff.review(delivery, domain.DecisionApprove)
+			ff.probe(delivery, domain.VerificationPass)
+			if len(tc.checks) > 0 {
+				equal(t, "a person still has to accept", ff.dossier(upstream.ID).State, domain.DossierDelivered)
+				unwrap(ff.svc.RecordVerdict(ctx, owner, verdict(ff.dossier(upstream.ID), "alice-approve", domain.DecisionApprove)))(t)
+			}
+			equal(t, "upstream confirmed", ff.dossier(upstream.ID).State, domain.DossierConfirmed)
+		})
 	}
-}
-
-func TestDependentWaitsForHumanAcceptance(t *testing.T) {
-	ff := newFleetFixture(t)
-	ctx := t.Context()
-	ff.db.tx.repositories = append(ff.db.tx.repositories, domain.Repository{ID: "repo-1"})
-
-	upDraft := ff.draft()
-	upDraft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
-	upDraft.Intent.Acceptance = []domain.Check{
-		{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true},
-		{ID: "human-1", Kind: domain.CheckHuman, Spec: "alice approves", Required: true},
-	}
-	upstream := unwrap(ff.svc.CreateDossier(ctx, owner, upDraft))(t)
-
-	depDraft := ff.draft(upstream.ID)
-	depDraft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
-	dep := unwrap(ff.svc.CreateDossier(ctx, owner, depDraft))(t)
-
-	check(t, ff.svc.Sweep(ctx))
-	worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	commit := artifact(domain.ArtifactCommit, "human-gated-work")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
-
-	review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-		RunID: review.Run.ID, LeaseEpoch: review.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{artifact(domain.ArtifactLog, "pkg/a.go:1 ok")},
-		Review:    &ReviewDisposition{ArtifactSHA256: commit.SHA256, Decision: domain.DecisionApprove},
-	}))(t)
-
-	verifier := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	ev := artifact(domain.ArtifactLog, "pre-merge-pass")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-		RunID: verifier.Run.ID, LeaseEpoch: verifier.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{ev},
-		Probes:    probesFor(commit, ev, domain.VerificationPass, "probe-1"),
-	}))(t)
-
-	mergeRun := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	opID := domain.SideEffectOpID(upstream.ID, upstream.Intent.Rev, domain.ActionMerge, "refs/heads/main")
-	put(&ff.db.tx.sideEffects, opID, domain.SideEffect{
-		OpID: opID, DossierID: upstream.ID, RunID: mergeRun.Run.ID, LeaseEpoch: 1, IntentRev: upstream.Intent.Rev,
-		Action: domain.ActionMerge, Target: "refs/heads/main", State: domain.SideEffectRequested,
-		RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at, LeaseNonceHash: mergeRun.Run.LeaseNonceHash, NodeID: ff.node.ID,
-	})
-	unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
-		OpID: opID, RunID: mergeRun.Run.ID, LeaseEpoch: 1, LeaseNonce: mergeRun.LeaseNonce,
-		State: domain.SideEffectCommitted, ResultRef: strings.Repeat("a", 40),
-	}))(t)
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-		RunID: mergeRun.Run.ID, LeaseEpoch: mergeRun.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-	}))(t)
-
-	// Human acceptance is required, so landing must NOT release the dependent.
-	equal(t, "dependent still waits on deps", ff.dossier(dep.ID).WaitingOn, domain.WaitDeps)
-	view := unwrap(ff.svc.DossierView(ctx, dep.ID))(t)
-	if view.Wait == nil || view.Wait.Detail == nil || view.Wait.Detail.Ref != upstream.ID || view.Wait.Detail.Token != string(domain.DossierDelivered) {
-		t.Fatalf("wait = %+v, want dependency %s delivered", view.Wait, upstream.ID)
-	}
-
-	unwrap(ff.svc.RecordVerdict(ctx, owner, verdict(ff.dossier(upstream.ID), "alice-approve", domain.DecisionApprove)))(t)
-	equal(t, "upstream confirmed", ff.dossier(upstream.ID).State, domain.DossierConfirmed)
-	equal(t, "dependent released at closing", ff.dossier(dep.ID).WaitingOn, domain.WaitNone)
-}
-
-func TestDependentWaitsForTwoRepositoriesAndExternalPublication(t *testing.T) {
-	t.Run("two repositories", func(t *testing.T) {
-		ff := newFleetFixture(t)
-		ctx := t.Context()
-		ff.db.tx.repositories = append(ff.db.tx.repositories,
-			domain.Repository{ID: "repo-1"},
-			domain.Repository{ID: "repo-2"},
-		)
-		upDraft := ff.draft()
-		upDraft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}, {RepoID: "repo-2"}}
-		upDraft.Intent.Acceptance = []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}
-		upstream := unwrap(ff.svc.CreateDossier(ctx, owner, upDraft))(t)
-
-		depDraft := ff.draft(upstream.ID)
-		depDraft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
-		dep := unwrap(ff.svc.CreateDossier(ctx, owner, depDraft))(t)
-
-		check(t, ff.svc.Sweep(ctx))
-		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		c1 := artifact(domain.ArtifactCommit, "repo1-commit")
-		c2 := artifact(domain.ArtifactCommit, "repo2-commit")
-		manifest, repos := manifestOf(c1, c2)
-		req := receipt(*worker.Run, manifest)
-		req.Artifacts = []domain.Artifact{manifest, c1, c2}
-		req.RepoDeliveries = repos
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
-
-		review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-			RunID: review.Run.ID, LeaseEpoch: review.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-			Artifacts: []domain.Artifact{artifact(domain.ArtifactLog, "1-repo/a.go:1 ok")},
-			Review:    &ReviewDisposition{ArtifactSHA256: manifest.SHA256, Decision: domain.DecisionApprove},
-		}))(t)
-
-		verifier := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		ev := artifact(domain.ArtifactLog, "pre-merge-pass")
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-			RunID: verifier.Run.ID, LeaseEpoch: verifier.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-			Artifacts: []domain.Artifact{ev},
-			Probes:    probesFor(manifest, ev, domain.VerificationPass, "probe-1"),
-		}))(t)
-
-		// Land repo-1 only (1 of 2): incomplete publication must NOT release dependent.
-		m1 := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		target1 := "repo-1:refs/heads/main"
-		op1 := domain.SideEffectOpID(upstream.ID, upstream.Intent.Rev, domain.ActionMerge, target1)
-		put(&ff.db.tx.sideEffects, op1, domain.SideEffect{
-			OpID: op1, DossierID: upstream.ID, RunID: m1.Run.ID, LeaseEpoch: 1, IntentRev: upstream.Intent.Rev,
-			Action: domain.ActionMerge, Target: target1, State: domain.SideEffectRequested,
-			RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at, LeaseNonceHash: m1.Run.LeaseNonceHash, NodeID: ff.node.ID,
-		})
-		unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
-			OpID: op1, RunID: m1.Run.ID, LeaseEpoch: 1, LeaseNonce: m1.LeaseNonce,
-			State: domain.SideEffectCommitted, ResultRef: strings.Repeat("a", 40),
-		}))(t)
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-			RunID: m1.Run.ID, LeaseEpoch: m1.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		}))(t)
-
-		equal(t, "incomplete two-repo publication still holds dependent", ff.dossier(dep.ID).WaitingOn, domain.WaitDeps)
-
-		// Land repo-2 (2 of 2): complete local publication releases the dependent.
-		m2 := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		target2 := "repo-2:refs/heads/main"
-		op2 := domain.SideEffectOpID(upstream.ID, upstream.Intent.Rev, domain.ActionMerge, target2)
-		put(&ff.db.tx.sideEffects, op2, domain.SideEffect{
-			OpID: op2, DossierID: upstream.ID, RunID: m2.Run.ID, LeaseEpoch: 1, IntentRev: upstream.Intent.Rev,
-			Action: domain.ActionMerge, Target: target2, State: domain.SideEffectRequested,
-			RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at, LeaseNonceHash: m2.Run.LeaseNonceHash, NodeID: ff.node.ID,
-		})
-		unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
-			OpID: op2, RunID: m2.Run.ID, LeaseEpoch: 1, LeaseNonce: m2.LeaseNonce,
-			State: domain.SideEffectCommitted, ResultRef: strings.Repeat("b", 40),
-		}))(t)
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-			RunID: m2.Run.ID, LeaseEpoch: m2.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		}))(t)
-
-		equal(t, "upstream confirmed", ff.dossier(upstream.ID).State, domain.DossierConfirmed)
-		equal(t, "complete two-repo publication releases dependent", ff.dossier(dep.ID).WaitingOn, domain.WaitNone)
-	})
-
-	t.Run("external publication", func(t *testing.T) {
-		ff := newFleetFixture(t)
-		ctx := t.Context()
-		ff.db.tx.repositories = append(ff.db.tx.repositories, domain.Repository{
-			ID: "repo-ext",
-			Targets: []domain.PublicationTarget{
-				{Branch: "refs/heads/main", PublishTo: "gh=example.invalid/alice/repo:main"},
-			},
-		})
-		upDraft := ff.draft()
-		upDraft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-ext"}}
-		upDraft.Intent.Acceptance = []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}
-		upstream := unwrap(ff.svc.CreateDossier(ctx, owner, upDraft))(t)
-
-		depDraft := ff.draft(upstream.ID)
-		depDraft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-ext"}}
-		dep := unwrap(ff.svc.CreateDossier(ctx, owner, depDraft))(t)
-
-		check(t, ff.svc.Sweep(ctx))
-		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		commit := artifact(domain.ArtifactCommit, "ext-work")
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
-
-		review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-			RunID: review.Run.ID, LeaseEpoch: review.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-			Artifacts: []domain.Artifact{artifact(domain.ArtifactLog, "pkg/a.go:1 ok")},
-			Review:    &ReviewDisposition{ArtifactSHA256: commit.SHA256, Decision: domain.DecisionApprove},
-		}))(t)
-
-		verifier := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		ev := artifact(domain.ArtifactLog, "pre-merge-pass")
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-			RunID: verifier.Run.ID, LeaseEpoch: verifier.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-			Artifacts: []domain.Artifact{ev},
-			Probes:    probesFor(commit, ev, domain.VerificationPass, "probe-1"),
-		}))(t)
-
-		mergeRun := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		extTarget := "gh=example.invalid/alice/repo:main"
-		opID := domain.SideEffectOpID(upstream.ID, upstream.Intent.Rev, domain.ActionMerge, extTarget)
-		put(&ff.db.tx.sideEffects, opID, domain.SideEffect{
-			OpID: opID, DossierID: upstream.ID, RunID: mergeRun.Run.ID, LeaseEpoch: 1, IntentRev: upstream.Intent.Rev,
-			Action: domain.ActionMerge, Target: extTarget, State: domain.SideEffectRequested,
-			RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at, LeaseNonceHash: mergeRun.Run.LeaseNonceHash, NodeID: ff.node.ID,
-		})
-		unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
-			OpID: opID, RunID: mergeRun.Run.ID, LeaseEpoch: 1, LeaseNonce: mergeRun.LeaseNonce,
-			State: domain.SideEffectCommitted, ResultRef: strings.Repeat("a", 40),
-		}))(t)
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-			RunID: mergeRun.Run.ID, LeaseEpoch: mergeRun.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		}))(t)
-
-		// External publication releases dependents only at closing.
-		equal(t, "external publication still holds dependent", ff.dossier(dep.ID).WaitingOn, domain.WaitDeps)
-	})
 }
 
 func TestDependentWaitReasonOmitsLandedUpstream(t *testing.T) {
