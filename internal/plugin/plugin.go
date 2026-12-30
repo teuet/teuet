@@ -140,9 +140,10 @@ type Usage struct {
 
 // RuntimeError is a vendor failure mapped by an adapter into the fixed error classes (SPEC §8.5, §12.2).
 type RuntimeError struct {
-	Class   ErrorClass `json:"class"`
-	Message string     `json:"message"`
-	RetryAt *time.Time `json:"retry_at,omitempty"`
+	Class        ErrorClass `json:"class"`
+	Message      string     `json:"message"`
+	RetryAt      *time.Time `json:"retry_at,omitempty"`
+	LoginCommand string     `json:"login_command,omitempty"`
 }
 
 // ExitEvent reports child process termination status (SPEC §12.2).

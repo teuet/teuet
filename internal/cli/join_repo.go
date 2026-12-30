@@ -37,7 +37,7 @@ func joinSharedRepository(ctx context.Context, client *api.Client, home, cwd str
 	}
 	switch len(repos) {
 	case 0:
-		return "no registered repository has a shared Git address", nil
+		return fmt.Sprintf("No registered repository has a shared Git address. Run `teuet --home %s join --repo ID=/path` with an existing checkout", quoteJoinHome(home)), nil
 	case 1:
 		repo := repos[0]
 		root, err := cloneJoinRepository(ctx, home, cwd, repo)

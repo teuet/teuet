@@ -288,9 +288,10 @@ answer. The codex, claude, grok and agy adapters send one short line per row tha
 the final answer once (with optional `approach` alongside it). `usage` is
 `{tokens?, input?, cache_write?, cache_read?, output?, turns?, context?, cost?, basis?}`, where `cost` and `basis` appear together and
 `basis` is `measured` or `estimated`. A runtime `error` event has
-`{class, message, retry_at?}` with `class` one of `quota`, `auth`,
+`{class, message, retry_at?, login_command?}` with `class` one of `quota`, `auth`,
 `environment`, `failure`, `refused` (the model platform stopped the run for safety
 reasons).
+On an authentication failure, the adapter can supply `login_command` for join to show as the sign-in step.
 
 ### Events
 

@@ -10,7 +10,7 @@ import (
 
 func startNodeProcess(path string) (func(), error) {
 	cmd := exec.Command(path, os.Args[1:]...)
-	cmd.Env = os.Environ()
+	cmd.Env = append(os.Environ(), workerHandoverEnv+"=1")
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -991,6 +992,34 @@ func TestRepoAddRetroFlags(t *testing.T) {
 				t.Fatalf("invoked = %#v (wake=%d), want %#v", l0.invoked, wake, want)
 			}
 		})
+	}
+}
+
+func TestTeamQuickstartRepoAddRegistersSharedGit(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, quickstart, _ := strings.Cut(string(readme), "## Team mode quickstart")
+	quickstart, _, _ = strings.Cut(quickstart, "\n## ")
+	_, command, _ := strings.Cut(quickstart, "\nteuet repo add ")
+	command, _, _ = strings.Cut(command, "\n")
+	args := strings.Fields("repo add " + strings.ReplaceAll(command, `"`, ""))
+	parsed, err := parseOperator(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l0 := new(routes)
+	s := &operator{l0: l0, git: &gitRoutes{}, actor: testActor, clock: fixedClock{}}
+	if _, err := parsed.run(t.Context(), s, "/fixture"); err != nil {
+		t.Fatal(err)
+	}
+	req, ok := l0.invoked[2].(work.RegisterRequest)
+	if !ok || len(req.Targets) != 1 {
+		t.Fatal("quickstart repo add did not register a shared target")
+	}
+	if _, _, ok := req.Targets[0].SharedGit(); !ok {
+		t.Fatal("quickstart target has no shared Git address")
 	}
 }
 

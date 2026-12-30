@@ -1582,14 +1582,18 @@ Use the prompt or a private file when the calling shell records commands.
 In order, join
 
 1. qualifies the bundled adapters of installed vendor CLIs or the `--runtime` candidates, keeps existing declarations and saves newly qualified ones;
+   When an adapter supplies a login command for a signed-out CLI, join shows it and asks the member to repeat the same join command.
 2. stages locally generated human, L3 and machine credentials, registers the machine and activates those credentials.
    Repeating the command after interruption uses the same credentials and node if the invitation was already redeemed here.
    When another machine redeemed it or it expired, ask for a new invitation;
+   When the name differs from the invitation, use its intended name or ask an owner for a new invitation.
 3. binds the current checkout by explicit mapping or credential-free origin match.
    Outside a checkout it clones the sole registered repository with a shared Git address, using the machine's Git credentials without prompting.
    When several qualify, name one with `--repo ID`.
+   Without a shared Git address, join shows how to use an existing checkout with `--repo ID=/path`.
    A clone never overwrites an existing checkout, and failure names the address without credentials and the required Git access;
 4. starts the background service unless `--no-service` was given, then runs the doctor checks;
+   With `--no-service`, join shows how to run the node in the foreground for the selected home.
 5. files and follows a repository-free trial item owned by the member and routed to this machine, choosing the cheapest model when declared costs can be compared.
    It reports “this machine is ready to work” as soon as a worker on this machine delivers and the file check passes on that delivery.
    Review and confirmation can still be pending.

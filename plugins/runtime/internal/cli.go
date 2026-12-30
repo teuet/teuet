@@ -200,6 +200,14 @@ func (c CLI) Run(ctx context.Context, req plugin.StartRequest, args []string, pa
 	return emitExit(emit, exitCode, ClassifyStream(exitCode, terminal, codes.String(), failures.String(), stderr, cliText, now))
 }
 
+// WithLoginCommand adds sign-in guidance to an authentication failure.
+func WithLoginCommand(err *plugin.RuntimeError, command string) *plugin.RuntimeError {
+	if err != nil && err.Class == plugin.ErrorAuth {
+		err.LoginCommand = command
+	}
+	return err
+}
+
 // CumulativeUsage forwards each new total and skips a second copy of the same total.
 // Callers choose which total to report.
 type CumulativeUsage struct {

@@ -160,6 +160,32 @@ func TestNeverStartedNodeNotUnhealthy(t *testing.T) {
 	}
 }
 
+func TestJoinNamesLoginCommandAndRetry(t *testing.T) {
+	putFakeExecutables(t, "teuet-runtime-example")
+	home := t.TempDir()
+	var auth plugin.RuntimeError
+	if err := json.Unmarshal([]byte(`{"class":"auth","message":"signed out","login_command":"example auth login"}`), &auth); err != nil {
+		t.Fatal(err)
+	}
+	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+		return nodeagent.DiscoveredRuntime{Spec: c, ProbeResult: plugin.ProbeSuiteResult{
+			FailureReason: auth.Message, RuntimeError: &auth,
+		}}
+	})
+	var stdout, stderr bytes.Buffer
+	const token = "fixture-invite"
+	link := joinURL("https://team.example.invalid", "alice", token)
+	args := []string{"--home", home, "join", link, "--runtime", "example=teuet-runtime-example"}
+	code := runCLI(t.Context(), args, &stdout, &stderr, dialCommand, watchDeps{}, discover)
+	if code == 0 || !strings.Contains(stderr.String(), "Run `example auth login`") ||
+		!strings.Contains(stderr.String(), "run the same join command again") || strings.Contains(stderr.String(), "install the teuet-runtime") {
+		t.Fatal("join did not give sign-in and retry instructions")
+	}
+	if strings.Contains(stdout.String()+stderr.String(), token) {
+		t.Fatal("join disclosed the invitation")
+	}
+}
+
 // TestJoinJSONOmitsGenomePayload covers requirement 4: join --json carries each active genome's
 // label, version and sha plus the next-step hint, never the policy payload text.
 func TestJoinJSONOmitsGenomePayload(t *testing.T) {
@@ -272,20 +298,15 @@ func backtickCommands(s string) []string {
 // failing because `node service` defines no --node flag).
 func TestJoinNextCommandRuns(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice's node")
-	const server = "https://team.invalid"
-	fake := &teamClientFake{join: func(req kernel.JoinRequest) (kernel.JoinResult, error) {
-		return kernel.JoinResult{Member: domain.TeamMember{ID: req.MemberID}, L3Token: &domain.PrincipalToken{},
-			Node: &domain.Node{ID: req.Node.ID}}, nil
-	}}
-	dial := func(cfg api.ClientConfig) (commandClient, error) { return fake, nil }
+	server, mint := joinTestServer(t)
 	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
 		return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
 	})
 
 	var stdout, stderr bytes.Buffer
-	args := []string{"--home", home, "join", server, "--no-service", "--token-file", joinTokenFile(t, "invite-fixture"), "--member", "alice", "--node", "node-1",
-		"--runtime", "qualified=fake", "--json"}
-	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
+	args := []string{"--home", home, "join", server, "--no-service", "--token-file", mint(), "--member", "alice", "--node", "node-1",
+		"--runtime", "qualified=missing-example-adapter", "--json"}
+	if code := runCLI(t.Context(), args, &stdout, &stderr, dialCommand, watchDeps{}, discover); code != 0 {
 		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
 	}
 	var out struct {
@@ -312,6 +333,18 @@ func TestJoinNextCommandRuns(t *testing.T) {
 	fields := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(output), "\r\n", "\n")), "\n")
 	if !slices.Equal(fields, []string{"--home", home, "node", "doctor"}) {
 		t.Fatalf("repair command arguments = %q", fields)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := runCLI(t.Context(), []string{"--home", home, "join", "--no-service", "--runtime", "qualified=missing-example-adapter", "--text"}, &stdout, &stderr, dialCommand, watchDeps{}, discover); code != 0 {
+		t.Fatalf("repeat join exit=%d stderr=%s", code, &stderr)
+	}
+	command := "Run `teuet --home " + quoteJoinHome(home)
+	for _, want := range []string{command + " join --repo ID=/path`", command + " node run`"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("join output missing %q:\n%s", want, &stdout)
+		}
 	}
 }
 
@@ -698,6 +731,11 @@ func TestJoinPositionalLinkFromFreshHome(t *testing.T) {
 			t.Fatal("join disclosed the invitation")
 		}
 		return code, output.String()
+	}
+	if code, out := run(joinURL(server, "bob", raw)); code != 1 ||
+		!strings.Contains(out, "invitation is for") || !strings.Contains(out, "Use the name in the invitation") ||
+		!strings.Contains(out, "ask a team owner for a new invitation") {
+		t.Error("join did not explain how to recover from an invitation name mismatch")
 	}
 	if code, out := run(link); code != 1 || !strings.Contains(out, "machine joined") || !strings.Contains(out, "install a supported vendor CLI") {
 		t.Fatalf("fresh join = %d: %s", code, out)

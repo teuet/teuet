@@ -328,6 +328,9 @@ func TestAgyErrorsAndMissingUsage(t *testing.T) {
 			} else if failure == nil || failure.Class != tc.class {
 				t.Fatalf("error = %+v, want %s", failure, tc.class)
 			}
+			if tc.class == plugin.ErrorAuth && failure.LoginCommand != "agy login" {
+				t.Fatalf("sign-in command = %q", failure.LoginCommand)
+			}
 			if tc.scenario == "quota" {
 				want := time.Date(2026, 12, 10, 14, 30, 0, 0, time.UTC)
 				if failure.RetryAt == nil || !failure.RetryAt.Equal(want) {
