@@ -1443,7 +1443,10 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 				h.child, h.sessionPath, h.useTmux = session, session.path, session.tmuxID != ""
 			}
 			stopErr := h.stopSession()
-			if stopErr == nil && len(h.cfg.Runtimes) == 0 && errors.Is(err, kernel.ErrHostL3LeaseHeld) {
+			if stopErr == nil && len(h.cfg.Runtimes) == 0 && !errors.Is(err, kernel.ErrForbidden) {
+				if errors.Is(err, kernel.ErrStaleEpoch) {
+					err = fmt.Errorf("the selection or its holder changed, so the session ended and the host registers again: %w", err)
+				}
 				// Keep the old grant for final usage until the heartbeat succeeds.
 				h.instance, h.stopErr = "", err
 				h.mu.Lock()

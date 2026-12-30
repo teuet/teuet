@@ -254,8 +254,8 @@ func TestHostedAutoUpgradeAdoptsWindowAndPendingNews(t *testing.T) {
 				t.Fatalf("old process renewed after the epoch moved on: %v", err)
 			}
 			_ = late.sendHeartbeat(ctx)
-			if live, err := h.alive(ctx); live || err != nil || late.hostL3.stopErr == nil {
-				t.Fatalf("session after its lease ended: live=%t, %v, stop=%v", live, err, late.hostL3.stopErr)
+			if live, err := h.alive(ctx); live || err != nil || late.hostL3.leaseEpoch != 0 {
+				t.Fatalf("session after its lease ended: live=%t, %v, epoch=%d", live, err, late.hostL3.leaseEpoch)
 			}
 		})
 	}

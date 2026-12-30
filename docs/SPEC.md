@@ -1692,7 +1692,9 @@ A registered, active node of the member hosts with its node credential.
 3. *Renew* every 30 s with `Acquire: false`, the **granted** epoch and otherwise identical fields.
    This also succeeds after expiry while epoch, instance and digest are unchanged, so the session outlives an absence of L0.
    On `stale_epoch`, `host_l3_held` or `forbidden` during renewal, it ends the session and logs the reason.
-   A dedicated host exits with an error; a process with workers keeps them running and reports the hosting failure.
+   After `stale_epoch` or `host_l3_held` a dedicated host keeps running, reports the final usage and registers again on the next heartbeat with a new proof.
+   After `forbidden`, or when it cannot end its session, it exits with an error.
+   A process with workers keeps them running and reports the hosting failure.
    Other errors are retried.
 4. *Launch*: write `<granted epoch>.<proof>` to a fresh 0600 file in the node state directory, named by `TEUET_L3_SESSION` (the default for `--l3-session`) beside `TEUET_HOST_L3_MEMBER`, and remove it when the session ends.
 
