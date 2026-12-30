@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -91,6 +92,15 @@ func TestWindowsPartPattern(t *testing.T) {
 			if matches != want {
 				t.Errorf("%s belongs to %d parts, want %d", name, matches, want)
 			}
+		}
+	}
+}
+
+func TestWindowsWorkerPart(t *testing.T) {
+	packages := []string{"example.invalid/d", cli, "example.invalid/c", nodeagent, "example.invalid/b", "example.invalid/a"}
+	for i, want := range [][]string{{"example.invalid/a", "example.invalid/d"}, {"example.invalid/b"}, {"example.invalid/c"}} {
+		if got := workerPart(slices.Clone(packages), i+1, 3); !slices.Equal(got, want) {
+			t.Errorf("part %d got %v, want %v", i+1, got, want)
 		}
 	}
 }

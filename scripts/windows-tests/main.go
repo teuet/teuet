@@ -18,6 +18,7 @@ import (
 
 const exceptionFile = ".github/windows-test-exceptions.txt"
 const nodeagent = "github.com/teuet/teuet/internal/nodeagent"
+const cli = "github.com/teuet/teuet/internal/cli"
 
 var workerPackages = []string{"./cmd/teuet", "./internal/plugin/...", "./internal/nodeagent/...",
 	"./internal/merge/...", "./internal/cas/...", "./internal/cli/...", "./plugins/runtime/..."}
@@ -71,25 +72,29 @@ func checkWindows(args []string) report {
 	}
 	r.listed = len(exceptions)
 
-	if len(args) != 0 {
-		if len(args) != 1 {
-			r.fail("Usage: windows-tests [part/total]")
-			return r
-		}
-		pattern, err := discoverPart(args[0])
-		if err != nil {
-			r.fail("%v", err)
-			return r
-		}
-		r.runPackage(nodeagent, exceptions, "-run", pattern)
+	if len(args) != 1 {
+		r.fail("Usage: windows-tests cli|part/total")
 		return r
 	}
 
-	build := exec.Command("go", "build", "./cmd/teuet", "./plugins/runtime/...")
-	build.Stdout, build.Stderr = os.Stdout, os.Stderr
-	if err := build.Run(); err != nil {
-		r.fail("Worker and adapter build failed: %v", err)
+	if args[0] == "cli" {
+		r.runPackage(cli, exceptions)
+		return r
 	}
+
+	index, total, _ := strings.Cut(args[0], "/")
+	part, partErr := strconv.Atoi(index)
+	parts, partsErr := strconv.Atoi(total)
+	if partErr != nil || partsErr != nil || part < 1 || part > parts {
+		r.fail("Expected part/total, got %q", args[0])
+		return r
+	}
+	pattern, err := discoverPart(part, parts)
+	if err != nil {
+		r.fail("%v", err)
+		return r
+	}
+	r.runPackage(nodeagent, exceptions, "-run", pattern)
 
 	list := exec.Command("go", append([]string{"list"}, workerPackages...)...)
 	list.Stderr = os.Stderr
@@ -102,22 +107,22 @@ func checkWindows(args []string) report {
 	if len(packages) == 0 {
 		r.fail("Go listed no worker packages")
 	}
-	for _, pkg := range packages {
-		// The nodeagent package runs in the numbered matrix jobs.
-		if pkg != nodeagent {
-			r.runPackage(pkg, exceptions)
-		}
+	for _, pkg := range workerPart(packages, part, parts) {
+		r.runPackage(pkg, exceptions)
 	}
 	return r
 }
 
-func discoverPart(spec string) (string, error) {
-	index, total, _ := strings.Cut(spec, "/")
-	part, partErr := strconv.Atoi(index)
-	parts, partsErr := strconv.Atoi(total)
-	if partErr != nil || partsErr != nil || part < 1 || part > parts {
-		return "", fmt.Errorf("Expected part/total, got %q", spec)
-	}
+// Each numbered job runs part of nodeagent and a share of the other worker packages.
+func workerPart(packages []string, part, parts int) []string {
+	packages = slices.DeleteFunc(packages, func(pkg string) bool {
+		return pkg == cli || pkg == nodeagent
+	})
+	slices.Sort(packages)
+	return selectPart(packages, part, parts)
+}
+
+func discoverPart(part, parts int) (string, error) {
 	list := exec.Command("go", "test", "-list", ".", nodeagent)
 	list.Stderr = os.Stderr
 	out, err := list.Output()
@@ -126,15 +131,15 @@ func discoverPart(spec string) (string, error) {
 	}
 	pattern := partPattern(string(out), part, parts)
 	if pattern == "" {
-		return "", fmt.Errorf("%s: no tests found for part %s", nodeagent, spec)
+		return "", fmt.Errorf("%s: no tests found for part %d/%d", nodeagent, part, parts)
 	}
 	return pattern, nil
 }
 
 var testName = regexp.MustCompile(`^(Test|Fuzz|Example)[\pL\p{Nd}_]*$`)
 
-// As in test-part.sh, every parts-th name in the sorted list belongs to the
-// same part. Go's -run selects all subtests of each selected top-level name.
+// Every parts-th name in the sorted list belongs to the same part.
+// Go's -run selects all subtests of each selected top-level name.
 func partPattern(list string, part, parts int) string {
 	var names []string
 	for line := range strings.SplitSeq(list, "\n") {
@@ -144,11 +149,15 @@ func partPattern(list string, part, parts int) string {
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
+	return runPattern(selectPart(names, part, parts))
+}
+
+func selectPart(names []string, part, parts int) []string {
 	var selected []string
 	for i := part - 1; i < len(names); i += parts {
 		selected = append(selected, names[i])
 	}
-	return runPattern(selected)
+	return selected
 }
 
 func runPattern(names []string) string {

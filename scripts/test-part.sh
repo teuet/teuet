@@ -1,31 +1,43 @@
 #!/bin/sh
-# Run one part of the tests: test-part.sh <part>/<parts> [go test flags], for example 2/4 -race.
-#
-# Every <parts>-th name of `go test -list`, sorted, belongs to a part, so a new package or
-# test lands in exactly one without a list to maintain. A name that two packages share counts
-# once: both run in the same part. Before it runs, each part checks that the listed packages
-# are those of `go list` and that all parts together are the listed tests, each once.
+# Run one part of go test ./..., for example test-part.sh 2/7 -race.
 set -eu
-part=${1%%/*}
-parts=${1#*/}
-[ "$1" = "$part/$parts" ] && [ "$part" -ge 1 ] && [ "$part" -le "$parts" ] || {
+wrapped=0
+if [ "${1:-}" = --run ]; then
+	shift
+	wrapped=1
+fi
+spec=${1:-}
+part=${spec%%/*}
+parts=${spec#*/}
+case "$part/$parts" in
+	*[!0-9/]* | /* | */ | */*/*) part=0 ;;
+esac
+if [ "$spec" != "$part/$parts" ] || [ "$part" -lt 1 ] || [ "$part" -gt "$parts" ]; then
 	echo "usage: $0 <part>/<parts> [go test flags]" >&2
 	exit 2
-}
+fi
 shift
-go=${GO:-go}
 
-list=$("$go" test "$@" -list . ./...) || { printf '%s\n' "$list" >&2; exit 1; }
-packages=$("$go" list ./... | sort)
-listed=$(printf '%s\n' "$list" | awk '$1 == "ok" || $1 == "?" { print $2 }' | sort)
-[ "$listed" = "$packages" ] || { echo "the listed packages are not those of go list ./..." >&2; exit 1; }
+if [ "$wrapped" = 0 ]; then
+	# Go invokes the wrapper in each package directory. Listing and running the same
+	# binary avoids a separate build and lets testing start as soon as a package links.
+	TEUET_TEST_PART_SCRIPT=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+	export TEUET_TEST_PART_SCRIPT
+	runner="sh -c 'exec sh \"\$TEUET_TEST_PART_SCRIPT\" --run \"\$@\"' sh $spec"
+	exec "${GO:-go}" test -count=1 -exec "$runner" "$@" ./...
+fi
 
-names=$(printf '%s\n' "$list" | grep -E '^(Test|Fuzz|Example)' | sort -u)
-names_of() { printf '%s\n' "$names" | awk -v i="$1" -v n="$parts" 'NR % n == i % n'; }
-together=$(for i in $(seq "$parts"); do names_of "$i"; done | sort)
-[ "$together" = "$names" ] || { echo "the $parts parts together are not the listed tests" >&2; exit 1; }
+binary=$1
+shift
+list=$("$binary" -test.list=.) || { printf '%s\n' "$list" >&2; exit 1; }
+# Keep the binary's order, which spreads tests from each source file across parts.
+names=$(printf '%s\n' "$list" | awk '/^(Test|Fuzz|Example)[^[:space:]]*$/')
+names_of() { printf '%s\n' "$names" | awk -v i="$1" -v n="$parts" 'NF && NR % n == i % n'; }
+together=$(for i in $(seq "$parts"); do names_of "$i"; done | LC_ALL=C sort)
+expected=$(printf '%s\n' "$names" | LC_ALL=C sort -u)
+[ "$together" = "$expected" ] || { echo "${binary##*/}: parts do not cover each listed test exactly once" >&2; exit 1; }
 
+# A small package may have no tests in this part. Still execute its TestMain.
 mine=$(names_of "$part")
-[ -n "$mine" ] || { echo "part $part of $parts is empty" >&2; exit 1; }
-echo "part $part of $parts: $(printf '%s\n' "$mine" | wc -l) of $(printf '%s\n' "$names" | wc -l) test names"
-exec "$go" test "$@" -run "^($(printf '%s\n' "$mine" | paste -sd '|' -))\$" ./...
+pattern=$(printf '%s\n' "$mine" | paste -sd '|' -)
+exec "$binary" "$@" "-test.run=^($pattern)\$"
