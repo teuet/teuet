@@ -6,23 +6,93 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-31
+
+### What changes for you
+
+- **Your name, credentials and settings belong to you.** In v0.11.0 and earlier, anyone in a space could act in another member's name.
+  If more than one person uses your space, upgrade before you invite anyone.
+  Only you can now issue credentials for your supervisor and machines or change your profile.
+  Adding a machine keeps your time zone and deputy, even when you join with `human.token`.
+  Any person in the space can still revoke a credential or invitation. If someone revokes yours, you get one notice that says who did it and which one.
+- **A hosted supervisor comes back on its own after a manual session.** A waiting host takes over on its next heartbeat after your manual lease expires.
+  A pause lasts until you switch modes. When a pause or a live manual session blocks a recently registered host, `teuet l3 status`, the host log and a notice explain why and show how to start it.
+- **Less waiting in spaces with many finished items.** Status, attention, the supervisor brief, Fleet, Activity and Insights can open faster.
+  Status, attention and the brief skip most finished item history. The reports read fewer records, and Work reuses the board and item details as you move between items.
+  `teuet recall` ranks closing notes before reading item histories.
+- **The web page offers actions you can take now.** Only the person asked sees the answer buttons. Only the item owner sees controls to park, reactivate, reprioritize or cancel it.
+  You can choose an open key result when you accept a work request. Work and Activity show which decisions only you can make and which you can share with your supervisor.
+- **Suggested commands work as shown.** Status shows the arguments for accepting or refusing a work request. Permission questions quote options with spaces.
+  For questions that accept a verdict, `teuet ask answer --verdict ID` now works without `--option`.
+  `teuet say` tells you when an item is closed and no worker will read the message.
+- **Pages are easier to read on a phone.** Stage labels line up with their results, and links to key results bring the heading into view.
+  The item page and the CLI show why an item came back. Earlier failures stay in the history, and the current round shows its own checks and review.
+- **Join checks the machine before using the invitation.** If Git or a working agent is missing, you can retry with the same link.
+  Join checks the Git name and email in the current checkout when available. `teuet node doctor` explains when missing Git identity prevents a trial.
+  Join saves the checkout assignment and node settings after registration. If the reply gets lost, retry in the same home.
+  Credentials and invitations keep working when the server clock moves back. `teuet invite list` hides invitations for names that have since joined.
+- **Writers see what failed on their branch.** Each start or continuation lists the five newest unrepaired failures from other items, including cancelled repairs.
+  If branch checks cannot identify the cause, owners of up to 20 recent merges since the last green run get a notice.
+  Dependents hear when a branch check reopens an item.
+- **Close a reopened item when the original work was right.** `teuet reopen --close` and the coordinator can accept evidence that a new delivery has the same content, even after a rebase.
+  The coordinator sees the choices available for each item.
+- **Search and Activity.** Search includes items and key results without an objective. Activity counts only the entries shown and offers to clear a filter with no matches.
+
+### Known limits
+
+- Upgrading leaves existing credentials in force, including ones issued for another member before v0.12.0.
+- The board still reads finished items' pipelines. The time to open it can grow with the history of the space.
+- Ordinary Git deliveries can land before checks and review finish. A failed commit can stay on the branch after a repair is parked or cancelled.
+  A warning does not stop other work. Branch checks can miss a failure that was fixed between tested commits.
+- With several repositories, the automatic scoped Go check lists failing packages on the bases. Use required command checks to test the repositories together.
+  A merge lands one target at a time. If a later target fails, earlier ones stay landed.
+- The server and hosted supervisor run on Linux, macOS or WSL. Native Windows workers require Windows 11.
+- Estimates use today's declared prices, so changes can affect past reports. Runs before v0.11.0 lack separate prompt cache write counts.
+  Without a `cache_write` rate, estimates price writes as input.
+- The first automatic upgrade of a hosted supervisor from v0.10.0 or earlier still changes its lease.
+- A reopened item needs proof that the delivery matches the earlier one. A truncated diff alone cannot prove a match.
+
 ### Breaking
 
-- **Removed `teuet join --install-hooks`.** Drop `--install-hooks` from scripts; it had no effect and is now rejected as an unknown option.
-- **Once a person has joined under a name, only that member makes its supervisor and node credentials and changes its profile.** `teuet token mint --kind l3` and `--kind node`, node registration and `teuet member set` refuse everybody else. A name without a person, such as that of an extension, stays open to every person.
+- **Member rights.** `teuet member set`, `teuet node register` and `teuet token mint --kind node` now refuse another person acting for a member.
+  The same checks apply over HTTP. A name belongs to a person once they have a human credential or have issued credentials. Revocation leaves that rule in force.
+  Any person can set the profile and issue node or supervisor credentials for a name without a person.
+  This lets `teuet token mint --kind l3 --member NAME` work for an extension. You cannot invite someone else under a name that already has a profile or credentials.
+- **Join.** Remove `--install-hooks` from scripts. Join now rejects it.
+  A first join needs Git and normally a working agent. Use `--runtime none` for registration alone. This skips the service and trial.
+  The server and token form with `--no-service` still allows registration without an agent.
+  `POST /api/v1/join` now returns HTTP 403 with `invitation_revoked` for a revoked invitation.
+- **Supervisor leases.** Manual mode no longer blocks hosts after expiry. Keep renewing the lease while planning by hand.
+  `teuet l3 switch --mode hosted` and `POST /api/v1/l3/switch` accept an omitted runtime. The first host to claim the lease supplies it.
+  `POST /node/heartbeat` can return the selection's `L3Epoch` during a pause or manual session. Registration alone grants no lease.
+- **Coordinator decisions.** The brief lists actions by item. `say`, `restart`, `route`, `order` and `limit` require an open or running item.
+  A refused `close_as_right`, including one without evidence, becomes `escalate_intent`. The supervisor gets the refusal and the other decisions still take effect.
+  Patch comparisons now use the context around each edit to distinguish identical changes in different functions.
+- **Efficiency.** `landing_to_confirmation.pending` now counts each item once if its latest landing falls in the selected window and still awaits confirmation.
+  Cancelled and folded items and superseded landings are excluded. Confirmed landings still count separately. `metric_def_ver` stays at 7.
+- **Views and replies.** Status lines, item views and board headlines add `return` for a reopening or send-back.
+  The item view's `present` identifies the current delivery and records. `current_probes` is empty when the delivery belongs to an earlier round.
+  Board headlines add `kind` and `working`. Pipeline steps add `queued`. Steer replies can include `State`.
+  The CLI heading `Needs you` is now `Needs you or L3`.
+- **Extension pins.** Pin unmarked contracts and runtime adapters to `v0.12.0`. HTTP views keep `contract_version: 8` and the runtime handshake keeps `1.0`.
+  See [EXTENSIONS](docs/EXTENSIONS.md).
 
-### Changed
+### Upgrade from v0.11.0
 
-- **You hear when somebody else revokes your credential or invitation.** Every person can still revoke; the owner gets one notice that says who did it and which one.
-- **Join checks for Git and a working agent before it uses the invitation.** If one is missing, the invitation stays unused and you can run join again. `teuet join --runtime none` registers a machine without an agent.
+SQLite and Postgres go from schema `202612301300` to `202612301900`.
+Both [SQLite](internal/store/migrations/202612301900_audit_entity.sql) and [Postgres](internal/store/pgmigrations/202612301900_audit_entity.sql) add one migration, `202612301900_audit_entity.sql`.
+It indexes `audit_events` by `entity_id` and `kind`.
 
-### Fixed
+Follow [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) for backup checks, service commands and recovery.
 
-- `teuet token mint --kind l3 --member NAME` works for the member of an extension, as [EXTENSIONS](docs/EXTENSIONS.md) describes.
-- Adding a machine with your own `human.token` keeps your time zone and deputy.
-- Credentials and invitations keep working when the clock of the server steps back.
-- `teuet invite list` leaves out invitations for a name that has joined since.
-- **A hosted supervisor comes back by itself after a manual session.** An expired manual lease no longer blocks the host, which claims on its next heartbeat and continues its session. While a pause or a live manual session keeps it away, `teuet l3 status`, the host's log and one notice say so and name the command that starts it. `teuet l3 switch --mode hosted` no longer needs `--runtime`.
+1. Stop workers and hosted supervisors, then every server using the ledger.
+   For Postgres, make and verify a manual backup of the stopped database.
+2. Install v0.12.0 everywhere, including the CLI and adapters. Start the server first.
+   For SQLite, the server automatically copies the ledger to `ledger.sqlite.before-upgrade-v<N>` before migrating.
+3. Check the server and run `teuet node doctor` before restarting workers and supervisors. Check `teuet team` afterwards.
+
+**To go back to v0.11.0**, stop in the same order. Put the SQLite copy back in place or restore the Postgres dump into a new, empty database.
+Reinstall v0.11.0 everywhere. Start the server, reconcile later landings, then restart workers and supervisors.
 
 ## [0.11.0] - 2026-12-30
 
@@ -1105,7 +1175,8 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/teuet/teuet/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/teuet/teuet/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/teuet/teuet/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/teuet/teuet/compare/v0.8.0...v0.9.0
