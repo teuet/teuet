@@ -23,7 +23,12 @@ const rectInView = (r, vh) => {
 export function inView(node) {
   if (!node || typeof node.getBoundingClientRect !== "function") return true;
   const vh = globalThis.innerHeight || globalThis.document?.documentElement?.clientHeight || 0;
-  return rectInView(node.getBoundingClientRect(), vh);
+  const rect = node.getBoundingClientRect();
+  if (!rectInView(rect, vh)) return false;
+  const strip = node.closest?.(".now-groups");
+  if (!strip || strip.scrollHeight <= strip.clientHeight) return true;
+  const clip = strip.getBoundingClientRect();
+  return rect.bottom > clip.top && rect.top < clip.bottom;
 }
 
 const inRoot = (root, node) => !root || !node || !node.isConnected || root === node || (typeof root.contains === "function" && root.contains(node));
@@ -98,12 +103,16 @@ function run(node, frames, options, fx = null, onEnd = null) {
   });
 }
 
+function emphasize(node, duration, fx) {
+  if (!node || reduced()) return Promise.resolve();
+  return run(node, [{ transform: "translateY(-2px)" }, { transform: "none" }], { duration, easing: cssVar("--ease-out", "ease-out") }, fx);
+}
+
 export function tick(node, toNumber, { format = String, fx = null } = {}) {
   const next = format(toNumber);
   const prev = node.textContent;
   node.textContent = next;
-  if (!prev || prev === next || reduced() || pageHidden()) return;
-  run(node, [{ opacity: 0.35 }, { opacity: 1 }], { duration: DUR.count, easing: cssVar("--ease-out", "ease-out") }, fx);
+  if (prev && prev !== next) emphasize(node, DUR.count, fx);
 }
 
 export function pulse(node, fx = null) {
@@ -123,8 +132,8 @@ export function stageChange(node, fx = null) {
   return run(node, [{ opacity: 0.15 }, { opacity: 1 }], { duration: reduced() ? DUR.reduced : DUR.stage, easing: cssVar("--ease-out", "ease-out") }, fx);
 }
 
-export function fade(node, fx = null) {
-  return run(node, [{ opacity: 0 }, { opacity: 1 }], { duration: reduced() ? DUR.reduced : DUR.stage, easing: cssVar("--ease-out", "ease-out") }, fx);
+export function phraseChange(node, fx = null) {
+  return emphasize(node, DUR.stage, fx);
 }
 
 export function meter(node, from, to, fx = null) {
@@ -133,8 +142,7 @@ export function meter(node, from, to, fx = null) {
 }
 
 export function select(node, fx = null) {
-  if (!node) return Promise.resolve();
-  return run(node, [{ opacity: 0.72 }, { opacity: 1 }], { duration: DUR.select, easing: cssVar("--ease-out", "ease-out") }, fx);
+  return emphasize(node, DUR.select, fx);
 }
 
 export function resize(node, from, to, fx = null) {
@@ -143,10 +151,10 @@ export function resize(node, from, to, fx = null) {
 }
 
 export function enter(node, fx = null) {
-  const opts = { duration: reduced() ? DUR.reduced : DUR.enter, easing: cssVar("--ease-out", "ease-out") };
-  if (reduced()) return run(node, [{ opacity: 0 }, { opacity: 1 }], opts, fx);
+  if (reduced()) return Promise.resolve();
+  const opts = { duration: DUR.enter, easing: cssVar("--ease-out", "ease-out") };
   const h = node.getBoundingClientRect?.().height ?? 0;
-  return run(node, [{ height: "0px", opacity: 0, overflow: "hidden" }, { height: `${h}px`, opacity: 1, overflow: "hidden" }], opts, fx);
+  return run(node, [{ height: "0px", overflow: "hidden" }, { height: `${h}px`, overflow: "hidden" }], opts, fx);
 }
 
 export function leave(node, fx = null) {

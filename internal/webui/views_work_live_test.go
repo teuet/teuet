@@ -463,6 +463,47 @@ func TestWorkHoverPreviewAndKeys(t *testing.T) {
 	}
 }
 
+func TestWorkNowSkipsClippedRows(t *testing.T) {
+	t.Parallel()
+	board := func(n int) domain.BoardView {
+		items := make([]wItem, n)
+		for i := range items {
+			items[i] = wItem{state: domain.DossierRunning, verify: domain.PipelineRunning}
+		}
+		return workBoard([]wObj{{title: "Work", krs: []wKR{{title: "Busy", items: items}}}})
+	}
+	h := newWorkShell(t, board(6))
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, browser, 390, 844, true)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".now-row").length === 6 && document.querySelectorAll(".w-row").length === 6`)
+	browser.Eval(t, `(() => {
+		window.__clipped = [];
+		const animate = Element.prototype.animate;
+		Element.prototype.animate = function(...args) {
+			if (this.matches(".now-row") && this.getBoundingClientRect().top >= this.closest(".now-groups").getBoundingClientRect().bottom)
+				window.__clipped.push(this.dataset.key);
+			return animate.apply(this, args);
+		};
+	})()`)
+	h.serve(board(7))
+	h.push()
+	browser.Wait(t, `document.querySelectorAll(".now-row").length === 7`)
+	if browser.EvalString(t, `String((() => {
+		const row = document.querySelector(".now-row:last-child").getBoundingClientRect();
+		return row.top >= document.querySelector(".now-groups").getBoundingClientRect().bottom && row.bottom < innerHeight;
+	})())`) != "true" {
+		t.Fatal("expected the new row to be inside the window but below the Now scroll area")
+	}
+	h.serve(board(6))
+	h.push()
+	browser.Wait(t, `document.querySelectorAll(".now-row").length === 6`)
+	if got := browser.EvalString(t, `window.__clipped.join(",")`); got != "" {
+		t.Errorf("clipped Now rows animated on entry or exit: %s", got)
+	}
+}
+
 // TestWorkMotionRules verifies the Work view's finite-motion contract in a real browser:
 // nothing moves forever (including skeletons and data-updating), off-screen rows never animate,
 // hidden-page changes play nothing, selection is 120ms, leaving/moved rows are 160ms/240ms,

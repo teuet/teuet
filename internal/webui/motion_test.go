@@ -77,10 +77,22 @@ if (process.argv[3] === "motion") {
   check("meter 280ms scaleX", mt.anims[0].opts.duration === 280 && mt.anims[0].frames[0].transform === "scaleX(0.25)" && mt.anims[0].frames[1].transform === "scaleX(0.75)");
   await advance(300);
   const sl = new El(); m.select(sl);
-  check("select 120ms opacity", sl.anims[0].opts.duration === 120 && "opacity" in sl.anims[0].frames[0]);
+  check("select 120ms", sl.anims[0].opts.duration === 120);
   await advance(150);
   const e = new El(); const t1 = now; const ep = m.enter(e); await advance(200); await ep;
   check("enter 200ms", e.anims[0].opts.duration === 200 && now - t1 === 200);
+  const opaque = (node) => node.anims.every(a => a.frames.every(f => (f.opacity ?? 1) === 1));
+  const phrase = new El(); m.phraseChange(phrase);
+  check("selection keeps the row legible", opaque(sl));
+  check("count emphasis keeps the final number legible", opaque(n));
+  check("changed phrase stays legible", opaque(phrase));
+  check("entering row stays legible", opaque(e));
+  globalThis.matchMedia = (query) => ({ matches: query.includes("reduced-transparency") });
+  const selected = new El(), count = new El();
+  count.textContent = "1";
+  m.select(selected); m.tick(count, 2);
+  check("reduced transparency keeps selection and count opaque", opaque(selected) && opaque(count) && count.textContent === "2");
+  globalThis.matchMedia = () => ({ matches: reducedMotion });
   const l = new El(); const t2 = now; const lp = m.leave(l); await advance(160); await lp;
   check("leave 160ms and detaches", l.removed && now - t2 === 160);
   const fl = [new El(), new El()]; let moved = false;
@@ -135,7 +147,7 @@ if (process.argv[3] === "motion") {
   const rm = new El(); m.meter(rm, 0, 1);
   check("meter instant under reduced motion", rm.anims.length === 0);
   const q = new El(); const qp = m.enter(q); await advance(120); await qp;
-  check("reduced enter is a 120ms fade", q.anims[0].opts.duration === 120 && !("height" in q.anims[0].frames[0]));
+  check("reduced enter is immediate and opaque", q.anims.length === 0);
   reducedMotion = false;
   for (const s of ["tree", "detail", "feed", "table"]) check("skeleton " + s, m.skeleton(s).children.length > 0);
 }

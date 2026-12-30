@@ -6,7 +6,7 @@ import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, 
 import { t, hasMessage } from "./i18n.js";
 import { fmtTime, shortID } from "./format.js";
 import { agoText, elapsedText, durationText } from "./time.js";
-import { tick, stageChange, fade, meter, resize, enter, leave, flip, reduced, animate } from "./motion.js";
+import { tick, stageChange, phraseChange, meter, resize, enter, leave, flip, reduced, animate } from "./motion.js";
 
 export const STAGES = ["work", "verify", "review", "audit", "merge", "confirm"];
 // Requirement and Design appear before the six when a plan/design note is behind the item; Feedback after
@@ -400,7 +400,7 @@ export function patchRow(row, c, fx, settled, asOf, me) {
   if (ph.textContent !== text) {
     const had = ph.textContent !== "";
     ph.textContent = text;
-    if (settled && had && text && fx.on) fade(ph, fx);
+    if (settled && had && text && fx.on) phraseChange(ph, fx);
   }
   ph.hidden = text === "";
   patchPlanning(ph, { deadline: c.deadline });
