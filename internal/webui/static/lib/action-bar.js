@@ -6,11 +6,11 @@
 import { el, visibleItemAsks } from "./components.js";
 import { principalId } from "./format.js";
 import { t } from "./i18n.js";
+import { recentReasons, rememberReason } from "./action-sheet.js";
 import { act } from "./optimistic.js";
 
 const TERMINAL = new Set(["confirmed", "cancelled"]);
 const TONE = { approve: "btn-ok", reject: "btn-danger", reactivate: "btn-primary", park: "btn-ghost", priority: "btn-ghost", info: "btn-ghost", cancel: "btn-danger" };
-const RECENT = "teuet.reasons";
 
 // The bar's actions by dossier state: [primary, more]. A finished dossier only takes a note;
 // only the item's owner sees state-changing steers, while allowed verdicts and notes stay visible.
@@ -21,30 +21,11 @@ export function barActions(state, isOwner = true) {
   return [state === "delivered" ? ["approve", "reject"] : [], ["park", "priority", "info", "cancel"]];
 }
 
-// ---- recent reasons (offered as chips, never pre-filled) ------------------------------------------------------------
-
-export function recentReasons() {
-  try {
-    return JSON.parse(localStorage.getItem(RECENT) || "[]").slice(0, 5);
-  } catch {
-    return [];
-  }
-}
-export function rememberReason(reason) {
-  if (!reason) return;
-  try {
-    localStorage.setItem(RECENT, JSON.stringify([reason, ...recentReasons().filter((r) => r !== reason)].slice(0, 5)));
-  } catch {
-    // Best effort.
-  }
-}
-
 // ---- the bar ----------------------------------------------------------------------------------------------------------
 
 // cell: { dossier_id, handle, state }; view: the loaded dossier view. Null unless a signed-in human.
 export function actionBar(ctx, cell, view) {
   if (!ctx?.isHuman || !view) return null;
-  import("./action-sheet.js"); // warm the held sheet so a hold-weight action opens at once
   const item = { dossier_id: cell.dossier_id, handle: cell.handle, state: cell.state, view };
   const me = principalId(ctx.me);
   const isOwner = Boolean(me && view.dossier?.owner === me);

@@ -13,7 +13,7 @@ import (
 const pendingLookup = "/api/v1/actions/portal:pending"
 
 const seedPendingAction = `
-	if (location.protocol === "http:" && !sessionStorage.getItem("seeded")) {
+	if (location.protocol.startsWith("http") && !sessionStorage.getItem("seeded")) {
 		sessionStorage.setItem("seeded", "yes");
 		sessionStorage.setItem("teuet.actions", JSON.stringify({
 			pending: {key: "pending", token: "portal:pending", label: "Pending action", state: "unknown"}
