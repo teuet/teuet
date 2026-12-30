@@ -6,21 +6,111 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- **A red outside CI on the shared branch goes back to its item by itself.** A CI job reports a landed commit with `teuet branch checks <repository> <commit> pass|fail`.
-  A failure wakes the supervisor at once. If one item landed since the last commit that passed, it goes back to its writer ahead of other work. If several did, the supervisor gets their names.
-  A later pass ends the failure and drops a repair that has not started.
-- **Who joins works for themselves.** Join sets up your own supervisor first, waits for its first start and names what is missing with the command that repairs it. Your machine runs only your items, now also as coordinator, until you turn on `teuet setup --serve-team yes`. In JSON, `setup` drops `server_role`, and `supervisor_status` has new words.
-- **Goals say when they start and what is expected by when.** Objectives and key results take `--starts` and `--expected 2030-01-01=0,2030-03-01=10`.
-  Work and `teuet goals` show the share of the time that has passed, the value expected today, the difference, and who set the expected values and when.
-  Nothing is guessed: without them the start is unknown and there is no difference. Upgrading runs one migration.
-- **"Needs you" holds only what you alone can settle.** The Work page, the phone, `teuet status` and the supervisor's brief show the same two groups.
-  What your supervisor can settle stands in one closed line with a count, without a badge or a place in your digests. Without an active supervisor, everything is yours.
-  A delivery that no grant covers and a question that your supervisor may not answer now count as yours. The group "Stopped" is gone: stopped work stands in one of the two groups.
-- **Your supervisor can close a finished key result.** All its items must be done or cancelled, and either the due date has passed or `teuet kr close --reason` says how the target was met.
-  Activity shows who closed it and why, and `teuet kr reopen` opens it again. A key result without open work before its due date says so and no longer asks to be closed.
-- **Read contract 9.** Versioned HTTP views report `contract_version: 9`. The status group `stopped` is replaced by `supervisor`. Upgrade the server, command line and nodes together.
-- **A hosted supervisor also returns when its machine slept through a manual session.** `teuet node run --host-l3` no longer exits with `stale lease epoch` when the selection changed between two heartbeats.
-  It ends the old session, registers again on the next heartbeat and starts unless a pause, a live manual session or another host holds planning.
+## [0.13.0] - 2026-12-31
+
+### What changes for you
+
+- **Work is easier to scan.** Quieter backgrounds and stronger contrast make text easier to read in both themes.
+  The six stage headings line up with the work below.
+  An amber edge marks items that changed in the last 24 hours. Each row shows the age of the last change. Folded goals count recent changes, including cancellations.
+- **See how far the plan has come.** The top of Work shows key results met, the busiest stage and the item blocking the most others.
+  It counts objectives behind their stated expectations. On a phone, tap the summary to see the breakdown.
+- **Use the keyboard.** Move with `j` and `k`. The selected row stays visible and keeps its mark when you press Tab.
+  The focus ring shows which control will act. Open the command palette with Ctrl+K or ⌘K to find a goal or switch views.
+  Rows stay still on selection. Motion ends after an update and respects reduced motion settings.
+- **Actions stay within reach.** Messages in the item panel leave room for the next button.
+  Repeating a decision keeps its original undo window. The panel shows pending actions while it waits for a reply.
+- **“Needs you” holds only what you alone can settle.** Work, `teuet status` and the supervisor's brief show who can act.
+  Your badge and digest leave out decisions your active supervisor can make. Expand “With the supervisor” to see them.
+  Without an active supervisor, those decisions come back to you. A check waiting its turn can appear in status without asking you to act.
+- **Whoever joins works for themselves.** Join starts with your own supervisor and shows how to fix a missing CLI, sign-in or tmux.
+  The trial and the first supervisor start share a five-minute wait. Your node handles only your items by default, including coordination.
+  Use `teuet setup --serve-team yes` to share your quota with teammates. Use `no` to stop taking their work. Runs already leased finish.
+- **Invite a member in one command.** Run `teuet invite NAME` or ask your supervisor to do it. Send the member the single-use link.
+  The supervisor needs a verified quote naming the member. Use `teuet invite list` and `teuet invite revoke NAME` to manage unused links.
+- **Goals can say when work starts and what to expect.** Set `--starts 2030-01-01` and up to 12 points with `--expected 2030-01-01=0,2030-03-01=10`.
+  Work and `teuet goals` show how much of the scheduled time has passed and how far today's value is from the plan.
+  They show who set the expected values and when. Objectives count key results met. Key results can count down.
+  Without a start date the time share is unknown. Without an expectation there is no comparison.
+  After the last point the value stays visible and the judgement ends.
+- **Your supervisor can close a key result.** It must have had items and all must be done or cancelled.
+  Unless the due date has passed, the supervisor must explain how the target was met with `teuet kr close` and `--reason`.
+  Activity shows who closed it and why.
+  Use `teuet kr reopen` to open it again. A key result with no work left and a future due date waits until then.
+- **A message reaches the writer.** Use `teuet say ITEM TEXT`. The node adds it to the first prompt or sends it live if the adapter supports that.
+  Otherwise the running writer stops and queues to continue with the message. This uses no retry.
+  If the writer delivers before acknowledging a targeted message, the delivery goes back before review.
+- **A failed outside check can send a landing back to its item.** Have CI report each result with `teuet branch checks REPO COMMIT pass|fail`.
+  Use the full commit ID. On failure, pass a JSON list of all failed checks to `--failed`. Include a name and summary for each check.
+  A failure wakes the supervisors concerned. If just one item landed since the last reported pass, a delivered or confirmed item goes back to its writer ahead of other work.
+  With several items, the supervisors get the names. A pass on the same or a later landing ends the notice and drops a repair that has yet to start.
+- **Rebase conflicts get another attempt.** A conflict on a new branch tip goes back to the writer without using the rework budget.
+  The supervisor gets a question if the same tip conflicts again or the writer cannot keep both sides.
+  A clean round that restores the base can withdraw an unlanded delivery. Later rounds leave that change out.
+- **A dedicated supervisor host can recover after sleep.** If the selection changed, it ends the old session and registers again on the next heartbeat.
+  A pause, a live manual session or another host can still prevent a new start.
+  A host that cannot read a newer server reports the problem. When idle it can try the installed replacement unless pinned.
+- **See which nodes need an upgrade.** Team, Status and Fleet give the command when a known release differs from the server's target.
+  Manual upgrades show how to restart the services. `teuet node upgrade --rollback` works without a ledger.
+  The space owner gets a warning when free disk space for SQLite falls below 1 GB or four times the ledger size.
+  The server checks at most once an hour.
+- **Check an extension offline.** Use `teuet extension check KIND COMMAND` with `runtime`, `notifier` or `message-verifier`.
+  The report lists checks that need a live account, model or person.
+- **Less history to read.** Work, status, Fleet and Insights reuse data and read fewer records. This can help in spaces with many finished items.
+  Chinese labels now cover more of Activity, Insights and review findings.
+
+### Known limits
+
+- Existing credentials stay valid, including those issued for another member before v0.12.0.
+- The supervisor judges the intent of an invitation. A verified quote that names the member can pass even if it says to refuse the invitation.
+- The board still reads finished items' pipelines. Opening it can take longer as history grows.
+- Git deliveries can land before checks and review finish. A failed commit can stay on the branch after a repair is parked or cancelled.
+  Other work can continue. Teuet relies on outside CI to report results. Checks can miss a failure fixed between tested commits.
+  If the failed commit is unknown or several items could be responsible, the supervisor gets a notice only.
+  The notice names at most the newest 20 landings.
+- For several repositories, the automatic scoped Go check lists failing packages on the bases. Use required command checks to test the repositories together.
+  A merge lands one target at a time. If a later target fails, earlier ones stay landed.
+- The server and hosted supervisor run on Linux, macOS or WSL. Native Windows workers require Windows 11.
+- Estimates use today's declared prices. Runs before v0.11.0 lack separate prompt cache write counts.
+  Without a `cache_write` rate, estimates price writes as input.
+- The first automatic upgrade of a hosted supervisor from v0.10.0 or earlier still changes its lease.
+- Closing a reopened item as right requires proof that the delivery matches the earlier one. A truncated diff alone cannot prove a match.
+
+### Breaking
+
+- **Read contract 9.** Require `contract_version: 9` on versioned HTTP views.
+  The status group `supervisor` replaces `stopped`. The CLI headings are now “Needs you” and “With the supervisor”.
+  A waiting key result can have `why: kr_idle` and a `deadline`. Check waits can appear in `check_alerts`.
+  Approval clears the open `return` reason. The history keeps it.
+- **Views.** Work adds `overview`, item `changed_at`, goal counts in `changed` and the decision fields `waiting_for` and `with_supervisor`.
+  Item details add `steer_texts`. Node status adds `upgrade_command`. A host that cannot read the server stops advancing `last_seen_at`.
+  Goals and Work add `starts_on`, `expected` and `plan`.
+- **Setup and join.** JSON from `teuet setup` and the `setup` object in join drop `server_role` and add `member`, `serve_team` and `serve_team_command`.
+  With only `--serve-team`, setup returns just the two sharing fields.
+  Read `supervisor_status` as display text. It can say `hosted on this machine`, `hosted on your machine …`, `open in your own agent`, `not hosted on this machine`, `not up yet` or `unconfirmed`.
+  Join rejects `--serve-team` with `--accept-from` or a nondefault `--quota-sharing`.
+- **Node sharing.** Only the node owner can change sharing with `POST /api/v1/nodes/serve-team`. Send `node_id` and `on`.
+  Each coordinator input must fit the node's sharing rules. A change records `node.declaration_changed`.
+- **Goal writes.** Objective and key result writes accept `starts_on` and an `expected` list of `on` and `value` pairs.
+  Changing or clearing either requires a reason. `POST /api/v1/key-results/{id}/closed` accepts `reason`.
+- **Live messages.** At `POST /node/live-messages`, send `Start` with `RunID`, `LeaseEpoch` and `CanInject` before the first prompt. Include the returned `Brief`.
+  A repeated start must agree on the capability. A live message can put the run in `ContinuingRuns` or `EndedRuns` in the steer reply.
+- **Branch reports.** `POST /api/v1/branch-checks` accepts `repo_id`, `commit`, `result` and optional `branch`.
+  Supply `failed_checks` on failure only. A new result records `branch.checks`. Repeating the last result for that commit writes nothing.
+- **Rework.** A repeated collision can open a `merge_conflict` question. A writer can report `Rebase: cannot keep both sides` on its own final line.
+  Interrupted conflict rounds keep `cause: conflict`. Events can carry `inject` on `run.started`, `worker_message` on `run.revoked` and `delivery_withdrawn` on `dossier.state_changed`.
+- **Extension pins.** Pin unmarked contracts and runtime adapters to `v0.13.0`. The runtime handshake stays at `1.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
+
+### Upgrade from v0.12.0
+
+Upgrade the server, command line, nodes and adapters together. Follow [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) to upgrade or roll back.
+
+SQLite and Postgres go from schema `202612301900` to `202612302300`. SQLite goes from v49 to v51 and saves `ledger.sqlite.before-upgrade-v49`.
+
+- `202612302045_goal_plan.sql` adds `starts_on` and `expected_json` to objectives and key results. [SQLite](internal/store/migrations/202612302045_goal_plan.sql) · [Postgres](internal/store/pgmigrations/202612302045_goal_plan.sql)
+- `202612302300_fleet_reads.sql` adds indexes on runs and dossiers. [SQLite](internal/store/migrations/202612302300_fleet_reads.sql) · [Postgres](internal/store/pgmigrations/202612302300_fleet_reads.sql)
+
+Restart each v0.12.0 supervisor host once after installing v0.13.0. The old process cannot switch to the installed binary when the server rejects its reads.
 
 ## [0.12.0] - 2026-12-31
 
@@ -1191,7 +1281,8 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/teuet/teuet/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/teuet/teuet/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/teuet/teuet/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/teuet/teuet/compare/v0.9.0...v0.10.0
