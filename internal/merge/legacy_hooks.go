@@ -17,7 +17,7 @@ import (
 // used by an older node. Only paths installed by teuet are changed.
 func removeLegacyProtection(ctx context.Context, root, common string) error {
 	got, err := RunGit(ctx, root, "config", "--local", "--null", "--get", "core.hooksPath")
-	if err == nil && samePath(strings.TrimSuffix(got, "\x00"), filepath.Join(common, "teuet-hooks")) {
+	if err == nil && legacyHooksPath(strings.TrimSuffix(got, "\x00"), common) {
 		saved, err := RunGit(ctx, root, "config", "--local", "--null", "--get", "teuet.originalHooksPath")
 		switch {
 		case err == nil:
@@ -35,6 +35,19 @@ func removeLegacyProtection(ctx context.Context, root, common string) error {
 		return err
 	}
 	return restoreLegacyHook(filepath.Join(common, "hooks", "reference-transaction"))
+}
+
+// The hooks directory may be gone. Compare its name and resolve its parent.
+func legacyHooksPath(path, common string) bool {
+	if samePath(path, filepath.Join(common, "teuet-hooks")) {
+		return true
+	}
+	if !filepath.IsAbs(path) || !samePath(filepath.Base(path), "teuet-hooks") {
+		return false
+	}
+	parent, parentErr := filepath.EvalSymlinks(filepath.Dir(path))
+	root, rootErr := filepath.EvalSymlinks(common)
+	return parentErr == nil && rootErr == nil && samePath(parent, root)
 }
 
 func gitConfigMissing(err error) bool {

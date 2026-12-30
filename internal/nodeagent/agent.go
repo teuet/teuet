@@ -2484,7 +2484,7 @@ func (a *agent) prepareRuntimeStart(ctx context.Context, run domain.Run, pull ke
 		prompt += a.earlierBundle(ctx, hash, tmpDir)
 	}
 	sandbox := plugin.Sandbox{Worktree: w.wt.Path, Network: false, ExtraWritable: []string{tmpDir}}
-	if (!readOnly || isShadow) && w.wt.CommonGitDir != "" && !pathWithinDir(w.wt.CommonGitDir, w.wt.Path) {
+	if (!readOnly || isShadow) && w.wt.externalCommonGitDir() {
 		sandbox.ExtraWritable = append(sandbox.ExtraWritable, w.wt.CommonGitDir)
 	}
 

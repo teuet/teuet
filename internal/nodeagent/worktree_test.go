@@ -136,7 +136,7 @@ func assertWorkspaceFileIdentity(t *testing.T, source, workspace string, wantSam
 		t.Fatal(err)
 	}
 	if same := os.SameFile(first, second); same != wantSame {
-		t.Fatalf("source and workspace object share a file = %t, want %t", same, wantSame)
+		t.Fatalf("os.SameFile(%q, %q) = %t, want %t", source, workspace, same, wantSame)
 	}
 }
 

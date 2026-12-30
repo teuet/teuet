@@ -377,6 +377,16 @@ func changedPathsFrom(ctx context.Context, wtPath, baseOID string) ([]string, er
 	return slices.Sorted(maps.Keys(seen)), nil
 }
 
+// Git can expand a symlink or a Windows short name in the common directory.
+func (wt Worktree) externalCommonGitDir() bool {
+	if wt.CommonGitDir == "" || pathWithinDir(wt.CommonGitDir, wt.Path) {
+		return false
+	}
+	common, commonErr := filepath.EvalSymlinks(wt.CommonGitDir)
+	root, rootErr := filepath.EvalSymlinks(wt.Path)
+	return commonErr != nil || rootErr != nil || !pathWithinDir(common, root)
+}
+
 // Worktree containment accepts relative paths, while CLI repository selection requires absolute paths.
 func pathWithinDir(child, parent string) bool {
 	rel, err := filepath.Rel(filepath.Clean(parent), filepath.Clean(child))
