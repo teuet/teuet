@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	"github.com/teuet/teuet/internal/webui"
 	"io"
 	"net"
@@ -529,7 +530,7 @@ func TestCookieSessionReadsEventStream(t *testing.T) {
 		t.Fatalf("login status = %d", res.StatusCode)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	streamReq, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v1/events/stream", nil)
 	if err != nil {
@@ -667,7 +668,7 @@ func TestEventsCatchUpAndWake(t *testing.T) {
 	server := httptest.NewServer(newTestServer(t, Config{Service: f, Outbox: f}).Handler(TransportHTTP))
 	t.Cleanup(server.Close)
 	client := newTestClient(t, server.URL, "l3-secret")
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	rows, err := client.Outbox(ctx, 2, 1)
 	if err != nil || len(rows) != 1 || rows[0].Cursor != 5 {

@@ -9,6 +9,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 var (
@@ -71,7 +72,7 @@ func (s *slotRun) awaitStart(t *testing.T, what string) plugin.StartRequest {
 	select {
 	case req := <-s.started:
 		return req
-	case <-time.After(5 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatalf("timed out waiting for %s", what)
 		return plugin.StartRequest{}
 	}
@@ -80,7 +81,7 @@ func (s *slotRun) awaitStart(t *testing.T, what string) plugin.StartRequest {
 // await polls cond under the client lock until it holds.
 func (s *slotRun) await(t *testing.T, what string, cond func(*fakeKernelClient) bool) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(testcmd.WaitTimeout); ; time.Sleep(5 * time.Millisecond) {
 		s.client.mu.Lock()
 		ok := cond(s.client)
 		s.client.mu.Unlock()

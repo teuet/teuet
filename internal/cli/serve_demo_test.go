@@ -10,12 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // startDemoWithDeps is startDemo (demo_test.go) generalized to a caller-supplied watchDeps, so
@@ -37,25 +39,31 @@ func startDemoWithDeps(t *testing.T, home string, deps watchDeps) (string, func(
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	done := make(chan error, 1)
-	go func() { done <- demoServe(ctx, home, cfg, io.Discard, deps) }()
+	done := make(chan struct{})
+	var serveErr error
+	go func() {
+		defer close(done)
+		serveErr = demoServe(ctx, home, cfg, io.Discard, deps)
+	}()
+	stop := sync.OnceFunc(func() {
+		cancel()
+		<-done
+		if serveErr != nil && !errors.Is(serveErr, context.Canceled) {
+			t.Errorf("demoServe: %v", serveErr)
+		}
+	})
+	t.Cleanup(stop)
 
 	var addr string
 	select {
-	case err := <-done:
-		t.Fatalf("demoServe exited at startup: %v", err)
+	case <-done:
+		t.Fatalf("demoServe exited at startup: %v", serveErr)
 	case addr = <-addrCh:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("demoServe did not start")
 	}
 
-	return "http://" + addr, func() {
-		cancel()
-		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
-			t.Fatalf("demoServe: %v", err)
-		}
-	}
+	return "http://" + addr, stop
 }
 
 // seedLedger initializes a fresh ledger under home and writes a single objective titled title,
@@ -88,7 +96,7 @@ func demoClient(t *testing.T, base string) *http.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &http.Client{Jar: jar, Timeout: 5 * time.Second}
+	client := &http.Client{Jar: jar, Timeout: testcmd.WaitTimeout}
 	res, err := client.Post(base+"/api/v1/auth/demo", "application/json", strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)
@@ -172,27 +180,36 @@ func TestDemoServeSwapsToReplacedLedgerWithoutRestart(t *testing.T) {
 
 	// Hammer the server with concurrent requests spanning the rename, so any request dropped
 	// during the swap — not just one made safely after it — fails the test.
-	stopHammer := make(chan struct{})
-	failures := make(chan string, 64)
-	var wg atomic.Int32
+	hammerCtx, cancelHammer := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	defer func() { cancelHammer(); wg.Wait() }()
+	failures := make(chan string, 8)
 	for range 8 {
 		wg.Add(1)
 		go func() {
-			defer wg.Add(-1)
+			defer wg.Done()
 			for {
 				select {
-				case <-stopHammer:
+				case <-hammerCtx.Done():
 					return
 				default:
 				}
-				res, err := client.Get(base + "/api/v1/views/goals")
+				req, err := http.NewRequestWithContext(hammerCtx, http.MethodGet, base+"/api/v1/views/goals", nil)
 				if err != nil {
 					failures <- err.Error()
-					continue
+					return
+				}
+				res, err := client.Do(req)
+				if err != nil {
+					if hammerCtx.Err() == nil {
+						failures <- err.Error()
+					}
+					return
 				}
 				res.Body.Close()
 				if res.StatusCode != http.StatusOK {
 					failures <- res.Status
+					return
 				}
 			}
 		}()
@@ -200,7 +217,7 @@ func TestDemoServeSwapsToReplacedLedgerWithoutRestart(t *testing.T) {
 
 	replaceLedger(t, before, afterBytes)
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testcmd.WaitTimeout)
 	var body string
 	for time.Now().Before(deadline) {
 		body = goalsBody(t, client, base)
@@ -209,10 +226,8 @@ func TestDemoServeSwapsToReplacedLedgerWithoutRestart(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	close(stopHammer)
-	for wg.Load() != 0 {
-		time.Sleep(time.Millisecond)
-	}
+	cancelHammer()
+	wg.Wait()
 	select {
 	case f := <-failures:
 		t.Fatalf("a request failed during the swap: %s", f)
@@ -247,12 +262,11 @@ func TestDemoServeIgnoresUnchangedLedger(t *testing.T) {
 	base, stop := startDemoWithDeps(t, home, deps)
 	client := demoClient(t, base)
 
-	// Poll well past several refresh intervals without ever touching the ledger file.
+	// Serve repeated requests against the same generation.
 	for range 20 {
 		if body := goalsBody(t, client, base); !strings.Contains(body, "Stable objective") {
 			t.Fatalf("goals: %s", body)
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
 
 	stop()

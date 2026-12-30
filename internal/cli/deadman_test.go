@@ -17,6 +17,7 @@ import (
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // watchedServer is a teuet server as a watcher on another machine sees it.
@@ -240,12 +241,13 @@ func TestNodeRunReportsAnOutage(t *testing.T) {
 	if err := writePrivateLine(filepath.Join(home, deadmanStateFile), `{"server":{"since":"2026-01-01T00:00:00Z","reported":false}}`); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	done := make(chan error, 1)
 	go func() {
+		defer close(done)
 		done <- runNodeAgent(ctx, home, cfg, io.Discard, defaultNodeRunDeps())
 	}()
+	defer func() { cancel(); <-done }()
 	for {
 		if _, err := os.Stat(x.inbox); err == nil {
 			break

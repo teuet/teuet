@@ -5,6 +5,7 @@ package cdp
 import (
 	"context"
 	"fmt"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -337,7 +338,7 @@ func TestSecondBrowserInSameTestOrSubtestFailsInsteadOfDeadlocking(t *testing.T)
 	}
 
 	// Use a separate test process so real subtests can fail and share a small parallel limit.
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.parallel=2")
 	cmd.Env = append(os.Environ(), childEnv+"=1")

@@ -12,7 +12,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 const transcriptDir = "testdata/transcripts"
@@ -114,7 +115,7 @@ func runAdapterTranscripts(t *testing.T, helper, external string) {
 			path := filepath.Join(transcriptDir, "adapter-"+name+".jsonl")
 			cwd := t.TempDir()
 			_, runs := readAdapterTranscript(t, path, cwd)
-			ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
+			ctx, stop := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 			defer stop()
 
 			bin, args := helper, []string{"-test.run=^TestAdapterTranscriptProcess$", "--", path, cwd}

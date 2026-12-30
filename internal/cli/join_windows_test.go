@@ -6,6 +6,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	"golang.org/x/sys/windows"
 )
 
@@ -52,11 +53,14 @@ func TestWindowsNodeInvitationPrompt(t *testing.T) {
 		done <- answer{line, err}
 	}()
 	// Type only once the prompt hides what is typed.
+	deadline := time.After(testcmd.WaitTimeout)
 	var mode uint32
 	for mode = visible; mode&windows.ENABLE_ECHO_INPUT != 0; {
 		select {
 		case got := <-done:
 			t.Fatalf("prompt ended before it hid the input: %q, %v", got.line, got.err)
+		case <-deadline:
+			t.Fatal("prompt never hid typed input")
 		case <-time.After(10 * time.Millisecond):
 		}
 		if err := windows.GetConsoleMode(handle, &mode); err != nil {

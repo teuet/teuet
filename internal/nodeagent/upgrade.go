@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -183,11 +184,23 @@ var (
 )
 
 func defaultDoctor(ctx context.Context, binaryPath string, args []string) error {
-	out, err := exec.CommandContext(ctx, binaryPath, args...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	// A concurrent fork can inherit the extraction writer until it execs.
+	// ETXTBSY means the candidate has yet to start.
+	deadline := time.Now().Add(time.Second)
+	for {
+		out, err := exec.CommandContext(ctx, binaryPath, args...).CombinedOutput()
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.ETXTBSY) || time.Now().After(deadline) {
+			return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
-	return nil
 }
 
 func (u *Upgrader) Upgrade(ctx context.Context, currentVersion, targetVersion string) (bool, error) {

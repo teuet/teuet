@@ -16,6 +16,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func waitForResourceTestSignal() {
@@ -61,11 +62,10 @@ func TestUseKeepsWaitAndHoldAfterKilledGroup(t *testing.T) {
 			}
 			return usage
 		}
-		for range 500 {
-			if ready(read()) {
-				break
+		for deadline := time.Now().Add(testcmd.WaitTimeout); !ready(read()); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("resource usage was never recorded: %+v", read())
 			}
-			time.Sleep(20 * time.Millisecond)
 		}
 		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
 			t.Fatal(err)

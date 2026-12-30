@@ -167,7 +167,7 @@ while [ ! -f "$USAGE_ACK" ]; do sleep 0.01; done
 `
 	bin := writeScript(t, dir, "codex", "#!/bin/sh\n"+script)
 	adapter := &codexAdapter{binary: bin}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	ack := filepath.Join(dir, "usage-ack")
 	var got []float64
@@ -417,8 +417,8 @@ case "$MOCK_BEHAVIOR" in
     exit 4
     ;;
   hang)
-    sleep 30
-    exit 0
+    echo '{"type":"thread.started","thread_id":"thr-hanging"}'
+    exec sleep 60
     ;;
   *)
     echo '{"type":"thread.started","thread_id":"thr-captured-99"}'
@@ -559,15 +559,22 @@ esac
 	})
 
 	t.Run("context cancel kills hanging child", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		watchdog, stop := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
+		defer stop()
+		ctx, cancel := context.WithCancel(watchdog)
 		defer cancel()
 		err := adapter.Start(ctx, plugin.StartRequest{
 			RunID: "r-hang",
 			CWD:   t.TempDir(),
 			Env:   map[string]string{"MOCK_BEHAVIOR": "hang"},
-		}, func(plugin.Event) error { return nil })
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("Start hang error = %v, want DeadlineExceeded", err)
+		}, func(ev plugin.Event) error {
+			if ev.SessionID == "thr-hanging" {
+				cancel()
+			}
+			return nil
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Start error after child readiness = %v, want Canceled", err)
 		}
 	})
 }
@@ -693,7 +700,7 @@ exit 0
 `)
 
 	h := plugin.NewHost()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testcmd.WaitTimeout)
 	defer cancel()
 	rt, err := h.StartRuntime(ctx, bin)
 	if err != nil {

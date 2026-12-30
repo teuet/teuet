@@ -20,7 +20,7 @@ import (
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
-	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 type doFixture struct {
@@ -115,7 +115,7 @@ func TestDoFreshCheckout(t *testing.T) {
 	g := newGitRepo(t)
 	g.commit("base")
 	f := newDoFixture(t)
-	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	for _, dirty := range []bool{false, true} {
 		base := g.run("rev-parse", "HEAD")
@@ -169,7 +169,7 @@ func TestDoConcurrentCheckout(t *testing.T) {
 	g := newGitRepo(t)
 	g.commit("base")
 	f := newDoFixture(t)
-	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	type running struct {
 		command  *exec.Cmd
@@ -208,7 +208,7 @@ func TestDoSpaceAssignmentAndDetach(t *testing.T) {
 	check(t, os.Rename(second.root, secondRoot))
 	second.root = secondRoot
 	f := newDoFixture(t)
-	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	run := func(g gitRepo, args ...string) []byte {
 		t.Helper()
@@ -262,7 +262,7 @@ func TestDoRemoteDetach(t *testing.T) {
 	f := newDoFixture(t)
 	tokenPath := filepath.Join(f.home, "operator.token")
 	check(t, os.WriteFile(tokenPath, []byte(token+"\n"), 0o600))
-	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	cmd := f.command(ctx, g, "--server", remote.URL, "--token-file", tokenPath, "do", "--detach", "Write a delivery remotely")
 	var stderr bytes.Buffer
@@ -299,7 +299,7 @@ func TestDoScopedGoCheck(t *testing.T) {
 	cache, err := exec.Command("go", "env", "GOCACHE").Output()
 	check(t, err)
 	f.env = append(f.env, "GOCACHE="+strings.TrimSpace(string(cache)))
-	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	cmd := f.command(ctx, g, "do", "Update the answer")
 	var stderr bytes.Buffer
@@ -335,7 +335,7 @@ func TestDoScopedGoCheck(t *testing.T) {
 
 func (f doFixture) run(t *testing.T, g gitRepo, args ...string) []byte {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	cmd := f.command(ctx, g, args...)
 	var stderr bytes.Buffer
@@ -354,7 +354,7 @@ type doProcess struct {
 
 func (f doFixture) start(t *testing.T, g gitRepo, args ...string) doProcess {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	log, err := os.CreateTemp(f.home, "do-log-")
 	check(t, err)
 	cmd := f.command(ctx, g, args...)
@@ -362,7 +362,7 @@ func (f doFixture) start(t *testing.T, g gitRepo, args ...string) doProcess {
 	cmd.Stderr = log
 	// A killed command leaves the temporary files of its runs behind.
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
-	cmd.WaitDelay = testutil.WaitTimeout
+	cmd.WaitDelay = testcmd.WaitTimeout
 	t.Cleanup(cancel)
 	check(t, cmd.Start())
 	check(t, log.Close())
@@ -507,7 +507,7 @@ func TestDoInterruptAndTerminalClose(t *testing.T) {
 			f := newDoFixture(t)
 			f, gate := f.gated(t)
 			if sig == syscall.SIGHUP {
-				ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+				ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 				defer cancel()
 				r, w, err := os.Pipe()
 				check(t, err)

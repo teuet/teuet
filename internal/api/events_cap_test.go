@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 const capStreamPath = "/api/v1/events/stream"
@@ -62,7 +63,7 @@ func capConnect(t *testing.T, h http.Handler, token string, want int) (context.C
 	select {
 	case <-w.ready:
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("stream did not respond")
 	}
 	if w.Code != want {
@@ -97,7 +98,7 @@ func TestSSECapFreedOnDisconnectAndRevoke(t *testing.T) {
 	}
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("revocation did not close the stream")
 	}
 	capConnect(t, h, "alice-other-secret", http.StatusOK)

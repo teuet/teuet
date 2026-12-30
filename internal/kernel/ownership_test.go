@@ -12,6 +12,7 @@ import (
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -462,7 +463,7 @@ func TestStrangerRemarkIsolatedFromWorkerAndBrief(t *testing.T) {
 	equal(t, "running worker gets no remark", len(live.Messages[pull.Run.ID]), 0)
 
 	// Supervisor gets one WaitNotice per remark with text, author, handle, and time; owner is not pushed.
-	waitCtx, cancel := context.WithTimeout(ctx, time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, testcmd.WaitTimeout)
 	defer cancel()
 	if _, err := svc.WaitInbox(waitCtx, bobSup, WaitInboxRequest{Owner: alice.ID, Cursor: cursor}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("stranger supervisor wait for alice err = %v, want ErrForbidden", err)

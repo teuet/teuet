@@ -25,6 +25,7 @@ import (
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func skipOnWindows(t *testing.T, reason string) {
@@ -606,7 +607,7 @@ func TestQualifyBoundsWedgedAdapter(t *testing.T) {
 		if err == nil {
 			t.Fatal("Qualify of a wedged adapter returned nil, want a deadline failure")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("Qualify did not return within the bound; a wedged adapter still blocks startup")
 	}
 	if !wedged.closed {
@@ -1205,9 +1206,13 @@ func TestAgentRunHeartbeatAndProbeLoop(t *testing.T) {
 	release := make(chan struct{})
 	rt := &fakeRuntime{
 		probeResp: plugin.ProbeResponse{OK: true},
-		startHandler: func(_ context.Context, _ plugin.StartRequest, onEvent func(plugin.Event) error) error {
+		startHandler: func(ctx context.Context, _ plugin.StartRequest, onEvent func(plugin.Event) error) error {
 			close(inFlight)
-			<-release
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 			return onEvent(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
 		},
 	}
@@ -1236,11 +1241,15 @@ func TestAgentRunHeartbeatAndProbeLoop(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- ag.Run(ctx, ctx) }()
+	go func() {
+		defer close(done)
+		done <- ag.Run(ctx, ctx)
+	}()
+	defer func() { cancel(); <-done }()
 
-	<-inFlight
+	waitChan(t, inFlight, "run start")
 	// Wait until at least one heartbeat carries the active lease.
-	deadline := time.After(2 * time.Second)
+	deadline := time.After(testcmd.WaitTimeout)
 	sawActiveLease := false
 	for !sawActiveLease {
 		select {
@@ -1261,7 +1270,7 @@ func TestAgentRunHeartbeatAndProbeLoop(t *testing.T) {
 	close(release)
 
 	// Wait until receipt is submitted and at least one periodic probe ran beyond qualification.
-	deadline = time.After(2 * time.Second)
+	deadline = time.After(testcmd.WaitTimeout)
 	for {
 		client.mu.Lock()
 		gotReceipt := len(client.receipts) == 1

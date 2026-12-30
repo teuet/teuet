@@ -13,6 +13,7 @@ import (
 
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // Captured account/rateLimits/read response from the installed CLI. The replay
@@ -71,7 +72,7 @@ func TestCodexQuotaUnavailable(t *testing.T) {
 		{"missing limit ID", `{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":0,"windowDurationMins":300}}}}`, "", plugin.QuotaUnexpectedShape},
 		{"missing usage", `{"id":2,"result":{"rateLimits":{"limitId":"codex","primary":{"windowDurationMins":300}}}}`, "", plugin.QuotaUnexpectedShape},
 		{"RPC failure", `{"id":2,"error":{"code":-32000,"message":"Rate limits unavailable"}}`, "", plugin.QuotaSourceUnavailable},
-		{"stalled server", "", "stall", plugin.QuotaSourceUnavailable},
+		{"expired quota budget", "", "expired", plugin.QuotaSourceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp, pid := probeCodexQuota(t, tc.reply, tc.mode)
@@ -80,9 +81,18 @@ func TestCodexQuotaUnavailable(t *testing.T) {
 				resp.ResetsAt != nil || resp.Window != "" || len(resp.Windows) != 0 {
 				t.Fatalf("Probe() = %+v, want auth success with %q and no quota data", resp, tc.reason)
 			}
-			assertCodexQuotaProcessReaped(t, pid)
+			if tc.mode != "expired" {
+				assertCodexQuotaProcessReaped(t, pid)
+			}
 		})
 	}
+	t.Run("cancel a stalled quota RPC", func(t *testing.T) {
+		resp, pid := probeCodexQuota(t, "", "stall")
+		if !resp.OK || resp.QuotaUnavailable != plugin.QuotaSourceUnavailable {
+			t.Fatalf("quota read = %+v, want auth success and unavailable quota", resp)
+		}
+		assertCodexQuotaProcessReaped(t, pid)
+	})
 	t.Run("login failure skips quota", func(t *testing.T) {
 		resp, _ := probeCodexQuota(t, "", "logged-out")
 		if resp.OK || resp.Error == nil || resp.Error.Class != plugin.ErrorAuth || resp.QuotaUnavailable != "" {
@@ -139,17 +149,42 @@ fi
 	pidFile, violations := filepath.Join(dir, "pid"), filepath.Join(dir, "violations")
 	// The outer deadline is a watchdog. A quota timeout must preserve auth success
 	// while this parent context is still active.
-	ctx, cancel := context.WithTimeout(t.Context(), 2*codexQuotaTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	adapter := &codexAdapter{binary: bin}
-	if mode == "stall" {
-		// Long enough for the script to record its PID before the timeout kills it.
-		adapter.quotaTimeout = time.Second
-	}
-	resp, err := adapter.Probe(ctx, plugin.ProbeRequest{Models: []string{"gpt-example"}, Env: map[string]string{
+	env := map[string]string{
 		"TEST_REPLY": strings.ReplaceAll(strings.TrimSpace(reply), "\n", " "), "TEST_MODE": mode,
 		"TEST_PID": pidFile, "TEST_VIOLATION": violations,
-	}})
+	}
+	models := []string{"gpt-example"}
+	var resp plugin.ProbeResponse
+	var err error
+	switch mode {
+	case "stall":
+		adapter.quotaTimeout = testcmd.WaitTimeout
+		quotaCtx, stop := context.WithCancel(ctx)
+		resp.OK = true
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			adapter.applyCodexUsage(quotaCtx, dir, bin, plugin.MergeEnv(nil, env), models, &resp)
+		}()
+		defer func() { stop(); <-done }()
+		if err := testcmd.WaitFor(ctx, func() bool {
+			raw, err := os.ReadFile(pidFile)
+			pid, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
+			return err == nil && parseErr == nil && pid > 0
+		}); err != nil {
+			t.Fatalf("app-server did not receive quota request: %v", err)
+		}
+		stop()
+		<-done
+	case "expired":
+		adapter.quotaTimeout = -time.Nanosecond
+		resp, err = adapter.Probe(ctx, plugin.ProbeRequest{Models: models, Env: env})
+	default:
+		resp, err = adapter.Probe(ctx, plugin.ProbeRequest{Models: models, Env: env})
+	}
 	if err != nil {
 		t.Fatalf("Probe() error: %v", err)
 	}
@@ -157,9 +192,9 @@ fi
 		t.Fatalf("fake Codex reported a protocol violation: %s (%v)", data, err)
 	}
 	pid, err := os.ReadFile(pidFile)
-	if mode == "logged-out" {
+	if mode == "logged-out" || mode == "expired" {
 		if !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("app-server ran after a login failure: %q (%v)", pid, err)
+			t.Fatalf("app-server ran in %s case: %q (%v)", mode, pid, err)
 		}
 	} else if err != nil {
 		t.Fatalf("fake Codex did not receive the quota request: %v", err)

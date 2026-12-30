@@ -506,7 +506,7 @@ sleep 30
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := writeExecutable(t, dir, strings.ReplaceAll(tc.name, " ", "_")+".sh", tc.script)
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), testcmd.WaitTimeout)
 			defer cancel()
 			rt, err := h.StartRuntime(ctx, bin)
 			if err == nil {
@@ -640,7 +640,7 @@ func TestQualifyRuntimeWithFakeBinaryAndFailureModes(t *testing.T) {
 					return tc.beforeStart(t, ctx, req)
 				}}
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 			defer cancel()
 			res, err := h.QualifyRuntime(ctx, rt, ProbeRequest{Env: tc.env})
 			tc.check(t, res, err)
@@ -753,13 +753,16 @@ func TestCommandVerifier(t *testing.T) {
 	})
 
 	t.Run("cancel kills probe subprocess", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		watchdog, stop := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
+		defer stop()
+		ctx, cancel := context.WithCancel(watchdog)
 		defer cancel()
 		req := baseReq
-		req.Check = domain.Check{ID: "chk-hang", Kind: domain.CheckProbe, Spec: "sleep 30", Required: true}
+		req.Check = domain.Check{ID: "chk-hang", Kind: domain.CheckProbe, Spec: "echo ready; exec sleep 60", Required: true}
+		req.OnOutput = cancel
 		_, err := verifier.Verify(ctx, req)
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("Verify cancel error = %v, want DeadlineExceeded", err)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Verify error after child readiness = %v, want Canceled", err)
 		}
 	})
 

@@ -131,7 +131,7 @@ func configureFixtures() {
 
 func buildBinary(name, pkg string, flags ...string) (string, error) {
 	path := filepath.Join(binaryDir, name)
-	ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), testcmd.WaitTimeout)
 	defer cancel()
 	args := []string{"build", "-buildvcs=false", "-o", path}
 	if pkg == "./cmd/teuet" {
@@ -183,7 +183,7 @@ func (f *cliFixture) initLedger(ownerID domain.ID) {
 }
 
 func (f *cliFixture) invoke(args ...string) (out []byte, stderr string, err error) {
-	ctx, cancel := context.WithTimeout(f.t.Context(), testutil.WaitTimeout)
+	ctx, cancel := context.WithTimeout(f.t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	var messages bytes.Buffer
 	cmd := exec.CommandContext(ctx, f.bin, append([]string{"--home", f.home}, args...)...)
@@ -214,7 +214,7 @@ func cliJSON[T any](f *cliFixture, args ...string) T {
 
 func (f *cliFixture) poll(description string, attempt func() bool) {
 	f.t.Helper()
-	deadline := time.NewTimer(testutil.WaitTimeout)
+	deadline := time.NewTimer(testcmd.WaitTimeout)
 	defer deadline.Stop()
 	tick := time.NewTicker(cmp.Or(f.tick, 25*time.Millisecond))
 	defer tick.Stop()
@@ -237,7 +237,7 @@ func (f *cliFixture) start(interval string, flags ...string) func() {
 	f.t.Helper()
 	watch := f.startProcess("watch", nil, append([]string{"watch", "--interval", interval}, flags...)...)
 	f.watcherLog = watch.logPath
-	ctx, cancel := context.WithTimeout(f.t.Context(), testutil.WaitTimeout)
+	ctx, cancel := context.WithTimeout(f.t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	client, err := api.NewClient(api.ClientConfig{UnixSocket: filepath.Join(f.home, "watch.sock")})
 	check(f.t, err)
@@ -296,7 +296,7 @@ func (f *cliFixture) startProcess(name string, env []string, args ...string) tes
 			if name == "watch" {
 				waitWriterLock(f.t, f.home)
 			}
-		case <-time.After(testutil.WaitTimeout):
+		case <-time.After(testcmd.WaitTimeout):
 			f.t.Errorf("%s did not exit", name)
 		}
 	})

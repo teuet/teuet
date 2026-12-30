@@ -17,6 +17,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func TestMergePublishesWithBuiltBase(t *testing.T) {
@@ -106,7 +107,7 @@ exec "$TEUET_TEST_GIT" "$@"
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {

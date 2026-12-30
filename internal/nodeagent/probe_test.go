@@ -10,6 +10,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 type probeTestClient struct {
@@ -174,14 +175,14 @@ func TestProbeRunsWhileRuntimeIsBusy(t *testing.T) {
 
 	select {
 	case <-runStarted:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for alice run to start")
 	}
 
 	var got kernel.ReportProbeRequest
 	select {
 	case got = <-periodicProbes:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for periodic probe while runtime is busy")
 	}
 	if got.PoolID != "pool-alice" || !got.OK || got.RemainingPercent == nil || *got.RemainingPercent != 75.0 {
@@ -285,20 +286,20 @@ func TestSlowProbeDoesNotDelayOtherPools(t *testing.T) {
 
 	select {
 	case <-aliceHanging:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for alice periodic probe to start hanging")
 	}
 
 	select {
 	case <-bobReported:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for bob periodic probe while alice is hanging")
 	}
 
 	var firstAlice kernel.ReportProbeRequest
 	select {
 	case firstAlice = <-aliceReports:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for alice failure report")
 	}
 	if firstAlice.OK || firstAlice.ErrorClass != string(plugin.ErrorEnvironment) {
@@ -308,7 +309,7 @@ func TestSlowProbeDoesNotDelayOtherPools(t *testing.T) {
 	var secondAlice kernel.ReportProbeRequest
 	select {
 	case secondAlice = <-aliceReports:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for alice recovery probe")
 	}
 	if !secondAlice.OK {
@@ -426,7 +427,7 @@ func TestPeriodicProbeDeadlines(t *testing.T) {
 
 		select {
 		case <-recovered:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testcmd.WaitTimeout):
 			t.Fatal("timed out waiting for probe loop to continue after hanging report")
 		}
 

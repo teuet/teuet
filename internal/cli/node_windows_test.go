@@ -17,6 +17,7 @@ import (
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func TestWindowsNodeRejectsUnsupportedOptionsBeforeHome(t *testing.T) {
@@ -162,7 +163,7 @@ func TestWindowsScheduledTaskLifecycle(t *testing.T) {
 
 func waitForTaskMarker(t *testing.T, path string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(testcmd.WaitTimeout)
 	for {
 		if _, err := os.Stat(path); err == nil {
 			return

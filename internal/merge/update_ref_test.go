@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func TestProtectedRefRecoversInterruptedCheckout(t *testing.T) {
@@ -40,7 +41,7 @@ func TestProtectedRefRecoversInterruptedCheckout(t *testing.T) {
 		t.Fatalf("crash drill exited with %v: %s", err, out)
 	}
 	// The Git child sees EOF and releases its prepared ref lock after the watcher dies.
-	for deadline := time.Now().Add(time.Second); ; {
+	for deadline := time.Now().Add(testcmd.WaitTimeout); ; {
 		_, err := os.Stat(filepath.Join(root, ".git", target+".lock"))
 		if errors.Is(err, os.ErrNotExist) {
 			break

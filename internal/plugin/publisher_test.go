@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/testutil/testcmd"
@@ -437,12 +436,31 @@ func TestPublisherClientRejectsBadReplies(t *testing.T) {
 			}
 		})
 	}
-	t.Run("timeout", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-		defer cancel()
-		_, err := NewCommandPublisher("sh", "-c", "exec sleep 60").Publish(ctx, req)
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("Publish error = %v, want deadline exceeded", err)
+	t.Run("cancel after request", func(t *testing.T) {
+		watchdog, stop := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
+		defer stop()
+		ctx, cancel := context.WithCancel(watchdog)
+		ready := filepath.Join(t.TempDir(), "ready")
+		publisher := NewCommandPublisher("sh", "-c", `printf '%s\n' "$1"
+IFS= read -r request || exit 1
+touch "$2"
+exec sleep 60`, "publisher", good, ready)
+		done := make(chan error, 1)
+		go func() {
+			defer close(done)
+			_, err := publisher.Publish(ctx, req)
+			done <- err
+		}()
+		defer func() { cancel(); <-done }()
+		if err := testcmd.WaitFor(watchdog, func() bool {
+			_, err := os.Stat(ready)
+			return err == nil
+		}); err != nil {
+			t.Fatalf("publisher did not read the request: %v", err)
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("Publish error = %v, want Canceled", err)
 		}
 	})
 	t.Run("invalid request", func(t *testing.T) {

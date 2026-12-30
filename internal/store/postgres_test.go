@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // newPostgres makes an empty schema for one test and returns its DSN.
@@ -170,8 +171,10 @@ func TestPostgresWakesOtherServer(t *testing.T) {
 	}
 	var cursor int64
 	for _, id := range []domain.ID{"first", "after a lost session"} {
-		for listening() != 2 {
-			time.Sleep(10 * time.Millisecond)
+		for deadline := time.Now().Add(testcmd.WaitTimeout); listening() != 2; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("both PostgreSQL listeners did not connect")
+			}
 		}
 		bounded, cancel := context.WithTimeout(ctx, 3*time.Second) // shorter than the safety poll
 		defer cancel()

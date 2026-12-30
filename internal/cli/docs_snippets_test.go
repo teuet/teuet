@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
@@ -17,6 +16,7 @@ import (
 	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // readRepoFile reads a file at the given repo-root-relative path, for docs truth checks
@@ -353,7 +353,7 @@ func runDocsCommandSafely(t *testing.T, cmdline string, tokens []string) {
 		args = append([]string{"--home", home}, args...)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	var stdout, stderr bytes.Buffer
 	deps, dial := watchDeps{}, docsSafeDial()

@@ -5,6 +5,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // ShortTempDir returns the temporary directory, or /tmp when the longest socket path of a
@@ -27,7 +29,7 @@ func SocketDir(t testing.TB) string {
 	t.Cleanup(func() {
 		// A Git process of a stopped node can still write here for a moment.
 		err := os.RemoveAll(dir)
-		for deadline := time.Now().Add(WaitTimeout); err != nil && time.Now().Before(deadline); err = os.RemoveAll(dir) {
+		for deadline := time.Now().Add(testcmd.WaitTimeout); err != nil && time.Now().Before(deadline); err = os.RemoveAll(dir) {
 			time.Sleep(50 * time.Millisecond)
 		}
 		if err != nil {

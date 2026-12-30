@@ -17,6 +17,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 type verifierProgressClock struct{ minutes atomic.Int64 }
@@ -98,7 +99,7 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 			a := New(Config{NodeID: pull.Run.NodeID, HeartbeatInterval: time.Hour},
 				client, nil, nil, nil, plugin.NewCommandVerifier(t.TempDir()), clock).(*agent)
 
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 			done := make(chan struct{})
 			var runErr error
 			go func() {

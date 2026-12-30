@@ -25,6 +25,7 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // batchFixture is a space with two repositories on one node and a suite that fails on broken.txt.
@@ -395,7 +396,7 @@ func TestBatchSuiteTracesFiveMerges(t *testing.T) {
 		}
 	}
 
-	waitCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	waitCtx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	wait, err := f.l0.WaitInbox(waitCtx, owner, kernel.WaitInboxRequest{Cursor: cursor})
 	check(t, err)

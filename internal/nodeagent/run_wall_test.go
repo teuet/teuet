@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -45,42 +46,42 @@ func requireWallFailure(t *testing.T, client *fakeKernelClient) {
 // A runtime that honors cancellation is terminated at the dossier wall cap and the run
 // fails with a clear reason; heartbeats stop carrying the lease once the budget is spent.
 func TestRunWallTerminatesSlowRuntime(t *testing.T) {
-	wall := 60 * time.Millisecond
-	var terminated bool
-	client, ag, done := wallRun(t, &wall, func(ctx context.Context, _ plugin.StartRequest, _ func(plugin.Event) error) error {
-		<-ctx.Done()
-		terminated = true
-		return ctx.Err()
+	synctest.Test(t, func(t *testing.T) {
+		wall := 60 * time.Millisecond
+		var terminated bool
+		client, ag, done := wallRun(t, &wall, func(ctx context.Context, _ plugin.StartRequest, _ func(plugin.Event) error) error {
+			<-ctx.Done()
+			terminated = true
+			return ctx.Err()
+		})
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if !terminated {
+			t.Fatal("runtime was not cancelled")
+		}
+		requireWallFailure(t, client)
+		if len(ag.snapshotLeases()) != 0 {
+			t.Fatal("lease still tracked after the run ended")
+		}
 	})
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if !terminated {
-		t.Fatal("runtime was not cancelled")
-	}
-	requireWallFailure(t, client)
-	if len(ag.snapshotLeases()) != 0 {
-		t.Fatal("lease still tracked after the run ended")
-	}
 }
 
 // A wedged runtime that ignores cancellation must not be heartbeated past the budget.
 func TestRunWallStopsHeartbeatingWedgedRun(t *testing.T) {
-	wall := 40 * time.Millisecond
-	release := make(chan struct{})
-	client, _, done := wallRun(t, &wall, func(_ context.Context, _ plugin.StartRequest, _ func(plugin.Event) error) error {
-		<-release
-		return nil
-	})
-	// The heartbeat loop is started by RunOnce; poll until a heartbeat omits the lease.
-	deadline := time.After(5 * time.Second)
-	sawLease := false
-	for dropped := false; !dropped; {
-		select {
-		case <-deadline:
-			t.Fatal("lease was still heartbeated long after the wall budget")
-		case <-time.After(5 * time.Millisecond):
-		}
+	synctest.Test(t, func(t *testing.T) {
+		wall := 40 * time.Millisecond
+		release := make(chan struct{})
+		defer close(release)
+		client, _, done := wallRun(t, &wall, func(_ context.Context, _ plugin.StartRequest, _ func(plugin.Event) error) error {
+			<-release
+			return nil
+		})
+		// The fake clock drives a heartbeat on either side of the wall deadline.
+		synctest.Wait()
+		time.Sleep(wall + 2*5*time.Millisecond)
+		synctest.Wait()
+		sawLease, dropped := false, false
 		client.mu.Lock()
 		for _, hb := range client.heartbeats {
 			if len(hb.Leases) > 0 {
@@ -90,24 +91,29 @@ func TestRunWallStopsHeartbeatingWedgedRun(t *testing.T) {
 			}
 		}
 		client.mu.Unlock()
-	}
-	close(release)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	requireWallFailure(t, client)
+		if !dropped {
+			t.Error("heartbeats did not drop the wedged run after the wall budget")
+		}
+		release <- struct{}{}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		requireWallFailure(t, client)
+	})
 }
 
 func TestRunWallDefaultAppliesWithoutDossierCap(t *testing.T) {
-	old := defaultRunWall
-	defaultRunWall = 40 * time.Millisecond
-	t.Cleanup(func() { defaultRunWall = old })
-	client, _, done := wallRun(t, nil, func(ctx context.Context, _ plugin.StartRequest, _ func(plugin.Event) error) error {
-		<-ctx.Done()
-		return ctx.Err()
+	synctest.Test(t, func(t *testing.T) {
+		old := defaultRunWall
+		defaultRunWall = 40 * time.Millisecond
+		t.Cleanup(func() { defaultRunWall = old })
+		client, _, done := wallRun(t, nil, func(ctx context.Context, _ plugin.StartRequest, _ func(plugin.Event) error) error {
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		requireWallFailure(t, client)
 	})
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	requireWallFailure(t, client)
 }

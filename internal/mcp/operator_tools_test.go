@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // TestMCPOperatorToolsMapToEndpoints drives every operator tool over the stdio protocol
@@ -180,7 +180,7 @@ func TestSetupSkillCommandsExist(t *testing.T) {
 func buildTeuetBinary(t *testing.T, repoRoot string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "teuet")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), testcmd.WaitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", path, "./cmd/teuet")
 	cmd.Dir = repoRoot
@@ -195,7 +195,7 @@ func buildTeuetBinary(t *testing.T, repoRoot string) string {
 // block).
 func runTeuet(t *testing.T, bin string, args []string, extra ...string) (stdout, stderr string, err error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testcmd.WaitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, append(append([]string{}, args...), extra...)...)
 	cmd.Stdin = strings.NewReader("")

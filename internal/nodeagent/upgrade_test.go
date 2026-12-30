@@ -24,6 +24,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // fakeReleaseServer serves a release whose tarball holds a single "teuet" file with the given
@@ -172,7 +173,7 @@ func TestAutoUpgradeReplacesOwnProcess(t *testing.T) {
 		NodeID: "bob", Version: "v0.1.0", UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto},
 		Upgrader: u, PollInterval: time.Millisecond,
 	}, client, nil, nil, nil, nil, nil)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	if err := a.Run(ctx, ctx); !errors.Is(err, ErrUpgraded) {
 		t.Fatalf("expected a completed upgrade drain, got %v", err)

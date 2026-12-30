@@ -9,15 +9,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func TestSQLiteProcessCrash(t *testing.T) {
 	for _, point := range []string{"before-commit", "after-commit"} {
 		t.Run(point, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 			defer cancel()
 
 			path := filepath.Join(t.TempDir(), "ledger.sqlite")

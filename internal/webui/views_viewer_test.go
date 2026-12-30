@@ -170,10 +170,10 @@ func TestViewerModeRendersNoActionControls(t *testing.T) {
 	b.Click(t, ".w-row")
 	b.Wait(t, `document.querySelector('.w-row[aria-current="true"]') !== null`)
 	before := f.writeCount()
-	b.Eval(t, `document.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }))`)
-	b.Eval(t, `document.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }))`)
-	// Confirm neither shortcut triggers a write or opens an inline reason form for a viewer.
-	time.Sleep(200 * time.Millisecond)
+	if got := b.EvalString(t, `JSON.stringify(["a", "r"].map(key =>
+		document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }))))`); got != "[true,true]" {
+		t.Errorf("viewer action shortcuts were handled: dispatch results %s", got)
+	}
 	if after := f.writeCount(); after != before {
 		t.Errorf("viewer keyboard shortcut reached a write route: writes %d -> %d", before, after)
 	}

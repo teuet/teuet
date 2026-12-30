@@ -11,11 +11,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func TestRunReceiptMeasuresChildResources(t *testing.T) {
@@ -26,8 +28,15 @@ func TestRunReceiptMeasuresChildResources(t *testing.T) {
 			data[i] = byte(i)
 		}
 		var digest [32]byte
-		for range 8 {
+		for {
 			digest = sha256.Sum256(data)
+			var usage syscall.Rusage
+			if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+				t.Fatal(err)
+			}
+			if usage.Utime.Nano() >= int64(30*time.Millisecond) {
+				break
+			}
 		}
 		fmt.Printf("ready %x\n", digest)
 		for {
@@ -59,7 +68,7 @@ func TestRunReceiptMeasuresChildResources(t *testing.T) {
 		return err
 	}}
 	ag = aliceNode(t, Config{Machine: func() Machine { return machine }}, client, rt)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	if ran, err := ag.RunOnce(ctx); !ran || err != nil {
 		t.Fatalf("RunOnce = %v, %v", ran, err)

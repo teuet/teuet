@@ -13,6 +13,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // spawnOrphanGroup starts a real, detached, slow-to-finish process group — standing in
@@ -46,7 +47,7 @@ func spawnOrphanGroup(t *testing.T) (pid int, startTime uint64) {
 
 func waitForGroupGone(t *testing.T, pgid int) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(testcmd.WaitTimeout)
 	for time.Now().Before(deadline) {
 		if !processGroupAlive(pgid) {
 			return

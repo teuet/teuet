@@ -86,9 +86,7 @@ func TestInsightsFetchesEfficiencyOnce(t *testing.T) {
 		t.Errorf("28d window disabled = %s, want true (history is only 5 days)", got)
 	}
 
-	// Give any wrongly-scheduled second request time to land before asserting the count
-	// (nothing should happen after the page settled on 7d).
-	time.Sleep(300 * time.Millisecond)
+	browser.Wait(t, `!document.querySelector('[aria-busy="true"] [data-view="efficiency"]')`)
 	if got := efficiencyRequests.Load(); got != 1 {
 		t.Errorf("efficiency requests = %d, want exactly 1", got)
 	}

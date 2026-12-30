@@ -18,6 +18,7 @@ import (
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -157,7 +158,7 @@ func newViewerRedactionFixture(t *testing.T) *viewerRedactionFixture {
 // stream, while a human (unfiltered) sees the ones the kernel itself never redacts.
 func TestViewerResponsesAreRedacted(t *testing.T) {
 	f := newViewerRedactionFixture(t)
-	server := httptest.NewServer(newTestServer(t, Config{Service: f.svc}).Handler(TransportHTTP))
+	server := httptest.NewServer(newTestServer(t, Config{Service: f.svc, Outbox: endContractStream{}}).Handler(TransportHTTP))
 	t.Cleanup(server.Close)
 
 	meRes := hit(server.Config.Handler, "GET", "/api/v1/auth/me", f.viewerRaw, "")
@@ -199,7 +200,7 @@ func TestViewerResponsesAreRedacted(t *testing.T) {
 		t.Error("planted email unexpectedly survived the kernel's own error-message redaction (K5); fixture assumption is stale")
 	}
 
-	streamCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	streamCtx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	streamReq, err := http.NewRequestWithContext(streamCtx, http.MethodGet, server.URL+"/api/v1/events/stream?after=0", nil)
 	if err != nil {
@@ -214,14 +215,17 @@ func TestViewerResponsesAreRedacted(t *testing.T) {
 	if streamRes.StatusCode != http.StatusOK {
 		t.Fatalf("viewer event stream status = %d, want 200", streamRes.StatusCode)
 	}
-	streamBody, _ := io.ReadAll(streamRes.Body)
+	streamBody, err := io.ReadAll(streamRes.Body)
+	if err != nil {
+		t.Fatalf("read viewer event stream: %v", err)
+	}
 	for _, secret := range allPlanted {
 		if strings.Contains(string(streamBody), secret) {
 			t.Errorf("viewer SSE stream leaked planted value %q", secret)
 		}
 	}
 
-	humanStreamCtx, humanCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	humanStreamCtx, humanCancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer humanCancel()
 	humanStreamReq, err := http.NewRequestWithContext(humanStreamCtx, http.MethodGet, server.URL+"/api/v1/events/stream?after=0", nil)
 	if err != nil {
@@ -233,7 +237,10 @@ func TestViewerResponsesAreRedacted(t *testing.T) {
 		t.Fatalf("human event stream: %v", err)
 	}
 	defer humanStreamRes.Body.Close()
-	humanStreamBody, _ := io.ReadAll(humanStreamRes.Body)
+	humanStreamBody, err := io.ReadAll(humanStreamRes.Body)
+	if err != nil {
+		t.Fatalf("read human event stream: %v", err)
+	}
 	if !strings.Contains(string(humanStreamBody), plantedBearer) {
 		t.Error("human SSE stream did not carry the P0 finding's inbox push text; test fixture is not exercising the stream path")
 	}
@@ -257,7 +264,7 @@ func TestDemoAliasesMemberHandles(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	srv := newTestServer(t, Config{Service: f.svc, Demo: true})
+	srv := newTestServer(t, Config{Service: f.svc, Demo: true, Outbox: endContractStream{}})
 	handler := srv.Handler(TransportHTTP)
 	entry := hit(handler, "POST", "/api/v1/auth/demo", "", "{}")
 	cookie := demoCookie(t, entry.Result())
@@ -294,9 +301,9 @@ func TestDemoAliasesMemberHandles(t *testing.T) {
 			}
 		}
 	}
-	streamCtx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	streamCtx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
-	if body := get(streamCtx, "/api/v1/events/stream?after=0"); !strings.Contains(body, "member-1 and member-2") {
+	if body := get(streamCtx, "/api/v1/events/stream?after=0"); streamCtx.Err() != nil || !strings.Contains(body, "member-1 and member-2") {
 		t.Error("missing aliased finding in SSE")
 	}
 	normal := newTestServer(t, Config{Service: f.svc}).Handler(TransportHTTP)

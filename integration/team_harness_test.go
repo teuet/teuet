@@ -9,7 +9,7 @@ import (
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
-	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func teamServer(t *testing.T, cfg api.Config) *httptest.Server {
@@ -74,7 +74,7 @@ func teamClient(t *testing.T, server *httptest.Server, raw string, observe ...fu
 		})
 	}
 	client, err := api.NewClient(api.ClientConfig{
-		BaseURL: server.URL, Token: raw, HTTPClient: &http.Client{Transport: wire, Timeout: testutil.WaitTimeout},
+		BaseURL: server.URL, Token: raw, HTTPClient: &http.Client{Transport: wire, Timeout: testcmd.WaitTimeout},
 	})
 	check(t, err)
 	return client

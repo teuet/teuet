@@ -18,6 +18,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 type verifyFunc func(context.Context, plugin.VerifyRequest) (plugin.VerifyResult, error)
@@ -119,7 +120,7 @@ while ! test -f "$CHECK_SIGNALS/a" -a -f "$CHECK_SIGNALS/b" -a -f "$CHECK_SIGNAL
 					}
 					return res, err
 				}), fixedClock{baseTime}).(*agent)
-			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 			defer cancel()
 			start := time.Now()
 			if worked, err := node.RunOnce(ctx); err != nil || !worked {
@@ -205,7 +206,7 @@ func TestVerifierUsesCheckPlacesOnBusyNode(t *testing.T) {
 			return plugin.VerifyResult{}, ctx.Err()
 		}
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	var runs sync.WaitGroup
 	defer func() {
 		cancel()
@@ -284,7 +285,7 @@ func TestChecksReleaseCapacityAsTheyFinish(t *testing.T) {
 		nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
 	defer a.countRun(domain.Run{ID: "verifier", Role: domain.RunVerifier})()
 	a.capacity()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	done := make(chan error, 1)
 	go func() {
 		_, err := a.runChecks(ctx, 2, true, domain.Run{ID: "verifier"}, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
@@ -320,7 +321,7 @@ func TestChecksFillFreePlacesWhilePeersRun(t *testing.T) {
 				release = a.countRun(domain.Run{ID: "peer", Role: domain.RunVerifier})
 			}
 			a.capacity()
-			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 			first, third := make(chan struct{}), make(chan struct{})
 			done := make(chan error, 1)
 			go func() {

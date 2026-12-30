@@ -20,6 +20,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -77,7 +78,7 @@ func TestDemoModeNeverWritesTheLedger(t *testing.T) {
 	}
 
 	base, stop := startDemo(t, home)
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: testcmd.WaitTimeout}
 	// Every read-only view route, plus the SSE stream, must be reachable without any credential.
 	for _, route := range []string{
 		"/api/v1/health", "/api/v1/views/now", "/api/v1/views/goals", "/api/v1/views/board",
@@ -160,7 +161,7 @@ func startDemo(t *testing.T, home string) (string, func()) {
 	case err := <-done:
 		t.Fatalf("demoServe exited at startup: %v", err)
 	case addr = <-addrCh:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("demoServe did not start")
 	}
 
@@ -201,7 +202,7 @@ func TestDemoViewsUseSnapshotClock(t *testing.T) {
 	check := func(base string, online bool) {
 		t.Helper()
 		jar, _ := cookiejar.New(nil)
-		httpClient := &http.Client{Jar: jar, Timeout: 5 * time.Second}
+		httpClient := &http.Client{Jar: jar, Timeout: testcmd.WaitTimeout}
 		if online {
 			res, err := httpClient.Post(base+"/api/v1/auth/demo", "application/json", strings.NewReader("{}"))
 			if err != nil {

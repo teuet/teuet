@@ -15,6 +15,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // withRepo adds the checkout of "repo" to a node.json.
@@ -31,15 +32,10 @@ func writeConfigFile(t *testing.T, path, content string) {
 
 func waitUntil(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if cond() {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(2 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
+	defer cancel()
+	if err := testcmd.WaitFor(ctx, cond); err != nil {
+		t.Fatalf("waiting for %s: %v", what, err)
 	}
 }
 
@@ -136,7 +132,7 @@ func TestConfigChangeAppliesWhileRunning(t *testing.T) {
 	// Wait for alice's run to start and hold aliceRT.
 	select {
 	case <-aliceStarted:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for alice run to start")
 	}
 
@@ -229,7 +225,7 @@ func TestConfigChangeAppliesWhileRunning(t *testing.T) {
 
 	select {
 	case <-bobStarted:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for bob run to start")
 	}
 

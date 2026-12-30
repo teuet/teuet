@@ -15,6 +15,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -103,7 +104,7 @@ func waitChan[T any](t *testing.T, ch <-chan T, desc string) T {
 	select {
 	case v := <-ch:
 		return v
-	case <-time.After(10 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatalf("timed out waiting for %s", desc)
 		var zero T
 		return zero
@@ -348,7 +349,7 @@ func TestHeartbeatBeforeQualification(t *testing.T) {
 		close(releaseQualify)
 
 		// Wait until a heartbeat arrives omitting bob (only alice remains).
-		deadline := time.Now().Add(10 * time.Second)
+		deadline := time.Now().Add(testcmd.WaitTimeout)
 		for {
 			nextHB := waitChan(t, client.heartbeatCh, "post-qualification heartbeat")
 			if slices.Equal(nextHB.Runtimes, []string{"alice"}) {
@@ -535,7 +536,7 @@ func TestRollingRestartHeartbeatBeforeQualification(t *testing.T) {
 	select {
 	case <-oldDoneCh:
 		close(oldClient.resumeHeartbeat)
-	case <-time.After(10 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		check(db.View(ctx, func(r store.Reader) error {
 			d, err := r.Dossier(ctx, dAlice.ID)
 			if err != nil {
@@ -565,7 +566,7 @@ func TestRollingRestartHeartbeatBeforeQualification(t *testing.T) {
 		t.Fatalf("new process started %d model runs before qualification finished", len(newRT.startReqs))
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testcmd.WaitTimeout)
 	for {
 		got, err := svc.Dossier(ctx, dAlice.ID)
 		check(err)

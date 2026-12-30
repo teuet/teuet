@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func TestSQLiteReservesWriterBeforeCallbackReads(t *testing.T) {
@@ -55,7 +56,7 @@ func TestSQLiteWriterWaitsForActiveUpdate(t *testing.T) {
 func TestCursorOrderAcrossHandles(t *testing.T) { onBothStores(t, testCursorOrderAcrossHandles) }
 
 func testCursorOrderAcrossHandles(t *testing.T, open func() *ledgerDB) {
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	first, second := open(), open()
 	write := func(tx Tx, id domain.ID) error {
@@ -134,7 +135,7 @@ func TestReadOnlyLedgerRefusesWrites(t *testing.T) {
 func TestConcurrentCASAndAuditDelta(t *testing.T) { onBothStores(t, testConcurrentCASAndAuditDelta) }
 
 func testConcurrentCASAndAuditDelta(t *testing.T, open func() *ledgerDB) {
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	db := open()
 	other := open()

@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/testutil/cdp"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	"github.com/teuet/teuet/internal/webui"
 )
 
@@ -314,7 +314,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 			if id != "rule-1" {
 				t.Errorf("vetoed %q, want rule-1", id)
 			}
-		case <-time.After(testutil.WaitTimeout):
+		case <-time.After(testcmd.WaitTimeout):
 			t.Fatal("the veto sent no decision")
 		}
 

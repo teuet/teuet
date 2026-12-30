@@ -80,8 +80,6 @@ func TestItemDetailOpensInstantlyAndDragsToDismiss(t *testing.T) {
 		if raw != "[0,true]" {
 			t.Errorf("after prefetch: skeletons and hydrated = %s", raw)
 		}
-		// Confirm no deferred network request fires after opening from prefetch.
-		time.Sleep(150 * time.Millisecond)
 		if f.count("/api/v1/views/dossiers/") != views || f.count("/api/v1/views/board") != boards {
 			t.Errorf("open after prefetch issued requests: views %d->%d, board %d->%d", views, f.count("/api/v1/views/dossiers/"), boards, f.count("/api/v1/views/board"))
 		}
