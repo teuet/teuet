@@ -52,6 +52,35 @@ func TestWorkOutlineSpacingAndConsistentObjectiveMeasure(t *testing.T) {
 	}
 }
 
+func TestWorkKeyboardSelectionDistinguishesFocus(t *testing.T) {
+	t.Parallel()
+	h := newWorkShell(t, workBoard([]wObj{{krs: []wKR{{items: landed(2)}}}}))
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".w-row").length === 2`)
+
+	// The rail entry precedes the two items in the shell's keyboard order.
+	browser.Eval(t, `document.querySelector(".w-row").focus()`)
+	key(t, browser, "j")
+	key(t, browser, "j")
+	key(t, browser, "j")
+	key(t, browser, "k")
+	browser.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "rawKeyDown", "key": "Tab", "windowsVirtualKeyCode": 9}, nil)
+	browser.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": "Tab", "windowsVirtualKeyCode": 9}, nil)
+	if got := browser.EvalString(t, `(() => {
+		const row = document.querySelector(".w-row");
+		const title = row.querySelector(".w-title");
+		const selected = getComputedStyle(row);
+		const focused = getComputedStyle(title);
+		if (!row.matches('.row-selected[aria-current="true"]') || selected.boxShadow === "none") return "lost selection";
+		if (document.activeElement !== title || focused.outlineStyle !== "solid") return "missing title focus";
+		return selected.outlineStyle;
+	})()`); got != "none" {
+		t.Errorf("selected row after Tab = %s, want only the title outlined", got)
+	}
+}
+
 // legibilityBoard populates every stage status, early/late marks, needs-human, failed,
 // landed, and cancelled rows so contrast, glyph shapes, alignment and focus can be verified together.
 func legibilityBoard() domain.BoardView {

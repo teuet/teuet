@@ -275,6 +275,7 @@
 .shortcut-list { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 8px 18px; margin: 12px 0 0; }
 .shortcut-list dd { margin: 0; }
 .row-selected { outline: 2px solid var(--focus); outline-offset: 2px; }
+.work .row-selected:not(:focus-visible) { outline: none; }
 
 @media (prefers-reduced-transparency: reduce) {
   :root,
