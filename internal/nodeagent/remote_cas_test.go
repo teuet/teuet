@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/teuet/teuet/internal/cas"
@@ -123,9 +124,14 @@ func TestRemoteWorkerUploadsDeliveryBeforeReceipt(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
+	var presignAttempts int
 	presigner := presignFunc(func(_ context.Context, hash domain.Hash, size int64) (cas.PresignedURL, error) {
 		if len(client.receipts) != 0 {
 			t.Fatal("receipt arrived before upload")
+		}
+		presignAttempts++
+		if presignAttempts == 1 {
+			return cas.PresignedURL{}, io.ErrUnexpectedEOF
 		}
 		info, err := os.Stat(filepath.Join(casRoot, string(hash)))
 		if err != nil || info.Size() != size {
@@ -154,6 +160,9 @@ func TestRemoteWorkerUploadsDeliveryBeforeReceipt(t *testing.T) {
 		t.Fatalf("RunOnce = %v, %v, receipts = %+v", worked, err, client.receipts)
 	}
 	receipt := client.receipts[0]
+	if commits != len(repos) || presignAttempts != len(receipt.Artifacts)+1 {
+		t.Fatalf("made %d commits and %d address requests for %d repos and %d artifacts", commits, presignAttempts, len(repos), len(receipt.Artifacts))
+	}
 	if receipt.Outcome != domain.RunSucceeded || receipt.LeaseEpoch != run.LeaseEpoch || receipt.DeliverySHA256 == nil ||
 		len(receipt.RepoDeliveries) != 2 || len(receipt.Artifacts) != 5 {
 		t.Fatalf("delivery receipt = %+v", receipt)
@@ -178,7 +187,13 @@ func TestRemoteVerifierReceiptUsesUploadedEvidence(t *testing.T) {
 			const raw = `{"stdout":"Bearer sample-token"}`
 			art := stageTestArtifact(t, root, domain.ArtifactAcceptanceReceipt, []byte(raw))
 			wantBody, wantHash := cas.Envelope(art.Type, art.SchemaVer, []byte(`{"stdout":"[REDACTED_TOKEN]"}`))
+			var uploads atomic.Int32
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if uploads.Add(1) > 1 {
+					t.Error("upload was repeated after a lasting response")
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
 				if r.URL.Path != "/api/v1/cas/objects/"+string(wantHash) {
 					t.Errorf("unexpected upload destination %s", r.URL.Path)
 					w.WriteHeader(http.StatusBadRequest)

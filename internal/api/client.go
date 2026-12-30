@@ -714,7 +714,7 @@ func readRPCError(res *http.Response, result any) error {
 	if err := json.NewDecoder(res.Body).Decode(&envelope); err == nil {
 		if result != nil && len(envelope.Result) > 0 {
 			if err := json.Unmarshal(envelope.Result, result); err != nil {
-				return fmt.Errorf("decode API error result: %w", err)
+				return &reportedError{status: res.StatusCode, message: "decode API error result: " + err.Error(), cause: err}
 			}
 		}
 	}
@@ -741,9 +741,9 @@ func readRPCError(res *http.Response, result any) error {
 	if cause != nil {
 		if strings.HasPrefix(message, cause.Error()+": ") ||
 			(cause == kernel.ErrStaleEpoch && message != cause.Error()) {
-			return &reportedError{message: message, cause: cause}
+			return &reportedError{status: res.StatusCode, message: message, cause: cause}
 		}
-		return fmt.Errorf("%s: %w", message, cause)
+		return &reportedError{status: res.StatusCode, message: message + ": " + cause.Error(), cause: cause}
 	}
 	return &rpcError{status: res.StatusCode, code: envelope.Code, message: message}
 }
@@ -767,9 +767,12 @@ func Answered(err error) bool {
 }
 
 type reportedError struct {
+	status  int
 	message string
 	cause   error
 }
 
 func (e *reportedError) Error() string { return e.message }
 func (e *reportedError) Unwrap() error { return e.cause }
+
+func (e *reportedError) HTTPStatus() int { return e.status }

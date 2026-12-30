@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
@@ -36,7 +37,6 @@ func (e *evidenceWithheldError) Error() string {
 func (e *evidenceWithheldError) Unwrap() error { return e.err }
 
 func (a *agent) uploadReceiptArtifacts(ctx context.Context, receipt *kernel.RunReceipt) error {
-	defer a.store.forget(receipt.Artifacts)
 	checkByEvidence := make(map[domain.Hash]domain.ID, len(receipt.Probes))
 	for _, p := range receipt.Probes {
 		if p.EvidenceSHA256 != "" && checkByEvidence[p.EvidenceSHA256] == "" {
@@ -159,10 +159,46 @@ func readStagedArtifact(casRoot string, artifact domain.Artifact) ([]byte, error
 }
 
 func putPresigned(ctx context.Context, presigner CASPresigner, client *http.Client, artifact domain.Artifact, content []byte) error {
-	signed, err := presigner.PresignCASUpload(ctx, artifact.SHA256, artifact.Size)
-	if err != nil {
-		return fmt.Errorf("presign CAS upload: %w", err)
-	}
+	var signed cas.PresignedURL
+	return retryTransient(ctx, func() error {
+		if signed.URL == "" || uploadAddressExpired(signed) {
+			var err error
+			signed, err = presigner.PresignCASUpload(ctx, artifact.SHA256, artifact.Size)
+			if err != nil {
+				signed = cas.PresignedURL{}
+				return fmt.Errorf("presign CAS upload: %w", err)
+			}
+			if uploadAddressExpired(signed) {
+				return errUploadAddressExpired
+			}
+		}
+		err := uploadPresigned(ctx, client, signed, content)
+		if err == uploadStatusError(http.StatusForbidden) && uploadAddressExpired(signed) {
+			return errUploadAddressExpired
+		}
+		return err
+	})
+}
+
+var errUploadAddressExpired = errors.New("presigned CAS upload address expired")
+
+func uploadAddressExpired(signed cas.PresignedURL) bool {
+	return !signed.ExpiresAt.IsZero() && !time.Now().Before(signed.ExpiresAt)
+}
+
+type uploadStatusError int
+
+func (e uploadStatusError) Error() string {
+	return fmt.Sprintf("presigned CAS PUT failed with HTTP %d", int(e))
+}
+func (e uploadStatusError) HTTPStatus() int { return int(e) }
+
+type uploadTransportError struct{ cause error }
+
+func (e uploadTransportError) Error() string { return "presigned CAS PUT request failed" }
+func (e uploadTransportError) Unwrap() error { return e.cause }
+
+func uploadPresigned(ctx context.Context, client *http.Client, signed cas.PresignedURL, content []byte) error {
 	if signed.Method != "" && signed.Method != http.MethodPut {
 		return errors.New("presigner returned an unsupported upload method")
 	}
@@ -184,11 +220,11 @@ func putPresigned(ctx context.Context, presigner CASPresigner, client *http.Clie
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errors.New("presigned CAS PUT request failed")
+		return uploadTransportError{cause: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("presigned CAS PUT failed with HTTP %d", resp.StatusCode)
+		return uploadStatusError(resp.StatusCode)
 	}
 	return nil
 }

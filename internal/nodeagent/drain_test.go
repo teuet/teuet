@@ -592,6 +592,46 @@ func TestDrainKeepsTheLeaseOfAPullOnItsWay(t *testing.T) {
 // TestDrainWaitsForRunWithinWallLimit verifies that a run with 100 minutes left until the
 // default 2-hour wall limit finishes and delivers after drain begins, and that a run with
 // a longer per-run WallCap is also allowed to finish (SPEC §8.1).
+type unavailableReceiptClient struct {
+	*fakeKernelClient
+	firstAttempt chan struct{}
+	attempts     int
+}
+
+func (c *unavailableReceiptClient) RecordReceipt(context.Context, kernel.RunReceipt) (domain.Run, error) {
+	c.attempts++
+	if c.attempts == 1 {
+		close(c.firstAttempt)
+	}
+	return domain.Run{}, io.EOF
+}
+
+func TestDrainDeadlineStopsReceiptRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		run := domain.Run{ID: "verifier", Role: domain.RunVerifier, DossierID: ptr(domain.ID("dossier")), LeaseEpoch: 1}
+		client := &unavailableReceiptClient{
+			fakeKernelClient: &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+				Leased: true, Run: &run, Brief: `{"checks":[{"id":"probe"}]}`,
+			}}},
+			firstAttempt: make(chan struct{}),
+		}
+		verifier := &fakeVerifier{results: map[domain.ID]plugin.VerifyResult{"probe": {Result: domain.VerificationPass}}}
+		node := New(Config{NodeID: "node", DrainTimeout: time.Second}, client, nil, nil, nil, verifier, nil)
+		claims, drain := context.WithCancel(t.Context())
+		defer drain()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- node.Run(claims, ctx) }()
+		<-client.firstAttempt
+
+		drain()
+		if err := <-done; err != nil || ctx.Err() != nil || client.attempts < 2 {
+			t.Fatalf("drain returned %v with parent context %v after %d receipt attempts", err, ctx.Err(), client.attempts)
+		}
+	})
+}
+
 func TestDrainWaitsForRunWithinWallLimit(t *testing.T) {
 	cases := []struct {
 		name           string

@@ -1875,7 +1875,7 @@ Appendix A gives heartbeat interval and lease TTL.
 - A node that cannot read the answer to its lease request reports the field and what was expected, never the value, on its heartbeats until it has read one.
 
 **Receipts and revocation.**
-- Every receipt carries `lease_epoch` and artifact hashes; the kernel MUST reject one whose epoch is not current.
+- Every receipt carries `lease_epoch` and artifact hashes; the kernel MUST reject one whose epoch is not current, and the node keeps renewing the lease and retrying temporary failures obtaining upload addresses, uploading artifacts and submitting the receipt until L0 acknowledges it, reports the lease lost, or the node cancels the run at shutdown.
   When L0 refuses a receipt as invalid, the node ends the run at once with a failed receipt of class `failure` that carries the reason and the measured usage.
 - Cancel, park, reclaim, and a goal or approach change for the runs it ends (§2.7), increment the epoch.
   The node learns of it on its live-message poll and cancels the run without a failure or alert; check commands get SIGTERM as a process group, then SIGKILL.

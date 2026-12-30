@@ -2,7 +2,7 @@ package nodeagent
 
 import (
 	"context"
-	"errors"
+	"io"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -95,12 +95,14 @@ func (c *delayedLiveMessagesClient) LiveMessages(ctx context.Context, req kernel
 }
 
 func (c *delayedLiveMessagesClient) RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error) {
-	c.submitting <- ctx
-	<-c.finishReceipt
-	if err := ctx.Err(); err != nil {
-		return domain.Run{}, err
+	select {
+	case c.submitting <- ctx:
+	case <-c.finishReceipt:
+		return domain.Run{}, kernel.ErrStaleEpoch
 	}
-	return c.fakeKernelClient.RecordReceipt(ctx, req)
+	<-c.finishReceipt
+	_, _ = c.fakeKernelClient.RecordReceipt(ctx, req)
+	return domain.Run{}, io.ErrUnexpectedEOF
 }
 
 func TestResumeWaitsForEndedPredecessorCleanup(t *testing.T) {
@@ -118,6 +120,7 @@ func TestResumeWaitsForEndedPredecessorCleanup(t *testing.T) {
 		finish := make(chan struct{})
 		var stopCause error
 		a := &agent{
+			client:       &fakeKernelClient{},
 			cfg:          Config{NodeID: "node", RepoRoots: map[domain.ID]string{"repo": repo}},
 			worktrees:    worktrees,
 			activeLeases: make(map[domain.ID]int64),
@@ -139,7 +142,7 @@ func TestResumeWaitsForEndedPredecessorCleanup(t *testing.T) {
 		defer cancel()
 		aliceDone, bobDone := make(chan error, 1), make(chan error, 1)
 		go func() {
-			_, err := a.runLeasedRun(ctx, alice, kernel.PullLeaseResult{RepoIDs: []domain.ID{"repo"}})
+			err := a.runClaimedLease(ctx, kernel.PullLeaseResult{Run: &alice, RepoIDs: []domain.ID{"repo"}})
 			aliceDone <- err
 		}()
 		synctest.Wait()
@@ -148,7 +151,7 @@ func TestResumeWaitsForEndedPredecessorCleanup(t *testing.T) {
 		}
 		original := <-started
 		go func() {
-			_, err := a.runLeasedRun(ctx, bob, kernel.PullLeaseResult{RepoIDs: []domain.ID{"repo"}})
+			err := a.runClaimedLease(ctx, kernel.PullLeaseResult{Run: &bob, RepoIDs: []domain.ID{"repo"}})
 			bobDone <- err
 		}()
 		synctest.Wait()
@@ -159,8 +162,8 @@ func TestResumeWaitsForEndedPredecessorCleanup(t *testing.T) {
 			t.Error("replacement entered the worktree before predecessor cleanup")
 		}
 		close(finish)
-		if err := <-aliceDone; !errors.Is(err, errRunEnded) {
-			t.Errorf("predecessor ended with %v, want %v", err, errRunEnded)
+		if err := <-aliceDone; err != nil {
+			t.Errorf("predecessor ended with %v", err)
 		}
 		if err := <-bobDone; err != nil {
 			t.Fatal(err)
@@ -176,7 +179,7 @@ func TestResumeWaitsForEndedPredecessorCleanup(t *testing.T) {
 	})
 }
 
-func TestEndedRunDoesNotInterruptReceipt(t *testing.T) {
+func TestEndedRunStopsReceiptRetry(t *testing.T) {
 	run := domain.Run{ID: "alice", Role: domain.RunWorker, Runtime: "alice", LeaseEpoch: 1}
 	client := &delayedLiveMessagesClient{
 		fakeKernelClient: &fakeKernelClient{
@@ -225,8 +228,8 @@ func TestEndedRunDoesNotInterruptReceipt(t *testing.T) {
 	if !slices.Equal(req.RunIDs, []domain.ID{run.ID}) || pollErr != nil {
 		t.Fatalf("poll of %v failed: %v", req.RunIDs, pollErr)
 	}
-	if receiptErr != nil || runErr != nil || len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
-		t.Fatalf("receipt context = %v, run error = %v, receipts = %+v, want a submitted success", receiptErr, runErr, client.receipts)
+	if receiptErr != context.Canceled || runErr != nil || len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
+		t.Fatalf("receipt context = %v, run error = %v, receipts = %+v, want one attempt before revocation", receiptErr, runErr, client.receipts)
 	}
 }
 

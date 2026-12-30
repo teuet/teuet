@@ -12,6 +12,7 @@ import (
 	"maps"
 	"math"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -1350,29 +1351,6 @@ var ErrInterrupted = errors.New("interrupted by the person running teuet do")
 
 const interruptedReceiptTimeout = 5 * time.Second
 
-func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult) error {
-	receipt, err := a.runLeasedRun(ctx, pull.Run.Classified(), pull)
-	if errors.Is(err, errRunEnded) {
-		// An ended lease only needs a late receipt to account for model use.
-		if model := pull.Run.Role != domain.RunVerifier && pull.Run.Role != domain.RunMerge; model && receipt.RunID != "" &&
-			(receipt.Tokens != nil || receipt.TokenParts != (domain.TokenParts{}) || receipt.Cost != nil) {
-			_ = a.recordReceipt(ctx, receipt)
-		}
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	err = a.recordReceipt(ctx, receipt)
-	if err != nil && context.Cause(ctx) == ErrInterrupted {
-		receiptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptedReceiptTimeout)
-		defer cancel()
-		err = a.recordReceipt(receiptCtx, receipt)
-	}
-	_, _ = a.reportReserved(ctx, pull.Run.Runtime)
-	return err
-}
-
 var errRunEnded = errors.New("run ended in the ledger")
 
 type activeRuntime struct {
@@ -1381,10 +1359,8 @@ type activeRuntime struct {
 	wall time.Duration
 }
 
-// runLeasedRun executes one already-leased run to a receipt. ctx bounds the run
-// itself (not the claim that produced it): cancelling it is the only thing that
-// aborts a run in progress.
-func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) (kernel.RunReceipt, error) {
+func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult) error {
+	run := pull.Run.Classified()
 	runCtx, stop := context.WithCancelCause(ctx)
 	active := activeRuntime{stop: stop, done: make(chan struct{}), wall: runWallLimit(run, pull)}
 	a.mu.Lock()
@@ -1399,46 +1375,65 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 		default:
 		}
 	}
-	defer a.trackLease(run)()
+	defer func() {
+		stop(nil)
+		a.mu.Lock()
+		delete(a.activeRuntimes, run.ID)
+		close(active.done)
+		a.mu.Unlock()
+	}()
 
 	stopHB := a.maybeStartRunHeartbeat(ctx)
 	defer stopHB()
+	defer a.trackLease(run)()
 
 	receipt := a.executeRun(runCtx, run, pull)
+	defer a.store.forget(receipt.Artifacts)
 	if receipt.ProcessUsage == nil {
 		receipt.ProcessUsage = &domain.ProcessUsage{CPUUnavailable: "process did not start", PeakUnavailable: "process did not start"}
 	}
-	// A live-message response can arrive while the receipt is being prepared or sent.
-	a.mu.Lock()
-	delete(a.activeRuntimes, run.ID)
-	close(active.done)
-	a.mu.Unlock()
-	stop(nil)
 	if context.Cause(runCtx) == errRunEnded {
-		receipt.RunID, receipt.LeaseEpoch = run.ID, run.LeaseEpoch
-		receipt.Outcome = domain.RunCancelled
-		receipt.Artifacts, receipt.Probes = nil, nil
-		receipt.DeliverySHA256, receipt.RepoDeliveries, receipt.RetryAt = nil, nil, nil
-		return receipt, errRunEnded
+		// A revoked lease can account for model use through a usage-only late receipt.
+		if run.Role != domain.RunVerifier && run.Role != domain.RunMerge &&
+			(receipt.Tokens != nil || receipt.TokenParts != (domain.TokenParts{}) || receipt.Cost != nil) {
+			receipt.RunID, receipt.LeaseEpoch = run.ID, run.LeaseEpoch
+			receipt.Outcome = domain.RunCancelled
+			receipt.Artifacts, receipt.Probes = nil, nil
+			receipt.DeliverySHA256, receipt.RepoDeliveries, receipt.RetryAt = nil, nil, nil
+			lateCtx, cancel := context.WithTimeout(ctx, interruptedReceiptTimeout)
+			defer cancel()
+			_, _ = a.client.RecordReceipt(lateCtx, receipt)
+		}
+		return nil
 	}
+	err := a.deliverRunReceipt(runCtx, run, receipt)
+	if context.Cause(runCtx) == errRunEnded || errors.Is(err, kernel.ErrStaleEpoch) {
+		return nil
+	}
+	_, _ = a.reportReserved(ctx, run.Runtime)
+	return err
+}
+
+func (a *agent) deliverRunReceipt(runCtx context.Context, run domain.Run, receipt kernel.RunReceipt) error {
+	receipt.Artifacts = slices.Clone(receipt.Artifacts)
 	interrupted := context.Cause(runCtx) == ErrInterrupted
-	uploadCtx := ctx
+	receiptCtx := runCtx
 	if interrupted {
 		receipt = interruptedRunReceipt(run, receipt)
 		var cancel context.CancelFunc
-		uploadCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), interruptedReceiptTimeout)
+		receiptCtx, cancel = context.WithTimeout(context.WithoutCancel(runCtx), interruptedReceiptTimeout)
 		defer cancel()
 	}
 	if a.cfg.CASPresigner != nil && len(receipt.Artifacts) != 0 {
-		if err := a.uploadReceiptArtifacts(uploadCtx, &receipt); err != nil {
+		if err := a.uploadReceiptArtifacts(receiptCtx, &receipt); err != nil {
 			switch {
 			case interrupted:
 				receipt.Artifacts = nil
-			case context.Cause(ctx) == ErrInterrupted:
+			case context.Cause(runCtx) == ErrInterrupted:
 				receipt = interruptedRunReceipt(run, receipt)
 				receipt.Artifacts = nil
-			case ctx.Err() != nil:
-				return receipt, ctx.Err()
+			case runCtx.Err() != nil:
+				return runCtx.Err()
 			default:
 				message, _ := domain.RedactText(err.Error())
 				var withheld *evidenceWithheldError
@@ -1461,7 +1456,13 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 	if receipt.InstructionSurfaceDigest == "" {
 		receipt.InstructionSurfaceDigest = a.runtimeInstructionSurfaceDigest(run.Runtime)
 	}
-	return receipt, nil
+	err := a.recordReceipt(receiptCtx, receipt)
+	if err != nil && !interrupted && context.Cause(runCtx) == ErrInterrupted {
+		receiptCtx, cancel := context.WithTimeout(context.WithoutCancel(runCtx), interruptedReceiptTimeout)
+		defer cancel()
+		return a.recordReceipt(receiptCtx, receipt)
+	}
+	return err
 }
 
 func runWall(limit *time.Duration) time.Duration {
@@ -1649,13 +1650,10 @@ func (a *agent) recordReceipt(ctx context.Context, receipt kernel.RunReceipt) er
 
 func retryTransient(ctx context.Context, call func() error) error {
 	for delay := 20 * time.Millisecond; ; delay = min(delay*2, time.Second) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		err := call()
-		if err == nil {
-			return nil
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		if !transientNetworkError(err) {
 			return err
 		}
@@ -1669,20 +1667,30 @@ func retryTransient(ctx context.Context, call func() error) error {
 	}
 }
 
-// transientNetworkError reports whether err is a dropped-connection-style failure
-// (e.g. a watcher restart) worth resubmitting, as opposed to a considered rejection.
-// Shared by every idempotent kernel RPC retried through retryTransient: receipts,
-// shadow/cost submissions (submitRunResult), and the merge fence (clientFence).
+// transientNetworkError identifies transport failures and HTTP responses worth
+// retrying on idempotent calls.
 func transientNetworkError(err error) bool {
+	if errors.Is(err, errUploadAddressExpired) {
+		return true
+	}
 	if err == nil || errors.Is(err, kernel.ErrInvalid) || errors.Is(err, kernel.ErrForbidden) || errors.Is(err, kernel.ErrStaleEpoch) {
 		return false
+	}
+	var status interface{ HTTPStatus() int }
+	if errors.As(err, &status) {
+		code := status.HTTPStatus()
+		return code == http.StatusTooManyRequests || code >= 500 && code < 600
 	}
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, os.ErrNotExist) ||
 		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
 		return true
 	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		err = urlErr.Err
+	}
 	var netErr net.Error
-	if errors.As(err, &netErr) {
+	if errors.As(err, &netErr) && (netErr.Timeout() || netErr.Temporary()) {
 		return true
 	}
 	msg := err.Error()
