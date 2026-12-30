@@ -36,15 +36,6 @@ func (t *ledgerTx) upsert(ctx context.Context, table, columns string, values []a
 		" WHERE ("+current+") IS DISTINCT FROM ("+incoming+")", values...)
 }
 
-func (s *ledgerDB) RecordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error {
-	return s.Update(ctx, func(tx Tx) error { return tx.RecordNodeHeartbeat(ctx, hb, leaseExpiresAt, leases, false) })
-}
-
-func (s *ledgerDB) RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID, build, version, upgradePolicy string, draining bool, at time.Time) error {
-	hb := domain.NodeHeartbeat{NodeID: nodeID, Build: build, Version: version, UpgradePolicy: upgradePolicy, Draining: draining, LastSeenAt: at}
-	return s.Update(ctx, func(tx Tx) error { return tx.RecordNodeHeartbeat(ctx, hb, time.Time{}, nil, true) })
-}
-
 func (t *ledgerTx) RecordNodeHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, preserveWorker bool) error {
 	nodeID, at := hb.NodeID, hb.LastSeenAt
 	var buildChangedAt *time.Time

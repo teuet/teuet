@@ -88,13 +88,9 @@ func setupQualifyWorktree(ctx context.Context, baseDir string) (mainRepo, wtPath
 		}
 	}
 
-	rawCommon, err := merge.RunGit(ctx, wtPath, "rev-parse", "--git-common-dir")
+	commonGitDir, err = merge.GitCommonDir(ctx, wtPath)
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("git rev-parse --git-common-dir: %w", err)
-	}
-	commonGitDir = strings.TrimSpace(rawCommon)
-	if !filepath.IsAbs(commonGitDir) {
-		commonGitDir = filepath.Join(wtPath, commonGitDir)
 	}
 	rel, err := filepath.Rel(wtPath, commonGitDir)
 	if err != nil || !strings.HasPrefix(rel, "..") {

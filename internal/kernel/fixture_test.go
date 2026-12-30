@@ -265,15 +265,6 @@ func (s *testStore) View(_ context.Context, read func(store.Reader) error) error
 	return read(&s.tx)
 }
 
-func (s *testStore) RecordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error {
-	return s.Update(ctx, func(tx store.Tx) error { return tx.RecordNodeHeartbeat(ctx, hb, leaseExpiresAt, leases, false) })
-}
-
-func (s *testStore) RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID, build, version, upgradePolicy string, draining bool, at time.Time) error {
-	hb := domain.NodeHeartbeat{NodeID: nodeID, Build: build, Version: version, UpgradePolicy: upgradePolicy, Draining: draining, LastSeenAt: at}
-	return s.Update(ctx, func(tx store.Tx) error { return tx.RecordNodeHeartbeat(ctx, hb, time.Time{}, nil, true) })
-}
-
 func (tx *testTx) RecordNodeHeartbeat(_ context.Context, report domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, preserveWorker bool) error {
 	nodeID, build, instance, version, upgradePolicy := report.NodeID, report.Build, report.Instance, report.Version, report.UpgradePolicy
 	draining, at, capacity := report.Draining, report.LastSeenAt, report.Capacity
@@ -287,7 +278,7 @@ func (tx *testTx) RecordNodeHeartbeat(_ context.Context, report domain.NodeHeart
 			hb.Build, hb.BuildChangedAt = build, &at
 		}
 		// instance_changed_at, superseded_instance, and superseded_since mirror
-		// store.ledgerDB.RecordHeartbeat's SQL CASE logic (SPEC §5.1 node_duplicate): a pure
+		// RecordNodeHeartbeat's SQL CASE logic (SPEC §5.1 node_duplicate): a pure
 		// function of the stored row and this heartbeat's own (instance, draining, at).
 		if instance != hb.Instance {
 			hb.InstanceChangedAt = at

@@ -68,8 +68,10 @@ func TestLongBuildProgressNoSilentAlert(t *testing.T) {
 				if tc.stale {
 					epoch--
 				}
-				if err := f.db.RecordHeartbeat(t.Context(), domain.NodeHeartbeat{NodeID: run.NodeID, LastSeenAt: now}, now.Add(time.Minute),
-					[]domain.LeaseHeartbeat{{RunID: run.ID, LeaseEpoch: epoch, LastEventAt: *tc.event}}); err != nil {
+				if err := f.db.Update(t.Context(), func(tx store.Tx) error {
+					return tx.RecordNodeHeartbeat(t.Context(), domain.NodeHeartbeat{NodeID: run.NodeID, LastSeenAt: now}, now.Add(time.Minute),
+						[]domain.LeaseHeartbeat{{RunID: run.ID, LeaseEpoch: epoch, LastEventAt: *tc.event}}, false)
+				}); err != nil {
 					t.Fatal(err)
 				}
 			}

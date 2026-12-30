@@ -8,6 +8,7 @@ import (
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
 )
 
 func TestWorkerCapacityHoldersInItemWithoutStallAlert(t *testing.T) {
@@ -42,9 +43,11 @@ func TestWorkerCapacityHoldersInItemWithoutStallAlert(t *testing.T) {
 		IntentRev: waiting.Intent.Rev, QueuedAt: queued, Cause: domain.RunCauseRejected})
 	beat := func(capacity domain.NodeCapacity) {
 		t.Helper()
-		check(t, f.db.RecordHeartbeat(ctx, domain.NodeHeartbeat{
-			NodeID: f.node.ID, LastSeenAt: f.clock.at, Capacity: &capacity,
-		}, time.Time{}, nil))
+		check(t, f.db.Update(ctx, func(tx store.Tx) error {
+			return tx.RecordNodeHeartbeat(ctx, domain.NodeHeartbeat{
+				NodeID: f.node.ID, LastSeenAt: f.clock.at, Capacity: &capacity,
+			}, time.Time{}, nil, false)
+		}))
 	}
 	beat(domain.NodeCapacity{Active: 2, Reason: "given limit"})
 	view := unwrap(svc.DossierView(ctx, waiting.ID))(t)

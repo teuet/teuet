@@ -2029,18 +2029,6 @@ func MergeRetryAt(ctx context.Context, tx store.Reader, d domain.Dossier, review
 	return time.Time{}, false, nil
 }
 
-func auditString(row domain.AuditRow, field string) string {
-	for _, change := range row.Detail.Changes {
-		if change.Field == field {
-			var value string
-			if json.Unmarshal(change.After, &value) == nil {
-				return value
-			}
-		}
-	}
-	return ""
-}
-
 func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req KernelFailureRequest) (KernelFailureResult, error) {
 	now := domain.UTC(req.Now)
 	var fc domain.FailureClass

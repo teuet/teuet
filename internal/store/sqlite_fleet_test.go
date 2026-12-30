@@ -294,8 +294,10 @@ func testFleetRecordRoundTripsAndReopen(t *testing.T, open func() *ledgerDB) {
 
 	// The heartbeat test covers the audit exception; include these in the reopen fixture.
 	initialEvents := readEvents(t, db)
-	must(t, db.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: node1.ID, Build: "build-1", LastSeenAt: later}, later.Add(time.Minute), nil))
-	must(t, db.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: node2.ID, LastSeenAt: now}, later, nil))
+	must(t, db.Update(ctx, func(tx Tx) error {
+		must(t, tx.RecordNodeHeartbeat(ctx, domain.NodeHeartbeat{NodeID: node1.ID, Build: "build-1", LastSeenAt: later}, later.Add(time.Minute), nil, false))
+		return tx.RecordNodeHeartbeat(ctx, domain.NodeHeartbeat{NodeID: node2.ID, LastSeenAt: now}, later, nil, false)
+	}))
 
 	// Replay the writes whose exact input is also part of this round trip.
 	must(t, db.Update(ctx, func(tx Tx) error {
@@ -539,7 +541,9 @@ func testFleetRecordHeartbeatNonAuditAndLeaseExtension(t *testing.T, open func()
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := db.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: tc.nodeID, LastSeenAt: tc.at}, tc.expires, tc.leases)
+			err := db.Update(ctx, func(tx Tx) error {
+				return tx.RecordNodeHeartbeat(ctx, domain.NodeHeartbeat{NodeID: tc.nodeID, LastSeenAt: tc.at}, tc.expires, tc.leases, false)
+			})
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("got err %v, want %v", err, tc.wantErr)
@@ -576,8 +580,12 @@ func testFleetRecordHeartbeatNonAuditAndLeaseExtension(t *testing.T, open func()
 	}
 
 	// A standalone host can finish its first heartbeat after a worker starts.
-	must(t, db.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: node2.ID, Build: "worker", Instance: "worker-a", LastSeenAt: tHB1}, tExp2, nil))
-	must(t, db.RecordObserverHeartbeat(ctx, node2.ID, "host", "", "", true, tHB2))
+	must(t, db.Update(ctx, func(tx Tx) error {
+		return tx.RecordNodeHeartbeat(ctx, domain.NodeHeartbeat{NodeID: node2.ID, Build: "worker", Instance: "worker-a", LastSeenAt: tHB1}, tExp2, nil, false)
+	}))
+	must(t, db.Update(ctx, func(tx Tx) error {
+		return tx.RecordNodeHeartbeat(ctx, domain.NodeHeartbeat{NodeID: node2.ID, Build: "host", Draining: true, LastSeenAt: tHB2}, time.Time{}, nil, true)
+	}))
 	hb := readValue(t, db, func(r Reader) (domain.NodeHeartbeat, error) { return r.NodeHeartbeat(ctx, node2.ID) })
 	if hb.Instance != "worker-a" || hb.Build != "worker" || hb.LastSeenAt != tHB1 || hb.Draining {
 		t.Fatal("observer displaced the worker")

@@ -1100,7 +1100,7 @@ func (c command) ackLiveMessages(nodeID domain.ID, ids []domain.ID) error {
 // clock by the offset between the node's reported NodeNow and the kernel's own at
 // (SPEC K2: L0, not the node, decides the normalized time). A lease reporting no event
 // this heartbeat, or a request with no NodeNow to compute an offset from, is left with
-// a zero LastEventAt so RecordHeartbeat leaves its stored value untouched. The result
+// a zero LastEventAt so RecordNodeHeartbeat leaves its stored value untouched. The result
 // is clamped to at so clock skew never reports a run's last event as being in the future.
 func normalizeLeaseEvents(leases []domain.LeaseHeartbeat, nodeNow, at time.Time) []domain.LeaseHeartbeat {
 	if len(leases) == 0 {

@@ -125,7 +125,9 @@ func TestReadOnlyLedgerRefusesWrites(t *testing.T) {
 		t.Fatal("read-only store invoked a writer")
 		return nil
 	}), ErrReadOnly)
-	equal(t, db.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: "node", LastSeenAt: testTime}, testTime, nil), ErrReadOnly)
+	equal(t, db.Update(ctx, func(tx Tx) error {
+		return tx.RecordNodeHeartbeat(ctx, domain.NodeHeartbeat{NodeID: "node", LastSeenAt: testTime}, testTime, nil, false)
+	}), ErrReadOnly)
 	equal(t, db.RecordL3Heartbeat(ctx, testActor.ID, testTime), ErrReadOnly)
 }
 
