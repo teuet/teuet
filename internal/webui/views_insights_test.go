@@ -191,8 +191,8 @@ func TestInsightsWindowSwitchKeepsNumbersAndTicks(t *testing.T) {
 	if got := js(`return window.__chrome.every((n) => n.isConnected) && window.__costNode.isConnected`); got != "true" {
 		t.Errorf("chrome or number nodes were replaced on a window switch")
 	}
-	if got := browser.EvalInt(t, `window.__seen.length`); got < 3 {
-		t.Errorf("number jumped instead of ticking: %s", js(`return window.__seen.join(' > ')`))
+	if got := js(`return window.__seen.join(' > ')`); got != "$9.50" {
+		t.Errorf("number invented intermediate values instead of showing final value at once: %s", got)
 	}
 	if got := js(`return window.__loading`); got != "false" {
 		t.Errorf("a Loading label appeared")

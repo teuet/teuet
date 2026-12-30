@@ -6,14 +6,13 @@ import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, 
 import { t, hasMessage } from "./i18n.js";
 import { fmtTime, shortID } from "./format.js";
 import { agoText, elapsedText, durationText } from "./time.js";
-import { tick, pulse, enter, leave, flip, reduced, animate } from "./motion.js";
+import { tick, stageChange, fade, meter, resize, enter, leave, flip, reduced, animate } from "./motion.js";
 
 export const STAGES = ["work", "verify", "review", "audit", "merge", "confirm"];
 // Requirement and Design appear before the six when a plan/design note is behind the item; Feedback after
 // Confirm when a defect came back. Every one is absent unless L0 has evidence for it (SPEC §14.1).
 export const EARLY_STAGES = ["requirement", "design"];
 export const LATE_STAGES = ["feedback"];
-const MAX_FX = 40; // at most this many nodes animate in one update
 const NOT_PAINTED = Symbol("not-painted"); // a KR block's rows, never yet patched
 
 export const lastSeg = (handle) => String(handle || "").split(".").pop();
@@ -84,10 +83,10 @@ export function patchPlanning(anchor, { owner, deadline, current_value, current_
   if (mark) line.append(" · ", el("span", { dataset: { due: status } }, mark));
 }
 
-// A counter node ticks to its new number instead of being replaced (3.4: the Objective's 1/3 ticks to 2/3).
+// A counter node shows its final number at once with 160ms of emphasis when it changes on a live update.
 function setNum(node, n, fx) {
-  if (!fx.on || !node.firstChild) { node._tick = null; setText(node, String(n)); return; }
-  tick(node, n);
+  if (!fx.on || !node.firstChild) { setText(node, String(n)); return; }
+  tick(node, n, { fx });
 }
 
 // numberPair builds an "a/b" figure whose two numbers tick independently (the Objective's KRs-achieved figure,
@@ -99,9 +98,6 @@ function setNumberPair(node, a, b, fx) {
   setNum(node.querySelector(".n-a"), a, fx);
   setNum(node.querySelector(".n-b"), b, fx);
 }
-
-// fx is the animation budget of one update: it is off for a first paint and for reduced motion.
-export const makeFx = (animate) => ({ on: animate && !reduced(), left: MAX_FX, take() { return this.on && this.left-- > 0; } });
 
 // A short day-month figure ("12-14") for an achieved date or an old landed-at column; recent times stay relative.
 function shortDate(ts) {
@@ -162,20 +158,16 @@ export function patchList(parent, items, { key, create, update, fx }) {
     const at = new Map(kept.map((n, i) => [n, i]));
     const inOrder = [...parent.children].filter((n) => at.has(n)).every((n, i, all) => i === 0 || at.get(all[i - 1]) < at.get(n));
     if (inOrder) order();
-    else flip(kept, order);
+    else flip(kept, order, fx);
   } else order();
   for (const gone of have.values()) {
-    if (fx.take()) {
+    if (fx.on) {
       gone.dataset.leaving = "true";
-      leave(gone);
+      leave(gone, fx);
     } else gone.remove();
   }
-  if (!parent.isConnected) return;
-  for (const n of fresh) {
-    if (!fx.take()) continue;
-    enter(n);
-    pulse(n, "new");
-  }
+  if (!parent.isConnected || !fx.on) return;
+  for (const n of fresh) enter(n, fx);
 }
 
 // ---- fold (per browser): nothing folds by default; a manual collapse of a KR is remembered -------------
@@ -329,10 +321,7 @@ function patchCell(cell, c, stage, fx, settled, headline) {
   const label = cellLabel(c, stage);
   cell.setAttribute("aria-label", label);
   cell.title = label; // native hover tooltip (desktop mouse); aria-label alone reaches only assistive tech
-  if (changed && fx.take()) {
-    animate(cell, [{ opacity: 0.15 }, { opacity: 1 }], { dur: "fast" });
-    pulse(cell);
-  }
+  if (changed && fx.on) stageChange(cell, fx);
 }
 
 // A mark is Requirement, Design or Feedback: absent unless L0 found a note or a defect behind it (SPEC §14.1).
@@ -411,7 +400,7 @@ export function patchRow(row, c, fx, settled, asOf, me) {
   if (ph.textContent !== text) {
     const had = ph.textContent !== "";
     ph.textContent = text;
-    if (settled && had && text && fx.take()) animate(ph, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
+    if (settled && had && text && fx.on) fade(ph, fx);
   }
   ph.hidden = text === "";
   patchPlanning(ph, { deadline: c.deadline });
@@ -428,9 +417,9 @@ export function patchRow(row, c, fx, settled, asOf, me) {
   const age = row.querySelector(".w-age");
   setText(age, ageText(c.changed_at, asOf));
   age.title = c.changed_at ? t("work.changedAgo", { when: agoText(c.changed_at, asOf) }) : "";
-  if (before && fx.take()) {
+  if (before && fx.on) {
     const after = row.getBoundingClientRect().height;
-    if (Math.abs(after - before) > 1) animate(row, [{ height: `${before}px`, overflow: "hidden" }, { height: `${after}px`, overflow: "hidden" }]);
+    resize(row, before, after, fx);
   }
 }
 
@@ -588,7 +577,14 @@ export function patchKR(blk, kr, fx, settled, rows, asOf) {
     nowork.hidden = true;
     bar.hidden = false;
     setNumberPair(figure, p.landed, p.scope, fx);
-    blk.querySelector(".kr-bar-fill").style.width = `${(p.landed / p.scope) * 100}%`;
+    const fillEl = blk.querySelector(".kr-bar-fill");
+    const nextFill = Math.max(0, Math.min(1, p.landed / p.scope));
+    const prevRaw = fillEl.style.getPropertyValue("--fill");
+    const prevFill = prevRaw === "" ? nextFill : Number(prevRaw);
+    fillEl.style.setProperty("--fill", String(nextFill));
+    if (settled && fx.on && Number.isFinite(prevFill) && Math.abs(prevFill - nextFill) > 0.001) {
+      meter(fillEl, prevFill, nextFill, fx);
+    }
   }
   blk.dataset.rail = KR_RAIL[kr.state] || "idle";
   blk.toggleAttribute("data-running", p.running > 0);
@@ -690,7 +686,7 @@ export function patchBlock(obj, lane, fx, settled, plan, scrollToKR, asOf) {
   patchMeter(obj.querySelector(".o-meter-row .meter"), (lane.key_results || []).map((kr) => ({
     state: kr.state, landed: kr.tree?.landed, scope: kr.tree?.scope, title: objMeterTitle(kr),
     onClick: () => scrollToKR(kr.progress?.key_result?.id),
-  })));
+  })), fx);
   const open = Math.max(0, (outcome.krs ?? 0) - (outcome.achieved ?? 0));
   const statusKind = lane.status || "in_progress";
   obj.querySelector(".o-status").replaceChildren(stateChip(statusKind, t(`work.status.${statusKind}`, { n: open })));
@@ -728,7 +724,7 @@ function railEntry() {
     el("span", { class: "rail-num mono" }));
 }
 
-function patchRailEntry(node, lane, scrollToKR) {
+function patchRailEntry(node, lane, fx, scrollToKR) {
   const o = lane.objective || {};
   const outcome = lane.outcome || {};
   node.dataset.target = `o:${o.id}`;
@@ -742,7 +738,7 @@ function patchRailEntry(node, lane, scrollToKR) {
   patchMeter(node.querySelector(".rail-meter .meter"), (lane.key_results || []).map((kr) => ({
     state: kr.state, landed: kr.tree?.landed, scope: kr.tree?.scope, title: objMeterTitle(kr),
     onClick: () => scrollToKR(kr.progress?.key_result?.id),
-  })));
+  })), fx);
   setText(node.querySelector(".rail-num"), `${outcome.achieved ?? 0}/${outcome.krs ?? 0}`);
 }
 
@@ -751,7 +747,7 @@ export function patchRail(list, lanes, fx, scrollToKR) {
   patchList(list, lanes, {
     key: (lane) => `o:${lane.objective.id}`,
     create: railEntry,
-    update: (node, lane) => patchRailEntry(node, lane, scrollToKR),
+    update: (node, lane) => patchRailEntry(node, lane, fx, scrollToKR),
     fx: { ...fx, on: false },
   });
 }

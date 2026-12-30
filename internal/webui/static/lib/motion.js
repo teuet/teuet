@@ -1,107 +1,176 @@
-// Shared motion primitives (WP-K). Only transform/opacity animate (plus progress width and row height).
-// At most MAX_ANIMATED nodes animate at once; beyond that the change applies with no animation and the final state is still correct.
-
+// Shared motion layer: one vocabulary, one 40-node budget, transform/opacity (plus row height).
 const MAX_ANIMATED = 40;
-let active = 0;
+export const DUR = { stage: 160, ring: 480, meter: 280, enter: 200, leave: 160, move: 240, select: 120, count: 160, reduced: 120 };
+
+const running = new Set();
+const pulses = new Map();
 
 export const reduced = () => !!globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+const pageHidden = () => globalThis.document?.visibilityState === "hidden";
 const cssVar = (name, fallback) => (globalThis.getComputedStyle?.(document.documentElement).getPropertyValue(name).trim() || fallback);
 const num = (s) => parseFloat(String(s).replace(/[^\d.\-]/g, ""));
-const now = () => globalThis.performance.now();
+const isBudget = (fx) => Boolean(fx && typeof fx === "object" && typeof fx.take === "function");
 
-// frame runs fn on the next animation frame (a timer where there is none).
 export const frame = (fn) => (globalThis.requestAnimationFrame ?? ((f) => setTimeout(f, 16)))(fn);
 
-// animate is the one door to the Web Animations API for other modules. dur is a token name ("fast", "base", "panel") or milliseconds;
-// the easing defaults to --ease-out. It returns the Animation, or null where the API is missing.
+const rectInView = (r, vh) => {
+  if (vh <= 0) return true;
+  const bottom = r.bottom ?? (r.top + (r.height ?? 0));
+  if (r.width === 0 && r.height === 0 && r.top === 0 && bottom === 0) return false;
+  return bottom > 0 && r.top < vh;
+};
+
+export function inView(node) {
+  if (!node || typeof node.getBoundingClientRect !== "function") return true;
+  const vh = globalThis.innerHeight || globalThis.document?.documentElement?.clientHeight || 0;
+  return rectInView(node.getBoundingClientRect(), vh);
+}
+
+const inRoot = (root, node) => !root || !node || !node.isConnected || root === node || (typeof root.contains === "function" && root.contains(node));
+
+export function finishAnimations(root = null) {
+  for (const entry of [...running]) if (inRoot(root, entry.node)) entry.end();
+  for (const [node, timer] of [...pulses]) {
+    if (!inRoot(root, node)) continue;
+    clearTimeout(timer);
+    pulses.delete(node);
+    node.classList?.remove("m-pulse");
+  }
+}
+
+export function beginUpdate(root, enabled = true) {
+  finishAnimations(root);
+  const on = Boolean(enabled) && !pageHidden();
+  const nodes = new Set();
+  return {
+    on,
+    root,
+    take(node) {
+      if (!this.on || (node && !inView(node))) return false;
+      if (node && nodes.has(node)) return true;
+      if (nodes.size >= MAX_ANIMATED) return false;
+      if (node) nodes.add(node);
+      return true;
+    },
+    count: () => nodes.size,
+  };
+}
+
+function claim(node, fx) {
+  if (pageHidden()) return false;
+  if (isBudget(fx)) return fx.take(node);
+  if (node && !inView(node)) return false;
+  const s = new Set();
+  for (const e of running) if (e.node) s.add(e.node);
+  for (const n of pulses.keys()) s.add(n);
+  return (node && s.has(node)) || s.size < MAX_ANIMATED;
+}
+
 export function animate(node, frames, { dur = "base", easing, ...rest } = {}) {
   if (typeof node?.animate !== "function") return null;
   const duration = typeof dur === "number" ? dur : num(cssVar(`--dur-${dur}`, "200"));
   return node.animate(frames, { duration, easing: easing ?? cssVar("--ease-out", "ease-out"), ...rest });
 }
 
-// run animates node and resolves when it ends. Over budget, or without the Web Animations API, it resolves at once.
-function run(node, frames, options) {
-  if (active >= MAX_ANIMATED || typeof node.animate !== "function") return Promise.resolve();
-  active++;
+function run(node, frames, options, fx = null, onEnd = null) {
+  if (typeof node?.animate !== "function" || !claim(node, fx)) {
+    onEnd?.();
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
     let done = false;
-    const finish = () => {
+    let timer = 0;
+    const finish = (cancel = false) => {
       if (done) return;
       done = true;
-      active--;
+      clearTimeout(timer);
+      running.delete(entry);
+      if (cancel) try { a.cancel?.(); } catch { /* ignore */ }
+      onEnd?.();
       resolve();
     };
+    const entry = { node, end: () => finish(true) };
+    running.add(entry);
     const a = node.animate(frames, options);
-    a.onfinish = finish;
-    a.oncancel = finish;
-    setTimeout(finish, options.duration + 50); // an animation that never reports must not leak budget
+    a.onfinish = () => finish(false);
+    a.oncancel = () => finish(false);
+    timer = setTimeout(() => finish(false), (options.duration || 0) + 50);
   });
 }
 
-// tick counts node's number to toNumber through intermediate integers; a jump over 20 snaps after dur instead.
-export function tick(node, toNumber, { dur = 400, format = String } = {}) {
-  const from = num(node.textContent);
-  const token = (node._tick = {});
-  const set = (v) => { node.textContent = format(v); };
-  if (reduced() || Number.isNaN(from) || from === toNumber) return set(toNumber);
-  if (Math.abs(toNumber - from) > 20) {
-    setTimeout(() => node._tick === token && set(toNumber), dur);
-    return;
-  }
-  const t0 = now();
-  const step = () => {
-    if (node._tick !== token) return;
-    const t = Math.min(1, (now() - t0) / dur);
-    if (t >= 1) return set(toNumber);
-    set(Math.round(from + (toNumber - from) * (1 - (1 - t) ** 3)));
-    frame(step);
-  };
-  step();
+export function tick(node, toNumber, { format = String, fx = null } = {}) {
+  const next = format(toNumber);
+  const prev = node.textContent;
+  node.textContent = next;
+  if (!prev || prev === next || reduced() || pageHidden()) return;
+  run(node, [{ opacity: 0.35 }, { opacity: 1 }], { duration: DUR.count, easing: cssVar("--ease-out", "ease-out") }, fx);
 }
 
-// New data and navigation share the highlight timing but signal different events.
-export function pulse(node, kind = "change") {
-  const [cls, ms] = kind === "change" ? ["m-pulse", 600] : ["m-new", 1200];
-  clearTimeout(node._pulse);
-  node.classList.remove("m-new", "m-pulse");
-  node.classList.toggle("m-nav", kind === "navigation");
-  void node.offsetWidth; // restart on rapid repeats
-  node.classList.add(cls);
-  node._pulse = setTimeout(() => node.classList.remove(cls, "m-nav"), ms);
+export function pulse(node, fx = null) {
+  const force = Boolean(fx && typeof fx === "object" && fx.force === true);
+  if (!node || pageHidden() || (!force && !claim(node, fx))) return;
+  const ms = reduced() ? DUR.reduced : DUR.ring;
+  clearTimeout(pulses.get(node));
+  node.classList.remove("m-pulse");
+  void node.offsetWidth;
+  node.classList.add("m-pulse");
+  pulses.set(node, setTimeout(() => { pulses.delete(node); node.classList.remove("m-pulse"); }, ms));
 }
 
-// enter animates a freshly inserted node open (height 0 to full, opacity 0 to 1, 200ms).
-export function enter(node) {
-  const opts = { duration: reduced() ? 120 : 200, easing: cssVar("--ease-out", "ease-out") };
-  if (reduced()) return run(node, [{ opacity: 0 }, { opacity: 1 }], opts);
+export function stageChange(node, fx = null) {
+  if (!node || !claim(node, fx)) return Promise.resolve();
+  pulse(node, fx);
+  return run(node, [{ opacity: 0.15 }, { opacity: 1 }], { duration: reduced() ? DUR.reduced : DUR.stage, easing: cssVar("--ease-out", "ease-out") }, fx);
+}
+
+export function fade(node, fx = null) {
+  return run(node, [{ opacity: 0 }, { opacity: 1 }], { duration: reduced() ? DUR.reduced : DUR.stage, easing: cssVar("--ease-out", "ease-out") }, fx);
+}
+
+export function meter(node, from, to, fx = null) {
+  if (!node || reduced() || Math.abs(to - from) <= 0.001) return Promise.resolve();
+  return run(node, [{ transform: `scaleX(${from})` }, { transform: `scaleX(${to})` }], { duration: DUR.meter, easing: cssVar("--ease-out", "ease-out") }, fx);
+}
+
+export function select(node, fx = null) {
+  if (!node) return Promise.resolve();
+  return run(node, [{ opacity: 0.72 }, { opacity: 1 }], { duration: DUR.select, easing: cssVar("--ease-out", "ease-out") }, fx);
+}
+
+export function resize(node, from, to, fx = null) {
+  if (!node || reduced() || Math.abs(to - from) <= 1) return Promise.resolve();
+  return run(node, [{ height: `${from}px`, overflow: "hidden" }, { height: `${to}px`, overflow: "hidden" }], { duration: DUR.leave, easing: cssVar("--ease-in-out", "ease-in-out") }, fx);
+}
+
+export function enter(node, fx = null) {
+  const opts = { duration: reduced() ? DUR.reduced : DUR.enter, easing: cssVar("--ease-out", "ease-out") };
+  if (reduced()) return run(node, [{ opacity: 0 }, { opacity: 1 }], opts, fx);
   const h = node.getBoundingClientRect?.().height ?? 0;
-  return run(node, [{ height: "0px", opacity: 0, overflow: "hidden" }, { height: `${h}px`, opacity: 1, overflow: "hidden" }], opts);
+  return run(node, [{ height: "0px", opacity: 0, overflow: "hidden" }, { height: `${h}px`, opacity: 1, overflow: "hidden" }], opts, fx);
 }
 
-// leave fades a node and collapses it over 160ms, then detaches it.
-export function leave(node) {
-  const opts = { duration: 160, easing: cssVar("--ease-in-out", "ease-in-out") };
+export function leave(node, fx = null) {
+  const opts = { duration: reduced() ? DUR.reduced : DUR.leave, easing: cssVar("--ease-in-out", "ease-in-out") };
   const h = node.getBoundingClientRect?.().height ?? 0;
   const frames = reduced() ? [{ opacity: 1 }, { opacity: 0 }] : [{ height: `${h}px`, opacity: 1, overflow: "hidden" }, { height: "0px", opacity: 0, overflow: "hidden" }];
-  return run(node, frames, reduced() ? { ...opts, duration: 120 } : opts).then(() => node.remove());
+  return run(node, frames, opts, fx, () => node.remove());
 }
 
-// flip records each node's box, runs mutate (which moves the DOM), then slides every moved node from its old place over 240ms.
-export function flip(nodes, mutate) {
+export function flip(nodes, mutate, fx = null) {
   const list = [...nodes];
-  if (list.length > MAX_ANIMATED || reduced()) return void mutate();
+  if (reduced() || pageHidden() || (isBudget(fx) && !fx.on)) return void mutate();
+  const vh = globalThis.innerHeight || globalThis.document?.documentElement?.clientHeight || 0;
   const before = list.map((n) => n.getBoundingClientRect());
   mutate();
   const ease = cssVar("--ease-in-out", "ease-in-out");
   const after = list.map((n) => n.getBoundingClientRect());
   list.forEach((n, i) => {
     const [dx, dy] = [before[i].left - after[i].left, before[i].top - after[i].top];
-    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) run(n, [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: 240, easing: ease });
+    if ((Math.abs(dx) <= 1 && Math.abs(dy) <= 1) || (!rectInView(before[i], vh) && !rectInView(after[i], vh))) return;
+    run(n, [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: DUR.move, easing: ease }, fx);
   });
 }
 
-// slide opens or closes a panel (from the right) or a sheet (from the bottom).
 export function slide(node, { from, open }) {
   const sheet = from === "bottom";
   const hidden = sheet ? "translateY(100%)" : "translateX(24px)";
@@ -109,25 +178,20 @@ export function slide(node, { from, open }) {
   const easing = sheet ? "cubic-bezier(0.32, 0.72, 0, 1)" : cssVar("--ease-out", "ease-out");
   const a = open ? [hidden, "none"] : ["none", hidden];
   const o = open ? [0, 1] : [1, 0];
-  if (reduced()) return run(node, [{ opacity: o[0] }, { opacity: o[1] }], { duration: 120, easing, fill: "both" });
+  if (reduced()) return run(node, [{ opacity: o[0] }, { opacity: o[1] }], { duration: DUR.reduced, easing, fill: "both" });
   return run(node, [{ transform: a[0], opacity: o[0] }, { transform: a[1], opacity: o[1] }], { duration: dur, easing, fill: "both" });
 }
 
-// scrollToAndFlash scrolls smoothly (instantly beyond 4000px, under reduced motion, or when `instant` is set)
-// and highlights the target. `instant` is for a caller that may run this again in quick succession on a
-// different target (selecting one row right after another): starting a second smooth scroll before the
-// browser's own compositor has settled the first can leave its scroll animation stuck on neither target.
 export function scrollToAndFlash(node, { instant = false } = {}) {
   const far = Math.abs(node.getBoundingClientRect().top) > 4000;
   node.scrollIntoView?.({ block: "start", behavior: instant || far || reduced() ? "auto" : "smooth" });
-  pulse(node, "navigation");
+  pulse(node, { force: true });
 }
 
 const el = (cls) => Object.assign(document.createElement("div"), { className: cls });
 const stack = (...kids) => { const s = el("skeleton-stack"); s.append(...kids); return s; };
 const lines = (n, cls) => Array.from({ length: n }, () => el(`skeleton ${cls}`));
 
-// skeleton builds placeholder blocks with the real page's geometry.
 export function skeleton(shape) {
   if (shape === "tree") {
     const block = () => {
@@ -139,10 +203,9 @@ export function skeleton(shape) {
   }
   if (shape === "detail") return stack(el("skeleton skeleton-head"), ...lines(6, "skeleton-line"));
   if (shape === "feed") return stack(...lines(8, "skeleton-row"));
-  return stack(el("skeleton skeleton-line"), ...lines(8, "skeleton-row")); // table
+  return stack(el("skeleton skeleton-line"), ...lines(8, "skeleton-row"));
 }
 
-// Show a skeleton only for a slow read and remove it as soon as the result arrives.
 export async function whenSlow(promise, showSkeleton, { delay = 120 } = {}) {
   let hide;
   const timer = setTimeout(() => { hide = showSkeleton(); }, delay);
