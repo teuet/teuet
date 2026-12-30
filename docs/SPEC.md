@@ -1967,7 +1967,7 @@ A session belongs to its directory: with several repositories, to that of the fi
 A worker keeps that of the last leased worker run as it is; a reviewer gets the same path, clean, at the new commit.
 The node first stops an active predecessor and waits for its cleanup, and fetches the target's objects without touching a worker's refs or files.
 When the current delivery differs from a resumed worker's `HEAD`, the node fetches it into the clone and checks it out if the clone is clean and holds no newer work, failing as `environment` if the commit cannot be fetched.
-After a landing it then moves a worker's directory on to the tip of the target if that stands at the landed commit without edits, and leaves any other as it is.
+After a landing it then moves a worker's directory on to the tip of the target if it has no edits and stands at the delivered commit or an ancestor of it, and leaves any other as it is.
 A new worker session there gets the full brief and a redacted transfer note, for reference only: the prior runtime and model, why it changed, changed and uncommitted files, and the end of the stream.
 A worker gets a fresh directory after two environment failures in a row there, when the item is reopened, and for a design run.
 Without the directory (another node, or reclaimed) the node prepares a new one and replays an unmerged single-repository delivery of the current goal onto its base when that applies cleanly.

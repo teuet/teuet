@@ -2634,16 +2634,24 @@ func holdsTip(ctx context.Context, repoRoot, wtPath, target string) bool {
 	return err == nil
 }
 
-// moveToTip puts a kept worktree that still stands at the landed delivery on the tip of its
-// target. One with later commits or edits stays as it is, and reports false.
+// moveToTip puts a clean kept worktree on the target tip if the delivery contains its HEAD.
+// One with other commits or edits stays as it is, and reports false.
 func (a *agent) moveToTip(ctx context.Context, repoRoot, wtPath string, delivered domain.Hash, target string) (bool, error) {
 	oid, err := a.readCommit(ctx, delivered)
 	if err != nil {
 		return false, err
 	}
 	head, err := resolveLocalRef(ctx, wtPath, "HEAD")
-	if err != nil || head != oid {
+	if err != nil {
 		return false, err
+	}
+	if head != oid {
+		if err := ensureCommit(ctx, wtPath, repoRoot, oid); err != nil {
+			return false, nil
+		}
+		if _, err := merge.RunGit(ctx, wtPath, "merge-base", "--is-ancestor", head, oid); err != nil {
+			return false, nil
+		}
 	}
 	tip, err := resolveLocalRef(ctx, repoRoot, target+"^{commit}")
 	if err != nil {
@@ -2666,6 +2674,13 @@ func fetchCommit(ctx context.Context, wtPath, repoRoot, oid string) error {
 	return err
 }
 
+func ensureCommit(ctx context.Context, wtPath, repoRoot, oid string) error {
+	if _, err := merge.RunGit(ctx, wtPath, "cat-file", "-e", oid+"^{commit}"); err != nil {
+		return fetchCommit(ctx, wtPath, repoRoot, oid)
+	}
+	return nil
+}
+
 // syncResumedDelivery ensures commitOID is present in a resumed worker worktree and
 // checks it out on a clean worktree unless HEAD already holds newer work (SPEC §8.7).
 // When HEAD predates commitOID, it returns that superseded HEAD so handing it back is not a new delivery.
@@ -2677,10 +2692,8 @@ func syncResumedDelivery(ctx context.Context, repoRoot, wtPath, baseRef, commitO
 	if head == commitOID {
 		return "", nil
 	}
-	if _, err := merge.RunGit(ctx, wtPath, "cat-file", "-e", commitOID+"^{commit}"); err != nil {
-		if err := fetchCommit(ctx, wtPath, repoRoot, commitOID); err != nil {
-			return "", fmt.Errorf("fetch current delivery %s into resumed worktree: %w", commitOID, err)
-		}
+	if err := ensureCommit(ctx, wtPath, repoRoot, commitOID); err != nil {
+		return "", fmt.Errorf("fetch current delivery %s into resumed worktree: %w", commitOID, err)
 	}
 	// Preserve commits newer than the delivery made by an unfinished round.
 	if _, err := merge.RunGit(ctx, wtPath, "merge-base", "--is-ancestor", commitOID, head); err == nil {

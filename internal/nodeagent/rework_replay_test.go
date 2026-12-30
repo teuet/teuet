@@ -540,27 +540,36 @@ func (m *prepareHookWorktreeManager) Prepare(ctx context.Context, repoRoot strin
 	return wt, err
 }
 
-// A kept worktree at the landed delivery goes to the tip of its target. Later commits, edits and
-// files of the worker stay where they are.
 func TestWorktreeMovesToTheLanding(t *testing.T) {
 	for name, tc := range map[string]struct {
-		script []string
-		moved  bool
+		script   []string
+		repaired bool
+		ownWork  bool
+		moved    bool
 	}{
-		"clean":           {nil, true},
-		"notes":           {[]string{"notes.txt=remember\n"}, true},
-		"edit":            {[]string{"delivery.txt=half done\n"}, false},
-		"file in the way": {[]string{"landed.txt=mine\n"}, false},
+		"clean":           {moved: true},
+		"notes":           {script: []string{"notes.txt=remember\n"}, moved: true},
+		"reviewer repair": {repaired: true, moved: true},
+		"own commits":     {repaired: true, ownWork: true},
+		"edit":            {repaired: true, script: []string{"delivery.txt=half done\n"}},
+		"file in the way": {script: []string{"landed.txt=mine\n"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root, casRoot := testRepository(t), t.TempDir()
-			delivered := commitFiles(t, root, "main", "delivery.txt=done\n")
+			original := commitFiles(t, root, "main", "delivery.txt=done\n")
+			delivered, start := original, original
+			if tc.repaired {
+				delivered = commitFiles(t, root, original, "delivery.txt=repaired\n")
+			}
+			if tc.ownWork {
+				start = commitFiles(t, root, original, "own.txt=unfinished work\n")
+			}
 			artifact, err := plugin.PutCommit(casRoot, delivered)
 			if err != nil {
 				t.Fatal(err)
 			}
 			worktree := filepath.Join(t.TempDir(), "worktree")
-			testGit(t, root, "worktree", "add", "--detach", worktree, delivered)
+			testGit(t, root, "worktree", "add", "--detach", worktree, start)
 			tip := commitFiles(t, root, delivered, "landed.txt=other work\n")
 			testGit(t, root, "update-ref", "refs/heads/target", tip)
 			for _, file := range tc.script {
@@ -572,7 +581,7 @@ func TestWorktreeMovesToTheLanding(t *testing.T) {
 			if err != nil || moved != tc.moved {
 				t.Fatalf("moved = %t, %v, want %t", moved, err, tc.moved)
 			}
-			want := delivered
+			want := start
 			if tc.moved {
 				want = tip
 			}
