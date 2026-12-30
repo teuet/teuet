@@ -47,9 +47,10 @@ type comparingChange struct {
 
 // itemResult is what one item gives to a comparison, read once at comparisonReadAfter.
 type itemResult struct {
-	firstPass, problem bool
-	ignored            bool   // a person said the compared rule again although the brief carried it
-	tokens             *int64 // nil unless accepted with reported usage
+	passed, scored int
+	problem        bool
+	ignored        bool   // a person said the compared rule again although the brief carried it
+	tokens         *int64 // nil unless accepted with reported usage
 }
 
 type halfStats struct {
@@ -252,33 +253,30 @@ func readItemResult(ctx context.Context, r store.Reader, ch comparingChange, d d
 	if err != nil {
 		return itemResult{}, err
 	}
-	passes, err := metrics.WorkerFirstPassFor(ctx, r, runs, d, cutoff)
+	passes, confirmed, err := metrics.WorkerFirstPassFor(ctx, r, runs, d, cutoff)
 	if err != nil {
 		return itemResult{}, err
 	}
-	problem, err := metrics.PostMergeProblem(ctx, r, d, d.CreatedAt, cutoff)
+	problem, err := metrics.RuleComparisonProblem(ctx, r, d, cutoff)
 	if err != nil {
 		return itemResult{}, err
 	}
-	var first domain.Run
-	var tokens *int64
+	res := itemResult{problem: problem, scored: len(passes)}
+	for _, passed := range passes {
+		if passed {
+			res.passed++
+		}
+	}
 	for _, run := range runs {
 		if run.Kind.In(domain.KindShadow, domain.KindSample) {
 			continue
 		}
-		if _, ok := passes[run.ID]; ok && (first.ID == "" || run.IntentRev < first.IntentRev) {
-			first = run
-		}
-		if run.Tokens != nil && *run.Tokens >= 0 && run.EndedAt != nil && !run.EndedAt.After(cutoff) {
-			if tokens == nil {
-				tokens = new(int64)
+		if confirmed && run.Tokens != nil && *run.Tokens >= 0 && run.EndedAt != nil && !run.EndedAt.After(cutoff) {
+			if res.tokens == nil {
+				res.tokens = new(int64)
 			}
-			*tokens += *run.Tokens
+			*res.tokens += *run.Tokens
 		}
-	}
-	res := itemResult{problem: problem}
-	if first.ID != "" {
-		res.firstPass, res.tokens = passes[first.ID], tokens
 	}
 	return res, nil
 }
@@ -404,44 +402,35 @@ func comparingFromPayload(p domain.PolicyPackPayload) []comparingChange {
 	return changes
 }
 
-// share returns the part of the compared items for which yes holds.
-func (s *halfStats) share(yes func(itemResult) bool, asOf time.Time) domain.Reading[float64] {
-	if len(s.results) == 0 {
-		return domain.Unavailable[float64]("no item is 24 hours old", asOf)
-	}
-	n := 0
-	for _, res := range s.results {
-		if yes(res) {
-			n++
-		}
-	}
-	return domain.Measured(float64(n)/float64(len(s.results)), asOf)
-}
-
 func (s *halfStats) toHalf(asOf time.Time) domain.ComparisonHalf {
 	h := domain.ComparisonHalf{
 		Items:             s.items,
 		ComparedItems:     len(s.results),
-		FirstPassRate:     s.share(accepted, asOf),
 		TokensPerClosed:   domain.Unavailable[float64]("no confirmed items with token usage", asOf),
-		PostMergeProblems: s.share(troubled, asOf),
+		PostMergeProblems: domain.Unavailable[float64]("no item is 24 hours old", asOf),
 	}
 	var sum int64
-	closed := 0
+	closed, passed, scored, problems := 0, 0, 0, 0
 	for _, res := range s.results {
+		passed += res.passed
+		scored += res.scored
+		if res.problem {
+			problems++
+		}
 		if res.tokens != nil {
 			sum += *res.tokens
 			closed++
 		}
+	}
+	h.FirstPassRate = metrics.FirstPassRate(passed, scored, asOf)
+	if len(s.results) > 0 {
+		h.PostMergeProblems = domain.Measured(float64(problems)/float64(len(s.results)), asOf)
 	}
 	if closed > 0 {
 		h.TokensPerClosed = domain.Measured(float64(sum)/float64(closed), asOf)
 	}
 	return h
 }
-
-func accepted(r itemResult) bool { return r.firstPass }
-func troubled(r itemResult) bool { return r.problem }
 
 // evaluateWording judges two wordings of a person's rule by how often each was not followed. The
 // older one stays unless the newer one is clearly better, and then the person decides.
@@ -463,7 +452,7 @@ func evaluateWording(ch comparingChange, newer, older *halfStats, asOf time.Time
 		Concurrent: ch.concurrent, WindowEndsAt: ch.addedAt.Add(genome.RuleCompareWindow), StoppedAt: ch.stoppedAt,
 	}
 	pairs := min(len(newer.results), len(older.results))
-	gap := 0
+	gap := 0.0
 	for i := range pairs {
 		if older.results[i].ignored {
 			gap++
@@ -511,33 +500,36 @@ func evaluateChange(ch comparingChange, wStats, woStats *halfStats, asOf time.Ti
 		StoppedAt:      ch.stoppedAt,
 	}
 	// Pairs follow the order of creation. Results do not change, so earlier pairs do not either.
-	gap := func(yes func(itemResult) bool) int {
-		n := 0
-		for i := range pairs {
-			if yes(wStats.results[i]) {
-				n++
-			}
-			if yes(woStats.results[i]) {
-				n--
-			}
+	var passGap, problemGap float64
+	passPairs := 0
+	for i := range pairs {
+		a, b := wStats.results[i], woStats.results[i]
+		if a.problem {
+			problemGap++
 		}
-		return n
+		if b.problem {
+			problemGap--
+		}
+		// Each item contributes at most one unit to the sequential test.
+		if a.scored > 0 && b.scored > 0 {
+			passPairs++
+			passGap += float64(a.passed)/float64(a.scored) - float64(b.passed)/float64(b.scored)
+		}
 	}
-	passGap, problemGap := gap(accepted), gap(troubled)
-	fpWorse, probWorse := crosses(-passGap, pairs), crosses(problemGap, pairs)
+	fpWorse, probWorse := crosses(-passGap, passPairs), crosses(problemGap, pairs)
 	detText := "too few items to detect a difference"
 	if comp.DetectableDiff.Value != nil {
 		detText = fmt.Sprintf("could detect >= %.0f pp at 80%% power", *comp.DetectableDiff.Value*100)
 	}
 	switch {
 	case fpWorse && probWorse:
-		comp.Verdict, comp.Summary = ComparisonVerdictStopWorse, "stopped: worse first-delivery acceptance and more post-confirmation problems"
+		comp.Verdict, comp.Summary = ComparisonVerdictStopWorse, "stopped: worse first-delivery acceptance and more problems"
 	case fpWorse:
 		comp.Verdict, comp.Summary = ComparisonVerdictStopWorse, "stopped: worse first-delivery acceptance"
 	case probWorse:
-		comp.Verdict, comp.Summary = ComparisonVerdictStopWorse, "stopped: more post-confirmation problems"
-	case crosses(passGap, pairs) && *w.PostMergeProblems.Value <= *wo.PostMergeProblems.Value,
-		crosses(-problemGap, pairs) && *w.FirstPassRate.Value >= *wo.FirstPassRate.Value:
+		comp.Verdict, comp.Summary = ComparisonVerdictStopWorse, "stopped: more problems"
+	case crosses(passGap, passPairs) && *w.PostMergeProblems.Value <= *wo.PostMergeProblems.Value,
+		crosses(-problemGap, pairs) && w.FirstPassRate.Value != nil && wo.FirstPassRate.Value != nil && *w.FirstPassRate.Value >= *wo.FirstPassRate.Value:
 		comp.Verdict, comp.Summary = ComparisonVerdictProposeKeep, "clearly better — propose to keep"
 	case !windowEnds.IsZero() && !asOf.Before(windowEnds):
 		comp.Verdict = ComparisonVerdictProposeRemove
@@ -552,15 +544,15 @@ func evaluateChange(ch comparingChange, wStats, woStats *halfStats, asOf time.Ti
 	return comp
 }
 
-// crosses reports whether a summed difference over that many pairs of yes/no results is enough
+// crosses reports whether a summed difference over that many pairs of scores in [0, 1] is enough
 // evidence: a Hoeffding mixture e-value, valid at every look because pairs never change.
-func crosses(sum, pairs int) bool {
+func crosses(sum float64, pairs int) bool {
 	if pairs < comparisonMinPerHalf {
 		return false
 	}
 	var evidence float64
 	for _, effect := range []float64{0.05, 0.1, 0.25, 0.5, 0.9} {
-		evidence += math.Exp(min(700, 2*effect*float64(sum)-effect*effect*float64(pairs))) / 5
+		evidence += math.Exp(min(700, 2*effect*sum-effect*effect*float64(pairs))) / 5
 	}
 	return evidence >= comparisonThreshold
 }
@@ -568,7 +560,7 @@ func crosses(sum, pairs int) bool {
 // detectableDifference returns the smallest difference, in whole percentage points rounded up,
 // that crosses the threshold with 80% probability at this one look, for rates evenly around 1/2.
 func detectableDifference(pairs int, asOf time.Time) domain.Reading[float64] {
-	need := sort.Search(pairs+1, func(sum int) bool { return crosses(sum, pairs) })
+	need := sort.Search(pairs+1, func(sum int) bool { return crosses(float64(sum), pairs) })
 	if need > pairs {
 		return domain.Unavailable[float64]("too few items", asOf)
 	}
@@ -609,11 +601,11 @@ func FormatComparison(c domain.RuleComparison) string {
 	}
 	out := c.Summary
 	if c.Kind != domain.ComparisonWording {
-		out += fmt.Sprintf(" | with (n=%d, %d compared): first-pass %s, tokens/confirmed %s, post-confirmation problems %s | without (n=%d, %d compared): first-pass %s, tokens/confirmed %s, post-confirmation problems %s",
+		out += fmt.Sprintf(" | with (n=%d, %d compared): first-pass %s, tokens/confirmed %s, problems %s | without (n=%d, %d compared): first-pass %s, tokens/confirmed %s, problems %s",
 			c.With.Items, c.With.ComparedItems, fmtPct(c.With.FirstPassRate), fmtTok(c.With.TokensPerClosed), fmtPct(c.With.PostMergeProblems),
 			c.Without.Items, c.Without.ComparedItems, fmtPct(c.Without.FirstPassRate), fmtTok(c.Without.TokensPerClosed), fmtPct(c.Without.PostMergeProblems),
 		)
-		out += " | Problems include reported defects, reopenings and legacy post-merge failures or regression questions"
+		out += " | Problems include failed required checks and rejections after landing, reported defects, reopenings and legacy post-merge failures or regression questions"
 	}
 	if len(c.Concurrent) > 0 {
 		others := make([]string, len(c.Concurrent))

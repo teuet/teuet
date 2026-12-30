@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/testutil/cdp"
 	"github.com/teuet/teuet/internal/webui"
@@ -20,11 +19,9 @@ func TestWebShellReloadsOnNewBuild(t *testing.T) {
 
 	var build atomic.Value
 	var documents atomic.Int32
-	var healthHits atomic.Int32
 	build.Store("aaaa")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
-		healthHits.Add(1)
 		writeTestJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "team", "is_leader": true, "contract_version": 3, "as_of": "2026-12-11T09:00:00Z", "build": build.Load()})
 	})
 	mux.HandleFunc("/api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
@@ -55,12 +52,13 @@ func TestWebShellReloadsOnNewBuild(t *testing.T) {
 	browser.Wait(t, healthSettled)
 	browser.Eval(t, `new Promise((r) => requestAnimationFrame(r))`)
 
-	// Same build on refresh: no reload.
-	beforeHealth := healthHits.Load()
-	browser.Eval(t, `document.getElementById("btn-refresh").click()`)
-	waitUntil(t, "health refresh with unchanged build", func() bool { return healthHits.Load() > beforeHealth })
-	// Confirm the unchanged build triggers no reload after the health response lands.
-	time.Sleep(150 * time.Millisecond)
+	// The health renderer replaces the marker after it checks the build in the response.
+	refreshSameBuild := func() {
+		browser.Eval(t, `document.getElementById("health-banner").textContent = "__pending_health";
+			document.getElementById("btn-refresh").click()`)
+		browser.Wait(t, `document.getElementById("health-banner").textContent !== "__pending_health"`)
+	}
+	refreshSameBuild()
 	if n := documents.Load(); n != 1 {
 		t.Fatalf("unchanged build reloaded the page: %d document loads", n)
 	}
@@ -75,11 +73,7 @@ func TestWebShellReloadsOnNewBuild(t *testing.T) {
 	}
 	browser.Wait(t, `!window.__beforeReload && Boolean(document.querySelector("#btn-sign-out")) && `+healthSettled)
 	browser.Eval(t, `new Promise((r) => requestAnimationFrame(r))`)
-	beforeHealth = healthHits.Load()
-	browser.Eval(t, `document.getElementById("btn-refresh").click()`)
-	waitUntil(t, "health refresh after reload", func() bool { return healthHits.Load() > beforeHealth })
-	// Confirm the reloaded page does not loop into another reload.
-	time.Sleep(150 * time.Millisecond)
+	refreshSameBuild()
 	if n := documents.Load(); n != 2 {
 		t.Fatalf("reloaded page looped: %d document loads", n)
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 type seqIDs struct {
@@ -704,7 +705,7 @@ func TestFleetNodeRevisionCASAndConcurrency(t *testing.T) {
 }
 
 func testFleetNodeRevisionCASAndConcurrency(t *testing.T, open func() *ledgerDB) {
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	db := open()
 	other := open()
@@ -1258,7 +1259,7 @@ func TestFleetShardLockEpochCASAndConcurrency(t *testing.T) {
 }
 
 func testFleetShardLockEpochCASAndConcurrency(t *testing.T, open func() *ledgerDB) {
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	db := open()
 	other := open()

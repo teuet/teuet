@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
@@ -394,4 +395,184 @@ func pathWithinDir(child, parent string) bool {
 		return false
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// worktreeGCInterval is how often the node reclaims worktrees of terminal dossiers.
+const worktreeGCInterval = 10 * time.Minute
+
+// holdsTip reports whether the HEAD of a kept worktree contains the tip of its target.
+func holdsTip(ctx context.Context, repoRoot, wtPath, target string) bool {
+	tip, err := resolveLocalRef(ctx, repoRoot, target+"^{commit}")
+	if err != nil {
+		return false
+	}
+	_, err = merge.RunGit(ctx, wtPath, "merge-base", "--is-ancestor", tip, "HEAD")
+	return err == nil
+}
+
+// moveToTip puts a clean kept worktree on the target tip if the delivery contains its HEAD.
+// One with other commits or edits stays as it is, and reports false.
+func (a *agent) moveToTip(ctx context.Context, repoRoot, wtPath string, delivered domain.Hash, target string) (bool, error) {
+	oid, err := a.readCommit(ctx, delivered)
+	if err != nil {
+		return false, err
+	}
+	head, err := resolveLocalRef(ctx, wtPath, "HEAD")
+	if err != nil {
+		return false, err
+	}
+	if head != oid {
+		if err := ensureCommit(ctx, wtPath, repoRoot, oid); err != nil {
+			return false, nil
+		}
+		if _, err := merge.RunGit(ctx, wtPath, "merge-base", "--is-ancestor", head, oid); err != nil {
+			return false, nil
+		}
+	}
+	tip, err := resolveLocalRef(ctx, repoRoot, target+"^{commit}")
+	if err != nil {
+		return false, err
+	}
+	edits, err := merge.RunGit(ctx, wtPath, "status", "--porcelain", "--untracked-files=no")
+	if err != nil || edits != "" {
+		return false, err
+	}
+	// Unlike --hard, this never overwrites a file the worker left there.
+	_, err = merge.RunGit(ctx, wtPath, "reset", "--keep", tip)
+	return err == nil, nil
+}
+
+const replayedDeliveryPrompt = "The worktree already contains the earlier delivery on top of main; any instruction to cherry-pick it is already done.\n\n"
+
+func fetchCommit(ctx context.Context, wtPath, repoRoot, oid string) error {
+	_, err := merge.RunGit(ctx, wtPath, "fetch", "--no-tags", "--no-write-fetch-head",
+		"--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack", "--", repoRoot, oid)
+	return err
+}
+
+// ensureCommit fetches oid from repoRoot unless wtPath has it: a clone can lack a commit that no
+// ref of the source names.
+func ensureCommit(ctx context.Context, wtPath, repoRoot, oid string) error {
+	if _, err := merge.RunGit(ctx, wtPath, "cat-file", "-e", oid+"^{commit}"); err != nil {
+		return fetchCommit(ctx, wtPath, repoRoot, oid)
+	}
+	return nil
+}
+
+// syncResumedDelivery ensures commitOID is present in a resumed worker worktree and
+// checks it out on a clean worktree unless HEAD already holds newer work (SPEC §8.7).
+// When HEAD predates commitOID, it returns that superseded HEAD so handing it back is not a new delivery.
+func syncResumedDelivery(ctx context.Context, repoRoot, wtPath, baseRef, commitOID string) (string, error) {
+	head, err := gitLine(ctx, wtPath, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("read resumed worktree HEAD: %w", err)
+	}
+	if head == commitOID {
+		return "", nil
+	}
+	if err := ensureCommit(ctx, wtPath, repoRoot, commitOID); err != nil {
+		return "", fmt.Errorf("fetch current delivery %s into resumed worktree: %w", commitOID, err)
+	}
+	// Preserve commits newer than the delivery made by an unfinished round.
+	if _, err := merge.RunGit(ctx, wtPath, "merge-base", "--is-ancestor", commitOID, head); err == nil {
+		return "", nil
+	}
+	if baseOID, err := resolveLocalRef(ctx, repoRoot, cmp.Or(strings.TrimSpace(baseRef), "HEAD")+"^{commit}"); err == nil {
+		headFork, err1 := gitLine(ctx, wtPath, "merge-base", baseOID, head)
+		priorFork, err2 := gitLine(ctx, wtPath, "merge-base", baseOID, commitOID)
+		if err1 == nil && err2 == nil && head != headFork && scopedBaseAdvanced(ctx, wtPath, priorFork, headFork) {
+			return "", nil
+		}
+	}
+	status, err := merge.RunGit(ctx, wtPath, "status", "--porcelain", "--untracked-files=all")
+	if err == nil && status == "" {
+		if _, err := merge.RunGit(ctx, wtPath, "reset", "--hard", commitOID); err != nil {
+			return "", fmt.Errorf("checkout current delivery %s in resumed worktree: %w", commitOID, err)
+		}
+	}
+	return head, nil
+}
+
+// resumeWorktree reports whether the predecessor run's worktree is still present on this
+// node and, if so, returns it ready to reuse in place: L0 never learns the node-local path,
+// only the predecessor run's ID, which is enough to recompute it deterministically with the
+// same scheme Prepare used to create it (SPEC K2, §8.7). It only ever applies to
+// the real git worktree manager; any other WorktreeManager (including every test fake) has
+// no node-local directory to resume, so the caller falls back to a fresh Prepare.
+func (a *agent) resumeWorktree(ctx context.Context, repoRoot string, dossierID domain.ID, candidates []domain.ID, baseRef string) (Worktree, bool) {
+	m, ok := a.worktrees.(*gitWorktreeManager)
+	if !ok {
+		return Worktree{}, false
+	}
+	for _, id := range candidates {
+		if wt, ok := m.resume(ctx, repoRoot, dossierID, id, baseRef); ok {
+			return wt, true
+		}
+	}
+	return Worktree{}, false
+}
+
+// checkWorktrees refuses work while the working copies have no place, for example because their
+// disk is missing. The reason is logged once and reported on the heartbeat until they have one.
+func (a *agent) checkWorktrees() error {
+	m, ok := a.worktrees.(*gitWorktreeManager)
+	if !ok || m.baseDir == "" {
+		return nil
+	}
+	_, err := WorktreeRoot(m.baseDir)
+	problem := ""
+	if err != nil {
+		err = fmt.Errorf("the node takes no work: %w", err)
+		problem = err.Error()
+	}
+	a.mu.Lock()
+	changed := problem != a.worktreeError
+	a.worktreeError = problem
+	a.mu.Unlock()
+	if changed && problem != "" {
+		fmt.Fprintf(a.stderr(), "teuet node run: %s\n", problem)
+	}
+	return err
+}
+
+// reclaimWorktrees removes worktrees of dossiers the kernel reports terminal, sparing runs this node still leases.
+func (a *agent) reclaimWorktrees(ctx context.Context) error {
+	a.sweepEndedRuns()
+	m, ok := a.worktrees.(*gitWorktreeManager)
+	lister, listed := a.client.(TerminalDossierLister)
+	if !ok || !listed || m.baseDir == "" {
+		return nil
+	}
+	ids := m.dossierDirs()
+	if len(ids) == 0 {
+		return nil
+	}
+	terminal, err := lister.TerminalDossiers(ctx, ids)
+	if err != nil {
+		return err
+	}
+	busy := make(map[domain.ID]bool)
+	for _, l := range a.snapshotLeases() {
+		busy[domain.ID(domain.FleetPathSegment(string(l.RunID)))] = true
+	}
+	if rows, err := a.activeRuns.load(); err == nil {
+		for _, r := range rows {
+			if activeRunAlive(r) {
+				busy[domain.ID(domain.FleetPathSegment(string(r.RunID)))] = true
+			}
+		}
+	}
+	if rows, err := a.registry.load(); err == nil {
+		for _, r := range rows {
+			if rowNodeAlive(r) || rowAdapterAlive(r) {
+				busy[domain.ID(domain.FleetPathSegment(string(r.RunID)))] = true
+			}
+		}
+	}
+	for _, id := range terminal {
+		for _, runID := range m.reclaim(id, busy) {
+			_ = removeRunStream(a.cfg.StateDir, runID)
+		}
+	}
+	return nil
 }

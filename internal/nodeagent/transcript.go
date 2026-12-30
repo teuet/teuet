@@ -5,6 +5,8 @@ import (
 
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/plugin"
 )
 
 // transcriptCap bounds the node-local tee of one run's adapter event stream (output
@@ -92,4 +94,13 @@ func (a *agent) storeTranscript(tee *transcriptTee) (*domain.Artifact, error) {
 		return nil, err
 	}
 	return &art, nil
+}
+
+func (a *agent) reportRuntimeTranscript(run domain.Run, tee *transcriptTee, receipt *kernel.RunReceipt) {
+	if art, err := a.storeTranscript(tee); err == nil && art != nil {
+		receipt.Artifacts = append(receipt.Artifacts, *art)
+	} else if err != nil && run.Role == domain.RunReviewer && receipt.Outcome == domain.RunSucceeded && receipt.Review != nil {
+		receipt.Review, receipt.DeliverySHA256, receipt.PatchIdentity = nil, nil, ""
+		failReceipt(receipt, plugin.ErrorEnvironment, "stage review transcript: %v", err)
+	}
 }

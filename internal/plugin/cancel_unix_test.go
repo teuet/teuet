@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func TestHostKillOnContextCancel(t *testing.T) {
@@ -20,46 +23,45 @@ func TestHostKillOnContextCancel(t *testing.T) {
 	// Raw shell plugin that prints valid handshake and spawns a child sleep while ignoring stdin.
 	script := fmt.Sprintf(`#!/bin/sh
 echo '{"kind":"runtime","contract_version":"1.0","capabilities":["stubborn"]}'
-sleep 30 &
+IFS= read -r request || exit 1
+sleep 60 &
 echo $! > %q
+echo '{"type":"event","event":{"progress":"ready"}}'
 wait
 `, pidFile)
 	bin := writeExecutable(t, dir, "stubborn.sh", script)
 
 	h := &host{cancelGrace: 100 * time.Millisecond}
-	rt, err := h.StartRuntime(context.Background(), bin)
+	watchdog, stop := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
+	defer stop()
+	rt, err := h.StartRuntime(watchdog, bin)
 	if err != nil {
 		t.Fatalf("StartRuntime failed: %v", err)
 	}
 	defer rt.Close()
 
-	// Wait briefly for child.pid to appear.
-	var childPID int
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if data, err := os.ReadFile(pidFile); err == nil {
-			if _, scanErr := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &childPID); scanErr == nil && childPID > 0 {
-				break
-			}
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if childPID == 0 {
-		t.Fatalf("child sleep pid was not recorded")
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	ctx, cancel := context.WithCancel(watchdog)
 	defer cancel()
-	err = rt.Start(ctx, StartRequest{RunID: "r-cancel", Prompt: "hello"}, nil)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Start error = %v, want DeadlineExceeded", err)
+	err = rt.Start(ctx, StartRequest{RunID: "r-cancel", Prompt: "hello"}, func(ev Event) error {
+		if ev.Progress == "ready" {
+			cancel()
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Start error after child readiness = %v, want Canceled", err)
+	}
+	raw, err := os.ReadFile(pidFile)
+	childPID, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || parseErr != nil || childPID <= 0 {
+		t.Fatalf("read descendant PID: %q, %v, %v", raw, err, parseErr)
 	}
 	if !rt.(interface{ Closed() bool }).Closed() {
 		t.Fatal("a killed adapter does not say that it is closed")
 	}
 
 	// Verify the descendant sleep process in the plugin's process group is dead.
-	checkDeadline := time.Now().Add(2 * time.Second)
+	checkDeadline := time.Now().Add(testcmd.WaitTimeout)
 	for time.Now().Before(checkDeadline) {
 		if err := syscall.Kill(childPID, 0); errors.Is(err, syscall.ESRCH) {
 			return

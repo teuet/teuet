@@ -14,11 +14,17 @@ func TestFormatEfficiencyViewTimingsAndActiveRun(t *testing.T) {
 	view := domain.EfficiencyView{
 		MetricDefVer: 1,
 		Window:       domain.TimeRange{From: t0, To: t0.Add(24 * time.Hour)},
+		LandingToConfirmation: &domain.LandingToConfirmation{
+			MedianSeconds: domain.Measured(300.0, t0), Confirmed: 3, Pending: 1,
+		},
 		ItemElapsed: &domain.ItemElapsed{
 			Current: domain.ItemElapsedWindow{Confirmed: 2, Measured: 1,
 				MedianSeconds: domain.Measured(80.0, t0),
 				P90Seconds:    domain.Unavailable[float64]("fewer than 5 items with a recorded worker start", t0),
-				Parts:         []domain.ItemElapsedPart{{Name: "waiting", MedianSeconds: 20, TotalSeconds: 20}}},
+				Parts: []domain.ItemElapsedPart{
+					{Name: "waiting", MedianSeconds: 20, TotalSeconds: 20},
+					{Name: "merge", MedianSeconds: 0.3, TotalSeconds: 0.3},
+				}},
 			PriorUnavailable: "window has no fixed length",
 		},
 		TokenReport: &domain.TokenReport{
@@ -47,11 +53,14 @@ func TestFormatEfficiencyViewTimingsAndActiveRun(t *testing.T) {
 		},
 	}
 	out := formatEfficiencyView(view)
+	compact := strings.Join(strings.Fields(out), " ")
 	for _, want := range []string{
+		"Landing to confirmation", "Median 300.0s (measured), 3 landings confirmed, 1 awaiting confirmation",
+		"merge execution — 0.3s",
 		"First worker start to first confirmation",
 		"2 first confirmations", "1 without a recorded worker start", "Median 80.0s",
 		"P90 unavailable (fewer than 5 items with a recorded worker start)",
-		"Prior window: unavailable (window has no fixed length)", "waiting  20.0s",
+		"Prior window: unavailable (window has no fixed length)", "waiting 20.0s",
 		"working=60.0s", "waiting=1200.0s",
 		"Slowest checks", "suite", "80.0%",
 		"Slowest packages", "example.invalid/slow", "75.0%",
@@ -59,11 +68,14 @@ func TestFormatEfficiencyViewTimingsAndActiveRun(t *testing.T) {
 		"rounds repeated after rejected: 40 tokens (40.0% of all tokens)",
 		"d-1 round 1 (run run-1), 100 tokens (40 counted), 10 model calls, 9 median tokens per call, 20 tokens before first write",
 	} {
-		if !strings.Contains(out, want) {
+		if !strings.Contains(compact, want) {
 			t.Errorf("formatEfficiencyView missing %q in:\n%s", want, out)
 		}
 	}
 
+	if strings.Count(out, "0.3s") != 1 {
+		t.Errorf("merge duration should appear only in the total column: %s", out)
+	}
 	if strings.Contains(out, "kind median") {
 		t.Errorf("formatEfficiencyView contains the removed kind median: %s", out)
 	}

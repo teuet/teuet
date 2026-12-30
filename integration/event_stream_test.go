@@ -17,7 +17,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/store"
-	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 type observedOutbox struct {
@@ -36,7 +36,7 @@ func (s observedOutbox) Wait(ctx context.Context, cursor int64) error {
 
 func TestM3EventStreamResumesAtCursor(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	f := newFleet(t)
 	const raw = "m3-stream-human-fixture"

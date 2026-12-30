@@ -8,12 +8,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	runtimecli "github.com/teuet/teuet/plugins/runtime/internal"
 )
 
@@ -371,7 +371,7 @@ printf '%s\n' '{"type":"text","data":"done."}' '{"type":"end","stopReason":"end_
 		t.Fatal(err)
 	}
 	adapter := &grokAdapter{cli: runtimecli.CLI{Name: "grok", Binary: bin}, newID: func() string { return fixedSessionID }, promptDir: dir}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 
 	var progress []string

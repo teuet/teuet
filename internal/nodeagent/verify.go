@@ -2,9 +2,12 @@ package nodeagent
 
 import (
 	"bufio"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -14,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 )
@@ -338,4 +342,284 @@ func omitCoveredScopedPackages(check domain.Check, covered map[string]domain.ID)
 		check.Spec = "go test " + strings.Join(remaining, " ")
 	}
 	return check, omitted
+}
+
+// verifyBriefPayload is the structured JSON brief accepted by RunVerifier leases.
+type verifyBriefPayload struct {
+	DeliverySHA256    domain.Hash               `json:"delivery_sha256"`
+	CommitSHA256      domain.Hash               `json:"commit_sha256,omitempty"`
+	BundleSHA256      domain.Hash               `json:"bundle_sha256,omitempty"`
+	RepoID            domain.ID                 `json:"repo_id,omitempty"`
+	Worktree          string                    `json:"worktree,omitempty"`
+	Check             *domain.Check             `json:"check,omitempty"`
+	Checks            []domain.Check            `json:"checks,omitempty"`
+	Published         map[domain.ID]string      `json:"published,omitempty"`
+	Deliveries        map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
+	BaseRef           string                    `json:"base_ref,omitempty"`
+	ScopedRetry       *domain.ScopedRetry       `json:"scoped_retry,omitempty"`
+	BatchHead         string                    `json:"batch_head,omitempty"`
+	BatchBases        []string                  `json:"batch_bases,omitempty"`
+	BatchGreenCommit  string                    `json:"batch_green_commit,omitempty"`
+	BatchKnownTests   map[domain.ID][]string    `json:"batch_known_tests,omitempty"`
+	BatchMergeCommits []string                  `json:"batch_merge_commits,omitempty"`
+	// BaseRefs names the protected branch of each repository in Deliveries.
+	BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
+	// Bases names the commit each repository is compared with. The branch may hold the delivery already.
+	Bases map[domain.ID]string `json:"bases,omitempty"`
+}
+
+func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
+	if a.verifier == nil {
+		return environmentFailure("verifier plugin is not configured")
+	}
+	roots := a.repoRoots()
+	// Only the branch-wide batch suite is dossierless (SPEC §4.11).
+	if run.DossierID == nil && run.Kind != domain.KindBatchSuite {
+		return environmentFailure("verifier run lacks dossier id")
+	}
+	payload, err := decodeVerifyBrief(brief)
+	if err != nil {
+		return environmentFailure("%v", err)
+	}
+	ctx = merge.WithoutAutoMaintenance(ctx)
+	var baseOID, testedCommit string
+	var workspaceCommits strings.Builder
+	bases := map[domain.ID]string{}
+	suppliedPath := cmp.Or(payload.Worktree, run.WorktreePath)
+	worktreePath := suppliedPath
+	ownedCheckout := true
+	commits := maps.Clone(payload.Published)
+	if len(payload.Deliveries) > 1 {
+		if commits == nil {
+			commits = map[domain.ID]string{}
+		}
+		for id, hash := range payload.Deliveries {
+			if commits[id] != "" {
+				continue
+			}
+			oid, err := a.readCommit(ctx, hash)
+			if err != nil {
+				return environmentFailure("read delivery commit for repository %q: %v", id, err)
+			}
+			commits[id] = oid
+		}
+	}
+	var root string
+	var checkoutCtx context.Context
+	err = merge.PrepareCheckout(ctx, func(ctx context.Context) (err error) {
+		checkoutCtx = ctx
+		root, err = os.MkdirTemp(merge.TempDir(ctx), "checkout-")
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err != nil {
+				_ = removeTree(root)
+			}
+		}()
+		switch {
+		case run.Kind == domain.KindBatchSuite:
+			worktreePath, testedCommit, err = a.checkoutVerifyBranch(ctx, payload, claims, roots, sharedTargets, root)
+			if err != nil {
+				return fmt.Errorf("check out the branch for the batch suite: %w", err)
+			}
+		case payload.BundleSHA256 != "":
+			if payload.BundleSHA256 != payload.DeliverySHA256 {
+				return errors.New("verifier bundle differs from its delivery")
+			}
+			if _, err := a.unpackBundle(ctx, payload.BundleSHA256, root); err != nil {
+				return fmt.Errorf("unpack verifier bundle: %w", err)
+			}
+			worktreePath = root
+		case len(commits) > 1:
+			workspaceCommits.Reset()
+			for _, id := range slices.Sorted(maps.Keys(commits)) {
+				if !domain.ValidOID(commits[id]) || roots[id] == "" {
+					return fmt.Errorf("verifier lacks a checkout for repository %q", id)
+				}
+				tip, err := fetchSharedForVerify(ctx, id, roots[id], sharedTargets, "")
+				if err != nil {
+					return fmt.Errorf("fetch shared branch for repository %q: %w", id, err)
+				}
+				fmt.Fprintf(&workspaceCommits, "%s in %s ", commits[id], id)
+				// The comparison is optional when the protected ref is unavailable.
+				bases[id], _ = scopedVerifyBase(ctx, roots[id], cmp.Or(payload.Bases[id], tip, payload.BaseRefs[id]), commits[id])
+				dir := filepath.Join(root, domain.FleetPathSegment(string(id)))
+				if err := merge.CheckoutCommit(ctx, roots[id], dir, commits[id], bases[id]); err != nil {
+					return fmt.Errorf("check out repository %q: %w", id, err)
+				}
+			}
+			worktreePath = root
+		case payload.CommitSHA256 != "" || suppliedPath == "" && a.worktrees != nil:
+			worktreePath, testedCommit, baseOID, err = a.checkoutVerifyDelivery(ctx, payload, claims, roots, sharedTargets, root)
+			return err
+		default:
+			ownedCheckout = false
+		}
+		return nil
+	})
+	if err != nil {
+		return environmentFailure("prepare verifier workspace: %v", err)
+	}
+	if merge.TempDir(ctx) == "" {
+		defer removeTree(root)
+	}
+	ctx = checkoutCtx
+	if run.ShortBatch() {
+		if !domain.ValidOID(payload.BatchHead) {
+			return environmentFailure("the combined Go check lacks a recorded branch head")
+		}
+		payload.Checks, err = shortBatchChecks(ctx, worktreePath, payload)
+		if err != nil {
+			return environmentFailure("prepare combined Go checks: %v", err)
+		}
+	}
+
+	request := plugin.VerifyRequest{
+		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, IntentRev: run.IntentRev,
+		DeliverySHA256: payload.DeliverySHA256, Worktree: worktreePath,
+		OnOutput: func() { a.touchLastEvent(run.ID, run.LeaseEpoch, a.now()) },
+	}
+	if run.DossierID != nil {
+		request.DossierID = *run.DossierID
+	}
+	commit := cmp.Or(testedCommit, strings.TrimSpace(workspaceCommits.String()))
+	var prepare func(context.Context, string) (string, error)
+	if ownedCheckout && worktreePath != "" {
+		prepare = a.prepareCheckWorkspace(worktreePath, payload.BundleSHA256, commits, baseOID)
+	}
+	receipt, err := a.runDeliveryChecks(ctx, run, payload, request, baseOID, testedCommit, commit, prepare)
+	if err != nil {
+		return environmentFailure("%v", err)
+	}
+	a.findBrokenBases(ctx, request, run, bases, &receipt)
+	return receipt
+}
+
+func (a *agent) checkoutVerifyDelivery(ctx context.Context, payload verifyBriefPayload, claims []domain.PathClaim, roots map[domain.ID]string, sharedTargets map[domain.ID]string, root string) (path, delivered, base string, err error) {
+	repoID, source, ref := payload.RepoID, roots[payload.RepoID], payload.BaseRef
+	if payload.CommitSHA256 != "" {
+		if a.worktrees == nil || source == "" || payload.CommitSHA256 != payload.DeliverySHA256 {
+			return "", "", "", errors.New("verifier lacks a workspace for its commit artifact")
+		}
+		oid, err := a.readCommit(ctx, payload.CommitSHA256)
+		if err != nil {
+			return "", "", "", fmt.Errorf("read verifier commit artifact: %w", err)
+		}
+		delivered = cmp.Or(payload.Published[repoID], oid)
+	} else {
+		repoID, source = resolveRepo(roots, claims, []domain.ID{repoID})
+		ref = "refs/heads/main"
+	}
+	if source == "" {
+		return "", "", "", nil
+	}
+	tip, err := fetchSharedForVerify(ctx, repoID, source, sharedTargets, ref)
+	retry := payload.ScopedRetry
+	var extra []string
+	if retry != nil && retry.PreviousBase != "" {
+		// A shared branch is read at its publication target. The queued commit is
+		// the minimum advance the lease should be able to see.
+		candidate := retry.BaseOID
+		if _, _, shared := domain.ParseSharedGit(sharedTargets[repoID]); shared {
+			candidate = tip
+			if retry.BaseOID != "" && candidate != retry.BaseOID && !scopedBaseAdvanced(ctx, source, retry.BaseOID, candidate) {
+				candidate = ""
+			}
+		}
+		retry.BaseOID = ""
+		if scopedBaseAdvanced(ctx, source, retry.PreviousBase, candidate) {
+			retry.BaseOID = candidate
+			extra = append(extra, candidate)
+		}
+		// The previous base may hold the delivery already.
+		ref = cmp.Or(payload.Bases[repoID], retry.PreviousBase)
+		if _, err := resolveLocalRef(ctx, source, ref+"^{commit}"); err != nil {
+			ref = ""
+		}
+	} else if err != nil {
+		return "", "", "", fmt.Errorf("fetch shared branch: %w", err)
+	} else {
+		ref = cmp.Or(payload.Bases[repoID], tip, ref)
+	}
+	if ref != "" {
+		base, err = resolveLocalRef(ctx, source, ref+"^{commit}")
+		if err != nil {
+			return "", "", "", fmt.Errorf("resolve verifier base %q: %w", ref, err)
+		}
+		if delivered != "" {
+			base, err = scopedVerifyBase(ctx, source, base, delivered)
+			if err != nil {
+				return "", "", "", fmt.Errorf("resolve verifier merge base: %w", err)
+			}
+		}
+	}
+	path = filepath.Join(root, "delivery")
+	head := delivered
+	if head == "" {
+		head = base
+		base = ""
+	}
+	return path, delivered, base, merge.CheckoutCommit(ctx, source, path, head, base, extra...)
+}
+
+func decodeVerifyBrief(brief string) (verifyBriefPayload, error) {
+	var payload verifyBriefPayload
+	if err := json.Unmarshal([]byte(brief), &payload); err != nil {
+		return payload, fmt.Errorf("decode verifier brief: %v", err)
+	}
+	checks := payload.Checks
+	// The singular Check may repeat an entry of Checks; each check runs once.
+	if payload.Check != nil && !slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == payload.Check.ID }) {
+		checks = append([]domain.Check{*payload.Check}, checks...)
+	}
+	if len(checks) == 0 && len(payload.Deliveries) < 2 && payload.BatchHead == "" {
+		return payload, fmt.Errorf("verifier brief contains no acceptance checks")
+	}
+	// Keep probe order within each kind and run mutation after required probes.
+	slices.SortStableFunc(checks, func(a, b domain.Check) int {
+		if a.Kind == domain.CheckMutation && b.Kind != domain.CheckMutation {
+			return 1
+		}
+		if b.Kind == domain.CheckMutation && a.Kind != domain.CheckMutation {
+			return -1
+		}
+		return 0
+	})
+	payload.Checks = checks
+	return payload, nil
+}
+
+// checkoutVerifyBranch prepares the branch-wide batch suite.
+func (a *agent) checkoutVerifyBranch(ctx context.Context, payload verifyBriefPayload, claims []domain.PathClaim, roots map[domain.ID]string, sharedTargets map[domain.ID]string, root string) (string, string, error) {
+	repoID, repoRoot := payload.RepoID, roots[payload.RepoID]
+	if repoID == "" {
+		repoID, repoRoot = resolveRepo(roots, claims, nil)
+	}
+	if repoRoot == "" {
+		return "", "", fmt.Errorf("repository %q is not configured on node %s", repoID, a.cfg.NodeID)
+	}
+	ref := cmp.Or(payload.BaseRef, "refs/heads/main")
+	head, err := fetchSharedForVerify(ctx, repoID, repoRoot, sharedTargets, ref)
+	if err != nil {
+		return "", "", err
+	}
+	if head == "" {
+		head, err = resolveLocalRef(ctx, repoRoot, ref+"^{commit}")
+		if err != nil {
+			return "", "", err
+		}
+	}
+	path := filepath.Join(root, "main")
+	head = cmp.Or(payload.BatchHead, head)
+	return path, head, merge.CheckoutCommit(ctx, repoRoot, path, head, "")
+}
+
+func fetchSharedForVerify(ctx context.Context, repoID domain.ID, repoRoot string, sharedTargets map[domain.ID]string, localRef string) (string, error) {
+	url, branch, ok := domain.ParseSharedGit(sharedTargets[repoID])
+	if !ok {
+		return "", nil
+	}
+	tip, _, err := merge.FetchSharedBranch(ctx, repoRoot, url, branch, localRef)
+	return tip, err
 }

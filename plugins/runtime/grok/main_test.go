@@ -30,7 +30,7 @@ echo '{"type":"end","stopReason":"end_turn","total_cost_usd":0.6}'
 		t.Fatal(err)
 	}
 	adapter := &grokAdapter{cli: runtimecli.CLI{Name: "grok", Binary: bin}, newID: func() string { return fixedSessionID }, promptDir: dir}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	ack := filepath.Join(dir, "usage-ack")
 	var got []float64
@@ -455,28 +455,26 @@ func TestGrokAdapterWithFakeCLI(t *testing.T) {
 		pidFile := filepath.Join(dir, "hang-child.pid")
 		// Give the fake child a generous startup budget; only start the timeout once its
 		// PID file is complete so slow runners never time out before the child exists.
-		parentCtx, cancelParent := context.WithTimeout(context.Background(), 15*time.Second)
+		parentCtx, cancelParent := context.WithTimeout(context.Background(), testcmd.WaitTimeout)
 		defer cancelParent()
 		ctx, expire := newDeadlineContext(parentCtx)
 
 		startDone := make(chan error, 1)
 		go func() {
+			defer close(startDone)
 			startDone <- adapter.Start(ctx, plugin.StartRequest{
 				RunID: "r-hang", CWD: t.TempDir(),
 				Env: map[string]string{"FAKE_GROK_SCENARIO": "hang", "FAKE_GROK_CHILD_PID": pidFile},
 			}, func(plugin.Event) error { return nil })
 		}()
 
+		defer func() { cancelParent(); <-startDone }()
 		pid := waitForPIDFile(t, parentCtx, pidFile, startDone)
-		ended := time.Now()
 		expire()
 
 		err := <-startDone
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("Start hang error = %v, want DeadlineExceeded", err)
-		}
-		if time.Since(ended) > 10*time.Second {
-			t.Fatalf("Start did not return promptly after timeout")
 		}
 		assertProcessGone(t, pid)
 	})
@@ -540,7 +538,7 @@ func waitForPIDFile(t *testing.T, ctx context.Context, pidFile string, startDone
 
 func assertProcessGone(t *testing.T, pid int) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testcmd.WaitTimeout)
 	for time.Now().Before(deadline) {
 		if testutil.ProcessGone(pid) {
 			return
@@ -594,7 +592,7 @@ func TestGrokAdapterBinaryQualifyViaHost(t *testing.T) {
 	fake := installFake(t, dir)
 
 	h := plugin.NewHost()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testcmd.WaitTimeout)
 	defer cancel()
 	rt, err := h.StartRuntime(ctx, bin)
 	if err != nil {

@@ -5,7 +5,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/testutil/cdp"
@@ -433,6 +432,7 @@ func TestWorkHoverPreviewAndKeys(t *testing.T) {
 		const row = document.querySelector(".w-row");
 		const fire = (type, y) => row.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch", pointerId: 9, clientX: 200, clientY: y }));
 		fire("pointerdown", 300); fire("pointermove", 350); fire("pointermove", 400); fire("pointerup", 400);
+		return document.querySelector('[data-pull]')?.dataset.pull ?? "";
 	})()`
 	boards := h.boards.Load()
 	browser.Eval(t, pull)
@@ -443,9 +443,9 @@ func TestWorkHoverPreviewAndKeys(t *testing.T) {
 	}
 	browser.Wait(t, `(window.scrollTo(0, 300), window.scrollY === 300)`)
 	boards = h.boards.Load()
-	browser.Eval(t, pull)
-	// Confirm pull at scroll 300 does not trigger a board fetch.
-	time.Sleep(150 * time.Millisecond)
+	if got := browser.EvalString(t, pull); got != "" {
+		t.Errorf("pull at scroll 300 entered gesture state %q", got)
+	}
 	if got := h.boards.Load() - boards; got != 0 {
 		t.Errorf("pull at scroll 300 refreshed %d times, want 0", got)
 	}

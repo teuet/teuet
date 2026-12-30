@@ -10,6 +10,7 @@ import (
 
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/plugin"
 )
 
 // registryFileName is the node-local adapter process registry, written 0600 under
@@ -159,4 +160,61 @@ type processRegistry = rowRegistry[registryRow]
 // newProcessRegistry returns the registry under stateDir, or nil if stateDir is empty.
 func newProcessRegistry(stateDir string) *processRegistry {
 	return newRowRegistry(stateDir, registryFileName, func(row registryRow) domain.ID { return row.RunID })
+}
+
+// recordAdapterRun registers run.ID in the node's adapter process registry against the
+// OS process rt is currently running on, so a crash of this node leaves behind a row a
+// restarted node can find and reap (SPEC §9.11). It returns a func that removes the
+// row again; call it once the run has ended, success or failure, so a normal run end
+// leaves no row behind. Nothing is recorded when the registry is disabled or the
+// adapter's process identity cannot be read (e.g. a fake adapter in tests, or any
+// adapter on a platform this package cannot introspect): the returned func is then a
+// no-op too.
+func (a *agent) recordAdapterRun(rt plugin.Runtime, run domain.Run) func() {
+	if a.registry == nil {
+		return func() {}
+	}
+	pid, ok := rt.Pgid()
+	if !ok {
+		return func() {}
+	}
+	start, ok := processStartTime(pid)
+	if !ok {
+		return func() {}
+	}
+	nodePID := os.Getpid()
+	nodeStart, _ := processStartTime(nodePID)
+	row := registryRow{
+		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, PGID: pid, PID: pid, StartTime: start,
+		NodePID: nodePID, NodeStartTime: nodeStart,
+	}
+	if err := a.registry.record(row); err != nil {
+		return func() {}
+	}
+	return func() { _ = a.registry.forget(run.ID) }
+}
+
+// recordActiveRun registers run on the node's active-run list for `teuet node
+// runs`/`teuet node attach` (dossier id-SIDWNWIYLIMY7PIE2QH4MKX4NZ), for as long as
+// this node is executing it. Unlike recordAdapterRun/registryRow (crash recovery
+// only, gated on reading the adapter's OS process identity), this is recorded for
+// every run whenever the registry is enabled. The returned function ends the run
+// and removes its row once the directory has been cleaned.
+func (a *agent) recordActiveRun(run domain.Run, tempDir, mark string) func() {
+	var dossierID domain.ID
+	if run.DossierID != nil {
+		dossierID = *run.DossierID
+	}
+	nodePID := os.Getpid()
+	nodeStart, _ := processStartTime(nodePID)
+	leasedAt := a.now()
+	if run.LeasedAt != nil {
+		leasedAt = *run.LeasedAt
+	}
+	row := ActiveRun{
+		RunID: run.ID, DossierID: dossierID, Role: string(run.Role), Runtime: run.Runtime, LeasedAt: leasedAt,
+		NodePID: nodePID, NodeStartTime: nodeStart, TempDir: filepath.ToSlash(tempDir), Mark: mark,
+	}
+	_ = a.activeRuns.record(row)
+	return func() { a.cleanEndedRun(row) }
 }

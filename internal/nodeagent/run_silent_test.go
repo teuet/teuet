@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -22,39 +23,43 @@ func shortenSilentLimit(t *testing.T) {
 // A worker that reported Progress and then emits nothing is ended with an environment
 // failure that names the limit.
 func TestSilentRunIsEnded(t *testing.T) {
-	shortenSilentLimit(t)
-	client, _, done := wallRun(t, nil, func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
-		_ = emit(plugin.Event{Progress: "thinking"})
-		<-ctx.Done()
-		return ctx.Err()
+	synctest.Test(t, func(t *testing.T) {
+		shortenSilentLimit(t)
+		client, _, done := wallRun(t, nil, func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+			_ = emit(plugin.Event{Progress: "thinking"})
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if len(client.receipts) != 1 {
+			t.Fatalf("receipts = %+v", client.receipts)
+		}
+		r := client.receipts[0]
+		if r.Outcome != domain.RunFailed || r.ErrorClass != string(plugin.ErrorEnvironment) ||
+			!strings.HasPrefix(r.ErrorMessage, "run_silent") || !strings.Contains(r.ErrorMessage, runSilentLimit.String()) {
+			t.Fatalf("receipt = %+v, want an environment run_silent failure naming the limit", r)
+		}
 	})
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if len(client.receipts) != 1 {
-		t.Fatalf("receipts = %+v", client.receipts)
-	}
-	r := client.receipts[0]
-	if r.Outcome != domain.RunFailed || r.ErrorClass != string(plugin.ErrorEnvironment) ||
-		!strings.HasPrefix(r.ErrorMessage, "run_silent") || !strings.Contains(r.ErrorMessage, runSilentLimit.String()) {
-		t.Fatalf("receipt = %+v, want an environment run_silent failure naming the limit", r)
-	}
 }
 
 // An adapter that never reports Progress cannot be judged by silence.
 func TestRunWithoutProgressIsNotEndedBySilence(t *testing.T) {
-	shortenSilentLimit(t)
-	client, _, done := wallRun(t, nil, func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
-		_ = emit(plugin.Event{Output: "working"})
-		time.Sleep(4 * runSilentLimit)
-		return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+	synctest.Test(t, func(t *testing.T) {
+		shortenSilentLimit(t)
+		client, _, done := wallRun(t, nil, func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+			_ = emit(plugin.Event{Output: "working"})
+			time.Sleep(4 * runSilentLimit)
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+		})
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
+			t.Fatalf("receipts = %+v, want one success", client.receipts)
+		}
 	})
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
-		t.Fatalf("receipts = %+v, want one success", client.receipts)
-	}
 }
 
 // A run carrying the predecessor and node but no session starts a fresh session with the

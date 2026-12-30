@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/teuet/teuet/internal/domain"
 )
 
 // RootProcess identifies a process holding a node-owned path.
@@ -158,4 +160,19 @@ func (a *agent) runRootReports(ctx context.Context) {
 		case <-time.After(rootReportInterval):
 		}
 	}
+}
+
+// resolveRepo returns the first configured repository the run names, or none.
+func resolveRepo(roots map[domain.ID]string, claims []domain.PathClaim, repoIDs []domain.ID) (domain.ID, string) {
+	for _, claim := range claims {
+		if root, ok := roots[claim.RepoID]; ok && root != "" {
+			return claim.RepoID, root
+		}
+	}
+	for _, id := range repoIDs {
+		if root := roots[id]; root != "" {
+			return id, root
+		}
+	}
+	return "", ""
 }

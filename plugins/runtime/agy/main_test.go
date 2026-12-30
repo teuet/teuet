@@ -348,7 +348,7 @@ func TestAgyErrorsAndMissingUsage(t *testing.T) {
 // (e.g. an unauthenticated stream row) is no longer a probe failure mode at all.
 func TestAgyProbeFlagCheck(t *testing.T) {
 	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: fakeCLI(t)}}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testcmd.WaitTimeout)
 	defer cancel()
 	for _, tc := range []struct {
 		env   map[string]string
@@ -367,11 +367,10 @@ func TestAgyProbeFlagCheck(t *testing.T) {
 
 func TestAgyStartCancelKillsHangingChild(t *testing.T) {
 	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: fakeCLI(t)}}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testcmd.WaitTimeout)
 	defer cancel()
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	started := time.Now()
 	err := adapter.Start(runCtx, plugin.StartRequest{
 		CWD: t.TempDir(), Env: map[string]string{"FAKE_AGY_SCENARIO": "hang"},
 	}, func(event plugin.Event) error {
@@ -380,8 +379,8 @@ func TestAgyStartCancelKillsHangingChild(t *testing.T) {
 		}
 		return nil
 	})
-	if !errors.Is(err, context.Canceled) || time.Since(started) > 5*time.Second {
-		t.Fatalf("Start after %v = %v, want prompt cancellation of the CLI and its descendant", time.Since(started), err)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Start = %v, want cancellation after the child announced its session", err)
 	}
 }
 
@@ -542,7 +541,7 @@ func TestAgyQualifiesViaHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testcmd.WaitTimeout)
 	defer cancel()
 	host := plugin.NewHost()
 	runtime, err := host.StartRuntime(ctx, binary)

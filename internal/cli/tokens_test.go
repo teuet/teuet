@@ -14,6 +14,7 @@ import (
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // TestInviteMintPrintsJoinURL covers the one-link team join: `token mint --invite` must print,
@@ -138,7 +139,7 @@ func TestLocalInviteMintPrintsJoinURL(t *testing.T) {
 			case <-done:
 				t.Fatalf("watch exited before listening: %v", watchErr)
 			case <-ready.ch:
-			case <-time.After(5 * time.Second):
+			case <-time.After(testcmd.WaitTimeout):
 				t.Fatal("watch did not start")
 			}
 

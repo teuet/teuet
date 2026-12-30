@@ -21,6 +21,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 type receiptVerifier func(context.Context, plugin.VerifyRequest) (plugin.VerifyResult, error)
@@ -32,7 +33,7 @@ func (verify receiptVerifier) Verify(ctx context.Context, req plugin.VerifyReque
 func TestFinishedReceiptSurvivesServerOutage(t *testing.T) {
 	for _, outage := range []string{"presign", "upload", "receipt"} {
 		t.Run(outage, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 			defer cancel()
 			root := t.TempDir()
 			evidence, hash := cas.Envelope(domain.ArtifactAcceptanceReceipt, 1, []byte(`{"stdout":"check passed"}`))

@@ -30,7 +30,7 @@ func TestColdViewsCodeInTwoRoundTrips(t *testing.T) {
 		{"work", ".w-row a.w-title"},
 		{"activity", ".feed-entry"},
 		{"fleet", `.fleet:has(.fleet-cost[data-mode="value"]) .fleet-band-name`},
-		{"insights", `.insights-body [data-view=efficiency] [data-objective-id="obj-1"]`},
+		{"insights", `.insights-body [data-view=efficiency] [data-table="top-items"] [data-dossier-id]`},
 	} {
 		t.Run(tc.view, func(t *testing.T) {
 			page, cancel := workBrowser(t)

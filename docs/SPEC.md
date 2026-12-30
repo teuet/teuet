@@ -846,7 +846,9 @@ Sessions are not collected.
   - a result that already says no to this very delivery: a failed required check, a scoped regression, or a rejection;
   - for a commit on trial from a stopped worker (§4.5), its checks;
   - for a delivery that needs a verifier run and has no recorded base for one of its repositories, such as a commit made by hand or a delivery from before 0.11, its checks: after a landing they would compare it with itself (§4.11);
-  - for an irreversible item, and for one with a target outside, its checks, its review and its authorization, because nothing takes the act back.
+  - for an irreversible item or one with an external target, required command checks, review and authorization under the policy (§9.7).
+  To require a person before landing, use a publisher whose external system requires their approval (§4.10).
+  The policy can authorize landing without a person, including for `--task-type release`, and a required `human` check holds only confirmation.
 - **Branches.**
   An item names a working branch, never a release branch.
   A team with a single branch gives its items an integration branch and moves the release branch itself, forward to a commit whose items are confirmed and whose full checks passed.
@@ -1357,10 +1359,12 @@ Halves are compared only for changes no person asked for and for two wordings of
   For one of a supervisor or proposal L0 first queues a reviewer run without an item on another vendor than its author's, repeated an hour after a run without an answer: `approve` starts the comparison, `request_changes` drops the rule.
   One that also reaches supervisors or replaces a person's rule waits for a person, who can keep or drop it at any time.
 - **Results.**
-  At 24 hours each enrolled item yields first-delivery acceptance, tokens if confirmed and any post-confirmation problem.
+  At 24 hours each enrolled item yields its first-pass results (§14.1), tokens if confirmed and whether the item had a problem.
+  An item counts once if a delivery was committed on any target and the same artifact in the same goal revision later failed a required check or was rejected within those 24 hours.
   Problems include reported defects, reopenings and pre-0.11 post-merge failures or regression questions.
   Unfinished items count as they stood.
   L0 pairs the halves in creation order for the sequential test.
+  For first-pass acceptance each pair contributes the difference in the two items' rates, provided both have a result.
 
   | Result | What follows |
   |---|---|
@@ -2710,6 +2714,10 @@ An unconfirmed item whose delivery is on its target reads "landed, not yet confi
 
 **Efficiency.**
 The view and `teuet efficiency` compare the selected window with its prior window of equal length.
+For landings in the selected window, `landing_to_confirmation` gives the median time from the committed merge event to the item's next confirmation and counts landings with and without that confirmation as of the report.
+Each branch movement counts separately, even when several landings share a confirmation.
+An already present delivery or a repeat of the same tip on the same item and target adds no landing.
+The median is unavailable without a confirmed landing.
 For each window, `item_elapsed` counts first confirmations and gives the median and 90th percentile elapsed time from the first worker lease to first confirmation.
 A reopened item belongs to its original window.
 Items without a recorded worker start count as confirmations and are excluded from durations.
@@ -2717,10 +2725,11 @@ The 90th percentile uses nearest rank and is unavailable with fewer than five me
 An open-ended window has no prior comparison.
 
 Each measured item contributes its entire elapsed time once.
-Between its first worker lease and first confirmation, assign time to the first live role in this order: worker (writing), verifier (checks), reviewer (review), merge (landing).
+Between its first worker lease and first confirmation, assign time to the first live role in this order: worker (writing), verifier (checks), reviewer (review), merge (merge execution).
 Gaps are waiting.
 Audits, coordinator runs, samples and shadow runs do not fill gaps.
 Each part shows a median per measured item and a total across those items.
+The CLI and web show the merge execution total and use the landing-to-confirmation median in place of the merge execution median.
 The totals add up to the total elapsed time.
 The independently calculated medians need not add up to the elapsed median.
 The report uses existing ledger records and shares a single bulk run read across both windows.
@@ -2728,10 +2737,18 @@ The report uses existing ledger records and shares a single bulk run read across
 The view and CLI also show token shares by stage, the ten largest runs and the slowest checks and Go test packages.
 Worker runs after the first delivery of the intent revision or recorded as rework count as rework.
 Stage shares include hosted supervisor usage.
+A rejection counts for a delivered run when the verdict matches the item, intent revision and delivery artifact and is recorded from that delivery through the next delivery of the same revision, inclusive.
 Failed, cancelled and lost runs take precedence over rejected deliveries in wasted tokens.
 
 The CLI also shows run CPU and peak memory by role and work type, waits by cause, and token costs of confirmed items with measured usage (count, mean, median and mean of the highest tenth, plus count, mean and median by work type).
-Model profiles show first-pass rates by work type and tier (one per confirmed intent revision, using its first delivery without rejection, failed check or rework); other roles show run success.
+Model profiles show worker first-pass rates by work type and tier and run success for other roles.
+The model table, profiles and rule comparisons use the same first-pass measure through the inclusive cut-off of the report.
+The model views group runs ending in the window and read results through its end, while a rule comparison reads each item at age 24 hours (§6.5).
+Count the first worker delivery of each intent revision once, even if the goal later changes.
+An unchanged resubmission adds no delivery to the count.
+A final check failure or rejection is a miss as soon as it occurs.
+Acceptance is a pass only for the first delivery without an earlier failure, rejection or rework.
+Exclude deliveries still awaiting a result and divide passes by all scored deliveries.
 Declared cost share uses current declared cost.
 `model_use` groups runtime, model, effort and role, excluding verifier and merge.
 It shows runs, tokens, runtime share, first-pass rate and per-confirmation tokens and cost.

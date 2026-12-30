@@ -24,6 +24,7 @@ import (
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -77,7 +78,7 @@ func startTestWatcher(t *testing.T, home string, s *operator, ticks <-chan time.
 			if err != nil {
 				t.Error(err)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(testcmd.WaitTimeout):
 			t.Error("watcher failed to stop")
 		}
 	})
@@ -203,7 +204,7 @@ func receive[T any](t *testing.T, c <-chan T) T {
 	select {
 	case value := <-c:
 		return value
-	case <-time.After(30 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for watcher")
 		var zero T
 		return zero

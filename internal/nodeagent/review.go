@@ -3,19 +3,24 @@ package nodeagent
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/plugin"
 )
 
 // reviewCheckout is what a reviewer needs of one repository of the delivery. dir is its
@@ -449,4 +454,247 @@ func readCommitMetadata(ctx context.Context, repoRoot, commit string) (commitMet
 		meta.parents = strings.Fields(p)
 	}
 	return meta, nil
+}
+
+const reviewReasonLimit = 4000
+
+var reviewOutputSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"required":["disposition","findings","conclusion"],"properties":{"disposition":{"type":"string","enum":["approve","request_changes"]},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["location","reach","effect","fix_lines","scenario"],"properties":{"location":{"type":"string"},"reach":{"type":"string","enum":["ordinary","unusual"]},"effect":{"type":"string","enum":["goal_unmet","fails","data_or_security","other"]},"fix_lines":{"type":"integer"},"scenario":{"type":"string"}}}},"conclusion":{"type":"string"}}}`)
+
+// ParseReview extracts a reviewer's conclusion from one source: structured JSON output
+// when present (without scanning text for markers), or the Finding and Review-Disposition
+// lines otherwise. Long reasons and conclusions are cut from the middle after reading the result.
+func ParseReview(output string, structured json.RawMessage, allowGoalWrong ...bool) *kernel.ReviewDisposition {
+	if raw := strings.TrimSpace(string(structured)); raw != "" {
+		return parseStructuredReview([]byte(raw), allowGoalWrong...)
+	}
+	if trimmed := stripJSONFence(strings.TrimSpace(output)); strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+		if parsed := parseStructuredReview([]byte(trimmed), allowGoalWrong...); parsed != nil {
+			return parsed
+		}
+	}
+	decision, reason := reviewDecision(output, allowGoalWrong...)
+	if decision == "" {
+		return nil
+	}
+	review := &kernel.ReviewDisposition{Decision: decision, Findings: findingLines(reason), FindingAnswers: answers(output, "Finding-Answer")}
+	if decision != domain.DecisionApprove {
+		review.Reason = plugin.CutMiddle(reason, reviewReasonLimit)
+	}
+	return review
+}
+
+// findingLines reads the lines "Finding: reach | effect | fix_lines | location | scenario" of a
+// review. A line that lacks some of them gives a finding that lacks them too.
+func findingLines(text string) []domain.ReviewFinding {
+	var out []domain.ReviewFinding
+	for _, line := range strings.Split(text, "\n") {
+		value, ok := strings.CutPrefix(strings.TrimLeft(line, "-*` \t"), "Finding:")
+		if !ok {
+			continue
+		}
+		parts := strings.SplitN(value, "|", 5)
+		parts = append(parts, make([]string, 5-len(parts))...)
+		for i := range parts {
+			parts[i] = strings.Trim(parts[i], "*` \t\r")
+		}
+		f := domain.ReviewFinding{
+			Reach: domain.FindingReach(parts[0]), Effect: domain.FindingEffect(parts[1]), Location: parts[3], Scenario: parts[4],
+		}
+		if n, err := strconv.Atoi(parts[2]); err == nil {
+			f.FixLines = &n
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+func stripJSONFence(s string) string {
+	if nl := strings.IndexByte(s, '\n'); strings.HasPrefix(s, "```") && strings.HasSuffix(s, "```") && nl >= 0 {
+		return strings.TrimSpace(s[nl+1 : len(s)-3])
+	}
+	return s
+}
+
+func parseStructuredReview(raw []byte, allowGoalWrong ...bool) *kernel.ReviewDisposition {
+	var payload struct {
+		Disposition string                 `json:"disposition"`
+		Findings    []domain.ReviewFinding `json:"findings"`
+		Conclusion  string                 `json:"conclusion"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return nil
+	}
+	goalWrong := len(allowGoalWrong) > 0 && allowGoalWrong[0]
+	var decision domain.Decision
+	switch strings.TrimSpace(payload.Disposition) {
+	case "approve":
+		decision = domain.DecisionApprove
+	case "request_changes":
+		decision = domain.DecisionReject
+	case "goal_wrong":
+		if goalWrong {
+			decision = domain.DecisionModify
+		}
+	}
+	if decision == "" {
+		return nil
+	}
+	conclusion, _ := domain.RedactText(strings.TrimSpace(payload.Conclusion))
+	conclusion = plugin.CutMiddle(conclusion, reviewReasonLimit)
+	findings := make([]domain.ReviewFinding, 0, len(payload.Findings))
+	var reasonLines []string
+	for _, f := range payload.Findings {
+		f.Location, _ = domain.RedactText(strings.TrimSpace(f.Location))
+		f.Scenario, _ = domain.RedactText(strings.TrimSpace(f.Scenario))
+		findings = append(findings, f)
+		reasonLines = append(reasonLines, f.Text())
+	}
+	out := &kernel.ReviewDisposition{Decision: decision, Conclusion: conclusion, Findings: findings, FindingAnswers: answers(payload.Conclusion, "Finding-Answer")}
+	if decision == domain.DecisionReject || decision == domain.DecisionModify {
+		if conclusion != "" {
+			reasonLines = append(reasonLines, conclusion)
+		}
+		out.Reason = plugin.CutMiddle(strings.Join(reasonLines, "\n"), reviewReasonLimit)
+	}
+	return out
+}
+
+// reviewDecision accepts matching dispositions ending the reviewer output, and returns the redacted
+// text before the last one.
+func reviewDecision(output string, allowGoalWrong ...bool) (domain.Decision, string) {
+	goalWrong := len(allowGoalWrong) > 0 && allowGoalWrong[0]
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	last := len(lines) - 1
+	final := strings.TrimSpace(lines[last])
+	start := 0
+	for i, line := range lines[:last] {
+		switch disposition := strings.TrimSpace(line); disposition {
+		case "Review-Disposition: approve", "Review-Disposition: request_changes", "Review-Disposition: goal_wrong":
+			if disposition == "Review-Disposition: goal_wrong" && !goalWrong {
+				continue
+			}
+			if disposition != final {
+				return "", ""
+			}
+			start = i + 1
+		}
+	}
+	text, _ := domain.RedactText(strings.TrimSpace(strings.Join(lines[start:last], "\n")))
+	switch {
+	case final == "Review-Disposition: approve":
+		return domain.DecisionApprove, text
+	case final == "Review-Disposition: request_changes":
+		return domain.DecisionReject, text
+	case final == "Review-Disposition: goal_wrong" && goalWrong:
+		return domain.DecisionModify, text
+	}
+	return "", ""
+}
+
+// reviewCitationPattern matches a file:line or file#Lline location (with optional range)
+// such as internal/nodeagent/agent.go:123 or file:///work/checkout/data/table.json#L1-L433,
+// the deterministic citation shapes the reviewer brief or runtime may emit (SPEC; dossier
+// id-BLHZTHEIH3VLZMVIAUEE6OS37D).
+var reviewCitationPattern = regexp.MustCompile(`([\w./%-]+\.[A-Za-z0-9_]+)(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)`)
+
+// reviewCitesChangedFile reports whether output names at least one file:line or file#Lline
+// location in a file the delivery changed: the deterministic evidence check a reviewer's receipt
+// must pass before it is recorded as a success, rather than trusting that a model that never
+// saw the diff happened to review it anyway (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D). An empty
+// changed list means the delivery's own changed-path record is unavailable, so the check cannot
+// be applied; it never fails a review on data it did not cause to go missing. Likewise, an
+// adapter that reported no review text at all is unchanged by this check: this is a check on
+// the evidence a review's own prose cites, not a requirement that a reviewer say anything.
+// dirs are the directories of a workspace with several repositories: a path that leaves its
+// directory out could name a file of any of them, so it cites none.
+func reviewCitesChangedFile(output string, changed []string, dirs ...string) bool {
+	if len(changed) == 0 || strings.TrimSpace(output) == "" {
+		return true
+	}
+	for _, m := range reviewCitationPattern.FindAllStringSubmatch(output, -1) {
+		path := m[1]
+		if unescaped, err := url.PathUnescape(path); err == nil {
+			path = unescaped
+		}
+		for _, c := range changed {
+			if path == c || strings.HasSuffix(path, "/"+c) || len(dirs) == 0 && strings.HasSuffix(c, "/"+path) {
+				return true
+			}
+		}
+	}
+	// A clean review has no defect line to point at; naming a changed file it read (as a whole
+	// path token, e.g. `docs/SETUP.md`) is still evidence the delivery was in front of it.
+	for _, c := range changed {
+		if changedPathToken(c).MatchString(output) {
+			return true
+		}
+	}
+	return false
+}
+
+// changedPathToken matches path c as a whole token: not as a suffix of a longer path or name.
+func changedPathToken(c string) *regexp.Regexp {
+	return regexp.MustCompile(`(^|[^\w./-])` + regexp.QuoteMeta(c) + `($|[^\w/-])`)
+}
+
+// reviewerReportsNoDelivery reports whether a reviewer's own output says its checkout never
+// carried the delivery it was leased to review: this node's environment failed to hand it a
+// real checkout, not a finding about the change itself (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D).
+func reviewerReportsNoDelivery(output string) bool {
+	lower := strings.ToLower(output)
+	for _, phrase := range [...]string{
+		"no delivery diff",
+		"no delivery to inspect",
+		"could not see the delivery",
+		"cannot see the delivery",
+		"does not contain this delivery",
+		"no delivery diff to inspect",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveMergeTarget resolves a brief's merge target ref in the source repository so the
+// reviewer's isolated clone can expose that ref without adding a remote or fetching again.
+func resolveMergeTarget(ctx context.Context, repoRoot, targetRef string) (refName, oid string, err error) {
+	oid, err = merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", targetRef+"^{commit}")
+	if err != nil {
+		return "", "", err
+	}
+	fullRef, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", targetRef)
+	if err != nil {
+		return "", "", err
+	}
+	fullRef = strings.TrimSpace(fullRef)
+	if !strings.HasPrefix(fullRef, "refs/") {
+		return "", strings.TrimSpace(oid), nil
+	}
+	return fullRef, strings.TrimSpace(oid), nil
+}
+
+func readCommentReview(output string, review *kernel.ReviewDisposition) {
+	for _, line := range strings.Split(output, "\n") {
+		switch key, value, _ := strings.Cut(strings.TrimSpace(line), ": "); key {
+		case "Comment-Assessment":
+			review.Assessment = value
+		case "Correction":
+			review.Correction = value
+		}
+	}
+	review.CommentAnswers = answers(output, "Comment-Decision")
+}
+
+// answers reads the lines "key: <ID> | <decision> | <reason>" of a review.
+func answers(text, key string) []domain.CommentAnswer {
+	var out []domain.CommentAnswer
+	for _, line := range strings.Split(text, "\n") {
+		value, ok := strings.CutPrefix(strings.TrimSpace(line), key+": ")
+		if parts := strings.SplitN(value, " | ", 3); ok && len(parts) == 3 {
+			out = append(out, domain.CommentAnswer{ID: parts[0], Decision: parts[1], Reason: parts[2]})
+		}
+	}
+	return out
 }

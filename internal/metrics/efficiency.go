@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 var m2EvidenceKinds = slices.Concat(findingEvidenceKinds, []domain.EventKind{
 	domain.EventRunLeased, domain.EventIntentRevised,
+	domain.EventSideEffectCommitted,
 	domain.EventBlindSampleSelected, domain.EventBlindSampleReviewed,
 	domain.EventL2Decision, domain.EventSteerApplied, domain.EventVerdictRecorded,
 	domain.EventRouterUpdated, domain.EventRouterRolledBack, domain.EventPolicyPromoted, domain.EventPolicyRolledBack,
@@ -177,7 +179,7 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 	if err != nil {
 		return domain.EfficiencyView{}, fmt.Errorf("read blind samples: %w", err)
 	}
-	passes, err := workerFirstPass(ctx, rd, runs, nil, domain.TimeRange{}, window.To, events)
+	passes, _, err := workerFirstPass(runs, events, maps.Values(decisions.verdicts), window.To)
 	if err != nil {
 		return domain.EfficiencyView{}, fmt.Errorf("compute worker first pass: %w", err)
 	}

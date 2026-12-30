@@ -103,11 +103,17 @@ func TestDecisionsCLILocalAndRemote(t *testing.T) {
 	}
 
 	message := runAs(remote, bob, "say", "--rework", "O1.KR1.W2", "Revisit storage assumptions")
-	if result := message.data.(steer.Result); !result.Steer.Payload.Rework || result.DeliveryTakenBack {
+	result := message.data.(steer.Result)
+	if !result.Steer.Payload.Rework || result.DeliveryTakenBack {
 		t.Fatalf("rework request on an open item = %+v", result)
 	}
-	if !strings.Contains(message.text, "message kept") || !strings.Contains(message.text, "teuet say --rework") {
-		t.Fatalf("say result = %q", message.text)
+	item := shortID(result.Steer.DossierID)
+	want := "item " + item + ": message kept. See `teuet show " + item + "`"
+	repeat := runAs(remote, bob, "say", "--rework", "O1.KR1.W2", "Check the migration too")
+	for _, reply := range []string{message.text, repeat.text} {
+		if strings.TrimSpace(reply) != want {
+			t.Fatalf("say result = %q", reply)
+		}
 	}
 
 	running := runAs(targetedSay{svc}, alice, "say", "O1.KR1.W1", "Check the index")

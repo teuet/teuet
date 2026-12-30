@@ -3,6 +3,8 @@
 
 export const messages = {
   "reason.no_pool": { en: "no credential pool available", zh: "没有可用的凭据资源池" },
+  "reason.no landings in the window": { en: "no landings in the window", zh: "此时段没有落地记录" },
+  "reason.no landings confirmed yet": { en: "no landings confirmed yet", zh: "落地记录尚未获得确认" },
   "reason.no first confirmations in the window": { en: "no first confirmations in the window", zh: "此时段没有首次确认" },
   "reason.no confirmed items with a recorded worker start": { en: "no confirmed items with a recorded worker start", zh: "已确认事项均无开工记录" },
   "reason.fewer than 5 items with a recorded worker start": { en: "fewer than 5 items with a recorded worker start", zh: "有开工记录的事项不足 5 项" },

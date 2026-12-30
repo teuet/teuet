@@ -14,8 +14,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -182,11 +184,23 @@ var (
 )
 
 func defaultDoctor(ctx context.Context, binaryPath string, args []string) error {
-	out, err := exec.CommandContext(ctx, binaryPath, args...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	// A concurrent fork can inherit the extraction writer until it execs.
+	// ETXTBSY means the candidate has yet to start.
+	deadline := time.Now().Add(time.Second)
+	for {
+		out, err := exec.CommandContext(ctx, binaryPath, args...).CombinedOutput()
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.ETXTBSY) || time.Now().After(deadline) {
+			return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
-	return nil
 }
 
 func (u *Upgrader) Upgrade(ctx context.Context, currentVersion, targetVersion string) (bool, error) {
@@ -469,4 +483,154 @@ func extractTarGz(archivePath, dir string) error {
 			}
 		}
 	}
+}
+
+// defaultUpgradeCheckInterval is how often a node checks the target version its last
+// heartbeat advertised against its own self-upgrade policy (SPEC requirement 2), jittered
+// (see jitter in idle_poll.go) so a whole fleet restarted together does not then all check,
+// or all download an auto policy's release tarball, in lockstep.
+const defaultUpgradeCheckInterval = 10 * time.Minute
+
+func (a *agent) setUpgradeFailure(reason string) {
+	a.mu.Lock()
+	a.upgradeFailure = &reason
+	a.mu.Unlock()
+}
+
+func (a *agent) waitForNewProcessHeartbeat(ctx context.Context) bool {
+	deadline := a.now().Add(dispatch.LeaseTTL)
+	poll := a.cfg.PollInterval
+	if poll <= 0 {
+		poll = time.Second
+	}
+	for {
+		if err := a.sendHeartbeat(ctx); err == nil {
+			a.mu.Lock()
+			inst := a.observedInstance
+			a.mu.Unlock()
+			if inst != "" && inst != a.instance {
+				return true
+			}
+		}
+		if !a.now().Before(deadline) {
+			return false
+		}
+		timer := time.NewTimer(poll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
+}
+
+// checkUpgrade reports availability or installs the advertised release. Under auto policy
+// it starts the new process first, waits for it to report a heartbeat within one lease TTL,
+// and only then returns true so Run drains this old process. If the new process fails to
+// start or does not report a heartbeat in time, the previous installation is restored and this process
+// keeps running.
+func (a *agent) checkUpgrade(ctx context.Context) bool {
+	if a.cfg.Version == "" || ctx.Err() != nil {
+		return false
+	}
+	a.mu.Lock()
+	policy := a.cfg.UpgradePolicy
+	target := a.upgradeTargetLocked()
+	if policy.Mode != UpgradeModeAuto {
+		a.upgradeAvailable = target
+	}
+	a.mu.Unlock()
+	if target == "" || policy.Mode != UpgradeModeAuto || a.cfg.Upgrader == nil {
+		return false
+	}
+	u := a.cfg.Upgrader
+	var upgraded bool
+	var err error
+	if a.hostOnly() {
+		upgraded, err = a.upgradeHost(ctx, target)
+	} else {
+		upgraded, err = u.upgrade(ctx, a.cfg.Version, target, nil, func() error {
+			return a.confirmWorkerUpgrade(ctx, u)
+		})
+	}
+	if errors.Is(err, errUpgradeDeferred) {
+		return false
+	}
+	if err == nil {
+		return upgraded
+	}
+	a.upgradePending.Store(false)
+	if ctx.Err() != nil && !errors.Is(err, errUpgradeRestore) {
+		return false
+	}
+	if a.cfg.Stderr != nil {
+		fmt.Fprintf(a.cfg.Stderr, "node upgrade to %s failed: %v\n", target, err)
+	}
+	// The owner notice must not carry raw diagnostics, which can contain secrets.
+	reason := "upgrade failed. See the node log for details."
+	switch {
+	case errors.Is(err, errUpgradeChecksum):
+		reason = errUpgradeChecksum.Error()
+	case errors.Is(err, errUpgradeDoctor):
+		reason = errUpgradeDoctor.Error()
+	case errors.Is(err, errUpgradeStart):
+		reason = errUpgradeStart.Error()
+	case errors.Is(err, errUpgradeHeartbeat):
+		reason = errUpgradeHeartbeat.Error()
+	case errors.Is(err, errUpgradeInstall) && errors.Is(err, os.ErrPermission):
+		reason = "install directory is not writable"
+	}
+	if errors.Is(err, errUpgradeRestore) {
+		reason = strings.TrimSuffix(reason, ".") + ". The previous installation could not be restored."
+	}
+	a.setUpgradeFailure(reason)
+	if errors.Is(err, errUpgradeHeartbeat) {
+		_ = a.sendHeartbeat(ctx)
+	}
+	return false
+}
+
+// upgradeTargetLocked requires a.mu.
+func (a *agent) upgradeTargetLocked() string {
+	target := a.targetVersion
+	if target == a.cfg.Version || !a.cfg.UpgradePolicy.AllowsTarget(target) {
+		return ""
+	}
+	return target
+}
+
+func (a *agent) confirmWorkerUpgrade(ctx context.Context, u *Upgrader) error {
+	if u.Start == nil {
+		return errUpgradeStart
+	}
+	stopNew, err := u.Start(u.Target.BinaryPath)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errUpgradeStart, err)
+	}
+	a.upgradePending.Store(true)
+	if a.waitForNewProcessHeartbeat(ctx) {
+		return nil
+	}
+	if stopNew != nil {
+		stopNew()
+	}
+	return errUpgradeHeartbeat
+}
+
+// upgradeCheckLoop runs checkUpgrade on its own jittered clock (SPEC requirement 2),
+// independent of the heartbeat loop that merely learns the target version: checking a
+// locally-held value is free, but an auto policy's check can download a release tarball, so
+// a whole fleet restarted together must not do that in lockstep.
+func (a *agent) upgradeCheckLoop(ctx context.Context) bool {
+	for !a.checkUpgrade(ctx) {
+		timer := time.NewTimer(jitter(a.cfg.UpgradeCheckInterval))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
+	return true
 }

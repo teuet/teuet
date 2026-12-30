@@ -39,8 +39,12 @@ func newRuleFixture(t *testing.T) *ruleTestFixture {
 
 func newRuleFixtureAt(t *testing.T, path string) *ruleTestFixture {
 	t.Helper()
+	return newRuleFixtureOn(t, unwrap(store.OpenSQLite(t.Context(), path))(t))
+}
+
+func newRuleFixtureOn(t *testing.T, db store.Database) *ruleTestFixture {
+	t.Helper()
 	ctx := t.Context()
-	db := unwrap(store.OpenSQLite(ctx, path))(t)
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 5, 1, 9, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}

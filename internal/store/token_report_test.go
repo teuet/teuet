@@ -110,6 +110,53 @@ func testTokenReportStagesAndWaste(t *testing.T, open func() *ledgerDB) {
 	equal(t, *cancelled.WaitingSeconds, 3.0)
 }
 
+func TestTokenReportCountsRejectionWithReviewerRepair(t *testing.T) {
+	onBothStores(t, func(t *testing.T, open func() *ledgerDB) {
+		db := open()
+		ctx := t.Context()
+		d := makeDossier("example")
+		insertDossiers(t, db, d)
+		original := domain.Hash("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		repair := domain.Hash("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+		reviewedAt := testTime.Add(2 * time.Second)
+		must(t, db.Update(ctx, func(tx Tx) error {
+			deliver := func(id domain.ID, role domain.RunRole, hash domain.Hash, at time.Time, tokens int64) {
+				artifact := domain.Artifact{SHA256: hash, Type: domain.ArtifactCommit, SchemaVer: 1, CASRef: "cas:sha256:" + string(hash), Size: 1, RetentionClass: "evidence", SecretScan: domain.ScanClean}
+				must(t, tx.InsertArtifact(ctx, artifact, event(id+"-artifact", domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(hash))))
+				start := at.Add(-time.Second)
+				run := domain.Run{ID: id, DossierID: &d.ID, Role: role, Runtime: "claude", Model: new("example"), IntentRev: 1,
+					QueuedAt: start, LeasedAt: &start, EndedAt: &at, LeaseEpoch: 1, NodeID: "alice", Outcome: new(domain.RunSucceeded), Tokens: &tokens}
+				queued := event(id+"-queued", domain.EventRunQueued, domain.EntityRun, id)
+				queued.At = start
+				must(t, tx.InsertRun(ctx, run, queued))
+				raw, err := json.Marshal(domain.Delivery{IntentRev: 1, ArtifactSHA256: hash, DeliveredAt: at})
+				must(t, err)
+				delivery := event(id+"-delivered", domain.EventDossierStateChanged, domain.EntityDossier, d.ID)
+				delivery.At, delivery.DossierID = at, &d.ID
+				delivery.Detail = domain.EventDetail{ReasonCode: "run_receipt", RelatedIDs: []domain.ID{id}, ArtifactHashes: []domain.Hash{hash},
+					Changes: []domain.FieldChange{{Field: "delivery", After: raw}}}
+				must(t, tx.AppendEvent(ctx, delivery))
+			}
+			deliver("worker", domain.RunWorker, original, testTime.Add(time.Second), 70)
+			deliver("reviewer", domain.RunReviewer, repair, reviewedAt, 20)
+			for _, id := range []domain.ID{"reject", "confirm-rejection"} {
+				v := domain.Verdict{ID: id, DossierID: d.ID, IntentRev: 1, ArtifactSHA256: original, Decision: domain.DecisionReject,
+					Principal: testActor, Provenance: domain.VerdictHuman, CreatedAt: reviewedAt, IdempotencyKey: string(id)}
+				rejected := event(id+"-recorded", domain.EventVerdictRecorded, domain.EntityVerdict, id)
+				rejected.At = reviewedAt
+				must(t, tx.InsertVerdict(ctx, v, rejected))
+			}
+			return nil
+		}))
+		report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
+			return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: reviewedAt.Add(time.Second)})
+		})
+		rejected := report.Waste[3]
+		equal(t, rejected.Runs, 1)
+		equal(t, *rejected.Tokens, int64(70))
+	})
+}
+
 func TestTokenReportAvailability(t *testing.T) { onBothStores(t, testTokenReportAvailability) }
 
 func testTokenReportAvailability(t *testing.T, open func() *ledgerDB) {

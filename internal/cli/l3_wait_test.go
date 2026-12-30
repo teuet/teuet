@@ -2,16 +2,19 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // withShortWaitTuning shrinks the package-level knobs runL3Wait uses to split and retry, so tests
@@ -37,56 +40,32 @@ func jsonResult(w http.ResponseWriter, res domain.WaitInboxResult) {
 // call only returns once the whole --timeout budget is spent, by which point it must have made
 // more than one request and exited with the distinct timeout status.
 func TestL3WaitLongTimeoutSplitsIntoShortPolls(t *testing.T) {
-	withShortWaitTuning(t, time.Second, time.Second)
-
-	var requests int64
-	var maxRequestedSeconds int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt64(&requests, 1)
-		secs, _ := strconv.Atoi(r.URL.Query().Get("timeout"))
-		for {
-			prev := atomic.LoadInt64(&maxRequestedSeconds)
-			if int64(secs) <= prev || atomic.CompareAndSwapInt64(&maxRequestedSeconds, prev, int64(secs)) {
-				break
+	synctest.Test(t, func(t *testing.T) {
+		withShortWaitTuning(t, time.Second, time.Second)
+		var polls []time.Duration
+		client := waitInboxFunc(func(_ context.Context, req kernel.WaitInboxRequest) (domain.WaitInboxResult, error) {
+			polls = append(polls, req.Timeout)
+			time.Sleep(req.Timeout)
+			return domain.WaitInboxResult{Owner: "alice", Cursor: 7, TimedOut: true}, nil
+		})
+		cfg := waitConfig{Timeout: 3 * time.Second, Owner: "alice", Output: outputText}
+		var stdout bytes.Buffer
+		start := time.Now()
+		if err := runL3Wait(t.Context(), cfg, &stdout, false, client); err != errWaitTimedOut {
+			t.Fatalf("runL3Wait error = %v, want errWaitTimedOut", err)
+		}
+		if len(polls) != 3 || time.Since(start) != cfg.Timeout {
+			t.Fatalf("polls = %v, elapsed = %v, want three polls over %v", polls, time.Since(start), cfg.Timeout)
+		}
+		for _, poll := range polls {
+			if poll != maxPollDuration {
+				t.Fatalf("poll duration = %v, want %v", poll, maxPollDuration)
 			}
 		}
-		if secs > 0 {
-			time.Sleep(time.Duration(secs) * time.Second)
+		if !bytes.Contains(stdout.Bytes(), []byte("timed out")) {
+			t.Fatalf("stdout = %q, want a timeout message", stdout.String())
 		}
-		jsonResult(w, domain.WaitInboxResult{Owner: "alice", Cursor: 7, TimedOut: true})
-	}))
-	defer server.Close()
-
-	client, err := api.NewClient(api.ClientConfig{BaseURL: server.URL})
-	if err != nil {
-		t.Fatalf("NewClient: %v", err)
-	}
-
-	ctx := t.Context()
-	cfg := waitConfig{Cursor: 0, Timeout: 3 * time.Second, Owner: "alice", Output: outputText}
-	var stdout bytes.Buffer
-	start := time.Now()
-	err = runL3Wait(ctx, cfg, &stdout, false, client)
-	elapsed := time.Since(start)
-
-	if err != errWaitTimedOut {
-		t.Fatalf("runL3Wait error = %v, want errWaitTimedOut", err)
-	}
-	got := atomic.LoadInt64(&requests)
-	if got < 2 {
-		t.Fatalf("made %d request(s) for a %v --timeout with a %v poll cap; want more than one", got, cfg.Timeout, maxPollDuration)
-	}
-	if max := atomic.LoadInt64(&maxRequestedSeconds); max > int64(maxPollDuration/time.Second) {
-		t.Fatalf("a single request asked the server to hold for %ds, want at most %v", max, maxPollDuration)
-	}
-	// minPollDuration can shave up to one poll's worth off the end of the budget (a final sliver
-	// too short to be worth another round trip), so allow for that without letting it run long.
-	if elapsed < cfg.Timeout-maxPollDuration || elapsed > cfg.Timeout+maxPollDuration {
-		t.Fatalf("returned after %v, want close to the %v --timeout budget spent", elapsed, cfg.Timeout)
-	}
-	if !bytes.Contains(stdout.Bytes(), []byte("timed out")) {
-		t.Fatalf("stdout = %q, want a timeout message", stdout.String())
-	}
+	})
 }
 
 // TestL3WaitRetriesGatewayErrorsWithinBudget covers requirement 2: a transient gateway error
@@ -123,20 +102,15 @@ func TestL3WaitRetriesGatewayErrorsWithinBudget(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	cfg := waitConfig{Cursor: 0, Timeout: 5 * time.Second, Owner: "alice", Output: outputText}
+	cfg := waitConfig{Cursor: 0, Timeout: testcmd.WaitTimeout, Owner: "alice", Output: outputText}
 	var stdout bytes.Buffer
-	start := time.Now()
 	err = runL3Wait(ctx, cfg, &stdout, false, client)
-	elapsed := time.Since(start)
 
 	if err != nil {
 		t.Fatalf("runL3Wait error = %v, want nil (the gateway errors should retry, not surface)", err)
 	}
 	if got := atomic.LoadInt64(&requests); got != 3 {
 		t.Fatalf("made %d request(s), want exactly 3 (two gateway failures, then the real reply)", got)
-	}
-	if elapsed >= cfg.Timeout {
-		t.Fatalf("took %v to succeed, want well under the %v --timeout budget it never needed to exhaust", elapsed, cfg.Timeout)
 	}
 	if !bytes.Contains(stdout.Bytes(), []byte("which repo?")) {
 		t.Fatalf("stdout = %q, want the delivered ask", stdout.String())

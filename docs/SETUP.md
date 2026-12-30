@@ -18,9 +18,8 @@ Use `--space NAME` to select an existing project space, and `teuet home` to list
 local space names and repositories. Give several quoted goals to create several
 items. Use `--check 'COMMAND'` to supply a check. When no check command is
 configured, review decides acceptance. A Go module defaults to scoped tests.
-An item closes by itself once its checks pass. When you or your supervisor want
-to read the delivery first, add a check of kind `human`; see
-[Let a person decide on a delivery](#let-a-person-decide-on-a-delivery).
+For approval before landing, use a publisher that requires it. A `human` check
+holds only confirmation. See [Let a person decide on a delivery](#let-a-person-decide-on-a-delivery).
 
 Use `--detach` to create an item for a background service without following it.
 Use `teuet do --continue ITEM` to follow it again. `teuet say ITEM "message"`
@@ -51,10 +50,10 @@ for this machine in the team checkout or where it should clone the repository.
 
 ### 1. Install
 
-The one-line install and join starts with **v0.11.0**. Until that release,
-use the [standalone installer](../README.md#install) or the
-[Windows installer](#windows-11-worker), then join with the same link.
-If teuet is already installed, go straight to joining.
+Run the one-line install and join command from the invitation, or install
+teuet first with the [standalone installer](../README.md#install) or the
+[Windows installer](#windows-11-worker). If teuet is already installed, go
+straight to joining.
 
 ### 2. Join
 
@@ -153,7 +152,7 @@ supported agent CLI such as Claude Code or Codex. Open Windows PowerShell
 
 The installer verifies the release ZIP and adds
 `%LOCALAPPDATA%\Programs\teuet` to your user PATH. To choose a release or
-directory, download the script and run `.\install.ps1 -Version v0.10.0 -Prefix 'C:\path\to\bin'`.
+directory, download the script and run `.\install.ps1 -Version v0.11.0 -Prefix 'C:\path\to\bin'`.
 
 In your own Windows checkout, run these commands and paste the whole team
 invitation when prompted.
@@ -200,7 +199,7 @@ item.
 To override policy and upgrade by hand:
 
 ```sh
-teuet node upgrade --to v0.10.0
+teuet node upgrade --to v0.11.0
 ```
 
 Restart the node after a manual upgrade. An automatic upgrade starts a
@@ -218,11 +217,14 @@ On Linux and macOS, reinstall the previous release with
 
 1. Stop the node workers and hosted supervisors while the server is still running.
    Use one stop signal, or stop the [node service](DEPLOY.md#restart-a-node-service).
-   Wait for workers to finish and report their runs. Then stop the server.
+   Wait for workers to finish and report their runs. Then stop the server (for
+   Postgres, stop every server that uses the ledger).
 2. Install the same release on the server and every machine that runs teuet.
    Use the [installer's version option](../README.md#install) or the
-   [Windows version option](#windows-11-worker). For Postgres, take a database
-   backup before starting the new server.
+   [Windows version option](#windows-11-worker). For Postgres, dump the stopped
+   primary with `pg_dump -Fc` and restore the dump into an empty database to
+   check it before starting the new server. Note the tips of target branches
+   when you take the backup.
 3. Start the server with its usual home and options. When the SQLite schema
    changes, `teuet serve` prints the old and new schema versions and the path
    of its copy. The copy is in the server home beside `ledger.sqlite` and is
@@ -232,13 +234,19 @@ On Linux and macOS, reinstall the previous release with
    are there. Run `teuet node doctor` on each node, start the nodes, and run
    `teuet team` to check that they are healthy.
 
-To go back, stop the nodes and then the server in the same order. If the
+To go back, stop the nodes and then every server in the same order. If the
 SQLite schema changed, move `ledger.sqlite` and any `ledger.sqlite-wal` and
 `ledger.sqlite-shm` files aside. Copy the backup named at startup into place
 as `ledger.sqlite`, keeping it private. For a Postgres schema change, restore
-the database backup. Restoring a backup discards ledger changes recorded
-after it. Reinstall the previous release everywhere, then start and check the
-server and nodes in the same order.
+the dump into a new empty database, never into the migrated one. Restoring a
+backup discards ledger changes recorded after it, and does not take back Git
+commits or anything published outside that landed after the backup. Compare
+target branch tips with the ones noted at backup and settle later landings
+before starting the old workers. Reinstall the previous release everywhere.
+If you restored a Postgres dump, point the server at the restored database.
+Start the old server with the same home and artifacts. Check the server,
+then start and check the nodes. For version-specific steps, see the
+[changelog](../CHANGELOG.md).
 
 ### Upgrade from v0.8.0
 
@@ -275,7 +283,7 @@ The [changelog](../CHANGELOG.md) lists what breaks.
    ```
 
    The new server migrates the ledger at startup, and an older binary refuses it then.
-   It refuses a Postgres ledger of an older version, which needs a new, empty database.
+   It refuses a v0.2.0 Postgres ledger, which needs a new, empty database.
 2. Remove `weight` and `spot_check` from your own scripts and item drafts. Use the
    check kind `human` where a person decides.
 3. List every repository a node serves in `repo_roots` of its `node.json`. The list
@@ -428,20 +436,21 @@ reviewer of any vendor may take it.
 
 ## Let a person decide on a delivery
 
-`teuet autonomy set` does not make reviewed files or commits wait for a person before
-they are published. To have a person decide, add a required check of kind `human`:
+To require a person before landing, use a [publisher](EXTENSIONS.md#publisher)
+whose external system requires their approval. Irreversible items need checks,
+review and policy authorization before landing. The policy can authorize landing
+without a person, including for `--task-type release`.
+
+To require a person's check before confirmation, add a required check of kind `human`:
 
 ```sh
 teuet do --detach --kr <KR_ID> --check '{"id":"read","kind":"human","spec":"alice has read the notes","required":true}' "Write the notes"
 ```
 
-**The person is asked after the publication, not before.** The check holds only the
-confirmation: the delivery lands or is published first, then the item waits on
-`human`. Read messages sent after delivery in Confirm or `teuet dossier show <item>`,
-then use `teuet approve <item>` or `teuet reject <item> --reason "..."`. A rejection
-does not take back what was published. When a person has to agree before anything is
-visible, use a [publisher](EXTENSIONS.md#publisher) whose external system asks for that
-approval itself. While a hosted L3 is on duty, approve or reject on the web page.
+The check holds only confirmation. After the delivery lands or is published,
+read messages in Confirm or `teuet show ITEM`, then use `teuet approve <item>`
+or `teuet reject <item> --reason "..."`. A rejection leaves the delivery in place.
+While a hosted L3 is on duty, approve or reject on the web page.
 
 `--check` replaces the default checks, so name the command check of code beside the
 `human` one. Your supervisor can settle the check after reading the delivery: with
@@ -464,17 +473,22 @@ take back any supervisor-entered goal change from Activity or with
 When the publisher reports comments, teuet reviews unresolved comments together
 after two quiet queries. It sends adopted feedback as one correction to the
 same open change. If a decision needs you or your L3, answer the Ask before
-rework begins. The item page and `teuet show` display the author,
+rework begins. The item page and `teuet show ITEM` display the author,
 decision, reason and delivery for each comment.
 
+### Working and release branches
 
-Items land on a **working branch** as soon as they rebase cleanly, and are checked
-and reviewed there. It can therefore hold work that is not confirmed yet, and a
-failed check or a rejection brings the item back to repair it with further commits.
-A **release branch** moves only forward, to a commit whose items are confirmed and
-whose full checks passed. Moving it is a release, a step of its own that no item
-triggers. If your team has a single branch, create an integration branch from it
-and give that to your items; keep the other as the release branch.
+Local merges can land on a **working branch** before confirmation. A failed
+check or rejection brings the item back for repair, and the failed commit stays
+in the history when the repair lands. If you have one branch, create `integration`
+from it for items and keep the original as your **release branch**.
+
+For example, to advance `release` from `integration`, run `teuet show ITEM` for
+the candidate item. Under **Side effects**, copy the `ref=` SHA from the
+`state=committed` entry for `integration`. Substitute that SHA in these commands.
+Review `git log release..SHA` and verify that every item in the range is confirmed.
+Use `git switch --detach SHA` to run the full checks on that exact commit.
+Once they pass, run `git switch release` and `git merge --ff-only SHA`.
 
 When several people or machines share one repository, register the integration
 branch so every node fetches before work and fast-forward pushes to the same
@@ -506,8 +520,8 @@ Deliveries then go to the external target only after their checks and review, an
 only after the landed content was compared.
 
 Repeat `--target` for every branch items may land on. The list replaces the
-previous one and is complete: a branch that is not in it is refused. A branch
-marked `local` merges locally:
+previous one and restricts item landings. Git still accepts direct writes under
+its own rules. A branch marked `local` merges locally:
 
 ```sh
 teuet repo add --path /path/to/checkout --target "refs/heads/review:fake=example.invalid/alice/project:review" --target "refs/heads/integration:local"
@@ -535,7 +549,7 @@ teuet do --detach --kr <KR_ID> \
 ```
 
 Each goes to the target of its own branch, and the next starts only when the one
-before has landed. `teuet show` has one line for each. Outside systems
+before has landed. `teuet show ITEM` has one line for each. Outside systems
 give no transaction over several repositories, so the first may have landed while
 the second is still open, was closed, or never starts because you cancelled the
 item. What landed stays, and a rejected item goes on from it. If the parts must not depend on each other this way,

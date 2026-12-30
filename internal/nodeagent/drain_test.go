@@ -17,6 +17,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -76,13 +77,16 @@ func TestNodeDrainFinishesInFlightRun(t *testing.T) {
 
 	claimCtx, cancelClaim := context.WithCancel(t.Context())
 	runCtx, cancelRun := context.WithCancel(t.Context())
-	t.Cleanup(cancelRun)
 	done := make(chan error, 1)
-	go func() { done <- ag.Run(claimCtx, runCtx) }()
+	go func() {
+		defer close(done)
+		done <- ag.Run(claimCtx, runCtx)
+	}()
+	t.Cleanup(func() { cancelClaim(); cancelRun(); <-done })
 
 	select {
 	case <-started:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for the run to start")
 	}
 
@@ -101,7 +105,7 @@ func TestNodeDrainFinishesInFlightRun(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Run = %v, want nil after a clean drain", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for Run to return after the in-flight run finished")
 	}
 
@@ -273,14 +277,21 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 
 	oldClaimCtx, cancelOldClaim := context.WithCancel(ctx)
 	oldRunCtx, cancelOldRun := context.WithCancel(ctx)
-	t.Cleanup(cancelOldRun)
 	oldDone := make(chan error, 1)
-	go func() { oldDone <- oldAg.Run(oldClaimCtx, oldRunCtx) }()
+	go func() {
+		defer close(oldDone)
+		oldDone <- oldAg.Run(oldClaimCtx, oldRunCtx)
+	}()
+	t.Cleanup(func() {
+		cancelOldClaim()
+		cancelOldRun()
+		<-oldDone
+	})
 
 	var oldRunID domain.ID
 	select {
 	case oldRunID = <-oldStarted:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for old agent to start long run")
 	}
 
@@ -324,14 +335,21 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 	// Start the new process FIRST, then immediately send drain (SIGTERM) to the old one.
 	newClaimCtx, cancelNewClaim := context.WithCancel(ctx)
 	newRunCtx, cancelNewRun := context.WithCancel(ctx)
-	t.Cleanup(cancelNewRun)
 	newDone := make(chan error, 1)
-	go func() { newDone <- newAg.Run(newClaimCtx, newRunCtx) }()
+	go func() {
+		defer close(newDone)
+		newDone <- newAg.Run(newClaimCtx, newRunCtx)
+	}()
+	t.Cleanup(func() {
+		cancelNewClaim()
+		cancelNewRun()
+		<-newDone
+	})
 
 	cancelOldClaim()
 
 	// Wait until the new process has reported its heartbeat and become current.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testcmd.WaitTimeout)
 	for {
 		var inst string
 		_ = db.View(ctx, func(r store.Reader) error {
@@ -352,10 +370,10 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 	// The new process must claim, execute, and deliver dBob while oldAg is still blocked.
 	select {
 	case <-newFinished:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("new agent did not execute bob's run while old agent drained")
 	}
-	deadline = time.Now().Add(10 * time.Second)
+	deadline = time.Now().Add(testcmd.WaitTimeout)
 	for {
 		gotBob, err := svc.Dossier(ctx, dBob.ID)
 		check(err)
@@ -380,7 +398,7 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 	select {
 	case err := <-oldDone:
 		check(err)
-	case <-time.After(10 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for old agent to finish draining")
 	}
 
@@ -388,7 +406,7 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 	select {
 	case err := <-newDone:
 		check(err)
-	case <-time.After(10 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for new agent to stop")
 	}
 

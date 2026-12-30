@@ -5,48 +5,69 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
 
-// WorkerFirstPass returns one result per confirmed revision, keyed by the first
-// worker run that actually delivered it. Audit order distinguishes replacement
-// deliveries even when they carry the same artifact or share a clock tick.
+// WorkerFirstPass scores first worker deliveries whose results were known by through.
 func WorkerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, through time.Time) (map[domain.ID]bool, error) {
-	return workerFirstPass(ctx, r, runs, nil, domain.TimeRange{}, through, nil)
+	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: firstPassKinds})
+	if err != nil {
+		return nil, err
+	}
+	verdicts, err := r.AllVerdicts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	passes, _, err := workerFirstPass(runs, rows, slices.Values(verdicts), through)
+	return passes, err
 }
 
-// WorkerFirstPassFor reads one item's evidence from creation through its comparison cutoff.
-func WorkerFirstPassFor(ctx context.Context, r store.Reader, runs []domain.Run, d domain.Dossier, through time.Time) (map[domain.ID]bool, error) {
-	return workerFirstPass(ctx, r, runs, &d.ID, domain.TimeRange{From: d.CreatedAt, To: through.Add(time.Microsecond)}, through, nil)
+// WorkerFirstPassFor also reports whether the item had been confirmed by through.
+func WorkerFirstPassFor(ctx context.Context, r store.Reader, runs []domain.Run, d domain.Dossier, through time.Time) (map[domain.ID]bool, bool, error) {
+	window := domain.TimeRange{From: d.CreatedAt, To: through.Add(time.Microsecond)}
+	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Window: window, Kinds: firstPassKinds})
+	if err != nil {
+		return nil, false, err
+	}
+	verdicts, err := r.VerdictsIn(ctx, d.ID, window)
+	if err != nil {
+		return nil, false, err
+	}
+	return workerFirstPass(runs, rows, slices.Values(verdicts), through)
 }
 
 var firstPassKinds = []domain.EventKind{domain.EventDossierStateChanged, domain.EventIntentRevised, domain.EventDossierReopened}
 
-func workerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, dossier *domain.ID, window domain.TimeRange, through time.Time, rows []domain.AuditRow) (map[domain.ID]bool, error) {
+func workerFirstPass(runs []domain.Run, rows []domain.AuditRow, verdicts iter.Seq[domain.Verdict], through time.Time) (map[domain.ID]bool, bool, error) {
 	after := func(at time.Time) bool { return !through.IsZero() && at.After(through) }
 	type revision struct {
 		dossier domain.ID
 		intent  domain.Revision
 	}
 	type delivery struct {
-		revision revision
-		run      domain.ID
-		hash     domain.Hash
+		key  revision
+		run  domain.ID
+		hash domain.Hash
 	}
-	type result struct {
+	type artifact struct {
+		dossier domain.ID
+		hash    domain.Hash
+	}
+	type firstDelivery struct {
 		delivery
-		confirmed time.Time
-		passed    bool
+		at, confirmedAt time.Time
 	}
 	workers := make(map[domain.ID]domain.Run)
 	reworks := make(map[revision]time.Time)
 	for _, run := range runs {
-		if run.Role != domain.RunWorker || run.Kind != domain.KindItem {
+		if run.Role != domain.RunWorker || run.Kind != domain.KindItem || run.DossierID == nil {
 			continue
 		}
 		if run.Provenance != nil && *run.Provenance == domain.RunFromRework {
@@ -55,25 +76,15 @@ func workerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, dos
 				reworks[key] = run.QueuedAt
 			}
 		}
-		if run.EndedAt != nil && run.Outcome != nil && *run.Outcome == domain.RunSucceeded {
+		if run.EndedAt != nil && !after(*run.EndedAt) && run.Outcome != nil && *run.Outcome == domain.RunSucceeded {
 			workers[run.ID] = run
 		}
 	}
 	passes := make(map[domain.ID]bool)
-	if len(workers) == 0 {
-		return passes, nil
-	}
-	var err error
-	if rows == nil {
-		rows, err = r.Audit(ctx, store.AuditFilter{DossierID: dossier, Window: window, Kinds: firstPassKinds})
-		if err != nil {
-			return nil, err
-		}
-	}
-	first := make(map[revision]delivery)
+	first := make(map[revision]firstDelivery)
 	active := make(map[domain.ID]delivery)
-	failed := make(map[revision]bool)
-	results := make(map[revision]result)
+	seen := make(map[artifact]delivery)
+	confirmed := false
 	for _, row := range rows {
 		if row.DossierID == nil || after(row.At) || !slices.Contains(firstPassKinds, row.Kind) {
 			continue
@@ -83,82 +94,78 @@ func workerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, dos
 			delete(active, id)
 			continue
 		}
-		switch row.Detail.ReasonCode {
-		case "run_receipt", "observed_commit":
-			for _, change := range row.Detail.Changes {
-				if change.Field != "delivery" {
-					continue
-				}
-				var recorded domain.Delivery
-				if err := json.Unmarshal(change.After, &recorded); err != nil {
-					return nil, err
-				}
-				key := revision{id, recorded.IntentRev}
-				d := delivery{revision: key, hash: recorded.ArtifactSHA256}
-				if row.Detail.ReasonCode == "run_receipt" && len(row.Detail.RelatedIDs) > 0 {
-					run, ok := workers[row.Detail.RelatedIDs[0]]
-					if ok && *run.DossierID == id && run.IntentRev == recorded.IntentRev {
-						d.run = run.ID
-						if first[key].run == "" {
-							first[key] = d
-						}
-					}
-				}
-				active[id] = d
-				break
-			}
-		case "acceptance_failed":
-			if d, ok := active[id]; ok {
-				failed[d.revision] = true
-			}
-		case "acceptance_satisfied":
-			d, ok := active[id]
-			if !ok || first[d.revision].run == "" || !slices.Contains(row.Detail.ArtifactHashes, d.hash) {
+		if dispatch.DeliveryEvent(row) {
+			index := slices.IndexFunc(row.Detail.Changes, func(c domain.FieldChange) bool { return c.Field == "delivery" })
+			if index < 0 {
 				continue
 			}
-			key := d.revision
-			rework := reworks[key]
-			results[key] = result{first[key], row.At, first[key] == d &&
-				(rework.IsZero() || rework.After(row.At))}
+			var recorded domain.Delivery
+			if err := json.Unmarshal(row.Detail.Changes[index].After, &recorded); err != nil {
+				return nil, false, err
+			}
+			key := revision{id, recorded.IntentRev}
+			d := delivery{key: key, hash: recorded.ArtifactSHA256}
+			a := artifact{id, d.hash}
+			if prior, ok := seen[a]; ok {
+				// A resubmission can still be accepted, but it cannot create another sample.
+				if prior.key == key {
+					d = prior
+				}
+				active[id] = d
+				continue
+			}
+			if row.Detail.ReasonCode == "run_receipt" && len(row.Detail.RelatedIDs) > 0 {
+				run := workers[row.Detail.RelatedIDs[0]]
+				if run.DossierID != nil && *run.DossierID == id && run.IntentRev == recorded.IntentRev {
+					d.run = run.ID
+				}
+			}
+			if d.run != "" && first[key].run == "" {
+				first[key] = firstDelivery{delivery: d, at: row.At}
+			}
+			active[id], seen[a] = d, d
+			continue
+		}
+		accepted := row.Detail.ReasonCode == "acceptance_satisfied"
+		if !accepted && row.Detail.ReasonCode != "acceptance_failed" {
+			continue
+		}
+		confirmed = confirmed || accepted
+		d := active[id]
+		f := first[d.key]
+		if f.run == "" || !f.confirmedAt.IsZero() ||
+			(len(row.Detail.ArtifactHashes) > 0 && !slices.Contains(row.Detail.ArtifactHashes, d.hash)) {
+			continue
+		}
+		if !accepted {
+			// Only the settled failure counts. A probe receipt may still be retried.
+			passes[f.run] = false
+			continue
+		}
+		if _, known := passes[f.run]; !known {
+			rework := reworks[d.key]
+			passes[f.run] = f.delivery == d && (rework.IsZero() || rework.After(row.At))
+		}
+		f.confirmedAt = row.At
+		first[d.key] = f
+	}
+	for v := range verdicts {
+		f := first[revision{v.DossierID, v.IntentRev}]
+		if f.run != "" && f.hash == v.ArtifactSHA256 && v.Decision == domain.DecisionReject &&
+			!after(v.CreatedAt) && !v.CreatedAt.Before(f.at) && (v.DeniedAt == nil || after(*v.DeniedAt)) &&
+			(f.confirmedAt.IsZero() || !v.CreatedAt.After(f.confirmedAt)) {
+			passes[f.run] = false
 		}
 	}
-	if len(results) == 0 {
-		return passes, nil
+	return passes, confirmed, nil
+}
+
+// FirstPassRate measures passes among deliveries with a known result.
+func FirstPassRate(passed, scored int, asOf time.Time) domain.Reading[float64] {
+	if scored == 0 {
+		return domain.Unavailable[float64]("no worker delivery results", asOf)
 	}
-	var verdicts []domain.Verdict
-	var probes []domain.ProbeResult
-	if dossier != nil {
-		verdicts, err = r.VerdictsIn(ctx, *dossier, window)
-		if err == nil {
-			probes, err = r.ProbeResultsIn(ctx, *dossier, window)
-		}
-	} else {
-		verdicts, err = r.AllVerdicts(ctx)
-		if err == nil {
-			probes, err = r.AllProbeResults(ctx)
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	for _, v := range verdicts {
-		key := revision{v.DossierID, v.IntentRev}
-		if res, ok := results[key]; ok && v.Decision == domain.DecisionReject && (v.DeniedAt == nil || after(*v.DeniedAt)) &&
-			res.hash == v.ArtifactSHA256 && !v.CreatedAt.After(res.confirmed) {
-			failed[key] = true
-		}
-	}
-	for _, p := range probes {
-		key := revision{p.DossierID, p.IntentRev}
-		if res, ok := results[key]; ok && p.Result == domain.VerificationFail &&
-			res.hash == p.DeliverySHA256 && !p.RecordedAt.After(res.confirmed) {
-			failed[key] = true
-		}
-	}
-	for key, res := range results {
-		passes[res.run] = res.passed && !failed[key]
-	}
-	return passes, nil
+	return domain.Measured(float64(passed)/float64(scored), asOf)
 }
 
 type modelUseKey struct {
@@ -270,13 +277,10 @@ func modelUse(dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID
 			}
 		}
 
-		switch {
-		case key.role != domain.RunWorker:
+		if key.role == domain.RunWorker {
+			row.FirstPassRate = FirstPassRate(st.fpPassed, st.fpCounted, asOf)
+		} else {
 			row.FirstPassRate = domain.Unavailable[float64]("worker runs only", asOf)
-		case st.fpCounted == 0:
-			row.FirstPassRate = domain.Unavailable[float64]("no confirmed worker deliveries", asOf)
-		default:
-			row.FirstPassRate = domain.Measured(float64(st.fpPassed)/float64(st.fpCounted), asOf)
 		}
 
 		cs := confByKey[key]

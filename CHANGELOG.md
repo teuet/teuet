@@ -6,56 +6,69 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- `teuet serve` reports ledger upgrades and the backup path, and node startup, doctor, and status say which side to upgrade when versions differ.
+## [0.11.0] - 2026-12-30
 
-- A question set to keep waiting after its deadline still holds dispatch and stays in the addressee's decisions until answered, withdrawn or superseded.
-- Nodes keep finished deliveries and check results through short server outages by renewing their leases and retrying artifact uploads and receipt submission.
-- Node heartbeats read only merges that may still be open or need their landing recorded.
-- Use `teuet route ITEM prefer:RUNTIME` to favor a runtime for the item’s model runs. Hard pins warn when another runtime can take the work now, and available pools take work ahead of pools waiting for quota.
+### What changes for you
 
-- When the Git message and item title are unusable, the node saves finished work with an allowed line from the worker or a short message naming a changed area.
-- Hosted supervisor usage starts at the first reading for an adopted session, so earlier spending stays out of new totals.
-- `<home>/worktrees` can be a symbolic link to a directory on another disk. Starts there share one copy of the repository's objects, and the node takes no work while the disk is missing or not writable.
-- An upgrade that changes the schema of a SQLite ledger first keeps a copy beside it, `ledger.sqlite.before-upgrade-v<N>`, and does not migrate without one; the newest two copies stay.
-- Cost per confirmed item now averages fully priced items, and overhead uses priced runs. Both show coverage, and the cost note identifies missing shared spending.
+- **Deliveries land on the working branch first and are confirmed afterwards.** Ordinary Git deliveries land as soon as they rebase cleanly. Checks and review start alongside landing and decide confirmation.
+  A failed check or rejection sends the item back to its writer and session for follow-up commits. Nothing is reverted. Landing on all targets or confirmation releases dependents. A send-back notifies them once.
+  Irreversible items, publisher targets and external places still need checks, review and authorization before landing.
+  A trial commit from a stopped worker must pass its checks first. So must a delivery that needs a verifier and lacks a recorded base, such as a hand-made commit or one in flight during the upgrade. In these cases review can still be pending at landing.
+  `teuet say --rework` takes back a landed delivery. Use `teuet reopen` for confirmed items. Status shows `landed, not yet confirmed`. The API adds `landed` to status lines and `landed_commits` to item views.
+- **Join a team with one invitation link.** `teuet invite NAME` prints a link and one-line install and join commands for Linux, macOS and Windows. A supervisor can run it with the verified words of its person. `teuet invite list` and `teuet invite revoke NAME` manage unused invitations, and members can invite themselves to add a machine. Join can resume, clone a shared checkout, verify readiness with a trial item, and show which CLIs do the work and how to reach your supervisor. Use `teuet setup` to change supervisor hosting and quota reserve.
+- **Hosted supervisors upgrade without losing their session or lease.** Hosted supervisors with automatic upgrades switch versions while their tmux session is idle, keeping the same session, pending news and lease so commands work throughout. If the server cannot confirm the lease or the new version fails to start, the old host keeps running. Hosted Codex supervisors wake on idle, report context and cache payback from their rollout, and receive compaction and recovery messages. Compaction reminders repeat with news while compacting pays, and adopted supervisor usage starts at its first reading.
+- **Finished work survives short server outages.** Nodes keep finished deliveries and check results through short outages by renewing leases and retrying artifact uploads and receipt submission.
+- **Keep a SQLite ledger copy before every schema change.** Before an upgrade changes a SQLite ledger's schema, the server writes `ledger.sqlite.before-upgrade-v<N>` beside it, refuses to migrate without a copy, and keeps the two newest copies. `teuet serve` reports the schema change and backup path, and node startup, doctor and status say which side to upgrade when versions differ.
+- **Put working copies on another disk.** `<home>/worktrees` can be a symbolic link to a directory on another disk. The node takes no work while that directory is missing or unwritable.
+  On Linux and macOS, stock adapters can share Git objects across clones. On Windows and with custom commands or wrappers, allow space for a private copy per clone.
+- **Direct rework and cleaner conflict handling.** The first failed check or rejecting review of a goal revision goes straight to the writer with its evidence; the coordinator handles later failures and disputes. Merge conflicts return to the writer without spending rework budget unless the conflict recurs on the same tip or the worker reports `Rebase: cannot keep both sides` without a commit. Workers can hand in an unchanged delivery after rework without a new commit, while rejections still require changes. Supervisor hold and permission questions lead with the cause and name the item by handle and title. A question set to keep waiting after its deadline still holds dispatch and stays in decisions until answered, withdrawn or superseded.
+- **Simpler routing, capacity waits, branch checks and publishers.** Use `teuet route ITEM prefer:RUNTIME` to favor a runtime; hard pins warn when another runtime can take work now, and available pools go ahead of quota-waiting pools. Runs and items waiting for capacity behind live work on an online machine have no wait deadline and no longer trigger stall alerts or overdue questions, and writers and checks share the same memory threshold. Full branch suites run at most once in 24 hours when something landed, rerun only failed checks after a repair lands, and wait among item checks by age. Revising an item updates its open external change on the next approved delivery and reports duplicates to the supervisor.
+- **Clearer cost, usage, quota and fleet views.** Prompt cache writes are counted on their own and can use a declared `cache_write` price rate; without one, estimates price cache writes as input and say so. Cost per confirmed item averages fully priced items and overhead uses priced runs, with coverage and missing shared spending noted. Token-waste readings rank causes by estimated US dollars when declared prices cover all measured usage, and ask the key result's supervisor once when spending outruns progress. Efficiency compares elapsed time from first worker start to first confirmation across adjacent windows, and shows the median time from landing to confirmation and how many landings still await confirmation. Status and Fleet show all reported quota windows with reset times and mark the governing window, and Fleet lists each machine's CLIs by role alongside its hosted supervisors.
+- **Internal repairs.** Nodes fall back to an allowed worker line or changed-area message when commit wording is unusable, heartbeats read only pending merges, unleased rounds no longer affect recorded worker causes, and audits and finding decisions share one rule requiring a concrete delivery fault.
 
-- The full suite of a branch runs at most once in 24 hours, and only when something landed. After the repair of a red suite lands, only the checks that failed run again. Branch checks wait among item checks by age instead of going first.
-- A hosted supervisor keeps its lease while its host upgrades, so its commands work throughout. If the server cannot confirm the lease or the new version does not start, the old host goes on. The first upgrade from an older version still changes the lease.
-- Removed the constant `core_object_count` metric from `teuet metrics`, the efficiency view, and the documentation.
-- Tokens written to the prompt cache are counted on their own for runs and hosted supervisors, and a declared `price` can add a `cache_write` rate. Without that rate, estimates price cache writes as input and say so. Earlier runs show the part as not reported. The migration `202612301200_cache_write_tokens.sql` adds one column to `runs`.
-- **Breaking: deliveries land before they are confirmed.** Ordinary Git deliveries land on clean rebase. Checks and review start alongside landing and decide confirmation.
-  - The target of an item is a working branch and can hold unconfirmed commits. If you release from that branch, create an integration branch, register it with `teuet repo add --target` and name it in new items. Move the release branch yourself, to a commit whose items are confirmed and whose full checks passed.
-  - A failed check or rejection after landing returns the same item to its writer and session, who adds commits on top. Nothing is reverted. This also holds when all of several repositories landed; each of them can land again.
-  - Landing on all targets or confirmation releases dependents. A send-back notifies them once.
-  - Irreversible items, publisher targets and external places still need their checks, review and authorization first. The commit of a stopped worker still lands only after its checks, and so does a commit made by hand or a delivery that was in flight during the upgrade.
-  - `teuet say --rework` also takes back a delivery that landed. `teuet reopen` is for confirmed items.
-  - Status shows `landed, not yet confirmed`. The API adds `landed` to status lines and `landed_commits` to the item view, which also names what a cancelled or parked item leaves on the branch.
-  - The coordinator decision `close_check`, the wake cause `post_merge_failure` and the question `post_merge_regression:` are gone; a failure after landing is an ordinary failed check. Ledgers keep their old records readable. Upgrade the server and nodes together.
+### Known limits
 
-- Token-waste checks ask the key result’s supervisor once when spending outruns measurable progress, replacing the comparison of rounds against others of their kind.
+- Ordinary Git deliveries land on the working branch before checks and review finish, so unconfirmed commits can sit on that branch until a follow-up commit fixes a failure or a person cleans up a cancelled or parked item. The branch suite checks interactions after landing, and its history search can miss a failure repaired between tested commits. Publisher deliveries and irreversible items still check the result before landing.
+- With several repositories, the automatic scoped Go check reports failing bases. Use required command checks to test changes that depend on more than one repository.
+- A merge across several repositories publishes one target at a time. If a later target fails, earlier targets stay landed.
+- The server and hosted supervisor run on Linux, macOS or WSL. Native Windows workers require Windows 11.
+- Estimates use the prices declared now, including for earlier runs. Changing those prices can change past estimates. Runs recorded before v0.11.0 do not report prompt cache writes separately, and without a `cache_write` price rate estimates price cache writes as input.
+- The first automatic upgrade of a hosted supervisor from v0.10.0 or earlier still changes its lease.
 
-- Revising an item updates its open external change on the next approved delivery. If the publisher opens a duplicate, the supervisor gets both references.
-- Efficiency compares elapsed time from first worker start to first confirmation across adjacent windows. The item time breakdown replaces aggregate stage working and waiting times in read contract 8.
-- Status and Fleet show all reported quota windows with their reset times and mark the window that governs routing.
-- Hosted Codex supervisors wake on idle, report context and cache payback from their rollout, and receive compaction and recovery messages.
-- Fleet lists the CLIs each machine can use for writing, reviewing and coordinating, and names the supervisors it hosts online in the same line.
+### Breaking
 
-- `teuet invite NAME` prints a link and the install commands to pass on. A supervisor can run it with the verified words of its person. `teuet invite list` and `teuet invite revoke NAME` manage unused invitations. Members can invite themselves to add a machine.
-- Every invitation now expires after 24 hours, including those from `teuet token mint --invite` and unused ones made before this version. Nobody else can invite a name that is already a member.
-- Install and join a team from the invitation link in one command. Join can resume, clone a shared checkout and verify that the machine can finish an item.
-- Join shows which agent CLIs do the work and how to reach your supervisor. Use `teuet setup` to change hosting and the quota kept for yourself.
-- Supervisor hold questions lead with the cause and name the item by handle and display title. Operation permission questions also use the handle and title.
-- Merge conflicts return to the writer without spending rework budget. L0 asks the supervisor if the conflict recurs on the same tip in that goal revision or the worker reports `Rebase: cannot keep both sides` without a commit.
-- The first failed check or rejecting review of a goal revision goes straight to the writer with its evidence. The coordinator handles later failures and answers that dispute the first.
-- Queued runs waiting for capacity, including machine load, behind live work on an online machine have no wait deadline and no longer count toward dispatch stall alerts.
-- Auditors and the people or agents deciding audit findings use one rule that requires a concrete problem in the delivered result.
-- Hosted supervisors with automatic upgrades switch versions while their tmux session is idle, keeping the same session and its pending news.
-- Writers and checks use the same memory threshold on nodes with estimates for both, so a check can no longer start at a lower memory threshold than a waiting writer.
-- Items waiting for capacity on an online machine with live runs keep their place without an overdue question.
-- Workers can hand in an unchanged delivery again after rework without making a new commit. Rejections still require changes, and repeat answers go to the coordinator.
-- Hosted supervisors get the compaction reminder with every news message while compacting pays and the context policy is enabled.
-- Worker rounds that never took a lease no longer affect the cause recorded for later rounds.
-- Token-waste readings rank causes by estimated US dollars when declared prices cover all measured usage, and explain when the whole reading uses tokens.
+- **The target of an item is now a working branch that can hold unconfirmed commits.** If you currently release from that branch, before upgrading create an integration branch, register it with `teuet repo add --target` and name it in new items. Move your release branch yourself, to a commit whose items are confirmed and whose full checks passed.
+- **Read contract 8 and extension pins.** Versioned HTTP views now report `contract_version: 8` (up from `7`). Pin unmarked extensions and runtime adapters to `v0.11.0`. The runtime handshake keeps marker `1.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
+- **Runtime usage.** Report cache writes in `usage.cache_write` and exclude them and cache reads from `usage.input`. If the runtime cannot separate writes, omit `cache_write` and keep them in `input`.
+- **Publishers.** Find the open change by `op_id` and `target` across nodes, even if the source branch was deleted. Return the same `external_ref` when updating it, including after a goal revision.
+- **Nodes refuse to start when their contract differs from the server.** Upgrade the server, command line and nodes together.
+- **Removed post-merge decision, wake and question interfaces.** The coordinator decision `close_check` (with its `check_id` and `commit` fields), the wake cause `post_merge_failure` and the question `post_merge_regression:` are gone; a failure after landing is an ordinary failed check. Ledgers keep their old records readable.
+- **Node leases.** Drop `CanRedeliver`. Compare the worker's result with the last delivery. `EarlierCommits` gives its commit hashes by repository when they differ from the starting commits.
+  For repositories in `LandedRepoIDs`, resume at the current target tip. `DeliveryBases` gives the original base commit for each repository.
+  Send those bases in the receipt's `delivery_bases` for unchanged entries. For changed entries, send the base the worker used. Without a recorded base, a delivery that needs a verifier must pass checks before landing.
+- **Removed and renamed efficiency and metrics fields.** `core_object_count` is removed from `teuet metrics`, the efficiency view and documentation. `working_seconds` and `waiting_seconds` on `TokenGroup` are replaced by `item_elapsed` in `EfficiencyView` (read contract 8), where `landing_to_confirmation` holds the new measure and the `merge` part of `item_elapsed` (formerly `landing`) holds merge execution time. `unmeasured_kind_rounds` is removed from `TokenWasteShare`. The web view no longer shows cost totals per objective or the CSV and JSON download of item costs.
+- **Metric definitions.** Check `metric_def_ver` before comparing releases (it goes from 4 to 7), and check `unit` on token-waste readings where `share` is a percentage of estimated cost for `usd` or of tokens for `tokens`. The first-pass rate now counts the first delivery of every goal revision (excluding deliveries still awaiting a result), recording a failed check or rejection at once as a miss even if the goal is later edited. A rule comparison counts a landed delivery that then fails as a problem, and rejections made with reviewer repairs count as rejected in wasted tokens.
+- **Invitations expire after 24 hours.** Every invitation now expires after 24 hours, including tokens from `teuet token mint --invite` and unused invitations made before v0.11.0. Nobody else can invite a name that is already a member.
+
+### Upgrade from v0.10.0
+
+SQLite and Postgres go from schema `202612281801` to `202612301300`. The new migrations in both `internal/store/migrations` and `internal/store/pgmigrations` are:
+
+| Schema | Migration |
+| --- | --- |
+| `202612301200` | `202612301200_cache_write_tokens.sql` — add `cache_write_tokens` column to `runs` |
+| `202612301300` | `202612301300_side_effect_merge_probes.sql` — add `side_effects_merge_probes` index for pending merge probes |
+
+Before migrating a SQLite ledger, the v0.11.0 server keeps a copy beside it (`ledger.sqlite.before-upgrade-v<N>`) and refuses to migrate without one, keeping the two newest copies. A Postgres ledger has no automatic copy; step 2 covers its backup.
+
+1. **Prepare release branches if needed.** If you release directly from an item target branch, set up a separate integration branch before starting v0.11.0.
+2. **Stop nodes and hosted supervisors, then the server.** Stop worker and supervisor services (`teuet node service uninstall` and `teuet node service uninstall --host-l3`) or foreground processes while the server is still running so active runs finish and report. Uninstalling the supervisor service ends its hosted session. Stop any standalone `teuet deadman`, then stop the server (for Postgres, every server that uses the ledger). For Postgres, dump the stopped primary with `pg_dump -Fc`, check it by restoring into an empty database, and note the tips of target branches.
+3. **Install v0.11.0 everywhere.** Update the server, nodes, hosted supervisors, command line and bundled runtime adapters. See [Setup](docs/SETUP.md) for installation commands.
+4. **Start the v0.11.0 server first.** Startup applies the migrations; for SQLite, `teuet serve` prints the old and new schema versions and the backup path. Check that `GET /healthz` reports `"contract_version":8`.
+5. **Start the upgraded nodes and hosted supervisors.** Restart foreground processes. Reinstall services with `teuet node service install` for workers and `teuet node service install --host-l3` for hosted supervisors.
+   Run `teuet version`, `teuet node doctor`, `teuet status --all` and `teuet team` to verify health. To price prompt cache writes separately, add `"cache_write"` to a model's `price` object in `node.json`.
+
+**To go back to v0.10.0:** stop the nodes and hosted supervisors, then stop every server that uses the ledger, and reinstall v0.10.0 everywhere. The v0.10.0 server refuses the migrated schema. For SQLite, move `ledger.sqlite` and any `ledger.sqlite-wal` and `ledger.sqlite-shm` files aside, then copy the `ledger.sqlite.before-upgrade-v<N>` file named at startup into place as `ledger.sqlite` with mode `0600`. For Postgres, restore your manual dump into a new empty database, never into the migrated one, and start the v0.10.0 server with its address and the same home and artifacts. Start the v0.10.0 server first. Restoring a backup discards ledger changes recorded after it, and does not take back Git commits or anything published outside that landed after the backup. Compare target branch tips with the ones noted at backup and settle later landings before starting the old workers. Then restart foreground nodes and supervisors. Reinstall services with `teuet node service install` and `teuet node service install --host-l3` as applicable.
 
 ## [0.10.0] - 2026-12-29
 
@@ -1074,7 +1087,8 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/teuet/teuet/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/teuet/teuet/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/teuet/teuet/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/teuet/teuet/compare/v0.7.0...v0.8.0

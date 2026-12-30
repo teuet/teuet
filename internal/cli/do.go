@@ -438,6 +438,9 @@ func doProgress(view domain.DossierView) string {
 		if strings.HasPrefix(reason, dispatch.VendorWaitPrefix) {
 			fmt.Fprintf(&out, " · %s", reason)
 		} else {
+			for strings.HasPrefix(reason, "waiting for ") {
+				reason = strings.TrimPrefix(reason, "waiting for ")
+			}
 			fmt.Fprintf(&out, " · waits for %s", reason)
 		}
 	}

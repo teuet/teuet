@@ -19,7 +19,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
-	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func exists(path string) bool {
@@ -61,7 +61,7 @@ func writer(t *testing.T, temp, mark string) *exec.Cmd {
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
 	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
-	for deadline := time.Now().Add(testutil.WaitTimeout); !exists(filepath.Join(temp, "again")); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(testcmd.WaitTimeout); !exists(filepath.Join(temp, "again")); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the process never wrote")
 		}

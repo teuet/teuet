@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/teuet/teuet/internal/cas"
@@ -95,38 +96,40 @@ func TestReceiptCarriesRunTranscriptLogArtifact(t *testing.T) {
 func TestFailedAndWallExceededRunsStillUploadTranscript(t *testing.T) {
 	t.Run("wall exceeded", func(t *testing.T) {
 		casRoot := t.TempDir()
-		wall := 40 * time.Millisecond
-		run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake"}
-		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}, Brief: "work", WallCap: &wall}}}
-		rt := &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
-			if err := emit(plugin.Event{Output: "working before the wall hits"}); err != nil {
-				return err
+		synctest.Test(t, func(t *testing.T) {
+			wall := 40 * time.Millisecond
+			run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake"}
+			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}, Brief: "work", WallCap: &wall}}}
+			rt := &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+				if err := emit(plugin.Event{Output: "working before the wall hits"}); err != nil {
+					return err
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			}}
+			ag := &agent{
+				cfg:          Config{CASRoot: casRoot, HeartbeatInterval: 5 * time.Millisecond},
+				client:       client,
+				runtimes:     map[string]plugin.Runtime{"fake": rt},
+				activeLeases: make(map[domain.ID]int64),
 			}
-			<-ctx.Done()
-			return ctx.Err()
-		}}
-		ag := &agent{
-			cfg:          Config{CASRoot: casRoot, HeartbeatInterval: 5 * time.Millisecond},
-			client:       client,
-			runtimes:     map[string]plugin.Runtime{"fake": rt},
-			activeLeases: make(map[domain.ID]int64),
-		}
 
-		worked, err := ag.RunOnce(t.Context())
-		if err != nil || !worked {
-			t.Fatalf("RunOnce = (%v, %v)", worked, err)
-		}
-		if len(client.receipts) != 1 {
-			t.Fatalf("receipts = %+v", client.receipts)
-		}
-		receipt := client.receipts[0]
-		if receipt.Outcome != domain.RunFailed || !strings.Contains(receipt.ErrorMessage, "run_wall_exceeded") {
-			t.Fatalf("receipt = %+v, want a run_wall_exceeded failure", receipt)
-		}
-		_, body := logArtifact(t, casRoot, receipt)
-		if !strings.Contains(string(body), "working before the wall hits") || !strings.Contains(string(body), "run_wall_exceeded") {
-			t.Fatalf("log body = %q, want the streamed output and the wall-exceeded error", body)
-		}
+			worked, err := ag.RunOnce(t.Context())
+			if err != nil || !worked {
+				t.Fatalf("RunOnce = (%v, %v)", worked, err)
+			}
+			if len(client.receipts) != 1 {
+				t.Fatalf("receipts = %+v", client.receipts)
+			}
+			receipt := client.receipts[0]
+			if receipt.Outcome != domain.RunFailed || !strings.Contains(receipt.ErrorMessage, "run_wall_exceeded") {
+				t.Fatalf("receipt = %+v, want a run_wall_exceeded failure", receipt)
+			}
+			_, body := logArtifact(t, casRoot, receipt)
+			if !strings.Contains(string(body), "working before the wall hits") || !strings.Contains(string(body), "run_wall_exceeded") {
+				t.Fatalf("log body = %q, want the streamed output and the wall-exceeded error", body)
+			}
+		})
 	})
 }
 

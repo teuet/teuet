@@ -24,6 +24,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/testutil/cdp"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 	"github.com/teuet/teuet/internal/webui"
 )
 
@@ -129,7 +130,7 @@ func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 	}
 	select {
 	case <-service.heartbeat:
-	case <-time.After(testutil.WaitTimeout):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("host did not send its first heartbeat after registration")
 	}
 	host.poll("the hosted runtime to launch", func() bool {

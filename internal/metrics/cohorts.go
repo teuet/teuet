@@ -2,10 +2,12 @@ package metrics
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -147,7 +149,113 @@ func askResponseTimes(asks []domain.Ask, evidence evidenceIndex, window domain.T
 	return median, p95
 }
 
-// PostMergeProblem includes manual defects, reopens, and repeated post-merge check failures.
+// RuleComparisonProblem counts a problem once, even for an item still in rework.
+func RuleComparisonProblem(ctx context.Context, r store.Reader, d domain.Dossier, cutoff time.Time) (bool, error) {
+	problem, err := PostMergeProblem(ctx, r, d, d.CreatedAt, cutoff)
+	if err != nil || problem {
+		return problem, err
+	}
+	effects, err := r.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID})
+	if err != nil {
+		return false, err
+	}
+	committed := make(map[domain.ID]domain.SideEffect)
+	for _, se := range effects {
+		if se.Action == domain.ActionMerge && se.State == domain.SideEffectCommitted && se.ResultRef != "" && !se.UpdatedAt.After(cutoff) {
+			committed[domain.ID(se.OpID)] = se
+		}
+	}
+	if len(committed) == 0 {
+		return false, nil
+	}
+
+	window := domain.TimeRange{From: d.CreatedAt, To: cutoff.Add(time.Microsecond)}
+	rows, err := r.Audit(ctx, store.AuditFilter{
+		DossierID: &d.ID, Window: window,
+		Kinds: []domain.EventKind{domain.EventRunLeased, domain.EventDossierStateChanged,
+			domain.EventSideEffectCommitted, domain.EventProbeRecorded, domain.EventVerdictRecorded,
+			domain.EventIntentRevised, domain.EventDossierReopened},
+		// A later revision can be the only record of which checks the earlier goal required.
+		HistoryKinds: []domain.EventKind{domain.EventIntentRevised, domain.EventDossierReopened},
+	})
+	if err != nil {
+		return false, err
+	}
+	failures, err := deliveryFailures(ctx, r, d, window, rows)
+	if err != nil || len(failures) == 0 {
+		return false, err
+	}
+	// Walk backwards so only later failures count, even on the same clock tick.
+	// A person may record a landing first and name its commit in a second event.
+	failed := make(map[deliveryKey]bool)
+	for i, row := range slices.Backward(rows) {
+		switch row.Kind {
+		case domain.EventProbeRecorded, domain.EventVerdictRecorded:
+			if key, ok := failures[row.EntityID]; ok {
+				failed[key] = true
+			}
+		case domain.EventSideEffectCommitted:
+			se, ok := committed[row.EntityID]
+			if !ok {
+				continue
+			}
+			delete(committed, row.EntityID)
+			hash := dispatch.PublishedDelivery(se.RunID, rows[:i])
+			if failed[deliveryKey{se.IntentRev, hash}] {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+type deliveryKey struct {
+	rev  domain.Revision
+	hash domain.Hash
+}
+
+func deliveryFailures(ctx context.Context, r store.Reader, d domain.Dossier, window domain.TimeRange, rows []domain.AuditRow) (map[domain.ID]deliveryKey, error) {
+	intents := map[domain.Revision]domain.Intent{d.Intent.Rev: d.Intent}
+	for _, row := range rows {
+		if row.Kind != domain.EventIntentRevised && row.Kind != domain.EventDossierReopened {
+			continue
+		}
+		for _, change := range row.Detail.Changes {
+			if change.Field == "intent" {
+				var before domain.Intent
+				if err := json.Unmarshal(change.Before, &before); err != nil {
+					return nil, err
+				}
+				intents[before.Rev] = before
+			}
+		}
+	}
+	probes, err := r.ProbeResultsIn(ctx, d.ID, window)
+	if err != nil {
+		return nil, err
+	}
+	failures := make(map[domain.ID]deliveryKey)
+	for _, p := range probes {
+		if p.Result == domain.VerificationFail && (p.CheckID == domain.ScopedCheckID ||
+			slices.ContainsFunc(intents[p.IntentRev].Acceptance, func(c domain.Check) bool {
+				return c.ID == p.CheckID && c.Required
+			})) {
+			failures[p.ID] = deliveryKey{p.IntentRev, p.DeliverySHA256}
+		}
+	}
+	verdicts, err := r.VerdictsIn(ctx, d.ID, window)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range verdicts {
+		if v.Decision == domain.DecisionReject && (v.DeniedAt == nil || !v.DeniedAt.Before(window.To)) {
+			failures[v.ID] = deliveryKey{v.IntentRev, v.ArtifactSHA256}
+		}
+	}
+	return failures, nil
+}
+
+// PostMergeProblem reads the evidence shared with the post-confirmation waste comparison.
 func PostMergeProblem(ctx context.Context, r store.Reader, d domain.Dossier, from, cutoff time.Time) (bool, error) {
 	rows, err := r.Audit(ctx, store.AuditFilter{
 		DossierID: &d.ID, Window: domain.TimeRange{From: from, To: cutoff.Add(time.Microsecond)},

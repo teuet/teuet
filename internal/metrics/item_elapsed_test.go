@@ -88,7 +88,7 @@ func TestEfficiencyItemElapsed(t *testing.T) {
 		{Name: "writing", MedianSeconds: 7, TotalSeconds: 7},
 		{Name: "checks", MedianSeconds: 4, TotalSeconds: 4},
 		{Name: "review", MedianSeconds: 2, TotalSeconds: 2},
-		{Name: "landing", MedianSeconds: 5, TotalSeconds: 5},
+		{Name: "merge", MedianSeconds: 5, TotalSeconds: 5},
 	}
 	if !reflect.DeepEqual(report.Current.Parts, parts) {
 		t.Fatalf("parts = %+v, want %+v", report.Current.Parts, parts)

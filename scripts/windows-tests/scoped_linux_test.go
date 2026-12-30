@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,13 +33,13 @@ func TestWindowsScopedResult(t *testing.T) {
 		wantFailure bool
 		want        []string
 	}{
-		{name: "unavailable", first: result{ExitCode: -1}, want: []string{"could not start"}},
+		{name: "could not start test program", first: result{ExitCode: -1}, wantFailure: true, want: []string{"could not start"}},
 		{name: "pass with stderr", first: result{Stdout: pass}},
 		{name: "wavering", first: result{Stdout: completeFail, ExitCode: 1}, retry: &result{Stdout: pass}, want: []string{wavering}},
 		{name: "repeated", first: result{Stdout: completeFail, ExitCode: 1}, retry: &result{Stdout: completeFail, ExitCode: 1}, wantFailure: true, want: []string{repeated}},
-		{name: "timeout", first: result{Stdout: timeout, ExitCode: 2}, want: []string{"not finished", "running TestSlow"}},
+		{name: "timeout", first: result{Stdout: timeout, ExitCode: 2}, wantFailure: true, want: []string{"not finished", "running TestSlow"}},
 		{name: "failure before timeout", first: result{Stdout: fail + timeout, ExitCode: 2}, retry: &result{Stdout: completeFail, ExitCode: 1}, wantFailure: true, want: []string{"not finished", repeated}},
-		{name: "launcher timeout", first: result{Stdout: "\x16=== RUN   TestSlow\n", ExitCode: -1, Timeout: 100 * time.Second}, want: []string{"not finished"}},
+		{name: "launcher timeout", first: result{Stdout: "\x16=== RUN   TestSlow\n", ExitCode: -1, Timeout: 100 * time.Second}, wantFailure: true, want: []string{"not finished"}},
 		{name: "listed exception", first: result{Stdout: completeFail, ExitCode: 1}, exception: true, want: []string{"listed exception"}},
 		{name: "passing exception", first: result{Stdout: pass}, exception: true, wantFailure: true, want: []string{"passed. Remove"}},
 	} {
@@ -56,11 +57,11 @@ func TestWindowsScopedResult(t *testing.T) {
 				}
 				return "cat <<'RESULT'\ntrue\n" + string(wire) + "\nRESULT\n"
 			}
-			// A second package marks its completion before the isolated retry.
+			// The isolated retry must follow the first run.
 			// A successful retry also proves the same binary and exact selector were used.
 			script := `#!/bin/sh
 case "$1" in
-other.test.exe) touch other-done
+other.test.exe)
 ` + writeResult(result{Stdout: pass}) + `;;
 worker.test.exe)
 case "$5" in
@@ -69,7 +70,7 @@ case "$5" in
 *) touch retried
 `
 			if tc.retry != nil {
-				script += `[ "$5" = '-test.run=^TestExact$/^sub\+case$' ] && [ -f first-done ] && [ -f other-done ] || exit 1
+				script += `[ "$5" = '-test.run=^TestExact$/^sub\+case$' ] && [ -f first-done ] || exit 1
 ` + writeResult(*tc.retry)
 			}
 			script += ";;\nesac\n;;\nesac\n"
@@ -82,9 +83,17 @@ case "$5" in
 			}
 			packages := []*workerPackage{{ImportPath: pkg}, {ImportPath: "example.invalid/other"}}
 			var out strings.Builder
-			err := runDeliveryPackages(t.Context(), &out, packages, dir, launcher, exceptions)
-			if (err != nil) != tc.wantFailure {
+			var summary deliveryResult
+			err := summary.runGroup(t.Context(), &out, packages, dir, launcher, exceptions)
+			code := summary.finish(&out, err)
+			if (code != 0) != tc.wantFailure {
 				t.Errorf("error = %v, want failure %v; output:\n%s", err, tc.wantFailure, &out)
+			}
+			if tc.name == "timeout" && !strings.HasSuffix(out.String(), "Windows tests not finished: "+pkg+" TestSlow.\n") {
+				t.Errorf("missing unfinished test in %q", &out)
+			}
+			if tc.name == "pass with stderr" && !strings.HasSuffix(out.String(), "Windows passed 4 tests and subtests.\n") {
+				t.Errorf("missing passing count in %q", &out)
 			}
 			for _, want := range tc.want {
 				if !strings.Contains(out.String(), want) {
@@ -99,6 +108,26 @@ case "$5" in
 				t.Errorf("retry marker: %v, want retry %v", err, tc.retry != nil)
 			}
 		})
+	}
+}
+
+func TestWindowsScopedGroups(t *testing.T) {
+	var names []string
+	for i := range 101 {
+		names = append(names, "TestCase"+strconv.Itoa(i))
+	}
+	groups := testGroups([]*workerPackage{{tests: names, priority: names[98:]}})
+	if !slices.Equal(groups[0].tests, names[98:]) {
+		t.Fatal("priority tests must be scheduled first")
+	}
+	var got []string
+	for _, group := range groups {
+		got = append(got, group.tests...)
+	}
+	slices.Sort(got)
+	slices.Sort(names)
+	if !slices.Equal(got, names) {
+		t.Fatal("the groups must cover every test exactly once")
 	}
 }
 
@@ -130,17 +159,19 @@ func TestWindowsScopedSelection(t *testing.T) {
 	for path, contents := range map[string]string{
 		"go.mod":                                    "module " + module + "\ngo 1.25\n",
 		"cmd/teuet/main.go":                         "package main\nfunc main() {}\n",
-		"internal/plugin/helper.go":                 "package plugin\n",
-		"internal/plugin/helper_test.go":            "package plugin\n",
-		"internal/merge/merge.go":                   "package merge\n",
+		"internal/plugin/helper.go":                 "package plugin\nimport _ \"" + module + "/internal/domain\"\n",
+		"internal/plugin/helper_test.go":            "package plugin\nimport \"testing\"\nfunc TestExample(t *testing.T) {}\n",
+		"internal/domain/types.go":                  "package domain\n",
+		"internal/merge/merge.go":                   "package merge\nimport _ \"" + module + "/internal/plugin\"\n",
+		"internal/merge/merge_test.go":              "package merge\nimport \"testing\"\nfunc TestExample(t *testing.T) {}\n",
 		"internal/cas/cas.go":                       "package cas\n",
 		"internal/cli/cli.go":                       "package cli\n",
 		"internal/nodeagent/verify_windows_test.go": "package nodeagent\nimport \"testing\"\nfunc TestSelected(t *testing.T) {}\n",
 		"internal/nodeagent/verify_linux_test.go":   "package nodeagent\nimport \"testing\"\nfunc TestLinux(t *testing.T) {}\n",
-		"internal/nodeagent/other_test.go":          "package nodeagent\nimport \"testing\"\nfunc TestOther(t *testing.T) {}\n",
+		"internal/nodeagent/other_test.go":          "package nodeagent\nimport \"testing\"\nimport _ \"" + module + "/internal/merge\"\nfunc TestOther(t *testing.T) {}\n",
 		"plugins/runtime/bridge/bridge.go":          "package bridge\nimport _ \"" + module + "/internal/plugin\"\n",
-		"plugins/runtime/adapter/adapter_test.go":   "package adapter_test\nimport _ \"" + module + "/plugins/runtime/bridge\"\n",
-		"plugins/runtime/unrelated/check_test.go":   "package unrelated\n",
+		"plugins/runtime/adapter/adapter_test.go":   "package adapter_test\nimport _ \"" + module + "/plugins/runtime/bridge\"\nimport \"testing\"\nfunc TestExample(t *testing.T) {}\n",
+		"plugins/runtime/unrelated/check_test.go":   "package unrelated\nimport \"testing\"\nfunc TestExample(t *testing.T) {}\n",
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -154,7 +185,10 @@ func TestWindowsScopedSelection(t *testing.T) {
 		files, want []string
 	}{
 		{"production and changed nodeagent tests", []string{"internal/plugin/helper.go", "internal/nodeagent/verify_windows_test.go", "internal/nodeagent/verify_linux_test.go"},
-			[]string{"internal/nodeagent:^(TestSelected)$", "internal/plugin", "plugins/runtime/adapter"}},
+			[]string{"internal/plugin", "internal/nodeagent", "internal/merge", "plugins/runtime/adapter"}},
+		{"nodeagent tests only", []string{"internal/nodeagent/verify_windows_test.go", "internal/nodeagent/verify_linux_test.go"}, []string{"internal/nodeagent:^(TestSelected)$"}},
+		{"production dependency", []string{"internal/merge/merge.go"}, []string{"internal/merge", "internal/nodeagent"}},
+		{"non-worker dependency", []string{"internal/domain/types.go"}, []string{"internal/merge", "internal/plugin", "plugins/runtime/adapter", "internal/nodeagent"}},
 		{"plugin test only", []string{"internal/plugin/helper_test.go"}, []string{"internal/plugin"}},
 		{"adapter fixture only", []string{"plugins/runtime/unrelated/testdata/example.json"}, []string{"plugins/runtime/unrelated"}},
 	} {

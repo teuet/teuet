@@ -16,6 +16,19 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+func TestDoProgressNamesWaitOnce(t *testing.T) {
+	view := domain.DossierView{
+		Dossier: domain.Dossier{State: domain.DossierRunning},
+		Wait:    &domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{}},
+	}
+	for _, token := range []string{"machine capacity", "waiting for machine capacity", "waiting for waiting for machine capacity"} {
+		view.Wait.Detail.Token = token
+		if got := doProgress(view); !strings.HasSuffix(got, " · waits for machine capacity") {
+			t.Errorf("progress for %q = %q", token, got)
+		}
+	}
+}
+
 func TestDoPriorityFlag(t *testing.T) {
 	for _, tc := range []struct{ value, want string }{
 		{"", ""},

@@ -26,6 +26,7 @@ import (
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 type teamClientFake struct {
@@ -671,9 +672,12 @@ func TestWatchComposition(t *testing.T) {
 				},
 			}
 			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
 			done := make(chan error, 1)
-			go func() { done <- watch(ctx, home, cfg, io.Discard, deps) }()
+			go func() {
+				defer close(done)
+				done <- watch(ctx, home, cfg, io.Discard, deps)
+			}()
+			defer func() { cancel(); <-done }()
 			select {
 			case err := <-done:
 				t.Fatalf("watch exited at startup: %v", err)
@@ -681,7 +685,7 @@ func TestWatchComposition(t *testing.T) {
 				if key != api.TransportUnix || receive(t, keys) != api.TransportHTTP {
 					t.Fatal("both listeners must use the same API configuration")
 				}
-			case <-time.After(30 * time.Second):
+			case <-time.After(testcmd.WaitTimeout):
 				t.Fatal("watch did not start")
 			}
 			if serverCfg.LocalOwner.ID != testActor.ID || serverCfg.Outbox == nil || serverCfg.CAS != casStore ||
@@ -690,7 +694,7 @@ func TestWatchComposition(t *testing.T) {
 				t.Fatalf("unexpected API configuration: %+v", serverCfg)
 			}
 			if !s3 {
-				client := &http.Client{Timeout: 5 * time.Second}
+				client := &http.Client{Timeout: testcmd.WaitTimeout}
 				res, err := client.Get(receive(t, tcpAddress))
 				if err != nil {
 					t.Fatal(err)
@@ -701,7 +705,7 @@ func TestWatchComposition(t *testing.T) {
 					t.Fatalf("TCP handler body=%q err=%v", payload, err)
 				}
 			}
-			unix := &http.Client{Transport: unixTransport(home), Timeout: 5 * time.Second}
+			unix := &http.Client{Transport: unixTransport(home), Timeout: testcmd.WaitTimeout}
 			defer unix.CloseIdleConnections()
 			res, err := unix.Post("http://teuet/command", "application/json", strings.NewReader(`{"args":["events"],"directory":"/work"}`))
 			if err != nil {

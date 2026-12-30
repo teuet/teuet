@@ -310,13 +310,10 @@ func buildScorecardRow(workType string, samples []scorecardSample, asOf time.Tim
 		}
 	}
 	n := float64(len(samples))
-	switch {
-	case !samples[0].worker:
+	if samples[0].worker {
+		row.SuccessRate = metrics.FirstPassRate(passed, counted, asOf)
+	} else {
 		row.SuccessRate = domain.Measured(float64(successes)/n, asOf)
-	case counted == 0:
-		row.SuccessRate = domain.Unavailable[float64]("no confirmed worker deliveries", asOf)
-	default:
-		row.SuccessRate = domain.Measured(float64(passed)/float64(counted), asOf)
 	}
 	row.ReworkRate = domain.Measured(float64(reworks)/n, asOf)
 	if len(dispatchSecs) > 0 {

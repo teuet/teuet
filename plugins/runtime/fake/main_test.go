@@ -32,7 +32,7 @@ func TestWindowsTrialAgentStreamsBeforeExit(t *testing.T) {
 	if err := os.WriteFile(path, bytes.ReplaceAll(script, []byte("\r\n"), []byte("\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	req := plugin.StartRequest{
 		Prompt: "WINDOWS_TRIAL_INTERRUPT",
@@ -58,7 +58,7 @@ func TestFakeAdapterBinaryEndToEnd(t *testing.T) {
 	}
 
 	h := plugin.NewHost()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testcmd.WaitTimeout)
 	defer cancel()
 
 	rt, err := h.StartRuntime(ctx, bin)

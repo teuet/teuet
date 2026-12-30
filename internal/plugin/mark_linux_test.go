@@ -14,6 +14,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func running(t *testing.T, pid int) bool {
@@ -103,7 +104,7 @@ func TestEndMarkedKeepsOtherCommands(t *testing.T) {
 		t.Fatal("an empty mark ended a process")
 	}
 	EndMarked(runMark)
-	for deadline := time.Now().Add(5 * time.Second); running(t, second) || running(t, third); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(testcmd.WaitTimeout); running(t, second) || running(t, third); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the end of the run left a process")
 		}

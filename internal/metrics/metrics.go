@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -167,6 +168,10 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 			return fmt.Errorf("read model prices: %w", err)
 		}
 		prices := ModelPrices(pools)
+		// Linkage and landing times share one bulk read across the snapshot.
+		sideEffects := sync.OnceValues(func() ([]domain.SideEffect, error) {
+			return rd.SideEffects(ctx, store.SideEffectFilter{})
+		})
 
 		project := func(window domain.TimeRange, report *Report, efficiency *domain.EfficiencyView, includeUsage bool) error {
 			*report = Report{
@@ -217,7 +222,7 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 				}
 			}
 			median, p95 := askResponseTimes(asks, evidence, window, asOf)
-			linkage, err := linkageRate(ctx, rd, evidence, events, window, asOf, r.scanInterval, report)
+			linkage, err := linkageRate(ctx, rd, sideEffects, evidence, events, window, asOf, r.scanInterval, report)
 			if err != nil {
 				return err
 			}
@@ -259,11 +264,17 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 		}
 		elapsed, elapsedEvidence := itemElapsed(dossiers, runs, evidence, window, asOf)
 		efficiency.ItemElapsed = &domain.ItemElapsed{Current: elapsed}
+		effects, err := sideEffects()
+		if err != nil {
+			return fmt.Errorf("read landing side effects: %w", err)
+		}
+		landing, landingEvidence := landingToConfirmation(effects, events, window, asOf)
+		efficiency.LandingToConfirmation = &landing
+		efficiency.Evidence = mergeEvidence(efficiency.Evidence, elapsedEvidence, landingEvidence)
 		if !hasPrior {
 			const reason = "window has no fixed length"
 			fillPriorUnavailable(efficiency, asOf, reason)
 			efficiency.ItemElapsed.PriorUnavailable = reason
-			efficiency.Evidence = mergeEvidence(efficiency.Evidence, elapsedEvidence)
 			return nil
 		}
 		var priorView domain.EfficiencyView
@@ -274,7 +285,7 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 		applyPrior(efficiency, priorView)
 		priorElapsed, priorEvidence := itemElapsed(dossiers, runs, evidence, prior, asOf)
 		efficiency.ItemElapsed.Prior = &priorElapsed
-		efficiency.Evidence = mergeEvidence(efficiency.Evidence, elapsedEvidence, priorEvidence)
+		efficiency.Evidence = mergeEvidence(efficiency.Evidence, priorEvidence)
 		return nil
 	})
 	if err != nil {

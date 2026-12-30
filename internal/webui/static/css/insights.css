@@ -116,14 +116,6 @@ details.fold { display: block; width: auto; height: auto; }
    way, but a cell with no span to target -- a bare partial-coverage string -- needs this too). */
 .num:not(:has(.reading-unavail)), .tabular:not(:has(.reading-unavail)) { white-space: nowrap; }
 .cost-table td.num, .cost-table th.num { text-align: right; }
-/* The Objective rollup row stays one line: the pill and its title never wrap onto a second line under it --
-   table-layout:fixed gives the first column a definite width so the title's own ellipsis
-   can take effect, instead of the row growing to fit the longest title. */
-.cost-table[data-table="objective-rollup"] { table-layout: fixed; }
-.cost-table[data-table="objective-rollup"] th:first-child, .cost-table[data-table="objective-rollup"] td:first-child { width: 40%; }
-.cost-table[data-table="objective-rollup"] th:not(:first-child), .cost-table[data-table="objective-rollup"] td:not(:first-child) { width: 15%; }
-.cost-table .cost-obj { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
-.cost-table .cost-obj-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Record insets flow into columns on a wide page instead of one line per field. */
 .insights-body .evidence-inset dl { grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 3px 24px; }
 .section-subtitle { margin: 12px 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
@@ -147,11 +139,7 @@ details.fold { display: block; width: auto; height: auto; }
   .insights-body .cost-table td[data-label]::before, .insights-body .pred-table td[data-label]::before { display: inline; margin-right: 4px; }
   .insights-body .cost-table tr > td:first-child { flex: 1 1 auto; }
   .insights-body .cost-table tr > td:first-child::before { display: none; }
-  /* Objective rollup: every field (Objective, Items, Total, Meta, Share), not only the first, is
-     its own full-width line -- a label/value pair that wraps as one unit -- so a narrow figure
-     next to a long label (e.g. "Share of total" beside a following row's Total/Meta numbers)
-     never sits on the same line close enough to visually overlap (SPEC §4.3). */
-  .insights-body .cost-table[data-table="objective-rollup"] tr > td, .insights-body .cost-table[data-table="repositories"] tr > td { flex-basis: 100%; }
+  .insights-body .cost-table[data-table="repositories"] tr > td { flex-basis: 100%; }
   .insights-body .cost-table[data-table="top-items"] tr > td:nth-child(2) { flex: 1 1 60px; min-width: 0; }
   .insights-body .cost-table[data-table="top-items"] tr > td:nth-child(n+5) { order: 9; }
   .insights-body .cost-table[data-table="top-items"] tr > td:nth-child(2)::before, .insights-body .cost-table[data-table="top-items"] tr > td:nth-child(-n+4)::before { display: none; }

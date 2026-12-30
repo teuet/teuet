@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // newTestHostL3Supervisor builds a supervisor whose process launch/liveness are faked (so a
@@ -1021,7 +1023,7 @@ func TestHostedL3ZeroConcurrencyTakesNoWorkerLeases(t *testing.T) {
 
 	select {
 	case <-client.hbCh:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for hosted-L3 heartbeat")
 	}
 	cancelClaim()
@@ -1030,7 +1032,7 @@ func TestHostedL3ZeroConcurrencyTakesNoWorkerLeases(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testcmd.WaitTimeout):
 		t.Fatal("timed out waiting for Run to stop after cancel")
 	}
 	if got := client.pullCount.Load(); got != 0 {
@@ -1097,7 +1099,7 @@ func TestHostedLeaseLossStopsOwnSession(t *testing.T) {
 				t.Fatal("transient error interrupted hosting")
 			}
 			client.hostL3Err = loss
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 			defer cancel()
 			if err := a.Run(ctx, ctx); !errors.Is(err, loss) {
 				t.Fatalf("host run returned %v after losing its lease, want %v", err, loss)
@@ -2099,7 +2101,7 @@ func TestHostedCompactRecoveryRefreshesBriefFileAndRetriesOnError(t *testing.T) 
 // itself).
 func waitFor(t *testing.T, want string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testcmd.WaitTimeout)
 	for {
 		if cond() {
 			return
@@ -2114,7 +2116,7 @@ func waitFor(t *testing.T, want string, cond func() bool) {
 func TestCombinedNodeKeepsWorkingAfterHostedLeaseLoss(t *testing.T) {
 	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
 	client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}, hbCh: make(chan struct{}, 1)}
-	cfg := Config{NodeID: "node", StateDir: t.TempDir(), Stderr: new(bytes.Buffer),
+	cfg := Config{NodeID: "node", StateDir: t.TempDir(), Stderr: io.Discard,
 		HeartbeatInterval: time.Millisecond, PollInterval: time.Millisecond, NodeConfig: NodeConfig{
 			HostL3: &HostL3Spec{Member: "alice", Runtime: "alpha"}, Runtimes: []RuntimeSpec{{Name: "worker"}}, Concurrency: 1,
 		}}
@@ -2132,9 +2134,12 @@ func TestCombinedNodeKeepsWorkingAfterHostedLeaseLoss(t *testing.T) {
 	client.hostL3Err = kernel.ErrStaleEpoch
 
 	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
 	done := make(chan error, 1)
-	go func() { done <- a.Run(ctx, t.Context()) }()
+	go func() {
+		defer close(done)
+		done <- a.Run(ctx, ctx)
+	}()
+	defer func() { stop(); <-done }()
 	waitUntil(t, "worker heartbeat and polls after hosting stopped", func() bool {
 		beat := client.lastHeartbeat()
 		return beat.HostedL3 == nil && strings.Contains(beat.ConfigError, "hosting stopped: stale lease epoch") &&

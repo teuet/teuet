@@ -32,13 +32,15 @@ import (
 //go:embed launcher.go
 var launcherSource []byte
 
-const testLimit = 95 * time.Second
+const deliveryLimit = 135 * time.Second
+const parallelPackages = 4
 const windowsCacheLimit = 2_000_000_000
 
 type workerPackage struct {
 	ImportPath, Dir, ForTest        string
 	Deps, TestGoFiles, XTestGoFiles []string
-	files                           []string
+	DepOnly, direct                 bool
+	tests, priority                 []string
 	pattern                         string
 }
 
@@ -52,30 +54,59 @@ func scopedWindows(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	if err := testDelivery(ctx, *base, *stage); err != nil {
+	ctx, cancel := context.WithTimeout(ctx, deliveryLimit)
+	defer cancel()
+	var result deliveryResult
+	err := testDelivery(ctx, *base, *stage, &result)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if ctx.Err() != nil && len(result.unfinished) == 0 {
+			result.unfinished = append(result.unfinished, "delivery check")
+		}
+	}
+	return result.finish(os.Stdout, err)
+}
+
+type deliveryResult struct {
+	ran, passed, omitted int
+	unavailable          bool
+	unfinished           []string
+}
+
+func (r deliveryResult) finish(out io.Writer, err error) int {
+	if r.omitted > 0 {
+		fmt.Fprintf(out, "%d other top-level tests were not run.\n", r.omitted)
+	}
+	switch {
+	case len(r.unfinished) > 0:
+		slices.Sort(r.unfinished)
+		fmt.Fprintf(out, "Windows tests not finished: %s.\n", strings.Join(slices.Compact(r.unfinished), ", "))
 		return 1
+	case err != nil:
+		fmt.Fprintln(out, "Windows tests failed.")
+		return 1
+	case r.unavailable:
+		fmt.Fprintln(out, "Windows not available.")
+	case r.ran == 0:
+		fmt.Fprintln(out, "Nothing to test on Windows.")
+	default:
+		fmt.Fprintf(out, "Windows passed %d tests and subtests.\n", r.passed)
 	}
 	return 0
 }
 
-func testDelivery(ctx context.Context, base, stage string) (err error) {
+func testDelivery(ctx context.Context, base, stage string, result *deliveryResult) (err error) {
 	diff, err := localCommand(ctx, "git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--").Output()
 	if err != nil {
 		return fmt.Errorf("list changed files: %w", err)
 	}
 	var files []string
 	for name := range strings.SplitSeq(string(diff), "\x00") {
-		for _, pattern := range workerPackages {
-			dir := strings.TrimSuffix(strings.TrimPrefix(pattern, "./"), "/...")
-			if strings.HasPrefix(name, dir+"/") {
-				files = append(files, name)
-				break
-			}
+		if strings.HasSuffix(name, ".go") || strings.Contains(name, "/testdata/") {
+			files = append(files, name)
 		}
 	}
 	if len(files) == 0 {
-		fmt.Println("No Windows worker packages changed.")
 		return nil
 	}
 
@@ -89,7 +120,6 @@ func testDelivery(ctx context.Context, base, stage string) (err error) {
 		return err
 	}
 	if len(packages) == 0 {
-		fmt.Println("No Windows worker packages with selected tests.")
 		return nil
 	}
 	exceptions, err := loadExceptions()
@@ -103,7 +133,7 @@ func testDelivery(ctx context.Context, base, stage string) (err error) {
 	}
 	root, err := os.MkdirTemp(stage, "windows-tests-")
 	if os.IsNotExist(err) {
-		fmt.Printf("Windows unavailable: %v\n", err)
+		result.unavailable = true
 		return nil
 	}
 	if err != nil {
@@ -153,22 +183,12 @@ func testDelivery(ctx context.Context, base, stage string) (err error) {
 		err = json.Unmarshal(raw, &hasGo)
 	}
 	if err != nil {
-		fmt.Printf("Windows unavailable: %v\n", err)
+		result.unavailable = true
 		return ctx.Err()
 	}
 	if !hasGo {
-		fmt.Println("Windows Go is missing from PATH and TEUET_WINDOWS_TEST_GOROOT is unset.")
-	}
-
-	build := []string{"test", "-c", "-vet=off", "-o", bin + string(os.PathSeparator)}
-	for _, pkg := range packages {
-		build = append(build, pkg.ImportPath)
-	}
-	if err := windowsGo(ctx, buildTemp, build...).Run(); err != nil {
-		return fmt.Errorf("build Windows test programs: %w", err)
-	}
-	if err := stageTestCommands(ctx, buildTemp, repo, bin, packages); err != nil {
-		return err
+		result.unavailable = true
+		return nil
 	}
 
 	cache, err := lockWindowsCache(ctx, filepath.Join(stage, "windows-tests-gocache"))
@@ -182,7 +202,45 @@ func testDelivery(ctx context.Context, base, stage string) (err error) {
 	defer func() {
 		err = errors.Join(err, trimWindowsCache(cache.Name(), windowsCacheLimit))
 	}()
-	return runDeliveryPackages(ctx, os.Stdout, packages, repo, launcher, exceptions)
+	// Build and run the changed packages before spending time on importers.
+	for len(packages) != 0 {
+		n := 1
+		for n < len(packages) && packages[n].direct == packages[0].direct {
+			n++
+		}
+		group := packages[:n]
+		packages = packages[n:]
+		if !group[0].direct && result.ran > 0 && !hasTime(ctx) {
+			result.omit(group)
+			break
+		}
+		build := []string{"test", "-c", "-vet=off", "-o", bin + string(os.PathSeparator)}
+		for _, pkg := range group {
+			build = append(build, pkg.ImportPath)
+		}
+		buildErr := windowsGo(ctx, buildTemp, build...).Run()
+		if buildErr == nil {
+			buildErr = stageTestCommands(ctx, buildTemp, repo, bin, group)
+		}
+		if buildErr != nil {
+			if ctx.Err() != nil {
+				result.omit(packages)
+				if !group[0].direct && result.ran > 0 {
+					result.omit(group)
+					return nil
+				}
+				for _, pkg := range group {
+					result.unfinished = append(result.unfinished, pkg.ImportPath)
+				}
+			}
+			return fmt.Errorf("build Windows test programs: %w", buildErr)
+		}
+		if err := result.runGroup(ctx, os.Stdout, group, repo, launcher, exceptions); err != nil {
+			result.omit(packages)
+			return err
+		}
+	}
+	return nil
 }
 
 func lockWindowsCache(ctx context.Context, path string) (*os.File, error) {
@@ -246,58 +304,131 @@ func trimWindowsCache(cache string, limit int64) error {
 	return nil
 }
 
-func runDeliveryPackages(ctx context.Context, out io.Writer, packages []*workerPackage, repo, launcher string, exceptions map[string]int) error {
+func (result *deliveryResult) omit(packages []*workerPackage) {
+	for _, pkg := range packages {
+		result.omitted += len(pkg.tests)
+	}
+}
+
+func hasTime(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	return ctx.Err() == nil && (!ok || time.Until(deadline) > 8*time.Second)
+}
+
+// Spread long suites over the existing slots. Run changed and parallel tests
+// together first so parallel tests do not wait behind an entire serial suite.
+func testGroups(packages []*workerPackage) []*workerPackage {
+	var groups []*workerPackage
+	remainders := make([]*workerPackage, 0, len(packages))
+	for _, pkg := range packages {
+		if len(pkg.tests) < 100 {
+			groups = append(groups, pkg)
+			continue
+		}
+		if len(pkg.priority) == 0 {
+			remainders = append(remainders, pkg)
+			continue
+		}
+		first, rest := *pkg, *pkg
+		first.tests = pkg.priority
+		first.pattern = runPattern(first.tests)
+		groups = append(groups, &first)
+		rest.tests = slices.DeleteFunc(slices.Clone(pkg.tests), func(name string) bool {
+			return slices.Contains(pkg.priority, name)
+		})
+		remainders = append(remainders, &rest)
+	}
+	for part := 1; part <= parallelPackages; part++ {
+		for _, pkg := range remainders {
+			group := *pkg
+			group.tests = selectPart(pkg.tests, part, parallelPackages)
+			if len(group.tests) != 0 {
+				group.pattern = runPattern(group.tests)
+				groups = append(groups, &group)
+			}
+		}
+	}
+	return groups
+}
+
+func (result *deliveryResult) runGroup(ctx context.Context, out io.Writer, packages []*workerPackage, repo, launcher string, exceptions map[string]int) error {
+	packages = testGroups(packages)
 	var wait sync.WaitGroup
-	slots := make(chan struct{}, 4)
+	slots := make(chan struct{}, parallelPackages)
 	runs := make([]deliveryRun, len(packages))
 	for i, pkg := range packages {
+		slots <- struct{}{}
+		if !hasTime(ctx) {
+			break
+		}
 		wait.Go(func() {
-			select {
-			case slots <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
 			defer func() { <-slots }()
-
-			runs[i] = runDeliveryPackage(ctx, pkg, pkg.pattern, repo, launcher, exceptions)
+			runs[i] = checkDeliveryPackage(ctx, pkg, repo, launcher, exceptions)
 		})
 	}
 	wait.Wait()
 	failed := false
 	for i, pkg := range packages {
-		first := runs[i]
-		fmt.Fprintf(out, "%s: %d tests and subtests ran, %d passed, %d skipped\n", pkg.ImportPath, first.ran, first.passed, first.skipped)
-		failed = first.write(out) || failed
-		for _, name := range first.failedTests {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			parts := strings.Split(name, "/")
-			for i, part := range parts {
-				parts[i] = "^" + regexp.QuoteMeta(part) + "$"
-			}
-			retry := runDeliveryPackage(ctx, pkg, strings.Join(parts, "/"), repo, launcher, exceptions)
-			repeated := slices.Contains(retry.failedTests, name)
-			retryFailed := retry.write(out)
-			failed = failed || retryFailed
-			if repeated {
-				fmt.Fprintf(out, "--- FAIL: %s\n%s %s failed again\n", name, pkg.ImportPath, name)
-				if !retryFailed {
-					retry.writeDiagnostics(out)
-				}
-				failed = true
+		run := &runs[i]
+		if !run.started {
+			if pkg.direct || result.ran == 0 {
+				result.unfinished = append(result.unfinished, pkg.ImportPath)
 			} else {
-				fmt.Fprintf(out, "%s %s: wavering (failure did not repeat)\n", pkg.ImportPath, name)
+				result.omitted += len(pkg.tests)
 			}
+			continue
 		}
+		result.ran += run.ran
+		result.passed += run.passed
+		if !pkg.direct && len(run.unfinished) > 0 {
+			result.omitted += max(0, len(pkg.tests)-run.topLevel)
+		}
+		result.unfinished = append(result.unfinished, run.unfinished...)
+		_, _ = out.Write(run.log.Bytes())
+		failed = failed || run.failed
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if len(result.unfinished) != 0 {
+		return errors.New("not finished")
 	}
 	if failed {
-		return fmt.Errorf("scoped Windows tests failed")
+		return errors.New("scoped Windows tests failed")
 	}
 	return nil
+}
+
+func checkDeliveryPackage(ctx context.Context, pkg *workerPackage, repo, launcher string, exceptions map[string]int) deliveryRun {
+	first := runDeliveryPackage(ctx, pkg, pkg.pattern, repo, launcher, exceptions)
+	first.started = true
+	out := &first.log
+	fmt.Fprintf(out, "%s: %d tests and subtests ran, %d passed, %d skipped\n", pkg.ImportPath, first.ran, first.passed, first.skipped)
+	first.failed = first.write(out)
+	for _, name := range first.failedTests {
+		if !hasTime(ctx) {
+			first.unfinished = append(first.unfinished, pkg.ImportPath+" "+name)
+			first.writeDiagnostics(out)
+			break
+		}
+		parts := strings.Split(name, "/")
+		for i, part := range parts {
+			parts[i] = "^" + regexp.QuoteMeta(part) + "$"
+		}
+		retry := runDeliveryPackage(ctx, pkg, strings.Join(parts, "/"), repo, launcher, exceptions)
+		first.unfinished = append(first.unfinished, retry.unfinished...)
+		repeated := slices.Contains(retry.failedTests, name)
+		if !repeated && retry.passed == 0 && len(retry.unfinished) == 0 {
+			retry.fail("%s %s did not complete on retry", pkg.ImportPath, name)
+		}
+		if retry.write(out) {
+			first.failed = true
+		} else if repeated {
+			fmt.Fprintf(out, "--- FAIL: %s\n%s %s failed again\n", name, pkg.ImportPath, name)
+			retry.writeDiagnostics(out)
+			first.failed = true
+		} else if retry.passed > 0 {
+			fmt.Fprintf(out, "%s %s: wavering (failure did not repeat)\n", pkg.ImportPath, name)
+		}
+	}
+	return first
 }
 
 func localCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
@@ -378,7 +509,8 @@ func stageTestCommands(ctx context.Context, buildTemp, repo, bin string, package
 }
 
 func scopedPackages(ctx context.Context, buildTemp string, files []string) ([]*workerPackage, error) {
-	data, err := windowsGo(ctx, buildTemp, append([]string{"list", "-buildvcs=false", "-json", "-test"}, workerPackages...)...).Output()
+	fields := "-json=ImportPath,Dir,ForTest,DepOnly,Deps,TestGoFiles,XTestGoFiles"
+	data, err := windowsGo(ctx, buildTemp, append([]string{"list", "-buildvcs=false", fields, "-deps", "-test"}, workerPackages...)...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("list Windows worker packages: %w", err)
 	}
@@ -401,78 +533,107 @@ func scopedPackages(ctx context.Context, buildTemp string, files []string) ([]*w
 			if err != nil {
 				return nil, err
 			}
-			byDir[pkg.Dir], byImport[pkg.ImportPath] = pkg, pkg
+			if !strings.HasPrefix(pkg.Dir, "..") {
+				byDir[pkg.Dir], byImport[pkg.ImportPath] = pkg, pkg
+			}
 		}
 	}
-	shared := map[string]bool{}
+	changed := map[string]bool{}
+	production := map[string]bool{}
 	for _, file := range files {
-		for dir := path.Dir(file); dir != "."; dir = path.Dir(dir) {
-			if pkg := byDir[dir]; pkg != nil {
-				pkg.files = append(pkg.files, file)
-				if (dir == "internal/plugin" || dir == "plugins/runtime/internal") &&
-					!strings.HasSuffix(file, "_test.go") && !strings.HasPrefix(file, dir+"/testdata/") {
-					shared[pkg.ImportPath] = true
-				}
-				break
+		dir, _, fixture := strings.Cut(path.Dir(file), "/testdata")
+		if pkg := byDir[dir]; pkg != nil {
+			changed[pkg.ImportPath] = true
+			if !fixture && !strings.HasSuffix(file, "_test.go") {
+				production[pkg.ImportPath] = true
 			}
 		}
 	}
 
-	var selected []*workerPackage
+	var direct, others []*workerPackage
 	for _, name := range slices.Sorted(maps.Keys(byImport)) {
 		pkg := byImport[name]
-		wanted := len(pkg.files) != 0
-		if pkg.Dir == "plugins/runtime" || strings.HasPrefix(pkg.Dir, "plugins/runtime/") {
-			for _, dep := range slices.Concat(pkg.Deps, testDeps[name]) {
-				importPath, _, _ := strings.Cut(dep, " ")
-				wanted = wanted || shared[importPath]
-			}
-		}
-		if !wanted {
+		if pkg.DepOnly || len(pkg.TestGoFiles)+len(pkg.XTestGoFiles) == 0 {
 			continue
 		}
-		if name == nodeagent {
-			pkg.pattern, err = changedTestPattern(pkg)
-			if err != nil {
-				return nil, err
-			}
-			fmt.Println("internal/nodeagent: running only tests in changed Windows test files.")
-			if pkg.pattern == "" {
-				continue
-			}
+		pkg.direct = changed[name]
+		affected := production[name]
+		for _, dep := range slices.Concat(pkg.Deps, testDeps[name]) {
+			importPath, _, _ := strings.Cut(dep, " ")
+			affected = affected || production[importPath]
 		}
-		if len(pkg.TestGoFiles)+len(pkg.XTestGoFiles) != 0 {
-			selected = append(selected, pkg)
+		if !pkg.direct && !affected {
+			continue
+		}
+		// A test-only edit to nodeagent stays scoped to those files.
+		// A production dependency needs the entire suite, even in a mixed edit.
+		var only []string
+		if name == nodeagent && !affected {
+			only = files
+		}
+		if err := pkg.discoverTests(files, only); err != nil {
+			return nil, err
+		}
+		if len(pkg.tests) == 0 {
+			continue
+		}
+		if only != nil {
+			pkg.pattern = runPattern(pkg.tests)
+		}
+		if pkg.direct {
+			direct = append(direct, pkg)
+		} else {
+			others = append(others, pkg)
 		}
 	}
-	return selected, nil
+	bySize := func(a, b *workerPackage) int { return len(a.tests) - len(b.tests) }
+	slices.SortStableFunc(direct, bySize)
+	slices.SortStableFunc(others, bySize)
+	return append(direct, others...), nil
 }
 
-func changedTestPattern(pkg *workerPackage) (string, error) {
-	var names []string
+func (pkg *workerPackage) discoverTests(changed, only []string) error {
 	for _, file := range slices.Concat(pkg.TestGoFiles, pkg.XTestGoFiles) {
 		source := filepath.Join(pkg.Dir, file)
-		if !slices.Contains(pkg.files, source) {
+		if only != nil && !slices.Contains(only, source) {
 			continue
 		}
 		parsed, err := parser.ParseFile(token.NewFileSet(), source, nil, parser.SkipObjectResolution)
 		if err != nil {
-			return "", err
+			return err
 		}
+		companion := strings.TrimSuffix(source, "_test.go") + ".go"
+		touched := slices.Contains(changed, source) || slices.Contains(changed, companion)
 		for _, decl := range parsed.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if ok && fn.Recv == nil && ast.IsExported(fn.Name.Name) && testName.MatchString(fn.Name.Name) && fn.Name.Name != "TestMain" {
-				names = append(names, fn.Name.Name)
+			if ok && fn.Recv == nil && fn.Body != nil && ast.IsExported(fn.Name.Name) && testName.MatchString(fn.Name.Name) && fn.Name.Name != "TestMain" {
+				pkg.tests = append(pkg.tests, fn.Name.Name)
+				if touched || callsParallel(fn) {
+					pkg.priority = append(pkg.priority, fn.Name.Name)
+				}
 			}
 		}
 	}
-	return runPattern(names), nil
+	return nil
+}
+
+func callsParallel(fn *ast.FuncDecl) bool {
+	parallel := false
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		if sel, ok := node.(*ast.SelectorExpr); ok && sel.Sel.Name == "Parallel" {
+			parallel = true
+		}
+		return !parallel
+	})
+	return parallel
 }
 
 type deliveryRun struct {
 	report
-	failedTests []string
-	output      []byte
+	started, failed bool
+	log             bytes.Buffer
+	failedTests     []string
+	output          []byte
 }
 
 func (r deliveryRun) write(out io.Writer) bool {
@@ -508,13 +669,19 @@ func windowsLauncher(ctx context.Context, launcher string, argv ...string) *exec
 func runDeliveryPackage(ctx context.Context, pkg *workerPackage, pattern, repo, launcher string, exceptions map[string]int) (r deliveryRun) {
 	// Closing the control pipe asks the Windows launcher to close its job,
 	// even though signaling the Linux interop process cannot kill that job.
-	launchCtx, cancel := context.WithTimeout(ctx, testLimit+15*time.Second)
-	defer cancel()
+	testLimit := deliveryLimit - 5*time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		testLimit = time.Until(deadline) - 5*time.Second
+	}
+	if testLimit <= 0 {
+		r.unfinished = append(r.unfinished, pkg.ImportPath)
+		return
+	}
 	argv := []string{path.Base(pkg.ImportPath) + ".test.exe", "-test.v=test2json", "-test.count=1", "-test.timeout=" + testLimit.String()}
 	if pattern != "" {
 		argv = append(argv, "-test.run="+pattern)
 	}
-	cmd := windowsLauncher(launchCtx, launcher, argv...)
+	cmd := windowsLauncher(ctx, launcher, argv...)
 	cmd.Dir = filepath.Join(repo, pkg.Dir)
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -538,21 +705,25 @@ func runDeliveryPackage(ctx context.Context, pkg *workerPackage, pattern, repo, 
 		Timeout               time.Duration
 	}
 	var limit time.Duration
-	if errors.Is(launchCtx.Err(), context.DeadlineExceeded) {
-		limit = testLimit + 15*time.Second
-	}
-	if err := dec.Decode(&ready); (err != nil || !ready) && limit == 0 {
-		r.notes = append(r.notes, fmt.Sprintf("%s: Windows unavailable: %v %s", pkg.ImportPath, launchErr, strings.TrimSpace(stderr.String())))
+	if ctx.Err() != nil {
+		r.unfinished = append(r.unfinished, pkg.ImportPath)
 		return
 	}
-	if err := dec.Decode(&result); err != nil && limit == 0 {
-		r.fail("%s: Windows launcher ended early: %v %s", pkg.ImportPath, launchErr, strings.TrimSpace(stderr.String()))
+	if err := dec.Decode(&ready); err != nil || !ready {
+		r.unfinished = append(r.unfinished, pkg.ImportPath)
+		r.notes = append(r.notes, fmt.Sprintf("%s: Windows launcher did not start: %v %s", pkg.ImportPath, launchErr, strings.TrimSpace(stderr.String())))
+		return
+	}
+	if err := dec.Decode(&result); err != nil {
+		r.unfinished = append(r.unfinished, pkg.ImportPath)
+		r.notes = append(r.notes, fmt.Sprintf("%s: Windows launcher ended early: %v %s", pkg.ImportPath, launchErr, strings.TrimSpace(stderr.String())))
 		return
 	}
 	if result.Timeout > 0 {
 		limit = result.Timeout
 	}
 	if limit == 0 && (result.ExitCode == -1 || uint32(result.ExitCode) == 0xc0000142) {
+		r.unfinished = append(r.unfinished, pkg.ImportPath)
 		r.notes = append(r.notes, fmt.Sprintf("%s: Windows could not start the test program: %s", pkg.ImportPath, result.Error))
 		return
 	}

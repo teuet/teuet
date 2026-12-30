@@ -14,6 +14,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // syncBuffer is a bytes.Buffer safe for one writer goroutine and one concurrent
@@ -46,14 +47,22 @@ func TestNodeAttachStreamsActiveRunEvents(t *testing.T) {
 	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}, Brief: "work"}}}
 	start := make(chan struct{})
 	finish := make(chan struct{})
-	rt := &fakeRuntime{startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
-		<-start
+	rt := &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+		select {
+		case <-start:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		for _, line := range []string{"first", "second", "third"} {
 			if err := emit(plugin.Event{Output: line}); err != nil {
 				return err
 			}
 		}
-		<-finish // stay active until the test has read all three lines
+		select {
+		case <-finish:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
 	}}
 	ag := &agent{
@@ -64,15 +73,17 @@ func TestNodeAttachStreamsActiveRunEvents(t *testing.T) {
 		activeRuns:   newActiveRunRegistry(stateDir),
 	}
 
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	runDone := make(chan struct{})
 	go func() {
 		defer close(runDone)
-		if worked, err := ag.RunOnce(t.Context()); err != nil || !worked {
+		if worked, err := ag.RunOnce(ctx); err != nil || !worked {
 			t.Errorf("RunOnce = (%v, %v)", worked, err)
 		}
 	}()
 
-	deadline := time.Now().Add(5 * time.Second)
+	t.Cleanup(func() { cancel(); <-runDone })
+	deadline := time.Now().Add(testcmd.WaitTimeout)
 	for {
 		rows, err := ListActiveRuns(stateDir)
 		if err != nil {
@@ -89,12 +100,15 @@ func TestNodeAttachStreamsActiveRunEvents(t *testing.T) {
 
 	var buf syncBuffer
 	followDone := make(chan error, 1)
-	go func() { followDone <- FollowRunStream(t.Context(), stateDir, "run-1", &buf, 2*time.Millisecond) }()
-	close(start) // let the adapter emit now that attach is already watching
+	go func() {
+		defer close(followDone)
+		followDone <- FollowRunStream(ctx, stateDir, "run-1", &buf, 2*time.Millisecond)
+	}()
+	t.Cleanup(func() { cancel(); <-followDone })
+	close(start) // let the adapter write to the active stream
 
-	readDeadline := time.Now().Add(5 * time.Second)
 	for !strings.Contains(buf.String(), "third") {
-		if time.Now().After(readDeadline) {
+		if ctx.Err() != nil {
 			t.Fatalf("attach output = %q, never saw all three events", buf.String())
 		}
 		time.Sleep(time.Millisecond)
@@ -106,7 +120,7 @@ func TestNodeAttachStreamsActiveRunEvents(t *testing.T) {
 		if err != nil {
 			t.Fatalf("FollowRunStream = %v, want a clean exit once the run ended", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-ctx.Done():
 		t.Fatal("FollowRunStream never exited after the run ended")
 	}
 	<-runDone
@@ -148,9 +162,13 @@ func TestProgressCountsAsActivity(t *testing.T) {
 	emitProgress := make(chan struct{})
 	progressDone := make(chan struct{})
 	finish := make(chan struct{})
-	rt := &fakeRuntime{startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+	rt := &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
 		close(activeReady)
-		<-emitProgress
+		select {
+		case <-emitProgress:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		clock.at = progressAt
 		for _, line := range []string{"init agy-model", "tool read_file", `{"findings":`} {
 			if err := emit(plugin.Event{Progress: line}); err != nil {
@@ -158,7 +176,11 @@ func TestProgressCountsAsActivity(t *testing.T) {
 			}
 		}
 		close(progressDone)
-		<-finish
+		select {
+		case <-finish:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		if err := emit(plugin.Event{Output: `{"findings":[]}`}); err != nil {
 			return err
 		}
@@ -173,18 +195,28 @@ func TestProgressCountsAsActivity(t *testing.T) {
 		activeRuns:   newActiveRunRegistry(stateDir),
 	}
 
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	runDone := make(chan struct{})
 	go func() {
 		defer close(runDone)
-		if worked, err := ag.RunOnce(t.Context()); err != nil || !worked {
+		if worked, err := ag.RunOnce(ctx); err != nil || !worked {
 			t.Errorf("RunOnce = (%v, %v)", worked, err)
 		}
 	}()
 
-	<-activeReady
+	t.Cleanup(func() { cancel(); <-runDone })
+	select {
+	case <-activeReady:
+	case <-ctx.Done():
+		t.Fatal("run did not start")
+	}
 	var buf syncBuffer
 	followDone := make(chan error, 1)
-	go func() { followDone <- FollowRunStream(t.Context(), stateDir, run.ID, &buf, time.Millisecond) }()
+	go func() {
+		defer close(followDone)
+		followDone <- FollowRunStream(ctx, stateDir, run.ID, &buf, time.Millisecond)
+	}()
+	t.Cleanup(func() { cancel(); <-followDone })
 
 	// Before any event arrives, lastEvent has not been set yet.
 	leases := ag.snapshotLeases()
@@ -193,7 +225,11 @@ func TestProgressCountsAsActivity(t *testing.T) {
 	}
 
 	close(emitProgress)
-	<-progressDone
+	select {
+	case <-progressDone:
+	case <-ctx.Done():
+		t.Fatal("run did not report progress")
+	}
 
 	// Progress events advance lastEvent so silent-run detection sees activity.
 	leases = ag.snapshotLeases()
@@ -202,7 +238,10 @@ func TestProgressCountsAsActivity(t *testing.T) {
 	}
 
 	// Wait until the follower has attached and read the progress line before letting the run exit.
-	for !strings.Contains(buf.String(), "init agy-model") && t.Context().Err() == nil {
+	for !strings.Contains(buf.String(), "init agy-model") {
+		if ctx.Err() != nil {
+			t.Fatalf("attach output = %q, never saw progress", buf.String())
+		}
 		time.Sleep(time.Millisecond)
 	}
 	close(finish)

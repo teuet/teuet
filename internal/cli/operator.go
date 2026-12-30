@@ -1375,6 +1375,8 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 		case res.Steer != nil && res.Steer.TargetRunID != nil:
 			notice = "message kept for running worker " + shortID(*res.Steer.TargetRunID) +
 				". The worker reads it during this run if its runtime takes live messages, otherwise in another round before review"
+		case req.Payload.Rework:
+			notice = "message kept. See `teuet show " + shortID(dossierID) + "`"
 		case res.Steer != nil && res.Steer.Payload.ForReviewer():
 			notice = "message kept for the next reviewer. No reviewer is reading it now. Use `teuet say --rework` to request rework"
 		}

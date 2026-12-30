@@ -23,9 +23,6 @@ func TestCancelledVerifierReleasesSlot(t *testing.T) {
 	dir := t.TempDir()
 	ready := filepath.Join(dir, "ready")
 	terminated := filepath.Join(dir, "term")
-	if err := syscall.Mkfifo(ready, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	alice, bob := verifierRunPull(t, "alice"), verifierRunPull(t, "bob")
 	// The child ignores TERM and keeps the command's output pipes open even after
 	// the parent exits. Returning from Verify requires that the child stop too.
@@ -54,16 +51,17 @@ func TestCancelledVerifierReleasesSlot(t *testing.T) {
 		runs.Wait()
 	}()
 	t.Cleanup(func() { cancel(); <-stopped })
-	if _, err := os.ReadFile(ready); err != nil {
-		t.Fatal(err)
-	}
+	waitUntil(t, "verifier child to install its signal handler", func() bool {
+		_, err := os.Stat(ready)
+		return err == nil
+	})
 	client.mu.Lock()
 	client.liveResult.EndedRunIDs = []domain.ID{"alice"}
 	client.mu.Unlock()
 	if err := ag.deliverLiveMessages(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-client.done; got != "bob" {
+	if got := waitChan(t, client.done, "second verifier receipt"); got != "bob" {
 		t.Fatalf("receipt for %s, want bob", got)
 	}
 	if _, err := os.Stat(terminated); err != nil {

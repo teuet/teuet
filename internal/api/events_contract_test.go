@@ -17,6 +17,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 func contractEventRows(n int) []domain.OutboxRow {
@@ -54,7 +55,7 @@ func contractEventsPage(t *testing.T, h http.Handler, token string, after int64,
 
 func contractEventsStream(t *testing.T, h http.Handler, token string, after int64, lastID string) []domain.OutboxRow {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/events/stream?after=%d", after), nil).WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer "+token)

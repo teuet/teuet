@@ -5,10 +5,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
@@ -16,6 +16,7 @@ import (
 	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
 // readRepoFile reads a file at the given repo-root-relative path, for docs truth checks
@@ -352,7 +353,7 @@ func runDocsCommandSafely(t *testing.T, cmdline string, tokens []string) {
 		args = append([]string{"--home", home}, args...)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
 	defer cancel()
 	var stdout, stderr bytes.Buffer
 	deps, dial := watchDeps{}, docsSafeDial()
@@ -557,6 +558,28 @@ func TestSetupJoinOutputWording(t *testing.T) {
 		if !strings.Contains(setup, want) {
 			t.Errorf("setup guide missing %q", want)
 		}
+	}
+}
+
+func TestSetupRollbackReinstallsBeforeStartingServer(t *testing.T) {
+	setup := readRepoFile(t, "docs/SETUP.md")
+	_, section, ok := strings.Cut(setup, "\n### Upgrade a project space\n")
+	if !ok {
+		t.Fatal("docs/SETUP.md is missing the project space upgrade section")
+	}
+	section, _, _ = strings.Cut(section, "\n### ")
+	_, rollback, ok := strings.Cut(section, "\nTo go back,")
+	if !ok {
+		t.Fatal("docs/SETUP.md is missing the project space rollback instructions")
+	}
+	rollback = strings.ToLower(strings.Join(strings.Fields(rollback), " "))
+	reinstall := strings.Index(rollback, "reinstall the previous release")
+	starts := regexp.MustCompile(`\bstart (?:and check )?the (?:old )?server\b`).FindAllStringIndex(rollback, -1)
+	if reinstall < 0 || len(starts) == 0 || starts[0][0] < reinstall {
+		t.Error("docs/SETUP.md must reinstall the previous release before starting the rollback server")
+	}
+	if len(starts) != 1 {
+		t.Errorf("docs/SETUP.md must direct the operator to start the rollback server once, found %d starts", len(starts))
 	}
 }
 

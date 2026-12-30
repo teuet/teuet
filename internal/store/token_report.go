@@ -34,7 +34,7 @@ const tokenFacts = `WITH
   SELECT DISTINCT d.run_id FROM ranked_deliveries d
   JOIN verdicts v ON v.dossier_id=d.dossier_id AND v.intent_rev=d.intent_rev AND v.artifact_sha256=d.hash
   WHERE d.run_id IS NOT NULL AND v.decision='reject' AND v.denied_at IS NULL
-    AND v.created_at >= d.at AND (d.next_at IS NULL OR v.created_at < d.next_at) AND v.created_at < ?
+    AND v.created_at >= d.at AND (d.next_at IS NULL OR v.created_at <= d.next_at) AND v.created_at < ?
  ),
  run_times AS (
   SELECT entity_id,

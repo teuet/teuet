@@ -40,8 +40,7 @@ One L0 server, several nodes dialing in over HTTP. Still one process with a
 SQLite ledger: no other service has to run. Postgres (`--pg DSN` or `TEUET_PG`)
 is optional; it adds a standby server and read replicas. Add it when you want
 a standby, not before, and give it an empty database, or move your ledger there
-([§2.1](#21-moving-a-sqlite-ledger-to-postgres)). A Postgres ledger of an older
-version is not converted. What several servers must share is in
+([§2.1](#21-moving-a-sqlite-ledger-to-postgres)). A Postgres ledger older than the baseline migration in `internal/store/pgmigrations` is not converted; from there on, the server applies missing migrations at startup. What several servers must share is in
 [SPEC §11.1](SPEC.md#111-topologies).
 
 ```sh
@@ -512,9 +511,14 @@ ExecStart=/usr/local/bin/teuet --home /var/lib/teuet ledger backup --to /var/bac
 `teuet ledger verify /var/backups/teuet` checks the newest backup's integrity,
 its manifest digest against the actual snapshot bytes, and its audit-chain
 invariants, and reports its age — run it after the backup job, or on its own
-timer, as a health check. A Postgres ledger (`TEUET_PG` set) prints that
-backup and verification are the database's own job and exits 0; back it up
-with your usual Postgres tooling instead.
+timer, as a health check.
+
+This timer, `teuet ledger backup`, and `teuet ledger verify` are for SQLite
+only. `teuet ledger backup` reads only its own process environment and cannot
+see a server's `--pg` option; if the server uses `--pg` and the timer lacks
+`TEUET_PG`, the command backs up the unused SQLite file in the home and
+reports success. Save a Postgres ledger with `pg_dump -Fc`, and check each
+dump by restoring it into an empty database.
 
 For startup order and how to restore a pre-upgrade copy, see
 [Upgrade a project space](SETUP.md#upgrade-a-project-space).
