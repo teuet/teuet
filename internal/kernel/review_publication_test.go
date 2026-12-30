@@ -10,6 +10,7 @@ import (
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -138,6 +139,50 @@ func TestReviewRejectionReasonReachesRework(t *testing.T) {
 	pack := reworkWakePack(t, ff, answer)
 	if !strings.Contains(pack.Triggered[0].Dossier.Approach, reason) {
 		t.Fatalf("coordinator did not get the review: %+v", pack.Triggered[0])
+	}
+}
+
+func TestFailedMergeQueuesWaitingReviewRework(t *testing.T) {
+	ff := newFleetFixture(t)
+	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+	ctx := t.Context()
+	draft := ff.repoDraft()
+	draft.Intent.Acceptance = []domain.Check{{ID: "review", Kind: domain.CheckReview, Spec: "review", Required: true}}
+	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+		PoolID: "pool-1", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-model"},
+		OK: true, AllowedRepos: []domain.ID{"repo-1"},
+	}))(t)
+	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
+	check(t, ff.svc.Sweep(ctx))
+	worker := pullRole(t, ff, domain.RunWorker)
+	commit := artifact(domain.ArtifactCommit, "delivery under review")
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
+
+	landing := pullRole(t, ff, domain.RunMerge)
+	permit := reviewPublicationRequest(d, landing, reviewDeliveryOID)
+	equal(t, "merge permit", unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, permit))(t).Allowed, true)
+	review := pullRole(t, ff, domain.RunReviewer)
+	reject := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionReject)
+	reject.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "synthetic review transcript")}
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, reject))(t)
+	equal(t, "rework waits for the merge", ff.dossier(d.ID).State, domain.DossierDelivered)
+
+	unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
+		OpID: permit.OpID, RunID: permit.RunID, LeaseEpoch: permit.LeaseEpoch, LeaseNonce: permit.LeaseNonce,
+		State: domain.SideEffectFenceRejected, Reason: merge.ReasonRefTransactionRejected,
+	}))(t)
+	failed := RunReceipt{
+		RunID: permit.RunID, LeaseEpoch: permit.LeaseEpoch, Outcome: domain.RunFailed, ErrorClass: "failure",
+	}
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, failed))(t)
+	equal(t, "rework starts when the merge ends", ff.dossier(d.ID).State, domain.DossierRunning)
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, failed))(t)
+	runs := unwrap(ff.db.tx.Runs(ctx, &d.ID))(t)
+	active := slices.DeleteFunc(runs, func(run domain.Run) bool { return run.EndedAt != nil })
+	equal(t, "one open rework after receipt retry", len(active), 1)
+	equal(t, "the open run is a worker", active[0].Role, domain.RunWorker)
+	if run := active[0]; run.Provenance == nil || *run.Provenance != domain.RunFromRework {
+		t.Fatalf("worker %s was not queued for rework", run.ID)
 	}
 }
 

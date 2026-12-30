@@ -934,7 +934,17 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			_, err = c.refreshWait(d)
 			return run, err
 		}
-		d, err = c.reconcileDelivery(d, nil)
+		// A rejection may have arrived while the merge held its permit.
+		if req.Outcome == domain.RunFailed && d.State == domain.DossierDelivered &&
+			!slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+				return se.RunID == run.ID && (se.State == domain.SideEffectOutcomeUnknown ||
+					se.State == domain.SideEffectCommitted || se.State == domain.SideEffectSubmitted ||
+					strings.HasPrefix(se.Reason, merge.ReasonRemoteRefused))
+			}) {
+			d, err = c.settle(d, "", nil, false)
+		} else {
+			d, err = c.reconcileDelivery(d, nil)
+		}
 		if err != nil {
 			return run, err
 		}
