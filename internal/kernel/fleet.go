@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -259,6 +260,9 @@ func (s *service) RegisterNode(ctx context.Context, actor domain.Principal, req 
 		return domain.Node{}, ErrForbidden
 	}
 	return write(ctx, s, actor, func(c command) (domain.Node, error) {
+		if err := c.requireOwnName(cmp.Or(req.Owner, actor.ID), "make node credentials of"); err != nil {
+			return domain.Node{}, err
+		}
 		return c.registerNode(req)
 	})
 }

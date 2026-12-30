@@ -17,7 +17,7 @@ import (
 const HostL3AttentionAfter = 5 * time.Minute
 
 // endlessNoticeFor is how long a notice stays when nothing in the ledger ends it: an unwanted
-// landing, or a waiting host that was given up.
+// landing, a revoked credential, or a waiting host that was given up.
 const endlessNoticeFor = 48 * time.Hour
 
 // What a notice is about, the head of its root cause key.
@@ -32,6 +32,7 @@ const (
 	noticeUpgradeRollback     = "upgrade_rollback"
 	noticeHostUpgrade         = "host_upgrade_available"
 	noticeHostUpgradeRollback = "host_upgrade_rollback"
+	noticeRevoked             = "credential_revoked" // <token or retired node>
 )
 
 // tell opens or updates the alert for what a member has to know and nobody has to choose (SPEC §7.4).
@@ -188,6 +189,8 @@ func (c command) sweepNotices() error {
 			return err == nil && c.at.Unix() >= expires
 		case noticeExternal:
 			return strings.HasSuffix(rest, ":landed") && c.at.Sub(a.OpenedAt) >= endlessNoticeFor
+		case noticeRevoked:
+			return c.at.Sub(a.OpenedAt) >= endlessNoticeFor
 		case noticeMergeDelayed:
 			return !live[a.RootCauseKey]
 		}

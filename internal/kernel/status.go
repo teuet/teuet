@@ -226,7 +226,7 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 			}
 			line := entry(a.ID, "alert", "look", cmp.Or(a.Message, string(a.Kind)), a.OpenedAt, a.DossierIDs...)
 			if line != nil && a.Kind == domain.AlertNotice && len(a.DossierIDs) == 0 {
-				line.OwnerReason = "It concerns your machine or session."
+				line.OwnerReason = "It concerns your machine, session or credentials."
 			}
 		}
 		if n := len(g.Findings); n > 0 && g.Findings[0].PassedOn() {

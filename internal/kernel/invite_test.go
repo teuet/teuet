@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -286,4 +287,175 @@ func TestInvitationsAreListedAndRevokedByTheirMaker(t *testing.T) {
 		wantTeamError(t, err, ErrForbidden)
 	}
 	unwrap(f.join("dave", "dave", "dave-1"))(t)
+}
+
+func (f *inviteFixture) notices() (all []domain.Alert) {
+	f.t.Helper()
+	open := unwrap(read(f.t.Context(), f.svc.db, func(r store.Reader) ([]domain.Alert, error) {
+		return r.Alerts(f.t.Context(), ptr(domain.AlertOpen))
+	}))(f.t)
+	for _, a := range open {
+		if a.Kind == domain.AlertNotice {
+			all = append(all, a)
+		}
+	}
+	return all
+}
+
+// One rule for a name: once it is a member, only that member acts for it (SPEC §7.6, §9.2).
+func TestOnlyTheMemberActsForTheirName(t *testing.T) {
+	f := newInviteFixture(t)
+	ctx := t.Context()
+	n := 0
+	hash := func() domain.Hash { n++; return domain.SHA256Hex([]byte(fmt.Sprint("credential-", n))) }
+	mint := func(kind domain.PrincipalKind, id domain.ID) func(domain.Principal, domain.ID) error {
+		return func(actor domain.Principal, name domain.ID) error {
+			_, err := f.svc.IssueToken(ctx, actor, IssueTokenRequest{Principal: domain.Principal{ID: id, Kind: kind}, Owner: name, TokenHash: hash()})
+			return err
+		}
+	}
+	register := func(actor domain.Principal, name domain.ID) error {
+		_, err := f.svc.RegisterNode(ctx, actor, RegisterNodeRequest{ID: domain.ID(fmt.Sprint("node-", n)), Owner: name, TokenHash: hash()})
+		return err
+	}
+	profile := func(actor domain.Principal, name domain.ID) error {
+		_, err := f.svc.UpsertMember(ctx, actor, UpsertMemberRequest{MemberID: name, Timezone: "Asia/Tokyo"})
+		return err
+	}
+	check(t, func() error {
+		_, err := f.svc.RegisterNode(ctx, owner, RegisterNodeRequest{ID: "carol-1", Owner: "carol", TokenHash: hash()})
+		return err
+	}())
+	for _, tc := range []struct {
+		what  string
+		do    func(domain.Principal, domain.ID) error
+		actor domain.Principal
+		name  domain.ID
+		says  string // who can do it; empty when it works
+	}{
+		{"node credential of a member", mint(domain.PrincipalNode, "bob-1"), owner, "bob", "only bob can"},
+		{"node of a member under an own name", mint(domain.PrincipalNode, "bob-1"), owner, owner.ID, "belongs to bob"},
+		{"own node credential", mint(domain.PrincipalNode, "bob-1"), bobHuman, "bob", ""},
+		{"node credential of a free name", mint(domain.PrincipalNode, "carol-1"), owner, "carol", ""},
+		{"human credential of a member", mint(domain.PrincipalHuman, "bob"), owner, "bob", "only bob can"},
+		{"human credential of a member under an own name", mint(domain.PrincipalHuman, "bob"), owner, owner.ID, "only bob can"},
+		{"supervisor credential of a member", mint(domain.PrincipalL3, "bob"), owner, "bob", "only bob can"},
+		{"node registration for a member", register, owner, "bob", "only bob can"},
+		{"node registration for the ledger owner", register, bobHuman, owner.ID, "only " + string(owner.ID) + " can"},
+		{"own node registration", register, bobHuman, "bob", ""},
+		{"node registration for a free name", register, owner, "dave", ""},
+		{"profile of a member", profile, owner, "bob", "only bob can"},
+		{"own profile", profile, bobHuman, "bob", ""},
+		{"profile of an extension", profile, owner, "tracker", ""},
+		{"credential of an extension", mint(domain.PrincipalL3, "tracker"), owner, "tracker", ""},
+		{"profile of an extension again", profile, owner, "tracker", ""},
+		{"credential of an extension again", mint(domain.PrincipalL3, "tracker"), bobHuman, "tracker", ""},
+	} {
+		before := len(f.events())
+		err := tc.do(tc.actor, tc.name)
+		if tc.says == "" {
+			if err != nil {
+				t.Errorf("%s: %v", tc.what, err)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s: %v, want a refusal that says %q", tc.what, err, tc.says)
+		}
+		if len(f.events()) != before {
+			t.Errorf("%s: the refusal wrote to the ledger", tc.what)
+		}
+	}
+	// Nobody joins under a name whose credentials somebody else holds.
+	_, err := f.try(owner, "tracker", "tracker", domain.MessageRelay{})
+	wantTeamError(t, err, store.ErrConflict)
+}
+
+func TestSecondMachineKeepsTheProfile(t *testing.T) {
+	for _, raw := range []string{"bob-second", "bob-1-human"} { // an invitation of their own, their human.token
+		f := newInviteFixture(t)
+		deputy := owner.ID
+		unwrap(f.svc.UpsertMember(t.Context(), bobHuman, UpsertMemberRequest{MemberID: "bob", Timezone: "Asia/Tokyo", DeputyID: &deputy}))(t)
+		f.invite(bobHuman, "bob", "bob-second")
+		member := unwrap(f.join(raw, "bob", "bob-2"))(t).Member
+		if member.Timezone != "Asia/Tokyo" || member.DeputyID == nil || *member.DeputyID != deputy {
+			t.Errorf("joined with %s: time zone %s, deputy %v", raw, member.Timezone, member.DeputyID)
+		}
+	}
+}
+
+func TestOwnerHearsWhoRevokedTheirCredential(t *testing.T) {
+	f := newInviteFixture(t)
+	ctx := t.Context()
+	bobs := unwrap(f.svc.Tokens(ctx, ptr(bobHuman.ID)))(t)
+	human := bobs[slices.IndexFunc(bobs, func(tok domain.PrincipalToken) bool {
+		return tok.Principal.Kind == domain.PrincipalHuman && !tok.Scope.InviteOnly
+	})]
+	node := unwrap(f.svc.IssueToken(ctx, bobHuman, IssueTokenRequest{Principal: domain.Principal{ID: "bob-1", Kind: domain.PrincipalNode},
+		Owner: "bob", Label: "laptop", TokenHash: domain.SHA256Hex([]byte("bob-1-second"))}))(t)
+	viewer := unwrap(f.svc.IssueToken(ctx, bobHuman, IssueTokenRequest{Principal: domain.Principal{ID: "demo", Kind: domain.PrincipalViewer},
+		Owner: "demo", TokenHash: domain.SHA256Hex([]byte("demo"))}))(t)
+	tracker := unwrap(f.svc.IssueToken(ctx, bobHuman, IssueTokenRequest{Principal: domain.Principal{ID: "tracker", Kind: domain.PrincipalL3},
+		Owner: "tracker", TokenHash: domain.SHA256Hex([]byte("tracker"))}))(t)
+	who := string(owner.ID)
+	for _, tc := range []struct {
+		tok  domain.PrincipalToken
+		by   domain.Principal
+		says string // empty when nobody is told
+	}{
+		{human, owner, who + " revoked your human credential " + string(human.ID) + "."},
+		{node, owner, who + " revoked your node credential " + string(node.ID) + " for node bob-1 (laptop)."},
+		{viewer, owner, who + " revoked your viewer credential " + string(viewer.ID) + " of demo."},
+		{tracker, owner, who + " revoked your l3 credential " + string(tracker.ID) + " of tracker."},
+		{f.invite(bobHuman, "carol", "carol"), owner, who + " revoked your invitation for carol."},
+		{f.invite(bobHuman, "dave", "dave"), bobHuman, ""},
+	} {
+		before := len(f.notices())
+		check(t, f.svc.RevokeToken(ctx, tc.by, tc.tok.ID))
+		check(t, f.svc.RevokeToken(ctx, tc.by, tc.tok.ID)) // a second time says nothing new
+		told := f.notices()[before:]
+		if tc.says == "" {
+			equal(t, "own revocation", len(told), 0)
+			continue
+		}
+		if len(told) != 1 || told[0].Addressee != bobHuman.ID || told[0].Message != tc.says {
+			t.Errorf("notices = %+v, want one to bob: %q", told, tc.says)
+		}
+	}
+
+	before := len(f.notices())
+	check(t, f.svc.RetireNode(ctx, owner, RetireNodeRequest{NodeID: "bob-1", Reason: "stolen"}))
+	told := f.notices()[before:]
+	if len(told) != 1 || told[0].Addressee != bobHuman.ID || !strings.Contains(told[0].Message, who+" retired your node bob-1") {
+		t.Errorf("notices of the retirement = %+v", told)
+	}
+	f.clock.at = f.clock.at.Add(endlessNoticeFor)
+	check(t, f.svc.update(ctx, l0, func(c command) error { return c.sweepNotices() }))
+	equal(t, "notices after 48 hours", len(f.notices()), 0)
+}
+
+func TestCredentialsWorkAfterTheClockStepsBack(t *testing.T) {
+	f := newInviteFixture(t)
+	f.invite(owner, "carol", "carol")
+	f.invite(owner, "dave", "dave")
+	f.clock.at = f.clock.at.Add(-5 * time.Minute)
+	equal(t, "listed", f.open(owner), 2)
+	unwrap(f.join("carol", "carol", "carol-1"))(t)
+	unwrap(f.svc.RevokeInvites(t.Context(), owner, RevokeInvitesRequest{MemberID: "dave"}))(t)
+	unwrap(f.svc.AuthenticateToken(t.Context(), domain.SHA256Hex([]byte("bob-1-human"))))(t)
+}
+
+func TestInvitationsForAJoinedNameAreNotListed(t *testing.T) {
+	f := newInviteFixture(t)
+	f.invite(owner, "dave", "first")
+	f.invite(owner, "dave", "second")
+	f.invite(bobHuman, "dave", "from-bob")
+	unwrap(f.join("first", "dave", "dave-1"))(t)
+	f.invite(domain.Principal{ID: "dave", Kind: domain.PrincipalHuman}, "dave", "own")
+	for _, tc := range []struct {
+		maker domain.ID
+		want  int
+	}{{owner.ID, 0}, {"bob", 0}, {"dave", 1}} {
+		equal(t, "invitations of "+string(tc.maker), f.open(domain.Principal{ID: tc.maker, Kind: domain.PrincipalHuman}), tc.want)
+	}
 }

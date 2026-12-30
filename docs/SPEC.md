@@ -1485,7 +1485,7 @@ Dependencies given when an item is filed belong to nobody.
 ### 7.4 Inbox
 **Notices.**
 What a member only has to know is an alert of kind `notice`, which ends with its cause.
-One without an item is about the member's machine or session and stands with the person.
+One without an item is about the member's machine, session or credentials and stands with the person.
 A stored question about a sign-in, session or node that can only be acknowledged ends the same way, as `condition_cleared`.
 
 **Sources:** Asks, audit findings that wait for L3 (§5.3), detector alerts, the daily relayed-verdict digest.
@@ -1551,6 +1551,7 @@ Irreversible actions are **never** auto-approved.
 ### 7.6 Delegates and offline continuity
 - Each human sets a time zone, a **deputy** to whom Ask timeouts MAY route, and optionally `notification_prefs.quiet`, a local `"HH:MM-HH:MM"` window that may wrap past midnight.
   It holds P1 and FYI items, never a P0 push (§7.4).
+- Only the member changes their profile; for a name without a person (§9.2) any person sets it.
 - Each member has exactly one supervisor.
   Its principal has the member's ID and the kind `l3`, and every text that names it says so (`alice (supervisor)`).
   Only authentication (§9.2) leads from a token to the member.
@@ -1588,7 +1589,7 @@ Both `install.sh --join '<link>'` and `install.ps1 -Join '<link>'` install and t
 The invitation fragment stays on the client.
 
 The hidden prompt, `--link-file`, and `teuet join <server> --member <member> --token-file <file>` still work.
-A second home for an existing member uses a separate `--home` and an invitation that member made, or their own human credential with `--token-file`.
+A second home for an existing member uses a separate `--home` and an invitation that member made, or their own human credential with `--token-file`; both leave the member's profile as it is.
 Join never logs, prints or saves the invitation.
 Use the prompt or a private file when the calling shell records commands.
 In order, join
@@ -2021,12 +2022,23 @@ Runtimes and merge runs use the node's own authentication; teuet issues no vendo
 
 | Token | Holder | Can |
 |---|---|---|
-| Human | Dashboard login or the human's own CLI config, never in agent environments | `human` verdicts, Ask answers, irreversible authorizations, genome approvals, forbidden-zone edits. Only the member issues human or L3 tokens for themselves |
+| Human | Dashboard login or the human's own CLI config, never in agent environments | `human` verdicts, Ask answers, irreversible authorizations, genome approvals, forbidden-zone edits. Only the member issues human tokens for themselves |
 | L3 | A human's L3 session | Decompose, steer, `human-relayed` / `l3-delegated` verdicts |
 | Run | One run, scoped to its item and lease | Receipts, artifacts, `agent` verdicts |
 | Node | One node | Pull leases, heartbeat |
 | Invitation | The person invited by name | One `join` for that name, nothing else |
 | Viewer | A read-only demo link (`teuet token mint --kind viewer`, by any person) | `GET /api/v1/auth/me`, `DELETE /api/v1/auth/session`, `GET /api/v1/views/*`, the SSE stream, `GET /healthz`, static UI assets — nothing else (§14.4) |
+
+**Whose credentials.**
+- A name has a person once it has a human credential, also a revoked one, or has made credentials.
+- For such a name, only that member makes L3 and node credentials, by registration or `teuet token mint`.
+- For a name without a person, new or of an extension, every person can, any number of times; nobody else is invited under a name that already has a profile or credentials.
+- A credential is active from the moment it is in the ledger until it is revoked or expires, also when the clock of the server steps back.
+- Every person can revoke every token and unused invitation, so that a team can shut out somebody who left or a stolen machine.
+- The credential a node got at registration ends when the node is retired (§8.3).
+- The owner of a revoked credential, or the maker of a revoked invitation, gets one notice (§7.4) for 48 hours that says who revoked which one, unless they did it themselves; for a name without a person its maker gets it.
+- When the team owner retires a node of another member, that member gets the same notice, once for the node.
+- A refusal says who can do it instead.
 
 **Invitations.**
 `teuet invite <name>` (`POST /api/v1/invites`) makes an invitation, a scoped token for one name.
@@ -2041,7 +2053,7 @@ L0 lets it work once and for at most 24 hours, whatever the client asks for, and
 - For a name that is already a member, only that member or their supervisor can make one.
   It adds a machine and leaves the member's profile as it is.
   L0 checks this again when the invitation is used.
-- `teuet invite list` (`GET /api/v1/invites`) shows a person and their supervisor the invitations they made that still work, with name, time and expiry, never the secret.
+- `teuet invite list` (`GET /api/v1/invites`) shows a person and their supervisor the invitations they made that would be accepted now, with name, time and expiry, never the secret.
   `teuet invite revoke <name>` (`POST /api/v1/invites/revoke`) withdraws them; a supervisor needs no quote for it.
 
 ### 9.3 Node acceptance declarations
