@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/teuet/teuet/internal/api"
+	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 )
 
@@ -149,6 +151,14 @@ func TestHostUpgradeProbeHeartbeatsWithoutTakingTheHostLock(t *testing.T) {
 	defer lock.Close()
 	requests := make(chan kernel.HeartbeatRequest, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/health":
+			testCompatibleHealth(w, r)
+			return
+		case "/node/repositories":
+			fmt.Fprint(w, `{"result":[]}`)
+			return
+		}
 		var req kernel.HeartbeatRequest
 		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/node/heartbeat") ||
 			json.NewDecoder(r.Body).Decode(&req) != nil {
@@ -171,5 +181,56 @@ func TestHostUpgradeProbeHeartbeatsWithoutTakingTheHostLock(t *testing.T) {
 		}
 	default:
 		t.Fatal("probe sent no heartbeat")
+	}
+}
+
+func TestVersionMismatchStopsNodeStartupAndGuidesDoctorAndStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		serverVersion int
+		action        string
+	}{
+		{"older server", domain.ReadContractVersion - 1, "Upgrade the server"},
+		{"older client", domain.ReadContractVersion + 1, "Upgrade this teuet client"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, cfg := nodeConfigFixture(t, "{}")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/health", "/api/v1/views/now":
+					fmt.Fprintf(w, `{"ok":true,"contract_version":%d}`, tc.serverVersion)
+				case "/api/v1/auth/me":
+					_ = json.NewEncoder(w).Encode(api.AuthMeResponse{Auth: domain.AuthenticatedPrincipal{
+						Principal: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman},
+					}})
+				case "/node/repositories":
+					fmt.Fprint(w, `{"result":[]}`)
+				default:
+					t.Errorf("mismatched command tried %s %s", r.Method, r.URL.Path)
+					http.Error(w, "unexpected request", http.StatusBadRequest)
+				}
+			}))
+			defer server.Close()
+			root := []string{"--home", home, "--server", server.URL, "--token-file", cfg.Target.tokenFile}
+			var diagnostic string
+			for _, command := range [][]string{
+				{"status"},
+				{"node", "doctor", "--node", string(cfg.NodeID), "--text"},
+				{"node", "run", "--node", string(cfg.NodeID), "--once"},
+			} {
+				var out bytes.Buffer
+				code := Run(t.Context(), append(slices.Clone(root), command...), nil, &out, &out)
+				_, message, found := strings.Cut(out.String(), "unsupported view contract version")
+				message, _, _ = strings.Cut(message, "\n")
+				if code == 0 || !found || !strings.Contains(message, tc.action) {
+					t.Errorf("%v exit %d, want %q: %s", command, code, tc.action, &out)
+				}
+				if diagnostic == "" {
+					diagnostic = message
+				} else if message != diagnostic {
+					t.Errorf("%v diagnostic = %q, status said %q", command, message, diagnostic)
+				}
+			}
+		})
 	}
 }

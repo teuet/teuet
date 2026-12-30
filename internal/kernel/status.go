@@ -297,7 +297,7 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 	if !wait.Since.IsZero() {
 		line.Since = wait.Since
 	}
-	line.Landed = len(landedCommits(d, f.effects)) > 0
+	line.Landed = len(landedCommits(d, f.effects, f.defects)) > 0
 	rounds := domain.RunRounds(f.runs)
 	attachQueued := func() {
 		if q, ok := queuedRunForStatus(f.runs, line.Stage); ok {

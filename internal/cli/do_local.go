@@ -21,6 +21,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/store"
 )
 
 func doHome(ctx context.Context, base, space, server, root string) (string, error) {
@@ -57,7 +58,7 @@ func serveDo(ctx context.Context, home string, deps watchDeps) error {
 	cfg := watchConfig{interval: time.Second, sseLimit: api.DefaultSSELimit}
 	for {
 		if _, err := readOwner(home); errors.Is(err, os.ErrNotExist) {
-			if err := initialize(ctx, home, domain.ID(cmp.Or(os.Getenv("USER"), "local")), deps.sqlite); err != nil && !errors.Is(err, errWriterActive) {
+			if err := initialize(ctx, home, domain.ID(cmp.Or(os.Getenv("USER"), "local")), store.OpenSQLite); err != nil && !errors.Is(err, errWriterActive) {
 				return err
 			}
 		}

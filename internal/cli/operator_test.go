@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -872,6 +873,22 @@ func TestShortIDResolutionAndAmbiguity(t *testing.T) {
 	}
 }
 
+func TestHelpDoesNotSuggestReleaseBranch(t *testing.T) {
+	for _, args := range [][]string{{"do", "--help"}, {"repo", "add", "--help"}} {
+		var out bytes.Buffer
+		if status := Run(t.Context(), args, nil, &out, io.Discard); status != 0 {
+			t.Fatalf("%v status = %d", args, status)
+		}
+		help := out.String()
+		if strings.Contains(help, "release/") {
+			t.Errorf("%v help suggests a release branch: %s", args, help)
+		}
+		if args[0] == "repo" && !strings.Contains(help, "only working branches") {
+			t.Errorf("%v help must state that only working branches are registered: %s", args, help)
+		}
+	}
+}
+
 func TestParseAndUsage(t *testing.T) {
 	for _, args := range []string{"", "--help", "repo --help", "repo add --help", "watch --help", "init --help", "approve --help", "reject --help"} {
 		t.Run("help "+args, func(t *testing.T) {
@@ -975,6 +992,34 @@ func TestRepoAddRetroFlags(t *testing.T) {
 				t.Fatalf("invoked = %#v (wake=%d), want %#v", l0.invoked, wake, want)
 			}
 		})
+	}
+}
+
+func TestTeamQuickstartRepoAddRegistersSharedGit(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, quickstart, _ := strings.Cut(string(readme), "## Team mode quickstart")
+	quickstart, _, _ = strings.Cut(quickstart, "\n## ")
+	_, command, _ := strings.Cut(quickstart, "\nteuet repo add ")
+	command, _, _ = strings.Cut(command, "\n")
+	args := strings.Fields("repo add " + strings.ReplaceAll(command, `"`, ""))
+	parsed, err := parseOperator(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l0 := new(routes)
+	s := &operator{l0: l0, git: &gitRoutes{}, actor: testActor, clock: fixedClock{}}
+	if _, err := parsed.run(t.Context(), s, "/fixture"); err != nil {
+		t.Fatal(err)
+	}
+	req, ok := l0.invoked[2].(work.RegisterRequest)
+	if !ok || len(req.Targets) != 1 {
+		t.Fatal("quickstart repo add did not register a shared target")
+	}
+	if _, _, ok := req.Targets[0].SharedGit(); !ok {
+		t.Fatal("quickstart target has no shared Git address")
 	}
 }
 

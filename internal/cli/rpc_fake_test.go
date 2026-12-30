@@ -23,10 +23,15 @@ import (
 // Phase 1–2 CLI fixtures can exercise their node recipes and legacy commands.
 func testAPIHandler(s *operator) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/health", testCompatibleHealth)
 	mux.HandleFunc("POST /command", s.handleCommand)
 	mux.HandleFunc("POST /node/", s.handleNode)
 	mux.HandleFunc("POST /deadman/notifier-status", s.handleNotifierStatus)
 	return mux
+}
+
+func testCompatibleHealth(w http.ResponseWriter, _ *http.Request) {
+	_ = json.NewEncoder(w).Encode(api.HealthStatus{OK: true, ContractVersion: domain.ReadContractVersion})
 }
 
 func hashToken(raw string) domain.Hash { return api.TokenHash(raw) }

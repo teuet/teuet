@@ -267,8 +267,10 @@ func checkCodexLoginStatus(ctx context.Context, bin string, env []string) *plugi
 	if msg == "" {
 		msg = "codex login status reported not logged in"
 	}
-	return &plugin.RuntimeError{Class: plugin.ErrorAuth, Message: msg}
+	return &plugin.RuntimeError{Class: plugin.ErrorAuth, Message: msg, LoginCommand: codexLoginCommand}
 }
+
+const codexLoginCommand = "codex login"
 
 const codexQuotaTimeout = 5 * time.Second
 
@@ -588,7 +590,7 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 			return err
 		}
 	} else if rtErr := runtimecli.ClassifyStream(exitCode, completed, streamCodes, strings.Join(jsonErrors, "\n"), stderr, "", a.currentTime()); rtErr != nil {
-		if err := emit(plugin.Event{Error: rtErr}); err != nil {
+		if err := emit(plugin.Event{Error: runtimecli.WithLoginCommand(rtErr, codexLoginCommand)}); err != nil {
 			return err
 		}
 	} else if exitCode == 0 {

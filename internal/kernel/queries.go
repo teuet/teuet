@@ -476,7 +476,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Operation:          operationStatus(d, sideEffects, asks),
 			SeenByL3:           seen,
 			ReviewRetainedFrom: review.RetainedFrom,
-			LandedCommits:      landedCommits(d, sideEffects),
+			LandedCommits:      landedCommits(d, sideEffects, rows),
 			Outcome:            itemOutcome(d, sideEffects, seen),
 			MergeName:          d.MergeName(),
 			Wait:               wait,

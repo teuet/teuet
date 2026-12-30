@@ -183,7 +183,7 @@ func (c command) repoTargets(draft []domain.RepoTarget, item domain.Dossier) ([]
 			t.Branch = "refs/heads/" + t.Branch
 		}
 		if t.Branch != "" && (!branchPattern.MatchString(t.Branch) || domain.IsFleetBranch(t.Branch)) {
-			return nil, invalid(fmt.Sprintf("an item cannot land on %q: name a branch such as release/1 that is no fleet branch", t.Branch))
+			return nil, invalid(fmt.Sprintf("an item cannot land on %q: name a working branch such as integration that is no fleet branch", t.Branch))
 		}
 	}
 	for _, repo := range repos {

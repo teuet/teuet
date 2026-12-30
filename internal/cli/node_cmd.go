@@ -259,10 +259,31 @@ func checkRepoRoots(ctx context.Context, roots map[domain.ID]string, registered 
 	return served, ctx.Err()
 }
 
-// Background workers share the lock so an upgrade can start its replacement.
-// A foreground worker needs exclusive use of the node and its process registry.
-func lockNodeWorker(home string, node domain.ID, foreground bool) (*os.File, error) {
-	return lockFile(filepath.Join(home, "worker-"+sanitizeFileToken(string(node))+".lock"), foreground)
+// A worker started by teuet do needs exclusive use of the process registry.
+func lockNodeWorker(home string, node domain.ID, exclusive bool) (*os.File, error) {
+	return lockFile(filepath.Join(home, "worker-"+sanitizeFileToken(string(node))+".lock"), exclusive)
+}
+
+const workerHandoverEnv = "TEUET_WORKER_HANDOVER"
+
+func lockStartingNodeWorker(home string, node domain.ID) (*os.File, error) {
+	handover := os.Getenv(workerHandoverEnv) == "1"
+	_ = os.Unsetenv(workerHandoverEnv)
+	if !handover {
+		// Serialize ordinary starts across the exclusive check and shared acquisition.
+		start, err := acquireFileLock(filepath.Join(home, "worker-"+sanitizeFileToken(string(node))+".start.lock"))
+		if err != nil {
+			return nil, err
+		}
+		defer start.Close()
+		active, err := lockNodeWorker(home, node, true)
+		if err != nil {
+			return nil, err
+		}
+		active.Close()
+	}
+	// The upgrade successor can start before its predecessor drains.
+	return lockNodeWorker(home, node, false)
 }
 
 func lockNodeHost(home string, member domain.ID) (*os.File, error) {
@@ -323,6 +344,9 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 		if err != nil {
 			return err
 		}
+		if _, err := client.RepositoryIDs(ctx); err != nil {
+			return err
+		}
 		_, err = client.Heartbeat(ctx, kernel.HeartbeatRequest{
 			NodeID: cfg.NodeID, Instance: rand.Text(), HostRuntime: &cfg.HostL3.Runtime,
 		})
@@ -330,11 +354,6 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 			_, err = fmt.Fprintln(os.Stdout, hostUpgradeReady)
 		}
 		return err
-	}
-	if !cfg.Hosting && cfg.foreground == nil {
-		if exe, err := os.Executable(); err == nil {
-			nodeagent.CleanupUpgrade(exe)
-		}
 	}
 	var hostHandover string
 	if cfg.Hosting {
@@ -347,28 +366,16 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 		}
 		defer lock.Close()
 	} else if cfg.foreground == nil {
-		lock, err := lockNodeWorker(home, cfg.NodeID, false)
+		lock, err := lockStartingNodeWorker(home, cfg.NodeID)
 		if errors.Is(err, errWriterActive) {
-			return errors.New("this machine is already serving work through teuet do")
+			return fmt.Errorf("another node is already running for this home. Run `teuet --home %s node service status` to check whether the service is running", quoteJoinHome(home))
 		}
 		if err != nil {
 			return err
 		}
 		defer lock.Close()
-	}
-	// Older watchers may ignore unfamiliar fields. Check support before even
-	// qualifying runtimes (which records pool probes).
-	if cfg.Acceptance != nil {
-		c, err := api.NewClient(target.ClientConfig)
-		if err != nil {
-			return err
-		}
-		status, err := c.Health(ctx)
-		if err != nil {
-			return fmt.Errorf("check acceptance target support: %w", err)
-		}
-		if !status.OK || !status.AcceptanceTarget {
-			return errors.New("the server does not support acceptance targets")
+		if exe, err := os.Executable(); err == nil {
+			nodeagent.CleanupUpgrade(exe)
 		}
 	}
 	client, err := deps.newClient(target.ClientConfig)
@@ -391,9 +398,25 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 			watchServer(watchCtx, home, cfg.DeadmanNotifier, server, stderr)
 		})
 	}
-	// One authenticated GET serves both the doctor's server-reachability/repo-registration
-	// checks (logged as warnings, never blocking) and the registered-repository validation below.
 	registered, regErr := client.RepositoryIDs(ctx)
+	if errors.Is(regErr, api.ErrViewContractMismatch) {
+		return regErr
+	}
+	// Older watchers may ignore unfamiliar fields. Check support before even
+	// qualifying runtimes (which records pool probes).
+	if cfg.Acceptance != nil {
+		c, err := api.NewClient(target.ClientConfig)
+		if err != nil {
+			return err
+		}
+		status, err := c.Health(ctx)
+		if err != nil {
+			return fmt.Errorf("check acceptance target support: %w", err)
+		}
+		if !status.OK || !status.AcceptanceTarget {
+			return errors.New("the server does not support acceptance targets")
+		}
+	}
 	if regErr == nil {
 		var err error
 		if cfg.RepoRoots, err = resolveRepoRoots(cfg.RepoRoots, registered); err != nil {

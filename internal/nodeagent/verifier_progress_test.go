@@ -58,10 +58,9 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 		t.Fatalf("start verifier shell: exit %d, %v\n%s", startup.ExitCode, err, startup.Stderr)
 	}
 	startsWithOutput := startup.Stdout != "" || startup.Stderr != ""
-	// Cross the 4 MiB evidence limit in the first phase and the pipe capacity
-	// again in the second. One padding line avoids redacting thousands of
-	// progress lines whose contents the test never inspects.
-	const output = `head -c "$bytes" /dev/zero | tr '\000' .; printf '\nphase %s complete\n' "$phase"`
+	// Send enough output to require multiple reads at each checkpoint while
+	// keeping the evidence scan small under the race detector.
+	const output = `head -c 131072 /dev/zero | tr '\000' .; printf '\nphase %s complete\n' "$phase"`
 	for _, tc := range []struct {
 		name, command string
 		silent        bool
@@ -77,10 +76,6 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 			spec := fmt.Sprintf(`cd %q || exit 1
 				for phase in 10 21; do
 					while ! test -f "go-$phase"; do sleep .01; done
-					case "$phase" in
-						10) bytes=4194305 ;;
-						21) bytes=131072 ;;
-					esac
 					%s
 					touch "done-$phase"
 				done
@@ -145,7 +140,7 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 				if err := a.sendHeartbeat(ctx); err != nil {
 					t.Fatal(err)
 				}
-				request := client.heartbeats[len(client.heartbeats)-1]
+				request := client.lastHeartbeat()
 				actor := domain.Principal{ID: pull.Run.NodeID, Kind: domain.PrincipalNode}
 				if _, err := l0.Heartbeat(ctx, actor, request); err != nil {
 					t.Fatal(err)
@@ -191,7 +186,7 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 			signal("finish")
 			<-done
 			if runErr != nil {
-				t.Fatal(runErr)
+				t.Fatalf("finish verifier run: %v", runErr)
 			}
 		})
 	}

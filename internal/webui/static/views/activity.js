@@ -18,18 +18,17 @@ const TEXT_MAX = 120;
 const SCROLLED = 200; // px; below this a new line may push content down
 const SECTIONS = ['feed', 'decisions'];
 const MERGE_WINDOW_MS = 60 * 60 * 1000; // a burst folds same-item lines within this window, same day
-const LANDED_KINDS = new Set(['landed', 'approve_landed']);
+const CONFIRMATION_KINDS = new Set(['landed', 'approve_landed']);
 const GOAL_KINDS = new Set(['goal_acceptance']);
-// approve_landed reads and glyphs exactly as "landed" (never a second verb for one outcome); "approved" alone
-// stays its own verb for a verdict that did not land.
+// Both confirmation kinds use the same verb.
 const VERB_ALIAS = { approve_landed: 'landed' };
 const FILTERS = ['all', 'landed', 'decisions', 'goals'];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-// categoryOfKind sorts an (already-effective) kind into one of the four filter buckets.
+// categoryOfKind sorts a recorded kind into one of the four filter buckets.
 function categoryOfKind(kind) {
-  if (LANDED_KINDS.has(kind)) return 'landed';
+  if (CONFIRMATION_KINDS.has(kind)) return 'landed';
   if (GOAL_KINDS.has(kind)) return 'goals';
   return 'decisions';
 }
@@ -182,31 +181,11 @@ function toggleExpand(node, ctx, items, isKnown = false) {
   more?.setAttribute('hidden', '');
 }
 
-// isLandedApproval: a plain "approve" verdict (DecisionApprove) whose every named item is already
-// confirmed on the Board is the confirmation that landed it -- it reads and glyphs as a landing, not
-// a bare verdict, so it never borrows the ◆ reserved for KR/objective changes (SPEC review #3). The
-// kernel already folds an approval into "approve_landed" when it lands within the pairing window; this
-// covers the item still showing confirmed once that window has passed.
-function isLandedApproval(kind, decisionItems) {
-  if (kind !== 'approve') return false;
-  const items = list(decisionItems);
-  return items.length > 0 && items.every((it) => it.dossier_id && it.state === 'confirmed');
-}
-
-// effectiveKind is the one kind every other read (glyph, verb, day summary, filter) agrees on for a raw decision:
-// VERB_ALIAS's rename, or "landed" for a plain approve that isLandedApproval already reads as a landing. Computing
-// this once here, instead of re-deriving the raw kind in each reader, is what keeps the day summary's tally, the
-// filter chips, and the entry's own glyph/verb from disagreeing on the same event (SPEC review: filters vs day
-// headers).
-function effectiveKind(d) {
-  return isLandedApproval(d.kind, d.items) ? 'landed' : (VERB_ALIAS[d.kind] || d.kind);
-}
-
 // categoriesOf is every filter bucket a burst's raw decisions touch -- never just the newest member's bucket, so
 // a burst that merges a goal change into a later landing (or an approval that lands) still counts under every
 // filter an event inside it belongs to, matching the day header's per-event tally.
 function categoriesOf(burst) {
-  return new Set(burst.decisions.map((d) => categoryOfKind(effectiveKind(d))));
+  return new Set(burst.decisions.map((d) => categoryOfKind(d.kind)));
 }
 
 // burstsOf folds consecutive (newest-first) single-item lines that name the same item, the same day, within
@@ -232,7 +211,7 @@ function burstsOf(decisions) {
 // buildEntry reads one burst as an entry that reads as one plain sentence: line 1 is the kind glyph with the
 // handle and its title (a bulk line instead stacks each of the first HANDLES_SHOWN items, handle and title, on
 // its own line, then a "+N more" line that expands the rest in place); line 2 is the verbs in chronological
-// order (each already a self-contained sentence, e.g. "Landed", "Finding acted on" — never a trailing
+// order (each already a self-contained sentence, e.g. "Confirmed", "Finding acted on" — never a trailing
 // preposition or colon), the actor (only when it is not the signed-in principal) and the time of the newest
 // member. No evidence button sits on the line any more; the entry itself opens the detail panel (single item) or
 // expands in place (multiple items).
@@ -244,14 +223,13 @@ function buildEntry(st, burst) {
   const total = Math.max(newest.total || 0, items.length);
   const bulk = total > 1;
   const item = items[0];
-  const isKnown = effectiveKind(newest) === 'known';
-  const glyph = glyphFor(effectiveKind(newest));
+  const isKnown = newest.kind === 'known';
+  const glyph = glyphFor(newest.kind);
   const showActor = Boolean(newest.actor) && newest.actor !== st.principal;
-  // Consecutive identical verbs (e.g. a plain approve and its later confirmation both reading as "Landed") fold
-  // into one: the sentence names each distinct thing that happened, never the same word twice in a row.
+  // Consecutive identical verbs fold into one.
   const verbs = chronological.map((d) => {
     const n = Math.max(d.total || 0, list(d.items).length, 1);
-    const kind = effectiveKind(d);
+    const kind = VERB_ALIAS[d.kind] || d.kind;
     return t(n > 1 ? `team.did.${kind}N` : `team.did.${kind}`, { n });
   });
   const verbText = verbs.filter((v, i) => v !== verbs[i - 1]).join(' · ');
@@ -328,22 +306,19 @@ function dayLabel(day, asOf) {
   return day === dayOf(yesterday) ? `${t('activity.yesterday')} · ${plain}` : plain;
 }
 
-// daySummary tallies the day's raw (unmerged) L0 lines into the one summary sentence under the day header, by
-// the same effectiveKind every filter chip reads: a plain approve that already landed counts as landed here too,
-// so the header's count never exceeds what the Landed filter can actually show (SPEC review: filters vs day
-// headers).
+// daySummary counts the recorded decisions using the same kinds as the filters.
 function daySummary(dayLines) {
-  let landed = 0, rejected = 0, findings = 0, goals = 0;
+  let confirmed = 0, rejected = 0, findings = 0, goals = 0;
   for (const d of dayLines) {
     const n = Math.max(d.total || 0, list(d.items).length, 1);
-    const kind = effectiveKind(d);
-    if (LANDED_KINDS.has(kind)) landed += n;
+    const kind = d.kind;
+    if (CONFIRMATION_KINDS.has(kind)) confirmed += n;
     else if (kind === 'reject') rejected += n;
     else if (kind === 'finding_acted' || kind === 'finding_dismissed') findings += n;
     else if (GOAL_KINDS.has(kind)) goals += n;
   }
   return [
-    landed ? t('activity.summary.landed', { n: landed }) : '',
+    confirmed ? t('activity.summary.landed', { n: confirmed }) : '',
     rejected ? t('activity.summary.rejected', { n: rejected }) : '',
     findings ? t('activity.summary.findings', { n: findings }) : '',
     goals ? t('activity.summary.goals', { n: goals }) : '',

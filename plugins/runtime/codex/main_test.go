@@ -452,8 +452,8 @@ esac
 		if err != nil {
 			t.Fatalf("Probe error: %v", err)
 		}
-		if resp.OK || resp.Error == nil || resp.Error.Class != plugin.ErrorAuth {
-			t.Fatalf("expected auth error on 'Not logged in' output, got %+v", resp)
+		if resp.OK || resp.Error == nil || resp.Error.Class != plugin.ErrorAuth || resp.Error.LoginCommand != "codex login" {
+			t.Fatalf("expected auth error with sign-in command, got %+v", resp.Error)
 		}
 	})
 

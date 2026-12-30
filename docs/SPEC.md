@@ -770,8 +770,9 @@ A failed check or a rejecting review sends the same item back to its writer and 
 - Dependents that started on the landed commit are told once (§4.2).
 - A pass and a review count for the delivery that landed, also when it was replayed on a newer base (§4.4, §4.11).
   A publisher delivery is checked again on the published content before the item closes.
-- An item cancelled or parked after a landing keeps its commits on the branch.
-  Its view names them (`landed_commits`) and says that they were never confirmed.
+- The item view names the commits on its branches since its last confirmation, or since it began (`landed_commits`).
+  This includes commits from earlier goal revisions and commits that stay on a branch when the item is cancelled or parked.
+  Questions at the rework and wake limits name these branches and commits when present.
 - Regression questions, receipts and dispositions from ledgers of earlier versions stay as history.
 
 **One evaluation.**
@@ -932,6 +933,7 @@ The worker's run is the operation, its `bundle` is the evidence, and there is no
 
 **Publication targets.**
 A repository has a list of targets, at most one per branch (`teuet repo add --target "<branch>:<form>"`).
+Only working branches are registered, because an item lands on its target before it is confirmed, and a release branch is moved by a release step outside.
 Only a human may set or change them.
 `--target` replaces the whole list, `none` clears it.
 
@@ -1581,14 +1583,18 @@ Use the prompt or a private file when the calling shell records commands.
 In order, join
 
 1. qualifies the bundled adapters of installed vendor CLIs or the `--runtime` candidates, keeps existing declarations and saves newly qualified ones;
+   When an adapter supplies a login command for a signed-out CLI, join shows it and asks the member to repeat the same join command.
 2. stages locally generated human, L3 and machine credentials, registers the machine and activates those credentials.
    Repeating the command after interruption uses the same credentials and node if the invitation was already redeemed here.
    When another machine redeemed it or it expired, ask for a new invitation;
+   When the name differs from the invitation, use its intended name or ask an owner for a new invitation.
 3. binds the current checkout by explicit mapping or credential-free origin match.
    Outside a checkout it clones the sole registered repository with a shared Git address, using the machine's Git credentials without prompting.
    When several qualify, name one with `--repo ID`.
+   Without a shared Git address, join shows how to use an existing checkout with `--repo ID=/path`.
    A clone never overwrites an existing checkout, and failure names the address without credentials and the required Git access;
 4. starts the background service unless `--no-service` was given, then runs the doctor checks;
+   With `--no-service`, join shows how to run the node in the foreground for the selected home.
 5. files and follows a repository-free trial item owned by the member and routed to this machine, choosing the cheapest model when declared costs can be compared.
    It reports “this machine is ready to work” as soon as a worker on this machine delivers and the file check passes on that delivery.
    Review and confirmation can still be pending.
@@ -1889,6 +1895,8 @@ It gets no new leases, those in flight end normally, and then its token is revok
 It stays in history, audit and metrics; Now and Team show it with `--all`.
 
 **Node upgrades.**
+`teuet node run` and `teuet node doctor` check the server's read contract version before starting or reporting the node as ready.
+A mismatch names both contract versions and tells which side to upgrade, as `teuet status` does.
 L0 advertises a target version in heartbeat responses.
 `upgrade_policy` is `notify` (default: an attention item), `auto`, or `pinned <version>`.
 `teuet node upgrade --to <version>` and auto verify the release's checksum, run the candidate's `node doctor`, then swap the binary and keep the previous one, which `--rollback` restores; a failure leaves the installation untouched.
@@ -1960,14 +1968,15 @@ Otherwise, also when the size is unknown, a new session starts in the same direc
 L0 decides at the lease.
 A session belongs to its directory: with several repositories, to that of the first one still open.
 - Blind checks, audits, shadow runs and the first review after the goal changed always start new.
-- A continued worker receives only what is new (finding, answer, design decision, failed check, changed goal), never an empty task; a continued reviewer its brief with the new commit and what changed since the one it saw.
+- A continued worker receives what is new (finding, answer, design decision, failed check, changed goal) and the current acceptance checks from the full brief, with the same resolved scoped command when applicable.
+- A continued reviewer receives its brief with the new commit and what changed since the one it saw.
 - When the resume fails before any Output, Progress or Usage event, except by a refusal or `unknown_model`, the node starts a new session in the same run.
 
 **Directory.**
 A worker keeps that of the last leased worker run as it is; a reviewer gets the same path, clean, at the new commit.
 The node first stops an active predecessor and waits for its cleanup, and fetches the target's objects without touching a worker's refs or files.
 When the current delivery differs from a resumed worker's `HEAD`, the node fetches it into the clone and checks it out if the clone is clean and holds no newer work, failing as `environment` if the commit cannot be fetched.
-After a landing it then moves a worker's directory on to the tip of the target if that stands at the landed commit without edits, and leaves any other as it is.
+After a landing it then moves a worker's directory on to the tip of the target if it has no edits and stands at the delivered commit or an ancestor of it, and leaves any other as it is.
 A new worker session there gets the full brief and a redacted transfer note, for reference only: the prior runtime and model, why it changed, changed and uncommitted files, and the end of the stream.
 A worker gets a fresh directory after two environment failures in a row there, when the item is reopened, and for a design run.
 Without the directory (another node, or reclaimed) the node prepares a new one and replays an unmerged single-repository delivery of the current goal onto its base when that applies cleanly.
@@ -2356,6 +2365,8 @@ Beside it stands a JSON manifest with the snapshot's SHA-256, the schema version
 A backup older than **26 h**, or none, is a stale or unavailable reading (K7), never an alert.
 
 Before missing migrations run on a SQLite ledger that has a schema, L0 MUST write a private snapshot beside it, `<ledger file>.before-upgrade-v<N>` with N the number of migrations it holds, that passes `PRAGMA quick_check`; otherwise the ledger stays unmigrated and the start fails, and only the newest two of these copies are kept.
+
+`teuet serve` reports the old and new SQLite schema versions and the path to the copy after a ledger upgrade commits.
 
 With `TEUET_PG` set, both commands say that backup and verification are the job of the database, and exit 0.
 

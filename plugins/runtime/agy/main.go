@@ -340,7 +340,8 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 		}
 		return agyEmitExit(emit, exitCode, nil)
 	}
-	return agyEmitExit(emit, exitCode, runtimecli.ClassifyStream(exitCode, terminal, codes.String(), failures.String(), stderr, cliText, time.Now()))
+	failure := runtimecli.ClassifyStream(exitCode, terminal, codes.String(), failures.String(), stderr, cliText, time.Now())
+	return agyEmitExit(emit, exitCode, runtimecli.WithLoginCommand(failure, "agy login"))
 }
 
 func appendAgyDiagnostic(b *strings.Builder, message string) {

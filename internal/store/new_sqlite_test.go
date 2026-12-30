@@ -37,7 +37,7 @@ func TestNewLedgerEqualsMigratedOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer migrated.Close()
-	if err := migrateSQLite(t.Context(), migrated); err != nil {
+	if err := migrateSQLite(t.Context(), migrated, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := sqliteSchema(t, migrated)

@@ -60,11 +60,10 @@ func UpdateBranch(ctx context.Context, root, target, oldOID, newOID string, opID
 	if _, err := RunGit(ctx, root, "check-ref-format", target); err != nil {
 		return ErrPushRejected
 	}
-	common, err := runHookGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	common, err := GitCommonDir(ctx, root)
 	if err != nil {
 		return err
 	}
-	common = strings.TrimSuffix(common, "\n")
 	record := filepath.Join(common, checkoutRecoveryName)
 	defer lockRepositoryPath(record)()
 	if err := removeLegacyProtection(ctx, root, common); err != nil {

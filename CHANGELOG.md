@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- `teuet serve` reports ledger upgrades and the backup path, and node startup, doctor, and status say which side to upgrade when versions differ.
+
 - A question set to keep waiting after its deadline still holds dispatch and stays in the addressee's decisions until answered, withdrawn or superseded.
 - Nodes keep finished deliveries and check results through short server outages by renewing their leases and retrying artifact uploads and receipt submission.
 - Node heartbeats read only merges that may still be open or need their landing recorded.
@@ -41,6 +43,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Every invitation now expires after 24 hours, including those from `teuet token mint --invite` and unused ones made before this version. Nobody else can invite a name that is already a member.
 - Install and join a team from the invitation link in one command. Join can resume, clone a shared checkout and verify that the machine can finish an item.
 - Join shows which agent CLIs do the work and how to reach your supervisor. Use `teuet setup` to change hosting and the quota kept for yourself.
+- A second `teuet node run` for the same worker is refused while it is active. For the first upgrade to this version, install the update and restart the worker manually. Later automatic upgrades can start a replacement while the current worker drains.
 - Supervisor hold questions lead with the cause and name the item by handle and display title. Operation permission questions also use the handle and title.
 - Merge conflicts return to the writer without using rework budget. On the fifth conflict in a goal revision, the supervisor gets a question with the count and files.
 - The first failed check or rejecting review of a goal revision goes straight to the writer with its evidence. The coordinator handles later failures and answers that dispute the first.
@@ -715,7 +718,7 @@ Supervisors:
   holds it, it runs once, and an unknown outcome is never repeated by itself.
 - **A target for each branch.** `teuet repo add --target "<branch>:<publisher>=<external target>"`
   gives every branch of a repository its own external target, or `local`. An item names
-  its branch when it is created, `--repo-target '{"repo_id":"<ID>","branch":"release/1"}'`,
+  its branch when it is created, `--repo-target '{"repo_id":"<ID>","branch":"integration"}'`,
   and any number of items can go to the same branch. A branch that does not exist or has
   no target is refused at once and never falls back to main.
 - **Items over several repositories.** One item can change several repositories. They are

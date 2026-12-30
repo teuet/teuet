@@ -421,6 +421,9 @@ func TestGrokAdapterWithFakeCLI(t *testing.T) {
 				if res.rtErr == nil || res.rtErr.Class != tc.wantClass {
 					t.Fatalf("error = %+v, want class %s", res.rtErr, tc.wantClass)
 				}
+				if tc.wantClass == plugin.ErrorAuth && res.rtErr.LoginCommand != "grok login" {
+					t.Fatalf("sign-in command = %q", res.rtErr.LoginCommand)
+				}
 				if tc.wantRetry != nil && (res.rtErr.RetryAt == nil || !res.rtErr.RetryAt.Equal(*tc.wantRetry)) {
 					t.Fatalf("retry_at = %v, want %v", res.rtErr.RetryAt, *tc.wantRetry)
 				}

@@ -95,7 +95,10 @@ func (a *grokAdapter) run(ctx context.Context, req plugin.StartRequest, sessionF
 	if err := emit(plugin.Event{SessionID: sessionID}); err != nil {
 		return err
 	}
-	return a.cli.Run(ctx, req, buildGrokArgs(req, f.Name(), sessionFlag, sessionID), parseGrokLine, emit)
+	return a.cli.Run(ctx, req, buildGrokArgs(req, f.Name(), sessionFlag, sessionID), parseGrokLine, func(event plugin.Event) error {
+		event.Error = runtimecli.WithLoginCommand(event.Error, "grok login")
+		return emit(event)
+	})
 }
 
 func rawJSONString(raw json.RawMessage) (string, bool) {

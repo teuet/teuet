@@ -251,8 +251,8 @@ function jumpTo(target) {
   if (obj) scrollToAndFlash(obj);
 }
 
-// lastLandedText names the most recently confirmed row, for the Now strip's empty line.
-function lastLandedText(view) {
+// lastConfirmedText names the most recently confirmed row, for the Now strip's empty line.
+function lastConfirmedText(view) {
   let best = null;
   for (const lane of openLanes(view)) {
     for (const kr of lane.key_results || []) {
@@ -265,7 +265,7 @@ function lastLandedText(view) {
   }
   if (!best) return "";
   const outcome = outcomeText(best.c.outcome);
-  return t(outcome ? "work.now.lastDone" : "work.now.lastLanded", { handle: best.c.handle, when: fmtRelative(best.ended, view.as_of), outcome });
+  return t(outcome ? "work.now.lastDone" : "work.now.lastConfirmed", { handle: best.c.handle, when: fmtRelative(best.ended, view.as_of), outcome });
 }
 
 // rowsPlan budgets how many rows of each KR this paint reveals (chunked per KR).
@@ -306,11 +306,11 @@ function paint(view, budget, fx) {
   W.scopeBar.querySelector('[data-scope="archived"]').textContent = t("work.scope.archived", { n: archived });
   W.scopeBar.hidden = archived === 0 && W.scope === "open";
   W.empty.hidden = W.viewMode === "people" || lanes.length > 0;
-  if (W._lastLandedView !== view) {
-    W._lastLandedView = view;
-    W._lastLandedText = lastLandedText(view);
+  if (W._lastConfirmedView !== view) {
+    W._lastConfirmedView = view;
+    W._lastConfirmedText = lastConfirmedText(view);
   }
-  patchNow(W.now, W.nowEmpty, view.status || [], W.cells, view.as_of, W._lastLandedText, fx, pickLine);
+  patchNow(W.now, W.nowEmpty, view.status || [], W.cells, view.as_of, W._lastConfirmedText, fx, pickLine);
   paintKnown(view.known);
   paintPeople(view.people);
   const left = { n: budget };

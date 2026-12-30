@@ -92,8 +92,12 @@ func setupQualifyWorktree(ctx context.Context, baseDir string) (mainRepo, wtPath
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("git rev-parse --git-common-dir: %w", err)
 	}
-	rel, err := filepath.Rel(wtPath, commonGitDir)
-	if err != nil || !strings.HasPrefix(rel, "..") {
+	realWorktree, err := filepath.EvalSymlinks(wtPath)
+	if err != nil {
+		return "", "", "", "", fmt.Errorf("resolve worktree path: %w", err)
+	}
+	rel, err := filepath.Rel(realWorktree, commonGitDir)
+	if err != nil || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", "", "", "", fmt.Errorf("expected external common git dir outside worktree, got %q", commonGitDir)
 	}
 	return mainRepo, wtPath, commonGitDir, ledgerSentinel, nil

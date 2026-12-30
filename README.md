@@ -173,8 +173,8 @@ teuet init --owner lead
 #    The same address serves the API and the web UI. Put TLS in front of it for anything beyond a trusted network.
 teuet serve --listen 0.0.0.0:8080 --cas-url http://server.example.com:8080
 
-# 3. In another terminal on the server, register the server's checkout.
-teuet repo add --path /path/to/checkout
+# 3. In another terminal on the server, register the checkout and the Git address members can clone.
+teuet repo add --path /path/to/checkout --target "main:git=ssh://git@example.invalid/team/project.git#main"
 ```
 
 [Invite a teammate](docs/SETUP.md#join-a-team) with one sentence to your supervisor.

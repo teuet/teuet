@@ -296,7 +296,8 @@ func TestUpdateBranchRestoresLegacyHooks(t *testing.T) {
 	ctx := t.Context()
 	base := commitFile(t, root, "f", "before", "base")
 	tip := branchFrom(t, root, "main", "fleet/delivery", "f", "after", "delivery")
-	common, err := GitCommonDir(ctx, root)
+	t.Chdir(root)
+	common, err := GitCommonDir(ctx, ".")
 	if err != nil {
 		t.Fatal(err)
 	}

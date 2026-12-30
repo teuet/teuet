@@ -250,17 +250,25 @@ func (c command) currentReopenEvent(d domain.Dossier) (domain.AuditRow, bool, er
 		return domain.AuditRow{}, false, err
 	}
 	for i := len(rows) - 1; i >= 0; i-- {
-		for _, ch := range rows[i].Detail.Changes {
-			if ch.Field != "intent" {
-				continue
-			}
-			var after domain.Intent
-			if json.Unmarshal(ch.After, &after) == nil && after.Rev == d.Intent.Rev {
-				return rows[i], true, nil
-			}
+		if rev := reopenedIntentRevision(rows[i]); rev != 0 && rev == d.Intent.Rev {
+			return rows[i], true, nil
 		}
 	}
 	return domain.AuditRow{}, false, nil
+}
+
+func reopenedIntentRevision(row domain.AuditRow) domain.Revision {
+	if row.Kind == domain.EventDossierReopened {
+		for _, ch := range row.Detail.Changes {
+			if ch.Field == "intent" {
+				var after domain.Intent
+				if json.Unmarshal(ch.After, &after) == nil {
+					return after.Rev
+				}
+			}
+		}
+	}
+	return 0
 }
 
 func (c command) wasReopened(id domain.ID) (bool, error) {

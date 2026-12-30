@@ -34,19 +34,23 @@ type dossierFacts struct {
 	reviewReason  string            // why that delivery, if small, skips or needs review (dispatch.ReasonSmallDelivery*)
 	seen          bool              // a supervisor's approval replaced the review of that delivery
 	auditNot      string            // the same for the queued audit
-	defects       []domain.AuditRow // defect.reported events; a confirmed dossier is never reopened, so every one postdates landing
+	defects       []domain.AuditRow // defect reports and reopenings
 }
 
-// landedCommits lists what the item has on its target branches before it is confirmed. An ended
-// item lists every goal revision, because all of it stays there.
-func landedCommits(d domain.Dossier, effects []domain.SideEffect) []domain.LandedCommit {
+// landedCommits lists commits on the target branches from the current unconfirmed round.
+func landedCommits(d domain.Dossier, effects []domain.SideEffect, rows []domain.AuditRow) []domain.LandedCommit {
 	if d.State == domain.DossierConfirmed || d.Bundled() {
 		return nil
 	}
-	ended := d.State == domain.DossierCancelled || d.State == domain.DossierParked
+	var firstRev domain.Revision
+	for _, row := range slices.Backward(rows) {
+		if firstRev = reopenedIntentRevision(row); firstRev != 0 {
+			break
+		}
+	}
 	var out []domain.LandedCommit
 	for _, e := range slices.SortedStableFunc(slices.Values(effects), func(a, b domain.SideEffect) int { return a.UpdatedAt.Compare(b.UpdatedAt) }) {
-		if e.Action != domain.ActionMerge || e.State != domain.SideEffectCommitted || e.ResultRef == "" || !ended && e.IntentRev != d.Intent.Rev {
+		if e.Action != domain.ActionMerge || e.State != domain.SideEffectCommitted || e.ResultRef == "" || e.IntentRev < firstRev {
 			continue
 		}
 		branch, _, _ := strings.Cut(e.Target, "@")

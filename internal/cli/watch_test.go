@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -538,5 +539,50 @@ func TestAnnounceWatch(t *testing.T) {
 	announceWatch(&b, "/h", []httpEndpoint{{listener: l}})
 	if want := "teuet: watching /h; listening on " + l.Addr().String() + "\n"; b.String() != want {
 		t.Fatalf("got %q, want %q", b.String(), want)
+	}
+}
+
+func TestServeReportsLedgerUpgradeOnce(t *testing.T) {
+	requireTestServer(t)
+	home := testutil.SocketDir(t)
+	path := filepath.Join(home, ledgerName)
+	if err := writePrivateLine(filepath.Join(home, ownerName), "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(readRepoFile(t, "internal/store/migrations/0001_baseline.sql") + `
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY CHECK (version > 0)) STRICT;
+		INSERT INTO schema_migrations VALUES (1);`)
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	// Stop startup after the ledger opens so the output can be checked synchronously.
+	stop := errors.New("stop before serving")
+	deps := defaultWatchDeps()
+	deps.localCAS = func(cas.LocalConfig) (cas.Store, error) { return nil, stop }
+	for start := range 2 {
+		var output bytes.Buffer
+		if status := runCLI(t.Context(), []string{"--home", home, "serve"}, io.Discard, &output, dialCommand, deps, nil); status != 1 ||
+			!strings.Contains(output.String(), stop.Error()) {
+			t.Fatalf("serve exit %d: %s", status, &output)
+		}
+		version, err := store.SQLiteSchemaVersion(t.Context(), path)
+		if err != nil || version <= 1 {
+			t.Fatalf("ledger version = %d, %v", version, err)
+		}
+		copyPath := path + ".before-upgrade-v1"
+		if version, err := store.SQLiteSchemaVersion(t.Context(), copyPath); version != 1 || err != nil {
+			t.Fatalf("copy version = %d, %v", version, err)
+		}
+		line := fmt.Sprintf("Upgraded SQLite ledger from schema v1 to v%d. Backup: %s", version, copyPath)
+		if count := strings.Count(output.String(), line); count != 1-start {
+			t.Fatalf("serve start %d reported %d upgrades: %s", start+1, count, &output)
+		}
 	}
 }

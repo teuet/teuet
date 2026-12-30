@@ -189,9 +189,12 @@ func truncateSkipReason(reason string) string {
 }
 
 // runtimeOutcome states one discovered runtime's result: declared, or skipped with the reason.
-func runtimeOutcome(d nodeagent.DiscoveredRuntime) string {
+func runtimeOutcome(d nodeagent.DiscoveredRuntime, loginCommand string) string {
 	if d.Qualified {
 		return "declared"
+	}
+	if loginCommand != "" {
+		return "skipped: sign-in required. Run `" + loginCommand + "` and then run the same join command again"
 	}
 	if _, err := exec.LookPath(d.Spec.Command); err != nil {
 		return fmt.Sprintf("skipped: adapter %s not found on PATH", d.Spec.Command)
@@ -200,17 +203,21 @@ func runtimeOutcome(d nodeagent.DiscoveredRuntime) string {
 }
 
 // runtimeReport returns one line per runtime: the discovered outcomes, then the vendor-absent skips.
-func runtimeReport(discovered []nodeagent.DiscoveredRuntime, absent map[string]string) []string {
-	var lines []string
+func runtimeReport(discovered []nodeagent.DiscoveredRuntime, absent map[string]string) (lines []string, needsLogin bool) {
 	for _, d := range discovered {
-		lines = append(lines, fmt.Sprintf("runtime %s: %s", d.Spec.Name, runtimeOutcome(d)))
+		var command string
+		if err := d.ProbeResult.RuntimeError; !d.Qualified && err != nil && err.Class == plugin.ErrorAuth {
+			command = truncateSkipReason(err.LoginCommand)
+			needsLogin = needsLogin || command != ""
+		}
+		lines = append(lines, fmt.Sprintf("runtime %s: %s", d.Spec.Name, runtimeOutcome(d, command)))
 	}
 	for _, name := range bundledRuntimeNames {
 		if reason, ok := absent[name]; ok {
 			lines = append(lines, fmt.Sprintf("runtime %s: %s", name, reason))
 		}
 	}
-	return lines
+	return lines, needsLogin
 }
 
 // genomeRef is the label, version and sha of an active genome version; the payload stays out of
@@ -390,14 +397,15 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 			}
 		}
 	}
-	report := runtimeReport(discovered, absent)
+	report, needsLogin := runtimeReport(discovered, absent)
 	for _, spec := range settings.Runtimes {
 		report = append(report, fmt.Sprintf("runtime %s: already declared", spec.Name))
 	}
 	if probed && len(cfg.runtimes) == 0 && len(settings.Runtimes) == 0 {
-		return fmt.Errorf("no declared runtimes passed qualification:\n  %s\n"+
-			"install the teuet-runtime-<name> adapters on PATH (release builds ship them), or pass --runtime name=/path/to/adapter",
-			strings.Join(report, "\n  "))
+		if !needsLogin {
+			report = append(report, "install the teuet-runtime-<name> adapters on PATH (release builds ship them), or pass --runtime name=/path/to/adapter")
+		}
+		return fmt.Errorf("no declared runtimes passed qualification:\n  %s", strings.Join(report, "\n  "))
 	}
 	for _, spec := range cfg.runtimes {
 		if spec.PoolID == "" {
@@ -455,6 +463,7 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 	}
 	checks, err := runNodeDoctor(ctx, home, nodeDoctorConfig{}, defaultNodeRunDeps())
 	retry := "teuet --home " + quoteJoinHome(home) + " join"
+	foreground := "Run `teuet --home " + quoteJoinHome(home) + " node run` to start the node in the foreground"
 	badCheck := slices.IndexFunc(checks, func(c doctorCheck) bool { return !c.OK })
 	doctorOK := len(settings.Runtimes) > 0 && err == nil && badCheck < 0
 	doctorCommand := "teuet --home " + quoteJoinHome(home) + " node doctor"
@@ -470,7 +479,7 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 	case serviceLine == "background service failed to start":
 		hint = "Run `teuet --home " + quoteJoinHome(home) + " node service install` to start the background service"
 	case cfg.noService && !cfg.noTrial:
-		hint = "Run `" + retry + "` to start the service and try work readiness"
+		hint = foreground
 	case !cfg.noTrial:
 		progress := func(line string) { fmt.Fprintln(stderr, redactJoinSecret(line, token)) }
 		trialID, err = runJoinTrial(ctx, home, profile, settings.Runtimes, node.Capabilities, progress)
@@ -482,18 +491,23 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 			trialLine = fmt.Sprintf("Trial item %s passed its file check\n", trialID)
 		}
 	}
-	if cfg.noTrial || cfg.noService {
+	if cfg.noService || cfg.noTrial {
 		serviceLine += ". Work readiness was not tried"
 	}
 	ready := hint == "" && !cfg.noTrial
 	success := hint == ""
 	if ready {
 		hint = "this machine is ready to work"
+	} else if success && cfg.noService {
+		hint = foreground
 	} else if success {
 		hint = "Run `" + retry + "` to try work readiness"
 	}
 	text := fmt.Sprintf("this machine joined %s as %s\n%s\n%s\n%s\n",
 		profile.Server, shortID(profile.MemberID), cmp.Or(strings.Join(report, ", "), "runtimes already configured"), repoLine, serviceLine)
+	if cfg.noService && hint != foreground {
+		text += foreground + "\n"
+	}
 	for _, w := range result.Warnings {
 		text += "warning: " + w + "\n"
 	}

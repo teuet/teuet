@@ -108,13 +108,13 @@ func TestActivityOmitsOwnNameAndSummarisesTheDay(t *testing.T) {
 			t.Errorf("want %s in %s", want, got)
 		}
 	}
-	if !strings.Contains(got, "2 landed") || !strings.Contains(got, "1 rejected") {
+	if !strings.Contains(got, "2 confirmed") || !strings.Contains(got, "1 rejected") {
 		t.Errorf("day summary missing landed/rejected counts: %s", got)
 	}
 	browser.AssertClean(t)
 }
 
-// Selecting "Landed" leaves only landed entries, sets ?kind=landed in the hash and survives a live update; at
+// Selecting "Confirmed" leaves only landed entries, sets ?kind=landed in the hash and survives a live update; at
 // 390px no single-item entry is taller than 64px and the feed never forces horizontal scroll; clicking an entry
 // sets the hash to #/work/<handle> and the feed's first node is the same node afterwards.
 func TestActivityFilterAndPhoneEntryHeight(t *testing.T) {

@@ -191,8 +191,10 @@ func checkClaudeAuthStatus(ctx context.Context, bin string, env []string) *plugi
 	if msg == "" {
 		msg = "claude auth status reported not logged in"
 	}
-	return &plugin.RuntimeError{Class: plugin.ErrorAuth, Message: msg}
+	return &plugin.RuntimeError{Class: plugin.ErrorAuth, Message: msg, LoginCommand: claudeLoginCommand}
 }
+
+const claudeLoginCommand = "claude auth login"
 
 // claudeOAuthUsageURL is the OAuth usage endpoint the claude CLI's own /usage view reads
 // (dossier id-23EOEEXZ43R4372C6G3IG6HVAZ). "claude usage …" is not a subcommand but a
@@ -545,7 +547,7 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 		rtErr = runtimecli.ClassifyStream(exitCode, completed, streamCodes, failure, stderr, "", a.currentTime())
 	}
 	if rtErr != nil {
-		if err := emit(plugin.Event{Error: rtErr}); err != nil {
+		if err := emit(plugin.Event{Error: runtimecli.WithLoginCommand(rtErr, claudeLoginCommand)}); err != nil {
 			return err
 		}
 	}

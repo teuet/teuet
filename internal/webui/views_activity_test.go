@@ -250,8 +250,7 @@ func TestActivityFiltersMatchDayHeader(t *testing.T) {
 		feedLine("l1", "landed", 4*time.Minute, "O1.KR1.W1"),
 		feedLine("g1", "goal_acceptance", 5*time.Minute, "O1.KR1.W1"),
 		feedLine("l2", "landed", 10*time.Minute, "O1.KR1.W2"),
-		// ap1 is a plain "approve" whose item the Board already shows confirmed: it reads and glyphs as landed
-		// (isLandedApproval), so it must count, and filter, as landed too -- never as a bare "decision".
+		// ap1 is an approval for an item that the Board now shows as confirmed.
 		feedLine("ap1", "approve", 15*time.Minute, "O1.KR1.W3"),
 		feedLine("rj1", "reject", 20*time.Minute, "O1.KR1.W4"),
 	))
@@ -265,7 +264,7 @@ func TestActivityFiltersMatchDayHeader(t *testing.T) {
 
 	keysOf := `[...document.querySelectorAll('[data-key^="decision:"]')].map((n) => n.dataset.key)`
 	summary := browser.EvalString(t, `document.querySelector('.feed-day-summary').textContent`)
-	for _, want := range []string{"3 landed", "1 rejected", "1 goals revised"} {
+	for _, want := range []string{"2 confirmed", "1 rejected", "1 goals revised"} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("day summary = %q, want it to contain %q", summary, want)
 		}
@@ -284,14 +283,14 @@ func TestActivityFiltersMatchDayHeader(t *testing.T) {
 		return out
 	}
 
-	if got := clickFilter("landed"); strings.Join(got, ",") != "decision:l1,decision:l2,decision:ap1" {
-		t.Errorf("landed filter keys = %v, want the 3 bursts the day header's \"3 landed\" counts (including the merged goal burst and the landed approve)", got)
+	if got := clickFilter("landed"); strings.Join(got, ",") != "decision:l1,decision:l2" {
+		t.Errorf("confirmed filter keys = %v, want the two recorded confirmations", got)
 	}
 	if got := clickFilter("goals"); strings.Join(got, ",") != "decision:l1" {
 		t.Errorf("goals filter keys = %v, want the 1 burst the day header's \"1 goals revised\" counts", got)
 	}
-	if got := clickFilter("decisions"); strings.Join(got, ",") != "decision:rj1" {
-		t.Errorf("decisions filter keys = %v, want only the reject (not the landed approve)", got)
+	if got := clickFilter("decisions"); strings.Join(got, ",") != "decision:ap1,decision:rj1" {
+		t.Errorf("decisions filter keys = %v, want the approval and rejection", got)
 	}
 	browser.AssertClean(t)
 }

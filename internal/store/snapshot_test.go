@@ -48,7 +48,7 @@ func oldLedger(t *testing.T) (path string, version int) {
 	db := openRawSQLite(t, path)
 	_, err := db.Exec("PRAGMA journal_mode = WAL")
 	must(t, err)
-	must(t, migrateSQLiteFrom(t.Context(), db, scripts, "migrations"))
+	must(t, migrateSQLiteFrom(t.Context(), db, scripts, "migrations", nil))
 	_, err = db.Exec("INSERT INTO team_members (id, timezone, joined_at, updated_at) VALUES ('alice', 'UTC', 10, 10)")
 	must(t, err)
 	return path, version
@@ -154,7 +154,7 @@ func TestThirdUpgradeRemovesOldestOwnCopy(t *testing.T) {
 	want := append([]string{"ledger.sqlite"}, foreign...)
 	for missing := 3; missing >= 0; missing-- {
 		scripts, version := migrationsWithoutLast(t, missing)
-		must(t, migrateSQLiteFrom(t.Context(), db, scripts, "migrations"))
+		must(t, migrateSQLiteFrom(t.Context(), db, scripts, "migrations", nil))
 		if missing == 3 {
 			continue
 		}

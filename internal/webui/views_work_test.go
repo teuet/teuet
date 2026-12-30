@@ -744,7 +744,7 @@ func TestWorkTrackShowsEarlyMarksOnlyWhenPresent(t *testing.T) {
 	}
 }
 
-func TestNowLastLandedPicksMostRecentConfirmation(t *testing.T) {
+func TestNowNamesMostRecentConfirmation(t *testing.T) {
 	t.Parallel()
 	items := landed(3)
 	items[2].merge = domain.PipelinePassed
@@ -764,7 +764,7 @@ func TestNowLastLandedPicksMostRecentConfirmation(t *testing.T) {
 		outcome domain.Outcome
 		want    string
 	}{
-		{domain.Outcome{Kind: domain.OutcomeMerged}, "last landed O1.KR1.W3 29m ago"},
+		{domain.Outcome{Kind: domain.OutcomeMerged}, "last confirmed O1.KR1.W3 29m ago"},
 		{domain.Outcome{Kind: domain.OutcomeReviewed}, "last O1.KR1.W3 29m ago · done after review, no outside target"},
 	} {
 		rows[2].Outcome = &tc.outcome

@@ -195,6 +195,10 @@ func TestGlobalTargetReachesNodeDoctor(t *testing.T) {
 	setDoctorTestTools(t)
 	var authorization string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/health" {
+			testCompatibleHealth(w, r)
+			return
+		}
 		if r.URL.Path == "/node/repositories" {
 			authorization = r.Header.Get("Authorization")
 		}
@@ -296,6 +300,8 @@ func TestDoctorReportsLearnedRouting(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
+				case "/api/v1/health":
+					testCompatibleHealth(w, r)
 				case "/node/repositories":
 					fmt.Fprint(w, `{"result":[]}`)
 				case "/api/v1/views/evolution":
@@ -363,6 +369,10 @@ func TestNodeDoctorNotesUnconfiguredNotifier(t *testing.T) {
 	run := func(t *testing.T, configured bool) (int, string) {
 		t.Helper()
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/health" {
+				testCompatibleHealth(w, r)
+				return
+			}
 			if r.URL.Path == "/deadman/notifier-status" {
 				if configured {
 					_, _ = w.Write([]byte(`{"result":{"configured":true}}`))
@@ -431,7 +441,10 @@ func TestNodeDoctorNotesUnconfiguredNotifier(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			srv := &http.Server{Handler: handler}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/v1/health", testCompatibleHealth)
+			mux.HandleFunc("/", handler)
+			srv := &http.Server{Handler: mux}
 			go func() { _ = srv.Serve(ln) }()
 			t.Cleanup(func() { _ = srv.Close() })
 

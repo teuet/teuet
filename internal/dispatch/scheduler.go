@@ -2677,8 +2677,11 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			return check.ID == domain.ScopedCheckID
 		})
 	}
-	if len(checks) > 0 || scoped {
-		b.WriteString("Acceptance checks:\n")
+	if len(checks) > 0 || codeWorker {
+		if codeWorker {
+			b.WriteString(workerChecksStart)
+		}
+		b.WriteString(acceptanceHead)
 		for _, chk := range checks {
 			reqLabel := "optional"
 			if chk.Required {
@@ -2688,6 +2691,11 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 		if scoped {
 			b.WriteString(WorkerScopedCheckLine)
+		} else if len(checks) == 0 {
+			b.WriteString("None.\n")
+		}
+		if codeWorker {
+			b.WriteString(acceptanceTail)
 		}
 	}
 	if run.Role == domain.RunReviewer {

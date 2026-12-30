@@ -261,7 +261,7 @@ func (s *Server) decideFinding(r *http.Request, auth domain.AuthenticatedPrincip
 
 func (s *Server) join(r *http.Request, auth domain.AuthenticatedPrincipal, req kernel.JoinRequest) (kernel.JoinResult, error) {
 	if auth.Scope.InviteOnly && auth.Owner != req.MemberID {
-		return kernel.JoinResult{}, fmt.Errorf("%w: invitation is for %s, not %s", kernel.ErrForbidden, auth.Owner, req.MemberID)
+		return kernel.JoinResult{}, fmt.Errorf("%w: invitation is for %q. Use the name in the invitation or ask a team owner for a new invitation", kernel.ErrForbidden, auth.Owner)
 	}
 	return s.cfg.Service.Join(r.Context(), auth.Principal, req)
 }
