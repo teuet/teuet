@@ -228,7 +228,7 @@ func TestHeadlinePrefersHeldStage(t *testing.T) {
 			{Stage: domain.StageAudit, Status: pending, OtherVendorThan: tc.auditNot},
 			{Stage: domain.StageConfirm, Status: pending},
 		}
-		equal(t, name, headline(tc.state, steps, domain.WaitNone, nil, nil).Stage, tc.want)
+		equal(t, name, headline(tc.state, steps, domain.WaitNone, nil, nil, nil).Stage, tc.want)
 	}
 }
 

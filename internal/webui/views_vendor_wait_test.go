@@ -32,7 +32,7 @@ func TestHeldReviewNamesVendor(t *testing.T) {
 			rows[i].Pipeline[at].Status, rows[i].Pipeline[at].OtherVendorThan = status, vendor
 		}
 		for i := range rows {
-			rows[i].Headline = headlineOf(rows[i].Pipeline, domain.WaitNone)
+			rows[i].Headline = headlineOf(rows[i].State, rows[i].NeedsHuman, rows[i].Pipeline, domain.WaitNone)
 		}
 		// A check queued beside the held review leaves Verify pending; the kernel keeps the headline on the review.
 		rows[0].Pipeline[1].Status = domain.PipelinePending

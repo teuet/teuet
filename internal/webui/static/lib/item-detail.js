@@ -136,9 +136,44 @@ function checkPhrase(c) {
 const agentVerdicts = (view) => (view?.verdicts || []).filter((v) => v.provenance === "agent");
 const humanVerdicts = (view) => (view?.verdicts || []).filter((v) => v.provenance !== "agent");
 
-// workRunCount is the single count of this dossier's own worker runs that the Build summary, its stage body
+// Present-round helpers driven by L0's view.return (K4): evidence from an earlier round is
+// separated from the present round so reopened or sent-back items never show stale results as current.
+function deliveryIsCurrent(d, view) {
+  if (!d?.delivery) return false;
+  if (d.intent?.rev && d.delivery.intent_rev && d.delivery.intent_rev < d.intent.rev) return false;
+  const ret = view?.return;
+  if (!ret?.at || !d.delivery.delivered_at) return true;
+  const at = new Date(ret.at).getTime(), del = new Date(d.delivery.delivered_at).getTime();
+  return ret.kind === "reopened" ? del >= at : del > at;
+}
+function runIsCurrent(r, view) {
+  const ret = view?.return;
+  if (!ret) return true;
+  if (r.intent_rev && view.dossier?.intent?.rev && r.intent_rev < view.dossier.intent.rev) return false;
+  if (!r.ended_at) return true;
+  return !ret.at || !r.queued_at || new Date(r.queued_at).getTime() >= new Date(ret.at).getTime();
+}
+function verdictIsCurrent(v, view) {
+  const ret = view?.return;
+  if (!ret) return true;
+  if (v.intent_rev && view.dossier?.intent?.rev && v.intent_rev < view.dossier.intent.rev) return false;
+  return !ret.at || !v.created_at || new Date(v.created_at).getTime() > new Date(ret.at).getTime();
+}
+function effectIsCurrent(e, view) {
+  const ret = view?.return;
+  if (!ret) return true;
+  if (e.intent_rev && view.dossier?.intent?.rev && e.intent_rev < view.dossier.intent.rev) return false;
+  return !ret.at || !e.updated_at || new Date(e.updated_at).getTime() >= new Date(ret.at).getTime();
+}
+function findingIsCurrent(f, view) {
+  const ret = view?.return;
+  if (!ret?.at || !f.created_at) return true;
+  return new Date(f.created_at).getTime() > new Date(ret.at).getTime();
+}
+
+// workRunCount is the single count of this round's worker runs that the Build summary, its stage body
 // and its ×N retry badge all read. The runs of folded items are in the Attempts table only.
-const workRunCount = (view) => (view?.runs || []).filter((r) => r.role === "worker").length;
+const workRunCount = (view) => (view?.runs || []).filter((r) => r.role === "worker" && runIsCurrent(r, view)).length;
 
 // latestSideEffect picks the side effect the merge stage's one-line summary names: the committed one when
 // there is one (a retried merge's earlier fence_rejected attempt must never outrank the push that actually
@@ -181,21 +216,26 @@ function summaryText(view, stage, cell) {
   }
   const step = (cell?.pipeline || []).find((p) => p.stage === stage);
   const status = step?.status || "pending";
-  if (stage === "review" && view.review_retained_from) {
+  if (stage === "review" && view.review_retained_from && status !== "pending") {
     return t("detail.review.retained", { sha: shortHash(view.review_retained_from) });
   }
   if (status === "skipped") return step.skip_reason ? t(`detail.skip.${step.skip_reason}`) : word(status);
   if (step?.other_vendor_than) return t("wait.otherVendor", { vendor: step.other_vendor_than });
   // Why L0 requires the review of a small delivery stands beside whatever the stage says.
   const why = stage === "review" && step?.review_reason ? ` · ${t(`detail.review.${step.review_reason}`)}` : "";
-  // A stage the pipeline has not reached yet carries no result to report; a stage whose run failed states why
-  // it failed, not whatever zero-evidence phrasing its own case below would otherwise print (goal item 3).
-  if (status === "pending") return t("detail.notReached") + why;
+  // A queued stage waits for a lease; an unqueued pending stage has not been reached yet.
+  if (status === "pending") {
+    if (step?.queued) {
+      const wait = view.wait?.detail ? waitDetailText(view.wait) : "";
+      return (wait || t("detail.status.queued")) + why;
+    }
+    return t("detail.notReached") + why;
+  }
   if (status === "failed" && (stage === "merge" || stage in STAGE_ROLE) && !step?.review_decision) return stageFailureReason(view, step) + why;
   const last = (list) => list[list.length - 1];
   switch (stage) {
     case "work": {
-      if (d.delivery) {
+      if (deliveryIsCurrent(d, view)) {
         const text = t("detail.delivery", { sha: shortHash(d.delivery.artifact_sha256).slice(0, 7), rev: d.delivery.intent_rev, n: (view.artifacts || []).length });
         // How often the item was delivered and its goal revised (L0-derived; replaces the old rework number).
         return view.deliveries > 1 || view.goal_revisions > 0 ? `${text} · ${t("detail.history", { d: view.deliveries, r: view.goal_revisions })}` : text;
@@ -230,7 +270,20 @@ export const stageSummary = (view, stage, cell) => el("span", { class: "ip-summa
 
 function workRun(step, view) {
   const byStep = step?.run_id && (view?.runs || []).find((r) => r.id === step.run_id);
-  return byStep || [...(view?.runs || [])].reverse().find((r) => r.role === "worker");
+  if (byStep && runIsCurrent(byStep, view)) return byStep;
+  return [...(view?.runs || [])].reverse().find((r) => r.role === "worker" && runIsCurrent(r, view));
+}
+
+function runTone(r) {
+  if (r?.outcome) return tone(r.outcome, r.outcome === "succeeded" ? "ok" : "danger");
+  if (r?.lease_epoch > 0) return tone(word("running"), "l0");
+  return tone(t("detail.status.queued"), "warn");
+}
+
+function earlierFold(rows) {
+  if (!rows.length) return [];
+  return [el("details", { class: "ip-fold", dataset: { earlierRound: "" } },
+    el("summary", {}, t("detail.earlierRound")), ...rows)];
 }
 
 function workMeta(step, view) {
@@ -340,8 +393,15 @@ function canOpenTranscript(ctx, artifact) {
 
 // artifactsBlock lists a stage's CAS artifacts, one group per run (view.stage_artifacts is already
 // grouped and ordered by L0 — K4): the panel renders it, it does not derive it.
-function artifactsBlock(ctx, view, stage) {
-  const groups = (view.stage_artifacts || []).filter((g) => g.stage === stage);
+function artifactsBlock(ctx, view, stage, { currentOnly = false, earlierOnly = false } = {}) {
+  const runsByID = new Map((view.runs || []).map((r) => [r.id, r]));
+  const matchRound = (g) => {
+    if (!currentOnly && !earlierOnly) return true;
+    const run = runsByID.get(g.run_id);
+    const cur = run ? runIsCurrent(run, view) : !view.return;
+    return currentOnly ? cur : !cur;
+  };
+  const groups = (view.stage_artifacts || []).filter((g) => g.stage === stage && matchRound(g));
   const visible = (a) => stage !== "work" || a.type !== "log" || canOpenTranscript(ctx, a);
   const numbered = groups.map((g, i) => ({ ...g, n: i + 1, artifacts: g.artifacts.filter(visible) }))
     .filter((g) => g.artifacts.length);
@@ -354,28 +414,21 @@ function stageBody(ctx, item, stage, cell) {
   const view = item.view;
   const art = (sha, title) => evidence(t("detail.evidence"), () => ctx.openArtifact?.(sha, title));
   const none = () => [el("p", { class: "muted small" }, t("detail.nothing"))];
-  const { status, other_vendor_than: held } = (cell?.pipeline || []).find((p) => p.stage === stage) || {};
+  const stepObj = (cell?.pipeline || []).find((p) => p.stage === stage) || {};
+  const { status, queued, other_vendor_than: held } = stepObj;
+  const notReached = status === "pending" && !queued;
   let rows = [];
+  let earlierRows = [];
   if (stage === "work") {
     const d = view.dossier;
-    const step = (cell?.pipeline || []).find((p) => p.stage === "work");
-    const runs = (view.runs || []).filter((r) => r.role === "worker");
-    const last = workRun(step, view) || runs[runs.length - 1];
-    // This row's own "N runs" wording describes the runs actually listed here, not the pipeline step's
-    // separate retry tally (goal item 4 is about the header's own ×N badge and summary agreeing with each
-    // other, below and in summaryText — not about overruling what this view's own runs array holds).
+    const curDel = deliveryIsCurrent(d, view);
+    const allRuns = (view.runs || []).filter((r) => r.role === "worker");
+    const runs = allRuns.filter((r) => runIsCurrent(r, view));
+    const last = workRun(stepObj, view) || runs[runs.length - 1];
     const n = runs.length;
     const attempts = (view.attempts || []).filter((a) => !a.folded_from);
-    const earlier = attempts.slice(0, -1); // the latest attempt is already the delivery/run line above; the rest fold
-    // A delivered item's Build badge reflects the delivery, not whichever worker run happens to be last in time:
-    // a superseded attempt can end `cancelled` after an earlier run already delivered, and that cancelled run
-    // belongs in the earlier-attempts fold below, not read as the stage's own outcome.
-    const outcome = d.delivery ? "succeeded" : last?.outcome;
-    // The run line carries exactly one Evidence arrow: the delivery's own
-    // link when there is a delivery (the "delivery <sha> · rev N · N artifacts" text already shows
-    // once, in the stage head's meta line painted by paintContent, so this is only the link, not the
-    // text again), else the link to the run list itself when there was more than one.
-    const runEvidence = d.delivery
+    const earlier = curDel || !view.return ? attempts.slice(0, -1) : attempts;
+    const runEvidence = curDel
       ? art(d.delivery.artifact_sha256, t("detail.delivery", { sha: shortHash(d.delivery.artifact_sha256).slice(0, 7), rev: d.delivery.intent_rev, n: (view.artifacts || []).length }))
       : n > 1 ? evidence(t("detail.evidence"), () => ctx.openEvidence?.({ title: t("detail.runs", { n }), dossierID: d.id })) : null;
     const transcript = last?.id && (view.stage_artifacts || [])
@@ -388,16 +441,14 @@ function stageBody(ctx, item, stage, cell) {
         transcript
           ? recordLink(transcriptLabel, () => ctx.openArtifact?.(transcript.sha256, transcriptLabel))
           : el("span", { class: "muted small" }, t("detail.runs.noTranscript")),
-        outcome ? tone(outcome, outcome === "succeeded" ? "ok" : "danger") : tone(word("running"), "l0"))] : []),
-      ...(earlier.length ? [el("details", { class: "ip-fold" },
+        curDel ? tone("succeeded", "ok") : runTone(last))] : []),
+      ...(earlier.length ? [el("details", { class: "ip-fold", dataset: { earlierRound: "" } },
         el("summary", {}, earlier.length === 1 ? t("detail.attempts.fold.one") : t("detail.attempts.more", { n: earlier.length })),
         ...earlier.map((a, i) => attemptRow(ctx, a, view, i + 1)))] : []),
     ];
   } else if (stage === "verify") {
-    const probes = latestProbes(view);
+    const probes = notReached ? [] : latestProbes(view);
     const checks = view.dossier.intent?.acceptance || [];
-    // ip-probe/.ip-probe-label (truncated at phone width — section 2.8) keep the label and its Evidence button
-    // on one line instead of wrapping into a ragged two- or three-line row.
     rows = probes.map((p) => {
       const c = checks.find((x) => x.id === p.check_id);
       const id = c?.id || p.check_id;
@@ -408,10 +459,9 @@ function stageBody(ctx, item, stage, cell) {
         p.evidence_sha256 ? art(p.evidence_sha256, c?.spec || "") : el("span", {}));
     });
   } else if (stage === "review") {
-    const verdicts = agentVerdicts(view);
-    rows = verdicts.flatMap((v, i) => {
+    const renderVerdicts = (verdicts) => verdicts.flatMap((v, i) => {
       const found = v.findings || [];
-      const reason = found.length ? "" : oneLine(v.reason || "", 100); // the reason repeats the findings that blocked
+      const reason = found.length ? "" : oneLine(v.reason || "", 100);
       const earlier = i < verdicts.length - 1;
       return [
         ...(earlier ? [row(tone(v.decision, v.decision === "approve" ? "ok" : "warn"), reason)] : reason ? [row(reason)] : []),
@@ -424,12 +474,21 @@ function stageBody(ctx, item, stage, cell) {
           tone(t("detail.review.repaired"), "warn"))] : []),
       ];
     });
+    const all = agentVerdicts(view);
+    const cur = notReached ? [] : all.filter((v) => verdictIsCurrent(v, view));
+    const old = all.filter((v) => !cur.includes(v));
+    rows = renderVerdicts(cur);
+    earlierRows = renderVerdicts(old);
   } else if (stage === "audit") {
-    // Bug fix (goal item 3): an audit that ran and raised nothing still shows the auditor's own
-    // run(s), never a blank body for "Nothing recorded for this stage" while runs succeeded.
-    // A run held back for another vendor has not started; the summary says what it waits for.
-    const auditRuns = (view.runs || []).filter((r) => r.role === "auditor" && (r.outcome || !held));
-    const findingRows = (view.findings || []).map((f) => {
+    const allAuditRuns = (view.runs || []).filter((r) => r.role === "auditor" && (r.outcome || !held));
+    const curRuns = notReached ? [] : allAuditRuns.filter((r) => runIsCurrent(r, view));
+    const oldRuns = allAuditRuns.filter((r) => !curRuns.includes(r));
+    const renderRun = (r) => el("div", { class: "ip-row ip-audit-run", dataset: { auditRun: r.id } },
+      el("span", {}, runLabel(r)), runTone(r));
+    const allFindings = view.findings || [];
+    const curFindings = notReached ? [] : allFindings.filter((f) => findingIsCurrent(f, view));
+    const oldFindings = allFindings.filter((f) => !curFindings.includes(f));
+    const renderFinding = (f) => {
       const open = f.state === "open" && ctx.isHuman;
       const go = (name) => act(ctx, item, name, { finding: f });
       return el("div", { class: "ip-row ip-finding", dataset: { finding: f.state } },
@@ -437,57 +496,62 @@ function stageBody(ctx, item, stage, cell) {
         open ? el("span", { class: "ip-finding-actions" },
           el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: "acknowledge" }, onclick: () => go("acknowledge") }, t("action.finding.acknowledged")),
           el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: "dismiss" }, onclick: () => go("dismiss") }, t("action.finding.dismissed"))) : null);
-    });
-    rows = [
-      ...auditRuns.map((r) => el("div", { class: "ip-row ip-audit-run", dataset: { auditRun: r.id } },
-        el("span", {}, runLabel(r)), tone(r.outcome || word("running"), r.outcome === "succeeded" ? "ok" : r.outcome ? "danger" : "l0"))),
-      ...findingRows,
-    ];
+    };
+    rows = [...curRuns.map(renderRun), ...curFindings.map(renderFinding)];
+    earlierRows = [...oldRuns.map(renderRun), ...oldFindings.map(renderFinding)];
   } else if (stage === "merge") {
     const dec = (view.decisions || []).at(-1)?.decision;
     const allowed = dec ? t(dec.disposition?.kind === "Proceed" ? "detail.merge.allowed" : "detail.merge.decided", { policy: dec.policy_version || "policy", kind: String(dec.disposition?.kind || "").toLowerCase() }) : "";
-    const effects = view.side_effects || [];
-    const current = latestSideEffect(effects);
+    const allEffects = view.side_effects || [];
+    const curEffects = notReached ? [] : allEffects.filter((e) => effectIsCurrent(e, view));
+    const oldEffects = allEffects.filter((e) => !curEffects.includes(e));
     const mergeTarget = (rawTarget) => {
       const raw = String(rawTarget || "");
       const m = raw.match(/^(.*)@([0-9a-f]{8,})$/i);
       const base = (m ? m[1] : raw).replace(/^(?:id-[A-Z2-7]+:)?refs\/heads\//, "");
       return oneLine(m ? `${base}@${m[2].slice(0, 7)}` : base, 60);
     };
-    rows = effects.flatMap((s) => {
-      if (s.reason === ALREADY_PRESENT) return [row(t("detail.merge.alreadyPresent"))];
-      const done = s.state === "committed", bad = s.state === "fence_rejected" || s.state === "outcome_unknown";
-      const target = mergeTarget(s.target);
-      const line = view.merge_name ? (done ? t("detail.publish.done", { target, version: oneLine(s.result_ref, 40) }) : target)
-        : done && s.action === "merge" && s.result_ref ? t(s === current ? "detail.merge.target" : "detail.merge.done", { target, sha: shortHash(s.result_ref).slice(0, 7) }) : `${s.action} ${target}`;
-      const status = row([line, allowed].filter(Boolean).join(" · "), done ? "" : tone(s.state, bad ? "danger" : "warn"), s.irreversible && !view.merge_name ? (bad ? tone("irreversible", "danger") : tone(t("detail.merge.push", { target }), "muted")) : "");
-      return s.state === "fence_rejected" && s.reason ? [status, row(mergeRejection(ctx, view, s.reason))] : [status];
-    });
+    const renderEffects = (effects) => {
+      const current = latestSideEffect(effects);
+      return effects.flatMap((s) => {
+        if (s.reason === ALREADY_PRESENT) return [row(t("detail.merge.alreadyPresent"))];
+        const done = s.state === "committed", bad = s.state === "fence_rejected" || s.state === "outcome_unknown";
+        const target = mergeTarget(s.target);
+        const line = view.merge_name ? (done ? t("detail.publish.done", { target, version: oneLine(s.result_ref, 40) }) : target)
+          : done && s.action === "merge" && s.result_ref ? t(s === current ? "detail.merge.target" : "detail.merge.done", { target, sha: shortHash(s.result_ref).slice(0, 7) }) : `${s.action} ${target}`;
+        const stRow = row([line, allowed].filter(Boolean).join(" · "), done ? "" : tone(s.state, bad ? "danger" : "warn"), s.irreversible && !view.merge_name ? (bad ? tone("irreversible", "danger") : tone(t("detail.merge.push", { target }), "muted")) : "");
+        return s.state === "fence_rejected" && s.reason ? [stRow, row(mergeRejection(ctx, view, s.reason))] : [stRow];
+      });
+    };
+    rows = renderEffects(curEffects);
+    earlierRows = renderEffects(oldEffects);
   } else {
-    // Verdict lines read newest first, each with its own time, so a rejected-then-approved item never reads
-    // as contradictory (section 2.8).
     const byNewest = (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0);
+    const allVerdicts = humanVerdicts(view).slice().sort(byNewest);
+    const curVerdicts = notReached ? [] : allVerdicts.filter((v) => verdictIsCurrent(v, view));
+    const oldVerdicts = allVerdicts.filter((v) => !curVerdicts.includes(v));
+    const renderVerdict = (v) => el("div", { class: "ip-row ip-verdict", dataset: { decision: v.decision } },
+      tone(v.decision, v.decision === "approve" ? "ok" : "warn"), el("span", { class: "muted small mono" }, v.created_at ? fmtRelative(v.created_at, view.as_of) : ""),
+      el("span", {}, v.principal ? principal(v.principal) : ""), el("span", {}, oneLine(v.reason || "", 100)));
     rows = [
-      ...notesAfterDelivery(view),
-      ...humanVerdicts(view).slice().sort(byNewest).map((v) => el("div", { class: "ip-row ip-verdict", dataset: { decision: v.decision } },
-        tone(v.decision, v.decision === "approve" ? "ok" : "warn"), el("span", { class: "muted small mono" }, v.created_at ? fmtRelative(v.created_at, view.as_of) : ""),
-        el("span", {}, v.principal ? principal(v.principal) : ""), el("span", {}, oneLine(v.reason || "", 100)))),
+      ...(notReached ? [] : notesAfterDelivery(view)),
+      ...curVerdicts.map(renderVerdict),
       ...visibleItemAsks(view).map((a) => row(tone(a.supervisor_since ? t("inbox.withSupervisor") : t("detail.needsYou"), a.supervisor_since ? "muted" : "warn"),
         el("span", { style: { overflowWrap: "anywhere" } }, oneLine(a.question, 110),
           askRoutingText(a) && el("span", { class: "muted small" }, " · ", askRoutingText(a))))),
     ];
+    earlierRows = oldVerdicts.map(renderVerdict);
   }
-  // A stage not reached yet, or whose own run failed with nothing else to show, says so instead of whatever
-  // its own case above produced for the empty case (goal item 3); "confirmed with no verdict" states the one
-  // genuine contradiction a confirmed item with no verdict row would otherwise read as ("confirmed" above a
-  // body that says nothing was recorded).
   let body;
   if (rows.length) body = rows;
   else if (status === "pending" || stage === "review") body = [];
   else if (stage === "confirm" && item.state === "confirmed") body = [el("p", { class: "muted small" }, t("detail.confirm.landedNoVerdict"))];
-  else if (stage === "audit" || stage === "merge") body = rows; // their own summaries already say "none"
+  else if (stage === "audit" || stage === "merge") body = rows;
   else body = none();
-  return [...body, ...artifactsBlock(ctx, view, stage)];
+  const curArtifacts = notReached ? [] : artifactsBlock(ctx, view, stage, { currentOnly: Boolean(view.return) });
+  const oldArtifacts = view.return || notReached ? artifactsBlock(ctx, view, stage, { earlierOnly: Boolean(view.return) }) : [];
+  const folded = earlierFold([...earlierRows, ...oldArtifacts]);
+  return [...body, ...curArtifacts, ...folded];
 }
 
 // ---- Attempts: every attempt of the item, folded retries included (SPEC §2.6, §14.1) ------------------------------
@@ -781,6 +845,7 @@ function build() {
       el("p", { class: "ip-handle mono muted small", dataset: { itemHandle: "" } }),
       el("h2", { class: "ip-title", id: "ip-title", tabindex: "-1", dataset: { itemTitle: "" } }),
       el("p", { class: "ip-phrase", dataset: { phrase: "" } }),
+      el("div", { class: "ip-return", dataset: { itemReturn: "" } }),
       el("div", { dataset: { itemConflict: "" } })),
     el("div", { class: "ip-pipeline", dataset: { section: "pipeline" } },
       el("div", { class: "ip-rail", "aria-hidden": "true" }),
@@ -901,6 +966,20 @@ function paintRail(cell) {
   }
 }
 
+function paintReturn(ret, asOf) {
+  const slot = $("[data-item-return]");
+  if (!slot) return;
+  if (!ret?.kind) {
+    slot.replaceChildren();
+    return;
+  }
+  const head = el("div", { class: "ip-return-head" },
+    el("span", { class: "ip-return-kind" }, t(`detail.return.${ret.kind}`)),
+    ret.by?.id ? el("span", { class: "muted" }, principal(ret.by)) : null,
+    ret.at ? el("span", { class: "muted mono" }, fmtRelative(ret.at, asOf)) : null);
+  slot.replaceChildren(head, ret.reason ? el("p", { class: "ip-return-reason" }, ret.reason) : null);
+}
+
 // paintShell fills what a board cell already knows: the Objective/KR context, title, phrase, the stage statuses
 // and the rail. ctx is a locate() result: { cell, objective, kr, order }.
 function paintShell(ctx) {
@@ -916,6 +995,7 @@ function paintShell(ctx) {
   $("[data-item-handle]").textContent = handle; // goal item 5: the item's own handle, not just its title
   $("[data-item-title]").textContent = cell?.title || handle;
   $("[data-phrase]").textContent = phraseOf(cell);
+  paintReturn(ctx?.view?.return || cell?.headline?.return, ctx?.view?.as_of);
   patchPlanning($("[data-phrase]"), { deadline: ctx?.view ? ctx.view.dossier.deadline : cell?.deadline });
   for (const s of STAGES) {
     const step = cell?.pipeline?.find((p) => p.stage === s);
@@ -1185,7 +1265,7 @@ function paintContent(entry, { quiet = false } = {}) {
   ] : []));
   const body = $("[data-item-body]");
   const top = body.scrollTop;
-  const changeSec = renderChangeSection(ctx, view);
+  const changeSec = view.return && !deliveryIsCurrent(d, view) ? null : renderChangeSection(ctx, view);
   const existingChange = $(".ip-change");
   if (changeSec) {
     if (existingChange) existingChange.replaceWith(changeSec);
@@ -1203,8 +1283,11 @@ function paintContent(entry, { quiet = false } = {}) {
       w.until ? t("wait.until", { time: fmtTime(w.until) }) : w.until_unavailable && t("wait.noDeadline")];
     goalContent.push(el("p", { class: "muted small", dataset: { wait: "" } }, wait.filter(Boolean).join(" · ")));
   }
-  if (checks.length) {
-    goalContent.push(el("p", { class: "muted small" }, t("detail.acceptance", { n: checks.length, p: latestProbes(view).filter((p) => p.result === "pass").length })));
+  const commandChecks = checks.filter((c) => c.kind === "probe" || c.kind === "mutation");
+  if (commandChecks.length) {
+    const probes = latestProbes(view);
+    const passed = commandChecks.filter((c) => probes.some((p) => p.check_id === c.id && p.result === "pass")).length;
+    goalContent.push(el("p", { class: "muted small" }, t("detail.acceptance", { n: commandChecks.length, p: passed })));
   }
   if (d.required_capabilities?.length) {
     goalContent.push(el("p", { class: "muted small", dataset: { routing: "" } }, t("detail.routing", { words: routingWords(d.required_capabilities) })));

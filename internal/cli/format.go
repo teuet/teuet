@@ -303,6 +303,13 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 	case "quota_units":
 		why = l.Left + " units left"
 	}
+	if l.Return != nil {
+		prefix := pick(l.Return.Kind == "reopened", "reopened", "sent back")
+		if l.Return.Reason != "" {
+			prefix += ": " + l.Return.Reason
+		}
+		why = prefix + " · " + why
+	}
 	if l.Group == domain.StatusWaiting && l.Member != "" {
 		why += " by " + string(l.Member)
 	}

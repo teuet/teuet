@@ -262,3 +262,110 @@ func TestConfirmedItemHeadlineReadsLanded(t *testing.T) {
 		t.Fatalf("a confirmed item must read as landed, not %q · %q", cell.Headline.Stage, cell.Headline.Status)
 	}
 }
+
+func TestPresentRoundPipelineAndStatus(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	t1, t2, t3 := t0.Add(time.Minute), t0.Add(2*time.Minute), t0.Add(3*time.Minute)
+	ok, bad := domain.RunSucceeded, domain.RunFailed
+	idPtr := func(s domain.ID) *domain.ID { return &s }
+	sha1 := domain.SHA256Hex([]byte("delivery-1"))
+
+	// 1. Queued writer without a lease: waiting, not running, Build queued.
+	queued := domain.Dossier{ID: "queued", KRID: "kr-a", State: domain.DossierRunning, WaitingOn: domain.WaitNone}
+	queued.Handle.Handle = "O1.KR1.W1"
+	queued.Intent.Rev = 1
+	queuedRun := domain.Run{ID: "w-q", DossierID: idPtr(queued.ID), Role: domain.RunWorker, IntentRev: 1, QueuedAt: t0, LeaseEpoch: 0}
+
+	// 2. Reopened item: rev 1 had passed Build and Verify; rev 2 was reopened with a reason and a queued worker.
+	reopened := domain.Dossier{
+		ID: "reopened", KRID: "kr-a", State: domain.DossierRunning, WaitingOn: domain.WaitNone,
+		Delivery: &domain.Delivery{ArtifactSHA256: sha1, IntentRev: 1, DeliveredAt: t1},
+	}
+	reopened.Handle.Handle = "O1.KR1.W2"
+	reopened.Intent.Rev = 2
+	reopened.Intent.Acceptance = []domain.Check{{ID: "c1", Kind: domain.CheckProbe, Required: true}}
+	reopenEv := domain.AuditRow{
+		EventID: "ev-reopen", Kind: domain.EventDossierReopened, EntityKind: domain.EntityDossier,
+		DossierID: idPtr(reopened.ID), Actor: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}, At: t2,
+		Detail: domain.EventDetail{ReasonCode: "reopened", Changes: []domain.FieldChange{{Field: "reason", After: []byte(`"Pagination breaks on empty page"`)}}},
+	}
+
+	// 3. Rejected item: rev 1 had a failed audit run and a human rejection; now back in running with a leased worker.
+	rejected := domain.Dossier{
+		ID: "rejected", KRID: "kr-a", State: domain.DossierRunning, WaitingOn: domain.WaitNone,
+		Delivery: &domain.Delivery{ArtifactSHA256: sha1, IntentRev: 1, DeliveredAt: t1},
+	}
+	rejected.Handle.Handle = "O1.KR1.W3"
+	rejected.Intent.Rev = 1
+	rejected.Intent.Acceptance = []domain.Check{{ID: "c1", Kind: domain.CheckProbe, Required: true}}
+
+	runs := []domain.Run{
+		queuedRun,
+		{ID: "r-w1", DossierID: idPtr(reopened.ID), Role: domain.RunWorker, IntentRev: 1, QueuedAt: t0, EndedAt: &t1, Outcome: &ok},
+		{ID: "r-v1", DossierID: idPtr(reopened.ID), Role: domain.RunVerifier, IntentRev: 1, QueuedAt: t0, EndedAt: &t1, Outcome: &ok},
+		{ID: "r-w2", DossierID: idPtr(reopened.ID), Role: domain.RunWorker, IntentRev: 2, QueuedAt: t3, LeaseEpoch: 0},
+		{ID: "j-w1", DossierID: idPtr(rejected.ID), Role: domain.RunWorker, IntentRev: 1, QueuedAt: t0, EndedAt: &t1, Outcome: &ok},
+		{ID: "j-a1", DossierID: idPtr(rejected.ID), Role: domain.RunAuditor, IntentRev: 1, QueuedAt: t0, EndedAt: &t1, Outcome: &bad},
+		{ID: "j-w2", DossierID: idPtr(rejected.ID), Role: domain.RunWorker, IntentRev: 1, QueuedAt: t3, LeasedAt: &t3, LeaseEpoch: 1},
+	}
+	dossiers := []domain.Dossier{queued, reopened, rejected}
+	tx := &testTx{
+		dossiers: map[domain.ID]domain.Dossier{queued.ID: queued, reopened.ID: reopened, rejected.ID: rejected},
+		probes: []domain.ProbeResult{
+			{ID: "p-r1", DossierID: reopened.ID, RunID: "r-v1", CheckID: "c1", Result: domain.VerificationPass, IntentRev: 1, DeliverySHA256: sha1, RecordedAt: t1},
+		},
+		verdicts: []domain.Verdict{
+			{ID: "v-rej", DossierID: rejected.ID, IntentRev: 1, ArtifactSHA256: sha1, Decision: domain.DecisionReject, Provenance: domain.VerdictHuman, Reason: "Missing nil guard", CreatedAt: t2},
+		},
+		events: []domain.AuditRow{reopenEv},
+	}
+	for i := range dossiers {
+		dossiers[i].RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
+		tx.dossiers[dossiers[i].ID] = dossiers[i]
+	}
+
+	facts, err := collectFacts(t.Context(), tx, dossiers, runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs := []domain.Objective{{ID: "o1", Priority: 1}}
+	krs := []domain.KeyResult{{ID: "kr-a", ObjectiveID: "o1"}}
+	board := buildBoardView(goalsOf(objs, krs, dossiers, nil, t3), runs, facts)
+	rows := map[domain.ID]domain.BoardCell{}
+	for _, c := range board.Lanes[0].KeyResults[0].Rows {
+		rows[c.DossierID] = c
+	}
+
+	// Case 1: queued writer is waiting, not running.
+	qCell := rows[queued.ID]
+	if qCell.Headline.Kind != "waiting" || qCell.Headline.Working || !qCell.Pipeline[0].Queued {
+		t.Fatalf("queued cell headline/work = %+v / %+v, want kind=waiting working=false queued=true", qCell.Headline, qCell.Pipeline[0])
+	}
+
+	// Case 2: reopened item carries its reason, resets Build/Verify to present round, and has no empty Feedback stage.
+	rCell := rows[reopened.ID]
+	if rCell.Headline.Return == nil || rCell.Headline.Return.Kind != "reopened" || rCell.Headline.Return.Reason != "Pagination breaks on empty page" {
+		t.Fatalf("reopened headline return = %+v", rCell.Headline.Return)
+	}
+	if rCell.Headline.Kind != "waiting" || rCell.Pipeline[0].Status != domain.PipelinePending || !rCell.Pipeline[0].Queued {
+		t.Fatalf("reopened Build step = %+v headline = %+v, want pending+queued/waiting", rCell.Pipeline[0], rCell.Headline)
+	}
+	if rCell.Pipeline[1].Status != domain.PipelinePending {
+		t.Fatalf("reopened Verify step = %+v, want pending (not passed from rev 1)", rCell.Pipeline[1])
+	}
+	if slices.ContainsFunc(rCell.Pipeline, func(s domain.PipelineStep) bool { return s.Stage == domain.StageFeedback }) {
+		t.Fatalf("reopened item must not emit empty Feedback stage: %+v", rCell.Pipeline)
+	}
+
+	// Case 3: rejected item leads with Build running and sent_back reason, not the old failed Audit.
+	jCell := rows[rejected.ID]
+	if jCell.Headline.Return == nil || jCell.Headline.Return.Kind != "sent_back" || jCell.Headline.Return.Reason != "Missing nil guard" {
+		t.Fatalf("rejected headline return = %+v", jCell.Headline.Return)
+	}
+	if jCell.Headline.Stage != domain.StageWork || jCell.Headline.Kind != "running" || !jCell.Headline.Working {
+		t.Fatalf("rejected headline = %+v, want work/running/working=true", jCell.Headline)
+	}
+	if i := slices.IndexFunc(jCell.Pipeline, func(s domain.PipelineStep) bool { return s.Stage == domain.StageAudit }); i < 0 || jCell.Pipeline[i].Status != domain.PipelinePending {
+		t.Fatalf("rejected Audit step = %+v, want pending (old audit failure from round 1 cleared)", jCell.Pipeline)
+	}
+}

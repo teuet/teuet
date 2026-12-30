@@ -471,6 +471,24 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			}
 		}
 
+		var designHashes []domain.Hash
+		artTypes := make(map[domain.Hash]domain.ArtifactType, len(artifacts))
+		for _, a := range artifacts {
+			artTypes[a.SHA256] = a.Type
+		}
+		for _, link := range links {
+			if artTypes[link.ArtifactSHA256] == domain.ArtifactDesign {
+				designHashes = append(designHashes, link.ArtifactSHA256)
+			}
+		}
+		roundReturn := deriveRoundReturn(d, runs, verdicts, rows, designHashes)
+		if roundReturn != nil && d.Delivery != nil &&
+			(d.Delivery.IntentRev < d.Intent.Rev ||
+				roundReturn.Kind == "sent_back" && !d.Delivery.DeliveredAt.After(roundReturn.At) ||
+				roundReturn.Kind == "reopened" && d.Delivery.DeliveredAt.Before(roundReturn.At)) {
+			current = nil
+		}
+
 		return domain.DossierView{
 			NamedResources:     named,
 			TokenWasteChanges:  wasteChanges,
@@ -494,6 +512,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Deliveries:         tally.Deliveries,
 			GoalRevisions:      tally.GoalRevisions,
 			ReopenedCount:      tally.Reopened,
+			Return:             roundReturn,
 			Runs:               projectCosts(runs),
 			FoldedRuns:         projectCosts(foldedRuns),
 			Tokens:             domain.TokensByItem(runs, usage)[d.ID],

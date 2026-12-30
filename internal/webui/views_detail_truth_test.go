@@ -80,7 +80,7 @@ func TestOneStateVocabularyAcrossViews(t *testing.T) {
 	view := workBoard([]wObj{{title: "Objective", krs: []wKR{{title: "KR", items: []wItem{{state: domain.DossierRunning, title: "Failed verification"}}}}}})
 	kr := &view.Lanes[0].KeyResults[0]
 	cell := &kr.Rows[0]
-	cell.Headline.Stage, cell.Headline.Status, cell.Headline.WaitingOn = domain.StageVerify, domain.PipelineFailed, domain.WaitL3
+	cell.Headline.Stage, cell.Headline.Status, cell.Headline.Kind, cell.Headline.WaitingOn = domain.StageVerify, domain.PipelineFailed, "failed", domain.WaitL3
 	kr.Tree.Failed = 1
 	view.Lanes[0].Progress.Failed = 1
 	view.Status = []domain.StatusLine{{Group: domain.StatusStopped, DossierID: cell.DossierID, Handle: cell.Handle, Title: cell.Title, Why: "failed", Stage: domain.StageVerify, Since: view.AsOf}}

@@ -74,8 +74,23 @@ func step(stage, status string, attempts int) map[string]any {
 }
 
 func cellOf(id, handle, title, state, stage, status string, human bool, pipeline ...map[string]any) map[string]any {
+	kind := "waiting"
+	switch {
+	case state == "confirmed":
+		kind = "landed"
+	case state == "cancelled":
+		kind = "cancelled"
+	case state == "parked":
+		kind = "parked"
+	case human:
+		kind = "needs"
+	case status == "running":
+		kind = "running"
+	case status == "failed":
+		kind = "failed"
+	}
 	return map[string]any{"dossier_id": id, "handle": handle, "label": handle, "title": title, "goal": title + " in full.", "state": state, "waiting_on": "none", "needs_human": human,
-		"pipeline": pipeline, "headline": map[string]any{"stage": stage, "status": status, "since": time.Now().Add(-11 * time.Minute).UTC().Format(time.RFC3339), "waiting_on": "none", "blocked_by": []string{}}}
+		"pipeline": pipeline, "headline": map[string]any{"stage": stage, "status": status, "kind": kind, "working": status == "running", "since": time.Now().Add(-11 * time.Minute).UTC().Format(time.RFC3339), "waiting_on": "none", "blocked_by": []string{}}}
 }
 
 // historyRows builds n synthetic audit rows for a dossier, oldest first (store cursor order —
