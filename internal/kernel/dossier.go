@@ -696,7 +696,7 @@ func (c command) waiting(d domain.Dossier) (domain.DossierWait, error) {
 		}
 	}
 	if judged || d.Intent.Rev > 1 && (d.State == domain.DossierOpen || d.State == domain.DossierRunning) {
-		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 		if err != nil {
 			return domain.DossierWait{}, err
 		}

@@ -10,6 +10,42 @@ import (
 
 func costPtr(c float64) *float64 { return &c }
 
+func TestTimedOutQuestionStaysInDecisionsUntilResolved(t *testing.T) {
+	for _, answer := range []bool{true, false} {
+		name := "withdraw"
+		if answer {
+			name = "answer"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			ctx := t.Context()
+			d := f.create()
+			ask := unwrap(f.svc.OpenAsk(ctx, owner, askRequest(d)))(t)
+			f.clock.at = ask.Deadline
+			check(t, f.svc.Sweep(ctx))
+
+			decision := func() bool {
+				view := unwrap(f.svc.AttentionView(ctx, owner, owner.ID))(t)
+				return slices.ContainsFunc(view.Owner, func(line domain.StatusLine) bool {
+					return line.Ask != nil && line.Ask.ID == ask.ID && line.Ask.State == domain.AskTimedOut &&
+						slices.Equal(line.Ask.Options, ask.Options)
+				})
+			}
+			equal(t, "owner sees timed-out question with its options", decision(), true)
+			equal(t, "timeout never grants permission", unwrap(f.svc.Ask(ctx, ask.ID))(t).AnswerOption, nil)
+			if answer {
+				closed := unwrap(f.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "yes"}))(t)
+				equal(t, "explicit owner answer", closed.State, domain.AskAnswered)
+			} else {
+				closed := unwrap(f.svc.WithdrawAsk(ctx, owner, ask.ID))(t)
+				equal(t, "withdrawal", closed.State, domain.AskWithdrawn)
+			}
+			equal(t, "resolved question leaves decisions", decision(), false)
+			equal(t, "resolved question releases item", f.dossier(d.ID).WaitingOn == domain.WaitHuman, false)
+		})
+	}
+}
+
 func TestAttentionRemindsIncompleteModelCosts(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()

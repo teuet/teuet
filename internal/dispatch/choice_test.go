@@ -254,6 +254,59 @@ func TestFullPoolDoesNotHoldRuns(t *testing.T) {
 	})
 }
 
+func TestRuntimePreferenceOnNextLease(t *testing.T) {
+	for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer, domain.RunAuditor} {
+		t.Run(string(role), func(t *testing.T) {
+			f := newChoiceFleet(t)
+			if role == domain.RunReviewer {
+				f.review("run-1")
+				// Both pools are the same vendor, so reviewer independence does not decide.
+				f.pool("pool-alice", func(p *domain.PoolSnapshot) { p.Vendor = "openai" })
+				f.pool("pool-bob", func(p *domain.PoolSnapshot) { p.Vendor = "openai" })
+			} else {
+				f.queue("run-1", func(d *domain.Dossier, run *domain.Run) {
+					run.Role = role
+					if role == domain.RunWorker {
+						f.ended("run-0", d.ID, "alice", "codex")
+						prior := f.tx.runs["run-0"]
+						prior.Model, prior.SessionID = new("codex-mid"), "session"
+						f.tx.runs[prior.ID] = prior
+						f.tx.endsWith(prior, 1000)
+						run.ResumeNodeID, run.ResumeRunID = "alice", prior.ID
+					}
+				})
+			}
+			d := f.tx.dossiers["item-run-1"]
+			d.RequiredCapabilities = []string{"prefer:claude"}
+			f.tx.dossiers[d.ID] = d
+			f.leases("bob", "run-1", 0)
+		})
+	}
+}
+
+func TestReadyRuntimeBeatsReturningQuota(t *testing.T) {
+	for _, remaining := range []float64{0, 15} {
+		t.Run(fmt.Sprint(remaining), func(t *testing.T) {
+			f := newChoiceFleet(t)
+			f.queue("run-1")
+			f.closeQuota("pool-alice", 0, 10*time.Minute)
+			f.pool("pool-alice", func(p *domain.PoolSnapshot) {
+				p.ActualRemainingPercent = new(remaining)
+				p.ReservePercent = new(20.0)
+				p.RemainingFraction = domain.Measured(0.0, f.now)
+			})
+			d := f.tx.dossiers["item-run-1"]
+			nodes, _ := f.tx.Nodes(t.Context())
+			pools, _ := f.tx.Pools(t.Context(), nil)
+			until, err := CapacityWait(t.Context(), f.tx, &d, f.tx.runs["run-1"], nodes, pools, f.now)
+			if err != nil || !until.IsZero() {
+				t.Fatalf("capacity wait until %v, %v, want no wait", until, err)
+			}
+			f.leases("bob", "run-1", 0)
+		})
+	}
+}
+
 func TestResumeAndQuotaAtLease(t *testing.T) {
 	resume := func(f *choiceFleet, node domain.ID, runtime string) {
 		f.queue("run-1", func(d *domain.Dossier, run *domain.Run) {
@@ -319,19 +372,12 @@ func TestResumeAndQuotaAtLease(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newChoiceFleet(t)
-			// Queued hours before the closing: only the circuit bounds the wait.
-			f.queue("run-1", func(_ *domain.Dossier, run *domain.Run) { run.QueuedAt = f.now.Add(-5 * time.Hour) })
+			f.queue("run-1")
 			f.closeQuota("pool-alice", tc.opened, tc.resets)
+			f.online("bob", false)
 			f.pool("pool-alice", func(p *domain.PoolSnapshot) {
 				p.RemainingUnits = intReading(0)
-				otherReset := f.now.Add(5 * time.Minute)
-				if tc.wait {
-					otherReset = f.now.Add(2 * time.Hour)
-				}
-				p.Windows = []domain.QuotaReading{
-					{Name: "5h", RemainingPercent: new(40.0), ResetsAt: &otherReset},
-					{Name: "weekly", RemainingPercent: new(0.0), ResetsAt: p.ResetsAt, Governing: true},
-				}
+				p.RetryAt = nil // only the bounded reset can explain this provider wait
 			})
 			d := f.tx.dossiers["item-run-1"]
 			nodes, _ := f.tx.Nodes(t.Context())
@@ -340,18 +386,10 @@ func TestResumeAndQuotaAtLease(t *testing.T) {
 			if err != nil || tc.wait != !until.IsZero() || tc.wait && !until.Equal(f.now.Add(tc.resets)) {
 				t.Fatalf("capacity wait until %v, %v", until, err)
 			}
-			if tc.wait {
-				waits, err := f.s.Waits(t.Context(), f.tx, PullRequest{Now: f.now})
-				if w := waits["run-1"]; err != nil || w.Detail == nil || !strings.Contains(w.Detail.Token, "alternative claude/claude-mid on bob") {
-					t.Fatalf("alternative missing from %+v, %v", w.Detail, err)
-				}
-				f.waits("bob", 0)
-			} else {
-				f.leases("bob", "run-1", 0)
-			}
+			f.waits("alice", 0)
 		})
 	}
-	t.Run("own node waits for the better pool too", func(t *testing.T) {
+	t.Run("same node uses its available pool", func(t *testing.T) {
 		f := newChoiceFleet(t)
 		f.pool("pool-bob", func(p *domain.PoolSnapshot) { p.NodeID = "alice" })
 		alice := f.tx.nodes["alice"]
@@ -359,8 +397,11 @@ func TestResumeAndQuotaAtLease(t *testing.T) {
 		f.tx.nodes["alice"] = alice
 		f.queue("run-1")
 		f.closeQuota("pool-alice", 0, 10*time.Minute)
-		f.waits("alice", 0)
+		if run := f.pull("alice", 0); run == nil || run.Runtime != "claude" {
+			t.Fatalf("lease = %+v, want claude on alice", run)
+		}
 	})
+
 	t.Run("unavailable pool does not return", func(t *testing.T) {
 		f := newChoiceFleet(t)
 		f.queue("run-1")
@@ -375,11 +416,12 @@ func TestResumeAndQuotaAtLease(t *testing.T) {
 		f.closeQuota("pool-alice", 0, 10*time.Minute)
 		f.leases("alice", "run-1", 10*time.Minute)
 		f.waits("alice", 10*time.Minute)
-		f.waits("bob", 10*time.Minute)
+		f.leases("bob", "run-2", 10*time.Minute)
+		f.queue("run-3")
 		f.pool("pool-alice", func(p *domain.PoolSnapshot) {
 			p.Circuit, p.ProbeOK, p.RetryAt, p.RemainingUnits = domain.CircuitClosed, new(true), nil, intReading(50)
 		})
-		f.leases("alice", "run-2", 11*time.Minute)
+		f.leases("alice", "run-3", 11*time.Minute)
 	})
 	t.Run("enqueue does not count a returning pool", func(t *testing.T) {
 		f := newChoiceFleet(t)

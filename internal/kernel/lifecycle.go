@@ -159,7 +159,7 @@ func (c command) continueMessageRework(d domain.Dossier) (domain.Dossier, error)
 
 // publishing reports whether a merge run may be moving a target of d at this moment.
 func (c command) publishing(d domain.Dossier) (bool, error) {
-	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 	return slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 		return se.Action == domain.ActionMerge && se.State == domain.SideEffectRequested && !merge.IsExternal(se) && se.ResultRef != ""
 	}), err
@@ -168,7 +168,7 @@ func (c command) publishing(d domain.Dossier) (bool, error) {
 // landing reports whether the current delivery may be landing at this moment, or its landing is
 // not known yet.
 func (c command) landing(d domain.Dossier) (bool, error) {
-	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID, Scope: store.SideEffectsMergeProbesOrRequested})
 	return slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 		return se.Action == domain.ActionMerge && se.IntentRev == d.Intent.Rev &&
 			(se.State == domain.SideEffectOutcomeUnknown || landingUnrecorded(se) ||
@@ -418,7 +418,7 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 				if err != nil {
 					return steer.Result{}, err
 				}
-				_, result.RoutingWarnings, err = dossierRouting(ctx, c.tx, d, c.at)
+				_, result.RoutingWarnings, err = dossierRouting(ctx, c.tx, d, c.at, req.Payload.RequiredCapabilities != nil)
 				if err != nil {
 					return steer.Result{}, err
 				}

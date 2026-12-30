@@ -30,14 +30,6 @@ func (g *heartbeatWriteGate) Update(ctx context.Context, fn func(store.Tx) error
 	return g.Store.Update(ctx, fn)
 }
 
-func (g *heartbeatWriteGate) RecordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, expires time.Time, leases []domain.LeaseHeartbeat) error {
-	if ctx.Value(heartbeatWriteKey{}) != nil {
-		<-g.wait
-		g.writes++
-	}
-	return g.Store.RecordHeartbeat(ctx, hb, expires, leases)
-}
-
 func TestHeartbeatRenewsThroughWriterStall(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ledger.sqlite")
 	synctest.Test(t, func(t *testing.T) {

@@ -85,13 +85,9 @@ func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossie
 	if info, err := os.Stat(wtDir); err != nil || !info.IsDir() {
 		return Worktree{}, false
 	}
-	commonRaw, err := merge.RunGit(ctx, wtDir, "rev-parse", "--git-common-dir")
+	commonDir, err := merge.GitCommonDir(ctx, wtDir)
 	if err != nil {
 		return Worktree{}, false
-	}
-	commonDir := strings.TrimSpace(commonRaw)
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(wtDir, commonDir)
 	}
 	if ctx.Value(copyWorkspaceKey{}) != nil {
 		if err := merge.PrivatizeWorkspace(ctx, commonDir); err != nil {
@@ -163,13 +159,9 @@ func (m *gitWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossi
 		}
 	}
 
-	commonRaw, err := merge.RunGit(ctx, wtDir, "rev-parse", "--git-common-dir")
+	commonDir, err := merge.GitCommonDir(ctx, wtDir)
 	if err != nil {
 		return Worktree{}, fmt.Errorf("resolve git common dir: %w", err)
-	}
-	commonDir := strings.TrimSpace(commonRaw)
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(wtDir, commonDir)
 	}
 
 	m.mu.Lock()

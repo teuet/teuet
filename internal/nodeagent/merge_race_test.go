@@ -400,7 +400,7 @@ func TestConflictingMergeQueuesOneRebaseOnlyRework(t *testing.T) {
 		}}); err != nil {
 			return err
 		}
-		effects, err = r.SideEffects(ctx, &d.ID)
+		effects, err = r.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID})
 		return err
 	}); err != nil {
 		t.Fatal(err)

@@ -29,6 +29,7 @@ func (d *WaitDetail) MergeBusy() bool {
 // the recorded answer in Dossier.WaitingOn then stands for it.
 type WaitFacts struct {
 	Asks          []Ask
+	Role          RunRole             // the current item run, if the view has one
 	Open          map[ID]DossierState // dependencies that hold their dependents; no state: not in this ledger
 	Paused        bool                // the key result
 	Budget        string              // the cap that is reached
@@ -46,7 +47,7 @@ type WaitFacts struct {
 
 // Hold says what keeps a run of role from starting on d, whatever node or quota is free.
 func (d Dossier) Hold(role RunRole, f WaitFacts) DossierWait {
-	if a := BlockingAsk(f.Asks, d.ID); a != nil {
+	if a := d.BlockingAsk(role, f.Asks); a != nil {
 		token := string(a.Kind)
 		if a.Is(AboutWorkRequest) {
 			token = "waiting for " + string(a.Addressee) + " to answer"
@@ -73,10 +74,14 @@ func (d Dossier) Wait(f WaitFacts) DossierWait {
 	if TerminalState(d.State) {
 		return w
 	}
-	hold := d.Hold(RunWorker, f)
+	role := cmp.Or(f.Role, RunWorker)
+	hold := d.Hold(role, f)
 	parkOn, park := d.parkWait()
 	open := openDependency(d.Holding(), f.Open)
 	recorded := cmp.Or(d.WaitingOn, WaitNone)
+	if role != RunWorker && recorded == WaitHuman && hold.Ask == nil && d.BlockingAsk(RunWorker, f.Asks) != nil {
+		recorded = WaitNone // the current run can proceed while the question holds other roles
+	}
 	if recorded == WaitDeps && f.Open != nil && open == nil {
 		recorded = WaitNone
 	}

@@ -160,7 +160,7 @@ func (f *branchFixture) publications(d domain.Dossier) []domain.SideEffect {
 	f.t.Helper()
 	var out []domain.SideEffect
 	f.view(func(r store.Reader) (err error) {
-		out, err = r.SideEffects(f.ctx(), &d.ID)
+		out, err = r.SideEffects(f.ctx(), store.SideEffectFilter{DossierID: &d.ID})
 		return err
 	})
 	return out

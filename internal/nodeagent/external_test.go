@@ -406,7 +406,7 @@ func (x *externalDrill) effects(d domain.Dossier) []domain.SideEffect {
 	x.t.Helper()
 	var out []domain.SideEffect
 	x.ok(x.db.View(x.ctx, func(r store.Reader) (err error) {
-		out, err = r.SideEffects(x.ctx, &d.ID)
+		out, err = r.SideEffects(x.ctx, store.SideEffectFilter{DossierID: &d.ID})
 		return err
 	}))
 	slices.SortStableFunc(out, func(a, b domain.SideEffect) int { return a.RequestedAt.Compare(b.RequestedAt) })

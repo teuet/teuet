@@ -408,7 +408,7 @@ func testMemoryAndEmptyLedger(t *testing.T, open func() *ledgerDB) {
 		claims, err := r.PathClaims(ctx, nil)
 		must(t, err)
 		equal(t, claims, []domain.PathClaim{})
-		effects, err := r.SideEffects(ctx, nil)
+		effects, err := r.SideEffects(ctx, SideEffectFilter{})
 		must(t, err)
 		equal(t, effects, []domain.SideEffect{})
 		alerts, err := r.Alerts(ctx, nil)

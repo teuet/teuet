@@ -15,6 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         # The release gate checks this many native jobs.
+        # The packages job runs the CLI and the trial. Numbered jobs share the other packages.
         part: [packages, 1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
@@ -29,7 +30,7 @@ jobs:
         run: |
           if ('${{ matrix.part }}' -eq 'packages') {
             $env:TEUET_CI_WINDOWS_TASK = '1'
-            go run ./scripts/windows-tests
+            go run ./scripts/windows-tests cli
           } else {
             $parts = ${{ strategy.job-total }} - 1
             go run ./scripts/windows-tests "${{ matrix.part }}/$parts"
@@ -38,6 +39,8 @@ jobs:
       - name: Run the local Windows node trial
         if: ${{ !cancelled() && matrix.part == 'packages' }}
         shell: powershell
+        env:
+          CGO_ENABLED: '0'
         run: |
           # Exercise PATH lookup with multiple Git and Go executables.
           $extra = Join-Path $env:RUNNER_TEMP "trial tools $([guid]::NewGuid())"

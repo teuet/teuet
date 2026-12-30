@@ -339,7 +339,7 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 	manager, realWorktree := a.worktrees.(*gitWorktreeManager)
 	if realWorktree && succeeded && err == nil && !designOnly {
 		var captured string
-		captured, err = snapshotWorker(ctx, wt, repoRoot, tip, priorDraft, prior, replayed, pull.Title)
+		captured, err = snapshotWorker(ctx, wt, repoRoot, tip, priorDraft, prior, replayed, pull.Title, output)
 		if captured != tip {
 			replayPatch = ""
 		}
@@ -471,7 +471,7 @@ func matchesDeliveryCommit(ctx context.Context, root, tip, prior string) bool {
 
 // snapshotWorker keeps an existing commit when it already represents the files.
 // Plumbing commands also work when Git has a rebase or cherry-pick in progress.
-func snapshotWorker(ctx context.Context, wt Worktree, repoRoot, head, priorDraft, prior, replayed, title string) (string, error) {
+func snapshotWorker(ctx context.Context, wt Worktree, repoRoot, head, priorDraft, prior, replayed, title, answer string) (string, error) {
 	worktree := wt.Path
 	hooks := "core.hooksPath=" + os.DevNull
 	if _, err := merge.RunGit(ctx, worktree, "-c", hooks, "add", "--all"); err != nil {
@@ -493,13 +493,14 @@ func snapshotWorker(ctx context.Context, wt Worktree, repoRoot, head, priorDraft
 	if err != nil {
 		return head, err
 	}
-	oid, err := writeWorkerCommit(ctx, worktree, strings.TrimSpace(tree), head, identity,
+	messages := []string{
 		cleanCommitDraft(ctx, worktree, draft),
 		cleanCommitDraft(ctx, worktree, readCommitDraft(wt.CommonGitDir, "MERGE_MSG")),
-		workerCommitMessage(ctx, worktree, "REBASE_HEAD", "CHERRY_PICK_HEAD", prior),
-		workerCommitMessage(ctx, repoRoot, prior),
-		workerCommitMessage(ctx, worktree, replayed),
-		title)
+	}
+	messages = append(messages, workerGitMessages(ctx, worktree, "REBASE_HEAD", "CHERRY_PICK_HEAD", prior)...)
+	messages = append(messages, workerGitMessages(ctx, repoRoot, prior)...)
+	messages = append(messages, workerGitMessages(ctx, worktree, replayed)...)
+	oid, err := writeWorkerCommit(ctx, worktree, strings.TrimSpace(tree), head, identity, title, answer, messages)
 	if err != nil {
 		return head, err
 	}

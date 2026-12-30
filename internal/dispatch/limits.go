@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
@@ -109,6 +110,60 @@ func LimitHold(ctx context.Context, r store.Reader, reached map[domain.ID]domain
 		return nil, nil
 	}
 	return hold, nil
+}
+
+// WorkerPinWarning names a live alternative when changing the pin to a preference
+// would let another runtime take the next worker.
+func WorkerPinWarning(ctx context.Context, r store.Reader, d domain.Dossier, nodes []domain.Node, pools []domain.PoolSnapshot, now time.Time) (string, error) {
+	pin, rest := workerPin(d, nodes, pools)
+	if pin.Runtime == "" {
+		return "", nil
+	}
+	beats, err := r.NodeHeartbeats(ctx)
+	if err != nil {
+		return "", err
+	}
+	room := map[domain.ID]domain.NodeCapacity{}
+	offline := map[domain.ID]bool{}
+	for _, hb := range beats {
+		offline[hb.NodeID] = hb.Draining || now.Sub(hb.LastSeenAt) >= LeaseTTL
+		if hb.Capacity != nil {
+			room[hb.NodeID] = *hb.Capacity
+		}
+	}
+	nodes = slices.DeleteFunc(slices.Clone(nodes), func(n domain.Node) bool {
+		_, reported := room[n.ID]
+		return offline[n.ID] || len(room) != 0 && !reported
+	})
+	runs, err := r.ActiveRuns(ctx)
+	if err != nil {
+		return "", err
+	}
+	used, err := runUsage(ctx, r, runs, nil)
+	if err != nil {
+		return "", err
+	}
+	run := domain.Run{DossierID: &d.ID, Role: domain.RunWorker}
+	exclude, err := runExclusions(ctx, r, run, pools)
+	if err != nil {
+		return "", err
+	}
+	inFlight := countInFlight(runs)
+	choose := func() armCandidate {
+		arms := filterArms(nodes, pools, &d, run.Role, tierFacts{}, "", inFlight, now, exclude, nil).survivors
+		arms, _ = limitArms(used.reached, d.KRID, arms)
+		selected, _ := used.choose(run, arms, room, nil, d.SingleRepo(), nil)
+		return selected
+	}
+	if choose().node.ID != "" {
+		return "", nil
+	}
+	pin.Prefer = true
+	d.RequiredCapabilities = append(rest, pin.String())
+	if alt := choose().pool.Runtime; alt != "" && alt != pin.Runtime {
+		return fmt.Sprintf("%s cannot take this item now. %s can. Use %s if another runtime may take it.", pin.Runtime, alt, pin), nil
+	}
+	return "", nil
 }
 
 // RolesWithRoom asks the admission rules about one extra run with no item

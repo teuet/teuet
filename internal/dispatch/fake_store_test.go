@@ -412,7 +412,7 @@ func (f *fakeTx) DossierPathClaims(ctx context.Context, id domain.ID) ([]domain.
 	return slices.DeleteFunc(rows, func(c domain.PathClaim) bool { return c.DossierID != id }), err
 }
 
-func (f *fakeTx) SideEffects(_ context.Context, _ *domain.ID) ([]domain.SideEffect, error) {
+func (f *fakeTx) SideEffects(_ context.Context, _ store.SideEffectFilter) ([]domain.SideEffect, error) {
 	return slices.Clone(f.sideEffects), nil
 }
 func (f *fakeTx) NodeHeartbeats(context.Context) ([]domain.NodeHeartbeat, error) { return f.beats, nil }

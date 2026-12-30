@@ -99,7 +99,7 @@ func MayRepair(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, er
 
 // irreversible reports whether d cannot be undone, and returns its side effects.
 func irreversible(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, []domain.SideEffect, error) {
-	effects, err := tx.SideEffects(ctx, &d.ID)
+	effects, err := tx.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID})
 	if err != nil {
 		return false, nil, err
 	}

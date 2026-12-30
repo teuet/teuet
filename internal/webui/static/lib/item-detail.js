@@ -8,7 +8,7 @@ import { cached } from "./swr.js";
 import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
-import { el, notesAfterDelivery, oneLine, principal, renderInlineCode, renderReading, askRoutingText, mergeWaitText, mergeWaitDetail, waitDetailText } from "./components.js";
+import { el, notesAfterDelivery, oneLine, principal, renderInlineCode, renderReading, visibleItemAsks, askRoutingText, mergeWaitText, mergeWaitDetail, waitDetailText } from "./components.js";
 import { t } from "./i18n.js";
 import { fmtDurationSec, fmtRelative, fmtTime, fmtUSD, shortHash } from "./format.js";
 import { actionBar } from "./action-bar.js";
@@ -457,7 +457,7 @@ function stageBody(ctx, item, stage, cell) {
       ...humanVerdicts(view).slice().sort(byNewest).map((v) => el("div", { class: "ip-row ip-verdict", dataset: { decision: v.decision } },
         tone(v.decision, v.decision === "approve" ? "ok" : "warn"), el("span", { class: "muted small mono" }, v.created_at ? fmtRelative(v.created_at, view.as_of) : ""),
         el("span", {}, v.principal ? principal(v.principal) : ""), el("span", {}, oneLine(v.reason || "", 100)))),
-      ...(view.asks || []).filter((a) => a.state === "open").map((a) => row(tone(a.supervisor_since ? t("inbox.withSupervisor") : t("detail.needsYou"), a.supervisor_since ? "muted" : "warn"),
+      ...visibleItemAsks(view).map((a) => row(tone(a.supervisor_since ? t("inbox.withSupervisor") : t("detail.needsYou"), a.supervisor_since ? "muted" : "warn"),
         el("span", { style: { overflowWrap: "anywhere" } }, oneLine(a.question, 110),
           askRoutingText(a) && el("span", { class: "muted small" }, " · ", askRoutingText(a))))),
     ];

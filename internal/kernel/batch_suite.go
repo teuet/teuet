@@ -29,7 +29,7 @@ type batchMerge struct {
 
 // branchMerges returns the recorded landings of each branch, oldest first.
 func (c command) branchMerges() (map[domain.RepoBranch][]batchMerge, error) {
-	effects, err := c.tx.SideEffects(c.ctx, nil)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{})
 	if err != nil {
 		return nil, err
 	}

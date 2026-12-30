@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
@@ -265,15 +266,6 @@ func (s *testStore) View(_ context.Context, read func(store.Reader) error) error
 	return read(&s.tx)
 }
 
-func (s *testStore) RecordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error {
-	return s.Update(ctx, func(tx store.Tx) error { return tx.RecordNodeHeartbeat(ctx, hb, leaseExpiresAt, leases, false) })
-}
-
-func (s *testStore) RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID, build, version, upgradePolicy string, draining bool, at time.Time) error {
-	hb := domain.NodeHeartbeat{NodeID: nodeID, Build: build, Version: version, UpgradePolicy: upgradePolicy, Draining: draining, LastSeenAt: at}
-	return s.Update(ctx, func(tx store.Tx) error { return tx.RecordNodeHeartbeat(ctx, hb, time.Time{}, nil, true) })
-}
-
 func (tx *testTx) RecordNodeHeartbeat(_ context.Context, report domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, preserveWorker bool) error {
 	nodeID, build, instance, version, upgradePolicy := report.NodeID, report.Build, report.Instance, report.Version, report.UpgradePolicy
 	draining, at, capacity := report.Draining, report.LastSeenAt, report.Capacity
@@ -287,7 +279,7 @@ func (tx *testTx) RecordNodeHeartbeat(_ context.Context, report domain.NodeHeart
 			hb.Build, hb.BuildChangedAt = build, &at
 		}
 		// instance_changed_at, superseded_instance, and superseded_since mirror
-		// store.ledgerDB.RecordHeartbeat's SQL CASE logic (SPEC §5.1 node_duplicate): a pure
+		// RecordNodeHeartbeat's SQL CASE logic (SPEC §5.1 node_duplicate): a pure
 		// function of the stored row and this heartbeat's own (instance, draining, at).
 		if instance != hb.Instance {
 			hb.InstanceChangedAt = at
@@ -940,11 +932,15 @@ func (tx *testTx) SideEffect(_ context.Context, opID domain.Hash) (domain.SideEf
 	return get(tx.sideEffects, opID)
 }
 
-func (tx *testTx) SideEffects(_ context.Context, dossierID *domain.ID) ([]domain.SideEffect, error) {
+func (tx *testTx) SideEffects(_ context.Context, filter store.SideEffectFilter) ([]domain.SideEffect, error) {
 	out := make([]domain.SideEffect, 0, len(tx.sideEffects))
 	for _, k := range slices.Sorted(maps.Keys(tx.sideEffects)) {
 		se := tx.sideEffects[k]
-		if dossierID == nil || se.DossierID == *dossierID {
+		if filter.DossierID != nil && se.DossierID != *filter.DossierID {
+			continue
+		}
+		if filter.Scope == store.SideEffectsAll || merge.ExternalOpen(se) || landingUnrecorded(se) ||
+			filter.Scope == store.SideEffectsMergeProbesOrRequested && se.State == domain.SideEffectRequested {
 			out = append(out, se)
 		}
 	}

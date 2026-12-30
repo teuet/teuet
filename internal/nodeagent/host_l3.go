@@ -224,6 +224,7 @@ type hostL3Supervisor struct {
 	sessionPath   string
 	child         hostedSession
 	startedAt     time.Time
+	hostingSince  time.Time // Start of this host's first launch or adoption.
 	stable        bool
 	resumedFirst  bool // The latest launch resumed a predecessor process's session.
 	restartCount  int
@@ -444,7 +445,7 @@ func (h *hostL3Supervisor) observeUsage(r sessionReading) {
 		h.hardAsked, h.hardWokenAt, h.compactError = false, time.Time{}, ""
 	}
 	h.boundary, h.payback, h.deferRecovery = r.boundary, r.payback, r.deferRecovery
-	usage := r.usage
+	usage := h.sessionUsage(r)
 	if usage.Session == "" {
 		usage.Session = h.usage.Session
 		h.usage = usage
@@ -459,13 +460,21 @@ func (h *hostL3Supervisor) observeUsage(r sessionReading) {
 	h.usageFile, h.usage = r.file, usage
 }
 
+func (h *hostL3Supervisor) sessionUsage(r sessionReading) domain.HostedTokenUsage {
+	usage := r.usage
+	if !r.startedAt.IsZero() && !h.hostingSince.IsZero() {
+		usage.StartedWhileHosted = new(!r.startedAt.Before(h.hostingSince))
+	}
+	return usage
+}
+
 func (h *hostL3Supervisor) finishUsage() {
 	if h.usage.Session == "" {
 		return
 	}
 	usage := h.usage
 	if h.usageFile.read != nil {
-		usage = h.usageFile.read(h.usageFile.path).usage
+		usage = h.sessionUsage(h.usageFile.read(h.usageFile.path))
 	}
 	usage.Session, usage.Final = h.usage.Session, true
 	h.finishedUsage = append(h.finishedUsage, usage)
@@ -640,6 +649,7 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 	h.mu.Lock()
 	h.lastCmdline = cmdline
 	h.mu.Unlock()
+	starting := h.now()
 	if adopted.path != "" {
 		h.mu.Lock()
 		h.useTmux = adopted.tmuxID != ""
@@ -701,6 +711,9 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 	}
 	h.mu.Lock()
 	h.startedAt = h.now()
+	if h.hostingSince.IsZero() {
+		h.hostingSince = starting
+	}
 	h.stable = false
 	h.resumedFirst = resumedFirst
 	h.attentionKind = ""

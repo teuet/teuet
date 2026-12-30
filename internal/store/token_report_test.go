@@ -136,7 +136,12 @@ func testTokenReportAvailability(t *testing.T, open func() *ledgerDB) {
 		e.At = testTime
 		e.Detail.HostedTokenUsage = &domain.HostedTokenUsage{Session: "alice-session", Unavailable: "transcript_unavailable"}
 		e.Detail.TokenIncrease = &domain.HostedTokenUsage{Session: "alice-session"}
-		return tx.AppendEvent(ctx, e)
+		must(t, tx.AppendEvent(ctx, e))
+		baseline := event("adopted", domain.EventHostedTokenUsage, domain.EntityMember, "alice")
+		baseline.At = testTime
+		baseline.Detail.HostedTokenUsage = &domain.HostedTokenUsage{Session: "adopted-session", Tokens: new(int64(100)), StartedWhileHosted: new(false)}
+		baseline.Detail.TokenIncrease = &domain.HostedTokenUsage{Session: "adopted-session"}
+		return tx.AppendEvent(ctx, baseline)
 	}))
 	report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
 		return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: testTime.Add(time.Second)})

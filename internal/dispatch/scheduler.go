@@ -169,13 +169,10 @@ func itemHold(ctx context.Context, r store.Reader, d domain.Dossier, kr domain.K
 	}
 	facts := domain.WaitFacts{Paused: kr.Paused}
 	var err error
-	if role != domain.RunAuditor && !shadow {
+	if !shadow {
 		if facts.Asks, err = r.Asks(ctx, &d.ID); err != nil {
 			return domain.DossierWait{}, err
 		}
-		facts.Asks = slices.DeleteFunc(facts.Asks, func(a domain.Ask) bool {
-			return a.State != domain.AskOpen || !domain.AskBlocksRun(a, role, d)
-		})
 	}
 	if facts.Open, err = ItemDependencies(ctx, r, d, d.After(role)); err != nil {
 		return domain.DossierWait{}, err
@@ -1099,11 +1096,6 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 		if pinned != nil {
 			out.survivors = slices.DeleteFunc(out.survivors, func(c armCandidate) bool { return c.node.ID != pinned.NodeID })
 		}
-		if run.Role == domain.RunWorker {
-			if runtime := checkingPreference(dossier, q.nodes, q.room, out.survivors); runtime != "" {
-				return filterOutcome{waitReason: domain.WaitNode, cause: "waiting for the first check of " + runtime, resource: domain.WaitCheckPlace}
-			}
-		}
 		return out
 	}
 	returning := q.returning
@@ -1584,7 +1576,7 @@ func (s *scheduler) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []do
 			ended = run.QueuedAt
 		}
 		if unknownRuns == nil {
-			effects, err := tx.SideEffects(ctx, nil)
+			effects, err := tx.SideEffects(ctx, store.SideEffectFilter{})
 			if err != nil {
 				return nil, err
 			}
@@ -2027,18 +2019,6 @@ func MergeRetryAt(ctx context.Context, tx store.Reader, d domain.Dossier, review
 		return last.Add(pause), pause == sessionlessBackoffCap, nil
 	}
 	return time.Time{}, false, nil
-}
-
-func auditString(row domain.AuditRow, field string) string {
-	for _, change := range row.Detail.Changes {
-		if change.Field == field {
-			var value string
-			if json.Unmarshal(change.After, &value) == nil {
-				return value
-			}
-		}
-	}
-	return ""
 }
 
 func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req KernelFailureRequest) (KernelFailureResult, error) {

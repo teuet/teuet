@@ -50,8 +50,14 @@ func (c command) recordHostedUsage(report domain.HostedL3Report, seen []domain.H
 			continue
 		}
 		var named []domain.ID
+		prior := latest[usage.Session]
+		old := prior.Detail.HostedTokenUsage
+		first := usage.Tokens != nil && (old == nil || old.Tokens == nil)
 		if usage.Tokens != nil {
 			usage.Unavailable = ""
+			if first && usage.StartedWhileHosted == nil {
+				usage.Unavailable = "session_origin_unavailable"
+			}
 			reading := domain.HostedUsageReading{HostedTokenUsage: usage, At: c.at}
 			if i := slices.IndexFunc(seen, func(r domain.HostedUsageReading) bool { return r.Session == usage.Session }); i >= 0 {
 				last := seen[i]
@@ -60,19 +66,18 @@ func (c command) recordHostedUsage(report domain.HostedL3Report, seen []domain.H
 				} else if named, err = c.supervisedItems(report.MemberID, last.At); err != nil {
 					return nil, err
 				}
-				old := latest[usage.Session].Detail.HostedTokenUsage
 				if len(named) > 0 && old != nil && old.Tokens != nil && *last.Tokens > *old.Tokens {
 					// What was reported before the item was named is not the item's.
 					if err := record(last.HostedTokenUsage, ""); err != nil {
 						return nil, err
 					}
+					prior = latest[usage.Session]
+					old = prior.Detail.HostedTokenUsage
 				}
 			}
 			readings = append(readings, reading)
 		}
-		prior := latest[usage.Session]
-		old := prior.Detail.HostedTokenUsage
-		if !usage.Final && len(named) == 0 && c.at.Sub(prior.At) < time.Hour {
+		if !first && !usage.Final && len(named) == 0 && c.at.Sub(prior.At) < time.Hour {
 			continue
 		}
 		if usage.Tokens == nil {
@@ -108,7 +113,9 @@ func hostedIncrease(old, usage *domain.HostedTokenUsage) domain.HostedTokenUsage
 			usage.Model = old.Model
 		}
 	case old == nil || old.Tokens == nil:
-		increase.Tokens, increase.TokenParts = usage.Tokens, usage.TokenParts
+		if usage.StartedWhileHosted != nil && *usage.StartedWhileHosted {
+			increase.Tokens, increase.TokenParts = usage.Tokens, usage.TokenParts
+		}
 	default:
 		increase.Tokens = new(*usage.Tokens - *old.Tokens)
 		split := usage.TokenParts

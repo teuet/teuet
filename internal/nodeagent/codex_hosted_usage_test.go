@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/plugin"
 )
@@ -204,6 +205,10 @@ func TestCodexHostedUsesSessionAdapter(t *testing.T) {
 	h := New(cfg, &fakeKernelClient{}, host, nil, nil, nil, fixedClock{at: baseTime}).(*agent).hostL3
 	path := "testdata/codex_hosted_rollout.jsonl"
 	r := readCodexRollout(path)
+	wantStart := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	if !r.startedAt.Equal(wantStart) {
+		t.Fatalf("rollout start = %v, want %v", r.startedAt, wantStart)
+	}
 	r.file = sessionFile{path, "codex", readCodexRollout}
 	h.observeUsage(r)
 	h.ensureCacheRatio(t.Context())

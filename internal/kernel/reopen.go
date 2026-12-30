@@ -278,7 +278,7 @@ func (c command) needsReauthOnNewRev(d domain.Dossier) (bool, error) {
 	if reopened, err := c.wasReopened(d.ID); err != nil || reopened {
 		return reopened, err
 	}
-	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 	if err != nil {
 		return false, err
 	}

@@ -74,11 +74,14 @@ func ItemStatusGroups(ctx context.Context, rd store.Reader, id domain.ID, itemAs
 		return nil, err
 	}
 	findings = slices.DeleteFunc(findings, func(f domain.AuditFinding) bool { return !f.ForSupervisor() })
-	asks := slices.DeleteFunc(slices.Clone(itemAsks), func(a domain.Ask) bool { return a.State != domain.AskOpen })
+	asks := slices.Clone(itemAsks)
 	roots := make(map[string]bool)
 	routed := make(map[domain.ID]domain.Ask)
 	for _, a := range asks {
-		roots[a.RootCauseKey], routed[a.ID] = true, a
+		routed[a.ID] = a
+		if a.State == domain.AskOpen || a.KeepsWaiting(itemAsks, id) {
+			roots[a.RootCauseKey] = true
+		}
 	}
 	for _, a := range alerts {
 		roots[a.RootCauseKey] = true
@@ -475,7 +478,14 @@ func buildGroups(asks []domain.Ask, alerts []domain.Alert, findings []domain.Aud
 	slices.SortFunc(orderedAsks, func(a, b domain.Ask) int { return cmp.Compare(a.ID, b.ID) })
 	for _, ask := range orderedAsks {
 		if ask.State != domain.AskOpen {
-			continue
+			ask.DossierIDs = slices.DeleteFunc(slices.Clone(ask.DossierIDs), func(id domain.ID) bool {
+				return !ask.KeepsWaiting(asks, id)
+			})
+			if len(ask.DossierIDs) == 0 {
+				continue
+			}
+			ask.SupervisorSince = nil
+			ask.OwnerReason = "The deadline passed. The question still needs your answer."
 		}
 		key := groupKey{addressee: ask.Addressee, cause: ask.RootCauseKey}
 		if key.cause == "" {

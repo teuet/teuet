@@ -10,10 +10,27 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+func TestHostedUsageWithoutSessionOrigin(t *testing.T) {
+	f := newFixture(t)
+	_, err := write(t.Context(), f.svc.(*service), l0, func(c command) ([]domain.HostedUsageReading, error) {
+		return c.recordHostedUsage(domain.HostedL3Report{MemberID: owner.ID, Usage: []domain.HostedTokenUsage{
+			{Session: "example", Tokens: new(int64(100))},
+		}}, nil)
+	})
+	check(t, err)
+	rows := unwrap(f.db.tx.Audit(t.Context(), store.AuditFilter{Kinds: []domain.EventKind{domain.EventHostedTokenUsage}}))(t)
+	equal(t, "baseline rows", len(rows), 1)
+	if got := rows[0].Detail.TokenIncrease.Tokens; got != nil {
+		t.Fatalf("first reading with unknown origin booked %d tokens", *got)
+	}
+	equal(t, "baseline tokens", *rows[0].Detail.HostedTokenUsage.Tokens, int64(100))
+	equal(t, "missing origin reason", rows[0].Detail.HostedTokenUsage.Unavailable, "session_origin_unavailable")
+}
+
 func TestHostedTokenUsageAcrossRestart(t *testing.T) {
 	f := newFixture(t)
 	at := domain.UTC(f.clock.at)
-	report := func(member, session string, minutes int, tokens int64, final bool) {
+	report := func(member, session string, minutes int, tokens int64, final, startedWhileHosted bool) {
 		t.Helper()
 		model := "example-old"
 		if final {
@@ -23,7 +40,8 @@ func TestHostedTokenUsageAcrossRestart(t *testing.T) {
 			c.at = at.Add(time.Duration(minutes) * time.Minute)
 			_, err := c.recordHostedUsage(domain.HostedL3Report{
 				MemberID: domain.ID(member), Usage: []domain.HostedTokenUsage{
-					{Session: session, Model: model, Tokens: &tokens, Final: final, TokenParts: domain.TokenParts{Input: new(tokens), Output: new(int64(0)), CacheRead: new(int64(0))}},
+					{Session: session, Model: model, Tokens: &tokens, Final: final, StartedWhileHosted: &startedWhileHosted,
+						TokenParts: domain.TokenParts{Input: new(tokens), Output: new(int64(0)), CacheRead: new(int64(0))}},
 				},
 			}, nil)
 			return struct{}{}, err
@@ -32,18 +50,22 @@ func TestHostedTokenUsageAcrossRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	report("alice", "example-a", 0, 100, false)
-	report("alice", "example-a", 30, 130, false)
-	report("alice", "example-a", 30, 140, true)
-	report("alice", "example-a", 31, 140, true)
-	report("alice", "example-a", 91, 120, false)
-	report("alice", "example-a", 92, 160, false)
-	report("alice", "example-b", 93, 10, false)
-	report("bob", "example-a", 94, 5, false)
+	report("alice", "example-a", 0, 100, false, false) // Adopted with history.
+	report("alice", "example-a", 30, 130, false, false)
+	report("alice", "example-a", 30, 140, true, false)
+	report("alice", "example-a", 31, 140, true, false)
+	report("alice", "example-a", 91, 120, false, false)
+	report("alice", "example-a", 92, 160, false, false) // A restarted host has no prior reading.
+	report("alice", "example-b", 93, 10, false, true)   // The replacement session started while hosted.
+	report("bob", "example-a", 94, 5, false, true)
 	rows := unwrap(f.db.tx.Audit(t.Context(), store.AuditFilter{Kinds: []domain.EventKind{domain.EventHostedTokenUsage}}))(t)
 	equal(t, "recorded increases", len(rows), 5)
-	for i, want := range []int64{100, 40, 20, 10, 5} {
-		equal(t, "token increase", *rows[i].Detail.TokenIncrease.Tokens, want)
+	equal(t, "adopted baseline", *rows[0].Detail.HostedTokenUsage.Tokens, int64(100))
+	equal(t, "baseline token increase", rows[0].Detail.TokenIncrease.Tokens, nil)
+	equal(t, "baseline input increase", rows[0].Detail.TokenIncrease.Input, nil)
+	for i, want := range []int64{40, 20, 10, 5} {
+		equal(t, "token increase", *rows[i+1].Detail.TokenIncrease.Tokens, want)
+		equal(t, "input increase", *rows[i+1].Detail.TokenIncrease.Input, want)
 	}
 	equal(t, "model at the latest report", rows[1].Detail.TokenIncrease.Model, "example-new")
 }
@@ -105,7 +127,7 @@ func TestSupervisorTokensOfAnItem(t *testing.T) {
 		total += tokens
 		seen = unwrap(write(ctx, f.svc.(*service), l0, func(c command) ([]domain.HostedUsageReading, error) {
 			return c.recordHostedUsage(domain.HostedL3Report{MemberID: owner.ID,
-				Usage: []domain.HostedTokenUsage{{Session: "example", Tokens: new(total)}}}, seen)
+				Usage: []domain.HostedTokenUsage{{Session: "example", Tokens: new(total), StartedWhileHosted: new(false)}}}, seen)
 		}))(t)
 		step(time.Minute)
 	}
@@ -182,11 +204,16 @@ func TestSupervisorTokensBetweenHeartbeats(t *testing.T) {
 	lease := unwrap(f.requestHostL3(node.ID, owner.ID))(t)
 	proof := domain.SHA256Hex([]byte(node.ID)) // see requestHostL3
 	ctx := WithL3Session(t.Context(), lease.Epoch, proof)
+	reportUsage := func(usage domain.HostedTokenUsage) {
+		t.Helper()
+		usage.Session, usage.StartedWhileHosted = "example", new(true)
+		check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{MemberID: owner.ID, Epoch: lease.Epoch, SessionID: "session",
+			Usage: []domain.HostedTokenUsage{usage}}))
+	}
 	report := func(total int64) {
 		t.Helper()
 		f.clock.at = f.clock.at.Add(10 * time.Second)
-		check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{MemberID: owner.ID, Epoch: lease.Epoch, SessionID: "session",
-			Usage: []domain.HostedTokenUsage{{Session: "example", Tokens: &total}}}))
+		reportUsage(domain.HostedTokenUsage{Tokens: &total})
 		f.clock.at = f.clock.at.Add(10 * time.Second)
 	}
 	spent := func(what string, d domain.Dossier, want int64) {
@@ -198,7 +225,8 @@ func TestSupervisorTokensBetweenHeartbeats(t *testing.T) {
 		unwrap(f.svc.RetitleDossier(ctx, supervisor, d.ID, "Another title"))(t)
 	}
 
-	report(100)
+	reportUsage(domain.HostedTokenUsage{Unavailable: "transcript_unavailable"})
+	report(100) // The first measured reading starts at zero even after a missing reading.
 	report(500) // skipped as an event, yet it bounds the next interval
 	retitle(a)
 	report(510)
@@ -214,7 +242,9 @@ func TestSupervisorTokensBetweenHeartbeats(t *testing.T) {
 	spent("the other item", b, 0)
 	var recorded int64
 	for _, row := range unwrap(f.db.tx.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventHostedTokenUsage}}))(t) {
-		recorded += *row.Detail.TokenIncrease.Tokens
+		if n := row.Detail.TokenIncrease.Tokens; n != nil {
+			recorded += *n
+		}
 	}
 	equal(t, "every token is recorded once", recorded, int64(600))
 

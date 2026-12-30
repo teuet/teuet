@@ -1143,6 +1143,38 @@ func TestSteerCapabilityNeedsGoalScope(t *testing.T) {
 	}
 }
 
+func TestRoutePreferenceAndWarningReply(t *testing.T) {
+	var help bytes.Buffer
+	status := Run(t.Context(), []string{"route", "--help"}, nil, &help, io.Discard)
+	for _, want := range []string{"leave runtime choice to L0", "prefer:<runtime>", "only when no other", "--now", "running writer"} {
+		if status != 0 || !strings.Contains(help.String(), want) {
+			t.Fatalf("route help missing %q: status %d, output %q", want, status, help.String())
+		}
+	}
+	const warning = "codex cannot take this item now. claude can. Use prefer:codex if another runtime may take it."
+	for _, entry := range []string{"codex", "prefer:codex"} {
+		l0 := &routes{steerResult: steer.Result{Outcome: steer.Applied}}
+		if entry == "codex" {
+			l0.steerResult.RoutingWarnings = []string{warning}
+		}
+		op, err := parseOperator([]string{"route", "d-1", entry})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := op.run(t.Context(), &operator{l0: l0, actor: testActor}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := l0.invoked[len(l0.invoked)-1].(steer.Request)
+		if req.Payload.RequiredCapabilities == nil || !slices.Equal(*req.Payload.RequiredCapabilities, []string{entry}) {
+			t.Fatalf("route %s sent %+v", entry, req.Payload)
+		}
+		if strings.Contains(out.text, warning) != (entry == "codex") {
+			t.Fatalf("route %s reply = %q", entry, out.text)
+		}
+	}
+}
+
 func TestRouteChangesCaps(t *testing.T) {
 	for _, tc := range []struct {
 		args, err, text string

@@ -172,9 +172,9 @@ Status and the item page show the same wait and deadline as JSON.
 An Ask, a quota reset or a scheduled retry supplies its deadline when known.
 Otherwise L2 has 2 hours, L3 has 8 hours, and other system waits, including a queued round without a lease, have 60 minutes from the wait or its last item event, whichever is later.
 A person without an Ask and an active dependency have no known deadline.
-A wait for a place, memory or a run limit on an online machine with a live lease has no deadline of its own.
+A wait for a place, memory, machine load or a run limit on an online machine with a live lease has no deadline of its own.
 The view names the live runs as the reason for having no deadline.
-The first that applies counts: an open Ask, a dependency, a paused KR, a cap, a decision only a person can make, a time or outside party (behind a quota or L3 hold), a recorded hold.
+The first that applies counts: an Ask that holds the run (including a timed-out `keep_waiting` question until answered, withdrawn or superseded, except expired work requests), a dependency, a paused KR, a cap, a decision only a person can make, a time or outside party (behind a quota or L3 hold), a recorded hold.
 `secondary_detail` names the other cause.
 
 Invariants: **D1** an item belongs to exactly one KR.
@@ -541,9 +541,9 @@ A person may target a specific run for acceptance.
 |---|---|
 | Next run, in order | Objective priority, coordinators, item priority, items put first (§7.3), merge, verifier, reviewer, item audit and continued workers, rechecks of closed items (§5.6), first workers, the rest, queue time, run ID. The weekly blind draw comes last. Within the verifier positions, a batch run goes after every older check and before every newer one (§4.11) |
 | Eligibility | Item state, open Ask, dependencies for this role, paused KR, data policy, node acceptance (§9.3), capabilities, named runtime or model, exclusions, quota (§8.5), limits (§7.3), token and wall caps, tier floor |
-| Continuity | Runtime, model and effort of `resume_run_id` when eligible and available at the requested strength, subject to the vendor rule |
-| Ranking, in order | Other vendor than the author's for reviews and audits, nearest tier, work tag, predecessor node, then its runtime (§8.7), avoid failed pool then failed node. Below `min_runs_for_auto_routing` lower cost then higher tier if all have a cost, otherwise nearest tier. Then health, more tag matches, exploration, score, remaining units, pool, node, model |
-| Start | The first eligible choice with room, subject to the worker rule below. A better account that returns soon (§8.5) can hold this run. Later items go on |
+| Continuity | Runtime, model and effort of `resume_run_id` when eligible and available at the requested strength, subject to the vendor rule and an explicit preference |
+| Ranking, in order | Other vendor than the author's for reviews and audits, explicit runtime or model preference, nearest tier, work tag, predecessor node, then its runtime (§8.7), avoid failed pool then failed node. Below `min_runs_for_auto_routing` lower cost then higher tier if all have a cost, otherwise nearest tier. Then health, more tag matches, exploration, score, remaining units, pool, node, model |
+| Start | The first eligible choice with room, subject to the worker rule below. A near-term reset explains the wait if none can start (§8.5). Later items go on |
 
 A pool that can take a queued continued worker, including rework and conflict resolution, gives it precedence over a first worker even across item and Objective priorities.
 Where pools share a runtime or machine limit, first workers leave it the free places that such continued workers need.
@@ -577,11 +577,13 @@ An unknown runtime is refused with the existing names.
 - `runtime`: workers use only its pools; other roles ignore it.
 - `runtime/model`: the name goes unchanged to any eligible pool, listed or not, and wins over the tier and `min_model_tier`.
   An unlisted model shows tier and cost as unavailable (K7).
-- `prefer:` only ranks, once the runtime's first check on a node ended; `teuet do --runtime` writes it for a bare runtime.
+- `prefer:` only ranks eligible pools for the item's model runs; `teuet do --runtime` writes it for a bare runtime.
 - `not:` keeps every worker, reviewer, auditor and shadow off that runtime or model (not its vendor).
   A coordinator takes only pools that none of its items exclude; a proposer omits such items.
 - `machine:<node-id>`: restricts worker leases to that node (`teuet do --on <machine>` resolves the machine to its node ID and writes this); other roles ignore it.
 
+A routing edit that pins the worker to a runtime that cannot take work now warns when another eligible runtime has room and names the corresponding preference.
+The requested pin is saved.
 A pool whose quota is read for one model family refuses another by name with a working alternative.
 A model the vendor refuses (`unknown_model`) holds the item with an `unknown_model:` Ask to whoever named it, with the vendor's words, until the routing changes, without retry or L2.
 A runtime whose vendor's platform refused the item in a role (§8.5) is avoided for that role across goal revisions, except for coordinators.
@@ -1142,7 +1144,7 @@ One without an owner opens for each person of the space: its members, or without
 | `budget` | A token or wall-time cap crosses 70 / 85 / 100% (§10.1). Cost is never alerted |
 | `credential_invalid` | Probe failure on a credential pool (§8.1) |
 | `ready_unrunnable` | Ready for 15 min without an eligible node or runtime, unless waiting for a known quota reset. A routing rule that blocks the current step alerts on the next sweep (§4.3). It MUST name the cause |
-| `dispatch_stall` | A run queued for 15 min without a lease, one alert per role. Uses the same capacity wait as the item deadline (§2.1): a run waiting for a place, memory or a run limit on an online machine with a live lease does not count. A capacity wait with no live lease, an offline machine, or a wait with no known cause still counts. The alert resolves when no stalled runs remain. Suppressed while every pool for the run has a scheduled retry or one returns soon (§8.5), or while the step has a routing-rule alert. When live leases fill the places a continued worker could use, the item view names the holding items and runs, their rounds and lease start times |
+| `dispatch_stall` | A run queued for 15 min without a lease, one alert per role. Uses the same capacity wait as the item deadline (§2.1): a run waiting for a place, memory, machine load or a run limit on an online machine with a live lease does not count. A capacity wait with no live lease, an offline machine, or a wait with no known cause still counts. The alert resolves when no stalled runs remain. Suppressed while every pool for the run has a scheduled retry or one returns soon (§8.5), or while the step has a routing-rule alert. When live leases fill the places a continued worker could use, the item view names the holding items and runs, their rounds and lease start times |
 | `run_silent` | A leased, heartbeating run without an adapter event, verifier output, or reported process CPU activity for 20 min, unless its pool is in a retry window (§8.5); one alert per pool. Delivery checks use the next detector |
 | `merge_check_slow` | An approved delivery, landed or not, has spent more than 30 min since its first check lease, including repeats. One P1 wake to each affected owner’s L3, naming all items checked together, the start time, and the current check, elapsed time and last cleaned output line, or what the check is waiting for. Resolves when checking ends. Human waits and deliberate holds do not page. The alert changes no run |
 | `l3_absent` | A person has an open P0/P1 Ask, and their L3 has made no authenticated call for 2 h; one never seen counts once the oldest such Ask is 2 h old. Only for persons who ever had an L3 token. A hosted session seen within 2 h, started and without an unavailable reason, counts as present; §7.6 uses the same rule. P0 to the person, and P1 to their deputy |
@@ -1766,7 +1768,10 @@ When usage or the ratio is missing, payback is unknown (K7), the reason is repor
   A `compacted` row clears the prior context measurement until a new call is recorded.
   A repeated cumulative snapshot after the boundary does not measure the new context.
   Missing readings report their reason (`transcript_unavailable`, `compacted_usage_unavailable`, `context_window_undeclared`, `cache_ratio_unavailable`, `cache_usage_unavailable`).
-  The same scan gives cumulative tokens deduplicated by message; L0 records increases as `hosted_l3.token_usage`, hourly, at session end and once a command names one item, and accepts final usage after lease loss.
+  The same scan gives cumulative tokens deduplicated by message.
+  L0 records the first cumulative reading as a baseline, counting it from zero only when the transcript shows the session started while hosted.
+  If the order is unknown, the baseline carries `session_origin_unavailable`.
+  L0 records subsequent increases as `hosted_l3.token_usage`, hourly, at session end and once a command names one item, and accepts final usage after lease loss.
   The host takes the model from the session's Claude transcript or Codex rollout and assigns the increase to the model of the latest messages with usage.
   The host identifies a Codex rollout from files open in the pane processes.
   When several are open, their recorded sources must identify one CLI session and the rest as subagents, or the reading is unavailable.
@@ -1872,7 +1877,7 @@ Appendix A gives heartbeat interval and lease TTL.
 - A node that cannot read the answer to its lease request reports the field and what was expected, never the value, on its heartbeats until it has read one.
 
 **Receipts and revocation.**
-- Every receipt carries `lease_epoch` and artifact hashes; the kernel MUST reject one whose epoch is not current.
+- Every receipt carries `lease_epoch` and artifact hashes; the kernel MUST reject one whose epoch is not current, and the node keeps renewing the lease and retrying temporary failures obtaining upload addresses, uploading artifacts and submitting the receipt until L0 acknowledges it, reports the lease lost, or the node cancels the run at shutdown.
   When L0 refuses a receipt as invalid, the node ends the run at once with a failed receipt of class `failure` that carries the reason and the measured usage.
 - Cancel, park, reclaim, and a goal or approach change for the runs it ends (§2.7), increment the epoch.
   The node learns of it on its live-message poll and cancels the run without a failure or alert; check commands get SIGTERM as a process group, then SIGKILL.
@@ -1939,8 +1944,9 @@ The old run is stopped (§8.3) and its side effects are fenced (§4.10).
   Without a successor it keeps reporting its pools.
 - **Returns soon.**
   A pool closed for quota whose governing window's known reset lies within the wait window and overdue grace of Appendix A, and whose circuit opened less than **35 min** ago.
-  A queued run waits for it only if it ranks ahead of the next available agent (§4.3), and shows the reset time.
-  A run whose item names a runtime keeps waiting for it.
+  A queued run can use another eligible pool with room immediately (§4.3).
+  If none can start, the wait shows the reset time when this pool is eligible.
+  A hard pin keeps the worker on the named runtime.
 - **Refused by the platform.**
   A run stopped for safety reasons ends with error class `refused`.
   The attempt counts as `environment` but raises no tier, does not count toward the tries of `environment_failure` (§4.2), leaves the pool open, and is not started again in a new session.

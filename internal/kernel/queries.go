@@ -230,7 +230,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 				liveMessages = append(liveMessages, s)
 			}
 		}
-		sideEffects, err := r.SideEffects(ctx, &d.ID)
+		sideEffects, err := r.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID})
 		if err != nil {
 			return domain.DossierView{}, err
 		}
@@ -358,7 +358,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		}
 		groupEffects := []domain.SideEffect{}
 		for _, gd := range group {
-			effects, err := r.SideEffects(ctx, &gd.ID)
+			effects, err := r.SideEffects(ctx, store.SideEffectFilter{DossierID: &gd.ID})
 			if err != nil {
 				return domain.DossierView{}, err
 			}
@@ -384,7 +384,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		}
 		var wait *domain.DossierWait
 		waits := dossierWaits([]domain.Dossier{d}, rows, asks, []domain.KeyResult{kr}, groupEffects, holds, open, runs)
-		blocks, routingWarnings, err := dossierRouting(ctx, r, d, asOf)
+		blocks, routingWarnings, err := dossierRouting(ctx, r, d, asOf, false)
 		if err != nil {
 			return domain.DossierView{}, err
 		}
@@ -1170,6 +1170,9 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 		for _, run := range byItem[d.ID] {
 			if run.IntentRev != d.Intent.Rev {
 				continue
+			}
+			if d.State == domain.DossierDelivered && (run.Role == domain.RunVerifier || run.Role == domain.RunReviewer) {
+				facts.Role = run.Role
 			}
 			if run.LeaseEpoch > 0 {
 				facts.Active = true

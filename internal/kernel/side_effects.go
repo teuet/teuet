@@ -105,7 +105,7 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		}
 		publication := existing
 		if req.Publish == nil && merge.IsExternal(domain.SideEffect{Action: req.Action, Target: req.Target}) {
-			effects, err := c.tx.SideEffects(ctx, &d.ID)
+			effects, err := c.tx.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID})
 			if err != nil {
 				return CheckSideEffectResult{}, err
 			}
@@ -308,7 +308,7 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 		}
 	}
 	if fenced {
-		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 		if err != nil {
 			return "", "", err
 		}

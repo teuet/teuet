@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
 )
 
 func TestHeldOutsideEffectIsRefusedUpFront(t *testing.T) {
@@ -35,7 +36,7 @@ func TestHeldOutsideEffectIsRefusedUpFront(t *testing.T) {
 			if asked {
 				want = 1
 			}
-			equal(t, "side effect rows", len(unwrap(ff.db.tx.SideEffects(ctx, &d.ID))(t)), want)
+			equal(t, "side effect rows", len(unwrap(ff.db.tx.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID}))(t)), want)
 			equal(t, "authorization questions", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), want)
 		})
 	}

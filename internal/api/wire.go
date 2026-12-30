@@ -33,7 +33,8 @@ type rpcError struct {
 	message string
 }
 
-func (e *rpcError) Error() string { return e.message }
+func (e *rpcError) Error() string   { return e.message }
+func (e *rpcError) HTTPStatus() int { return e.status }
 
 var (
 	errUnauthorized   = &rpcError{http.StatusUnauthorized, "unauthorized", "invalid or missing credentials; send Authorization: Bearer <token>"}

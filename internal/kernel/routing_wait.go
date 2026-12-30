@@ -25,7 +25,7 @@ func routingFleet(ctx context.Context, r store.Reader) ([]domain.Node, []domain.
 	return nodes, activeNodePools(pools, retired), err
 }
 
-func dossierRouting(ctx context.Context, r store.Reader, d domain.Dossier, now time.Time) (map[domain.RunRole]string, []string, error) {
+func dossierRouting(ctx context.Context, r store.Reader, d domain.Dossier, now time.Time, checkPin bool) (map[domain.RunRole]string, []string, error) {
 	if !dispatch.WorkerStateReady(d) && d.State != domain.DossierDelivered {
 		return nil, nil, nil
 	}
@@ -38,6 +38,13 @@ func dossierRouting(ctx context.Context, r store.Reader, d domain.Dossier, now t
 	for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer, domain.RunVerifier} {
 		if reason := blocks[role]; reason != "" {
 			warnings = append(warnings, reason)
+		}
+	}
+	if err == nil && checkPin {
+		var warning string
+		warning, err = dispatch.WorkerPinWarning(ctx, r, d, nodes, pools, now)
+		if warning != "" {
+			warnings = append(warnings, warning)
 		}
 	}
 	return blocks, warnings, err

@@ -203,7 +203,7 @@ func (s *service) sweep(ctx context.Context, cursor int64, runs []domain.Run) er
 }
 
 func (c command) sweepExpiry() error {
-	effects, err := c.tx.SideEffects(c.ctx, nil)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{})
 	if err != nil {
 		return err
 	}
@@ -657,7 +657,7 @@ func (c command) sweepEnqueue() error {
 		if err != nil {
 			return err
 		}
-		if waitingForAsk(asks) {
+		if d.BlockingAsk(domain.RunWorker, asks) != nil {
 			released, err := c.releaseOperationHold(d)
 			if err == nil && !released {
 				_, err = c.refreshWait(d)
@@ -710,7 +710,7 @@ func (c command) parkInactive(dossiers []domain.Dossier) error {
 			}
 		}
 	}
-	effects, err := c.tx.SideEffects(c.ctx, nil)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{})
 	if err != nil {
 		return err
 	}

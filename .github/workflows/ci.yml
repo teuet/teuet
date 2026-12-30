@@ -31,8 +31,6 @@ jobs:
         run: go vet ./...
       - name: build
         run: CGO_ENABLED=0 go build -trimpath ./...
-      - name: test
-        run: go test ./...
 
   test-global-hooks-path:
     name: test with global core.hooksPath
@@ -60,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -68,6 +66,9 @@ jobs:
           go-version-file: go.mod
           check-latest: true
       - name: test -race
+        env:
+          # Many tests invoke the race-instrumented test binary as a helper.
+          GORACE: atexit_sleep_ms=0
         run: make test-race PART=$(( ${{ strategy.job-index }} + 1 ))/${{ strategy.job-total }}
 
   test-race:
@@ -82,19 +83,14 @@ jobs:
         run: test "${{ needs.test-race-part.result }}" = success
 
   t0-invariant:
-    # Anti-drag guard: an all-auto T=0 envelope must finish an objective with zero human touch.
-    # A change that reintroduces a mandatory (non-policy) human gate fails this job. Mark it
-    # required in branch protection.
+    # TestT0NoHumanGate runs in the Linux race matrix. Keep its required check name.
     name: t0-invariant (no human gate at T=0)
+    needs: test-race-part
+    if: always()
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          check-latest: true
-      - name: T=0 drill
-        run: go test -count=1 -run '^TestT0NoHumanGate$' ./integration
+      - name: every part passed
+        run: test "${{ needs.test-race-part.result }}" = success
 
   cross:
     name: cross-compile
@@ -159,7 +155,9 @@ jobs:
           go-version-file: go.mod
           check-latest: true
       - name: test (with postgres)
-        # These packages hold the tests that skip when TEUET_PG_URL is unset.
+        # Integration tests that use TEUET_PG_URL have the TestPostgres prefix.
         env:
           TEUET_PG_URL: postgres://teuet:teuet@127.0.0.1:5432/teuet?sslmode=disable
-        run: go test ./internal/store ./integration
+        run: |
+          go test ./internal/store
+          go test -run '^TestPostgres' ./integration

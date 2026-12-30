@@ -321,7 +321,7 @@ func (c command) askOutlived(ask domain.Ask, sweep bool) (bool, error) {
 		if err != nil || !domain.TerminalState(d.State) {
 			return false, err
 		}
-		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 		if err != nil || slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 			return se.State == domain.SideEffectOutcomeUnknown && strings.Contains(ask.RootCauseKey, string(se.OpID))
 		}) {
@@ -346,10 +346,6 @@ func (c command) endedAt(d domain.Dossier) (time.Time, error) {
 		return time.Time{}, err
 	}
 	return rows[len(rows)-1].At, nil
-}
-
-func waitingForAsk(asks []domain.Ask) bool {
-	return domain.BlockingAsk(asks, "") != nil
 }
 
 func (c command) solicitedAsk(id, dossier domain.ID) (domain.Ask, error) {
@@ -447,7 +443,12 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 			}
 		}
 		if ask.State != domain.AskOpen || !c.at.Before(ask.Deadline) || c.at.Before(ask.OpenedAt) {
-			return domain.Ask{}, store.ErrConflict
+			if actor.Kind != domain.PrincipalHuman {
+				return domain.Ask{}, store.ErrConflict
+			}
+			if err := c.requireTimedOutQuestion(ask); err != nil {
+				return domain.Ask{}, err
+			}
 		}
 		if (option == nil && req.VerdictID == nil) || (option != nil && !slices.Contains(ask.Options, *option)) {
 			return domain.Ask{}, invalid("Ask answer requires a listed option or applicable verdict")
@@ -559,10 +560,27 @@ func (s *service) WithdrawAsk(ctx context.Context, actor domain.Principal, id do
 			return ask, nil
 		}
 		if ask.State != domain.AskOpen {
-			return domain.Ask{}, store.ErrConflict
+			if err := c.requireTimedOutQuestion(ask); err != nil {
+				return domain.Ask{}, err
+			}
 		}
 		return c.closeAsk(ask, domain.AskWithdrawn, nil, nil, false, "")
 	})
+}
+
+func (c command) requireTimedOutQuestion(ask domain.Ask) error {
+	if ask.State == domain.AskTimedOut {
+		for _, id := range ask.DossierIDs {
+			asks, err := c.tx.Asks(c.ctx, &id)
+			if err != nil {
+				return err
+			}
+			if ask.KeepsWaiting(asks, id) {
+				return nil
+			}
+		}
+	}
+	return store.ErrConflict
 }
 
 // delegatedAnswerCode marks an ask.answered event an L3 recorded under an acceptance grant.

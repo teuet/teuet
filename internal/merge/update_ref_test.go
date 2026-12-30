@@ -107,7 +107,7 @@ func TestProtectedRefRefusesCheckoutMatchingNeitherCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	op := domain.SideEffectOpID("neither", 1, domain.ActionMerge, target)
-	common, err := gitCommonDir(t.Context(), root)
+	common, err := GitCommonDir(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ func TestUpdateBranchRestoresLegacyHooks(t *testing.T) {
 	ctx := t.Context()
 	base := commitFile(t, root, "f", "before", "base")
 	tip := branchFrom(t, root, "main", "fleet/delivery", "f", "after", "delivery")
-	common, err := gitCommonDir(ctx, root)
+	common, err := GitCommonDir(ctx, root)
 	if err != nil {
 		t.Fatal(err)
 	}

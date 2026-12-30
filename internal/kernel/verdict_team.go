@@ -169,7 +169,7 @@ func (c command) checkAcceptance(grant domain.AuthorizationGrant, d domain.Dossi
 	if domain.AcceptanceGrantExcludes(excluded, d) {
 		return forbidden("the grant excludes the task type or a tag of this item; leave the verdict to the owner")
 	}
-	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 	if err != nil {
 		return err
 	}

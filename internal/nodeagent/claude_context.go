@@ -170,7 +170,8 @@ func readClaudeTranscript(path string) sessionReading {
 	}
 	defer f.Close()
 	var anonymous []claudeCallRecord
-	var modelAt time.Time
+	var modelAt, startedAt time.Time
+	var sawMessage bool
 	messages := map[string]claudeCallRecord{}
 	var sinceCompact []claudeUsage
 	sinceIndex := map[string]int{}
@@ -183,6 +184,10 @@ func readClaudeTranscript(path string) sessionReading {
 		var entry claudeTranscriptEntry
 		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
 			continue
+		}
+		if !sawMessage && (entry.Type == "user" || entry.Type == "assistant") {
+			startedAt, _ = time.Parse(time.RFC3339Nano, entry.Timestamp)
+			sawMessage = true
 		}
 		switch {
 		case entry.Type == "system" && entry.Subtype == "compact_boundary":
@@ -285,7 +290,7 @@ func readClaudeTranscript(path string) sessionReading {
 			payback.known = false
 		}
 	}
-	return sessionReading{tokens: tokens, reason: reason, boundary: boundary, usage: usage, payback: payback}
+	return sessionReading{tokens: tokens, reason: reason, boundary: boundary, usage: usage, startedAt: startedAt, payback: payback}
 }
 
 // tmuxSocketArgs lets a test point every tmux invocation this file makes at a private,

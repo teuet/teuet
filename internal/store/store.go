@@ -46,16 +46,11 @@ type LeaderLease interface {
 
 // Store grants snapshot reads and atomic writes. A callback error or context cancellation rolls
 // back an update. The callback runs once, with one writer reserved before its first read (SPEC §1.3 K1–K3).
-// RecordHeartbeat persists node liveness, extends active lease expiries, and advances each
-// lease's last_event_at (kernel-clock-normalized, monotonic) without audit/outbox rows (SPEC §8.3).
-// RecordL3Heartbeat advances the last_seen_at of a member's supervisor the same way, from an authenticated
-// API call (SPEC §7.6, §7.8); last_seen_at only ever moves forward.
 type Store interface {
 	View(context.Context, func(Reader) error) error
 	Update(context.Context, func(Tx) error) error
-	RecordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error
-	// An observer may report node liveness only while no worker instance is present.
-	RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID, build, version, upgradePolicy string, draining bool, at time.Time) error
+	// RecordL3Heartbeat advances a member's supervisor last_seen_at from an
+	// authenticated API call (SPEC §7.6, §7.8).
 	RecordL3Heartbeat(ctx context.Context, member domain.ID, at time.Time) error
 }
 
@@ -65,6 +60,21 @@ type Database interface {
 	OutboxStream
 	Close() error
 }
+
+// SideEffectFilter selects side effects for a dossier and optionally narrows the read
+// to merge probes. The zero value selects all rows.
+type SideEffectFilter struct {
+	DossierID *domain.ID
+	Scope     SideEffectScope
+}
+
+type SideEffectScope int
+
+const (
+	SideEffectsAll SideEffectScope = iota
+	SideEffectsMergeProbes
+	SideEffectsMergeProbesOrRequested
+)
 
 // AuditFilter selects events; empty fields are unbounded and nonempty fields are ANDed (SPEC §7.1, §14.2).
 // HistoryKinds includes those kinds outside Window as well.
@@ -176,7 +186,7 @@ type Reader interface {
 	ActivePathClaims(context.Context) ([]domain.PathClaim, error)
 	DossierPathClaims(context.Context, domain.ID) ([]domain.PathClaim, error)
 	SideEffect(context.Context, domain.Hash) (domain.SideEffect, error)
-	SideEffects(ctx context.Context, dossierID *domain.ID) ([]domain.SideEffect, error)
+	SideEffects(ctx context.Context, filter SideEffectFilter) ([]domain.SideEffect, error)
 	Alert(context.Context, domain.ID) (domain.Alert, error)
 	Alerts(ctx context.Context, state *domain.AlertState) ([]domain.Alert, error)
 	LatestAlertsByRoot(ctx context.Context, prefix string) ([]domain.Alert, error)
@@ -296,7 +306,8 @@ type Tx interface {
 	AppendEvent(context.Context, domain.AuditRow) error
 	PruneOutboxBefore(ctx context.Context, cursor int64) error
 
-	// RecordNodeHeartbeat records liveness and renews matching live lease epochs without audit rows.
+	// RecordNodeHeartbeat records liveness, renews matching live lease epochs, and advances
+	// their kernel-clock-normalized last_event_at without audit or outbox rows (SPEC §8.3).
 	// With preserveWorker, an existing worker row stays intact while leases renew.
 	RecordNodeHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, preserveWorker bool) error
 

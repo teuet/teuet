@@ -6,6 +6,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- A question set to keep waiting after its deadline still holds dispatch and stays in the addressee's decisions until answered, withdrawn or superseded.
+- Nodes keep finished deliveries and check results through short server outages by renewing their leases and retrying artifact uploads and receipt submission.
+- Node heartbeats read only merges that may still be open or need their landing recorded.
+- Use `teuet route ITEM prefer:RUNTIME` to favor a runtime for the item’s model runs. Hard pins warn when another runtime can take the work now, and available pools take work ahead of pools waiting for quota.
+
+- When the Git message and item title are unusable, the node saves finished work with an allowed line from the worker or a short message naming a changed area.
+- Hosted supervisor usage starts at the first reading for an adopted session, so earlier spending stays out of new totals.
 - An upgrade that changes the schema of a SQLite ledger first keeps a copy beside it, `ledger.sqlite.before-upgrade-v<N>`, and does not migrate without one; the newest two copies stay.
 - Cost per confirmed item now averages fully priced items, and overhead uses priced runs. Both show coverage, and the cost note identifies missing shared spending.
 
@@ -37,7 +44,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Supervisor hold questions lead with the cause and name the item by handle and display title. Operation permission questions also use the handle and title.
 - Merge conflicts return to the writer without using rework budget. On the fifth conflict in a goal revision, the supervisor gets a question with the count and files.
 - The first failed check or rejecting review of a goal revision goes straight to the writer with its evidence. The coordinator handles later failures and answers that dispute the first.
-- Queued runs waiting for capacity behind live work on an online machine no longer count toward dispatch stall alerts.
+- Queued runs waiting for capacity, including machine load, behind live work on an online machine have no wait deadline and no longer count toward dispatch stall alerts.
 - Auditors and the people or agents deciding audit findings use one rule that requires a concrete problem in the delivered result.
 - Hosted supervisors with automatic upgrades switch versions while their tmux session is idle, keeping the same session and its pending news.
 - Writers and checks use the same memory threshold on nodes with estimates for both, so a check can no longer start at a lower memory threshold than a waiting writer.

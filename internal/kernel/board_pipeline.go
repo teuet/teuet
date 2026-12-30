@@ -140,7 +140,7 @@ func collectPipelineFacts(ctx context.Context, r store.Reader, dossiers []domain
 			f.runs = append(f.runs, run)
 		}
 	}
-	effects, err := r.SideEffects(ctx, item)
+	effects, err := r.SideEffects(ctx, store.SideEffectFilter{DossierID: item})
 	if err != nil {
 		return nil, err
 	}
@@ -319,8 +319,8 @@ func (r pipelineProbeReader) ProbeResults(_ context.Context, id domain.ID) ([]do
 	return r.probes[id], nil
 }
 
-func (r pipelineProbeReader) SideEffects(_ context.Context, id *domain.ID) ([]domain.SideEffect, error) {
-	return r.effects[*id], nil
+func (r pipelineProbeReader) SideEffects(_ context.Context, filter store.SideEffectFilter) ([]domain.SideEffect, error) {
+	return r.effects[*filter.DossierID], nil
 }
 
 func (r pipelineProbeReader) SideEffect(_ context.Context, opID domain.Hash) (domain.SideEffect, error) {

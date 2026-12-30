@@ -1062,6 +1062,9 @@ func wallCap(raw string) (time.Duration, error) {
 
 func routeOperation(p *options, args []string) (parsedOp, error) {
 	p.positionalUsage, p.maxPositional = "<item> [<entry>... | none to remove all entries]", len(args)+1
+	p.helpText = "Normally leave runtime choice to L0. Use prefer:<runtime> for a preference." +
+		"\nPin a runtime only when no other runtime may do the work." +
+		"\nWith --now, affected runs stop immediately, including a running writer."
 	tier := optional(p, "tier", "minimum worker model tier (none to clear)", modelTier)
 	tokens := optional(p, "tokens-cap", "token cap of the item, set by its owner (none to remove)", tokensCap)
 	wall := optional(p, "wall-cap", "wall time cap of the item (Go duration), set by its owner (none to remove)", wallCap)

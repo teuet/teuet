@@ -533,7 +533,7 @@ func Landed(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.
 	if len(d.RepoTargets) <= 1 || d.Delivery == nil {
 		return nil, nil
 	}
-	effects, err := tx.SideEffects(ctx, &d.ID)
+	effects, err := tx.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID})
 	if err != nil {
 		return nil, err
 	}
@@ -624,7 +624,7 @@ func PublicationTarget(ctx context.Context, tx store.Reader, d domain.Dossier, r
 // externalTarget keeps the target of an open external change across goal revisions (SPEC §12.4).
 func externalTarget(ctx context.Context, tx store.Reader, d domain.Dossier, entry domain.PublicationTarget) (string, error) {
 	target := entry.External()
-	effects, err := tx.SideEffects(ctx, &d.ID)
+	effects, err := tx.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID})
 	if err != nil {
 		return "", err
 	}
@@ -718,7 +718,7 @@ func PublishedSideEffects(ctx context.Context, tx store.Reader, d domain.Dossier
 	if len(d.RepoTargets) > 1 {
 		return Landed(ctx, tx, d)
 	}
-	effects, err := tx.SideEffects(ctx, &d.ID)
+	effects, err := tx.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID})
 	if err != nil {
 		return nil, err
 	}
@@ -898,7 +898,7 @@ func verifyBases(ctx context.Context, tx store.Reader, d domain.Dossier) (map[do
 	if err != nil {
 		return nil, err
 	}
-	effects, err := tx.SideEffects(ctx, &d.ID)
+	effects, err := tx.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID})
 	if err != nil {
 		return nil, err
 	}

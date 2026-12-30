@@ -494,7 +494,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	if err != nil {
 		return acceptanceDecision{}, err
 	}
-	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 	if err != nil {
 		return acceptanceDecision{}, err
 	}
@@ -892,7 +892,7 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 			return domain.Dossier{}, err
 		}
 		// The question whether this delivery may merge ends with it, or it would hold the rework.
-		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 		if err != nil {
 			return domain.Dossier{}, err
 		}
@@ -935,7 +935,7 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 		return d, nil
 	}
 	// Mark a flaky check only once the delivery is actually about to confirm: an open Ask before
-	// then would block reconcileDelivery's merge scheduling (waitingForAsk), stalling a delivery
+	// then would block reconcileDelivery's merge scheduling, stalling a delivery
 	// the flake itself does not hold up.
 	if len(result.flakyChecks) > 0 {
 		if d, err = c.noteFlakyChecks(d, result.flakyChecks, result.flakyReceipts); err != nil {
@@ -1018,7 +1018,7 @@ const flakyCheckRootCause = "pre_merge_probe_flaky:"
 // on this delivery and then passed on L0's one re-run (SPEC §4.5): the
 // delivery proceeds normally, and the check is flagged as a finding for L3 to fix the test. This
 // is a passive record, not an Ask: nothing about a flaky test needs anyone's decision, and only an
-// open Ask gates waitingForAsk or reaches the person first (domain.Ask.NeedsPerson), so the mark must never become one. Dedupes per (dossier, check id) against the
+// open Ask holds dispatch or reaches the person first (domain.Ask.NeedsPerson), so the mark must never become one. Dedupes per (dossier, check id) against the
 // dossier's own audit trail, so a repeat evaluation of the same delivery never records the same
 // check twice.
 func (c command) noteFlakyChecks(d domain.Dossier, checks []domain.ID, receipts map[domain.ID][]domain.ID) (domain.Dossier, error) {

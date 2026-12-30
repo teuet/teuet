@@ -350,7 +350,7 @@ func (c command) escalateOverdueWaits(w workFacts) error {
 		if ask.Is(domain.AboutEscalation) && ask.OpenedAt.After(lastQuestion[ask.RootCauseKey]) {
 			lastQuestion[ask.RootCauseKey] = ask.OpenedAt
 		}
-		if ask.State == domain.AskOpen || ask.State == domain.AskTimedOut && ask.TimeoutDefault == domain.TimeoutKeepWaiting {
+		if ask.State == domain.AskOpen || ask.KeepsWaiting(w.asks, "") {
 			openByCause[ask.RootCauseKey] = true
 			for _, id := range ask.DossierIDs {
 				openByItem[id] = true

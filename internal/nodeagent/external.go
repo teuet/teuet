@@ -230,6 +230,7 @@ func (a *agent) askExternal(ctx context.Context) error {
 func (a *agent) reportExternal(ctx context.Context, answer kernel.ResolveSideEffectRequest) error {
 	if a.cfg.CASPresigner != nil && answer.ObservedArtifact != nil {
 		content := kernel.RunReceipt{Artifacts: append([]domain.Artifact{*answer.ObservedArtifact}, answer.ObservedFiles...)}
+		defer a.store.forget(content.Artifacts)
 		if err := a.uploadReceiptArtifacts(ctx, &content); err != nil {
 			return err
 		}

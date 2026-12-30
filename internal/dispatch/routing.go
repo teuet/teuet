@@ -351,25 +351,6 @@ func fleetRuntimes(nodes []domain.Node, pools []domain.PoolSnapshot) map[string]
 	return names
 }
 
-// checkingPreference names a preferred runtime that an accepting node still checks for the
-// first time, unless a preferred arm is ready. The item waits for that check.
-func checkingPreference(d domain.Dossier, nodes []domain.Node, room map[domain.ID]domain.NodeCapacity, arms []armCandidate) string {
-	checking := func(node domain.ID, runtime string) bool { return slices.Contains(room[node].Checking, runtime) }
-	if slices.ContainsFunc(arms, func(a armCandidate) bool { return a.preferred && !checking(a.node.ID, a.pool.Runtime) }) {
-		return ""
-	}
-	entries := routingEntries(d.RequiredCapabilities)
-	for _, e := range entries {
-		if e.Prefer && slices.ContainsFunc(nodes, func(n domain.Node) bool {
-			return checking(n.ID, e.Runtime) && nodeAcceptsDossier(n, &d, e.Runtime) && matchesWindows(n, entries, domain.RunWorker) &&
-				!slices.ContainsFunc(entries, func(m domain.RoutingEntry) bool { return m.Machine != "" && m.Machine != n.ID })
-		}) {
-			return e.Runtime
-		}
-	}
-	return ""
-}
-
 func namedWorkerModel(entries []domain.RoutingEntry, role domain.RunRole) (runtime, model string) {
 	if role != domain.RunWorker {
 		return "", ""
@@ -601,7 +582,7 @@ func filterArms(
 				if entriesAllow(entries, role, arm.pool.Runtime, modelName(choice.model), runtimes) {
 					choice.band = min(tierRank(choice.tier), target)
 					choice.reviewPreferred = tiers.preferHigh && choice.band == target
-					choice.preferred = role == domain.RunWorker && slices.ContainsFunc(entries, func(e domain.RoutingEntry) bool {
+					choice.preferred = slices.ContainsFunc(entries, func(e domain.RoutingEntry) bool {
 						return e.Prefer && e.Covers(choice.pool.Runtime, modelName(choice.model))
 					})
 					out = append(out, choice)
@@ -642,18 +623,25 @@ func WorkerEligibility(d domain.Dossier, nodes []domain.Node, pools []domain.Poo
 	return rejection
 }
 
-// StuckRuntime names the runtime that d is restricted to when none of its pools has quota for d now
-// and a pool of another runtime with quota meets the tier once rest replaces the routing entries.
-// Otherwise runtime is empty.
-func StuckRuntime(d domain.Dossier, nodes []domain.Node, pools []domain.PoolSnapshot, runs []domain.Run, quotaFailures map[domain.ID]bool, now time.Time) (runtime string, rest []string) {
+// workerPin finds the hard runtime or model and the entries to keep if it becomes a preference.
+func workerPin(d domain.Dossier, nodes []domain.Node, pools []domain.PoolSnapshot) (pin domain.RoutingEntry, rest []string) {
 	fleet := fleetRuntimes(nodes, pools)
 	for i, e := range routingEntries(d.RequiredCapabilities) {
 		if e.Not || e.Prefer || e.Machine != "" || e.Plain() && !fleet[e.Runtime] {
 			rest = append(rest, d.RequiredCapabilities[i])
 		} else {
-			runtime = e.Runtime
+			pin = e
 		}
 	}
+	return pin, rest
+}
+
+// StuckRuntime names the runtime that d is restricted to when none of its pools has quota for d now
+// and a pool of another runtime with quota meets the tier once rest replaces the routing entries.
+// Otherwise runtime is empty.
+func StuckRuntime(d domain.Dossier, nodes []domain.Node, pools []domain.PoolSnapshot, runs []domain.Run, quotaFailures map[domain.ID]bool, now time.Time) (runtime string, rest []string) {
+	pin, rest := workerPin(d, nodes, pools)
+	runtime = pin.Runtime
 	if runtime == "" {
 		return "", nil
 	}
@@ -800,11 +788,12 @@ func rankArms(arms []armCandidate, static bool) []armCandidate {
 	sorted := slices.Clone(arms)
 	slices.SortStableFunc(sorted, func(a, b armCandidate) int {
 		order := cmp.Or(
+			trueFirst(!a.returning, !b.returning),
 			trueFirst(a.otherVendor, b.otherVendor),
 			trueFirst(a.reviewPreferred, b.reviewPreferred),
+			trueFirst(a.preferred, b.preferred),
 			trueFirst(a.previous, b.previous),
 			cmp.Compare(b.band, a.band),
-			trueFirst(a.preferred, b.preferred),
 			trueFirst(a.workTagMatch, b.workTagMatch),
 			cmp.Compare(b.resume, a.resume),
 			cmp.Compare(a.failed, b.failed),
@@ -838,8 +827,8 @@ func rankArms(arms []armCandidate, static bool) []armCandidate {
 	return sorted
 }
 
-// choose walks the fleet ranking. A full machine can be skipped, a preferred
-// account due back shortly keeps its bounded wait.
+// choose walks the fleet ranking and uses a returning pool to explain a wait
+// when no other candidate has room.
 func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]domain.NodeCapacity, hold func(armCandidate) (string, string), repo domain.ID, queue *leaseQueue) (armCandidate, domain.DossierWait) {
 	var wait domain.DossierWait
 	for _, a := range ranked {
@@ -920,10 +909,6 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 					break
 				}
 			}
-			if wait.WaitingOn == domain.WaitQuota {
-				wait.Detail.Token += fmt.Sprintf(" (alternative %s/%s on %s)", a.pool.Runtime, modelName(a.model), id)
-				return armCandidate{}, wait
-			}
 			return a, domain.DossierWait{}
 		}
 		if wait.Detail == nil {
@@ -931,7 +916,7 @@ func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]
 				reason += " · " + c.Memory
 			}
 			wait = domain.DossierWait{WaitingOn: domain.WaitNode, LeaseCause: cmp.Or(cause, resource, domain.WaitCapacity),
-				BehindLiveRun: live && place && resource != domain.WaitPool && resource != domain.WaitPressure,
+				BehindLiveRun: live && place && resource != domain.WaitPool,
 				Detail:        &domain.WaitDetail{Token: reason, Resource: resource, Shared: "node:" + string(id)}}
 		}
 	}
@@ -1039,7 +1024,7 @@ func returningPools(ctx context.Context, r store.Reader, pools []domain.PoolSnap
 }
 
 // CapacityWait returns until when a queued run waits for provider capacity: every pool that
-// could take it has a scheduled retry, or one of them returns soon. Zero means it does not.
+// could take it has a scheduled retry, or one of them returns soon and none has quota now.
 func CapacityWait(ctx context.Context, r store.Reader, d *domain.Dossier, run domain.Run, nodes []domain.Node, pools []domain.PoolSnapshot, now time.Time) (time.Time, error) {
 	tiers, err := readTierFacts(ctx, r, d, run, nil)
 	if err != nil {
@@ -1057,19 +1042,25 @@ func CapacityWait(ctx context.Context, r store.Reader, d *domain.Dossier, run do
 	for _, p := range pools {
 		all[p.ID] = true
 	}
-	var until time.Time
-	open := false
+	var until, reset time.Time
+	unscheduled := false
 	for _, arm := range filterArms(nodes, pools, d, run.Role, tiers, "", nil, now, exclude, all).survivors {
-		if returning[arm.pool.ID] && !tiers.preferHigh {
-			return domain.UTC(*arm.pool.ResetsAt), nil
+		if poolCircuitEligible(arm.pool, 0, now) {
+			return time.Time{}, nil
+		}
+		if returning[arm.pool.ID] && !tiers.preferHigh && (reset.IsZero() || arm.pool.ResetsAt.Before(reset)) {
+			reset = domain.UTC(*arm.pool.ResetsAt)
 		}
 		if !broker.ProviderWait(arm.pool, now) {
-			open = true
+			unscheduled = true
 		} else if until.IsZero() || arm.pool.RetryAt.Before(until) {
 			until = domain.UTC(*arm.pool.RetryAt)
 		}
 	}
-	if open {
+	if !reset.IsZero() {
+		return reset, nil
+	}
+	if unscheduled {
 		return time.Time{}, nil
 	}
 	return until, nil

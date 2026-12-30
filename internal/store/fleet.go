@@ -36,15 +36,6 @@ func (t *ledgerTx) upsert(ctx context.Context, table, columns string, values []a
 		" WHERE ("+current+") IS DISTINCT FROM ("+incoming+")", values...)
 }
 
-func (s *ledgerDB) RecordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error {
-	return s.Update(ctx, func(tx Tx) error { return tx.RecordNodeHeartbeat(ctx, hb, leaseExpiresAt, leases, false) })
-}
-
-func (s *ledgerDB) RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID, build, version, upgradePolicy string, draining bool, at time.Time) error {
-	hb := domain.NodeHeartbeat{NodeID: nodeID, Build: build, Version: version, UpgradePolicy: upgradePolicy, Draining: draining, LastSeenAt: at}
-	return s.Update(ctx, func(tx Tx) error { return tx.RecordNodeHeartbeat(ctx, hb, time.Time{}, nil, true) })
-}
-
 func (t *ledgerTx) RecordNodeHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, preserveWorker bool) error {
 	nodeID, at := hb.NodeID, hb.LastSeenAt
 	var buildChangedAt *time.Time
@@ -272,8 +263,35 @@ func (r *ledgerReader) SideEffect(ctx context.Context, opID domain.Hash) (domain
 	return readOne(ctx, r.tx, scanSideEffect, "SELECT "+sideEffectColumns+" FROM side_effects WHERE op_id = ?", opID)
 }
 
-func (r *ledgerReader) SideEffects(ctx context.Context, dossierID *domain.ID) ([]domain.SideEffect, error) {
-	return readFilteredList(ctx, r.tx, scanSideEffect, "SELECT "+sideEffectColumns+" FROM side_effects", "dossier_id = ?", "op_id", dossierID)
+// The partial index uses the same predicate. Keep it in sync when changing the probe candidates.
+const mergeProbePredicate = `(action = 'merge' AND (
+    state = 'outcome_unknown'
+    OR (state = 'committed' AND COALESCE(result_ref, '') = '' AND replace(target, 'refs/heads/', '') <> target)
+    OR (replace(target, 'refs/heads/', '') = target AND (
+        state = 'submitted'
+        OR (state = 'fence_rejected' AND COALESCE(result_ref, '') <> ''
+            AND substr(COALESCE(reason, '') || ':', 1, length('external_closed:')) <> 'external_closed:'
+            AND substr(COALESCE(reason, '') || ':', 1, length('external_withdrawn:')) <> 'external_withdrawn:'
+            AND substr(COALESCE(reason, '') || ':', 1, length('external_content_mismatch:')) <> 'external_content_mismatch:')
+    ))
+)) IS TRUE`
+
+func (r *ledgerReader) SideEffects(ctx context.Context, filter SideEffectFilter) ([]domain.SideEffect, error) {
+	query := "SELECT " + sideEffectColumns + " FROM side_effects"
+	if filter.Scope == SideEffectsAll {
+		return readFilteredList(ctx, r.tx, scanSideEffect, query, "dossier_id = ?", "op_id", filter.DossierID)
+	}
+	predicate := mergeProbePredicate
+	if filter.Scope == SideEffectsMergeProbesOrRequested {
+		predicate = "(" + predicate + " OR state = 'requested')"
+	}
+	query += " WHERE " + predicate
+	var args []any
+	if filter.DossierID != nil {
+		query += " AND dossier_id = ?"
+		args = append(args, *filter.DossierID)
+	}
+	return readList(ctx, r.tx, scanSideEffect, query+" ORDER BY op_id", args...)
 }
 
 const alertColumns = "id, kind, root_cause_key, addressee, tier, message, pool_id, state, opened_at, resolved_at, answer"

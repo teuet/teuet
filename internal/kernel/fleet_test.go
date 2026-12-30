@@ -2274,7 +2274,7 @@ func TestStoredAcknowledgeQuestionsStayAnswerable(t *testing.T) {
 		RootCauseKey: string(id), Question: "The change was closed.", Options: []string{"acknowledge"}, OpenedAt: ff.clock.at,
 		Deadline: ff.clock.at.Add(24 * time.Hour), TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen})
 	check(t, ff.svc.Sweep(ctx))
-	equal(t, "holds the item", domain.BlockingAsk([]domain.Ask{ff.db.tx.asks[id]}, d.ID) != nil, false)
+	equal(t, "holds the item", d.BlockingAsk(domain.RunWorker, []domain.Ask{ff.db.tx.asks[id]}) != nil, false)
 	view := unwrap(ff.svc.AttentionView(ctx, owner, ""))(t)
 	equal(t, "is with the person", slices.ContainsFunc(view.Owner, func(l domain.StatusLine) bool { return l.Ref == id }), true)
 	answered := unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: id, Option: "acknowledge"}))(t)

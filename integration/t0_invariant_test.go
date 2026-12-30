@@ -11,7 +11,7 @@ import (
 
 // TestT0NoHumanGate is the anti-drag invariant: human involvement is always policy, so under an
 // all-auto T=0 envelope an objective completes with zero human touch. If any code path waits on a
-// human outside the autonomy policy, this drill fails. CI runs it as its own required job.
+// human outside the autonomy policy, this drill fails. The race matrix runs it in CI.
 func TestT0NoHumanGate(t *testing.T) {
 	f := newM2Fleet(t, t.TempDir())
 	f.setCap(1000)
@@ -110,7 +110,7 @@ func TestT0NoHumanGate(t *testing.T) {
 		}
 	}
 	f.view(func(r store.Reader) error {
-		effects, err := r.SideEffects(f.ctx(), nil)
+		effects, err := r.SideEffects(f.ctx(), store.SideEffectFilter{})
 		check(t, err)
 		for _, se := range effects {
 			if se.HeldPredicate != "" {
