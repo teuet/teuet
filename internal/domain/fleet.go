@@ -441,7 +441,7 @@ type HostedL3Heartbeat struct {
 	Epoch          int64           `json:"epoch"`
 	SessionID      string          `json:"session_id,omitempty"`
 	StartedAt      time.Time       `json:"started_at,omitempty"`
-	LastSeenAt     time.Time       `json:"last_seen_at"`
+	LastSeenAt     time.Time       `json:"last_seen_at"` // stands still while the host is deaf
 	RestartCount   int             `json:"restart_count"`
 	NextRestartAt  time.Time       `json:"next_restart_at,omitempty"`
 	Unavailable    string          `json:"unavailable,omitempty"`
@@ -457,7 +457,7 @@ type HostedL3Heartbeat struct {
 	// ContextUnavailableReason names why ContextLeftPct is nil (e.g. "transcript_unavailable",
 	// "unknown_context_window"), empty whenever a percentage is available (SPEC §7.8, requirement 4).
 	ContextUnavailableReason string `json:"context_unavailable_reason,omitempty"`
-	// Problem is why no session is up, or came up without its brief, in the words of its host.
+	// Problem is why no session is up, came up without its brief or hears nothing, in the words of its host.
 	Problem string `json:"problem,omitempty"`
 	// Usage holds the last token reading of each reported session, the start of the next increase.
 	Usage []HostedUsageReading `json:"usage,omitempty"`
@@ -520,9 +520,15 @@ type HostedL3Report struct {
 	// requirement 4; K7).
 	ContextLeftPct           *float64 `json:"context_left_pct,omitempty"`
 	ContextUnavailableReason string   `json:"context_unavailable_reason,omitempty"`
-	// Problem is why no session is up, or came up without its brief; empty once repaired.
+	// Problem is why no session is up, came up without its brief or hears nothing; empty once repaired.
 	Problem string `json:"problem,omitempty"`
 }
+
+// HostL3Deaf begins the Problem of a host whose program cannot read the server's newer contract.
+const HostL3Deaf = "the host cannot read the server"
+
+// Deaf reports whether no news reaches the hosted session.
+func (r HostedL3Report) Deaf() bool { return strings.HasPrefix(r.Problem, HostL3Deaf) }
 
 // L3Journal is one versioned journal artifact a member's L3 records for its own successor
 // session (SPEC §7.8, requirement 1): status against goals, ordered todos, decisions and

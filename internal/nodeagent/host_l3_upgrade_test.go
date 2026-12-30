@@ -118,13 +118,11 @@ func TestHostedAutoUpgradeAdoptsWindowAndPendingNews(t *testing.T) {
 	if !hasTmux() {
 		t.Skip("tmux not on PATH")
 	}
-	for _, external := range []bool{false, true} {
-		name := "release"
-		if external {
-			name = "already installed"
-		}
+	for _, name := range []string{"release", "already installed", "newer server contract"} {
 		t.Run(name, func(t *testing.T) {
-			ctx := t.Context()
+			external, outdated := name != "release", name == "newer server contract"
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
 			t.Setenv("TMUX_TMPDIR", testutil.SocketDir(t))
 			t.Setenv("TMUX", "")
 			t.Setenv("LC_ALL", "C")
@@ -153,6 +151,9 @@ func TestHostedAutoUpgradeAdoptsWindowAndPendingNews(t *testing.T) {
 			}
 			cfg := Config{NodeID: node.ID, StateDir: state, Version: "v0.1.0", Upgrader: u,
 				NodeConfig: NodeConfig{HostL3: &spec, UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto}}}
+			if outdated { // nothing but the failed reads asks for the swap
+				cfg.UpgradePolicy.Mode, cfg.HeartbeatInterval = UpgradeModeNotify, 20*time.Millisecond
+			}
 			cfg.FormatL3News = func(res domain.WaitInboxResult) string { return strings.Join(res.Summary, "\n") }
 			newHost := func(cfg Config, cursor string) *agent {
 				a := New(cfg, client, nil, nil, nil, nil, clock).(*agent)
@@ -190,9 +191,13 @@ func TestHostedAutoUpgradeAdoptsWindowAndPendingNews(t *testing.T) {
 			news := domain.WaitInboxResult{Cursor: 8, Summary: []string{"Check the release"}}
 			// An answer arrives while startup is checked. The old host leaves its
 			// cursor at 7 so the adopter can read the event again.
-			old.hostL3.waitNews = func(ctx context.Context, _ int64) (domain.WaitInboxResult, error) {
+			silent := func(ctx context.Context, _ int64) (domain.WaitInboxResult, error) {
 				<-ctx.Done()
 				return domain.WaitInboxResult{}, ctx.Err()
+			}
+			old.hostL3.waitNews = silent
+			if outdated {
+				old.hostL3.waitNews = l3CLI{program: fakeTeuet(t, newerServer), member: owner.ID}.wait
 			}
 			u.CheckHostProcess = func(context.Context, string) error {
 				checked = true
@@ -230,7 +235,7 @@ func TestHostedAutoUpgradeAdoptsWindowAndPendingNews(t *testing.T) {
 			}
 			h.waitAnswer = make(chan l3WaitAnswer, 1)
 			h.waitAnswer <- l3WaitAnswer{result: news}
-			h.waitNews = old.hostL3.waitNews
+			h.waitNews = silent
 			var wakes []string
 			h.wakeOverride = func(_ context.Context, text string) error { wakes = append(wakes, text); return nil }
 			if err := h.tendNews(ctx); err != nil {
@@ -258,6 +263,115 @@ func TestHostedAutoUpgradeAdoptsWindowAndPendingNews(t *testing.T) {
 				t.Fatalf("session after its lease ended: live=%t, %v, epoch=%d", live, err, late.hostL3.leaseEpoch)
 			}
 		})
+	}
+}
+
+// newerServer is what a read of the old program ends with after the server moved on.
+const newerServer = `echo "teuet: unsupported view contract version (server v10, client v9). Upgrade this teuet client to match" >&2; exit 1`
+
+func TestOutdatedHostAdoptsTheInstalledProgram(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
+	clock := &movingClock{at: baseTime}
+	client, owner := hostedUpgradeClient(t, clock)
+	u, bin := newTestUpgrader(t, "")
+	checks, execs := 0, 0
+	notReady := errors.New("the candidate cannot read the server")
+	startErr := notReady
+	u.CheckHostProcess = func(context.Context, string) error { checks++; return startErr }
+	u.ExecHost = func(string, string) error { execs++; return nil }
+	var log strings.Builder
+	a := New(Config{NodeID: "node", StateDir: t.TempDir(), Upgrader: u, Stderr: &log,
+		NodeConfig: NodeConfig{HostL3: &HostL3Spec{Member: owner.ID, Runtime: "codex"}}}, client, nil, nil, nil, nil, clock).(*agent)
+	h := a.hostL3
+	h.brief = func(context.Context) (string, error) { return `{"cursor":7}`, nil }
+	h.journal, h.probe = nil, nil
+	h.launchOverride = func(context.Context, string) error { return nil }
+	h.aliveOverride = func() bool { return true }
+	h.attentionProbe = func(context.Context) domain.L3AttentionKind { return "" }
+	status := sessionIdle
+	h.sessionStatus = func(context.Context) string { return status }
+	reading := l3CLI{program: fakeTeuet(t, newerServer), member: owner.ID}.wait
+	h.waitNews = func(ctx context.Context, cursor int64) (domain.WaitInboxResult, error) { return reading(ctx, cursor) }
+
+	// beat is one heartbeat and what the upgrade loop does about it.
+	beat := func(after time.Duration) (upgraded bool) {
+		t.Helper()
+		clock.at = clock.at.Add(after)
+		if err := a.sendHeartbeat(t.Context()); err != nil || h.stopErr != nil || h.leaseEpoch != 1 {
+			t.Fatalf("heartbeat: %v, %v, epoch %d", err, h.stopErr, h.leaseEpoch)
+		}
+		h.useTmux = true
+		if h.waitAnswer != nil {
+			answer := <-h.waitAnswer
+			h.waitAnswer <- answer
+		}
+		select {
+		case <-a.hostOutdated:
+			return a.adoptInstalled(t.Context())
+		default:
+			return false
+		}
+	}
+	expect := func(what string, wantChecks int) {
+		t.Helper()
+		if checks != wantChecks || execs != 0 {
+			t.Fatalf("%s: %d checks, %d execs, want %d and none", what, checks, execs, wantChecks)
+		}
+	}
+	beat(0)
+	beat(time.Second)
+	expect("before a failed read", 0)
+	if h.problem() != "" {
+		t.Fatalf("problem before a failed read = %q", h.problem())
+	}
+
+	status = "busy"
+	beat(time.Second)
+	expect("busy session", 0)
+	if got := h.report(false, false, false); !got.Deaf() || got.Exited || !strings.Contains(got.Problem, "server v10, client v9") {
+		t.Fatalf("report = %+v", got)
+	}
+	status = sessionIdle
+	a.cfg.UpgradePolicy = UpgradePolicy{Mode: UpgradeModePinned, Pinned: "v0.1.0"}
+	beat(time.Second)
+	expect("pinned", 0)
+
+	a.cfg.UpgradePolicy = UpgradePolicy{}
+	beat(time.Second)
+	expect("program that is no newer", 1)
+	beat(time.Minute)
+	expect("within the back-off", 1)
+	beat(kernel.HostL3BackoffBase)
+	expect("after the back-off", 2)
+	beat(kernel.HostL3BackoffBase)
+	expect("within the doubled back-off", 2)
+	if err := os.WriteFile(bin, []byte("newer, does not start"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	beat(time.Second)
+	expect("changed file", 3)
+	beat(time.Minute)
+	expect("failed change", 3)
+	if a.upgradeFailure != nil || strings.Count(log.String(), "cannot replace this host") != 3 {
+		t.Fatalf("failure notice %v, log:\n%s", a.upgradeFailure, &log)
+	}
+
+	// The server reads well again, so nothing asks for a swap.
+	reading = func(_ context.Context, cursor int64) (domain.WaitInboxResult, error) {
+		return domain.WaitInboxResult{Cursor: cursor, TimedOut: true}, nil
+	}
+	beat(time.Second)
+	beat(time.Second)
+	expect("readable server", 3)
+	if h.problem() != "" {
+		t.Fatalf("problem after the repair = %q", h.problem())
+	}
+
+	reading = l3CLI{program: fakeTeuet(t, newerServer), member: owner.ID}.wait
+	startErr = nil
+	beat(time.Second)
+	if !beat(kernel.HostL3BackoffBase) || checks != 4 || execs != 1 || !h.handingOff {
+		t.Fatalf("good candidate: %d checks, %d execs, handing off %t", checks, execs, h.handingOff)
 	}
 }
 

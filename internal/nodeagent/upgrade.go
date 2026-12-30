@@ -207,9 +207,11 @@ func (u *Upgrader) Upgrade(ctx context.Context, currentVersion, targetVersion st
 	return u.upgrade(ctx, currentVersion, targetVersion, nil, nil)
 }
 
-// upgrade keeps the install backups until the new process is confirmed.
+// upgrade keeps the install backups until the new process is confirmed. Without a target
+// version, a host adopts the installed program.
 func (u *Upgrader) upgrade(ctx context.Context, currentVersion, targetVersion string, beforeInstall, confirm func() error) (bool, error) {
-	if targetVersion == "" || targetVersion == currentVersion {
+	installed := targetVersion == "" && beforeInstall != nil
+	if !installed && (targetVersion == "" || targetVersion == currentVersion) {
 		return false, nil
 	}
 
@@ -222,16 +224,17 @@ func (u *Upgrader) upgrade(ctx context.Context, currentVersion, targetVersion st
 
 	// A worker or a manual upgrade can already have installed the advertised
 	// release. A host only needs to hand over its session in this case.
-	if beforeInstall != nil {
+	if beforeInstall != nil && !installed {
 		versionCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		out, versionErr := exec.CommandContext(versionCtx, u.Target.BinaryPath, "version").Output()
 		cancel()
-		if versionErr == nil && strings.TrimSpace(string(out)) == targetVersion {
-			if err := beforeInstall(); err != nil {
-				return false, err
-			}
-			return false, confirm()
+		installed = versionErr == nil && strings.TrimSpace(string(out)) == targetVersion
+	}
+	if installed {
+		if err := beforeInstall(); err != nil {
+			return false, err
 		}
+		return false, confirm()
 	}
 	if lockErr != nil {
 		return false, lockErr
@@ -621,15 +624,21 @@ func (a *agent) confirmWorkerUpgrade(ctx context.Context, u *Upgrader) error {
 // upgradeCheckLoop runs checkUpgrade on its own jittered clock (SPEC requirement 2),
 // independent of the heartbeat loop that merely learns the target version: checking a
 // locally-held value is free, but an auto policy's check can download a release tarball, so
-// a whole fleet restarted together must not do that in lockstep.
+// a whole fleet restarted together must not do that in lockstep. Between checks, each heartbeat
+// of a host that cannot read the server asks to adopt the installed program, without a download.
 func (a *agent) upgradeCheckLoop(ctx context.Context) bool {
-	for !a.checkUpgrade(ctx) {
-		timer := time.NewTimer(jitter(a.cfg.UpgradeCheckInterval))
+	upgraded := a.checkUpgrade(ctx)
+	timer := time.NewTimer(jitter(a.cfg.UpgradeCheckInterval))
+	defer timer.Stop()
+	for !upgraded {
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return false
 		case <-timer.C:
+			upgraded = a.checkUpgrade(ctx)
+			timer.Reset(jitter(a.cfg.UpgradeCheckInterval))
+		case <-a.hostOutdated:
+			upgraded = a.adoptInstalled(ctx)
 		}
 	}
 	return true

@@ -144,6 +144,12 @@ func (a *agent) sendHeartbeatReport(ctx context.Context, h *hostL3Supervisor) er
 			restartAttempted, restartOK, rotated, err := h.tick(ctx)
 			h.logError(err)
 			report := h.report(restartAttempted, restartOK, rotated)
+			if h.outdated != "" {
+				select {
+				case a.hostOutdated <- struct{}{}:
+				default:
+				}
+			}
 			if h.stopErr != nil && !a.hostOnly() {
 				reason := problemText(h.stopErr)
 				a.mu.Lock()

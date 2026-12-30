@@ -116,10 +116,16 @@ func ownTeuetBin(tmpDir string) string {
 	return binDir
 }
 
+// errServerNewer is a read that failed because the server has a newer contract than this program.
+var errServerNewer = errors.New("the server is newer")
+
 func (l l3CLI) run(ctx context.Context, args ...string) ([]byte, error) {
 	args = slices.Concat(l.target, args)
 	out, err := exec.CommandContext(ctx, l.program, args...).Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		if bytes.Contains(exit.Stderr, []byte(domain.UpgradeClientAction)) {
+			err = errServerNewer
+		}
 		err = fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
 	}
 	return out, err

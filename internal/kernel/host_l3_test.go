@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -297,6 +298,31 @@ func TestStatusSaysWhatIsWrongWithTheSupervisor(t *testing.T) {
 	check(t, f.heartbeatHostL3(node.ID, report))
 	f.clock.at = f.clock.at.Add(time.Hour)
 	shown("")
+}
+
+// TestDeafHostCountsAsAbsent: a host that cannot read the server keeps its lease, but its person is
+// called once the supervisor has heard nothing for the usual time.
+func TestDeafHostCountsAsAbsent(t *testing.T) {
+	f := newHostL3Fixture(t)
+	node := f.registerNode("node-a")
+	lease := unwrap(f.requestHostL3(node.ID, owner.ID))(t)
+	report := domain.HostedL3Report{MemberID: owner.ID, Epoch: lease.Epoch}
+	present := func(after time.Duration, want bool) {
+		t.Helper()
+		f.clock.at = f.clock.at.Add(after)
+		check(t, f.heartbeatHostL3(node.ID, report))
+		hb := unwrap(f.db.tx.HostedL3Heartbeat(t.Context(), owner.ID))(t)
+		equal(t, "problem", hb.Problem, report.Problem)
+		absent := audit.MemberL3Presence(nil, []domain.HostedL3Heartbeat{hb}, f.clock.at)[owner.ID].Absent(f.clock.at, f.clock.at)
+		equal(t, "absent", absent, !want)
+	}
+	present(0, true)
+	report.Problem = domain.HostL3Deaf + ": server v10, client v9"
+	present(time.Minute, true)
+	present(audit.L3AbsentAfter-2*time.Minute, true)
+	present(time.Minute, false)
+	report.Problem = "the session has no brief: exit status 64"
+	present(time.Minute, true)
 }
 
 func TestHostedL3RestartAlertClearsOnRecovery(t *testing.T) {

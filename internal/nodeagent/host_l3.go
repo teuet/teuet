@@ -237,6 +237,7 @@ type hostL3Supervisor struct {
 	lastErr       string
 	startError    string // Why no session is up.
 	briefError    string // Why the session came up without its brief.
+	outdated      string // Why this program cannot read the server, which has a newer contract.
 	compactError  string // Why compaction gave up for a journal version.
 
 	cacheRatio           *float64
@@ -261,6 +262,11 @@ type hostL3Supervisor struct {
 	lastContextUnavailableReason string
 
 	exited chan struct{}
+
+	// The installed program that last failed to replace an outdated host, and when to try it again.
+	failedProgram  os.FileInfo
+	programTries   int
+	retryProgramAt time.Time
 
 	// Test-only seams (nil in production): a real `start`/`alive` spawns and inspects tmux
 	// or a child process, which a unit test should not have to do to exercise tick()'s
@@ -583,6 +589,8 @@ func (h *hostL3Supervisor) problem() string {
 	switch {
 	case h.startError != "":
 		return "no session is up: " + h.startError
+	case h.outdated != "":
+		return domain.Clip(domain.HostL3Deaf+": "+h.outdated, domain.ReasonMax)
 	case h.briefError != "":
 		return "the session has no brief: " + h.briefError
 	case h.compactError != "":

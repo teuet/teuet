@@ -652,7 +652,7 @@ func getVersionedView[T any](ctx context.Context, c *Client, path string, q url.
 	if marker.ContractVersion != domain.ReadContractVersion {
 		action := "Upgrade the server"
 		if marker.ContractVersion > domain.ReadContractVersion {
-			action = "Upgrade this teuet client"
+			action = domain.UpgradeClientAction
 		}
 		return result, fmt.Errorf("%w (server v%d, client v%d). %s to match",
 			ErrViewContractMismatch, marker.ContractVersion, domain.ReadContractVersion, action)

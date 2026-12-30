@@ -8,6 +8,10 @@ import (
 // ReadContractVersion identifies the visibility contract shared by CLI and web SPA (SPEC §14.2).
 const ReadContractVersion = 9
 
+// UpgradeClientAction is in the error of every read from a server with a newer contract. A host
+// looks for it in what its own commands print.
+const UpgradeClientAction = "Upgrade this teuet client"
+
 // Reading contains a value or an unavailable reason, with freshness and basis when known (SPEC §14.2).
 // Value is a pointer so a known empty collection or zero can be distinguished from missing data.
 // Stale marks a measured Value whose Freshness is older than the reading's natural bound (SPEC §1.3 K7):

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
+	"github.com/teuet/teuet/internal/kernel"
 )
 
 func (h *hostL3Supervisor) idleForUpgrade(ctx context.Context) bool {
@@ -33,6 +34,37 @@ func (h *hostL3Supervisor) idleForUpgrade(ctx context.Context) bool {
 	return status == "" && !h.startedAt.IsZero() && h.now().Sub(h.startedAt) >= l3UnknownIdleDelay
 }
 
+// adoptInstalled replaces a host that cannot read the server with the program now at its own
+// path. One that failed is tried again once its file changed or after the restart back-off.
+func (a *agent) adoptInstalled(ctx context.Context) bool {
+	h, u := a.hostL3, a.cfg.Upgrader
+	if u == nil || !a.hostOnly() {
+		return false
+	}
+	file, err := os.Stat(u.Target.BinaryPath)
+	if err != nil {
+		return false // a deployment may be replacing it
+	}
+	failed := h.failedProgram
+	same := failed != nil && os.SameFile(file, failed) && file.Size() == failed.Size() && file.ModTime().Equal(failed.ModTime())
+	if same && h.now().Before(h.retryProgramAt) {
+		return false
+	}
+	upgraded, err := a.upgradeHost(ctx, "")
+	if err == nil || errors.Is(err, errUpgradeDeferred) || ctx.Err() != nil {
+		return upgraded
+	}
+	if !same {
+		h.programTries = 0
+	}
+	h.programTries++
+	h.failedProgram, h.retryProgramAt = file, h.now().Add(kernel.HostL3Backoff(h.programTries))
+	fmt.Fprintf(a.stderr(), "teuet node run: the program at %s cannot replace this host: %s\n", u.Target.BinaryPath, problemText(err))
+	return false
+}
+
+// upgradeHost hands the session over to the target release, or for "" to the program
+// that is already installed.
 func (a *agent) upgradeHost(ctx context.Context, target string) (bool, error) {
 	h, u := a.hostL3, a.cfg.Upgrader
 	if u.CheckHostProcess == nil || u.ExecHost == nil {
@@ -58,6 +90,9 @@ func (a *agent) upgradeHost(ctx context.Context, target string) (bool, error) {
 		locked = true
 		a.mu.Lock()
 		wanted := a.upgradeTargetLocked() == target && a.cfg.UpgradePolicy.Mode == UpgradeModeAuto
+		if target == "" {
+			wanted = h.outdated != "" && a.cfg.UpgradePolicy.Mode != UpgradeModePinned
+		}
 		a.mu.Unlock()
 		if !wanted || !h.idleForUpgrade(ctx) {
 			return errUpgradeDeferred
