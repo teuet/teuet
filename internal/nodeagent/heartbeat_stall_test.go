@@ -119,14 +119,15 @@ func TestHeartbeatContinuesThroughLocalAndNetworkStalls(t *testing.T) {
 
 		check := func() error {
 			deadline := grantedAt.Add(dispatch.LeaseTTL)
-			for _, hb := range client.heartbeats {
+			beats := client.heartbeatSnapshot()
+			for _, hb := range beats {
 				if !hb.NodeNow.Before(deadline) || len(hb.Leases) != 1 ||
 					hb.Leases[0].RunID != run.ID || hb.Leases[0].LeaseEpoch != run.LeaseEpoch {
 					return fmt.Errorf("missed lease renewal before %s: %+v", deadline, hb)
 				}
 				deadline = hb.NodeNow.Add(dispatch.LeaseTTL)
 			}
-			if len(client.heartbeats) != 6 || !ag.now().Before(deadline) {
+			if len(beats) != 6 || !ag.now().Before(deadline) {
 				return errors.New("expected all six scheduled renewals after the stalled heartbeat")
 			}
 			return nil

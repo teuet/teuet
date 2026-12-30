@@ -183,6 +183,7 @@ func TestProtectedRefPreservesIgnoredLocalFiles(t *testing.T) {
 		{"unrelated", "settings-local", "settings", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			const target = "refs/heads/main"
 			ctx := t.Context()
 			root := initRepo(t)
@@ -234,6 +235,7 @@ func TestProtectedRefPreservesIgnoredLocalFiles(t *testing.T) {
 func TestUpdateBranchWithCheckedOutBranch(t *testing.T) {
 	for _, name := range []string{"clean linked", "dirty staged", "dirty unstaged"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			root := initRepo(t)
 			base := commitFile(t, root, "f", "before", "base")

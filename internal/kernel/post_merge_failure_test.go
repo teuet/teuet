@@ -95,16 +95,6 @@ func probesFor(commit, evidence domain.Artifact, result domain.VerificationResul
 	return probes
 }
 
-func publishedProbeReceipt(lease PullLeaseResult, commit, evidence domain.Artifact, result domain.VerificationResult) RunReceipt {
-	return RunReceipt{
-		RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{evidence},
-		Probes: []ProbeEvidence{{
-			DeliverySHA256: commit.SHA256, CheckID: "probe-1", EvidenceSHA256: evidence.SHA256, Result: result,
-		}},
-	}
-}
-
 // A publisher verifies the landed result, and a failure there sends the same item back.
 func TestPublisherResultFailureReturnsToWriter(t *testing.T) {
 	ff, d, commit := postMergeFixture(t)
@@ -129,7 +119,7 @@ func TestPublisherResultFailureReturnsToWriter(t *testing.T) {
 	for _, want := range []domain.DossierState{domain.DossierDelivered, domain.DossierRunning} {
 		lease := pullRole(t, ff, domain.RunVerifier)
 		log := artifact(domain.ArtifactLog, "publisher result failed the required check: "+string(want))
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(lease, commit, log, domain.VerificationFail)))(t)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, deliveryProbeReceipt(lease, commit, log, domain.VerificationFail)))(t)
 		equal(t, "state after the failure", ff.dossier(d.ID).State, want)
 	}
 	equal(t, "same goal", ff.dossier(d.ID).Intent.Rev, d.Intent.Rev)

@@ -58,13 +58,11 @@ func returnedAfter(rows []domain.AuditRow) domain.Returns {
 		Detail: domain.EventDetail{ReasonCode: "run_receipt", ArtifactHashes: []domain.Hash{"next"}}})).Returned
 }
 
-func preMergeProbeReceipt(lease PullLeaseResult, commit, evidence domain.Artifact, result domain.VerificationResult) RunReceipt {
+func deliveryProbeReceipt(lease PullLeaseResult, commit, evidence domain.Artifact, result domain.VerificationResult) RunReceipt {
 	return RunReceipt{
 		RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 		Artifacts: []domain.Artifact{evidence},
-		Probes: []ProbeEvidence{{
-			DeliverySHA256: commit.SHA256, CheckID: "probe-1", EvidenceSHA256: evidence.SHA256, Result: result,
-		}},
+		Probes:    probesFor(commit, evidence, result, "probe-1"),
 	}
 }
 
@@ -79,7 +77,7 @@ func TestPreMergeProbeFlakeRerunsOnceBeforeRework(t *testing.T) {
 
 		first := pullRole(t, ff, domain.RunVerifier)
 		evFail := artifact(domain.ArtifactLog, "pre-merge-probe-fail")
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(first, commit, evFail, domain.VerificationFail)))(t)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, deliveryProbeReceipt(first, commit, evFail, domain.VerificationFail)))(t)
 
 		d = ff.dossier(d.ID)
 		equal(t, "first pre-merge failure does not rework", d.State, domain.DossierDelivered)
@@ -95,7 +93,7 @@ func TestPreMergeProbeFlakeRerunsOnceBeforeRework(t *testing.T) {
 
 		second := pullRole(t, ff, domain.RunVerifier)
 		evPass := artifact(domain.ArtifactLog, "pre-merge-probe-pass")
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(second, commit, evPass, domain.VerificationPass)))(t)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, deliveryProbeReceipt(second, commit, evPass, domain.VerificationPass)))(t)
 
 		d = ff.dossier(d.ID)
 		equal(t, "a flake that passes on re-run proceeds to confirmation, not rework", d.State, domain.DossierConfirmed)
@@ -141,14 +139,14 @@ func TestPreMergeProbeFlakeRerunsOnceBeforeRework(t *testing.T) {
 
 		first := pullRole(t, ff, domain.RunVerifier)
 		evFail1 := artifact(domain.ArtifactLog, "pre-merge-probe-fail-1")
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(first, commit, evFail1, domain.VerificationFail)))(t)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, deliveryProbeReceipt(first, commit, evFail1, domain.VerificationFail)))(t)
 
 		d = ff.dossier(d.ID)
 		equal(t, "first failure retries, not rework", d.State, domain.DossierDelivered)
 
 		second := pullRole(t, ff, domain.RunVerifier)
 		evFail2 := artifact(domain.ArtifactLog, "pre-merge-probe-fail-2")
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(second, commit, evFail2, domain.VerificationFail)))(t)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, deliveryProbeReceipt(second, commit, evFail2, domain.VerificationFail)))(t)
 
 		d = ff.dossier(d.ID)
 		equal(t, "a second failure in a row reworks the dossier", d.State, domain.DossierRunning)
@@ -207,11 +205,11 @@ func TestPreMergeFlakyMarkIsFindingAndDoesNotBlockConfirm(t *testing.T) {
 
 	first := pullRole(t, ff, domain.RunVerifier)
 	evFail := artifact(domain.ArtifactLog, "pre-merge-probe-fail")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(first, commit, evFail, domain.VerificationFail)))(t)
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, deliveryProbeReceipt(first, commit, evFail, domain.VerificationFail)))(t)
 
 	second := pullRole(t, ff, domain.RunVerifier)
 	evPass := artifact(domain.ArtifactLog, "pre-merge-probe-pass")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(second, commit, evPass, domain.VerificationPass)))(t)
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, deliveryProbeReceipt(second, commit, evPass, domain.VerificationPass)))(t)
 
 	// The same receipt that recorded the pass also confirmed the dossier: the flaky mark did
 	// not hold up confirmation behind a decision.

@@ -20,10 +20,7 @@ import (
 	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
-// startDemoWithDeps is startDemo (demo_test.go) generalized to a caller-supplied watchDeps, so
-// tests can override demoRefresh or count calls into sqliteReadOnly while still exercising the
-// same startup path (demoServe over --listen 127.0.0.1:0, address discovered via deps.listen).
-func startDemoWithDeps(t *testing.T, home string, deps watchDeps) (string, func()) {
+func startDemo(t *testing.T, home string, deps watchDeps) (string, func()) {
 	t.Helper()
 	cfg, err := parseWatchArgs("serve", []string{"--demo", "--listen", "127.0.0.1:0"})
 	if err != nil {
@@ -171,7 +168,7 @@ func TestDemoServeSwapsToReplacedLedgerWithoutRestart(t *testing.T) {
 	deps.sqliteReadOnly = countingSQLiteReadOnly(&opens)
 	deps.demoRefresh = time.Millisecond
 
-	base, stop := startDemoWithDeps(t, before, deps)
+	base, stop := startDemo(t, before, deps)
 	client := demoClient(t, base)
 
 	if body := goalsBody(t, client, base); !strings.Contains(body, "Objective before refresh") {
@@ -259,7 +256,7 @@ func TestDemoServeIgnoresUnchangedLedger(t *testing.T) {
 	deps.sqliteReadOnly = countingSQLiteReadOnly(&opens)
 	deps.demoRefresh = time.Millisecond
 
-	base, stop := startDemoWithDeps(t, home, deps)
+	base, stop := startDemo(t, home, deps)
 	client := demoClient(t, base)
 
 	// Serve repeated requests against the same generation.

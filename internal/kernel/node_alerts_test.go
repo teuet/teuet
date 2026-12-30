@@ -15,23 +15,16 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// nodeAlertsFixture is a minimal fixture for the node heartbeat instance/draining and
-// node_lost/node_flapping/node_duplicate behaviors.
-type nodeAlertsFixture struct {
-	*fixture
-	ids *sequentialIDs
-}
-
-func newNodeAlertsFixture(t *testing.T) *nodeAlertsFixture {
+func newNodeFixture(t *testing.T) *fixture {
 	t.Helper()
 	clock := &manualClock{at: time.Date(2030, 6, 1, 10, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
 	db := &testStore{}
 	svc := New(db, clock, ids, Config{}, testSteer{ids: ids}, nil)
-	return &nodeAlertsFixture{fixture: &fixture{t: t, db: db, clock: clock, svc: svc}, ids: ids}
+	return &fixture{t: t, db: db, clock: clock, svc: svc, ids: ids}
 }
 
-func (f *nodeAlertsFixture) registerNode(id string) domain.Node {
+func (f *fixture) registerNode(id string) domain.Node {
 	f.t.Helper()
 	return unwrap(f.svc.RegisterNode(f.t.Context(), owner, RegisterNodeRequest{
 		ID:        domain.ID(id),
@@ -40,14 +33,14 @@ func (f *nodeAlertsFixture) registerNode(id string) domain.Node {
 	}))(f.t)
 }
 
-func (f *nodeAlertsFixture) heartbeat(nodeID domain.ID, instance string, draining bool) error {
+func (f *fixture) heartbeat(nodeID domain.ID, instance string, draining bool) error {
 	f.t.Helper()
 	_, err := f.svc.Heartbeat(f.t.Context(), domain.Principal{ID: nodeID, Kind: domain.PrincipalNode},
 		HeartbeatRequest{NodeID: nodeID, Instance: instance, Draining: draining})
 	return err
 }
 
-func (f *nodeAlertsFixture) openAlert(kind domain.AlertKind, rootCauseKey string) (domain.Alert, bool) {
+func (f *fixture) openAlert(kind domain.AlertKind, rootCauseKey string) (domain.Alert, bool) {
 	for _, a := range f.db.tx.alerts {
 		if a.Kind == kind && a.RootCauseKey == rootCauseKey && a.State == domain.AlertOpen {
 			return a, true
@@ -60,7 +53,7 @@ func (f *nodeAlertsFixture) openAlert(kind domain.AlertKind, rootCauseKey string
 // then goes quiet, L0 records node.lost with reason "drained" and raises nothing, even well past
 // the node_lost grace period (SPEC §5.1, §8.3, §9.3).
 func TestDrainedNodeGoingQuietRaisesNoAlert(t *testing.T) {
-	f := newNodeAlertsFixture(t)
+	f := newNodeFixture(t)
 	ctx := f.t.Context()
 	node := f.registerNode("node-drained")
 
@@ -94,7 +87,7 @@ func TestDrainedNodeGoingQuietRaisesNoAlert(t *testing.T) {
 // node_lost P1 to the owner once the grace period passes, and recovery resolves it (SPEC §5.1,
 // §8.3).
 func TestCrashedNodeAlertsOwnerAfterGrace(t *testing.T) {
-	f := newNodeAlertsFixture(t)
+	f := newNodeFixture(t)
 	ctx := f.t.Context()
 	node := f.registerNode("node-crashed")
 
@@ -152,7 +145,7 @@ func TestSupervisorOutlivesWorker(t *testing.T) {
 				return (*now.Nodes.Value)[0]
 			}
 			alert := func() (domain.Alert, bool) {
-				return (&nodeAlertsFixture{fixture: f.fixture}).openAlert(domain.AlertNodeLost, "node_lost:"+string(f.node.ID))
+				return f.openAlert(domain.AlertNodeLost, "node_lost:"+string(f.node.ID))
 			}
 
 			unwrap(svc.SetRollingCap(ctx, owner, SetRollingCapRequest{Scope: "team", DailyCapUSD: 100}))(t)
@@ -248,7 +241,7 @@ func TestSupervisorOutlivesWorker(t *testing.T) {
 // raises nothing: the first sighting of a new instance can't tell a dead old process from a
 // live one (SPEC §5.1 node_duplicate, requirement 1).
 func TestRestartWithoutDrainRaisesNoDuplicate(t *testing.T) {
-	f := newNodeAlertsFixture(t)
+	f := newNodeFixture(t)
 	node := f.registerNode("node-restart")
 
 	check(t, f.heartbeat(node.ID, "inst-A", false))
@@ -263,7 +256,7 @@ func TestRestartWithoutDrainRaisesNoDuplicate(t *testing.T) {
 // an ordinary restart), and alternating past NodeDuplicateGrace while the other instance is live
 // confirms two processes are genuinely alternating and raises node_duplicate P0 (SPEC §5.1).
 func TestAlternatingInstancesRaiseDuplicate(t *testing.T) {
-	f := newNodeAlertsFixture(t)
+	f := newNodeFixture(t)
 	node := f.registerNode("node-alternating")
 
 	check(t, f.heartbeat(node.ID, "inst-A", false))
@@ -292,7 +285,7 @@ func TestAlternatingInstancesRaiseDuplicate(t *testing.T) {
 // the old one (SPEC §8.1). Two minutes of alternating heartbeats followed by the old instance
 // draining never raises node_duplicate (SPEC §5.1).
 func TestRollingRestartRaisesNoDuplicate(t *testing.T) {
-	f := newNodeAlertsFixture(t)
+	f := newNodeFixture(t)
 	node := f.registerNode("node-alice-rolling")
 
 	check(t, f.heartbeat(node.ID, "alice-old", false))
@@ -321,7 +314,7 @@ func TestRollingRestartRaisesNoDuplicate(t *testing.T) {
 // raise one P0 node_duplicate alert, which stays silent within the five-minute grace and
 // resolves once one instance heartbeats alone for a full lease TTL (SPEC §5.1).
 func TestLastingDuplicateIsReported(t *testing.T) {
-	f := newNodeAlertsFixture(t)
+	f := newNodeFixture(t)
 	node := f.registerNode("node-bob-dup")
 	key := "node_duplicate:" + string(node.ID)
 
@@ -377,7 +370,7 @@ func TestLastingDuplicateIsReported(t *testing.T) {
 // fresh one is the normal upgrade overlap and stays silent, never reaching the alternation that
 // raises node_duplicate (SPEC §5.1, §8.3, §9.3).
 func TestTwoLiveInstancesRaiseDuplicateButDrainOverlapDoesNot(t *testing.T) {
-	f := newNodeAlertsFixture(t)
+	f := newNodeFixture(t)
 	overlap := f.registerNode("node-overlap")
 
 	// A draining old instance alongside a fresh one: the normal upgrade overlap, silent.
@@ -401,7 +394,7 @@ func TestTwoLiveInstancesRaiseDuplicateButDrainOverlapDoesNot(t *testing.T) {
 // instance heartbeating alone for a full lease TTL resolves it on its own, reason
 // "single_instance" (SPEC §5.1 node_duplicate, requirement 3).
 func TestDuplicateResolvesAfterSingleInstanceForLeaseTTL(t *testing.T) {
-	f := newNodeAlertsFixture(t)
+	f := newNodeFixture(t)
 	node := f.registerNode("node-resolves")
 
 	check(t, f.heartbeat(node.ID, "inst-A", false))
@@ -443,7 +436,7 @@ func TestDuplicateResolvesAfterSingleInstanceForLeaseTTL(t *testing.T) {
 }
 
 func TestLegacyNodeDuplicateResolvesWhenSingle(t *testing.T) {
-	f := newNodeAlertsFixture(t)
+	f := newNodeFixture(t)
 	node := f.registerNode("node-legacy")
 	check(t, f.heartbeat(node.ID, "inst-a", false))
 	_, err := write(t.Context(), f.svc.(*service), owner, func(c command) (struct{}, error) {
@@ -458,7 +451,7 @@ func TestLegacyNodeDuplicateResolvesWhenSingle(t *testing.T) {
 	}
 }
 func TestRetiredNodeNodeLostResolves(t *testing.T) {
-	f := newNodeAlertsFixture(t)
+	f := newNodeFixture(t)
 	node := f.registerNode("node-retired")
 	check(t, f.heartbeat(node.ID, "inst-a", false))
 	f.clock.at = f.clock.at.Add(dispatch.LeaseTTL + time.Second)
@@ -490,7 +483,7 @@ func TestRetiredNodeNodeLostResolves(t *testing.T) {
 // the next detector run and never raised again (SPEC §5.1, §8.3, §9.3, requirement 3). The
 // retirement event is appended directly, bypassing RetireNode, to reproduce that live case.
 func TestRetiredNodeStaleLostAlertResolvesOnSweep(t *testing.T) {
-	f := newNodeAlertsFixture(t)
+	f := newNodeFixture(t)
 	node := f.registerNode("node-legacy-retired")
 	check(t, f.heartbeat(node.ID, "inst-a", false))
 	f.clock.at = f.clock.at.Add(dispatch.LeaseTTL + time.Second)
@@ -524,7 +517,7 @@ func TestRetiredNodeStaleLostAlertResolvesOnSweep(t *testing.T) {
 }
 
 func TestQuotaProbeErrorIsFailoverNotCredential(t *testing.T) {
-	f := newNodeAlertsFixture(t)
+	f := newNodeFixture(t)
 	node := f.registerNode("node-quota")
 	_, err := f.svc.ReportProbe(t.Context(), domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}, ReportProbeRequest{PoolID: "pool-quota", NodeID: node.ID, Runtime: "fake", ErrorClass: "quota"})
 	check(t, err)
@@ -538,7 +531,7 @@ func TestQuotaProbeErrorIsFailoverNotCredential(t *testing.T) {
 }
 
 func TestCompleteReserveRaisesNoAlert(t *testing.T) {
-	f := newNodeAlertsFixture(t)
+	f := newNodeFixture(t)
 	node := f.registerNode("node-alice")
 	report := func(remaining, reserve float64, circuit domain.CircuitState, alerted bool) {
 		t.Helper()
@@ -745,7 +738,7 @@ func TestDrainingInstanceOnlyRenewsItsLeases(t *testing.T) {
 func TestNodeOrHostLossReachesOwner(t *testing.T) {
 	for _, workerAlive := range []bool{false, true} {
 		t.Run(map[bool]string{false: "node lost", true: "host lost while worker lives"}[workerAlive], func(t *testing.T) {
-			f := newNodeAlertsFixture(t)
+			f := newNodeFixture(t)
 			ctx := t.Context()
 			node := f.registerNode("team-node")
 			message := "Node team-node lost"

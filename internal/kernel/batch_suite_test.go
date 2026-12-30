@@ -356,7 +356,7 @@ func TestPackagesBrokenOnBaseOfSeveralRepositories(t *testing.T) {
 	d.RepoTargets = append(d.RepoTargets, domain.RepoTarget{RepoID: "repo-2"})
 	put(&ff.db.tx.dossiers, d.ID, d)
 	lease := pullRole(t, ff, domain.RunVerifier)
-	r := preMergeProbeReceipt(lease, commit, artifact(domain.ArtifactLog, "probe-pass"), domain.VerificationPass)
+	r := deliveryProbeReceipt(lease, commit, artifact(domain.ArtifactLog, "probe-pass"), domain.VerificationPass)
 	r.PackagesBrokenOnBase = []string{"example.invalid/unknown"}
 	r.RepoPackagesBrokenOnBase = map[domain.ID][]string{"repo-3": {"example.invalid/bob"}}
 	if _, err := ff.svc.RecordReceipt(t.Context(), ff.nodeAct, r); err == nil {

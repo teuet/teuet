@@ -19,7 +19,7 @@ func TestUndeclaredScopedInconclusiveRetriesBeforeMerge(t *testing.T) {
 	ctx := t.Context()
 	for _, result := range []domain.VerificationResult{domain.VerificationInconclusive, domain.VerificationPass} {
 		lease := pullRole(t, ff, domain.RunVerifier)
-		req := preMergeProbeReceipt(lease, commit, artifact(domain.ArtifactLog, "probe-pass"), domain.VerificationPass)
+		req := deliveryProbeReceipt(lease, commit, artifact(domain.ArtifactLog, "probe-pass"), domain.VerificationPass)
 		scoped := req.Probes[0]
 		scoped.CheckID, scoped.Result = domain.ScopedCheckID, result
 		req.Probes = append(req.Probes, scoped)
