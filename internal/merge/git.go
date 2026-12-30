@@ -177,38 +177,109 @@ func runGitCommand(ctx context.Context, build func() *exec.Cmd, args []string) (
 
 var migrationPathPattern = regexp.MustCompile(`(/(?:[a-zA-Z0-9_-]*migrations?|migrate)/(?:[^/\s"]*/)*)(?:\d{4}|\d{12})(_[a-zA-Z0-9_-]+\.sql)($|\s|")`)
 
+const diffTruncatedMarker = "... [diff truncated]"
+
 // PatchIdentity identifies the patch of base..tip apart from line positions and migration numbers.
 func PatchIdentity(ctx context.Context, root, base, tip string) domain.Hash {
 	if !domain.ValidOID(base) || !domain.ValidOID(tip) {
 		return ""
 	}
 	raw, err := RunGit(ctx, root, "--no-replace-objects", "diff", "--no-renames", "--no-ext-diff",
-		"--no-relative", "--ignore-submodules=none", "--unified=0", "--binary", base, tip, "--")
+		"--no-relative", "--ignore-submodules=none", "--unified=1", "--binary", base, tip, "--")
 	if err != nil || raw == "" {
 		return ""
 	}
-	var out strings.Builder
-	inHeader := false
-	for line := range strings.SplitSeq(raw, "\n") {
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			inHeader = true
-			line = migrationPathPattern.ReplaceAllString(line, "${1}0000${2}${3}")
-		case inHeader && strings.HasPrefix(line, "index "):
-			continue
-		case strings.HasPrefix(line, "@@ "):
-			inHeader = false
-			continue
-		case inHeader && line == "GIT binary patch":
-			inHeader = false
-		case inHeader && (strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ")):
-			line = migrationPathPattern.ReplaceAllString(line, "${1}0000${2}${3}")
-		}
-		out.WriteString(line)
-		out.WriteByte('\n')
-	}
-	if out.Len() == 0 {
+	return PatchIdentityFromDiff(raw)
+}
+
+// PatchIdentityFromDiff keeps hunk labels and the context immediately beside each edit,
+// ignoring line positions, blob object IDs, file ordering, and migration numbers.
+// It returns "" for empty, truncated, or unexpanded binary diffs.
+func PatchIdentityFromDiff(raw string) domain.Hash {
+	if raw == "" || strings.Contains(raw, "\n"+diffTruncatedMarker) || strings.HasPrefix(raw, diffTruncatedMarker) {
 		return ""
+	}
+	var sections []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			sections = append(sections, cur.String())
+			cur.Reset()
+		}
+	}
+	inHeader, inBinary := false, false
+	var before string
+	var editing bool
+	for line := range strings.SplitSeq(strings.TrimSuffix(raw, "\n"), "\n") {
+		if strings.HasPrefix(line, "diff --git ") {
+			flush()
+			inHeader, inBinary = true, false
+			before, editing = "", false
+			line = migrationPathPattern.ReplaceAllString(line, "${1}0000${2}${3}")
+			cur.WriteString(line)
+			cur.WriteByte('\n')
+			continue
+		}
+		if cur.Len() == 0 {
+			continue
+		}
+		switch {
+		case !inBinary && strings.HasPrefix(line, "@@ "):
+			inHeader = false
+			before, editing = "", false
+			_, label, _ := strings.Cut(line, " @@")
+			cur.WriteString("@@" + label + "\n")
+		case inBinary:
+			cur.WriteString(line)
+			cur.WriteByte('\n')
+		case inHeader:
+			switch {
+			case strings.HasPrefix(line, "index "):
+				continue
+			case strings.HasPrefix(line, "Binary files "):
+				return ""
+			case line == "GIT binary patch":
+				inHeader, inBinary = false, true
+				cur.WriteString(line)
+				cur.WriteByte('\n')
+			case strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ "):
+				line = migrationPathPattern.ReplaceAllString(line, "${1}0000${2}${3}")
+				cur.WriteString(line)
+				cur.WriteByte('\n')
+			default:
+				cur.WriteString(line)
+				cur.WriteByte('\n')
+			}
+		default:
+			switch {
+			case strings.HasPrefix(line, " "):
+				if editing {
+					cur.WriteString(line + "\n")
+				}
+				before, editing = line, false
+			case strings.HasPrefix(line, `\ `):
+				if editing {
+					cur.WriteString(line)
+					cur.WriteByte('\n')
+				}
+			case strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-"):
+				if before != "" {
+					cur.WriteString(before + "\n")
+				}
+				before, editing = "", true
+				cur.WriteString(line)
+				cur.WriteByte('\n')
+			}
+		}
+	}
+	flush()
+	if len(sections) == 0 {
+		return ""
+	}
+	slices.Sort(sections)
+	var out strings.Builder
+	for _, s := range sections {
+		out.WriteString(s)
 	}
 	return domain.SHA256Hex([]byte(out.String()))
 }

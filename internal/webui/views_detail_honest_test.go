@@ -272,3 +272,85 @@ func TestKRAndObjectiveRoutesResolve(t *testing.T) {
 	setViewport(t, browser, 390, 800, true)
 	check()
 }
+
+func TestKRBreadcrumbShowsHeadingFromDeepItem(t *testing.T) {
+	t.Parallel()
+	view := workBoard([]wObj{{title: "Objective", krs: []wKR{{title: "Long list", items: landed(36)}}}})
+	h := newWorkShellWith(t, view, false)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	browser.Call(t, "Emulation.setEmulatedMedia", map[string]any{
+		"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}},
+	}, nil)
+	for _, width := range []int{390, 1280} {
+		setViewport(t, browser, width, 800, width == 390)
+		browser.Navigate(t, h.srv.URL+"/#/work/O1.KR1.W24")
+		browser.WaitSelector(t, "[data-item-panel] .ip-goal-text")
+		got := browser.EvalString(t, `(() => {
+			const band = document.querySelector(".kr-band");
+			window.scrollTo(0, document.documentElement.scrollHeight);
+			document.querySelector('[data-ctx="kr"]').click();
+			const top = band.getBoundingClientRect().top;
+			const sticky = document.querySelector(innerWidth <= 640 ? ".work-rail" : ".o-head");
+			return top >= sticky.getBoundingClientRect().bottom - 1 && top < innerHeight ? "ok" : "top " + top;
+		})()`)
+		if got != "ok" {
+			t.Errorf("%dpx KR breadcrumb missed the heading: %s", width, got)
+		}
+	}
+}
+
+// TestKRLinkClearsStickyHeadingDesktopAndPhone: following a KR link scrolls so the KR heading
+// (.kr-band) lands below the sticky top chrome (topbar + sticky Objective header on desktop,
+// topbar + sticky Objective rail on phone), never scrolled past or covered behind it.
+func TestKRLinkClearsStickyHeadingDesktopAndPhone(t *testing.T) {
+	t.Parallel()
+	view := workBoard([]wObj{
+		{title: "Tall objective with multiple key results", krs: []wKR{
+			{title: "First key result", items: landed(14)},
+			{title: "Second key result target", items: landed(14)},
+			{title: "Third key result below", items: landed(20)},
+		}},
+	})
+	h := newWorkShell(t, view)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
+
+	for _, vp := range []struct {
+		name   string
+		w, h   int
+		mobile bool
+	}{
+		{"desktop", 1280, 800, false},
+		{"phone", 390, 844, true},
+	} {
+		setViewport(t, browser, vp.w, vp.h, vp.mobile)
+		browser.Navigate(t, h.srv.URL+"/#/work")
+		browser.Wait(t, `document.querySelectorAll(".w-row").length === 48`)
+		browser.Navigate(t, h.srv.URL+"/#/work/O1.KR2")
+		browser.Wait(t, `window.scrollY > 0`)
+		// Wait for any smooth scroll to settle.
+		browser.Wait(t, `(() => {
+			const top = document.querySelector('[data-key="kr:kr-1-2"] .kr-band').getBoundingClientRect().top;
+			const prev = window.__krTop;
+			window.__krTop = top;
+			return prev !== undefined && Math.abs(top - prev) < 0.5;
+		})()`)
+		got := js(`
+			const band = document.querySelector('[data-key="kr:kr-1-2"] .kr-band').getBoundingClientRect();
+			const topbar = document.querySelector('.topbar').getBoundingClientRect().bottom;
+			const oHead = document.querySelector('[data-key="o:o1"] > .o-head');
+			const oBottom = getComputedStyle(oHead).position === "sticky" ? oHead.getBoundingClientRect().bottom : 0;
+			const rail = document.querySelector('.work-rail');
+			const railBottom = getComputedStyle(rail).position === "sticky" && rail.getBoundingClientRect().width > 100 ? rail.getBoundingClientRect().bottom : 0;
+			const cover = Math.max(topbar, oBottom, railBottom);
+			return (band.top >= cover - 1 && band.bottom <= innerHeight) ? "ok" : ("band.top=" + Math.round(band.top) + " cover=" + Math.round(cover));
+		`)
+		if got != "ok" {
+			t.Errorf("%s KR link scrolled past heading: %s", vp.name, got)
+		}
+		browser.Eval(t, `delete window.__krTop`)
+	}
+	browser.AssertClean(t)
+}

@@ -2,6 +2,8 @@ package webui_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -130,4 +132,108 @@ func TestDetailDesignPanelShowsMetadata(t *testing.T) {
 	p.eq("design stage shows who requested it", `document.querySelector('[data-stage="design"] .ip-design-by').textContent`, "Requested by supervisor")
 	p.eq("design stage shows review decision", `document.querySelector('[data-stage="design"] .ip-design-review').textContent`, "Design review: changes requested")
 	p.eq("design stage shows review findings", `document.querySelector('[data-stage="design"] .ip-design-reason').textContent`, "Drop the extra layer and keep one helper.")
+}
+
+// TestDetailPhoneEvidenceDrawerAbovePanelAndReturnsFocus: at 390px opening the evidence drawer from
+// inside the item panel raises both the drawer and its backdrop above the panel, and closing it
+// returns focus to the button that opened it.
+func TestDetailPhoneEvidenceDrawerAbovePanelAndReturnsFocus(t *testing.T) {
+	t.Parallel()
+	h := newWorkShellWith(t, krRouteFixture(), false)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, browser, 390, 844, true)
+	browser.Navigate(t, h.srv.URL+"/#/work/O1.KR1.W1")
+	browser.WaitSelector(t, `[data-item-panel] .ip-records [data-evidence]`)
+	browser.Eval(t, `(() => {
+		const o = window.fetch;
+		window.fetch = async (u, ...a) => String(u).includes("/api/v1/audit")
+			? new Response(JSON.stringify({ events: [] }), { status: 200, headers: { "content-type": "application/json" } })
+			: o(u, ...a);
+		return true;
+	})()`)
+
+	browser.Eval(t, `(() => {
+		const btn = document.querySelector('[data-item-panel] .ip-records [data-evidence]');
+		btn.focus();
+		btn.click();
+		return true;
+	})()`)
+	browser.Wait(t, `!document.getElementById("evidence-drawer").classList.contains("hidden")`)
+
+	if got := browser.EvalString(t, `(() => {
+		const z = (el) => parseInt(getComputedStyle(el).zIndex, 10) || 0;
+		const panel = document.querySelector(".item-panel");
+		const backdrop = document.getElementById("drawer-backdrop");
+		const drawer = document.getElementById("evidence-drawer");
+		const r = drawer.getBoundingClientRect();
+		const hit = document.elementFromPoint(r.left + r.width / 2, r.top + 30);
+		return [z(drawer) > z(backdrop), z(backdrop) > z(panel), drawer.contains(hit), drawer.contains(document.activeElement)].join("|");
+	})()`); got != "true|true|true|true" {
+		t.Errorf("drawer/backdrop layering and focus over item panel = %q, want true|true|true|true", got)
+	}
+	if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" && !t.Failed() {
+		if err := os.WriteFile(filepath.Join(dir, "detail-drawer-en-390.png"), browser.Screenshot(t), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	browser.Eval(t, `document.getElementById("drawer-close").click()`)
+	browser.Wait(t, `document.getElementById("evidence-drawer").classList.contains("hidden")`)
+	if got := browser.EvalString(t, `String(document.activeElement === document.querySelector('[data-item-panel] .ip-records [data-evidence]'))`); got != "true" {
+		t.Errorf("focus returned to evidence trigger = %q, want true", got)
+	}
+	// A Safari tap can activate a button without moving focus from the panel.
+	if got := browser.EvalString(t, `(() => {
+		const panel = document.querySelector('[data-item-panel]');
+		const btn = panel.querySelector('.ip-records [data-evidence]');
+		panel.focus();
+		btn.click();
+		document.getElementById("drawer-close").click();
+		return String(document.activeElement === btn);
+	})()`); got != "true" {
+		t.Errorf("focus after a tap without button focus = %q, want true", got)
+	}
+	browser.AssertClean(t)
+}
+
+// TestDetailPhoneLandedTwiceDoesNotScrollSideways: an item whose work landed twice carries a
+// target@<sha256> suffix on the second merge; at 390px it shows the branch and a short commit
+// without causing the item panel or page to scroll sideways.
+func TestDetailPhoneLandedTwiceDoesNotScrollSideways(t *testing.T) {
+	t.Parallel()
+	f := newDetailFixture()
+	p := openDetailPage(t, f, "#/work", 844)
+	fullDigest := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	p.Eval(t, fmt.Sprintf(`(() => { const o = window.fetch; window.fetch = async (u, ...a) => {
+		const r = await o(u, ...a);
+		if (!String(u).includes("/views/dossiers/")) return r;
+		const j = await r.json();
+		j.side_effects = [
+			{ op_id: "op-1", action: "merge", target: "refs/heads/main", state: "committed", result_ref: "aaaaaaa111111111111111111111111111111111", irreversible: true },
+			{ op_id: "op-2", action: "merge", target: "refs/heads/main@%s", state: "committed", result_ref: "bbbbbbb222222222222222222222222222222222", irreversible: true },
+		];
+		return new Response(JSON.stringify(j), { status: 200, headers: { "content-type": "application/json" } });
+	}; return true; })()`, fullDigest))
+	p.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": true}, nil)
+	p.open("O4.KR2.W8", "")
+
+	p.eq("merge body shows branch and short commit", `(() => {
+		const text = document.querySelector('[data-stage="merge"] .ip-stage-body').innerText;
+		return [text.includes("main@0123456"), !text.includes("0123456789abcdef")].join("|");
+	})()`, "true|true")
+	p.eq("no horizontal overflow at 390px", `(() => {
+		const body = document.querySelector(".ip-body");
+		const panel = document.querySelector(".item-panel");
+		return [
+			document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+			panel.scrollWidth <= panel.clientWidth,
+			body.scrollWidth <= body.clientWidth,
+		].join("|");
+	})()`, "true|true|true")
+	if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" && !t.Failed() {
+		if err := os.WriteFile(filepath.Join(dir, "detail-merge-en-390.png"), p.Screenshot(t), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

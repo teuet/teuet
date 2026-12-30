@@ -186,6 +186,10 @@ func TestBatchSuiteRunsAfterNamedItemIsParked(t *testing.T) {
 		id, commit := domain.SHA256Hex([]byte(label)), string(domain.SHA256Hex([]byte("commit "+label)))
 		put(&ff.db.tx.sideEffects, id, domain.SideEffect{OpID: id, DossierID: d.ID, Action: domain.ActionMerge,
 			IntentRev: d.Intent.Rev, Target: branch.Branch, State: domain.SideEffectCommitted, ResultRef: commit, UpdatedAt: ff.clock.at})
+		check(t, ff.db.Update(t.Context(), func(tx store.Tx) error {
+			return tx.AppendEvent(t.Context(), domain.AuditRow{EventID: domain.ID("landed " + label), Kind: domain.EventSideEffectCommitted,
+				EntityKind: domain.EntitySideEffect, EntityID: domain.ID(id), DossierID: &d.ID, Actor: l0, At: ff.clock.at})
+		}))
 		return d, commit
 	}
 	var queued []domain.Run
@@ -244,6 +248,8 @@ func TestBatchSuiteRunsAfterNamedItemIsParked(t *testing.T) {
 		t.Errorf("wavering batch notice = %q, want five test names and a count", wavering)
 	}
 	d, red := land("red")
+	bobs := unwrap(ff.svc.CreateDossier(t.Context(), bobMember, domain.DossierDraft{KRID: ff.kr.ID, Owner: bobMember.ID,
+		RepoTargets: d.RepoTargets, DependsOn: []domain.ID{d.ID}, Intent: domain.IntentDraft{Goal: "Build on the red merge"}}))(t)
 	ff.clock.at = ff.clock.at.Add(24 * time.Hour)
 	sweep(2)
 	hash := domain.SHA256Hex([]byte("log"))
@@ -264,6 +270,15 @@ func TestBatchSuiteRunsAfterNamedItemIsParked(t *testing.T) {
 	}
 	d = unwrap(ff.db.tx.Dossier(t.Context(), d.ID))(t)
 	equal(t, "named item reopens", d.State, domain.DossierRunning)
+	if !slices.ContainsFunc(unwrap(ff.db.tx.Alerts(t.Context(), nil))(t), func(a domain.Alert) bool {
+		return a.Kind == domain.AlertUpstreamChanged && a.Addressee == bobMember.ID && slices.Equal(a.DossierIDs, []domain.ID{bobs.ID}) &&
+			strings.Contains(a.Message, string(d.ID)+"): reopened")
+	}) {
+		t.Error("the owner of the dependent item does not hear that the suite reopened the one below")
+	}
+	if note := ff.landedFailuresFor(t, bobs.ID, branch.Branch); !strings.Contains(note, "commit "+red[:12]) || !strings.Contains(note, "full-suite (TestRed1") {
+		t.Errorf("a writer on the branch gets %q, want the red commit and its check", note)
+	}
 	ff.steer(d, domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Text: "Repair handled elsewhere"}})
 	var head string
 	for i := range 5 {

@@ -4,7 +4,7 @@
 
 import { el, handleChildren } from "./components.js";
 import { getLang, setLang, t } from "./i18n.js";
-import { getBoard } from "./api.js";
+import { allBoardLanes, getBoard } from "./api.js";
 import { cached } from "./swr.js";
 
 const RECENT_KEY = "teuet.palette.recent";
@@ -74,8 +74,14 @@ function remember(id) {
 // palette renders what L0 already computed, it resolves nothing of its own).
 function boardTargets(view) {
   const out = [];
-  const add = (kind, h) => h && out.push({ kind, id: h.id || h.dossier_id, handle: h.handle, title: h.title });
-  for (const lane of [...(view?.lanes || []), ...(view?.archived || [])]) {
+  const add = (kind, h) => {
+    if (!h) return;
+    const id = h.id || h.dossier_id;
+    if (id === "unfiled-objective" || id === "unfiled-kr") return;
+    if (!h.handle && !id) return;
+    out.push({ kind, id, handle: h.handle || "", title: h.title });
+  };
+  for (const lane of allBoardLanes(view)) {
     add("objective", lane.objective);
     for (const kr of lane.key_results || []) {
       add("kr", kr.progress?.key_result);
@@ -91,11 +97,12 @@ function boardTargets(view) {
 // every row in the list is a board target, so repeating the one verb on every line said nothing a reader
 // didn't already know from being in this list (SPEC review: a results list that is "Open" fifty times).
 function targetCommand(x, go) {
+  const target = x.handle || x.id;
   return {
     id: `open:${x.id || x.handle}`,
-    label: x.title || x.handle,
-    hint: x.handle || "",
-    run: () => go(`#/work/${encodeURIComponent(x.handle)}`),
+    label: x.title || target,
+    hint: x.handle || x.id || "",
+    run: () => go(`#/work/${encodeURIComponent(target)}`),
   };
 }
 

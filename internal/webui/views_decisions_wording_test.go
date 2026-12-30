@@ -2,6 +2,8 @@ package webui_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -48,5 +50,75 @@ func TestDecisionsUseTheWordsOfTheStatus(t *testing.T) {
 			page.Wait(t, `document.querySelector('.decisions-l3-row[href="#/now?ask=ask-held"]')?.textContent.includes("With the supervisor since") &&
 				document.documentElement.scrollWidth <= innerWidth`)
 		})
+	}
+}
+
+// TestDecisionsAndWorkNameOwnerVsSupervisorSplit pins that Work's status group names owner-or-supervisor
+// decisions ("Needs you or L3"), Activity > Decisions and the badge name owner-only decisions ("Only you"),
+// and the empty state never claims "Nothing needs you" while L3 is handling items.
+func TestDecisionsAndWorkNameOwnerVsSupervisorSplit(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2030, 1, 2, 3, 4, 0, 0, time.UTC)
+	l3 := []domain.StatusLine{
+		{Group: domain.StatusNeedsYou, Ref: "finding-1", Title: "Trim helper", Why: "finding", Next: "acknowledge", Question: "Trim it.", Since: since},
+		{Group: domain.StatusNeedsYou, Ref: "alert-1", Title: "Check overdue", Why: "alert", Next: "look", Question: "Overdue", Since: since},
+	}
+	view := workBoard(nil)
+	view.Status = l3
+	h := newWorkShell(t, view)
+	h.attention = domain.AttentionView{Owner: nil, L3: l3}
+	page, cancel := workBrowser(t)
+	defer cancel()
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			setViewport(t, page, width, 800, width == 390)
+			page.Navigate(t, h.srv.URL+"/#/work")
+			page.Wait(t, `document.querySelectorAll(".now-row").length === 2`)
+			heading := page.EvalString(t, `document.querySelector('.now-group[data-group="needs_you"] summary').textContent`)
+			if !strings.Contains(heading, "Needs you or L3") {
+				t.Errorf("Work needs_you heading = %q, want it to contain %q", heading, "Needs you or L3")
+			}
+			if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("work-needs-%d.png", width)), page.Screenshot(t), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			page.Eval(t, `location.hash = "#/activity/decisions"`)
+			page.Wait(t, `document.querySelectorAll('.decisions-l3-row').length === 2 && document.querySelector('.queue-idle')`)
+			secHead := page.EvalString(t, `document.querySelector('[data-section="needs-you"] .section-title').textContent`)
+			if secHead != "Only you" {
+				t.Errorf("Decisions top section title = %q, want %q", secHead, "Only you")
+			}
+			idle := page.EvalString(t, `document.querySelector('.queue-idle').textContent`)
+			if strings.Contains(idle, "Nothing needs you") {
+				t.Errorf("Decisions idle line still has absolute sentence: %q", idle)
+			}
+			if !strings.Contains(idle, "None waiting on you alone") {
+				t.Errorf("Decisions idle line = %q, want %q", idle, "None waiting on you alone")
+			}
+			if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("decisions-l3-%d.png", width)), page.Screenshot(t), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := page.EvalString(t, `String(document.documentElement.scrollWidth <= innerWidth)`); got != "true" {
+				t.Errorf("horizontal overflow at %dpx", width)
+			}
+			page.AssertClean(t)
+		})
+	}
+
+	// When an owner-only item exists, the topbar badge names owner-only scope too.
+	ownerOnly := domain.StatusLine{
+		Group: domain.StatusNeedsYou, Ref: "ask-owner", Title: "Delete bucket?", Why: "ask", Next: "answer",
+		Question: "Delete it?", Since: since, Ask: &domain.Ask{ID: "ask-owner", Kind: domain.AskIrreversibleRisk, Options: []string{"Delete"}},
+	}
+	h.attention = domain.AttentionView{Owner: []domain.StatusLine{ownerOnly}, L3: l3}
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.WaitSelector(t, "#needs-badge")
+	badgeLabel := page.EvalString(t, `document.getElementById("needs-badge").getAttribute("aria-label") + "|" + document.getElementById("needs-badge").getAttribute("title")`)
+	if !strings.Contains(badgeLabel, "only you can decide") {
+		t.Errorf("needs-badge label/title = %q, want it to name owner-only decisions", badgeLabel)
 	}
 }

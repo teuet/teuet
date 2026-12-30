@@ -291,7 +291,7 @@ func (c command) denyVerdict(v domain.Verdict, reason string, answeringAsk domai
 	v.DeniedAt = &c.at
 	if d.State == domain.DossierConfirmed {
 		ev := c.event(domain.EventDefectReported, domain.EntityDossier, d.ID, &d.ID)
-		ev.Detail.ReasonCode = "verdict_denied"
+		ev.Detail.ReasonCode = verdictDenied
 		ev.Detail.RelatedIDs = []domain.ID{v.ID}
 		ev.Detail.ArtifactHashes = []domain.Hash{v.ArtifactSHA256}
 		if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
@@ -313,6 +313,9 @@ func (c command) denyVerdict(v domain.Verdict, reason string, answeringAsk domai
 	}
 	return v, c.touch(d)
 }
+
+// verdictDenied is the reason of what follows when a person takes a relayed verdict back.
+const verdictDenied = "verdict_denied"
 
 func (c command) reconsiderDeniedVerdict(d domain.Dossier, v domain.Verdict) error {
 	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || v.IntentRev != d.Intent.Rev ||
@@ -349,7 +352,7 @@ func (c command) reconsiderDeniedVerdict(d domain.Dossier, v domain.Verdict) err
 		next := d
 		next.State = domain.DossierDelivered
 		d, err = c.save(d, next, domain.EventDossierStateChanged,
-			domain.EventDetail{ReasonCode: "verdict_denied", RelatedIDs: []domain.ID{v.ID}})
+			domain.EventDetail{ReasonCode: verdictDenied, RelatedIDs: []domain.ID{v.ID}})
 		if err != nil {
 			return err
 		}

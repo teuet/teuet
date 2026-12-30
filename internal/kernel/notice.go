@@ -23,6 +23,7 @@ const landedNoticeFor = 48 * time.Hour
 const (
 	noticeL3Attention         = "l3_attention" // <member>
 	noticeExternal            = "external_change"
+	noticeBatchRed            = "batch_red" // <repository>:<branch>:<run>:<member>
 	noticeMergeDelayed        = "merge_delayed"
 	noticeNodeConfig          = "node_config" // <node>, as the two below
 	noticeUpgrade             = "upgrade_available"

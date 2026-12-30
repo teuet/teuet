@@ -3,7 +3,7 @@
 // "Records" line that opens the evidence drawer. The sticky footer is the action bar, the one place actions live.
 // Selection is the URL: opening pushes one history entry, moving to another item replaces it, so Back closes.
 
-import { getBoard, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
+import { allBoardLanes, getBoard, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
 import { cached } from "./swr.js";
 import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
@@ -43,7 +43,7 @@ export function forgetItem(handle) {
 // that already holds the live board (the Work tree) can locate a handle itself and hand the result to
 // openItem/prefetchItem as `known`, instead of this module re-fetching the board to do the same lookup.
 export function locate(board, handle) {
-  for (const lane of [...(board?.lanes || []), ...(board?.archived || []), ...(board?.unfiled ? [board.unfiled] : [])])
+  for (const lane of allBoardLanes(board))
     for (const kr of lane.key_results || []) {
       const hit = (kr.rows || []).find((c) => c.handle === handle);
       if (hit) return { cell: hit, objective: lane.objective, kr: kr.progress?.key_result, order: (kr.rows || []).filter((c) => c.state !== "cancelled") };
@@ -253,12 +253,17 @@ function phraseOf(cell) {
 
 const row = (...cells) => el("div", { class: "ip-row" }, cells.map((c) => (c instanceof Node ? c : el("span", {}, c))));
 const tone = (label, kind) => el("span", { class: `pill pill-${kind}`, dataset: { status: kind } }, label);
+// Safari can activate a button without focusing it. Give the drawer the actual opener.
+const openFromButton = (open) => (event) => {
+  event.currentTarget.focus({ preventScroll: true });
+  open();
+};
 // evidence is a 24px icon button (no visible label — section 2.8): the accessible name carries "Evidence".
-const evidence = (label, open) => el("button", { type: "button", class: "ip-ev", dataset: { evidence: "" }, "aria-label": label, onclick: open }, "↗");
+const evidence = (label, open) => el("button", { type: "button", class: "ip-ev", dataset: { evidence: "" }, "aria-label": label, onclick: openFromButton(open) }, "↗");
 // recordLink is a Records-line entry: unlike the bare evidence() icon, each record carries its own visible
 // name next to the "↗" glyph -- "intent revisions 2", not a nameless icon with the name hidden
 // in aria-label.
-const recordLink = (text, open) => el("button", { type: "button", class: "ip-ev ip-record", dataset: { evidence: "" }, onclick: open },
+const recordLink = (text, open) => el("button", { type: "button", class: "ip-ev ip-record", dataset: { evidence: "" }, onclick: openFromButton(open) },
   el("span", { class: "ip-record-label" }, text), el("span", { "aria-hidden": "true" }, " ↗"));
 
 // ---- CAS artifacts, grouped per run under their stage (view.stage_artifacts, L0-computed) ------------------------
@@ -443,12 +448,19 @@ function stageBody(ctx, item, stage, cell) {
     const allowed = dec ? t(dec.disposition?.kind === "Proceed" ? "detail.merge.allowed" : "detail.merge.decided", { policy: dec.policy_version || "policy", kind: String(dec.disposition?.kind || "").toLowerCase() }) : "";
     const effects = view.side_effects || [];
     const current = latestSideEffect(effects);
+    const mergeTarget = (rawTarget) => {
+      const raw = String(rawTarget || "");
+      const m = raw.match(/^(.*)@([0-9a-f]{8,})$/i);
+      const base = (m ? m[1] : raw).replace(/^(?:id-[A-Z2-7]+:)?refs\/heads\//, "");
+      return oneLine(m ? `${base}@${m[2].slice(0, 7)}` : base, 60);
+    };
     rows = effects.flatMap((s) => {
       if (s.reason === ALREADY_PRESENT) return [row(t("detail.merge.alreadyPresent"))];
       const done = s.state === "committed", bad = s.state === "fence_rejected" || s.state === "outcome_unknown";
-      const line = view.merge_name ? (done ? t("detail.publish.done", { target: oneLine(s.target, 60), version: oneLine(s.result_ref, 40) }) : oneLine(s.target, 60))
-        : done && s.action === "merge" && s.result_ref ? t(s === current ? "detail.merge.target" : "detail.merge.done", { target: oneLine(s.target, 60), sha: shortHash(s.result_ref).slice(0, 7) }) : `${s.action} ${oneLine(s.target, 60)}`;
-      const status = row([line, allowed].filter(Boolean).join(" · "), done ? "" : tone(s.state, bad ? "danger" : "warn"), s.irreversible && !view.merge_name ? (bad ? tone("irreversible", "danger") : tone(t("detail.merge.push", { target: oneLine(s.target, 60) }), "muted")) : "");
+      const target = mergeTarget(s.target);
+      const line = view.merge_name ? (done ? t("detail.publish.done", { target, version: oneLine(s.result_ref, 40) }) : target)
+        : done && s.action === "merge" && s.result_ref ? t(s === current ? "detail.merge.target" : "detail.merge.done", { target, sha: shortHash(s.result_ref).slice(0, 7) }) : `${s.action} ${target}`;
+      const status = row([line, allowed].filter(Boolean).join(" · "), done ? "" : tone(s.state, bad ? "danger" : "warn"), s.irreversible && !view.merge_name ? (bad ? tone("irreversible", "danger") : tone(t("detail.merge.push", { target }), "muted")) : "");
       return s.state === "fence_rejected" && s.reason ? [status, row(mergeRejection(ctx, view, s.reason))] : [status];
     });
   } else {
@@ -788,15 +800,17 @@ function build() {
 
 // scrollTree jumps to the Objective/KR node the Work tree already keys as `o:<id>`/`kr:<id>` (lib/tree.js), when
 // that tree happens to be in the document (the Work page beside the panel); elsewhere this is a quiet no-op. A KR
-// target unfolds first (a reader's earlier collapse must never hide the very node its own breadcrumb points at)
-// and, when the open item's own row is inside it, lands on that row rather than just the KR's band.
+// target unfolds first so its heading is visible even after the reader collapsed it.
 function scrollTree(target) {
   if (!target) return;
   const node = document.querySelector(`[data-key="${CSS.escape(target)}"]`);
   if (!node) return;
-  if (target.startsWith("kr:")) unfoldKR(node);
+  if (target.startsWith("kr:")) {
+    unfoldKR(node);
+    return scrollToAndFlash(node.querySelector(".kr-band") || node);
+  }
   const row = S.entry?.cell?.dossier_id && node.querySelector(`[data-key="w:${CSS.escape(S.entry.cell.dossier_id)}"]`);
-  scrollToAndFlash(row || (target.startsWith("kr:") ? node.querySelector(".kr-band") || node : node));
+  scrollToAndFlash(row || node);
 }
 
 // stepItem moves to the previous/next item in the current KR (cancelled rows already excluded from S.order),

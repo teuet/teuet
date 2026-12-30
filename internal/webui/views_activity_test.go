@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -358,4 +360,99 @@ func refreshActivity(t *testing.T, browser *cdp.Page) {
 		const view = await import(%q);
 		await view.update(document.querySelector('#view-root').firstElementChild, {});
 	})()`, bundledModuleURL(t, browser, "/views/activity.js")))
+}
+
+func TestActivityFiltersBeforeFirstDecision(t *testing.T) {
+	t.Parallel()
+	var served atomic.Pointer[domain.TeamView]
+	served.Store(feedView())
+	srv := activityShell(t, &served)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			setViewport(t, browser, width, 800, width == 390)
+			browser.Navigate(t, srv.URL+"/#/activity")
+			browser.WaitSelector(t, `[data-key="empty"]`)
+			for _, filter := range []struct{ kind, label string }{
+				{"landed", "Confirmed"},
+				{"goals", "Goal changes"},
+			} {
+				browser.Click(t, fmt.Sprintf(`.feed-filter-btn[data-filter="%s"]`, filter.kind))
+				got := browser.EvalString(t, `document.querySelector(".feed").textContent`)
+				if !strings.Contains(got, "Nothing under "+filter.label+".") || !strings.Contains(got, "Show all") {
+					t.Errorf("empty %s feed = %q, want the filter name and Show all", filter.label, got)
+					continue
+				}
+				if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+					name := fmt.Sprintf("first-%s-%d.png", filter.kind, width)
+					if err := os.WriteFile(filepath.Join(dir, name), browser.Screenshot(t), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				browser.Click(t, `.feed [data-action="show-all"]`)
+				browser.Wait(t, `document.querySelector('[data-filter="all"]').getAttribute("aria-pressed") === "true" && document.querySelector('[data-key="empty"]')`)
+			}
+			browser.AssertClean(t)
+		})
+	}
+}
+
+// TestActivityFilteredEmptyAndDayTotals pins that a filter with no matching entries explains that
+// nothing of that kind exists and offers "Show all", and a filter with matches shows day totals
+// only for what is shown rather than the whole unfiltered day.
+func TestActivityFilteredEmptyAndDayTotals(t *testing.T) {
+	t.Parallel()
+	chromeBin := cdp.RequireChromium(t)
+	var served atomic.Pointer[domain.TeamView]
+	served.Store(feedView(
+		feedLine("l1", "landed", 5*time.Minute, "O1.KR1.W1"),
+		feedLine("l2", "landed", 10*time.Minute, "O1.KR1.W2"),
+		feedLine("rj1", "reject", 15*time.Minute, "O1.KR1.W3"),
+	))
+	srv := activityShell(t, &served)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	browser := cdp.Start(t, ctx, chromeBin)
+
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			setViewport(t, browser, width, 800, width == 390)
+			browser.Navigate(t, srv.URL+"/#/activity")
+			browser.WaitSelector(t, `[data-key="decision:l1"]`)
+
+			// Empty filter: explains there is nothing of this kind and offers Show all.
+			browser.Click(t, `.feed-filter-btn[data-filter="goals"]`)
+			browser.WaitSelector(t, `[data-key="empty-filter"]`)
+			emptyText := browser.EvalString(t, `document.querySelector('[data-key="empty-filter"]').textContent`)
+			if !strings.Contains(emptyText, "Goal changes") {
+				t.Errorf("empty filter text = %q, want it to name Goal changes", emptyText)
+			}
+			if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("feed-empty-filter-%d.png", width)), browser.Screenshot(t), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			browser.Click(t, `[data-key="empty-filter"] [data-action="show-all"]`)
+			browser.Wait(t, `document.querySelector('.feed-filter-btn[data-filter="all"]').getAttribute('aria-pressed') === "true" && document.querySelectorAll('[data-key^="decision:"]').length === 3`)
+
+			// Non-empty filter: day totals count only what is shown.
+			browser.Click(t, `.feed-filter-btn[data-filter="decisions"]`)
+			browser.Wait(t, `document.querySelectorAll('[data-key^="decision:"]').length === 1`)
+			summary := browser.EvalString(t, `document.querySelector('.feed-day-summary').textContent`)
+			if !strings.Contains(summary, "1 rejected") || strings.Contains(summary, "confirmed") {
+				t.Errorf("filtered day summary = %q, want only \"1 rejected\" (no unfiltered confirmed count)", summary)
+			}
+			if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("feed-filtered-%d.png", width)), browser.Screenshot(t), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := browser.EvalString(t, `String(document.documentElement.scrollWidth <= innerWidth)`); got != "true" {
+				t.Errorf("horizontal overflow at %dpx", width)
+			}
+			browser.AssertClean(t)
+		})
+	}
 }

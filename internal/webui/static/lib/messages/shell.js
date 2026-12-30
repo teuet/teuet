@@ -7,7 +7,7 @@ export const messages = {
   "shell.navLabel": { en: "Destinations", zh: "目的地" },
   "shell.account": { en: "Account", zh: "账户" },
   "shell.search": { en: "Search", zh: "搜索" },
-  "shell.needsYou": { en: "{n} waiting on you", zh: "{n} 项等你处理" },
+  "shell.needsYou": { en: "{n} only you can decide", zh: "{n} 项仅你能决定" },
   "shell.degradedBanner": { en: "The kernel is degraded; what you see may be out of date.", zh: "内核处于降级状态，所见内容可能已过期。" },
   "shell.staleBanner": { en: "The live stream is down; this page may be out of date.", zh: "实时流已断开，页面内容可能已过期。" },
   "shell.nav.work": { en: "Work", zh: "工作" },

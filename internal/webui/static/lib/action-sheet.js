@@ -250,8 +250,7 @@ function openKeyResults(board, addressee) {
     if (lane.objective?.closed) continue;
     for (const bkr of lane.key_results || []) {
       const kr = bkr.progress?.key_result;
-      const owner = kr?.owner || bkr.progress?.owner;
-      if (!kr?.id || kr.closed || (owner && addressee && owner !== addressee)) continue;
+      if (!kr?.id || kr.closed || (kr.owner && addressee && kr.owner !== addressee)) continue;
       out.push({ value: kr.id, label: kr.handle ? `${kr.handle} — ${kr.title}` : kr.title || kr.id });
     }
   }

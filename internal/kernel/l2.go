@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
@@ -54,7 +53,7 @@ func (c command) applyL2Action(d domain.Dossier, dec domain.CoordinatorDecision)
 	if dec.Decision == domain.CoordCloseAsRight {
 		return c.closeAsRight(d, dec.Brief, dec.Evidence, c.actor.ID)
 	}
-	worker, refusal, err := dispatch.CanDirectWork(c.ctx, c.tx, d, dec.Decision)
+	worker, refusal, err := dispatch.RefuseL2(c.ctx, c.tx, c.s.cfg.CAS, d, dec.Decision, c.actor.ID)
 	if err != nil {
 		return d, err
 	}
@@ -88,79 +87,20 @@ func (c command) applyL2Action(d domain.Dossier, dec domain.CoordinatorDecision)
 		if dec.Limit == nil {
 			return d, invalid("the decision names no limit")
 		}
-		if err := c.refuseOverruled(d, store.AuditFilter{EntityID: &d.KRID, Kinds: []domain.EventKind{domain.EventLimitSet}}, nil); err != nil {
-			return d, err
-		}
 		return d, c.setRunLimit(d.KRID, dec.Limit, domain.Setting{Reason: dec.Brief})
 	}
 	return d, invalid("unknown coordinator decision action")
 }
 
-// refuseOverruled refuses a point on which, in this goal revision, a person or the supervisor after
-// a decision of L2 had the last word. rows selects the events about the point, nil all of filter.
-func (c command) refuseOverruled(d domain.Dossier, filter store.AuditFilter, about func(domain.AuditRow) bool) error {
-	revisions, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventIntentRevised}})
-	if err != nil {
-		return err
-	}
-	var since time.Time
-	if len(revisions) > 0 {
-		since = revisions[len(revisions)-1].At
-	}
-	rows, err := c.tx.Audit(c.ctx, filter)
-	if err != nil {
-		return err
-	}
-	decided := false
-	for _, row := range rows {
-		if about != nil && !about(row) || slices.Contains(row.Detail.RelatedIDs, c.actor.ID) {
-			continue
-		}
-		switch row.Actor.Kind {
-		case domain.PrincipalRun:
-			decided = true
-		case domain.PrincipalHuman, domain.PrincipalL3:
-			if !row.At.Before(since) && (decided || row.Actor.Kind == domain.PrincipalHuman) {
-				return invalid(fmt.Sprintf("%s decided this at %s for the present goal", row.Actor, row.At.Format(time.RFC3339)))
-			}
-		}
-	}
-	return nil
-}
-
-// refuseOverruledRework is refuseOverruled for the decisions that a steer can change.
-func (c command) refuseOverruledRework(d domain.Dossier, decision domain.CoordinatorAction) error {
-	own, scope := []domain.CoordinatorAction{domain.CoordPatch, domain.CoordRedesign}, domain.SteerApproach
-	if decision == domain.CoordStop {
-		own, scope = []domain.CoordinatorAction{domain.CoordStop}, domain.SteerReactivate
-	}
-	return c.refuseOverruled(d, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventL2Decision, domain.EventDossierSteered}},
-		func(row domain.AuditRow) bool {
-			if row.Kind == domain.EventL2Decision {
-				return slices.Contains(own, domain.CoordinatorAction(row.Detail.ReasonCode))
-			}
-			return row.Detail.ReasonCode == string(scope)
-		})
-}
-
 // routeForL2 moves the item to another runtime or tier within what others allow: it replaces only
 // an earlier choice of L2, keeps every exclusion and node capability, and never lowers the tier.
 func (c command) routeForL2(d domain.Dossier, dec domain.CoordinatorDecision) (domain.Dossier, error) {
-	filter := store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierSteered, domain.EventIntentRevised}}
-	routes := func(field string) func(domain.AuditRow) bool {
-		return func(row domain.AuditRow) bool {
-			return slices.ContainsFunc(row.Detail.Changes, func(change domain.FieldChange) bool { return change.Field == field })
-		}
-	}
-	rows, err := c.tx.Audit(c.ctx, filter)
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierSteered, domain.EventIntentRevised}})
 	if err != nil {
 		return d, err
 	}
 	next := d
 	for field, value := range map[string]any{"required_capabilities": &next.RequiredCapabilities, "min_model_tier": &next.MinModelTier} {
-		if err := c.refuseOverruled(d, filter, routes(field)); err != nil {
-			return d, err
-		}
 		if err := beforeL2(rows, field, value); err != nil {
 			return d, err
 		}

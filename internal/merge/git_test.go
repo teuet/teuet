@@ -344,3 +344,44 @@ func gitOut(ctx context.Context, root string, args ...string) (string, error) {
 	}
 	return text, nil
 }
+
+func TestPatchIdentityDistinguishesGuardLocations(t *testing.T) {
+	const file = "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n"
+	const guard = "+\tif x == nil { return }\n"
+	for _, tc := range []struct{ name, first, second string }{
+		{"function in header", "@@ -4,0 +5 @@ func first() {\n", "@@ -14,0 +15 @@ func second() {\n"},
+		{"function in context", "@@ -4 +4,2 @@\n func first() {\n", "@@ -14 +14,2 @@\n func second() {\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := PatchIdentityFromDiff(file + tc.first + guard)
+			second := PatchIdentityFromDiff(file + tc.second + guard)
+			if first == "" || second == "" || first == second {
+				t.Fatalf("guard identities for different functions = %q and %q", first, second)
+			}
+		})
+	}
+}
+
+func TestPatchIdentityFromDiff(t *testing.T) {
+	u1 := "diff --git a/a.go b/a.go\nindex 1111111..2222222 100644\n--- a/a.go\n+++ b/a.go\n@@ -1,2 +1,3 @@\n package a\n+// ok\n var x = 1\n"
+	u3Rebased := "diff --git a/a.go b/a.go\nindex 3333333..4444444 100644\n--- a/a.go\n+++ b/a.go\n@@ -10,3 +10,4 @@\n // header\n package a\n+// ok\n var x = 1\n"
+	changed := "diff --git a/a.go b/a.go\nindex 3333333..5555555 100644\n--- a/a.go\n+++ b/a.go\n@@ -10,3 +10,4 @@\n package a\n+// changed\n var x = 1\n"
+
+	id1 := PatchIdentityFromDiff(u1)
+	if id1 == "" {
+		t.Fatal("expected non-empty patch identity for unified=1 diff")
+	}
+	if got := PatchIdentityFromDiff(u3Rebased); got != id1 {
+		t.Fatalf("rebased unified=3 diff identity = %q, want %q", got, id1)
+	}
+	if got := PatchIdentityFromDiff(changed); got == id1 {
+		t.Fatalf("changed diff produced same identity %q", got)
+	}
+	if got := PatchIdentityFromDiff(u1 + "... [diff truncated]\n"); got != "" {
+		t.Fatalf("truncated diff identity = %q, want empty", got)
+	}
+	binarySummary := "diff --git a/img.png b/img.png\nindex 1111111..2222222 100644\nBinary files a/img.png and b/img.png differ\n"
+	if got := PatchIdentityFromDiff(binarySummary); got != "" {
+		t.Fatalf("unexpanded binary diff identity = %q, want empty", got)
+	}
+}

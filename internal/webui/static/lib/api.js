@@ -197,6 +197,10 @@ export function getDossier(id, opts) {
 // cursors pages one TeamView history list ("steers", "decisions", "dissents", "relayed_verdicts",
 // "conflicts", SPEC §14.1) past its first page: a client echoes back the TeamPage.next_cursor
 // (next_cursor on the field itself) a prior read gave it, e.g. { decisions: page.decisions.next_cursor }.
+// Board lanes as Work displays them: open lanes plus the unfiled lane, and all lanes including archived.
+export const openBoardLanes = (view) => [...(view?.lanes || []), ...(view?.unfiled ? [view.unfiled] : [])];
+export const allBoardLanes = (view) => [...openBoardLanes(view), ...(view?.archived || [])];
+
 export function getTeam({ member_id, dossier_id, from, to, cursors } = {}, opts) {
   const cursorParams = {};
   for (const [field, cursor] of Object.entries(cursors || {})) cursorParams[`${field}_cursor`] = cursor;

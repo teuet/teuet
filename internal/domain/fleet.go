@@ -962,7 +962,9 @@ func CoordinatorActions() []CoordinatorAction {
 		CoordSay, CoordRestart, CoordRoute, CoordOrder, CoordLimit, CoordNoAction, CoordCloseAsRight}
 }
 
-func (a CoordinatorAction) Valid() bool { return slices.Contains(CoordinatorActions(), a) }
+func (a CoordinatorAction) Valid() bool { return a.In(CoordinatorActions()...) }
+
+func (a CoordinatorAction) In(actions ...CoordinatorAction) bool { return slices.Contains(actions, a) }
 
 // CoordinatorDecision is a validated L2 output applied with dossier CAS (SPEC §4.2, §4.5).
 //

@@ -51,7 +51,7 @@
 .now-row:not([data-group="running"]) .now-dot { background: var(--rail-idle); animation: none; }
 .now-row[data-group="needs_you"] .now-dot { background: var(--hold); }
 .now-handle { font-size: 12px; color: var(--muted); white-space: nowrap; }
-.now-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.now-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; font-size: 13px; line-height: 18px; }
 .now-phrase { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .now-row[data-group="needs_you"] .now-phrase { color: var(--hold-text); }
 .now-row[data-group="stopped"] .now-phrase { color: var(--danger-text); }
@@ -117,16 +117,18 @@
 .chip-needs { color: var(--warn-text); background: var(--warn-bg); border-color: var(--warn-line); }
 .chip-running { color: var(--l0-text); background: var(--l0-bg); border-color: var(--l0-line); }
 .chip-stuck { color: var(--danger-text); background: var(--danger-bg); border-color: var(--danger-line); }
-.o-block.is-compact > .o-head { height: var(--h-o-compact); gap: 0; padding-top: 8px; padding-bottom: 8px; justify-content: center; border-bottom: 1px solid var(--line-soft); }
-.is-compact .o-title { font-size: 16px; line-height: 24px; }
-.is-compact .o-num { font-size: 16px; line-height: 24px; }
-.is-compact .o-meter-row, .is-compact .o-meta { display: none; }
+@media (min-width: 641px) {
+  .o-block.is-compact > .o-head { height: var(--h-o-compact); gap: 0; padding-top: 8px; padding-bottom: 8px; justify-content: center; border-bottom: 1px solid var(--line-soft); }
+  .is-compact .o-title { font-size: 16px; line-height: 24px; }
+  .is-compact .o-num { font-size: 16px; line-height: 24px; }
+  .is-compact .o-meter-row, .is-compact .o-meta { display: none; }
+}
 .o-block > .o-head:has(> .planning) { height: auto; }
-.o-block:has(> .o-head > .planning) .kr { scroll-margin-top: calc(var(--stick) + var(--h-o) + 38px); }
+.o-block:has(> .o-head > .planning) :is(.kr, .kr-band, .w-row) { scroll-margin-top: calc(var(--stick) + var(--h-o) + 38px); }
 
 /* ---- Key Result band: the band + 3px rail + rows container shared with Detail/Fleet (lib/components.js
    block()). .kr layers the Work-specific figure, bar and state column onto .blk (2.1, 2.4). ---- */
-.kr { scroll-margin-top: calc(var(--stick) + var(--h-o) + 12px); }
+.kr, .kr-band, .w-row { scroll-margin-top: calc(var(--stick) + var(--h-o) + 12px); }
 .kr-band { display: flex; align-items: center; width: 100%; min-height: var(--h-kr); background: var(--band); cursor: pointer; border-radius: var(--r-tag); }
 .blk[data-rail="ok"] .kr-band { background: var(--band-done); }
 .kr-band:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
@@ -273,19 +275,21 @@
   .work-people { border-left: 0; border-right: 0; border-radius: 0; }
   .people-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 
+  .o-block { scroll-margin-top: calc(var(--stick) + 48px + 8px); }
+  .kr, .kr-band, .w-row { scroll-margin-top: calc(var(--stick) + 48px + 12px); }
   .o-block > .o-head { position: static; height: auto; padding: 12px var(--pad); }
   .o-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 24px; }
-  .o-block.is-compact > .o-head { height: auto; padding: 8px var(--pad); }
-  .is-compact .o-title { -webkit-line-clamp: 1; }
   .o-meta { row-gap: 4px; }
   /* The full six-word header does not fit above a phone's dot track; each head collapses to its
      one-character compact form (data-short) instead of disappearing, so the dots below are never
      unlabelled (SPEC §14.1, Work phone layout review). The real word stays the element's actual
      text (font-size: 0 only hides it visually) so textContent is unchanged everywhere else that
      reads it. */
-  .o-stages { flex-basis: 100%; margin: 2px 0 0; justify-content: flex-end; gap: 10px; }
+  /* Match the live track inside the KR's margins, border and left rail. */
+  .o-stages { flex: 1 1 100%; margin: 2px calc(var(--space-3) + 1px) 0 calc(var(--space-3) + 1px + var(--rail)); }
+  .o-stages, .w-row[data-landed="false"] .w-track { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
   .o-stages-pad { display: none; }
-  .o-stages .w-head { flex: none; font-size: 0; }
+  .o-stages .w-head { font-size: 0; }
   .o-stages .w-head::after { content: attr(data-short); font-size: var(--t-meta); }
 
   .kr-band { padding: 6px 0; }
@@ -319,14 +323,17 @@
   .w-row[data-landed="true"] .w-track { display: flex; flex: none; gap: 2px; }
   .w-row[data-landed="true"] .w-track .cell { width: 10px; height: 10px; }
   .w-row[data-landed="true"] .w-track .cell[data-headline="true"] { width: 10px; }
-  .w-row[data-landed="false"] { height: auto; min-height: var(--h-w-live); grid-template-columns: var(--gutter) minmax(0, 1fr); align-content: center; padding-top: 8px; padding-bottom: 8px; row-gap: 4px; }
-  /* A live row lays every mark and stage out as one wrapping row of 44px tiles, so an early mark never forces
-     the row wider than the screen (SPEC §14.1): it wraps to a second line instead of scrolling. */
-  .w-row[data-landed="false"] .w-stages { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; justify-self: stretch; }
-  .w-row[data-landed="false"] .w-early, .w-row[data-landed="false"] .w-track, .w-row[data-landed="false"] .w-flag { display: contents; }
+  .w-row[data-landed="false"] { height: auto; min-height: var(--h-w-live); grid-template-columns: var(--gutter) minmax(0, 1fr) auto; align-content: center; padding-top: 8px; padding-bottom: 8px; row-gap: 4px; }
+  /* A live row keeps the retry count beside the title and all six stage places in one line below;
+     early/feedback marks sit on their own row only when present. */
+  .w-row[data-landed="false"] .w-stages { display: contents; }
+  .w-row[data-landed="false"] .w-reruns { grid-column: 3; grid-row: 1; align-self: start; padding-left: 6px; line-height: 18px; }
+  .w-row[data-landed="false"] .w-track { grid-column: 1 / -1; }
+  .w-row[data-landed="false"] .w-early, .w-row[data-landed="false"] .w-flag { grid-column: 1 / -1; display: flex; justify-content: flex-start; gap: 4px; }
+  .w-row[data-landed="false"] .w-early:empty, .w-row[data-landed="false"] .w-flag:empty { display: none; }
   .w-row[data-hl="waitingVendor"] .w-phrase { white-space: normal; overflow-wrap: anywhere; } /* the vendor's name comes last */
-  .w-row[data-landed="false"] .w-reruns { flex: 1 1 44px; display: grid; place-items: center; height: 44px; }
-  .w-row[data-landed="false"] .cell, .w-row[data-landed="false"] .w-mark { flex: 1 1 44px; width: auto; height: 44px; }
+  .w-row[data-landed="false"] .cell { width: 100%; height: 44px; }
+  .w-row[data-landed="false"] .w-mark { width: 44px; height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

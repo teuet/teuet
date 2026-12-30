@@ -2,6 +2,8 @@ package webui_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -185,4 +187,75 @@ func TestPaletteOffersOnlyResolvableItems(t *testing.T) {
 	}
 
 	browser.AssertClean(t)
+}
+
+// TestSearchFindsUnfiledItemAndKeyResult pins that Search uses the same lane list as Work (including
+// view.unfiled), so an item or key result without an objective is found and opened from the palette.
+func TestSearchFindsUnfiledItemAndKeyResult(t *testing.T) {
+	t.Parallel()
+	view := workBoard([]wObj{
+		{title: "Objective", krs: []wKR{
+			{title: "KR", items: []wItem{{state: domain.DossierOpen, title: "Regular item"}}},
+		}},
+	})
+	view.Unfiled = &domain.BoardLane{
+		Objective: domain.Objective{ID: "unfiled-objective", Title: "Unfiled"},
+		KeyResults: []domain.BoardKR{
+			{
+				Progress: domain.KRProgress{KeyResult: domain.KeyResult{ID: domain.UnfiledKR, Title: "Unfiled"}},
+				Rows: []domain.BoardCell{{
+					DossierID: "d-unfiled-1", Handle: "U1", Title: "Orphan fix", State: domain.DossierOpen,
+				}},
+			},
+			{
+				Progress: domain.KRProgress{KeyResult: domain.KeyResult{ID: "kr-solo", Handle: domain.Handle{Handle: "KR9"}, Title: "Standalone KR"}},
+				Rows: []domain.BoardCell{{
+					DossierID: "d-solo-1", Handle: "KR9.W1", Title: "Solo KR item", State: domain.DossierOpen,
+				}},
+			},
+		},
+	}
+	h := newWorkShell(t, view)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			setViewport(t, browser, width, 800, width == 390)
+			browser.Navigate(t, h.srv.URL+"/#/work")
+			browser.Wait(t, `document.querySelectorAll(".w-row").length === 3`)
+
+			openPalette := func() {
+				browser.Eval(t, `document.body.focus()`)
+				browser.Eval(t, `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key: "k", ctrlKey: true, bubbles: true, cancelable: true}))`)
+				browser.WaitSelector(t, "#palette .palette-input")
+			}
+			items := func() string {
+				return browser.EvalString(t, `Array.from(document.querySelectorAll("#palette .palette-item")).map((n) => n.textContent.replace(/\s+/g, " ").trim()).join("|")`)
+			}
+
+			openPalette()
+			browser.SetInput(t, "#palette .palette-input", "Orphan fix")
+			browser.Wait(t, `document.querySelectorAll("#palette .palette-item").length > 0`)
+			if got := items(); !strings.Contains(got, "Orphan fix") || !strings.Contains(got, "U1") {
+				t.Fatalf("searching unfiled item = %q, want Orphan fix (U1)", got)
+			}
+			if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("search-unfiled-%d.png", width)), browser.Screenshot(t), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			browser.Eval(t, `[...document.querySelectorAll("#palette .palette-item")].find((n) => n.textContent.includes("Orphan fix")).click()`)
+			browser.Wait(t, `location.hash === "#/work/U1"`)
+
+			openPalette()
+			browser.SetInput(t, "#palette .palette-input", "Standalone KR")
+			browser.Wait(t, `document.querySelectorAll("#palette .palette-item").length > 0`)
+			if got := items(); !strings.Contains(got, "Standalone KR") || !strings.Contains(got, "KR9") {
+				t.Fatalf("searching standalone KR = %q, want Standalone KR (KR9)", got)
+			}
+			browser.Eval(t, `[...document.querySelectorAll("#palette .palette-item")].find((n) => n.textContent.includes("Standalone KR")).click()`)
+			browser.Wait(t, `location.hash === "#/work/KR9"`)
+			browser.AssertClean(t)
+		})
+	}
 }

@@ -350,8 +350,6 @@ func (c command) sweepSilentRuns(pools []domain.PoolSnapshot) error {
 // upstreamChange names what a direct dependent must know about a changed item, or "".
 func upstreamChange(before, after domain.Dossier, reason string) string {
 	switch {
-	case reason == batchReopenedCode:
-		return ""
 	case before.State == domain.DossierConfirmed && after.State == domain.DossierRunning:
 		return "reopened"
 	case before.Intent.Rev != after.Intent.Rev:

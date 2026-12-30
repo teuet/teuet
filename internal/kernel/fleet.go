@@ -641,6 +641,11 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			pulled.Brief, err = c.addBatchBaseline(*run, pulled.Brief)
 		case run.Kind == domain.KindItem && run.Role == domain.RunVerifier:
 			pulled.Brief, err = c.refreshScopedBrief(*run, pulled.Brief)
+		case run.Kind == domain.KindItem && run.Role == domain.RunWorker:
+			// The node puts the reference before the prompt of a new and of a resumed session.
+			var failures string
+			failures, err = c.landedFailures(*run.DossierID, pulled.BaseRefs)
+			pulled.Reference.Text = failures + pulled.Reference.Text
 		}
 		if err != nil {
 			return PullLeaseResult{}, err
@@ -1404,7 +1409,10 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 	switch decision.Decision {
 	case domain.CoordEscalateIntent:
 	case domain.CoordPatch, domain.CoordRedesign, domain.CoordStop:
-		refused = cmd.refuseOverruledRework(d, decision.Decision)
+		var why string
+		if _, why, refused = dispatch.RefuseL2(ctx, tx, cmd.s.cfg.CAS, d, decision.Decision, run.ID); why != "" {
+			refused = invalid(why)
+		}
 	default:
 		var saved domain.Dossier
 		if saved, refused = cmd.applyL2Action(d, decision); refused == nil {

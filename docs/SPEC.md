@@ -450,6 +450,7 @@ Dispatch MUST NOT require L2: L0 renders the brief from the `policy_pack` templa
 |---|---|---|
 | Earlier rounds | Worker | 2 KiB, oldest cut first, never the last rejection or answer: the latest two rounds (runtime and model, rejection reasons, failed checks, closing lines, a failing actor's lesson as a hypothesis), older ones in one line, the item's questions |
 | Acceptance checks | Worker | The declared checks and, for a single-repository code run with a root Go module and a required command check, one scoped Go check (§4.11). The node resolves this entry after preparing the checkout, including when the item already declares it, and names the local command. Bundles and outside places have no scoped entry. |
+| Failed landed work | Worker, at every start and continuation, also after a rebase | Of other unfinished items on its branches: handle, commit, failed check or reason of the rejection, state of the repair. Five newest, gone once a repair lands or the item closes. Nobody waits for it |
 | Failed checks | Worker, coordinator | Checks whose last result on this delivery is a failure: commit and failed tests with messages, else the end of the output. About 2 KiB each, recorded with the receipt; never output of passed tests. Cut check output keeps Go failure lines within a separate bound, giving names and package results priority over messages; if any names or results are omitted, it says so and the scoped retry runs whole packages |
 | Current check results | Delivery reviewer | One line per required check with its latest result, or its pending or running state. The node copies available receipt output into the run directory and the brief names those files as the only place to read it. |
 | Learned rules, claims, §1.4 entries; path hints | Worker | 1 KiB each; 0.25 KiB. A cut names the command that shows the rest |
@@ -515,8 +516,8 @@ The others consume no rework budget and need a reason, except `escalate_intent`.
 | `escalate_intent` | Leaves the item to L3 with the analysis | — |
 
 All but the last also need an `open` or `running` item.
-By the same checks the input names the items for which these and `close_as_right` are possible.
 L0 also refuses what §7.3 keeps from L2, and any point on which a person, or an L3 after a decision of L2, had the last word in this goal revision.
+By the same checks the input offers each item only the decisions that its state and history allow.
 A refused decision changes nothing and becomes `escalate_intent` with both reasons; the other decisions of the answer still take effect.
 L2 cannot change a goal or its acceptance, nor create an item.
 Each decision is an `l2.decision` with cause and reason.
@@ -770,7 +771,7 @@ A failed check or a rejecting review sends the same item back to its writer and 
 - The work goes on at the present tip of the target, which holds the landed commit, and the next delivery adds commits to it.
   Nothing is reverted by itself and no other item is made.
   A landing that has begun ends first.
-- Dependents that started on the landed commit are told once (§4.2).
+- Dependents that started on the landed commit are told once (§4.2), and every later writer on the branch by its brief (§4.1).
 - A pass and a review count for the delivery that landed, also when it was replayed on a newer base (§4.4, §4.11).
   A publisher delivery is checked again on the published content before the item closes.
 - The item view names the commits on its branches since its last confirmation, or since it began (`landed_commits`).
@@ -1086,7 +1087,7 @@ Only a human may set or change them.
      A proven recorded merge names its item, commit and checks and sends the owner a linked notice.
      L0 reopens that item once for the merge with the failure output, for repair on the current branch head.
      Other items and merges proceed.
-     Without a proven merge the report gives the reason and no item reopens.
+     Without a proven merge the report gives the reason and no item reopens; each owner of the newest 20 merges since green gets one notice linked to those items, which ends when no failure of the branch is known.
    - A known failure never delays a due run.
      Every batch run records its receipt and skips the history search and report for failures already reported on that branch since its last green full suite.
      The check, package and test identify a named failure.
@@ -1520,7 +1521,7 @@ Irreversible actions are **never** auto-approved.
 |---|---|
 | At once | An L2 transfer; an item stopped or refused twice per goal revision; an item marked with `teuet await` that needs a person; a person's word; a pressing Ask, alert or P0 finding for the caller; a remark or transfer on their item; words to the supervisor (§7.8); the answer or expiry of their work request; any other event of a goal with L2 off; any state change of `--dossier <D>` |
 | 60 s after the first, or with the above | Closed awaited items, KRs with all items confirmed, `upstream_changed` alerts, other pressing findings |
-| With the next wake, after 30 minutes, or with the row above at once when the caller's last unfinished item closes | At most 40 lines: ordinary closings, settlements by L2 or a rule, runtime changes |
+| With the next wake, after 30 minutes, or with the row above at once when the caller's last unfinished item closes | At most 40 lines: what changed below a closed item, also when its alert is settled, ordinary closings, settlements by L2 or a rule, runtime changes |
 
 - An update of a standing alert is no event unless its kind or addressee changes or its urgency rises; every upstream change is one.
 - An answer holds the status lines (§14.1) of what woke it and all that wait for the member, one notice for each remark, transfer, word and answer, and the next cursor.
@@ -2717,8 +2718,9 @@ An unconfirmed item whose delivery is on its target reads "landed, not yet confi
 
 **Efficiency.**
 The view and `teuet efficiency` compare the selected window with its prior window of equal length.
-For landings in the selected window, `landing_to_confirmation` gives the median time from the committed merge event to the item's next confirmation and counts landings with and without that confirmation as of the report.
-Each branch movement counts separately, even when several landings share a confirmation.
+For landings in the selected window, `landing_to_confirmation` gives the median time from the committed merge event to the item's next confirmation, counts those confirmed landings, and counts open items whose latest landing is in the window and still awaits confirmation as of the report (`pending`).
+Cancelled items and earlier landings superseded by a later landing are not counted in `pending`.
+For confirmed landings, each branch movement counts separately, even when several landings share a confirmation.
 An already present delivery or a repeat of the same tip on the same item and target adds no landing.
 The median is unavailable without a confirmed landing.
 For each window, `item_elapsed` counts first confirmations and gives the median and 90th percentile elapsed time from the first worker lease to first confirmation.

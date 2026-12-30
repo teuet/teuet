@@ -29,7 +29,7 @@ func TestCoordinatorPromptListsFailureClasses(t *testing.T) {
 	if !strings.Contains(coordinatorPrompt, "evidence") {
 		t.Errorf("coordinator prompt missing %q", "evidence")
 	}
-	for _, action := range []string{"close_as_right", "say", "restart", "route", "order", "limit"} {
+	for _, action := range []string{"patch, redesign", "close_as_right", "say", "restart", "route", "order", "limit"} {
 		if strings.Contains(coordinatorPrompt, "\n- "+action+":") {
 			t.Errorf("coordinator prompt must not offer %s unconditionally", action)
 		}

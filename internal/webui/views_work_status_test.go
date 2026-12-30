@@ -132,7 +132,7 @@ func TestWorkStripShowsStatusLines(t *testing.T) {
 	reason := strings.TrimSpace(failed.Reason)
 	mergePhrase := fmt.Sprintf(`[data-key="w:%s"] .w-phrase`, mergeWait.DossierID)
 	for lang, want := range map[string]string{
-		"en": `Needs you · 2
+		"en": `Needs you or L3 · 2
 Import|Decision · 3h ago|Next: approve or reject
 Is the fleet ready?|Question · 1h ago|The supervisor is absent. · Next: answer it
 Stopped · 2
@@ -145,7 +145,7 @@ Logout|Waiting · 3h ago|Waits for “Login” (Running) · Next: starts by itse
 Export|Waiting · 3h ago|Waits for “Login” to finish merging · Next: Merge · Until 2026-12-15 10:00:00 UTC
 Quota · 1
 codex|40% left · just now|`,
-		"zh": `等你 · 2
+		"zh": `等你或 L3 · 2
 Import|待决策 · 3h ago|下一步：批准或驳回
 Is the fleet ready?|提问 · 1h ago|主管当前不在线。 · 下一步：回答
 已停下 · 2

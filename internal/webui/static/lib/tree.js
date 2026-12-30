@@ -608,7 +608,7 @@ export function createBlock(rowHooks) {
       // 44px dot column there, so a phone's six-stage track is never a row of unlabelled dots
       // (SPEC §14.1, Work phone layout review).
       el("span", { class: "o-stages", "aria-hidden": "true" }, el("i", { class: "o-stages-pad" }),
-        STAGES.flatMap((s, i) => [i > 0 ? " " : null, el("span", { class: "w-head", dataset: { stage: s, short: stageName(s).charAt(0).toUpperCase() } }, stageName(s))]),
+        STAGES.flatMap((s, i) => [i > 0 ? " " : null, el("span", { class: "w-head", dataset: { stage: s, short: t(`board.stage.short.${s}`) } }, stageName(s))]),
         el("i", { class: "o-stages-pad" }))));
   const obj = el("article", { class: "o-block" }, el("div", { class: "o-sentinel", "aria-hidden": "true" }), head, body);
   obj._rowHooks = rowHooks;

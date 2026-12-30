@@ -160,7 +160,7 @@ function renderActivityTabCount() {
   const tab = dom.navTabs.find((tb) => tb.dataset.view === "activity");
   tab?.querySelector(".nav-tab-count")?.remove();
   if (tab && state.attention > 0) {
-    tab.appendChild(el("span", { class: "nav-tab-count", dataset: { tone: "needs" } }, ` ${state.attention}`));
+    tab.appendChild(el("span", { class: "nav-tab-count", dataset: { tone: "needs" }, title: t("shell.needsYou", { n: state.attention }) }, ` ${state.attention}`));
   }
 }
 
@@ -566,10 +566,15 @@ function toast(message, tone = "info", durationMs = 4200) {
 
 // --- Slide-over EvidenceDrawer (SPEC §14.2: drill-down to audit events & CAS artifacts) ---
 
+let drawerOpener = null;
+
 function closeDrawer() {
   if (!dom?.drawer || !dom?.drawerBackdrop) return;
   dom.drawer.classList.add("hidden");
   dom.drawerBackdrop.classList.add("hidden");
+  const back = drawerOpener;
+  drawerOpener = null;
+  if (back?.isConnected) back.focus({ preventScroll: true });
 }
 
 function renderAuditRowBlock(row) {
@@ -683,6 +688,9 @@ async function openEvidence({
   eventCount = 0, artifactCount = 0, scope = "", window: evWindow = null,
 } = {}) {
   if (!dom?.drawer || !dom?.drawerBackdrop) return;
+  if (dom.drawer.classList.contains("hidden")) {
+    drawerOpener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+  }
   let evList = Array.from(new Set((eventIDs || []).filter(Boolean)));
   const hashSet = new Set((artifactHashes || []).filter(Boolean));
   if (autoLoadArtifact) hashSet.add(autoLoadArtifact);
@@ -692,6 +700,7 @@ async function openEvidence({
   dom.drawerBody.textContent = "";
   dom.drawerBackdrop.classList.remove("hidden");
   dom.drawer.classList.remove("hidden");
+  dom.drawerClose?.focus({ preventScroll: true });
 
   if (evList.length === 0 && hashSet.size === 0 && scope && (eventCount > 0 || artifactCount > 0)) {
     dom.drawerBody.appendChild(el("div", { class: "loading-state small" }, t("shell.loadingEvents")));

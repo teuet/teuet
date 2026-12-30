@@ -146,7 +146,7 @@ func (c command) reopenWithCode(d domain.Dossier, reason string, evidence []stri
 // closeAsRight closes a reopened item again as it was when evidence proves the prior result was
 // right. Nothing is changed, and any blind sample that caused the reopening is marked wrongly_judged.
 func (c command) closeAsRight(d domain.Dossier, reason string, evidence []string, keepRun domain.ID) (domain.Dossier, error) {
-	reopenRow, refusal, err := dispatch.CanCloseAsRight(c.ctx, c.tx, d)
+	reopenRow, refusal, err := dispatch.CanCloseAsRight(c.ctx, c.tx, c.s.cfg.CAS, d)
 	if err != nil {
 		return domain.Dossier{}, err
 	}

@@ -9,10 +9,16 @@ import (
 	"github.com/teuet/teuet/internal/merge"
 )
 
-func landingToConfirmation(effects []domain.SideEffect, events []domain.AuditRow, window domain.TimeRange, asOf time.Time) (domain.LandingToConfirmation, domain.Evidence) {
+func landingToConfirmation(dossiers []domain.Dossier, effects []domain.SideEffect, events []domain.AuditRow, window domain.TimeRange, asOf time.Time) (domain.LandingToConfirmation, domain.Evidence) {
 	type itemTarget struct {
 		item   domain.ID
 		target string
+	}
+	cancelled := make(map[domain.ID]bool)
+	for _, d := range dossiers {
+		if d.State == domain.DossierCancelled || d.FoldedInto != nil {
+			cancelled[d.ID] = true
+		}
 	}
 	byOperation := make(map[domain.ID]domain.SideEffect)
 	for _, effect := range effects {
@@ -23,7 +29,8 @@ func landingToConfirmation(effects []domain.SideEffect, events []domain.AuditRow
 	}
 
 	tips := make(map[itemTarget]string)
-	pending := make(map[domain.ID][]time.Time)
+	inWindow := make(map[domain.ID][]domain.AuditRow)
+	latest := make(map[domain.ID]domain.AuditRow)
 	var seconds []float64
 	var facts cohort
 	out := domain.LandingToConfirmation{}
@@ -54,28 +61,44 @@ func landingToConfirmation(effects []domain.SideEffect, events []domain.AuditRow
 			}
 			tips[key] = effect.ResultRef
 			if effect.Reason == domain.SideEffectAlreadyPresent ||
-				event.Detail.ReasonCode == domain.SideEffectAlreadyPresent || !InWindow(event.At, window) {
+				event.Detail.ReasonCode == domain.SideEffectAlreadyPresent {
 				continue
 			}
-			pending[effect.DossierID] = append(pending[effect.DossierID], event.At)
-			out.Pending++
-			facts.addEvent(event)
+			latest[effect.DossierID] = event
+			if InWindow(event.At, window) {
+				inWindow[effect.DossierID] = append(inWindow[effect.DossierID], event)
+			}
 		case isConfirmation(event):
 			item := event.EntityID
 			if event.DossierID != nil {
 				item = *event.DossierID
 			}
-			starts := pending[item]
+			delete(latest, item)
+			starts := inWindow[item]
 			if len(starts) == 0 {
 				continue
 			}
 			for _, start := range starts {
-				seconds = append(seconds, max(0, event.At.Sub(start).Seconds()))
+				seconds = append(seconds, max(0, event.At.Sub(start.At).Seconds()))
+				facts.addEvent(start)
 			}
-			out.Pending -= len(starts)
-			delete(pending, item)
+			delete(inWindow, item)
 			facts.addEvent(event)
+		case isCancellation(event):
+			item := event.EntityID
+			if event.DossierID != nil {
+				item = *event.DossierID
+			}
+			delete(latest, item)
+			delete(inWindow, item)
 		}
+	}
+	for item, event := range latest {
+		if cancelled[item] || !InWindow(event.At, window) {
+			continue
+		}
+		out.Pending++
+		facts.addEvent(event)
 	}
 	out.Confirmed = len(seconds)
 	if out.Confirmed == 0 {
@@ -89,4 +112,11 @@ func landingToConfirmation(effects []domain.SideEffect, events []domain.AuditRow
 		out.MedianSeconds = domain.Measured(medianSorted(seconds), asOf)
 	}
 	return out, facts.evidence
+}
+
+func isCancellation(event domain.AuditRow) bool {
+	return event.Kind == domain.EventDossierStateChanged &&
+		slices.ContainsFunc(event.Detail.Changes, func(ch domain.FieldChange) bool {
+			return ch.Field == "state" && string(ch.After) == `"cancelled"`
+		})
 }
