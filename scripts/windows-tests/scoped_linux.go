@@ -472,13 +472,14 @@ func stageTestCommands(ctx context.Context, buildTemp, repo, bin string, package
 	}
 	for _, pkg := range packages {
 		switch pkg.Dir {
-		case "internal/cli":
-			add(fakePublisher, pkg.Dir, "fake")
 		case "internal/nodeagent":
 			add(fakePublisher, pkg.Dir, "teuet-publisher-fake")
 		case "internal/plugin":
 			add(fakePublisher, pkg.Dir, "fake-publisher")
 			add("plugins/runtime/fake", pkg.Dir, "fake-adapter")
+		case "internal/cli":
+			add(fakePublisher, pkg.Dir, "fake")
+			fallthrough
 		case "plugins/runtime":
 			for _, name := range []string{"agy", "claude", "codex", "grok"} {
 				add("plugins/runtime/"+name, pkg.Dir, name+"-adapter")

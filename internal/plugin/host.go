@@ -51,13 +51,17 @@ func IsProcessRuntime(rt Runtime) bool {
 }
 
 func (h *host) StartRuntime(ctx context.Context, command string, args ...string) (Runtime, error) {
+	return h.startRuntime(ctx, "", MergeEnv(nil, nil), command, args...)
+}
+
+func (h *host) startRuntime(ctx context.Context, dir string, env []string, command string, args ...string) (Runtime, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(command) == "" {
 		return nil, errors.New("runtime command is required")
 	}
-	cmd := detachedCommand("", append(MergeEnv(nil, nil), merge.CommandEnv(ctx)...), command, args...)
+	cmd := detachedCommand(dir, slices.Concat(env, merge.CommandEnv(ctx)), command, args...)
 	in, stdin, err := commandInput(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("runtime stdin pipe: %w", err)

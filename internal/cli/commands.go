@@ -57,6 +57,7 @@ func init() {
 		cliEntry("node runs", "                 List this node's active runs (dossier, role, runtime, age)", (*invocation).nodeRuns),
 		cliEntry("node attach", " <run>         Follow a run's live event stream (--tmux, or --all --tmux)", plain(configured(parseNodeAttachArgs, (*invocation).nodeAttach))),
 		cliEntry("node service", "              Install, remove, or check a per-user background service running node run (--host-l3 for a separate hosted-L3 service)", plain(configured(parseNodeServiceArgs, (*invocation).nodeService))),
+		cliEntry("extension check", " KIND COMMAND   Check a runtime, notifier or message-verifier offline", (*invocation).extensionCheck),
 		cliEntry("publisher check", " COMMAND   Check a publisher against the contract (--target, --form, --publish, --repository)", (*invocation).publisherCheck),
 		cliEntry("mcp", "                       Serve the stdio MCP protocol so a desktop or IDE agent can act as a node", (*invocation).mcp),
 		cliEntry("deadman", "                   Watch the server from another machine and report an outage once (--interval, --notifier)", configured(parseDeadmanArgs, (*invocation).deadman)),

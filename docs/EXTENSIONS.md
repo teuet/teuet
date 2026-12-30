@@ -497,13 +497,21 @@ credential is forbidden from presigning an upload.
 
 ## Conformance and recipes
 
+Run `teuet extension check KIND COMMAND` with the release binary.
+Choose `runtime`, `notifier` or `message-verifier` for KIND.
+For example, `teuet extension check runtime ./teuet-runtime-codex --text` checks the adapter handshake.
+The notifier and verifier receive the sample requests above. A decline or a valid refusal can pass the exchange.
+The check runs the trusted program in a temporary directory with a fresh home and a five-second deadline.
+It needs no server or account and opens no connection itself. The program can still access files and the network.
+Use `--json` for a machine-readable report. A failed rule gives exit 1. The report lists what needs a live account, model or person as not checked.
+
 Use the tests of the target tag in the source repository as examples. They are not in
 the release archive. Under `internal/`, see
 `plugin/plugin_test.go` (handshake and notifier), `plugin/verifier_test.go`,
 `cli/team_test.go` (message verification), `evolution/pack_test.go`,
 `api/api_test.go` (including SSE), `mcp/{server,operator_tools}_test.go`,
 `kernel/action_token_test.go` and `cas/cas_test.go`.
-The standalone adapter check is planned for M12. Check a publisher with [`teuet publisher check`](#check-a-publisher). The checked transcripts are in `internal/plugin/testdata/transcripts`, and `plugins/publisher/fake` is the reference.
+Check a publisher with [`teuet publisher check`](#check-a-publisher). The checked transcripts are in `internal/plugin/testdata/transcripts`, and `plugins/publisher/fake` is the reference.
 Portable vectors cover the [policy-pack archive](../internal/genome/testdata/policy-pack.json), [forbidden policy field](../internal/genome/testdata/policy-pack-forbidden.json), and [CAS artifact](../internal/cas/testdata/artifact.json).
 
 See [SETUP](SETUP.md) for MCP and the [public extension index](https://github.com/teuet/extensions)

@@ -2512,6 +2512,11 @@ Before teuet 1.0 any release may break a contract, with a note in the release no
 Check version markers and fail explicitly on unsupported ones; where none exists, pin and test the teuet release.
 See the [author guide](EXTENSIONS.md).
 
+`teuet extension check <runtime|notifier|message-verifier> COMMAND` uses the production clients offline with a temporary home and working directory and a five-second deadline.
+It checks the runtime handshake or sends one sample request to the notifier or message verifier.
+Like `teuet publisher check`, it reports passed, failed and not checked rules and exits nonzero on failure.
+Checks needing a live account, model or person are reported as not checked with the reason.
+
 | Contract | Current version marker |
 |---|---|
 | Runtime adapter | Required handshake `contract_version: "1.0"` (§12.2) |

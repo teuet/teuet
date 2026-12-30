@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/teuet/teuet/internal/plugin"
@@ -31,28 +30,44 @@ func parsePublisherCheck(args []string) (plugin.PublisherCheck, outputMode, erro
 		OpID: "check-" + strings.ToLower(rand.Text()), Publish: *publish}, p.outputMode(), nil
 }
 
-func runPublisherCheck(ctx context.Context, check plugin.PublisherCheck, stdout, stderr io.Writer, jsonOut bool) error {
-	if check.Publish {
-		fmt.Fprintf(stderr, "This creates changes at %s under operation %s and withdraws them if the publisher can.\n", check.Target, check.OpID)
-	}
-	report, err := check.Run(ctx)
+func (c *invocation) publisherCheck(args []string) int {
+	check, mode, err := parsePublisherCheck(args)
 	if err != nil {
-		return err
+		return optionResult(err, c.stdout, c.stderr)
 	}
-	if err := writeOperationOutput(stdout, opResult{data: report, text: formatPublisherReport(report)}, jsonOut); err != nil {
-		return err
+	return c.runCheck(mode, "publisher", func(ctx context.Context) (plugin.CheckReport, error) {
+		if check.Publish {
+			fmt.Fprintf(c.stderr, "This creates changes at %s under operation %s and withdraws them if the publisher can.\n", check.Target, check.OpID)
+		}
+		return check.Run(ctx)
+	})
+}
+
+func (c *invocation) runCheck(mode outputMode, kind string, run func(context.Context) (plugin.CheckReport, error)) int {
+	jsonOut, err := wantJSON(c.mode, mode, c.stdout)
+	if err != nil {
+		return printError(c.stderr, err, 2)
+	}
+	report, err := run(c.ctx)
+	if err != nil {
+		return printError(c.stderr, err, 1)
+	}
+	if err := writeOperationOutput(c.stdout, opResult{data: report, text: formatCheckReport(report)}, jsonOut); err != nil {
+		return printError(c.stderr, err, 1)
 	}
 	for _, rule := range report.Rules {
 		if rule.Status == plugin.RuleFailed {
-			return errors.New("the publisher breaks the contract")
+			return printError(c.stderr, fmt.Errorf("the %s breaks the contract", kind), 1)
 		}
 	}
-	return nil
+	return 0
 }
 
-func formatPublisherReport(report plugin.PublisherReport) string {
+func formatCheckReport(report plugin.CheckReport) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "operation %s\n", report.OpID)
+	if report.OpID != "" {
+		fmt.Fprintf(&b, "operation %s\n", report.OpID)
+	}
 	for _, rule := range report.Rules {
 		fmt.Fprintf(&b, "%-11s  %s%s%s\n", strings.ReplaceAll(rule.Status, "_", " "), rule.Rule,
 			pick(rule.Form == "", "", " ("+rule.Form+")"), pick(rule.Detail == "", "", ": "+rule.Detail))

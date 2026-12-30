@@ -257,7 +257,8 @@ func TestPublisherContract(t *testing.T) {
 	repo := newPubRepo(t)
 	pass := func(t *testing.T, r *publisherRun, rule publisherRule) {
 		t.Helper()
-		if got := r.check(t.Context(), rule); got.Status != RulePassed {
+		var report CheckReport
+		if got := report.Check(rule.name, r.form, func() error { return rule.run(r, t.Context()) }); got.Status != RulePassed {
 			t.Fatalf("%s: %s: %s", rule.name, got.Status, got.Detail)
 		}
 	}

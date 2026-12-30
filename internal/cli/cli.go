@@ -491,18 +491,6 @@ func (c *invocation) nodeRegister(args []string) int {
 	})
 }
 
-func (c *invocation) publisherCheck(args []string) int {
-	check, mode, err := parsePublisherCheck(args)
-	if err != nil {
-		return optionResult(err, c.stdout, c.stderr)
-	}
-	jsonOut, err := wantJSON(c.mode, mode, c.stdout)
-	if err != nil {
-		return printError(c.stderr, err, 2)
-	}
-	return printError(c.stderr, runPublisherCheck(c.ctx, check, c.stdout, c.stderr, jsonOut), 1)
-}
-
 func (c *invocation) genomePack(args []string) int {
 	op, mode, err := parseGenomePack(c.command.name, args)
 	if err != nil {
