@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
 )
 
 type recallFixture struct {
@@ -316,5 +318,153 @@ func TestBriefCarriesRecalledConclusions(t *testing.T) {
 	d.Intent.Goal = "Check that the missing part works"
 	if got := reference(domain.Run{Role: domain.RunWorker}); got != "" {
 		t.Errorf("a broad hint alone yields a reference:\n%s", got)
+	}
+}
+
+type recallReads struct {
+	store.Reader
+	sources, history, labels int
+}
+
+func (r *recallReads) RecallSources(ctx context.Context, terms []string) ([]store.RecallSource, error) {
+	rows, err := r.Reader.RecallSources(ctx, terms)
+	r.sources += len(rows)
+	return rows, err
+}
+
+func (r *recallReads) RecallHistory(ctx context.Context, ids []domain.ID) ([]domain.AuditRow, error) {
+	rows, err := r.Reader.RecallHistory(ctx, ids)
+	r.history += len(rows)
+	return rows, err
+}
+
+func (r *recallReads) RecallLabel(ctx context.Context, id domain.ID) (domain.DossierState, string, error) {
+	r.labels++
+	return r.Reader.RecallLabel(ctx, id)
+}
+
+// Seed the same confirmed history through the ledger's ordinary write path.
+func seedRecallLedger(t *testing.T, size int) store.Database {
+	t.Helper()
+	ctx := t.Context()
+	db, ids, now, base, _, _, _ := sqliteFleet(t)
+	hash := domain.SHA256Hex([]byte("delivery"))
+	artifact := domain.Artifact{SHA256: hash, Type: domain.ArtifactCommit, SchemaVer: 1,
+		CASRef: "cas:sha256:" + string(hash), Size: 1, RetentionClass: "standard", SecretScan: domain.ScanClean}
+	event := func(kind domain.EventKind, entity domain.EntityKind, id domain.ID) domain.AuditRow {
+		return domain.AuditRow{EventID: ids.NewID(), Kind: kind, EntityKind: entity, EntityID: id, Actor: base.CreatedBy, At: now}
+	}
+	err := db.Update(ctx, func(tx store.Tx) error {
+		if err := tx.InsertArtifact(ctx, artifact, event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(hash))); err != nil {
+			return err
+		}
+		for i := range size + 3 {
+			d := base
+			d.ID = domain.ID(fmt.Sprintf("a-%04d", i))
+			text := fmt.Sprintf("Learned: retest %d", i)
+			if i >= size {
+				d.ID = domain.ID(fmt.Sprintf("z-%d", i-size))
+				text = fmt.Sprintf("Learned: test %d", i-size)
+			}
+			d.State, d.ConfirmedAt, d.ConfirmBasis = domain.DossierConfirmed, &now, new(domain.ConfirmHuman)
+			d.Delivery = &domain.Delivery{ArtifactSHA256: hash, IntentRev: d.Intent.Rev, DeliveredAt: now}
+			run := d.ID + "-run"
+			d.Attempts = []domain.Attempt{{Approach: text, RunIDs: []domain.ID{run}}}
+			created := event(domain.EventDossierCreated, domain.EntityDossier, d.ID)
+			created.DossierID, created.DossierRev = &d.ID, &d.Rev
+			if err := tx.InsertDossier(ctx, d, created); err != nil {
+				return err
+			}
+			completed := event(domain.EventRunCompleted, domain.EntityRun, run)
+			completed.DossierID = &d.ID
+			completed.At = now.Add(time.Duration(i) * time.Second)
+			if err := tx.AppendEvent(ctx, completed); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func TestRecallCommonWord(t *testing.T) {
+	const want = "- test 2 [Learned, item z-2 (confirmed) , 2026-12-10]\n" +
+		"- test 1 [Learned, item z-1 (confirmed) , 2026-12-10]\n" +
+		"- test 0 [Learned, item z-0 (confirmed) , 2026-12-10]\n"
+	for _, size := range []int{100, 2000} {
+		db := seedRecallLedger(t, size)
+		if err := db.View(t.Context(), func(r store.Reader) error {
+			reads := &recallReads{Reader: r}
+			got, err := Recall(t.Context(), reads, []string{"test"}, 8192)
+			if err != nil {
+				return err
+			}
+			t.Logf("%d confirmed: %d ranking inputs, %d history rows, %d labels", size+3, reads.sources, reads.history, reads.labels)
+			if got != want {
+				t.Errorf("got %q", got)
+			}
+			if reads.history != 3 || reads.labels != 3 {
+				t.Errorf("read %d history rows and %d labels for three results", reads.history, reads.labels)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRecallItemStates(t *testing.T) {
+	f := newRecallFixture(t)
+	f.round("item", "Learned: rare keeps the cursor", "p")
+	for _, state := range []domain.DossierState{domain.DossierOpen, domain.DossierRunning, domain.DossierDelivered,
+		domain.DossierConfirmed, domain.DossierParked, domain.DossierCancelled} {
+		d := f.dossiers["item"]
+		d.State, d.Intent.Title = state, "Cursor"
+		f.dossiers[d.ID] = d
+		want := fmt.Sprintf("- rare keeps the cursor [Learned, item item (%s) Cursor, 2026-05-10]\n", state)
+		if got := f.recall(RecallCap, "rare"); got != want {
+			t.Errorf("%s: got %q, want %q", state, got, want)
+		}
+	}
+}
+
+func TestRecallWeakerCleanMatch(t *testing.T) {
+	f := newRecallFixture(t)
+	f.round("weak", "Learned: retest with a fresh cursor", "p")
+	f.round("strong", "Learned: test the old cursor", "p")
+	f.event(domain.EventDossierReopened, "strong", "strong", domain.EventDetail{})
+	ordered(t, f.recall(RecallCap, "test"), "retest with a fresh cursor", "test the old cursor", "reopened")
+}
+
+func TestBriefRecallRanksBeforeLimit(t *testing.T) {
+	f := newRecallFixture(t)
+	for i := range workerRecallCandidates + 1 {
+		f.round(domain.ID(fmt.Sprintf("a-%02d", i)), fmt.Sprintf("Learned: retest %d", i), "p")
+		f.round(domain.ID(fmt.Sprintf("other-%02d", i)), "Learned: unrelated", "p")
+	}
+	f.round("z", "Learned: test the cursor", "p")
+	d := domain.Dossier{ID: "work"}
+	d.Intent.Goal = "Inspect `test`"
+	got, err := recallForItem(t.Context(), f, d, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "test the cursor") || strings.Contains(got, "retest") {
+		t.Fatalf("brief: %q", got)
+	}
+}
+
+func TestRecallCountsDistinctTies(t *testing.T) {
+	f := newRecallFixture(t)
+	for i := range 100 {
+		f.round(domain.ID(fmt.Sprintf("a-%02d", i)), fmt.Sprintf("Learned: test %d", i%10), "p")
+	}
+	const want = "- test 9 [Learned, item a-99 (confirmed) , 2026-05-14]\n" +
+		"9 more; name more words or raise --limit\n"
+	if got := f.recall(120, "test"); got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

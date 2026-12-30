@@ -80,10 +80,21 @@ func (c countingTx) RecallContext(ctx context.Context, terms []string, cap int) 
 	return total, counts, known, err
 }
 
-func (c countingTx) RecallDossiers(ctx context.Context, terms []string, limit int) ([]domain.Dossier, error) {
-	rows, err := c.fakeTx.RecallDossiers(ctx, terms, limit)
+func (c countingTx) RecallSources(ctx context.Context, terms []string) ([]store.RecallSource, error) {
+	rows, err := c.fakeTx.RecallSources(ctx, terms)
 	c.reads.add(len(rows))
 	return rows, err
+}
+
+func (c countingTx) RecallHistory(ctx context.Context, ids []domain.ID) ([]domain.AuditRow, error) {
+	rows, err := c.fakeTx.RecallHistory(ctx, ids)
+	c.reads.add(len(rows))
+	return rows, err
+}
+
+func (c countingTx) RecallLabel(ctx context.Context, id domain.ID) (domain.DossierState, string, error) {
+	c.reads.add(1)
+	return c.fakeTx.RecallLabel(ctx, id)
 }
 
 func (c countingTx) RecallChanges(ctx context.Context, after time.Time, except domain.ID, files []string, limit int) ([]domain.AuditRow, error) {

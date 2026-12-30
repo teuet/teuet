@@ -48,8 +48,8 @@ func TestReferenceReads(t *testing.T) {
 			return tx.AppendEvent(ctx, completed("last-completion", "[\"pkg/Cache_Name.go\"]"))
 		}))
 
-		candidates := readValue(t, db, func(r Reader) ([]domain.Dossier, error) {
-			return r.RecallDossiers(ctx, []string{"pkg/cachename.go"}, 0)
+		candidates := readValue(t, db, func(r Reader) ([]RecallSource, error) {
+			return r.RecallSources(ctx, []string{"pkg/cachename.go"})
 		})
 		equal(t, len(candidates), 1)
 		equal(t, candidates[0].ID, d1.ID)
@@ -79,8 +79,8 @@ func TestReferenceReads(t *testing.T) {
 		}))
 		assertRecall := func(term string, count int) {
 			t.Helper()
-			items := readValue(t, db, func(r Reader) ([]domain.Dossier, error) {
-				return r.RecallDossiers(ctx, []string{term}, 0)
+			items := readValue(t, db, func(r Reader) ([]RecallSource, error) {
+				return r.RecallSources(ctx, []string{term})
 			})
 			equal(t, len(items), count)
 		}

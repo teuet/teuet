@@ -106,13 +106,89 @@ func recallSources(postgres, paths, bounded bool) string {
 	return source + " CROSS JOIN dossiers"
 }
 
-func recallDossiersQuery(postgres, bounded bool) string {
-	columns := columnsWithMembers("dossiers", dossierColumns, dependencies, mergeDependencies)
-	return "SELECT " + columns + recallSources(postgres, false, bounded) + " WHERE dossiers.id = candidates.dossier_id ORDER BY dossiers.id"
+// RecallSource projects the worker's closing text and its run IDs in round order.
+// An exact remaining count must account for duplicates and superseded rounds.
+type RecallSource struct {
+	ID        domain.ID
+	CreatedAt time.Time
+	Attempts  []domain.Attempt
 }
 
-func (r *ledgerReader) RecallDossiers(ctx context.Context, terms []string, limit int) ([]domain.Dossier, error) {
-	return readList(ctx, r.tx, scanDossier, recallDossiersQuery(r.tx.postgres, limit > 0), recallArgs(terms, limit)...)
+func recallSourcesQuery(postgres bool) string {
+	attempts := "json_each(dossiers.attempts_json, '$') AS attempt"
+	order := "attempt.key"
+	if postgres {
+		attempts = "json_each(dossiers.attempts_json, '$') WITH ORDINALITY AS attempt"
+		order = "attempt.ordinality"
+	}
+	return "SELECT dossiers.id, created_at, json_extract(attempt.value, '$.approach'), json_extract(attempt.value, '$.run_ids')" +
+		recallSources(postgres, false, false) + " CROSS JOIN " + attempts +
+		" WHERE dossiers.id = candidates.dossier_id AND json_extract(attempt.value, '$.failure_class') IS NULL" +
+		" AND json_extract(attempt.value, '$.approach') NOT IN ('', ?) ORDER BY dossiers.id, " + order
+}
+
+func (r *ledgerReader) RecallSources(ctx context.Context, terms []string) ([]RecallSource, error) {
+	rows, err := r.tx.QueryContext(ctx, recallSourcesQuery(r.tx.postgres), jsonArray(recallPrefixes(terms)), domain.AttemptApproachNotReported)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var sources []RecallSource
+	for rows.Next() {
+		var id domain.ID
+		var created time.Time
+		var a domain.Attempt
+		if err := rows.Scan(&id, timestampColumn{&created}, &a.Approach, jsonColumn{value: &a.RunIDs, nullable: true}); err != nil {
+			return nil, err
+		}
+		if len(sources) == 0 || sources[len(sources)-1].ID != id {
+			sources = append(sources, RecallSource{ID: id, CreatedAt: created})
+		}
+		source := &sources[len(sources)-1]
+		source.Attempts = append(source.Attempts, a)
+	}
+	return sources, rows.Err()
+}
+
+// RecallHistoryFilter selects events that can change a conclusion or its rank.
+func RecallHistoryFilter(ids []domain.ID) AuditFilter {
+	return AuditFilter{DossierIDs: ids, Kinds: []domain.EventKind{
+		domain.EventRunQueued, domain.EventRunFailover, domain.EventRunCompleted,
+		domain.EventDossierReopened, domain.EventDossierStateChanged, domain.EventBlindSampleReviewed,
+	}}
+}
+
+// Only replay markers and the reason for a change of judgment affect recall.
+// Read those fields in ledger order, leaving receipts and patches in the ledger.
+func (r *ledgerReader) RecallHistory(ctx context.Context, ids []domain.ID) ([]domain.AuditRow, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	filter := RecallHistoryFilter(ids)
+	const fields = `dossier_id, kind, entity_id, at, COALESCE(json_extract(detail_json, '$.reason_code'), ''),
+		(SELECT change.value FROM json_each(detail_json, '$.changes') AS change
+		 WHERE json_extract(change.value, '$.field') = CASE kind
+			WHEN 'run.completed' THEN 'patch_identity'
+			WHEN 'run.queued' THEN 'lowest_effort'
+			WHEN 'run.failover' THEN 'lowest_effort' END LIMIT 1)`
+	query, args := auditSelection(filter, r.tx.postgres, fields)
+	return readList(ctx, r.tx, func(row scanner) (domain.AuditRow, error) {
+		var event domain.AuditRow
+		var change *domain.FieldChange
+		err := row.Scan(&event.DossierID, &event.Kind, &event.EntityID, timestampColumn{&event.At}, &event.Detail.ReasonCode,
+			jsonColumn{value: &change, nullable: true})
+		if change != nil {
+			event.Detail.Changes = []domain.FieldChange{*change}
+		}
+		return event, err
+	}, query, args...)
+}
+
+func (r *ledgerReader) RecallLabel(ctx context.Context, id domain.ID) (domain.DossierState, string, error) {
+	var state domain.DossierState
+	var title string
+	err := r.tx.QueryRowContext(ctx, "SELECT state, intent_title FROM dossiers WHERE id = ?", id).Scan(&state, &title)
+	return state, title, err
 }
 
 func recallArgs(terms []string, limit int) []any {

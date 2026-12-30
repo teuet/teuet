@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
 )
 
 func RecallFrequencies(dossiers []domain.Dossier, terms []string, cap int) map[string]int {
@@ -26,16 +27,16 @@ func RecallFrequencies(dossiers []domain.Dossier, terms []string, cap int) map[s
 	return counts
 }
 
-func RecallDossiers(dossiers []domain.Dossier, terms []string, limit int) []domain.Dossier {
-	dossiers = slices.DeleteFunc(dossiers, func(d domain.Dossier) bool {
-		return !slices.ContainsFunc(d.Attempts, func(a domain.Attempt) bool {
+func RecallSources(dossiers []domain.Dossier, terms []string) []store.RecallSource {
+	var sources []store.RecallSource
+	for _, d := range dossiers {
+		if slices.ContainsFunc(d.Attempts, func(a domain.Attempt) bool {
 			return a.FailureClass == nil && referenceMatches(a.Approach, terms)
-		})
-	})
-	if limit > 0 {
-		dossiers = dossiers[:min(limit, len(dossiers))]
+		}) {
+			sources = append(sources, store.RecallSource{ID: d.ID, CreatedAt: d.CreatedAt, Attempts: d.Attempts})
+		}
 	}
-	return dossiers
+	return sources
 }
 
 func referenceMatches(text string, terms []string) bool {

@@ -13,7 +13,11 @@ func TestRecallSearchUsesIndex(t *testing.T) {
 	onBothStores(t, func(t *testing.T, open func() *ledgerDB) {
 		db, ctx := open(), t.Context()
 		d := makeDossier("a-matching-item")
-		d.Attempts = []domain.Attempt{{Approach: "Learned: pkg/selected.go preserves the café label. Shared. See pkg/selected.go.bak."}}
+		d.Attempts = []domain.Attempt{
+			{Approach: "Decision: preserve the label", RunIDs: []domain.ID{"earlier"}},
+			{Approach: domain.AttemptApproachNotReported},
+			{Approach: "Learned: pkg/selected.go preserves the café label. Shared. See pkg/selected.go.bak.", RunIDs: []domain.ID{"matching-run"}},
+		}
 		hash := domain.SHA256Hex([]byte("delivery"))
 		d.State, d.ConfirmedAt, d.ConfirmBasis = domain.DossierConfirmed, &testTime, ptr(domain.ConfirmHuman)
 		d.Delivery = &domain.Delivery{ArtifactSHA256: hash, IntentRev: 1, DeliveredAt: testTime}
@@ -27,6 +31,7 @@ func TestRecallSearchUsesIndex(t *testing.T) {
 		completed.DossierID = &d.ID
 		completed.Detail = domain.EventDetail{ArtifactHashes: []domain.Hash{hash}, Changes: []domain.FieldChange{
 			{Field: domain.ChangedPathsField, After: []byte(`["pkg/selected.go","shared.go"]`)},
+			{Field: "patch_identity", Before: []byte("null"), After: []byte(`"patch"`)},
 		}}
 		must(t, db.Update(ctx, func(tx Tx) error { return tx.AppendEvent(ctx, completed) }))
 		unrelated := completed.Detail
@@ -74,12 +79,12 @@ func TestRecallSearchUsesIndex(t *testing.T) {
 				must(t, db.View(ctx, func(reader Reader) error {
 					tx := reader.(*ledgerReader).tx
 					terms := jsonArray([]string{"pkg/selected.go"})
-					dossiers, err := reader.RecallDossiers(ctx, []string{"pkg/selected.go"}, 0)
+					dossiers, err := reader.RecallSources(ctx, []string{"pkg/selected.go"})
 					must(t, err)
 					equal(t, len(dossiers), 1)
 					equal(t, dossiers[0].ID, d.ID)
 					for _, prefix := range []string{"pkg/sel", "caf"} {
-						dossiers, err := reader.RecallDossiers(ctx, []string{prefix}, 0)
+						dossiers, err := reader.RecallSources(ctx, []string{prefix})
 						must(t, err)
 						if len(dossiers) != 1 || dossiers[0].ID != d.ID {
 							t.Errorf("prefix %q returned %d dossiers, want only %s", prefix, len(dossiers), d.ID)
@@ -102,20 +107,21 @@ func TestRecallSearchUsesIndex(t *testing.T) {
 					equal(t, fullCorpus, finished+1)
 					equal(t, fullCounts["shared"], finished+1)
 					equal(t, fullCounts["pkg/sel"], 1)
-					shared := recallArgs([]string{"shared"}, limit)
 					sharedFile := recallArgs([]string{"shared.go"}, limit)
-					bounded, err := reader.RecallDossiers(ctx, []string{"shared"}, limit)
+					history, err := reader.RecallHistory(ctx, []domain.ID{d.ID})
 					must(t, err)
-					equal(t, len(bounded), limit)
-					equal(t, bounded[0].ID, d.ID)
-					ids := make([]domain.ID, 0, limit)
-					for _, item := range bounded {
-						ids = append(ids, item.ID)
-					}
-					history, err := reader.Audit(ctx, AuditFilter{DossierIDs: ids, Kinds: []domain.EventKind{domain.EventRunCompleted}})
+					equal(t, len(history), 1)
+					equal(t, history[0].EntityID, completed.EntityID)
+					equal(t, history[0].Detail.Changes, completed.Detail.Changes[1:])
+					equal(t, len(history[0].Detail.ArtifactHashes), 0)
+					equal(t, len(dossiers[0].Attempts), 2)
+					equal(t, dossiers[0].Attempts[0].RunIDs, d.Attempts[0].RunIDs)
+					equal(t, dossiers[0].Attempts[1].Approach, d.Attempts[2].Approach)
+					equal(t, dossiers[0].Attempts[1].RunIDs, d.Attempts[2].RunIDs)
+					state, title, err := reader.RecallLabel(ctx, d.ID)
 					must(t, err)
-					equal(t, len(history), limit)
-					equal(t, history[0].EventID, completed.EventID)
+					equal(t, state, d.State)
+					equal(t, title, d.Intent.Title)
 					boundedChanges, err := reader.RecallChanges(ctx, testTime.Add(-time.Minute), "another-item", []string{"shared.go"}, limit)
 					must(t, err)
 					equal(t, len(boundedChanges), limit)
@@ -123,9 +129,9 @@ func TestRecallSearchUsesIndex(t *testing.T) {
 						sql  string
 						args []any
 					}{
-						{recallDossiersQuery(db.postgres, false), []any{terms}},
+						{recallSourcesQuery(db.postgres), []any{terms, domain.AttemptApproachNotReported}},
 						{recallChangesQuery(db.postgres, false), []any{terms, testTime.Add(-time.Minute).UnixMicro(), "another-item"}},
-						{recallDossiersQuery(db.postgres, true), shared},
+						{recallSourcesQuery(db.postgres), []any{jsonArray([]string{"shared"}), domain.AttemptApproachNotReported}},
 						{recallChangesQuery(db.postgres, true), append(sharedFile, testTime.Add(-time.Minute).UnixMicro(), "another-item")},
 					} {
 						plan := recallPlan(t, tx, query.sql, query.args...)
