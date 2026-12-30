@@ -47,19 +47,23 @@ func counted[T any](s *rowCountStore, list string) func([]T, error) ([]T, error)
 	}
 }
 
+func countedOne[T any](s *rowCountStore, list string) func(T, error) (T, error) {
+	return func(row T, err error) (T, error) {
+		if err == nil {
+			_, _ = counted[T](s, list)([]T{row}, nil)
+		}
+		return row, err
+	}
+}
+
 func (r rowCountReader) Dossiers(ctx context.Context) ([]domain.Dossier, error) {
 	return counted[domain.Dossier](r.s, "Dossiers")(r.Reader.Dossiers(ctx))
 }
 func (r rowCountReader) Run(ctx context.Context, id domain.ID) (domain.Run, error) {
-	run, err := r.Reader.Run(ctx, id)
-	if err == nil {
-		_, _ = counted[domain.Run](r.s, "Run")([]domain.Run{run}, nil)
-	}
-	return run, err
+	return countedOne[domain.Run](r.s, "Run")(r.Reader.Run(ctx, id))
 }
 func (r rowCountReader) Dossier(ctx context.Context, id domain.ID) (domain.Dossier, error) {
-	r.s.rows["Dossier"]++
-	return r.Reader.Dossier(ctx, id)
+	return countedOne[domain.Dossier](r.s, "Dossier")(r.Reader.Dossier(ctx, id))
 }
 func (r rowCountReader) Runs(ctx context.Context, item *domain.ID) ([]domain.Run, error) {
 	return counted[domain.Run](r.s, "Runs")(r.Reader.Runs(ctx, item))
@@ -84,6 +88,18 @@ func (r rowCountReader) Artifacts(ctx context.Context) ([]domain.Artifact, error
 }
 func (r rowCountReader) ProbeResultsOf(ctx context.Context, items []domain.ID) ([]domain.ProbeResult, error) {
 	return counted[domain.ProbeResult](r.s, "ProbeResultsOf")(r.Reader.ProbeResultsOf(ctx, items))
+}
+func (r rowCountReader) ProbeResults(ctx context.Context, item domain.ID) ([]domain.ProbeResult, error) {
+	return counted[domain.ProbeResult](r.s, "ProbeResults")(r.Reader.ProbeResults(ctx, item))
+}
+func (r rowCountReader) Verdicts(ctx context.Context, item domain.ID) ([]domain.Verdict, error) {
+	return counted[domain.Verdict](r.s, "Verdicts")(r.Reader.Verdicts(ctx, item))
+}
+func (r rowCountReader) SideEffect(ctx context.Context, op domain.Hash) (domain.SideEffect, error) {
+	return countedOne[domain.SideEffect](r.s, "SideEffect")(r.Reader.SideEffect(ctx, op))
+}
+func (r rowCountReader) Ask(ctx context.Context, id domain.ID) (domain.Ask, error) {
+	return countedOne[domain.Ask](r.s, "Ask")(r.Reader.Ask(ctx, id))
 }
 func (r rowCountReader) VerdictsOf(ctx context.Context, items []domain.ID) ([]domain.Verdict, error) {
 	return counted[domain.Verdict](r.s, "VerdictsOf")(r.Reader.VerdictsOf(ctx, items))
@@ -133,6 +149,7 @@ func TestFinishedItemsAddOnlyTheirOwnRow(t *testing.T) {
 		}
 		return out
 	}
+	measure() // the first brief also records that the rules were read
 	before := measure()
 	const finished = 100
 	l.finish(finished, 0)
@@ -144,7 +161,7 @@ func TestFinishedItemsAddOnlyTheirOwnRow(t *testing.T) {
 		delete(before[name], "Dossiers")
 		delete(after[name], "Dossiers")
 		if n := after[name]["again"]; n != 0 {
-			t.Errorf("%s reads %d rows of history again", name, n)
+			t.Errorf("%s reads %d rows of history again: %v", name, n, after[name])
 		}
 		if name == "board" { // shows the pipelines of the finished ones
 			continue

@@ -7,7 +7,7 @@
     "group": "needs_you",
     "dossier_id": "asked",
     "ref": "asked-still",
-    "handle": "O1.KR1.W235",
+    "handle": "O1.KR1.W329",
     "title": "Goal of asked",
     "member": "alice",
     "why": "ask",
@@ -45,7 +45,7 @@
     "dossier_id": "passed-on",
     "ref": "finding-passed-late",
     "root": "alice:closed_findings:KR:id-0003",
-    "handle": "O1.KR1.W157",
+    "handle": "O1.KR1.W251",
     "title": "Goal of passed-on",
     "member": "alice",
     "why": "finding",
@@ -55,9 +55,27 @@
    },
    {
     "group": "needs_you",
+    "dossier_id": "red-for-alice",
+    "handle": "O1.KR1.W43",
+    "title": "Goal of red-for-alice",
+    "member": "alice",
+    "why": "decision",
+    "stage": "verify",
+    "reason": "check: exit code 0",
+    "evidence": "d0fb5d122b0570b7d697d43b50005fa2ac9d0495e70931d352515a0ba90afaf4",
+    "waiting_on": "human",
+    "detail": {
+     "token": "human_decision"
+    },
+    "since": "2030-01-15T08:12:00Z",
+    "next": "approve",
+    "until_unavailable": "person_has_no_deadline"
+   },
+   {
+    "group": "needs_you",
     "dossier_id": "changed-below",
     "ref": "alert-below",
-    "handle": "O1.KR1.W197",
+    "handle": "O1.KR1.W291",
     "title": "Goal of changed-below",
     "member": "alice",
     "why": "alert",
@@ -68,7 +86,7 @@
    {
     "group": "needs_you",
     "dossier_id": "held",
-    "handle": "O1.KR1.W372",
+    "handle": "O1.KR1.W466",
     "title": "Goal of held",
     "member": "alice",
     "why": "waiting",
@@ -84,7 +102,7 @@
     "group": "needs_you",
     "dossier_id": "running",
     "ref": "ask-running",
-    "handle": "O1.KR1.W12",
+    "handle": "O1.KR1.W13",
     "title": "Goal of running",
     "member": "alice",
     "why": "ask",
@@ -119,7 +137,7 @@
    {
     "group": "needs_you",
     "dossier_id": "approved",
-    "handle": "O1.KR1.W65",
+    "handle": "O1.KR1.W79",
     "title": "Goal of approved",
     "member": "alice",
     "why": "decision",
@@ -134,7 +152,7 @@
    {
     "group": "stopped",
     "dossier_id": "failed",
-    "handle": "O1.KR1.W16",
+    "handle": "O1.KR1.W17",
     "title": "Goal of failed",
     "member": "alice",
     "why": "failed",
@@ -151,7 +169,7 @@
    {
     "group": "stopped",
     "dossier_id": "orphan",
-    "handle": "O1.KR1.W114",
+    "handle": "O1.KR1.W208",
     "title": "Goal of orphan",
     "member": "alice",
     "why": "waiting",
@@ -163,7 +181,7 @@
     "waits_for": [
      {
       "dossier_id": "dropped",
-      "handle": "O1.KR1.W111",
+      "handle": "O1.KR1.W205",
       "title": "Goal of dropped",
       "state": "cancelled"
      }
@@ -175,7 +193,7 @@
    {
     "group": "stopped",
     "dossier_id": "parked",
-    "handle": "O1.KR1.W21",
+    "handle": "O1.KR1.W22",
     "title": "Goal of parked",
     "member": "alice",
     "why": "parked",
@@ -188,7 +206,7 @@
    {
     "group": "stopped",
     "dossier_id": "rejected",
-    "handle": "O1.KR1.W42",
+    "handle": "O1.KR1.W56",
     "title": "Goal of rejected",
     "member": "alice",
     "why": "failed",
@@ -206,14 +224,14 @@
   "reminders": [
    "model costs incomplete on pool-fake",
    "model costs incomplete on pool-spare",
-   "Consider fake/alpha@medium for complexity S (median cost $0.016, 97 items) over fake/beta@medium (median cost $0.064, 91 items). Costs are estimated and include rework and review under policy-v1."
+   "Consider fake/alpha@medium for complexity S (median cost $0.016, 1014 items) over fake/beta@medium (median cost $0.064, 1064 items). Costs are estimated and include rework and review under policy-v1."
   ]
  },
  "brief": {
   "contract_version": 8,
   "as_of": "2030-01-15T12:00:00Z",
   "owner": "alice",
-  "cursor": 6948,
+  "cursor": 75917,
   "objectives": [
    {
     "id": "id-0001",
@@ -223,19 +241,19 @@
      {
       "id": "id-0003",
       "title": "Result",
-      "total_dossiers": 227,
+      "total_dossiers": 2333,
       "open_count": 5,
       "running_count": 6,
-      "delivered_count": 5,
-      "confirmed_count": 189,
+      "delivered_count": 11,
+      "confirmed_count": 2079,
       "parked_count": 1,
-      "cancelled_count": 21,
-      "remaining": 17,
+      "cancelled_count": 231,
+      "remaining": 23,
       "checks": {
        "right": 0,
        "wrong": 0,
        "not_yet": 2,
-       "impossible": 187
+       "impossible": 2077
       }
      }
     ]
@@ -246,7 +264,7 @@
     "group": "needs_you",
     "dossier_id": "asked",
     "ref": "asked-still",
-    "handle": "O1.KR1.W235",
+    "handle": "O1.KR1.W329",
     "title": "Goal of asked",
     "member": "alice",
     "why": "ask",
@@ -282,7 +300,7 @@
     "dossier_id": "passed-on",
     "ref": "finding-passed-late",
     "root": "alice:closed_findings:KR:id-0003",
-    "handle": "O1.KR1.W157",
+    "handle": "O1.KR1.W251",
     "title": "Goal of passed-on",
     "member": "alice",
     "why": "finding",
@@ -292,9 +310,27 @@
    },
    {
     "group": "needs_you",
+    "dossier_id": "red-for-alice",
+    "handle": "O1.KR1.W43",
+    "title": "Goal of red-for-alice",
+    "member": "alice",
+    "why": "decision",
+    "stage": "verify",
+    "reason": "check: exit code 0",
+    "evidence": "d0fb5d122b0570b7d697d43b50005fa2ac9d0495e70931d352515a0ba90afaf4",
+    "waiting_on": "human",
+    "detail": {
+     "token": "human_decision"
+    },
+    "since": "2030-01-15T08:12:00Z",
+    "next": "approve",
+    "until_unavailable": "person_has_no_deadline"
+   },
+   {
+    "group": "needs_you",
     "dossier_id": "changed-below",
     "ref": "alert-below",
-    "handle": "O1.KR1.W197",
+    "handle": "O1.KR1.W291",
     "title": "Goal of changed-below",
     "member": "alice",
     "why": "alert",
@@ -305,7 +341,7 @@
    {
     "group": "needs_you",
     "dossier_id": "held",
-    "handle": "O1.KR1.W372",
+    "handle": "O1.KR1.W466",
     "title": "Goal of held",
     "member": "alice",
     "why": "waiting",
@@ -315,42 +351,6 @@
      "token": "No registered candidate to write because repository access excludes fake on node, spare on node (needs repo). Change it with `teuet node register`"
     },
     "since": "2030-01-15T09:00:00Z",
-    "until": "2030-01-15T10:00:00Z"
-   },
-   {
-    "group": "needs_you",
-    "dossier_id": "running",
-    "ref": "ask-running",
-    "handle": "O1.KR1.W12",
-    "title": "Goal of running",
-    "member": "alice",
-    "why": "ask",
-    "question": "Which way for ?",
-    "ask": {
-     "id": "ask-running",
-     "kind": "product_tradeoff",
-     "addressee": "alice",
-     "dossier_ids": [
-      "running"
-     ],
-     "question": "Which way for ?",
-     "options": [
-      "left",
-      "right"
-     ],
-     "deadline": "2030-01-15T10:00:00Z",
-     "timeout_default": "keep_waiting",
-     "tier": "P1",
-     "state": "open",
-     "opened_at": "2030-01-15T09:00:00Z"
-    },
-    "waiting_on": "human",
-    "detail": {
-     "ref": "ask-running",
-     "token": "product_tradeoff"
-    },
-    "since": "2030-01-15T09:00:00Z",
-    "next": "answer",
     "until": "2030-01-15T10:00:00Z"
    }
   ],
@@ -392,8 +392,8 @@
     "dossier_id": "sent-back",
     "dossier_goal": "Goal of sent-back",
     "dossier_title": "Goal of sent-back",
-    "handle": "O1.KR1.W54",
-    "artifact_sha256": "40b1b51b07e1b1a6589670d69afc0e6887940bb42caeda914c39497663af0c53",
+    "handle": "O1.KR1.W68",
+    "artifact_sha256": "da555fc859203badcde87d395112a868884b705e3e4ae6065186efe98f3dd114",
     "decision": "reject",
     "provenance": "human-relayed",
     "principal": {
@@ -412,8 +412,8 @@
     "dossier_id": "just-now",
     "dossier_goal": "Goal of just-now",
     "dossier_title": "Goal of just-now",
-    "handle": "O1.KR1.W315",
-    "artifact_sha256": "7b39d9b5b55b9107d841390704be1d1e6f029618a27d5bb07b84adae1680c0c1",
+    "handle": "O1.KR1.W409",
+    "artifact_sha256": "739a702c125ddaefdb9949045a9995a714753e0adbf6f535f4234493156d4caf",
     "decision": "reject",
     "provenance": "human-relayed",
     "principal": {
@@ -434,7 +434,7 @@
     "has_more": false
    },
    "waiting": {
-    "total": 10,
+    "total": 11,
     "has_more": true
    },
    "recent_relayed": {
@@ -442,21 +442,29 @@
     "has_more": false
    }
   },
+  "active_policy_ver": "policy-v1",
   "evidence": {
    "event_ids": [
-    "past-ev-0000272",
-    "past-ev-0000276",
-    "past-ev-0000352",
-    "past-ev-0000373",
-    "past-ev-0000374"
+    "past-ev-0000365",
+    "past-ev-0000366",
+    "past-ev-0000446",
+    "past-ev-0000467",
+    "past-ev-0000468"
    ],
    "artifact_hashes": [
-    "e4e1a8c5d83200f7d891299c07888cf7bfb3109fb39fbbd0457ace8ba42438ab",
-    "d3de0e9757639f8d2a412bcbe7f30da7f56f2d02b79be32d571eb451543747d1",
-    "05eee7ec58b8d0ffc3218459de5742b39389d77acf20bf556c74a439d1b92919",
-    "c4cf898201be01474c6d42ec5e28ef781cabfa165306134215df5bbe1772de13",
-    "c0b1118c6ccd1172089af9af64f675e41e50ecadaa20a9aff7b635657d6bce37"
+    "ed31b704caf42204406e253a637d53bf6a1bc62619a22553c55f27f7b709213a",
+    "e2ce7908fae5cf93030814088f4bb6f56d978a2686c92aae9c385d893b5b4cd7",
+    "411c28667be8cb0f13ca967dd7d00cc2239e5026dfdce63a9507d2a36f10c653",
+    "a55a223bb9987835d4af6de61a0eacfc0a784b11bba5f8ceecef2a7c418f95a3",
+    "dd9f24229d49032dac90683ae7fecbcc49920482e2916ba807d27cc79c8d137c"
    ]
+  },
+  "journal": {
+   "version": 1,
+   "ready": false,
+   "author": "alice (supervisor)",
+   "at": "2030-01-15T12:00:00Z",
+   "body": "What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. What is true. "
   }
  },
  "status": {
@@ -465,7 +473,7 @@
     "group": "needs_you",
     "dossier_id": "asked",
     "ref": "asked-still",
-    "handle": "O1.KR1.W235",
+    "handle": "O1.KR1.W329",
     "title": "Goal of asked",
     "member": "alice",
     "why": "ask",
@@ -501,7 +509,7 @@
     "dossier_id": "passed-on",
     "ref": "finding-passed-late",
     "root": "alice:closed_findings:KR:id-0003",
-    "handle": "O1.KR1.W157",
+    "handle": "O1.KR1.W251",
     "title": "Goal of passed-on",
     "member": "alice",
     "why": "finding",
@@ -511,9 +519,27 @@
    },
    {
     "group": "needs_you",
+    "dossier_id": "red-for-alice",
+    "handle": "O1.KR1.W43",
+    "title": "Goal of red-for-alice",
+    "member": "alice",
+    "why": "decision",
+    "stage": "verify",
+    "reason": "check: exit code 0",
+    "evidence": "d0fb5d122b0570b7d697d43b50005fa2ac9d0495e70931d352515a0ba90afaf4",
+    "waiting_on": "human",
+    "detail": {
+     "token": "human_decision"
+    },
+    "since": "2030-01-15T08:12:00Z",
+    "next": "approve",
+    "until_unavailable": "person_has_no_deadline"
+   },
+   {
+    "group": "needs_you",
     "dossier_id": "changed-below",
     "ref": "alert-below",
-    "handle": "O1.KR1.W197",
+    "handle": "O1.KR1.W291",
     "title": "Goal of changed-below",
     "member": "alice",
     "why": "alert",
@@ -524,7 +550,7 @@
    {
     "group": "needs_you",
     "dossier_id": "held",
-    "handle": "O1.KR1.W372",
+    "handle": "O1.KR1.W466",
     "title": "Goal of held",
     "member": "alice",
     "why": "waiting",
@@ -540,7 +566,7 @@
     "group": "needs_you",
     "dossier_id": "running",
     "ref": "ask-running",
-    "handle": "O1.KR1.W12",
+    "handle": "O1.KR1.W13",
     "title": "Goal of running",
     "member": "alice",
     "why": "ask",
@@ -575,7 +601,7 @@
    {
     "group": "needs_you",
     "dossier_id": "approved",
-    "handle": "O1.KR1.W65",
+    "handle": "O1.KR1.W79",
     "title": "Goal of approved",
     "member": "alice",
     "why": "decision",
@@ -590,7 +616,7 @@
    {
     "group": "stopped",
     "dossier_id": "failed",
-    "handle": "O1.KR1.W16",
+    "handle": "O1.KR1.W17",
     "title": "Goal of failed",
     "member": "alice",
     "why": "failed",
@@ -607,7 +633,7 @@
    {
     "group": "stopped",
     "dossier_id": "orphan",
-    "handle": "O1.KR1.W114",
+    "handle": "O1.KR1.W208",
     "title": "Goal of orphan",
     "member": "alice",
     "why": "waiting",
@@ -619,7 +645,7 @@
     "waits_for": [
      {
       "dossier_id": "dropped",
-      "handle": "O1.KR1.W111",
+      "handle": "O1.KR1.W205",
       "title": "Goal of dropped",
       "state": "cancelled"
      }
@@ -631,7 +657,7 @@
    {
     "group": "stopped",
     "dossier_id": "parked",
-    "handle": "O1.KR1.W21",
+    "handle": "O1.KR1.W22",
     "title": "Goal of parked",
     "member": "alice",
     "why": "parked",
@@ -644,7 +670,7 @@
    {
     "group": "stopped",
     "dossier_id": "rejected",
-    "handle": "O1.KR1.W42",
+    "handle": "O1.KR1.W56",
     "title": "Goal of rejected",
     "member": "alice",
     "why": "failed",
@@ -661,7 +687,7 @@
    {
     "group": "running",
     "dossier_id": "reopened",
-    "handle": "O1.KR1.W375",
+    "handle": "O1.KR1.W469",
     "title": "Goal of reopened",
     "why": "running",
     "stage": "work",
@@ -683,7 +709,7 @@
    {
     "group": "waiting",
     "dossier_id": "bobs",
-    "handle": "O1.KR1.W27",
+    "handle": "O1.KR1.W28",
     "title": "Goal of bobs",
     "member": "bob",
     "why": "decision",
@@ -698,7 +724,7 @@
    {
     "group": "waiting",
     "dossier_id": "coordinated",
-    "handle": "O1.KR1.W24",
+    "handle": "O1.KR1.W25",
     "title": "Goal of coordinated",
     "why": "waiting",
     "waiting_on": "l2",
@@ -712,7 +738,7 @@
    {
     "group": "waiting",
     "dossier_id": "follows",
-    "handle": "O1.KR1.W108",
+    "handle": "O1.KR1.W202",
     "title": "Goal of follows",
     "why": "waiting",
     "waiting_on": "deps",
@@ -723,7 +749,7 @@
     "waits_for": [
      {
       "dossier_id": "failed",
-      "handle": "O1.KR1.W16",
+      "handle": "O1.KR1.W17",
       "title": "Goal of failed",
       "state": "running"
      }
@@ -735,7 +761,7 @@
    {
     "group": "waiting",
     "dossier_id": "open",
-    "handle": "O1.KR1.W7",
+    "handle": "O1.KR1.W8",
     "title": "Goal of open",
     "why": "waiting",
     "waiting_on": "none",
@@ -749,7 +775,7 @@
    {
     "group": "waiting",
     "dossier_id": "queued",
-    "handle": "O1.KR1.W9",
+    "handle": "O1.KR1.W10",
     "title": "Goal of queued",
     "why": "waiting",
     "role": "worker",
@@ -767,7 +793,7 @@
    {
     "group": "waiting",
     "dossier_id": "audited",
-    "handle": "O1.KR1.W86",
+    "handle": "O1.KR1.W180",
     "title": "Goal of audited",
     "why": "waiting",
     "waiting_on": "none",
@@ -780,13 +806,94 @@
    },
    {
     "group": "waiting",
-    "dossier_id": "merging",
-    "handle": "O1.KR1.W77",
-    "title": "Goal of merging",
+    "dossier_id": "checked-auditor",
+    "handle": "O1.KR1.W148",
+    "title": "Goal of checked-auditor",
+    "why": "waiting",
+    "role": "auditor",
+    "round": 1,
+    "waiting_on": "none",
+    "detail": {
+     "token": "acceptance_review"
+    },
+    "since": "2030-01-15T09:11:00Z",
+    "next": "confirm",
+    "until": "2030-01-15T10:11:00Z"
+   },
+   {
+    "group": "waiting",
+    "dossier_id": "checked-merge",
+    "handle": "O1.KR1.W116",
+    "title": "Goal of checked-merge",
     "why": "waiting",
     "role": "merge",
     "round": 1,
     "merge_queue_pos": 1,
+    "waiting_on": "none",
+    "detail": {
+     "token": "waiting for a queued round to be leased"
+    },
+    "since": "2030-01-15T09:11:00Z",
+    "next": "audit",
+    "until": "2030-01-15T10:24:00Z"
+   },
+   {
+    "group": "waiting",
+    "dossier_id": "checked-reviewer",
+    "handle": "O1.KR1.W132",
+    "title": "Goal of checked-reviewer",
+    "why": "waiting",
+    "role": "reviewer",
+    "round": 2,
+    "waiting_on": "none",
+    "detail": {
+     "token": "waiting for a queued round to be leased"
+    },
+    "since": "2030-01-15T09:11:00Z",
+    "next": "review",
+    "until": "2030-01-15T10:24:00Z"
+   },
+   {
+    "group": "waiting",
+    "dossier_id": "checked-verifier",
+    "handle": "O1.KR1.W100",
+    "title": "Goal of checked-verifier",
+    "why": "waiting",
+    "role": "verifier",
+    "round": 2,
+    "waiting_on": "none",
+    "detail": {
+     "token": "waiting for a queued round to be leased"
+    },
+    "since": "2030-01-15T09:11:00Z",
+    "next": "audit",
+    "until": "2030-01-15T10:24:00Z"
+   },
+   {
+    "group": "waiting",
+    "dossier_id": "checked-worker",
+    "handle": "O1.KR1.W164",
+    "title": "Goal of checked-worker",
+    "why": "waiting",
+    "role": "worker",
+    "round": 2,
+    "waiting_on": "none",
+    "detail": {
+     "token": "waiting for a queued round to be leased"
+    },
+    "since": "2030-01-15T09:11:00Z",
+    "next": "audit",
+    "until": "2030-01-15T10:24:00Z"
+   },
+   {
+    "group": "waiting",
+    "dossier_id": "merging",
+    "handle": "O1.KR1.W91",
+    "title": "Goal of merging",
+    "why": "waiting",
+    "role": "merge",
+    "round": 1,
+    "merge_queue_pos": 2,
     "waiting_on": "none",
     "detail": {
      "token": "waiting for a queued round to be leased"
@@ -798,13 +905,12 @@
    {
     "group": "waiting",
     "dossier_id": "verified-red",
-    "handle": "O1.KR1.W30",
+    "handle": "O1.KR1.W31",
     "title": "Goal of verified-red",
     "why": "failed",
     "stage": "verify",
-    "reason": "check",
-    "reason_unavailable": "evidence_unavailable",
-    "evidence": "7d51b2393162c87549a27071e6a8f7257c6a500909835255323e63b63d9b61f0",
+    "reason": "check: exit code 0",
+    "evidence": "49c2e6d579c9a2cc869780860dacca5cd0dc42fdc4fe209f32d8e19995127530",
     "waiting_on": "none",
     "detail": {
      "token": "acceptance_review"
@@ -816,7 +922,7 @@
    {
     "group": "waiting",
     "dossier_id": "sent-back",
-    "handle": "O1.KR1.W54",
+    "handle": "O1.KR1.W68",
     "title": "Goal of sent-back",
     "why": "waiting",
     "role": "worker",
@@ -875,13 +981,13 @@
     "running": [
      {
       "dossier_id": "running",
-      "handle": "O1.KR1.W12",
+      "handle": "O1.KR1.W13",
       "title": "Goal of running",
       "stage": "work"
      },
      {
       "dossier_id": "reopened",
-      "handle": "O1.KR1.W375",
+      "handle": "O1.KR1.W469",
       "title": "Goal of reopened",
       "stage": "work"
      }
@@ -931,12 +1037,12 @@
      ],
      "evidence": {
       "event_ids": [
-       "past-ev-0000276"
+       "past-ev-0000370"
       ],
       "artifact_hashes": []
      },
      "dossier_handles": [
-      "O1.KR1.W12"
+      "O1.KR1.W13"
      ]
     },
     {
@@ -975,12 +1081,12 @@
      ],
      "evidence": {
       "event_ids": [
-       "past-ev-0000196"
+       "past-ev-0000290"
       ],
       "artifact_hashes": []
      },
      "dossier_handles": [
-      "O1.KR1.W157"
+      "O1.KR1.W251"
      ]
     },
     {
@@ -1016,12 +1122,12 @@
      ],
      "evidence": {
       "event_ids": [
-       "past-ev-0000272"
+       "past-ev-0000366"
       ],
       "artifact_hashes": []
      },
      "dossier_handles": [
-      "O1.KR1.W235"
+      "O1.KR1.W329"
      ]
     },
     {
@@ -1049,12 +1155,12 @@
      ],
      "evidence": {
       "event_ids": [
-       "past-ev-0000234"
+       "past-ev-0000328"
       ],
       "artifact_hashes": []
      },
      "dossier_handles": [
-      "O1.KR1.W197"
+      "O1.KR1.W291"
      ]
     },
     {
@@ -1089,12 +1195,12 @@
      ],
      "evidence": {
       "event_ids": [
-       "past-ev-0000275"
+       "past-ev-0000369"
       ],
       "artifact_hashes": []
      },
      "dossier_handles": [
-      "O1.KR1.W235"
+      "O1.KR1.W329"
      ]
     }
    ],
@@ -1114,10 +1220,10 @@
      "until_unavailable": "person_has_no_deadline",
      "evidence": {
       "event_ids": [
-       "past-ev-0000073"
+       "past-ev-0000087"
       ],
       "artifact_hashes": [
-       "d7c36a401e6a343f5e4367013960288eb54a7cad88b4911c90b1177f4a548114"
+       "eaffa7bb0d4059a8f1f6fa33f41fd8f06683889bd1ac8fccdbb3af461b5f3598"
       ]
      },
      "for": "alice"
@@ -1133,10 +1239,10 @@
      "until": "2030-01-15T10:11:00Z",
      "evidence": {
       "event_ids": [
-       "past-ev-0000093"
+       "past-ev-0000187"
       ],
       "artifact_hashes": [
-       "d4fe23a43caab6b868de29b9cbfe0c5af86f78fae3882d95bd7013e9c0385dc5"
+       "be1a96dff6c98e3e68b42c2a60980993307508e58bad4dca81ced2678fd90b6f"
       ]
      }
     },
@@ -1152,11 +1258,101 @@
      "until_unavailable": "person_has_no_deadline",
      "evidence": {
       "event_ids": [
-       "past-ev-0000029"
+       "past-ev-0000030"
       ],
       "artifact_hashes": []
      },
      "for": "bob"
+    },
+    {
+     "dossier_id": "checked-auditor",
+     "state": "delivered",
+     "waiting_on": "none",
+     "detail": {
+      "token": "acceptance_review"
+     },
+     "since": "2030-01-15T09:11:00Z",
+     "until": "2030-01-15T10:11:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000155"
+      ],
+      "artifact_hashes": [
+       "9f87264ae2ecb596154871728b9e243e1f434488271416c46b83688a4f012ad1"
+      ]
+     }
+    },
+    {
+     "dossier_id": "checked-merge",
+     "state": "delivered",
+     "waiting_on": "none",
+     "detail": {
+      "token": "waiting for a queued round to be leased"
+     },
+     "since": "2030-01-15T09:11:00Z",
+     "until": "2030-01-15T10:24:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000123"
+      ],
+      "artifact_hashes": [
+       "e75bfa14c1fc0495ca1f9576b2b567c8bb518101ec0c2ae7cb92a8a7c0f2a805"
+      ]
+     }
+    },
+    {
+     "dossier_id": "checked-reviewer",
+     "state": "delivered",
+     "waiting_on": "none",
+     "detail": {
+      "token": "waiting for a queued round to be leased"
+     },
+     "since": "2030-01-15T09:11:00Z",
+     "until": "2030-01-15T10:24:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000139"
+      ],
+      "artifact_hashes": [
+       "e4c850ca95e0dc1a749b21311610de4ec3070d915eb123d71564c8ea88258886"
+      ]
+     }
+    },
+    {
+     "dossier_id": "checked-verifier",
+     "state": "delivered",
+     "waiting_on": "none",
+     "detail": {
+      "token": "waiting for a queued round to be leased"
+     },
+     "since": "2030-01-15T09:11:00Z",
+     "until": "2030-01-15T10:24:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000107"
+      ],
+      "artifact_hashes": [
+       "518e0e32f245d26b449838e89742023a6f58cc2a61b352d8d497db77402fa03b"
+      ]
+     }
+    },
+    {
+     "dossier_id": "checked-worker",
+     "state": "delivered",
+     "waiting_on": "none",
+     "detail": {
+      "token": "waiting for a queued round to be leased"
+     },
+     "since": "2030-01-15T09:11:00Z",
+     "until": "2030-01-15T10:24:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000171"
+      ],
+      "artifact_hashes": [
+       "a0272301b0bbc7e583e07c1d4d928498fc7028da6df96048d8ef0efa364d5d4f"
+      ]
+     }
     },
     {
      "dossier_id": "coordinated",
@@ -1170,7 +1366,7 @@
      "until": "2030-01-15T11:00:00Z",
      "evidence": {
       "event_ids": [
-       "past-ev-0000026"
+       "past-ev-0000027"
       ],
       "artifact_hashes": []
      }
@@ -1186,7 +1382,7 @@
      "until": "2030-01-15T10:00:00Z",
      "evidence": {
       "event_ids": [
-       "past-ev-0000018"
+       "past-ev-0000019"
       ],
       "artifact_hashes": []
      }
@@ -1203,7 +1399,7 @@
      "until_unavailable": "dependency_has_no_deadline",
      "evidence": {
       "event_ids": [
-       "past-ev-0000109"
+       "past-ev-0000203"
       ],
       "artifact_hashes": []
      }
@@ -1219,7 +1415,7 @@
      "until": "2030-01-15T10:00:00Z",
      "evidence": {
       "event_ids": [
-       "past-ev-0000374"
+       "past-ev-0000468"
       ],
       "artifact_hashes": []
      }
@@ -1235,10 +1431,10 @@
      "until": "2030-01-15T10:40:00Z",
      "evidence": {
       "event_ids": [
-       "past-ev-0000084"
+       "past-ev-0000098"
       ],
       "artifact_hashes": [
-       "a59a96924a1c29cf5f6ebe79d0ca7aeac9326b84947dc3160880f4ecfab70287"
+       "b1ba00c9e948e5c1a4e2ef49ec4b89109b4431a6847efb4fbbd66fbf9e6a4470"
       ]
      }
     },
@@ -1253,7 +1449,7 @@
      "until": "2030-01-15T10:00:00Z",
      "evidence": {
       "event_ids": [
-       "past-ev-0000008"
+       "past-ev-0000009"
       ],
       "artifact_hashes": []
      }
@@ -1270,7 +1466,7 @@
      "until": "2030-01-15T10:00:00Z",
      "evidence": {
       "event_ids": [
-       "past-ev-0000116"
+       "past-ev-0000210"
       ],
       "artifact_hashes": []
      }
@@ -1287,7 +1483,7 @@
      "until_unavailable": "person_has_no_deadline",
      "evidence": {
       "event_ids": [
-       "past-ev-0000023"
+       "past-ev-0000024"
       ],
       "artifact_hashes": []
      },
@@ -1305,10 +1501,29 @@
      "until": "2030-01-15T10:00:00Z",
      "evidence": {
       "event_ids": [
-       "past-ev-0000010"
+       "past-ev-0000011"
       ],
       "artifact_hashes": []
      }
+    },
+    {
+     "dossier_id": "red-for-alice",
+     "state": "delivered",
+     "waiting_on": "human",
+     "detail": {
+      "token": "human_decision"
+     },
+     "since": "2030-01-15T08:12:00Z",
+     "until_unavailable": "person_has_no_deadline",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000051"
+      ],
+      "artifact_hashes": [
+       "ed31b704caf42204406e253a637d53bf6a1bc62619a22553c55f27f7b709213a"
+      ]
+     },
+     "for": "alice"
     },
     {
      "dossier_id": "rejected",
@@ -1322,10 +1537,10 @@
      "until": "2030-01-15T11:12:00Z",
      "evidence": {
       "event_ids": [
-       "past-ev-0000050"
+       "past-ev-0000064"
       ],
       "artifact_hashes": [
-       "24b032aba5062d2d7e8aeda2217065b119ef769f939ac9511fe8e1a4bf3f01c9"
+       "dbcd9081deb0d074587d717c921b05680596c6cd63efa30a3bf7fc15b4efbfba"
       ]
      }
     },
@@ -1341,7 +1556,7 @@
      "until": "2030-01-15T10:00:00Z",
      "evidence": {
       "event_ids": [
-       "past-ev-0000014"
+       "past-ev-0000015"
       ],
       "artifact_hashes": []
      },
@@ -1358,10 +1573,10 @@
      "until": "2030-01-15T10:31:00Z",
      "evidence": {
       "event_ids": [
-       "past-ev-0000063"
+       "past-ev-0000077"
       ],
       "artifact_hashes": [
-       "40b1b51b07e1b1a6589670d69afc0e6887940bb42caeda914c39497663af0c53"
+       "da555fc859203badcde87d395112a868884b705e3e4ae6065186efe98f3dd114"
       ]
      }
     },
@@ -1376,10 +1591,10 @@
      "until": "2030-01-15T10:11:00Z",
      "evidence": {
       "event_ids": [
-       "past-ev-0000037"
+       "past-ev-0000038"
       ],
       "artifact_hashes": [
-       "468944ac48fe01fb08bb79a38397f912d97676cae5249c5abd2225c420523867"
+       "a71b40e8b620ecd700542e1c579c4e96411a44ab86a9232386c7e69ca01197c0"
       ]
      }
     }
@@ -1408,7 +1623,7 @@
      "reserved_cost": 0,
      "queued_at": "2030-01-15T09:01:00Z",
      "leased_at": "2030-01-15T09:01:00Z",
-     "handle": "O1.KR1.W375",
+     "handle": "O1.KR1.W469",
      "title": "Goal of reopened",
      "stage": "work"
     },
@@ -1431,7 +1646,7 @@
      "reserved_cost": 0,
      "queued_at": "2030-01-15T09:00:00Z",
      "leased_at": "2030-01-15T09:00:00Z",
-     "handle": "O1.KR1.W12",
+     "handle": "O1.KR1.W13",
      "title": "Goal of running",
      "stage": "work"
     },
@@ -1454,7 +1669,7 @@
      "reserved_cost": 0,
      "queued_at": "2030-01-15T09:00:00Z",
      "leased_at": "2030-01-15T09:00:00Z",
-     "handle": "O1.KR1.W277",
+     "handle": "O1.KR1.W371",
      "title": "Goal of sampled",
      "stage": "audit"
     }
@@ -1611,7 +1826,7 @@
     "model": "alpha",
     "effort": "medium",
     "success_rate": {
-     "value": 0.9744094488188977,
+     "value": 0.9778888675254759,
      "freshness": "2030-01-15T12:00:00Z",
      "basis": "measured"
     },
@@ -1817,7 +2032,7 @@
     "group": "needs_you",
     "dossier_id": "asked",
     "ref": "asked-still",
-    "handle": "O1.KR1.W235",
+    "handle": "O1.KR1.W329",
     "title": "Goal of asked",
     "member": "alice",
     "why": "ask",
@@ -1853,7 +2068,7 @@
     "dossier_id": "passed-on",
     "ref": "finding-passed-late",
     "root": "alice:closed_findings:KR:id-0003",
-    "handle": "O1.KR1.W157",
+    "handle": "O1.KR1.W251",
     "title": "Goal of passed-on",
     "member": "alice",
     "why": "finding",
@@ -1865,7 +2080,7 @@
     "group": "needs_you",
     "dossier_id": "changed-below",
     "ref": "alert-below",
-    "handle": "O1.KR1.W197",
+    "handle": "O1.KR1.W291",
     "title": "Goal of changed-below",
     "member": "alice",
     "why": "alert",
@@ -1877,7 +2092,7 @@
     "group": "needs_you",
     "dossier_id": "running",
     "ref": "ask-running",
-    "handle": "O1.KR1.W12",
+    "handle": "O1.KR1.W13",
     "title": "Goal of running",
     "member": "alice",
     "why": "ask",
@@ -1921,16 +2136,14 @@
    "closed: Goal of just-now [just-now] — confirmed (probe)",
    "closed: Goal of reopened [reopened] — confirmed",
    "closed: Goal of past-00000 [st-00000] — confirmed (probe)",
-   "closed: Goal of past-00001 [st-00001] — confirmed (probe)",
-   "closed: Goal of past-00002 [st-00002] — confirmed (probe)",
-   "closed: Goal of past-00003 [st-00003] — confirmed (probe)"
+   "closed: Goal of past-00001 [st-00001] — confirmed (probe)"
   ],
   "open": [
    {
     "group": "needs_you",
     "dossier_id": "asked",
     "ref": "asked-still",
-    "handle": "O1.KR1.W235",
+    "handle": "O1.KR1.W329",
     "title": "Goal of asked",
     "member": "alice",
     "why": "ask",
@@ -1966,7 +2179,7 @@
     "dossier_id": "passed-on",
     "ref": "finding-passed-late",
     "root": "alice:closed_findings:KR:id-0003",
-    "handle": "O1.KR1.W157",
+    "handle": "O1.KR1.W251",
     "title": "Goal of passed-on",
     "member": "alice",
     "why": "finding",
@@ -1976,9 +2189,27 @@
    },
    {
     "group": "needs_you",
+    "dossier_id": "red-for-alice",
+    "handle": "O1.KR1.W43",
+    "title": "Goal of red-for-alice",
+    "member": "alice",
+    "why": "decision",
+    "stage": "verify",
+    "reason": "check: exit code 0",
+    "evidence": "d0fb5d122b0570b7d697d43b50005fa2ac9d0495e70931d352515a0ba90afaf4",
+    "waiting_on": "human",
+    "detail": {
+     "token": "human_decision"
+    },
+    "since": "2030-01-15T08:12:00Z",
+    "next": "approve",
+    "until_unavailable": "person_has_no_deadline"
+   },
+   {
+    "group": "needs_you",
     "dossier_id": "changed-below",
     "ref": "alert-below",
-    "handle": "O1.KR1.W197",
+    "handle": "O1.KR1.W291",
     "title": "Goal of changed-below",
     "member": "alice",
     "why": "alert",
@@ -1989,7 +2220,7 @@
    {
     "group": "needs_you",
     "dossier_id": "held",
-    "handle": "O1.KR1.W372",
+    "handle": "O1.KR1.W466",
     "title": "Goal of held",
     "member": "alice",
     "why": "waiting",
@@ -2005,7 +2236,7 @@
     "group": "needs_you",
     "dossier_id": "running",
     "ref": "ask-running",
-    "handle": "O1.KR1.W12",
+    "handle": "O1.KR1.W13",
     "title": "Goal of running",
     "member": "alice",
     "why": "ask",
@@ -2040,7 +2271,7 @@
    {
     "group": "needs_you",
     "dossier_id": "approved",
-    "handle": "O1.KR1.W65",
+    "handle": "O1.KR1.W79",
     "title": "Goal of approved",
     "member": "alice",
     "why": "decision",
@@ -2055,7 +2286,7 @@
    {
     "group": "stopped",
     "dossier_id": "failed",
-    "handle": "O1.KR1.W16",
+    "handle": "O1.KR1.W17",
     "title": "Goal of failed",
     "member": "alice",
     "why": "failed",
@@ -2072,7 +2303,7 @@
    {
     "group": "stopped",
     "dossier_id": "orphan",
-    "handle": "O1.KR1.W114",
+    "handle": "O1.KR1.W208",
     "title": "Goal of orphan",
     "member": "alice",
     "why": "waiting",
@@ -2084,7 +2315,7 @@
     "waits_for": [
      {
       "dossier_id": "dropped",
-      "handle": "O1.KR1.W111",
+      "handle": "O1.KR1.W205",
       "title": "Goal of dropped",
       "state": "cancelled"
      }
@@ -2096,7 +2327,7 @@
    {
     "group": "stopped",
     "dossier_id": "parked",
-    "handle": "O1.KR1.W21",
+    "handle": "O1.KR1.W22",
     "title": "Goal of parked",
     "member": "alice",
     "why": "parked",
@@ -2109,7 +2340,7 @@
    {
     "group": "stopped",
     "dossier_id": "rejected",
-    "handle": "O1.KR1.W42",
+    "handle": "O1.KR1.W56",
     "title": "Goal of rejected",
     "member": "alice",
     "why": "failed",

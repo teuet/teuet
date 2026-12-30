@@ -6,9 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/teuet/teuet/docs"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/store"
 )
 
 // answers are the views that say what waits, and the board, as a client gets them.
@@ -19,11 +20,8 @@ func (l *pastLedger) answers(svc *service) map[string]func() (any, error) {
 		"attention": func() (any, error) { return svc.AttentionView(ctx, alicePerson, "alice") },
 		"wait":      func() (any, error) { return svc.WaitInbox(ctx, l3, WaitInboxRequest{Cursor: 60}) },
 		"brief": func() (any, error) {
-			var brief domain.L3Brief
-			err := svc.db.View(ctx, func(r store.Reader) (err error) {
-				brief, err = svc.buildBrief(ctx, r, "alice", l.clock.at, l3BriefTopLimit)
-				return err
-			})
+			brief, err := svc.L3Brief(ctx, l3, "alice")
+			equal(l.t, "guidance", brief.Guidance, docs.L3Guidance)
 			brief.Guidance = "" // a document of its own
 			return brief, err
 		},
@@ -35,14 +33,16 @@ func (l *pastLedger) answers(svc *service) map[string]func() (any, error) {
 // the history of every item, on a ledger with an item in each stage and many finished ones. A change
 // that means to alter an answer deletes the file and runs the test to record it again.
 func TestAnswersStayAsRecorded(t *testing.T) {
+	t.Parallel()
 	l := newPastLedger(t, filepath.Join(t.TempDir(), "ledger.sqlite"))
-	l.finish(200, 0)
+	l.finish(2300, 0) // over 2000 of them confirmed
 	got := map[string]any{}
 	for name, answer := range l.answers(l.service(l.db)) {
-		if name != "board" { // lists every finished item
-			got[name] = unwrap(answer())(t)
-		}
+		start := time.Now()
+		got[name] = unwrap(answer())(t)
+		t.Logf("%s took %v", name, time.Since(start))
 	}
+	delete(got, "board") // lists every finished item
 	path := filepath.Join("testdata", "finished_items.json")
 	raw := append(unwrap(json.MarshalIndent(got, "", " "))(t), '\n')
 	want, err := os.ReadFile(path)

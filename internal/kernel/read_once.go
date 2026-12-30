@@ -20,8 +20,9 @@ type readOnce struct {
 	runs     []domain.Run               // of these items, the active ones and the recent ones
 	byItem   map[domain.ID][]domain.Run // of these items, nil until they are read
 	effects  []domain.SideEffect        // of these items, nil until they are read
-	events   map[domain.EventKind][]domain.AuditRow
-	verdicts []domain.Verdict
+	events   map[domain.EventKind][]*domain.AuditRow
+	probes   []domain.ProbeResult // of these items, nil until they are read
+	verdicts []domain.Verdict     // of these items, nil until they are read
 	findings []domain.AuditFinding
 }
 
@@ -37,6 +38,13 @@ func (r *readOnce) Dossiers(ctx context.Context) (_ []domain.Dossier, err error)
 		r.dossiers, err = r.Reader.Dossiers(ctx)
 	}
 	return r.dossiers, err
+}
+
+func (r *readOnce) Dossier(ctx context.Context, id domain.ID) (domain.Dossier, error) {
+	if i := slices.IndexFunc(r.dossiers, func(d domain.Dossier) bool { return d.ID == id }); i >= 0 {
+		return r.dossiers[i], nil
+	}
+	return r.Reader.Dossier(ctx, id)
 }
 
 func (r *readOnce) PendingAsks(ctx context.Context) (_ []domain.Ask, err error) {
@@ -98,26 +106,40 @@ func (r *readOnce) SideEffects(ctx context.Context, f store.SideEffectFilter) (_
 		r.effects, err = r.Reader.SideEffects(ctx, f)
 		return r.effects, err
 	}
-	if r.effects == nil || f.DossierID == nil || f.Scope != store.SideEffectsAll || r.ids != nil && !slices.Contains(r.ids, *f.DossierID) {
+	if r.effects == nil || f.DossierID == nil || f.Scope != store.SideEffectsAll || !r.holds(*f.DossierID) {
 		return r.Reader.SideEffects(ctx, f)
 	}
-	return slices.DeleteFunc(slices.Clone(r.effects), func(e domain.SideEffect) bool { return e.DossierID != *f.DossierID }), nil
+	return selected(r.effects, func(e domain.SideEffect) bool { return e.DossierID == *f.DossierID }), nil
 }
+
+func (r *readOnce) SideEffect(ctx context.Context, op domain.Hash) (domain.SideEffect, error) {
+	if i := slices.IndexFunc(r.effects, func(e domain.SideEffect) bool { return e.OpID == op }); i >= 0 {
+		return r.effects[i], nil
+	}
+	return r.Reader.SideEffect(ctx, op)
+}
+
+func (r *readOnce) holds(item domain.ID) bool { return r.ids == nil || slices.Contains(r.ids, item) }
 
 func (r *readOnce) Audit(ctx context.Context, f store.AuditFilter) ([]domain.AuditRow, error) {
 	var held []domain.AuditRow
 	for kind, rows := range r.events {
 		if len(f.Kinds) == 0 || slices.Contains(f.Kinds, kind) {
-			held = append(held, selected(rows, f.Match)...)
+			for _, row := range rows {
+				if f.Match(*row) {
+					held = append(held, *row)
+				}
+			}
 		}
 	}
 	f.Except = idsOf(held, func(row domain.AuditRow) int64 { return row.Position })
 	rest, err := r.Reader.Audit(ctx, f)
 	if r.events == nil {
-		r.events = map[domain.EventKind][]domain.AuditRow{}
+		r.events = map[domain.EventKind][]*domain.AuditRow{}
 	}
-	for _, row := range rest {
-		r.events[row.Kind] = append(r.events[row.Kind], row)
+	kept := slices.Clone(rest) // the caller may change its rows
+	for i := range kept {
+		r.events[kept[i].Kind] = append(r.events[kept[i].Kind], &kept[i])
 	}
 	if len(held) == 0 {
 		return rest, err
@@ -130,6 +152,25 @@ func (r *readOnce) Audit(ctx context.Context, f store.AuditFilter) ([]domain.Aud
 func (r *readOnce) VerdictsOf(ctx context.Context, items []domain.ID) (_ []domain.Verdict, err error) {
 	r.verdicts, err = r.Reader.VerdictsOf(ctx, items)
 	return r.verdicts, err
+}
+
+func (r *readOnce) Verdicts(ctx context.Context, item domain.ID) ([]domain.Verdict, error) {
+	if r.verdicts == nil || !r.holds(item) {
+		return r.Reader.Verdicts(ctx, item)
+	}
+	return selected(r.verdicts, func(v domain.Verdict) bool { return v.DossierID == item }), nil
+}
+
+func (r *readOnce) ProbeResultsOf(ctx context.Context, items []domain.ID) (_ []domain.ProbeResult, err error) {
+	r.probes, err = r.Reader.ProbeResultsOf(ctx, items)
+	return r.probes, err
+}
+
+func (r *readOnce) ProbeResults(ctx context.Context, item domain.ID) ([]domain.ProbeResult, error) {
+	if r.probes == nil || !r.holds(item) {
+		return r.Reader.ProbeResults(ctx, item)
+	}
+	return selected(r.probes, func(p domain.ProbeResult) bool { return p.DossierID == item }), nil
 }
 
 func (r *readOnce) RelayedVerdictsSince(ctx context.Context, since time.Time, _ []domain.ID) ([]domain.Verdict, error) {
