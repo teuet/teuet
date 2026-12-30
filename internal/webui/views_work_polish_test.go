@@ -81,6 +81,39 @@ func TestWorkKeyboardSelectionDistinguishesFocus(t *testing.T) {
 	}
 }
 
+// The j/k mark must outlive a live update, which clears aria-current, and show on a key result without items.
+func TestWorkKeyboardSelectionStaysVisible(t *testing.T) {
+	t.Parallel()
+	board := func(title string) domain.BoardView {
+		return workBoard([]wObj{{krs: []wKR{{title: title}, {items: landed(1)}}}})
+	}
+	h := newWorkShell(t, board("Empty"))
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".w-row").length === 1`)
+	marked := func(selector string) {
+		t.Helper()
+		if got := browser.EvalString(t, `(() => {
+			const selected = document.querySelector(".work .row-selected");
+			if (!selected?.matches(`+"`"+selector+"`"+`)) return "selected " + selected?.className;
+			const cs = getComputedStyle(selected.querySelector(":scope > .blk-band") || selected);
+			return cs.outlineStyle + " " + (cs.boxShadow.includes("inset") ? "marked" : "unmarked");
+		})()`); got != "none marked" {
+			t.Errorf("%s = %q, want a flat mark without a ring", selector, got)
+		}
+	}
+	key(t, browser, "j") // the rail entry
+	key(t, browser, "j")
+	marked(".kr")
+	key(t, browser, "j")
+	marked(".w-row")
+	h.serve(board("Renamed"))
+	h.push()
+	browser.Wait(t, `document.querySelector(".kr-title").textContent.includes("Renamed") && !document.querySelector(".w-row").hasAttribute("aria-current")`)
+	marked(".w-row")
+}
+
 // legibilityBoard populates every stage status, early/late marks, needs-human, failed,
 // landed, and cancelled rows so contrast, glyph shapes, alignment and focus can be verified together.
 func legibilityBoard() domain.BoardView {
