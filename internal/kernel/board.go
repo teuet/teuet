@@ -249,6 +249,9 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 			cell.Pipeline = pipeline(n.State, wait, f)
 			cell.NeedsHuman = needsHuman(n.State, wait)
 			cell.Headline = headline(n.State, cell.Pipeline, wait, n.BlockedBy, handles, f)
+			if cell.NeedsHuman && f != nil && f.wait != nil {
+				cell.Headline.WaitingFor = f.wait.For
+			}
 			if f != nil {
 				cell.Outcome = f.outcome
 				if mw := f.mergeWait; mw != nil {

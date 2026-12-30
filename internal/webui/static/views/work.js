@@ -3,7 +3,7 @@
 // cache or skeleton and returns; the board hydrates in place, and every later update patches by data-key so nodes,
 // scroll and focus survive (R1, R5).
 import { allBoardLanes, boardView, openBoardLanes, primeBoard, sameItem } from "../lib/api.js";
-import { fmtRelative, parseDate, shortID } from "../lib/format.js";
+import { fmtRelative, parseDate, principalId, shortID } from "../lib/format.js";
 import { el } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 import { skeleton, whenSlow, scrollToAndFlash, frame } from "../lib/motion.js";
@@ -144,12 +144,13 @@ function showTip(cell, row) {
   mine.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2))}px`;
   mine.style.top = `${r.bottom + 6 + mine.offsetHeight > window.innerHeight ? Math.max(8, r.top - mine.offsetHeight - 6) : r.bottom + 6}px`;
   Promise.all([modules(), warm(c)]).then(([m, view]) => {
-    if (tip === mine && view && m.stageSummary) mine.append(el("div", { class: "tip-line tip-summary" }, m.stageSummary(view, stage, c)));
+    if (tip === mine && view && m.stageSummary) mine.append(el("div", { class: "tip-line tip-summary" }, m.stageSummary(view, stage, c, rowHooks.me)));
   });
 }
 
 // Every row is bound once at creation: click selects, hover or focus prefetches, a cell shows its preview.
 const rowHooks = {
+  get me() { return principalId(W.ctx.me); },
   bind(row) {
     row.addEventListener("click", (e) => {
       if (e.target.closest("a")) e.preventDefault();

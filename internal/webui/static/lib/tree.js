@@ -2,7 +2,7 @@
 // Objective rail. Everything here renders what L0 sent (progress, outcome, headline); nothing is recomputed (K4).
 // Each part has a create function and a patch function so a live update keeps every surviving node (R1).
 
-import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, mergeWaitText, mergeWaitDetail, waitDetailText, waitOnLabel, askRoutingText } from "./components.js";
+import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, mergeWaitText, mergeWaitDetail, waitDetailText, waitOnLabel, askRoutingText, waitingLabel } from "./components.js";
 import { t, hasMessage } from "./i18n.js";
 import { fmtDurationSec, fmtRelative, fmtTime, shortID } from "./format.js";
 import { tick, pulse, enter, leave, flip, reduced, animate } from "./motion.js";
@@ -231,7 +231,7 @@ export function headlineKind(c) {
 }
 
 // The one phrase of a live row; a landed row has none.
-export function phrase(c) {
+export function phrase(c, me) {
   const kind = headlineKind(c);
   const h = c.headline || {};
   const stage = stageName(h.name || h.stage || "work");
@@ -246,7 +246,7 @@ export function phrase(c) {
     case "parked":
       return t("work.phrase.parked");
     case "needs":
-      text = t("work.phrase.needs", { stage });
+      text = t("work.phrase.needs", { stage, label: waitingLabel(h.waiting_for, me, "work.needsYou") });
       break;
     case "failed":
       text = t("work.phrase.failed", { stage });
@@ -350,11 +350,11 @@ export function createRow(hooks) {
 // lets patchRow skip its DOM work (several querySelector calls, translation lookups, cell-by-cell patching)
 // whenever a fetch brought back the same cell unchanged — the common case for most rows on a 30 s idle
 // refresh, where only a handful of items actually moved.
-const rowSignature = (c, asOf) => JSON.stringify([c.state, c.needs_human, c.label, c.handle, c.title, c.headline, c.pipeline, c.deadline, asOf]);
+const rowSignature = (c, asOf, me) => JSON.stringify([c.state, c.needs_human, c.label, c.handle, c.title, c.headline, c.pipeline, c.deadline, asOf, me]);
 
 // patchRow brings a row to its cell c. A density change (live to landed) animates the height.
-export function patchRow(row, c, fx, settled, asOf) {
-  const sig = rowSignature(c, asOf);
+export function patchRow(row, c, fx, settled, asOf, me) {
+  const sig = rowSignature(c, asOf, me);
   if (settled && row.dataset.rowSig === sig) {
     row._cell = c; // keep click/keydown handlers reading the latest object even when nothing visible changed
     return;
@@ -376,7 +376,7 @@ export function patchRow(row, c, fx, settled, asOf) {
   title.href = `#/work/${encodeURIComponent(c.handle)}`;
   row.setAttribute("aria-label", `${c.handle} ${c.title || ""}`.trim());
   const ph = row.querySelector(".w-phrase");
-  const text = phrase(c);
+  const text = phrase(c, me);
   if (ph.textContent !== text) {
     const had = ph.textContent !== "";
     ph.textContent = text;
@@ -559,14 +559,16 @@ export function patchKR(blk, kr, fx, settled, rows, asOf) {
   const tail = blk.querySelector(".kr-rows-tail");
   const total = rowsOf(kr).length;
   const shown = rows === undefined ? [] : rows;
-  if (blk._lastRows !== rows) {
+  const me = blk._rowHooks.me;
+  if (blk._lastRows !== rows || blk._lastMember !== me) {
     // rows is a prefix of rowsOf(kr)'s cached array: once this exact reference has already been painted
     // (the KR was fully revealed on an earlier chunk of this same load, and nothing in it has changed
     // since), skip walking every one of its rows again — the only part of a chunked load whose cost would
     // otherwise grow with how much has already been shown, not with how much is new.
     body.dataset.sliced = shown.length === total ? "true" : shown.length > 0 ? "partial" : "false";
-    patchList(body, shown, { key: (c) => `w:${c.dossier_id}`, create: () => createRow(blk._rowHooks), update: (n, c, s) => patchRow(n, c, fx, s, asOf), fx });
+    patchList(body, shown, { key: (c) => `w:${c.dossier_id}`, create: () => createRow(blk._rowHooks), update: (n, c, s) => patchRow(n, c, fx, s, asOf, me), fx });
     blk._lastRows = rows;
+    blk._lastMember = me;
   }
   const remaining = total - shown.length;
   const want = Math.min(3, remaining);

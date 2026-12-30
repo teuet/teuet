@@ -25,7 +25,8 @@ const strictCSP = "default-src 'self'; style-src 'self'; script-src 'self'"
 // routes, recording every write with its arrival time. A page that mounts the real lib modules is served beside it.
 type detailFixture struct {
 	mu            sync.Mutex
-	kind          string        // principal kind served by /auth/me
+	kind          string // principal kind served by /auth/me
+	member        string
 	mode          string        // write answer: ok | refuse | hang
 	hold          chan struct{} // while non-nil, dossier views wait for it to close
 	holdWrite     chan struct{} // while non-nil, write responses wait for it to close
@@ -142,6 +143,16 @@ func (f *detailFixture) board() map[string]any {
 			step("work", "passed", 1), step("verify", "passed", 1), step("review", "passed", 1), step("audit", "passed", 1), step("merge", "passed", 1), step("confirm", "waiting_human", 0)),
 		cellOf("d-bob", "O4.KR2.W13", "Bob's delivered item", "delivered", "confirm", "waiting_human", true, delivered...),
 		cellOf("d-workreq", "O4.KR2.W14", "Work request from Bob", "running", "work", "passed", true, running...),
+	}
+	for _, r := range rows {
+		cell := r.(map[string]any)
+		if cell["needs_human"] == true {
+			who := "alice"
+			if cell["dossier_id"] == "d-bob" {
+				who = "bob"
+			}
+			cell["headline"].(map[string]any)["waiting_for"] = who
+		}
 	}
 	return map[string]any{"contract_version": 1, "lanes": []any{map[string]any{
 		"objective": map[string]any{"id": "o4", "title": "O4"},
@@ -341,6 +352,7 @@ func (f *detailFixture) view(id string) map[string]any {
 		return f.viewReceiptCheck(id)
 	case "d-bob":
 		return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
+			"wait": domain.DossierWait{WaitingOn: domain.WaitHuman, For: "bob"},
 			"dossier": map[string]any{"id": id, "handle": "O4.KR2.W13", "owner": "bob", "state": "delivered", "waiting_on": "human", "rev": 2,
 				"intent":   map[string]any{"goal": "Bob owns this item.", "acceptance": []any{}},
 				"delivery": map[string]any{"artifact_sha256": hashA, "intent_rev": 1, "delivered_at": "2026-12-15T08:00:00Z"}},
@@ -348,13 +360,14 @@ func (f *detailFixture) view(id string) map[string]any {
 			"intent_history": []any{map[string]any{"event_id": "ev1"}}, "attempts": []any{}, "moves": []any{},
 			"runs": []any{}, "artifacts": []any{}, "artifact_links": []any{}, "probe_results": []any{}, "verdicts": []any{},
 			"asks": []any{
-				map[string]any{"id": "ask-bob-item", "kind": "product_tradeoff", "addressee": "bob", "state": "open", "question": "Should Bob ship this?", "options": []string{"ship", "wait"}},
+				map[string]any{"id": "ask-bob-item", "kind": "product_tradeoff", "addressee": "bob", "state": "open", "question": "Should Bob ship this?", "options": []string{"ship", "wait"}, "supervisor_since": "2026-12-15T08:00:00Z"},
 				map[string]any{"id": "ask-alice-item", "kind": "product_tradeoff", "addressee": "alice", "state": "open", "question": "Rerun the flaky check?", "options": []string{"rerun_check"}},
 			},
 			"conflicts": []any{}, "side_effects": []any{}, "decisions": []any{}, "findings": []any{},
 			"cost": map[string]any{"value": 0.1}, "evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{}}}
 	case "d-workreq":
 		return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
+			"wait": domain.DossierWait{WaitingOn: domain.WaitHuman, For: "alice"},
 			"dossier": map[string]any{"id": id, "handle": "O4.KR2.W14", "owner": "bob", "state": "running", "waiting_on": "human", "rev": 1,
 				"intent": map[string]any{"goal": "Bob requested work from Alice.", "acceptance": []any{}}},
 			"risk":           map[string]any{"class": "code_config", "why": "recorded by L0", "requires": "probe"},
@@ -477,7 +490,7 @@ func (f *detailFixture) start(t *testing.T) *httptest.Server {
 		f.mu.Lock()
 		kind := f.kind
 		f.mu.Unlock()
-		writeTestJSON(w, 200, map[string]any{"auth": map[string]any{"principal": map[string]any{"id": "alice", "kind": kind}, "owner": "alice", "token_id": "t", "scope": map[string]any{}}})
+		writeTestJSON(w, 200, map[string]any{"auth": map[string]any{"principal": map[string]any{"id": f.member, "kind": kind}, "owner": f.member, "token_id": "t", "scope": map[string]any{}}})
 	})
 	mux.HandleFunc("/api/v1/views/board", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -554,7 +567,7 @@ func (f *detailFixture) start(t *testing.T) *httptest.Server {
 }
 
 func newDetailFixture() *detailFixture {
-	return &detailFixture{kind: "human", mode: "ok", gets: map[string]int{}}
+	return &detailFixture{kind: "human", member: "alice", mode: "ok", gets: map[string]int{}}
 }
 
 func TestItemDetailShowsRetainedApproval(t *testing.T) {
@@ -923,6 +936,52 @@ func TestDetailAuditStageShowsAuditorRun(t *testing.T) {
 // TestActionBarGatesStateChangesAndAskAnswers pins both principal gating (state changes only for the owner;
 // ask answer buttons only for the addressee while keeping the question, notes and allowed verdicts visible)
 // and work-request vs simple-choice Ask flows at 1280 and 390 pixels.
+func TestWorkNamesTheAddressee(t *testing.T) {
+	for _, tc := range []struct {
+		member, lang, build, confirm, question, waiting, supervisor string
+	}{
+		{"alice", "en", "Needs you · Build", "Waiting for bob · Confirm", "Needs you", "Waiting for bob", "With the supervisor · bob"},
+		{"bob", "en", "Waiting for alice · Build", "Needs you · Confirm", "Waiting for alice", "waiting for you", "With the supervisor"},
+		{"alice", "zh", "等你 · 构建", "等待bob · 确认", "待你处理", "等待bob", "主管处理中 · bob"},
+		{"bob", "zh", "等待alice · 构建", "等你 · 确认", "等待alice", "等待你", "主管处理中"},
+	} {
+		t.Run(tc.member+"-"+tc.lang, func(t *testing.T) {
+			f := newDetailFixture()
+			f.member = tc.member
+			srv := f.start(t)
+			b, cancel := workBrowser(t)
+			defer cancel()
+			p := &detailPage{Page: b, t: t, url: srv.URL}
+			b.Navigate(t, srv.URL+"/h.html")
+			b.Eval(t, fmt.Sprintf(`localStorage.setItem("teuet.lang", %q)`, tc.lang))
+			for _, width := range []int{1280, 390} {
+				setViewport(t, b, width, 800, width == 390)
+				b.Navigate(t, srv.URL+"/#/work")
+				for _, item := range []struct{ id, phrase string }{
+					{"d-workreq", tc.build}, {"d-bob", tc.confirm},
+				} {
+					row := `[data-key="w:` + item.id + `"]`
+					b.WaitSelector(t, row+" .w-phrase")
+					p.eq("row", fmt.Sprintf(`document.querySelector('%s .w-phrase').textContent`, row), item.phrase)
+					b.Click(t, row+" .w-title")
+					b.WaitSelector(t, `[data-action-bar="`+item.id+`"]`)
+					p.eq("headline", `document.querySelector(".ip-phrase").textContent.split(" · ").slice(0,2).join(" · ")`, item.phrase)
+					if item.id == "d-workreq" {
+						p.eq("question", `document.querySelector('[data-stage="confirm"] .ip-row span').textContent`, tc.question)
+						p.eq("answer", `String(!!document.querySelector('[data-ask="ask-wr-item"]'))`, fmt.Sprint(tc.member == "alice"))
+					} else {
+						p.eq("confirmation", `document.querySelector('[data-stage="confirm"] .ip-meta').textContent`, tc.waiting)
+						p.eq("supervisor", `document.querySelector('[data-stage="confirm"] .ip-row span').textContent`, tc.supervisor)
+						p.eq("verdicts", `String(!!document.querySelector('[data-action="approve"]') && !!document.querySelector('[data-action="reject"]'))`, "true")
+					}
+					b.Navigate(t, "about:blank")
+					b.Navigate(t, srv.URL+"/#/work")
+				}
+			}
+		})
+	}
+}
+
 func TestActionBarGatesStateChangesAndAskAnswers(t *testing.T) {
 	t.Parallel()
 	for _, width := range []int{1280, 390} {

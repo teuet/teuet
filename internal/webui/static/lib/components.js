@@ -51,6 +51,12 @@ export function waitDetailText(w) {
   return key === "reason" && !token ? t("wait.waitingFor", { what: waitOnLabel(w.waiting_on) }) : t(`wait.detail.${key}`, { token: word });
 }
 
+// Only the named member gets second-person wording.
+export function waitingLabel(who, me, personalKey) {
+  if (!who) return t("board.st.waiting_human");
+  return who === me ? t(personalKey) : t("wait.waitingFor", { what: who });
+}
+
 export function visibleItemAsks(view) {
   const held = view.wait?.waiting_on === "human" && view.wait?.detail?.ref;
   return (view.asks || []).filter((ask) => ask.state === "open" || ask.state === "timed_out" && ask.id === held);

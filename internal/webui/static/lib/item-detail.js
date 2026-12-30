@@ -7,9 +7,9 @@ import { allBoardLanes, sameItem, boardView, boardSnapshot, getDossier, getArtif
 import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
-import { el, notesAfterDelivery, oneLine, principal, renderInlineCode, renderReading, visibleItemAsks, askRoutingText, mergeWaitText, mergeWaitDetail, waitDetailText } from "./components.js";
+import { el, notesAfterDelivery, oneLine, principal, renderInlineCode, renderReading, visibleItemAsks, askRoutingText, mergeWaitText, mergeWaitDetail, waitDetailText, waitingLabel } from "./components.js";
 import { t } from "./i18n.js";
-import { fmtDurationSec, fmtRelative, fmtTime, fmtUSD, shortHash } from "./format.js";
+import { fmtDurationSec, fmtRelative, fmtTime, fmtUSD, principalId, shortHash } from "./format.js";
 import { actionBar } from "./action-bar.js";
 import { act } from "./optimistic.js";
 import { parseUnifiedDiff, renderDiffViewer, renderMarkdown } from "./diff.js";
@@ -168,7 +168,7 @@ function stageFailureReason(view, step) {
   return reason ? t("detail.failed.reason", { reason: oneLine(String(reason), 100) }) : t("detail.failed.unknown");
 }
 
-function summaryText(view, stage, cell) {
+function summaryText(view, stage, cell, me) {
   const d = view?.dossier;
   if (!d) return "";
   if (stage === "merge") {
@@ -221,14 +221,16 @@ function summaryText(view, stage, cell) {
     default: {
       const v = last(humanVerdicts(view).filter((x) => verdictIsCurrent(x, view)));
       if (d.state === "confirmed") return outcomeText(view.outcome) || t("detail.confirmed");
-      return v ? v.decision : d.state === "delivered" ? t("detail.confirm.waiting") : t("detail.confirm.none");
+      if (v) return v.decision;
+      if (d.state !== "delivered") return t("detail.confirm.none");
+      return waitingLabel(view.wait?.for, me, "detail.confirm.waiting");
     }
   }
 }
 
 // stageSummary: the one-line summary of a stage from the item view, for the panel header and the cell preview.
 // `cell` is the board cell (its pipeline step), when the caller has one at hand (SPEC: K4 computed state).
-export const stageSummary = (view, stage, cell) => el("span", { class: "ip-summary", dataset: { stageSummary: stage } }, summaryText(view, stage, cell));
+export const stageSummary = (view, stage, cell, me) => el("span", { class: "ip-summary", dataset: { stageSummary: stage } }, summaryText(view, stage, cell, me));
 
 function workRun(step, view) {
   const byStep = step?.run_id && (view?.runs || []).find((r) => r.id === step.run_id);
@@ -260,7 +262,7 @@ const runLabel = (r) => (r ? [r.model, r.effort, r.node_id ? t("detail.node", { 
 function phraseOf(cell) {
   const h = cell?.headline;
   if (!h?.stage) return "";
-  const label = cell.state === "confirmed" ? outcomeText(cell.outcome) || [t(`detail.stage.${h.name || h.stage}`), t("detail.confirmed")].join(" · ") : phrase(cell);
+  const label = cell.state === "confirmed" ? outcomeText(cell.outcome) || [t(`detail.stage.${h.name || h.stage}`), t("detail.confirmed")].join(" · ") : phrase(cell, principalId(S.ctx.me));
   return [label, h.since ? fmtRelative(h.since) : null].filter(Boolean).join(" · ");
 }
 
@@ -370,6 +372,12 @@ function artifactsBlock(ctx, view, stage, { currentOnly = false, earlierOnly = f
   if (!numbered.length) return [];
   const open = (a) => ctx.openArtifact?.(a.sha256, a.type);
   return [el("div", { class: "ip-artifacts", dataset: { artifacts: stage } }, ...numbered.map((g) => artifactGroup(g, open, g.n, view)))];
+}
+
+function askLabel(ask, me) {
+  if (!ask.supervisor_since) return waitingLabel(ask.addressee, me, "detail.needsYou");
+  const label = t("inbox.withSupervisor");
+  return ask.addressee && ask.addressee !== me ? `${label} · ${ask.addressee}` : label;
 }
 
 function stageBody(ctx, item, stage, cell) {
@@ -498,7 +506,7 @@ function stageBody(ctx, item, stage, cell) {
     rows = [
       ...(notReached ? [] : notesAfterDelivery(view)),
       ...curVerdicts.map(renderVerdict),
-      ...visibleItemAsks(view).map((a) => row(tone(a.supervisor_since ? t("inbox.withSupervisor") : t("detail.needsYou"), a.supervisor_since ? "muted" : "warn"),
+      ...visibleItemAsks(view).map((a) => row(tone(askLabel(a, principalId(ctx.me)), a.supervisor_since ? "muted" : "warn"),
         el("span", { style: { overflowWrap: "anywhere" } }, oneLine(a.question, 110),
           askRoutingText(a) && el("span", { class: "muted small" }, " · ", askRoutingText(a))))),
     ];
@@ -1208,8 +1216,18 @@ function paintContent(entry, { quiet = false } = {}) {
   merge.hidden = Boolean(view.no_target || view.operation);
   merge.querySelector(".ip-word").textContent = t(`detail.stage.${view.merge_name || "merge"}`);
   $("[data-operation]")?.remove();
-  if (view.operation) $('[data-stage="work"]').after(el("p", { class: "ip-no-target muted small", dataset: { operation: view.operation.state } },
-    t("detail.operation", { place: view.operation.place, state: t(`detail.operation.${view.operation.state}`) })));
+  const me = principalId(ctx.me);
+  if (view.operation) {
+    const { place, state } = view.operation;
+    const key = `detail.operation.${state}`;
+    let label = t(key);
+    if (state === "authorization_required") label = waitingLabel(view.wait?.for, me, key);
+    if (state === "outcome_unknown") {
+      label = t(key, { answer: waitingLabel(view.wait?.for, me, "detail.operation.answer") });
+    }
+    $('[data-stage="work"]').after(el("p", { class: "ip-no-target muted small", dataset: { operation: state } },
+      t("detail.operation", { place, state: label })));
+  }
   document.querySelectorAll("[data-repository]").forEach((line) => line.remove());
   $('[data-stage="work"]').after(...(view.repositories || []).map((r) => el("p", { class: "ip-no-target muted small", dataset: { repository: r.repo_id } },
     [r.name || r.repo_id, t(`detail.repository.${r.state}`), oneLine(r.ref || "", 60), oneLine(r.reason || "", 120)].filter(Boolean).join(" · "))));
@@ -1278,7 +1296,7 @@ function paintContent(entry, { quiet = false } = {}) {
     bodyEl.hidden = skipped || sec.querySelector(".ip-stage-head").getAttribute("aria-expanded") !== "true";
     sec.querySelector(".ip-stage-head").disabled = skipped;
     if (!skipped) {
-      sec.querySelector(".ip-meta").replaceChildren(el("span", {}, [s === "work" ? workMeta(cell?.pipeline?.find((p) => p.stage === s), view) : "", summaryText(view, s, cell)].filter(Boolean).join(" · ")));
+      sec.querySelector(".ip-meta").replaceChildren(el("span", {}, [s === "work" ? workMeta(cell?.pipeline?.find((p) => p.stage === s), view) : "", summaryText(view, s, cell, me)].filter(Boolean).join(" · ")));
     }
     if (!quiet) animate(bodyEl, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
   }

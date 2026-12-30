@@ -113,9 +113,22 @@ func TestEveryViewSaysTheSameWaits(t *testing.T) {
 			}
 
 			status := unwrap(f.svc.Now(ctx, member))(t).Status
-			if board := unwrap(f.svc.BoardView(ctx, member))(t).Status; !reflect.DeepEqual(status, board) {
-				t.Errorf("status = %+v\nboard = %+v", status, board)
+			board := unwrap(f.svc.BoardView(ctx, member))(t)
+			if !reflect.DeepEqual(status, board.Status) {
+				t.Errorf("status = %+v\nboard = %+v", status, board.Status)
 			}
+			wantFor := map[domain.ID]domain.ID{"shared": bob.ID, "approve": alice.ID, "bobs": bob.ID}
+			for _, lane := range board.Lanes {
+				for _, kr := range lane.KeyResults {
+					for _, row := range kr.Rows {
+						if who, ok := wantFor[row.DossierID]; ok {
+							equal(t, string(row.DossierID)+" waits for", row.Headline.WaitingFor, who)
+							delete(wantFor, row.DossierID)
+						}
+					}
+				}
+			}
+			equal(t, "missing rows", len(wantFor), 0)
 			waiting := waitsForMember(status, member)
 			for _, l := range status {
 				if l.Group == domain.StatusNeedsYou && !l.WaitsForMember(member) {
