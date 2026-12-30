@@ -439,7 +439,7 @@ function stageBody(ctx, item, stage, cell) {
       return [
         ...(earlier ? [row(statusTone(v.decision, v.decision === "approve" ? "ok" : "warn"), reason)] : reason ? [row(reason)] : []),
         ...found.map((f) => el("div", { class: "ip-row ip-finding", dataset: { review: f.blocks ? "blocked" : "noted" } },
-          el("span", { title: f.scenario }, `${f.reach} · ${f.effect} — ${oneLine(f.scenario, 90)} (${f.location})`),
+          el("span", { title: f.scenario }, `${humanToken("detail.review.reach", f.reach)} · ${humanToken("detail.review.effect", f.effect)} — ${oneLine(f.scenario, 90)} (${f.location})`),
           tone(t(f.blocks ? "detail.review.blocked" : "detail.review.noted"), f.blocks ? "warn" : "l0"))),
         ...(v.repair ? [el("div", { class: "ip-row ip-finding", dataset: { review: "repaired" } },
           el("span", {}, t("detail.review.wrote", { model: v.repair.model, files: v.repair.files.map((f) => `${f.path} +${f.added} −${f.deleted}`).join(", ") }),

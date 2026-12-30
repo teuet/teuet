@@ -42,9 +42,11 @@ func TestChineseLedgerLabels(t *testing.T) {
 		results = append(results, string(class))
 	}
 	for prefix, values := range map[string]any{
-		"run.role":       roles,
-		"principal.kind": []domain.PrincipalKind{domain.PrincipalHuman, domain.PrincipalL3, domain.PrincipalRun, domain.PrincipalNode, domain.PrincipalKernel, domain.PrincipalViewer},
-		"status":         results,
+		"run.role":             roles,
+		"principal.kind":       []domain.PrincipalKind{domain.PrincipalHuman, domain.PrincipalL3, domain.PrincipalRun, domain.PrincipalNode, domain.PrincipalKernel, domain.PrincipalViewer},
+		"status":               results,
+		"detail.review.reach":  []domain.FindingReach{domain.ReachOrdinary, domain.ReachUnusual},
+		"detail.review.effect": []domain.FindingEffect{domain.EffectGoalUnmet, domain.EffectFails, domain.EffectDataOrSecurity, domain.EffectOther},
 	} {
 		keys, err := json.Marshal(values)
 		if err != nil {
@@ -138,6 +140,94 @@ func TestChineseInsights(t *testing.T) {
 	for _, leak := range []string{"no mature confirmations", "no reviewed blind samples", "no Git observations", "no historical"} {
 		if strings.Contains(text, leak) {
 			t.Errorf("Efficiency shows %q", leak)
+		}
+	}
+	browser.AssertClean(t)
+}
+
+func TestChineseReviewFindingAndWorkTooltip(t *testing.T) {
+	board := workBoard([]wObj{{title: "Ship", krs: []wKR{
+		{title: "Review", items: []wItem{{state: domain.DossierOpen, title: "Fix labels"}}},
+	}}})
+	row := &board.Lanes[0].KeyResults[0].Rows[0]
+	row.Pipeline[0].Status = domain.PipelineRunning
+	model := "example-model"
+	row.Pipeline[0].Worker = &domain.BoardWorker{Role: domain.RunWorker, Runtime: "claude", Model: &model, NodeID: "node-1"}
+	row.Pipeline[2].Status = domain.PipelineFailed
+	fixTwo, fixOne := 2, 1
+	dossierJSON := map[string]any{
+		"contract_version": 1,
+		"dossier": map[string]any{
+			"id": row.DossierID, "handle": row.Handle, "state": "open", "rev": 1,
+			"intent": map[string]any{"title": "Fix labels", "goal": "Translate labels"},
+		},
+		"verdicts": []any{map[string]any{
+			"id": "v1", "decision": "reject", "provenance": "agent", "intent_rev": 1,
+			"principal": map[string]any{"id": "rev-1", "kind": "run"},
+			"findings": []domain.ReviewFinding{
+				{Location: "a.go:1", Reach: domain.ReachOrdinary, Effect: domain.EffectGoalUnmet, FixLines: &fixTwo, Scenario: "misses requirement", Blocks: true},
+				{Location: "b.go:2", Reach: domain.ReachUnusual, Effect: domain.EffectDataOrSecurity, FixLines: &fixOne, Scenario: "leaks token", Blocks: false},
+			},
+		}},
+		"runs": []any{}, "artifacts": []any{}, "artifact_links": []any{}, "probe_results": []any{}, "asks": []any{}, "conflicts": []any{}, "side_effects": []any{},
+	}
+	h := newWorkShellWith(t, board, false, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/views/dossiers/"+string(row.DossierID) {
+				writeTestJSON(w, http.StatusOK, dossierJSON)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	browser.Call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]any{
+		"source": `localStorage.setItem('teuet.lang', 'en')`,
+	}, nil)
+	setViewport(t, browser, 1280, 900, false)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.WaitSelector(t, `.cell[data-stage="review"]`)
+
+	// English item panel: review findings must not show raw underscore tokens.
+	browser.Click(t, `.cell[data-stage="review"]`)
+	browser.WaitSelector(t, `[data-item-panel] [data-stage="review"] .ip-finding`)
+	enFindings := browser.EvalString(t, `document.querySelector('[data-item-panel] [data-stage="review"]').innerText`)
+	for _, want := range []string{"ordinary · goal unmet", "unusual · data or security"} {
+		if !strings.Contains(enFindings, want) {
+			t.Errorf("en review findings missing %q in %q", want, enFindings)
+		}
+	}
+	for _, leak := range []string{"goal_unmet", "data_or_security"} {
+		if strings.Contains(enFindings, leak) {
+			t.Errorf("en review findings still show %q in %q", leak, enFindings)
+		}
+	}
+
+	// Switch to Chinese and verify both Work stage tooltip role and review findings.
+	browser.Eval(t, `document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`)
+	browser.Wait(t, `!document.querySelector('[data-item-panel]')`)
+	browser.Eval(t, `document.getElementById('btn-lang').click()`)
+	browser.Wait(t, `document.documentElement.lang === "zh"`)
+	browser.WaitSelector(t, `.cell[data-stage="work"]`)
+	browser.Eval(t, `document.querySelector('.cell[data-stage="work"]').dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse" }))`)
+	browser.WaitSelector(t, `.w-tip`)
+	tipText := browser.EvalString(t, `document.querySelector('.w-tip').innerText`)
+	if !strings.Contains(tipText, "执行者") || strings.Contains(tipText, "worker") {
+		t.Errorf("zh work tooltip role = %q, want 执行者 without worker", tipText)
+	}
+
+	browser.Click(t, `.cell[data-stage="review"]`)
+	browser.WaitSelector(t, `[data-item-panel] [data-stage="review"] .ip-finding`)
+	zhFindings := browser.EvalString(t, `document.querySelector('[data-item-panel] [data-stage="review"]').innerText`)
+	for _, want := range []string{"常规 · 未达成目标", "罕见 · 数据或安全问题"} {
+		if !strings.Contains(zhFindings, want) {
+			t.Errorf("zh review findings missing %q in %q", want, zhFindings)
+		}
+	}
+	for _, leak := range []string{"ordinary", "unusual", "goal_unmet", "data_or_security"} {
+		if strings.Contains(zhFindings, leak) {
+			t.Errorf("zh review findings still show %q in %q", leak, zhFindings)
 		}
 	}
 	browser.AssertClean(t)

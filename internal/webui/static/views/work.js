@@ -5,7 +5,7 @@
 import { allBoardLanes, boardView, openBoardLanes, primeBoard, sameItem } from "../lib/api.js";
 import { parseDate, principalId, shortID } from "../lib/format.js";
 import { agoText } from "../lib/time.js";
-import { el } from "../lib/components.js";
+import { el, humanToken } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 import { skeleton, whenSlow, scrollToAndFlash, frame } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
@@ -129,7 +129,7 @@ function tipLines(c, stage, asOf) {
   return [
     el("div", { class: "tip-head" }, `${stageName(p.name || stage)} · ${statusName(p.status)}`),
     since ? el("div", { class: "tip-line" }, t("work.tip.when", { status: statusName(p.status), when: agoText(since, asOf) })) : null,
-    w ? el("div", { class: "tip-line mono" }, [w.role, w.runtime, w.model || w.model_tier, w.node_id].filter(Boolean).join(" · ")) : null,
+    w ? el("div", { class: "tip-line mono" }, [humanToken("run.role", w.role), w.runtime, w.model || w.model_tier, w.node_id].filter(Boolean).join(" · ")) : null,
     p.attempts > 1 ? el("div", { class: "tip-line" }, t("work.tip.reruns", { n: p.attempts })) : null,
   ];
 }
