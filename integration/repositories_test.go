@@ -18,6 +18,7 @@ import (
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -26,8 +27,9 @@ type severalRuntime struct {
 	plugin.Runtime
 	t       *testing.T
 	text    map[domain.ID]string // what the worker writes for each repository
-	file    string               // where it writes it, else delivery.txt
-	verdict string               // what the reviewer answers
+	reset   domain.ID
+	file    string // where it writes it, else delivery.txt
+	verdict string // what the reviewer answers
 	reviews []plugin.StartRequest
 	works   []plugin.StartRequest // one for each repository of a round
 }
@@ -64,6 +66,11 @@ func (r *severalRuntime) Start(ctx context.Context, req plugin.StartRequest, emi
 				continue
 			}
 			g, file := gitRepo{t: r.t, root: req.CWD}, cmp.Or(r.file, "delivery.txt")
+			if id == r.reset {
+				g.run("reset", "--hard", "HEAD^")
+				output = "Dropped the extra change."
+				continue
+			}
 			check(r.t, os.WriteFile(filepath.Join(req.CWD, file), []byte(text), 0o600))
 			g.run("add", file)
 			if g.run("status", "--porcelain") != "" {
@@ -182,6 +189,48 @@ func (f *severalFixture) deliveredAfter(old domain.Hash) func() bool {
 	return func() bool {
 		return f.d.State == domain.DossierDelivered && f.d.Delivery != nil && f.d.Delivery.ArtifactSHA256 != old
 	}
+}
+
+func TestWithdrawAfterBothRepositoriesLanded(t *testing.T) {
+	t.Parallel()
+	f := newSeveralFixture(t,
+		domain.Check{ID: "second", Kind: domain.CheckProbe, Required: true, Spec: "grep -rq bob ."},
+		domain.Check{ID: "human", Kind: domain.CheckHuman, Required: true, Spec: "alice accepts the result"})
+	f.rt.verdict = "1-checkout/delivery.txt:1 and 2-checkout/delivery.txt:1 are right.\nReview-Disposition: approve"
+	f.until("first delivery", f.deliveredAfter(""))
+	first := *f.d.Delivery
+	f.until("both land", func() bool {
+		return f.a.run("ls-tree", "--name-only", "main", "delivery.txt") != "" &&
+			f.b.run("ls-tree", "--name-only", "main", "delivery.txt") != ""
+	})
+	say := func(note string) {
+		t.Helper()
+		_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{
+			DossierID: f.d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
+			Payload: domain.SteerPayload{Note: &note, Rework: true},
+		})
+		check(t, err)
+	}
+	f.rt.text[f.second] = "extra\n"
+	say("Change only the second repository")
+	f.until("second delivery", f.deliveredAfter(first.ArtifactSHA256))
+	say("Drop the extra change and end without a commit")
+	f.rt.reset = f.second
+	f.until("withdrawal round", func() bool { return len(f.rt.works) == 6 })
+	for _, run := range f.runs(f.d.ID) {
+		if run.Role == domain.RunWorker {
+			if run.Outcome == nil {
+				t.Fatal("another worker queued")
+			}
+			equal(t, "worker outcome", *run.Outcome, domain.RunSucceeded)
+		}
+	}
+	equal(t, "restored delivery", *f.d.Delivery, first)
+	equal(t, "state", f.d.State, domain.DossierDelivered)
+	_, err := f.l0.RecordVerdict(f.ctx(), owner, approval(f.d, "alice-accepts"))
+	check(t, err)
+	f.until("confirmation", func() bool { return f.d.State == domain.DossierConfirmed })
+	equal(t, "second repository", f.b.run("show", "main:delivery.txt"), "bob")
 }
 
 func TestReviewSeveralRepositories(t *testing.T) {

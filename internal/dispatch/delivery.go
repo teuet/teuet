@@ -1086,11 +1086,15 @@ func standingRows(rows []domain.AuditRow) []domain.AuditRow {
 	return out
 }
 
-// LandedBefore returns the last delivery before the current one that landed in this goal revision, or nil.
-func LandedBefore(ctx context.Context, tx store.Reader, d domain.Dossier) (*domain.Delivery, error) {
+// WithdrawalBase returns the delivery to restore, if any, and whether withdrawal is allowed.
+func WithdrawalBase(ctx context.Context, tx store.Reader, d domain.Dossier) (*domain.Delivery, bool, error) {
+	landed, err := LandedRepos(ctx, tx, d)
+	if err != nil || len(landed) > 0 && len(landed) == len(d.RepoTargets) {
+		return nil, false, err
+	}
 	rows, err := deliveryReviewHistory(ctx, tx, d.ID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	end := 0
 	for i, row := range slices.Backward(rows) {
@@ -1101,17 +1105,25 @@ func LandedBefore(ctx context.Context, tx store.Reader, d domain.Dossier) (*doma
 			earlier := d
 			earlier.Delivery = &domain.Delivery{ArtifactSHA256: row.Detail.ArtifactHashes[0], IntentRev: d.Intent.Rev, DeliveredAt: row.At}
 			matches := deliveryRunMatches(rows[:end], earlier.Delivery.ArtifactSHA256, false)
-			landed, err := PublishedTargets(ctx, tx, earlier, matches)
+			published, err := PublishedTargets(ctx, tx, earlier, matches)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
-			if len(landed) > 0 && len(landed) == len(d.RepoTargets) {
-				return earlier.Delivery, nil
+			if len(published) > 0 && len(published) == len(d.RepoTargets) {
+				// Only entries carried over from this landing can stay on their targets.
+				current := manifestEntries(rows, d.Delivery.ArtifactSHA256)
+				previous := manifestEntries(rows, earlier.Delivery.ArtifactSHA256)
+				for _, id := range landed {
+					if current[id] == "" || current[id] != previous[id] {
+						return nil, false, nil
+					}
+				}
+				return earlier.Delivery, true, nil
 			}
 		}
 		end = i
 	}
-	return nil, nil
+	return nil, len(landed) == 0, nil
 }
 
 // DeliveryRestatedCode marks a worker's unchanged answer about an earlier delivery.
