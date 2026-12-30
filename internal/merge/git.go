@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -208,17 +207,10 @@ func ManifestPatchIdentity(patches map[domain.ID]domain.Hash) domain.Hash {
 	return domain.SHA256Hex([]byte(out.String()))
 }
 
-// GitCommonDir resolves the common Git directory relative to the given worktree.
+// GitCommonDir returns Git's absolute common directory for the worktree.
 func GitCommonDir(ctx context.Context, root string) (string, error) {
-	raw, err := RunGit(ctx, root, "rev-parse", "--git-common-dir")
-	if err != nil {
-		return "", err
-	}
-	commonDir := strings.TrimSpace(raw)
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(root, commonDir)
-	}
-	return commonDir, nil
+	raw, err := RunGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	return strings.TrimSuffix(raw, "\n"), err
 }
 
 func resolveRef(ctx context.Context, root, ref string) (string, error) {
