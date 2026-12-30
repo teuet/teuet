@@ -1277,3 +1277,19 @@ func waitCheckNow(t *testing.T, svc Service, who domain.ID, cursor int64) domain
 		return chk.result, err
 	}))(t)
 }
+
+func TestL3WaitIgnoresReviewerRepair(t *testing.T) {
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+	passReviewProbe(t, ff, commit.SHA256)
+	review := pullRole(t, ff, domain.RunReviewer)
+	cursor := waitCursor(t, ff.fixture)
+
+	repair := artifact(domain.ArtifactCommit, "repair")
+	files := []domain.FileStat{changed("pkg/example.go", 5), changed("pkg/example_test.go", 10)}
+	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, repairReceipt(t, *review.Run, commit, repair, findings("small edge case"), files...)))(t)
+	equal(t, "repair accepted", ff.dossier(d.ID).Delivery.ArtifactSHA256, repair.SHA256)
+
+	if res := waitCheckNow(t, ff.svc, d.Owner, cursor); res.Count != 0 {
+		t.Fatalf("reviewer self-repair woke WaitInbox: %+v", res)
+	}
+}

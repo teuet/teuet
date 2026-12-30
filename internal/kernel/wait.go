@@ -646,14 +646,14 @@ func (wc waitContext) newFailure(ctx context.Context, r store.Reader, d domain.D
 		wc.fresh[ev.EventID] = true
 	case domain.EventVerdictRecorded:
 		wc.fresh[ev.EntityID] = true
-		if ev.Actor.Kind == domain.PrincipalHuman || ev.Detail.ReasonCode == "" {
+		if ev.Detail.ReasonCode != dispatch.ReviewDispositionCode {
 			break
 		}
 		v, err := r.Verdict(ctx, ev.EntityID)
 		if errors.Is(err, store.ErrNotFound) {
 			return false, nil
 		}
-		return v.DossierID == d.ID && v.IntentRev == d.Intent.Rev && v.DeniedAt == nil &&
+		return v.DossierID == d.ID && v.IntentRev == d.Intent.Rev && v.DeniedAt == nil && v.Repair == nil &&
 			(v.Decision == domain.DecisionReject || v.Decision == domain.DecisionModify), err
 	case domain.EventProbeRecorded:
 		if d.Delivery == nil {
