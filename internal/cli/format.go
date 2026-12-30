@@ -83,11 +83,18 @@ func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, 
 	for _, w := range warnings {
 		fmt.Fprintf(&b, "warning: %s\n", w)
 	}
-	var limitLines []string
+	var nodeLines []string
 	if nodes != nil {
 		for _, n := range *nodes {
-			if n.RunLimit != "" {
-				limitLines = append(limitLines, fmt.Sprintf("  %s  %s\n", nodeDisplayID(n.ID), n.RunLimit))
+			detail := n.RunLimit
+			if n.UpgradeCommand != "" {
+				if detail != "" {
+					detail += " · "
+				}
+				detail += nodeVersionText(n)
+			}
+			if detail != "" {
+				nodeLines = append(nodeLines, fmt.Sprintf("  %s  %s\n", nodeDisplayID(n.ID), detail))
 			}
 		}
 	}
@@ -119,7 +126,7 @@ func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, 
 		}
 	}
 	shown := map[domain.StatusGroup]int{}
-	limitShown := len(limitLines)
+	nodesShown := len(nodeLines)
 	if all {
 		for g, rows := range display {
 			shown[g] = len(rows)
@@ -146,7 +153,7 @@ func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, 
 		}
 		shown[domain.StatusQuota] = min(len(display[domain.StatusQuota]), min(budget, statusQuotaLines))
 		budget -= shown[domain.StatusQuota]
-		limitShown = min(len(limitLines), budget)
+		nodesShown = min(len(nodeLines), budget)
 	}
 	for _, group := range statusOrder {
 		rows := display[group]
@@ -164,10 +171,10 @@ func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, 
 			fmt.Fprintf(&b, "  … %d more, `teuet status --all`\n", rest)
 		}
 	}
-	for _, line := range limitLines[:limitShown] {
+	for _, line := range nodeLines[:nodesShown] {
 		b.WriteString(line)
 	}
-	if len(lines) == 0 {
+	if len(lines) == 0 && nodesShown == 0 {
 		b.WriteString("Nothing to show\n")
 	}
 	return b.String()

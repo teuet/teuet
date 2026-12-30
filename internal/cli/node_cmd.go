@@ -67,10 +67,20 @@ func nodeState(node domain.NodeStatus) string {
 	return pick(node.Healthy, "healthy", "unhealthy")
 }
 
+func nodeVersionText(node domain.NodeStatus) string {
+	if node.UpgradeCommand != "" {
+		return node.Version + " · " + node.UpgradeCommand
+	}
+	return node.Version
+}
+
 func formatTeamNode(node domain.NodeStatus) string {
 	state := nodeState(node)
 	if neverStarted(node) {
 		state += "; run `teuet node run` (or `teuet node service install`)"
+	}
+	if version := nodeVersionText(node); version != "" {
+		state += " · " + version
 	}
 	return fmt.Sprintf("%s · owner %s · %s", nodeDisplayID(node.ID), node.Owner, state)
 }

@@ -271,6 +271,26 @@ type readDossiers struct {
 
 func (r readDossiers) Dossiers(context.Context) ([]domain.Dossier, error) { return r.dossiers, nil }
 
+func (r readDossiers) ActiveDossiers(context.Context) ([]domain.Dossier, error) {
+	var active []domain.Dossier
+	for _, d := range r.dossiers {
+		if !domain.TerminalState(d.State) {
+			active = append(active, d)
+		}
+	}
+	return active, nil
+}
+
+func (r readDossiers) DerivedTitlePeers(_ context.Context, kr domain.ID) ([]domain.DAGNode, error) {
+	var nodes []domain.DAGNode
+	for _, d := range r.dossiers {
+		if d.KRID == kr && d.FoldedInto == nil && d.Intent.Title == "" {
+			nodes = append(nodes, domain.DAGNode{DossierID: d.ID, KRID: kr, Goal: d.Intent.Goal, Handle: d.Handle.Handle})
+		}
+	}
+	return nodes, nil
+}
+
 func (wc waitContext) isCreator(d domain.Dossier) bool {
 	return wc.byMember(d.CreatedBy).ID == wc.owner
 }
@@ -574,7 +594,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 	}
 	if len(summaryRows) > 0 {
 		if summaryDue {
-			w, err := s.readWork(ctx, r, at, false)
+			w, err := s.readLiveWork(ctx, r, at)
 			if err != nil {
 				return waitCheck{}, err
 			}
@@ -848,7 +868,7 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 	if result.Count == 0 {
 		return nil
 	}
-	w, err := s.readWork(ctx, r, at, false)
+	w, err := s.readLiveWork(ctx, r, at)
 	if err != nil {
 		return err
 	}

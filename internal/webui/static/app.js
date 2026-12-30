@@ -3,10 +3,10 @@
 
 import * as api from "./lib/api.js";
 import { fmtTime, setSnapshotTime, isHuman, shortHash, shortID } from "./lib/format.js";
-import { el, renderEmptyState, renderStatusPill, renderTonePill, renderUnavailable } from "./lib/components.js";
+import { el, renderEmptyState, renderStatusPill, renderUnavailable } from "./lib/components.js";
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
 import { createKeys } from "./lib/keys.js";
-import { frame, reduced, skeleton, whenSlow } from "./lib/motion.js";
+import { frame, reduced, skeleton } from "./lib/motion.js";
 import { createPalette, initTheme, toggleTheme } from "./lib/palette.js";
 
 const VIEWS = {
@@ -17,7 +17,7 @@ const VIEWS = {
   insights: () => import("./views/insights.js"),
 };
 
-const viewTitle = (view) => view === "now" ? "Now" : t(`shell.view.${VIEWS[view] ? view : "work"}`);
+const viewTitle = (view) => t(`shell.view.${VIEWS[view] ? view : "work"}`);
 
 const state = {
   started: false,
@@ -951,47 +951,13 @@ async function startSession() {
 // A signed-in human may act: show the intents whose result is unknown and check each once. Viewers get nothing.
 function mountActions() {
   if (!isHuman(state.me)) return;
-  import("./lib/actions.js").then((actions) => {
+  Promise.all([import("./lib/action-sheet.js"), import("./lib/actions.js")]).then(([sheet, actions]) => {
     if (!state.loaded || !isHuman(state.me)) return;
-    mountTray(buildContext(state.route || parseHash(window.location.hash)), actions);
+    sheet.mountTray(buildContext(state.route || parseHash(window.location.hash)));
     return actions.resume();
   }).catch((err) => {
     if (!state.reloading) console.error(err);
   });
-}
-
-// The tray only needs the action ledger. Load the sheet when the reader opens an intent.
-async function openPending(ctx, rec, button) {
-  button.disabled = true;
-  try {
-    const { openActionSheet } = await whenSlow(import("./lib/action-sheet.js"), () => {
-      button.textContent = t("common.loading");
-    });
-    if (!button.isConnected) return;
-    button.textContent = t("action.tray.open");
-    openActionSheet(ctx, { key: rec.key, label: rec.label, title: rec.label, weight: "tap", confirm: t("action.confirm"), build: () => rec });
-  } catch {
-    button.textContent = t("common.retry");
-  } finally {
-    button.disabled = false;
-  }
-}
-
-export function mountTray(ctx, actions) {
-  const host = document.getElementById("action-tray");
-  if (!host) return;
-  const paint = () => {
-    const rows = actions.unresolved();
-    host.hidden = rows.length === 0;
-    host.replaceChildren(...(rows.length ? [
-      el("strong", { class: "small" }, t("action.tray.title")),
-      ...rows.map((r) => el("div", { class: "tray-item row wrap", dataset: { trayKey: r.key, phase: r.state } },
-        renderTonePill(t("action.tray.item", { label: r.label || r.key, time: fmtTime(r.attemptAt) }), "warn"),
-        el("button", { type: "button", class: "btn btn-ghost", onclick: (e) => openPending(ctx, r, e.currentTarget) }, t("action.tray.open")))),
-    ] : []));
-  };
-  actions.subscribe(paint);
-  paint();
 }
 
 function buildContext(route) {

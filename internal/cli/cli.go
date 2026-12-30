@@ -465,6 +465,9 @@ func (c *invocation) nodeDoctor(args []string) int {
 }
 
 func (c *invocation) nodeUpgrade(cfg nodeUpgradeConfig) int {
+	if cfg.Rollback {
+		return printError(c.stderr, runNodeUpgrade(c.ctx, "", cfg, c.stdout), 1)
+	}
 	cfg.Target = c.target
 	return c.inHome(func(home string) error {
 		return runNodeUpgrade(c.ctx, home, cfg, c.stdout)

@@ -120,6 +120,55 @@ func renderWindowsTask(spec serviceSpec, sid, script, wscript string) string {
 `, xmlEscape(spec.Description), sid, sid, xmlEscape(wscript), xmlEscape(windows.ComposeCommandLine([]string{"//B", "//NoLogo", script})))
 }
 
+func serviceRestartCommand(spec serviceSpec) string {
+	if spec.HostL3 {
+		return ""
+	}
+	state, err := taskCommand(spec, "status", "")
+	if err != nil || state == "not installed" {
+		return ""
+	}
+	return "teuet --home " + quoteJoinHome(spec.Args[2]) + " node service install"
+}
+
+func taskShell(system string) string {
+	return filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
+}
+
+func taskCommand(spec serviceSpec, action, sid string) (string, error) {
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		return "", err
+	}
+	shell := taskShell(system)
+	timeout := 30 * time.Second
+	if action == "drain" {
+		timeout = serviceStopTimeout + time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, shell, powershell.QueryArgs(taskSchedulerScript)...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	cmd.Env = append(os.Environ(),
+		"TEUET_TASK_NAME="+spec.Name,
+		"TEUET_TASK_ACTION="+action,
+		"TEUET_TASK_USER="+sid,
+		"TEUET_TASK_XML="+filepath.Join(filepath.Dir(spec.LogPath), spec.Name+".xml"),
+		fmt.Sprintf("TEUET_TASK_STOP_SECONDS=%d", int(serviceStopTimeout.Seconds())),
+	)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("Task Scheduler %s: %w", action, ctx.Err())
+	}
+	state, err := powershell.Result(string(out), stderr.String(), err)
+	if err != nil {
+		return "", fmt.Errorf("Task Scheduler %s: %w", action, err)
+	}
+	return state, nil
+}
+
 func runPlatformService(cfg nodeServiceConfig, spec serviceSpec, stdout io.Writer) error {
 	if err := nodeOptionsSupported(cfg.HostL3, false); err != nil {
 		return err
@@ -128,45 +177,17 @@ func runPlatformService(cfg nodeServiceConfig, spec serviceSpec, stdout io.Write
 	if err != nil {
 		return err
 	}
-	shell := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
+	shell := taskShell(system)
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return err
 	}
+	sid := user.User.Sid.String()
 	dir := filepath.Dir(spec.LogPath)
 	xml := filepath.Join(dir, spec.Name+".xml")
 	script := filepath.Join(dir, spec.Name+".vbs")
 	stop := spec.LogPath + ".stop"
-	sid := user.User.Sid.String()
-	taskCommand := func(action string) (string, error) {
-		timeout := 30 * time.Second
-		if action == "drain" {
-			timeout = serviceStopTimeout + time.Minute
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, shell, powershell.QueryArgs(taskSchedulerScript)...)
-		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
-		cmd.Env = append(os.Environ(),
-			"TEUET_TASK_NAME="+spec.Name,
-			"TEUET_TASK_ACTION="+action,
-			"TEUET_TASK_USER="+sid,
-			"TEUET_TASK_XML="+xml,
-			fmt.Sprintf("TEUET_TASK_STOP_SECONDS=%d", int(serviceStopTimeout.Seconds())),
-		)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if ctx.Err() != nil {
-			return "", fmt.Errorf("Task Scheduler %s: %w", action, ctx.Err())
-		}
-		state, err := powershell.Result(string(out), stderr.String(), err)
-		if err != nil {
-			return "", fmt.Errorf("Task Scheduler %s: %w", action, err)
-		}
-		return state, nil
-	}
-	state, err := taskCommand("status")
+	state, err := taskCommand(spec, "status", "")
 	if err != nil {
 		if cfg.Action == "status" {
 			fmt.Fprintf(stdout, "%s: unknown\n", spec.Name)
@@ -193,7 +214,7 @@ func runPlatformService(cfg nodeServiceConfig, spec serviceSpec, stdout io.Write
 	if err := os.WriteFile(stop, nil, 0o600); err != nil {
 		return err
 	}
-	if _, err := taskCommand("drain"); err != nil {
+	if _, err := taskCommand(spec, "drain", ""); err != nil {
 		return err
 	}
 	if cfg.Action == "uninstall" {
@@ -209,7 +230,7 @@ func runPlatformService(cfg nodeServiceConfig, spec serviceSpec, stdout io.Write
 	if err := os.Remove(stop); err != nil {
 		return err
 	}
-	if _, err := taskCommand("install"); err != nil {
+	if _, err := taskCommand(spec, "install", sid); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "installed and started %s\n", spec.Name)

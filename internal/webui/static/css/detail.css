@@ -104,8 +104,12 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 .ip-diff-file-head::-webkit-details-marker { display: none; }
 .ip-diff-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 .ip-diff-counts { display: inline-flex; justify-content: flex-end; gap: var(--space-1); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.ip-diff-table { overflow-x: auto; font-size: 12px; line-height: 1.5; border-top: 1px solid var(--line-soft); }
-.ip-diff-line { display: grid; grid-template-columns: 3.2em 3.2em 1.2em minmax(0, 1fr); min-width: max-content; }
+.ip-diff-table {
+  display: grid; grid-template-columns: minmax(max-content, 1fr);
+  overflow-x: auto; overscroll-behavior-x: contain;
+  font-size: 12px; line-height: 1.5; border-top: 1px solid var(--line-soft);
+}
+.ip-diff-line { display: grid; grid-template-columns: 3.2em 3.2em 1.2em minmax(0, 1fr); }
 .ip-diff-ln { padding: 0 var(--space-1); text-align: right; color: var(--muted); user-select: none; border-right: 1px solid var(--line-soft); }
 .ip-diff-sign { text-align: center; user-select: none; color: var(--muted); }
 .ip-diff-code { padding: 0 var(--space-2) 0 var(--space-1); white-space: pre; color: var(--ink); }
@@ -247,6 +251,13 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 .ab-fieldrow .btn { min-height: var(--tap); }
 
 /* Toasts: the undo toast carries a 5s progress line; the failure toast stays until dismissed. */
+.item-panel > .toast-stack {
+  position: static; flex: none; max-width: none; max-height: 30%; overflow-y: auto;
+  margin: var(--space-2) var(--space-4); z-index: auto;
+}
+.item-panel > .toast-stack:empty { display: none; }
+/* The panel already fades the toast in. A slide would cross the controls below it. */
+.item-panel .toast { flex: none; animation: none; }
 .toast { position: relative; display: flex; align-items: center; gap: var(--space-2); overflow: hidden; }
 .toast-text { flex: 1 1 auto; }
 .toast-btn { color: inherit; border-color: currentColor; min-height: 32px; }

@@ -251,7 +251,7 @@ func (w *workFacts) finishedPipelines(ctx context.Context, r store.Reader) error
 	finished := workFacts{byID: w.byID}
 	for _, d := range w.dossiers {
 		if domain.TerminalState(d.State) && d.FoldedInto == nil {
-			finished.items = append(finished.items, d)
+			finished.dossiers = append(finished.dossiers, d)
 			finished.ids = append(finished.ids, d.ID)
 		}
 	}
@@ -270,7 +270,7 @@ func (w *workFacts) finishedPipelines(ctx context.Context, r store.Reader) error
 		return err
 	}
 	var scopes []store.PipelineScope
-	for _, d := range finished.items {
+	for _, d := range finished.dossiers {
 		f := finished.facts[d.ID]
 		w.facts[d.ID] = f
 		f.present().runs = nil
@@ -298,9 +298,9 @@ func (w *workFacts) finishedPipelines(ctx context.Context, r store.Reader) error
 // collectFacts reads the records behind the pipelines of the selected items.
 func (w *workFacts) collectFacts(ctx context.Context, r store.Reader, rows []domain.AuditRow) error {
 	noted := w.ids // and the requirements and designs that these follow
-	for _, d := range w.items {
+	for _, d := range w.dossiers {
 		for _, id := range d.DependsOn {
-			if noted != nil && slices.Contains([]string{"requirement", "design"}, taskType(w.byID[id])) {
+			if slices.Contains([]string{"requirement", "design"}, taskType(w.byID[id])) {
 				noted = append(slices.Clip(noted), id)
 			}
 		}
@@ -309,13 +309,13 @@ func (w *workFacts) collectFacts(ctx context.Context, r store.Reader, rows []dom
 	if err != nil {
 		return err
 	}
-	links := make(map[domain.ID][]store.Note, len(w.items))
+	links := make(map[domain.ID][]store.Note, len(w.dossiers))
 	for _, note := range notes {
 		links[note.DossierID] = append(links[note.DossierID], note)
 	}
 
-	facts := make(map[domain.ID]*dossierFacts, len(w.items))
-	for _, d := range w.items {
+	facts := make(map[domain.ID]*dossierFacts, len(w.dossiers))
+	for _, d := range w.dossiers {
 		f := &dossierFacts{confirmedAt: d.ConfirmedAt, noMerge: !d.HasMerge(), mergeName: d.MergeName()}
 		for _, c := range d.Intent.Acceptance {
 			f.probed = f.probed || c.Kind.IsCommand()
@@ -346,7 +346,7 @@ func (w *workFacts) collectFacts(ctx context.Context, r store.Reader, rows []dom
 	// L2 decision the latest worker tells us whether work resumed.
 	if w.runs == nil {
 		var workers []store.PipelineScope
-		for _, d := range w.items {
+		for _, d := range w.dossiers {
 			if domain.TerminalState(d.State) && (d.WaitingOn == domain.WaitL2 || slices.ContainsFunc(links[d.ID], func(n store.Note) bool { return n.Type == domain.ArtifactDesign })) {
 				workers = append(workers, store.PipelineScope{ID: d.ID, Rev: d.Intent.Rev, WorkersOnly: true})
 			}
@@ -371,7 +371,7 @@ func (w *workFacts) collectFacts(ctx context.Context, r store.Reader, rows []dom
 			f.effects = append(f.effects, e)
 		}
 	}
-	for _, d := range w.items {
+	for _, d := range w.dossiers {
 		enrichDesignStep(d, facts[d.ID], links[d.ID])
 	}
 	findings, err := r.AuditFindingsOf(ctx, w.ids)
@@ -392,7 +392,7 @@ var pipelineAuditKinds = []domain.EventKind{domain.EventDefectReported, domain.E
 func (w *workFacts) collectPipelineHistory(ctx context.Context, r store.Reader, rows []domain.AuditRow) error {
 	facts := w.facts
 	history := make(map[domain.ID][]domain.AuditRow)
-	for _, d := range w.items {
+	for _, d := range w.dossiers {
 		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 			facts[d.ID].delivery = d.Delivery.ArtifactSHA256
 		}
@@ -431,7 +431,7 @@ func (w *workFacts) collectPipelineHistory(ctx context.Context, r store.Reader, 
 			history[id] = append(history[id], row)
 		}
 	}
-	for _, d := range w.items {
+	for _, d := range w.dossiers {
 		f := facts[d.ID]
 		f.roundReturn = deriveRoundReturn(d, f.runs, f.verdicts, f.reopens, f.design.hashes)
 		f.cur = presentRoundFacts(d, f)

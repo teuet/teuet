@@ -76,6 +76,10 @@ export async function render(root) {
 	}
 
 	key("k", "ctrlKey: true")
+	if got := browser.EvalString(t, `[...document.querySelectorAll('.palette-item')]
+		.find(row => row.lastElementChild.textContent === '#/now')?.firstElementChild.textContent || ""`); got != "Go to Now" {
+		t.Errorf("Now command = %q, want Go to Now", got)
+	}
 	all := browser.EvalInt(t, `document.querySelectorAll("#palette .palette-item").length`)
 	browser.Eval(t, `(() => { const i = document.querySelector("#palette .palette-input"); i.value = "insi"; i.dispatchEvent(new Event("input", {bubbles: true})); })()`)
 	items := browser.EvalString(t, `Array.from(document.querySelectorAll("#palette .palette-item")).map((n) => n.textContent).join("|")`)

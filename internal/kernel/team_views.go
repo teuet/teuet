@@ -330,7 +330,7 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 		if err != nil {
 			return view, err
 		}
-		view.Nodes, err = teamNodes(ctx, r, at, filter, dossiers, runs)
+		view.Nodes, err = s.teamNodes(ctx, r, at, filter, dossiers, runs)
 		if err != nil {
 			return view, err
 		}

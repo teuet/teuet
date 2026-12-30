@@ -131,6 +131,9 @@ func TestNodeServiceReinstallRestarts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildServiceSpec: %v", err)
 	}
+	if hint := nodeRestartHint(spec.Args[2], spec.Args[0]); hint != "restart the node to run it" {
+		t.Fatalf("without a service got %q", hint)
+	}
 
 	for i := range 2 {
 		var out bytes.Buffer
@@ -142,6 +145,16 @@ func TestNodeServiceReinstallRestarts(t *testing.T) {
 		}
 	}
 
+	if runtime.GOOS == "linux" {
+		// The binary can already be current while the service still runs the old process.
+		var out bytes.Buffer
+		if err := runNodeUpgrade(t.Context(), spec.Args[2], nodeUpgradeConfig{To: Version}, &out); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), "systemctl --user restart "+spec.Name+".service") {
+			t.Fatalf("installed service hint = %q", out.String())
+		}
+	}
 	raw, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatalf("read systemctl log: %v", err)

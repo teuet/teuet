@@ -160,6 +160,8 @@ type NodeStatus struct {
 	// node too old to report them.
 	Version       string `json:"version,omitempty"`
 	UpgradePolicy string `json:"upgrade_policy,omitempty"`
+	// UpgradeCommand is the manual command for a known release mismatch, independent of policy.
+	UpgradeCommand string `json:"upgrade_command,omitempty"`
 	// RunLimit states in one line what limits new runs on this node now (pool, memory,
 	// given limit, or nothing), using "runs at once" (SPEC §9.3).
 	RunLimit string `json:"run_limit,omitempty"`
@@ -555,8 +557,9 @@ type RoundReturn struct {
 // CellHeadline is the one-line state of a cell: the stage that holds it, that stage's status, and since when
 // (zero when the stage left no timestamp). BlockedBy lists the handles of the dependencies it waits on.
 type CellHeadline struct {
-	Stage PipelineStage `json:"stage"`
-	Name  string        `json:"name,omitempty"` // PipelineStep.Name of that stage
+	WaitingFor ID            `json:"waiting_for,omitempty"` // DossierWait.For for a human decision
+	Stage      PipelineStage `json:"stage"`
+	Name       string        `json:"name,omitempty"` // PipelineStep.Name of that stage
 	// Status is the headline stage's PipelineStatus.
 	Status PipelineStatus `json:"status"`
 	// Kind is the L0-computed display kind (K4): landed, cancelled, parked, needs, running,

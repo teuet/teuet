@@ -455,7 +455,7 @@ func TestPresentRoundConfirmedSeparationAndConcurrentStage(t *testing.T) {
 
 // collectFacts returns what the pipelines of these items show.
 func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier, runs []domain.Run) (map[domain.ID]*dossierFacts, error) {
-	w := workFacts{items: dossiers, byID: indexDossiers(dossiers), runs: runs}
+	w := workFacts{dossiers: dossiers, ids: dossierIDs(dossiers), byID: indexDossiers(dossiers), runs: runs}
 	err := w.readHistory(ctx, r)
 	return w.facts, err
 }

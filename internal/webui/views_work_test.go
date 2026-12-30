@@ -293,6 +293,9 @@ func workBoard(objs []wObj) domain.BoardView {
 					c.Pipeline[1] = domain.PipelineStep{Stage: domain.StageVerify, Status: it.verify, Attempts: 1}
 				}
 				c.Headline = headlineOf(c.State, c.NeedsHuman, c.Pipeline, wait)
+				if c.NeedsHuman {
+					c.Headline.WaitingFor = "alice"
+				}
 				switch {
 				case it.state == domain.DossierConfirmed:
 					p.Landed++

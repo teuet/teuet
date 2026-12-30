@@ -237,7 +237,7 @@ func (c command) activeNodePools() ([]domain.PoolSnapshot, error) {
 	return activeNodePools(pools, retired), err
 }
 
-func readNodeHealth(ctx context.Context, r store.Reader, asOf time.Time, retired map[domain.ID]*time.Time, all bool) ([]domain.NodeStatus, domain.Reading[int], error) {
+func (s *service) readNodeHealth(ctx context.Context, r store.Reader, asOf time.Time, retired map[domain.ID]*time.Time, all bool) ([]domain.NodeStatus, domain.Reading[int], error) {
 	nodes, err := r.Nodes(ctx)
 	if err != nil {
 		return nil, domain.Reading[int]{}, err
@@ -261,16 +261,16 @@ func readNodeHealth(ctx context.Context, r store.Reader, asOf time.Time, retired
 			}
 		}
 	}
-	statuses, health := buildNodeHealth(nodes, heartbeats, asOf, retired, all)
+	statuses, health := buildNodeHealth(nodes, heartbeats, asOf, retired, all, s.targetVersion())
 	return statuses, health, nil
 }
 
-func teamNodes(ctx context.Context, r store.Reader, at time.Time, filter TeamFilter, dossiers []domain.Dossier, runs []domain.Run) ([]domain.NodeStatus, error) {
+func (s *service) teamNodes(ctx context.Context, r store.Reader, at time.Time, filter TeamFilter, dossiers []domain.Dossier, runs []domain.Run) ([]domain.NodeStatus, error) {
 	retired, err := retiredNodes(ctx, r)
 	if err != nil {
 		return nil, err
 	}
-	nodes, _, err := readNodeHealth(ctx, r, at, retired, filter.All)
+	nodes, _, err := s.readNodeHealth(ctx, r, at, retired, filter.All)
 	if filter.MemberID != nil {
 		nodes = slices.DeleteFunc(nodes, func(n domain.NodeStatus) bool { return n.Owner != *filter.MemberID })
 	}

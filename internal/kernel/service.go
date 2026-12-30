@@ -35,6 +35,8 @@ type service struct {
 	// and CAS expiry are idempotent and day-scale, so once an hour bounds their scans.
 	retentionHour atomic.Int64
 	retentionMu   sync.Mutex
+	spaceMu       sync.Mutex
+	spaceChecked  time.Time
 	// proposerCheck bounds the frequency of collecting proposer signals (UnixNano).
 	proposerCheck atomic.Int64
 	// comparisonCheck records where the last committed comparison check stopped.

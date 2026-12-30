@@ -285,7 +285,7 @@ func TestDetailDiffOnDemandAndHiddenForViewer(t *testing.T) {
 		" \tkeep := true",
 		"-\toldCall()",
 		"+\tnewCall()",
-		"+\textraLine()",
+		"+\textraLine(" + strings.Repeat("argument, ", 24) + "last)",
 		" \treturn keep",
 		"diff --git a/docs/design.md b/docs/design.md",
 		"--- /dev/null",
@@ -374,6 +374,19 @@ func TestDetailDiffOnDemandAndHiddenForViewer(t *testing.T) {
 		mp.Click(t, `[data-change-action="diff"]`)
 		mp.WaitSelector(t, `[data-diff-viewer] [data-diff-file="internal/dispatch/scheduler.go"]`)
 		mp.eq("mobile diff full width", `String(Math.round(document.querySelector('[data-diff-viewer]').getBoundingClientRect().width) >= 388)`, "true")
+		mp.eq("long line scrolls inside the diff only", `(() => {
+			const table = document.querySelector(".ip-diff-table");
+			const panel = document.querySelector(".ip-body");
+			table.scrollLeft = table.scrollWidth;
+			const end = table.querySelectorAll(".ip-diff-add .ip-diff-code")[1];
+			const right = table.getBoundingClientRect().right;
+			const text = document.createRange();
+			text.selectNodeContents(end);
+			return String(table.scrollLeft > 0 && text.getBoundingClientRect().right <= right + 1
+				&& table.firstElementChild.offsetWidth === table.scrollWidth
+				&& right <= innerWidth && panel.scrollWidth <= panel.clientWidth
+				&& document.documentElement.scrollWidth <= innerWidth);
+		})()`, "true")
 	})
 
 	// 3. Viewer session: patch is withheld, buttons are hidden, summary remains readable, zero new patch hits.

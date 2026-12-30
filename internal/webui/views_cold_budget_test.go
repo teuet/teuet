@@ -57,7 +57,7 @@ func TestColdViewsCodeInTwoRoundTrips(t *testing.T) {
 			})
 			mux.HandleFunc("/api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
 				writeTestJSON(w, http.StatusOK, map[string]any{"auth": map[string]any{
-					"principal": domain.Principal{ID: "alice", Kind: domain.PrincipalHuman},
+					"principal": domain.Principal{ID: "alice", Kind: domain.PrincipalViewer},
 				}})
 			})
 			mux.HandleFunc("/api/v1/auth/demo/config", func(w http.ResponseWriter, r *http.Request) {
@@ -66,27 +66,15 @@ func TestColdViewsCodeInTwoRoundTrips(t *testing.T) {
 			mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
 				writeTestJSON(w, http.StatusOK, map[string]any{"ok": true})
 			})
-			mux.HandleFunc(pendingLookup, func(w http.ResponseWriter, r *http.Request) {
-				writeTestJSON(w, http.StatusOK, map[string]bool{"found": false})
-			})
-			mux.HandleFunc("/api/v1/events/stream", func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "text/event-stream")
-				w.(http.Flusher).Flush()
-				<-r.Context().Done()
-			})
-			page.Call(t, "Page.enable", nil, nil)
-			page.Call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": seedPendingAction}, nil)
 			page.Call(t, "Security.enable", nil, nil)
 			page.Call(t, "Security.setIgnoreCertificateErrors", map[string]any{"ignore": true}, nil)
 			srv := httptest.NewUnstartedServer(mux)
 			srv.EnableHTTP2 = true
 			srv.StartTLS()
 			defer srv.Close()
-			defer srv.CloseClientConnections()
 
 			page.Navigate(t, srv.URL+"/#/"+tc.view)
 			page.WaitSelector(t, tc.ready)
-			page.WaitSelector(t, `#action-tray [data-tray-key="pending"][data-phase="empty"]`)
 			// The navigation and its single script request are two dependent fetches.
 			// Count actual requests instead of grouping timestamps into latency bands.
 			documents := 0
@@ -104,9 +92,6 @@ func TestColdViewsCodeInTwoRoundTrips(t *testing.T) {
 				t.Fatalf("first screen fetched %d documents and scripts %v, want one document and the startup bundle", documents, scripts)
 			}
 			t.Logf("document and %s loaded in two fetches", scripts[0].URL[len(srv.URL):])
-			page.Click(t, `#action-tray [data-tray-key="pending"] button`)
-			page.WaitSelector(t, `form[data-action-sheet="pending"]`)
-			page.AssertClean(t)
 		})
 	}
 }

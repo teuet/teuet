@@ -28,6 +28,24 @@ import (
 	"github.com/teuet/teuet/internal/work"
 )
 
+func TestLedgerSpaceReader(t *testing.T) {
+	home := t.TempDir()
+	if (watchConfig{postgres: "postgres"}).ledgerSpaceReader(home) != nil {
+		t.Fatal("Postgres should have no disk reader")
+	}
+	read := (watchConfig{}).ledgerSpaceReader(home)
+	if _, err := read(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing ledger: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ledgerName), []byte("ledger"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	space, err := read()
+	if err != nil || space.Directory != home || space.Size != 6 {
+		t.Fatalf("ledger space = %+v, %v", space, err)
+	}
+}
+
 func TestBuildKernelConfigProposerCheckInterval(t *testing.T) {
 	for _, tt := range []struct {
 		name string

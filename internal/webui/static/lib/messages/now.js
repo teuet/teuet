@@ -101,10 +101,5 @@ export const messages = {
   // already-localized band. The matching process instance id is never printed in this visible
   // text -- it stays reachable only as the element's title tooltip (Fleet raw-id review).
   "fleet.node.build": { en: "build {id}", zh: "构建 {id}" },
-  // A node's self-upgrade version against the fleet's advertised target (SPEC requirement 3):
-  // plain when it matches, "update available" when it is a notify-policy node behind target,
-  // "pinned" when its policy holds it at a version on purpose.
-  "fleet.node.version": { en: "{ver}", zh: "{ver}" },
-  "fleet.node.versionUpdateAvailable": { en: "{ver} (update available: {target})", zh: "{ver}（有更新：{target}）" },
   "fleet.node.versionPinned": { en: "{ver} (pinned)", zh: "{ver}（已锁定）" },
 };

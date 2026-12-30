@@ -77,6 +77,7 @@ func (s *service) Sweep(ctx context.Context) error {
 }
 
 func (s *service) sweep(ctx context.Context, cursor int64, runs []domain.Run) error {
+	space := s.readLedgerSpace()
 	var retentionAt *time.Time
 	err := s.update(ctx, l0, func(c command) error {
 		tx, err := newSweepTx(ctx, c.tx, cursor, runs)
@@ -84,6 +85,11 @@ func (s *service) sweep(ctx context.Context, cursor int64, runs []domain.Run) er
 			return err
 		}
 		c.tx = tx
+		if space != nil {
+			if err := c.checkLedgerSpace(*space); err != nil {
+				return err
+			}
+		}
 		for _, step := range []func() error{c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepStoppedCommits, c.sweepCoalesce, c.sweepBatchSuite} {
 			if err := step(); err != nil {
 				return err

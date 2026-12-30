@@ -212,9 +212,9 @@ replacement process and waits for its heartbeat before draining the old
 process. If the replacement fails to report in time, the old process keeps
 running and the installation is restored.
 
-If the new binary fails after a manual upgrade, use
-`teuet node upgrade --rollback` to restore the previous binary, then restart
-the node. On Windows this also restores the adapters replaced by the upgrade.
+Run `teuet node upgrade --rollback` from any directory to restore the
+previous binary, then restart the node. On Windows this also restores
+the adapters replaced by the upgrade.
 On Linux and macOS, reinstall the previous release with
 `install.sh --version vX.Y.Z` to get its adapters back.
 

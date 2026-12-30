@@ -121,6 +121,24 @@ func (f *teamClientFake) CreateObjective(_ context.Context, title string, priori
 	return domain.Objective{ID: "objective-1", Title: title, Priority: priority}, nil
 }
 
+func TestTeamAndStatusShowNodeUpgrade(t *testing.T) {
+	nodes := []domain.NodeStatus{
+		{ID: "node-1", Owner: "alice", Healthy: true, Version: "v0.1.0", UpgradeCommand: "teuet node upgrade --to v0.2.0"},
+		{ID: "node-2", Owner: "bob", Healthy: true, Version: "v0.2.0"},
+		{ID: "node-3", Owner: "carol", Healthy: true, Build: "abc123"},
+	}
+	team := formatTeam(domain.TeamView{Nodes: nodes})
+	status := formatStatus(nil, nil, testTime, false, &nodes)
+	for _, text := range []string{team, status} {
+		if !strings.Contains(text, "v0.1.0 · teuet node upgrade --to v0.2.0") || strings.Count(text, "teuet node upgrade") != 1 {
+			t.Errorf("node upgrade hint missing or repeated in %q", text)
+		}
+	}
+	if !strings.Contains(team, "node-2 · owner bob · healthy · v0.2.0") || !strings.Contains(team, "node-3 · owner carol · healthy\n") {
+		t.Errorf("team versions = %q", team)
+	}
+}
+
 func TestTeamCommandsUseAuthenticatedTarget(t *testing.T) {
 	home := t.TempDir()
 	tokenPath := filepath.Join(home, "bearer.token")

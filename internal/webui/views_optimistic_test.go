@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,6 +87,106 @@ func (p *detailPage) endUndoWindow(f *detailFixture) []detailPost {
 	p.eq("undo is offered to the end", undoToasts, "1")
 	p.advance(1, 1)
 	return p.waitPosts(f, 1)
+}
+
+func TestOptimisticRepeatPress(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, handle, button string }{
+		{"approve", "O4.KR2.W8", "[data-action=approve]"},
+		{"answer", "O4.KR2.W13", "[data-ask=ask-alice-item]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newDetailFixture()
+			f.holdWrite = make(chan struct{})
+			release := sync.OnceFunc(func() { close(f.holdWrite) })
+			defer release()
+			p := openDetailPage(t, f, "#/work", 800)
+			p.open(tc.handle, "confirm")
+			p.WaitSelector(t, tc.button)
+			p.Eval(t, holdClock)
+			p.Click(t, tc.button)
+			p.Wait(t, undoToasts+` === "1"`)
+			p.Eval(t, `window.__undo = document.querySelector("[data-undo]")`)
+			p.advance(2000, 0)
+			p.Click(t, tc.button)
+			p.advance(2999, 0)
+			p.eq("original undo", `String(window.__undo.isConnected)`, "true")
+			p.advance(1, 1)
+			p.waitPosts(f, 1)
+			p.Click(t, tc.button)
+			p.advance(5000, 1)
+			p.eq("no new undo during send", undoToasts, "0")
+			release()
+			p.Wait(t, `window.__refreshes === 1`)
+			p.advance(5000, 1)
+			p.eq("no second job", undoToasts, "0")
+		})
+	}
+}
+
+func TestOptimisticReloadRefusal(t *testing.T) {
+	t.Parallel()
+	f := newDetailFixture()
+	p := openDetailPage(t, f, "#/work", 800)
+	p.open("O4.KR2.W8", "confirm")
+	p.WaitSelector(t, "[data-action=approve]")
+	p.Eval(t, holdClock)
+	p.Eval(t, `window.__fetch = window.fetch;
+window.fetch = (url, opts) => url.endsWith("/views/dossiers/d-w8") ? Promise.reject(new Error("offline")) : window.__fetch(url, opts)`)
+	p.Click(t, "[data-action=approve]")
+	p.advance(5000, 0)
+	p.eq("reason and Retry", `String(!!document.querySelector('[data-toast="danger"] [data-retry]') && document.querySelector('[data-toast="danger"]').textContent.includes("offline"))`, "true")
+	if t.Failed() {
+		return
+	}
+	p.Eval(t, `window.fetch = window.__fetch`)
+	p.Click(t, "[data-retry]")
+	p.Wait(t, undoToasts+` === "1"`)
+	p.Click(t, "[data-undo]")
+	p.advance(5000, 0)
+}
+
+func TestOptimisticUnknownAnswer(t *testing.T) {
+	t.Parallel()
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			t.Parallel()
+			f := newDetailFixture()
+			f.mode = "hang"
+			p := openDetailPage(t, f, "#/work", 800)
+			setViewport(t, p.Page, width, 800, width == 390)
+			p.open("O4.KR2.W13", "confirm")
+			const button = "[data-ask=ask-alice-item]"
+			p.WaitSelector(t, button)
+			p.Eval(t, `window.__before = document.querySelector(".ip-phrase").textContent`)
+			p.Eval(t, holdClock)
+			p.Eval(t, `window.__wire.TIMING.hard = 1200`)
+			p.Click(t, button)
+			p.endUndoWindow(f)
+			p.advance(1200, 1)
+			p.WaitSelector(t, `[data-toast="warn"]`)
+			const matchesTray = `String(document.querySelector(".ip-phrase").textContent === document.querySelector("[data-tray-key]").firstElementChild.textContent)`
+			p.eq("panel matches tray", matchesTray, "true")
+			p.eq("covered controls", `(() => {
+  const toast = document.querySelector('[data-toast="warn"]').getBoundingClientRect();
+  return [...document.querySelectorAll(".item-panel button, .item-panel summary")]
+    .filter(b => !b.closest("#toast-stack") && b.getClientRects().length)
+    .filter(b => {
+      const r = b.getBoundingClientRect();
+      const body = b.closest(".ip-body")?.getBoundingClientRect();
+      if (body && (toast.bottom <= body.top || toast.top >= body.bottom)) return false;
+      return r.left < toast.right && r.right > toast.left && r.top < toast.bottom && r.bottom > toast.top;
+    }).map(b => b.textContent).join(",");
+})()`, "")
+			p.Eval(t, `window.__detail.openItem(window.__ctx, "O4.KR2.W13", "confirm", true)`)
+			p.eq("still unknown after repaint", matchesTray, "true")
+			p.Eval(t, `window.fetch = () => Promise.resolve(Response.json({found: true}));
+window.__wire.check(window.__wire.unresolved()[0])`)
+			p.eq("panel restored after L0 answers", `String(document.querySelector(".ip-phrase").textContent === window.__before)`, "true")
+			p.eq("tray cleared", `String(document.getElementById("action-tray").hidden)`, "true")
+		})
+	}
 }
 
 func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
@@ -251,6 +352,9 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 		p.Click(t, `[data-reason-send]`)
 		p.Wait(t, `document.querySelector("#toast-stack [data-undo]")`)
 		p.eq("optimistic reject", rowPhrase+` + "|" + document.querySelector(".ip-phrase").textContent`, "Rejecting…|Rejecting…")
+		p.Click(t, "[data-action=reject]")
+		p.advance(0, 0)
+		p.eq("repeat keeps undo", undoToasts, "1")
 		p.Eval(t, `document.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }))`) // z undoes the newest
 		p.Wait(t, `window.__result === "undone"`)
 		p.eq("phrase back", rowPhrase, phraseW8)

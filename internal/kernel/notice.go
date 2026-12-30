@@ -33,7 +33,53 @@ const (
 	noticeHostUpgrade         = "host_upgrade_available"
 	noticeHostUpgradeRollback = "host_upgrade_rollback"
 	noticeRevoked             = "credential_revoked" // <token or retired node>
+	noticeLedgerSpace         = "ledger_space"
 )
+
+// LedgerSpace is a reading in bytes from the filesystem holding the SQLite ledger.
+type LedgerSpace struct {
+	Directory  string
+	Size, Free uint64
+}
+
+// Sample outside the write transaction, spacing even failed attempts an hour apart.
+func (s *service) readLedgerSpace() *LedgerSpace {
+	if s.cfg.ReadLedgerSpace == nil {
+		return nil
+	}
+	s.spaceMu.Lock()
+	defer s.spaceMu.Unlock()
+	now := s.clock.Now()
+	if now.Before(s.spaceChecked.Add(time.Hour)) {
+		return nil
+	}
+	s.spaceChecked = now
+	space, err := s.cfg.ReadLedgerSpace()
+	if err != nil {
+		return nil
+	}
+	return &space
+}
+
+func (c command) checkLedgerSpace(space LedgerSpace) error {
+	if space.Free >= 1_000_000_000 && space.Free/4 >= space.Size {
+		return c.resolveOperationalAlert(domain.AlertNotice, noticeLedgerSpace, "condition_cleared")
+	}
+	// Keep the opening measurement throughout the shortage.
+	open := domain.AlertOpen
+	alerts, err := c.tx.Alerts(c.ctx, &open)
+	if err != nil {
+		return err
+	}
+	for _, a := range alerts {
+		if a.Kind == domain.AlertNotice && a.RootCauseKey == noticeLedgerSpace {
+			return nil
+		}
+	}
+	return c.tell(noticeLedgerSpace, c.s.cfg.LocalOwner, fmt.Sprintf(
+		"The SQLite ledger in %s has %.2f GB free on its disk. Writes and upgrades fail when the disk is full.",
+		space.Directory, float64(space.Free)/1e9))
+}
 
 // tell opens or updates the alert for what a member has to know and nobody has to choose (SPEC §7.4).
 func (c command) tell(key string, to domain.ID, message string, items ...domain.ID) error {
@@ -209,6 +255,14 @@ func mergeRetryNotice(d domain.Dossier) string {
 	return fmt.Sprintf("%s:%s:%d", noticeMergeDelayed, d.ID, d.Intent.Rev)
 }
 
+func nodeUpgradeCommand(running, target string) string {
+	target = domain.NodeUpgradeTarget(running, target)
+	if target == "" {
+		return ""
+	}
+	return "teuet node upgrade --to " + target
+}
+
 // nodeNotices returns what a heartbeat changes in the notices about its node, by root cause key:
 // the new message, or none when the cause is over. Another service on the machine reports no
 // configuration. A stored notice that says something else keeps its key among the changes.
@@ -232,16 +286,20 @@ func nodeNotices(req HeartbeatRequest, observer, sharesWorker bool, target strin
 			}
 		}
 		message := ""
-		if observer && up.Available != "" {
-			message = fmt.Sprintf("%s has upgrade %s available. Run `teuet node upgrade --to %s` on that node and restart the hosted supervisor.",
-				service, up.Available, up.Available)
+		cmd := nodeUpgradeCommand(up.Version, target)
+		if up.Available != target {
+			cmd = ""
+		}
+		if observer && cmd != "" {
+			message = fmt.Sprintf("%s has upgrade %s available. Run `%s` on that node and restart the hosted supervisor.",
+				service, target, cmd)
 			if up.HostWithoutTmux {
 				message += " Automatic upgrades require a tmux session."
 			}
-		} else if up.Available != "" {
+		} else if cmd != "" {
 			message = fmt.Sprintf("Node %s has upgrade %s available but its policy is set to notify, not auto-upgrade. "+
-				"Run `teuet node upgrade --to %s` on that node, or set upgrade_policy to auto in its node.json.",
-				req.NodeID, up.Available, up.Available)
+				"Run `%s` on that node, or set upgrade_policy to auto in its node.json.",
+				req.NodeID, target, cmd)
 		}
 		set(available, message)
 		// A node reports a failed upgrade once.

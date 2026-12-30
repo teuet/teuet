@@ -62,6 +62,23 @@ func nodeUpgrader(exe, releaseURL, home string, nodeID domain.ID, target targetO
 	}
 }
 
+func nodeRestartHint(home, exe string) string {
+	var commands []string
+	for _, host := range []bool{false, true} {
+		spec, err := buildServiceSpec(nodeServiceConfig{HostL3: host}, exe, os.Getenv("PATH"), home)
+		if err != nil {
+			break
+		}
+		if cmd := serviceRestartCommand(spec); cmd != "" {
+			commands = append(commands, cmd)
+		}
+	}
+	if len(commands) != 0 {
+		return "restart with " + strings.Join(commands, " and ")
+	}
+	return "restart the node to run it"
+}
+
 func runNodeUpgrade(ctx context.Context, home string, cfg nodeUpgradeConfig, stdout io.Writer) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -72,7 +89,7 @@ func runNodeUpgrade(ctx context.Context, home string, cfg nodeUpgradeConfig, std
 		if err := nodeagent.Rollback(u.Target); err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "rolled back %s to its previous binary\n", exe)
+		fmt.Fprintf(stdout, "rolled back %s to its previous binary; %s\n", exe, nodeRestartHint(home, exe))
 		return nil
 	}
 
@@ -82,9 +99,9 @@ func runNodeUpgrade(ctx context.Context, home string, cfg nodeUpgradeConfig, std
 		return err
 	}
 	if upgraded {
-		fmt.Fprintf(stdout, "upgraded %s from %s to %s; restart the node to run it\n", exe, current, cfg.To)
+		fmt.Fprintf(stdout, "upgraded %s from %s to %s; %s\n", exe, current, cfg.To, nodeRestartHint(home, exe))
 	} else {
-		fmt.Fprintln(stdout, "no upgrade: already at target version")
+		fmt.Fprintf(stdout, "no upgrade: already at target version; %s\n", nodeRestartHint(home, exe))
 	}
 	return nil
 }

@@ -43,6 +43,8 @@ a standby, not before, and give it an empty database, or move your ledger there
 ([§2.1](#21-moving-a-sqlite-ledger-to-postgres)). A Postgres ledger older than the baseline migration in `internal/store/pgmigrations` is not converted; from there on, the server applies missing migrations at startup. What several servers must share is in
 [SPEC §11.1](SPEC.md#111-topologies).
 
+When the SQLite ledger disk has less than 1 GB free or less than four times the ledger file size, L0 shows the space owner one notice with the directory and free space because writes and upgrades fail on a full disk.
+
 ```sh
 teuet init --owner bob
 teuet serve --listen 0.0.0.0:8080 --interval 5s --cas-url https://fleet.example.com
@@ -275,21 +277,8 @@ with `~/src/project` as its trusted checkout.
 
 ### Upgrade a node
 
-Use `teuet node upgrade --to <version>` and restart the node, or set
-`"upgrade_policy": "auto"` in its `node.json` to follow the target advertised
-by the watcher. Both
-paths verify the release checksum, run the candidate's `node doctor` against
-the node's ledger home and identity, and keep the previous binary when they
-swap in the new one. A checksum or doctor failure leaves the installation and
-running node untouched. Auto sends the failure to the node owner's attention
-inbox.
-
-After installing, auto drains active runs and replaces the node process using
-the same arguments and environment. Where process replacement is unavailable,
-the node exits after draining and the service manager must restart it on a
-clean exit. The service manager or operator handles failures after the swap.
-Use `teuet node upgrade --rollback` to restore the previous binary and restart
-the node.
+See [Stay current](SETUP.md#stay-current) for manual upgrades, automatic
+process replacement and rollback.
 
 ### Restart a node service
 

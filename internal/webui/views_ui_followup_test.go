@@ -35,7 +35,7 @@ func jsStr(s string) string { return fmt.Sprintf("%q", s) }
 // truncating it would hide real model names (goal 4).
 func liveShapedModelCapabilities() []domain.ModelCapability {
 	return []domain.ModelCapability{
-		{Name: "fable", Tier: domain.TierStrong, Efforts: []domain.EffortProfile{{Name: "medium"}, {Name: "high"}, {Name: "xhigh"}}},
+		{Name: "fable", Tier: domain.TierStrong, Efforts: []domain.EffortProfile{{Name: "medium"}, {Name: "high", Tier: domain.TierStrong}, {Name: "xhigh"}}},
 		{Name: "claude-opus-5-5", Tier: domain.TierHigh, Efforts: []domain.EffortProfile{{Name: "low"}, {Name: "medium"}, {Name: "high"}}},
 		{Name: "gpt-6.3-astra", Tier: domain.TierHigh, Efforts: []domain.EffortProfile{{Name: "low"}, {Name: "medium"}, {Name: "high"}}},
 		{Name: "grok-4.7-build-fast", Tier: domain.TierHigh},
@@ -132,10 +132,10 @@ func TestFleetModelListFullyReachable(t *testing.T) {
 	browser.WaitSelector(t, `.fleet-pool-models`)
 	browser.AssertClean(t)
 
-	for _, name := range []string{"fable", "claude-opus-5-5", "gpt-6.3-astra", "grok-4.7-build-fast"} {
-		got := browser.EvalString(t, `document.querySelector('.fleet-pool-models').textContent.includes(`+jsStr(name)+`)`)
-		if got != "true" {
-			t.Errorf("model list text is missing %q", name)
+	models := browser.EvalString(t, `document.querySelector('.fleet-pool-models').textContent`)
+	for _, name := range []string{"fable (strong · medium/high/xhigh)", "claude-opus-5-5", "gpt-6.3-astra", "grok-4.7-build-fast"} {
+		if !strings.Contains(models, name) {
+			t.Errorf("model list missing %q in %q", name, models)
 		}
 	}
 	got := browser.EvalString(t, `(() => {

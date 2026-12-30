@@ -3,7 +3,7 @@
 // cache or skeleton and returns; the board hydrates in place, and every later update patches by data-key so nodes,
 // scroll and focus survive (R1, R5).
 import { allBoardLanes, boardView, openBoardLanes, primeBoard, sameItem } from "../lib/api.js";
-import { fmtRelative, parseDate, shortID } from "../lib/format.js";
+import { fmtRelative, parseDate, principalId, shortID } from "../lib/format.js";
 import { el } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 import { skeleton, whenSlow, scrollToAndFlash, frame } from "../lib/motion.js";
@@ -144,12 +144,13 @@ function showTip(cell, row) {
   mine.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2))}px`;
   mine.style.top = `${r.bottom + 6 + mine.offsetHeight > window.innerHeight ? Math.max(8, r.top - mine.offsetHeight - 6) : r.bottom + 6}px`;
   Promise.all([modules(), warm(c)]).then(([m, view]) => {
-    if (tip === mine && view && m.stageSummary) mine.append(el("div", { class: "tip-line tip-summary" }, m.stageSummary(view, stage, c)));
+    if (tip === mine && view && m.stageSummary) mine.append(el("div", { class: "tip-line tip-summary" }, m.stageSummary(view, stage, c, rowHooks.me)));
   });
 }
 
 // Every row is bound once at creation: click selects, hover or focus prefetches, a cell shows its preview.
 const rowHooks = {
+  get me() { return principalId(W.ctx.me); },
   bind(row) {
     row.addEventListener("click", (e) => {
       if (e.target.closest("a")) e.preventDefault();
@@ -309,6 +310,7 @@ function paint(view, budget, fx) {
     W.ctx.boardLines?.(view.status);
   }
   patchNow(W.now, W.nowEmpty, view.status || [], W.cells, view.as_of, W._lastConfirmedText, fx, pickLine);
+  frame(fitNow);
   paintKnown(view.known);
   paintPeople(view.people);
   const left = { n: budget };
@@ -585,6 +587,23 @@ window.addEventListener("pointercancel", release);
 
 // ---- page ----------------------------------------------------------------------------------------------
 
+// Snap points align rows after scrolling. At the top, shorten the box to the last complete row.
+function fitNow() {
+  const strip = W?.now;
+  if (!strip?.isConnected) return;
+  strip.style.blockSize = "";
+  if (strip.scrollHeight <= strip.clientHeight) return;
+  const top = strip.getBoundingClientRect().top - strip.scrollTop;
+  let height = 0;
+  for (const row of strip.querySelectorAll(".now-group[open] .now-row")) {
+    const bottom = row.getBoundingClientRect().bottom - top;
+    if (bottom > strip.clientHeight) break;
+    height = bottom;
+  }
+  if (height) strip.style.blockSize = `${height}px`;
+}
+window.addEventListener("resize", fitNow);
+
 function build(root, ctx) {
   const rail = el("nav", { class: "work-rail", "aria-label": t("work.rail.label") },
     el("div", { class: "rail-list" }, el("i", { class: "rail-mark", hidden: true })));
@@ -592,10 +611,11 @@ function build(root, ctx) {
     ["open", "archived"].map((s) => el("button", { type: "button", class: "scope-btn", dataset: { scope: s }, "aria-pressed": String(s === "open"), on: { click: () => setScope(s) } })));
   rail.append(scopeBar);
   const now = el("div", { class: "now-groups" });
+  now.addEventListener("toggle", fitNow, true);
   const nowEmpty = el("p", { class: "now-empty muted" });
   const nowExpand = el("button", { type: "button", class: "btn btn-sm now-expand", on: { click: () => toggleExpandAll() } }, t("work.now.expandAll"));
   const nowStrip = el("div", { class: "now-strip" },
-    el("div", { class: "now-head" }, t("work.now.heading"), nowExpand),
+    el("div", { class: "now-head" }, t("shell.view.now"), nowExpand),
     nowEmpty, now);
   const knownList = el("ul", { class: "known-list" });
   const knownHead = el("div", { class: "known-head" },

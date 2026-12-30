@@ -1085,8 +1085,7 @@ Only a human may set or change them.
      This can miss an earlier regression fixed within the interval.
    - L0 records the search and reports red runs with the branch, failed checks, named tests and newest 20 merges since green.
      The notice, finding and item view show up to five failing tests per check and the number omitted.
-     A proven recorded merge names its item, commit and checks and sends the owner a linked notice.
-     L0 reopens that item once for the merge with the failure output, for repair on the current branch head.
+     For a proven merge, L0 names the item, commit and checks and reopens the confirmed item once with the failure output for repair on the current head.
      Other items and merges proceed.
      Without a proven merge the report gives the reason and no item reopens; each owner of the newest 20 merges since green gets one notice linked to those items, which ends when no failure of the branch is known.
    - A known failure never delays a due run.
@@ -1103,8 +1102,8 @@ Only a human may set or change them.
      A repair run is not a full suite and does not move the last green commit.
      A green full suite clears the known failures and sends each named item’s owner a linked notice, regardless of the item’s state or which item repaired the branch.
      Resolving a failure leaves the item in its current state.
-   - To set up the suite, export the active pack, add a script and import it as a person or supervisor.
-     This example runs the full Go suite once a day after merges:
+   - As a person or supervisor, add the daily Go suite to a fresh export and import it.
+     Without the `batch` tag, this script would be a required check on every new `teuet do` item.
 
      ```sh
      teuet genome export --track policy_pack --out policy.json
@@ -1115,7 +1114,7 @@ Only a human may set or change them.
      path = Path("policy.json")
      pack = json.loads(path.read_text())
      pack["content"]["verifier_scripts"] += [
-         {"id": "full-suite", "name": "Full suite", "spec": "go test -race ./..."}
+         {"id": "full-suite", "name": "Full suite", "spec": "go test -race ./...", "tags": ["batch"]}
      ]
      pack["diff"] = {"reason": "Run the full suite once a day"}
 
@@ -1925,9 +1924,13 @@ It stays in history, audit and metrics; Now and Team show it with `--all`.
 `teuet node run` and `teuet node doctor` check the server's read contract version before starting or reporting the node as ready.
 A mismatch names both contract versions and tells which side to upgrade, as `teuet status` does.
 L0 advertises a target version in heartbeat responses.
+Team and Fleet show each node's last reported release version.
+When that version differs from the advertised target, Team, Status and Fleet show the manual upgrade command beside the node, independent of the upgrade policy.
+The hint requires both versions and creates no notice.
 `upgrade_policy` is `notify` (default: an attention item), `auto`, or `pinned <version>`.
 `teuet node upgrade --to <version>` and auto verify the release's checksum, run the candidate's `node doctor`, then swap the binary and keep the previous one, which `--rollback` restores; a failure leaves the installation untouched.
 A manual upgrade overrides the policy and needs a restart in the order of §8.1.
+After swapping the binary, the command names how to restart the installed node services for the selected profile.
 On Windows, a running executable is renamed aside, the next start removes the retired image when it is no longer in use, and rollback restores the executable and all changed adapters.
 Auto starts the new process, drains the old one only after a heartbeat of the new one within one lease TTL, and otherwise restores the binary and keeps the old process; a notice names the failure until the node runs the target version or leaves `auto`.
 
@@ -2346,6 +2349,7 @@ Cost never downgrades a run's model tier; the floors are in §4.3.
 ### 11.1 Topologies
 One L0 process serves one project space, for one person or a team.
 It runs the sweeps and is the only writer of the ledger, a SQLite file in its home that also holds the audit log.
+At most once an hour a sweep checks the SQLite ledger disk and opens one notice for the space owner when free space falls below the larger of 1 GB and four times the ledger file size, resolving it on recovery and leaving it alone if the reading fails.
 The command line on the same machine uses a Unix socket.
 A team adds an HTTP listener (`--listen`) for nodes and other people.
 

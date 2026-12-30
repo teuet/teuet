@@ -15,11 +15,12 @@ import (
 // TestFleetNodeBlockContainsItsWorkersAndPools: each online node renders one block (WP-4, SPEC 4.2); the
 // worker running on it and the pool bound to it live inside that block and nowhere else, and no table
 // element is used anywhere for workers, nodes or pools. It also covers requirement 3: each node's own
-// version renders against the fleet-wide target, with "update available" or "pinned" where relevant.
+// version renders with the upgrade command or pinned policy where relevant.
 func TestFleetNodeBlockContainsItsWorkersAndPools(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
+	(*view.Nodes.Value)[0].UpgradeCommand = "teuet node upgrade --to v0.2.0"
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
@@ -40,11 +41,9 @@ func TestFleetNodeBlockContainsItsWorkersAndPools(t *testing.T) {
 		const workerNotInN3 = !n3.querySelector('a[href="#/work/O1.KR1.W1"]');
 		const poolCountOK = n1.querySelectorAll(".fleet-pool").length === 1 && n3.querySelectorAll(".fleet-pool").length === 1;
 		const tables = page.querySelectorAll("table").length;
-		// node-1 is v0.1.0 behind the v0.2.0 fleet target on a notify policy: "update available".
-		// node-3 is pinned to v0.2.0, its own current version: pinned always wins over the target.
 		const n1Version = n1.querySelector(".fleet-band-version").textContent;
 		const n3Version = n3.querySelector(".fleet-band-version").textContent;
-		const versionsOK = n1Version.includes("v0.1.0") && n1Version.includes("v0.2.0") && n3Version.includes("v0.2.0") && n3Version.includes("pinned");
+		const versionsOK = n1Version === "v0.1.0 · teuet node upgrade --to v0.2.0" && n3Version.includes("v0.2.0") && n3Version.includes("pinned");
 		return [bandNamesNode, workerInN1, workerNotInN3, poolCountOK, tables, versionsOK].join("|");
 	})()`)
 	if got != "true|true|true|true|0|true" {

@@ -593,8 +593,8 @@ func (a *agent) checkUpgrade(ctx context.Context) bool {
 
 // upgradeTargetLocked requires a.mu.
 func (a *agent) upgradeTargetLocked() string {
-	target := a.targetVersion
-	if target == a.cfg.Version || !a.cfg.UpgradePolicy.AllowsTarget(target) {
+	target := domain.NodeUpgradeTarget(a.cfg.Version, a.targetVersion)
+	if !a.cfg.UpgradePolicy.AllowsTarget(target) {
 		return ""
 	}
 	return target

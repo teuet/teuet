@@ -57,7 +57,7 @@ func (s *service) readItemStatus(ctx context.Context, r store.Reader, id domain.
 		return w, err
 	}
 	w.dossiers = []domain.Dossier{d}
-	w.byID, w.items, w.ids = indexDossiers(w.dossiers), w.dossiers, []domain.ID{id}
+	w.byID, w.ids = indexDossiers(w.dossiers), []domain.ID{id}
 	if w.asks, err = r.Asks(ctx, &id); err != nil {
 		return w, err
 	}
