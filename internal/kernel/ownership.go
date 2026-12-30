@@ -21,9 +21,13 @@ func (c command) mayChangeItem(owner domain.ID) bool {
 
 func (c command) requireMayChangeItem(owner domain.ID) error {
 	if !c.mayChangeItem(owner) {
-		return fmt.Errorf("%w: owned by %s; ask them with `teuet ask request --to %s --goal \"...\"`", ErrForbidden, owner, owner)
+		return ownedBy(owner, fmt.Sprintf("--to %s --goal \"...\"", owner))
 	}
 	return nil
+}
+
+func ownedBy(owner domain.ID, request string) error {
+	return fmt.Errorf("%w: owned by %s; ask them with `teuet ask request %s`", ErrForbidden, owner, request)
 }
 
 // hasSupervisor reports whether owner has an active supervisor (an active L3 token or hosted L3 lease).

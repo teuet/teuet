@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -90,7 +91,8 @@ func (c command) requireCanReopen(d domain.Dossier) error {
 			return nil
 		}
 	}
-	return ErrForbidden
+	item := cmp.Or(d.Handle.Handle, string(d.ID))
+	return ownedBy(d.Owner, "--back "+item+" --reason \"Please reopen this item\"")
 }
 
 // reopen moves a confirmed item back to running on a new intent revision with the same goal and

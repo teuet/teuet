@@ -627,7 +627,7 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 			if ask.Is(domain.AboutUnknownOutcome) {
 				return nil, fmt.Errorf("%w: only the item owner %s can resolve this outcome", ErrForbidden, ask.Addressee)
 			}
-			return nil, ErrForbidden
+			return nil, fmt.Errorf("%w: this question is addressed to %s", ErrForbidden, ask.Addressee)
 		}
 		if c.planner != nil && domain.WorkRequestAsk(ask) {
 			if err := c.requireWorkRequestNotTransferred(ask); err != nil {
