@@ -306,15 +306,15 @@ Every view and count reads the current binding.
 
 Goals accept an optional member `owner`, calendar `starts_on` and `due_on`, and `expected`; KRs also single-line `target_value` and `current_value` (up to 120 characters).
 `starts_on` is not after `due_on`.
-`expected` holds at most 12 points, each a date and the value expected by then in the measure of the goal (for an Objective, whole numbers of key results met); dates rise and values do not fall.
+`expected` holds at most 12 points, each a date and the value expected by then in the measure of the goal (for an Objective, whole numbers of key results met); dates rise, and values all rise or all fall (for an Objective they stay rising).
 It is set, replaced and removed as a whole (`--expected 2030-01-01=0,2030-03-01=10`, or `none`) and keeps who set it and when.
 Changing or clearing a set owner, date or `expected` requires a reason.
 Items keep only their own date and otherwise inherit that of the KR.
 
 L0 marks a date through three calendar days ahead as due soon and one before today as overdue, in the effective owner's time zone (else UTC); a set KR owner wins over the one derived from its open items.
 Closed goals and finished items have no due status.
-In the same time zone L0 calculates `plan` for each goal in Goals and Work: the share of the days from `starts_on` to `due_on` that has passed (0 to 1), the reached value and its target (for an Objective, closed KRs of all its KRs; for a KR, the numbers its values begin with), the value expected today, and reached minus expected.
-The expected value follows the straight line between two points and keeps the last value after the last date; before the first date it is unavailable.
+In the same time zone L0 calculates `plan` for each goal in Goals and Work: the share of the days from `starts_on` to `due_on` that has passed (0 to 1), the reached value and its target (for an Objective, closed KRs of all its KRs; for a KR, the numbers its values begin with), the value expected today, reached minus expected, and `behind` (below a rising course or above a falling one).
+The expected value follows the straight line between two points and keeps the last value after the last date; before the first date it is unavailable, and after the last date `behind` is omitted so an expired expectation gives no judgement.
 Nothing is filled in (K7): a missing `starts_on` is unknown, not the creation time, and without `expected` there is no difference and no judgement, only the reason `expected_missing`.
 A closed goal has neither a time share nor an expected value.
 One overdue alert per ID stays open until the date moves, the item ends or the goal closes; items that inherit rely on the KR's alert, which counts them.
@@ -2777,6 +2777,10 @@ The Board shows six stages per item: work, verify, review, audit, merge (not for
 A **Requirement** or **Design** step stands before Work when a `plan` or `design` artifact is linked to the item or to a direct dependency (named with its status), or `--design-first` is set; a **Feedback** step after Confirm when a defect or reopening was recorded.
 In a `confirmed` or `cancelled` item no step reads `waiting_human`, `running` or `pending`: a leftover wait reads `skipped`, an audit step with findings `flagged`.
 The Board clears `NeedsHuman` for both states.
+`changed_at` of an item is when its state or stage last changed for a reader: filed, a run started, delivered, judged, landed, confirmed, cancelled, parked, blocked, unblocked, or a question about it opened or settled.
+L0 reads it from the ledger; heartbeats, a queued run, a wait for a node or for quota, a priority and a note do not count, and an unknown time is left out.
+After an item ended only a question moves it.
+`changed` of a key result and of an objective counts the items with a `changed_at` in the last 24 hours, cancelled ones included.
 
 **Outcome** of a confirmed item, named by L0: `reviewed` (no outside target), `published` (files at an external place, with `version` when known), `operated` (an operation) or `merged`.
 Only a merge reads as landed.

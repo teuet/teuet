@@ -32,7 +32,7 @@
 
 .metric-label { font-weight: 500; overflow-wrap: anywhere; }
 .metric-table td.metric-name { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
-.evidence-link { background: none; border: 0; padding: 0; min-height: 0; color: var(--l0-text); font-size: 12px; font-weight: 400; text-decoration: underline; }
+.evidence-link { background: none; border: 0; padding: 0; min-height: 0; color: var(--accent-text); font-size: 12px; font-weight: 400; text-decoration: underline; }
 .evidence-link:hover:not(:disabled) { background: none; color: var(--ink); }
 /* A metric row's evidence: a small "↗" icon button inline at the end of the row, not an underlined
    text line (SPEC §4.3). The accessible name carries the count; the glyph is decorative.
@@ -95,8 +95,8 @@
 .evo-track-label { font-size: 12px; color: var(--muted); }
 .evo-track-dots { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
 .evo-dot-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 120px; }
-.evo-dot { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; border: 2px solid var(--l0); font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--ink); background: var(--surface); }
-.evo-dot-wrap.is-live .evo-dot { background: var(--l0-bg); color: var(--l0-text); }
+.evo-dot { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; border: 2px solid var(--accent); font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--ink); background: var(--surface); }
+.evo-dot-wrap.is-live .evo-dot { background: var(--accent-bg); color: var(--accent-text); }
 .evo-dot.is-rollback { border-color: var(--danger); border-style: dashed; }
 .evo-live-tag { font-size: 10px; padding: 0 6px; background: var(--surface); }
 .evo-dot-caption { color: var(--muted); overflow-wrap: anywhere; }

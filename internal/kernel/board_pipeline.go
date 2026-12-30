@@ -23,8 +23,9 @@ type dossierFacts struct {
 	effects       []domain.SideEffect
 	findings      []domain.AuditFinding
 	confirmedAt   *time.Time
-	noMerge       bool   // an item without a merge run has no merge stage
-	mergeName     string // domain.Dossier.MergeName
+	changedAt     time.Time // domain.BoardCell.ChangedAt, zero when unknown
+	noMerge       bool      // an item without a merge run has no merge stage
+	mergeName     string    // domain.Dossier.MergeName
 	wait          *domain.DossierWait
 	mergeWait     *domain.DossierWait
 	outcome       *domain.Outcome
@@ -414,9 +415,82 @@ func (w *workFacts) collectFacts(ctx context.Context, r store.Reader, rows []dom
 	return w.collectPipelineHistory(ctx, r, rows)
 }
 
-var pipelineAuditKinds = []domain.EventKind{domain.EventDefectReported, domain.EventDossierTouched, domain.EventVerdictRecorded}
+var pipelineAuditKinds = []domain.EventKind{
+	domain.EventDefectReported, domain.EventDossierTouched, domain.EventVerdictRecorded,
+	domain.EventAskOpened, domain.EventAskAnswered, domain.EventAskWithdrawn,
+}
+
+// noteChanges dates the last change of each item that a reader cares about. How an item ended is
+// its last one, unless a question about it came later.
+func (w *workFacts) noteChanges(rows []domain.AuditRow) {
+	note := func(id domain.ID, at time.Time) {
+		if f := w.facts[id]; f != nil {
+			f.changedAt = later(f.changedAt, at)
+		}
+	}
+	for _, row := range rows {
+		switch row.Kind {
+		case domain.EventAskOpened, domain.EventAskAnswered, domain.EventAskWithdrawn:
+			if row.Detail.ReasonCode == askJoinedCode { // an open question took in another item, whose wait changed
+				continue
+			}
+			for _, id := range row.Detail.RelatedIDs {
+				note(id, row.At)
+			}
+			note(ptrID(row.DossierID), row.At)
+		default:
+			if id := ptrID(row.DossierID); changesItem(w.byID[id], row) {
+				note(id, row.At)
+			}
+		}
+	}
+	for _, d := range w.dossiers {
+		if d.ConfirmedAt != nil {
+			note(d.ID, *d.ConfirmedAt)
+		}
+		if domain.TerminalState(d.State) {
+			continue
+		}
+		f := w.facts[d.ID]
+		for _, run := range f.runs {
+			if run.LeasedAt != nil && run.Role != domain.RunCoordinator && run.Role != domain.RunProposer {
+				note(d.ID, *run.LeasedAt)
+				if run.Role == domain.RunVerifier && run.EndedAt != nil {
+					note(d.ID, *run.EndedAt)
+				}
+			}
+		}
+		for _, e := range f.effects {
+			if e.Action == domain.ActionMerge && e.State == domain.SideEffectCommitted {
+				note(d.ID, e.UpdatedAt)
+			}
+		}
+	}
+}
+
+// changesItem reports whether row brought d to its state or, while d is unfinished, judged, blocked or unblocked it.
+func changesItem(d domain.Dossier, row domain.AuditRow) bool {
+	if state, _ := changeString(row, "state"); state != "" && state == string(d.State) {
+		return true
+	}
+	if domain.TerminalState(d.State) {
+		return false
+	}
+	return row.Kind == domain.EventDossierCreated || row.Kind == domain.EventVerdictRecorded ||
+		slices.ContainsFunc(row.Detail.Changes, func(ch domain.FieldChange) bool {
+			return ch.Field == "waiting_on" && blocked(ch.Before) != blocked(ch.After)
+		})
+}
+
+// blocked reports whether a recorded waiting_on stops the item. A wait for a node or for quota is a run in the queue.
+func blocked(raw json.RawMessage) bool {
+	var on domain.WaitingOn
+	return json.Unmarshal(raw, &on) == nil &&
+		!slices.Contains([]domain.WaitingOn{"", domain.WaitNone, domain.WaitNode, domain.WaitQuota}, on)
+}
 
 func (w *workFacts) collectPipelineHistory(ctx context.Context, r store.Reader, rows []domain.AuditRow) error {
+	w.noteChanges(rows)
 	facts := w.facts
 	history := make(map[domain.ID][]domain.AuditRow)
 	for _, d := range w.dossiers {
@@ -1125,6 +1199,9 @@ func headline(state domain.DossierState, steps []domain.PipelineStep, wait domai
 func treeProgress(cells []domain.BoardCell, asOf time.Time) domain.TreeProgress {
 	var p domain.TreeProgress
 	for _, c := range cells {
+		if c.ChangedAt != nil && asOf.Sub(*c.ChangedAt) < 24*time.Hour {
+			p.Changed++
+		}
 		switch {
 		case c.State == domain.DossierCancelled:
 			p.Cancelled++
@@ -1155,6 +1232,7 @@ func addProgress(a, b domain.TreeProgress) domain.TreeProgress {
 	return domain.TreeProgress{
 		Scope: a.Scope + b.Scope, Landed: a.Landed + b.Landed, Running: a.Running + b.Running, NeedsHuman: a.NeedsHuman + b.NeedsHuman,
 		Waiting: a.Waiting + b.Waiting, Parked: a.Parked + b.Parked, Cancelled: a.Cancelled + b.Cancelled, Failed: a.Failed + b.Failed,
+		Changed: a.Changed + b.Changed,
 	}
 }
 

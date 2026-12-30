@@ -52,6 +52,68 @@ func TestWorkOutlineSpacingAndConsistentObjectiveMeasure(t *testing.T) {
 	}
 }
 
+func TestWorkKeyboardSelectionDistinguishesFocus(t *testing.T) {
+	t.Parallel()
+	h := newWorkShell(t, workBoard([]wObj{{krs: []wKR{{items: landed(2)}}}}))
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".w-row").length === 2`)
+
+	// The rail entry precedes the two items in the shell's keyboard order.
+	browser.Eval(t, `document.querySelector(".w-row").focus()`)
+	key(t, browser, "j")
+	key(t, browser, "j")
+	key(t, browser, "j")
+	key(t, browser, "k")
+	browser.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "rawKeyDown", "key": "Tab", "windowsVirtualKeyCode": 9}, nil)
+	browser.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": "Tab", "windowsVirtualKeyCode": 9}, nil)
+	if got := browser.EvalString(t, `(() => {
+		const row = document.querySelector(".w-row");
+		const title = row.querySelector(".w-title");
+		const selected = getComputedStyle(row);
+		const focused = getComputedStyle(title);
+		if (!row.matches('.row-selected[aria-current="true"]') || selected.boxShadow === "none") return "lost selection";
+		if (document.activeElement !== title || focused.outlineStyle !== "solid") return "missing title focus";
+		return selected.outlineStyle;
+	})()`); got != "none" {
+		t.Errorf("selected row after Tab = %s, want only the title outlined", got)
+	}
+}
+
+// The j/k mark must outlive a live update, which clears aria-current, and show on a key result without items.
+func TestWorkKeyboardSelectionStaysVisible(t *testing.T) {
+	t.Parallel()
+	board := func(title string) domain.BoardView {
+		return workBoard([]wObj{{krs: []wKR{{title: title}, {items: landed(1)}}}})
+	}
+	h := newWorkShell(t, board("Empty"))
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".w-row").length === 1`)
+	marked := func(selector string) {
+		t.Helper()
+		if got := browser.EvalString(t, `(() => {
+			const selected = document.querySelector(".work .row-selected");
+			if (!selected?.matches(`+"`"+selector+"`"+`)) return "selected " + selected?.className;
+			const cs = getComputedStyle(selected.querySelector(":scope > .blk-band") || selected);
+			return cs.outlineStyle + " " + (cs.boxShadow.includes("inset") ? "marked" : "unmarked");
+		})()`); got != "none marked" {
+			t.Errorf("%s = %q, want a flat mark without a ring", selector, got)
+		}
+	}
+	key(t, browser, "j") // the rail entry
+	key(t, browser, "j")
+	marked(".kr")
+	key(t, browser, "j")
+	marked(".w-row")
+	h.serve(board("Renamed"))
+	h.push()
+	browser.Wait(t, `document.querySelector(".kr-title").textContent.includes("Renamed") && !document.querySelector(".w-row").hasAttribute("aria-current")`)
+	marked(".w-row")
+}
+
 // legibilityBoard populates every stage status, early/late marks, needs-human, failed,
 // landed, and cancelled rows so contrast, glyph shapes, alignment and focus can be verified together.
 func legibilityBoard() domain.BoardView {
@@ -142,7 +204,7 @@ func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
 			return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 		};
 		const selectors = [
-			".w-handle", ".w-landed-at", ".w-phrase", ".o-unit", ".o-items", ".rail-num",
+			".w-handle", ".w-age", ".w-phrase", ".o-unit", ".o-items", ".rail-num",
 			".now-handle", ".now-phrase", ".kr-cancel-toggle",
 			".kr-cancel-rows .w-title", ".kr-cancel-rows .w-handle",
 			'.w-row[data-hl="failed"] .w-phrase', ".chip-stuck",
@@ -216,7 +278,8 @@ func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
 
 	// One focus ring everywhere: 2px solid accent with 2px offset, unclipped, distinct from selected row mark.
 	for _, theme := range []string{"light", "dark"} {
-		browser.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q`, theme))
+		browser.Eval(t, fmt.Sprintf(`window.scrollTo(0, 0); document.documentElement.dataset.theme = %q`, theme))
+		browser.Wait(t, `!document.querySelector(".o-block").classList.contains("is-compact")`)
 		if got := js(`
 			const probe = document.createElement("span");
 			probe.style.color = "var(--accent)";
@@ -272,5 +335,198 @@ func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
 		return bad.join("; ");
 	`); got != "" {
 		t.Errorf("390px stage header alignment: %s", got)
+	}
+}
+
+// TestWorkCalmVisualSystem pins the single calm visual system on Work:
+//  1. Exact type scale (18 / 13.5 / 13 / 20px mono tabular) and radii (10 / 8 / 6px).
+//  2. Containment once, at the Key Result (Objective sits on ground, KR is the one bordered surface).
+//  3. Green only for running (finished work goes quiet), one cobalt accent, nothing moves for ever.
+//  4. One glow only on running dots and the rail mark; translucent blurred topbar only; data areas solid.
+//  5. Under prefers-reduced-transparency: reduce, the topbar turns solid without blur and the glow disappears.
+//  6. Objective rail accent mark tracks the objective in view as the page scrolls, and collapses to a strip on phone.
+func TestWorkCalmVisualSystem(t *testing.T) {
+	t.Parallel()
+	view := workBoard([]wObj{
+		{title: "Work view legibility and keyboard access", krs: []wKR{
+			{title: "Achieved key result", items: landed(18), cancelled: 2, closed: true},
+			{title: "Active key result with every state", items: []wItem{
+				{state: domain.DossierConfirmed, title: "Landed item"},
+				{state: domain.DossierDelivered, needs: true, title: "Waiting on owner decision"},
+				{state: domain.DossierRunning, verify: domain.PipelineFailed, title: "Failed verification check"},
+				{state: domain.DossierRunning, verify: domain.PipelineRunning, title: "Running verification with marks"},
+			}},
+		}},
+		{title: "Second objective for rail navigation", krs: []wKR{
+			{title: "Queued work", items: landed(26)},
+		}},
+	})
+	view.Status = []domain.StatusLine{
+		{Group: "running", Handle: "O1.KR2.W4", Title: "Running verification with marks", Why: "running", Stage: domain.StageVerify, DossierID: view.Lanes[0].KeyResults[1].Rows[3].DossierID},
+		{Group: "needs_you", Handle: "O1.KR2.W2", Title: "Waiting on owner decision", Why: "needs", Stage: domain.StageConfirm, DossierID: view.Lanes[0].KeyResults[1].Rows[1].DossierID},
+	}
+
+	h := newWorkShell(t, view)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
+
+	setViewport(t, browser, 1280, 900, false)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".o-block").length === 2 && document.querySelectorAll(".now-row").length === 2 && document.querySelectorAll(".w-row").length === 48 && Boolean(document.querySelector('.cell[data-status="running"] .glyph')) && !document.querySelector(".rail-mark").hidden`)
+	browser.AssertClean(t)
+
+	for _, theme := range []string{"light", "dark"} {
+		browser.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q`, theme))
+		if got := js(`
+			const bad = [];
+			const cs = (sel) => getComputedStyle(document.querySelector(sel));
+			// Type scale and equal-width mono figure.
+			if (cs(".o-title").fontSize !== "18px") bad.push("o-title=" + cs(".o-title").fontSize);
+			if (cs(".kr-title").fontSize !== "13.5px") bad.push("kr-title=" + cs(".kr-title").fontSize);
+			if (cs(".w-title").fontSize !== "13px") bad.push("w-title=" + cs(".w-title").fontSize);
+			if (cs(".o-num").fontSize !== "20px") bad.push("o-num=" + cs(".o-num").fontSize);
+			if (!cs(".o-num").fontVariantNumeric.includes("tabular-nums")) bad.push("o-num-tabular=" + cs(".o-num").fontVariantNumeric);
+			// Radii: 10px block, 8px control, 6px tag.
+			if (cs(".kr.blk").borderTopLeftRadius !== "10px") bad.push("r-block=" + cs(".kr.blk").borderTopLeftRadius);
+			if (cs(".rail-entry").borderTopLeftRadius !== "8px") bad.push("r-ctl=" + cs(".rail-entry").borderTopLeftRadius);
+			if (cs(".o-pill").borderTopLeftRadius !== "6px") bad.push("r-tag=" + cs(".o-pill").borderTopLeftRadius);
+			// Containment once: Objective has no box border/background; KR is the single bordered surface.
+			if (cs(".o-block").borderTopWidth !== "0px") bad.push("o-block-border=" + cs(".o-block").borderTopWidth);
+			if (cs(".o-block").backgroundColor !== "rgba(0, 0, 0, 0)") bad.push("o-block-bg=" + cs(".o-block").backgroundColor);
+			if (cs(".kr.blk").borderTopWidth !== "1px") bad.push("kr-border=" + cs(".kr.blk").borderTopWidth);
+			// Green only for running; finished work goes quiet (no green on passed/landed/achieved).
+			const okColor = cs('.cell[data-status="running"] .glyph').backgroundColor;
+			if (cs('.w-row[data-landed="true"] .glyph').backgroundColor === okColor) bad.push("landed-uses-green");
+			if (cs('.cell[data-status="passed"] .glyph').borderRightColor === okColor) bad.push("passed-uses-green");
+			if (cs('.kr[data-rail="ok"] .kr-band').backgroundColor !== cs('.kr[data-rail="l0"] .kr-band').backgroundColor) bad.push("achieved-band-tinted");
+			// Nothing moves for ever.
+			for (const sel of ['.cell[data-status="running"] .glyph', '.now-row[data-group="running"] .now-dot', '.pulse-live']) {
+				if (cs(sel).animationName !== "none") bad.push("infinite-anim:" + sel + "=" + cs(sel).animationName);
+			}
+			// One glow only (running dot + rail mark); translucent blurred topbar; solid data areas.
+			for (const sel of ['.cell[data-status="running"] .glyph', '.now-row[data-group="running"] .now-dot', '.rail-mark']) {
+				if (cs(sel).boxShadow === "none") bad.push("missing-glow:" + sel);
+			}
+			if (cs('.now-row[data-group="needs_you"] .now-dot').boxShadow !== "none") bad.push("non-running-dot-glows");
+			if (!cs(".topbar").backdropFilter.includes("blur")) bad.push("topbar-no-blur=" + cs(".topbar").backdropFilter);
+			for (const sel of [".o-head", ".kr.blk", ".kr-band", ".blk-rows"]) {
+				const s = cs(sel);
+				if (s.backdropFilter !== "none") bad.push("data-blur:" + sel);
+				if (s.backgroundColor.startsWith("rgba(") && !s.backgroundColor.endsWith(", 1)")) bad.push("data-translucent:" + sel + "=" + s.backgroundColor);
+			}
+			return bad.join("; ");
+		`); got != "" {
+			t.Errorf("%s theme calm system: %s", theme, got)
+		}
+	}
+
+	// Rail accent mark moves with the objective in view when scrolling.
+	markTop1 := js(`return document.querySelector(".rail-mark").style.transform`)
+	browser.Eval(t, `document.querySelector('.o-block[data-key="o:o2"]').scrollIntoView({ behavior: "instant" })`)
+	browser.Wait(t, `document.querySelector('.rail-entry[data-target="o:o2"]')?.getAttribute("aria-current") === "location"`)
+	markTop2 := js(`return document.querySelector(".rail-mark").style.transform`)
+	if markTop1 == markTop2 {
+		t.Errorf("rail mark did not move on scroll: before=%q after=%q", markTop1, markTop2)
+	}
+
+	// Without transparency: topbar becomes solid with no blur, and the glow is gone.
+	browser.Call(t, "Emulation.setEmulatedMedia", map[string]any{
+		"features": []map[string]string{{"name": "prefers-reduced-transparency", "value": "reduce"}},
+	}, nil)
+	if got := js(`
+		const bad = [];
+		const cs = (sel) => getComputedStyle(document.querySelector(sel));
+		if (cs(".topbar").backdropFilter !== "none") bad.push("topbar-still-blurred=" + cs(".topbar").backdropFilter);
+		if (cs(".topbar").backgroundColor.startsWith("rgba(")) bad.push("topbar-still-translucent=" + cs(".topbar").backgroundColor);
+		for (const sel of ['.cell[data-status="running"] .glyph', '.now-row[data-group="running"] .now-dot', '.rail-mark']) {
+			if (cs(sel).boxShadow !== "none") bad.push("glow-remained:" + sel + "=" + cs(sel).boxShadow);
+		}
+		return bad.join("; ");
+	`); got != "" {
+		t.Errorf("prefers-reduced-transparency: %s", got)
+	}
+	browser.Call(t, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{}}, nil)
+
+	// Phone: rail becomes horizontal bar.
+	setViewport(t, browser, 390, 844, true)
+	browser.Wait(t, `getComputedStyle(document.querySelector(".work-rail")).flexDirection === "row"`)
+	if got := js(`return [getComputedStyle(document.querySelector(".rail-mark")).display, getComputedStyle(document.querySelector(".rail-list")).flexDirection].join()`); got != "none,row" {
+		t.Errorf("phone rail = %s, want none,row", got)
+	}
+}
+
+func TestWorkRailAndStatusTones(t *testing.T) {
+	t.Parallel()
+	objects := []wObj{
+		{title: "Queued", krs: []wKR{{title: "Waiting", items: append(landed(1), wItem{state: domain.DossierOpen})}}},
+		{title: "Running", krs: []wKR{{title: "Active", items: []wItem{{state: domain.DossierRunning}}}}},
+	}
+	for len(objects) < 14 {
+		objects = append(objects, wObj{title: "Finished", krs: []wKR{{title: "Done", items: landed(1)}}})
+	}
+	objects = append(objects, wObj{title: "Long", krs: []wKR{{title: "Main", items: landed(25)}}},
+		wObj{title: "Short", krs: []wKR{{title: "Tail", items: landed(2)}}})
+	view := workBoard(objects)
+	view.People = []domain.PersonStatus{{Member: "alice", OnCriticalPath: true}}
+	h := newWorkShell(t, view)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, browser, 1280, 900, false)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".w-row").length === 42 && document.querySelector(".rail-entry[aria-current]")`)
+
+	for _, theme := range []string{"light", "dark"} {
+		browser.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q`, theme))
+		if got := browser.EvalString(t, `(() => {
+			const bg = n => getComputedStyle(n).backgroundColor;
+			const green = bg(document.querySelector('.cell[data-status="running"] .glyph'));
+			const queued = document.querySelectorAll('[data-target="o:o1"] :is(.rail-glyph,.meter-fill), [data-key="o:o1"] :is(.blk-rail,.kr-bar-fill,.meter-fill)');
+			const active = document.querySelectorAll('[data-target="o:o2"] .rail-glyph, [data-key="o:o2"] .blk-rail');
+			return [...queued].filter(n => bg(n) === green).map(n => n.className)
+				.concat([...active].filter(n => bg(n) !== green).map(n => "missing " + n.className)).join();
+		})()`); got != "" {
+			t.Errorf("%s running colours: %s", theme, got)
+		}
+	}
+	for _, selector := range []string{".rail-entry", ".o-meter-row .meter-seg"} {
+		if got := browser.EvalString(t, fmt.Sprintf(`(() => {
+			const button = document.querySelector(%q);
+			button.click();
+			const target = document.querySelector(button.matches(".rail-entry") ? ".o-block" : ".kr-band");
+			const tint = getComputedStyle(target, "::before").backgroundColor;
+			target.style.backgroundColor = "var(--hold-bg)";
+			const amber = getComputedStyle(target).backgroundColor;
+			target.style.removeProperty("background-color");
+			return tint === amber ? "amber" : "ok";
+		})()`, selector)); got != "ok" {
+			t.Errorf("%s navigation highlight: %s", selector, got)
+		}
+	}
+	browser.Wait(t, `!document.querySelector(".m-new")`)
+	browser.Eval(t, `window.scrollTo(0, document.documentElement.scrollHeight)`)
+	browser.Wait(t, `document.querySelector(".rail-entry[aria-current]").dataset.target !== "o:o1" &&
+		!document.querySelector(".rail-mark").getAnimations().length`)
+	if got := browser.EvalString(t, `String(document.querySelector('[data-key="o:o15"] .o-head').getBoundingClientRect().top)`); got != "48" {
+		t.Errorf("expected the long objective under the top bar, got top %s", got)
+	}
+	if got := browser.EvalString(t, `document.querySelector(".rail-entry[aria-current]").dataset.target`); got != "o:o15" {
+		t.Errorf("at bottom, sticky objective is o:o15 but rail marks %s", got)
+	}
+	if got := browser.EvalString(t, `(() => {
+		const rail = document.querySelector(".work-rail").getBoundingClientRect();
+		const mark = document.querySelector(".rail-mark").getBoundingClientRect();
+		return String(mark.top >= rail.top && mark.bottom <= rail.bottom);
+	})()`); got != "true" {
+		t.Error("active mark is outside the visible rail")
+	}
+	browser.Eval(t, `document.querySelector('[data-view-mode="people"]').click()`)
+	browser.Wait(t, `!document.querySelector(".work-people").hidden`)
+	if got := browser.EvalString(t, `(() => {
+		const tag = getComputedStyle(document.querySelector(".people-critical"));
+		const button = getComputedStyle(document.querySelector(".now-expand"));
+		return String(tag.color === button.color || tag.borderColor === button.borderColor || tag.backgroundColor === button.backgroundColor);
+	})()`); got != "false" {
+		t.Error("critical path label uses the interaction accent")
 	}
 }

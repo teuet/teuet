@@ -147,7 +147,11 @@ func goalFlags(p *options, kr bool) func() domain.GoalFields {
 	relay := relayFlags(p)
 	owner := optional(p, "owner", "member ID, or none", clearable[domain.ID])
 	starts := optional(p, "starts", "calendar date (YYYY-MM-DD) the work starts, or none", clearable[string])
-	expected := optional(p, "expected", "what is expected by when, as YYYY-MM-DD=value,... with rising dates (at most 12 points), or none", expectedPoints)
+	expectedHelp := "what is expected by when, as YYYY-MM-DD=value,... with rising dates and rising whole numbers (at most 12 points), or none"
+	if kr {
+		expectedHelp = "what is expected by when, as YYYY-MM-DD=value,... with rising dates and values that all rise or all fall (at most 12 points), or none"
+	}
+	expected := optional(p, "expected", expectedHelp, expectedPoints)
 	due := optional(p, "due", "calendar date (YYYY-MM-DD), or none", clearable[string])
 	reason := p.String("reason", "", "reason for changing or clearing an owner, a date or the expected values")
 	target, current, recheck := new(*string), new(*string), new(*string)

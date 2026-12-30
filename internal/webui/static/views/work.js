@@ -11,7 +11,7 @@ import { isTyping } from "../lib/keys.js";
 import { skeleton, whenSlow, scrollToAndFlash, frame } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
-  createBlock, patchBlock, patchList, patchRail, patchNow, rowsOf, makeFx, step, stageName, statusName, outcomeText,
+  createBlock, createOverview, patchBlock, patchList, patchOverview, patchRail, patchNow, rowsOf, makeFx, step, stageName, statusName, outcomeText,
   unfoldKR, expandAll, collapseAll, allExpanded, STAGES, EARLY_STAGES, LATE_STAGES,
 } from "../lib/tree.js";
 
@@ -186,21 +186,32 @@ function watchBlock(obj) {
   compactor.observe(obj.querySelector(".o-sentinel"));
 }
 
-// The rail's "you are here" bar follows the Key Result block nearest under the sticky bars.
+// The rail's accent mark follows the Objective currently in view.
 let here;
 function watchKR(blk) {
   if (typeof IntersectionObserver !== "function") return;
   here ??= new IntersectionObserver(() => frame(markHere), { rootMargin: "-120px 0px 0px 0px", threshold: [0, 1] });
   here.observe(blk.querySelector(".kr-band"));
 }
+function currentObjective(blocks) {
+  return blocks.filter((b) => b.getBoundingClientRect().top <= 140).length - 1;
+}
 function markHere() {
   if (!W?.root.isConnected) return;
-  const bands = [...W.tree.querySelectorAll(".kr-band")];
-  const at = bands.filter((h) => h.getBoundingClientRect().top <= 160).pop() || bands[0];
-  W.rail.querySelectorAll("[aria-current]").forEach((n) => n.removeAttribute("aria-current"));
-  const obj = at?.closest(".o-block");
+  const blocks = [...W.tree.querySelectorAll(".o-block")];
+  const obj = blocks[Math.max(0, currentObjective(blocks))];
+  const previous = W.rail.querySelector("[aria-current]");
   const entry = obj && W.rail.querySelector(`[data-target="${CSS.escape(obj.dataset.key)}"]`);
-  entry?.setAttribute("aria-current", "location");
+  if (previous !== entry) {
+    previous?.removeAttribute("aria-current");
+    entry?.setAttribute("aria-current", "location");
+    if (entry && W.rail.scrollHeight > W.rail.clientHeight) {
+      const rail = W.rail.getBoundingClientRect();
+      const active = entry.getBoundingClientRect();
+      if (active.top < rail.top) W.rail.scrollTop += active.top - rail.top;
+      else if (active.bottom > rail.bottom) W.rail.scrollTop += active.bottom - rail.bottom;
+    }
+  }
   const mark = W.rail.querySelector(".rail-mark");
   mark.hidden = !entry;
   if (entry) {
@@ -208,6 +219,13 @@ function markHere() {
     mark.style.height = `${entry.offsetHeight}px`;
   }
 }
+let scrollPending = false;
+window.addEventListener("scroll", () => {
+  if (!scrollPending && W?.root.isConnected) {
+    scrollPending = true;
+    frame(() => { scrollPending = false; markHere(); });
+  }
+}, { passive: true });
 
 // toggleExpandAll flips every Key Result between fully open and fully shut; syncExpandAllLabel
 // keeps its button's own wording ("Expand all" / "Collapse all") matching the tree's real fold
@@ -235,20 +253,20 @@ function paintAll() {
 }
 
 // scrollToKR brings a Key Result's block into view (from a meter segment or the rail), unfolding it first.
-function scrollToKR(id) {
+function scrollToKR(id, opts) {
   if (W.viewMode === "people") setViewMode("goal");
   paintAll();
   const blk = W.tree.querySelector(`.kr[data-kr-id="${CSS.escape(String(id))}"]`);
   if (!blk) return;
   unfoldKR(blk);
-  scrollToAndFlash(blk.querySelector(".kr-band"));
+  scrollToAndFlash(blk.querySelector(".kr-band"), opts);
 }
 
-function jumpTo(target) {
+function jumpTo(target, opts) {
   if (W.viewMode === "people") setViewMode("goal");
   paintAll();
   const obj = W.tree.querySelector(`[data-key="${CSS.escape(target)}"]`);
-  if (obj) scrollToAndFlash(obj);
+  if (obj) scrollToAndFlash(obj, opts);
 }
 
 // lastConfirmedText names the most recently confirmed row, for the Now strip's empty line.
@@ -300,6 +318,7 @@ function paint(view, budget, fx) {
     W._cellsScope = W.scope;
   }
   W.ctx.setFreshness?.(view);
+  patchOverview(W.overview, view, fx);
   patchRail(W.rail.querySelector(".rail-list"), lanes.filter((lane) => lane !== view.unfiled), fx, scrollToKR);
   const [open, archived] = [(view.lanes || []).length, (view.archived || []).length];
   W.scopeBar.querySelector('[data-scope="open"]').textContent = t("work.scope.open", { n: open });
@@ -342,6 +361,7 @@ function paint(view, budget, fx) {
   else markSelected();
   clearLanded();
   syncExpandAllLabel();
+  frame(markHere);
   return complete;
 }
 
@@ -558,7 +578,7 @@ function onKey(e) {
     const next = rows[(at + 1) % rows.length];
     if (next) { pick(next._cell); next.scrollIntoView({ block: "center", behavior: "auto" }); next.focus({ preventScroll: true }); }
   } else if (e.key === previous || e.key === nextObjective) {
-    const now = blocks.filter((x) => x.getBoundingClientRect().top <= 140).length - 1;
+    const now = currentObjective(blocks);
     const to = blocks[Math.max(0, Math.min(blocks.length - 1, now + (e.key === nextObjective ? 1 : -1)))];
     if (to) scrollToAndFlash(to);
   } else if (e.key === fold) {
@@ -628,12 +648,13 @@ function build(root, ctx) {
       on: { click: () => setViewMode(m) },
     }, t(`work.view.${m}`))));
   const people = el("section", { class: "work-people", dataset: { section: "people" }, "aria-label": t("work.view.people"), hidden: true });
+  const overview = createOverview(jumpTo);
   const tree = el("div", { class: "work-tree", dataset: { section: "tree" } });
   const empty = el("p", { class: "work-empty muted", hidden: true }, t("work.empty"));
-  const main = el("div", { class: "work-main" }, nowStrip, knownStrip, viewBar, people, tree, empty);
+  const main = el("div", { class: "work-main" }, overview, nowStrip, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
-  W = { root, ctx, rail, scopeBar, viewBar, people, now, nowEmpty, nowExpand, knownStrip, knownHead, knownList, tree, empty, main, scope: "open", viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null };
+  W = { root, ctx, rail, overview, scopeBar, viewBar, people, now, nowEmpty, nowExpand, knownStrip, knownHead, knownList, tree, empty, main, scope: "open", viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null };
   ctx.setViewSurface?.({
     shortcuts: WORK_SHORTCUTS,
     commands: [
@@ -689,8 +710,8 @@ export function followHash(root, ctx) {
     // Close whatever panel module is already loaded, but never load it just to find out there is
     // nothing to close -- item-detail.js is lazy, for when a panel actually opens (W70 requirement 2).
     if (loaded) modules().then((m) => m.closeItem?.());
-    if (target.kind === "o") jumpTo(`o:${target.id}`);
-    else scrollToKR(target.id);
+    if (target.kind === "o") jumpTo(`o:${target.id}`, { instant: true });
+    else scrollToKR(target.id, { instant: true });
   } else if (id) {
     // Neither a cell nor an Objective/KR: let the panel open and report there is no such item (goal
     // item 1), naming it as the reader actually typed it, not the lowercased id used to match above.

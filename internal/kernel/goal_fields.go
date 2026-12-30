@@ -43,6 +43,7 @@ func validateExpected(points []domain.ExpectedPoint, wholeCounts bool) error {
 	if len(points) > maxExpectedPoints {
 		return invalid(fmt.Sprintf("expected takes at most %d points", maxExpectedPoints))
 	}
+	var rising, falling bool
 	for i, p := range points {
 		if p.On == "" {
 			return invalid("every expected point needs a date")
@@ -56,11 +57,22 @@ func validateExpected(points []domain.ExpectedPoint, wholeCounts bool) error {
 		if wholeCounts && (p.Value < 0 || p.Value != math.Trunc(p.Value)) {
 			return invalid("the expected values of an objective count key results met: whole numbers from 0")
 		}
-		if i > 0 && p.On <= points[i-1].On {
+		if i == 0 {
+			continue
+		}
+		if p.On <= points[i-1].On {
 			return invalid("expected dates must rise")
 		}
-		if i > 0 && p.Value < points[i-1].Value {
-			return invalid("expected values must not fall")
+		if wholeCounts && p.Value < points[i-1].Value {
+			return invalid("the expected values of an objective must rise")
+		}
+		if p.Value > points[i-1].Value {
+			rising = true
+		} else if p.Value < points[i-1].Value {
+			falling = true
+		}
+		if rising && falling {
+			return invalid("expected values must all rise or all fall")
 		}
 	}
 	return nil

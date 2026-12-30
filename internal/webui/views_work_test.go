@@ -68,6 +68,7 @@ func boardFixture(objectives [][]krSpec) domain.BoardView {
 					}
 					c := domain.BoardCell{DossierID: domain.ID(fmt.Sprintf("d-%s-%d", spec.id, n)), Handle: handle, Label: fmt.Sprintf("W%d", n),
 						Goal: "GOALTEXT of " + handle, State: state, WaitingOn: wait, OnCriticalPath: i == 0 && state == domain.DossierRunning}
+					c.ChangedAt = new(at.Add(-time.Duration(n*n) * 7919 * time.Millisecond))
 					if i == 0 {
 						c.ComplexityTier = &tier
 					}
@@ -174,6 +175,7 @@ type wItem struct {
 	wait   domain.WaitingOn      // overrides WaitingOn (default none, or human when needs is set)
 	title  string
 	n      int
+	ago    time.Duration // since its last change, 0 when unknown
 }
 
 type wKR struct {
@@ -236,7 +238,7 @@ found:
 
 func addTree(a, b domain.TreeProgress) domain.TreeProgress {
 	return domain.TreeProgress{Scope: a.Scope + b.Scope, Landed: a.Landed + b.Landed, Running: a.Running + b.Running, NeedsHuman: a.NeedsHuman + b.NeedsHuman,
-		Waiting: a.Waiting + b.Waiting, Parked: a.Parked + b.Parked, Cancelled: a.Cancelled + b.Cancelled}
+		Waiting: a.Waiting + b.Waiting, Parked: a.Parked + b.Parked, Cancelled: a.Cancelled + b.Cancelled, Changed: a.Changed + b.Changed}
 }
 
 func withRatio(p domain.TreeProgress, at time.Time) domain.TreeProgress {
@@ -296,6 +298,12 @@ func workBoard(objs []wObj) domain.BoardView {
 				if c.NeedsHuman {
 					c.Headline.WaitingFor = "alice"
 				}
+				if it.ago > 0 {
+					c.ChangedAt = new(at.Add(-it.ago))
+					if it.ago < 24*time.Hour {
+						p.Changed++
+					}
+				}
 				switch {
 				case it.state == domain.DossierConfirmed:
 					p.Landed++
@@ -345,7 +353,104 @@ func workBoard(objs []wObj) domain.BoardView {
 		view.Lanes = append(view.Lanes, lane)
 	}
 	view.Status = statusOf(view.Lanes)
+	fillOverview(&view)
 	return view
+}
+
+var overviewStages = []domain.PipelineStage{
+	domain.StageWork, domain.StageVerify, domain.StageReview,
+	domain.StageAudit, domain.StageMerge, domain.StageConfirm,
+}
+
+func fillOverview(view *domain.BoardView) {
+	peakOf := func(m map[domain.PipelineStage]int) *domain.OverviewStage {
+		var best *domain.OverviewStage
+		for _, st := range overviewStages {
+			if n := m[st]; n > 0 && (best == nil || n > best.Count) {
+				best = &domain.OverviewStage{Stage: st, Count: n}
+			}
+		}
+		return best
+	}
+	allStages := make(map[domain.PipelineStage]int, len(overviewStages))
+	for _, st := range overviewStages {
+		allStages[st] = 0
+	}
+	var totalReached, totalTarget float64
+	objectives := make([]domain.OverviewRow, 0, len(view.Lanes))
+	blockers := map[string]int{}
+	countBlockers := func(lane domain.BoardLane) {
+		for _, kr := range lane.KeyResults {
+			for _, c := range kr.Rows {
+				if c.State == domain.DossierConfirmed || c.State == domain.DossierCancelled {
+					continue
+				}
+				for _, h := range c.Headline.BlockedBy {
+					blockers[h]++
+				}
+			}
+		}
+	}
+	for _, lane := range view.Lanes {
+		stages := make(map[domain.PipelineStage]int, len(overviewStages))
+		for _, st := range overviewStages {
+			stages[st] = 0
+		}
+		for _, kr := range lane.KeyResults {
+			for _, c := range kr.Rows {
+				if c.State == domain.DossierConfirmed || c.State == domain.DossierCancelled || c.State == domain.DossierParked {
+					continue
+				}
+				if _, ok := stages[c.Headline.Stage]; ok {
+					stages[c.Headline.Stage]++
+				}
+			}
+		}
+		for _, st := range overviewStages {
+			allStages[st] += stages[st]
+		}
+		reached := float64(lane.Outcome.Achieved)
+		target := float64(lane.Outcome.KRs)
+		if lane.Objective.Plan != nil {
+			if lane.Objective.Plan.Reached.Value != nil {
+				reached = *lane.Objective.Plan.Reached.Value
+			}
+			if lane.Objective.Plan.Target.Value != nil {
+				target = *lane.Objective.Plan.Target.Value
+			}
+		}
+		totalReached += reached
+		totalTarget += target
+		objectives = append(objectives, domain.OverviewRow{
+			ObjectiveID: lane.Objective.ID, Reached: reached, Target: target, Stages: stages, Peak: peakOf(stages),
+		})
+		countBlockers(lane)
+	}
+	if view.Unfiled != nil {
+		countBlockers(*view.Unfiled)
+	}
+	var top *domain.OverviewBlocker
+	for h, n := range blockers {
+		if top == nil || n > top.Count || (n == top.Count && h < top.Handle) {
+			top = &domain.OverviewBlocker{Handle: h, Count: n}
+		}
+	}
+	var atRisk []string
+	for _, p := range view.People {
+		if p.AtRisk {
+			atRisk = append(atRisk, string(p.Member))
+		}
+	}
+	if len(objectives) == 0 && top == nil && len(atRisk) == 0 {
+		view.Overview = nil
+		return
+	}
+	view.Overview = &domain.BoardOverview{
+		All:        domain.OverviewRow{Reached: totalReached, Target: totalTarget, Stages: allStages, Peak: peakOf(allStages)},
+		Objectives: objectives,
+		TopBlocker: top,
+		AtRisk:     atRisk,
+	}
 }
 
 // krState mirrors domain.KRState's doc comment: Closed -> achieved; Paused -> paused; Scope == 0 -> no_work;
@@ -593,13 +698,15 @@ func TestWorkTreeLevelsAreVisuallyOrderedAndExpanded(t *testing.T) {
 	// Size, thickness and containment tell the three levels apart.
 	if got := js(`const px = (s, p) => parseFloat(getComputedStyle(document.querySelector(s))[p]);
 		return [px(".o-title", "fontSize"), px(".kr-title", "fontSize"), px(".w-title", "fontSize"), px(".o-meter-row .meter", "height"), px(".kr-bar", "height"),
-			document.querySelector(".o-meter-row .meter").getBoundingClientRect().width >= 3 * document.querySelector(".kr-bar").getBoundingClientRect().width].join()`); got != "20,15,13,8,4,true" {
-		t.Errorf("sizes = %s, want 20,15,13,8,4,true", got)
+			document.querySelector(".o-meter-row .meter").getBoundingClientRect().width >= 3 * document.querySelector(".kr-bar").getBoundingClientRect().width].join()`); got != "18,13.5,13,8,4,true" {
+		t.Errorf("sizes = %s, want 18,13.5,13,8,4,true", got)
 	}
 	if got := js(`const bad = [];
 		for (const n of document.querySelectorAll(".kr-band, .w-row")) if (!n.closest(".o-block")) bad.push("orphan " + n.className);
 		const obj = document.querySelector(".o-block");
-		if (getComputedStyle(obj).borderTopWidth !== "1px") bad.push("block border " + getComputedStyle(obj).borderTopWidth);
+		if (getComputedStyle(obj).borderTopWidth !== "0px") bad.push("objective border " + getComputedStyle(obj).borderTopWidth);
+		const kr = document.querySelector(".kr.blk");
+		if (getComputedStyle(kr).borderTopWidth !== "1px") bad.push("KR border " + getComputedStyle(kr).borderTopWidth);
 		const left = (s) => document.querySelector(s).getBoundingClientRect().left;
 		if (!(left(".o-title") < left(".kr-title"))) bad.push("objective title not left of KR title");
 		if (!(left(".w-title") >= left(".kr-title"))) bad.push("item title left of KR title");

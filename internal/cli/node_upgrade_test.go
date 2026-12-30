@@ -159,7 +159,20 @@ func TestHostUpgradeProbeHeartbeatsWithoutTakingTheHostLock(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("hosted supervisors require Unix")
 	}
-	home, cfg := nodeConfigFixture(t, `{"upgrade_policy":"auto","host_l3":{"member":"alice","runtime":"codex"}}`)
+	for _, policy := range []string{"auto", "default", "notify", "pinned v1.2.3"} {
+		t.Run(policy, func(t *testing.T) {
+			config := `{"host_l3":{"member":"alice","runtime":"codex"}}`
+			if policy != "default" {
+				config = fmt.Sprintf(`{"upgrade_policy":%q,"host_l3":{"member":"alice","runtime":"codex"}}`, policy)
+			}
+			checkHostUpgradeProbe(t, config, policy == "pinned v1.2.3")
+		})
+	}
+}
+
+func checkHostUpgradeProbe(t *testing.T, config string, pinned bool) {
+	t.Helper()
+	home, cfg := nodeConfigFixture(t, config)
 	lock, err := lockNodeHost(home, "alice")
 	if err != nil {
 		t.Fatal(err)
@@ -187,7 +200,14 @@ func TestHostUpgradeProbeHeartbeatsWithoutTakingTheHostLock(t *testing.T) {
 	defer srv.Close()
 	cfg.Target.server, cfg.Hosting = srv.URL, true
 	t.Setenv(hostUpgradeProbeEnv, "alice/codex")
-	if err := runNodeAgent(t.Context(), home, cfg, io.Discard, defaultNodeRunDeps()); err != nil {
+	err = runNodeAgent(t.Context(), home, cfg, io.Discard, defaultNodeRunDeps())
+	if pinned {
+		if err == nil || len(requests) != 0 {
+			t.Fatalf("pinned probe sent %d heartbeats, error %v", len(requests), err)
+		}
+		return
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	select {

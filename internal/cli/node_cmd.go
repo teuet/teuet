@@ -326,7 +326,7 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 		return err
 	}
 	if cfg.Hosting && os.Getenv(hostUpgradeProbeEnv) != "" {
-		if os.Getenv(hostUpgradeProbeEnv) != hostUpgradeIdentity(cfg.HostL3) || cfg.UpgradePolicy.Mode != nodeagent.UpgradeModeAuto {
+		if os.Getenv(hostUpgradeProbeEnv) != hostUpgradeIdentity(cfg.HostL3) || cfg.UpgradePolicy.Mode == nodeagent.UpgradeModePinned {
 			return errors.New("host configuration changed during upgrade")
 		}
 		client, err := deps.newClient(target.ClientConfig)

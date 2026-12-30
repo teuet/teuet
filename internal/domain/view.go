@@ -555,6 +555,8 @@ type BoardCell struct {
 	Title      string       `json:"title"`
 	Headline   CellHeadline `json:"headline"`
 	NeedsHuman bool         `json:"needs_human"`
+	// ChangedAt is when the item's state or stage last changed for a reader (SPEC §14.1), nil when the ledger does not say.
+	ChangedAt *time.Time `json:"changed_at,omitempty"`
 	// Outcome is set once the item is confirmed.
 	Outcome *Outcome `json:"outcome,omitempty"`
 }
@@ -601,8 +603,10 @@ type TreeProgress struct {
 	Cancelled  int `json:"cancelled"`
 	// Failed counts headline failures within Waiting/Running, excluding scheduled retries
 	// and node waits.
-	Failed int              `json:"failed"`
-	Ratio  Reading[float64] `json:"ratio"`
+	Failed int `json:"failed"`
+	// Changed counts the items, cancelled ones included, whose ChangedAt lies within the last day.
+	Changed int              `json:"changed,omitempty"`
+	Ratio   Reading[float64] `json:"ratio"`
 }
 
 // KRState is the L0-computed display state of a Key Result (SPEC §2.6, §5.2 item 1, §14.1).
@@ -740,12 +744,43 @@ type BoardLane struct {
 	KeyResults []BoardKR         `json:"key_results"`
 }
 
+// OverviewStage is one pipeline stage and its open item count in BoardOverview (K4).
+type OverviewStage struct {
+	Stage PipelineStage `json:"stage"`
+	Count int           `json:"count"`
+}
+
+// OverviewRow is one row of BoardOverview: either the combined total across open objectives
+// (ObjectiveID empty) or one open objective's progress and six-stage open counts.
+type OverviewRow struct {
+	ObjectiveID ID                    `json:"objective_id,omitempty"`
+	Reached     float64               `json:"reached"`
+	Target      float64               `json:"target"`
+	Stages      map[PipelineStage]int `json:"stages"`
+	Peak        *OverviewStage        `json:"peak,omitempty"`
+}
+
+// OverviewBlocker names the dependency blocking the most non-terminal items on the board.
+type OverviewBlocker struct {
+	Handle string `json:"handle"`
+	Count  int    `json:"count"`
+}
+
+// BoardOverview is the L0-computed plan summary rendered at the top of Work (K4).
+type BoardOverview struct {
+	All        OverviewRow      `json:"all"`
+	Objectives []OverviewRow    `json:"objectives,omitempty"`
+	TopBlocker *OverviewBlocker `json:"top_blocker,omitempty"`
+	AtRisk     []string         `json:"at_risk,omitempty"`
+}
+
 // BoardView is the L0-computed Board read contract: the ordered stage axis with fleet totals, then objective -> KR
 // -> cells by real lifecycle state (SPEC §1.3 K4). The axis is the lifecycle states that hold cells, never a kind of work.
 type BoardView struct {
 	ContractVersion int               `json:"contract_version"`
 	AsOf            time.Time         `json:"as_of"`
 	Stages          []BoardStageCount `json:"stages"`
+	Overview        *BoardOverview    `json:"overview,omitempty"`
 	Lanes           []BoardLane       `json:"lanes"`
 	Unfiled         *BoardLane        `json:"unfiled,omitempty"`
 	// Archived is the closed objectives in the same shape, items included; they count in no stage total.
