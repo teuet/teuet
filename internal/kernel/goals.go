@@ -17,7 +17,7 @@ func (s *service) GoalsView(ctx context.Context) (domain.GoalsView, error) {
 		if err != nil {
 			return domain.GoalsView{}, err
 		}
-		rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
+		rows, err := r.Audit(ctx, store.AuditFilter{Summary: true, Kinds: []domain.EventKind{
 			domain.EventOKREntered, domain.EventOKRPrioritySet,
 			domain.EventOKREdited, domain.EventOKRClosed, domain.EventOKRReopened, domain.EventOKRMoved, domain.EventDossierMoved,
 			domain.EventDossierCreated, domain.EventDependencyChanged,
@@ -26,7 +26,11 @@ func (s *service) GoalsView(ctx context.Context) (domain.GoalsView, error) {
 		if err != nil {
 			return domain.GoalsView{}, err
 		}
-		view, err := loadGoals(ctx, r, dossiers, rows, utc(s.clock.Now()))
+		open, err := openDependencies(ctx, r, dossiers, indexDossiers(dossiers))
+		if err != nil {
+			return domain.GoalsView{}, err
+		}
+		view, err := loadGoals(ctx, r, dossiers, open, rows, utc(s.clock.Now()))
 		if err != nil {
 			return domain.GoalsView{}, err
 		}
@@ -34,7 +38,7 @@ func (s *service) GoalsView(ctx context.Context) (domain.GoalsView, error) {
 		if slices.ContainsFunc(dossiers, func(d domain.Dossier) bool {
 			return isRemainingDossier(d) && d.ComplexityTier != nil
 		}) {
-			runs, err = r.Runs(ctx, nil)
+			runs, err = r.WorkingRuns(ctx, view.AsOf)
 			if err != nil {
 				return domain.GoalsView{}, err
 			}
@@ -168,7 +172,7 @@ func trimGoalsView(view *domain.GoalsView, dossiers []domain.Dossier) {
 	}
 }
 
-func loadGoals(ctx context.Context, r store.Reader, dossiers []domain.Dossier, rows []domain.AuditRow, at time.Time) (domain.GoalsView, error) {
+func loadGoals(ctx context.Context, r store.Reader, dossiers []domain.Dossier, open map[domain.ID]map[domain.ID]domain.DossierState, rows []domain.AuditRow, at time.Time) (domain.GoalsView, error) {
 	former, err := r.FormerHandles(ctx)
 	if err != nil {
 		return domain.GoalsView{}, err
@@ -208,10 +212,6 @@ func loadGoals(ctx context.Context, r store.Reader, dossiers []domain.Dossier, r
 	dossiers = slices.Clone(dossiers)
 	reader := deadlineReader{ctx, r, at, make(map[domain.ID]*time.Location)}
 	if err := reader.project(objectives, krs, dossiers, remainingByKR(dossiers)); err != nil {
-		return domain.GoalsView{}, err
-	}
-	open, err := openDependencies(ctx, r, dossiers)
-	if err != nil {
 		return domain.GoalsView{}, err
 	}
 	view := buildGoalsView(objectives, krs, dossiers, rows, at, open)

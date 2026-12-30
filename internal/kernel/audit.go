@@ -311,21 +311,19 @@ func (s *service) Findings(ctx context.Context, dossierID *domain.ID) ([]domain.
 
 // currentWaits projects the same waits as status, inside the writer transaction.
 func (c command) currentWaits() (workFacts, error) {
-	w, err := readWaitFacts(c.ctx, c.tx, c.at)
+	asks, err := c.tx.Asks(c.ctx, nil)
+	if err != nil {
+		return workFacts{}, err
+	}
+	w, err := readWaitFacts(c.ctx, c.tx, asks, c.at, false)
 	if err != nil {
 		return w, err
 	}
 	if w.runs, err = c.tx.Runs(c.ctx, nil); err != nil {
 		return w, err
 	}
-	var unfinished []domain.ID
-	for _, d := range w.dossiers {
-		if !domain.TerminalState(d.State) {
-			unfinished = append(unfinished, d.ID)
-		}
-	}
-	if len(unfinished) > 0 {
-		if w.rows, err = c.tx.Audit(c.ctx, store.AuditFilter{DossierIDs: unfinished, Kinds: statusAuditKinds}); err != nil {
+	if len(w.ids) > 0 {
+		if w.rows, err = c.tx.Audit(c.ctx, store.AuditFilter{DossierIDs: w.ids, Kinds: statusAuditKinds}); err != nil {
 			return w, err
 		}
 	}

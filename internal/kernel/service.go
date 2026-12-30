@@ -44,6 +44,7 @@ type service struct {
 	// at the same ledger position (SPEC §14.1).
 	teamScanMu sync.Mutex
 	teamScan   *teamScanCache
+	runHistory runHistory
 	// effCache memoizes EfficiencyView by requested window (see cachedEfficiencyView in
 	// queries.go): a window aggregate is recomputed on the next ledger mutation, but never
 	// more than once per effRecomputeInterval even on a busy ledger (live-budget requirement

@@ -48,11 +48,26 @@ func (e evidenceIndex) at(kind domain.EventKind, id domain.ID, at time.Time, c *
 	}
 }
 
+func confirmations(dossiers []domain.Dossier, evidence evidenceIndex, window domain.TimeRange, byBasis map[domain.ConfirmBasis]int) cohort {
+	var confirmed cohort
+	for _, d := range dossiers {
+		if d.State != domain.DossierConfirmed || d.ConfirmedAt == nil || !InWindow(*d.ConfirmedAt, window) {
+			continue
+		}
+		if byBasis != nil && d.ConfirmBasis != nil {
+			byBasis[*d.ConfirmBasis]++
+		}
+		confirmed.addConfirmation(d, evidence)
+	}
+	return confirmed
+}
+
 func confirmationCohorts(dossiers []domain.Dossier, evidence evidenceIndex, report *Report) (confirmed, mature, defects cohort) {
 	report.ConfirmedByBasis = map[domain.ConfirmBasis]int{
 		domain.ConfirmProbe: 0,
 		domain.ConfirmHuman: 0,
 	}
+	confirmed = confirmations(dossiers, evidence, report.Window, report.ConfirmedByBasis)
 	matureWindow := report.Window
 	if !matureWindow.From.IsZero() {
 		matureWindow.From = matureWindow.From.Add(-DefectMaturity)
@@ -65,12 +80,6 @@ func confirmationCohorts(dossiers []domain.Dossier, evidence evidenceIndex, repo
 			continue
 		}
 		at := *dossier.ConfirmedAt
-		if InWindow(at, report.Window) {
-			if dossier.ConfirmBasis != nil {
-				report.ConfirmedByBasis[*dossier.ConfirmBasis]++
-			}
-			confirmed.addConfirmation(dossier, evidence)
-		}
 		end := at.Add(DefectMaturity)
 		if end.After(report.AsOf) || !InWindow(at, matureWindow) {
 			continue

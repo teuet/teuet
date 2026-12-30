@@ -1,11 +1,16 @@
 package webui_test
 
 import (
+	"fmt"
 	"io/fs"
+	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/webui"
 )
 
@@ -29,7 +34,7 @@ func TestWorkHasNoQueueAndBadgeCountsOwnerOnly(t *testing.T) {
 	}
 
 	app := src("app.js")
-	if !strings.Contains(app, "view?.owner") && !strings.Contains(app, "view.owner") {
+	if !strings.Contains(app, "api.getAttention))?.owner") {
 		t.Error("app.js no longer reads the attention view's owner list for the badge")
 	}
 	if regexp.MustCompile(`state\.attention\s*=\s*Array\.isArray\(view\?\.items\)`).MatchString(app) {
@@ -49,4 +54,66 @@ func TestWorkHasNoQueueAndBadgeCountsOwnerOnly(t *testing.T) {
 	if !strings.Contains(activity, "view.owner") || !strings.Contains(activity, "view.l3") {
 		t.Error("views/activity.js's Decisions section does not read the attention view's owner/l3 split")
 	}
+}
+
+// TestWorkCountsTheOwnerLinesOfTheBoard holds the count that Work takes from the board's lines against L0's
+// split of the same lines, and that neither #/work nor #/now asks for the attention view as well.
+func TestWorkCountsTheOwnerLinesOfTheBoard(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
+	asks := []domain.Ask{
+		{Kind: domain.AskProductTradeoff},
+		{Kind: domain.AskProductTradeoff, OwnerReason: "handed over"},
+		{Kind: domain.AskProductTradeoff, UniquelyHuman: "taste"},
+		{Kind: domain.AskIrreversibleRisk},
+		{Kind: domain.AskAuthorization},
+		{Kind: domain.AskAuthorization, SupervisorSince: &since},
+	}
+	view, owner := workBoard(nil), 0
+	for i, ask := range asks {
+		ask.ID = domain.ID(fmt.Sprintf("ask-%d", i))
+		if ask.NeedsPerson() {
+			owner++
+		}
+		view.Status = append(view.Status, domain.StatusLine{Group: domain.StatusNeedsYou, Ref: ask.ID, Title: string(ask.ID), Why: "ask", Next: "answer",
+			Ask: &ask, OwnerReason: ask.OwnerReason, SupervisorSince: ask.SupervisorSince, Since: since})
+	}
+	for i, line := range []domain.StatusLine{
+		{Group: domain.StatusStopped, Why: "failed", OwnerReason: "handed over"}, // the person's
+		{Group: domain.StatusStopped, Why: "failed"},
+		{Group: domain.StatusWaiting, Why: "waiting", OwnerReason: "handed over", Member: "bob"},
+	} {
+		line.DossierID, line.Title, line.Since = domain.ID(fmt.Sprintf("item-%d", i)), fmt.Sprintf("Item %d", i), since
+		view.Status = append(view.Status, line)
+	}
+	owner++
+
+	var attention atomic.Int32
+	h := newWorkShellWith(t, view, true, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/views/attention" {
+				attention.Add(1)
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	page, cancel := workBrowser(t)
+	defer cancel()
+	badge := fmt.Sprintf(`document.getElementById("needs-badge")?.textContent === "%d"`, owner)
+	for _, route := range []string{"work", "now"} {
+		page.Navigate(t, h.srv.URL+"/?"+route+"#/"+route)
+		page.Wait(t, `location.hash === "#/work" && `+badge)
+	}
+	boards := h.boards.Load()
+	page.Eval(t, `document.getElementById("btn-refresh").click()`)
+	waitUntil(t, "board refresh", func() bool { return h.boards.Load() > boards })
+	page.Wait(t, badge)
+	if got := attention.Load(); got != 0 {
+		t.Errorf("Work asked for attention %d times, want 0", got)
+	}
+	page.AssertClean(t)
+	page.Eval(t, `location.hash = "#/fleet"`)
+	page.Wait(t, badge)
+	page.Eval(t, `document.getElementById("btn-refresh").click()`)
+	waitUntil(t, "attention read on another page", func() bool { return attention.Load() > 0 })
 }

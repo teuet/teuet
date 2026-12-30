@@ -55,6 +55,14 @@ func readFilteredList[T, F any](ctx context.Context, tx ledgerSQL, scan func(sca
 	return readList(ctx, tx, scan, query+" ORDER BY "+order)
 }
 
+// readListOf reads the records of the given items by ID, or those of every item when dossiers is nil.
+func readListOf[T any](ctx context.Context, tx ledgerSQL, scan func(scanner) (T, error), query string, dossiers []domain.ID) ([]T, error) {
+	if dossiers == nil {
+		return readList(ctx, tx, scan, query+" ORDER BY id")
+	}
+	return readList(ctx, tx, scan, query+" WHERE dossier_id IN ("+jsonIDs+") ORDER BY id", jsonArray(dossiers))
+}
+
 type jsonColumn struct {
 	value    any
 	nullable bool
@@ -308,6 +316,25 @@ func (r *ledgerReader) Runs(ctx context.Context, dossier *domain.ID) ([]domain.R
 	return readFilteredList(ctx, r.tx, scanRun, "SELECT "+runColumns+" FROM runs", "dossier_id = ?", "id", dossier)
 }
 
+func (r *ledgerReader) RunsOf(ctx context.Context, dossiers []domain.ID, since time.Time) ([]domain.Run, error) {
+	return readList(ctx, r.tx, scanRun, "SELECT "+runColumns+" FROM runs WHERE id IN (SELECT id FROM runs WHERE dossier_id IN ("+jsonIDs+")"+
+		" UNION SELECT id FROM runs WHERE ended_at IS NULL UNION SELECT id FROM runs WHERE ended_at >= ?) ORDER BY id",
+		jsonArray(dossiers), auditBound(since))
+}
+
+// WorkingRuns projects the lease intervals of confirmed, tiered items in run ID order.
+// An unfinished run invalidates the item's total, even if it has no lease yet.
+func (r *ledgerReader) WorkingRuns(ctx context.Context, at time.Time) ([]domain.Run, error) {
+	return readList(ctx, r.tx, func(row scanner) (domain.Run, error) {
+		var run domain.Run
+		err := row.Scan(&run.DossierID, &run.Role, textColumn(&run.TriggerKind), timestampColumn{&run.LeasedAt}, timestampColumn{&run.EndedAt})
+		return run.Classified(), err
+	}, `SELECT dossier_id, role, trigger_kind, leased_at, ended_at
+ FROM runs WHERE shadow_proposal_id IS NULL AND dossier_id IN (
+ SELECT id FROM dossiers WHERE state = 'confirmed' AND complexity_tier IS NOT NULL AND confirmed_at < ?
+ ) ORDER BY id`, auditBound(at))
+}
+
 func (r *ledgerReader) RecentResourceRuns(ctx context.Context, repo domain.ID, role domain.RunRole) ([]domain.Run, error) {
 	return readList(ctx, r.tx, scanRun, "SELECT "+runColumns+`
 		FROM runs WHERE memory_repo = ? AND role = ? AND ended_at IS NOT NULL AND lease_epoch > 0
@@ -346,8 +373,13 @@ func (r *ledgerReader) ArtifactLinks(ctx context.Context, dossier domain.ID) ([]
 	return readList(ctx, r.tx, scanArtifactLink, "SELECT "+artifactLinkColumns+" FROM artifact_links WHERE dossier_id = ? ORDER BY id", dossier)
 }
 
-func (r *ledgerReader) AllArtifactLinks(ctx context.Context) ([]domain.ArtifactLink, error) {
-	return readList(ctx, r.tx, scanArtifactLink, "SELECT "+artifactLinkColumns+" FROM artifact_links ORDER BY id")
+func (r *ledgerReader) NotesOf(ctx context.Context, dossiers []domain.ID) ([]Note, error) {
+	return readListOf(ctx, r.tx, func(row scanner) (Note, error) {
+		var n Note
+		err := row.Scan(&n.ID, &n.ArtifactSHA256, &n.DossierID, &n.IntentRev, &n.RunID, &n.ObservationID, timestampColumn{&n.LinkedAt}, &n.Type)
+		return n, err
+	}, "SELECT "+artifactLinkColumns+", type FROM (SELECT l.*, a.type FROM artifact_links l JOIN artifacts a ON a.sha256 = l.artifact_sha256"+
+		" WHERE a.type IN ('plan', 'design')) notes", dossiers)
 }
 
 const probeColumns = "id, dossier_id, intent_rev, delivery_sha256, check_id, run_id, evidence_sha256, result, recorded_at, duration_ms, package_durations_json, scoped_timeout_json"
@@ -371,8 +403,8 @@ func (r *ledgerReader) ProbeResultsByID(ctx context.Context, ids []domain.ID) ([
 	return readList(ctx, r.tx, scanProbe, "SELECT "+probeColumns+" FROM probe_results WHERE id IN ("+jsonIDs+") ORDER BY id", jsonArray(ids))
 }
 
-func (r *ledgerReader) AllProbeResults(ctx context.Context) ([]domain.ProbeResult, error) {
-	return readList(ctx, r.tx, scanProbe, "SELECT "+probeColumns+" FROM probe_results ORDER BY id")
+func (r *ledgerReader) ProbeResultsOf(ctx context.Context, dossiers []domain.ID) ([]domain.ProbeResult, error) {
+	return readListOf(ctx, r.tx, scanProbe, "SELECT "+probeColumns+" FROM probe_results", dossiers)
 }
 
 const verdictColumns = `id, artifact_sha256, dossier_id, intent_rev, decision, severity, reason, production_scenario,
@@ -418,6 +450,14 @@ func (r *ledgerReader) Ask(ctx context.Context, id domain.ID) (domain.Ask, error
 func (r *ledgerReader) Asks(ctx context.Context, dossier *domain.ID) ([]domain.Ask, error) {
 	return readFilteredList(ctx, r.tx, scanAsk, withMembers("asks", askColumns, askMembers),
 		"id IN (SELECT ask_id FROM ask_dossiers WHERE dossier_id = ?)", "id", dossier)
+}
+
+func (r *ledgerReader) PendingAsks(ctx context.Context) ([]domain.Ask, error) {
+	return readList(ctx, r.tx, scanAsk, withMembers("asks", askColumns, askMembers)+
+		" WHERE state IN ('open', 'timed_out') OR (id, COALESCE(root_cause_key, '')) IN"+
+		" (SELECT peer.ask_id, COALESCE(late.root_cause_key, '') FROM asks AS late"+
+		" JOIN ask_dossiers AS own ON own.ask_id = late.id JOIN ask_dossiers AS peer ON peer.dossier_id = own.dossier_id"+
+		" WHERE late.state = 'timed_out') ORDER BY id")
 }
 
 func (r *ledgerReader) OldestPressingAsk(ctx context.Context, owner domain.ID) (time.Time, error) {
@@ -536,13 +576,30 @@ func timePredicate(query string, args []any, column string, w domain.TimeRange) 
 
 // auditQuery uses the audit kind, time and dossier indexes to find matching rows.
 func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
-	return auditSelection(filter, postgres, auditColumns)
+	columns := auditColumns
+	if filter.Summary {
+		columns = `event_id, kind, entity_kind, entity_id, dossier_id, NULL, '', '', at,
+ CASE WHEN entity_kind = 'key_result' THEN detail_json ELSE '{}' END`
+	}
+	return auditSelection(filter, postgres, columns)
 }
 
 func auditSelection(filter AuditFilter, postgres bool, fields string) (string, []any) {
 	bounds, args := timePredicate("TRUE", nil, "at", filter.Window)
+	if filter.MetricActions != nil {
+		bounds += ` AND (CAST(json_extract(detail_json, '$.active_correction') AS TEXT) IN ('1','true')
+ OR CAST(json_extract(detail_json, '$.human_intervention') AS TEXT) IN ('1','true')`
+		if len(filter.MetricActions) > 0 {
+			bounds += " OR entity_kind = ? OR kind IN (" + placeholders(len(filter.MetricActions)) + ")"
+			args = append(args, domain.EntityAlert)
+			for _, kind := range filter.MetricActions {
+				args = append(args, kind)
+			}
+		}
+		bounds += ")"
+	}
 	predicate := " WHERE " + bounds
-	if len(filter.HistoryKinds) > 0 && len(args) > 0 {
+	if len(filter.HistoryKinds) > 0 && (len(args) > 0 || filter.MetricActions != nil) {
 		predicate = " WHERE ((" + bounds + ") OR kind IN (" + placeholders(len(filter.HistoryKinds)) + "))"
 		for _, kind := range filter.HistoryKinds {
 			args = append(args, kind)

@@ -74,7 +74,7 @@ func testTeamRecords(t *testing.T, open func() *ledgerDB) {
 		checkValue(t, []domain.PrincipalToken{token}, r.Tokens, ctx, &token.Owner)
 		checkValue(t, []domain.AuthorizationGrant{grant}, r.Grants, ctx, &l3.ID)
 		checkValue(t, []domain.AuthorizationGrant{}, r.Grants, ctx, &testActor.ID)
-		verdicts, err := r.AllVerdicts(ctx)
+		verdicts, err := r.VerdictsOf(ctx, nil)
 		must(t, err)
 		equal(t, verdicts, []domain.Verdict{relayed, delegated})
 		steers, err := r.AllSteers(ctx)

@@ -62,3 +62,12 @@ func TestAuditWindowUsesTimeIndexForCommonEvents(t *testing.T) {
 		}
 	}
 }
+
+// TestAuditEntityFilterUsesIndex pins the look-up of the evidence of a few entities among the events
+// of every item that ever was, which the brief and the inbox make on each read.
+func TestAuditEntityFilterUsesIndex(t *testing.T) {
+	plan := auditPlan(t, AuditFilter{EntityIDs: []domain.ID{"ask-1", "finding-1"}, Kinds: []domain.EventKind{domain.EventAskOpened, domain.EventFindingOpened}})
+	if !strings.Contains(plan, "audit_entity (entity_id=? AND kind=?)") {
+		t.Fatalf("expected an indexed entity look-up, got:\n%s", plan)
+	}
+}

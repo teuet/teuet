@@ -21,7 +21,7 @@ func WorkerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, thr
 	if err != nil {
 		return nil, err
 	}
-	verdicts, err := r.AllVerdicts(ctx)
+	verdicts, err := r.VerdictsOf(ctx, nil)
 	if err != nil {
 		return nil, err
 	}

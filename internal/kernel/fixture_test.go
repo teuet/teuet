@@ -390,12 +390,14 @@ func (tx *testTx) MemoryPeaks(context.Context, domain.ID, domain.ID, domain.RunR
 	return nil, nil
 }
 
-func (tx *testTx) ResourceReport(context.Context, domain.TimeRange) (*domain.ResourceReport, error) {
-	return nil, nil
+func (tx *testTx) ResourceReport(_ context.Context, w domain.TimeRange) (*domain.ResourceReport, error) {
+	tx.resourceReads++
+	return &domain.ResourceReport{Window: w}, nil
 }
 
-func (tx *testTx) TokenReport(context.Context, domain.TimeRange) (domain.TokenReport, error) {
-	return domain.TokenReport{}, nil
+func (tx *testTx) TokenReport(ctx context.Context, _ domain.TimeRange, resources domain.TimeRange) (domain.TokenReport, error) {
+	report, err := tx.ResourceReport(ctx, resources)
+	return domain.TokenReport{Resources: report}, err
 }
 
 type testTx struct {
@@ -442,11 +444,13 @@ type testTx struct {
 	err                error
 	auditCalls         int // counts Audit() calls filtered to EventNodeRetired, to pin retiredNodes' per-transaction cache
 	acceptanceReads    int
-	// teamScanCalls counts AllSteers/AllVerdicts/Audit calls, the full-history scans TeamView's
+	// teamScanCalls counts AllSteers/VerdictsOf/Audit calls, the full-history scans TeamView's
 	// bounded history pages (SPEC §14.1) must avoid once a cached aggregate or an indexed Recent*
 	// query covers the same read.
 	teamScanCalls    int
-	allVerdictsCalls int // counts AllVerdicts() calls, to pin EfficiencyView's cache (see efficiency_cache_test.go)
+	headlineReads    int
+	resourceReads    int
+	allVerdictsCalls int // counts VerdictsOf() calls, to pin EfficiencyView's cache (see efficiency_cache_test.go)
 	allSteersCalls   int // counts AllSteers() calls, to pin loadDecisions' bulk read (see efficiency_cache_test.go)
 	// grantCalls and grantsCalls count Grant() (per-id) and Grants() (bulk) reads, to pin
 	// TeamView's delegated-verdict resolution to one bulk read regardless of page size (see
@@ -550,6 +554,17 @@ func (tx *testTx) Runs(_ context.Context, dossier *domain.ID) ([]domain.Run, err
 	return slices.DeleteFunc(rows, func(r domain.Run) bool { return dossier != nil && !sameOptional(r.DossierID, dossier) }), nil
 }
 
+func (tx *testTx) WorkingRuns(ctx context.Context, at time.Time) ([]domain.Run, error) {
+	runs, err := tx.Runs(ctx, nil)
+	return slices.DeleteFunc(runs, func(run domain.Run) bool {
+		if run.DossierID == nil || run.Kind == domain.KindShadow {
+			return true
+		}
+		d := tx.dossiers[*run.DossierID]
+		return d.State != domain.DossierConfirmed || d.ComplexityTier == nil || d.ConfirmedAt == nil || !d.ConfirmedAt.Before(at)
+	}), err
+}
+
 func (tx *testTx) TokenWasteRuns(ctx context.Context, baseline, day, end time.Time) ([]domain.Run, error) {
 	runs, err := tx.Runs(ctx, nil)
 	recent := map[domain.ID]bool{}
@@ -585,13 +600,40 @@ func (tx *testTx) Artifacts(context.Context) ([]domain.Artifact, error) {
 	return out, nil
 }
 
-func (tx *testTx) AllArtifactLinks(context.Context) ([]domain.ArtifactLink, error) {
-	return slices.Clone(tx.links), nil
+// ofItems keeps the rows of the given items, or every row when ids is nil.
+func ofItems[T any](rows []T, ids []domain.ID, item func(T) domain.ID) ([]T, error) {
+	return slices.DeleteFunc(slices.Clone(rows), func(row T) bool { return ids != nil && !slices.Contains(ids, item(row)) }), nil
 }
 
-func (tx *testTx) AllProbeResults(context.Context) ([]domain.ProbeResult, error) {
-	return slices.Clone(tx.probes), nil
+func (tx *testTx) NotesOf(_ context.Context, ids []domain.ID) ([]store.Note, error) {
+	var notes []store.Note
+	for _, link := range tx.links {
+		if kind := tx.artifacts[link.ArtifactSHA256].Type; kind == domain.ArtifactPlan || kind == domain.ArtifactDesign {
+			notes = append(notes, store.Note{ArtifactLink: link, Type: kind})
+		}
+	}
+	return ofItems(notes, ids, func(n store.Note) domain.ID { return n.DossierID })
 }
+
+func (tx *testTx) ProbeResultsOf(_ context.Context, ids []domain.ID) ([]domain.ProbeResult, error) {
+	return ofItems(tx.probes, ids, func(p domain.ProbeResult) domain.ID { return p.DossierID })
+}
+
+func (tx *testTx) AuditFindingsOf(_ context.Context, ids []domain.ID) ([]domain.AuditFinding, error) {
+	return ofItems(tx.findings, ids, func(f domain.AuditFinding) domain.ID { return f.DossierID })
+}
+
+func (tx *testTx) PendingFindings(context.Context) ([]domain.AuditFinding, error) {
+	return slices.DeleteFunc(slices.Clone(tx.findings), func(f domain.AuditFinding) bool { return !f.ForSupervisor() }), nil
+}
+
+func (tx *testTx) RunsOf(_ context.Context, ids []domain.ID, since time.Time) ([]domain.Run, error) {
+	return slices.DeleteFunc(classified(ordered(tx.runs)), func(r domain.Run) bool {
+		return !slices.Contains(ids, ptrID(r.DossierID)) && r.EndedAt != nil && r.EndedAt.Before(since)
+	}), nil
+}
+
+func (tx *testTx) PendingAsks(ctx context.Context) ([]domain.Ask, error) { return tx.Asks(ctx, nil) }
 
 func (tx *testTx) ArtifactLinks(_ context.Context, id domain.ID) ([]domain.ArtifactLink, error) {
 	return slices.DeleteFunc(slices.Clone(tx.links), func(link domain.ArtifactLink) bool { return link.DossierID != id }), nil
@@ -717,11 +759,14 @@ func (tx *testTx) Audit(_ context.Context, f store.AuditFilter) ([]domain.AuditR
 	if slices.Contains(f.Kinds, domain.EventNodeRetired) {
 		tx.auditCalls++
 	}
+	if slices.Equal(f.Kinds, []domain.EventKind{domain.EventHostedTokenUsage}) {
+		tx.headlineReads++
+	}
 	if slices.Equal(f.Kinds, teamDecisionAuditKinds) {
 		tx.teamScanCalls++
 	}
 	return slices.DeleteFunc(slices.Clone(tx.events[min(f.AfterPosition, int64(len(tx.events))):]), func(ev domain.AuditRow) bool {
-		return (f.TokenItem != "" && (ev.Detail.TokenIncrease == nil || f.TokenItem != ev.Detail.TokenIncrease.Item)) ||
+		return (!slices.Contains(f.HistoryKinds, ev.Kind) && !f.IncludesAction(ev)) || (f.TokenItem != "" && (ev.Detail.TokenIncrease == nil || f.TokenItem != ev.Detail.TokenIncrease.Item)) ||
 			(f.EntityID != nil && *f.EntityID != ev.EntityID) ||
 			(len(f.EntityIDs) > 0 && !slices.Contains(f.EntityIDs, ev.EntityID)) ||
 			(len(f.At) > 0 && !slices.Contains(f.At, ev.At.UnixMicro())) || (f.DossierID != nil && !sameOptional(f.DossierID, ev.DossierID)) ||
@@ -936,7 +981,7 @@ func (tx *testTx) SideEffects(_ context.Context, filter store.SideEffectFilter) 
 	out := make([]domain.SideEffect, 0, len(tx.sideEffects))
 	for _, k := range slices.Sorted(maps.Keys(tx.sideEffects)) {
 		se := tx.sideEffects[k]
-		if filter.DossierID != nil && se.DossierID != *filter.DossierID {
+		if filter.DossierID != nil && se.DossierID != *filter.DossierID || filter.DossierIDs != nil && !slices.Contains(filter.DossierIDs, se.DossierID) {
 			continue
 		}
 		if filter.Scope == store.SideEffectsAll || merge.ExternalOpen(se) || landingUnrecorded(se) ||

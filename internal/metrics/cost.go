@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"maps"
 	"math"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
 )
 
 // Prices indexes declared prices by runtime and model. A nil entry means declarations disagree.
@@ -252,6 +254,25 @@ func (prices Prices) settledAmount(run domain.Run, window domain.TimeRange) amou
 	return prices.runAmount(run)
 }
 
+// ConfirmedCost uses the same cohort and pricing as Efficiency without collecting
+// evidence or calculating overhead. Only hosted usage and prices are missing from Fleet.
+func ConfirmedCost(ctx context.Context, rd store.Reader, dossiers []domain.Dossier, runs []domain.Run, window domain.TimeRange, at time.Time) (domain.MetricReading, error) {
+	confirmed := confirmations(dossiers, nil, window, nil)
+	if confirmed.count == 0 {
+		return domain.MetricReading{Reading: domain.Unavailable[float64]("no confirmed dossiers in the window", at)}, nil
+	}
+	pools, err := rd.Pools(ctx, nil)
+	if err != nil {
+		return domain.MetricReading{}, err
+	}
+	events, err := rd.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventHostedTokenUsage}, Window: domain.TimeRange{To: window.To}})
+	if err != nil {
+		return domain.MetricReading{}, err
+	}
+	cost, _, _, _ := costMetrics(runs, events, ModelPrices(pools), confirmed, nil, window, at)
+	return toMetricReading(cost, "primary"), nil
+}
+
 // CostPerConfirmed counts all non-shadow runs of items confirmed in window (whenever they ran,
 // up to window.To), non-item non-shadow runs overlapping window, and hosted supervisor usage
 // (item-tied for those confirmed items up to window.To, plus untied usage in window, which is
@@ -267,34 +288,34 @@ func costMetrics(runs []domain.Run, events []domain.AuditRow, prices Prices, con
 	}
 	throughWindow := domain.TimeRange{To: window.To}
 	for _, run := range runs {
-		var a amount
 		inWindow := runOverlaps(run, window)
+		var target *costTotal
+		if run.Kind != domain.KindShadow {
+			if run.DossierID == nil && inWindow {
+				target = &sharedRuns
+			} else if run.DossierID != nil && runOverlaps(run, throughWindow) {
+				target = items[*run.DossierID]
+			}
+		}
+		if target == nil && (!inWindow || evidence == nil) {
+			continue
+		}
+		bounds := throughWindow
 		if inWindow {
-			a = prices.settledAmount(run, window)
+			bounds = window
+		}
+		a := prices.settledAmount(run, bounds)
+		if inWindow && evidence != nil {
 			overhead.add(run, a)
 			evidence.addRun(run, &shareEvidence)
 			if a.Value != nil && run.DossierID != nil {
 				shareNames = append(shareNames, *run.DossierID)
 			}
 		}
-		if run.Kind == domain.KindShadow {
+		if target == nil {
 			continue
 		}
-		if run.DossierID == nil {
-			if !inWindow {
-				continue
-			}
-			sharedRuns.add(run, a)
-		} else {
-			item := items[*run.DossierID]
-			if item == nil || !runOverlaps(run, throughWindow) {
-				continue
-			}
-			if !inWindow {
-				a = prices.settledAmount(run, throughWindow)
-			}
-			item.add(run, a)
-		}
+		target.add(run, a)
 		evidence.addRun(run, &primaryEvidence)
 	}
 	hostedPrices := prices.byModel()
@@ -318,6 +339,11 @@ func costMetrics(runs []domain.Run, events []domain.AuditRow, prices Prices, con
 		target.add(domain.Run{}, amount)
 		primaryEvidence.addEvent(ev)
 	}
+	cost := measurement(CostPerConfirmed, asOf, confirmed, primaryEvidence)
+	cost.Ratio, cost.Reading = confirmedCost(confirmed, items, sharedRuns, sharedSupervisor, asOf)
+	if evidence == nil {
+		return cost, Measurement{}, nil, nil
+	}
 	var sharedCost *domain.Reading[float64]
 	if sharedSupervisor.settled+len(sharedSupervisor.missing) > 0 {
 		r := sharedSupervisor.priced(sharedSupervisor.total, asOf)
@@ -326,8 +352,6 @@ func costMetrics(runs []domain.Run, events []domain.AuditRow, prices Prices, con
 		}
 		sharedCost = &r
 	}
-	cost := measurement(CostPerConfirmed, asOf, confirmed, primaryEvidence)
-	cost.Ratio, cost.Reading = confirmedCost(confirmed, items, sharedRuns, sharedSupervisor, asOf)
 	share := measurement(MetaOverheadShare, asOf, cohort{
 		count: overhead.settled + len(overhead.missing), dossiers: shareNames, evidence: shareEvidence.evidence,
 	}, cohort{})

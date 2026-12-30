@@ -115,6 +115,15 @@ func (r *ledgerReader) AuditFindings(ctx context.Context, dossierID *domain.ID) 
 	return readFilteredList(ctx, r.tx, scanAuditFinding, "SELECT "+auditFindingColumns+" FROM audit_findings", "dossier_id = ?", "id", dossierID)
 }
 
+func (r *ledgerReader) AuditFindingsOf(ctx context.Context, dossiers []domain.ID) ([]domain.AuditFinding, error) {
+	return readListOf(ctx, r.tx, scanAuditFinding, "SELECT "+auditFindingColumns+" FROM audit_findings", dossiers)
+}
+
+func (r *ledgerReader) PendingFindings(ctx context.Context) ([]domain.AuditFinding, error) {
+	return readList(ctx, r.tx, scanAuditFinding, "SELECT "+auditFindingColumns+" FROM audit_findings"+
+		" WHERE state = 'open' OR state = 'acknowledged' AND decision_by_kind = 'kernel' ORDER BY id")
+}
+
 const blindSampleColumns = `id, week_key, dossier_id, state, missed_category, notes, evidence_refs_json,
 	reviewer_id, reviewer_kind, selected_at, reviewed_at`
 

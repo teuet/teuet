@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -167,7 +168,17 @@ func systemShellServer(t *testing.T, owner, l3 *atomic.Int32) *httptest.Server {
 	mux.HandleFunc("/api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
 		writeTestJSON(w, http.StatusOK, map[string]any{"auth": map[string]any{"principal": map[string]any{"id": "alice", "kind": "human"}, "owner": "alice", "token_id": "t", "scope": map[string]any{}}})
 	})
-	mux.HandleFunc("/api/v1/views/board", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, http.StatusOK, board) })
+	mux.HandleFunc("/api/v1/views/board", func(w http.ResponseWriter, r *http.Request) {
+		view := board
+		for i := range owner.Load() + l3.Load() {
+			line := domain.StatusLine{Group: domain.StatusNeedsYou, Ref: domain.ID(fmt.Sprintf("line-%d", i)), Title: "x", Why: "finding", Since: view.AsOf}
+			if i < owner.Load() {
+				line.Why, line.Ask = "ask", &domain.Ask{ID: line.Ref, Kind: domain.AskIrreversibleRisk}
+			}
+			view.Status = append(slices.Clone(view.Status), line)
+		}
+		writeTestJSON(w, http.StatusOK, view)
+	})
 	mux.HandleFunc("/api/v1/views/now", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, http.StatusOK, now) })
 	mux.HandleFunc("/api/v1/views/dossiers/", func(w http.ResponseWriter, r *http.Request) {
 		writeTestJSON(w, http.StatusOK, boardDossier(strings.TrimPrefix(r.URL.Path, "/api/v1/views/dossiers/")))

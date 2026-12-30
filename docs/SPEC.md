@@ -2721,6 +2721,7 @@ An unconfirmed item whose delivery is on its target reads "landed, not yet confi
 
 **Status lines** are computed by L0 for one member and their supervisor (K4), in the groups needs you, stopped, running, waiting, quota, longest standing first.
 `teuet status`, `teuet show`, Work, Activity > Decisions (`GET /api/v1/views/attention`), the L3 brief and `l3 wait` show the same lines, with the same name, reason and next step.
+Except for the board, which shows finished pipelines, they read history only for unfinished items: a finished item adds its own row and what still waits on it.
 - **What waits for a member** in "needs you" and "stopped" includes requests to them, their stopped items or ones awaiting decisions, and their KRs with all non-cancelled items confirmed.
   What names no person is everybody's.
   An item that needs another member stands under "waiting" with that name.

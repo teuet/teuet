@@ -11,38 +11,37 @@ import (
 
 // Keep ranking and grouping on the ledger side.
 const tokenFacts = `WITH
- events AS (
-  SELECT *, rowid AS seq FROM audit_events
-  WHERE kind IN ('dossier.state_changed','run.queued','run.failover','hosted_l3.token_usage')
- ),
  deliveries AS (
-  SELECT a.dossier_id, CAST(json_extract(ch.value, '$.after.intent_rev') AS BIGINT) AS intent_rev, a.at, a.seq, json_extract(a.detail_json, '$.artifact_hashes[0]') AS hash,
+  SELECT a.dossier_id, CAST(json_extract(ch.value, '$.after.intent_rev') AS BIGINT) AS intent_rev, a.at, a.rowid AS seq, json_extract(a.detail_json, '$.artifact_hashes[0]') AS hash,
    CASE WHEN json_extract(a.detail_json, '$.reason_code') = 'run_receipt' THEN json_extract(a.detail_json, '$.related_ids[0]') END AS run_id
-  FROM events a CROSS JOIN json_each(a.detail_json, '$.changes') ch
+  FROM audit_events a CROSS JOIN json_each(a.detail_json, '$.changes') ch
   WHERE a.kind = 'dossier.state_changed' AND json_extract(ch.value, '$.field') = 'delivery'
     AND json_extract(a.detail_json, '$.reason_code') IN ('run_receipt','observed_commit','external_commit')
- ),
- ranked_deliveries AS (
-  SELECT deliveries.*, LEAD(at) OVER (PARTITION BY dossier_id, intent_rev ORDER BY seq) AS next_at
-  FROM deliveries
  ),
  first_deliveries AS (
   SELECT dossier_id,intent_rev, MIN(seq) AS seq, MIN(at) AS at
   FROM deliveries GROUP BY dossier_id,intent_rev
  ),
+`
+
+const rejectedDeliveries = ` ranked_deliveries AS (
+  SELECT deliveries.*, LEAD(at) OVER (PARTITION BY dossier_id, intent_rev ORDER BY seq) AS next_at
+  FROM deliveries
+ ),
  rejected_deliveries AS (
-  SELECT DISTINCT d.run_id FROM ranked_deliveries d
+  SELECT d.run_id FROM ranked_deliveries d
   JOIN verdicts v ON v.dossier_id=d.dossier_id AND v.intent_rev=d.intent_rev AND v.artifact_sha256=d.hash
   WHERE d.run_id IS NOT NULL AND v.decision='reject' AND v.denied_at IS NULL
     AND v.created_at >= d.at AND (d.next_at IS NULL OR v.created_at <= d.next_at) AND v.created_at < ?
  ),
- run_times AS (
-  SELECT entity_id,
-   MIN(CASE WHEN kind IN ('run.queued','run.failover') THEN seq END) AS queued_seq
-  FROM events WHERE kind IN ('run.queued','run.failover') GROUP BY entity_id
+`
+
+const tokenRuns = ` run_times AS (
+  SELECT entity_id, MIN(rowid) AS queued_seq
+  FROM audit_events WHERE kind IN ('run.queued','run.failover') GROUP BY entity_id
  ),
  facts AS (
-  SELECT r.*,
+  SELECT r.id, r.dossier_id, r.model, r.outcome, r.queued_at, r.ended_at, r.cause, r.tokens, r.input_tokens, r.cache_write_tokens, r.cache_read_tokens, r.output_tokens, r.runtime, r.turns, r.tokens_before_first_write, r.step_usage,
    CASE WHEN r.leased_at IS NOT NULL AND r.ended_at IS NOT NULL
         THEN CASE WHEN r.ended_at > r.leased_at THEN (r.ended_at - r.leased_at)/1000000.0 ELSE 0.0 END END AS working_seconds,
    CASE WHEN r.leased_at IS NOT NULL
@@ -55,15 +54,12 @@ const tokenFacts = `WITH
     WHEN 'reviewer' THEN CASE WHEN r.trigger_kind='random_sample' THEN 'recheck' ELSE 'review' END
     WHEN 'verifier' THEN CASE WHEN r.model IS NOT NULL THEN 'checks' ELSE 'other' END
     WHEN 'auditor' THEN 'audit'
-    WHEN 'coordinator' THEN 'coordination' ELSE 'other' END AS stage,
-   CASE WHEN r.outcome IN ('failed','cancelled','lease_lost') THEN r.outcome
-        WHEN rejected.run_id IS NOT NULL THEN 'rejected' END AS waste
+    WHEN 'coordinator' THEN 'coordination' ELSE 'other' END AS stage
   FROM runs r LEFT JOIN run_times t ON t.entity_id=r.id
   LEFT JOIN first_deliveries d ON d.dossier_id=r.dossier_id AND d.intent_rev=r.intent_rev
-  LEFT JOIN rejected_deliveries rejected ON rejected.run_id=r.id
  )`
 
-func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (view domain.TokenReport, err error) {
+func (r *ledgerReader) TokenReport(ctx context.Context, w, resources domain.TimeRange) (view domain.TokenReport, err error) {
 	from, to := int64(math.MinInt64), int64(math.MaxInt64)
 	if !w.From.IsZero() {
 		from = auditBound(w.From)
@@ -132,8 +128,9 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
 		}
 		return cmp.Compare(a.TaskType, b.TaskType)
 	})
-	window := tokenFacts + `, usage AS (
-  SELECT stage,waste,cause,id,tokens,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,CAST(NULL AS TEXT) AS unavailable
+	window := tokenFacts + rejectedDeliveries + tokenRuns + `, usage AS (
+  SELECT stage, CASE WHEN outcome IN ('failed','cancelled','lease_lost') THEN outcome
+   WHEN id IN (SELECT run_id FROM rejected_deliveries) THEN 'rejected' END AS waste, cause,id,tokens,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,CAST(NULL AS TEXT) AS unavailable
   FROM facts WHERE COALESCE(ended_at,queued_at) >= ? AND COALESCE(ended_at,queued_at) < ?
   UNION ALL SELECT 'supervisor', NULL, CASE WHEN json_extract(detail_json, '$.token_increase.item') IS NULL THEN 'not_assigned' END,
    entity_id || ':' || json_extract(detail_json, '$.token_increase.session'),
@@ -141,7 +138,7 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
    CAST(json_extract(detail_json, '$.token_increase.cache_write') AS BIGINT),
    CAST(json_extract(detail_json, '$.token_increase.cache_read') AS BIGINT), CAST(json_extract(detail_json, '$.token_increase.output') AS BIGINT),
    json_extract(detail_json, '$.hosted_token_usage.unavailable')
-  FROM events WHERE kind='hosted_l3.token_usage' AND at >= ? AND at < ?
+  FROM audit_events WHERE kind='hosted_l3.token_usage' AND at >= ? AND at < ?
    AND (json_extract(detail_json, '$.token_increase.tokens') IS NOT NULL
      OR json_extract(detail_json, '$.hosted_token_usage.unavailable') IS NOT NULL))`
 	groups, err := readList(ctx, r.tx, scanTokenGroup, window+`
@@ -192,14 +189,14 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
 		view.Waste = append(view.Waste, tokenGroup(byName, name))
 	}
 	// Historical Codex receipts counted CLI turns. Step statistics identify measured model calls.
-	view.Expensive, err = readList(ctx, r.tx, scanExpensiveRun, tokenFacts+`
+	view.Expensive, err = readList(ctx, r.tx, scanExpensiveRun, tokenFacts+tokenRuns+`
  SELECT id,COALESCE(dossier_id,''),stage,COALESCE(model,''),tokens,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,
   CASE WHEN runtime='codex' AND step_usage IS NULL THEN NULL ELSE turns END,tokens_before_first_write,step_usage,
   working_seconds, waiting_seconds
  FROM facts WHERE ended_at >= ? AND ended_at < ? AND tokens IS NOT NULL
- ORDER BY tokens DESC,id LIMIT 10`, to, from, to)
+ ORDER BY tokens DESC,id LIMIT 10`, from, to)
 	if err == nil {
-		view.Resources, err = r.ResourceReport(ctx, w)
+		view.Resources, err = r.ResourceReport(ctx, resources)
 	}
 	return view, err
 }

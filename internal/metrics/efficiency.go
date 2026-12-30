@@ -24,8 +24,13 @@ var m2EvidenceKinds = slices.Concat(findingEvidenceKinds, []domain.EventKind{
 })
 
 func (r *reporter) Efficiency(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {
+	return r.EfficiencyAt(ctx, window, window)
+}
+
+// EfficiencyAt keeps resource intervals on the requested edges when other aggregates are minute-aligned.
+func (r *reporter) EfficiencyAt(ctx context.Context, window, resources domain.TimeRange) (domain.EfficiencyView, error) {
 	var view domain.EfficiencyView
-	_, err := r.measure(ctx, window, &view)
+	_, err := r.measure(ctx, window, resources, &view)
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
@@ -106,7 +111,7 @@ func loadDecisions(ctx context.Context, rd store.Reader, dossiers []domain.Dossi
 			verdictDossiers[*ev.DossierID] = true
 		}
 	}
-	allVerdicts, err := rd.AllVerdicts(ctx)
+	allVerdicts, err := rd.VerdictsOf(ctx, nil)
 	if err != nil {
 		return decisions{}, fmt.Errorf("read all verdicts: %w", err)
 	}
@@ -183,7 +188,7 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 	if err != nil {
 		return domain.EfficiencyView{}, fmt.Errorf("compute worker first pass: %w", err)
 	}
-	probes, err := rd.AllProbeResults(ctx)
+	probes, err := rd.ProbeResultsOf(ctx, nil)
 	if err != nil {
 		return domain.EfficiencyView{}, fmt.Errorf("read probe results: %w", err)
 	}

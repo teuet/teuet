@@ -90,7 +90,7 @@ func TestAggregateReadErrorsAndCancel(t *testing.T) {
 	broken := errors.New("fixture read failure")
 	for _, stage := range []string{"Asks", "alerts", "audit findings", "inbox evidence"} {
 		t.Run(stage, func(t *testing.T) {
-			_, err := inbox.New(nil).Aggregate(t.Context(), &mem{fail: stage, err: broken}, epoch)
+			_, err := inbox.New(nil).Aggregate(t.Context(), &mem{fail: stage, err: broken, asks: []domain.Ask{{ID: "ask-open", State: domain.AskOpen}}}, epoch)
 			if !errors.Is(err, broken) || !strings.Contains(err.Error(), stage) {
 				t.Fatalf("error = %v", err)
 			}
@@ -430,6 +430,12 @@ func (m *mem) read(stage string) error {
 
 func (m *mem) Asks(_ context.Context, _ *domain.ID) ([]domain.Ask, error) {
 	return append([]domain.Ask{}, m.asks...), m.read("Asks")
+}
+
+func (m *mem) PendingAsks(ctx context.Context) ([]domain.Ask, error) { return m.Asks(ctx, nil) }
+
+func (m *mem) PendingFindings(ctx context.Context) ([]domain.AuditFinding, error) {
+	return m.AuditFindings(ctx, nil)
 }
 
 func (m *mem) Ask(_ context.Context, id domain.ID) (domain.Ask, error) {

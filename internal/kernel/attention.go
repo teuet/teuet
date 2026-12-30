@@ -24,7 +24,7 @@ func (s *service) AttentionView(ctx context.Context, actor domain.Principal, own
 	}
 	at := utc(s.clock.Now())
 	view, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.AttentionView, error) {
-		w, err := s.readWork(ctx, r, at)
+		w, err := s.readWork(ctx, r, at, false)
 		if err != nil {
 			return domain.AttentionView{}, err
 		}
@@ -40,7 +40,11 @@ func (s *service) AttentionView(ctx context.Context, actor domain.Principal, own
 			return domain.AttentionView{}, err
 		}
 		view.Reminders = append(view.Reminders, stuck...)
-		if reminder := cheaperProfileReminder(w, metrics.ModelPrices(pools)); reminder != "" {
+		runs, delivered, err := s.runHistory.read(ctx, r)
+		if err != nil {
+			return domain.AttentionView{}, err
+		}
+		if reminder := cheaperProfileReminder(w.byID, runs, delivered, metrics.ModelPrices(pools)); reminder != "" {
 			view.Reminders = append(view.Reminders, reminder)
 		}
 		return view, nil
@@ -291,20 +295,20 @@ func itemCosts(runs []domain.Run, prices metrics.Prices) map[domain.ID]itemCost 
 }
 
 // cheaperProfileReminder names the pair of worker profiles with the largest difference between their
-// median costs of a confirmed item (SPEC §4.3).
-func cheaperProfileReminder(w workFacts, prices metrics.Prices) string {
+// median costs of a confirmed item (SPEC §4.3). delivered lists the runs that made a delivery, oldest first.
+func cheaperProfileReminder(dossiers map[domain.ID]domain.Dossier, runs []domain.Run, delivered []domain.ID, prices metrics.Prices) string {
 	const minItems = 20
 	type profile struct {
 		key  ScorecardKey
 		size domain.ComplexityTier
 	}
 	workers := make(map[domain.ID]domain.Run)
-	for _, run := range w.runs {
+	for _, run := range runs {
 		if run.Role == domain.RunWorker && run.Kind == domain.KindItem {
 			workers[run.ID] = run
 		}
 	}
-	costs := itemCosts(w.runs, prices)
+	costs := itemCosts(runs, prices)
 	type sample struct {
 		amounts   []float64
 		estimated bool
@@ -313,16 +317,13 @@ func cheaperProfileReminder(w workFacts, prices metrics.Prices) string {
 	samples := make(map[profile]map[string]sample) // by policy version
 	newest := make(map[string]time.Time)           // an item pins the version in force when it is created
 	counted := make(map[domain.ID]bool)
-	for _, row := range w.rows {
-		if row.Detail.ReasonCode != "run_receipt" || len(row.Detail.RelatedIDs) == 0 {
-			continue
-		}
-		run, ok := workers[row.Detail.RelatedIDs[0]]
+	for _, id := range delivered {
+		run, ok := workers[id]
 		if !ok || counted[*run.DossierID] {
 			continue
 		}
 		counted[*run.DossierID] = true
-		d := w.byID[*run.DossierID]
+		d := dossiers[*run.DossierID]
 		cost, ok := costs[*run.DossierID]
 		if d.State != domain.DossierConfirmed || d.ComplexityTier == nil || !ok || cost.unusable {
 			continue

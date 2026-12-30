@@ -32,6 +32,38 @@ func equal[T any](t *testing.T, got, want T) {
 	}
 }
 
+func TestMetricAuditSelection(t *testing.T) {
+	onBothStores(t, func(t *testing.T, open func() *ledgerDB) {
+		db := open()
+		ctx := t.Context()
+		rows := []domain.AuditRow{
+			event("history", domain.EventRunCompleted, domain.EntityRun, "a"),
+			event("ignored", domain.EventRunQueued, domain.EntityRun, "b"),
+			event("correction", domain.EventRunQueued, domain.EntityRun, "c"),
+			event("intervention", domain.EventRunQueued, domain.EntityRun, "d"),
+			event("action", domain.EventRunFailover, domain.EntityRun, "e"),
+		}
+		rows[0].At = testTime.Add(-time.Hour)
+		rows[2].Detail.ActiveCorrection = true
+		rows[3].Detail.HumanIntervention = true
+		must(t, db.Update(ctx, func(tx Tx) error {
+			for _, row := range rows {
+				if err := tx.AppendEvent(ctx, row); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		got := readValue(t, db, func(r Reader) ([]domain.AuditRow, error) {
+			return r.Audit(ctx, AuditFilter{Window: domain.TimeRange{From: testTime, To: testTime.Add(time.Hour)}, HistoryKinds: []domain.EventKind{domain.EventRunCompleted}, MetricActions: []domain.EventKind{domain.EventRunFailover}})
+		})
+		equal(t, len(got), 4)
+		for i, id := range []domain.ID{"history", "correction", "intervention", "action"} {
+			equal(t, got[i].EventID, id)
+		}
+	})
+}
+
 func openTestLedger(t *testing.T, path string) *ledgerDB {
 	t.Helper()
 	db, err := OpenSQLite(t.Context(), path)

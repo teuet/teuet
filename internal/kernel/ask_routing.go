@@ -20,38 +20,22 @@ func supervisorQuestion(a domain.Ask) bool {
 
 // routeAsks projects delivery without changing the owner, deadlines or answer permissions.
 func routeAsks(ctx context.Context, r store.Reader, asks []domain.Ask, at time.Time) error {
-	return routeAskDelivery(ctx, r, asks, at, false)
-}
-
-func routeAskDelivery(ctx context.Context, r store.Reader, asks []domain.Ask, at time.Time, scoped bool) error {
 	if !slices.ContainsFunc(asks, supervisorQuestion) {
 		return nil
 	}
-	routed := make(map[domain.ID]string)
 	filter := store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskRoutedToOwner}}
-	load := func() error {
-		rows, err := r.Audit(ctx, filter)
-		if err != nil {
-			return err
+	for _, a := range asks {
+		if a.State == domain.AskOpen {
+			filter.EntityIDs = append(filter.EntityIDs, a.ID)
 		}
-		for _, row := range rows {
-			routed[row.EntityID] = row.Detail.ReasonCode
-		}
-		return nil
 	}
-	if !scoped {
-		if err := load(); err != nil {
-			return err
-		}
-	} else {
-		for _, a := range asks {
-			if a.State == domain.AskOpen {
-				filter.EntityID = &a.ID
-				if err := load(); err != nil {
-					return err
-				}
-			}
-		}
+	rows, err := r.Audit(ctx, filter)
+	if err != nil {
+		return err
+	}
+	routed := make(map[domain.ID]string)
+	for _, row := range rows {
+		routed[row.EntityID] = row.Detail.ReasonCode
 	}
 	tokens, err := r.Tokens(ctx, nil)
 	if err != nil {
@@ -141,14 +125,14 @@ type routedAsks struct {
 	asks []domain.Ask
 }
 
-func (r routedAsks) Asks(context.Context, *domain.ID) ([]domain.Ask, error) { return r.asks, nil }
+func (r routedAsks) PendingAsks(context.Context) ([]domain.Ask, error) { return r.asks, nil }
 
 type routedAsksTx struct {
 	store.Tx
 	asks []domain.Ask
 }
 
-func (r routedAsksTx) Asks(context.Context, *domain.ID) ([]domain.Ask, error) { return r.asks, nil }
+func (r routedAsksTx) PendingAsks(context.Context) ([]domain.Ask, error) { return r.asks, nil }
 
 func (c command) transferAsk(a domain.Ask, reason string) (domain.Ask, error) {
 	a.OwnerReason, a.SupervisorSince = reason, nil

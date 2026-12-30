@@ -115,6 +115,8 @@ func TestDecisionsAndWorkNameOwnerVsSupervisorSplit(t *testing.T) {
 		Question: "Delete it?", Since: since, Ask: &domain.Ask{ID: "ask-owner", Kind: domain.AskIrreversibleRisk, Options: []string{"Delete"}},
 	}
 	h.attention = domain.AttentionView{Owner: []domain.StatusLine{ownerOnly}, L3: l3}
+	view.Status = append([]domain.StatusLine{ownerOnly}, l3...)
+	h.board.Store(&view)
 	page.Navigate(t, h.srv.URL+"/#/work")
 	page.WaitSelector(t, "#needs-badge")
 	badgeLabel := page.EvalString(t, `document.getElementById("needs-badge").getAttribute("aria-label") + "|" + document.getElementById("needs-badge").getAttribute("title")`)
