@@ -66,7 +66,7 @@ const (
 )
 
 var statusHeadings = map[domain.StatusGroup]string{
-	domain.StatusNeedsYou: "Needs you", domain.StatusStopped: "Stopped", domain.StatusRunning: "Running",
+	domain.StatusNeedsYou: "Needs you or L3", domain.StatusStopped: "Stopped", domain.StatusRunning: "Running",
 	domain.StatusWaiting: "Waiting", domain.StatusQuota: "Quota",
 }
 

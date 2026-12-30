@@ -2718,8 +2718,9 @@ An unconfirmed item whose delivery is on its target reads "landed, not yet confi
 
 **Efficiency.**
 The view and `teuet efficiency` compare the selected window with its prior window of equal length.
-For landings in the selected window, `landing_to_confirmation` gives the median time from the committed merge event to the item's next confirmation and counts landings with and without that confirmation as of the report.
-Each branch movement counts separately, even when several landings share a confirmation.
+For landings in the selected window, `landing_to_confirmation` gives the median time from the committed merge event to the item's next confirmation, counts those confirmed landings, and counts open items whose latest landing is in the window and still awaits confirmation as of the report (`pending`).
+Cancelled items and earlier landings superseded by a later landing are not counted in `pending`.
+For confirmed landings, each branch movement counts separately, even when several landings share a confirmation.
 An already present delivery or a repeat of the same tip on the same item and target adds no landing.
 The median is unavailable without a confirmed landing.
 For each window, `item_elapsed` counts first confirmations and gives the median and 90th percentile elapsed time from the first worker lease to first confirmation.

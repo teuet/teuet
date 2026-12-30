@@ -89,7 +89,7 @@ Running (1)
 Waiting (1)
   Logout [bob00005]  waits for "Login" (running), "Search" (running)  1m ago  next: starts by itself
 
-Needs you (2)
+Needs you or L3 (2)
   Import [alice001]  asks: Which way? (+1)  1h ago  next: answer it  ` + "`teuet ask answer --ask ask00001 --option OPTION`" + `
   Export [alice002]  waits for a decision, review failed: P1: lost row  1h ago  next: approve or reject  ` + "`teuet approve alice002`" + `
 
@@ -248,7 +248,7 @@ func TestStatusFitsTheScreen(t *testing.T) {
 	if n := strings.Count(formatStatus(lines, []string{"alice"}, testTime, false, nil), "\n"); n > 60 {
 		t.Errorf("status with a warning takes %d lines, want at most 60", n)
 	}
-	for _, want := range []string{"Needs you (10)", "Stopped (10)", "Running (200)", "… 178 more, `teuet status --all`", "Waiting (30)", "… 8 more", "Quota (20)", "… 20 more"} {
+	for _, want := range []string{"Needs you or L3 (10)", "Stopped (10)", "Running (200)", "… 178 more, `teuet status --all`", "Waiting (30)", "… 8 more", "Quota (20)", "… 20 more"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("status lacks %q:\n%s", want, text)
 		}
@@ -296,13 +296,13 @@ func TestStatusPriorityAndGoals(t *testing.T) {
 	if n := strings.Count(text, "\n"); n > 60 {
 		t.Fatalf("status takes %d lines, want <= 60:\n%s", n, text)
 	}
-	runIdx, waitIdx, needsIdx := strings.Index(text, "Running (12)"), strings.Index(text, "Waiting (7)"), strings.Index(text, "Needs you (25)")
+	runIdx, waitIdx, needsIdx := strings.Index(text, "Running (12)"), strings.Index(text, "Waiting (7)"), strings.Index(text, "Needs you or L3 (25)")
 	if runIdx < 0 || waitIdx < 0 || needsIdx < 0 || !(runIdx < waitIdx && waitIdx < needsIdx) {
-		t.Errorf("Running and Waiting must appear above Needs you:\n%s", text)
+		t.Errorf("Running and Waiting must appear above Needs you or L3:\n%s", text)
 	}
 	nodes := []domain.NodeStatus{{ID: "alice", RunLimit: "memory (3 runs at once)"}}
 	withNodes := formatStatus(lines, nil, testTime, false, &nodes)
-	if strings.Index(withNodes, "alice  memory") < strings.Index(withNodes, "Needs you (25)") {
+	if strings.Index(withNodes, "alice  memory") < strings.Index(withNodes, "Needs you or L3 (25)") {
 		t.Errorf("node run-limit lines must appear after status groups:\n%s", withNodes)
 	}
 	if !strings.Contains(text, "25 goals have no remaining work") {

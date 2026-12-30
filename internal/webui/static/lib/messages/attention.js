@@ -1,9 +1,9 @@
 // The Needs-you queue (en/zh).
 
 export const messages = {
-  "attention.title": { en: "Needs you", zh: "等你处理" },
-  "attention.empty": { en: "Nothing needs you", zh: "没有需要你处理的事项" },
-  "attention.emptyL3": { en: "Nothing needs you — L3 is handling {n} items", zh: "没有需要你处理的事项 — L3 正在处理 {n} 项" },
+  "attention.title": { en: "Only you", zh: "仅你能决定" },
+  "attention.empty": { en: "None waiting on you alone", zh: "没有仅限你决定的事项" },
+  "attention.emptyL3": { en: "None waiting on you alone — L3 is handling {n} items", zh: "没有仅限你决定的事项 — L3 正在处理 {n} 项" },
   "attention.running": { en: "{n} running", zh: "{n} 项运行中" },
   "attention.lastConfirmed": { en: "last confirmed {handle} {ago}", zh: "最近确认 {handle}（{ago}）" },
   "attention.lastDelivered": { en: "last delivered {handle} {ago}", zh: "最近交付 {handle}（{ago}）" },

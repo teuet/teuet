@@ -2,7 +2,7 @@
 // selected item opens in the detail panel (lib/item-detail.js) and the tree never navigates away. render() paints
 // cache or skeleton and returns; the board hydrates in place, and every later update patches by data-key so nodes,
 // scroll and focus survive (R1, R5).
-import { getBoard, primeBoard } from "../lib/api.js";
+import { allBoardLanes, getBoard, openBoardLanes, primeBoard } from "../lib/api.js";
 import { fmtRelative, parseDate, shortID } from "../lib/format.js";
 import { el } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
@@ -223,8 +223,7 @@ function syncExpandAllLabel() {
   if (W.nowExpand.textContent !== label) W.nowExpand.textContent = label;
 }
 
-const openLanes = (view) => [...(view.lanes || []), ...(view.unfiled ? [view.unfiled] : [])];
-const lanesOf = (view) => W.scope === "archived" ? (view.archived || []) : openLanes(view);
+const lanesOf = (view) => W.scope === "archived" ? (view.archived || []) : openBoardLanes(view);
 
 // paintAll finishes a sliced load at once, so no later slice moves what the reader is taken to.
 function paintAll() {
@@ -254,7 +253,7 @@ function jumpTo(target) {
 // lastConfirmedText names the most recently confirmed row, for the Now strip's empty line.
 function lastConfirmedText(view) {
   let best = null;
-  for (const lane of openLanes(view)) {
+  for (const lane of openBoardLanes(view)) {
     for (const kr of lane.key_results || []) {
       for (const c of kr.rows || []) {
         if (c.state !== "confirmed") continue;
@@ -628,10 +627,11 @@ function build(root, ctx) {
 // no item cell, so cellOf finds nothing) to the id the tree itself keys nodes by ("o:<id>" / "kr:<id>",
 // lib/tree.js), case-insensitively like cellOf.
 function treeTarget(view, id) {
-  for (const lane of [...(view?.lanes || []), ...(view?.archived || [])]) {
+  for (const lane of allBoardLanes(view)) {
     if (lane.objective?.handle?.toLowerCase() === id) return { kind: "o", id: lane.objective.id };
     for (const kr of lane.key_results || []) {
-      if (kr.progress?.key_result?.handle?.toLowerCase() === id) return { kind: "kr", id: kr.progress.key_result.id };
+      const k = kr.progress?.key_result;
+      if (k?.handle?.toLowerCase() === id || k?.id?.toLowerCase() === id) return { kind: "kr", id: k.id };
     }
   }
   return null;

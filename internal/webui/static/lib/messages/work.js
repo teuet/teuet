@@ -96,7 +96,7 @@ export const messages = {
   "work.failed": { en: "Work could not be read: {reason}", zh: "无法读取工作：{reason}" },
   "work.pending.approve": { en: "Approving…", zh: "正在批准…" },
   "work.pending.reject": { en: "Rejecting…", zh: "正在驳回…" },
-  "work.group.needs_you": { en: "Needs you · {n}", zh: "等你 · {n}" },
+  "work.group.needs_you": { en: "Needs you or L3 · {n}", zh: "等你或 L3 · {n}" },
   "work.group.stopped": { en: "Stopped · {n}", zh: "已停下 · {n}" },
   "work.group.running": { en: "Running · {n}", zh: "进行中 · {n}" },
   "work.group.waiting": { en: "Waiting · {n}", zh: "等待中 · {n}" },

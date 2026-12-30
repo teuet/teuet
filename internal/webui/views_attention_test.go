@@ -111,7 +111,7 @@ func TestNeedsYouQueueActsOnlyThroughAct(t *testing.T) {
 	// Nothing waiting: one muted line, no item, no heading.
 	b.Eval(t, `patch([])`)
 	b.Wait(t, `document.querySelectorAll("[data-attention-item]").length === 0`)
-	if got := b.EvalString(t, `document.querySelector(".queue-idle").textContent + "|" + document.querySelector(".queue-heading").hidden`); got != "Nothing needs you|true" {
+	if got := b.EvalString(t, `document.querySelector(".queue-idle").textContent + "|" + document.querySelector(".queue-heading").hidden`); got != "None waiting on you alone|true" {
 		t.Errorf("empty = %q", got)
 	}
 }

@@ -268,7 +268,7 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 		if err != nil {
 			return fmt.Errorf("read landing side effects: %w", err)
 		}
-		landing, landingEvidence := landingToConfirmation(effects, events, window, asOf)
+		landing, landingEvidence := landingToConfirmation(dossiers, effects, events, window, asOf)
 		efficiency.LandingToConfirmation = &landing
 		efficiency.Evidence = mergeEvidence(efficiency.Evidence, elapsedEvidence, landingEvidence)
 		if !hasPrior {

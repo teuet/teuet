@@ -14,7 +14,7 @@ export const messages = {
   "activity.moreItems": { en: "+{n} more", zh: "还有 {n} 项" },
   "activity.loadFailed": { en: "Could not load activity: {error}", zh: "无法加载动态：{error}" },
   "activity.switchLabel": { en: "Activity section", zh: "动态分区" },
-  "activity.decisions.needsYou": { en: "Needs you", zh: "等你处理" },
+  "activity.decisions.needsYou": { en: "Only you", zh: "仅你能决定" },
   "activity.decisions.needsYouSub": { en: "Only what only you can settle: an irreversible risk, an authorization hold, or a question only you can answer", zh: "只有你能决定的事项：不可逆风险、授权搁置，或只有你能回答的问题" },
   "activity.decisions.l3Handling": { en: "L3 is handling", zh: "L3 正在处理" },
   "activity.decisions.l3Empty": { en: "Nothing for L3 to handle right now.", zh: "L3 目前没有要处理的事项。" },
@@ -64,6 +64,8 @@ export const messages = {
   // so it never repeats the "Decisions" tab name next to it (SPEC review: two things named "Decisions").
   "activity.filter.decisions": { en: "Other", zh: "其他" },
   "activity.filter.goals": { en: "Goal changes", zh: "目标变更" },
+  "activity.filter.empty": { en: "Nothing under {kind}.", zh: "“{kind}”下暂无记录。" },
+  "activity.filter.showAll": { en: "Show all", zh: "显示全部" },
   "team.relayed.title": { en: "Relayed & Delegated Verdicts", zh: "转达与委托的裁决" },
   "team.relayed.subtitle": { en: "Verifiable attribution, spot-check weight, and 7-day human deny window", zh: "可验证的归属、spot check 权重与 7 天人工否决窗口" },
   "team.relayed.spotChecked": { en: "spot-checked", zh: "已抽查" },

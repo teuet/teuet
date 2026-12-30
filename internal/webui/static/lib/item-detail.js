@@ -3,7 +3,7 @@
 // "Records" line that opens the evidence drawer. The sticky footer is the action bar, the one place actions live.
 // Selection is the URL: opening pushes one history entry, moving to another item replaces it, so Back closes.
 
-import { getBoard, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
+import { allBoardLanes, getBoard, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
 import { cached } from "./swr.js";
 import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
@@ -43,7 +43,7 @@ export function forgetItem(handle) {
 // that already holds the live board (the Work tree) can locate a handle itself and hand the result to
 // openItem/prefetchItem as `known`, instead of this module re-fetching the board to do the same lookup.
 export function locate(board, handle) {
-  for (const lane of [...(board?.lanes || []), ...(board?.archived || []), ...(board?.unfiled ? [board.unfiled] : [])])
+  for (const lane of allBoardLanes(board))
     for (const kr of lane.key_results || []) {
       const hit = (kr.rows || []).find((c) => c.handle === handle);
       if (hit) return { cell: hit, objective: lane.objective, kr: kr.progress?.key_result, order: (kr.rows || []).filter((c) => c.state !== "cancelled") };

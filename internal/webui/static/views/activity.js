@@ -325,37 +325,50 @@ function daySummary(dayLines) {
   ].filter(Boolean).join(' · ');
 }
 
-function dayHeader(day, asOf, dayLines) {
+function dayHeader(day, asOf, summary) {
   return el('div', { class: 'feed-day', 'data-key': `day:${day}` },
     el('h3', { class: 'feed-day-label subsection-title' }, dayLabel(day, asOf)),
-    el('div', { class: 'feed-day-summary muted small' }, daySummary(dayLines)));
+    el('div', { class: 'feed-day-summary muted small' }, summary));
 }
 
 // The desired children of the feed, in order: {key, sig, build}. A line's sig changes only when its content does.
 function wanted(st) {
   const lines = [...list(st.data.view.decisions)].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   if (!lines.length) return [{ key: 'empty', sig: '', build: () => el('div', { class: 'muted small', 'data-key': 'empty' }, t('team.decisions.empty')) }];
-  const byDay = new Map();
-  for (const d of lines) {
-    const day = dayOf(d.at);
-    if (!byDay.has(day)) byDay.set(day, []);
-    byDay.get(day).push(d);
-  }
   const bursts = burstsOf(lines);
   const filter = st.filter || 'all';
   // "filter on event type, not the summary line" (SPEC review): a burst matches when any of its raw decisions
   // falls in the chosen bucket, not only the newest one the burst's own line is built from.
   const filtered = filter === 'all' ? bursts : bursts.filter((b) => categoriesOf(b).has(filter));
+  if (filter !== 'all' && !filtered.length) {
+    return [{
+      key: 'empty-filter',
+      sig: filter,
+      build: () => el('div', { class: 'feed-empty-filter row wrap', 'data-key': 'empty-filter' },
+        el('span', { class: 'muted small' }, t('activity.filter.empty', { kind: t(`activity.filter.${filter}`) })),
+        el('button', {
+          type: 'button', class: 'btn btn-sm btn-ghost', 'data-action': 'show-all',
+          onclick: () => setFilter(st, 'all'),
+        }, t('activity.filter.showAll'))),
+    }];
+  }
   const out = [];
   let prevDay = '';
   // A burst already on screen stays until L0 drops it, so a live insert never pulls one off the bottom.
   const onScreen = new Set([...st.feed.children].map((n) => n.dataset.key));
   const shown = filtered.filter((b, i) => st.all || i < SHOW || onScreen.has(`decision:${b.decisions[0].id}`));
+  const shownByDay = new Map();
+  for (const b of shown) {
+    if (!shownByDay.has(b.day)) shownByDay.set(b.day, []);
+    for (const d of b.decisions) {
+      if (filter === 'all' || categoryOfKind(d.kind) === filter) shownByDay.get(b.day).push(d);
+    }
+  }
   for (const b of shown) {
     if (b.day !== prevDay) {
       prevDay = b.day;
-      const dayLines = byDay.get(b.day) || [];
-      out.push({ key: `day:${b.day}`, sig: `${b.day}|${dayLines.length}`, build: () => dayHeader(b.day, st.data.view.as_of, dayLines) });
+      const summary = daySummary(shownByDay.get(b.day) || []);
+      out.push({ key: `day:${b.day}`, sig: `${b.day}|${summary}`, build: () => dayHeader(b.day, st.data.view.as_of, summary) });
     }
     const newest = b.decisions[0];
     out.push({
@@ -487,16 +500,18 @@ function setFilterHash(k) {
   history.replaceState(null, '', hash);
 }
 
+function setFilter(fs, k) {
+  if (fs.filter === k) return;
+  fs.filter = k;
+  setFilterHash(k);
+  for (const b of fs.filters.children) b.setAttribute('aria-pressed', String(b.dataset.filter === k));
+  patchFeed(fs, false);
+}
+
 function buildFilters(fs) {
   fs.filters.replaceChildren(...FILTERS.map((k) => {
     const btn = el('button', { type: 'button', class: 'chip feed-filter-btn', 'data-filter': k, 'aria-pressed': String(fs.filter === k) }, t(`activity.filter.${k}`));
-    btn.addEventListener('click', () => {
-      if (fs.filter === k) return;
-      fs.filter = k;
-      setFilterHash(k);
-      for (const b of fs.filters.children) b.setAttribute('aria-pressed', String(b.dataset.filter === k));
-      patchFeed(fs, false);
-    });
+    btn.addEventListener('click', () => setFilter(fs, k));
     return btn;
   }));
 }

@@ -160,7 +160,7 @@ function renderActivityTabCount() {
   const tab = dom.navTabs.find((tb) => tb.dataset.view === "activity");
   tab?.querySelector(".nav-tab-count")?.remove();
   if (tab && state.attention > 0) {
-    tab.appendChild(el("span", { class: "nav-tab-count", dataset: { tone: "needs" } }, ` ${state.attention}`));
+    tab.appendChild(el("span", { class: "nav-tab-count", dataset: { tone: "needs" }, title: t("shell.needsYou", { n: state.attention }) }, ` ${state.attention}`));
   }
 }
 
