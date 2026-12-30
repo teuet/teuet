@@ -1271,6 +1271,8 @@ L2 mutual exclusion is per `shard_key` (§4.2). Coordinator runs have no dossier
 
 `teuet ledger verify DIR` opens the newest backup strictly read-only, runs `PRAGMA integrity_check`, compares the digest, and checks that outbox cursors form a gapless, increasing tail and each item's revisions are contiguous from 1. A backup older than **26 h**, or none, is a stale or unavailable reading (K7), never an alert.
 
+Before missing migrations run on a SQLite ledger that has a schema, L0 MUST write a private snapshot beside it, `<ledger file>.before-upgrade-v<N>` with N the number of migrations it holds, that passes `PRAGMA quick_check`; otherwise the ledger stays unmigrated and the start fails, and only the newest two of these copies are kept.
+
 With `TEUET_PG` set, both commands say that backup and verification are the job of the database, and exit 0.
 
 ### 11.7 Schema baseline

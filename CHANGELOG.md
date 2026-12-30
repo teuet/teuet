@@ -6,6 +6,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- An upgrade that changes the schema of a SQLite ledger first keeps a copy beside it, `ledger.sqlite.before-upgrade-v<N>`, and does not migrate without one; the newest two copies stay.
 - The full suite of a branch runs at most once in 24 hours, and only when something landed. After the repair of a red suite lands, only the checks that failed run again. Branch checks wait among item checks by age instead of going first.
 - A hosted supervisor keeps its lease while its host upgrades, so its commands work throughout. If the server cannot confirm the lease or the new version does not start, the old host goes on. The first upgrade from an older version still changes the lease.
 - Removed the constant `core_object_count` metric from `teuet metrics`, the efficiency view, and the documentation.

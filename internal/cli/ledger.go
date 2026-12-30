@@ -3,12 +3,10 @@ package cli
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -105,8 +103,8 @@ type backupResult struct {
 }
 
 // runLedgerBackup takes one online, transactionally consistent snapshot of the local SQLite
-// ledger with `VACUUM INTO` — the same primitive `calibrate` uses (viewCalibrationLedger) — so it
-// never blocks or is blocked by the L0 writer, then enforces --keep retention (SPEC §11.6).
+// ledger with store.SnapshotSQLite, so it never blocks or is blocked by the L0 writer, then
+// enforces --keep retention (SPEC §11.6).
 func runLedgerBackup(ctx context.Context, home, toDir string, keep int, clock domain.Clock) (backupResult, error) {
 	var result backupResult
 	if err := requireLedgerHome(home); err != nil {
@@ -141,16 +139,7 @@ func runLedgerBackup(ctx context.Context, home, toDir string, keep int, clock do
 		}
 	}
 
-	dsn := url.URL{Scheme: "file", Path: source, RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}
-	conn, err := sql.Open("sqlite", dsn.String())
-	if err != nil {
-		return result, err
-	}
-	_, err = conn.ExecContext(ctx, "VACUUM INTO ?", snapshotPath)
-	if err := errors.Join(err, conn.Close()); err != nil {
-		return result, fmt.Errorf("snapshot SQLite ledger: %w", err)
-	}
-	if err := os.Chmod(snapshotPath, 0o600); err != nil {
+	if err := store.SnapshotSQLite(ctx, source, snapshotPath); err != nil {
 		return result, err
 	}
 
