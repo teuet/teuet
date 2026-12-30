@@ -4,8 +4,7 @@
 
 import { el, handleChildren } from "./components.js";
 import { getLang, setLang, t } from "./i18n.js";
-import { allBoardLanes, getBoard } from "./api.js";
-import { cached } from "./swr.js";
+import { allBoardLanes, boardView } from "./api.js";
 
 const RECENT_KEY = "teuet.palette.recent";
 const THEME_KEY = "teuet.theme";
@@ -264,7 +263,7 @@ export function createPalette(env) {
     returnFocus = document.activeElement;
     levels = [{ items: rootCommands(env) }];
     active = 0;
-    const { stale, fresh } = cached("work", () => getBoard());
+    const { stale, fresh } = boardView();
     targets = boardTargets(stale);
     fresh.then((view) => {
       targets = boardTargets(view);

@@ -3,8 +3,7 @@
 // "Records" line that opens the evidence drawer. The sticky footer is the action bar, the one place actions live.
 // Selection is the URL: opening pushes one history entry, moving to another item replaces it, so Back closes.
 
-import { allBoardLanes, getBoard, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
-import { cached } from "./swr.js";
+import { allBoardLanes, sameItem, boardView, boardSnapshot, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
 import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
@@ -45,7 +44,7 @@ export function forgetItem(handle) {
 export function locate(board, handle) {
   for (const lane of allBoardLanes(board))
     for (const kr of lane.key_results || []) {
-      const hit = (kr.rows || []).find((c) => c.handle === handle);
+      const hit = (kr.rows || []).find((c) => sameItem(c, handle));
       if (hit) return { cell: hit, objective: lane.objective, kr: kr.progress?.key_result, order: (kr.rows || []).filter((c) => c.state !== "cancelled") };
     }
   return null;
@@ -84,25 +83,13 @@ function loadEntry(handle, onCtx, known) {
   if (hit) return Promise.resolve(hit);
   if (inflight.has(handle)) return inflight.get(handle);
   const run = (async () => {
-    let ctx = known;
-    if (ctx) {
-      partial.set(handle, ctx);
-      onCtx?.(ctx);
-    } else {
-      const board = cached("board", getBoard);
-      ctx = locate(board.stale, handle);
-      if (ctx) partial.set(handle, ctx);
-      if (ctx) onCtx?.(ctx);
-      else {
-        ctx = locate(await board.fresh.catch(() => null), handle);
-        if (!ctx) throw Object.assign(new Error(t("detail.unknownItem")), { unknown: true });
-        partial.set(handle, ctx);
-        onCtx?.(ctx);
-      }
-    }
+    const ctx = known || locate(boardSnapshot() || await boardView().fresh.catch(() => null), handle);
+    if (!ctx) throw Object.assign(new Error(t("detail.unknownItem")), { unknown: true });
+    partial.set(handle, ctx);
+    onCtx?.(ctx);
     const view = await getDossier(ctx.cell.dossier_id);
     const entry = { ...ctx, view };
-    remember(handle, entry);
+    if (inflight.get(handle) === run) remember(handle, entry);
     return entry;
   })();
   inflight.set(handle, run);
@@ -113,7 +100,10 @@ function loadEntry(handle, onCtx, known) {
 
 // prefetchItem fills the cache (hover, keyboard focus, touch start) and resolves the item's dossier view. `known`
 // is the caller's own locate() result, same as openItem's.
-export const prefetchItem = (ctx, handle, known) => loadEntry(handle, undefined, known).then((e) => e.view);
+export function prefetchItem(ctx, handle, known) {
+  known ||= locate(boardSnapshot(), handle);
+  return loadEntry(known?.cell.handle || handle, undefined, known).then((e) => e.view);
+}
 
 // ---- what a stage says ----------------------------------------------------------------------------------------------------
 
@@ -765,17 +755,17 @@ function historySection(dossierID, knownCount) {
 const S = { ctx: null, handle: "", stage: "", panel: null, scrim: null, bar: null, seq: 0, pushed: false, closing: false, full: false, opener: null, entry: null, sig: "", off: [], order: [] };
 const phone = () => !!globalThis.matchMedia?.("(max-width: 640px)").matches;
 
-// A handle's dot-segment count names its kind (SPEC: Handle derives O{n}, O{n}.KR{m}, O{n}.KR{m}.W{k}): one
-// segment is an Objective, two a Key Result, three an item. #/work/<handle> only ever opens the panel for an
-// item (goal item 2); an Objective or Key Result address is the Work tree's own route to scroll to and
-// highlight that node, not this module's.
+// Three segments identify an item handle even before the board arrives. IDs
+// need a cell match to distinguish them from Objective and Key Result routes.
 const isItemHandle = (handle) => handle.split(".").length >= 3;
 
-function itemRoute() {
+const currentCell = () => S.entry?.cell || partial.get(S.handle)?.cell;
+
+function itemRoute(cell = currentCell()) {
   const m = location.hash.match(/^#\/work\/([^/?]+)(?:\?(.*))?$/);
   if (!m) return null;
   const handle = decodeURIComponent(m[1]);
-  if (!isItemHandle(handle)) return null;
+  if (!isItemHandle(handle) && !sameItem(cell, handle) && !locate(boardSnapshot(), handle)) return null;
   const q = new URLSearchParams(m[2] || "");
   return { handle, stage: q.get("stage") || "", full: q.get("full") === "1" };
 }
@@ -1393,13 +1383,15 @@ function goStage(stage, { smooth = true } = {}) {
 export async function openItem(ctx, handle, stage = "", force = false, known = null) {
   S.ctx = ctx;
   if (S.closing) teardown();
+  known ||= locate(boardSnapshot(), handle);
+  handle = known?.cell.handle || handle;
   if (S.panel && S.handle === handle && !force) {
     if (stage) goStage(stage);
     return;
   }
   const first = !S.panel;
   const seq = ++S.seq;
-  const route = itemRoute();
+  const route = itemRoute(known?.cell);
   S.handle = handle;
   S.stage = stage;
   S.entry = null;
@@ -1409,7 +1401,7 @@ export async function openItem(ctx, handle, stage = "", force = false, known = n
     S.pushed = !route; // opening from any other hash pushes one entry; Back then closes
     mount();
   }
-  if (!route || route.handle !== handle) setURL(handle, stage, S.full, !first || !!route);
+  if (!route || (route.handle !== handle && !sameItem(known?.cell, route.handle))) setURL(handle, stage, S.full, !first || !!route);
   // A step swaps the title/shell at once, before the new item's view has loaded; reset the scroll in the same
   // task so the new item never flashes at the previous item's offset while paintContent's own restore (below)
   // would otherwise keep it there (section 2.8).
@@ -1494,14 +1486,18 @@ export function closeItem(offset = 0) {
   else if (itemRoute()) location.replace("#/work");
 }
 
-// refreshItem re-reads the open item after a live update and patches the panel if anything changed. `known` is
-// the caller's own locate() result (the Work tree hands its own board lookup here, same as openItem's), so a
-// live update never asks the board a second time just to refresh a panel that is already open on it (R1).
-export async function refreshItem(ctx, known = null) {
+// Invalidate prefetches too. A poll, manual refresh or event without a dossier ID
+// has no narrower scope. The panel may have stepped past the tree's selected row.
+export async function refreshItem(ctx, board, changed) {
+  for (const [handle, entry] of partial) {
+    if (!changed || changed.has(entry.cell.dossier_id)) forgetItem(handle);
+  }
   if (!S.panel || S.closing) return;
+  if (changed && !changed.has(currentCell()?.dossier_id)) return;
   S.ctx = ctx;
   const seq = S.seq;
-  forgetItem(S.handle);
+  const known = locate(board, currentCell()?.dossier_id || S.handle);
+  if (!known) return;
   const entry = await loadEntry(S.handle, undefined, known).catch(() => null);
   if (!entry || seq !== S.seq || entrySignature(entry) === S.sig) return;
   paintContent(entry, { quiet: true });
@@ -1519,8 +1515,9 @@ addEventListener("hashchange", () => {
     S.panel.dataset.full = route.full ? "1" : "";
     document.body.dataset.itemFull = route.full ? "1" : "";
   }
-  if (S.ctx && route.handle !== S.handle) openItem(S.ctx, route.handle, route.stage);
-  else if (S.panel && route.stage) goStage(route.stage);
+  if (S.ctx && route.handle !== S.handle && !sameItem(currentCell(), route.handle)) {
+    if (S.ctx.route?.view !== "work") openItem(S.ctx, route.handle, route.stage);
+  } else if (S.panel && route.stage) goStage(route.stage);
 });
 
 // ---- keyboard ---------------------------------------------------------------------------------------------------------------

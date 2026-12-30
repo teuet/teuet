@@ -586,7 +586,7 @@ function patchCost(node, team) {
 // Read both views concurrently so the first Fleet render includes the Team cost reading.
 function readFleet() {
   const fleet = cached("fleet", () => getNow());
-  const team = cached("fleet-team", () => getTeam({}));
+  const team = cached("team", getTeam);
   return {
     stale: fleet.stale && team.stale ? [fleet.stale, team.stale] : null,
     fresh: Promise.all([fleet.fresh, team.fresh.catch(() => team.stale)]),

@@ -94,8 +94,9 @@ function unpagePage(view, field) {
   view[field + 'Page'] = { total: page.total || 0, nextCursor: page.next_cursor || '' };
 }
 
-async function load() {
-  const view = await getTeam({});
+// Pagination changes the feed's copy, leaving the cached TeamView intact for Fleet.
+function feedData(team) {
+  const view = { ...team };
   for (const field of ['steers', 'decisions', 'relayed_verdicts']) unpagePage(view, field);
   return { view };
 }
@@ -464,14 +465,14 @@ function extras(st) {
   return box;
 }
 
-function applyFeed(fs, data) {
+function applyFeed(fs, team) {
   const animate = fs.painted;
-  fs.data = data;
+  fs.data = feedData(team);
   fs.principal = isHuman(fs.ctx?.me) ? fs.ctx.me.auth.principal.id : '';
   fs.page.removeAttribute('data-updating');
   fs.page.querySelector('[data-region="error"]')?.remove();
   fs.page.querySelector('[data-skeleton]')?.remove();
-  fs.ctx?.setFreshness?.(data.view);
+  fs.ctx?.setFreshness?.(fs.data.view);
   patchFeed(fs, animate);
   sync(fs.extras, extras(fs));
   fs.painted = true;
@@ -530,11 +531,11 @@ function buildFeed(ctx) {
 }
 
 function startFeed(fs) {
-  const { stale, fresh } = cached('activity', load);
+  const { stale, fresh } = cached('team', getTeam);
   if (stale) {
     applyFeed(fs, stale);
     fs.page.dataset.updating = '';
-    fresh.then((data) => applyFeed(fs, data), () => fs.page.removeAttribute('data-updating'));
+    fresh.then((team) => applyFeed(fs, team), () => fs.page.removeAttribute('data-updating'));
     return;
   }
   const show = () => {
@@ -550,7 +551,7 @@ async function updateFeed(fs, ctx) {
   if (!fs.painted) return;
   fs.ctx = ctx;
   try {
-    const { fresh } = cached('activity', load);
+    const { fresh } = cached('team', getTeam);
     applyFeed(fs, await fresh);
   } catch (_) { /* keep what is shown */ }
 }

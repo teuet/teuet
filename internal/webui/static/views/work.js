@@ -2,12 +2,11 @@
 // selected item opens in the detail panel (lib/item-detail.js) and the tree never navigates away. render() paints
 // cache or skeleton and returns; the board hydrates in place, and every later update patches by data-key so nodes,
 // scroll and focus survive (R1, R5).
-import { allBoardLanes, getBoard, openBoardLanes, primeBoard } from "../lib/api.js";
+import { allBoardLanes, boardView, openBoardLanes, primeBoard, sameItem } from "../lib/api.js";
 import { fmtRelative, parseDate, shortID } from "../lib/format.js";
 import { el } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 import { skeleton, whenSlow, scrollToAndFlash, frame } from "../lib/motion.js";
-import { cached } from "../lib/swr.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
   createBlock, patchBlock, patchList, patchRail, patchNow, rowsOf, makeFx, step, stageName, statusName, outcomeText,
@@ -23,7 +22,6 @@ const KNOWN_STAGES = [...STAGES, ...EARLY_STAGES, ...LATE_STAGES];
 // for the shell to know, from the route name alone, that Work is what needs a board at all.
 primeBoard();
 
-const KEY = "work";
 const FIRST_SLICE = 4;
 const SLICE = 20; // rows revealed per idle slice, split across KRs as needed (R2: no slice's own task exceeds ~200ms even under CPU throttling)
 
@@ -49,7 +47,7 @@ const hashParts = () => {
   const params = new URLSearchParams(query || "");
   return { view, id: raw.toLowerCase(), rawId: raw, stage: params.get("stage") || "", mode: params.get("view") || "" };
 };
-const cellOf = (id) => [...W.cells.values()].find((c) => [c.handle, c.dossier_id].some((v) => v && v.toLowerCase() === id));
+const cellOf = (id) => [...W.cells.values()].find((c) => sameItem(c, id));
 const rowOf = (c) => c && W.tree.querySelector(`.w-row[data-key="w:${CSS.escape(c.dossier_id)}"]`);
 
 function markSelected() {
@@ -454,26 +452,24 @@ function settle() {
   W.slice = 0;
 }
 
-// apply is the one path for SSE updates, Retry and pull-to-refresh; it waits while a pointer is down. It also
-// refreshes an already-open item panel (h): a live update repaints the tree, but the panel loaded its own view
-// once at open time and otherwise never hears about it again, so without this an item opened before a stage
-// advanced would keep showing its stale progress until the reader closed and reopened it.
-function apply(view, force = false) {
+function paintBoard(view) {
   W.root.querySelector(".work-failed")?.remove();
-  if (!force && W.down && Date.now() - W.down < 3000) { W.pending = view; return; }
-  W.pending = null;
   settle();
   if (W.painted) paint(view, Infinity, makeFx(true));
   else if (!W.tree.firstElementChild) showProgressive(view);
   else { paint(view, Infinity, makeFx(false)); W.painted = true; }
-  // Only an already-open panel needs a live refresh; a cold load that never selected anything must
-  // not load item-detail.js just to find none is open (W70 requirement 2: it is lazy).
-  if (W.selected || loaded) {
-    modules().then((m) => {
-      const c = W.cells.get(W.selected);
-      m.refreshItem?.(W.ctx, c && m.locate?.(W.view, c.handle));
-    });
+}
+
+// Only a live or explicit refresh invalidates item views. Hydrating a cached tree may
+// already have opened the requested item while the fresh board was in flight.
+function apply(view, force, changed) {
+  if (!force && W.down && Date.now() - W.down < 3000) {
+    W.pending = { view, changed };
+    return;
   }
+  W.pending = null;
+  paintBoard(view);
+  if (loaded) modules().then((m) => m.refreshItem?.(W.ctx, view, changed));
 }
 
 function fail(err) {
@@ -485,12 +481,12 @@ function fail(err) {
   if (err?.status === 401) w.ctx.openLogin?.();
 }
 
-async function refresh(force = false) {
+async function refresh(force = false, changed = null) {
   const w = W;
   w.root.dataset.updating = "true";
   try {
-    const view = await cached(KEY, () => getBoard()).fresh;
-    if (W === w) apply(view, force);
+    const view = await boardView().fresh;
+    if (W === w) apply(view, force, changed);
   } finally {
     delete w.root.dataset.updating;
   }
@@ -581,7 +577,7 @@ document.addEventListener("keydown", onKey);
 const release = () => {
   if (!W) return;
   W.down = 0;
-  if (W.pending) apply(W.pending);
+  if (W.pending) apply(W.pending.view, false, W.pending.changed);
 };
 window.addEventListener("pointerup", release);
 window.addEventListener("pointercancel", release);
@@ -640,8 +636,12 @@ function treeTarget(view, id) {
 // Select what the address names, once the rows exist: a cold load of #/work/<handle>?stage=<stage> opens the
 // panel without a second navigation; an Objective or Key Result address instead scrolls to and highlights that
 // node, closing any open item panel (goal item 2: a real route for each, not just items).
-function followHash() {
+export function followHash(root, ctx) {
   const { id, rawId, stage, mode } = hashParts();
+  if (root) {
+    if (W?.root !== root || !W.view || (!id && !W.selected)) return false;
+    W.ctx = ctx;
+  }
   if (mode === "people") setViewMode("people");
   const c = id && cellOf(id);
   if (c) {
@@ -650,8 +650,10 @@ function followHash() {
       selectCell(c);
       modules().then((m) => m.openItem?.(W.ctx, c.handle, KNOWN_STAGES.includes(stage) ? stage : "", false, m.locate?.(W.view, c.handle)));
     }
-    return;
+    return true;
   }
+  W.selected = "";
+  markSelected();
   const target = id && W.view && treeTarget(W.view, id);
   if (target) {
     // Close whatever panel module is already loaded, but never load it just to find out there is
@@ -666,15 +668,16 @@ function followHash() {
   } else if (loaded) {
     modules().then((m) => m.closeItem?.());
   }
+  return true;
 }
 
 export async function render(root, ctx = {}) {
   build(root, ctx);
   const w = W;
-  const { stale, fresh } = cached(KEY, () => getBoard());
+  const { stale, fresh } = boardView();
   const land = (view) => {
     if (W !== w) return;
-    apply(view);
+    paintBoard(view);
     followHash();
   };
   if (stale) {
@@ -689,7 +692,7 @@ export async function render(root, ctx = {}) {
   whenSlow(fresh, () => (w.tree.append(sk), () => sk.remove())).then(land, (err) => { sk.remove(); fail(err); });
 }
 
-export async function update(root) {
+export async function update(root, ctx, changed) {
   if (!W || W.root !== root) return;
-  await refresh().catch(fail);
+  await refresh(false, changed).catch(fail);
 }

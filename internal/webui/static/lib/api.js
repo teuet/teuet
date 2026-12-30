@@ -1,6 +1,8 @@
 // API client contract for /api/v1/* reads, SSE, and snapshots (SPEC §11.2, §14). The portal is read-only:
 // every decision goes through the L3 channel (CLI/API with L3 credentials), never through this client.
 
+import { cached, read } from "./swr.js";
+
 export class APIError extends Error {
   constructor(message, { status = 0, code = "", data = null } = {}) {
     super(message || `HTTP ${status}`);
@@ -182,6 +184,10 @@ export function getBoard(opts) {
   return requestJSON("/api/v1/views/board", opts);
 }
 
+const BOARD = "board";
+export const boardView = () => cached(BOARD, getBoard);
+export const boardSnapshot = () => read(BOARD);
+
 export function getAsk(id, opts) {
   return requestJSON(`/api/v1/asks/${encodeURIComponent(id)}`, opts);
 }
@@ -200,6 +206,11 @@ export function getDossier(id, opts) {
 // Board lanes as Work displays them: open lanes plus the unfiled lane, and all lanes including archived.
 export const openBoardLanes = (view) => [...(view?.lanes || []), ...(view?.unfiled ? [view.unfiled] : [])];
 export const allBoardLanes = (view) => [...openBoardLanes(view), ...(view?.archived || [])];
+
+export function sameItem(cell, ref) {
+  const key = ref.toLowerCase();
+  return cell?.dossier_id?.toLowerCase() === key || cell?.handle?.toLowerCase() === key;
+}
 
 export function getTeam({ member_id, dossier_id, from, to, cursors } = {}, opts) {
   const cursorParams = {};

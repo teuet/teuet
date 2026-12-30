@@ -21,7 +21,7 @@ const store = () => {
 };
 const fullKey = (key) => `swr${SEP}${principal}${SEP}${key}`;
 
-function read(key) {
+export function read(key) {
   const k = fullKey(key);
   if (memory.has(k)) return memory.get(k);
   try {

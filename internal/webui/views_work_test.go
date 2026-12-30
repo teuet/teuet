@@ -431,8 +431,8 @@ type workHarness struct {
 	boards   atomic.Int32
 	items    atomic.Int32
 	eventsMu sync.Mutex
-	subs     map[chan struct{}]struct{}
-	pending  int
+	subs     map[chan string]struct{}
+	pending  []string
 	srv      *httptest.Server
 
 	attention domain.AttentionView
@@ -447,7 +447,7 @@ func newWorkShell(t *testing.T, view domain.BoardView) *workHarness {
 // the item panel's own behavior through a real click on the tree, e.g. whether opening an item refetches the board).
 func newWorkShellWith(t *testing.T, view domain.BoardView, stubDetail bool, wrap ...func(http.Handler) http.Handler) *workHarness {
 	t.Helper()
-	h := &workHarness{subs: map[chan struct{}]struct{}{}}
+	h := &workHarness{subs: map[chan string]struct{}{}}
 	h.board.Store(&view)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
@@ -478,16 +478,16 @@ func newWorkShellWith(t *testing.T, view domain.BoardView, stubDetail bool, wrap
 		writeTestJSON(w, http.StatusOK, boardDossier(strings.TrimPrefix(r.URL.Path, "/api/v1/views/dossiers/")))
 	})
 	mux.HandleFunc("/api/v1/events/stream", func(w http.ResponseWriter, r *http.Request) {
-		ch := make(chan struct{}, 8)
+		ch := make(chan string, 8)
 		h.eventsMu.Lock()
 		h.subs[ch] = struct{}{}
-		for h.pending > 0 {
-			h.pending--
+		for _, id := range h.pending {
 			select {
-			case ch <- struct{}{}:
+			case ch <- id:
 			default:
 			}
 		}
+		h.pending = nil
 		h.eventsMu.Unlock()
 		defer func() {
 			h.eventsMu.Lock()
@@ -501,8 +501,8 @@ func newWorkShellWith(t *testing.T, view domain.BoardView, stubDetail bool, wrap
 		flusher.Flush()
 		for n := 1; ; n++ {
 			select {
-			case <-ch:
-				fmt.Fprintf(w, "id: %d\nevent: dossier.steered\ndata: {\"cursor\":%d,\"event\":{\"event_id\":\"ev-%d\"}}\n\n", n, n, n)
+			case id := <-ch:
+				fmt.Fprintf(w, "id: %d\nevent: dossier.steered\ndata: {\"cursor\":%d,\"event\":{\"event_id\":\"ev-%d\",\"dossier_id\":%q}}\n\n", n, n, n, id)
 				flusher.Flush()
 			case <-r.Context().Done():
 				return
@@ -529,16 +529,17 @@ func newWorkShellWith(t *testing.T, view domain.BoardView, stubDetail bool, wrap
 
 // serve swaps the board the next request sees; push tells every live SSE stream something changed.
 func (h *workHarness) serve(view domain.BoardView) { h.board.Store(&view) }
-func (h *workHarness) push() {
+func (h *workHarness) push()                       { h.pushItem("") }
+func (h *workHarness) pushItem(id string) {
 	h.eventsMu.Lock()
 	defer h.eventsMu.Unlock()
 	if len(h.subs) == 0 {
-		h.pending++
+		h.pending = append(h.pending, id)
 		return
 	}
 	for ch := range h.subs {
 		select {
-		case ch <- struct{}{}:
+		case ch <- id:
 		default:
 		}
 	}
@@ -825,6 +826,11 @@ func TestItemClickDoesNotRefetchBoard(t *testing.T) {
 	if got := browser.EvalInt(t, `document.querySelectorAll(".w-row").length`); got != trees {
 		t.Errorf("opening an item re-rendered the tree: %d rows before the click, %d after", trees, got)
 	}
+	browser.Eval(t, `history.back()`)
+	browser.Wait(t, `location.hash === "#/work" && !document.querySelector("[data-item-panel], .w-row[aria-current=true], .work[data-updating]")`)
+	if b, i := h.boards.Load(), h.items.Load(); b != boards || i != 1 {
+		t.Errorf("Back to the tree: board=%d item=%d, want %d and 1", b, i, boards)
+	}
 }
 
 // TestBoardPayloadStaysSmall mirrors the board.go contract directly: a live ledger's board view, JSON-encoded as
@@ -902,6 +908,60 @@ func assertRevealed(t *testing.T, browser *cdp.Page, handle string) {
 		const goal = document.querySelector("[data-item-panel] .ip-goal-text");
 		return Boolean(goal && goal.textContent.length > 0);
 	})()`, fmt.Sprintf("%q", handle)))
+}
+
+func TestWorkItemAddressRequests(t *testing.T) {
+	for _, address := range []string{"id-first", "O1.KR1.W1"} {
+		t.Run(address, func(t *testing.T) {
+			board := entryPointFixture()
+			board.Lanes[0].KeyResults[0].Rows[0].DossierID = "id-first"
+			h := newWorkShellWith(t, board, false)
+			browser, cancel := workBrowser(t)
+			defer cancel()
+			setViewport(t, browser, 1280, 800, false)
+			counts := func(step string, boards, items int32) {
+				t.Helper()
+				browser.Wait(t, `!document.querySelector(".work[data-updating]")`)
+				if b, i := h.boards.Load(), h.items.Load(); b != boards || i != items {
+					t.Errorf("%s: board=%d item=%d, want %d and %d", step, b, i, boards, items)
+				}
+			}
+			browser.Navigate(t, h.srv.URL+"/#/work/"+address)
+			assertRevealed(t, browser, "O1.KR1.W1")
+			browser.Wait(t, fmt.Sprintf(`location.hash === "#/work/%s"`, address))
+			counts("direct link", 1, 1)
+
+			other := "id-first"
+			if address == other {
+				other = "O1.KR1.W1"
+			}
+			browser.Eval(t, fmt.Sprintf(`location.hash = "#/work/%s?full=1"`, other))
+			browser.Wait(t, `document.querySelector("[data-item-panel]")?.dataset.full === "1"`)
+			counts("same item", 1, 1)
+			browser.Eval(t, `history.back()`)
+			browser.Wait(t, fmt.Sprintf(`location.hash === "#/work/%s" && document.querySelector("[data-item-panel]")?.dataset.full === ""`, address))
+			assertRevealed(t, browser, "O1.KR1.W1")
+			counts("back", 1, 1)
+
+			changed := entryPointFixture()
+			rows := changed.Lanes[0].KeyResults[0].Rows
+			rows[0].DossierID = "id-first"
+			rows[1].Title = "Other item changed"
+			h.serve(changed)
+			h.pushItem(string(rows[1].DossierID))
+			browser.Wait(t, `document.querySelector(".work-tree").textContent.includes("Other item changed")`)
+			counts("other item changed", 2, 1)
+			h.pushItem("id-first")
+			waitUntil(t, "refresh of the open item", func() bool { return h.items.Load() >= 2 })
+			counts("open item changed", 3, 2)
+
+			// A new document can paint the cached board while its fresh read is in flight.
+			browser.Navigate(t, h.srv.URL+"/?reload#/work/"+address)
+			assertRevealed(t, browser, "O1.KR1.W1")
+			counts("cached board", 4, 3)
+			browser.AssertClean(t)
+		})
+	}
 }
 
 // TestWorkItemOpensFromEveryEntryPoint pins the owner report: selecting a work item sometimes left the panel
