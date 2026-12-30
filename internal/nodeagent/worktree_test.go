@@ -1,7 +1,6 @@
 package nodeagent
 
 import (
-	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -44,51 +43,24 @@ func TestRoundSharesObjectsAndSurvivesSourceGC(t *testing.T) {
 	testGit(t, wt.Path, "fsck", "--full")
 }
 
-func TestCustomRuntimeSharesObjectsOnlyWithItsCommand(t *testing.T) {
+func TestCustomRuntimeCopiesWorkspaceObjects(t *testing.T) {
 	t.Parallel()
 	repo := testRepository(t)
 	wm := NewGitWorktreeManager(t.TempDir()).(*gitWorktreeManager)
 	ctx := workspaceContext(t.Context(), RuntimeSpec{Command: "container-wrapper"})
-	prepare := func(ctx context.Context, run domain.ID) Worktree {
-		t.Helper()
-		wt, err := wm.Prepare(ctx, repo, "item", run, false, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return wt
+	wt, err := wm.Prepare(ctx, repo, "item", "private", false, "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	resume := func(ctx context.Context, run domain.ID) {
-		t.Helper()
-		if _, ok := wm.resume(ctx, repo, "item", run, "HEAD"); !ok {
-			t.Fatalf("custom runtime could not resume %s", run)
-		}
-	}
-	wt := prepare(ctx, "first")
 	oid := testGit(t, repo, "rev-parse", "HEAD")
 	object := filepath.Join("objects", oid[:2], oid[2:])
+	assertWorkspaceFileIdentity(t, filepath.Join(repo, ".git", object), filepath.Join(wt.CommonGitDir, object), false)
+	if _, ok := wm.resume(ctx, repo, "item", "private", "HEAD"); !ok {
+		t.Fatal("custom runtime could not resume its private workspace")
+	}
 	if runtime.GOOS == "windows" {
-		assertWorkspaceFileIdentity(t, filepath.Join(repo, ".git", object), filepath.Join(wt.CommonGitDir, object), false)
-		resume(ctx, "first")
 		return
 	}
-	pack := func(gitDir string) string {
-		t.Helper()
-		packs, err := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "*.pack"))
-		if err != nil || len(packs) != 1 {
-			t.Fatalf("packs in %s = %v, %v", gitDir, packs, err)
-		}
-		return packs[0]
-	}
-	first := pack(wt.CommonGitDir)
-	assertWorkspaceFileIdentity(t, first, pack(prepare(ctx, "second").CommonGitDir), true)
-	other := workspaceContext(t.Context(), RuntimeSpec{Command: "container-wrapper", Args: []string{"--open"}})
-	assertWorkspaceFileIdentity(t, first, pack(prepare(other, "other").CommonGitDir), false)
-
-	resume(ctx, "second")
-	assertWorkspaceFileIdentity(t, first, pack(filepath.Join(worktreeDir(wm.baseDir, repo, "item", "second"), ".git")), true)
-	resume(other, "second")
-	assertWorkspaceFileIdentity(t, first, pack(filepath.Join(worktreeDir(wm.baseDir, repo, "item", "second"), ".git")), false)
-	testGit(t, wt.Path, "fsck", "--full")
 	for i, cmd := range []string{
 		"teuet-runtime-claude",
 		"teuet-runtime-codex",

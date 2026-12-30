@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -132,6 +134,42 @@ func TestLinkedWorktreesOnAnotherDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	testGit(t, second.Path, "fsck", "--full")
+}
+
+func TestRunsOfACustomCommandShareNoObjectFile(t *testing.T) {
+	repo := testRepository(t)
+	custom := workspaceContext(t.Context(), RuntimeSpec{Command: "container-wrapper"})
+	for _, base := range []string{t.TempDir(), otherFilesystem(t, repo)} {
+		m := NewGitWorktreeManager(base)
+		if _, err := m.Prepare(t.Context(), repo, "item", "stock", false, "main"); err != nil {
+			t.Fatal(err)
+		}
+		for _, run := range []domain.ID{"r1", "r2"} {
+			wt, err := m.Prepare(custom, repo, "item", run, false, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			files := 0
+			err = filepath.WalkDir(filepath.Join(wt.CommonGitDir, "objects"), func(path string, entry fs.DirEntry, err error) error {
+				if err != nil || entry.IsDir() {
+					return err
+				}
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				files++
+				// A single name means that no other clone or repository holds the file.
+				if links := info.Sys().(*syscall.Stat_t).Nlink; links != 1 {
+					t.Errorf("%s has %d names", path, links)
+				}
+				return nil
+			})
+			if err != nil || files == 0 {
+				t.Fatalf("object files of %s = %d, %v", run, files, err)
+			}
+		}
+	}
 }
 
 func TestBrokenKeptRepositoryIsMadeAgain(t *testing.T) {

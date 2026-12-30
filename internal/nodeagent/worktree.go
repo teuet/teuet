@@ -29,11 +29,11 @@ type gitWorktreeManager struct {
 	blockedRemoval map[string]bool
 }
 
-type confinementKey struct{}
+type copyWorkspaceKey struct{}
 
 // Stock bundled adapters disable their own permission gates and rely on host
 // isolation outside the adapter; custom commands and wrappers can confine the
-// CLI more narrowly than the node. They share object files only with runs of the same command.
+// CLI more narrowly than the node and keep private object copies.
 func workspaceContext(ctx context.Context, spec RuntimeSpec) context.Context {
 	if len(spec.Args) == 0 {
 		if spec.Command == "" {
@@ -44,7 +44,7 @@ func workspaceContext(ctx context.Context, spec RuntimeSpec) context.Context {
 			return ctx
 		}
 	}
-	return context.WithValue(ctx, confinementKey{}, "\x00"+strings.Join(append([]string{spec.Command}, spec.Args...), "\x00"))
+	return context.WithValue(ctx, copyWorkspaceKey{}, true)
 }
 
 // NewGitWorktreeManager constructs a local Git worktree manager that isolates worker/reviewer
@@ -142,8 +142,8 @@ func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossie
 	if err != nil {
 		return Worktree{}, false
 	}
-	if confinement(ctx) != "" {
-		if err := merge.PrivatizeWorkspace(ctx, commonDir, keptRepository(ctx, absBase, absRepo)); err != nil {
+	if ctx.Value(copyWorkspaceKey{}) != nil {
+		if err := merge.PrivatizeWorkspace(ctx, commonDir); err != nil {
 			return Worktree{}, false
 		}
 	}
@@ -267,22 +267,13 @@ func fleetBranch(dossierID, runID domain.ID) string {
 
 const repositoriesDir = ".repositories"
 
-func confinement(ctx context.Context) string {
-	command, _ := ctx.Value(confinementKey{}).(string)
-	return command
-}
-
-// keptRepository is the bare repository that base keeps of source for the runs of ctx. Each custom
-// command has its own, so a confined runtime reaches no object file of a run outside its command.
-func keptRepository(ctx context.Context, base, source string) string {
-	return filepath.Join(base, repositoriesDir, fmt.Sprintf("%x", sha256.Sum256([]byte(source+confinement(ctx)))))
-}
-
-// cloneWorkspace makes the clone of a run at path below base. When it cannot or must not hard-link
-// the source's objects, it links those of the kept repository.
+// cloneWorkspace makes the clone of a run at path below base. When it cannot hard-link the
+// source's objects, it links those of a bare repository that base keeps of the source. A private
+// clone copies the source's.
 func cloneWorkspace(ctx context.Context, source, base, path, oid string) error {
-	if runtime.GOOS != "windows" && (confinement(ctx) != "" || !canLink(ctx, source, path+".link")) {
-		kept := keptRepository(ctx, base, source)
+	link := ctx.Value(copyWorkspaceKey{}) == nil
+	if link && runtime.GOOS != "windows" && !canLink(ctx, source, path+".link") {
+		kept := filepath.Join(base, repositoriesDir, fmt.Sprintf("%x", sha256.Sum256([]byte(source))))
 		if err := makeBelow(base, filepath.Dir(kept)); err != nil {
 			return err
 		}
@@ -303,7 +294,7 @@ func cloneWorkspace(ctx context.Context, source, base, path, oid string) error {
 		}
 		source = kept
 	}
-	return merge.CloneWorkspace(ctx, source, path, true, cloneConfig...)
+	return merge.CloneWorkspace(ctx, source, path, link, cloneConfig...)
 }
 
 func canLink(ctx context.Context, source, probe string) bool {

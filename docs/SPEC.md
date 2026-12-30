@@ -2117,9 +2117,8 @@ When space runs out during checkout it logs once and falls back to the worktree 
 Workers and reviewers keep standalone clones for resume.
 Stock adapters can hard-link objects on the same filesystem.
 On another filesystem they link the objects of a bare repository that the node keeps beside the clones and fetches into before each start, so no cleanup in the source reaches a clone.
-Each custom command or wrapper has such a repository of its own on every filesystem, so its runs share object files with each other and with no other run.
-On Windows and after a repack race the node copies objects.
-Before a confined runtime resumes a clone linked elsewhere, the node breaks the hard links.
+On Windows, for custom commands and wrappers, and after a repack race, the node copies the objects of the source.
+Before a confined runtime resumes, the node breaks any hard links.
 Clones have private refs and hooks, no alternates and no automatic Git maintenance.
 Operators MUST enforce host filesystem isolation (§12.2).
 Use a custom runtime command or a separate filesystem if a sandbox hides the source or mounts it read-only.

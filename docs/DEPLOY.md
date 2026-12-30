@@ -446,7 +446,9 @@ To take the working copies off the system disk too, stop the node, move
 put a link in its place: `ln -s /mnt/disk/teuet-copies <home>/worktrees`. Any
 local disk whose filesystem has hard links is good enough, because everything
 there can be made again; only what an unfinished round has not delivered is lost
-with it. While the directory is missing or not writable, the node takes no work
+with it. Starts there share one copy of the repository's objects, except that
+runs of a custom command or wrapper and all runs on Windows copy them at each
+start. While the directory is missing or not writable, the node takes no work
 and `teuet node doctor` names the path.
 
 `cost` is optional and is your own relative scale for that model — a
