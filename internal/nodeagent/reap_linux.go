@@ -66,7 +66,7 @@ func rootProcesses(roots []string) ([]RootProcess, error) {
 				if root == "" {
 					continue
 				}
-				abs, err := filepath.Abs(root)
+				abs, err := filepath.Abs(realPath(root))
 				if err == nil && pathWithinDir(path, abs) {
 					found = append(found, RootProcess{PID: pid, Path: path})
 					break

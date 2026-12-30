@@ -361,7 +361,14 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 		checks = append(checks, doctorInstructionChecks(ctx, cfg, node, deps.newHost)...)
 	}
 	checks = append(checks, doctorLearnedRoutingCheck(ctx, viewer))
-	report := nodeagent.InspectRoots(filepath.Join(home, worktreeDir), filepath.Join(home, stateName, "runs"), filepath.Join(home, casName))
+	worktrees := filepath.Join(home, worktreeDir)
+	if _, err := os.Lstat(worktrees); err == nil {
+		if _, err := nodeagent.WorktreeRoot(worktrees); err != nil {
+			checks = append(checks, doctorCheck{Name: "working copies", Detail: "the node takes no work: " + err.Error(),
+				Hint: "mount the disk, or make the directory the link names"})
+		}
+	}
+	report := nodeagent.InspectRoots(worktrees, filepath.Join(home, stateName, "runs"), filepath.Join(home, casName))
 	for path, size := range report.Bytes {
 		checks = append(checks, doctorCheck{Name: "root bytes", OK: true, Detail: fmt.Sprintf("%s: %d bytes", path, size)})
 	}

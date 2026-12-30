@@ -506,8 +506,8 @@ type HeartbeatRequest struct {
 	// under a notify policy or that an auto-upgrade attempt just rolled back. Nil on a node
 	// too old to report it.
 	Upgrade *domain.NodeUpgradeReport
-	// ConfigError reports why a live node.json reload was rejected or a lease could not be read,
-	// so the node owner sees it; empty once neither holds.
+	// ConfigError reports why a live node.json reload was rejected, a lease could not be read
+	// or the working copies have no place, so the node owner sees it; empty once none holds.
 	ConfigError string               `json:"config_error,omitempty"`
 	Capacity    *domain.NodeCapacity `json:"capacity,omitempty"`
 	WantMemory  bool                 `json:"want_memory,omitempty"`

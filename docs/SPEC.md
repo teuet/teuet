@@ -2114,12 +2114,17 @@ When space runs out during checkout it logs once and falls back to the worktree 
 
 Workers and reviewers keep standalone clones for resume.
 Stock adapters can hard-link objects on the same filesystem.
-Across filesystems, on Windows, for custom commands and wrappers, and after a repack race, the node copies objects.
+On another filesystem they link the objects of a bare repository that the node keeps beside the clones and fetches into before each start, so no cleanup in the source reaches a clone.
+Clones for custom commands and wrappers copy from that repository.
+On Windows and after a repack race the node copies objects too.
 Before a confined runtime resumes, the node breaks any hard links.
-Clones have private refs and hooks and no alternates.
+Clones have private refs and hooks, no alternates and no automatic Git maintenance.
 Operators MUST enforce host filesystem isolation (§12.2).
 Use a custom runtime command or a separate filesystem if a sandbox hides the source or mounts it read-only.
 Object owners can change permissions through hard links.
+
+`<home>/worktrees`, where the clones lie, MAY be a symbolic link to a directory on another disk.
+While the directory is missing or not writable, the node takes no work, says so in its log, on the heartbeat and in `teuet node doctor`, and makes nothing in its place.
 
 ### 9.5 Secret scanning
 Artifacts and logs MUST be secret-scanned before CAS acknowledges storage.

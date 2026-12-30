@@ -86,7 +86,16 @@ func TestCustomRuntimeCopiesWorkspaceObjects(t *testing.T) {
 	}
 	oid := testGit(t, repo, "rev-parse", "HEAD")
 	object := filepath.Join("objects", oid[:2], oid[2:])
-	assertWorkspaceFileIdentity(t, filepath.Join(repo, ".git", object), filepath.Join(wt.CommonGitDir, object), false)
+	if runtime.GOOS == "windows" {
+		assertWorkspaceFileIdentity(t, filepath.Join(repo, ".git", object), filepath.Join(wt.CommonGitDir, object), false)
+	} else {
+		packs, err := filepath.Glob(filepath.Join(wm.baseDir, repositoriesDir, "*", "objects", "pack", "*.pack"))
+		if err != nil || len(packs) != 1 {
+			t.Fatalf("packs of the kept repository = %v, %v", packs, err)
+		}
+		assertWorkspaceFileIdentity(t, packs[0], filepath.Join(wt.CommonGitDir, "objects", "pack", filepath.Base(packs[0])), false)
+	}
+	testGit(t, wt.Path, "fsck", "--full")
 	if _, ok := wm.resume(ctx, repo, "item", "private", "HEAD"); !ok {
 		t.Fatal("custom runtime could not resume its private workspace")
 	}

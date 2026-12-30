@@ -364,6 +364,24 @@ func TestNodeDoctorChecksOutageReport(t *testing.T) {
 	}
 }
 
+func TestNodeDoctorNamesMissingDiskOfWorkingCopies(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links need a privilege on Windows")
+	}
+	home, cfg := nodeConfigFixture(t, `{}`)
+	disk := filepath.Join(t.TempDir(), "disk")
+	if err := os.Symlink(disk, filepath.Join(home, worktreeDir)); err != nil {
+		t.Fatal(err)
+	}
+	checks, err := runNodeDoctor(t.Context(), home, nodeDoctorConfig{nodeRunConfig: cfg}, configNodeDeps(&configHost{}, &configNodeClient{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if check := findDoctorCheck(t, checks, "working copies"); check.OK || !strings.Contains(check.Detail, disk) {
+		t.Errorf("check = %+v, want a failure that names %s", check, disk)
+	}
+}
+
 func TestNodeDoctorNotesUnconfiguredNotifier(t *testing.T) {
 	setDoctorTestTools(t)
 	run := func(t *testing.T, configured bool) (int, string) {

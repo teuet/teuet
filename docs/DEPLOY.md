@@ -441,6 +441,14 @@ Point the node's `TMPDIR` to a short path on a memory disk (for example
 temporary directory and then again to the build cache (measured on one Go build:
 804 MB written to disk before, 374 MB after).
 
+To take the working copies off the system disk too, stop the node, move
+`<home>/worktrees` to a directory below the mount point of the other disk, and
+put a link in its place: `ln -s /mnt/disk/teuet-copies <home>/worktrees`. Any
+local disk whose filesystem has hard links is good enough, because everything
+there can be made again; only what an unfinished round has not delivered is lost
+with it. While the directory is missing or not writable, the node takes no work
+and `teuet node doctor` names the path.
+
 `cost` is optional and is your own relative scale for that model — a
 subscription drain multiplier, an API price, whatever you want to compare
 by — never a price the harness looks up on its own. When every model a role
