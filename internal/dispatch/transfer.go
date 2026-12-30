@@ -346,8 +346,8 @@ func intentDelta(d domain.Dossier, prevRev domain.Revision, rows []domain.AuditR
 			if json.Unmarshal(ch.Before, &before) != nil || before.Rev != prevRev {
 				continue
 			}
-			out := fmt.Sprintf("Intent rev %d → %d\nPrevious goal: %s\nCurrent goal: %s\nPrevious checks: %v\nCurrent checks: %v",
-				prevRev, d.Intent.Rev, before.Goal, d.Intent.Goal, before.Acceptance, d.Intent.Acceptance)
+			out := fmt.Sprintf("Intent rev %d → %d\nPrevious goal: %s\nCurrent goal: %s",
+				prevRev, d.Intent.Rev, before.Goal, d.Intent.Goal)
 			if before.Title != d.Intent.Title {
 				out += fmt.Sprintf("\nTitle: %q → %q", before.Title, d.Intent.Title)
 			}

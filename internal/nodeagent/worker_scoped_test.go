@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
@@ -54,6 +55,67 @@ func TestWorkerBriefScopedGoCheck(t *testing.T) {
 				testGit(t, req.CWD, "cat-file", "-e", tip+"^{commit}")
 			} else if strings.Contains(prompt, string(domain.ScopedCheckID)) {
 				t.Fatalf("scoped check in a brief without a root Go module:\n%s", prompt)
+			}
+		})
+	}
+}
+
+func TestWorkerUpdateUsesCurrentAcceptanceChecks(t *testing.T) {
+	x := newExternalDrill(t, "")
+	x.bind("")
+	writeFile(t, x.root, "go.mod", "module example.invalid/project\n")
+	testGit(t, x.root, "add", "go.mod")
+	testGit(t, x.root, "commit", "-m", "add Go module")
+	tip := x.main()
+	check := domain.Check{ID: "lint", Kind: domain.CheckProbe, Required: true, Spec: "go vet ./..."}
+	review := domain.Check{ID: "review", Kind: domain.CheckReview, Required: true, Spec: "Review the guide"}
+	d := x.create("Update the guide", check, review)
+	x.node.worktrees = NewGitWorktreeManager(t.TempDir())
+	const session = "session-checks"
+	const scoped = "- [required] scoped-go-test (probe): added when there are affected Go packages. Run from the checkout root: teuet scoped-test "
+	checks := func(prompt string) string {
+		_, rest, _ := strings.Cut(prompt, "Acceptance checks:\n")
+		var lines []string
+		for line := range strings.SplitSeq(rest, "\n") {
+			if !strings.HasPrefix(line, "- [") {
+				break
+			}
+			lines = append(lines, line)
+		}
+		return strings.Join(lines, "\n")
+	}
+	pull := x.pull(domain.RunWorker)
+	for _, rev := range []string{"unchanged", "revised"} {
+		t.Run(rev, func(t *testing.T) {
+			w, err := x.node.prepareRuntimeWorkspace(x.ctx, *pull.Run, &pull, x.node.repoRoots())
+			x.ok(err)
+			if rev == "revised" {
+				check.Spec = "go test ./..."
+				x.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Acceptance: []domain.Check{check}}})
+			}
+			x.finish(pull.Run, kernel.RunReceipt{Outcome: domain.RunCancelled, SessionID: session, ContextTokens: ptr(int64(100)), WorktreePath: w.wt.Path})
+			x.ok(x.l0.Sweep(x.ctx))
+			pull = x.pull(domain.RunWorker)
+			run := *pull.Run
+			w, err = x.node.prepareRuntimeWorkspace(x.ctx, run, &pull, x.node.repoRoots())
+			x.ok(err)
+			update, _, _ := x.node.prepareRuntimeStart(x.ctx, run, pull, &w, &fakeRuntime{}, false)
+			x.equal("continued session", update.SessionID, session)
+			run.SessionID = ""
+			fresh, _, _ := x.node.prepareRuntimeStart(x.ctx, run, pull, &w, &fakeRuntime{}, false)
+			want := "- [required] lint (probe): " + check.Spec + "\n"
+			if rev == "unchanged" {
+				want += "- [required] review (review): Review the guide\n"
+			}
+			want += scoped + tip
+			x.equal("full brief checks", checks(fresh.Prompt), want)
+			if got := checks(update.Prompt); got != want {
+				t.Fatalf("continued checks = %q, want %q", got, want)
+			}
+			for _, prompt := range []string{fresh.Prompt, update.Prompt} {
+				if strings.Count(prompt, check.Spec) != 1 {
+					t.Fatalf("expected exactly one copy of the current command %q:\n%s", check.Spec, prompt)
+				}
 			}
 		})
 	}

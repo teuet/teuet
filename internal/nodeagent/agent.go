@@ -1826,8 +1826,8 @@ func runtimeCause(reported *plugin.RuntimeError, err error) error {
 
 // resumePrompt decides the prompt for a worker run carrying a resume delta: a real resume
 // (non-empty sessionID) gets the current space context (when changed), any marked item
-// history from brief, and the delta; any fresh start gets the full brief followed by the
-// delta (SPEC §4.1, §8.7).
+// history from brief, the delta and the current acceptance checks; any fresh start gets
+// the full brief followed by the delta (SPEC §4.1, §8.7).
 func resumePrompt(brief, delta, sessionID, spaceContext string) string {
 	if delta == "" {
 		return brief
@@ -1841,6 +1841,9 @@ func resumePrompt(brief, delta, sessionID, spaceContext string) string {
 			parts = append(parts, hist)
 		}
 		parts = append(parts, delta)
+		if checks := dispatch.ExtractWorkerChecks(brief); checks != "" {
+			parts = append(parts, checks)
+		}
 		return strings.Join(parts, "\n")
 	}
 	return brief + "\n\n" + delta
@@ -1894,7 +1897,6 @@ type runtimeWorkspace struct {
 	repoRoot, outputDir                                                           string
 	preHEAD, patchBase, priorDraft, priorDeliveryOID, replayedOID, supersededHEAD string
 	prompt                                                                        string
-	scopedCheckLine                                                               string
 	resumed, bundled                                                              bool
 	reviews                                                                       []reviewCheckout
 	exposed                                                                       []domain.Hit
@@ -1920,6 +1922,7 @@ func (a *agent) prepareRuntimeWorkspace(ctx context.Context, run domain.Run, pul
 	// The directory of the round before is on its node only: a worker goes on in it as it is, a
 	// reviewer gets the same path clean. Without it the session does not go on (SPEC §8.7).
 	resumeEligible := run.ResumeRunID != "" && run.ResumeNodeID == a.cfg.NodeID
+	var scopedCheckLine string
 	home := run // whose directory a run gets that prepares one
 	candidates := append([]domain.ID{run.ResumeRunID}, pull.Transfer.WorktreeRunIDs...)
 	if resumeEligible {
@@ -2059,16 +2062,16 @@ func (a *agent) prepareRuntimeWorkspace(ctx context.Context, run domain.Run, pul
 			}
 		}
 		if !readOnly && strings.Contains(w.prompt, dispatch.WorkerScopedCheckLine) {
-			w.scopedCheckLine = workerScopedCheckLine(ctx, w.wt.Path, w.repoRoot, baseRef)
+			scopedCheckLine = workerScopedCheckLine(ctx, w.wt.Path, w.repoRoot, baseRef)
 		}
 	} else {
 		w.wt.Path = run.WorktreePath
 	}
 	if !readOnly {
-		if w.scopedCheckLine == "" {
-			w.prompt = strings.Replace(w.prompt, "Acceptance checks:\n"+dispatch.WorkerScopedCheckLine, "", 1)
+		if scopedCheckLine == "" {
+			w.prompt = strings.Replace(w.prompt, "Acceptance checks:\n"+dispatch.WorkerScopedCheckLine, "Acceptance checks:\nNone.\n", 1)
 		}
-		w.prompt = strings.Replace(w.prompt, dispatch.WorkerScopedCheckLine, w.scopedCheckLine, 1)
+		w.prompt = strings.Replace(w.prompt, dispatch.WorkerScopedCheckLine, scopedCheckLine, 1)
 	}
 	return w, nil
 }
@@ -2566,9 +2569,6 @@ func (a *agent) prepareRuntimeStart(ctx context.Context, run domain.Run, pull ke
 		note = a.transferNote(ctx, w.wt.Path, w.patchBase, w.bundled, run.ResumeRunID, pull.Transfer, "")
 	}
 	currentBrief := resumePrompt(prompt, run.ResumeBriefDelta, sessionID, pull.SpaceContext)
-	if sessionID != "" && run.ResumeBriefDelta != "" && w.scopedCheckLine != "" {
-		currentBrief += "\nAcceptance checks:\n" + w.scopedCheckLine
-	}
 	startReq := plugin.StartRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: sessionID,
 		CWD: w.wt.Path, Prompt: reference + note + currentBrief + resources, NamedModel: pull.NamedModel, Effort: run.Effort, Sandbox: sandbox, Env: env,

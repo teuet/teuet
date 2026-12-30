@@ -1960,7 +1960,8 @@ Otherwise, also when the size is unknown, a new session starts in the same direc
 L0 decides at the lease.
 A session belongs to its directory: with several repositories, to that of the first one still open.
 - Blind checks, audits, shadow runs and the first review after the goal changed always start new.
-- A continued worker receives only what is new (finding, answer, design decision, failed check, changed goal), never an empty task; a continued reviewer its brief with the new commit and what changed since the one it saw.
+- A continued worker receives what is new (finding, answer, design decision, failed check, changed goal) and the current acceptance checks from the full brief, with the same resolved scoped command when applicable.
+- A continued reviewer receives its brief with the new commit and what changed since the one it saw.
 - When the resume fails before any Output, Progress or Usage event, except by a refusal or `unknown_model`, the node starts a new session in the same run.
 
 **Directory.**

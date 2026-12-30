@@ -66,6 +66,15 @@ func TestReworkBriefCarriesBaseBrokenNote(t *testing.T) {
 		if err != nil || !pull.Leased {
 			t.Fatalf("Pull = %+v, %v", pull, err)
 		}
+		delta, err := buildResumeDelta(ctx, tx, d, domain.Run{IntentRev: d.Intent.Rev}, *pull.Run, tx.audit, runEnd{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"go-test", "alice_test.go:12: got 1, want 2"} {
+			if !strings.Contains(delta, want) {
+				t.Fatalf("resume delta missing %q:\n%s", want, delta)
+			}
+		}
 		for _, want := range []string{
 			"TestAlice (example.invalid/broken)",
 			"fails in other items too",
