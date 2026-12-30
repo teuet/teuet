@@ -115,9 +115,12 @@ type krWork struct {
 // nobody is asked to close the KR or add more, so it would otherwise look finished forever. A KR
 // with no items at all does not qualify (it shows as no_work on the Board instead), and the line
 // disappears on its own once the KR is closed or paused, or a new item starts.
-func krLandedLines(krs []domain.KeyResult, dossiers []domain.Dossier) []*domain.StatusLine {
+func krLandedLines(facts workFacts) []*domain.StatusLine {
 	work := map[domain.ID]*krWork{}
-	for _, d := range dossiers {
+	for kr, since := range facts.landed {
+		work[kr] = &krWork{landed: 1, since: since}
+	}
+	for _, d := range facts.dossiers {
 		if d.FoldedInto != nil || d.State == domain.DossierCancelled {
 			continue
 		}
@@ -137,7 +140,7 @@ func krLandedLines(krs []domain.KeyResult, dossiers []domain.Dossier) []*domain.
 		}
 	}
 	var out []*domain.StatusLine
-	for _, kr := range krs {
+	for _, kr := range facts.krs {
 		w := work[kr.ID]
 		if kr.ID == domain.UnfiledKR || kr.Closed || kr.Paused || w == nil || w.landed == 0 || w.openOrRun > 0 {
 			continue

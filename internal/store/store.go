@@ -145,6 +145,11 @@ type Reader interface {
 	// live set a dispatch sweep like scheduler.Pull needs, without scanning the full
 	// (potentially large) history of confirmed and cancelled dossiers.
 	ActiveDossiers(context.Context) ([]domain.Dossier, error)
+	KRLandings(context.Context) (map[domain.ID]time.Time, error)
+	PoolProfiles(context.Context, []domain.PoolSnapshot) ([]PoolProfile, error)
+	TeamDossiers(context.Context, []domain.ID, domain.TimeRange) ([]domain.Dossier, error)
+	TeamVerdicts(context.Context) ([]domain.Verdict, error)
+	TeamAudit(context.Context, AuditFilter) ([]domain.AuditRow, error)
 	Run(context.Context, domain.ID) (domain.Run, error)
 	Runs(context.Context, *domain.ID) ([]domain.Run, error)
 	// RunsOf returns every run of the given items, and of any other item or none those that have

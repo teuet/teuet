@@ -538,6 +538,58 @@ func (tx *testTx) DerivedTitlePeers(_ context.Context, kr domain.ID) ([]domain.D
 	return nodes, nil
 }
 
+func (tx *testTx) KRLandings(context.Context) (map[domain.ID]time.Time, error) {
+	out := map[domain.ID]time.Time{}
+	for _, d := range tx.dossiers {
+		if d.State == domain.DossierConfirmed && d.FoldedInto == nil && d.LastEventAt.After(out[d.KRID]) {
+			out[d.KRID] = d.LastEventAt
+		}
+	}
+	return out, nil
+}
+
+func (tx *testTx) PoolProfiles(ctx context.Context, pools []domain.PoolSnapshot) ([]store.PoolProfile, error) {
+	runs, _ := tx.Runs(ctx, nil)
+	latest := map[domain.ID]domain.Run{}
+	for _, pool := range pools {
+		for _, r := range runs {
+			if r.PoolID != pool.ID || r.Runtime != pool.Runtime || r.NodeID == "" || modelNameOf(r.Model) == "" {
+				continue
+			}
+			prev := latest[pool.ID]
+			if prev.ID == "" || r.QueuedAt.After(prev.QueuedAt) || r.QueuedAt.Equal(prev.QueuedAt) && r.ID > prev.ID {
+				latest[pool.ID] = r
+			}
+		}
+	}
+	var out []store.PoolProfile
+	for id, route := range latest {
+		p := store.PoolProfile{PoolID: id, Model: *route.Model, Effort: route.Effort}
+		var times []int64
+		for _, r := range runs {
+			d, ok := tx.dossiers[ptrID(r.DossierID)]
+			if !ok || r.Outcome == nil || r.EndedAt == nil || profileKey(r) != profileKey(route) {
+				continue
+			}
+			p.Runs++
+			if *r.Outcome == domain.RunSucceeded {
+				p.Successes++
+			}
+			if d.ConfirmedAt != nil && d.ConfirmedAt.After(r.QueuedAt) {
+				times = append(times, d.ConfirmedAt.Sub(r.QueuedAt).Microseconds())
+			}
+		}
+		if len(times) > 0 {
+			slices.Sort(times)
+			p.Low, p.High = &times[(len(times)-1)/2], &times[len(times)/2]
+		}
+		if p.Runs > 0 {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
 func (tx *testTx) ActiveDossiers(context.Context) ([]domain.Dossier, error) {
 	rows := ordered(tx.dossiers)
 	return slices.DeleteFunc(rows, func(d domain.Dossier) bool { return domain.TerminalState(d.State) }), nil

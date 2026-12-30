@@ -624,10 +624,10 @@ func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 	if filter.Limit > 0 {
 		columns = "rowid, " + columns
 	}
-	return auditSelection(filter, postgres, columns)
+	return auditSelection(filter, postgres, columns, "")
 }
 
-func auditSelection(filter AuditFilter, postgres bool, fields string) (string, []any) {
+func auditSelection(filter AuditFilter, postgres bool, fields, extra string) (string, []any) {
 	bounds, args := timePredicate("TRUE", nil, "at", filter.Window)
 	if filter.MetricActions != nil {
 		bounds += ` AND (CAST(json_extract(detail_json, '$.active_correction') AS TEXT) IN ('1','true')
@@ -694,6 +694,7 @@ func auditSelection(filter AuditFilter, postgres bool, fields string) (string, [
 		predicate += " AND dossier_rev <= ?"
 		args = append(args, *filter.ThroughRev)
 	}
+	predicate += extra
 	// SQLite can spill a sort of full audit rows to disk. Collect only the matching rowids
 	// and let SQLite look up their payloads in rowid order. A single kind without time or
 	// revision bounds is already ordered by rowid in the kind (or dossier+kind) index.

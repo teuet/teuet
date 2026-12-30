@@ -53,15 +53,19 @@ func activePolicyPayload(policy *domain.GenomeVersion) (domain.PolicyPackPayload
 // same "28d" default Insights' own Efficiency window opens on.
 const teamHeadlineCostWindowDays = 28
 
+func headlineWindow(at time.Time) domain.TimeRange {
+	return domain.TimeRange{From: at.Add(-teamHeadlineCostWindowDays * 24 * time.Hour), To: at}
+}
+
 // teamHeadlineCost uses the existing snapshot and shares Insights' aligned cost window.
-func (s *service) teamHeadlineCost(ctx context.Context, r store.Reader, at time.Time, cursor int64, dossiers []domain.Dossier, runs []domain.Run) (domain.Reading[float64], int, bool, error) {
+func (s *service) teamHeadlineCost(ctx context.Context, r store.Reader, at time.Time, cursor int64, dossiers []domain.Dossier) (domain.Reading[float64], int, bool, error) {
 	s.headlineMu.Lock()
 	memo := s.headline
 	s.headlineMu.Unlock()
 	if memo != nil && at.Sub(memo.computedAt) < effRecomputeInterval {
 		return memo.reading, memo.days, memo.allHistory, nil
 	}
-	window := domain.TimeRange{From: at.Add(-teamHeadlineCostWindowDays * 24 * time.Hour), To: at}
+	window := headlineWindow(at)
 	aligned := alignWindow(window)
 	history := metrics.EarliestDossier(dossiers)
 	var cost domain.MetricReading
@@ -74,7 +78,16 @@ func (s *service) teamHeadlineCost(ctx context.Context, r store.Reader, at time.
 			}
 		}
 	} else {
-		var err error
+		var ids []domain.ID
+		for _, d := range dossiers {
+			if d.State == domain.DossierConfirmed && d.ConfirmedAt != nil && metrics.InWindow(*d.ConfirmedAt, aligned) {
+				ids = append(ids, d.ID)
+			}
+		}
+		runs, err := r.RunsOf(ctx, ids, aligned.From)
+		if err != nil {
+			return domain.Reading[float64]{}, 0, false, err
+		}
 		cost, err = metrics.ConfirmedCost(ctx, r, dossiers, runs, aligned, at)
 		if err != nil {
 			return domain.Reading[float64]{}, 0, false, err
@@ -189,7 +202,7 @@ func (s *service) teamScanInputs(ctx context.Context, r store.Reader, cursor int
 	if err != nil {
 		return nil, nil, err
 	}
-	verdicts, err := r.VerdictsOf(ctx, nil)
+	verdicts, err := r.TeamVerdicts(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -213,7 +226,7 @@ func (s *service) teamAuditRows(ctx context.Context, r store.Reader, cursor int6
 		}
 	}
 	s.teamScanMu.Unlock()
-	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: dossierID, Kinds: teamDecisionAuditKinds})
+	rows, err := r.TeamAudit(ctx, store.AuditFilter{DossierID: dossierID, Kinds: teamDecisionAuditKinds})
 	if err != nil {
 		return nil, err
 	}
@@ -258,22 +271,53 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 		view := domain.TeamView{
 			ContractVersion: domain.ReadContractVersion, AsOf: at, Evidence: domain.EmptyEvidence(),
 		}
-		dossiers, err := r.Dossiers(ctx)
+		cursor, err := r.LatestOutboxCursor(ctx)
 		if err != nil {
 			return view, err
 		}
-		byID := make(map[domain.ID]domain.Dossier, len(dossiers))
-		for _, d := range dossiers {
-			byID[d.ID] = d
-		}
-		tokens, err := r.Tokens(ctx, nil)
+		allSteers, allVerdicts, err := s.teamScanInputs(ctx, r, cursor)
 		if err != nil {
 			return view, err
 		}
-		runs, err := r.Runs(ctx, nil)
+		rows, err := s.teamAuditRows(ctx, r, cursor, filter.DossierID)
 		if err != nil {
 			return view, err
 		}
+		runs, err := r.ActiveRuns(ctx)
+		if err != nil {
+			return view, err
+		}
+		var refs []domain.ID
+		for _, run := range runs {
+			if run.DossierID != nil {
+				refs = append(refs, *run.DossierID)
+			}
+		}
+		for _, event := range allSteers {
+			refs = append(refs, event.DossierID)
+		}
+		for _, v := range allVerdicts {
+			refs = append(refs, v.DossierID)
+		}
+		for _, row := range rows {
+			if row.DossierID != nil {
+				refs = append(refs, *row.DossierID)
+			}
+		}
+		// The cost headline can reach outside the display filter.
+		window := filter.Window
+		costWindow := alignWindow(headlineWindow(at))
+		if window.From.After(costWindow.From) {
+			window.From = costWindow.From
+		}
+		if !window.To.IsZero() && window.To.Before(costWindow.To) {
+			window.To = costWindow.To
+		}
+		dossiers, err := r.TeamDossiers(ctx, refs, window)
+		if err != nil {
+			return view, err
+		}
+		byID := indexDossiers(dossiers)
 		l3Heartbeats, err := r.L3Heartbeats(ctx)
 		if err != nil {
 			return view, err
@@ -295,20 +339,22 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 		if err != nil {
 			return view, err
 		}
-		owners := make(map[domain.Principal]domain.ID, len(tokens))
-		for _, token := range tokens {
-			owners[token.Principal] = token.Owner
+		owners := make(map[domain.Principal]domain.ID)
+		if filter.MemberID != nil {
+			tokens, err := r.Tokens(ctx, nil)
+			if err != nil {
+				return view, err
+			}
+			for _, token := range tokens {
+				owners[token.Principal] = token.Owner
+			}
 		}
 		matchesMember := func(actor domain.Principal, human *domain.ID, dossierID domain.ID) bool {
 			return filter.MemberID == nil || *filter.MemberID == actor.ID || *filter.MemberID == owners[actor] ||
 				*filter.MemberID == byID[dossierID].Owner || (human != nil && *filter.MemberID == *human)
 		}
 
-		cursor, err := r.LatestOutboxCursor(ctx)
-		if err != nil {
-			return view, err
-		}
-		view.CostPerConfirmedItem, view.CostWindowDays, view.CostWindowAllHistory, err = s.teamHeadlineCost(ctx, r, at, cursor, dossiers, runs)
+		view.CostPerConfirmedItem, view.CostWindowDays, view.CostWindowAllHistory, err = s.teamHeadlineCost(ctx, r, at, cursor, dossiers)
 		if err != nil {
 			return view, err
 		}
@@ -333,10 +379,6 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 			}
 			view.RelayedVerdicts = teamPage(relayedItems, relayedTotal, relayedCursor)
 		} else {
-			allSteers, allVerdicts, err := s.teamScanInputs(ctx, r, cursor)
-			if err != nil {
-				return view, err
-			}
 			matchedSteers := filterSteerRows(allSteers, byID, filter, matchesMember)
 			view.Steers = teamPage(slicePage(matchedSteers, steersCursor), len(matchedSteers), steersCursor)
 			relayedRows, err := filterRelayedRows(ctx, r, allVerdicts, byID, at, filter, matchesMember)
@@ -352,16 +394,6 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 			ids[row.ID] = true
 		}
 
-		// Decisions always needs every matching steer and verdict, not only the page a display
-		// list bounds to, so it reads the cached full scan regardless of branch (SPEC §14.1).
-		allSteers, allVerdicts, err := s.teamScanInputs(ctx, r, cursor)
-		if err != nil {
-			return view, err
-		}
-		rows, err := s.teamAuditRows(ctx, r, cursor, filter.DossierID)
-		if err != nil {
-			return view, err
-		}
 		decisionSteers := filterSteerRows(allSteers, byID, filter, matchesMember)
 		decisions, err := teamDecisions(ctx, r, rows, decisionSteers, allVerdicts, byID, matchesMember, filter.Window)
 		if err != nil {

@@ -171,7 +171,7 @@ func (r *ledgerReader) RecallHistory(ctx context.Context, ids []domain.ID) ([]do
 			WHEN 'run.completed' THEN 'patch_identity'
 			WHEN 'run.queued' THEN 'lowest_effort'
 			WHEN 'run.failover' THEN 'lowest_effort' END LIMIT 1)`
-	query, args := auditSelection(filter, r.tx.postgres, fields)
+	query, args := auditSelection(filter, r.tx.postgres, fields, "")
 	return readList(ctx, r.tx, func(row scanner) (domain.AuditRow, error) {
 		var event domain.AuditRow
 		var change *domain.FieldChange

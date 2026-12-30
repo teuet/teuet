@@ -719,7 +719,7 @@ func (s *service) NowAll(ctx context.Context, member domain.ID) (domain.NowView,
 func (s *service) nowView(ctx context.Context, member domain.ID, all bool) (domain.NowView, error) {
 	view, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.NowView, error) {
 		asOf := utc(s.clock.Now())
-		w, err := s.readWork(ctx, r, asOf, false)
+		w, err := s.readStatusWork(ctx, r, asOf)
 		if err != nil {
 			return domain.NowView{}, err
 		}
@@ -789,11 +789,11 @@ func (s *service) nowView(ctx context.Context, member domain.ID, all bool) (doma
 				return view, err
 			}
 			view.Status = append(view.Status, quota...)
-			runs, _, err := s.runHistory.read(ctx, r)
+			profiles, err := r.PoolProfiles(ctx, *pools)
 			if err != nil {
 				return view, err
 			}
-			view.PoolProfiles = poolProfileHeadlines(*pools, runs, w.byID, asOf)
+			view.PoolProfiles = poolProfileHeadlines(profiles, asOf)
 		}
 		view.Coverage = coverageGaps(view)
 		if view.Warnings, err = unregisteredSharedRepoWarnings(ctx, r, nil); err != nil {
@@ -999,6 +999,23 @@ func (s *service) buildFleetBudgetReading(ctx context.Context, r store.Reader, r
 func openDependencies(ctx context.Context, r store.Reader, items []domain.Dossier, byID map[domain.ID]domain.Dossier) (map[domain.ID]map[domain.ID]domain.DossierState, error) {
 	open := make(map[domain.ID]map[domain.ID]domain.DossierState)
 	for len(items) > 0 {
+		var missing []domain.ID
+		for _, d := range items {
+			for _, id := range d.DependsOn {
+				if _, ok := byID[id]; !ok {
+					missing = append(missing, id)
+				}
+			}
+		}
+		if len(missing) > 0 {
+			deps, err := r.DossiersByID(ctx, missing)
+			if err != nil {
+				return nil, err
+			}
+			for _, d := range deps {
+				byID[d.ID] = d
+			}
+		}
 		more, err := dispatch.OpenDependencies(ctx, r, items, byID)
 		if err != nil {
 			return nil, err

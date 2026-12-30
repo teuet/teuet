@@ -87,6 +87,18 @@ func (tx *testTx) RevokeGrant(ctx context.Context, id domain.ID, at time.Time, e
 	return tx.AppendEvent(ctx, event)
 }
 
+func (tx *testTx) TeamDossiers(ctx context.Context, _ []domain.ID, _ domain.TimeRange) ([]domain.Dossier, error) {
+	return tx.Dossiers(ctx)
+}
+
+func (tx *testTx) TeamVerdicts(ctx context.Context) ([]domain.Verdict, error) {
+	return tx.VerdictsOf(ctx, nil)
+}
+
+func (tx *testTx) TeamAudit(ctx context.Context, filter store.AuditFilter) ([]domain.AuditRow, error) {
+	return tx.Audit(ctx, filter)
+}
+
 func (tx *testTx) VerdictsOf(_ context.Context, ids []domain.ID) ([]domain.Verdict, error) {
 	tx.teamScanCalls++
 	tx.allVerdictsCalls++

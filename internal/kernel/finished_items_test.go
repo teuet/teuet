@@ -42,6 +42,30 @@ func counted[T any](s *rowCountStore, list string) func([]T, error) ([]T, error)
 func (r rowCountReader) Dossiers(ctx context.Context) ([]domain.Dossier, error) {
 	return counted[domain.Dossier](r.s, "Dossiers")(r.Reader.Dossiers(ctx))
 }
+func (r rowCountReader) ActiveDossiers(ctx context.Context) ([]domain.Dossier, error) {
+	return counted[domain.Dossier](r.s, "ActiveDossiers")(r.Reader.ActiveDossiers(ctx))
+}
+func (r rowCountReader) DossiersByID(ctx context.Context, ids []domain.ID) ([]domain.Dossier, error) {
+	return counted[domain.Dossier](r.s, "DossiersByID")(r.Reader.DossiersByID(ctx, ids))
+}
+func (r rowCountReader) ActiveRuns(ctx context.Context) ([]domain.Run, error) {
+	return counted[domain.Run](r.s, "ActiveRuns")(r.Reader.ActiveRuns(ctx))
+}
+func (r rowCountReader) TeamDossiers(ctx context.Context, ids []domain.ID, window domain.TimeRange) ([]domain.Dossier, error) {
+	return counted[domain.Dossier](r.s, "TeamDossiers")(r.Reader.TeamDossiers(ctx, ids, window))
+}
+func (r rowCountReader) TeamVerdicts(ctx context.Context) ([]domain.Verdict, error) {
+	return counted[domain.Verdict](r.s, "TeamVerdicts")(r.Reader.TeamVerdicts(ctx))
+}
+func (r rowCountReader) TeamAudit(ctx context.Context, filter store.AuditFilter) ([]domain.AuditRow, error) {
+	return counted[domain.AuditRow](r.s, "TeamAudit")(r.Reader.TeamAudit(ctx, filter))
+}
+func (r rowCountReader) PoolProfiles(ctx context.Context, pools []domain.PoolSnapshot) ([]store.PoolProfile, error) {
+	return counted[store.PoolProfile](r.s, "PoolProfiles")(r.Reader.PoolProfiles(ctx, pools))
+}
+func (r rowCountReader) DerivedTitlePeers(ctx context.Context, kr domain.ID) ([]domain.DAGNode, error) {
+	return counted[domain.DAGNode](r.s, "DerivedTitlePeers")(r.Reader.DerivedTitlePeers(ctx, kr))
+}
 func (r rowCountReader) Run(ctx context.Context, id domain.ID) (domain.Run, error) {
 	r.s.rows["Run"]++
 	return r.Reader.Run(ctx, id)
@@ -107,7 +131,58 @@ func (r rowCountReader) PendingFindings(ctx context.Context) ([]domain.AuditFind
 	return counted[domain.AuditFinding](r.s, "PendingFindings")(r.Reader.PendingFindings(ctx))
 }
 
-// TestFinishedItemsAddOnlyTheirOwnRow holds what status, attention, brief and the waiting call read
+func TestFleetHistoryReads(t *testing.T) {
+	l := newPastLedger(t, filepath.Join(t.TempDir(), "ledger.sqlite"))
+	db := &rowCountStore{Store: l.db}
+	measure := func() map[string]map[string]int {
+		svc := l.service(db)
+		db.reset()
+		now := unwrap(svc.Now(t.Context(), "alice"))(t)
+		if len(now.PoolProfiles) == 0 {
+			t.Fatal("missing pool history")
+		}
+		status := db.rows
+		out := map[string]map[string]int{"now": status}
+		for name, filter := range map[string]TeamFilter{
+			"team":        {},
+			"recent team": {Window: domain.TimeRange{From: l.clock.at.Add(-24 * time.Hour)}},
+		} {
+			db.reset()
+			team := unwrap(l.service(db).TeamView(t.Context(), filter))(t)
+			if team.Decisions.Total == 0 {
+				t.Fatal("missing decisions")
+			}
+			out[name] = db.rows
+		}
+		return out
+	}
+	before := measure()
+	at := l.clock.at
+	l.clock.at = at.Add(-60 * 24 * time.Hour)
+	l.finish(100, 0)
+	l.clock.at = at
+	after := measure()
+	// Both views need the new earliest item for the cost window. Unfiltered
+	// Decisions also groups every landing and reports the exact total.
+	equal(t, "additional team items", after["team"]["TeamDossiers"]-before["team"]["TeamDossiers"], 91)
+	equal(t, "additional recent team items", after["recent team"]["TeamDossiers"]-before["recent team"]["TeamDossiers"], 1)
+	for _, name := range []string{"team", "recent team"} {
+		delete(before[name], "TeamDossiers")
+		delete(after[name], "TeamDossiers")
+	}
+	// The fixture has no explicit titles. The shared title resolver needs the
+	// goals of its peers to disambiguate a collision, including closed items.
+	equal(t, "additional title peers", after["now"]["DerivedTitlePeers"]-before["now"]["DerivedTitlePeers"], 100)
+	delete(before["now"], "DerivedTitlePeers")
+	delete(after["now"], "DerivedTitlePeers")
+	for name, rows := range before {
+		if !maps.Equal(rows, after[name]) {
+			t.Errorf("%s reads more with old history:\n%v\n%v", name, rows, after[name])
+		}
+	}
+}
+
+// TestFinishedItemsAddOnlyTheirOwnRow holds what attention, brief and the waiting call read
 // against the number of finished items.
 func TestFinishedItemsAddOnlyTheirOwnRow(t *testing.T) {
 	l := newPastLedger(t, filepath.Join(t.TempDir(), "ledger.sqlite"))
@@ -115,7 +190,6 @@ func TestFinishedItemsAddOnlyTheirOwnRow(t *testing.T) {
 	svc := l.service(db)
 	ctx, l3 := t.Context(), domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
 	views := map[string]func() error{
-		"status":    func() error { _, err := svc.Now(ctx, "alice"); return err },
 		"attention": func() error { _, err := svc.AttentionView(ctx, alicePerson, "alice"); return err },
 		"wait":      func() error { _, err := svc.WaitInbox(ctx, l3, WaitInboxRequest{Cursor: 60}); return err },
 		"brief": func() error {

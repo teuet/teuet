@@ -10,6 +10,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/metrics"
+	"github.com/teuet/teuet/internal/store"
 )
 
 // ScorecardKey identifies one routing profile the scorecard reports on, the same key shape the
@@ -226,50 +227,25 @@ func profileDeclaredCosts(pools []domain.PoolSnapshot) map[ScorecardKey]*float64
 	return costs
 }
 
-// Pool headlines identify the latest route on each visible pool and summarize the
-// history of that runtime, model and effort across work types.
-func poolProfileHeadlines(pools []domain.PoolSnapshot, runs []domain.Run, dossiers map[domain.ID]domain.Dossier, asOf time.Time) map[domain.ID]domain.PoolProfileHeadline {
-	runtimes := make(map[domain.ID]string, len(pools))
-	for _, pool := range pools {
-		runtimes[pool.ID] = pool.Runtime
-	}
-	latest := make(map[domain.ID]domain.Run)
-	for _, run := range runs {
-		if runtime, ok := runtimes[run.PoolID]; !ok || run.Runtime != runtime || run.NodeID == "" || modelNameOf(run.Model) == "" {
-			continue
-		}
-		prior := latest[run.PoolID]
-		if prior.ID == "" || run.QueuedAt.After(prior.QueuedAt) || (run.QueuedAt.Equal(prior.QueuedAt) && run.ID > prior.ID) {
-			latest[run.PoolID] = run
-		}
-	}
-	if len(latest) == 0 {
+func poolProfileHeadlines(profiles []store.PoolProfile, at time.Time) map[domain.ID]domain.PoolProfileHeadline {
+	if len(profiles) == 0 {
 		return nil
 	}
-	history := scorecardSamples(runs, dossiers, nil, metrics.ModelPrices(pools))
-	headlines := make(map[domain.ID]domain.PoolProfileHeadline)
-	byProfile := make(map[ScorecardKey]domain.PoolProfileHeadline)
-	for id, run := range latest {
-		key := profileKey(run)
-		if len(history[key]) == 0 {
-			continue
+	out := make(map[domain.ID]domain.PoolProfileHeadline, len(profiles))
+	for _, p := range profiles {
+		row := domain.PoolProfileHeadline{
+			Model: p.Model, Effort: p.Effort,
+			SuccessRate:               domain.Measured(float64(p.Successes)/float64(p.Runs), at),
+			MedianDispatchToConfirmed: domain.Unavailable[float64]("no_confirmed_in_sample", at),
 		}
-		headline, ok := byProfile[key]
-		if !ok {
-			var samples []scorecardSample
-			for _, work := range history[key] {
-				samples = append(samples, work...)
-			}
-			row := buildScorecardRow("", samples, asOf)
-			headline = domain.PoolProfileHeadline{
-				Model: key.Model, Effort: key.Effort, SuccessRate: row.SuccessRate,
-				MedianDispatchToConfirmed: row.MedianDispatchToConfirmed,
-			}
-			byProfile[key] = headline
+		if p.Low != nil {
+			low := time.Duration(*p.Low) * time.Microsecond
+			high := time.Duration(*p.High) * time.Microsecond
+			row.MedianDispatchToConfirmed = domain.Measured((low.Seconds()+high.Seconds())/2, at)
 		}
-		headlines[id] = headline
+		out[p.PoolID] = row
 	}
-	return headlines
+	return out
 }
 
 func buildScorecardRow(workType string, samples []scorecardSample, asOf time.Time) ScorecardByWorkType {
