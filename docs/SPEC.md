@@ -1766,7 +1766,10 @@ When usage or the ratio is missing, payback is unknown (K7), the reason is repor
   A `compacted` row clears the prior context measurement until a new call is recorded.
   A repeated cumulative snapshot after the boundary does not measure the new context.
   Missing readings report their reason (`transcript_unavailable`, `compacted_usage_unavailable`, `context_window_undeclared`, `cache_ratio_unavailable`, `cache_usage_unavailable`).
-  The same scan gives cumulative tokens deduplicated by message; L0 records increases as `hosted_l3.token_usage`, hourly, at session end and once a command names one item, and accepts final usage after lease loss.
+  The same scan gives cumulative tokens deduplicated by message.
+  L0 records the first cumulative reading as a baseline, counting it from zero only when the transcript shows the session started while hosted.
+  If the order is unknown, the baseline carries `session_origin_unavailable`.
+  L0 records subsequent increases as `hosted_l3.token_usage`, hourly, at session end and once a command names one item, and accepts final usage after lease loss.
   The host takes the model from the session's Claude transcript or Codex rollout and assigns the increase to the model of the latest messages with usage.
   The host identifies a Codex rollout from files open in the pane processes.
   When several are open, their recorded sources must identify one CLI session and the rest as subagents, or the reading is unavailable.

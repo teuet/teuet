@@ -96,9 +96,9 @@ func readCodexRollout(path string) sessionReading {
 			Type      string
 			Timestamp string
 			Payload   struct {
-				ID, Model, Type string
-				TurnID          string `json:"turn_id"`
-				Info            *struct {
+				ID, Model, Type, Timestamp string
+				TurnID                     string `json:"turn_id"`
+				Info                       *struct {
 					Total  codexRolloutUsage `json:"total_token_usage"`
 					Last   codexRolloutUsage `json:"last_token_usage"`
 					Window int               `json:"model_context_window"`
@@ -111,6 +111,13 @@ func readCodexRollout(path string) sessionReading {
 		p := row.Payload
 		switch {
 		case row.Type == "session_meta":
+			if r.usage.Session == "" {
+				started := p.Timestamp
+				if started == "" {
+					started = row.Timestamp
+				}
+				r.startedAt, _ = time.Parse(time.RFC3339Nano, started)
+			}
 			r.usage.Session = p.ID
 		case row.Type == "turn_context":
 			model = p.Model

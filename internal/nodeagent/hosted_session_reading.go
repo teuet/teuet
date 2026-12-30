@@ -32,6 +32,7 @@ type sessionReading struct {
 	reason, boundary, status string
 	idle, deferRecovery      bool
 	usage                    domain.HostedTokenUsage
+	startedAt                time.Time
 	payback                  sessionPayback
 	file                     sessionFile
 }

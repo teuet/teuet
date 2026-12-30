@@ -489,6 +489,9 @@ type HostedTokenUsage struct {
 	Tokens      *int64 `json:"tokens,omitempty"`
 	Final       bool   `json:"final,omitempty"`
 	Unavailable string `json:"unavailable,omitempty"`
+	// StartedWhileHosted compares the transcript's start with the host's start.
+	// Nil means the host could not establish the order.
+	StartedWhileHosted *bool `json:"started_while_hosted,omitempty"`
 	// Item is set by L0 on a recorded increase whose ground is one item (SPEC §7.8).
 	Item ID `json:"item,omitempty"`
 }

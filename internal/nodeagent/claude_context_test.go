@@ -205,7 +205,7 @@ func TestHostedContextReportsUnavailableReason(t *testing.T) {
 func TestHostedUsageTracksUnavailableTranscriptBySession(t *testing.T) {
 	pid := os.Getpid()
 	root := hostedContextFixture(t, pid)
-	h := &hostL3Supervisor{}
+	h := &hostL3Supervisor{hostingSince: baseTime}
 	probe := paneContextProbe(HostL3Spec{Member: "alice"}, h.observeUsage)
 	registerClaudeSession(t, root, "", "alice", pid)
 	probe(t.Context())
@@ -216,7 +216,8 @@ func TestHostedUsageTracksUnavailableTranscriptBySession(t *testing.T) {
 		}
 	}
 	checkMissing(h.report(false, false, false).Usage[0], "alice")
-	writeContextFixture(t, filepath.Join(root, "projects", "example", "alice.jsonl"), []byte(`{"message":{"usage":{"input_tokens":9}}}`), 0o600)
+	writeContextFixture(t, filepath.Join(root, "projects", "example", "alice.jsonl"), []byte(`{"type":"user","timestamp":"2026-05-01T11:00:00Z"}
+{"type":"assistant","timestamp":"2026-05-01T12:00:01Z","message":{"usage":{"input_tokens":9}}}`), 0o600)
 	probe(t.Context())
 	registerClaudeSession(t, root, "", "bob", pid)
 	probe(t.Context())
@@ -224,7 +225,15 @@ func TestHostedUsageTracksUnavailableTranscriptBySession(t *testing.T) {
 	if len(readings) != 2 || readings[0].Session != "alice" || !readings[0].Final || readings[0].Tokens == nil || *readings[0].Tokens != 9 {
 		t.Fatalf("usage = %+v, want final reading for alice and current reading for bob", readings)
 	}
+	if started := readings[0].StartedWhileHosted; started == nil || *started {
+		t.Fatal("final reading must carry the Claude session's origin before hosting")
+	}
 	checkMissing(readings[1], "bob")
+	writeContextFixture(t, filepath.Join(root, "projects", "example", "bob.jsonl"), []byte(`{"type":"assistant","timestamp":"2026-05-01T12:00:02Z","message":{"usage":{"input_tokens":5}}}`), 0o600)
+	probe(t.Context())
+	if started := h.report(false, false, false).Usage[1].StartedWhileHosted; started == nil || !*started {
+		t.Fatal("new Claude session must be reported as started while hosted")
+	}
 }
 
 func TestHostedHeartbeatNamesRuntimeSessionBeforeUsage(t *testing.T) {

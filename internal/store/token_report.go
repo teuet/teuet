@@ -141,7 +141,9 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
    CAST(json_extract(detail_json, '$.token_increase.cache_write') AS BIGINT),
    CAST(json_extract(detail_json, '$.token_increase.cache_read') AS BIGINT), CAST(json_extract(detail_json, '$.token_increase.output') AS BIGINT),
    json_extract(detail_json, '$.hosted_token_usage.unavailable')
-  FROM events WHERE kind='hosted_l3.token_usage' AND at >= ? AND at < ?)`
+  FROM events WHERE kind='hosted_l3.token_usage' AND at >= ? AND at < ?
+   AND (json_extract(detail_json, '$.token_increase.tokens') IS NOT NULL
+     OR json_extract(detail_json, '$.hosted_token_usage.unavailable') IS NOT NULL))`
 	groups, err := readList(ctx, r.tx, scanTokenGroup, window+`
  SELECT stage, COUNT(DISTINCT id), SUM(tokens),
   CASE WHEN COUNT(input_tokens) FILTER (WHERE tokens IS NOT NULL)<COUNT(tokens) THEN NULL
