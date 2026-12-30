@@ -182,6 +182,11 @@ func (c *Client) SayToSupervisor(ctx context.Context, req kernel.SayToSupervisor
 	return send[domain.WaitNotice](ctx, c, "/api/v1/l3/say", req)
 }
 
+// ReportBranchChecks posts POST /api/v1/branch-checks (SPEC §12.4).
+func (c *Client) ReportBranchChecks(ctx context.Context, req kernel.BranchChecksRequest) (kernel.BranchChecksResult, error) {
+	return send[kernel.BranchChecksResult](ctx, c, "/api/v1/branch-checks", req)
+}
+
 // KnownShow reads GET /api/v1/known.
 func (c *Client) KnownShow(ctx context.Context) (domain.KnownPage, error) {
 	return get[domain.KnownPage](ctx, c, "/api/v1/known", nil)

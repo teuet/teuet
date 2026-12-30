@@ -13,7 +13,7 @@ import (
 // priorities are nonnegative, so -1 sorts ahead of every stored one.
 type queueKey struct {
 	sample    int       // 1 for a review of the weekly blind draw, which follows all other queued work
-	objective int       // MaxInt without one
+	objective int       // MaxInt without one, -1 for the repair of a landed branch
 	item      int       // -1 for a coordinator run, MaxInt without an item priority
 	firstBy   int       // 0 a person put the item first, 1 an agent did, 2 nobody
 	firstAt   time.Time // the latest comes first
@@ -39,8 +39,11 @@ func newQueueKey(run domain.Run, d domain.Dossier, objective int, started, weekl
 	}
 	if d.First != nil {
 		key.firstBy, key.firstAt = 1, d.First.At
-		if d.First.By.Kind == domain.PrincipalHuman {
+		switch d.First.By.Kind {
+		case domain.PrincipalHuman:
 			key.firstBy = 0
+		case domain.PrincipalKernel: // it repairs a landed branch
+			key.objective, key.item = -1, -1
 		}
 	}
 	if weekly {

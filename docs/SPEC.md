@@ -551,7 +551,7 @@ A person may target a specific run for acceptance.
 
 | Step | Rule |
 |---|---|
-| Next run, in order | Objective priority, coordinators, item priority, items put first (§7.3), merge, verifier, reviewer, item audit and continued workers, rechecks of closed items (§5.6), first workers, the rest, queue time, run ID. The weekly blind draw comes last. Within the verifier positions, a batch run goes after every older check and before every newer one (§4.11) |
+| Next run, in order | The repair of a landed branch whose outside checks failed (§12.4), Objective priority, coordinators, item priority, items put first (§7.3), merge, verifier, reviewer, item audit and continued workers, rechecks of closed items (§5.6), first workers, the rest, queue time, run ID. The weekly blind draw comes last. Within the verifier positions, a batch run goes after every older check and before every newer one (§4.11) |
 | Eligibility | Item state, open Ask, dependencies for this role, paused KR, data policy, node acceptance (§9.3), capabilities, named runtime or model, exclusions, quota (§8.5), limits (§7.3), token and wall caps, tier floor |
 | Continuity | Runtime, model and effort of `resume_run_id` when eligible and available at the requested strength, subject to the vendor rule and an explicit preference |
 | Ranking, in order | Other vendor than the author's for reviews and audits, explicit runtime or model preference, nearest tier, work tag, predecessor node, then its runtime (§8.7), avoid failed pool then failed node. Below `min_runs_for_auto_routing` lower cost then higher tier if all have a cost, otherwise nearest tier. Then health, more tag matches, exploration, score, remaining units, pool, node, model |
@@ -2567,6 +2567,11 @@ The client MUST refuse an unlisted form before sending, with class `invalid`.
   The publisher owns the credentials and knows its CI.
   Teuet retries nothing.
   A passing hiccup causes no rework.
+- An outside CI of a landed branch reports with `teuet branch checks <repository> <commit> pass|fail [--failed JSON] [--branch BRANCH]` (`POST /api/v1/branch-checks`).
+  `--failed` holds `[{name, summary, url?}]`, all failed checks of that commit at once; a failed report needs at least one and a passed one has none.
+  Whoever reports, such as a CI job or a publisher, owns the CI credentials and acts as an ordinary person or supervisor.
+  L0 asks no CI for anything.
+  §12.4 says what follows.
 - The same `op_id` with the same content takes effect once; with other content it updates the same change.
 - The publisher holds its own credentials, receives none from teuet and never prints them; `reason` is untrusted text.
 - With the `comments` capability, query replies (then up to 512 KiB) may add `comments` with `{id, author, member?, text, version, path?, line?, url?}` for unresolved comments of trusted people only; `member` is the author's teuet member ID, and `version` (`current` or `outdated`) is for display.
@@ -2624,6 +2629,20 @@ These rules apply to one repository of the item at a time (§4.9), each open cha
   The same change stays open and can still land or close while work is under way.
   A corrected delivery goes through the usual checks and review.
   At the existing rework limit, when a check of the same name fails again on the corrected commit, or when the worker reports the cause lies outside the code and leaves the delivery unchanged, L0 holds the item and asks once.
+- **Outside checks of a landed branch.**
+  L0 records each report (§12.3) as one `branch.checks` event on the repository, with the text bounded and redacted as above.
+  A report that repeats the last result of its commit writes nothing.
+  A failure puts one notice before the supervisor of each owner concerned, which wakes them at once; without a landing in question the reporter gets it.
+  In question are the recorded landings after the last commit reported as passed, up to the failed one.
+  - One item: L0 sends it back with the quoted failure, a confirmed one by reopening and a delivered one by the rework path above.
+    L0 puts it first, ahead of all other work (§4.3).
+    An item that is parked, cancelled or already in work is only named to the supervisor.
+  - Several items, or a commit that is no recorded landing: L0 names the items, at most the newest 20 landings, and sends none back.
+  - L0 changes no history of the branch.
+    The brief asks for a new commit of the same item, or for a revert commit in it when the writer has no safe repair at hand.
+  - A later pass of the same or a later landed commit ends the notice and the place ahead of other work.
+    A rework that no worker has started is dropped and the item stands as before; a started one goes on.
+    A failure reported after a later commit has passed is only recorded.
 - **Operation ID.**
   A corrected delivery updates the open change under the `op_id` that opened it, including after a goal revision.
   The earlier delivery stays outside until the update.
@@ -2976,4 +2995,4 @@ An event states a fact once and does not repeat what another event or an artifac
 | Cost | `budget.set` |
 | Team | `token.issued`, `token.revoked`, `member.updated`, `member.joined`, `grant.created`, `grant.revoked` |
 | Reliability & nodes | `node.registered`, `node.retired`, `node.declaration_changed`, `node.lost`, `node.recovered`, `probe.result`, `pool.probe_recorded`, `pool.available`, `pool.unavailable`, `pool.circuit_opened`, `pool.circuit_closed`, `deadman.alert` |
-| Observation | `repository.registered`, `repository.ref_bound`, `repository.scanned`, `observation.recorded`, `defect.reported` |
+| Observation | `repository.registered`, `repository.ref_bound`, `repository.scanned`, `observation.recorded`, `defect.reported`, `branch.checks` (§12.4) |

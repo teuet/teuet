@@ -25,7 +25,8 @@ const (
 	noticeL3Attention         = "l3_attention" // <member>
 	noticeHostAway            = "host_away"    // <member>
 	noticeExternal            = "external_change"
-	noticeBatchRed            = "batch_red" // <repository>:<branch>:<run>:<member>
+	noticeBatchRed            = "batch_red"     // <repository>:<branch>:<run>:<member>
+	noticeBranchChecks        = "branch_checks" // <repository>:<branch>:<commit>:<member>
 	noticeMergeDelayed        = "merge_delayed"
 	noticeNodeConfig          = "node_config" // <node>, as the two below
 	noticeUpgrade             = "upgrade_available"

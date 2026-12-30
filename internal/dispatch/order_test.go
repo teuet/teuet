@@ -76,6 +76,15 @@ func TestQueueOrder(t *testing.T) {
 		})
 	}
 
+	t.Run("repair of a landed branch before all other work", func(t *testing.T) {
+		repair := newQueueKey(domain.Run{Role: domain.RunWorker, QueuedAt: now}, domain.Dossier{
+			First: &domain.Setting{By: domain.Principal{ID: "l0", Kind: domain.PrincipalKernel}, At: now}}, math.MaxInt, true, false)
+		coordinator := newQueueKey(domain.Run{Role: domain.RunCoordinator, QueuedAt: now.Add(older)}, domain.Dossier{}, 0, false, false)
+		if repair.compare(coordinator) >= 0 {
+			t.Fatalf("%+v does not sort before %+v", repair, coordinator)
+		}
+	})
+
 	// Pull derives each key from the ledger as it is at that moment.
 	t.Run("pull", func(t *testing.T) {
 		tx, base, node, pool := seedBasicFixture(now)

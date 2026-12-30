@@ -6,6 +6,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **A red outside CI on the shared branch goes back to its item by itself.** A CI job reports a landed commit with `teuet branch checks <repository> <commit> pass|fail`.
+  A failure wakes the supervisor at once. If one item landed since the last commit that passed, it goes back to its writer ahead of other work. If several did, the supervisor gets their names.
+  A later pass ends the failure and drops a repair that has not started.
 - **"Needs you" holds only what you alone can settle.** The Work page, the phone, `teuet status` and the supervisor's brief show the same two groups.
   What your supervisor can settle stands in one closed line with a count, without a badge or a place in your digests. Without an active supervisor, everything is yours.
   A delivery that no grant covers and a question that your supervisor may not answer now count as yours. The group "Stopped" is gone: stopped work stands in one of the two groups.

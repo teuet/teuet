@@ -151,6 +151,7 @@ type operatorLedger interface {
 	Decisions(context.Context, *domain.ID) ([]domain.RecordedDecision, error)
 	L3Brief(context.Context, domain.Principal, domain.ID) (domain.L3Brief, error)
 	SayToSupervisor(context.Context, domain.Principal, kernel.SayToSupervisorRequest) (domain.WaitNotice, error)
+	ReportBranchChecks(context.Context, domain.Principal, kernel.BranchChecksRequest) (kernel.BranchChecksResult, error)
 	L3JournalSet(context.Context, domain.Principal, kernel.L3JournalRequest) (domain.L3Journal, error)
 	L3JournalShow(context.Context, domain.Principal, domain.ID) (domain.L3Journal, error)
 	KnownShow(context.Context) (domain.KnownPage, error)
@@ -230,6 +231,7 @@ type commandClient interface {
 	Decisions(ctx context.Context, keyResultID *domain.ID) ([]domain.RecordedDecision, error)
 	L3Brief(ctx context.Context, owner domain.ID) (domain.L3Brief, error)
 	SayToSupervisor(ctx context.Context, req kernel.SayToSupervisorRequest) (domain.WaitNotice, error)
+	ReportBranchChecks(ctx context.Context, req kernel.BranchChecksRequest) (kernel.BranchChecksResult, error)
 	L3JournalSet(ctx context.Context, req kernel.L3JournalRequest) (domain.L3Journal, error)
 	L3JournalShow(ctx context.Context, owner domain.ID) (domain.L3Journal, error)
 	KnownShow(ctx context.Context) (domain.KnownPage, error)
@@ -344,6 +346,10 @@ func (r remoteLedger) L3Brief(ctx context.Context, _ domain.Principal, owner dom
 
 func (r remoteLedger) SayToSupervisor(ctx context.Context, _ domain.Principal, req kernel.SayToSupervisorRequest) (domain.WaitNotice, error) {
 	return r.commandClient.SayToSupervisor(ctx, req)
+}
+
+func (r remoteLedger) ReportBranchChecks(ctx context.Context, _ domain.Principal, req kernel.BranchChecksRequest) (kernel.BranchChecksResult, error) {
+	return r.commandClient.ReportBranchChecks(ctx, req)
 }
 
 func (r remoteLedger) L3JournalSet(ctx context.Context, _ domain.Principal, req kernel.L3JournalRequest) (domain.L3Journal, error) {

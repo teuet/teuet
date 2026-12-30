@@ -418,6 +418,7 @@ const (
 	EventRunStarted            EventKind = "run.started"
 	EventRunCompleted          EventKind = "run.completed"
 	EventBatchCulprit          EventKind = "batch.culprit"
+	EventBranchChecks          EventKind = "branch.checks" // the result of an outside CI for a landed commit
 	EventRunRevoked            EventKind = "run.revoked"
 	EventArtifactRecorded      EventKind = "artifact.recorded"
 	EventArtifactLinked        EventKind = "artifact.linked"
