@@ -56,6 +56,7 @@ const (
 type Result struct {
 	Outcome         Outcome
 	CurrentRev      domain.Revision
+	State           domain.DossierState `json:",omitempty"`
 	Steer           *domain.Steer
 	Delta           []domain.AuditRow
 	RetryAt         *time.Time    `json:",omitempty"`
@@ -338,7 +339,7 @@ func (p *processor) record(ctx context.Context, tx store.Tx, dossier domain.Doss
 			return Result{}, err
 		}
 	}
-	return Result{Outcome: Applied, CurrentRev: dossier.Rev, Steer: &steer}, nil
+	return Result{Outcome: Applied, CurrentRev: dossier.Rev, State: dossier.State, Steer: &steer}, nil
 }
 
 func (p *processor) event(steer domain.Steer, kind domain.EventKind) domain.AuditRow {

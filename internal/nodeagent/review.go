@@ -327,7 +327,7 @@ const continuedReview = "This is the session of your last review of this item. I
 	"Do not read again what you know. Judge what you have not judged yet; of the rest check only what you found and what changed since.\n\n"
 
 const repairPrompt = "Your review is recorded. Now repair what blocks yourself, in this worktree, as one new commit on top of HEAD.\n" +
-	"Change only what the findings below name, at most %d changed lines outside tests. " +
+	"Change only what the findings below name, at most %d changed lines outside tests, and no binary file outside tests. " +
 	"For each one that is a wrong behaviour add a test, and see it fail before your change and pass after it. " +
 	"Follow the instructions of the repository. The commit lands on top of the author's, so give it a message as the repository asks. Do not amend, push or change branches. " +
 	"If it needs more than that, commit nothing: the author then gets the findings.\n%s"

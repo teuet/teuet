@@ -360,13 +360,17 @@ func (c command) solicitedAsk(id, dossier domain.ID) (domain.Ask, error) {
 		return domain.Ask{}, store.ErrConflict
 	}
 	if ask.Kind == domain.AskAuthorization {
-		return domain.Ask{}, authorizationAskVerdictError(ask.ID)
+		return domain.Ask{}, authorizationAskVerdictError(ask)
 	}
 	return ask, nil
 }
 
-func authorizationAskVerdictError(id domain.ID) error {
-	return invalid(fmt.Sprintf("authorization Ask requires an option. To approve, run `teuet ask answer --ask %s --option approve`", id))
+func authorizationAskVerdictError(ask domain.Ask) error {
+	if len(ask.Options) == 0 {
+		return invalid(fmt.Sprintf("authorization Ask requires an option. Run `teuet ask answer --ask %s --option OPTION`", ask.ID))
+	}
+	return invalid(fmt.Sprintf("authorization Ask requires an option (%s). Run `teuet ask answer --ask %s --option %s`",
+		strings.Join(ask.Options, ", "), ask.ID, ask.Options[0]))
 }
 
 func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req AskAnswer) (domain.Ask, error) {
@@ -514,7 +518,7 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 
 func (c command) validateAskVerdict(ask domain.Ask, id domain.ID) error {
 	if ask.Kind == domain.AskAuthorization {
-		return authorizationAskVerdictError(ask.ID)
+		return authorizationAskVerdictError(ask)
 	}
 	for _, dossier := range ask.DossierIDs {
 		d, err := c.tx.Dossier(c.ctx, dossier)

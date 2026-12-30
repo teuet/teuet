@@ -357,8 +357,8 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 	if l.PoolRunway != nil {
 		text += formatPoolRunway(*l.PoolRunway)
 	}
-	if command := statusCommand(l); command != "" {
-		text += "  `" + command + "`"
+	if commands := statusCommands(l); len(commands) > 0 {
+		text += "  `" + strings.Join(commands, "` or `") + "`"
 	}
 	if l.Until != nil && l.Group != domain.StatusQuota {
 		text += " · until " + l.Until.UTC().Format(time.RFC3339)
@@ -374,28 +374,41 @@ var waitingOnWords = map[domain.WaitingOn]string{
 }
 
 func statusCommand(l domain.StatusLine) string {
+	return strings.Join(statusCommands(l), " or ")
+}
+
+func statusCommands(l domain.StatusLine) []string {
 	item, ref := shortID(l.DossierID), shortID(l.Ref)
 	switch {
 	case l.Group == domain.StatusWaiting: // for somebody else
-		return ""
+		return nil
 	case l.Next == "answer_alert":
-		return "teuet ask answer --alert " + ref + " --option OPTION --reason SENTENCE"
+		return []string{"teuet ask answer --alert " + ref + " --option OPTION --reason SENTENCE"}
 	case l.Next == "answer":
-		return "teuet ask answer --ask " + ref + " --option OPTION"
+		if l.Ask != nil && l.Ask.Is(domain.AboutWorkRequest) {
+			return []string{
+				"teuet ask answer --ask " + ref + " --option accept --kr KR",
+				"teuet ask answer --ask " + ref + " --option refuse --reason REASON",
+			}
+		}
+		if l.Ask != nil && l.Ask.Rule().RetryNeedsGrant {
+			return []string{"teuet ask answer --ask " + ref + " --option OPTION --reason REASON"}
+		}
+		return []string{"teuet ask answer --ask " + ref + " --option OPTION"}
 	case l.Next == "acknowledge":
-		return "teuet finding ack " + ref
+		return []string{"teuet finding ack " + ref}
 	case l.Next == "close" && ref != "":
-		return "teuet kr close " + ref
+		return []string{"teuet kr close " + ref}
 	case item == "":
-		return ""
+		return nil
 	case l.Next == "approve":
-		return "teuet approve " + item
+		return []string{"teuet approve " + item}
 	case l.Next == "reactivate":
-		return "teuet steer --dossier " + item + " --scope reactivate"
+		return []string{"teuet steer --dossier " + item + " --scope reactivate"}
 	case l.Next == "decide" || l.Next == "look":
-		return "teuet show " + item
+		return []string{"teuet show " + item}
 	}
-	return ""
+	return nil
 }
 
 func dossierSection[T any](b *strings.Builder, title string, items []T, write func(T)) {

@@ -381,6 +381,7 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 					}
 				}
 				result.CurrentRev = next.Rev
+				result.State = next.State
 			} else if d.WaitingOn == domain.WaitL2 || d.WaitingOn == domain.WaitL3 {
 				note := ""
 				if req.Payload.Note != nil {
@@ -391,6 +392,7 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 					return steer.Result{}, err
 				}
 				result.CurrentRev = next.Rev
+				result.State = next.State
 			}
 		}
 		if err == nil && strangerRemark && result.Steer != nil {
