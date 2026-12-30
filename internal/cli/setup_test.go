@@ -210,3 +210,16 @@ func TestJoinAndSetupShareOptions(t *testing.T) {
 		t.Fatalf("join and setup differ from the requested settings:\njoin\n%s\nsetup\n%s", join.Setup.text(), setup.text())
 	}
 }
+
+func TestSetupHostsAfterAnExpiredManualSession(t *testing.T) {
+	const reason = "The server selected a supervisor you open yourself."
+	for _, live := range []bool{true, false} {
+		lease := domain.HostedL3Lease{Mode: domain.L3Manual, ExpiresAt: time.Now().Add(-time.Hour)}
+		if live {
+			lease.ExpiresAt = time.Now().Add(time.Hour)
+		}
+		if got := setupHostingReason(remoteProfile{MemberID: "alice"}, lease, nil, false); (got == reason) != live {
+			t.Fatalf("live=%t: %q", live, got)
+		}
+	}
+}

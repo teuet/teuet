@@ -443,7 +443,8 @@ type HostL3Request struct {
 	ProofHash domain.Hash
 }
 
-// L3SwitchRequest targets only the authenticated human's own selection.
+// L3SwitchRequest targets only the authenticated human's own selection. A hosted one without a
+// runtime takes that of the host.
 type L3SwitchRequest struct {
 	ExpectedEpoch *int64      `json:"expected_epoch"`
 	Mode          string      `json:"mode"`

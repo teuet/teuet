@@ -447,7 +447,7 @@ func setupHostingReason(profile remoteProfile, lease domain.HostedL3Lease, statu
 		return "The server already has a supervisor on another machine."
 	case noService:
 		return "Background services were skipped."
-	case lease.Mode == domain.L3Manual:
+	case lease.Mode == domain.L3Manual && time.Now().Before(lease.ExpiresAt):
 		return "The server selected a supervisor you open yourself."
 	case lease.Mode == domain.L3Paused:
 		return "The server has paused your supervisor."

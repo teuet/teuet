@@ -1629,10 +1629,13 @@ One durable `hosted_l3_leases` row per member holds mode (`manual`, `hosted`, `p
 Without a row the epoch is 0 and ordinary planning works.
 - Every switch or pause compares the required expected epoch and advances it once, also for the same runtime or node.
   A manual switch grants a **120 s** lease at once; a hosted one waits for a host's pull; a pause keeps the runtime and clears the writer.
-  Manual and paused modes block all hosts.
-  The selection survives expiry and restart.
+  A manual selection blocks all hosts until its lease expires; then any host can claim, with its own runtime.
+  A pause blocks all hosts until the person switches.
+  The selection survives expiry and restart until a host claims.
   Each transition, grant and manual renewal is audited as `host_l3.leased`; a hosted renewal within the epoch only moves the times of the row.
+  A hosted selection without a runtime takes that of the host that claims.
 - `teuet l3 status` (`GET /api/v1/l3/status`) shows a member's human or L3 only their own selection and, as `problem`, what the host reports.
+  When the member has a host that registered in the last **48 h** and a pause or a manual session blocks it, `problem` says since or until when and names the exact command that starts the host.
   It never supplies a proof or renews.
 - Only the human owner, without a session header, changes their own selection:
 
@@ -1640,13 +1643,14 @@ Without a row the epoch is 0 and ordinary planning works.
 |---|---|
 | `teuet l3 switch --runtime alpha --expected-epoch 0 --new-session ./session` | `{"mode":"manual","runtime":"alpha","expected_epoch":0,"proof_hash":"<lowercase SHA-256 hex of proof>"}` |
 | `teuet l3 switch --mode hosted --runtime beta --expected-epoch 1` | `{"mode":"hosted","runtime":"beta","expected_epoch":1}` |
+| `teuet l3 switch --mode hosted --expected-epoch 1` | `{"mode":"hosted","expected_epoch":1}` |
 | `teuet l3 pause --expected-epoch 2` | `{"mode":"paused","expected_epoch":2}` |
 
 An old expected epoch or a stale session fails with HTTP 409 `stale_epoch`, a live session with 403.
 
 **Session file.**
 The owner CLI exclusively creates a private 0600 file `<decimal epoch>.<proof>` per session, never replaced or refreshed from status, and each planner command or MCP launch names it with the global `--l3-session FILE`.
-`teuet l3 renew` (`POST /api/v1/l3/renew`), run every 30 s, extends a live manual lease to 120 seconds from now at the same epoch; after expiry the owner must switch again ([L3.md](L3.md)).
+`teuet l3 renew` (`POST /api/v1/l3/renew`), run every 30 s, extends a live manual lease to 120 seconds from now at the same epoch; after expiry its planner commands fail with `stale_epoch` and the owner must switch again ([L3.md](L3.md)).
 
 **Planner writes** send the usual credential and one `X-Teuet-L3-Session: <epoch>.<proof>` header; the proof has at least 32 printable non-space ASCII characters without commas, and only its digest enters L0.
 L0 checks epoch, digest, expiry and for hosted writers the live instance in the mutation transaction, before effects or replay.
@@ -1669,13 +1673,15 @@ Give automated clients only the member's L3 credential and their own session fil
 **Hosted pull contract.**
 A registered, active node of the member hosts with its node credential.
 1. *Register*: `POST /node/heartbeat` with `NodeID`, a process-local `Instance`, `HostRuntime`, `Hosting: true`, `Draining: false` and no `HostedL3`.
-   L0 returns the member's `L3Epoch` (0 without a selection), or 0 without binding anything when the selection does not fit.
-   Registration grants no writing authority.
+   L0 returns the member's `L3Epoch` (0 without a selection), or 0 without binding anything when a hosted selection names another runtime.
+   Registration grants no writing authority, also while a pause or a manual session blocks the host.
    Later heartbeats carry the same `HostRuntime` and `Hosting: false`.
 2. *Acquire*: `POST /node/host-l3` with `{NodeID, MemberID, Runtime, Instance, Acquire: true, Epoch, ProofHash}` for a fresh random proof.
    The instance's heartbeat must be less than 120 s old.
-   L0 advances the observed epoch once for an unheld or expired hosted selection of the same runtime; an absent row can establish it.
+   L0 advances the observed epoch once for an unheld or expired hosted selection of the same runtime or an expired manual one; an absent row can establish it.
    A delayed acquisition fails.
+   When the selection blocks the host, the answer `host_l3_held` says why and names the command that changes it.
+   A refused host logs a new reason once, and registers and tries again on every heartbeat.
 3. *Renew* every 30 s with `Acquire: false`, the **granted** epoch and otherwise identical fields.
    This also succeeds after expiry while epoch, instance and digest are unchanged, so the session outlives an absence of L0.
    On `stale_epoch`, `host_l3_held` or `forbidden` during renewal, it ends the session and logs the reason.
@@ -1718,6 +1724,8 @@ A process lock for the member in this home refuses a duplicate with the holder's
 - An exited session is restarted with the latest brief and, if set, `resume_args` instead of `extra_args`, also on the first launch of a restarted host; when that launch exits before it is stable, the next uses `extra_args` once.
   Stable means seen alive **10 min** after launch.
   Earlier exits back off from 5 min, doubling to 60 min; three in a row raise a P0 to the member (`hosted_l3_failed`).
+- While a pause or a manual session keeps a member's hosted supervisor away, one notice (§7.4) tells the member.
+  It ends when a host holds the lease again, or when no host registered for 48 h.
 - A human may attach to the window and type; the kernel does not mediate that.
   Fleet names the supervisor and CLI in the machine’s role line while the machine is online and holds the hosting lease.
   The member row shows recorded uptime, restarts and when the supervisor was last seen.

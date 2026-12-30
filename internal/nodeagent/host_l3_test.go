@@ -19,6 +19,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
@@ -911,7 +912,7 @@ func (c *hostL3TestClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRe
 	return res, err
 }
 
-func TestRefusedHostRegistersOnce(t *testing.T) {
+func TestRefusedHostRegistersAgain(t *testing.T) {
 	client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}, hostL3Err: kernel.ErrHostL3LeaseHeld}
 	cfg := Config{NodeID: "node", StateDir: t.TempDir(), HostL3: &HostL3Spec{Member: "alice", Runtime: "alpha"}, Stderr: new(bytes.Buffer)}
 	a := New(cfg, client, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
@@ -923,8 +924,8 @@ func TestRefusedHostRegistersOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Contains(body, []byte(`"HostRuntime":"alpha"`)) || bytes.Contains(body, []byte(`"Hosting":true`)) != (i == 0) {
-			t.Fatalf("heartbeat %d must identify the runtime and register only on startup", i)
+		if !bytes.Contains(body, []byte(`"HostRuntime":"alpha"`)) || !bytes.Contains(body, []byte(`"Hosting":true`)) {
+			t.Fatalf("heartbeat %d must identify the runtime and register", i)
 		}
 	}
 }
@@ -2147,4 +2148,79 @@ func TestCombinedNodeKeepsWorkingAfterHostedLeaseLoss(t *testing.T) {
 	})
 	stop()
 	check(<-done)
+}
+
+// The host of a person who planned by hand comes back on its next heartbeat after that session
+// ended, with one acquisition and the same conversation.
+func TestHostReturnsAfterManualSession(t *testing.T) {
+	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
+	ctx := t.Context()
+	clock := &movingClock{at: baseTime}
+	svc := kernel.New(openTestLedger(t), clock, &atomicIDs{}, kernel.Config{}, nil, nil)
+	owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
+	if _, err := svc.RegisterNode(ctx, owner, kernel.RegisterNodeRequest{ID: node.ID, TokenHash: domain.SHA256Hex([]byte("node"))}); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	var line string
+	cfg := Config{NodeID: node.ID, StateDir: t.TempDir(), Stderr: &log,
+		HostL3: &HostL3Spec{Member: owner.ID, Runtime: "alpha", ExtraArgs: []string{"--fresh"}, ResumeArgs: []string{"--continue"}}}
+	host := func() *agent {
+		a := New(cfg, &hostedRunClient{service: svc, node: node}, nil, nil, nil, nil, clock).(*agent)
+		a.hostL3.brief, a.hostL3.journal, a.hostL3.probe, a.hostL3.waitNews = nil, nil, nil, nil
+		a.hostL3.launchOverride = func(_ context.Context, cmd string) error { line = cmd; return nil }
+		a.hostL3.aliveOverride = func() bool { return line != "" }
+		return a
+	}
+	beat := func(a *agent) {
+		t.Helper()
+		if err := a.sendHeartbeat(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beat(host())
+	if !strings.Contains(line, "--fresh") {
+		t.Fatalf("first launch: %q, log %s", line, &log)
+	}
+	manual := func(epoch int64) context.Context {
+		t.Helper()
+		proof := domain.SHA256Hex([]byte(strconv.FormatInt(epoch, 10)))
+		if _, err := svc.SwitchL3(ctx, owner, kernel.L3SwitchRequest{Mode: domain.L3Manual, Runtime: "beta", ExpectedEpoch: &epoch, ProofHash: proof}); err != nil {
+			t.Fatal(err)
+		}
+		return kernel.WithL3Session(ctx, epoch+1, proof)
+	}
+	for epoch := int64(1); epoch < 73; epoch++ {
+		manual(epoch)
+	}
+	session := manual(73)
+
+	line = ""
+	a := host() // its service started it again
+	for range 6 {
+		beat(a)
+		clock.at = clock.at.Add(30 * time.Second)
+		if _, err := svc.RenewL3(session, owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if line != "" {
+		t.Fatal("the host started beside a live manual session")
+	}
+	if lines := nonEmptyLines(log.String()); len(lines) != 1 || strings.Contains(lines[0], kernel.ErrStaleEpoch.Error()) ||
+		!strings.Contains(lines[0], "a manual session plans until") || !strings.Contains(lines[0], "--expected-epoch 74") {
+		t.Fatalf("log of the waiting host: %q", lines)
+	}
+	clock.at = clock.at.Add(dispatch.LeaseTTL)
+	beat(a)
+	if lease, err := svc.L3Status(ctx, owner); err != nil || lease.Epoch != 75 || lease.NodeID != node.ID || lease.Mode != domain.L3Hosted {
+		t.Fatalf("lease after the manual session: %+v, %v", lease, err)
+	}
+	if !strings.Contains(line, "--continue") {
+		t.Fatalf("the host did not continue its session: %q", line)
+	}
+	if _, err := svc.RenewL3(session, owner); !errors.Is(err, kernel.ErrStaleEpoch) {
+		t.Fatalf("the ended manual session: %v", err)
+	}
 }

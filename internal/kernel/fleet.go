@@ -893,8 +893,9 @@ func (c command) hostHeartbeat(req HeartbeatRequest, owner domain.ID) (int64, er
 		return 0, err
 	}
 	// Selection can change while the heartbeat waits for this transaction.
-	// An unselected service must leave both the binding and grant untouched.
-	runtimeAllowed := req.HostRuntime == nil || hasText(*req.HostRuntime) && allowsHostRuntime(lease, *req.HostRuntime)
+	// An unselected service must leave both the binding and grant untouched. While no host is
+	// selected, the registration shows that one waits.
+	runtimeAllowed := req.HostRuntime == nil || hasText(*req.HostRuntime) && selectsHost(lease, *req.HostRuntime)
 	if report := req.HostedL3; report != nil {
 		live := runtimeAllowed && report.MemberID == owner && lease.Mode == domain.L3Hosted &&
 			lease.NodeID == req.NodeID && lease.Instance == req.Instance && lease.Epoch == report.Epoch &&

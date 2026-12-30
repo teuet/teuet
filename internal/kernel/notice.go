@@ -16,12 +16,14 @@ import (
 // (SPEC §7.8, attention signal).
 const HostL3AttentionAfter = 5 * time.Minute
 
-// landedNoticeFor is how long an unwanted landing is shown: nothing in the ledger ends it.
-const landedNoticeFor = 48 * time.Hour
+// endlessNoticeFor is how long a notice stays when nothing in the ledger ends it: an unwanted
+// landing, or a waiting host that was given up.
+const endlessNoticeFor = 48 * time.Hour
 
 // What a notice is about, the head of its root cause key.
 const (
 	noticeL3Attention         = "l3_attention" // <member>
+	noticeHostAway            = "host_away"    // <member>
 	noticeExternal            = "external_change"
 	noticeBatchRed            = "batch_red" // <repository>:<branch>:<run>:<member>
 	noticeMergeDelayed        = "merge_delayed"
@@ -84,7 +86,37 @@ func (c command) endStoredNotices(over func(ask domain.Ask) bool) error {
 	return nil
 }
 
-// sweepNotices tells members of hosted sessions that wait on a prompt, and ends the notices whose
+// sweepHostsAway tells members whose hosted supervisor the selection keeps away, and returns whose
+// supervisor is not back yet.
+func (c command) sweepHostsAway() (map[string]bool, error) {
+	leases, err := c.tx.HostedL3Leases(c.ctx)
+	if err != nil {
+		return nil, err
+	}
+	away := map[string]bool{}
+	for _, lease := range leases {
+		if lease.Mode == domain.L3Hosted && c.at.Before(lease.ExpiresAt) {
+			continue
+		}
+		seen, err := hostSeen(c.ctx, c.tx, lease.MemberID, c.at)
+		if err != nil {
+			return nil, err
+		}
+		away[string(lease.MemberID)] = seen
+		if !seen || hostBlock(lease, lease.Runtime, c.at) == "" {
+			continue
+		}
+		// The end of a manual lease moves with each renewal, so the status tells it.
+		if err := c.tell(noticeHostAway+":"+string(lease.MemberID), lease.MemberID, fmt.Sprintf(
+			"Your hosted supervisor is away because the selection is %s. `teuet l3 status` says since or until when; %s brings it back.",
+			lease.Mode, hostCommand(lease, ""))); err != nil {
+			return nil, err
+		}
+	}
+	return away, nil
+}
+
+// sweepNotices tells members of hosted sessions that wait on a prompt or are kept away, and ends the notices whose
 // cause the ledger shows to be over.
 func (c command) sweepNotices() error {
 	hosted, err := c.tx.HostedL3Heartbeats(c.ctx)
@@ -114,6 +146,10 @@ func (c command) sweepNotices() error {
 				"teuet never answers prompts automatically.", hb.MemberID, hb.NodeID, hb.AttentionKind, session)); err != nil {
 			return err
 		}
+	}
+	away, err := c.sweepHostsAway()
+	if err != nil {
+		return err
 	}
 	retired, err := c.retiredNodes()
 	if err != nil {
@@ -145,11 +181,13 @@ func (c command) sweepNotices() error {
 		switch topic {
 		case noticeL3Attention:
 			return !stalled[rest]
+		case noticeHostAway:
+			return !away[rest]
 		case domain.SignInNoticeTopic:
 			expires, err := strconv.ParseInt(rest[strings.LastIndex(rest, ":")+1:], 10, 64)
 			return err == nil && c.at.Unix() >= expires
 		case noticeExternal:
-			return strings.HasSuffix(rest, ":landed") && c.at.Sub(a.OpenedAt) >= landedNoticeFor
+			return strings.HasSuffix(rest, ":landed") && c.at.Sub(a.OpenedAt) >= endlessNoticeFor
 		case noticeMergeDelayed:
 			return !live[a.RootCauseKey]
 		}

@@ -10,6 +10,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Removed `teuet join --install-hooks`.** Drop `--install-hooks` from scripts; it had no effect and is now rejected as an unknown option.
 
+### Fixed
+
+- **A hosted supervisor comes back by itself after a manual session.** An expired manual lease no longer blocks the host, which claims on its next heartbeat and continues its session. While a pause or a live manual session keeps it away, `teuet l3 status`, the host's log and one notice say so and name the command that starts it. `teuet l3 switch --mode hosted` no longer needs `--runtime`.
+
 ## [0.11.0] - 2026-12-30
 
 ### What changes for you
