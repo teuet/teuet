@@ -30,6 +30,14 @@ func readRepoFile(t *testing.T, relPath string) string {
 	return strings.ReplaceAll(string(data), "\r\n", "\n")
 }
 
+func TestChangelogItemTargetsUseWorkingBranches(t *testing.T) {
+	for _, line := range strings.Split(readRepoFile(t, "CHANGELOG.md"), "\n") {
+		if strings.Contains(line, "--repo-target") && strings.Contains(line, `"branch":"release/`) {
+			t.Errorf("CHANGELOG.md suggests a release branch as an item target: %s", strings.TrimSpace(line))
+		}
+	}
+}
+
 // --- shell-ish extraction of fenced `teuet …` command lines -------------------------------
 
 // shellQuoteStateAfter reports the quote the string leaves open (0 if balanced), honoring

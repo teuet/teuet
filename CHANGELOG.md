@@ -716,7 +716,7 @@ Supervisors:
   holds it, it runs once, and an unknown outcome is never repeated by itself.
 - **A target for each branch.** `teuet repo add --target "<branch>:<publisher>=<external target>"`
   gives every branch of a repository its own external target, or `local`. An item names
-  its branch when it is created, `--repo-target '{"repo_id":"<ID>","branch":"release/1"}'`,
+  its branch when it is created, `--repo-target '{"repo_id":"<ID>","branch":"integration"}'`,
   and any number of items can go to the same branch. A branch that does not exist or has
   no target is refused at once and never falls back to main.
 - **Items over several repositories.** One item can change several repositories. They are
