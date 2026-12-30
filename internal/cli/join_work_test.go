@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/dispatch"
@@ -158,32 +157,37 @@ func TestJoinTrialResumesAfterLostCreationAndNamesFailure(t *testing.T) {
 		{Name: "expensive", Tier: domain.TierLow, Cost: new(3.0)}, {Name: "cheap", Tier: domain.TierMid, Cost: new(1.0)},
 	}}}
 	var lines []string
-	join := func(limit time.Duration) (domain.ID, error) {
+	join := func() (domain.ID, error) {
 		lines = nil
-		return tryJoinWork(ctx, client, profile, runtimes, nil, limit, func(line string) {
+		return tryJoinWork(ctx, client, profile, runtimes, nil, joinTrialLimit, func(line string) {
 			lines = append(lines, line)
 		})
 	}
-	if _, err := join(time.Second); err == nil {
+	if _, err := join(); err == nil {
 		t.Fatal("lost reply reported success")
 	}
-	id, err := join(2 * doPoll)
-	if id == "" || !errors.Is(err, errJoinTrialRunning) || len(lines) != 1 {
+	trialCtx, cancelTrial := context.WithCancel(ctx)
+	defer cancelTrial()
+	id, err := tryJoinWork(trialCtx, client, profile, runtimes, nil, joinTrialLimit, func(line string) {
+		lines = append(lines, line)
+		cancelTrial()
+	})
+	if id == "" || !errors.Is(err, context.Canceled) || len(lines) != 1 {
 		t.Fatalf("running trial = %q, %v, progress %v", id, err, lines)
 	}
 	lines = nil
-	failed, err := tryJoinWork(ctx, client, profile, runtimes, nil, time.Second, func(line string) {
+	failed, err := tryJoinWork(ctx, client, profile, runtimes, nil, joinTrialLimit, func(line string) {
 		lines = append(lines, line)
 		l0.failed.Store(&id)
 	})
 	if failed != id || err == nil || !strings.Contains(err.Error(), "failed its file check") || len(lines) != 2 {
 		t.Fatalf("failed trial = %q, %v, progress %v", failed, err, lines)
 	}
-	ready, err := join(time.Second)
+	ready, err := join()
 	if err != nil || ready == id || ready == "" {
 		t.Fatalf("repaired trial awaiting review = %q, %v", ready, err)
 	}
-	if again, err := join(time.Second); err != nil || again != ready {
+	if again, err := join(); err != nil || again != ready {
 		t.Fatalf("repeated join = %q, %v", again, err)
 	}
 	var items []domain.Dossier
@@ -239,7 +243,8 @@ func TestJoinTrialRoutesWindowsNode(t *testing.T) {
 	defer db.Close()
 	human := domain.Principal{Kind: domain.PrincipalHuman, ID: "alice"}
 	nodeActor := domain.Principal{Kind: domain.PrincipalNode, ID: "win-node"}
-	l0 := kernel.New(db, fixedClock{}, localIDs{}, kernel.Config{Dispatch: dispatch.New(localIDs{})}, nil, nil)
+	ids := &relayedSeqIDs{}
+	l0 := kernel.New(db, fixedClock{}, ids, kernel.Config{Dispatch: dispatch.New(ids)}, nil, nil)
 	const token = "fixture-human-token"
 	if _, err := l0.IssueToken(ctx, human, kernel.IssueTokenRequest{Principal: human, Owner: human.ID, TokenHash: api.TokenHash(token)}); err != nil {
 		t.Fatal(err)
@@ -269,7 +274,12 @@ func TestJoinTrialRoutesWindowsNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtimes := []nodeagent.RuntimeSpec{{Name: "codex", Models: []string{"cheap"}}}
-	id, _ := tryJoinWork(ctx, client, remoteProfile{MemberID: human.ID, NodeID: nodeActor.ID}, runtimes, cfg.request.Node.Capabilities, 10*time.Millisecond, func(line string) { t.Log(line) })
+	trialCtx, cancelTrial := context.WithCancel(ctx)
+	defer cancelTrial()
+	id, _ := tryJoinWork(trialCtx, client, remoteProfile{MemberID: human.ID, NodeID: nodeActor.ID}, runtimes, cfg.request.Node.Capabilities, joinTrialLimit, func(line string) {
+		t.Log(line)
+		cancelTrial()
+	})
 	if id == "" {
 		t.Fatal("trial item was not created")
 	}
