@@ -382,12 +382,12 @@ func TestWorkHoverPreviewAndKeys(t *testing.T) {
 		t.Errorf("%s tooltip(s) 150ms after the pointer left", got)
 	}
 
-	// Selection reads as lifted off the table; an unselected row has no shadow.
+	// Selection keeps the row flat: a bar inside its left edge, no drop shadow.
 	browser.Eval(t, `document.querySelector('.w-row[data-needs="true"]').click()`)
 	if got := js(`const on = getComputedStyle(document.querySelector('.w-row[aria-current="true"]')).boxShadow;
 		const off = getComputedStyle(document.querySelector('.w-row:not([aria-current])')).boxShadow;
-		return [on !== "none", off].join()`); got != "true,none" {
-		t.Errorf("selected/unselected shadow = %s, want true,none", got)
+		return [on.endsWith(" 3px 0px 0px 0px inset"), off].join()`); got != "true,none" {
+		t.Errorf("selected has only the inset bar / unselected shadow = %s, want true,none", got)
 	}
 
 	// Keys: a approves the delivered item through act() with no modal; r opens the reason field; neither fires while typing.

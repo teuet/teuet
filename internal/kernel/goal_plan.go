@@ -2,7 +2,9 @@ package kernel
 
 import (
 	"math"
+	"math/big"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -93,7 +95,19 @@ func expectedOn(points []domain.ExpectedPoint, today string) domain.Reading[floa
 		return known(points[len(points)-1].Value)
 	}
 	from, to := points[next-1], points[next]
-	return known(from.Value + (to.Value-from.Value)*daysBetween(from.On, today)/daysBetween(from.On, to.On))
+	if today == from.On || from.Value == to.Value {
+		return known(from.Value)
+	}
+	// Interpolate the recorded decimals before rounding once to the reading's float.
+	decimal := func(value float64) *big.Rat {
+		n, _ := new(big.Rat).SetString(strconv.FormatFloat(value, 'g', -1, 64))
+		return n
+	}
+	start := decimal(from.Value)
+	delta := new(big.Rat).Sub(decimal(to.Value), start)
+	share := big.NewRat(int64(daysBetween(from.On, today)), int64(daysBetween(from.On, to.On)))
+	value, _ := start.Add(start, delta.Mul(delta, share)).Float64()
+	return known(value)
 }
 
 // daysBetween takes dates that were validated when they were set.

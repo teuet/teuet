@@ -2,7 +2,7 @@
    that (SPEC §2.1). Tokens only. The 72px Objective rail replaces the old outline; the Now strip answers "what
    is moving" without scrolling. */
 
-.work { position: relative; --pad: 16px; --stick: var(--topbar); }
+.work { position: relative; --font-mono: var(--font-sans); --pad: 16px; --stick: var(--topbar); }
 .work-layout { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 0; align-items: start; }
 .work-main { min-width: 0; padding-left: var(--space-4); box-sizing: border-box; display: flex; flex-direction: column; gap: var(--space-5); }
 .work-tree { display: flex; flex-direction: column; gap: var(--space-5); }

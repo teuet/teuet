@@ -176,9 +176,9 @@ func TestHandleLetterODistinct(t *testing.T) {
 	browser.WaitSelector(t, `.rail-handle .handle-o`)
 
 	sansFamily := browser.EvalString(t, `getComputedStyle(document.querySelector(".rail-handle .handle-o")).fontFamily`)
-	monoFamily := browser.EvalString(t, `getComputedStyle(document.querySelector(".rail-handle")).fontFamily`)
-	if sansFamily == monoFamily {
-		t.Fatalf("the leading O's font-family (%q) is the same as the handle's own mono font (%q), want it distinct", sansFamily, monoFamily)
+	pageFamily := browser.EvalString(t, `getComputedStyle(document.body).fontFamily`)
+	if sansFamily != pageFamily {
+		t.Fatalf("the leading O's font-family is %q, want the page's sans font %q", sansFamily, pageFamily)
 	}
 	if strings.Contains(sansFamily, "Mono") {
 		t.Fatalf("the leading O still renders in a mono face: %q", sansFamily)

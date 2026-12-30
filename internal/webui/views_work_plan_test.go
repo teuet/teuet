@@ -4,10 +4,49 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/cdp"
 )
+
+func checkWorkPlanStyles(t *testing.T, browser *cdp.Page) {
+	t.Helper()
+	browser.Wait(t, `document.querySelectorAll(".w-early .w-mark").length === 2`)
+	got := browser.EvalString(t, `(() => {
+		const errors = [];
+		const style = selector => getComputedStyle(document.querySelector(selector));
+		const rate = document.querySelector('[data-key="kr:kr-1-3"] .planning').textContent;
+		if (!rate.includes("Expected today 0.999 · Difference −0.001")) errors.push(rate);
+		for (const selector of ['.now-row[data-group="running"] .now-dot', '.cell[data-status="running"] .glyph']) {
+			if (style(selector).animationIterationCount === "infinite") errors.push(selector + " pulses");
+		}
+		for (const selector of [".o-num", ".kr-figure", ".w-handle", ".rail-num"]) {
+			if (style(selector).fontFamily !== style(".o-title").fontFamily) errors.push(selector + " font");
+		}
+		const hex = color => "#" + color.match(/\d+/g).map(n => Number(n).toString(16).padStart(2, "0")).join("");
+		const colors = [hex(style(".o-head").backgroundColor),
+			...[...document.querySelectorAll(".w-early .w-mark")].map(mark => {
+				const css = getComputedStyle(mark);
+				if (!["400", "500", "600"].includes(css.fontWeight)) errors.push(mark.textContent + " weight " + css.fontWeight);
+				return hex(css.color);
+			})];
+		return [...colors, ...errors].join("|");
+	})()`)
+	parts := strings.Split(got, "|")
+	if len(parts) < 3 {
+		t.Fatalf("board styles %s", got)
+	}
+	for _, failure := range parts[3:] {
+		t.Error(failure)
+	}
+	for _, mark := range parts[1:3] {
+		if ratio := contrast(mark, parts[0]); ratio < 4.5 {
+			t.Errorf("mark %s contrast %.2f", mark, ratio)
+		}
+	}
+}
 
 // planBoard gives every goal a plan: full expected values, with reached as the value of each key result.
 func planBoard(board *domain.BoardView, reached float64) {
@@ -42,6 +81,17 @@ func TestWorkPlanUpdatesInPlace(t *testing.T) {
 				before, after := portalFixture(), portalFixture()
 				planBoard(&before, 5)
 				planBoard(&after, 9)
+				for _, board := range []*domain.BoardView{&before, &after} {
+					kr := &board.Lanes[0].KeyResults[2]
+					rate := &kr.Progress.KeyResult
+					plan := *rate.Plan
+					plan.Reached.Value, plan.Expected.Value, plan.Difference = new(0.998), new(0.999), new(-0.001)
+					rate.CurrentValue, rate.Plan = "0.998", &plan
+					row := &kr.Rows[len(kr.Rows)-1]
+					row.Pipeline = append(row.Pipeline,
+						domain.PipelineStep{Stage: domain.StageRequirement, Status: domain.PipelinePassed},
+						domain.PipelineStep{Stage: domain.StageDesign, Status: domain.PipelineWaitingHuman})
+				}
 				before.Lanes[1].Objective.Expected = nil
 				before.Lanes[1].Objective.Plan = &domain.GoalPlan{TimeShare: domain.Reading[float64]{Unavailable: "starts_on_missing"},
 					Expected: domain.Reading[float64]{Unavailable: "expected_missing"}}
@@ -55,6 +105,7 @@ func TestWorkPlanUpdatesInPlace(t *testing.T) {
 				line := `document.querySelector('[data-key="kr:kr-1-2"] .kr-band-inner > .planning')`
 				browser.Wait(t, line+`?.textContent.includes("75% of time passed · Current 5 · Target 11 · Expected today 8 · Difference −3 · Expected values set by alice (human) on 2026-12-15")`)
 				browser.Wait(t, `document.querySelectorAll(".o-head > .planning")[1]?.textContent === "Start unknown · Due 2026-12-31 · No expected values given"`)
+				checkWorkPlanStyles(t, browser)
 				browser.Eval(t, `(() => { const band = document.querySelector('[data-key="kr:kr-1-2"] .kr-band'); band.focus(); band.scrollIntoView({ block: "center", behavior: "instant" });
 					window.__line = `+line+`; })()`)
 				// The header turns compact after a scroll; the place counts once two frames agree on it.

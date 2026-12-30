@@ -16,6 +16,20 @@ func points(pairs ...any) *[]domain.ExpectedPoint {
 	return &list
 }
 
+func TestGoalPlanDecimalMidpoint(t *testing.T) {
+	svc, _, _ := deadlineLedger(t)
+	ctx := t.Context()
+	o := unwrap(svc.CreateObjective(ctx, deadlineAlice, "Rates", 1))(t)
+	unwrap(svc.CreateKeyResult(ctx, deadlineAlice, o.ID, "Rate", domain.GoalFields{
+		CurrentValue: ptr("0.3"),
+		Expected:     &[]domain.ExpectedPoint{{On: "2030-03-10", Value: 0.1}, {On: "2030-03-12", Value: 0.5}},
+	}))(t)
+	view := unwrap(svc.GoalsView(ctx))(t)
+	plan := view.Objectives[0].KeyResults[0].KeyResult.Plan
+	equal(t, "expected", *plan.Expected.Value, 0.3)
+	equal(t, "difference", *plan.Difference, 0.0)
+}
+
 func TestGoalPlanSaysOnlyWhatWasGiven(t *testing.T) {
 	svc, _, clock := deadlineLedger(t) // 2030-03-11 00:00 UTC, still 03-10 for alice
 	ctx := t.Context()

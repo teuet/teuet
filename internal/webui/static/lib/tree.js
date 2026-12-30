@@ -4,7 +4,7 @@
 
 import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, principal, mergeWaitText, mergeWaitDetail, waitDetailText, waitOnLabel, askRoutingText, waitingLabel } from "./components.js";
 import { t, hasMessage } from "./i18n.js";
-import { fmtNum, fmtTime, shortID } from "./format.js";
+import { fmtTime, shortID } from "./format.js";
 import { agoText, elapsedText, durationText } from "./time.js";
 import { tick, pulse, enter, leave, flip, reduced, animate } from "./motion.js";
 
@@ -32,7 +32,8 @@ function closedText({ confirmed_count, checks } = {}) {
   return t("planning.closed", { n: confirmed_count, parts: parts.join(", ") });
 }
 
-const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : "±"}${fmtNum(Math.abs(n))}`;
+const planNumber = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 6 });
+const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : "±"}${planNumber.format(Math.abs(n))}`;
 
 // planParts says what L0 knows of a goal's course, and what nobody said. A closed goal keeps only its start.
 function planParts({ starts_on, expected, plan }) {
@@ -48,7 +49,7 @@ function planParts({ starts_on, expected, plan }) {
   const difference = plan.difference == null
     ? t("planning.differenceNone", { reason: humanToken("reason", plan.reached?.unavailable) })
     : t("planning.difference", { difference: signed(plan.difference) });
-  return [parts, [t("planning.expected", { value: fmtNum(plan.expected.value) }), difference, basis]];
+  return [parts, [t("planning.expected", { value: planNumber.format(plan.expected.value) }), difference, basis]];
 }
 
 export function patchPlanning(anchor, { owner, deadline, current_value, current_value_status, target_value, recheck, closed, ...course } = {}) {
