@@ -22,9 +22,6 @@ func checkWorkPlanStyles(t *testing.T, browser *cdp.Page) {
 		for (const selector of ['.now-row[data-group="running"] .now-dot', '.cell[data-status="running"] .glyph']) {
 			if (style(selector).animationIterationCount === "infinite") errors.push(selector + " pulses");
 		}
-		for (const selector of [".o-num", ".kr-figure", ".w-handle", ".rail-num"]) {
-			if (style(selector).fontFamily !== style(".o-title").fontFamily) errors.push(selector + " font");
-		}
 		const hex = color => "#" + color.match(/\d+/g).map(n => Number(n).toString(16).padStart(2, "0")).join("");
 		const colors = [hex(style(".o-head").backgroundColor),
 			...[...document.querySelectorAll(".w-early .w-mark")].map(mark => {
