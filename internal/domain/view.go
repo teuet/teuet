@@ -299,7 +299,9 @@ type DossierView struct {
 	GoalRevisions int `json:"goal_revisions"`
 	ReopenedCount int `json:"reopened_count,omitempty"`
 	// Return is set when the present round came back after an earlier one (reopened or sent back).
-	Return        *RoundReturn   `json:"return,omitempty"`
+	Return *RoundReturn `json:"return,omitempty"`
+	// Present names which records in this view belong to the present round, computed by L0 (K4).
+	Present       *PresentRound  `json:"present,omitempty"`
 	Runs          []Run          `json:"runs"`
 	FoldedRuns    []Run          `json:"folded_runs,omitempty"`
 	Artifacts     []Artifact     `json:"artifacts"`
@@ -337,6 +339,16 @@ type DossierView struct {
 type LandedCommit struct {
 	Branch string `json:"branch"`
 	Commit string `json:"commit"`
+}
+
+// PresentRound names which records in DossierView belong to the present round,
+// computed by L0 with the same rules as the pipeline (K4).
+type PresentRound struct {
+	DeliveryCurrent bool   `json:"delivery_current"`
+	RunIDs          []ID   `json:"run_ids,omitempty"`
+	VerdictIDs      []ID   `json:"verdict_ids,omitempty"`
+	FindingIDs      []ID   `json:"finding_ids,omitempty"`
+	EffectOpIDs     []Hash `json:"effect_op_ids,omitempty"`
 }
 
 // OperationStatus names the state of an item's operation: not_started, authorization_required, or

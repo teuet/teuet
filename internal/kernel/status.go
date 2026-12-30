@@ -325,7 +325,7 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 		return s.Stage != domain.StageFeedback && s.Status == domain.PipelineFailed
 	})
 	stopped := failed >= 0 && explainStep(line, d, steps[failed], cur, receipts)
-	active := activeRuns(cur.runs)
+	activeRun, hasActive := primaryActiveRun(cur.runs)
 	queued := anyQueued(cur.runs)
 
 	switch on := line.WaitingOn; {
@@ -345,14 +345,11 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 			line.Group, line.Next = domain.StatusWaiting, "resume"
 			attachQueued()
 		}
-	case len(active) > 0:
-		run := slices.MinFunc(active, func(a, b domain.Run) int {
-			return cmp.Or(a.WorkStart().Compare(b.WorkStart()), cmp.Compare(a.ID, b.ID))
-		})
+	case hasActive:
 		// What failed before is the reason for this run, not for a stop.
 		line.Reason, line.ReasonUnavailable, line.Evidence = "", "", ""
-		line.Group, line.Why, line.Stage, line.Since = domain.StatusRunning, "running", runStage(run.Role), run.WorkStart()
-		line.Role, line.Round, line.Model = run.Role, rounds[run.ID], run.ModelName()
+		line.Group, line.Why, line.Stage, line.Since = domain.StatusRunning, "running", runStage(activeRun.Role), activeRun.WorkStart()
+		line.Role, line.Round, line.Model = activeRun.Role, rounds[activeRun.ID], activeRun.ModelName()
 		at := slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Stage == line.Stage })
 		line.Next = nextStage(steps[at+1:])
 	case wait.CancelledDependency():
@@ -361,7 +358,7 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 		line.Group, line.Why, line.Next = domain.StatusStopped, "failed", "decide"
 		if on == domain.WaitL2 {
 			line.Next = "coordinate"
-		} else if line.Stage == domain.StageVerify && headline(d.State, steps, on, nil, nil, f.roundReturn).FailureDisposition != "" {
+		} else if line.Stage == domain.StageVerify && headline(d.State, steps, on, nil, nil, f).FailureDisposition != "" {
 			line.Group, line.Next = domain.StatusWaiting, "retry"
 			attachQueued()
 		}
@@ -725,10 +722,7 @@ func peopleLines(w workFacts) []domain.PersonStatus {
 		node := nodes[d.ID]
 		a.critical = a.critical || node.OnCriticalPath
 		if f := w.facts[d.ID]; f != nil {
-			if active := activeRuns(f.runs); len(active) > 0 {
-				run := slices.MinFunc(active, func(x, y domain.Run) int {
-					return cmp.Or(x.WorkStart().Compare(y.WorkStart()), cmp.Compare(x.ID, y.ID))
-				})
+			if run, ok := primaryActiveRun(f.present().runs); ok {
 				a.running = append(a.running, domain.PersonItem{
 					DossierID: d.ID, Handle: d.Handle.Handle, Title: title(d),
 					Stage: runStage(run.Role), OnCriticalPath: node.OnCriticalPath,

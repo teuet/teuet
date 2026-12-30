@@ -481,11 +481,23 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 				designHashes = append(designHashes, link.ArtifactSHA256)
 			}
 		}
+		var delivery domain.Hash
+		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+			delivery = d.Delivery.ArtifactSHA256
+		}
 		roundReturn := deriveRoundReturn(d, runs, verdicts, rows, designHashes)
-		if roundReturn != nil && d.Delivery != nil &&
-			(d.Delivery.IntentRev < d.Intent.Rev ||
-				roundReturn.Kind == "sent_back" && !d.Delivery.DeliveredAt.After(roundReturn.At) ||
-				roundReturn.Kind == "reopened" && d.Delivery.DeliveredAt.Before(roundReturn.At)) {
+		pf := &dossierFacts{
+			runs:        runs,
+			probes:      probes,
+			verdicts:    verdicts,
+			findings:    findings,
+			effects:     sideEffects,
+			delivery:    delivery,
+			roundReturn: roundReturn,
+		}
+		pf.cur = presentRoundFacts(d, pf)
+		present := presentRoundView(pf)
+		if !present.DeliveryCurrent {
 			current = nil
 		}
 
@@ -513,6 +525,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			GoalRevisions:      tally.GoalRevisions,
 			ReopenedCount:      tally.Reopened,
 			Return:             roundReturn,
+			Present:            present,
 			Runs:               projectCosts(runs),
 			FoldedRuns:         projectCosts(foldedRuns),
 			Tokens:             domain.TokensByItem(runs, usage)[d.ID],

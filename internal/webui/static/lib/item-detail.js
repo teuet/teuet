@@ -136,40 +136,12 @@ function checkPhrase(c) {
 const agentVerdicts = (view) => (view?.verdicts || []).filter((v) => v.provenance === "agent");
 const humanVerdicts = (view) => (view?.verdicts || []).filter((v) => v.provenance !== "agent");
 
-// Present-round helpers driven by L0's view.return (K4): evidence from an earlier round is
-// separated from the present round so reopened or sent-back items never show stale results as current.
-function deliveryIsCurrent(d, view) {
-  if (!d?.delivery) return false;
-  if (d.intent?.rev && d.delivery.intent_rev && d.delivery.intent_rev < d.intent.rev) return false;
-  const ret = view?.return;
-  if (!ret?.at || !d.delivery.delivered_at) return true;
-  const at = new Date(ret.at).getTime(), del = new Date(d.delivery.delivered_at).getTime();
-  return ret.kind === "reopened" ? del >= at : del > at;
-}
-function runIsCurrent(r, view) {
-  const ret = view?.return;
-  if (!ret) return true;
-  if (r.intent_rev && view.dossier?.intent?.rev && r.intent_rev < view.dossier.intent.rev) return false;
-  if (!r.ended_at) return true;
-  return !ret.at || !r.queued_at || new Date(r.queued_at).getTime() >= new Date(ret.at).getTime();
-}
-function verdictIsCurrent(v, view) {
-  const ret = view?.return;
-  if (!ret) return true;
-  if (v.intent_rev && view.dossier?.intent?.rev && v.intent_rev < view.dossier.intent.rev) return false;
-  return !ret.at || !v.created_at || new Date(v.created_at).getTime() > new Date(ret.at).getTime();
-}
-function effectIsCurrent(e, view) {
-  const ret = view?.return;
-  if (!ret) return true;
-  if (e.intent_rev && view.dossier?.intent?.rev && e.intent_rev < view.dossier.intent.rev) return false;
-  return !ret.at || !e.updated_at || new Date(e.updated_at).getTime() >= new Date(ret.at).getTime();
-}
-function findingIsCurrent(f, view) {
-  const ret = view?.return;
-  if (!ret?.at || !f.created_at) return true;
-  return new Date(f.created_at).getTime() > new Date(ret.at).getTime();
-}
+// Present-round membership computed by L0 on view.present (K4): no timestamp arithmetic in the browser.
+const deliveryIsCurrent = (d, view) => (view?.present ? Boolean(view.present.delivery_current) : Boolean(d?.delivery));
+const runIsCurrent = (r, view) => (view?.present ? (view.present.run_ids || []).includes(r?.id) : true);
+const verdictIsCurrent = (v, view) => (view?.present ? (view.present.verdict_ids || []).includes(v?.id) : true);
+const effectIsCurrent = (e, view) => (view?.present ? (view.present.effect_op_ids || []).includes(e?.op_id) : true);
+const findingIsCurrent = (f, view) => (view?.present ? (view.present.finding_ids || []).includes(f?.id) : true);
 
 // workRunCount is the single count of this round's worker runs that the Build summary, its stage body
 // and its ×N retry badge all read. The runs of folded items are in the Attempts table only.
@@ -244,20 +216,20 @@ function summaryText(view, stage, cell) {
       return t(n === 1 ? "detail.runs.one" : "detail.runs", { n });
     }
     case "verify": { const p = latestProbes(view); return p.length ? t("detail.probes", { p: p.filter((x) => x.result === "pass").length, n: p.length }) : t("detail.probes.unavailable"); }
-    case "review": return (last(agentVerdicts(view))?.repair ? t("detail.review.repaired") : step?.review_decision || word(status)) + why;
+    case "review": return (last(agentVerdicts(view).filter((v) => verdictIsCurrent(v, view)))?.repair ? t("detail.review.repaired") : step?.review_decision || word(status)) + why;
     case "audit": {
-      const f = view.findings || [];
+      const f = (view.findings || []).filter((x) => findingIsCurrent(x, view));
       return f.length ? `${t(f.length === 1 ? "detail.findings.one" : "detail.findings.n", { n: f.length })}, ${[...new Set(f.map((x) => x.state))].join("/")}` : t("detail.findings.none");
     }
     case "merge": {
-      const s = latestSideEffect(view.side_effects || []);
+      const s = latestSideEffect((view.side_effects || []).filter((e) => effectIsCurrent(e, view)));
       if (s?.reason === ALREADY_PRESENT) return t("detail.merge.alreadyPresent");
       const landed = s?.state === "committed" && s.result_ref;
       if (view.merge_name) return s ? (landed ? oneLine(s.result_ref, 40) : s.state) : t("detail.merge.none");
       return s ? `${s.action} ${landed ? shortHash(s.result_ref).slice(0, 7) : s.state}` : t("detail.merge.none");
     }
     default: {
-      const v = last(humanVerdicts(view));
+      const v = last(humanVerdicts(view).filter((x) => verdictIsCurrent(x, view)));
       if (d.state === "confirmed") return outcomeText(view.outcome) || t("detail.confirmed");
       return v ? v.decision : d.state === "delivered" ? t("detail.confirm.waiting") : t("detail.confirm.none");
     }
@@ -1096,7 +1068,7 @@ function fileRow(file) {
 
 // syncFiles keeps the section of the current delivery across repaints, so a live update closes no open file.
 function syncFiles(ctx, view) {
-  const sha = view.dossier.delivery?.artifact_sha256;
+  const sha = deliveryIsCurrent(view.dossier, view) ? view.dossier.delivery?.artifact_sha256 : null;
   const bundle = canReadArtifacts(ctx) && (view.artifacts || []).some((a) => a.sha256 === sha && a.type === "bundle");
   const existing = $(".ip-files");
   if (bundle && existing?.dataset.bundle === sha) return;

@@ -336,10 +336,13 @@ func TestPresentRoundPipelineAndStatus(t *testing.T) {
 		rows[c.DossierID] = c
 	}
 
-	// Case 1: queued writer is waiting, not running.
+	// Case 1: queued writer is waiting, not running; tree progress counts queued/reopened as waiting, only leased as running.
 	qCell := rows[queued.ID]
 	if qCell.Headline.Kind != "waiting" || qCell.Headline.Working || !qCell.Pipeline[0].Queued {
 		t.Fatalf("queued cell headline/work = %+v / %+v, want kind=waiting working=false queued=true", qCell.Headline, qCell.Pipeline[0])
+	}
+	if tp := board.Lanes[0].Progress; tp.Running != 1 || tp.Waiting != 2 {
+		t.Fatalf("lane progress = %+v, want running=1 waiting=2 (queued and reopened without leases are waiting)", tp)
 	}
 
 	// Case 2: reopened item carries its reason, resets Build/Verify to present round, and has no empty Feedback stage.
@@ -367,5 +370,83 @@ func TestPresentRoundPipelineAndStatus(t *testing.T) {
 	}
 	if i := slices.IndexFunc(jCell.Pipeline, func(s domain.PipelineStep) bool { return s.Stage == domain.StageAudit }); i < 0 || jCell.Pipeline[i].Status != domain.PipelinePending {
 		t.Fatalf("rejected Audit step = %+v, want pending (old audit failure from round 1 cleared)", jCell.Pipeline)
+	}
+}
+
+func TestPresentRoundConfirmedSeparationAndConcurrentStage(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	t1, t2, t3, t4 := t0.Add(time.Minute), t0.Add(2*time.Minute), t0.Add(3*time.Minute), t0.Add(4*time.Minute)
+	ok, bad := domain.RunSucceeded, domain.RunFailed
+	idPtr := func(s domain.ID) *domain.ID { return &s }
+	sha1 := domain.SHA256Hex([]byte("round-1"))
+	sha2 := domain.SHA256Hex([]byte("round-2"))
+
+	// Confirmed after rejection: round 1 had a failed audit and a rejection; round 2 delivered sha2 and was confirmed.
+	confRej := domain.Dossier{
+		ID: "conf-rej", KRID: "kr-a", State: domain.DossierConfirmed, WaitingOn: domain.WaitNone,
+		Delivery:    &domain.Delivery{ArtifactSHA256: sha2, IntentRev: 1, DeliveredAt: t3},
+		ConfirmedAt: &t4, RepoTargets: []domain.RepoTarget{{RepoID: "repo-1"}},
+	}
+	confRej.Handle.Handle = "O1.KR1.W1"
+	confRej.Intent.Rev = 1
+
+	// Concurrent reviewer (started at t1) and verifier (started at t2) on a delivered item: CLI and board must agree on Review.
+	concurrent := domain.Dossier{
+		ID: "concurrent", KRID: "kr-a", State: domain.DossierDelivered, WaitingOn: domain.WaitNone,
+		Delivery:    &domain.Delivery{ArtifactSHA256: sha1, IntentRev: 1, DeliveredAt: t0},
+		RepoTargets: []domain.RepoTarget{{RepoID: "repo-1"}},
+	}
+	concurrent.Handle.Handle = "O1.KR1.W2"
+	concurrent.Intent.Rev = 1
+	concurrent.Intent.Acceptance = []domain.Check{{ID: "c1", Kind: domain.CheckProbe, Required: true}}
+
+	runs := []domain.Run{
+		{ID: "c-w1", DossierID: idPtr(confRej.ID), Role: domain.RunWorker, IntentRev: 1, QueuedAt: t0, EndedAt: &t1, Outcome: &ok},
+		{ID: "c-a1", DossierID: idPtr(confRej.ID), Role: domain.RunAuditor, IntentRev: 1, QueuedAt: t0, EndedAt: &t1, Outcome: &bad},
+		{ID: "c-w2", DossierID: idPtr(confRej.ID), Role: domain.RunWorker, IntentRev: 1, QueuedAt: t2, EndedAt: &t3, Outcome: &ok},
+		{ID: "p-w1", DossierID: idPtr(concurrent.ID), Role: domain.RunWorker, IntentRev: 1, QueuedAt: t0, EndedAt: &t0, Outcome: &ok},
+		{ID: "p-rev", DossierID: idPtr(concurrent.ID), Role: domain.RunReviewer, IntentRev: 1, QueuedAt: t1, LeasedAt: &t1, LeaseEpoch: 1},
+		{ID: "p-ver", DossierID: idPtr(concurrent.ID), Role: domain.RunVerifier, IntentRev: 1, QueuedAt: t2, LeasedAt: &t2, LeaseEpoch: 1},
+	}
+	dossiers := []domain.Dossier{confRej, concurrent}
+	tx := &testTx{
+		dossiers: map[domain.ID]domain.Dossier{confRej.ID: confRej, concurrent.ID: concurrent},
+		verdicts: []domain.Verdict{
+			{ID: "v-rej", DossierID: confRej.ID, IntentRev: 1, ArtifactSHA256: sha1, Decision: domain.DecisionReject, Provenance: domain.VerdictHuman, Reason: "Missing nil guard", CreatedAt: t2},
+			{ID: "v-ok", DossierID: confRej.ID, IntentRev: 1, ArtifactSHA256: sha2, Decision: domain.DecisionApprove, Provenance: domain.VerdictHuman, Reason: "Looks good", CreatedAt: t4},
+		},
+	}
+
+	facts, err := collectFacts(t.Context(), tx, dossiers, runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs := []domain.Objective{{ID: "o1", Priority: 1}}
+	krs := []domain.KeyResult{{ID: "kr-a", ObjectiveID: "o1"}}
+	board := buildBoardView(goalsOf(objs, krs, dossiers, nil, t4), runs, facts)
+	rows := map[domain.ID]domain.BoardCell{}
+	for _, c := range board.Lanes[0].KeyResults[0].Rows {
+		rows[c.DossierID] = c
+	}
+
+	// Confirmed item after rejection keeps its Return and never resurrects the old failed Audit.
+	cCell := rows[confRej.ID]
+	if cCell.Headline.Return == nil || cCell.Headline.Return.Kind != "sent_back" {
+		t.Fatalf("confirmed after rejection Return = %+v, want sent_back", cCell.Headline.Return)
+	}
+	if i := slices.IndexFunc(cCell.Pipeline, func(s domain.PipelineStep) bool { return s.Stage == domain.StageAudit }); i >= 0 && cCell.Pipeline[i].Status == domain.PipelineFailed {
+		t.Fatalf("confirmed after rejection Audit step = %+v, must not be failed from earlier round", cCell.Pipeline[i])
+	}
+	pv := presentRoundView(facts[confRej.ID])
+	if !pv.DeliveryCurrent || slices.Contains(pv.RunIDs, "c-a1") || slices.Contains(pv.VerdictIDs, "v-rej") || !slices.Contains(pv.VerdictIDs, "v-ok") {
+		t.Fatalf("presentRoundView(confRej) = %+v, want only round-2 records", pv)
+	}
+
+	// Concurrent reviewer (t1) + verifier (t2): headline and place both pick Review.
+	pCell := rows[concurrent.ID]
+	var line domain.StatusLine
+	place(&line, concurrent, domain.DossierWait{}, facts[concurrent.ID], nil)
+	if pCell.Headline.Stage != domain.StageReview || line.Stage != domain.StageReview {
+		t.Fatalf("concurrent review+verify stages: headline=%s cli=%s, want both review", pCell.Headline.Stage, line.Stage)
 	}
 }

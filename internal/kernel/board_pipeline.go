@@ -62,10 +62,11 @@ func reopenReason(row domain.AuditRow) string {
 	return row.Detail.ReasonCode
 }
 
-// deriveRoundReturn reports why a live item came back for the present round (reopened or sent back),
-// or nil for a first-round, confirmed, or cancelled item.
+// deriveRoundReturn reports why the present round came back after an earlier one (reopened or sent back),
+// or nil for a first-round or cancelled item. Confirmed items keep their return so earlier-round failures
+// and rejections stay separated from the confirmed delivery.
 func deriveRoundReturn(d domain.Dossier, runs []domain.Run, verdicts []domain.Verdict, reopens []domain.AuditRow, designHashes []domain.Hash) *domain.RoundReturn {
-	if d.State == domain.DossierConfirmed || d.State == domain.DossierCancelled {
+	if d.State == domain.DossierCancelled {
 		return nil
 	}
 	var best *domain.RoundReturn
@@ -90,7 +91,7 @@ func deriveRoundReturn(d domain.Dossier, runs []domain.Run, verdicts []domain.Ve
 			continue
 		}
 		// A rejection on the current un-reworked delivery is part of the present round, not an earlier one.
-		if d.State == domain.DossierDelivered && d.Delivery != nil &&
+		if (d.State == domain.DossierDelivered || d.State == domain.DossierConfirmed) && d.Delivery != nil &&
 			d.Delivery.IntentRev == v.IntentRev && d.Delivery.ArtifactSHA256 == v.ArtifactSHA256 {
 			continue
 		}
@@ -148,6 +149,40 @@ func presentRoundFacts(d domain.Dossier, f *dossierFacts) *dossierFacts {
 		return e.IntentRev != d.Intent.Rev || e.UpdatedAt.Before(since)
 	})
 	return &cur
+}
+
+// presentRoundView projects the present-round membership of a dossier's records from the same
+// presentRoundFacts logic the pipeline uses, so DossierView readers never recompute round splits (K4).
+func presentRoundView(f *dossierFacts) *domain.PresentRound {
+	cur := f.present()
+	p := &domain.PresentRound{
+		DeliveryCurrent: cur.delivery != "",
+	}
+	for _, r := range cur.runs {
+		p.RunIDs = append(p.RunIDs, r.ID)
+	}
+	for _, v := range cur.verdicts {
+		p.VerdictIDs = append(p.VerdictIDs, v.ID)
+	}
+	for _, af := range cur.findings {
+		p.FindingIDs = append(p.FindingIDs, af.ID)
+	}
+	for _, e := range cur.effects {
+		p.EffectOpIDs = append(p.EffectOpIDs, e.OpID)
+	}
+	return p
+}
+
+// primaryActiveRun picks the one active run that names the current running stage for CLI, tree,
+// item page, and team views alike: earliest WorkStart, breaking ties by run ID (K2).
+func primaryActiveRun(runs []domain.Run) (domain.Run, bool) {
+	active := activeRuns(runs)
+	if len(active) == 0 {
+		return domain.Run{}, false
+	}
+	return slices.MinFunc(active, func(a, b domain.Run) int {
+		return cmp.Or(a.WorkStart().Compare(b.WorkStart()), cmp.Compare(a.ID, b.ID))
+	}), true
 }
 
 // landedCommits lists commits on the target branches from the current unconfirmed round.
@@ -1022,7 +1057,13 @@ func needsHuman(state domain.DossierState, wait domain.WaitingOn) bool {
 // Of a delivered item's pending stages, a review or audit held back for another vendor comes before the first
 // (a check may be queued beside it), but an audit never speaks for a review that is only queued.
 // A confirmed item rests on Confirm, including when there is later feedback or a historical failure.
-func headline(state domain.DossierState, steps []domain.PipelineStep, wait domain.WaitingOn, blockedBy []domain.ID, handles map[domain.ID]string, ret *domain.RoundReturn) domain.CellHeadline {
+func headline(state domain.DossierState, steps []domain.PipelineStep, wait domain.WaitingOn, blockedBy []domain.ID, handles map[domain.ID]string, f *dossierFacts) domain.CellHeadline {
+	var ret *domain.RoundReturn
+	var curRuns []domain.Run
+	if f != nil {
+		ret = f.roundReturn
+		curRuns = f.present().runs
+	}
 	candidates := []domain.PipelineStatus{domain.PipelineWaitingHuman, domain.PipelineRunning, domain.PipelineFailed, domain.PipelinePending}
 	if state == domain.DossierConfirmed {
 		candidates = nil
@@ -1032,6 +1073,15 @@ func headline(state domain.DossierState, steps []domain.PipelineStep, wait domai
 		at = slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Stage == domain.StageConfirm })
 	}
 	for _, status := range candidates {
+		if status == domain.PipelineRunning {
+			if run, ok := primaryActiveRun(curRuns); ok {
+				stage := runStage(run.Role)
+				if i := slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Stage == stage && s.Status == domain.PipelineRunning }); i >= 0 {
+					at = i
+					break
+				}
+			}
+		}
 		if i := slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Stage != domain.StageFeedback && s.Status == status }); i >= 0 {
 			at = i
 			break
@@ -1119,7 +1169,7 @@ func treeProgress(cells []domain.BoardCell, asOf time.Time) domain.TreeProgress 
 			p.Parked++
 		case c.NeedsHuman:
 			p.NeedsHuman++
-		case c.State == domain.DossierOpen || c.Headline.MergeWait != nil:
+		case c.State == domain.DossierOpen || c.Headline.MergeWait != nil || strings.HasPrefix(c.Headline.Kind, "waiting"):
 			p.Waiting++
 		default:
 			p.Running++
