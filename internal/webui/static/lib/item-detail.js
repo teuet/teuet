@@ -11,7 +11,7 @@ import { el, notesAfterDelivery, oneLine, principal, renderInlineCode, renderRea
 import { t } from "./i18n.js";
 import { fmtDurationSec, fmtRelative, fmtTime, fmtUSD, principalId, shortHash } from "./format.js";
 import { actionBar } from "./action-bar.js";
-import { act } from "./optimistic.js";
+import { act, paintPanelPhrase } from "./optimistic.js";
 import { parseUnifiedDiff, renderDiffViewer, renderMarkdown } from "./diff.js";
 
 export const STAGES = ["work", "verify", "review", "audit", "merge", "confirm"];
@@ -964,7 +964,7 @@ function paintShell(ctx) {
   paintNav(ctx);
   $("[data-item-handle]").textContent = handle; // goal item 5: the item's own handle, not just its title
   $("[data-item-title]").textContent = cell?.title || handle;
-  $("[data-phrase]").textContent = phraseOf(cell);
+  paintPanelPhrase(S.panel, phraseOf(cell));
   paintReturn(ctx?.view?.return || cell?.headline?.return, ctx?.view?.as_of);
   patchPlanning($("[data-phrase]"), { deadline: ctx?.view ? ctx.view.dossier.deadline : cell?.deadline });
   for (const s of STAGES) {
@@ -1450,6 +1450,8 @@ function mount() {
   document.body.dataset.itemFull = S.full ? "1" : "";
   if (scrim) document.body.append(scrim);
   document.body.append(panel);
+  const toasts = document.getElementById("toast-stack");
+  if (toasts) body.before(toasts);
   document.body.dataset.itemOpen = "1";
   const sheet = panel.dataset.mode === "sheet";
   slide(panel, { from: sheet ? "bottom" : "right", open: true }).then(() => panel.getAnimations?.().forEach((a) => a.cancel()));
@@ -1467,6 +1469,8 @@ function mount() {
 function teardown() {
   S.off.forEach((f) => f());
   S.off = [];
+  const toasts = $("#toast-stack");
+  if (toasts) document.body.append(toasts);
   S.panel?.remove();
   S.scrim?.remove();
   Object.assign(S, { panel: null, scrim: null, bar: null, closing: false, handle: "" });

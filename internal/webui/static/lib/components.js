@@ -51,6 +51,10 @@ export function waitDetailText(w) {
   return key === "reason" && !token ? t("wait.waitingFor", { what: waitOnLabel(w.waiting_on) }) : t(`wait.detail.${key}`, { token: word });
 }
 
+export function trayLabel(rec) {
+  return t("action.tray.item", { label: rec.label || rec.key, time: fmtTime(rec.attemptAt) });
+}
+
 // Only the named member gets second-person wording.
 export function waitingLabel(who, me, personalKey) {
   if (!who) return t("board.st.waiting_human");

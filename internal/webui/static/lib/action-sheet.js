@@ -4,7 +4,7 @@
 // own pending marker, labelled as this device's, never fleet state (K4).
 
 import { boardView } from "./api.js";
-import { el, notesAfterDelivery, renderTonePill } from "./components.js";
+import { el, notesAfterDelivery, renderTonePill, trayLabel } from "./components.js";
 import { fmtTime, principalId } from "./format.js";
 import { t } from "./i18n.js";
 import * as act from "./actions.js";
@@ -358,7 +358,7 @@ export function mountTray(ctx) {
     host.replaceChildren(...(rows.length ? [
       el("strong", { class: "small" }, t("action.tray.title")),
       ...rows.map((r) => el("div", { class: "tray-item row wrap", dataset: { trayKey: r.key, phase: r.state } },
-        renderTonePill(t("action.tray.item", { label: r.label || r.key, time: fmtTime(r.attemptAt) }), "warn"),
+        renderTonePill(trayLabel(r), "warn"),
         el("button", { type: "button", class: "btn btn-ghost", onclick: () => openActionSheet(ctx, { key: r.key, label: r.label, title: r.label, weight: "tap", confirm: t("action.confirm"), build: () => r }) }, t("action.tray.open")))),
     ] : []));
   };

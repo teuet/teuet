@@ -7,7 +7,7 @@
 // While pending the row carries data-pending and the optimistic phrase; a refusal rolls it back with L0's reason;
 // an unknown result rolls nothing back and the item stays in the action tray until L0 answers.
 
-import { el } from "./components.js";
+import { el, trayLabel } from "./components.js";
 import { getDossier } from "./api.js";
 import { animate } from "./motion.js";
 import { t } from "./i18n.js";
@@ -51,6 +51,17 @@ function requestOf(item, name, o) {
 
 const rowsOf = (item) => [...document.querySelectorAll(`[data-key="${esc(item.handle)}"], [data-key="${esc(item.dossier_id)}"], [data-item-panel][data-handle="${esc(item.handle)}"]`)];
 
+// A repaint or a reopened panel needs the latest underlying phrase for undo or resolution.
+export function paintPanelPhrase(panel, before) {
+  const phrase = panel.querySelector("[data-phrase]");
+  const matches = (j) => j.item.handle === panel.dataset.handle;
+  const job = [...unknown.values()].find(matches) || [...jobs.values()].find(matches);
+  phrase.textContent = job?.unknownLabel || job?.doing || before;
+  if (!job) return;
+  job.saved = job.saved.filter(({ row }) => !row.matches("[data-item-panel]"));
+  job.saved.push({ row: panel, phrase, before });
+}
+
 // show the optimistic phrase and the pending mark; remember what to put back.
 function mark(job) {
   job.saved = [];
@@ -70,7 +81,10 @@ function unmark(job, { restore }) {
   for (const { row, phrase, before } of job.saved || []) {
     delete row.dataset.pending;
     row.querySelector("[data-pending-dot]")?.remove();
-    if (restore && phrase.textContent === job.doing) { phrase.textContent = before; fade(phrase); }
+    if ((restore && phrase.textContent === job.doing) || (job.unknownLabel && phrase.textContent === job.unknownLabel)) {
+      phrase.textContent = before;
+      fade(phrase);
+    }
   }
 }
 
@@ -134,10 +148,12 @@ function undoToast(job) {
 
 // ---- the queue --------------------------------------------------------------------------------------------------------
 
-// settle sends a queued job now and waits for the answer, so a second action on the item starts from L0's state.
-async function settle(id) {
-  const job = jobs.get(id);
-  if (job) await start(job);
+function sameAction(job, name, opts) {
+  const first = job.opts;
+  // A button press can precede the inline reason or value the first press already supplied.
+  return job.name === name && first.ask?.id === opts.ask?.id && first.option === opts.option &&
+    first.finding?.id === opts.finding?.id && (opts.value == null || first.value === opts.value) &&
+    (!opts.reason || first.reason === opts.reason);
 }
 
 function undo(job) {
@@ -160,30 +176,34 @@ async function start(job, { keepalive = false } = {}) {
   return job.done;
 }
 
+function refuse(job, res) {
+  unmark(job, { restore: true });
+  shake(job);
+  const reason = res.message || t(res.phase === "changed" ? "action.phase.changed" : res.phase === "auth" ? "action.phase.auth" : "action.phase.refused", { reason: "" });
+  toast("danger", t("opt.refused", { label: job.label, reason }), [
+    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { retry: "" }, onclick: (e) => { e.target.closest(".toast").remove(); act(job.ctx, job.item, job.name, job.opts); } }, t("opt.retry")),
+    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { open: "" }, onclick: () => import("./item-detail.js").then((m) => m.openItem(job.ctx, job.item.handle)) }, t("opt.open")),
+  ]);
+  if (res.phase === "auth") job.ctx.openLogin?.();
+  return "refused";
+}
+
 async function finish(job, res) {
-  const id = job.item.dossier_id;
+  jobs.delete(job.item.dossier_id);
   if (res.phase === "done") {
-    jobs.delete(id);
     import("./item-detail.js").then((m) => m.forgetItem(job.item.handle));
     job.resolve("sent");
     await job.ctx.refresh?.();
     unmark(job, { restore: true }); // a fresh view has repainted the row by now; only an untouched phrase goes back
   } else if (res.phase === "unknown") {
-    jobs.delete(id);
     unknown.set(job.key, job);
+    job.unknownLabel = trayLabel(wire.unresolved().find((r) => r.key === job.key));
+    const panel = job.saved.find(({ row }) => row.matches("[data-item-panel]"));
+    if (panel?.row.dataset.handle === job.item.handle) panel.phrase.textContent = job.unknownLabel;
     toast("warn", t("opt.unknown", { label: job.label }));
     job.resolve("unknown");
   } else {
-    jobs.delete(id);
-    unmark(job, { restore: true });
-    shake(job);
-    const reason = res.message || t(res.phase === "changed" ? "action.phase.changed" : res.phase === "auth" ? "action.phase.auth" : "action.phase.refused", { reason: "" });
-    toast("danger", t("opt.refused", { label: job.label, reason }), [
-      el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { retry: "" }, onclick: (e) => { e.target.closest(".toast").remove(); act(job.ctx, job.item, job.name, job.opts); } }, t("opt.retry")),
-      el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { open: "" }, onclick: () => import("./item-detail.js").then((m) => m.openItem(job.ctx, job.item.handle)) }, t("opt.open")),
-    ]);
-    if (res.phase === "auth") job.ctx.openLogin?.();
-    job.resolve("refused");
+    job.resolve(refuse(job, res));
   }
 }
 
@@ -197,12 +217,21 @@ wire.subscribe((list) => {
   }
 });
 
-async function queue(ctx, item, name, opts) {
+async function queue(job) {
+  const { item, name, opts } = job;
   const id = item.dossier_id;
-  while (jobs.has(id)) await settle(id);
+  // Two presses can share a reload and reach the queue together.
+  while (jobs.has(id)) {
+    const pending = jobs.get(id);
+    if (sameAction(pending, name, opts)) return pending.done;
+    await start(pending);
+  }
   const d = item.view.dossier;
-  const job = { ctx, item, name, opts, state: "queued", left: UNDO_MS, since: 0,
-    label: t(`opt.did.${name}`, { handle: item.handle }), key: `opt:${id}:${name}:${opts.finding?.id || opts.ask?.id || ""}:${d.rev}`, request: requestOf(item, name, opts) };
+  job.state = "queued";
+  job.left = UNDO_MS;
+  job.since = 0;
+  job.key = `opt:${id}:${name}:${opts.finding?.id || opts.ask?.id || ""}:${d.rev}`;
+  job.request = requestOf(item, name, opts);
   job.done = new Promise((resolve) => { job.resolve = resolve; });
   jobs.set(id, job);
   mark(job);
@@ -228,10 +257,18 @@ export async function act(ctx, item, name, opts = {}) {
   // The one choke point every write passes through (SPEC §9.2): a non-human principal — a read-only viewer
   // included — never reaches the request builder, even if a caller forgot its own isHuman check.
   if (!ctx?.isHuman) return "refused";
-  await settle(item.dossier_id);
+  const pending = jobs.get(item.dossier_id);
+  if (pending && sameAction(pending, name, opts)) return pending.done;
+  if (pending) await start(pending);
   const sheet = await import("./action-sheet.js");
-  const view = name === "approve" ? await getDossier(item.dossier_id) :
-    item.view || (await import("./item-detail.js").then((m) => m.prefetchItem(ctx, item.handle)));
+  const job = { ctx, item, name, opts, label: t(`opt.did.${name}`, { handle: item.handle }) };
+  let view;
+  try {
+    view = name === "approve" ? await getDossier(item.dossier_id) :
+      item.view || (await import("./item-detail.js").then((m) => m.prefetchItem(ctx, item.handle)));
+  } catch (err) {
+    return refuse(job, { message: err.message, phase: err.status === 401 ? "auth" : "refused" });
+  }
   item = { ...item, view, state: view.dossier?.state || item.state };
   const weight = weightOf(sheet, name, view, opts);
   if (weight === "hold" || (name === "approve" && view.notes_after_delivery?.length) || (name === "answer" && sheet.askNeedsSheet(opts.ask, opts.option))) {
@@ -243,7 +280,9 @@ export async function act(ctx, item, name, opts = {}) {
     if (!input) return "undone";
     opts = { ...opts, ...input };
   }
-  return queue(ctx, item, name, opts);
+  job.item = item;
+  job.opts = opts;
+  return queue(job);
 }
 
 // ---- leaving, hiding, z -------------------------------------------------------------------------------------------------
