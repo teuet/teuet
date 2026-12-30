@@ -15,7 +15,17 @@ func treeBoard(objs []domain.Objective, ds []domain.Dossier) domain.BoardView {
 	for _, o := range objs {
 		krs = append(krs, domain.KeyResult{ID: domain.ID("kr-" + string(o.ID)), ObjectiveID: o.ID})
 	}
-	return buildBoardView(goalsOf(objs, krs, ds, nil, treeAsOf), nil, nil)
+	facts := make(map[domain.ID]*dossierFacts, len(ds))
+	for _, d := range ds {
+		if d.State == domain.DossierRunning {
+			id := d.ID
+			facts[d.ID] = &dossierFacts{runs: []domain.Run{{
+				ID: "run-" + d.ID, DossierID: &id, Role: domain.RunWorker,
+				IntentRev: 1, QueuedAt: treeAsOf, LeasedAt: &treeAsOf, LeaseEpoch: 1,
+			}}}
+		}
+	}
+	return buildBoardView(goalsOf(objs, krs, ds, nil, treeAsOf), nil, facts)
 }
 
 func TestBoardTreeProgressExcludesCancelledAndRollsUp(t *testing.T) {

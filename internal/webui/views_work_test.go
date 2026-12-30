@@ -197,7 +197,7 @@ func landed(n int) []wItem {
 	return items
 }
 
-func headlineOf(steps []domain.PipelineStep, wait domain.WaitingOn) domain.CellHeadline {
+func headlineOf(state domain.DossierState, needs bool, steps []domain.PipelineStep, wait domain.WaitingOn) domain.CellHeadline {
 	at := len(steps) - 1
 	for _, status := range []domain.PipelineStatus{domain.PipelineWaitingHuman, domain.PipelineRunning, domain.PipelineFailed, domain.PipelinePending} {
 		for i, s := range steps {
@@ -208,7 +208,30 @@ func headlineOf(steps []domain.PipelineStep, wait domain.WaitingOn) domain.CellH
 		}
 	}
 found:
-	return domain.CellHeadline{Stage: steps[at].Stage, Status: steps[at].Status, WaitingOn: wait, BlockedBy: []string{}}
+	h := domain.CellHeadline{Stage: steps[at].Stage, Status: steps[at].Status, Working: steps[at].Status == domain.PipelineRunning, WaitingOn: wait, BlockedBy: []string{}}
+	switch {
+	case state == domain.DossierConfirmed:
+		h.Kind = "landed"
+	case state == domain.DossierCancelled:
+		h.Kind = "cancelled"
+	case state == domain.DossierParked:
+		h.Kind = "parked"
+	case needs:
+		h.Kind = "needs"
+	case h.Status == domain.PipelineRunning:
+		h.Kind = "running"
+	case h.Status == domain.PipelineFailed:
+		h.Kind = "failed"
+	case steps[at].OtherVendorThan != "":
+		h.Kind = "waitingVendor"
+	case wait == domain.WaitQuota:
+		h.Kind = "waitingQuota"
+	case wait == domain.WaitNode:
+		h.Kind = "waitingNode"
+	default:
+		h.Kind = "waiting"
+	}
+	return h
 }
 
 func addTree(a, b domain.TreeProgress) domain.TreeProgress {
@@ -269,7 +292,7 @@ func workBoard(objs []wObj) domain.BoardView {
 				if it.verify != "" {
 					c.Pipeline[1] = domain.PipelineStep{Stage: domain.StageVerify, Status: it.verify, Attempts: 1}
 				}
-				c.Headline = headlineOf(c.Pipeline, wait)
+				c.Headline = headlineOf(c.State, c.NeedsHuman, c.Pipeline, wait)
 				switch {
 				case it.state == domain.DossierConfirmed:
 					p.Landed++
@@ -292,7 +315,7 @@ func workBoard(objs []wObj) domain.BoardView {
 				h := fmt.Sprintf("%s.W%d", kh, 90+i)
 				c := domain.BoardCell{DossierID: domain.ID("d-" + h), Handle: h, Label: fmt.Sprintf("W%d", 90+i), Title: "Cancelled " + h, State: domain.DossierCancelled, WaitingOn: domain.WaitNone}
 				c.Pipeline = fixturePipeline(c, 0)
-				c.Headline = headlineOf(c.Pipeline, domain.WaitNone)
+				c.Headline = headlineOf(c.State, c.NeedsHuman, c.Pipeline, domain.WaitNone)
 				kr.Rows = append(kr.Rows, c)
 				p.Cancelled++
 			}

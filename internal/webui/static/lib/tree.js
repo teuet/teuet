@@ -220,26 +220,14 @@ export const isLanded = (c) => c.state === "confirmed";
 // outcomeText words how a confirmed item without a merge ended (L0's outcome); a merge, which landed, has none.
 export const outcomeText = (o) => (!o || o.kind === "merged" ? "" : [t(`detail.outcome.${o.kind}`), oneLine(o.version || "", 40)].filter(Boolean).join(" · "));
 
-// headlineKind names what a live row's headline is actually telling the reader: a failed Verify or
-// Merge step usually means L0 is about to retry it or is held on a node, not that the item is stuck for good, so
-// only a failure that will not retry itself reads as "Failed" (and only that kind paints red).
+// headlineKind reads L0's computed display kind for a cell (K4); the browser does not infer
+// running vs waiting from state or missing outcomes.
 export function headlineKind(c) {
+  if (c.headline?.kind) return c.headline.kind;
   if (isLanded(c)) return "landed";
-  // Cancelled work is settled history, not a live wait or failure (SPEC §2.6, D3): its headline
-  // may still carry whatever stage/status it last had before the cancel, and must never read as
-  // a live "Failed · Merge" or "Running · Confirm".
   if (c.state === "cancelled") return "cancelled";
-  const h = c.headline || {};
   if (c.state === "parked") return "parked";
-  if (h.merge_wait != null) return "waiting";
-  if (c.needs_human) return "needs";
-  if (h.status === "failed") return h.failure_disposition || "failed";
-  if (c.state === "open") {
-    if (h.waiting_on === "quota") return "waitingQuota";
-    return (h.blocked_by || []).length > 0 ? "waitingOn" : "waiting";
-  }
-  if (step(c, h.stage).other_vendor_than) return "waitingVendor";
-  return "running";
+  return "waiting";
 }
 
 // The one phrase of a live row; a landed row has none.
@@ -247,6 +235,7 @@ export function phrase(c) {
   const kind = headlineKind(c);
   const h = c.headline || {};
   const stage = stageName(h.name || h.stage || "work");
+  let text;
   switch (kind) {
     case "landed":
       return "";
@@ -257,24 +246,34 @@ export function phrase(c) {
     case "parked":
       return t("work.phrase.parked");
     case "needs":
-      return t("work.phrase.needs", { stage });
+      text = t("work.phrase.needs", { stage });
+      break;
     case "failed":
-      return t("work.phrase.failed", { stage });
+      text = t("work.phrase.failed", { stage });
+      break;
     case "reverifying":
-      return t("work.phrase.reverifying");
+      text = t("work.phrase.reverifying");
+      break;
     case "waitingNode":
-      return t("work.phrase.waitingNode");
+      text = t("work.phrase.waitingNode");
+      break;
     case "waitingQuota":
-      return t("work.phrase.waitingQuota");
+      text = t("work.phrase.waitingQuota");
+      break;
     case "waitingVendor":
-      return t("wait.otherVendor", { vendor: step(c, h.stage).other_vendor_than });
+      text = t("wait.otherVendor", { vendor: step(c, h.stage).other_vendor_than });
+      break;
     case "waitingOn":
-      return t("work.phrase.waitingOn", { on: (h.blocked_by || []).map(lastSeg).join(", ") });
+      text = t("work.phrase.waitingOn", { on: (h.blocked_by || []).map(lastSeg).join(", ") });
+      break;
     case "waiting":
-      return h.merge_wait != null ? mergeWaitText(h.merge_wait) : t("work.phrase.waiting");
+      text = h.merge_wait != null ? mergeWaitText(h.merge_wait) : h.stage && c.state !== "open" ? t("work.phrase.waitingStage", { stage }) : t("work.phrase.waiting");
+      break;
     default:
-      return t("work.phrase.running", { stage });
+      text = t("work.phrase.running", { stage });
+      break;
   }
+  return h.return?.kind ? `${t(`work.phrase.${h.return.kind}`)} · ${text}` : text;
 }
 
 function cellLabel(c, stage) {
@@ -712,10 +711,12 @@ const NOW_GROUPS = ["needs_you", "stopped", "running", "waiting", "quota"];
 const FOLDED_GROUPS = ["waiting", "quota"]; // they need nobody; their counts still show
 
 export function whyText(l) {
-  if (l.why === "running" || l.why === "failed") return t(`work.phrase.${l.why}`, { stage: stageName(l.stage || "work") });
-  if (l.why === "waiting") return t("work.phrase.waiting");
-  if (l.group === "waiting" && l.member) return t("work.why.member", { why: t(`work.why.${l.why}`), member: l.member });
-  return t(`work.why.${l.why}`, { left: l.left || "" });
+  let why;
+  if (l.why === "running" || l.why === "failed") why = t(`work.phrase.${l.why}`, { stage: stageName(l.stage || "work") });
+  else if (l.why === "waiting") why = t("work.phrase.waiting");
+  else if (l.group === "waiting" && l.member) why = t("work.why.member", { why: t(`work.why.${l.why}`), member: l.member });
+  else why = t(`work.why.${l.why}`, { left: l.left || "" });
+  return l.return?.kind ? `${t(`work.phrase.${l.return.kind}`)} · ${why}` : why;
 }
 
 function waitText(l) {
@@ -739,6 +740,7 @@ function nextText(l, asOf) {
 export function detailText(l, asOf) {
   return [
     l.question && l.question + (l.more ? ` (+${l.more})` : ""), askRoutingText(l),
+    l.return?.reason && l.return.reason !== l.reason && l.return.reason,
     l.why === "decision" && l.stage && t("work.phrase.failed", { stage: stageName(l.stage) }),
     l.landed && t("work.phrase.landed"),
     l.reason, l.reason_unavailable && humanToken("reason", l.reason_unavailable), waitText(l), nextText(l, asOf),

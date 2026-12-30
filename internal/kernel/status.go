@@ -112,8 +112,11 @@ func (s *service) loadStatusWaits(ctx context.Context, r store.Reader, w *workFa
 		return err
 	}
 	for _, wait := range w.waits {
-		if f := w.facts[wait.DossierID]; f != nil && wait.Detail.MergeBusy() {
-			f.mergeWait = &wait
+		if f := w.facts[wait.DossierID]; f != nil {
+			f.wait = &wait
+			if wait.Detail.MergeBusy() {
+				f.mergeWait = &wait
+			}
 		}
 	}
 	return nil
@@ -297,10 +300,12 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 	if !wait.Since.IsZero() {
 		line.Since = wait.Since
 	}
-	line.Landed = len(landedCommits(d, f.effects, f.defects)) > 0
+	line.Landed = len(landedCommits(d, f.effects, f.reopens)) > 0
+	line.Return = f.roundReturn
+	cur := f.present()
 	rounds := domain.RunRounds(f.runs)
 	attachQueued := func() {
-		if q, ok := queuedRunForStatus(f.runs, line.Stage); ok {
+		if q, ok := queuedRunForStatus(cur.runs, line.Stage); ok {
 			line.Role, line.Round, line.Model = q.Role, rounds[q.ID], q.ModelName()
 			if line.Model == "" && line.Detail != nil {
 				line.Model = line.Detail.Model
@@ -319,9 +324,9 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 	failed := slices.IndexFunc(steps, func(s domain.PipelineStep) bool {
 		return s.Stage != domain.StageFeedback && s.Status == domain.PipelineFailed
 	})
-	stopped := failed >= 0 && explainStep(line, d, steps[failed], f, receipts)
-	active := activeRuns(f.runs)
-	queued := slices.ContainsFunc(f.runs, func(r domain.Run) bool { return r.EndedAt == nil && r.LeaseEpoch == 0 })
+	stopped := failed >= 0 && explainStep(line, d, steps[failed], cur, receipts)
+	activeRun, hasActive := primaryActiveRun(cur.runs)
+	queued := anyQueued(cur.runs)
 
 	switch on := line.WaitingOn; {
 	case wait.Detail != nil && dispatch.RoutingRuleBlock(wait.Detail.Token):
@@ -340,14 +345,11 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 			line.Group, line.Next = domain.StatusWaiting, "resume"
 			attachQueued()
 		}
-	case len(active) > 0:
-		run := slices.MinFunc(active, func(a, b domain.Run) int {
-			return cmp.Or(a.WorkStart().Compare(b.WorkStart()), cmp.Compare(a.ID, b.ID))
-		})
+	case hasActive:
 		// What failed before is the reason for this run, not for a stop.
 		line.Reason, line.ReasonUnavailable, line.Evidence = "", "", ""
-		line.Group, line.Why, line.Stage, line.Since = domain.StatusRunning, "running", runStage(run.Role), run.WorkStart()
-		line.Role, line.Round, line.Model = run.Role, rounds[run.ID], run.ModelName()
+		line.Group, line.Why, line.Stage, line.Since = domain.StatusRunning, "running", runStage(activeRun.Role), activeRun.WorkStart()
+		line.Role, line.Round, line.Model = activeRun.Role, rounds[activeRun.ID], activeRun.ModelName()
 		at := slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Stage == line.Stage })
 		line.Next = nextStage(steps[at+1:])
 	case wait.CancelledDependency():
@@ -356,7 +358,7 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 		line.Group, line.Why, line.Next = domain.StatusStopped, "failed", "decide"
 		if on == domain.WaitL2 {
 			line.Next = "coordinate"
-		} else if line.Stage == domain.StageVerify && headline(d.State, steps, on, nil, nil).FailureDisposition != "" {
+		} else if line.Stage == domain.StageVerify && headline(d.State, steps, on, nil, nil, f).FailureDisposition != "" {
 			line.Group, line.Next = domain.StatusWaiting, "retry"
 			attachQueued()
 		}
@@ -720,10 +722,7 @@ func peopleLines(w workFacts) []domain.PersonStatus {
 		node := nodes[d.ID]
 		a.critical = a.critical || node.OnCriticalPath
 		if f := w.facts[d.ID]; f != nil {
-			if active := activeRuns(f.runs); len(active) > 0 {
-				run := slices.MinFunc(active, func(x, y domain.Run) int {
-					return cmp.Or(x.WorkStart().Compare(y.WorkStart()), cmp.Compare(x.ID, y.ID))
-				})
+			if run, ok := primaryActiveRun(f.present().runs); ok {
 				a.running = append(a.running, domain.PersonItem{
 					DossierID: d.ID, Handle: d.Handle.Handle, Title: title(d),
 					Stage: runStage(run.Role), OnCriticalPath: node.OnCriticalPath,

@@ -232,16 +232,26 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 				Goal: n.Goal, State: n.State, WaitingOn: n.WaitingOn, ComplexityTier: n.ComplexityTier, OnCriticalPath: n.OnCriticalPath,
 				Title: titles[n.DossierID], Deadline: n.Deadline,
 			}
-			cell.Pipeline = pipeline(n.State, n.WaitingOn, facts[n.DossierID])
-			cell.NeedsHuman = needsHuman(n.State, n.WaitingOn)
-			cell.Headline = headline(n.State, cell.Pipeline, n.WaitingOn, n.BlockedBy, handles)
-			if f := facts[n.DossierID]; f != nil {
+			f := facts[n.DossierID]
+			wait := n.WaitingOn
+			if f != nil && f.wait != nil && f.wait.WaitingOn != "" {
+				wait = f.wait.WaitingOn
+			}
+			var ret *domain.RoundReturn
+			if f != nil {
+				ret = f.roundReturn
+			}
+			cell.Pipeline = pipeline(n.State, wait, f)
+			cell.NeedsHuman = needsHuman(n.State, wait)
+			cell.Headline = headline(n.State, cell.Pipeline, wait, n.BlockedBy, handles, f)
+			if f != nil {
 				cell.Outcome = f.outcome
-				if wait := f.mergeWait; wait != nil {
-					id := wait.Detail.Ref
+				if mw := f.mergeWait; mw != nil {
+					id := mw.Detail.Ref
 					cell.Headline = domain.CellHeadline{
-						Stage: domain.StageMerge, Status: domain.PipelinePending, Since: wait.Since,
-						WaitingOn: wait.WaitingOn, BlockedBy: []string{}, MergeWait: new(cmp.Or(titles[id], string(id))),
+						Stage: domain.StageMerge, Status: domain.PipelinePending, Kind: "waiting", Since: mw.Since,
+						WaitingOn: mw.WaitingOn, BlockedBy: []string{}, MergeWait: new(cmp.Or(titles[id], string(id))),
+						Return: ret,
 					}
 				}
 			}

@@ -68,9 +68,13 @@ cross:
 
 # release packages teuet and its runtime adapters into the archives downloaded
 # by the installers. The flat binaries from cross are for the quick CI check.
-.PHONY: release
-release:
+.PHONY: release release-check release-archives
+release: release-check release-archives
+
+release-check:
 	$(GO) test $(LDFLAGS) ./internal/cli -run '^TestUnmarkedContractsPinnedToRelease$$'
+
+release-archives:
 	@rm -rf $(DIST) && mkdir -p $(DIST)
 	@set -e; \
 	stage=$$(mktemp -d); \

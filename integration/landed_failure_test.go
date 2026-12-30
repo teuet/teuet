@@ -9,13 +9,21 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/steer"
 )
 
 // Bob starts and goes on after Alice's landed work failed. No dependency joins the two items.
 func TestWriterHearsOfFailedWorkOnItsBranch(t *testing.T) {
 	t.Parallel()
-	for refusal, reason := range map[string]string{"failed check": "failed check lines", "rejecting review": "the second line is missing"} {
-		t.Run(refusal, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, status string
+		reject, cancel       bool
+	}{
+		{name: "failed check", reason: "failed check lines", status: "its repair"},
+		{name: "rejecting review", reason: "the second line is missing", status: "its repair", reject: true},
+		{name: "cancelled repair", reason: "failed check lines", status: "its repair was cancelled", cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFleet(t)
 			f.setCap(1000)
@@ -52,7 +60,7 @@ func TestWriterHearsOfFailedWorkOnItsBranch(t *testing.T) {
 			rt.handler = func(ctx context.Context, req plugin.StartRequest, _ bool, emit func(plugin.Event) error) error {
 				if domain.RunRole(req.Env["TEUET_RUN_ROLE"]) == domain.RunReviewer {
 					output := "work.txt:1 is right.\nReview-Disposition: approve"
-					if refusal == "rejecting review" {
+					if tc.reject {
 						output = landingRejection
 					}
 					check(t, emit(plugin.Event{Output: output}))
@@ -68,7 +76,7 @@ func TestWriterHearsOfFailedWorkOnItsBranch(t *testing.T) {
 					return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 1}})
 				}
 				script := "echo first > work.txt"
-				if refusal == "rejecting review" {
+				if tc.reject {
 					script += " && echo ok > ready.txt"
 				}
 				check(t, runSh(ctx, req.CWD, script+" && git add . && git commit --quiet -m 'write it'"))
@@ -96,13 +104,22 @@ func TestWriterHearsOfFailedWorkOnItsBranch(t *testing.T) {
 				return g.run("rev-parse", "main") != base && f.dossier(alices.ID).State == domain.DossierRunning
 			})
 			landed := g.run("rev-parse", "main")
+			if tc.cancel {
+				d := f.dossier(alices.ID)
+				_, err := f.l0.ApplySteer(f.ctx(), principalAlice, steer.Request{
+					DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel,
+				})
+				check(t, err)
+				equal(t, "cancelled", f.dossier(d.ID).State, domain.DossierCancelled)
+				equal(t, "commit stays on main", g.run("rev-parse", "main"), landed)
+			}
 			item(principalBob, bobsGoal)
 			until("start and continuation of Bob's writer", func() bool { return len(callsOf(rt, true)) == 2 })
 
 			for i, call := range callsOf(rt, true) {
 				equal(t, "resumed", call.resumed, i == 1)
 				note, _, _ := strings.Cut(call.prompt, "\n\n")
-				for _, want := range []string{alices.Handle.Handle, landed[:12], reason, "its repair"} {
+				for _, want := range []string{alices.Handle.Handle, landed[:12], tc.reason, tc.status} {
 					if !strings.Contains(note, want) {
 						t.Errorf("start %d lacks %q:\n%s", i+1, want, note)
 					}

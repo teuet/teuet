@@ -9,42 +9,105 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
-  actions: read # scripts/macos-gate.sh reads the native jobs
-  checks: read # and GitHub's messages on it
+  contents: read
+  actions: read
+  checks: read
 
 jobs:
-  macos:
-    uses: ./.github/workflows/macos.yml
-
-  windows:
-    uses: ./.github/workflows/windows.yml
-
-  release:
-    needs: [macos, windows]
-    # Also without a pass, because scripts/macos-gate.sh decides; never in a cancelled run.
-    if: ${{ !cancelled() }}
+  build:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        platform: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64]
+    env:
+      VERSION: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
-      - name: macOS test passed or had no machine
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: sh scripts/macos-gate.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
-      - name: Windows node parts passed or had no machine
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: sh scripts/macos-gate.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" 'windows / native ' Windows 5
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           check-latest: true
+      - name: Check the contract pins once
+        if: strategy.job-index == 0
+        run: make release-check
       - name: Build release artifacts
-        run: make release VERSION=${{ github.ref_name }}
-      - name: Publish to the GitHub release
+        run: make release-archives RELEASE_PLATFORMS=${{ matrix.platform }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ strategy.job-index }}
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
+
+  lookup:
+    runs-on: ubuntu-latest
+    outputs:
+      macos: ${{ steps.find.outputs.macos }}
+      windows: ${{ steps.find.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: find
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          macos=$(sh scripts/macos-gate.sh find "$GITHUB_REPOSITORY" macos.yml "$commit")
+          windows=$(sh scripts/macos-gate.sh find "$GITHUB_REPOSITORY" ci.yml "$commit")
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: lookup
+    if: needs.lookup.outputs.macos == ''
+    uses: ./.github/workflows/macos.yml
+
+  windows:
+    needs: lookup
+    if: needs.lookup.outputs.windows == ''
+    uses: ./.github/workflows/windows.yml
+
+  gate:
+    needs: [lookup, macos, windows]
+    # A skipped fallback or a missing runner must still reach the job checks.
+    if: ${{ !cancelled() && needs.lookup.result == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      MACOS_RUN: ${{ needs.lookup.outputs.macos }}
+      WINDOWS_RUN: ${{ needs.lookup.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: macOS test passed or had no machine
+        run: |
+          if [ -n "$MACOS_RUN" ]; then
+            sh scripts/macos-gate.sh "$GITHUB_REPOSITORY" "$MACOS_RUN" 'host program on macOS'
+          else
+            sh scripts/macos-gate.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+          fi
+      - name: Windows node parts passed or had no machine
+        run: sh scripts/macos-gate.sh "$GITHUB_REPOSITORY" "${WINDOWS_RUN:-$GITHUB_RUN_ID}" 'windows / native ' Windows 5
+
+  release:
+    needs: [build, gate]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.gate.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Verify the archives in platform order
+        run: |
+          gh run download "$GITHUB_RUN_ID" --pattern 'release-*'
+          mkdir dist
+          cat release-*/SHA256SUMS > dist/SHA256SUMS
+          mv release-*/*.tar.gz release-*/*.zip dist/
+          cd dist
+          sha256sum -c SHA256SUMS
+      - name: Publish to the GitHub release
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS --clobber

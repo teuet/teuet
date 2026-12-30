@@ -45,6 +45,7 @@ type StatusLine struct {
 	Model         string        `json:"model,omitempty"`
 	MergeQueuePos int           `json:"merge_queue_pos,omitempty"`
 	Landed        bool          `json:"landed,omitempty"`   // on its target, but not confirmed
+	Return        *RoundReturn  `json:"return,omitempty"`   // set when the present round came back (reopened / sent_back)
 	Question      string        `json:"question,omitempty"` // what the inbox entry asks
 	More          int           `json:"more,omitempty"`     // further inbox entries on the same item
 	Ask           *Ask          `json:"ask,omitempty"`      // the Ask that Ref names

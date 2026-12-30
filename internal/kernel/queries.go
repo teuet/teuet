@@ -471,6 +471,36 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			}
 		}
 
+		var designHashes []domain.Hash
+		artTypes := make(map[domain.Hash]domain.ArtifactType, len(artifacts))
+		for _, a := range artifacts {
+			artTypes[a.SHA256] = a.Type
+		}
+		for _, link := range links {
+			if artTypes[link.ArtifactSHA256] == domain.ArtifactDesign {
+				designHashes = append(designHashes, link.ArtifactSHA256)
+			}
+		}
+		var delivery domain.Hash
+		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+			delivery = d.Delivery.ArtifactSHA256
+		}
+		roundReturn := deriveRoundReturn(d, runs, verdicts, rows, designHashes)
+		pf := &dossierFacts{
+			runs:        runs,
+			probes:      probes,
+			verdicts:    verdicts,
+			findings:    findings,
+			effects:     sideEffects,
+			delivery:    delivery,
+			roundReturn: roundReturn,
+		}
+		pf.cur = presentRoundFacts(d, pf)
+		present := presentRoundView(pf)
+		if !present.DeliveryCurrent {
+			current = nil
+		}
+
 		return domain.DossierView{
 			NamedResources:     named,
 			TokenWasteChanges:  wasteChanges,
@@ -494,6 +524,8 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Deliveries:         tally.Deliveries,
 			GoalRevisions:      tally.GoalRevisions,
 			ReopenedCount:      tally.Reopened,
+			Return:             roundReturn,
+			Present:            present,
 			Runs:               projectCosts(runs),
 			FoldedRuns:         projectCosts(foldedRuns),
 			Tokens:             domain.TokensByItem(runs, usage)[d.ID],
