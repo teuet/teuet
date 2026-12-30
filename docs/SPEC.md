@@ -1085,8 +1085,7 @@ Only a human may set or change them.
      This can miss an earlier regression fixed within the interval.
    - L0 records the search and reports red runs with the branch, failed checks, named tests and newest 20 merges since green.
      The notice, finding and item view show up to five failing tests per check and the number omitted.
-     A proven recorded merge names its item, commit and checks and sends the owner a linked notice.
-     L0 reopens that item once for the merge with the failure output, for repair on the current branch head.
+     For a proven merge, L0 names the item, commit and checks and reopens the confirmed item once with the failure output for repair on the current head.
      Other items and merges proceed.
      Without a proven merge the report gives the reason and no item reopens; each owner of the newest 20 merges since green gets one notice linked to those items, which ends when no failure of the branch is known.
    - A known failure never delays a due run.
@@ -1103,8 +1102,8 @@ Only a human may set or change them.
      A repair run is not a full suite and does not move the last green commit.
      A green full suite clears the known failures and sends each named item’s owner a linked notice, regardless of the item’s state or which item repaired the branch.
      Resolving a failure leaves the item in its current state.
-   - To set up the suite, export the active pack, add a script and import it as a person or supervisor.
-     This example runs the full Go suite once a day after merges:
+   - As a person or supervisor, add the daily Go suite to a fresh export and import it.
+     Without the `batch` tag, this script would be a required check on every new `teuet do` item.
 
      ```sh
      teuet genome export --track policy_pack --out policy.json
@@ -1115,7 +1114,7 @@ Only a human may set or change them.
      path = Path("policy.json")
      pack = json.loads(path.read_text())
      pack["content"]["verifier_scripts"] += [
-         {"id": "full-suite", "name": "Full suite", "spec": "go test -race ./..."}
+         {"id": "full-suite", "name": "Full suite", "spec": "go test -race ./...", "tags": ["batch"]}
      ]
      pack["diff"] = {"reason": "Run the full suite once a day"}
 

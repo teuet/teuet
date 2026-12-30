@@ -114,6 +114,21 @@ func TestParseNodeUpgradeArgs(t *testing.T) {
 	}
 }
 
+func TestNodeRollbackWithoutLedger(t *testing.T) {
+	t.Setenv("TEUET_HOME", "")
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	backup := testExecutable(t) + ".prev"
+	if _, err := os.Stat(backup); !os.IsNotExist(err) {
+		t.Fatalf("expected no backup at %s, got %v", backup, err)
+	}
+	var stderr bytes.Buffer
+	status := Run(t.Context(), []string{"node", "upgrade", "--rollback"}, nil, io.Discard, &stderr)
+	if status != 1 || !strings.Contains(stderr.String(), backup) {
+		t.Fatalf("expected missing backup error, got status %d and %q", status, stderr.String())
+	}
+}
+
 func TestNodeUpgradeDoctorArgumentsParse(t *testing.T) {
 	const version = "v0.2.0"
 	release := doctorArgumentRelease(t, version)
