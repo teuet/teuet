@@ -377,6 +377,7 @@ type fleetFixture struct {
 	calls    []string
 	node     domain.Node
 	nodeAct  domain.Principal
+	kept     []PullLeaseResult // leased while a test asked for another role
 }
 
 func newFleetFixture(t *testing.T) *fleetFixture {
@@ -457,7 +458,7 @@ func (ff *fleetFixture) repoDraft() domain.DossierDraft {
 // passReview leases the queued reviewer and approves its delivery.
 func (ff *fleetFixture) passReview() {
 	ff.t.Helper()
-	pull := pullReviewFixtureRole(ff.t, ff, domain.RunReviewer)
+	pull := pullRole(ff.t, ff, domain.RunReviewer)
 	req := dispositionReceipt(ff.t, *pull.Run, pull.ReviewArtifact, domain.DecisionApprove)
 	req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 "+string(pull.Run.ID))}
 	unwrap(ff.svc.RecordReceipt(ff.t.Context(), ff.nodeAct, req))(ff.t)
@@ -815,7 +816,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		req.Cost = ptr(1.0)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 		d = ff.dossier(d.ID)
-		reviewer := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t).Run
+		reviewer := pullRole(t, ff, domain.RunReviewer).Run
 		equal(t, "reviewer role", reviewer.Role, domain.RunReviewer)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: reviewer.ID, LeaseEpoch: reviewer.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -2637,17 +2638,20 @@ func TestDeliverySchedulesFollowupRuns(t *testing.T) {
 			equal(t, "delivery hash", ff.dossier(d.ID).Delivery.ArtifactSHA256, commit.SHA256)
 			runs := roles()
 			equal(t, "one verifier beside the review", runs[domain.RunVerifier], 1)
-			equal(t, "merge waits for review and checks", runs[domain.RunMerge], 0)
-			equal(t, "one reviewer before merge", runs[domain.RunReviewer], 1)
+			landings := 1
+			if tc.observed {
+				landings = 0 // a commit made by hand has no recorded base
+			}
+			equal(t, "landing before the checks", runs[domain.RunMerge], landings)
+			equal(t, "one reviewer", runs[domain.RunReviewer], 1)
 
-			review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-			equal(t, "next lease is the reviewer", review.Run.Role, domain.RunReviewer)
+			review := pullRole(t, ff, domain.RunReviewer)
 			reviewReceipt := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionApprove)
 			reviewReceipt.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, reviewReceipt))(t)
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, reviewReceipt))(t)
 			runs = roles()
-			equal(t, "merge still waits for the checks", runs[domain.RunMerge], 0)
+			equal(t, "landing after the review", runs[domain.RunMerge], landings)
 			equal(t, "still one verifier", runs[domain.RunVerifier], 1)
 			equal(t, "no question", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
 		})

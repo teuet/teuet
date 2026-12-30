@@ -160,8 +160,8 @@ func TestSubmittedChangeDoesNotHoldMerges(t *testing.T) {
 	equal(t, "message kept while publication starts", kept.DeliveryTakenBack, false)
 	equal(t, "merge keeps its lease", ff.db.tx.runs[first.Run.ID].LeaseEpoch, first.Run.LeaseEpoch)
 	req.Payload.Rework = true
-	if _, err := ff.svc.ApplySteer(ctx, owner, req); err == nil || !strings.Contains(err.Error(), "teuet reopen") {
-		t.Fatalf("rework during publication = %v, want reopen guidance", err)
+	if _, err := ff.svc.ApplySteer(ctx, owner, req); err == nil || !strings.Contains(err.Error(), "once its landing is recorded") {
+		t.Fatalf("rework during publication = %v, want advice to wait", err)
 	}
 	unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
 		OpID: op, RunID: first.Run.ID, LeaseEpoch: first.Run.LeaseEpoch, LeaseNonce: first.LeaseNonce,

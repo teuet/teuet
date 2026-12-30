@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -74,7 +75,7 @@ func TestSmallSDeliveryReviewPolicy(t *testing.T) {
 		equal(t, "no reviewer while fail_on_base pending", hasRoleRun(ff, d.ID, domain.RunReviewer), false)
 		equal(t, "skip not noted before check passes", hasDecisionReason(t, ff, d.ID, dispatch.ReasonSmallDeliverySkipsReviewer), false)
 
-		verifier := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		verifier := pullRole(t, ff, domain.RunVerifier)
 		equal(t, "verifier leased first", verifier.Run.Role, domain.RunVerifier)
 		evidence := artifact(domain.ArtifactLog, "fob-pass")
 		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, RunReceipt{
@@ -92,14 +93,14 @@ func TestSmallSDeliveryReviewPolicy(t *testing.T) {
 		name   string
 		result domain.VerificationResult
 	}{
-		{"fail_on_base passes on base (fail) makes up review before merge", domain.VerificationFail},
-		{"fail_on_base inconclusive makes up review before merge", domain.VerificationInconclusive},
+		{"fail_on_base passes on base (fail) owes a review", domain.VerificationFail},
+		{"fail_on_base inconclusive makes up the review", domain.VerificationInconclusive},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff, d, commit := setupSmallS(t, []domain.Check{{ID: "c1", Kind: domain.CheckProbe, Spec: "true", Required: true, FailOnBase: true}}, 15)
 			equal(t, "no reviewer before verifier runs", hasRoleRun(ff, d.ID, domain.RunReviewer), false)
 
-			verifier := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+			verifier := pullRole(t, ff, domain.RunVerifier)
 			equal(t, "verifier leased", verifier.Run.Role, domain.RunVerifier)
 			evidence := artifact(domain.ArtifactLog, "fob-"+string(tc.result))
 			unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, RunReceipt{
@@ -110,8 +111,8 @@ func TestSmallSDeliveryReviewPolicy(t *testing.T) {
 				}},
 			}))(t)
 
-			equal(t, "reviewer queued after unproven check", hasRoleRun(ff, d.ID, domain.RunReviewer), true)
-			equal(t, "no merge queued", hasRoleRun(ff, d.ID, domain.RunMerge), false)
+			// A failed check comes first: the review it owes starts when the check has passed.
+			equal(t, "reviewer queued after unproven check", hasRoleRun(ff, d.ID, domain.RunReviewer), tc.result != domain.VerificationFail)
 			equal(t, "unproven reason noted", hasDecisionReason(t, ff, d.ID, dispatch.ReasonSmallDeliveryFailOnBaseUnproven), true)
 			equal(t, "skip not noted", hasDecisionReason(t, ff, d.ID, dispatch.ReasonSmallDeliverySkipsReviewer), false)
 		})
@@ -123,7 +124,7 @@ func TestSmallSDeliveryReviewPolicy(t *testing.T) {
 			{ID: "proves", Kind: domain.CheckProbe, Spec: "go test -run TestLogin", Required: true, FailOnBase: true},
 		}
 		ff, d, commit := setupSmallS(t, checks, 20)
-		verifier := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		verifier := pullRole(t, ff, domain.RunVerifier)
 		equal(t, "verifier leased", verifier.Run.Role, domain.RunVerifier)
 		ev1, ev2 := artifact(domain.ArtifactLog, "plain-pass"), artifact(domain.ArtifactLog, "proves-pass")
 		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, RunReceipt{
@@ -149,25 +150,14 @@ func TestSmallSDeliveryReviewPolicy(t *testing.T) {
 	t.Run("rework of a small item must prove fail_on_base on the new delivery", func(t *testing.T) {
 		ctx := t.Context()
 		ff, d, commit1 := setupSmallS(t, []domain.Check{{ID: "c1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true, FailOnBase: true}}, 10)
-		pullRole := func(want domain.RunRole) PullLeaseResult {
-			t.Helper()
-			for range 4 {
-				res := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-				if res.Run != nil && res.Run.Role == want {
-					return res
-				}
-			}
-			t.Fatalf("did not pull a %s lease (state=%s waiting=%s)", want, ff.dossier(d.ID).State, ff.dossier(d.ID).WaitingOn)
-			return PullLeaseResult{}
-		}
 		// The failed base proof leaves a review owed once the retry passes.
-		v1 := pullRole(domain.RunVerifier)
+		v1 := pullRole(t, ff, domain.RunVerifier)
 		req := probeFailReceipt(*v1.Run, ff.dossier(d.ID), "fail-1")
 		req.Probes[0].CheckID = "c1"
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 		equal(t, "unproven noted on first delivery", hasDecisionReason(t, ff, d.ID, dispatch.ReasonSmallDeliveryFailOnBaseUnproven), true)
 		passSmallDeliveryCheck(t, ff, d)
-		rev := pullRole(domain.RunReviewer)
+		rev := pullRole(t, ff, domain.RunReviewer)
 		revReq := dispositionReceipt(t, *rev.Run, commit1.SHA256, domain.DecisionModify)
 		revReq.Review.Reason = "pkg/login.go:1 needs the actual login fix"
 		revReq.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/login.go:1 review")}
@@ -185,7 +175,7 @@ func TestSmallSDeliveryReviewPolicy(t *testing.T) {
 		put(&ff.db.tx.dossiers, cur.ID, cur)
 		ff.steer(cur, domain.SteerApproach, domain.SteerPayload{Approach: ptr("fix the login check")})
 		check(t, ff.svc.Sweep(ctx))
-		worker2 := pullRole(domain.RunWorker)
+		worker2 := pullRole(t, ff, domain.RunWorker)
 		commit2 := artifact(domain.ArtifactCommit, "small-s-rework")
 		req2 := receipt(*worker2.Run, commit2)
 		req2.FileStats = []domain.FileStat{{Path: "pkg/login.go", Added: 12, Deleted: 2}}
@@ -201,7 +191,7 @@ func TestSmallSDeliveryReviewPolicy(t *testing.T) {
 		equal(t, "rework not cleared before verifier runs", unwrap(dispatch.DeliveryReview(ctx, &ff.db.tx, ff.dossier(d.ID)))(t).Cleared, false)
 
 		// Rework's fail_on_base check passes -> skips review and queues merge.
-		v2 := pullRole(domain.RunVerifier)
+		v2 := pullRole(t, ff, domain.RunVerifier)
 		evPass := artifact(domain.ArtifactLog, "rework-pass")
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: v2.Run.ID, LeaseEpoch: v2.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -218,7 +208,7 @@ func TestSmallSDeliveryReviewPolicy(t *testing.T) {
 
 func passSmallDeliveryCheck(t *testing.T, ff *fleetFixture, d domain.Dossier) {
 	t.Helper()
-	verifier := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+	verifier := pullRole(t, ff, domain.RunVerifier)
 	req := probeReceipt(*verifier.Run, ff.dossier(d.ID), domain.VerificationPass)
 	req.Probes[0].CheckID = "c1"
 	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
@@ -232,7 +222,7 @@ func TestSmallSMixedBaseChecksKeepFallbackReview(t *testing.T) {
 	}, 12)
 	verify := func(firstResult domain.VerificationResult) {
 		t.Helper()
-		lease := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+		lease := pullRole(t, ff, domain.RunVerifier)
 		firstLog, firstProbe := probeArtifactAndEvidence(commit.SHA256, "c1", firstResult)
 		secondLog, secondProbe := probeArtifactAndEvidence(commit.SHA256, "c2", domain.VerificationPass)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
@@ -242,25 +232,21 @@ func TestSmallSMixedBaseChecksKeepFallbackReview(t *testing.T) {
 		}))(t)
 	}
 	verify(domain.VerificationFail)
-	equal(t, "no merge after mixed results", hasRoleRun(ff, d.ID, domain.RunMerge), false)
 
 	ff.clock.at = ff.clock.at.Add(environmentRetryBackoff[0])
 	check(t, ff.svc.Sweep(ctx))
 	verify(domain.VerificationPass)
-	equal(t, "no merge queued after passing retry", hasRoleRun(ff, d.ID, domain.RunMerge), false)
 	equal(t, "reviewer queued after passing retry", hasRoleRun(ff, d.ID, domain.RunReviewer), true)
 	equal(t, "fallback review reason", stageOnBoard(t, ff.svc, d.ID, domain.StageReview).ReviewReason, dispatch.ReasonSmallDeliveryFailOnBaseUnproven)
 }
 
-// A passing retry unlocks a review owed after an unproven base check.
+// A passing retry does not lift a review owed after an unproven base check.
 // Only an approval clears that delivery. A rework with a new hash starts fresh.
 func TestSmallSFallbackReviewNotBypassedByPassingRetry(t *testing.T) {
 	checks := []domain.Check{{ID: "c1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true, FailOnBase: true}}
 
 	passRetry := func(t *testing.T, ff *fleetFixture, d domain.Dossier) {
 		t.Helper()
-		review := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, acceptancePull(ff.node.ID, ff.dossier(d.ID), domain.RunReviewer)))(t)
-		equal(t, "review waits for the retry", review.Leased, false)
 		ff.clock.at = ff.clock.at.Add(environmentRetryBackoff[0])
 		check(t, ff.svc.Sweep(t.Context()))
 		passSmallDeliveryCheck(t, ff, d)
@@ -293,23 +279,20 @@ func TestSmallSFallbackReviewNotBypassedByPassingRetry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			ff, d, commit := setupSmallS(t, checks, 12)
-			v1 := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-			equal(t, "first lease is verifier", v1.Run.Role, domain.RunVerifier)
+			v1 := pullRole(t, ff, domain.RunVerifier)
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, tc.firstRec(*v1.Run, commit)))(t)
 
 			equal(t, "reviewer queued after unproven first verifier", hasRoleRun(ff, d.ID, domain.RunReviewer), true)
-			equal(t, "no merge queued after unproven first verifier", hasRoleRun(ff, d.ID, domain.RunMerge), false)
 
 			passRetry(t, ff, d)
-			rev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
-			equal(t, "no merge queued while fallback review is open", hasRoleRun(ff, d.ID, domain.RunMerge), false)
+			rev := pullRole(t, ff, domain.RunReviewer)
 
 			// Approve the delivery: now the merge is leased.
 			approve := dispositionReceipt(t, *rev.Run, commit.SHA256, domain.DecisionApprove)
 			approve.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "review-approve")}
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, approve))(t)
 
-			mergeLease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+			mergeLease := pullRole(t, ff, domain.RunMerge)
 			if mergeLease.Run == nil || mergeLease.Run.Role != domain.RunMerge {
 				t.Fatalf("expected merge lease after approval, got %+v", mergeLease.Run)
 			}
@@ -319,7 +302,7 @@ func TestSmallSFallbackReviewNotBypassedByPassingRetry(t *testing.T) {
 	t.Run("rework with new hash skips review when its own check proves the change", func(t *testing.T) {
 		ctx := t.Context()
 		ff, d, commit1 := setupSmallS(t, checks, 12)
-		v1 := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		v1 := pullRole(t, ff, domain.RunVerifier)
 		evInc := artifact(domain.ArtifactLog, "fob-inc-rework")
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: v1.Run.ID, LeaseEpoch: v1.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -330,8 +313,7 @@ func TestSmallSFallbackReviewNotBypassedByPassingRetry(t *testing.T) {
 		}))(t)
 
 		passRetry(t, ff, d)
-		rev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
-		equal(t, "no merge before reviewer decides", hasRoleRun(ff, d.ID, domain.RunMerge), false)
+		rev := pullRole(t, ff, domain.RunReviewer)
 
 		mod := dispositionReceipt(t, *rev.Run, commit1.SHA256, domain.DecisionReject)
 		mod.Review.Reason = "pkg/login.go:1 fix edge case"
@@ -351,8 +333,7 @@ func TestSmallSFallbackReviewNotBypassedByPassingRetry(t *testing.T) {
 		req2.FileStats = []domain.FileStat{{Path: "pkg/login.go", Added: 8, Deleted: 1}}
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req2))(t)
 
-		v3 := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		equal(t, "rework verifier leased", v3.Run.Role, domain.RunVerifier)
+		v3 := pullRole(t, ff, domain.RunVerifier)
 		evPass2 := artifact(domain.ArtifactLog, "fob-pass-2")
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: v3.Run.ID, LeaseEpoch: v3.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -362,7 +343,7 @@ func TestSmallSFallbackReviewNotBypassedByPassingRetry(t *testing.T) {
 			}},
 		}))(t)
 
-		mergeLease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		mergeLease := pullRole(t, ff, domain.RunMerge)
 		if mergeLease.Run == nil || mergeLease.Run.Role != domain.RunMerge {
 			t.Fatalf("expected merge lease on rework skip, got %+v", mergeLease.Run)
 		}
@@ -380,7 +361,7 @@ func TestSmallSReasonPerDeliveryAndReviewStage(t *testing.T) {
 		check(t, ff.svc.Sweep(ctx))
 
 		passSmallDeliveryCheck(t, ff, d)
-		rev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+		rev := pullRole(t, ff, domain.RunReviewer)
 		mod := dispositionReceipt(t, *rev.Run, commit1.SHA256, domain.DecisionReject)
 		mod.Review.Reason = "pkg/login.go:1 revise"
 		mod.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "review-reject")}
@@ -392,23 +373,7 @@ func TestSmallSReasonPerDeliveryAndReviewStage(t *testing.T) {
 		ff.steer(cur, domain.SteerApproach, domain.SteerPayload{Approach: ptr("revise login")})
 		check(t, ff.svc.Sweep(ctx))
 
-		var worker2 PullLeaseResult
-		for range 4 {
-			res := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-			if res.Run == nil {
-				break
-			}
-			if res.Run.Role == domain.RunWorker {
-				worker2 = res
-				break
-			}
-			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-				RunID: res.Run.ID, LeaseEpoch: res.Run.LeaseEpoch, Outcome: domain.RunCancelled,
-			}))(t)
-		}
-		if worker2.Run == nil {
-			t.Fatal("expected rework worker lease")
-		}
+		worker2 := pullRole(t, ff, domain.RunWorker)
 		commit2 := artifact(domain.ArtifactCommit, "small-s-plain-rework")
 		req2 := receipt(*worker2.Run, commit2)
 		req2.FileStats = []domain.FileStat{{Path: "pkg/login.go", Added: 6, Deleted: 0}}
@@ -432,7 +397,7 @@ func TestSmallSReasonPerDeliveryAndReviewStage(t *testing.T) {
 	t.Run("review stage reports check-proven skip vs landed before stage", func(t *testing.T) {
 		ctx := t.Context()
 		ff, d, commit := setupSmallS(t, []domain.Check{{ID: "c1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true, FailOnBase: true}}, 12)
-		v1 := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		v1 := pullRole(t, ff, domain.RunVerifier)
 		evPass := artifact(domain.ArtifactLog, "fob-pass-stage")
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: v1.Run.ID, LeaseEpoch: v1.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -506,16 +471,14 @@ func TestReviewStageShowsTheEffectiveDecision(t *testing.T) {
 	}, 12)
 	pull := func(role domain.RunRole) domain.Run {
 		t.Helper()
-		for range 4 {
-			res := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-			if res.Run != nil && res.Run.Role == role {
-				return *res.Run
+		for range environmentRetryBackoff {
+			if slices.Contains(ff.openRunRoles(d.ID), role) {
+				break
 			}
 			ff.clock.at = ff.clock.at.Add(environmentRetryBackoff[0])
 			check(t, ff.svc.Sweep(ctx))
 		}
-		t.Fatalf("no %s to lease", role)
-		return domain.Run{}
+		return *pullRole(t, ff, role).Run
 	}
 	verified := func(run domain.Run, name string, plain, proves domain.VerificationResult) {
 		t.Helper()
@@ -528,6 +491,7 @@ func TestReviewStageShowsTheEffectiveDecision(t *testing.T) {
 			},
 		}))(t)
 	}
+	ff.land(d.ID, "refs/heads/main", strings.Repeat("a", 40))
 	verified(pull(domain.RunVerifier), "first", domain.VerificationInconclusive, domain.VerificationPass)
 	st := stageOnBoard(t, ff.svc, d.ID, domain.StageReview)
 	equal(t, "status after the proof", st.Status, domain.PipelineSkipped)

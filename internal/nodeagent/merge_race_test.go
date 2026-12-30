@@ -273,16 +273,6 @@ func rejectedConflictingMerge(t *testing.T, caps []domain.ModelCapability) (kern
 		t.Fatal(err)
 	}
 
-	reviewer, _ := pullKernelRole(t, ctx, l0, nodeActor, nodeID, domain.RunReviewer)
-	note := fixtureKernelArtifact(domain.ArtifactReview, "r")
-	if _, err := l0.RecordReceipt(ctx, nodeActor, kernel.RunReceipt{
-		RunID: reviewer.ID, LeaseEpoch: reviewer.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{note},
-		Review:    &kernel.ReviewDisposition{ArtifactSHA256: delivery.SHA256, Decision: domain.DecisionApprove},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
 	d, err = l0.Dossier(ctx, d.ID)
 	if err != nil {
 		t.Fatal(err)

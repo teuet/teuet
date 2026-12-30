@@ -11,15 +11,6 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-func pullRole(t *testing.T, ff *fleetFixture, role domain.RunRole) PullLeaseResult {
-	t.Helper()
-	res := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	if !res.Leased || res.Run == nil || res.Run.Role != role {
-		t.Fatalf("pullRole(%s) got leased=%v run=%+v", role, res.Leased, res.Run)
-	}
-	return res
-}
-
 func runCmd(t *testing.T, ff *fleetFixture, fn func(c command) error) {
 	t.Helper()
 	check(t, fn(command{s: ff.svc.(*service), ctx: t.Context(), tx: &ff.db.tx, actor: l0, at: ff.clock.at}))

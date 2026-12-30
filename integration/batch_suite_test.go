@@ -534,11 +534,11 @@ func TestBatchSuiteReopensOnlyTheBrokenMerge(t *testing.T) {
 		check(t, err)
 		f.receipt(node, worker, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{art},
 			DeliverySHA256: &art.SHA256, ChangedPaths: []string{file}})
-		reviewer, _ := f.pullRole(node, domain.RunReviewer)
+		reviewer := f.pullRole(node, domain.RunReviewer)
 		log, err := objects.Put(t.Context(), domain.ArtifactLog, 1, "", []byte("Reviewed "+file))
 		check(t, err)
 		f.approveReview(node, reviewer, art.SHA256, []domain.Artifact{log})
-		mg, _ := f.pullRole(node, domain.RunMerge)
+		mg := f.pullRole(node, domain.RunMerge)
 		landed, err := f.runner(node).Execute(f.leaseContext(mg), g.root, mg.ID, mg.LeaseEpoch, "", mergeCandidate(f.dossier(d.ID), mg, oid))
 		check(t, err)
 		equal(t, "merge committed", landed.State, domain.SideEffectCommitted)
@@ -552,7 +552,7 @@ func TestBatchSuiteReopensOnlyTheBrokenMerge(t *testing.T) {
 		f.advance(time.Second)
 		d := f.openDossier("Change "+file, []domain.Check{{ID: "review", Kind: domain.CheckReview, Spec: "Review the delivery", Required: true}}, []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{file}}}, nil)
 		f.sweep()
-		worker, _ := f.pullRole(node, domain.RunWorker)
+		worker := f.pullRole(node, domain.RunWorker)
 		equal(t, "worker item", *worker.DossierID, d.ID)
 		return landDelivery(worker, file, oid)
 	}
@@ -760,7 +760,7 @@ func TestOriginal(t *testing.T) {
 					{ID: "tests", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true},
 				}, []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{file}}}, nil)
 				f.sweep()
-				worker, _ := f.pullRole(node, domain.RunWorker)
+				worker := f.pullRole(node, domain.RunWorker)
 				art, err := plugin.PutCommit(casRoot, oid)
 				check(t, err)
 				f.receipt(node, worker, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{art},
@@ -771,11 +771,11 @@ func TestOriginal(t *testing.T) {
 				f.succeed(node, verify, []domain.Artifact{passing}, nil, []kernel.ProbeEvidence{
 					{DeliverySHA256: art.SHA256, CheckID: "tests", Result: domain.VerificationPass, TestedCommit: oid, EvidenceSHA256: passing.SHA256},
 				}, 0)
-				review, _ := f.pullRole(node, domain.RunReviewer)
+				review := f.pullRole(node, domain.RunReviewer)
 				log, err := objects.Put(t.Context(), domain.ArtifactLog, 1, "", []byte("Reviewed "+file))
 				check(t, err)
 				f.approveReview(node, review, art.SHA256, []domain.Artifact{log})
-				mg, _ := f.pullRole(node, domain.RunMerge)
+				mg := f.pullRole(node, domain.RunMerge)
 				landed, err := f.runner(node).Execute(f.leaseContext(mg), g.root, mg.ID, mg.LeaseEpoch, "", mergeCandidate(f.dossier(d.ID), mg, oid))
 				check(t, err)
 				if landed.State != domain.SideEffectCommitted {
@@ -961,7 +961,7 @@ func TestBlue(t *testing.T) { %s }
 		t.Fatalf("notice does not name the proven item: %q", f.told)
 	}
 	// Keep the repair out of the verifier fixture while it checks later landings.
-	worker, _ := f.pullRole(node, domain.RunWorker)
+	worker := f.pullRole(node, domain.RunWorker)
 	equal(t, "repair belongs to the proven item", *worker.DossierID, broken.ID)
 	_, err := f.l0.ApplySteer(t.Context(), owner, parkRequest(f.dossier(broken.ID)))
 	check(t, err)

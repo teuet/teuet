@@ -39,7 +39,7 @@ func TestScopedRetryReportsWaveringTest(t *testing.T) {
 				return true, "", nil
 			}
 			evidence := casArtifact(t, objects, domain.ArtifactAcceptanceReceipt, tc.receipt)
-			req := preMergeProbeReceipt(ff.leasePreMergeVerifier(), commit, evidence, tc.result)
+			req := preMergeProbeReceipt(pullRole(t, ff, domain.RunVerifier), commit, evidence, tc.result)
 			req.Probes[0].CheckID = domain.ScopedCheckID
 			for range 2 {
 				unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
@@ -83,7 +83,7 @@ func TestBriefsNameWhatFailedInACheck(t *testing.T) {
 			oid := strings.Repeat("c", 40)
 			fail := func(delivery domain.Artifact) {
 				for attempt := range 2 {
-					lease := ff.leasePreMergeVerifier()
+					lease := pullRole(t, ff, domain.RunVerifier)
 					if attempt == 1 {
 						cfg.Dispatch = dispatch.New(ff.ids)
 					}
@@ -101,7 +101,7 @@ func TestBriefsNameWhatFailedInACheck(t *testing.T) {
 				return
 			}
 			equal(t, "the first failure charges one rework", domain.ReworkAttempts(d), 1)
-			worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
+			worker := pullRole(t, ff, domain.RunWorker)
 			equal(t, "fresh session when the previous session is unavailable", worker.Run.SessionID, "")
 			for _, want := range []string{"--- FAIL: TestAlice", "example.invalid/broken", "alice_test.go:12: got 1, want 2", oid, "leave the delivery unchanged"} {
 				if n := strings.Count(worker.Brief, want); n != 1 {
@@ -112,7 +112,7 @@ func TestBriefsNameWhatFailedInACheck(t *testing.T) {
 				cfg.Dispatch, cfg.CAS = ff.dispatch, nil
 				req := workReceipt(t, d, *worker.Run, "replacement after failed check")
 				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
-				review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+				review := pullRole(t, ff, domain.RunReviewer)
 				approval := dispositionReceipt(t, *review.Run, *req.DeliverySHA256, domain.DecisionApprove)
 				approval.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "review of replacement")}
 				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, approval))(t)
@@ -149,7 +149,7 @@ func reworkWakePack(t *testing.T, ff *fleetFixture, detail string) coord.Context
 	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
 	ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow)
 	check(t, ff.svc.Sweep(t.Context()))
-	run := pullReviewFixtureRole(t, ff, domain.RunCoordinator)
+	run := pullRole(t, ff, domain.RunCoordinator)
 	var pack coord.ContextPack
 	check(t, json.Unmarshal([]byte(run.Brief), &pack))
 	if len(pack.Triggered) != 1 || len(pack.Triggers) != 1 || !strings.Contains(pack.Triggers[0].Detail, detail) {
@@ -175,7 +175,7 @@ func checkPostMergeWorkerBrief(t *testing.T, ff *fleetFixture, oid string) {
 		ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}}, OK: true,
 	}))(t)
 	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
-	brief := pullReviewFixtureRole(t, ff, domain.RunWorker).Brief
+	brief := pullRole(t, ff, domain.RunWorker).Brief
 	if strings.Contains(brief, "alice_test.go:12: first failure") {
 		t.Errorf("worker brief includes the first failure:\n%s", brief)
 	}

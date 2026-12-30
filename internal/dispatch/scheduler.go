@@ -410,12 +410,15 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	}
 
 	if role == domain.RunMerge && kind == domain.KindItem {
-		review, err := DeliveryReview(ctx, tx, *dossierPtr)
+		if dossierPtr.Delivery == nil {
+			return EnqueueResult{Cause: "no delivery to publish"}, nil
+		}
+		progress, err := DeliveryProgress(ctx, tx, *dossierPtr)
 		if err != nil {
 			return EnqueueResult{}, err
 		}
-		if dossierPtr.Delivery == nil || !review.Cleared {
-			return EnqueueResult{Cause: "delivery review has not cleared publication"}, nil
+		if hold, err := LandingHold(ctx, tx, *dossierPtr, progress); err != nil || hold != "" {
+			return EnqueueResult{Cause: hold}, err
 		}
 	}
 
@@ -998,16 +1001,6 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 			d.Delivery.ArtifactSHA256 != t.ArtifactSHA256) || run.Role == domain.RunMerge && d.Delivery == nil {
 			return leaseChoice{}, domain.DossierWait{}, nil
 		}
-		if ReviewsDelivery(run, d) {
-			waiting, _, err := ReviewCheckWait(ctx, tx, d)
-			if err != nil {
-				return leaseChoice{}, domain.DossierWait{}, err
-			}
-			if waiting {
-				return leaseChoice{}, domain.DossierWait{WaitingOn: domain.WaitNone, Since: run.QueuedAt, LeaseCause: domain.WaitEarlierRun,
-					Detail: &domain.WaitDetail{Token: domain.ReviewWaitingForChecks}}, nil
-			}
-		}
 
 		var err error
 		if pinned, err = PinnedTo(ctx, tx, d, run); err != nil {
@@ -1027,12 +1020,12 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 					return leaseChoice{}, domain.DossierWait{}, err
 				}
 			}
-			if run.Role == domain.RunVerifier && !progress.CanVerify(d) {
+			if run.Role == domain.RunVerifier && !CanVerify(d) {
 				return leaseChoice{}, domain.DossierWait{LeaseCause: domain.WaitEarlierRun}, nil
 			}
 			if run.Role == domain.RunMerge {
-				if !progress.Cleared || !progress.MergeChecksPassed {
-					return leaseChoice{}, domain.DossierWait{LeaseCause: domain.WaitEarlierRun}, nil
+				if hold, err := LandingHold(ctx, tx, d, progress); err != nil || hold != "" {
+					return leaseChoice{}, domain.DossierWait{LeaseCause: domain.WaitEarlierRun}, err
 				}
 				retryAt, _, err := MergeRetryAt(ctx, tx, d, progress.DeliveryReviewStatus)
 				if err != nil {
@@ -1373,10 +1366,7 @@ func (s *scheduler) recordLease(ctx context.Context, tx store.Tx, q *leaseQueue,
 				return PullResult{}, err
 			}
 		}
-		targets, err := openTargets(ctx, tx, *dossierPtr, leased)
-		if err != nil {
-			return PullResult{}, err
-		}
+		targets := dossierPtr.RepoTargets
 		var priorClaims []domain.PathClaim
 		var mergeRunIDs map[domain.ID]bool
 		if len(targets) != 0 {
@@ -1439,6 +1429,16 @@ func (s *scheduler) recordLease(ctx context.Context, tx store.Tx, q *leaseQueue,
 			return PullResult{}, err
 		}
 	}
+	if dossierPtr != nil && leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker || ReviewsDelivery(leased, *dossierPtr)) {
+		if out.DeliveryBases, err = DeliveryBases(ctx, tx, *dossierPtr); err != nil {
+			return PullResult{}, err
+		}
+	}
+	if dossierPtr != nil && leased.Role == domain.RunWorker && leased.Kind == domain.KindItem {
+		if out.LandedRepoIDs, err = landedRepos(ctx, tx, *dossierPtr); err != nil {
+			return PullResult{}, err
+		}
+	}
 	if dossierPtr != nil && leased.Role == domain.RunReviewer && !out.DesignReview && leased.Kind != domain.KindSample && !leased.CommentReview() {
 		if out.ReviewedSHA256s, out.ConflictReview, err = reviewedCommits(ctx, tx, *dossierPtr, leased, out.RepoIDs); err != nil {
 			return PullResult{}, err
@@ -1460,7 +1460,7 @@ func (s *scheduler) recordLease(ctx context.Context, tx store.Tx, q *leaseQueue,
 		return PullResult{}, err
 	}
 	if dossierPtr != nil && !out.DesignReview && ReviewsDelivery(leased, *dossierPtr) {
-		if err := addReviewChecks(ctx, tx, *dossierPtr, &out.Reference); err != nil {
+		if err := AddReviewChecks(ctx, tx, *dossierPtr, &out.Reference); err != nil {
 			return PullResult{}, err
 		}
 	}
@@ -2261,12 +2261,8 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 		}
 		return ids, nil, nil, shared, nil, nil
 	}
-	open, err := openTargets(ctx, tx, *d, run)
-	if err != nil {
-		return nil, nil, nil, nil, nil, err
-	}
 	refs := map[domain.ID]string{}
-	for _, t := range open {
+	for _, t := range d.RepoTargets {
 		id := t.RepoID
 		repo, err := tx.Repository(ctx, id)
 		if err != nil {
@@ -2278,6 +2274,7 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 		}
 	}
 	var deliveries map[domain.ID]domain.Hash
+	var err error
 	if (run.Role == domain.RunReviewer || delivers) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		if deliveries, err = reviewerDeliveryCommits(ctx, tx, *d, ids); err != nil {
 			return nil, nil, nil, nil, nil, err
@@ -2358,16 +2355,19 @@ func reviewCheckoutNote(ctx context.Context, tx store.Reader, d domain.Dossier, 
 	return b.String(), nil
 }
 
-// openTargets lists the repositories a run may change: for a worker those that have not landed.
-func openTargets(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) ([]domain.RepoTarget, error) {
-	if run.Role != domain.RunWorker || run.Kind == domain.KindShadow || tx == nil {
-		return d.RepoTargets, nil
+// landedRepos lists the repositories whose target holds the last delivery of d. It reads at the
+// revision of that delivery, which a changed goal leaves behind.
+func landedRepos(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.ID, error) {
+	if d.Delivery == nil || !d.HasMerge() || d.Bundled() {
+		return nil, nil
 	}
-	landed, err := Landed(ctx, tx, d)
-	return slices.DeleteFunc(slices.Clone(d.RepoTargets), func(t domain.RepoTarget) bool {
-		_, done := landed[t.RepoID]
-		return done
-	}), err
+	d.Intent.Rev = d.Delivery.IntentRev
+	runs, err := DeliveryRuns(ctx, tx, d)
+	if err != nil {
+		return nil, err
+	}
+	landed, err := PublishedTargets(ctx, tx, d, runs)
+	return slices.Sorted(maps.Keys(landed)), err
 }
 
 // reviewerDeliveryCommits resolves, per repository target, the commit artifact hash a
@@ -2641,11 +2641,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		fmt.Fprintf(&b, "Place: %s (an outside system, no repository)\n", place)
 	} else if !d.Bundled() {
 		b.WriteString("Repo targets:\n")
-		open, err := openTargets(ctx, tx, *d, run)
-		if err != nil {
-			return "", err
-		}
-		targets := slices.Clone(open)
+		targets := slices.Clone(d.RepoTargets)
 		slices.SortFunc(targets, func(x, y domain.RepoTarget) int {
 			return strings.Compare(string(x.RepoID), string(y.RepoID))
 		})
@@ -2660,9 +2656,6 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				}
 				fmt.Fprintf(&b, "- %s: %s\n", t.RepoID, paths)
 			}
-		}
-		if len(open) < len(d.RepoTargets) {
-			b.WriteString("The other repositories of this item have landed and cannot change.\n")
 		}
 	}
 	shadow := run.Kind == domain.KindShadow
@@ -2698,7 +2691,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 
 	checks := d.Intent.Acceptance
 	codeWorker := run.Role == domain.RunWorker && !shadow
-	scoped := codeWorker && len(d.RepoTargets) == 1 && !d.Bundled() && !design.AwaitingDesign() && VerifierBeforeMerge(*d)
+	scoped := codeWorker && len(d.RepoTargets) == 1 && !d.Bundled() && !design.AwaitingDesign() && NeedsVerifier(*d)
 	if codeWorker {
 		checks = slices.DeleteFunc(slices.Clone(checks), func(check domain.Check) bool {
 			return check.ID == domain.ScopedCheckID
@@ -2812,6 +2805,7 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 		Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 		BaseRefs       map[domain.ID]string      `json:"base_refs,omitempty"`
 		BaseRef        string                    `json:"base_ref,omitempty"`
+		Bases          map[domain.ID]string      `json:"bases,omitempty"`
 		ScopedRetry    *domain.ScopedRetry       `json:"scoped_retry,omitempty"`
 	}
 	if d != nil {
@@ -2844,13 +2838,6 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 					return "", err
 				}
 				verifier.Deliveries, verifier.BaseRefs = map[domain.ID]domain.Hash{}, map[domain.ID]string{}
-				if len(published) == 0 {
-					landed, err := Landed(ctx, tx, *d)
-					if err != nil {
-						return "", err
-					}
-					verifier.Published = publishedTargets(ctx, tx, *d, landed)
-				}
 				for _, delivered := range repos {
 					verifier.Deliveries[delivered.RepoID] = delivered.CommitSHA256
 					repo, err := tx.Repository(ctx, delivered.RepoID)
@@ -2859,6 +2846,12 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 					}
 					verifier.BaseRefs[repo.ID], _ = ItemBranch(repo, *d)
 				}
+			}
+		}
+		if len(published) == 0 && !d.Bundled() {
+			var err error
+			if verifier.Bases, err = verifyBases(ctx, tx, *d); err != nil {
+				return "", err
 			}
 		}
 		checks := d.Intent.Acceptance
@@ -3185,8 +3178,8 @@ type roundFinding struct {
 	said     bool            // by a person or a supervisor, not by a check or an audit
 }
 
-// openRoundFinding returns the finding of the latest round, or none once a delivery of that round
-// or a later revision has landed or the item is closed. Revisions in between change nothing.
+// openRoundFinding returns the finding of the latest round, or none once the item is closed.
+// Revisions in between change nothing.
 func openRoundFinding(ctx context.Context, tx store.Reader, d domain.Dossier) (roundFinding, error) {
 	if domain.TerminalState(d.State) {
 		return roundFinding{}, nil
@@ -3195,15 +3188,7 @@ func openRoundFinding(ctx context.Context, tx store.Reader, d domain.Dossier) (r
 	if err != nil {
 		return roundFinding{}, err
 	}
-	finding := latestRoundFinding(rows)
-	if finding.reason == "" {
-		return finding, nil
-	}
-	landed, err := deliveryLanded(ctx, tx, d, rows, func(se domain.SideEffect) bool { return se.IntentRev >= finding.rev })
-	if err != nil || landed {
-		return roundFinding{}, err
-	}
-	return finding, nil
+	return latestRoundFinding(rows), nil
 }
 
 func latestRoundFinding(rows []domain.AuditRow) roundFinding {

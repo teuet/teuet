@@ -38,6 +38,7 @@ type receiptFingerprintPayload struct {
 	FileStats           []domain.FileStat         `json:",omitempty"`
 	PatchIdentity       domain.Hash               `json:",omitempty"`
 	RepoPatchIdentities map[domain.ID]domain.Hash `json:",omitempty"`
+	DeliveryBases       map[domain.ID]string      `json:",omitempty"`
 	PatchWithheld       string                    `json:",omitempty"`
 	ErrorClass          string
 	ErrorMessage        string
@@ -96,7 +97,7 @@ func fingerprintReceipt(req RunReceipt) (domain.Hash, error) {
 		ProcessUsage:   req.ProcessUsage, NamedResourceUsage: req.NamedResourceUsage,
 		TokenParts: req.TokenParts, Tokens: req.Tokens, Cost: req.Cost, CostBasis: req.CostBasis, SessionID: req.SessionID,
 		WorktreePath: req.WorktreePath, ChangedPaths: req.ChangedPaths, FileStats: req.FileStats,
-		PatchIdentity: req.PatchIdentity, RepoPatchIdentities: req.RepoPatchIdentities, PatchWithheld: req.PatchWithheld, ErrorClass: req.ErrorClass,
+		PatchIdentity: req.PatchIdentity, RepoPatchIdentities: req.RepoPatchIdentities, DeliveryBases: req.DeliveryBases, PatchWithheld: req.PatchWithheld, ErrorClass: req.ErrorClass,
 		ErrorMessage: req.ErrorMessage, RetryAt: req.RetryAt,
 	}
 	raw, err := json.Marshal(payload)

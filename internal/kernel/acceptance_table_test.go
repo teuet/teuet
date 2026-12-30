@@ -18,7 +18,7 @@ func unmergedFixture(t *testing.T) (*fleetFixture, domain.Dossier, domain.Artifa
 	d := unwrap(ff.svc.CreateDossier(t.Context(), owner, ff.repoDraft()))(t)
 	check(t, ff.svc.Sweep(t.Context()))
 	commit := artifact(domain.ArtifactCommit, "unmerged-work")
-	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, receipt(*pullReviewFixtureRole(t, ff, domain.RunWorker).Run, commit)))(t)
+	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, receipt(*pullRole(t, ff, domain.RunWorker).Run, commit)))(t)
 	return ff, ff.dossier(d.ID), commit
 }
 
@@ -47,8 +47,8 @@ func redeliveredFixture(content string) func(*testing.T) (*fleetFixture, domain.
 		ff.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: &approach})
 		commit := artifact(domain.ArtifactCommit, content)
 		delete(ff.db.tx.artifacts, commit.SHA256)
-		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, receipt(*pullReviewFixtureRole(t, ff, domain.RunWorker).Run, commit)))(t)
-		req := dispositionReceipt(t, *pullReviewFixtureRole(t, ff, domain.RunReviewer).Run, commit.SHA256, domain.DecisionApprove)
+		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, receipt(*pullRole(t, ff, domain.RunWorker).Run, commit)))(t)
+		req := dispositionReceipt(t, *pullRole(t, ff, domain.RunReviewer).Run, commit.SHA256, domain.DecisionApprove)
 		req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 second review")}
 		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
 		return ff, ff.dossier(d.ID), commit
@@ -72,7 +72,7 @@ func (ff *fleetFixture) decide(d domain.Dossier, decision string) (domain.Verdic
 	return ff.svc.RecordVerdict(ctx, bob, delegatedApprove(d, "bob-approves", grant.ID))
 }
 
-// finishChecks approves and passes every review and post-merge check the item still queues.
+// finishChecks approves and passes every review and check the item still queues.
 func (ff *fleetFixture) finishChecks(commit domain.Artifact) {
 	ff.t.Helper()
 	ctx := ff.t.Context()
@@ -132,9 +132,9 @@ func TestAcceptanceTable(t *testing.T) {
 		{"reject with one of two targets merged", postMergeFixture, secondTarget, delivered, none, "reject", running, none, open, "acceptance_failed", ""},
 		{"merged review repeats for human", unreviewedFixture, humanCheck, running, l3, "human", delivered, none, closed, "review_reopened", confirmed},
 		{"merged review repeats for verdict grant", unreviewedFixture, humanCheck, running, l3, "verdict", delivered, none, closed, "review_reopened", delivered},
-		{"delegate closes merged rework with passing checks", postMergeFixture, humanCheck, running, l3, "acceptance", confirmed, none, closed, "merged_rework_accepted", ""},
+		{"approval leaves landed rework", postMergeFixture, humanCheck, running, l3, "acceptance", running, l3, open, "", ""},
 		{"delegate leaves a scoped regression in rework", postMergeFixture, scopedRegression, running, l3, "acceptance", running, l3, open, "", ""},
-		{"sweep repairs merged rework", postMergeFixture, nil, running, l3, "sweep", confirmed, none, closed, "post_merge_invariant_repair", ""},
+		{"sweep leaves landed rework", postMergeFixture, nil, running, l3, "sweep", running, l3, open, "", ""},
 		{"human releases a delivered item from L3", postMergeFixture, nil, delivered, l3, "human", confirmed, none, closed, "l3_accepted", ""},
 		{"verdict grant does not release from L3", postMergeFixture, nil, delivered, l3, "verdict", delivered, l3, open, "", ""},
 		{"approval does not release from L2", postMergeFixture, nil, delivered, l2, "human", delivered, l2, open, "", ""},
@@ -287,13 +287,13 @@ func TestApprovalKeepsReworkedDelivery(t *testing.T) {
 			commit := artifact(domain.ArtifactCommit, "alice-work")
 			if observed {
 				ff.observeCommit(d, commit)
-				run := pullReviewFixtureRole(t, ff, domain.RunWorker).Run
+				run := pullRole(t, ff, domain.RunWorker).Run
 				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
 			} else {
-				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*pullReviewFixtureRole(t, ff, domain.RunWorker).Run, commit)))(t)
+				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*pullRole(t, ff, domain.RunWorker).Run, commit)))(t)
 			}
 			for range 2 {
-				run := pullReviewFixtureRole(t, ff, domain.RunReviewer).Run
+				run := pullRole(t, ff, domain.RunReviewer).Run
 				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
 			}
 			d = ff.dossier(d.ID)
@@ -302,7 +302,7 @@ func TestApprovalKeepsReworkedDelivery(t *testing.T) {
 				approach := "bob tries again"
 				ff.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: &approach})
 				for range 2 { // the first stop resumes, the second wakes L2
-					run := pullReviewFixtureRole(t, ff, domain.RunWorker).Run
+					run := pullRole(t, ff, domain.RunWorker).Run
 					unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunFailed}))(t)
 				}
 				d = ff.dossier(d.ID)

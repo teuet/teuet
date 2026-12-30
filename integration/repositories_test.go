@@ -209,7 +209,7 @@ func TestReviewSeveralRepositories(t *testing.T) {
 		f.rt.text[f.second] = "bob corrected\n"
 		f.rt.verdict = "1-checkout/delivery.txt:1 and 2-checkout/delivery.txt:1 are right.\nReview-Disposition: approve"
 		f.until("reworked delivery", f.deliveredAfter(first))
-		equal(t, "nothing merged before the approval", f.a.run("rev-parse", "main"), mainA)
+		equal(t, "the first repository landed before the approval", f.a.run("show", "main:delivery.txt"), "alice")
 		f.until("confirmation", func() bool { return f.d.State == domain.DossierConfirmed })
 		equal(t, "reviews", len(f.rt.reviews), 2)
 		equal(t, "parts of both rounds", len(f.rt.works), 4)
@@ -234,18 +234,18 @@ func TestReviewSeveralRepositories(t *testing.T) {
 				published = append(published, ev.EntityID)
 			}
 		}
-		if want := []domain.ID{f.operation(f.first), f.operation(f.second)}; !slices.Equal(published, want) {
-			t.Fatalf("publication order = %v, want %v", published, want)
+		// The second repository landed twice: its corrected entry is a publication of its own.
+		if want := []domain.ID{f.operation(f.first), f.operation(f.second)}; len(published) != 3 || !slices.Equal(published[:2], want) {
+			t.Fatalf("publication order = %v, want %v and the correction", published, want)
 		}
 	})
 
 	t.Run("an approval covers one manifest", func(t *testing.T) {
 		f := newSeveralFixture(t)
-		mainA := f.a.run("rev-parse", "main")
 		f.rt.verdict = "1-checkout/delivery.txt:1 is right.\nReview-Disposition: approve"
 		f.until("first approval", func() bool { return len(f.rt.reviews) == 1 && f.review().Cleared })
 		approved := f.d.Delivery.ArtifactSHA256
-		equal(t, "not merged yet", f.a.run("rev-parse", "main"), mainA)
+		equal(t, "landed before the approval", f.a.run("show", "main:delivery.txt"), "alice")
 
 		reject := approval(f.d, "owner-rejects")
 		reject.Decision, reject.Reason = domain.DecisionReject, "bob's text is wrong"
@@ -288,7 +288,6 @@ func TestBrokenBaseWithoutCommandCheck(t *testing.T) {
 		f.a.run("add", name)
 	}
 	f.a.run("commit", "--quiet", "-m", "broken base")
-	mainA := f.a.run("rev-parse", "main")
 	f.rt.file = "p.go"
 	f.rt.text = map[domain.ID]string{f.first: "package p\n", f.second: "package p\n"}
 	f.rt.verdict = "1-checkout/p.go:1 and 2-checkout/p.go:1 are right.\nReview-Disposition: approve"
@@ -301,11 +300,9 @@ func TestBrokenBaseWithoutCommandCheck(t *testing.T) {
 		return runs
 	}
 	merged := func(g gitRepo) bool { return g.run("ls-tree", "--name-only", "main", "p.go") != "" }
-	f.until("ended verifier run or merge", func() bool {
-		return merged(f.a) || slices.ContainsFunc(verifiers(), func(run domain.Run) bool { return run.EndedAt != nil })
+	f.until("merge of both and a finished check", func() bool {
+		return merged(f.a) && merged(f.b) && slices.ContainsFunc(verifiers(), func(run domain.Run) bool { return run.EndedAt != nil })
 	})
-	equal(t, "not merged before the verifier", f.a.run("rev-parse", "main"), mainA)
-	f.until("merge of both", func() bool { return merged(f.a) && merged(f.b) })
 	equal(t, "verifier runs", len(verifiers()), 1)
 	var broken []string
 	for _, ev := range f.audit() {

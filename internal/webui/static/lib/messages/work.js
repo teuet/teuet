@@ -72,6 +72,7 @@ export const messages = {
   "work.phrase.waitingOn": { en: "Waiting · on {on}", zh: "等待 · {on}" },
   "work.phrase.waitingQuota": { en: "Waiting · quota", zh: "等待 · 配额" },
   "work.phrase.waiting": { en: "Waiting", zh: "等待中" },
+  "work.phrase.landed": { en: "landed, not yet confirmed", zh: "已落地，尚未确认" },
   "work.phrase.failed": { en: "Failed · {stage}", zh: "失败 · {stage}" },
   "work.phrase.parked": { en: "Parked", zh: "已搁置" },
   // Cancelled work is settled history (SPEC §2.6): a bare "Cancelled" when L0 reported no

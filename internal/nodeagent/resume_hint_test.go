@@ -1744,3 +1744,71 @@ func TestResumedWorkerDeliverySync(t *testing.T) {
 		}
 	})
 }
+
+// A resumed clone goes on at the tip of the target once its delivery landed, wherever it stood.
+func TestResumedCloneGoesOnFromTheLanding(t *testing.T) {
+	for _, start := range []string{"superseded", "delivery", "tip"} {
+		t.Run(start, func(t *testing.T) {
+			repo, casRoot := testRepository(t), t.TempDir()
+			dossierID := domain.ID("d-landed-resume")
+			wm := NewGitWorktreeManager(t.TempDir())
+			wt, err := wm.Prepare(t.Context(), repo, dossierID, "run-A", false, "refs/heads/main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			base := testGit(t, repo, "rev-parse", "main")
+			commits := map[string]string{
+				"superseded": commitFiles(t, repo, base, "alice.txt=alice v1\n"),
+				"delivery":   commitFiles(t, repo, base, "alice.txt=alice repaired\n"),
+			}
+			// The landing rebased the delivery onto other work.
+			commits["tip"] = commitFiles(t, repo, commitFiles(t, repo, base, "bob.txt=bob\n"), "alice.txt=alice repaired\n")
+			testGit(t, repo, "update-ref", "refs/heads/main", commits["tip"])
+			if err := fetchCommit(t.Context(), wt.Path, repo, commits[start]); err != nil {
+				t.Fatal(err)
+			}
+			testGit(t, wt.Path, "reset", "--hard", commits[start])
+			moves := len(strings.Fields(testGit(t, wt.Path, "reflog", "--format=%H")))
+			delivered, err := plugin.PutCommit(casRoot, commits["delivery"])
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var head string
+			rt := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true},
+				startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+					head = testGit(t, req.CWD, "rev-parse", "HEAD")
+					if start == "tip" {
+						moves -= len(strings.Fields(testGit(t, req.CWD, "reflog", "--format=%H")))
+					} else {
+						moves = 0
+					}
+					return finish(emit)
+				}}
+			run := domain.Run{ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
+				SessionID: "S", ResumeNodeID: "node-1", ResumeRunID: "run-A", ResumeBriefDelta: "Continue."}
+			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+				Leased: true, Run: &run, Brief: "implement alice.txt",
+				BaseRefs: map[domain.ID]string{"repo-1": "refs/heads/main"}, PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
+				ReviewArtifact: delivered.SHA256, LandedRepoIDs: []domain.ID{"repo-1"},
+				DeliverySHA256s: map[domain.ID]domain.Hash{"repo-1": delivered.SHA256},
+			}}}
+			ag := New(Config{NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+			}, client, &fakeHost{runtimes: map[string]*fakeRuntime{"cmd": rt},
+				qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}}}, wm, nil, nil, fixedClock{baseTime})
+			if err := ag.Qualify(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+				t.Fatalf("RunOnce = (%v, %v)", worked, err)
+			}
+			if head != commits["tip"] || moves != 0 {
+				t.Fatalf("resumed at %s with %d needless moves, want the tip %s", head, -moves, commits["tip"])
+			}
+			if len(client.receipts) != 1 || client.receipts[0].DeliverySHA256 != nil {
+				t.Fatalf("receipt = %+v, want no delivery without new work", client.receipts)
+			}
+		})
+	}
+}

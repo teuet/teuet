@@ -106,7 +106,7 @@ func TestM3HTTPMultiL3ConflictAndRelay(t *testing.T) {
 	check(t, err)
 	equal(t, "supervisor update applied", second.Outcome, steer.Applied)
 
-	run, d, _ := f.deliverThroughMerge(node.ID, f.dossier(d.ID), 0.05)
+	run, d := f.deliverThroughMerge(node.ID, f.dossier(d.ID), 0.05)
 	edge := teamClient(t, server, "token-"+string(node.ID))
 	fence := kernel.CheckSideEffectRequest{
 		RunID: run.ID, DossierID: d.ID, LeaseEpoch: run.LeaseEpoch, LeaseNonce: f.nonces[run.ID], IntentRev: d.Intent.Rev,

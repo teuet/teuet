@@ -1154,6 +1154,10 @@ function paintContent(entry, { quiet = false } = {}) {
   document.querySelectorAll("[data-repository]").forEach((line) => line.remove());
   $('[data-stage="work"]').after(...(view.repositories || []).map((r) => el("p", { class: "ip-no-target muted small", dataset: { repository: r.repo_id } },
     [r.name || r.repo_id, t(`detail.repository.${r.state}`), oneLine(r.ref || "", 60), oneLine(r.reason || "", 120)].filter(Boolean).join(" · "))));
+  document.querySelectorAll("[data-landed-commit]").forEach((line) => line.remove());
+  const stays = d.state === "cancelled" || d.state === "parked";
+  merge.after(...(view.landed_commits || []).map((c) => el("p", { class: "ip-no-target muted small", dataset: { landedCommit: c.commit } },
+    t(stays ? "detail.landed.stays" : "detail.landed.open", { commit: oneLine(c.commit, 12), branch: c.branch }))));
   $("[data-no-target]")?.remove();
   if (view.no_target) merge.after(el("p", { class: "ip-no-target muted small", dataset: { noTarget: "" } }, t("detail.noTarget")));
   paintShell(entry);

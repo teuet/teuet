@@ -51,7 +51,7 @@ func TestFailuresReadTheTable(t *testing.T) {
 	if n, _ := Failures(domain.WakeEnvironment, d, nil); n != 3 {
 		t.Errorf("a platform refusal must neither count nor end the row: %d", n)
 	}
-	for _, cause := range []domain.WakeCause{domain.WakeCheckFailed, domain.WakePostMergeFailure, domain.WakeReviewUnfinished} {
+	for _, cause := range []domain.WakeCause{domain.WakeCheckFailed, domain.WakeReviewUnfinished} {
 		if cause.Final(1) || !cause.Final(2) {
 			t.Errorf("%s must be repeated exactly once", cause)
 		}

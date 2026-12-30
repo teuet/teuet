@@ -113,7 +113,7 @@ func TestL3ApprovalReplacesReviewOfReport(t *testing.T) {
 			equal(t, "review stage", string(step.Status)+" "+step.SkipReason+string(step.ReviewDecision), "skipped seen_by_l3")
 			equal(t, "item view", unwrap(ff.svc.DossierView(ctx, d.ID))(t).SeenByL3, true)
 
-			verifier := *pullReviewFixtureRole(t, ff, domain.RunVerifier).Run
+			verifier := *pullRole(t, ff, domain.RunVerifier).Run
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, probeReceipt(verifier, d, domain.VerificationPass)))(t)
 			ff.svc.(*service).cfg.Audit = ff.svc.(*service).cfg.Audit.(testutil.QuietAudit).Engine
 			check(t, ff.svc.Sweep(ctx))
@@ -122,7 +122,7 @@ func TestL3ApprovalReplacesReviewOfReport(t *testing.T) {
 				equal(t, "state", ff.dossier(d.ID).State, domain.DossierConfirmed)
 				equal(t, "outcome", *unwrap(ff.svc.DossierView(ctx, d.ID))(t).Outcome, domain.Outcome{Kind: domain.OutcomeSeen})
 			} else {
-				equal(t, "next run", pullReviewFixtureRole(t, ff, domain.RunMerge).Run.Role, domain.RunMerge)
+				equal(t, "next run", pullRole(t, ff, domain.RunMerge).Run.Role, domain.RunMerge)
 			}
 		})
 	}
@@ -185,7 +185,7 @@ func TestL3ApprovalKeepsReview(t *testing.T) {
 				probe := pullCurrentVerifier(t, ff, d)
 				unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, probeReceipt(*probe.Run, d, domain.VerificationPass)))(t)
 			}
-			pullReviewFixtureRole(t, ff, domain.RunReviewer)
+			pullRole(t, ff, domain.RunReviewer)
 		})
 	}
 }
@@ -213,7 +213,7 @@ func TestL3ApprovalKeepsReviewOfOwnReport(t *testing.T) {
 				probe := pullCurrentVerifier(t, ff, d)
 				unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, probeReceipt(*probe.Run, d, domain.VerificationPass)))(t)
 			}
-			pullReviewFixtureRole(t, ff, domain.RunReviewer)
+			pullRole(t, ff, domain.RunReviewer)
 		})
 	}
 }
@@ -256,7 +256,7 @@ func TestL3ApprovalClosesReportWithUnfinishedReviews(t *testing.T) {
 		if ff.dossier(d.ID).State != domain.DossierDelivered {
 			break
 		}
-		run := *pullReviewFixtureRole(t, ff, domain.RunReviewer).Run
+		run := *pullRole(t, ff, domain.RunReviewer).Run
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
 	}
 	held := ff.dossier(d.ID)

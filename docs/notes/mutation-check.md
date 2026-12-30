@@ -13,7 +13,7 @@ A mutation check closes that gap. It reverts the fix, keeps the new or changed t
 - Add one value to the existing `kind` enum of an acceptance Check (SPEC §2.1): `probe`, `human`, plus `mutation`. The Check uses `{id, kind, spec, required}` with `fail_on_base` false. `spec` is JSON with a Go test `command` and the exact diagnostic `assertion`.
 - Implement it inside the Verifier plugin role (SPEC §12.1, "Acceptance checks and deterministic mutation checks"). Like any probe, it runs in a sandbox and returns a receipt through the §12.2 contract. The kernel stays the sole writer: the plugin reports pass or fail, and the kernel records the result and applies T4 (all required checks pass).
 - It is not a new plugin kind or a new core object. AGENTS.md says fewer concepts beat more features: the Check contract already means "run something, get a verdict", and a revert-and-retest is that with a different spec. A new object would add a lifecycle, a table and a state for no gain.
-- Ordering: it runs against the delivered commit after the normal probes and before merge coordination (SPEC §4.9). It touches only a scratch checkout, never `fleet/*` or protected refs, and it makes no push, merge or deploy. It is therefore not an external side effect under §4.10. It needs no `op_id`, it is never counted as an irreversible action.
+- Ordering: it runs against the delivered commit after the normal probes, beside the landing (SPEC §4.9, §4.11). It touches only a scratch checkout, never `fleet/*` or protected refs, and it makes no push, merge or deploy. It is therefore not an external side effect under §4.10. It needs no `op_id`, it is never counted as an irreversible action.
 
 ## 3. Cost
 

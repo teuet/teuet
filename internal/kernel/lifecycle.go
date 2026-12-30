@@ -157,11 +157,17 @@ func (c command) continueMessageRework(d domain.Dossier) (domain.Dossier, error)
 	return c.tx.Dossier(c.ctx, d.ID)
 }
 
-// landing reports whether the current delivery has landed or may be landing at this moment.
+// publishing reports whether a merge run may be moving a target of d at this moment.
+func (c command) publishing(d domain.Dossier) (bool, error) {
+	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	return slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+		return se.Action == domain.ActionMerge && se.State == domain.SideEffectRequested && !merge.IsExternal(se) && se.ResultRef != ""
+	}), err
+}
+
+// landing reports whether the current delivery may be landing at this moment, or its landing is
+// not known yet.
 func (c command) landing(d domain.Dossier) (bool, error) {
-	if merged, err := c.mergedDelivery(d); err != nil || merged {
-		return merged, err
-	}
 	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
 	return slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 		return se.Action == domain.ActionMerge && se.IntentRev == d.Intent.Rev &&
@@ -170,23 +176,23 @@ func (c command) landing(d domain.Dossier) (bool, error) {
 	}), err
 }
 
-// refuseLandedRework protects a delivery while it is landing and after it lands.
-func (c command) refuseLandedRework(d domain.Dossier) error {
-	closed := d.State == domain.DossierConfirmed
+// refuseRework protects a delivery while it is landing. Once it landed, the item goes on with
+// further commits until it is confirmed.
+func (c command) refuseRework(d domain.Dossier) error {
 	switch d.State {
+	case domain.DossierConfirmed:
+		return invalid(fmt.Sprintf("the item is closed, so no run would read this message. "+
+			"Use `teuet reopen %s --reason <text> --evidence <file:line>`", d.ID))
 	case domain.DossierCancelled:
 		return invalid("the item is cancelled; no run would read this message")
 	case domain.DossierDelivered, domain.DossierParked:
 		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
-			var err error
-			if closed, err = c.landing(d); err != nil {
+			if landing, err := c.landing(d); err != nil {
 				return err
+			} else if landing {
+				return invalid("the delivery is landing now; say it again once its landing is recorded")
 			}
 		}
-	}
-	if closed {
-		return invalid(fmt.Sprintf("the item is closed: its delivery has landed or is landing now, so no run would read this message. "+
-			"Once it is confirmed, use `teuet reopen %s --reason <text> --evidence <file:line>`", d.ID))
 	}
 	return nil
 }
@@ -355,7 +361,7 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 			}
 		}
 		if req.Payload.Rework {
-			if err := c.refuseLandedRework(d); err != nil {
+			if err := c.refuseRework(d); err != nil {
 				return steer.Result{}, err
 			}
 		}

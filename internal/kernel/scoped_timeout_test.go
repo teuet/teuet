@@ -11,18 +11,14 @@ import (
 
 func scopedTimeoutLease(t *testing.T, ff *fleetFixture, role domain.RunRole) PullLeaseResult {
 	t.Helper()
-	got := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	if got.Run == nil || got.Run.Role != role {
-		t.Fatalf("lease = %+v, want %s", got.Run, role)
-	}
-	return got
+	return pullRole(t, ff, role)
 }
 
 func TestUndeclaredScopedInconclusiveRetriesBeforeMerge(t *testing.T) {
 	ff, _, commit := preMergeFixture(t, domain.RepoTarget{RepoID: "repo-1"})
 	ctx := t.Context()
 	for _, result := range []domain.VerificationResult{domain.VerificationInconclusive, domain.VerificationPass} {
-		lease := ff.leasePreMergeVerifier()
+		lease := pullRole(t, ff, domain.RunVerifier)
 		req := preMergeProbeReceipt(lease, commit, artifact(domain.ArtifactLog, "probe-pass"), domain.VerificationPass)
 		scoped := req.Probes[0]
 		scoped.CheckID, scoped.Result = domain.ScopedCheckID, result

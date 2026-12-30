@@ -14,7 +14,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-func TestReviewWaitsForRequiredChecks(t *testing.T) {
+func TestReviewStartsBesideRequiredChecks(t *testing.T) {
 	for _, name := range []string{"pass", "fail", "no checks"} {
 		t.Run(name, func(t *testing.T) {
 			ff := newFleetFixture(t)
@@ -41,44 +41,22 @@ func TestReviewWaitsForRequiredChecks(t *testing.T) {
 			}
 			d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 			check(t, ff.svc.Sweep(ctx))
-			worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
+			worker := pullRole(t, ff, domain.RunWorker)
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, bundleReceipt(t, *worker.Run, "work")))(t)
 			d = ff.dossier(d.ID)
 
 			pull := func(role domain.RunRole) PullLeaseResult {
 				return unwrap(ff.svc.PullLease(ctx, ff.nodeAct, acceptancePull(ff.node.ID, d, role)))(t)
 			}
+			review := pull(domain.RunReviewer)
+			if !review.Leased {
+				t.Fatal("the review did not start with the delivery")
+			}
 			if name == "no checks" {
-				if !pull(domain.RunReviewer).Leased {
-					t.Fatal("delivery without checks did not lease its review")
-				}
 				return
 			}
-			if res := pull(domain.RunReviewer); res.Leased {
-				t.Fatal("review leased before the required check passed")
-			}
-			ff.clock.at = ff.clock.at.Add(16 * time.Minute)
-			pool()
-			check(t, ff.svc.Sweep(ctx))
-			for _, alert := range ff.db.tx.alerts {
-				if alert.RootCauseKey == "dispatch_stall:reviewer" {
-					t.Fatal("review waiting for a required check raised dispatch_stall")
-				}
-			}
-			const wait = "review is waiting for required checks"
-			view := unwrap(ff.svc.DossierView(ctx, d.ID))(t)
-			if view.Wait == nil || view.Wait.Detail == nil || view.Wait.Detail.Token != wait {
-				t.Fatalf("show wait = %+v", view.Wait)
-			}
-			found := false
-			for _, line := range unwrap(ff.svc.Now(ctx, owner.ID))(t).Status {
-				if line.DossierID == d.ID {
-					found = line.Detail != nil && line.Detail.Token == wait
-					break
-				}
-			}
-			if !found {
-				t.Fatal("status omitted the review wait")
+			if !strings.Contains(review.Reference.Text, "- check: pending") {
+				t.Fatalf("the review does not say that its checks are pending: %+v", review.Reference)
 			}
 
 			verifier := pull(domain.RunVerifier)
@@ -87,6 +65,9 @@ func TestReviewWaitsForRequiredChecks(t *testing.T) {
 			}
 			if name == "fail" {
 				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, probeFailReceipt(*verifier.Run, d, "first failure")))(t)
+				if run := ff.db.tx.runs[review.Run.ID]; run.EndedAt == nil {
+					t.Fatal("the review went on after a required check failed")
+				}
 				if pull(domain.RunReviewer).Leased {
 					t.Fatal("review leased after the first failure while the check was owed again")
 				}
@@ -102,9 +83,6 @@ func TestReviewWaitsForRequiredChecks(t *testing.T) {
 			}
 			req := probeReceipt(*verifier.Run, d, domain.VerificationPass)
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
-			if pull(domain.RunReviewer).Leased {
-				t.Fatal("review leased with a required check still pending")
-			}
 			second := pull(domain.RunVerifier)
 			if !second.Leased {
 				t.Fatal("remaining required check did not lease")
@@ -124,7 +102,7 @@ func TestReviewWaitsForRequiredChecks(t *testing.T) {
 				EvidenceSHA256: scoped.SHA256, Result: domain.VerificationPass,
 			})
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, secondReceipt))(t)
-			view = unwrap(ff.svc.DossierView(ctx, d.ID))(t)
+			view := unwrap(ff.svc.DossierView(ctx, d.ID))(t)
 			if !slices.ContainsFunc(view.ProbeResults, func(p domain.ProbeResult) bool { return view.ProbeFailures[p.ID] == skipped }) {
 				t.Fatalf("show did not include the skipped test: %+v", view.ProbeFailures)
 			}
@@ -134,14 +112,15 @@ func TestReviewWaitsForRequiredChecks(t *testing.T) {
 			if failed := unwrap(coord.FailedChecks(ctx, &ff.db.tx, d))(t); failed != "" {
 				t.Fatalf("skipped test was treated as a failed check: %q", failed)
 			}
-			review := pull(domain.RunReviewer)
-			if !review.Leased || !strings.Contains(review.Reference.Text, "- check: pass") ||
-				!strings.Contains(review.Reference.Text, string(req.Probes[0].EvidenceSHA256)) ||
-				!strings.Contains(review.Reference.Text, "- review: awaiting this review") ||
-				!strings.Contains(review.Reference.Text, "Search nowhere else") ||
-				!strings.Contains(review.Reference.Text, skipped) ||
-				!slices.Contains(review.Reference.CheckOutputs, scoped.SHA256) {
-				t.Fatalf("review after the checks did not get its output location: %+v", review.Reference)
+			ref := dispatch.Reference{}
+			check(t, dispatch.AddReviewChecks(ctx, &ff.db.tx, d, &ref))
+			if !strings.Contains(ref.Text, "- check: pass") ||
+				!strings.Contains(ref.Text, string(req.Probes[0].EvidenceSHA256)) ||
+				!strings.Contains(ref.Text, "- review: awaiting this review") ||
+				!strings.Contains(ref.Text, "Search nowhere else") ||
+				!strings.Contains(ref.Text, skipped) ||
+				!slices.Contains(ref.CheckOutputs, scoped.SHA256) {
+				t.Fatalf("a review after the checks does not get their output location: %+v", ref)
 			}
 		})
 	}
@@ -192,13 +171,13 @@ func TestReviewWaitShowsWhatHoldsTheCheck(t *testing.T) {
 		show(t, "waiting for verification on "+string(node.ID), domain.WaitMemory)
 	})
 	t.Run("routing rules", func(t *testing.T) {
-		const block = dispatch.RoutingBlockPrefix + "check under the current rules"
+		const block = dispatch.RoutingBlockPrefix + "review under the current rules"
 		blocks := map[domain.RunRole]string{
-			domain.RunReviewer: dispatch.RoutingBlockPrefix + "review under the current rules",
-			domain.RunVerifier: block,
+			domain.RunReviewer: block,
+			domain.RunVerifier: dispatch.RoutingBlockPrefix + "check under the current rules",
 		}
 		check(t, db.View(ctx, func(r store.Reader) error {
-			for _, detail := range []*domain.WaitDetail{nil, {Token: domain.ReviewWaitingForChecks}} {
+			for _, detail := range []*domain.WaitDetail{nil, {Token: domain.AcceptanceReview}} {
 				wait := unwrap(routingWait(ctx, r, d, nil, blocks, domain.DossierWait{Detail: detail}))(t)
 				if wait.Detail == nil {
 					t.Fatal("item has no routing wait")
@@ -219,11 +198,6 @@ func TestReviewWaitShowsWhatHoldsTheCheck(t *testing.T) {
 			show(t, "waiting for "+tc.reason+" on "+string(node.ID)+" (verification)", tc.cause)
 		})
 	}
-	beat(1, false, "automatic")
-	t.Run("ready", func(t *testing.T) { show(t, domain.ReviewWaitingForChecks, "") })
-	pull := unwrap(svc.PullLease(ctx, node, acceptancePull(node.ID, d, domain.RunVerifier)))(t)
-	equal(t, "check leased", pull.Leased, true)
-	t.Run("running", func(t *testing.T) { show(t, domain.ReviewWaitingForChecks, "") })
 }
 
 // A verifier explicitly queued again can return while the review is still live.
@@ -231,7 +205,7 @@ func TestRequiredCheckFailureRevokesLiveReview(t *testing.T) {
 	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 	ctx := t.Context()
 	completeReviewProbe(t, ff, *pullCurrentVerifier(t, ff, d).Run, commit.SHA256)
-	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	review := pullRole(t, ff, domain.RunReviewer)
 	failRepeatedReviewCheck(t, ff, d)
 
 	late := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionApprove)
@@ -245,25 +219,25 @@ func TestRequiredCheckFailureRevokesLiveReview(t *testing.T) {
 		}
 	}
 	equal(t, "first failure leaves the delivery awaiting retry", ff.dossier(d.ID).State, domain.DossierDelivered)
-	retry := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+	retry := pullRole(t, ff, domain.RunVerifier)
 	completeReviewProbe(t, ff, *retry.Run, commit.SHA256)
-	pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	pullRole(t, ff, domain.RunReviewer)
 }
 
 func TestReworkReviewUsesApprovedPatch(t *testing.T) {
 	ff, d, approved := reviewFixture(t, domain.ComplexityM, 250)
 	ctx := t.Context()
 	completeReviewProbe(t, ff, *pullCurrentVerifier(t, ff, d).Run, approved.SHA256)
-	_, _ = reviewed(t, ff, *pullReviewFixtureRole(t, ff, domain.RunReviewer).Run, approved.SHA256, domain.DecisionApprove, nil)
+	_, _ = reviewed(t, ff, *pullRole(t, ff, domain.RunReviewer).Run, approved.SHA256, domain.DecisionApprove, nil)
 	failRepeatedReviewCheck(t, ff, d)
 	failRepeatedReviewCheck(t, ff, d)
 	ff.steer(ff.dossier(d.ID), domain.SteerApproach, domain.SteerPayload{Approach: ptr("Repair the failing check")})
 
 	changed := artifact(domain.ArtifactCommit, "changed delivery")
-	worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	worker := pullRole(t, ff, domain.RunWorker)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, changed)))(t)
 	completeReviewProbe(t, ff, *pullCurrentVerifier(t, ff, d).Run, changed.SHA256)
-	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	review := pullRole(t, ff, domain.RunReviewer)
 	equal(t, "patch comparison", review.ConflictReview, true)
 	equal(t, "previously approved commit", review.ReviewedSHA256s["repo-1"], approved.SHA256)
 	if !strings.Contains(review.Brief, "Judge only what changed since the approved delivery.") {

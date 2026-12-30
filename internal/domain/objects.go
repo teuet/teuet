@@ -393,11 +393,6 @@ const (
 	AskWithdrawn AskState = "withdrawn"
 )
 
-// PostMergeRegressionKey identifies a regression Ask by its check, delivery and failing receipt.
-func PostMergeRegressionKey(checkID ID, sha Hash, probeID ID) string {
-	return AboutRegression.Key(string(checkID) + ":" + string(sha) + ":" + string(probeID))
-}
-
 // Ask is a request to a human addressee, with optional aggregation and a safe default (SPEC §2.5, §7.4).
 type Ask struct {
 	ID           ID       `json:"id"`

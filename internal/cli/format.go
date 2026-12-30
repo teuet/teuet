@@ -265,7 +265,7 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 		} else {
 			why = string(l.Stage) + " runs"
 		}
-		if l.WaitingOn == domain.WaitExternal || l.Detail != nil && l.Detail.Token == domain.ReviewWaitingForChecks {
+		if l.WaitingOn == domain.WaitExternal {
 			if reason := routingWaitText(&domain.DossierWait{Detail: l.Detail}); reason != "" {
 				why += ", " + reason
 			}
@@ -316,6 +316,9 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 		why += ", with the supervisor since " + l.SupervisorSince.UTC().Format(time.RFC3339)
 	} else if l.OwnerReason != "" {
 		why += ", " + l.OwnerReason
+	}
+	if l.Landed {
+		why += ", landed, not yet confirmed"
 	}
 	if l.Reason != "" && l.Reason != why {
 		why += ": " + l.Reason
@@ -433,6 +436,13 @@ func formatDossierHeader(view domain.DossierView) string {
 		} else if wait.UntilUnavailable != "" {
 			fmt.Fprintln(&b, "  Wait until: unavailable")
 		}
+	}
+	for _, landed := range view.LandedCommits {
+		note := "not yet confirmed"
+		if d.State == domain.DossierCancelled || d.State == domain.DossierParked {
+			note = "stays there, never confirmed"
+		}
+		fmt.Fprintf(&b, "  Landed:     %s on %s (%s)\n", landed.Commit, landed.Branch, note)
 	}
 	return b.String()
 }
@@ -608,7 +618,7 @@ func routingWaitText(w *domain.DossierWait) string {
 	if strings.HasPrefix(token, "waiting for ") || token == "no machine online" || strings.HasPrefix(token, dispatch.RepoWaitPrefix) || strings.HasPrefix(token, dispatch.VendorWaitPrefix) ||
 		strings.HasPrefix(token, kernel.CapabilityWaitPrefix) || strings.HasPrefix(token, kernel.WindowsWaitPrefix) || token == kernel.NoModelWait ||
 		strings.HasPrefix(token, dispatch.RoutingBlockPrefix) ||
-		token == domain.ApprovalWait || token == domain.ReviewWaitingForChecks || strings.Contains(token, " does not know the model ") || strings.Contains(token, " reads quota for ") {
+		token == domain.ApprovalWait || strings.Contains(token, " does not know the model ") || strings.Contains(token, " reads quota for ") {
 		return token
 	}
 	if detail, ok := strings.CutPrefix(token, string(dispatch.RejectModelTier)+": "); ok {
@@ -676,8 +686,7 @@ func formatDossierViewMode(view dossierJSON, now time.Time, all bool) string {
 		fmt.Fprintln(&b, "  "+line)
 	}
 	if reason := routingWaitText(view.Wait); reason != "" &&
-		(view.Status == nil || view.Status.Reason != reason) &&
-		(reason != domain.ReviewWaitingForChecks || !strings.Contains(status, reason)) {
+		(view.Status == nil || view.Status.Reason != reason) {
 		fmt.Fprintf(&b, "  Reason:     %s\n", reason)
 	}
 	if also := alsoOrdered(view.Wait); also != "" {

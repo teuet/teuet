@@ -91,6 +91,9 @@ func TestQueuedCheckOnIdleOrOfflineNodeAsks(t *testing.T) {
 					Reason: "automatic" + domain.CheckCapacitySeparator + "given limit (1 runs at once)",
 				}}))(t)
 			}
+			unwrap(svc.Heartbeat(ctx, actor, HeartbeatRequest{NodeID: node.ID, Capacity: &domain.NodeCapacity{More: 1}}))(t)
+			review := unwrap(svc.PullLease(ctx, actor, acceptancePull(node.ID, d, domain.RunReviewer)))(t)
+			unwrap(svc.RecordReceipt(ctx, actor, approveReceipt(*review.Run, domain.Artifact{SHA256: d.Delivery.ArtifactSHA256})))(t)
 			beat()
 			check(t, svc.Sweep(ctx))
 			hasStall := func() bool {

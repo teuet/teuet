@@ -451,14 +451,16 @@ routing unchanged too, but adds a
 reminder to the attention view until the declaration is finished.
 
 
-## 5. Landing confirmed work upstream
+## 5. Landing work upstream
 
-Without a registered target, a reviewed branch merges into the node checkout's
+Without a registered target, a delivery merges into the node checkout's
 **local** `main` and nothing is pushed. When several machines share one
-repository, register a shared Git branch (`--target "main:git=<URL>#main"`):
-nodes fetch before work, rebase checked and reviewed deliveries onto the newest tip, and
+repository, register its integration branch (`--target "integration:git=<URL>#integration"`):
+nodes fetch before work, rebase deliveries onto the newest tip, and
 fast-forward push with the node user's Git configuration and credentials (never
-`--force`). To land work in a review system or another external place, give the
+`--force`). Checks and review decide afterwards whether the item is confirmed, so
+keep the release branch out of the target list and move it yourself, to a commit whose
+items are confirmed and whose full checks passed. To land work in a review system or another external place, give the
 repository a publisher target instead (`--target "main:<publisher>=<target>"`).
 [Setup](SETUP.md#publish-to-an-external-system) shows both, and
 `teuet publisher check` [checks a publisher](EXTENSIONS.md#check-a-publisher)

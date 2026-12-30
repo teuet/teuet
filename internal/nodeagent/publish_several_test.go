@@ -20,7 +20,7 @@ func TestReworkOfSeveralRepositories(t *testing.T) {
 	roots := map[domain.ID]string{"landed": testRepository(t), "changed": testRepository(t), "kept": testRepository(t)}
 	order := []domain.ID{"landed", "changed", "kept"}
 	earlier := map[domain.ID]domain.Hash{}
-	pull := kernel.PullLeaseResult{RepoIDs: order, DeliverySHA256s: earlier,
+	pull := kernel.PullLeaseResult{RepoIDs: order, DeliverySHA256s: earlier, LandedRepoIDs: []domain.ID{"landed"},
 		RepoDirs: map[domain.ID]string{"landed": "1-app", "changed": "2-app", "kept": "3-app"}}
 	for _, id := range order {
 		stored, err := plugin.PutCommit(cas, commitFiles(t, roots[id], "main", "docs/guide.md=earlier "+string(id)))
@@ -28,13 +28,11 @@ func TestReworkOfSeveralRepositories(t *testing.T) {
 			t.Fatal(err)
 		}
 		earlier[id] = stored.SHA256
-		if id != "landed" {
-			pull.PathClaims = append(pull.PathClaims, domain.PathClaim{RepoID: id})
-		}
+		pull.PathClaims = append(pull.PathClaims, domain.PathClaim{RepoID: id})
 	}
 	started, changes := 0, true
 	runtime := &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
-		if started++; started == 1 && changes {
+		if started++; started == 2 && changes {
 			writeFile(t, req.CWD, "main.go", "package app\n")
 			testGit(t, req.CWD, "add", "main.go")
 			testGit(t, req.CWD, "commit", "-m", "correct the change")
@@ -51,7 +49,7 @@ func TestReworkOfSeveralRepositories(t *testing.T) {
 	}
 	run := domain.Run{ID: "rework", DossierID: ptr(domain.ID("dossier")), Role: domain.RunWorker, Runtime: "fake", LeaseEpoch: 1}
 	got := a.executeRun(t.Context(), run, pull)
-	if got.Outcome != domain.RunSucceeded || len(got.RepoDeliveries) != 3 || started != 2 {
+	if got.Outcome != domain.RunSucceeded || len(got.RepoDeliveries) != 3 || started != 3 {
 		t.Fatalf("receipt = %+v after %d starts", got, started)
 	}
 	for i, id := range order {
@@ -142,12 +140,16 @@ func TestReworkOfSeveralRepositoriesMultiCommitLanded(t *testing.T) {
 
 	pull := kernel.PullLeaseResult{
 		RepoIDs:                 order,
-		PathClaims:              []domain.PathClaim{{RepoID: "changed"}},
+		PathClaims:              []domain.PathClaim{{RepoID: "landed"}, {RepoID: "changed"}},
+		LandedRepoIDs:           []domain.ID{"landed"},
 		DeliverySHA256s:         map[domain.ID]domain.Hash{"landed": landedArt.SHA256, "changed": changedArt.SHA256},
 		DeliveryPatchIdentities: origPatches,
 		RepoDirs:                map[domain.ID]string{"landed": "1-landed", "changed": "2-changed"},
 	}
 	runtime := &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+		if strings.Contains(req.Prompt, "only the changes for repository landed") {
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
+		}
 		// Rebase the changed repo onto the new main with the identical patch.
 		testGit(t, req.CWD, "reset", "--hard", "main")
 		writeFile(t, req.CWD, "app.go", "package app\n")

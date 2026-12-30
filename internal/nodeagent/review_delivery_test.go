@@ -1114,11 +1114,12 @@ func TestReviewerRepairsInItsSession(t *testing.T) {
 				}
 				return
 			}
-			// The same parent, so the branch has the commits of the delivery and the first is untouched.
-			const format = "--format=%P|%an <%ae> %ai|%cn <%ce>%n%B"
-			want := testGit(t, repo, "log", "-1", format, oid) + "\nCo-Authored-By: bob-model <teuet@example.invalid>"
-			if got := testGit(t, repo, "log", "-1", format, branch); got != want {
-				t.Errorf("commit = %s\nwant %s", got, want)
+			// A commit of its own on top of the delivery, which may have landed already.
+			if parent := testGit(t, repo, "rev-parse", branch+"^"); parent != oid {
+				t.Errorf("the repair stands on %s, want the delivery %s", parent, oid)
+			}
+			if body := testGit(t, repo, "log", "-1", "--format=%B", branch); !strings.HasSuffix(body, "\nCo-Authored-By: bob-model <teuet@example.invalid>") {
+				t.Errorf("message = %s", body)
 			}
 			if got := testGit(t, repo, "show", branch+":example.go"); !strings.Contains(got, "// alice") {
 				t.Errorf("the repair is not in the commit: %s", got)

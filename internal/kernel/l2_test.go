@@ -231,9 +231,6 @@ func TestL0RefusesL2(t *testing.T) {
 		{"unknown runtime", func(*l2Fixture) domain.CoordinatorDecision {
 			return domain.CoordinatorDecision{Decision: domain.CoordRoute, Runtime: "paid", Brief: "b"}
 		}, "not a runtime with a pool"},
-		{"check of an item that did not merge", func(*l2Fixture) domain.CoordinatorDecision {
-			return domain.CoordinatorDecision{Decision: domain.CoordCloseCheck, CheckID: "check", Commit: "abc", Brief: "b"}
-		}, "merged delivery"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newL2Fixture(t)
@@ -323,7 +320,6 @@ func TestNewGoalVoidsWakesAboutOldWork(t *testing.T) {
 		"stranded rejection":    {domain.WakeReviewBlock, true, true, false},
 		"pending failed check":  {domain.WakeAcceptanceFailure, false, false, false},
 		"pending stopped run":   {domain.WakeWorkerStopped, false, false, false},
-		"pending regression":    {domain.WakePostMergeFailure, false, false, false},
 		"pending order request": {domain.WakeCoordination, false, false, true},
 		"queued order request":  {domain.WakeCoordination, true, false, true},
 	} {

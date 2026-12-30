@@ -72,12 +72,7 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 			check(t, err)
 			actor := nodePrincipal(node.ID)
 			pull := func(role domain.RunRole) kernel.PullLeaseResult {
-				req := kernel.PullLeaseRequest{NodeID: node.ID}
-				if role == domain.RunReviewer || role == domain.RunVerifier {
-					req.Target = &dispatch.AcceptanceTarget{Role: role, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: f.dossier(d.ID).Delivery.ArtifactSHA256}
-				}
-				res, err := f.l0.PullLease(t.Context(), actor, req)
-				check(t, err)
+				res, _ := f.next(node.ID, func(run domain.Run) bool { return run.Role == role })
 				return res
 			}
 			deliver := func(run domain.Run, from, to string, paths []string, proof bool) domain.Hash {
@@ -104,7 +99,7 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 			}
 
 			f.sweep()
-			worker, _ := f.pullRole(node.ID, domain.RunWorker)
+			worker := f.pullRole(node.ID, domain.RunWorker)
 			paths := []string{"delivery.txt"}
 			if name == "migration number" {
 				paths = []string{"internal/store/migrations/0018_alice.sql"}
@@ -115,7 +110,7 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 			if name == "reviewer repair" {
 				judged := deliver(worker, base, strings.Repeat("a", 40), paths, false)
 				f.passRequiredChecks(node.ID, f.dossier(d.ID))
-				reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
+				reviewer := f.pullRole(node.ID, domain.RunReviewer)
 				art, err := plugin.PutCommit(t.TempDir(), tip)
 				check(t, err)
 				artifact = art.SHA256
@@ -131,11 +126,11 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 			} else {
 				artifact = deliver(worker, base, tip, paths, true)
 				f.passRequiredChecks(node.ID, f.dossier(d.ID))
-				reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
+				reviewer := f.pullRole(node.ID, domain.RunReviewer)
 				f.approveReview(node.ID, reviewer, artifact, nil)
 			}
 			d = f.dossier(d.ID)
-			m, _ := f.pullRole(node.ID, domain.RunMerge)
+			m := f.pullRole(node.ID, domain.RunMerge)
 			const ref = "refs/heads/main"
 			op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, ref)
 			req := kernel.CheckSideEffectRequest{OpID: op, DossierID: d.ID, RunID: m.ID,
@@ -303,12 +298,7 @@ func TestMechanicalRebaseMutationCheckCloses(t *testing.T) {
 			check(t, err)
 			actor := nodePrincipal(node.ID)
 			pull := func(role domain.RunRole) kernel.PullLeaseResult {
-				req := kernel.PullLeaseRequest{NodeID: node.ID}
-				if role == domain.RunReviewer || role == domain.RunVerifier {
-					req.Target = &dispatch.AcceptanceTarget{Role: role, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: f.dossier(d.ID).Delivery.ArtifactSHA256}
-				}
-				res, err := f.l0.PullLease(t.Context(), actor, req)
-				check(t, err)
+				res, _ := f.next(node.ID, func(run domain.Run) bool { return run.Role == role })
 				return res
 			}
 			deliver := func(run domain.Run, from, to string) domain.Hash {
@@ -324,13 +314,13 @@ func TestMechanicalRebaseMutationCheckCloses(t *testing.T) {
 			}
 
 			f.sweep()
-			worker, _ := f.pullRole(node.ID, domain.RunWorker)
+			worker := f.pullRole(node.ID, domain.RunWorker)
 			art1 := deliver(worker, base, tip)
 			f.passRequiredChecks(node.ID, f.dossier(d.ID))
-			reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
+			reviewer := f.pullRole(node.ID, domain.RunReviewer)
 			f.approveReview(node.ID, reviewer, art1, nil)
 
-			m1, _ := f.pullRole(node.ID, domain.RunMerge)
+			m1 := f.pullRole(node.ID, domain.RunMerge)
 			const ref = "refs/heads/main"
 			op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, ref)
 			ask, err := f.l0.OpenAsk(t.Context(), owner, kernel.AskRequest{
@@ -421,12 +411,7 @@ func TestMechanicalRebaseMultiRepoReview(t *testing.T) {
 			check(t, err)
 			actor := nodePrincipal(node.ID)
 			pull := func(role domain.RunRole) kernel.PullLeaseResult {
-				req := kernel.PullLeaseRequest{NodeID: node.ID}
-				if role == domain.RunReviewer || role == domain.RunVerifier {
-					req.Target = &dispatch.AcceptanceTarget{Role: role, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: f.dossier(d.ID).Delivery.ArtifactSHA256}
-				}
-				res, err := f.l0.PullLease(t.Context(), actor, req)
-				check(t, err)
+				res, _ := f.next(node.ID, func(run domain.Run) bool { return run.Role == role })
 				return res
 			}
 			deliverManifest := func(run domain.Run, patchA domain.Hash, toA, fromB, toB string) domain.Hash {
@@ -460,7 +445,7 @@ func TestMechanicalRebaseMultiRepoReview(t *testing.T) {
 			}
 
 			f.sweep()
-			worker, _ := f.pullRole(node.ID, domain.RunWorker)
+			worker := f.pullRole(node.ID, domain.RunWorker)
 			fullPatchA := merge.PatchIdentity(t.Context(), gA.root, baseA, tipA)
 			lastOnlyPatchA := merge.PatchIdentity(t.Context(), gA.root, midA, tipA)
 			if fullPatchA == "" || fullPatchA == lastOnlyPatchA {
@@ -468,10 +453,10 @@ func TestMechanicalRebaseMultiRepoReview(t *testing.T) {
 			}
 			m1Hash := deliverManifest(worker, fullPatchA, tipA, baseB, tipB)
 			f.passRequiredChecks(node.ID, f.dossier(d.ID))
-			reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
+			reviewer := f.pullRole(node.ID, domain.RunReviewer)
 			f.approveReview(node.ID, reviewer, m1Hash, nil)
 
-			m1, _ := f.pullRole(node.ID, domain.RunMerge)
+			m1 := f.pullRole(node.ID, domain.RunMerge)
 			const ref = "refs/heads/main"
 			opA := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, string(repoA.ID)+":"+ref)
 			opB := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, string(repoB.ID)+":"+ref)

@@ -470,7 +470,7 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 			}
 		}
 		var skip domain.ID
-		if req.Option == domain.RerunCheckOption && ask.Rule().Reserved && !ask.Is(domain.AboutRegression) {
+		if req.Option == domain.RerunCheckOption && ask.Rule().Reserved {
 			skip = ask.DossierIDs[0] // the end of the question must not start a worker first
 		}
 		if option != nil && domain.WorkRequestAsk(ask) {
@@ -576,7 +576,7 @@ type delegatedAnswer struct {
 // requireAnswerer lets the Ask's addressee answer it. The L3 of that owner may choose
 // rerun_check wherever L0 offers it: that runs the check again and decides nothing.
 // It may answer retry on an escalate_intent or l2_wake_budget_exhausted Ask with its own
-// token (it can end that hold with a steer anyway), and without a limit on a merge_conflict Ask. It may choose the other options on a post-merge regression Ask, or retry on a rework_cap
+// token (it can end that hold with a steer anyway), and without a limit on a merge_conflict Ask. It may choose retry on a rework_cap
 // or platform_refused Ask (at most twice per goal revision), only under an acceptance grant that would let its
 // approval confirm the item (SPEC §4.5); that answer is returned so it is recorded with the grant.
 func (c command) requireWorkRequestNotTransferred(ask domain.Ask) error {
@@ -631,7 +631,6 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 			return nil, ErrForbidden
 		}
 		return nil, c.checkL3RetryLimit(ask)
-	case ask.Is(domain.AboutRegression):
 	case needsGrant:
 		if req.Option != "retry" {
 			return nil, ErrForbidden
@@ -733,21 +732,20 @@ func (c command) actingGrant(d domain.Dossier) (domain.ID, error) {
 	return "", nil
 }
 
-// applyAnswer applies what an answered hold, operation or post-merge regression Ask means for
+// applyAnswer applies what an answered hold or operation Ask means for
 // its item (SPEC §4.5, §4.10). Every other Ask only records its answer.
 func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
-	_, _, probeID, regression := parsePostMergeRegressionKey(ask.RootCauseKey)
 	external := ask.Is(domain.AboutExternalChange)
 	comments := ask.Is(domain.AboutExternalComments)
 	stopped := option == "deny" && ask.Is(domain.AboutAuthorization) ||
 		option == "park" && ask.Is(domain.AboutUnknownOutcome)
 	rerun := option == domain.RerunCheckOption && ask.Rule().Reserved
-	if len(ask.DossierIDs) != 1 || (!regression && !external && !comments && !stopped && !rerun && !ask.Rule().Hold && !ask.Is(domain.AboutInconclusive)) {
+	if len(ask.DossierIDs) != 1 || (!external && !comments && !stopped && !rerun && !ask.Rule().Hold && !ask.Is(domain.AboutInconclusive)) {
 		return nil
 	}
 	d, err := c.tx.Dossier(c.ctx, ask.DossierIDs[0])
 	switch {
-	case err != nil || (!regression && domain.TerminalState(d.State)):
+	case err != nil || domain.TerminalState(d.State):
 	case comments:
 		return c.answerCommentAsk(d, ask, option, reason)
 	case stopped:
@@ -761,24 +759,6 @@ func (c command) applyAnswer(ask domain.Ask, option, reason string) error {
 			text = "A required check could not give a verdict"
 		}
 		_, err = c.park(d, domain.ParkReason{Kind: domain.ParkSteer, Text: text}, domain.EventDetail{ReasonCode: "ask_answered:park"})
-	case regression && d.State == domain.DossierParked:
-		// L2 stopped the item. The answer settles the check, so it continues.
-		if _, err = c.reactivate(d, domain.EventDetail{ReasonCode: "ask_answered:" + option}); err == nil {
-			err = c.applyAnswer(ask, option, reason)
-		}
-	case regression && rerun:
-		return invalid("a landed delivery's checks cannot run again")
-	case regression:
-		// The disposition stands in for the failed check; the merge stands.
-		ev := c.event(domain.EventPostMergeRegressionDisposed, domain.EntityDossier, d.ID, &d.ID)
-		ev.Detail.ReasonCode, ev.Detail.RelatedIDs = ask.RootCauseKey, []domain.ID{probeID}
-		if ev.Detail.Changes, err = fieldChange[any](nil, "disposition", nil, option); err != nil {
-			return err
-		}
-		if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
-			return err
-		}
-		_, err = c.settle(d, "", nil, false)
 	case rerun && ask.Is(domain.AboutInconclusive):
 		_, err = c.releaseNodeHold(d, nil)
 	case rerun:

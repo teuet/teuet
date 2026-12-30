@@ -292,14 +292,11 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 		if err != nil {
 			return "", "", err
 		}
-		if !progress.Cleared {
-			return "delivery_review_not_cleared", "", nil
-		}
 		if run.LeaseEpoch != 0 && run.DossierID != nil && !progress.Matches[run.ID] {
 			return "stale_delivery", "", nil
 		}
-		if !progress.MergeChecksPassed {
-			return "delivery_checks_not_cleared", "", nil
+		if hold, err := dispatch.LandingHold(c.ctx, c.tx, d, progress); err != nil || hold != "" {
+			return hold, "", err
 		}
 		if reason, err := c.invalidMergeTarget(d, req.Target); err != nil {
 			return "", "", err

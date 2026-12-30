@@ -668,17 +668,25 @@ func TestRulesAutoProposalEmptyRoleBlockedFromReviewerBriefs(t *testing.T) {
 		t.Fatal("failed to find item in treatment half of autoRuleID")
 	}
 
+	kept := make(map[domain.RunRole]PullLeaseResult)
 	pull := func(role domain.RunRole) PullLeaseResult {
 		t.Helper()
 		check(t, f.svc.Sweep(ctx))
+		if lease, ok := kept[role]; ok {
+			return lease
+		}
 		for {
 			lease := unwrap(f.svc.PullLease(ctx, workNode, PullLeaseRequest{NodeID: workNode.ID}))(t)
 			if !lease.Leased {
 				t.Fatalf("missing %s lease for %s", role, target.ID)
 			}
-			if lease.Run.Role == role && lease.Run.DossierID != nil && *lease.Run.DossierID == target.ID {
+			if lease.Run.DossierID == nil || *lease.Run.DossierID != target.ID {
+				continue
+			}
+			if lease.Run.Role == role {
 				return lease
 			}
+			kept[lease.Run.Role] = lease
 		}
 	}
 	workerLease := pull(domain.RunWorker)

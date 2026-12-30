@@ -498,15 +498,6 @@ func (c command) fixedEntries(d domain.Dossier, keep func(domain.ID) bool) (map[
 	return fixed, err
 }
 
-// landedEntries are the entries that landed, which every later delivery repeats.
-func (c command) landedEntries(d domain.Dossier) (map[domain.ID]domain.Hash, error) {
-	landed, err := dispatch.Landed(c.ctx, c.tx, d)
-	if err != nil || len(landed) == 0 {
-		return nil, err
-	}
-	return c.fixedEntries(d, func(id domain.ID) bool { _, done := landed[id]; return done })
-}
-
 // askExternalDeadline asks the owner once per operation whether to go on waiting for people outside.
 func (c command) askExternalDeadline(d domain.Dossier, se domain.SideEffect, question string) error {
 	key := domain.AboutExternalChange.Key(string(se.OpID) + ":deadline")
@@ -585,11 +576,12 @@ func repositoryPublications(ctx context.Context, r store.Reader, d domain.Dossie
 				last = se
 			}
 		}
-		if se, done := landed[repo.ID]; done {
+		se, done := landed[repo.ID]
+		if done {
 			last = se
 		}
 		switch {
-		case last.State == domain.SideEffectCommitted:
+		case done:
 			status.State, status.Ref = "landed", last.ResultRef
 		case last.State == domain.SideEffectOutcomeUnknown:
 			status.State, status.Ref = string(last.State), last.ResultRef

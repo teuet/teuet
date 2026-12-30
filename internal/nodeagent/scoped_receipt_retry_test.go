@@ -183,10 +183,16 @@ func TestExample(t *testing.T) {
 			if stale {
 				wantResult = domain.VerificationInconclusive
 			}
+			// A pull without other work reports the moved branch, which queues the retry.
 			retry, err := x.node.pullLease(x.ctx, kernel.PullLeaseRequest{NodeID: x.node.cfg.NodeID})
 			x.ok(err)
-			if !retry.Leased || retry.Run.Role != domain.RunVerifier {
-				t.Fatalf("want a verifier, got %+v", retry.Run)
+			for retry.Leased && retry.Run.Role != domain.RunVerifier {
+				x.kept = append(x.kept, retry)
+				retry, err = x.node.pullLease(x.ctx, kernel.PullLeaseRequest{NodeID: x.node.cfg.NodeID})
+				x.ok(err)
+			}
+			if !retry.Leased {
+				t.Fatal("want a verifier, got no lease")
 			}
 			brief, err := decodeVerifyBrief(retry.Brief)
 			x.ok(err)
@@ -289,7 +295,9 @@ func TestScopedRetryFollowsRecordedLandings(t *testing.T) {
 	delivery, err := plugin.PutCommit(root, commit)
 	x.ok(err)
 	x.finish(x.pull(domain.RunWorker).Run, kernel.RunReceipt{Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{delivery}, DeliverySHA256: &delivery.SHA256})
+		Artifacts: []domain.Artifact{delivery}, DeliverySHA256: &delivery.SHA256, DeliveryBases: map[domain.ID]string{x.repo.ID: base}})
+	_, landed := x.merge()
+	x.equal("the delivery lands on the red base", landed.Outcome, domain.RunSucceeded)
 	first := x.pull(domain.RunVerifier)
 	receipt := x.node.executeRun(x.ctx, *first.Run, first)
 	if len(receipt.Probes) != 2 {
@@ -310,29 +318,23 @@ func TestScopedRetryFollowsRecordedLandings(t *testing.T) {
 			return err
 		}))
 	}
-	assertNoVerifier()
 	review := x.pull(domain.RunReviewer)
 	x.equal("review item", *review.Run.DossierID, d.ID)
 
+	// Its own landing moved the branch too. The branch then holds the delivery, so each retry
+	// compares with the commit the delivery was written on.
 	for _, landing := range []struct {
 		file string
 		want domain.VerificationResult
 	}{
+		{"", domain.VerificationInconclusive},
 		{"docs/guide.md=An unrelated landing\n", domain.VerificationInconclusive},
 		{"example.go=package example\n", domain.VerificationPass},
 	} {
-		change := x.create("Land a change on the target branch")
-		artifact, err := plugin.PutCommit(root, x.commit(x.main(), landing.file))
-		x.ok(err)
-		x.finish(x.pull(domain.RunWorker).Run, kernel.RunReceipt{Outcome: domain.RunSucceeded,
-			Artifacts: []domain.Artifact{artifact}, DeliverySHA256: &artifact.SHA256})
-		log, err := objects.Put(x.ctx, domain.ArtifactLog, 1, "evidence", []byte(landing.file))
-		x.ok(err)
-		x.finish(x.pull(domain.RunReviewer).Run, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{log},
-			Review: &kernel.ReviewDisposition{ArtifactSHA256: artifact.SHA256, Decision: domain.DecisionApprove}})
-		x.approve(change)
-		_, merged := x.merge()
-		x.equal("landing outcome", merged.Outcome, domain.RunSucceeded)
+		x.clock.at = x.clock.at.Add(time.Second)
+		if landing.file != "" {
+			x.landChange(landing.file)
+		}
 		tip := x.main()
 		x.equal("registered branch", testGit(t, registered, "rev-parse", "HEAD"), old)
 		x.ok(x.db.View(x.ctx, func(r store.Reader) error {
@@ -367,4 +369,16 @@ func TestScopedRetryFollowsRecordedLandings(t *testing.T) {
 		assertNoVerifier()
 		x.equal("delivery still in review", x.dossier(d).State, domain.DossierDelivered)
 	}
+}
+
+// landChange lands file through an item of its own.
+func (x *externalDrill) landChange(file string) {
+	x.t.Helper()
+	x.create("Land a change on the target branch")
+	artifact, err := plugin.PutCommit(x.node.cfg.CASRoot, x.commit(x.main(), file))
+	x.ok(err)
+	x.finish(x.pull(domain.RunWorker).Run, kernel.RunReceipt{Outcome: domain.RunSucceeded,
+		Artifacts: []domain.Artifact{artifact}, DeliverySHA256: &artifact.SHA256})
+	_, merged := x.merge()
+	x.equal("landing outcome", merged.Outcome, domain.RunSucceeded)
 }

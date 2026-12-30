@@ -13,7 +13,7 @@ import (
 // reportChecks reports the commands the verifier runs on the fixture's replayed tree.
 func (ff *fleetFixture) reportChecks(commit domain.Artifact, name string, results map[domain.ID]domain.VerificationResult) {
 	ff.t.Helper()
-	lease := ff.leasePreMergeVerifier()
+	lease := pullRole(ff.t, ff, domain.RunVerifier)
 	var brief struct {
 		Checks []domain.Check
 	}
@@ -156,7 +156,7 @@ func TestCorrectionWithoutCommitRepeatsFailedCheckOnce(t *testing.T) {
 // A scoped regression the goal does not declare gates no merge, so its repetition is not offered.
 func TestUndeclaredScopedRegressionIsNotRepeated(t *testing.T) {
 	ff, d, commit := preMergeFixture(t, domain.RepoTarget{RepoID: "repo-1"})
-	lease := ff.leasePreMergeVerifier()
+	lease := pullRole(t, ff, domain.RunVerifier)
 	req := preMergeProbeReceipt(lease, commit, artifact(domain.ArtifactLog, "scoped"), domain.VerificationPass)
 	scoped := req.Probes[0]
 	scoped.CheckID, scoped.Result = domain.ScopedCheckID, domain.VerificationFail
@@ -188,13 +188,13 @@ func TestFinalCheckCanBeRerunAfterInconclusiveAndFailure(t *testing.T) {
 	ff.db.tx.dossiers[d.ID] = stored
 
 	ctx := t.Context()
-	first := ff.leasePreMergeVerifier()
+	first := pullRole(t, ff, domain.RunVerifier)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(first, commit, artifact(domain.ArtifactLog, "unavailable"), domain.VerificationInconclusive)))(t)
 	equal(t, "inconclusive leaves the delivery pending", ff.dossier(d.ID).State, domain.DossierDelivered)
 	ff.clock.at = ff.clock.at.Add(environmentRetryBackoff[0])
 	check(t, ff.svc.Sweep(ctx))
 
-	second := ff.leasePreMergeVerifier()
+	second := pullRole(t, ff, domain.RunVerifier)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(second, commit, artifact(domain.ArtifactLog, "first failure"), domain.VerificationFail)))(t)
 	equal(t, "the first final failure sends the item back", ff.dossier(d.ID).State, domain.DossierRunning)
 	if roles := ff.openRunRoles(d.ID); slices.Contains(roles, domain.RunVerifier) {
@@ -202,7 +202,7 @@ func TestFinalCheckCanBeRerunAfterInconclusiveAndFailure(t *testing.T) {
 	}
 	ask := ff.openRerunAsk(d.ID)
 	unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: domain.RerunCheckOption}))(t)
-	third := ff.leasePreMergeVerifier()
+	third := pullRole(t, ff, domain.RunVerifier)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, preMergeProbeReceipt(third, commit, artifact(domain.ArtifactLog, "explicit pass"), domain.VerificationPass)))(t)
 	equal(t, "a person can rerun a final check", ff.dossier(d.ID).State, domain.DossierConfirmed)
 }

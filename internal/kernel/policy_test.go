@@ -304,15 +304,15 @@ func TestSetAutonomyIsHumanRatified(t *testing.T) {
 
 func TestStandardMergeAuthorizationRequiresApprovedReview(t *testing.T) {
 	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
-	verifier := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+	verifier := pullRole(t, ff, domain.RunVerifier)
 	completeReviewProbe(t, ff, *verifier.Run, commit.SHA256)
-	reviewer := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	reviewer := pullRole(t, ff, domain.RunReviewer)
 	pull := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 	equal(t, "merge waits for approval", pull.Leased, false)
 	req := dispositionReceipt(t, *reviewer.Run, commit.SHA256, domain.DecisionApprove)
 	req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
 	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
-	lease := pullReviewFixtureRole(t, ff, domain.RunMerge)
+	lease := pullRole(t, ff, domain.RunMerge)
 	result := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, reviewPublicationRequest(d, lease, commit.SHA256)))(t)
 	equal(t, "reviewed and checked delivery gets a permit", result.Allowed, true)
 }

@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -383,6 +384,8 @@ func TestStoppedCommitAfterPartialPublication(t *testing.T) {
 					return err
 				}
 				return onEvent(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			case 3: // repo1 landed as it should be
+				return onEvent(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
 			default:
 				if err := commitFile(req.CWD, "alice", "stopped2.txt", "alice stopped repo2\n"); err != nil {
 					return err
@@ -395,7 +398,9 @@ func TestStoppedCommitAfterPartialPublication(t *testing.T) {
 	bobRT := &stoppedTestRuntime{
 		onTurn: func(_ context.Context, req plugin.StartRequest, onEvent func(plugin.Event) error) error {
 			b, err := os.ReadFile(filepath.Join(req.CWD, "stopped2.txt"))
-			if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return onEvent(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}}) // repo1 needs nothing
+			} else if err != nil {
 				return err
 			}
 			bobSaw = string(b)
@@ -426,11 +431,7 @@ func TestStoppedCommitAfterPartialPublication(t *testing.T) {
 		t.Fatal("expected initial delivery")
 	}
 
-	// Pass checks and approve review, then create a conflict on repo2's main before merge.
-	f.sweep()
-	f.passRequiredChecks(alice, f.dossier(d.ID))
-	reviewer, _ := f.pullRole(alice, domain.RunReviewer)
-	f.approveReview(alice, reviewer, cur.Delivery.ArtifactSHA256, nil)
+	// Create a conflict on repo2's main before the merge.
 	check(t, commitFile(gRepo2.root, "upstream", "conflict.txt", "main line\n"))
 	f.sweep()
 

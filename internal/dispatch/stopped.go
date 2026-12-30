@@ -51,7 +51,7 @@ func OnTrial(ctx context.Context, r store.Reader, d domain.Dossier) (*domain.Run
 	if err != nil || stopped == nil {
 		return nil, err
 	}
-	passed, err := MutationAllowsMerge(ctx, r, d)
+	passed, err := DeliveryChecksPass(ctx, r, d)
 	if err != nil || passed {
 		return nil, err
 	}

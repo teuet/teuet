@@ -44,24 +44,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	allMatching := len(claims) > 0
 	var answers, comparisons []string
 	replayOnly := len(pull.DeliverySHA256s) > 0
-	// Repositories land in order, so the landed ones, which no claim names, come first. Their
-	// entries are repeated.
-	for _, id := range pull.RepoIDs {
-		entry := domain.RepositoryDelivery{RepoID: id, CommitSHA256: pull.DeliverySHA256s[id]}
-		if entry.CommitSHA256 != "" && !slices.ContainsFunc(claims, func(claim domain.PathClaim) bool { return claim.RepoID == id }) {
-			receipt.RepoDeliveries = append(receipt.RepoDeliveries, entry)
-			pathsKnown = false
-			patch := pull.DeliveryPatchIdentities[id]
-			if !domain.ValidDigest(patch) {
-				patch = a.commitPatchIdentity(ctx, roots[id], entry.CommitSHA256)
-			}
-			if patch != "" {
-				patches[id] = patch
-			} else {
-				patchesKnown = false
-			}
-		}
-	}
+	receipt.DeliveryBases = make(map[domain.ID]string, len(pull.RepoIDs))
 	for i, claim := range claims {
 		earlier := cmp.Or(pull.EarlierCommits[claim.RepoID], pull.DeliverySHA256s[claim.RepoID])
 		partRun := run
@@ -117,7 +100,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 			}
 			part = kernel.RunReceipt{
 				Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{kept}, DeliverySHA256: &kept.SHA256,
-				PatchIdentity: keptPatch,
+				PatchIdentity: keptPatch, DeliveryBases: pull.DeliveryBases,
 			}
 		} else {
 			changed = true
@@ -155,6 +138,9 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 			patches[claim.RepoID] = part.PatchIdentity
 		} else {
 			patchesKnown = false
+		}
+		if base := part.DeliveryBases[claim.RepoID]; base != "" {
+			receipt.DeliveryBases[claim.RepoID] = base
 		}
 		receipt.Artifacts = append(receipt.Artifacts, part.Artifacts...)
 		pathsKnown = pathsKnown && len(part.ChangedPaths) > 0
@@ -222,7 +208,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	return receipt
 }
 
-// commitPatchIdentity computes the patch identity of a single-parent kept or landed commit.
+// commitPatchIdentity computes the patch identity of a single-parent kept commit.
 func (a *agent) commitPatchIdentity(ctx context.Context, root string, artifact domain.Hash) domain.Hash {
 	if root == "" || artifact == "" || a.cfg.CASRoot == "" {
 		return ""
@@ -458,6 +444,9 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 		}
 	}
 	a.describeChange(ctx, root, tip, base, receipt)
+	if fork, err := gitLine(ctx, root, "merge-base", base, tip); err == nil && len(pull.PathClaims) > 0 {
+		receipt.DeliveryBases = map[domain.ID]string{pull.PathClaims[0].RepoID: fork}
+	}
 }
 
 func sameTree(ctx context.Context, root, left, right string) bool {

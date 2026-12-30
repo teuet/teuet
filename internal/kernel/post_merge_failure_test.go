@@ -10,7 +10,7 @@ import (
 
 // postMergeFixture builds a repo-targeted, standard-weight dossier with one required probe
 // check, carries it through worker delivery, review, a passing pre-merge verifier, and a
-// committed merge, and returns the dossier and the delivered commit's hash. VerifierBeforeMerge
+// committed merge, and returns the dossier and the delivered commit's hash. NeedsVerifier
 // is true throughout (SPEC §3.4), so every required probe check from here on is judged against
 // the published (post-merge) verifier only.
 func postMergeFixture(t *testing.T) (*fleetFixture, domain.Dossier, domain.Artifact) {
@@ -48,7 +48,7 @@ func preparePostMergeFixture(t *testing.T, ids ...domain.ID) (*fleetFixture, dom
 	commit := artifact(domain.ArtifactCommit, "post-merge-work")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
 
-	review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+	review := pullRole(t, ff, domain.RunReviewer)
 	equal(t, "reviewer leased before the pre-merge verifier", review.Run.Role, domain.RunReviewer)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: review.Run.ID, LeaseEpoch: review.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -56,7 +56,7 @@ func preparePostMergeFixture(t *testing.T, ids ...domain.ID) (*fleetFixture, dom
 		Review:    &ReviewDisposition{ArtifactSHA256: commit.SHA256, Decision: domain.DecisionApprove},
 	}))(t)
 
-	verifier1 := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+	verifier1 := pullRole(t, ff, domain.RunVerifier)
 	equal(t, "pre-merge verifier gates the merge", verifier1.Run.Role, domain.RunVerifier)
 	evidence1 := artifact(domain.ArtifactLog, "pre-merge-probe-pass")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
@@ -67,7 +67,7 @@ func preparePostMergeFixture(t *testing.T, ids ...domain.ID) (*fleetFixture, dom
 
 	land := func() {
 		t.Helper()
-		merge := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		merge := pullRole(t, ff, domain.RunMerge)
 		equal(t, "merge leased once the probe passes", merge.Run.Role, domain.RunMerge)
 		opID := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
 		put(&ff.db.tx.sideEffects, opID, domain.SideEffect{
@@ -105,8 +105,8 @@ func publishedProbeReceipt(lease PullLeaseResult, commit, evidence domain.Artifa
 	}
 }
 
-// A publisher still verifies the landed result and lets the owner dispose of a failed check.
-func TestPublisherRegressionNoActionConfirms(t *testing.T) {
+// A publisher verifies the landed result, and a failure there sends the same item back.
+func TestPublisherResultFailureReturnsToWriter(t *testing.T) {
 	ff, d, commit := postMergeFixture(t)
 	ctx := t.Context()
 	const target = "example.invalid/alice/project:main"
@@ -120,27 +120,19 @@ func TestPublisherRegressionNoActionConfirms(t *testing.T) {
 	effect.OpID = domain.SideEffectOpID(d.ID, d.Intent.Rev, effect.Action, target)
 	put(&ff.db.tx.sideEffects, effect.OpID, effect)
 	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+		PoolID: "pool", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-mid"}, AllowedRepos: []domain.ID{"repo-1"},
+		OK: true, RemainingUnits: ptr(8), CapacityUnits: ptr(10),
+	}))(t)
 
 	check(t, ff.svc.Sweep(ctx))
-	lease := pullReviewFixtureRole(t, ff, domain.RunVerifier)
-	log := artifact(domain.ArtifactLog, "publisher result failed the required check")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(lease, commit, log, domain.VerificationFail)))(t)
-	runCmd(t, ff, func(c command) error {
-		_, _, err := c.askRegressions(ff.dossier(d.ID))
-		return err
-	})
-
-	for _, ask := range unwrap(ff.db.tx.Asks(ctx, &d.ID))(t) {
-		if ask.State != domain.AskOpen || !ask.Is(domain.AboutRegression) {
-			continue
-		}
-		unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "no_action"}))(t)
-		confirmed := ff.dossier(d.ID)
-		equal(t, "publisher delivery confirmed", confirmed.State, domain.DossierConfirmed)
-		if confirmed.ConfirmBasis == nil || *confirmed.ConfirmBasis != domain.ConfirmProbe {
-			t.Fatalf("publisher confirmation basis = %v, want probe", confirmed.ConfirmBasis)
-		}
-		return
+	for _, want := range []domain.DossierState{domain.DossierDelivered, domain.DossierRunning} {
+		lease := pullRole(t, ff, domain.RunVerifier)
+		log := artifact(domain.ArtifactLog, "publisher result failed the required check: "+string(want))
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(lease, commit, log, domain.VerificationFail)))(t)
+		equal(t, "state after the failure", ff.dossier(d.ID).State, want)
 	}
-	t.Fatal("publisher regression did not open a question")
+	equal(t, "same goal", ff.dossier(d.ID).Intent.Rev, d.Intent.Rev)
+	equal(t, "questions", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
+	pullRole(t, ff, domain.RunWorker)
 }

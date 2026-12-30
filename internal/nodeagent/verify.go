@@ -232,7 +232,7 @@ func workerScopedCheckLine(ctx context.Context, worktree, source, target string)
 	if err != nil || base == "" {
 		return ""
 	}
-	return "- [required] " + string(domain.ScopedCheckID) + " (probe): added before merge when there are affected Go packages. Run from the checkout root: teuet scoped-test " + tip + "\n"
+	return "- [required] " + string(domain.ScopedCheckID) + " (probe): added when there are affected Go packages. Run from the checkout root: teuet scoped-test " + tip + "\n"
 }
 
 func scopedCheck(ctx context.Context, worktree, baseOID, to string) (*domain.Check, error) {
@@ -261,7 +261,7 @@ func scopedCheck(ctx context.Context, worktree, baseOID, to string) (*domain.Che
 	}, nil
 }
 
-// scopedVerifyBase returns the merge base of protectedTip and head for a pre-merge
+// scopedVerifyBase returns the merge base of protectedTip and head for a
 // scoped check (SPEC §4.11, requirement 1). Using the merge base keeps changes made
 // on main since the delivery's fork point out of scope and out of base comparisons.
 // When there is no merge base, it returns empty so the scoped check has no base.

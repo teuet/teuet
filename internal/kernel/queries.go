@@ -476,6 +476,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Operation:          operationStatus(d, sideEffects, asks),
 			SeenByL3:           seen,
 			ReviewRetainedFrom: review.RetainedFrom,
+			LandedCommits:      landedCommits(d, sideEffects),
 			Outcome:            itemOutcome(d, sideEffects, seen),
 			MergeName:          d.MergeName(),
 			Wait:               wait,
@@ -1123,14 +1124,9 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 			continue
 		}
 		current := out[id].Detail
-		// Use the review's dependency on checks as a fallback for the check's own wait.
-		if current != nil && wait.Detail.Token == domain.ReviewWaitingForChecks {
-			continue
-		}
 		if run.Role != domain.RunAuditor &&
 			(current == nil || dispatch.WorkerCapacityHold(wait.Detail) ||
-				run.Role == domain.RunReviewer && !dispatch.WorkerCapacityHold(current) ||
-				run.Role == domain.RunVerifier && current.Token == domain.ReviewWaitingForChecks) {
+				run.Role == domain.RunReviewer && !dispatch.WorkerCapacityHold(current)) {
 			out[id] = wait
 		}
 	}

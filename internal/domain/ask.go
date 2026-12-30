@@ -41,7 +41,7 @@ type AskRule struct {
 	Escalated        bool // the L3 may answer retry with its own token
 	RetryNeedsGrant  bool // the L3 may answer retry only under an acceptance grant
 	SupervisorFirst  bool // SPEC §7.4
-	AllowsVerifier   bool // a delivered item is verified meanwhile, which can answer it
+	AllowsChecks     bool // a delivered item is checked and reviewed meanwhile
 	EndsWithRevision bool // a new goal revision withdraws it
 	OutlivesItem     bool // stays when its items have ended
 }
@@ -56,9 +56,9 @@ var askRules = map[AskTopic]AskRule{
 	AboutUnknownModel:     {Reserved: true, Informs: true, Hold: true},
 	AboutL2Unavailable:    {Reserved: true},
 	AboutInconclusive:     {Reserved: true, SupervisorFirst: true, EndsWithRevision: true},
-	AboutRegression:       {Reserved: true, SupervisorFirst: true, AllowsVerifier: true, EndsWithRevision: true},
-	AboutAuthorization:    {AllowsVerifier: true, EndsWithRevision: true}, // prepareAsk checks who opens it
-	AboutHumanContext:     {},                                             // validateEscalation checks what it names
+	AboutRegression:       {Reserved: true, Informs: true, EndsWithRevision: true},
+	AboutAuthorization:    {AllowsChecks: true, EndsWithRevision: true}, // prepareAsk checks who opens it
+	AboutHumanContext:     {},                                           // validateEscalation checks what it names
 	AboutUnknownOutcome:   {Reserved: true},
 	AboutExternalChange:   {Reserved: true, Informs: true},
 	AboutExternalComments: {Reserved: true},
@@ -126,7 +126,7 @@ const RerunCheckOption = "rerun_check"
 // AskBlocksRun reports whether ask keeps a run of role from starting on d.
 func AskBlocksRun(ask Ask, role RunRole, d Dossier) bool {
 	rule := ask.Rule()
-	return !rule.Informs && !(rule.AllowsVerifier && role == RunVerifier && d.State == DossierDelivered)
+	return !rule.Informs && !(rule.AllowsChecks && (role == RunVerifier || role == RunReviewer) && d.State == DossierDelivered)
 }
 
 // BlockingAsk returns the Ask that holds an item, or nil. An empty dossier ID means the caller already scoped the Ask history.

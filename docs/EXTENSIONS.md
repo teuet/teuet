@@ -121,7 +121,7 @@ ends it at once and touches no other token.
   operation's authority: a listed tool never grants permission.
   To send a live message, call `steer` with arguments like
   `{"DossierID":"d1","Kind":"append_only","Scope":"info","Live":true,"Payload":{"note":"Check logs"}}`.
-  Reviews, checks and merges continue after a live message on a delivered item.
+  Landing, checks and reviews continue after a live message on a delivered item.
   Include `"rework":true` in the payload to take the delivery back. The result's
   `DeliveryTakenBack` flag reports a withdrawal, and `Steer.target_run_id` names
   the running worker targeted by a live message when there is one.

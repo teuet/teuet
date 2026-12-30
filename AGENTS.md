@@ -25,6 +25,7 @@ A change that breaks one of these is rejected, however good its code is. Reviewe
 ## Working rules
 
 - `docs/SPEC.md` is normative for behavior; `docs/DESIGN.md` for intent; `docs/ROADMAP.md` for what is done and what comes next. Design rationale for individual features lives in `docs/notes/`.
+- Use one sentence per line in `docs/SPEC.md` and `docs/DESIGN.md` so that changes merge.
 - In fleet runs, workers run gofmt and, while editing, run by name only new or edited tests or those directly covering changed lines. Once finished, run the commands listed in the brief, including the scoped Go tests when listed. Skip checks that already passed on the same content. Fix failures introduced by the change in-session and leave failures already on the base alone. Name any check left to the node because its prerequisites are missing or it would exceed the remaining time. The node's checks after delivery determine acceptance. Reviewers run at most one test to prove a finding if no check ran it on that commit.
 - Otherwise build with `go build ./...` and run `make check` for gofmt, vet, and tests (with the local Go install: `make check GO="$HOME/.local/go/bin/go"`). Postgres tests run when `TEUET_PG_URL` is set; run them, and `-race`, before any release.
 - Keep dependencies lean: Go standard library plus `modernc.org/sqlite` and `github.com/jackc/pgx/v5` only.

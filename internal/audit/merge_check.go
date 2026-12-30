@@ -12,7 +12,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// MergeCheckAfter is the time from the first lease of the delivery's pre-merge check (SPEC §5.1).
+// MergeCheckAfter is the time from the first lease of the delivery's check (SPEC §5.1).
 const MergeCheckAfter = 30 * time.Minute
 
 const mergeCheckRoot = "merge_check_slow:"
@@ -47,10 +47,10 @@ func mergeCheckAlerts(ctx context.Context, tx store.Reader, dossiers []domain.Do
 		if wait.Detail != nil && dispatch.RoutingRuleBlock(wait.Detail.Token) {
 			continue
 		}
-		beforeMerge := dispatch.VerifierBeforeMerge(d)
+		checked := dispatch.NeedsVerifier(d)
 		eligible := func(r domain.Run) bool {
 			return r.IntentRev == d.Intent.Rev && (r.LeasedAt != nil || !r.QueuedAt.Before(d.Delivery.DeliveredAt)) &&
-				(r.Role == domain.RunMerge || beforeMerge)
+				(r.Role == domain.RunMerge || checked)
 		}
 		if !slices.ContainsFunc(byItem[d.ID], func(r domain.Run) bool { return eligible(r) && r.EndedAt == nil }) ||
 			!slices.ContainsFunc(byItem[d.ID], func(r domain.Run) bool { return eligible(r) && r.LeasedAt != nil }) {
@@ -59,13 +59,6 @@ func mergeCheckAlerts(ctx context.Context, tx store.Reader, dossiers []domain.Do
 		review, err := dispatch.DeliveryReview(ctx, tx, d)
 		if err != nil {
 			return nil, nil, err
-		}
-		published, err := dispatch.DeliveryPublished(ctx, tx, d, review)
-		if err != nil {
-			return nil, nil, err
-		}
-		if published {
-			continue
 		}
 		var mergeQueued time.Time
 		for _, r := range byItem[d.ID] {
@@ -139,7 +132,7 @@ func mergeCheckAlerts(ctx context.Context, tx store.Reader, dossiers []domain.Do
 		alerts = append(alerts, domain.Alert{
 			Kind: domain.AlertMergeCheckSlow, RootCauseKey: mergeCheckRoot + string(check.first.ID),
 			Addressee: d.Owner, Tier: domain.InboxP1, DossierIDs: []domain.ID{d.ID},
-			Message: fmt.Sprintf("Pre-merge check for %s since %s. %s", d.ID,
+			Message: fmt.Sprintf("Check for %s since %s. %s", d.ID,
 				check.first.LeasedAt.Format(time.RFC3339), mergeCheckStatus(check, waits[d.ID], at)),
 		})
 	}

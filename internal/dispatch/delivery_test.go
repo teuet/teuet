@@ -19,23 +19,23 @@ func TestRequiredProbeGatesMerge(t *testing.T) {
 			Acceptance: []domain.Check{{ID: "c1", Kind: domain.CheckProbe, Spec: "true", Required: true}},
 		}},
 	}
-	if !VerifierBeforeMerge(d) {
+	if !NeedsVerifier(d) {
 		t.Fatal("a required probe must dispatch the verifier")
 	}
 	d2 := d
 	d2.RepoTargets = append(append([]domain.RepoTarget{}, d.RepoTargets...), domain.RepoTarget{RepoID: "r2"})
-	if !VerifierBeforeMerge(d2) {
+	if !NeedsVerifier(d2) {
 		t.Fatal("multi-repo dossiers must dispatch the verifier too")
 	}
-	if ok, err := MutationAllowsMerge(context.Background(), newFakeTx(), d2); err != nil || ok {
+	if ok, err := DeliveryChecksPass(context.Background(), newFakeTx(), d2); err != nil || ok {
 		t.Fatalf("multi-repo merge without probe evidence: allows=%v err=%v", ok, err)
 	}
 	d.Intent.Acceptance = []domain.Check{{ID: "owner", Kind: domain.CheckHuman, Required: true}}
 	d2.Intent.Acceptance = d.Intent.Acceptance
-	if VerifierBeforeMerge(d) || !VerifierBeforeMerge(d2) {
+	if NeedsVerifier(d) || !NeedsVerifier(d2) {
 		t.Fatal("without a command check only several repositories need the verifier")
 	}
-	if ok, err := MutationAllowsMerge(context.Background(), newFakeTx(), d2); err != nil || ok {
+	if ok, err := DeliveryChecksPass(context.Background(), newFakeTx(), d2); err != nil || ok {
 		t.Fatalf("several repositories without a verifier run: allows=%v err=%v", ok, err)
 	}
 	d.Intent.Acceptance = []domain.Check{{ID: "c1", Kind: domain.CheckProbe, Spec: "true", Required: true}}
@@ -56,13 +56,13 @@ func TestRequiredProbeGatesMerge(t *testing.T) {
 		{"fail", record(domain.VerificationFail), false},
 		{"pass", record(domain.VerificationPass), true},
 	} {
-		got, err := MutationAllowsMerge(ctx, tc.r, d)
+		got, err := DeliveryChecksPass(ctx, tc.r, d)
 		if err != nil || got != tc.want {
 			t.Fatalf("%s: allows=%v err=%v, want %v", tc.name, got, err, tc.want)
 		}
 	}
 	d.Intent.Acceptance = append(d.Intent.Acceptance, domain.Check{ID: "mutation", Kind: domain.CheckMutation})
-	if ok, err := MutationAllowsMerge(ctx, record(domain.VerificationPass), d); err != nil || ok {
+	if ok, err := DeliveryChecksPass(ctx, record(domain.VerificationPass), d); err != nil || ok {
 		t.Fatalf("optional mutation without a result: allows=%v err=%v", ok, err)
 	}
 }

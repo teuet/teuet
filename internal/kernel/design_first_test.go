@@ -91,7 +91,7 @@ func TestDesignFirstApprovalAndCodeReview(t *testing.T) {
 	equal(t, "design by supervisor", st.DesignBy, "supervisor")
 
 	check(t, ff.svc.Sweep(ctx))
-	w1 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	w1 := pullRole(t, ff, domain.RunWorker)
 	equal(t, "design run flag", w1.DesignRun, true)
 	if !strings.Contains(w1.Brief, "one-page design") || !strings.Contains(w1.Brief, dispatch.DesignReviewRequestLine) {
 		t.Fatalf("design-first brief missing instructions: %q", w1.Brief)
@@ -111,7 +111,7 @@ func TestDesignFirstApprovalAndCodeReview(t *testing.T) {
 	equal(t, "design run is not an attempt", len(d.Attempts), 0)
 
 	// L0 queued one cross-vendor design review carrying the design text.
-	rev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	rev := pullRole(t, ff, domain.RunReviewer)
 	equal(t, "design review flag", rev.DesignReview, true)
 	equal(t, "design review artifact", rev.ReviewArtifact, designArt.SHA256)
 	equal(t, "cross-vendor design review", rev.Run.ReviewerIndependence, domain.ReviewerCrossVendor)
@@ -137,7 +137,7 @@ func TestDesignFirstApprovalAndCodeReview(t *testing.T) {
 	equal(t, "design artifact hash", len(st.Artifacts) == 1 && st.Artifacts[0] == designArt.SHA256, true)
 
 	// Continuation worker carries resume hint from design run and design text in brief.
-	w2 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	w2 := pullRole(t, ff, domain.RunWorker)
 	equal(t, "code run not design-only", w2.DesignRun, false)
 	equal(t, "resumes design session", w2.Run.SessionID, "sess-alice-1")
 	equal(t, "resumes design run", w2.Run.ResumeRunID, w1.Run.ID)
@@ -163,9 +163,9 @@ func TestDesignFirstApprovalAndCodeReview(t *testing.T) {
 			Probes:    []ProbeEvidence{{DeliverySHA256: commit.SHA256, CheckID: "probe-1", EvidenceSHA256: ev.SHA256, Result: domain.VerificationPass}},
 		}))(t)
 	}
-	preVerifier := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+	preVerifier := pullRole(t, ff, domain.RunVerifier)
 	passProbe(*preVerifier.Run)
-	codeRev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	codeRev := pullRole(t, ff, domain.RunReviewer)
 	equal(t, "code review not design review", codeRev.DesignReview, false)
 	if !strings.Contains(codeRev.Brief, designText) || !strings.Contains(codeRev.Brief, "departs from this design") {
 		t.Fatalf("code review brief missing design reference: %q", codeRev.Brief)
@@ -177,7 +177,7 @@ func TestDesignFirstApprovalAndCodeReview(t *testing.T) {
 	codeRevReq.Artifacts = []domain.Artifact{codeLog}
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, codeRevReq))(t)
 
-	mergePull := pullReviewFixtureRole(t, ff, domain.RunMerge)
+	mergePull := pullRole(t, ff, domain.RunMerge)
 	pubReq := reviewPublicationRequest(ff.dossier(d.ID), mergePull, domain.Hash(gitOID))
 	permit := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, pubReq))(t)
 	equal(t, "merge permitted", permit.Allowed, true)
@@ -189,7 +189,7 @@ func TestDesignFirstApprovalAndCodeReview(t *testing.T) {
 		RunID: mergePull.Run.ID, LeaseEpoch: mergePull.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 	}))(t)
 	if ff.dossier(d.ID).State != domain.DossierConfirmed {
-		postVerifier := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+		postVerifier := pullRole(t, ff, domain.RunVerifier)
 		passProbe(*postVerifier.Run)
 	}
 	equal(t, "confirmed after probe", ff.dossier(d.ID).State, domain.DossierConfirmed)
@@ -216,14 +216,14 @@ func TestDesignFirstRequestedChangesAndNoLoop(t *testing.T) {
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
 
-	w1 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	w1 := pullRole(t, ff, domain.RunWorker)
 	designArt := putCASArtifact(t, objects, domain.ArtifactDesign, "Initial design by alice.")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: w1.Run.ID, LeaseEpoch: w1.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 		SessionID: "sess-1", ContextTokens: ptr(int64(1000)), Artifacts: []domain.Artifact{designArt},
 	}))(t)
 
-	rev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	rev := pullRole(t, ff, domain.RunReviewer)
 	const findings = "Drop the extra helper and reuse the existing parser."
 	revReq := dispositionReceipt(t, *rev.Run, designArt.SHA256, domain.DecisionReject)
 	revReq.Review.Reason = findings
@@ -237,7 +237,7 @@ func TestDesignFirstRequestedChangesAndNoLoop(t *testing.T) {
 	equal(t, "design review reason", st.ReviewReason, findings)
 
 	// Worker continues in the same session with findings in both delta and full brief.
-	w2 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	w2 := pullRole(t, ff, domain.RunWorker)
 	equal(t, "resumes design session", w2.Run.SessionID, "sess-1")
 	if !strings.Contains(w2.Run.ResumeBriefDelta, findings) {
 		t.Fatalf("resume delta missing findings: %q", w2.Run.ResumeBriefDelta)
@@ -276,7 +276,7 @@ func TestDesignFirstRejectsCodeDeliveryOnDesignLease(t *testing.T) {
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
 
-	w1 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	w1 := pullRole(t, ff, domain.RunWorker)
 	equal(t, "design run flag", w1.DesignRun, true)
 
 	commit := putCASArtifact(t, objects, domain.ArtifactCommit, "premature-commit")
@@ -301,7 +301,7 @@ func TestDesignFirstLateDesignAfterFailedFirstRunIsOnlyNote(t *testing.T) {
 	check(t, ff.svc.Sweep(ctx))
 
 	// First worker run fails without committing or designing.
-	w1 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	w1 := pullRole(t, ff, domain.RunWorker)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: w1.Run.ID, LeaseEpoch: w1.Run.LeaseEpoch, Outcome: domain.RunFailed,
 		ErrorClass: "environment", ErrorMessage: "transient setup error",
@@ -309,7 +309,7 @@ func TestDesignFirstLateDesignAfterFailedFirstRunIsOnlyNote(t *testing.T) {
 	check(t, ff.svc.Sweep(ctx))
 
 	// Second worker run on the same goal revision tries to submit a design artifact.
-	w2 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	w2 := pullRole(t, ff, domain.RunWorker)
 	designArt := putCASArtifact(t, objects, domain.ArtifactDesign, "Late design by bob.")
 	gotRun := unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: w2.Run.ID, LeaseEpoch: w2.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -344,14 +344,14 @@ func TestDesignFirstGoalWrongEscalatesToSupervisor(t *testing.T) {
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
 
-	w1 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	w1 := pullRole(t, ff, domain.RunWorker)
 	designArt := putCASArtifact(t, objects, domain.ArtifactDesign, "Cannot satisfy both checks.")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: w1.Run.ID, LeaseEpoch: w1.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 		Artifacts: []domain.Artifact{designArt},
 	}))(t)
 
-	rev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	rev := pullRole(t, ff, domain.RunReviewer)
 	const finding = "Requirement 1 and requirement 2 contradict each other."
 	revReq := dispositionReceipt(t, *rev.Run, designArt.SHA256, domain.DecisionModify)
 	revReq.Review.Reason = finding
@@ -387,7 +387,7 @@ func TestDesignFirstWorkerOwnChoiceAndSingleVendor(t *testing.T) {
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
 
-	w1 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	w1 := pullRole(t, ff, domain.RunWorker)
 	equal(t, "normal brief without switch", w1.DesignRun, false)
 
 	designArt := putCASArtifact(t, objects, domain.ArtifactDesign, "Worker-chosen design by bob.")
@@ -401,7 +401,7 @@ func TestDesignFirstWorkerOwnChoiceAndSingleVendor(t *testing.T) {
 	equal(t, "0 attempts", len(d.Attempts), 0)
 
 	// With only one vendor, design review falls back to session_only.
-	rev := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	rev := pullRole(t, ff, domain.RunReviewer)
 	equal(t, "design review flag", rev.DesignReview, true)
 	equal(t, "single vendor session_only", rev.Run.ReviewerIndependence, domain.ReviewerSessionOnly)
 
@@ -427,7 +427,7 @@ func TestDesignFirstLostLeaseDuringDesignAndReview(t *testing.T) {
 
 	// Lose lease during design run after recording a session via heartbeat ->
 	// requeued worker still gets the full design-first brief without a resume-only delta.
-	w1 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	w1 := pullRole(t, ff, domain.RunWorker)
 	equal(t, "first design run", w1.DesignRun, true)
 	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{
 		NodeID: ff.node.ID,
@@ -437,7 +437,7 @@ func TestDesignFirstLostLeaseDuringDesignAndReview(t *testing.T) {
 	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
 	check(t, ff.svc.Sweep(ctx))
 
-	w2 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	w2 := pullRole(t, ff, domain.RunWorker)
 	equal(t, "requeued design run", w2.DesignRun, true)
 	equal(t, "requeued design run starts without stale session", w2.Run.SessionID, "")
 	equal(t, "requeued design run has no resume delta", w2.Run.ResumeBriefDelta, "")
@@ -451,20 +451,20 @@ func TestDesignFirstLostLeaseDuringDesignAndReview(t *testing.T) {
 	}))(t)
 
 	// Lose lease during design review -> requeued reviewer still gets design review.
-	r1 := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	r1 := pullRole(t, ff, domain.RunReviewer)
 	equal(t, "first design review", r1.DesignReview, true)
 	ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
 	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
 	check(t, ff.svc.Sweep(ctx))
 
-	r2 := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	r2 := pullRole(t, ff, domain.RunReviewer)
 	equal(t, "requeued design review", r2.DesignReview, true)
 	equal(t, "same design artifact", r2.ReviewArtifact, designArt.SHA256)
 	revReq := dispositionReceipt(t, *r2.Run, designArt.SHA256, domain.DecisionApprove)
 	revReq.Artifacts = []domain.Artifact{putCASArtifact(t, objects, domain.ArtifactLog, "Approved.")}
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, revReq))(t)
 
-	w3 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	w3 := pullRole(t, ff, domain.RunWorker)
 	equal(t, "code run after recovered review", w3.DesignRun, false)
 	equal(t, "resumes design run", w3.Run.ResumeRunID, w2.Run.ID)
 	_ = d
@@ -481,7 +481,7 @@ func TestDesignFirstNewGoalRevisionAndDefaultBehavior(t *testing.T) {
 	_, hasDesign := designStepOf(t, ff, plain.ID)
 	equal(t, "no design stage without switch", hasDesign, false)
 	check(t, ff.svc.Sweep(ctx))
-	pw := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	pw := pullRole(t, ff, domain.RunWorker)
 	equal(t, "plain worker not design run", pw.DesignRun, false)
 	// Finish plain worker so queue is empty.
 	commit := putCASArtifact(t, objects, domain.ArtifactCommit, "plain-commit")
@@ -504,7 +504,7 @@ func TestDesignFirstNewGoalRevisionAndDefaultBehavior(t *testing.T) {
 	// Now revise goal WITH --design-first on an item that has ALREADY run with a session ->
 	// must NOT resume the prior code session with a delta that hides the design instructions.
 	check(t, ff.svc.Sweep(ctx))
-	wRev2 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	wRev2 := pullRole(t, ff, domain.RunWorker)
 	equal(t, "rev2 is code run", wRev2.DesignRun, false)
 	commit2 := putCASArtifact(t, objects, domain.ArtifactCommit, "rev2-commit")
 	rcpt2 := receipt(*wRev2.Run, commit2)
@@ -521,7 +521,7 @@ func TestDesignFirstNewGoalRevisionAndDefaultBehavior(t *testing.T) {
 	equal(t, "new rev sets design_first when given", rev3.Intent.DesignFirst, true)
 
 	check(t, ff.svc.Sweep(ctx))
-	w := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	w := pullRole(t, ff, domain.RunWorker)
 	equal(t, "rev3 leased", w.Leased, true)
 	equal(t, "rev3 asks for design", w.DesignRun, true)
 	equal(t, "rev3 intent rev", w.Run.IntentRev, domain.Revision(3))
@@ -542,7 +542,7 @@ func TestDesignFirstFailedReceiptCommitNotPromoted(t *testing.T) {
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
 
-	w1 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	w1 := pullRole(t, ff, domain.RunWorker)
 	equal(t, "design lease", w1.DesignRun, true)
 
 	// A failed receipt carrying a commit artifact without DeliverySHA256 must NOT
@@ -564,7 +564,7 @@ func TestDesignFirstFailedReceiptCommitNotPromoted(t *testing.T) {
 		t.Fatalf("expected no delivery on failed design-only lease, got %+v", got.Delivery)
 	}
 
-	w2 := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	w2 := pullRole(t, ff, domain.RunWorker)
 	equal(t, "retried lease is still design run", w2.DesignRun, true)
 	equal(t, "retried design run has no resume delta", w2.Run.ResumeBriefDelta, "")
 	if !strings.Contains(w2.Brief, "one-page design") || !strings.Contains(w2.Brief, dispatch.DesignReviewRequestLine) {
@@ -581,7 +581,7 @@ func TestUnfinishedDesignReviewRetriesThenAsksOwner(t *testing.T) {
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
 
-	worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	worker := pullRole(t, ff, domain.RunWorker)
 	design := putCASArtifact(t, objects, domain.ArtifactDesign, "A design to review.")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -589,7 +589,7 @@ func TestUnfinishedDesignReviewRetriesThenAsksOwner(t *testing.T) {
 	}))(t)
 
 	for failure := 1; failure <= 2; failure++ {
-		reviewer := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+		reviewer := pullRole(t, ff, domain.RunReviewer)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: reviewer.Run.ID, LeaseEpoch: reviewer.Run.LeaseEpoch, Outcome: domain.RunFailed,
 			ErrorClass: "failure",

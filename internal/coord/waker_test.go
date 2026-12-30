@@ -1375,7 +1375,7 @@ func TestCauseBudgets(t *testing.T) {
 		expect(cause, true)
 		expect(cause, false)
 	}
-	expect(domain.WakePostMergeFailure, false) // the ninth of all
+	expect(domain.WakeInconclusive, false) // the ninth of all
 }
 
 func TestNoteTriggerCoalescesUpstreamChangesPerUpstream(t *testing.T) {

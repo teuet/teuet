@@ -379,15 +379,6 @@ func (s *detectorSweep) detectDispatchStall(ctx context.Context, tx store.Tx) er
 			if wait.Detail != nil && dispatch.RoutingRuleBlocksRole(wait.Detail.Token, r.Role) {
 				continue
 			}
-			if dispatch.ReviewsDelivery(r, d) {
-				checkWait, readyAt, err := dispatch.ReviewCheckWait(ctx, tx, d)
-				if err != nil {
-					return err
-				}
-				if checkWait || !readyAt.IsZero() && at.Sub(readyAt) < DispatchStallAfter {
-					continue
-				}
-			}
 			stalledByRole[string(r.Role)] = append(stalledByRole[string(r.Role)], *r.DossierID)
 		}
 		stalledCount[string(r.Role)]++
@@ -406,22 +397,22 @@ func (s *detectorSweep) detectDispatchStall(ctx context.Context, tx store.Tx) er
 	return nil
 }
 
-// Pre-merge classification is shared with run silence, even when no slow alert is due.
+// The classification of checks is shared with run silence, even when no slow alert is due.
 func (s *detectorSweep) detectMergeChecksAndSilence(ctx context.Context, tx store.Tx) error {
-	slowChecks, preMergeRuns, err := mergeCheckAlerts(ctx, tx, s.dossiers, s.runs, s.waits, s.at)
+	slowChecks, checkRuns, err := mergeCheckAlerts(ctx, tx, s.dossiers, s.runs, s.waits, s.at)
 	if err != nil {
 		return err
 	}
 	s.alerts = append(s.alerts, slowChecks...)
-	s.detectRunSilent(preMergeRuns)
+	s.detectRunSilent(checkRuns)
 	return nil
 }
 
-func (s *detectorSweep) detectRunSilent(preMergeRuns map[domain.ID]bool) {
+func (s *detectorSweep) detectRunSilent(checkRuns map[domain.ID]bool) {
 	silentRunsByPool := make(map[domain.ID][]domain.ID)
 	silentDossiersByPool := make(map[domain.ID][]domain.ID)
 	for _, r := range s.runs {
-		if preMergeRuns[r.ID] || !Silent(r, s.pools, s.at) {
+		if checkRuns[r.ID] || !Silent(r, s.pools, s.at) {
 			continue
 		}
 		poolID := cmp.Or(r.PoolID, domain.ID("unknown"))

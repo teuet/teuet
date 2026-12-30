@@ -56,7 +56,7 @@ func RoutingBlocks(ctx context.Context, r store.Reader, d domain.Dossier, nodes 
 		}
 	}
 	roles := []domain.RunRole{domain.RunWorker, domain.RunReviewer}
-	if VerifierBeforeMerge(d) || hasGatingCheck(d) {
+	if NeedsVerifier(d) || hasGatingCheck(d) {
 		roles = append(roles, domain.RunVerifier)
 	}
 	var workers []armCandidate

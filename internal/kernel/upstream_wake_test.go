@@ -102,7 +102,7 @@ func TestUpstreamWakeOnlyWhenChangeCanMatter(t *testing.T) {
 		}
 	})
 
-	t.Run("unlanded rework, delivery replacement, and post_merge_failure stay in activity only", func(t *testing.T) {
+	t.Run("unlanded rework and delivery replacement stay in activity only", func(t *testing.T) {
 		f := newL2Fixture(t)
 		repoID := f.addRepo()
 		// Make upstream a repo item so unlanded rework has no commit in dep's base.
@@ -137,7 +137,7 @@ func TestUpstreamWakeOnlyWhenChangeCanMatter(t *testing.T) {
 		clock := f.svc.(*service).clock.(*manualClock)
 		clock.at = clock.at.Add(coord.CoalesceWindow)
 
-		// Unlanded delivery, replacement, rework, and post_merge_failure: nothing landed in dep's base
+		// Unlanded delivery, replacement and rework: nothing landed in dep's base
 		// and dep was briefed before that delivery.
 		f.write(t, func(c command) error {
 			cur, err := c.tx.Dossier(c.ctx, f.d.ID)
@@ -167,10 +167,8 @@ func TestUpstreamWakeOnlyWhenChangeCanMatter(t *testing.T) {
 			cur, _ = c.tx.Dossier(c.ctx, f.d.ID)
 			rework := cur
 			rework.State = domain.DossierRunning
-			if _, err := c.save(cur, rework, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "rework"}); err != nil {
-				return err
-			}
-			return c.noteUpstream(rework, rework.Delivery, string(domain.WakePostMergeFailure))
+			_, err = c.save(cur, rework, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "rework"})
+			return err
 		})
 
 		equal(t, "no wake triggers on started dep", len(pendingTriggers(t, f, startedDep.ID)), 0)
@@ -178,7 +176,7 @@ func TestUpstreamWakeOnlyWhenChangeCanMatter(t *testing.T) {
 		equal(t, "no alerts", len(openUpstreamAlerts(t, f)), 0)
 		for _, id := range []domain.ID{startedDep.ID, unstartedDep.ID} {
 			reasons := activityReasons(t, f, id)
-			for _, want := range []string{"upstream_changed:delivery_replaced", "upstream_changed:rework", "upstream_changed:" + string(domain.WakePostMergeFailure)} {
+			for _, want := range []string{"upstream_changed:delivery_replaced", "upstream_changed:rework"} {
 				if !slices.Contains(reasons, want) {
 					t.Fatalf("dep %s activity reasons = %v, want %q", id, reasons, want)
 				}
@@ -407,14 +405,12 @@ func TestUpstreamWakeOnlyWhenChangeCanMatter(t *testing.T) {
 			cur, _ = c.tx.Dossier(c.ctx, f.d.ID)
 			rework := cur
 			rework.State = domain.DossierRunning
-			if _, err := c.save(cur, rework, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "rework"}); err != nil {
-				return err
-			}
-			return c.noteUpstream(rework, rework.Delivery, string(domain.WakePostMergeFailure))
+			_, err := c.save(cur, rework, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "rework"})
+			return err
 		})
 		trigs := pendingTriggers(t, f, dep.ID)
 		equal(t, "woke once with coalesced delivery changes", len(trigs), 1)
-		for _, want := range []string{"delivery_replaced", "rework", string(domain.WakePostMergeFailure)} {
+		for _, want := range []string{"delivery_replaced", "rework"} {
 			if !strings.Contains(trigs[0].Detail, want) {
 				t.Fatalf("trigger detail = %q, want %q", trigs[0].Detail, want)
 			}

@@ -3,6 +3,7 @@ package kernel
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,7 +30,7 @@ func reviewFixture(t *testing.T, tier domain.ComplexityTier, lines int) (*fleetF
 	draft.Intent.Acceptance = []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true, FailOnBase: tier == domain.ComplexityS}}
 	d := unwrap(ff.svc.CreateDossier(t.Context(), owner, draft))(t)
 	check(t, ff.svc.Sweep(t.Context()))
-	worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	worker := pullRole(t, ff, domain.RunWorker)
 	commit := unwrap(plugin.PutCommit(t.TempDir(), reviewDeliveryOID))(t)
 	req := receipt(*worker.Run, commit)
 	req.ChangedPaths = []string{"pkg/example.go"}
@@ -41,21 +42,33 @@ func reviewFixture(t *testing.T, tier domain.ComplexityTier, lines int) (*fleetF
 	return ff, ff.dossier(d.ID), commit
 }
 
-func pullReviewFixtureRole(t *testing.T, ff *fleetFixture, role domain.RunRole) PullLeaseResult {
+// pullRole returns the next lease of role. The landing, checks and review of a delivery
+// start together, so leases of other roles are kept for the call that asks for them.
+func pullRole(t *testing.T, ff *fleetFixture, role domain.RunRole) PullLeaseResult {
 	t.Helper()
-	pull := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	if pull.Run == nil {
-		t.Fatalf("wanted %s, got no lease", role)
+	for i, kept := range ff.kept {
+		if kept.Run.Role == role && ff.db.tx.runs[kept.Run.ID].EndedAt == nil {
+			ff.kept = slices.Delete(ff.kept, i, i+1)
+			return kept
+		}
 	}
-	if pull.Run.Role != role {
-		t.Fatalf("wanted %s, got %s", role, pull.Run.Role)
+	for range 8 {
+		pull := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		if pull.Run == nil {
+			break
+		}
+		if pull.Run.Role == role {
+			return pull
+		}
+		ff.kept = append(ff.kept, pull)
 	}
-	return pull
+	t.Fatalf("wanted %s, got no lease", role)
+	return PullLeaseResult{}
 }
 
 func passReviewProbe(t *testing.T, ff *fleetFixture, commit domain.Hash) {
 	t.Helper()
-	completeReviewProbe(t, ff, *pullReviewFixtureRole(t, ff, domain.RunVerifier).Run, commit)
+	completeReviewProbe(t, ff, *pullRole(t, ff, domain.RunVerifier).Run, commit)
 }
 
 func completeReviewProbe(t *testing.T, ff *fleetFixture, run domain.Run, commit domain.Hash) {
@@ -97,7 +110,7 @@ func TestReviewRejectionReasonReachesRework(t *testing.T) {
 		PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,
 	}))(t)
 	passReviewProbe(t, ff, commit.SHA256)
-	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	review := pullRole(t, ff, domain.RunReviewer)
 	const facts = " (pkg/example.go:12; ordinary, fails, fix_lines 2)"
 	const reason = "Alice's input is dropped" + facts + "\nThe log shows [REDACTED_EMAIL]" + facts
 	req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionReject)
@@ -107,7 +120,7 @@ func TestReviewRejectionReasonReachesRework(t *testing.T) {
 	d = ff.dossier(d.ID)
 	equal(t, "the first rejection charges one rework", domain.ReworkAttempts(d), 1)
 	equal(t, "the first rejection skips the coordinator", len(unwrap(ff.db.tx.WakeTriggers(ctx, "", true))(t)), 0)
-	worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	worker := pullRole(t, ff, domain.RunWorker)
 	equal(t, "rework resumes the writer", worker.Run.SessionID, "writer-session")
 	for _, want := range []string{reason, "leave the delivery unchanged"} {
 		if !strings.Contains(worker.Run.ResumeBriefDelta, want) {
@@ -144,9 +157,9 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
-			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+			probe := pullRole(t, ff, domain.RunVerifier)
 			completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
-			review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+			review := pullRole(t, ff, domain.RunReviewer)
 			hash := commit.SHA256
 			if tc.staleArtifact {
 				hash = artifact(domain.ArtifactCommit, "previous delivery").SHA256
@@ -188,7 +201,7 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 		t.Run(name+" after "+stage, func(t *testing.T) {
 			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 			passReviewProbe(t, ff, commit.SHA256)
-			review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+			review := pullRole(t, ff, domain.RunReviewer)
 			req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionApprove)
 			req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
 			stale := req
@@ -204,7 +217,7 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 
 			var publish CheckSideEffectRequest
 			if stage == "merge lease" || stage == "protected publication" {
-				publish = reviewPublicationRequest(d, pullReviewFixtureRole(t, ff, domain.RunMerge), commit.SHA256)
+				publish = reviewPublicationRequest(d, pullRole(t, ff, domain.RunMerge), commit.SHA256)
 			}
 			if stage == "protected publication" {
 				permit := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, publish))(t)
@@ -253,7 +266,7 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 	t.Run("changes requested after enqueue", func(t *testing.T) {
 		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		passReviewProbe(t, ff, commit.SHA256)
-		review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+		review := pullRole(t, ff, domain.RunReviewer)
 		req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionApprove)
 		req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
 		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
@@ -262,7 +275,7 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 			Decision: domain.DecisionModify, Reason: "the synthetic input reaches the affected branch",
 			Provenance: domain.VerdictAgent, IdempotencyKey: "late-request",
 		}))(t)
-		writer := pullReviewFixtureRole(t, ff, domain.RunWorker)
+		writer := pullRole(t, ff, domain.RunWorker)
 		if !strings.Contains(writer.Run.ResumeBriefDelta, "the synthetic input reaches the affected branch") {
 			t.Fatalf("writer delta missing the change request: %q", writer.Run.ResumeBriefDelta)
 		}
@@ -284,14 +297,14 @@ func TestApprovedAndExemptDeliveryPublication(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ff, d, commit := reviewFixture(t, tc.tier, tc.lines)
-			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+			probe := pullRole(t, ff, domain.RunVerifier)
 			noMerge := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 			if noMerge.Leased {
 				t.Fatalf("leased before required probe completed: %+v", noMerge.Run)
 			}
 			completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
 			if tc.review {
-				review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+				review := pullRole(t, ff, domain.RunReviewer)
 				req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionApprove)
 				req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
 				unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
@@ -308,7 +321,7 @@ func TestApprovedAndExemptDeliveryPublication(t *testing.T) {
 				}))(t)
 			}
 
-			merge := pullReviewFixtureRole(t, ff, domain.RunMerge)
+			merge := pullRole(t, ff, domain.RunMerge)
 			req := reviewPublicationRequest(d, merge, domain.Hash(reviewDeliveryOID))
 			permit := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t)
 			if !permit.Allowed {
@@ -338,13 +351,13 @@ func reviewPublicationRequest(d domain.Dossier, run PullLeaseResult, hash domain
 
 func TestSameIntentReplacementNeedsFreshReview(t *testing.T) {
 	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
-	probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+	probe := pullRole(t, ff, domain.RunVerifier)
 	completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
-	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	review := pullRole(t, ff, domain.RunReviewer)
 	req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionApprove)
 	req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
 	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
-	lease := pullReviewFixtureRole(t, ff, domain.RunMerge)
+	lease := pullRole(t, ff, domain.RunMerge)
 
 	next := artifact(domain.ArtifactCommit, "replacement delivery")
 	ff.observeCommit(ff.dossier(d.ID), next)
@@ -358,7 +371,7 @@ func TestSameIntentReplacementNeedsFreshReview(t *testing.T) {
 	check(t, err)
 	equal(t, "prior review does not clear replacement", progress.Cleared, false)
 	passReviewProbe(t, ff, next.SHA256)
-	fresh := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	fresh := pullRole(t, ff, domain.RunReviewer)
 	equal(t, "fresh review is a different run", fresh.Run.ID == review.Run.ID, false)
 }
 
@@ -370,16 +383,16 @@ func TestRetryAtReworkCapKeepsReviewFindings(t *testing.T) {
 	d = ff.dossier(d.ID)
 	d.ReworkCount, d.Attempts = times, countedAttempts(d, times)
 	put(&ff.db.tx.dossiers, d.ID, d)
-	probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+	probe := pullRole(t, ff, domain.RunVerifier)
 	completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
-	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	review := pullRole(t, ff, domain.RunReviewer)
 	req := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionReject)
 	req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "synthetic review transcript")}
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 
 	ask := openAskFor(t, ff.svc, ctx, d.ID)
 	unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "retry", Reason: "Fix only this."}))(t)
-	worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
+	worker := pullRole(t, ff, domain.RunWorker)
 	for _, want := range []string{"Approach: Reviewer requested changes:\npkg/example.go:1 is wrong", ask.Question, "Reason given with retry: Fix only this."} {
 		if !strings.Contains(worker.Brief, want) {
 			t.Errorf("retry brief lacks %q: %s", want, worker.Brief)

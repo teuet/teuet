@@ -27,7 +27,7 @@ func TestShortcutsOfReviewsAreCounted(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 			passReviewProbe(t, ff, commit.SHA256)
-			run := pullReviewFixtureRole(t, ff, domain.RunReviewer).Run
+			run := pullRole(t, ff, domain.RunReviewer).Run
 			if tc.final {
 				put(&ff.db.tx.sideEffects, "op", domain.SideEffect{OpID: "op", DossierID: d.ID, Action: "deploy", State: domain.SideEffectCommitted})
 			}
@@ -63,7 +63,7 @@ func TestFailedResumeOfAWorkerIsCounted(t *testing.T) {
 	}))(t)
 	unwrap(ff.svc.CreateDossier(t.Context(), owner, ff.repoDraft()))(t)
 	check(t, ff.svc.Sweep(t.Context()))
-	req := receipt(*pullReviewFixtureRole(t, ff, domain.RunWorker).Run, artifact(domain.ArtifactCommit, "work"))
+	req := receipt(*pullRole(t, ff, domain.RunWorker).Run, artifact(domain.ArtifactCommit, "work"))
 	req.Shortcuts = map[domain.Shortcut]string{domain.ShortcutResume: "unknown session", "other": "x"}
 	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req))(t)
 	want := map[domain.Shortcut]domain.ShortcutCount{domain.ShortcutResume: {Failed: 1, Tried: 1}}

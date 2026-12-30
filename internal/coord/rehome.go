@@ -90,7 +90,7 @@ func stale(d domain.Dossier, t domain.WakeTrigger) bool {
 // outdated reports whether a wake is about work on an earlier goal, which a goal revision voids.
 func outdated(d domain.Dossier, t domain.WakeTrigger) bool {
 	switch t.Cause {
-	case domain.WakeAcceptanceFailure, domain.WakeReviewBlock, domain.WakeWorkerStopped, domain.WakePostMergeFailure:
+	case domain.WakeAcceptanceFailure, domain.WakeReviewBlock, domain.WakeWorkerStopped:
 		return t.IntentRev != d.Intent.Rev
 	}
 	return false

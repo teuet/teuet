@@ -44,11 +44,6 @@ func TestSayDuringDeliveryPipeline(t *testing.T) {
 			f := newFleet(t)
 			f.setCap(1000)
 			g, _, first := protectableRepo(t)
-			g.run("checkout", "-q", "fleet/m1-delivery")
-			check(t, os.WriteFile(filepath.Join(g.root, "delivery.txt"), []byte("1 to 7\n"), 0o600))
-			g.run("commit", "-qam", "print 1 to 7")
-			second := g.run("rev-parse", "HEAD")
-			g.run("checkout", "-q", "main")
 			repo := f.registerRepo(g)
 			node := f.registerNode("node-1", []domain.ID{repo.ID})
 			f.reportProbe(node.ID, "pool", 8, true, "", nil)
@@ -71,8 +66,10 @@ func TestSayDuringDeliveryPipeline(t *testing.T) {
 			}
 			said := false
 			tip, workers, reviewBrief := first, 0, ""
-			var mergeRun domain.Run
-			for mergeRun.ID == "" {
+			for step := 0; f.dossier(d.ID).State != domain.DossierConfirmed; step++ {
+				if step == 20 {
+					t.Fatalf("the item does not finish: %+v", f.dossier(d.ID))
+				}
 				f.sweep()
 				res := f.pull(node.ID)
 				if !res.Leased {
@@ -81,7 +78,13 @@ func TestSayDuringDeliveryPipeline(t *testing.T) {
 				run := *res.Run
 				if run.Role == domain.RunWorker {
 					if workers++; workers == 2 {
-						tip = second
+						// The writer goes on at the tip of main, which may hold its first commit.
+						g.run("checkout", "-q", "-B", "fleet/m1-delivery")
+						check(t, os.WriteFile(filepath.Join(g.root, "delivery.txt"), []byte("1 to 7\n"), 0o600))
+						g.run("add", "delivery.txt")
+						g.run("commit", "-qm", "print 1 to 7")
+						tip = g.run("rev-parse", "HEAD")
+						g.run("checkout", "-q", "main")
 						equal(t, "same session", run.SessionID, "alice-session")
 						for _, note := range tc.notes {
 							equal(t, "message in the brief and the resumed session", strings.Contains(res.Brief, note) && strings.Contains(run.ResumeBriefDelta, note), true)
@@ -116,7 +119,14 @@ func TestSayDuringDeliveryPipeline(t *testing.T) {
 				case domain.RunVerifier:
 					pass(run)
 				case domain.RunMerge:
-					mergeRun = run
+					// Main moves on after each delivery.
+					g.commit("advance main past "+string(run.ID), "-c", "core.hooksPath="+os.DevNull)
+					landing := mergeCandidate(f.dossier(d.ID), run, tip)
+					landing.OperationTarget = decodeJSON[struct{ OperationTarget string }](t, []byte(res.Brief)).OperationTarget // a later delivery is a publication of its own
+					landed, err := f.runner(node.ID).Execute(f.leaseContext(run), g.root, run.ID, run.LeaseEpoch, "", landing)
+					check(t, err)
+					equal(t, fmt.Sprintf("landing %+v", landed), landed.State, domain.SideEffectCommitted)
+					f.succeed(node.ID, run, nil, nil, nil, 0)
 				}
 			}
 			want, content := 1, "delivered\n"
@@ -131,10 +141,6 @@ func TestSayDuringDeliveryPipeline(t *testing.T) {
 				equal(t, "message in the next reviewer's brief", strings.Contains(reviewBrief, forNextReviewer), true)
 			}
 
-			// Advance main after the delivery passed its checks.
-			g.commit("advance main", "-c", "core.hooksPath="+os.DevNull)
-			_, err := f.runner(node.ID).Execute(f.leaseContext(mergeRun), g.root, mergeRun.ID, mergeRun.LeaseEpoch, "", mergeCandidate(d, mergeRun, tip))
-			check(t, err)
 			landed, err := os.ReadFile(filepath.Join(g.root, "delivery.txt"))
 			check(t, err)
 			equal(t, "what landed", string(landed), content)
@@ -145,10 +151,7 @@ func TestSayDuringDeliveryPipeline(t *testing.T) {
 					t.Fatalf("message %s: %v, want an answer that names teuet reopen", when, err)
 				}
 			}
-			closed("before the merge receipt")
-			f.succeed(node.ID, mergeRun, nil, nil, nil, 0)
-			equal(t, "state", f.dossier(d.ID).State, domain.DossierConfirmed)
-			closed("after the landing")
+			closed("after the confirmation")
 			check(t, say(owner, "The result was announced", false))
 			check(t, say(domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}, "a remark is still kept", false))
 		})
@@ -166,7 +169,7 @@ func TestUnreadMessageKeepsUnchangedBundle(t *testing.T) {
 	f.heartbeat(node.ID, nil)
 	d := f.openDossier("Write a note", nil, nil, nil)
 	f.sweep()
-	worker, _ := f.pullRole(node.ID, domain.RunWorker)
+	worker := f.pullRole(node.ID, domain.RunWorker)
 	note := "thanks, this is what I need"
 	_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{DossierID: d.ID, Kind: domain.SteerAppendOnly,
 		Scope: domain.SteerInfo, Live: true, Payload: domain.SteerPayload{Note: &note, Rework: true}})
@@ -174,7 +177,7 @@ func TestUnreadMessageKeepsUnchangedBundle(t *testing.T) {
 	artifacts, files := testutil.Bundle(t, "the note")
 	f.receipt(node.ID, worker, kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts,
 		DeliverySHA256: &artifacts[0].SHA256, BundleFiles: files, ChangedPaths: []string{files[0].Path}})
-	worker, _ = f.pullRole(node.ID, domain.RunWorker)
+	worker = f.pullRole(node.ID, domain.RunWorker)
 	f.receipt(node.ID, worker, kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: "failure",
 		UnchangedDelivery: artifacts[0].SHA256, ErrorMessage: domain.NoCommitMessage + ": The note stands."})
 	equal(t, "delivered", f.dossier(d.ID).State, domain.DossierDelivered)
@@ -226,14 +229,14 @@ func TestUnreadMessageSurvivesLostRun(t *testing.T) {
 				f.receipt(node.ID, run, kernel.RunReceipt{Outcome: domain.RunSucceeded, SessionID: "alice-session", ContextTokens: new(int64(1000)),
 					Artifacts: []domain.Artifact{art}, DeliverySHA256: &art.SHA256})
 			}
-			run, _ := f.pullRole(node.ID, domain.RunWorker)
+			run := f.pullRole(node.ID, domain.RunWorker)
 			f.advance(time.Second) // a lease is told apart by its time
 			note := "print 1 to 7, not 1 to 5"
 			_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{DossierID: d.ID, Kind: domain.SteerAppendOnly,
 				Scope: domain.SteerInfo, Live: true, Payload: domain.SteerPayload{Note: &note, Rework: true}})
 			check(t, err)
 			deliver(run, first)
-			lost, _ := f.pullRole(node.ID, domain.RunWorker)
+			lost := f.pullRole(node.ID, domain.RunWorker)
 			tc.end(f, node.ID, lost)
 			ready()
 
@@ -244,9 +247,9 @@ func TestUnreadMessageSurvivesLostRun(t *testing.T) {
 			equal(t, "message in the brief", strings.Contains(next.Brief, note), true)
 			f.advance(time.Second)
 			deliver(run, second)
-			reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
+			reviewer := f.pullRole(node.ID, domain.RunReviewer)
 			f.approveReview(node.ID, reviewer, f.dossier(d.ID).Delivery.ArtifactSHA256, nil)
-			mergeRun, _ := f.pullRole(node.ID, domain.RunMerge)
+			mergeRun := f.pullRole(node.ID, domain.RunMerge)
 			_, err = f.runner(node.ID).Execute(f.leaseContext(mergeRun), g.root, mergeRun.ID, mergeRun.LeaseEpoch, "", mergeCandidate(d, mergeRun, second))
 			check(t, err)
 			landed, err := os.ReadFile(filepath.Join(g.root, "delivery.txt"))
@@ -275,7 +278,7 @@ func TestUnreadMessageSurvivesLostReviewer(t *testing.T) {
 			ready()
 			d := f.openDossier("Print numbers", nil, []domain.RepoTarget{{RepoID: repo.ID}}, nil)
 			f.sweep()
-			worker, _ := f.pullRole(node.ID, domain.RunWorker)
+			worker := f.pullRole(node.ID, domain.RunWorker)
 			f.advance(time.Second)
 			note := "For the reviewer: count the lines"
 			_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{DossierID: d.ID, Kind: domain.SteerAppendOnly,
@@ -284,14 +287,12 @@ func TestUnreadMessageSurvivesLostReviewer(t *testing.T) {
 			art, err := plugin.PutCommit(t.TempDir(), tip)
 			check(t, err)
 			f.succeed(node.ID, worker, []domain.Artifact{art}, &art.SHA256, nil, 0)
-			lost := f.pull(node.ID)
-			equal(t, "first run after the delivery", lost.Run.Role, domain.RunReviewer)
+			lost := f.pullOnlyRole(node.ID, domain.RunReviewer)
 			equal(t, "message in the first brief", strings.Contains(lost.Brief, note), true)
 			tc.end(f, node.ID, *lost.Run)
 			ready()
 
-			next := f.pull(node.ID)
-			equal(t, "replacement", next.Run.Role, domain.RunReviewer)
+			next := f.pullOnlyRole(node.ID, domain.RunReviewer)
 			equal(t, "message in the replacement's brief", strings.Contains(next.Brief, note), true)
 			f.approveReview(node.ID, *next.Run, art.SHA256, nil)
 			f.pullRole(node.ID, domain.RunMerge)
@@ -313,13 +314,15 @@ func TestUnreadMessageRedeliversSameCommit(t *testing.T) {
 			f.heartbeat(node.ID, nil)
 			count := filepath.Join(t.TempDir(), "runs")
 			tier := domain.ComplexityM
+			acceptance := []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Required: true,
+				Spec: fmt.Sprintf("test -f delivery.txt && echo pass >> %q", count)}}
+			if afterReview { // alice keeps the landed and checked delivery open
+				acceptance = append(acceptance, domain.Check{ID: "human", Kind: domain.CheckHuman, Required: true, Spec: "alice accepts the result"})
+			}
 			d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{
 				KRID: f.kr(), Owner: owner.ID, ComplexityTier: &tier,
 				RepoTargets: []domain.RepoTarget{{RepoID: repo.ID}},
-				Intent: domain.IntentDraft{Goal: "Write the result", Acceptance: []domain.Check{{
-					ID: "probe", Kind: domain.CheckProbe, Required: true,
-					Spec: fmt.Sprintf("test -f delivery.txt && echo pass >> %q", count),
-				}}},
+				Intent:      domain.IntentDraft{Goal: "Write the result", Acceptance: acceptance},
 			})
 			check(t, err)
 			const note = "Check whether the result needs a change after all"
@@ -362,6 +365,8 @@ func TestUnreadMessageRedeliversSameCommit(t *testing.T) {
 			if afterReview {
 				step()
 				step()
+				step()
+				equal(t, "landed already", g.run("rev-parse", "main"), tip)
 				checks, err := os.ReadFile(count)
 				check(t, err)
 				equal(t, "one check already passed", string(checks), "pass\n")
@@ -383,6 +388,10 @@ func TestUnreadMessageRedeliversSameCommit(t *testing.T) {
 			equal(t, "same delivery record", *again.Delivery, *first.Delivery)
 			equal(t, "attempt count", len(again.Attempts), len(first.Attempts)+1)
 			equal(t, "unchanged answer does not spend rework budget", again.Attempts[len(again.Attempts)-1].CountsAgainstBudget, false)
+			if afterReview {
+				_, err = f.l0.RecordVerdict(f.ctx(), owner, approval(again, "alice-accepts"))
+				check(t, err)
+			}
 			for range 4 {
 				if f.dossier(d.ID).State == domain.DossierConfirmed {
 					break

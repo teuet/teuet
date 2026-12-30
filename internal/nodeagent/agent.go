@@ -2008,6 +2008,7 @@ func (a *agent) prepareRuntimeWorkspace(ctx context.Context, run domain.Run, pul
 			}
 			w.priorDeliveryOID = oid
 		}
+		landed := !readOnly && slices.Contains(pull.LandedRepoIDs, w.repoID)
 		if w.wt.Path == "" {
 			prepared, err := a.worktrees.Prepare(ctx, w.repoRoot, dossierID, home.ID, readOnly, baseRef)
 			if err != nil {
@@ -2021,17 +2022,32 @@ func (a *agent) prepareRuntimeWorkspace(ctx context.Context, run domain.Run, pul
 				if h, err := merge.RunGit(ctx, w.wt.Path, "rev-parse", "HEAD"); err == nil {
 					w.preHEAD = strings.TrimSpace(h)
 				}
-				if w.priorDeliveryOID != "" && w.preHEAD != "" {
+				if w.priorDeliveryOID != "" && w.preHEAD != "" && !landed {
 					w.replayedOID, err = a.replayEarlierDelivery(ctx, w.repoRoot, w.wt.Path, w.preHEAD, w.priorDeliveryOID, pull.Title, pull.CommitBundles)
 					if err != nil {
 						return w, fmt.Errorf("replay earlier delivery: %w", err)
 					}
 				}
 			}
-		} else if !readOnly && w.priorDeliveryOID != "" {
-			w.supersededHEAD, err = syncResumedDelivery(ctx, w.repoRoot, w.wt.Path, baseRef, w.priorDeliveryOID)
-			if err != nil {
-				return w, err
+		} else if !readOnly {
+			// A clone that already holds the tip has nothing to go back to the delivery for.
+			if w.priorDeliveryOID != "" && !(landed && holdsTip(ctx, w.repoRoot, w.wt.Path, resumeRef)) {
+				w.supersededHEAD, err = syncResumedDelivery(ctx, w.repoRoot, w.wt.Path, baseRef, w.priorDeliveryOID)
+				if err != nil {
+					return w, err
+				}
+			}
+			if landed {
+				// The delivery is on the target, maybe rebased: go on from there.
+				hash := cmp.Or(pull.DeliverySHA256s[w.repoID], pull.EarlierCommits[w.repoID])
+				if landed, err = a.moveToTip(ctx, w.repoRoot, w.wt.Path, hash, resumeRef); err != nil {
+					return w, fmt.Errorf("move the worktree to the target: %w", err)
+				}
+			}
+		}
+		if landed {
+			if w.replayedOID, err = resolveLocalRef(ctx, w.wt.Path, "HEAD"); err != nil {
+				return w, fmt.Errorf("read the worktree: %w", err)
 			}
 		}
 		if !readOnly && strings.Contains(w.prompt, dispatch.WorkerScopedCheckLine) {
@@ -2600,6 +2616,40 @@ func (a *agent) describeChange(ctx context.Context, root, tip, base string, rece
 	receipt.PatchWithheld = withheld
 }
 
+// holdsTip reports whether the HEAD of a kept worktree contains the tip of its target.
+func holdsTip(ctx context.Context, repoRoot, wtPath, target string) bool {
+	tip, err := resolveLocalRef(ctx, repoRoot, target+"^{commit}")
+	if err != nil {
+		return false
+	}
+	_, err = merge.RunGit(ctx, wtPath, "merge-base", "--is-ancestor", tip, "HEAD")
+	return err == nil
+}
+
+// moveToTip puts a kept worktree that still stands at the landed delivery on the tip of its
+// target. One with later commits or edits stays as it is, and reports false.
+func (a *agent) moveToTip(ctx context.Context, repoRoot, wtPath string, delivered domain.Hash, target string) (bool, error) {
+	oid, err := a.readCommit(ctx, delivered)
+	if err != nil {
+		return false, err
+	}
+	head, err := resolveLocalRef(ctx, wtPath, "HEAD")
+	if err != nil || head != oid {
+		return false, err
+	}
+	tip, err := resolveLocalRef(ctx, repoRoot, target+"^{commit}")
+	if err != nil {
+		return false, err
+	}
+	edits, err := merge.RunGit(ctx, wtPath, "status", "--porcelain", "--untracked-files=no")
+	if err != nil || edits != "" {
+		return false, err
+	}
+	// Unlike --hard, this never overwrites a file the worker left there.
+	_, err = merge.RunGit(ctx, wtPath, "reset", "--keep", tip)
+	return err == nil, nil
+}
+
 const replayedDeliveryPrompt = "The worktree already contains the earlier delivery on top of main; any instruction to cherry-pick it is already done.\n\n"
 
 func fetchCommit(ctx context.Context, wtPath, repoRoot, oid string) error {
@@ -2923,6 +2973,8 @@ type verifyBriefPayload struct {
 	BatchMergeCommits []string                  `json:"batch_merge_commits,omitempty"`
 	// BaseRefs names the protected branch of each repository in Deliveries.
 	BaseRefs map[domain.ID]string `json:"base_refs,omitempty"`
+	// Bases names the commit each repository is compared with. The branch may hold the delivery already.
+	Bases map[domain.ID]string `json:"bases,omitempty"`
 }
 
 func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
@@ -3000,7 +3052,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 				}
 				fmt.Fprintf(&workspaceCommits, "%s in %s ", commits[id], id)
 				// The comparison is optional when the protected ref is unavailable.
-				bases[id], _ = scopedVerifyBase(ctx, roots[id], cmp.Or(tip, payload.BaseRefs[id]), commits[id])
+				bases[id], _ = scopedVerifyBase(ctx, roots[id], cmp.Or(payload.Bases[id], tip, payload.BaseRefs[id]), commits[id])
 				dir := filepath.Join(root, domain.FleetPathSegment(string(id)))
 				if err := merge.CheckoutCommit(ctx, roots[id], dir, commits[id], bases[id]); err != nil {
 					return fmt.Errorf("check out repository %q: %w", id, err)
@@ -3089,14 +3141,15 @@ func (a *agent) checkoutVerifyDelivery(ctx context.Context, payload verifyBriefP
 			retry.BaseOID = candidate
 			extra = append(extra, candidate)
 		}
-		ref = retry.PreviousBase
+		// The previous base may hold the delivery already.
+		ref = cmp.Or(payload.Bases[repoID], retry.PreviousBase)
 		if _, err := resolveLocalRef(ctx, source, ref+"^{commit}"); err != nil {
 			ref = ""
 		}
 	} else if err != nil {
 		return "", "", "", fmt.Errorf("fetch shared branch: %w", err)
 	} else {
-		ref = cmp.Or(tip, ref)
+		ref = cmp.Or(payload.Bases[repoID], tip, ref)
 	}
 	if ref != "" {
 		base, err = resolveLocalRef(ctx, source, ref+"^{commit}")
@@ -3259,7 +3312,7 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 		results, err := a.runChecks(ctx, len(wave.requests), prepare != nil, run, func(ctx context.Context, i int) (plugin.VerifyResult, error) {
 			req := wave.requests[i]
 			if retry != nil && retry.BaseOID != "" && req.Check.ID == domain.ScopedCheckID && req.Unavailable == "" {
-				return a.verifyOnMovedBase(ctx, run, req)
+				return a.verifyOnMovedBase(ctx, run, req, baseOID)
 			}
 			return a.verifyInCheckWorkspace(ctx, run, req, prepare)
 		}, func(done checkCompletion) bool { return !batchSuite && done.err != nil })

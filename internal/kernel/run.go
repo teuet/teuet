@@ -25,7 +25,7 @@ import (
 // noteDecision records a deterministic pipeline-latency policy decision on the dossier's audit
 // trail, keyed by reasonCode, reusing the existing activity-recorded event kind rather than
 // adding a new one (K2: the decision itself is already deterministic; this only makes it
-// visible). Appended directly, like notePreMergeFlakes's own passive record, rather than
+// visible). Appended directly, like noteFlakyChecks's own passive record, rather than
 // through TouchDossier: that helper only advances the dossier's last-event-at marker, and
 // no-ops silently whenever another event in the same command already has (exactly the common
 // case here, since the decision is noted alongside the run it concerns being queued or the
@@ -506,11 +506,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			return saved, err
 		}
 		if evidence.delivery != nil && run.Role == domain.RunWorker {
-			landed, err := c.landedEntries(d)
-			if err != nil {
-				return domain.Run{}, err
-			}
-			if err := validateRepositoryDelivery(d, req.RepoDeliveries, evidence, landed); err != nil {
+			if err := validateRepositoryDelivery(d, req.RepoDeliveries, evidence, nil); err != nil {
 				return domain.Run{}, err
 			}
 			if err := c.refuseRepeatedBundle(d, evidence); err != nil {
@@ -735,24 +731,10 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			p.DeliverySHA256 == d.Delivery.ArtifactSHA256 && slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
 			return check.ID == p.CheckID && check.Required
 		})
-
-		if p.Result == domain.VerificationPass {
-			// The check passes now, so no regression Ask for it is still a question (SPEC §4.5).
-			if err := c.noteCheckClosed(d, p, input.TestedCommit); err != nil {
-				return domain.Run{}, err
-			}
-			if err := c.withdrawRegressionAsks(d, p.CheckID); err != nil {
-				return domain.Run{}, err
-			}
-		}
 	}
 	if checkFailed {
-		matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
-		if err != nil {
-			return domain.Run{}, err
-		}
 		if err := c.revokeRunsWhere(d.ID, "required_check_failed", func(r domain.Run) bool {
-			return !dispatch.ReviewsDelivery(r, d) || !matches[r.ID]
+			return !dispatch.ReviewsDelivery(r, d)
 		}); err != nil {
 			return domain.Run{}, err
 		}
@@ -1355,6 +1337,10 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		}
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: dispatch.RepoPatchIdentitiesField, After: raw})
 	}
+	if len(req.DeliveryBases) > 0 {
+		raw, _ := json.Marshal(req.DeliveryBases)
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: dispatch.DeliveryBasesField, After: raw})
+	}
 	if req.PatchWithheld != "" {
 		raw, err := json.Marshal(req.PatchWithheld)
 		if err != nil {
@@ -1726,18 +1712,6 @@ func (c command) reconcileDeliveryOn(d domain.Dossier, pools []domain.PoolSnapsh
 	if err != nil {
 		return d, err
 	}
-	if progress.LocalMergeLanded(d) {
-		for _, run := range runs {
-			if run.Role == domain.RunVerifier && run.Kind == domain.KindItem && run.EndedAt == nil && run.LeasedAt == nil {
-				if err := c.revokeRun(run, "delivery_landed"); err != nil {
-					return d, err
-				}
-			}
-		}
-		if progress.Cleared {
-			return d, nil
-		}
-	}
 	if progress.SmallReason != "" {
 		if err := c.noteDecision(d, progress.SmallReason); err != nil {
 			return d, err
@@ -1745,7 +1719,15 @@ func (c command) reconcileDeliveryOn(d domain.Dossier, pools []domain.PoolSnapsh
 	}
 
 	var roles []domain.RunRole
-	// Queue the outstanding review. Dispatch may hold its lease for the checks.
+	// The landing comes first: a check that has to wait does not hold it.
+	if !progress.Published && !externalHoldsMerge(effects, matches) {
+		if hold, err := dispatch.LandingHold(c.ctx, c.tx, d, progress); err != nil {
+			return d, err
+		} else if hold == "" {
+			roles = append(roles, domain.RunMerge)
+		}
+	}
+	// Queue the outstanding review beside the checks.
 	// A small delivery awaiting proof that can replace review needs no review run yet.
 	if progress.ReviewOwed() && trial == nil {
 		roles = append(roles, domain.RunReviewer)
@@ -1753,17 +1735,14 @@ func (c command) reconcileDeliveryOn(d domain.Dossier, pools []domain.PoolSnapsh
 	if progress.ChecksOwed {
 		roles = append(roles, domain.RunVerifier)
 	}
-	if !progress.Published && progress.MergeChecksPassed {
+	if d.HasMerge() && progress.ChecksPassed && !progress.ChecksOwed {
 		for _, run := range runs {
-			if d.HasMerge() && run.Role == domain.RunVerifier && run.Kind == domain.KindItem &&
+			if run.Role == domain.RunVerifier && run.Kind == domain.KindItem &&
 				run.EndedAt == nil && run.LeasedAt == nil && run.IntentRev == d.Intent.Rev {
 				if err := c.revokeRun(run, "delivery_checks_passed"); err != nil {
 					return d, err
 				}
 			}
-		}
-		if progress.Cleared && !externalHoldsMerge(effects, matches) {
-			roles = append(roles, domain.RunMerge)
 		}
 	}
 	if len(roles) > 0 && pools == nil {
@@ -1814,14 +1793,11 @@ func (c command) reconcileDeliveryOn(d domain.Dossier, pools []domain.PoolSnapsh
 }
 
 // scheduleProbeRetry leases one fresh verifier to re-run a required probe check that just failed
-// for the first time on this delivery, pre-merge or post-merge alike: a flake check, not rework,
+// for the first time on this delivery: a flake check, not rework,
 // so it never counts against the §4.5 rework budget. A verifier already in flight for this intent
 // covers the retry, so this is a no-op then. Enqueueing is itself a no-op without a configured
 // Dispatch.
 func (c command) scheduleProbeRetry(d domain.Dossier) error {
-	if landed, err := dispatch.DeliveryLanded(c.ctx, c.tx, d); err != nil || landed {
-		return err
-	}
 	runs, err := c.tx.Runs(c.ctx, &d.ID)
 	if err != nil {
 		return err

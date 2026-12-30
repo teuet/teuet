@@ -122,7 +122,8 @@ func actorFor(run domain.Run) domain.Principal {
 
 func receipt(run domain.Run, a domain.Artifact) RunReceipt {
 	return RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{a}, DeliverySHA256: &a.SHA256, Cost: ptr(0.0), CostBasis: ptr(domain.BasisMeasured)}
+		Artifacts: []domain.Artifact{a}, DeliverySHA256: &a.SHA256, Cost: ptr(0.0), CostBasis: ptr(domain.BasisMeasured),
+		DeliveryBases: testutil.DeliveryBases(domain.Dossier{RepoTargets: []domain.RepoTarget{{RepoID: "repo-1"}, {RepoID: "repo-2"}}})}
 }
 
 // bundleReceipt is a receipt that delivers a bundle of one file with content.
@@ -140,7 +141,9 @@ func workReceipt(t *testing.T, d domain.Dossier, run domain.Run, content string)
 	if len(d.RepoTargets) == 0 {
 		return bundleReceipt(t, run, content)
 	}
-	return receipt(run, artifact(domain.ArtifactCommit, content))
+	req := receipt(run, artifact(domain.ArtifactCommit, content))
+	req.DeliveryBases = testutil.DeliveryBases(d)
+	return req
 }
 
 // deliver delivers d and approves the delivery as its reviewer.
@@ -716,7 +719,7 @@ func (tx *testTx) Observations(_ context.Context, repo *domain.ID) ([]domain.Obs
 }
 
 func (tx *testTx) Audit(_ context.Context, f store.AuditFilter) ([]domain.AuditRow, error) {
-	if slices.Contains(f.Kinds, domain.EventPostMergeRegressionDisposed) {
+	if slices.Contains(f.Kinds, domain.EventFindingDismissed) && slices.Contains(f.Kinds, domain.EventProbeRecorded) {
 		tx.acceptanceReads++
 	}
 	if slices.Contains(f.Kinds, domain.EventNodeRetired) {
