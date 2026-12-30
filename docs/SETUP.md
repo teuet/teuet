@@ -218,11 +218,14 @@ On Linux and macOS, reinstall the previous release with
 
 1. Stop the node workers and hosted supervisors while the server is still running.
    Use one stop signal, or stop the [node service](DEPLOY.md#restart-a-node-service).
-   Wait for workers to finish and report their runs. Then stop the server.
+   Wait for workers to finish and report their runs. Then stop the server (for
+   Postgres, stop every server that uses the ledger).
 2. Install the same release on the server and every machine that runs teuet.
    Use the [installer's version option](../README.md#install) or the
-   [Windows version option](#windows-11-worker). For Postgres, take a database
-   backup before starting the new server.
+   [Windows version option](#windows-11-worker). For Postgres, dump the stopped
+   primary with `pg_dump -Fc` and restore the dump into an empty database to
+   check it before starting the new server. Note the tips of target branches
+   when you take the backup.
 3. Start the server with its usual home and options. When the SQLite schema
    changes, `teuet serve` prints the old and new schema versions and the path
    of its copy. The copy is in the server home beside `ledger.sqlite` and is
@@ -232,13 +235,18 @@ On Linux and macOS, reinstall the previous release with
    are there. Run `teuet node doctor` on each node, start the nodes, and run
    `teuet team` to check that they are healthy.
 
-To go back, stop the nodes and then the server in the same order. If the
+To go back, stop the nodes and then every server in the same order. If the
 SQLite schema changed, move `ledger.sqlite` and any `ledger.sqlite-wal` and
 `ledger.sqlite-shm` files aside. Copy the backup named at startup into place
 as `ledger.sqlite`, keeping it private. For a Postgres schema change, restore
-the database backup. Restoring a backup discards ledger changes recorded
-after it. Reinstall the previous release everywhere, then start and check the
-server and nodes in the same order.
+the dump into a new empty database, never into the migrated one, and start the
+old server with its address and the same home and artifacts. Restoring a
+backup discards ledger changes recorded after it, and does not take back Git
+commits or anything published outside that landed after the backup. Compare
+target branch tips with the ones noted at backup and settle later landings
+before starting the old workers. Reinstall the previous release everywhere,
+then start and check the server and nodes in the same order. For
+version-specific steps, see the [changelog](../CHANGELOG.md).
 
 ### Upgrade from v0.8.0
 
@@ -275,7 +283,7 @@ The [changelog](../CHANGELOG.md) lists what breaks.
    ```
 
    The new server migrates the ledger at startup, and an older binary refuses it then.
-   It refuses a Postgres ledger of an older version, which needs a new, empty database.
+   It refuses a v0.2.0 Postgres ledger, which needs a new, empty database.
 2. Remove `weight` and `spot_check` from your own scripts and item drafts. Use the
    check kind `human` where a person decides.
 3. List every repository a node serves in `repo_roots` of its `node.json`. The list
