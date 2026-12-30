@@ -508,7 +508,7 @@ export function createKR(rowHooks) {
     cancelToggle.setAttribute("aria-expanded", String(!cancelRows.hidden));
     if (!cancelRows.hidden && cancelRows.dataset.built !== "true") {
       cancelRows.dataset.built = "true";
-      buildCancelRows(cancelRows, blk._cancelled || [], rowHooks, blk._asOf);
+      patchCancelRows(cancelRows, blk);
     }
   };
   cancelToggle.addEventListener("click", onCancelToggle);
@@ -527,15 +527,19 @@ export function createKR(rowHooks) {
   return blk;
 }
 
-// buildCancelRows fills the Cancelled fold once, on first expand: plain rows, no reconciliation
-// or animation, since cancelled work is settled history that never changes under the reader.
-function buildCancelRows(container, cells, rowHooks, asOf) {
+function patchRows(container, cells, hooks, asOf, fx) {
+  patchList(container, cells, {
+    key: (c) => `w:${c.dossier_id}`,
+    create: () => createRow(hooks),
+    update: (n, c, s) => patchRow(n, c, fx, s, asOf, hooks.me),
+    fx,
+  });
+}
+
+// Cancelled rows age with each snapshot after their first expansion, without animation.
+function patchCancelRows(container, blk) {
   const fx = { on: false, take: () => false };
-  for (const c of cells) {
-    const row = createRow(rowHooks);
-    patchRow(row, c, fx, false, asOf);
-    container.append(row);
-  }
+  patchRows(container, blk._cancelled, blk._rowHooks, blk._asOf, fx);
 }
 
 // rowsOf's result is cached per kr object: the same board payload keeps the same kr (and cell) references
@@ -606,7 +610,7 @@ export function patchKR(blk, kr, fx, settled, rows, asOf) {
     // since), skip walking every one of its rows again — the only part of a chunked load whose cost would
     // otherwise grow with how much has already been shown, not with how much is new.
     body.dataset.sliced = shown.length === total ? "true" : shown.length > 0 ? "partial" : "false";
-    patchList(body, shown, { key: (c) => `w:${c.dossier_id}`, create: () => createRow(blk._rowHooks), update: (n, c, s) => patchRow(n, c, fx, s, asOf, me), fx });
+    patchRows(body, shown, blk._rowHooks, asOf, fx);
     blk._lastRows = rows;
     blk._lastMember = me;
   }
@@ -616,6 +620,8 @@ export function patchKR(blk, kr, fx, settled, rows, asOf) {
   while (tail.children.length > want) tail.lastElementChild.remove();
   blk._asOf = asOf;
   blk._cancelled = cancelledRowsOf(kr);
+  const cancelRows = blk.querySelector(".kr-cancel-rows");
+  if (cancelRows.dataset.built === "true") patchCancelRows(cancelRows, blk);
   const cancelToggle = blk.querySelector(".kr-cancel-toggle");
   const n = p.cancelled ?? blk._cancelled.length;
   cancelToggle.hidden = n === 0;

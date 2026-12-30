@@ -455,6 +455,9 @@ func (w *workFacts) noteChanges(rows []domain.AuditRow) {
 		for _, run := range f.runs {
 			if run.LeasedAt != nil && run.Role != domain.RunCoordinator && run.Role != domain.RunProposer {
 				note(d.ID, *run.LeasedAt)
+				if run.Role == domain.RunVerifier && run.EndedAt != nil {
+					note(d.ID, *run.EndedAt)
+				}
 			}
 		}
 		for _, e := range f.effects {

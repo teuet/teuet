@@ -38,6 +38,47 @@ func changedFixture() domain.BoardView {
 	})
 }
 
+func TestWorkCancelledRowAgesWithSnapshot(t *testing.T) {
+	view := changedFixture()
+	lane := &view.Lanes[0]
+	kr := &lane.KeyResults[0]
+	cancelled := workBoard([]wObj{{krs: []wKR{{cancelled: 1}}}}).Lanes[0].KeyResults[0].Rows[0]
+	cancelled.ChangedAt = new(view.AsOf.Add(-59 * time.Minute))
+	kr.Rows = append(kr.Rows, cancelled)
+	kr.Tree.Cancelled++
+	kr.Tree.Changed++
+	lane.Progress.Cancelled++
+	lane.Progress.Changed++
+
+	h := newWorkShell(t, view)
+	page, cancel := workBrowser(t)
+	defer cancel()
+	page.Navigate(t, h.srv.URL+"/#/work")
+	const toggle = ".kr-cancel-toggle:not([hidden])"
+	page.WaitSelector(t, toggle)
+	page.Click(t, toggle)
+	page.WaitSelector(t, ".kr-cancel-rows .w-row")
+	page.Eval(t, `window.kept = document.querySelector(".kr-cancel-rows .w-row"); kept.focus(); true`)
+	const state = `[kept.dataset.warm, kept.querySelector(".w-age").textContent, getComputedStyle(kept, "::before").opacity,
+		kept === document.querySelector(".kr-cancel-rows .w-row"), kept === document.activeElement, kept.getAnimations().length].join(" ")`
+	if got := page.EvalString(t, state); got != "fresh 59m 1 true true 0" {
+		t.Fatalf("before refresh: %s", got)
+	}
+	view.AsOf = view.AsOf.Add(2 * time.Minute)
+	h.serve(view)
+	h.pushItem(string(cancelled.DossierID))
+	page.Wait(t, `document.querySelector('.w-row[data-key="w:d-O1.KR1.W3"]').dataset.warm === "recent"`)
+	if got := page.EvalString(t, state); got != "recent 1h 0.4 true true 0" {
+		t.Errorf("after refresh: %s, want recent 1h 0.4 true true 0", got)
+	}
+	page.Click(t, toggle)
+	page.Click(t, toggle)
+	if got := page.EvalString(t, `document.querySelector(".kr-cancel-rows .w-age").textContent`); got != "1h" {
+		t.Errorf("after reopening: %s, want 1h", got)
+	}
+	page.AssertClean(t)
+}
+
 // TestWorkShowsWhatChanged: a row changed within an hour or a day carries an edge, a ground and its age,
 // next to the sign of its state, and a folded Key Result and its Objective count such rows.
 func TestWorkShowsWhatChanged(t *testing.T) {

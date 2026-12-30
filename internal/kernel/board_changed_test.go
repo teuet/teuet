@@ -2,11 +2,46 @@ package kernel
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
+
+func TestBoardChangedAtVerificationPassesDuringReview(t *testing.T) {
+	l := newPastLedger(t, filepath.Join(t.TempDir(), "ledger.sqlite"))
+	svc := l.service(l.db)
+	before := unwrap(svc.BoardView(t.Context(), "alice"))(t).Lanes[0]
+	start := l.clock.at.Add(-24*time.Hour - 5*time.Minute)
+	var passed time.Time
+	l.write(func() {
+		d := l.item("item", start.Add(-time.Hour), func(d *domain.Dossier) { d.State = domain.DossierRunning })
+		worker := l.run("work", d, domain.RunWorker, domain.RunSucceeded, "fake", d.CreatedAt)
+		d = l.deliver(d, worker.ID, *worker.EndedAt)
+		l.run("review", d, domain.RunReviewer, "", "fake", start)
+		verifier := l.run("verify", d, domain.RunVerifier, domain.RunSucceeded, "fake", start)
+		passed = *verifier.EndedAt
+		l.probe(d, verifier.ID, domain.VerificationPass, passed)
+	})
+
+	board := unwrap(svc.BoardView(t.Context(), "alice"))(t)
+	lane := board.Lanes[0]
+	kr := lane.KeyResults[0]
+	cell := kr.Rows[slices.IndexFunc(kr.Rows, func(c domain.BoardCell) bool { return c.DossierID == "item" })]
+	equal(t, "state", cell.State, domain.DossierDelivered)
+	for stage, want := range map[domain.PipelineStage]domain.PipelineStatus{
+		domain.StageVerify: domain.PipelinePassed, domain.StageReview: domain.PipelineRunning,
+	} {
+		i := slices.IndexFunc(cell.Pipeline, func(s domain.PipelineStep) bool { return s.Stage == stage })
+		equal(t, string(stage), cell.Pipeline[i].Status, want)
+	}
+	if cell.ChangedAt == nil || !cell.ChangedAt.Equal(passed) {
+		t.Errorf("changed at %v, want verification finish %v", cell.ChangedAt, passed)
+	}
+	equal(t, "changed in key result", kr.Tree.Changed, before.KeyResults[0].Tree.Changed+1)
+	equal(t, "changed in objective", lane.Progress.Changed, before.Progress.Changed+1)
+}
 
 // TestBoardChangedAt reads from the ledger when each item last changed for a reader. Every item was
 // filed two days ago and has one more record, half an hour old.
