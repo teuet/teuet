@@ -140,14 +140,14 @@ func TestWorkShowsWhatChanged(t *testing.T) {
 	}
 	page.Click(t, `.w-row[data-key="w:d-O1.KR1.W1"] .w-handle`)
 	page.Wait(t, `row("O1.KR1.W1").getAttribute("aria-current") === "true"`)
-	if got := page.EvalString(t, `getComputedStyle(row("O1.KR1.W1"), "::before").left + " " + /inset/.test(getComputedStyle(row("O1.KR1.W1")).boxShadow)`); got != "3px true" {
+	if got := page.EvalString(t, `getComputedStyle(row("O1.KR1.W1"), "::before").left + " " + (getComputedStyle(row("O1.KR1.W1"), "::after").width === "3px")`); got != "3px true" {
 		t.Errorf("edge of the selected row = %q, want it beside the accent", got)
 	}
 	// The keyboard's mark outlives aria-current; it too leaves the edge and the rail in sight.
 	if got := page.EvalString(t, `(() => {
 		const r = row("O1.KR1.W3");
 		r.classList.add("row-selected");
-		const seen = [getComputedStyle(r, "::before").left, /inset/.test(getComputedStyle(r).boxShadow), getComputedStyle(r).backgroundClip].join(" ");
+		const seen = [getComputedStyle(r, "::before").left, getComputedStyle(r, "::after").width === "3px", getComputedStyle(r).backgroundClip].join(" ");
 		r.classList.remove("row-selected");
 		return seen;
 	})()`); got != "3px true padding-box" {
