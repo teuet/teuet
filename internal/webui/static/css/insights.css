@@ -96,9 +96,9 @@
 .evo-track-dots { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
 .evo-dot-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 120px; }
 .evo-dot { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; border: 2px solid var(--l0); font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--ink); background: var(--surface); }
-.evo-dot-wrap.is-live .evo-dot { background: var(--l0); color: var(--ink-on-accent, var(--ink)); }
+.evo-dot-wrap.is-live .evo-dot { background: var(--l0-bg); color: var(--l0-text); }
 .evo-dot.is-rollback { border-color: var(--danger); border-style: dashed; }
-.evo-live-tag { font-size: 10px; padding: 0 6px; }
+.evo-live-tag { font-size: 10px; padding: 0 6px; background: var(--surface); }
 .evo-dot-caption { color: var(--muted); overflow-wrap: anywhere; }
 /* The fold block is a <details>; tree.css's .fold is the 28px outline button, so reset it here. */
 details.fold { display: block; width: auto; height: auto; }

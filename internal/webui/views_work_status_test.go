@@ -18,12 +18,14 @@ func TestWorkPhoneShowsRowsBelowRoutingBlocks(t *testing.T) {
 		items = append(items, wItem{state: domain.DossierOpen, title: fmt.Sprintf("Prepare release component %d", i+1)})
 	}
 	view := workBoard([]wObj{{title: "Release", krs: []wKR{{title: "Prepare components", items: items}}}})
+	view.Status = nil
 	for _, row := range view.Lanes[0].KeyResults[0].Rows {
+		reason := "No registered candidate to write because routing rules exclude every runtime. Change it with `teuet steer " +
+			string(row.DossierID) + " --scope goal_acceptance --capability none`"
 		view.Status = append(view.Status, domain.StatusLine{
 			DossierID: row.DossierID, Handle: row.Handle, Title: row.Title, Since: view.AsOf,
-			Group: domain.StatusNeedsYou, Why: "waiting", WaitingOn: domain.WaitNode,
-			Reason: "No registered candidate to write because routing rules exclude every runtime. Change it with `teuet steer " +
-				string(row.DossierID) + " --scope goal_acceptance --capability none`",
+			Group: domain.StatusWaiting, Why: "waiting", WaitingOn: domain.WaitNode,
+			Reason: reason, Detail: &domain.WaitDetail{Token: reason},
 		})
 	}
 	h := newWorkShell(t, view)
@@ -32,11 +34,16 @@ func TestWorkPhoneShowsRowsBelowRoutingBlocks(t *testing.T) {
 	setViewport(t, page, 390, 844, true)
 	page.Navigate(t, h.srv.URL+"/#/work")
 	page.WaitSelector(t, ".w-row a.w-title")
+	page.Click(t, ".now-group[data-group=waiting] summary")
+	page.WaitSelector(t, ".now-group[open] .now-detail")
 	page.Eval(t, "document.fonts.ready.then(() => true)")
+	if got := page.EvalString(t, `document.querySelector(".now-detail").textContent`); got != view.Status[0].Reason {
+		t.Errorf("waiting detail = %q, want one copy of the reason", got)
+	}
 	if top := page.Eval(t, `document.querySelector(".w-row a.w-title").getBoundingClientRect().top`).(float64); top >= 844 {
 		t.Errorf("first work row starts at %.0fpx, below the phone viewport", top)
 	}
-	if got := page.Eval(t, `(() => {
+	if got := page.EvalString(t, `(() => {
 		const groups = document.querySelector(".now-groups");
 		const bottom = groups.getBoundingClientRect().bottom;
 		const clipped = [...groups.querySelectorAll(".now-row")].some(row => {
@@ -45,10 +52,13 @@ func TestWorkPhoneShowsRowsBelowRoutingBlocks(t *testing.T) {
 		});
 		groups.scrollTop = groups.scrollHeight;
 		const reason = groups.querySelector(".now-row:last-child .now-detail");
-		return !clipped && groups.scrollTop > 0 && reason.getBoundingClientRect().bottom <= bottom
-			&& reason.textContent.includes("--capability none");
-	})()`); got != true {
-		t.Errorf("Now clips an initial row or the last routing reason cannot be read by scrolling")
+		const last = reason.closest(".now-row").getBoundingClientRect();
+		if (clipped) return "initial row clipped";
+		if (!groups.scrollTop || last.top < groups.getBoundingClientRect().top || last.bottom > bottom + 1)
+			return "last row outside the list";
+		return reason.textContent.includes("--capability none") ? "" : "missing end of reason";
+	})()`); got != "" {
+		t.Errorf("Now: %s", got)
 	}
 }
 

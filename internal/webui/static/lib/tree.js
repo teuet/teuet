@@ -740,12 +740,13 @@ function nextText(l, asOf) {
 }
 
 export function detailText(l, asOf) {
+  const wait = waitText(l);
   return [
     l.question && l.question + (l.more ? ` (+${l.more})` : ""), askRoutingText(l),
     l.return?.reason && l.return.reason !== l.reason && l.return.reason,
     l.why === "decision" && l.stage && t("work.phrase.failed", { stage: stageName(l.stage) }),
     l.landed && t("work.phrase.landed"),
-    l.reason, l.reason_unavailable && humanToken("reason", l.reason_unavailable), waitText(l), nextText(l, asOf),
+    l.reason, l.reason_unavailable && humanToken("reason", l.reason_unavailable), wait !== l.reason && wait, nextText(l, asOf),
     l.until && l.group !== "quota" ? t("wait.until", { time: fmtTime(l.until) }) : l.until_unavailable && t("wait.noDeadline"),
   ].filter(Boolean).join(" · ");
 }

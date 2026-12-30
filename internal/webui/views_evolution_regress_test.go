@@ -3,6 +3,7 @@ package webui_test
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -48,6 +49,41 @@ func TestEvolutionHumanOnlyParamsLayoutAndTrajectorySize(t *testing.T) {
 				t.Errorf("version track caption is %.0fpx tall, want body size", got)
 			}
 		}
+		if vp.mobile {
+			checkEvolutionBadgeContrast(t, browser)
+		}
 	}
 	browser.AssertClean(t)
+}
+
+func checkEvolutionBadgeContrast(t *testing.T, browser *cdp.Page) {
+	t.Helper()
+	browser.WaitSelector(t, ".evo-dot .evo-live-tag")
+	for _, theme := range []string{"light", "dark"} {
+		browser.Eval(t, `document.documentElement.dataset.theme = "`+theme+`"`)
+		for _, selector := range []string{".is-live .evo-dot", ".evo-live-tag"} {
+			// Composite the badge layers on the page surface before measuring contrast.
+			colors := strings.Fields(browser.EvalString(t, `(() => {
+				const node = document.querySelector("`+selector+`");
+				const ctx = document.createElement("canvas").getContext("2d", {willReadFrequently: true});
+				const paint = color => {
+					ctx.fillStyle = color;
+					ctx.fillRect(0, 0, 1, 1);
+					return "#" + [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3)
+						.map(n => n.toString(16).padStart(2, "0")).join("");
+				};
+				const dot = getComputedStyle(node.closest(".evo-dot"));
+				paint(dot.getPropertyValue("--surface"));
+				const base = paint(dot.backgroundColor);
+				const style = getComputedStyle(node);
+				const bg = node.matches(".evo-dot") ? base : paint(style.backgroundColor);
+				return bg + " " + paint(style.color);
+			})()`))
+			ratio := contrast(colors[0], colors[1])
+			t.Logf("%s %s contrast %.2f:1", theme, selector, ratio)
+			if ratio < 4.5 {
+				t.Errorf("%s %s contrast %.2f:1, want at least 4.5:1", theme, selector, ratio)
+			}
+		}
+	}
 }
