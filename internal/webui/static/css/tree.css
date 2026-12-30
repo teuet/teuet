@@ -35,6 +35,7 @@
 .plan-overview { display: flex; flex-direction: column; border-bottom: 1px solid var(--line); padding-bottom: 8px; min-width: 0; }
 .plan-overview[hidden] { display: none; }
 .ov-head { display: grid; grid-template-columns: minmax(0, 1fr) 264px; column-gap: 16px; align-items: baseline; padding: 0 calc(92px + var(--pad) + 1px) 6px 0; }
+.ov-head[hidden], .ov-rows[hidden] { display: none; }
 .ov-head-left { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
 .ov-heading { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
 .ov-peak { font-size: 12px; font-weight: 500; color: var(--ink); }
@@ -73,6 +74,7 @@
 .ov-stage[data-zero="true"] .ov-stage-val { color: var(--muted); }
 .ov-stage[data-peak="true"] .ov-stage-val { font-weight: 600; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 2px; }
 .ov-blocker { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line-soft); font-size: 12px; line-height: 18px; color: var(--ink-2); }
+.ov-rows[hidden] + .ov-blocker { margin-top: 0; padding-top: 0; border-top: 0; }
 .ov-blocker[hidden] { display: none; }
 
 /* ---- The Now strip (2.6): the lines of BoardView.status in their groups, with its empty line. ---- */
@@ -318,7 +320,7 @@
   .rail-entry { flex: none; flex-direction: row; width: auto; gap: 6px; height: 36px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; white-space: nowrap; }
   .work-scope { flex: none; flex-direction: row; margin: 0 0 0 4px; margin-top: 0; padding: 0; border: 0; }
   .plan-overview { padding: 0 var(--pad) 4px; }
-  .ov-head { display: block; padding: 0 0 4px; }
+  .ov-head:not([hidden]) { display: block; padding: 0 0 4px; }
   .ov-head-stages { display: none; }
   .ov-row { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 6px 0; }
   .ov-info { gap: 3px; }
@@ -326,7 +328,7 @@
   .ov-num, .ov-diff { font-size: 14px; line-height: 18px; }
   .ov-meter { height: 6px; }
   .ov-pace { font-size: 11px; line-height: 15px; }
-  .ov-stages { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+  .ov-stages { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; margin: 0 1px 0 calc(var(--space-3) + 1px + var(--rail)); }
   .ov-stage { flex-direction: row; gap: 3px; }
   .ov-stage-short { display: inline; }
   .ov-stage-val { font-size: 12px; line-height: 16px; }

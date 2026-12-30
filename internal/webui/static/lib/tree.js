@@ -758,49 +758,14 @@ export function patchRail(list, lanes, fx, scrollToKR) {
 
 // ---- plan overview: neutral progress, optional expectation mark, six stage totals, top blocker ----------
 
-function stageTotalsOf(lane) {
-  const counts = Object.fromEntries(STAGES.map((s) => [s, 0]));
-  for (const kr of lane.key_results || []) {
-    for (const c of kr.rows || []) {
-      if (c.state === "confirmed" || c.state === "cancelled" || c.state === "parked") continue;
-      const stage = c.headline?.stage;
-      if (stage in counts) counts[stage]++;
-    }
-  }
-  return counts;
-}
-
-function peakStageOf(counts) {
-  let best = null;
-  for (const stage of STAGES) {
-    const count = counts[stage] || 0;
-    if (count > 0 && (!best || count > best.count)) best = { stage, count };
-  }
-  return best;
-}
-
-function topBlockerText(view) {
-  const counts = new Map();
-  for (const lane of view.lanes || []) {
-    for (const kr of lane.key_results || []) {
-      for (const c of kr.rows || []) {
-        if (c.state === "confirmed" || c.state === "cancelled") continue;
-        for (const handle of c.headline?.blocked_by || []) {
-          counts.set(handle, (counts.get(handle) || 0) + 1);
-        }
-      }
-    }
-  }
-  let top = null;
-  for (const [handle, n] of counts) {
-    if (!top || n > top.n || (n === top.n && handle < top.handle)) top = { handle, n };
-  }
-  const people = (view.people || []).filter((p) => p.at_risk).map((p) => p.member);
+function topBlockerText(ov) {
+  const top = ov?.top_blocker;
+  const people = ov?.at_risk || [];
   const list = people.join(t("work.people.sep"));
   if (top && people.length) {
-    return t(top.n === 1 ? "work.overview.blocksOneWithRisk" : "work.overview.blocksWithRisk", { handle: top.handle, n: top.n, people: list });
+    return t(top.count === 1 ? "work.overview.blocksOneWithRisk" : "work.overview.blocksWithRisk", { handle: top.handle, n: top.count, people: list });
   }
-  if (top) return t(top.n === 1 ? "work.overview.blocksOne" : "work.overview.blocksMany", { handle: top.handle, n: top.n });
+  if (top) return t(top.count === 1 ? "work.overview.blocksOne" : "work.overview.blocksMany", { handle: top.handle, n: top.count });
   if (people.length) return t("work.overview.atRiskOnly", { people: list });
   return "";
 }
@@ -839,7 +804,7 @@ function patchOverviewRow(row, item) {
     link.hidden = true;
     setText(name, t("work.overview.all"));
   } else {
-    const o = item.lane.objective || {};
+    const o = item.lane?.objective || {};
     name.hidden = true;
     link.hidden = false;
     link.dataset.target = `o:${o.id}`;
@@ -860,19 +825,19 @@ function patchOverviewRow(row, item) {
   diff.dataset.behind = String(behind);
   setText(diff, judged ? signed(plan.difference) : "");
 
-  const pct = (v) => (item.target > 0 ? Math.max(0, Math.min(100, (v / item.target) * 100)) : 0);
+  const scale = Math.max(item.target, item.reached, judged ? plan.expected.value : 0);
+  const pct = (v) => (scale > 0 ? Math.max(0, Math.min(100, (v / scale) * 100)) : 0);
   const reachedPct = pct(item.reached);
   const meter = row.querySelector(".ov-meter");
   meter.querySelector(".ov-meter-fill").style.width = `${reachedPct}%`;
   const expectedMark = meter.querySelector(".ov-meter-expected");
   const hatch = meter.querySelector(".ov-meter-hatch");
-  const showExpected = judged && item.target > 0;
-  expectedMark.hidden = !showExpected;
-  hatch.hidden = !(behind && item.target > 0);
-  if (showExpected) {
+  expectedMark.hidden = !judged;
+  hatch.hidden = !(behind && scale > 0);
+  if (judged) {
     const expPct = pct(plan.expected.value);
     expectedMark.style.left = `${expPct}%`;
-    if (behind) {
+    if (behind && scale > 0) {
       hatch.style.left = `${Math.min(reachedPct, expPct)}%`;
       hatch.style.width = `${Math.abs(expPct - reachedPct)}%`;
     }
@@ -908,7 +873,7 @@ function patchOverviewRow(row, item) {
 
   for (const stage of STAGES) {
     const cell = row.querySelector(`.ov-stage[data-stage="${stage}"]`);
-    const count = item.counts[stage] || 0;
+    const count = item.counts?.[stage] || 0;
     cell.dataset.zero = String(count === 0);
     cell.dataset.peak = String(item.peak?.stage === stage);
     cell.title = `${stageName(stage)}: ${count}`;
@@ -932,53 +897,54 @@ export function createOverview(onJump) {
 }
 
 export function patchOverview(section, view, fx) {
-  const lanes = view.lanes || [];
-  section.hidden = lanes.length === 0;
-  if (lanes.length === 0) return;
-  const allCounts = Object.fromEntries(STAGES.map((s) => [s, 0]));
-  let totalReached = 0;
-  let totalTarget = 0;
-  const laneItems = lanes.map((lane) => {
-    const counts = stageTotalsOf(lane);
-    for (const stage of STAGES) allCounts[stage] += counts[stage];
-    const reached = lane.objective?.plan?.reached?.value ?? lane.outcome?.achieved ?? 0;
-    const target = lane.objective?.plan?.target?.value ?? lane.outcome?.krs ?? 0;
-    totalReached += reached;
-    totalTarget += target;
-    return { key: `ov:${lane.objective.id}`, all: false, lane, reached, target, counts, peak: peakStageOf(counts) };
-  });
-  const allPeak = peakStageOf(allCounts);
-  const peakNode = section.querySelector(".ov-peak");
-  peakNode.hidden = !allPeak;
-  setText(peakNode, allPeak ? t("work.overview.peak", { stage: stageName(allPeak.stage), n: allPeak.count }) : "");
-  for (const stage of STAGES) {
-    section.querySelector(`.ov-stage-head[data-stage="${stage}"]`).dataset.peak = String(allPeak?.stage === stage);
-  }
-  const items = [
-    { key: "ov:all", all: true, reached: totalReached, target: totalTarget, counts: allCounts, peak: allPeak },
-    ...laneItems,
-  ];
-  // Key overview rows with data-ov-key rather than data-key so j/k tree navigation (keys.js) stays on the tree.
+  const ov = view.overview;
+  const objRows = ov?.objectives || [];
+  const sentence = topBlockerText(ov);
+  const hasObjectives = objRows.length > 0;
+  section.hidden = !ov || (!hasObjectives && !sentence);
+  if (section.hidden) return;
+  const head = section.querySelector(".ov-head");
   const rows = section.querySelector(".ov-rows");
-  const have = new Map([...rows.children].map((n) => [n.dataset.ovKey, n]));
-  const next = items.map((item) => {
-    let node = have.get(item.key);
-    if (node) have.delete(item.key);
-    else {
-      node = overviewRow(section._onJump);
-      node.dataset.ovKey = item.key;
+  head.hidden = !hasObjectives;
+  rows.hidden = !hasObjectives;
+  if (hasObjectives) {
+    const laneByID = new Map((view.lanes || []).map((l) => [l.objective.id, l]));
+    const allPeak = ov.all?.peak || null;
+    const peakNode = section.querySelector(".ov-peak");
+    peakNode.hidden = !allPeak;
+    setText(peakNode, allPeak ? t("work.overview.peak", { stage: stageName(allPeak.stage), n: allPeak.count }) : "");
+    for (const stage of STAGES) {
+      section.querySelector(`.ov-stage-head[data-stage="${stage}"]`).dataset.peak = String(allPeak?.stage === stage);
     }
-    patchOverviewRow(node, item);
-    return node;
-  });
-  let ref = rows.firstChild;
-  for (const node of next) {
-    if (node === ref) ref = ref.nextSibling;
-    else rows.insertBefore(node, ref);
+    const items = [
+      { key: "ov:all", all: true, reached: ov.all?.reached ?? 0, target: ov.all?.target ?? 0, counts: ov.all?.stages, peak: allPeak },
+      ...objRows.map((r) => ({
+        key: `ov:${r.objective_id}`, all: false, lane: laneByID.get(r.objective_id),
+        reached: r.reached ?? 0, target: r.target ?? 0, counts: r.stages, peak: r.peak || null,
+      })),
+    ];
+    // Key overview rows with data-ov-key rather than data-key so j/k tree navigation (keys.js) stays on the tree.
+    const focused = rows.contains(document.activeElement) ? document.activeElement : null;
+    const have = new Map([...rows.children].map((n) => [n.dataset.ovKey, n]));
+    const next = items.map((item) => {
+      let node = have.get(item.key);
+      if (node) have.delete(item.key);
+      else {
+        node = overviewRow(section._onJump);
+        node.dataset.ovKey = item.key;
+      }
+      patchOverviewRow(node, item);
+      return node;
+    });
+    let ref = rows.firstChild;
+    for (const node of next) {
+      if (node === ref) ref = ref.nextSibling;
+      else rows.insertBefore(node, ref);
+    }
+    for (const gone of have.values()) gone.remove();
+    if (focused && focused.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
   }
-  for (const gone of have.values()) gone.remove();
   const blocker = section.querySelector(".ov-blocker");
-  const sentence = topBlockerText(view);
   blocker.hidden = !sentence;
   setText(blocker, sentence);
 }

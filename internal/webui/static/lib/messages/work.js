@@ -183,7 +183,7 @@ export const messages = {
   "work.overview.behind": { en: "behind expected", zh: "落后于预期" },
   "work.overview.expectedBy": { en: "expected set by {who} on {date}", zh: "预期由 {who} 于 {date} 设定" },
   "work.overview.expectedEnded": { en: "Expected ended {date}", zh: "预期于 {date} 结束" },
-  "work.overview.peak": { en: "Most work waits in {stage} ({n})", zh: "最多工作等待在{stage}（{n}）" },
+  "work.overview.peak": { en: "Most open work is in {stage} ({n})", zh: "未完成的工作最多在{stage}（{n}）" },
   "work.overview.blocksOne": { en: "{handle} blocks 1 item.", zh: "{handle} 阻塞了 1 项工作。" },
   "work.overview.blocksMany": { en: "{handle} blocks {n} items.", zh: "{handle} 阻塞了 {n} 项工作。" },
   "work.overview.blocksOneWithRisk": { en: "{handle} blocks 1 item; at risk: {people}.", zh: "{handle} 阻塞了 1 项工作；有风险：{people}。" },

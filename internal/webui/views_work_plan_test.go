@@ -195,6 +195,7 @@ func overviewFixture(behind bool) domain.BoardView {
 		{Member: "alice", AtRisk: true, RiskReasons: []string{"overdue"}},
 		{Member: "bob", AtRisk: false},
 	}
+	fillOverview(&board)
 	return board
 }
 
@@ -216,7 +217,7 @@ func TestWorkPlanOverview(t *testing.T) {
 				browser.Call(t, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-color-scheme", "value": theme}}}, nil)
 				setViewport(t, browser, width, 900, width == 390)
 				browser.Navigate(t, h.srv.URL+"/#/work")
-				browser.Wait(t, `document.querySelectorAll(".plan-overview .ov-row").length === 4 && document.querySelector(".w-row") !== null`)
+				browser.Wait(t, `document.querySelectorAll(".plan-overview .ov-row").length === 4 && document.querySelector('.w-row[data-landed="false"] .w-track') !== null`)
 
 				got := browser.EvalString(t, fmt.Sprintf(`(() => {
 					const errors = [];
@@ -226,10 +227,14 @@ func TestWorkPlanOverview(t *testing.T) {
 					const o2 = ov.querySelector('[data-ov-key="ov:%s"]');
 					const o3 = ov.querySelector('[data-ov-key="ov:%s"]');
 					if (!all.querySelector(".ov-num").textContent.includes("2 of 7 met")) errors.push("all num: " + all.querySelector(".ov-num").textContent);
-					if (!ov.querySelector(".ov-peak").textContent.includes("Most work waits in Review")) errors.push("peak: " + ov.querySelector(".ov-peak").textContent);
+					if (!ov.querySelector(".ov-peak").textContent.includes("Most open work is in Review")) errors.push("peak: " + ov.querySelector(".ov-peak").textContent);
 					const peakCell = all.querySelector('.ov-stage[data-stage="review"]');
 					if (peakCell.dataset.peak !== "true") errors.push("review not peak");
 					if (!getComputedStyle(peakCell.querySelector(".ov-stage-val")).textDecorationLine.includes("underline")) errors.push("peak not underlined");
+					for (const sel of [".ov-num", ".ov-diff", ".ov-stage-val"]) {
+						const ff = getComputedStyle(o1.querySelector(sel)).fontFamily;
+						if (!/IBM Plex Mono|mono/i.test(ff)) errors.push(sel + " fontFamily: " + ff);
+					}
 
 					// O1: active expectation, behind -> expected line, hatch, signed diff, estimate, author/date.
 					if (o1.querySelector(".ov-diff").hidden || o1.querySelector(".ov-diff").textContent !== "−1") errors.push("o1 diff: " + o1.querySelector(".ov-diff").textContent);
@@ -257,14 +262,14 @@ func TestWorkPlanOverview(t *testing.T) {
 					const blocker = ov.querySelector(".ov-blocker").textContent;
 					if (!blocker.includes("O1.KR1.W1 blocks") || !blocker.includes("alice")) errors.push("blocker: " + blocker);
 
-					// Desktop column alignment vs phone stacking.
-					if (%d === 1280) {
-						const ovCols = [...all.querySelectorAll(".ov-stage")].map((n) => n.getBoundingClientRect().left + n.getBoundingClientRect().width / 2);
-						const rowCols = [...document.querySelector(".w-row .w-track").querySelectorAll(".cell")].map((n) => n.getBoundingClientRect().left + n.getBoundingClientRect().width / 2);
-						for (let i = 0; i < 6; i++) {
-							if (Math.abs(ovCols[i] - rowCols[i]) > 1.5) errors.push("col " + i + " drift " + Math.round(ovCols[i] - rowCols[i]));
-						}
-					} else {
+					// Desktop and phone six-column alignment + phone stacking.
+					const ovCols = [...all.querySelectorAll(".ov-stage")].map((n) => n.getBoundingClientRect().left + n.getBoundingClientRect().width / 2);
+					const liveTrack = document.querySelector('.w-row[data-landed="false"] .w-track');
+					const rowCols = [...liveTrack.querySelectorAll(".cell")].map((n) => n.getBoundingClientRect().left + n.getBoundingClientRect().width / 2);
+					for (let i = 0; i < 6; i++) {
+						if (Math.abs(ovCols[i] - rowCols[i]) > 1.5) errors.push("col " + i + " drift " + (ovCols[i] - rowCols[i]).toFixed(1));
+					}
+					if (%d === 390) {
 						const fig = o1.querySelector(".ov-figure").getBoundingClientRect();
 						const meter = o1.querySelector(".ov-meter").getBoundingClientRect();
 						const pace = o1.querySelector(".ov-pace").getBoundingClientRect();
@@ -307,26 +312,104 @@ func TestWorkPlanOverview(t *testing.T) {
 					}
 				}
 
-				// Live update: keyed node and keyboard focus on O1 link survive; hatch disappears once caught up.
+				// Live update: keyed node and keyboard focus survive even when a focused objective moves earlier in the list.
+				o2Key := "ov:" + string(before.Lanes[1].Objective.ID)
 				o1Key := "ov:" + string(before.Lanes[0].Objective.ID)
+				after.Lanes[0], after.Lanes[1] = after.Lanes[1], after.Lanes[0]
+				fillOverview(&after)
 				browser.Eval(t, fmt.Sprintf(`(() => {
-					const o1 = document.querySelector('.plan-overview [data-ov-key="%s"]');
-					const link = o1.querySelector(".ov-link");
+					const o2 = document.querySelector('.plan-overview [data-ov-key="%s"]');
+					const link = o2.querySelector(".ov-link");
 					link.focus();
-					window.__ovRow = o1;
+					window.__ovRow = o2;
 					window.__ovLink = link;
-				})()`, o1Key))
+				})()`, o2Key))
 				h.serve(after)
 				h.push()
 				browser.Wait(t, fmt.Sprintf(`document.querySelector('.plan-overview [data-ov-key="%s"] .ov-diff')?.textContent === "±0"`, o1Key))
 				if kept := browser.EvalString(t, fmt.Sprintf(`(() => {
+					const o2 = document.querySelector('.plan-overview [data-ov-key="%s"]');
 					const o1 = document.querySelector('.plan-overview [data-ov-key="%s"]');
-					return JSON.stringify([o1 === window.__ovRow, document.activeElement === window.__ovLink, o1.querySelector(".ov-meter-hatch").hidden]);
-				})()`, o1Key)); kept != `[true,true,true]` {
-					t.Errorf("[same row, focus kept, hatch hidden] = %s", kept)
+					const rows = [...document.querySelectorAll(".plan-overview .ov-row")].map((n) => n.dataset.ovKey);
+					return JSON.stringify([o2 === window.__ovRow, document.activeElement === window.__ovLink, rows[1] === "%s", o1.querySelector(".ov-meter-hatch").hidden]);
+				})()`, o2Key, o1Key, o2Key)); kept != `[true,true,true,true]` {
+					t.Errorf("[same row, focus kept across move earlier, moved first, hatch hidden] = %s", kept)
 				}
 				browser.AssertClean(t)
 			})
 		}
 	}
+}
+
+// TestWorkPlanOverviewEdgeCases covers drafting objectives where expected > target (including 0 of 0)
+// and an unfiled-only board whose blocker sentence still renders.
+func TestWorkPlanOverviewEdgeCases(t *testing.T) {
+	t.Parallel()
+	reading := func(v float64) domain.Reading[float64] { return domain.Reading[float64]{Value: &v} }
+	behind := true
+	board := overviewFixture(true)
+	// O1: 0 of 0 met, expected 1 -> line at 100%, hatch 0..100%.
+	o1 := &board.Lanes[0].Objective
+	o1.Plan = &domain.GoalPlan{
+		TimeShare: reading(0.5), Reached: reading(0), Target: reading(0),
+		Expected: reading(1), Difference: new(-1.0), Behind: &behind,
+	}
+	board.Lanes[0].Outcome = domain.TreeOutcome{}
+	// O2: 1 of 1 met, expected 2 -> line at 100%, hatch 50..100%.
+	o2 := &board.Lanes[1].Objective
+	o2.StartsOn = "2026-01-15"
+	o2.Expected = o1.Expected
+	o2.Plan = &domain.GoalPlan{
+		TimeShare: reading(0.5), Reached: reading(1), Target: reading(1),
+		Expected: reading(2), Difference: new(-1.0), Behind: &behind,
+	}
+	board.Lanes[1].Outcome = domain.TreeOutcome{KRs: 1, Achieved: 1}
+	fillOverview(&board)
+
+	h := newWorkShell(t, board)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, browser, 1280, 900, false)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".plan-overview .ov-row").length === 4`)
+	got := browser.EvalString(t, fmt.Sprintf(`(() => {
+		const check = (key) => {
+			const r = document.querySelector('.plan-overview [data-ov-key="' + key + '"]');
+			const mark = r.querySelector(".ov-meter-expected");
+			const hatch = r.querySelector(".ov-meter-hatch");
+			return [!mark.hidden, mark.style.left, !hatch.hidden, hatch.style.left, hatch.style.width];
+		};
+		return JSON.stringify([check("ov:%s"), check("ov:%s")]);
+	})()`, board.Lanes[0].Objective.ID, board.Lanes[1].Objective.ID))
+	if got != `[[true,"100%",true,"0%","100%"],[true,"100%",true,"50%","50%"]]` {
+		t.Errorf("edge meter marks = %s", got)
+	}
+
+	// Unfiled-only board with a blocker still renders the blocker sentence.
+	unfiledOnly := domain.BoardView{
+		ContractVersion: domain.ReadContractVersion,
+		AsOf:            board.AsOf,
+		Unfiled: &domain.BoardLane{
+			Objective: domain.Objective{ID: "unfiled", Title: "Unfiled"},
+			KeyResults: []domain.BoardKR{{
+				Progress: domain.KRProgress{KeyResult: domain.KeyResult{ID: "unfiled-kr", Title: "Unfiled"}},
+				Rows: []domain.BoardCell{{
+					DossierID: "d-u1", Handle: "W1", Label: "W1", Title: "Blocked unfiled",
+					State:    domain.DossierOpen,
+					Headline: domain.CellHeadline{Stage: domain.StageWork, BlockedBy: []string{"W0"}},
+				}},
+			}},
+		},
+	}
+	fillOverview(&unfiledOnly)
+	h.serve(unfiledOnly)
+	h.push()
+	browser.Wait(t, `document.querySelector(".plan-overview .ov-blocker")?.textContent.includes("W0 blocks 1 item")`)
+	if got := browser.EvalString(t, `(() => {
+		const ov = document.querySelector(".plan-overview");
+		return JSON.stringify([!ov.hidden, ov.querySelector(".ov-head").hidden, ov.querySelector(".ov-rows").hidden, !ov.querySelector(".ov-blocker").hidden]);
+	})()`); got != `[true,true,true,true]` {
+		t.Errorf("unfiled-only overview visibility = %s", got)
+	}
+	browser.AssertClean(t)
 }

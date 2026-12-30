@@ -353,7 +353,104 @@ func workBoard(objs []wObj) domain.BoardView {
 		view.Lanes = append(view.Lanes, lane)
 	}
 	view.Status = statusOf(view.Lanes)
+	fillOverview(&view)
 	return view
+}
+
+var overviewStages = []domain.PipelineStage{
+	domain.StageWork, domain.StageVerify, domain.StageReview,
+	domain.StageAudit, domain.StageMerge, domain.StageConfirm,
+}
+
+func fillOverview(view *domain.BoardView) {
+	peakOf := func(m map[domain.PipelineStage]int) *domain.OverviewStage {
+		var best *domain.OverviewStage
+		for _, st := range overviewStages {
+			if n := m[st]; n > 0 && (best == nil || n > best.Count) {
+				best = &domain.OverviewStage{Stage: st, Count: n}
+			}
+		}
+		return best
+	}
+	allStages := make(map[domain.PipelineStage]int, len(overviewStages))
+	for _, st := range overviewStages {
+		allStages[st] = 0
+	}
+	var totalReached, totalTarget float64
+	objectives := make([]domain.OverviewRow, 0, len(view.Lanes))
+	blockers := map[string]int{}
+	countBlockers := func(lane domain.BoardLane) {
+		for _, kr := range lane.KeyResults {
+			for _, c := range kr.Rows {
+				if c.State == domain.DossierConfirmed || c.State == domain.DossierCancelled {
+					continue
+				}
+				for _, h := range c.Headline.BlockedBy {
+					blockers[h]++
+				}
+			}
+		}
+	}
+	for _, lane := range view.Lanes {
+		stages := make(map[domain.PipelineStage]int, len(overviewStages))
+		for _, st := range overviewStages {
+			stages[st] = 0
+		}
+		for _, kr := range lane.KeyResults {
+			for _, c := range kr.Rows {
+				if c.State == domain.DossierConfirmed || c.State == domain.DossierCancelled || c.State == domain.DossierParked {
+					continue
+				}
+				if _, ok := stages[c.Headline.Stage]; ok {
+					stages[c.Headline.Stage]++
+				}
+			}
+		}
+		for _, st := range overviewStages {
+			allStages[st] += stages[st]
+		}
+		reached := float64(lane.Outcome.Achieved)
+		target := float64(lane.Outcome.KRs)
+		if lane.Objective.Plan != nil {
+			if lane.Objective.Plan.Reached.Value != nil {
+				reached = *lane.Objective.Plan.Reached.Value
+			}
+			if lane.Objective.Plan.Target.Value != nil {
+				target = *lane.Objective.Plan.Target.Value
+			}
+		}
+		totalReached += reached
+		totalTarget += target
+		objectives = append(objectives, domain.OverviewRow{
+			ObjectiveID: lane.Objective.ID, Reached: reached, Target: target, Stages: stages, Peak: peakOf(stages),
+		})
+		countBlockers(lane)
+	}
+	if view.Unfiled != nil {
+		countBlockers(*view.Unfiled)
+	}
+	var top *domain.OverviewBlocker
+	for h, n := range blockers {
+		if top == nil || n > top.Count || (n == top.Count && h < top.Handle) {
+			top = &domain.OverviewBlocker{Handle: h, Count: n}
+		}
+	}
+	var atRisk []string
+	for _, p := range view.People {
+		if p.AtRisk {
+			atRisk = append(atRisk, string(p.Member))
+		}
+	}
+	if len(objectives) == 0 && top == nil && len(atRisk) == 0 {
+		view.Overview = nil
+		return
+	}
+	view.Overview = &domain.BoardOverview{
+		All:        domain.OverviewRow{Reached: totalReached, Target: totalTarget, Stages: allStages, Peak: peakOf(allStages)},
+		Objectives: objectives,
+		TopBlocker: top,
+		AtRisk:     atRisk,
+	}
 }
 
 // krState mirrors domain.KRState's doc comment: Closed -> achieved; Paused -> paused; Scope == 0 -> no_work;

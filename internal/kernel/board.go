@@ -55,6 +55,7 @@ func (s *service) BoardView(ctx context.Context, member domain.ID) (domain.Board
 		board.Status = statusLines(w, member)
 		markSupervised(&board)
 		board.People = peopleLines(w)
+		attachOverviewRisk(&board)
 		retired, err := retiredNodes(ctx, r)
 		if err != nil {
 			return domain.BoardView{}, err
@@ -365,7 +366,129 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 			KeyResults: []domain.KRProgress{{KeyResult: domain.KeyResult{ID: domain.UnfiledKR, Title: "Unfiled"}}},
 		}))
 	}
+	board.Overview = buildBoardOverview(board.Lanes, board.Unfiled, nil)
 	return board
+}
+
+var overviewStages = []domain.PipelineStage{
+	domain.StageWork, domain.StageVerify, domain.StageReview,
+	domain.StageAudit, domain.StageMerge, domain.StageConfirm,
+}
+
+func peakOverviewStage(counts map[domain.PipelineStage]int) *domain.OverviewStage {
+	var best *domain.OverviewStage
+	for _, st := range overviewStages {
+		if n := counts[st]; n > 0 && (best == nil || n > best.Count) {
+			best = &domain.OverviewStage{Stage: st, Count: n}
+		}
+	}
+	return best
+}
+
+func buildBoardOverview(lanes []domain.BoardLane, unfiled *domain.BoardLane, people []domain.PersonStatus) *domain.BoardOverview {
+	allStages := make(map[domain.PipelineStage]int, len(overviewStages))
+	for _, st := range overviewStages {
+		allStages[st] = 0
+	}
+	var totalReached, totalTarget float64
+	objectives := make([]domain.OverviewRow, 0, len(lanes))
+	blockers := map[string]int{}
+	countBlockers := func(lane domain.BoardLane) {
+		for _, kr := range lane.KeyResults {
+			for _, c := range kr.Rows {
+				if c.State == domain.DossierConfirmed || c.State == domain.DossierCancelled {
+					continue
+				}
+				for _, h := range c.Headline.BlockedBy {
+					blockers[h]++
+				}
+			}
+		}
+	}
+	for _, lane := range lanes {
+		stages := make(map[domain.PipelineStage]int, len(overviewStages))
+		for _, st := range overviewStages {
+			stages[st] = 0
+		}
+		for _, kr := range lane.KeyResults {
+			for _, c := range kr.Rows {
+				if c.State == domain.DossierConfirmed || c.State == domain.DossierCancelled || c.State == domain.DossierParked {
+					continue
+				}
+				if _, ok := stages[c.Headline.Stage]; ok {
+					stages[c.Headline.Stage]++
+				}
+			}
+		}
+		for _, st := range overviewStages {
+			allStages[st] += stages[st]
+		}
+		reached := float64(lane.Outcome.Achieved)
+		target := float64(lane.Outcome.KRs)
+		if lane.Objective.Plan != nil {
+			if lane.Objective.Plan.Reached.Value != nil {
+				reached = *lane.Objective.Plan.Reached.Value
+			}
+			if lane.Objective.Plan.Target.Value != nil {
+				target = *lane.Objective.Plan.Target.Value
+			}
+		}
+		totalReached += reached
+		totalTarget += target
+		objectives = append(objectives, domain.OverviewRow{
+			ObjectiveID: lane.Objective.ID,
+			Reached:     reached,
+			Target:      target,
+			Stages:      stages,
+			Peak:        peakOverviewStage(stages),
+		})
+		countBlockers(lane)
+	}
+	if unfiled != nil {
+		countBlockers(*unfiled)
+	}
+	var topBlocker *domain.OverviewBlocker
+	for handle, n := range blockers {
+		if topBlocker == nil || n > topBlocker.Count || (n == topBlocker.Count && handle < topBlocker.Handle) {
+			topBlocker = &domain.OverviewBlocker{Handle: handle, Count: n}
+		}
+	}
+	var atRisk []string
+	for _, p := range people {
+		if p.AtRisk {
+			atRisk = append(atRisk, string(p.Member))
+		}
+	}
+	if len(objectives) == 0 && topBlocker == nil && len(atRisk) == 0 {
+		return nil
+	}
+	return &domain.BoardOverview{
+		All: domain.OverviewRow{
+			Reached: totalReached,
+			Target:  totalTarget,
+			Stages:  allStages,
+			Peak:    peakOverviewStage(allStages),
+		},
+		Objectives: objectives,
+		TopBlocker: topBlocker,
+		AtRisk:     atRisk,
+	}
+}
+
+func attachOverviewRisk(board *domain.BoardView) {
+	var atRisk []string
+	for _, p := range board.People {
+		if p.AtRisk {
+			atRisk = append(atRisk, string(p.Member))
+		}
+	}
+	if len(atRisk) == 0 {
+		return
+	}
+	if board.Overview == nil {
+		board.Overview = &domain.BoardOverview{}
+	}
+	board.Overview.AtRisk = atRisk
 }
 
 // Folded dossiers keep their numbers even though their attempts appear under another row.
