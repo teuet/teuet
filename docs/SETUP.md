@@ -33,6 +33,10 @@ Use `teuet dossier move ITEM --kr KR` to file work or `--kr none` to unfile it.
 
 ## Join a team
 
+Everyone on the team shares one server. Each person has their own supervisor and
+does their own work on their own machine. Running items of teammates is optional
+and off until you [turn it on](#run-items-of-teammates).
+
 **Tell your supervisor “Invite alice to the team.”** Or run `teuet invite alice`
 in a terminal on the server or from your joined profile. Use `teuet --text invite alice`
 when redirecting output. If the server cannot verify your message to the supervisor,
@@ -73,9 +77,12 @@ later and run `teuet join` again in the same home.
 
 ### 3. Done
 
-`this machine joined … as alice` confirms registration. The report lists
-the runtimes, repository and background service. Join shows progress on
-standard error for up to five minutes. When a worker on this machine delivers
+`You joined the shared space of the team at … as alice` confirms registration.
+The report then says where your own supervisor runs and how to tell it a goal,
+which CLIs run your items on this machine, and that running items of teammates
+is off. The runtimes, repository and background service follow. While your
+supervisor and the trial start, join shows progress on standard error for up to
+five minutes. When a worker on this machine delivers
 the trial item and its file check passes, join prints
 `Trial item … passed its file check` and `this machine is ready to work`.
 Review and confirmation can still be pending.
@@ -119,22 +126,27 @@ for each affected human and L3 credential as well.
 Items land on the local `main` of the machine that merges them until the server
 registers a shared Git branch for the repository; see [Deployment](DEPLOY.md).
 
-Your workers write and review (L1) and coordinate (L2) on this machine.
-The closing report lists the verified worker CLIs and tells you where your
-supervisor (L3) is running. The server “records decisions, queues work, and
-keeps the team ledger.”
+Join sets up your own supervisor: its credentials, its configuration and, on a
+machine that is usually on, its hosted session. Hosting uses a signed-in Claude
+Code or Codex CLI and tmux. If one is missing, the report names it with the
+command that repairs it. If the report says “First, open the session and answer
+the vendor prompt with”, use the printed command to handle the prompt yourself.
+When it says “Tell your supervisor your goal with”, use the printed
+`teuet say --to` command and substitute your goal.
 
 At a terminal, join asks “Is this machine on most of the time?” and
-“How much of each CLI's quota stays unused by the team?” Enter uses the
-shown settings, initially yes and 20%. Without a terminal the command uses
-those settings immediately and reports both answers. Run `teuet setup` in
+“How much of each CLI's quota should teuet leave free for your own use?” Enter
+uses the shown settings, initially yes and 20%. Without a terminal the command
+uses those settings immediately and reports both answers. Run `teuet setup` in
 the same space to change them, or pass `--host-l3=no --reserve 30` to either
 command. If you answer no, open the supervisor in your own agent when needed.
-Automatic hosting uses a signed-in Claude Code or Codex CLI and tmux.
-If the report says “First, open the session and answer the vendor prompt
-with”, use the printed command to handle the prompt yourself. When it says
-“First, tell your supervisor your goal.”, use the printed `teuet say --to`
-command and substitute your goal.
+
+#### Run items of teammates
+
+A machine runs only items of its own member. `teuet setup --serve-team yes` also
+lets it run items of teammates with your quota, and `--serve-team no` turns that
+off again; runs that have started finish. `teuet join` takes the same option.
+Only you can change it, not your supervisor.
 
 Artifacts are stored on the team server, in the `cas` directory of its home, or
 in an S3 store. The server's owner chooses with `teuet serve --cas-url`. Your

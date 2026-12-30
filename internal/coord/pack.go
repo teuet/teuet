@@ -69,6 +69,8 @@ func (w waker) loadUnits(ctx context.Context, tx store.Tx, pending []domain.Wake
 			triggers: triggers,
 		})
 	}
+	// Items of one owner stand together, so that machines serving only their owner need few packs.
+	slices.SortStableFunc(units, func(a, b unit) int { return cmp.Compare(a.ctx.Dossier.Owner, b.ctx.Dossier.Owner) })
 	return units, nil
 }
 
@@ -93,10 +95,10 @@ func shareReworkText(d *domain.Dossier, actions []domain.ItemAction) {
 	}
 }
 
-func splitPacks(shardKey string, units []unit, canRoute func(...[]string) bool) ([]ContextPack, error) {
+func splitPacks(shardKey string, units []unit, canRoute func(...domain.Dossier) bool) ([]ContextPack, error) {
 	const envelope = len(`{"dossiers":[],"trigger_details":[]}`)
 	var packs []ContextPack
-	var requirements [][]string
+	var items []domain.Dossier
 	cur, size := ContextPack{ShardKey: shardKey}, envelope
 	for _, item := range units {
 		raw, err := json.Marshal(item.ctx)
@@ -110,12 +112,11 @@ func splitPacks(shardKey string, units []unit, canRoute func(...[]string) bool) 
 		detailJSON, _ := json.Marshal(details)
 		itemBytes := len(raw) + len(detailJSON) - 2 // The envelope already includes brackets.
 		next := size + itemBytes + 2                // One comma each for dossiers and trigger details.
-		required := item.ctx.Dossier.RequiredCapabilities
-		requirements = append(requirements, required)
-		if len(cur.Triggered) > 0 && (tokens(next) > DefaultContextCapTokens || canRoute != nil && !canRoute(requirements...)) {
+		items = append(items, item.ctx.Dossier)
+		if len(cur.Triggered) > 0 && (tokens(next) > DefaultContextCapTokens || canRoute != nil && !canRoute(items...)) {
 			packs = append(packs, cur)
 			cur, size = ContextPack{ShardKey: shardKey}, envelope
-			requirements = append(requirements[:0], required)
+			items = append(items[:0], item.ctx.Dossier)
 		}
 		if len(cur.Triggered) == 0 {
 			next = size + itemBytes

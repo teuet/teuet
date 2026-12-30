@@ -9,6 +9,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A red outside CI on the shared branch goes back to its item by itself.** A CI job reports a landed commit with `teuet branch checks <repository> <commit> pass|fail`.
   A failure wakes the supervisor at once. If one item landed since the last commit that passed, it goes back to its writer ahead of other work. If several did, the supervisor gets their names.
   A later pass ends the failure and drops a repair that has not started.
+- **Who joins works for themselves.** Join sets up your own supervisor first, waits for its first start and names what is missing with the command that repairs it. Your machine runs only your items, now also as coordinator, until you turn on `teuet setup --serve-team yes`. In JSON, `setup` drops `server_role`, and `supervisor_status` has new words.
 - **Goals say when they start and what is expected by when.** Objectives and key results take `--starts` and `--expected 2030-01-01=0,2030-03-01=10`.
   Work and `teuet goals` show the share of the time that has passed, the value expected today, the difference, and who set the expected values and when.
   Nothing is guessed: without them the start is unknown and there is no difference. Upgrading runs one migration.

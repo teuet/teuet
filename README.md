@@ -177,7 +177,8 @@ Use the printed ID in each Git item with `--repo-target '{"repo_id":"<REPO_ID>",
 Keep release branches out of the target list. Use the committed ref from `teuet show ITEM` to pick a release candidate.
 Confirm every item in the range and run the full checks on that exact commit before you fast-forward the release branch. See the [worked example](docs/SETUP.md#working-and-release-branches).
 
-[Ask your supervisor to invite a teammate](docs/SETUP.md#join-a-team). Check that the invitation
+[Ask your supervisor to invite a teammate](docs/SETUP.md#join-a-team). Everyone shares this server, and each person
+has their own supervisor and does their own work on their own machine. Check that the invitation
 `<server>/join#member=<member>&token=<token>` uses an address the member can reach.
 
 The server stores all artifacts in the `cas` directory of its own home.
@@ -211,7 +212,7 @@ Fields that show up on `teuet show ITEM`, `teuet status`, and `teuet metrics`:
 - The genome is `router_state` (chosen per run) plus `policy_pack` (pinned on the dossier as `policy_pack_ver`). A new ledger seeds `router-v1` and `policy-v1` ([SPEC §6.1](docs/SPEC.md)).
 - An L3 token is what a supervisor session uses to steer and to relay verdicts. `teuet l3 brief` is the deterministic summary for resuming that session ([SPEC §1.2](docs/SPEC.md), [§9.2](docs/SPEC.md)).
 - Cold start is the period before automatic change. Learned routing only records until `teuet autonomy set --learned-routing on`. Until a complexity tier has 10 measured samples, run cost estimates use fixed tier defaults ([SPEC §6.11](docs/SPEC.md), [§10.1](docs/SPEC.md)).
-- `quota_sharing` is a node declaration, `own_only` (the default) or `team_pool` ([SPEC §9.3](docs/SPEC.md)).
+- A machine runs only items of its own member (`quota_sharing` is `own_only`). `teuet setup --serve-team yes|no` switches running items of teammates with its quota (`team_pool`) ([SPEC §9.3](docs/SPEC.md)).
 - A pull-only node pulls leases from L0 and does not accept pushed work. `teuet join` registers one ([SPEC §7.7](docs/SPEC.md), [§11.1](docs/SPEC.md)).
 - Metric names from `teuet metrics`: `active_corrections_per_confirmed`, `human_interventions_per_confirmed`, `post_confirmation_defect_rate`, `ask_response_median_seconds`, `ask_response_p95_seconds`, `linkage_rate`, `cost_per_confirmed_dossier`, and `meta_overhead_share` ([SPEC §13](docs/SPEC.md)).
 - `teuet efficiency` reports audit and cost health instead, under its own names: `ai_decision_overturn_rate` and `active_global_rule_count` by the same names, plus audit health rows labeled `precision`, `catch_rate`, `findings_per_100`, and `wrong_share` (the share of reviewed confirmed items that a reviewer of another vendor judges wrong, with its 95 percent interval).

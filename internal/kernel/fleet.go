@@ -340,25 +340,58 @@ func (s *service) SyncNodeDeclaration(ctx context.Context, actor domain.Principa
 		}
 		after := before
 		after.Runtimes, after.Repos = runtimes, repos
-		changes, err := fieldChange(nil, "repos", append([]domain.ID{}, before.Repos...), after.Repos)
-		if err != nil {
-			return domain.Node{}, err
-		}
-		changes, err = fieldChange(changes, "runtimes", append([]string{}, before.Runtimes...), after.Runtimes)
-		if err != nil {
-			return domain.Node{}, err
-		}
-		if len(changes) == 0 {
-			return before, nil
-		}
-		after.Rev = before.Rev + 1
-		ev := c.event(domain.EventNodeDeclarationChanged, domain.EntityNode, after.ID, nil)
-		ev.Detail.Changes = changes
-		if err := c.tx.UpdateNode(ctx, before.Rev, after, ev); err != nil {
-			return domain.Node{}, err
-		}
-		return after, nil
+		return c.changeDeclaration(before, after)
 	})
+}
+
+// ServeTeam sets whose work a node takes (accept_from, quota_sharing) to the whole team or to its
+// owner alone (SPEC §9.3). Only the owner may, and leased runs finish.
+func (s *service) ServeTeam(ctx context.Context, actor domain.Principal, req ServeTeamRequest) (domain.Node, error) {
+	if actor.Kind != domain.PrincipalHuman {
+		return domain.Node{}, ErrForbidden
+	}
+	return write(ctx, s, actor, func(c command) (domain.Node, error) {
+		before, err := c.tx.Node(ctx, req.NodeID)
+		if err != nil {
+			return domain.Node{}, err
+		}
+		if actor.ID != before.Owner {
+			return domain.Node{}, ErrForbidden
+		}
+		after := before
+		after.AcceptFrom, after.QuotaSharing = []domain.ID{before.Owner}, domain.QuotaOwnOnly
+		if req.On {
+			after.AcceptFrom, after.QuotaSharing = []domain.ID{"team"}, domain.QuotaTeamPool
+		}
+		return c.changeDeclaration(before, after)
+	})
+}
+
+// changeDeclaration stores after with an event that names the changed fields, or nothing if none did.
+func (c command) changeDeclaration(before, after domain.Node) (domain.Node, error) {
+	changes, err := fieldChange(nil, "repos", append([]domain.ID{}, before.Repos...), append([]domain.ID{}, after.Repos...))
+	if err == nil {
+		changes, err = fieldChange(changes, "runtimes", append([]string{}, before.Runtimes...), append([]string{}, after.Runtimes...))
+	}
+	if err == nil {
+		changes, err = fieldChange(changes, "accept_from", append([]domain.ID{}, before.AcceptFrom...), append([]domain.ID{}, after.AcceptFrom...))
+	}
+	if err == nil {
+		changes, err = fieldChange(changes, "quota_sharing", before.QuotaSharing, after.QuotaSharing)
+	}
+	if err != nil {
+		return domain.Node{}, err
+	}
+	if len(changes) == 0 {
+		return before, nil
+	}
+	after.Rev = before.Rev + 1
+	ev := c.event(domain.EventNodeDeclarationChanged, domain.EntityNode, after.ID, nil)
+	ev.Detail.Changes = changes
+	if err := c.tx.UpdateNode(c.ctx, before.Rev, after, ev); err != nil {
+		return domain.Node{}, err
+	}
+	return after, nil
 }
 
 func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req ReportProbeRequest) (domain.PoolSnapshot, error) {

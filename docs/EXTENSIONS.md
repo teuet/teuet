@@ -42,7 +42,7 @@ not add one (`teuet grant add --scope acceptance`).
 
 **Who does the work.** An item it creates belongs to the member `tracker`, whatever
 owner the request names. A node takes work of other owners only when its person
-said so at registration, with both options of `teuet join` or `teuet node register`:
+turned it on with `teuet setup --serve-team yes`, or registered it with both options
 `--accept-from team --quota-sharing team_pool`. One of them alone is not enough, and
 without such a node the item waits.
 

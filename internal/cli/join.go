@@ -124,6 +124,15 @@ func parseJoinArgs(args []string, goos string) (joinConfig, error) {
 		return joinConfig{}, errors.New("use an invitation link or a server with --member and --token-file")
 	}
 	id := domain.ID(strings.TrimSpace(*member))
+	answers := setup()
+	if answers.serveTeam != nil {
+		if len(*accept) != 0 || *quota != string(domain.QuotaOwnOnly) {
+			return joinConfig{}, errors.New("--serve-team sets --accept-from and --quota-sharing. Use it without them")
+		}
+		if *answers.serveTeam {
+			*accept, *quota = []domain.ID{"team"}, string(domain.QuotaTeamPool)
+		}
+	}
 	reg := nodeRegistration{
 		ID: domain.ID(strings.TrimSpace(*nodeID)), AcceptFrom: *accept, Capabilities: registrationCapabilities(*caps, goos),
 		QuotaSharing: domain.QuotaSharing(*quota),
@@ -158,7 +167,7 @@ func parseJoinArgs(args []string, goos string) (joinConfig, error) {
 				Repos: domain.OrderedIDs(reg.Repos), Capabilities: reg.Capabilities, QuotaSharing: reg.QuotaSharing},
 		},
 		link: invitation, linkFile: *link, tokenFile: strings.TrimSpace(*tokenFile), noService: *noService, noTrial: *noTrial,
-		output: p.outputMode(), setup: setup(), registerOnly: registerOnly,
+		output: p.outputMode(), setup: answers, registerOnly: registerOnly,
 	}, nil
 }
 
@@ -250,9 +259,11 @@ func genomeRefOf(v *domain.GenomeVersion) *genomeRef {
 }
 
 // joinOutput extends kernel.JoinResult with the runtime detection report, the node doctor
-// checks `teuet join` now runs at the end (SPEC §7.7), and the next-step hint line. Its
+// checks `teuet join` now runs at the end (SPEC §7.7), and the next-step hint line. Setup comes
+// first, as in the text: what the member joined and whom this machine works for. Its
 // ActiveRouter and ActivePolicy shadow the embedded fields, so JSON carries genomeRef summaries.
 type joinOutput struct {
+	Setup setupReport `json:"setup"`
 	kernel.JoinResult
 	ActiveRouter     *genomeRef       `json:"active_router,omitempty"`
 	ActivePolicy     *genomeRef       `json:"active_policy,omitempty"`
@@ -261,7 +272,6 @@ type joinOutput struct {
 	NextCommand      string           `json:"next_command"`
 	Ready            bool             `json:"ready"`
 	TrialItem        domain.ID        `json:"trial_item,omitempty"`
-	Setup            setupReport      `json:"setup"`
 }
 
 func inviteLink(raw string) (server, member, token string, err error) {
@@ -522,7 +532,7 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 	} else if err != nil {
 		return err
 	}
-	setup, err := configureSetup(ctx, home, profile, settings, cfg.setup, cfg.noService, discovered, discover)
+	setup, start, err := configureSetup(ctx, home, profile, settings, cfg.setup, cfg.noService, discovered, discover)
 	if err != nil {
 		return err
 	}
@@ -542,6 +552,9 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 	doctorCommand := "teuet --home " + quoteJoinHome(home) + " node doctor"
 	var hint, trialLine string
 	var trialID domain.ID
+	// The trial and the first start of the supervisor share one time limit.
+	deadline := time.Now().Add(joinTrialLimit)
+	progress := func(line string) { fmt.Fprintln(stderr, redactJoinSecret(line, token)) }
 	switch {
 	case len(settings.Runtimes) == 0:
 		hint = "To finish, install a supported vendor CLI and its teuet-runtime-<name> adapter, then run `" + retry + "`"
@@ -554,7 +567,6 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 	case cfg.noService && !cfg.noTrial:
 		hint = foreground
 	case !cfg.noTrial:
-		progress := func(line string) { fmt.Fprintln(stderr, redactJoinSecret(line, token)) }
 		trialID, err = runJoinTrial(ctx, home, profile, settings.Runtimes, node.Capabilities, progress)
 		if errors.Is(err, errJoinTrialRunning) {
 			hint = fmt.Sprintf("Trial item %s is still running. Run `%s` again to follow it", trialID, retry)
@@ -576,34 +588,32 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 	} else if success {
 		hint = "Run `" + retry + "` to try work readiness"
 	}
-	text := fmt.Sprintf("this machine joined %s as %s\n%s\n%s\n%s\n",
-		profile.Server, shortID(profile.MemberID), cmp.Or(strings.Join(report, ", "), "runtimes already configured"), repoLine, serviceLine)
+	setup.finishSupervisor(ctx, home, profile, start, time.Until(deadline), progress)
+	setup.checkWorkers(ctx, home, profile)
+	text := setup.text() + fmt.Sprintf("%s\n%s\n%s\n",
+		cmp.Or(strings.Join(report, ", "), "runtimes already configured"), repoLine, serviceLine)
 	if cfg.noService && hint != foreground {
 		text += foreground + "\n"
 	}
 	for _, w := range result.Warnings {
 		text += "warning: " + w + "\n"
 	}
-	setup.checkWorkers(ctx, home, profile)
 	out := joinOutput{
 		JoinResult: result, ActiveRouter: genomeRefOf(result.ActiveRouter), ActivePolicy: genomeRefOf(result.ActivePolicy),
 		RuntimeDetection: report, NodeDoctor: nodeDoctorReport{OK: doctorOK, Checks: checks},
 		NextCommand: hint, Ready: ready, TrialItem: trialID, Setup: setup,
 	}
+	text += trialLine
 	if setup.SupervisorNeedsInput {
 		out.NextCommand = setup.FirstStep
 		if setup.FirstCommand != "" {
 			out.NextCommand += " `" + setup.FirstCommand + "`"
 		}
+		if !success {
+			text += hint + "\n"
+		}
 	}
-	text += trialLine
-	if setup.SupervisorNeedsInput && !success {
-		text += hint + "\n"
-	}
-	text += setup.text()
-	if !setup.SupervisorNeedsInput {
-		text += hint + "\n"
-	}
+	text += out.NextCommand + "\n"
 	var reportOutput bytes.Buffer
 	if err := writeOperationOutput(&reportOutput, opResult{data: out, text: text}, jsonOut); err != nil {
 		return err

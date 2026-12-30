@@ -48,6 +48,7 @@ func TestJoinPageShowsCommandsFromFragment(t *testing.T) {
 		"teuet join",
 		"whole link",
 		"On a shared machine",
+		"Everyone on the team shares one server. You get your own supervisor, and your own work runs on your own machine. Running items of teammates is optional and off.",
 	} {
 		if body := text(); !strings.Contains(body, want) {
 			t.Errorf("join page missing %q in:\n%s", want, body)
@@ -309,6 +310,7 @@ func TestJoinPlainTextInstructions(t *testing.T) {
 		res := httptest.NewRecorder()
 		webui.Handler().ServeHTTP(res, req)
 		if res.Code != http.StatusOK || !strings.HasPrefix(res.Header().Get("Content-Type"), "text/plain") ||
+			!strings.HasPrefix(res.Body.String(), "Everyone on the team shares one server. You get your own supervisor, and your own work runs on your own machine. Running items of teammates is optional and off.\n") ||
 			!strings.Contains(res.Body.String(), "teuet join '<whole invitation link>'") ||
 			!strings.Contains(res.Body.String(), "On a shared machine, run teuet join alone and paste the link") ||
 			!strings.Contains(res.Body.String(), "SETUP.md#join-a-team") {

@@ -857,14 +857,14 @@ func TestJoinPositionalLinkFromFreshHome(t *testing.T) {
 		!strings.Contains(out, "ask a team owner for a new invitation") {
 		t.Error("join did not explain how to recover from an invitation name mismatch")
 	}
-	if code, out := run(link, "--runtime", "none"); code != 0 || !strings.Contains(out, "machine joined") || !strings.Contains(out, "install a supported vendor CLI") {
+	if code, out := run(link, "--runtime", "none"); code != 0 || !strings.Contains(out, "You joined") || !strings.Contains(out, "install a supported vendor CLI") {
 		t.Fatalf("fresh join = %d: %s", code, out)
 	}
 	profile, err := readRemote(home)
 	if err != nil || profile.MemberID != "alice" || profile.NodeID == "" {
 		t.Fatalf("joined profile = %+v, %v", profile, err)
 	}
-	if code, out := run(link); code != 1 || !strings.Contains(out, "machine joined") {
+	if code, out := run(link); code != 1 || !strings.Contains(out, "You joined") {
 		t.Fatalf("resume = %d: %s", code, out)
 	}
 	if resumed, err := readRemote(home); err != nil || resumed != profile {
