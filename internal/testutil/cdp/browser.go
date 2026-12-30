@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/teuet/teuet/internal/testutil/testcmd"
 	"image/png"
 	"net/http"
 	"net/url"
@@ -26,7 +25,7 @@ import (
 )
 
 // WaitTimeout is the single limit for waiting on a page condition or CDP call.
-const WaitTimeout = testcmd.WaitTimeout
+const WaitTimeout = 45 * time.Second
 
 const (
 	networkChanged = "net::ERR_NETWORK_CHANGED"
