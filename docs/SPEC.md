@@ -932,6 +932,7 @@ The worker's run is the operation, its `bundle` is the evidence, and there is no
 
 **Publication targets.**
 A repository has a list of targets, at most one per branch (`teuet repo add --target "<branch>:<form>"`).
+Only working branches are registered, because an item lands on its target before it is confirmed, and a release branch is moved by a release step outside.
 Only a human may set or change them.
 `--target` replaces the whole list, `none` clears it.
 

@@ -671,7 +671,7 @@ func repoAddOperation(p *options, args []string) (parsedOp, error) {
 	external := p.String("external", "", "register an external place without a checkout under this `name` instead of a path")
 	since := optional(p, "since", "retro-registration window as duration (e.g. 7d, 48h) or UTC date (YYYY-MM-DD or RFC3339); default 7d", parseRetroSince)
 	all := p.Bool("all", false, "count all historical commits in the linkage rate (no retro-registration cutoff)")
-	rawTargets := repeated(p, "target", `replace the list of branches deliveries land on: "<branch>:<publisher>=<external target>", "<branch>:git=<URL>#<branch>", or "<branch>:local", repeatable; "none" clears it and every branch merges locally; with --external "<publisher>=<external target>"`,
+	rawTargets := repeated(p, "target", `replace the list of branches deliveries land on: "<branch>:<publisher>=<external target>", "<branch>:git=<URL>#<branch>", or "<branch>:local", repeatable; "none" clears it and every branch merges locally; with --external "<publisher>=<external target>"; only working branches are registered, because an item lands on them before it is confirmed, and a release branch is moved by a release step outside`,
 		nonempty[string])
 	var targets []domain.PublicationTarget
 	return p.build(args, func() error {

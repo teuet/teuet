@@ -428,7 +428,7 @@ func dossierFlags(p *options) dossierOptions {
 		taskType:   p.String("task-type", "", "task type for routing"),
 		tags:       repeated(p, "tag", "repo/stack tag for routing and anti-patterns (repeatable)", nonempty[string]),
 		dependsOn:  repeated(p, "depends-on", "dependency dossier ID (repeatable)", nonempty[domain.ID]),
-		targets: repeated(p, "repo-target", `repository target as JSON {"repo_id":"…","branch":"release/1","paths_hint":["…"]} (repeatable); without a branch the item lands on main`, func(raw string) (domain.RepoTarget, error) {
+		targets: repeated(p, "repo-target", `repository target as JSON {"repo_id":"…","branch":"integration","paths_hint":["…"]} (repeatable); without a branch the item lands on main`, func(raw string) (domain.RepoTarget, error) {
 			return strictJSON[domain.RepoTarget](strings.NewReader(raw))
 		}),
 		noRepo:      p.Bool("no-repo", false, "the item has no outside target: it delivers files and ends with its review and checks"),

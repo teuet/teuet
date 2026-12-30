@@ -42,3 +42,17 @@ func TestDossierAddRejectsUncheckedRequirements(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDossierAddRefusesFleetBranchWithoutSuggestingRelease(t *testing.T) {
+	f := newFixture(t)
+	f.db.tx.repositories = []domain.Repository{{ID: "repo-1", Root: t.TempDir()}}
+	draft := f.draft()
+	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", Branch: "fleet/worker"}}
+	_, err := f.svc.CreateDossier(t.Context(), owner, draft)
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("err = %v, want ErrInvalid", err)
+	}
+	if strings.Contains(err.Error(), "release/") || !strings.Contains(err.Error(), "integration") {
+		t.Fatalf("unexpected error message: %v", err)
+	}
+}
