@@ -23,8 +23,7 @@ type workFacts struct {
 	asOf       time.Time
 	dossiers   []domain.Dossier
 	byID       map[domain.ID]domain.Dossier
-	items      []domain.Dossier // those whose history is read
-	ids        []domain.ID      // of items, nil when that is every item
+	ids        []domain.ID // of items
 	runs       []domain.Run
 	asks       []domain.Ask // with their routing
 	effects    []domain.SideEffect
@@ -44,27 +43,14 @@ type workFacts struct {
 	mergeItems map[domain.ID]domain.Dossier
 }
 
-// readWaitFacts reads what the waits of all items follow from, without their history. It settles
-// whose history the caller reads: that of the unfinished items, or also of the finished ones.
-func readWaitFacts(ctx context.Context, r store.Reader, asks []domain.Ask, asOf time.Time, finished bool) (w workFacts, err error) {
-	w.asOf, w.asks = asOf, asks
-	if w.dossiers, err = r.Dossiers(ctx); err != nil {
+// readWaitFacts reads the inputs to waits without their history.
+func readWaitFacts(ctx context.Context, r store.Reader, asks []domain.Ask, at time.Time) (w workFacts, err error) {
+	w.asOf, w.asks = at, asks
+	if w.dossiers, err = r.ActiveDossiers(ctx); err != nil {
 		return w, err
 	}
-	return w.waitFacts(ctx, r, finished)
-}
-
-func (w workFacts) waitFacts(ctx context.Context, r store.Reader, finished bool) (_ workFacts, err error) {
 	w.byID = indexDossiers(w.dossiers)
-	w.items = w.dossiers
-	if !finished {
-		w.items, w.ids = nil, []domain.ID{}
-		for _, d := range w.dossiers {
-			if !domain.TerminalState(d.State) {
-				w.items, w.ids = append(w.items, d), append(w.ids, d.ID)
-			}
-		}
-	}
+	w.ids = dossierIDs(w.dossiers)
 	if err = routeAsks(ctx, r, w.asks, w.asOf); err != nil {
 		return w, err
 	}
@@ -74,7 +60,7 @@ func (w workFacts) waitFacts(ctx context.Context, r store.Reader, finished bool)
 	if w.effects, err = r.SideEffects(ctx, store.SideEffectFilter{DossierIDs: w.ids}); err != nil {
 		return w, err
 	}
-	w.open, err = openDependencies(ctx, r, w.items, w.byID)
+	w.open, err = openDependencies(ctx, r, w.dossiers, w.byID)
 	return w, err
 }
 
@@ -84,17 +70,7 @@ const recentRuns = 24 * time.Hour
 // Status needs the active graph and the finished items named by a dependency,
 // inbox entry or active run. Only the latest landing matters for each KR.
 func (s *service) readLiveWork(ctx context.Context, r store.Reader, at time.Time) (w workFacts, err error) {
-	w.asOf = at
-	if w.dossiers, err = r.ActiveDossiers(ctx); err != nil {
-		return w, err
-	}
-	if w.asks, err = r.PendingAsks(ctx); err != nil {
-		return w, err
-	}
-	if w, err = w.waitFacts(ctx, r, false); err != nil {
-		return w, err
-	}
-	if w, err = s.completeWork(ctx, r, w); err != nil {
+	if w, err = s.readWork(ctx, r, at); err != nil {
 		return w, err
 	}
 	if w.landed, err = r.KRLandings(ctx); err != nil {
@@ -123,50 +99,26 @@ func (s *service) readStatusWork(ctx context.Context, r store.Reader, at time.Ti
 	if err != nil {
 		return w, err
 	}
-	objectives, err := r.Objectives(ctx)
-	if err != nil {
-		return w, err
-	}
 	items := slices.Collect(maps.Values(w.byID))
-	krs := slices.Clone(w.krs)
-	reader := deadlineReader{ctx, r, at, make(map[domain.ID]*time.Location)}
-	if err = reader.project(objectives, krs, items, remainingByKR(items)); err != nil {
-		return w, err
-	}
 	for i, d := range items {
 		if title := w.titles[d.ID]; title != "" {
 			items[i].Intent.Title = title
 		}
 	}
-	w.goals = buildGoalsView(objectives, krs, items, nil, at, w.open)
-	w.titles = dagTitles(w.goals.DAG)
-	return w, nil
+	w.goals, err = projectGoals(ctx, r, at, slices.Clone(w.krs), items, nil, w.open)
+	return w, err
 }
 
-// readWork reads live waits, the inbox and recent runs. The board adds the
-// evidence for finished pipelines separately, after settling the live waits.
-func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, finished bool) (w workFacts, err error) {
+// readWork reads waits, history and inbox entries for the selected items.
+func (s *service) readWork(ctx context.Context, r store.Reader, at time.Time) (w workFacts, err error) {
 	asks, err := r.PendingAsks(ctx)
 	if err != nil {
 		return w, err
 	}
-	if w, err = readWaitFacts(ctx, r, asks, asOf, finished); err != nil {
+	if w, err = readWaitFacts(ctx, r, asks, at); err != nil {
 		return w, err
 	}
-	if w.goals, err = loadGoals(ctx, r, w.dossiers, w.open, nil, asOf); err != nil {
-		return w, err
-	}
-	w.titles = dagTitles(w.goals.DAG)
-	return s.completeWork(ctx, r, w)
-}
-
-func (s *service) completeWork(ctx context.Context, r store.Reader, w workFacts) (_ workFacts, err error) {
-	if w.ids == nil {
-		w.runs, err = r.Runs(ctx, nil)
-	} else {
-		w.runs, err = r.RunsOf(ctx, w.ids, w.asOf.Add(-recentRuns))
-	}
-	if err != nil {
+	if w.runs, err = r.RunsOf(ctx, w.ids, w.asOf.Add(-recentRuns)); err != nil {
 		return w, err
 	}
 	if w.requesters, err = workRequesters(ctx, r, w.asks); err != nil {
@@ -188,11 +140,8 @@ func (s *service) completeWork(ctx context.Context, r store.Reader, w workFacts)
 // readHistory reads the events of the items once, for their waits and for their pipelines.
 func (w *workFacts) readHistory(ctx context.Context, r store.Reader) error {
 	var rows []domain.AuditRow
-	if w.ids == nil || len(w.ids) > 0 {
+	if len(w.ids) > 0 {
 		kinds := slices.Concat(statusAuditKinds, pipelineAuditKinds)
-		if w.ids == nil {
-			kinds = append(kinds, domain.EventProbeRecorded)
-		}
 		var err error
 		if rows, err = r.Audit(ctx, store.AuditFilter{DossierIDs: w.ids, Kinds: kinds}); err != nil {
 			return err
@@ -215,13 +164,13 @@ var statusAuditKinds = []domain.EventKind{
 
 func (s *service) loadStatusWaits(ctx context.Context, r store.Reader, w *workFacts) (err error) {
 	asOf := w.asOf
-	holds, runWaits, err := s.runHolds(ctx, r, w.items, w.runs, w.facts, asOf)
+	holds, runWaits, err := s.runHolds(ctx, r, w.dossiers, w.runs, w.facts, asOf)
 	if err != nil {
 		return err
 	}
 	w.runWaits = runWaits
-	w.waits = dossierWaits(w.items, w.rows, w.asks, w.krs, w.effects, holds, w.open, w.runs)
-	if w.waits, err = overlayRoutingWaits(ctx, r, w.items, w.waits, w.runs, asOf); err != nil {
+	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.krs, w.effects, holds, w.open, w.runs)
+	if w.waits, err = overlayRoutingWaits(ctx, r, w.dossiers, w.waits, w.runs, asOf); err != nil {
 		return err
 	}
 	if err = markCapabilityWaits(ctx, r, w.waits, w.byID); err != nil {

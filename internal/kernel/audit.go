@@ -315,7 +315,7 @@ func (c command) currentWaits() (workFacts, error) {
 	if err != nil {
 		return workFacts{}, err
 	}
-	w, err := readWaitFacts(c.ctx, c.tx, asks, c.at, false)
+	w, err := readWaitFacts(c.ctx, c.tx, asks, c.at)
 	if err != nil {
 		return w, err
 	}

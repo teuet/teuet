@@ -270,7 +270,7 @@ func TestDecisionHistoryReads(t *testing.T) {
 	// findings on closed items, as well as the counts in the brief.
 	var full workFacts
 	check(t, l.db.View(ctx, func(r store.Reader) error {
-		full = unwrap(svc.readWork(ctx, r, l.clock.at, false))(t)
+		full = unwrap(svc.readBoardWork(ctx, r, l.clock.at))(t)
 		brief := unwrap(svc.buildBrief(ctx, r, "alice", l.clock.at, l3BriefTopLimit))(t)
 		want := briefObjective(full.goals.Objectives[0], l3BriefTopLimit)
 		equal(t, "brief progress", string(unwrap(json.Marshal(brief.Objectives[0]))(t)), string(unwrap(json.Marshal(want))(t)))
@@ -297,7 +297,7 @@ func TestBoardFinishedHistory(t *testing.T) {
 		// Compare every stage with the full-history path, including the
 		// distinction between no receipts and an unverified delivery.
 		check(t, l.db.View(t.Context(), func(r store.Reader) error {
-			w := unwrap(svc.readWork(t.Context(), r, l.clock.at, true))(t)
+			w := fullHistory(t, svc, r, l.clock.at)
 			want := buildBoardView(w.goals, w.runs, w.facts)
 			for i, lane := range board.Lanes {
 				for j, kr := range lane.KeyResults {
@@ -346,15 +346,52 @@ func TestBoardFinishedHistory(t *testing.T) {
 	}
 }
 
+// fullHistory is the reference for the scoped readers. Keep the same ledger
+// snapshot but include every item's runs, effects and events in the projection.
+func fullHistory(t *testing.T, svc *service, r store.Reader, at time.Time) workFacts {
+	t.Helper()
+	ctx := t.Context()
+	w := workFacts{asOf: at}
+	w.dossiers = unwrap(r.Dossiers(ctx))(t)
+	w.byID = indexDossiers(w.dossiers)
+	w.ids = dossierIDs(w.dossiers)
+	w.asks = unwrap(r.PendingAsks(ctx))(t)
+	check(t, routeAsks(ctx, r, w.asks, at))
+	w.krs = unwrap(r.KeyResults(ctx))(t)
+	w.open = unwrap(openDependencies(ctx, r, w.dossiers, w.byID))(t)
+	w.goals = unwrap(loadGoals(ctx, r, w.dossiers, w.open, nil, at))(t)
+	w.titles = dagTitles(w.goals.DAG)
+	w.runs = unwrap(r.Runs(ctx, nil))(t)
+	w.effects = unwrap(r.SideEffects(ctx, store.SideEffectFilter{}))(t)
+	kinds := slices.Concat(statusAuditKinds, pipelineAuditKinds, []domain.EventKind{domain.EventProbeRecorded})
+	rows := unwrap(r.Audit(ctx, store.AuditFilter{Kinds: kinds}))(t)
+	for _, row := range rows {
+		if slices.Contains(statusAuditKinds, row.Kind) {
+			w.rows = append(w.rows, row)
+		}
+	}
+	check(t, w.collectFacts(ctx, r, rows))
+	check(t, svc.loadStatusWaits(ctx, r, &w))
+	w.requesters = unwrap(workRequesters(ctx, r, w.asks))(t)
+	w.members = unwrap(r.TeamMembers(ctx))(t)
+	w.groups = unwrap(svc.cfg.Inbox.Aggregate(ctx, routedAsks{r, w.asks}, at))(t)
+	return w
+}
+
 // TestUnfinishedHistoryGivesTheSameWork compares the work read with the history of every item and
 // with that of the unfinished ones, on a ledger with an item in each stage.
 func TestUnfinishedHistoryGivesTheSameWork(t *testing.T) {
 	l := newPastLedger(t, filepath.Join(t.TempDir(), "ledger.sqlite"))
 	l.finish(30, 0)
 	svc := l.service(l.db)
-	read := func(finished bool) (out []string) {
+	read := func(all bool) (out []string) {
 		check(t, l.db.View(t.Context(), func(r store.Reader) error {
-			w := unwrap(svc.readWork(t.Context(), r, l.clock.at, finished))(t)
+			var w workFacts
+			if all {
+				w = fullHistory(t, svc, r, l.clock.at)
+			} else {
+				w = unwrap(svc.readBoardWork(t.Context(), r, l.clock.at))(t)
+			}
 			for _, part := range []any{w.waits, w.goals, peopleLines(w), statusLines(w, "alice"), statusLines(w, "bob"), statusLines(w, "")} {
 				out = append(out, string(unwrap(json.MarshalIndent(part, "", " "))(t)))
 			}

@@ -203,10 +203,6 @@ func loadGoals(ctx context.Context, r store.Reader, dossiers []domain.Dossier, o
 	if err != nil {
 		return domain.GoalsView{}, err
 	}
-	objectives, err := r.Objectives(ctx)
-	if err != nil {
-		return domain.GoalsView{}, err
-	}
 	krs, err := r.KeyResults(ctx)
 	if err != nil {
 		return domain.GoalsView{}, err
@@ -235,12 +231,10 @@ func loadGoals(ctx context.Context, r store.Reader, dossiers []domain.Dossier, o
 	for i, kr := range krs {
 		krs[i].CurrentValueStatus = krValueStatus(kr, reported[kr.ID], at.Add(-krWasteWindow))
 	}
-	dossiers = slices.Clone(dossiers)
-	reader := deadlineReader{ctx, r, at, make(map[domain.ID]*time.Location)}
-	if err := reader.project(objectives, krs, dossiers, remainingByKR(dossiers)); err != nil {
+	view, err := projectGoals(ctx, r, at, krs, slices.Clone(dossiers), rows, open)
+	if err != nil {
 		return domain.GoalsView{}, err
 	}
-	view := buildGoalsView(objectives, krs, dossiers, rows, at, open)
 	view.FormerHandles = former
 	closed, err := r.ClosedProgress(ctx)
 	if err != nil {
@@ -260,6 +254,19 @@ func loadGoals(ctx context.Context, r store.Reader, dossiers []domain.Dossier, o
 		}
 	}
 	return view, nil
+}
+
+// projectGoals sets deadlines on the caller's copies before building the graph.
+func projectGoals(ctx context.Context, r store.Reader, at time.Time, krs []domain.KeyResult, dossiers []domain.Dossier, rows []domain.AuditRow, open map[domain.ID]map[domain.ID]domain.DossierState) (domain.GoalsView, error) {
+	objectives, err := r.Objectives(ctx)
+	if err != nil {
+		return domain.GoalsView{}, err
+	}
+	reader := deadlineReader{ctx, r, at, make(map[domain.ID]*time.Location)}
+	if err := reader.project(objectives, krs, dossiers, remainingByKR(dossiers)); err != nil {
+		return domain.GoalsView{}, err
+	}
+	return buildGoalsView(objectives, krs, dossiers, rows, at, open), nil
 }
 
 func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossiers []domain.Dossier, rows []domain.AuditRow, asOf time.Time, open map[domain.ID]map[domain.ID]domain.DossierState) domain.GoalsView {
