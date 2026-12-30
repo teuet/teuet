@@ -53,7 +53,7 @@ func init() {
 		cliEntry("use", " <name>[:<count>] -- <command> [args...]  Run a command with a local resource", (*invocation).useResource),
 		cliEntry("scoped-test", " <target>        Run Go tests affected by this checkout, using its merge base with target", (*invocation).scopedTest),
 		cliEntry("node doctor", "               Check this machine's environment before it takes work", (*invocation).nodeDoctor),
-		cliEntry("node upgrade", "              Fetch, verify, and swap this node's binary (--to VER, --rollback)", plain(configured(parseNodeUpgradeArgs, (*invocation).nodeUpgrade))),
+		cliEntry("node upgrade", "              Fetch, verify, and swap this node's binary (--to VER, --rollback, --host-l3)", plain(configured(parseNodeUpgradeArgs, (*invocation).nodeUpgrade))),
 		cliEntry("node runs", "                 List this node's active runs (dossier, role, runtime, age)", (*invocation).nodeRuns),
 		cliEntry("node attach", " <run>         Follow a run's live event stream (--tmux, or --all --tmux)", plain(configured(parseNodeAttachArgs, (*invocation).nodeAttach))),
 		cliEntry("node service", "              Install, remove, or check a per-user background service running node run (--host-l3 for a separate hosted-L3 service)", plain(configured(parseNodeServiceArgs, (*invocation).nodeService))),

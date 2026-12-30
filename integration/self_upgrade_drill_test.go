@@ -180,8 +180,16 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 }
 
 // TestHostUpgradeKeepsTheSupervisorWriting replaces a real host while its
-// session keeps writing with the authority in its session file.
+// session keeps writing with the authority in its session file. A host from
+// before v0.11.0 does nothing itself, so the command has to replace it.
 func TestHostUpgradeKeepsTheSupervisorWriting(t *testing.T) {
+	t.Parallel()
+	for _, byCommand := range []bool{false, true} {
+		t.Run(fmt.Sprintf("by command=%t", byCommand), func(t *testing.T) { testHostUpgrade(t, byCommand) })
+	}
+}
+
+func testHostUpgrade(t *testing.T, byCommand bool) {
 	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("reads the replaced process from /proc")
@@ -206,6 +214,7 @@ func TestHostUpgradeKeepsTheSupervisorWriting(t *testing.T) {
 	server := teamServer(t, api.Config{Service: fleet.l0, Clock: fleet.clock, Outbox: fleet.db})
 	t.Cleanup(server.CloseClientConnections)
 	host := &cliFixture{t: t, bin: installed, home: filepath.Join(testutil.SocketDir(t), "home")}
+	service := host
 	host.run("join", server.URL, "--no-service", "--token-file", writeJoinInput(t, "fixture-invite"), "--member", "alice", "--node", "bob",
 		"--runtime", fakeRuntimeJSON(t, m1Runtime, "bob-pool", fixtureModels(domain.TierLow)))
 
@@ -224,33 +233,25 @@ func TestHostUpgradeKeepsTheSupervisorWriting(t *testing.T) {
 		return cmd.Output()
 	}
 	t.Cleanup(func() { _, _ = tmuxRun("kill-server") })
+	if byCommand {
+		// As a service manager does, start the host again when it is killed.
+		script := filepath.Join(filepath.Dir(installed), "service")
+		check(t, os.WriteFile(script, fmt.Appendf(nil, "#!/bin/sh\n%[1]q \"$@\" &\necho $! >%[1]q.pid\nwait\nexec %[1]q \"$@\"\n", installed), 0o700))
+		service = &cliFixture{t: t, bin: script, home: host.home}
+		t.Cleanup(func() { _ = exec.Command("sh", "-c", `kill -9 "$(cat "$0")"`, installed+".pid").Run() })
+	}
 	start := func(name string) testProcess {
-		p := host.startProcess(name, env, "node", "run", "--host-l3", "--heartbeat-interval", "100ms", "--release-url", release.URL)
+		p := service.startProcess(name, env, "node", "run", "--host-l3", "--heartbeat-interval", "100ms", "--release-url", release.URL)
 		host.watcherLog = p.logPath
 		return p
 	}
 
-	// The upgrade check follows the first heartbeat, so the session must be
-	// registered as idle before the host starts that will upgrade.
 	configure("notify")
 	first := start("first")
 	host.poll("the hosted session", func() bool { _, err := os.Stat(launched); return err == nil })
 	out, err := tmuxRun("list-panes", "-a", "-F", "#{pane_pid}")
 	check(t, err)
 	pane := strings.TrimSpace(string(out))
-	stat, err := os.ReadFile("/proc/" + pane + "/stat")
-	check(t, err)
-	started := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))[19]
-	sessions := filepath.Join(userHome, ".claude", "sessions")
-	check(t, os.MkdirAll(sessions, 0o700))
-	check(t, os.WriteFile(filepath.Join(sessions, pane+".json"),
-		fmt.Appendf(nil, `{"sessionId":"alice","procStart":%q,"status":"idle"}`, started), 0o600))
-	first.stop()
-	lease, err := fleet.l0.L3Status(t.Context(), alice)
-	check(t, err)
-	_, err = fleet.l0.SwitchL3(t.Context(), alice, kernel.L3SwitchRequest{Mode: domain.L3Hosted, Runtime: self, ExpectedEpoch: &lease.Epoch})
-	check(t, err)
-
 	files, err := filepath.Glob(filepath.Join(host.home, "node-state", "l3-session-*"))
 	check(t, err)
 	if len(files) != 1 {
@@ -258,13 +259,54 @@ func TestHostUpgradeKeepsTheSupervisorWriting(t *testing.T) {
 	}
 	before, err := os.ReadFile(files[0])
 	check(t, err)
-	configure("auto")
-	second := start("second")
-	authority := before
-	host.poll("the second host to adopt the session", func() bool {
-		authority, err = os.ReadFile(files[0])
-		return err == nil && !bytes.Equal(authority, before)
-	})
+	running, authority := first, before
+	if byCommand {
+		host.run("node", "upgrade", "--to", candidateVersion, "--release-url", release.URL)
+		replace := func(env ...string) *exec.Cmd {
+			cmd := exec.Command(installed, "--home", host.home, "node", "upgrade", "--host-l3")
+			cmd.Env = append(append(os.Environ(), "TMUX="), env...)
+			return cmd
+		}
+		pid, err := os.ReadFile(installed + ".pid")
+		check(t, err)
+		// Without a session to continue, the old host goes on.
+		out, err := replace("TMUX_TMPDIR=" + t.TempDir()).CombinedOutput()
+		if err == nil || !bytes.Contains(out, []byte("the running host stays")) {
+			t.Fatalf("replacing without a session: %v\n%s", err, out)
+		}
+		check(t, exec.Command("kill", "-0", strings.TrimSpace(string(pid))).Run())
+		cmd := replace(env...)
+		var output bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &output, &output
+		check(t, cmd.Start())
+		defer func() {
+			if err := cmd.Wait(); err != nil {
+				t.Errorf("replace the host: %v\n%s", err, output.Bytes())
+			}
+		}()
+	} else {
+		// The upgrade check follows the first heartbeat, so the session must be
+		// registered as idle before the host starts that will upgrade.
+		stat, err := os.ReadFile("/proc/" + pane + "/stat")
+		check(t, err)
+		started := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))[19]
+		sessions := filepath.Join(userHome, ".claude", "sessions")
+		check(t, os.MkdirAll(sessions, 0o700))
+		check(t, os.WriteFile(filepath.Join(sessions, pane+".json"),
+			fmt.Appendf(nil, `{"sessionId":"alice","procStart":%q,"status":"idle"}`, started), 0o600))
+		first.stop()
+		lease, err := fleet.l0.L3Status(t.Context(), alice)
+		check(t, err)
+		_, err = fleet.l0.SwitchL3(t.Context(), alice, kernel.L3SwitchRequest{Mode: domain.L3Hosted, Runtime: self, ExpectedEpoch: &lease.Epoch})
+		check(t, err)
+
+		configure("auto")
+		running = start("second")
+		host.poll("the second host to adopt the session", func() bool {
+			authority, err = os.ReadFile(files[0])
+			return err == nil && !bytes.Equal(authority, before)
+		})
+	}
 
 	version, refused := 0, 0
 	last := time.Now()
@@ -297,11 +339,11 @@ func TestHostUpgradeKeepsTheSupervisorWriting(t *testing.T) {
 	check(t, err)
 	equal(t, "session process", strings.TrimSpace(string(out)), pane)
 	select {
-	case <-second.done:
-		t.Fatal("the host process ended instead of being replaced in place")
+	case <-running.done:
+		t.Fatal("the host process ended instead of being replaced")
 	default:
 	}
-	log, err := os.ReadFile(second.logPath)
+	log, err := os.ReadFile(running.logPath)
 	check(t, err)
 	_, proof, _ := strings.Cut(string(authority), ".")
 	if bytes.Contains(log, []byte(proof)) {

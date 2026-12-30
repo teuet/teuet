@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -275,19 +276,30 @@ func lockNodeWorker(home string, node domain.ID, foreground bool) (*os.File, err
 	return lockFile(filepath.Join(home, "worker-"+sanitizeFileToken(string(node))+".lock"), foreground)
 }
 
+func nodeHostLockPath(home string, member domain.ID) string {
+	return filepath.Join(home, "host-l3-"+string(domain.SHA256Hex([]byte(member)))+".lock")
+}
+
+// nodeHostPID reads which process last locked the host. The PID is stored beyond
+// the first byte, which Windows locks.
+func nodeHostPID(home string, member domain.ID) (int, error) {
+	file, err := openPrivate(nodeHostLockPath(home, member), os.O_RDONLY)
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+	var pid [20]byte
+	if _, err := file.ReadAt(pid[:], 1); err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(string(pid[:])))
+}
+
 func lockNodeHost(home string, member domain.ID) (*os.File, error) {
-	path := filepath.Join(home, "host-l3-"+string(domain.SHA256Hex([]byte(member)))+".lock")
-	lock, err := acquireFileLock(path)
+	lock, err := acquireFileLock(nodeHostLockPath(home, member))
 	if errors.Is(err, errWriterActive) {
-		// The PID is stored beyond the first byte, which Windows locks.
-		file, readErr := openPrivate(path, os.O_RDONLY)
-		if readErr == nil {
-			var pid [20]byte
-			_, readErr = file.ReadAt(pid[:], 1)
-			file.Close()
-			if readErr == nil {
-				return nil, fmt.Errorf("the supervisor for %s is already hosted by teuet process PID %s", member, strings.TrimSpace(string(pid[:])))
-			}
+		if pid, readErr := nodeHostPID(home, member); readErr == nil {
+			return nil, fmt.Errorf("the supervisor for %s is already hosted by teuet process PID %d", member, pid)
 		}
 		return nil, fmt.Errorf("another teuet process is starting the supervisor for %s", member)
 	}

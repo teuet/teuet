@@ -1691,6 +1691,7 @@ A registered, active node of the member hosts with its node credential.
    A refused host logs a new reason once, and registers and tries again on every heartbeat.
 3. *Renew* every 30 s with `Acquire: false`, the **granted** epoch and otherwise identical fields.
    This also succeeds after expiry while epoch, instance and digest are unchanged, so the session outlives an absence of L0.
+   A process that replaces a host may leave out `Instance`: when node, epoch and digest match, L0 renews the grant and answers its instance as `holder`.
    On `stale_epoch`, `host_l3_held` or `forbidden` during renewal, it ends the session and logs the reason.
    After `stale_epoch` or `host_l3_held` a dedicated host keeps running, reports the final usage and registers again on the next heartbeat with a new proof.
    After `forbidden`, or when it cannot end its session, it exits with an error.
@@ -1705,6 +1706,8 @@ A registered, active node of the member hosts with its node credential.
 L0 tracks the hosted instance apart from the worker.
 After release the next host can resume the session immediately.
 After a crash, failed cleanup or unavailable L0, the grant remains until expiry.
+A new host in the same home that finds the session alive continues that grant at once: it reads epoch and proof from the session file, asks L0 for the instance and registers nothing new.
+Until L0 has answered, it tries again on every heartbeat.
 A host's report (`HostedL3` with `member_id`, epoch and session facts) counts only while mode, ownership, instance, epoch and expiry hold; a stale one changes nothing, and a new epoch starts new failure and attention counts.
 A separate host sends no `Runtimes`, `pool_ids` or run leases and cannot change what the worker reports about the node.
 
@@ -1718,7 +1721,11 @@ It receives the instance and the path of the private session file, which holds e
 Without a confirmed renewal, asked for a second time after a lost reply, the old host keeps serving and tries the upgrade again later.
 When the candidate does not start, the old host restores the installation and goes on under its lease.
 When the advertised version is already installed, the host starts it from disk.
-A plain child session needs a manual upgrade and restart.
+A plain child session needs a manual upgrade and `teuet node upgrade --host-l3`.
+That command also replaces a host from before v0.11.0, which cannot upgrade itself.
+The installed version first renews the lease from the session file while the old host serves; without that confirmation the old host stays.
+It then kills the old host, since a stop signal would end the session and release the lease, and waits for the service manager to start the new one, which continues the lease.
+Without a service, it says to start `teuet node run --host-l3` at once.
 A process lock for the member in this home refuses a duplicate with the holder's PID before contacting L0; the OS releases the lock when the process exits.
 - `wake_command`, `context_policy` and `context_window` apply on the next heartbeat; `model`, `effort`, `extra_args`, `resume_args` and `dir` on the next launch.
   Codex receives `effort` through its `model_reasoning_effort` configuration override.

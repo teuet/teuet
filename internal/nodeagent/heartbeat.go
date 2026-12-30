@@ -140,6 +140,18 @@ func (a *agent) sendHeartbeatReport(ctx context.Context, h *hostL3Supervisor) er
 		hostRuntime = &h.spec.Runtime
 		// A refused pull asks for another registration, which reads the selection again.
 		register = h.instance == "" && h.leaseEpoch == 0
+		if register && a.hostOnly() {
+			if err := h.resumeLease(ctx); err != nil {
+				h.logError(err)
+				return err
+			}
+			if h.leaseEpoch > 0 {
+				register = false
+				a.mu.Lock()
+				a.instance = h.instance
+				a.mu.Unlock()
+			}
+		}
 		if !register {
 			restartAttempted, restartOK, rotated, err := h.tick(ctx)
 			h.logError(err)

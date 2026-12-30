@@ -403,6 +403,8 @@ type HostedL3Lease struct {
 	Epoch     int64     `json:"epoch"`
 	ExpiresAt time.Time `json:"expires_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// Holder is the instance of a host. Only the reply to a renewal that left it out sets it.
+	Holder string `json:"holder,omitempty"`
 	// Problem is what the live host reports in HostedL3Heartbeat. Only the status sets it.
 	Problem string `json:"problem,omitempty"`
 }

@@ -333,3 +333,32 @@ func TestHostedL3RestartAlertClearsOnRecovery(t *testing.T) {
 	resolved := unwrap(f.db.tx.Alert(t.Context(), alert.ID))(t)
 	equal(t, "restart alert state", resolved.State, domain.AlertResolved)
 }
+
+// The process that replaces a host proves the grant without knowing the instance.
+func TestHostL3RenewalNamesTheInstanceToTheProvenHolder(t *testing.T) {
+	f := newHostL3Fixture(t)
+	node, foreign := f.registerNode("node-a"), f.registerNode("node-b")
+	ctx := t.Context()
+	granted := unwrap(f.requestHostL3(node.ID, owner.ID))(t)
+	req := HostPullForTest{NodeID: node.ID, MemberID: owner.ID, Runtime: "alpha", Epoch: granted.Epoch,
+		ProofHash: domain.SHA256Hex([]byte(node.ID))}
+	actor := domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}
+	f.clock.at = f.clock.at.Add(time.Minute)
+	lease := unwrap(f.svc.RequestHostL3(ctx, actor, req.Request(t)))(t)
+	equal(t, "instance", lease.Holder, string(node.ID))
+	equal(t, "epoch", lease.Epoch, granted.Epoch)
+	equal(t, "expiry", lease.ExpiresAt, f.clock.at.Add(dispatch.LeaseTTL))
+
+	for name, change := range map[string]func(*HostPullForTest){
+		"proof": func(r *HostPullForTest) { r.ProofHash = domain.SHA256Hex([]byte("other")) },
+		"epoch": func(r *HostPullForTest) { r.Epoch-- },
+		"node":  func(r *HostPullForTest) { r.NodeID = foreign.ID },
+	} {
+		wrong := req
+		change(&wrong)
+		lease, err := f.svc.RequestHostL3(ctx, domain.Principal{ID: wrong.NodeID, Kind: domain.PrincipalNode}, wrong.Request(t))
+		if err == nil || lease.Holder != "" {
+			t.Errorf("wrong %s was answered with instance %q, %v", name, lease.Holder, err)
+		}
+	}
+}

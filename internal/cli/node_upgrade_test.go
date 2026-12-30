@@ -102,6 +102,9 @@ func TestParseNodeUpgradeArgs(t *testing.T) {
 	if _, err := parseNodeUpgradeArgs([]string{"--to", "v0.2.0", "--rollback"}); err == nil {
 		t.Fatal("expected an error when --to and --rollback are combined")
 	}
+	if _, err := parseNodeUpgradeArgs([]string{"--host-l3", "--to", "v0.2.0"}); err == nil {
+		t.Fatal("expected an error when --host-l3 and --to are combined")
+	}
 	cfg, err := parseNodeUpgradeArgs([]string{"--to", "v0.2.0", "--node", "bob"})
 	if err != nil {
 		t.Fatalf("parseNodeUpgradeArgs: %v", err)

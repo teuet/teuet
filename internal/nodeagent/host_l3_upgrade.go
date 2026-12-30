@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
 )
 
 func (h *hostL3Supervisor) idleForUpgrade(ctx context.Context) bool {
@@ -130,18 +132,72 @@ func (h *hostL3Supervisor) confirmLease(ctx context.Context) error {
 	return errUpgradeDeferred
 }
 
+// resumeLease continues the lease of a live session whose host is gone or about
+// to be replaced. The session file proves the lease and L0 names its instance.
+// Without such a session or lease it changes nothing.
+func (h *hostL3Supervisor) resumeLease(ctx context.Context) error {
+	session, err := h.findSession(ctx)
+	if err != nil || session.path == "" {
+		return err
+	}
+	epoch, proof, err := readAuthority(session.path)
+	if errors.Is(err, errNoAuthority) || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	req := h.leaseRequest(epoch)
+	req.Instance, req.ProofHash = "", domain.SHA256Hex([]byte(proof))
+	lease, err := h.client.RequestHostL3(ctx, req)
+	if errors.Is(err, kernel.ErrStaleEpoch) || errors.Is(err, kernel.ErrHostL3LeaseHeld) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("continue hosting lease: %w", err)
+	}
+	return h.continueLease(lease.Holder + " " + session.path)
+}
+
+// CheckHostSuccession renews the lease of the hosted session that lives in this
+// home, as a new host does at its start. An error means that a new host could not
+// continue it, so the running one has to stay.
+func CheckHostSuccession(ctx context.Context, cfg Config, client KernelClient) error {
+	h := newHostL3Supervisor(cfg, *cfg.HostL3, client, nil, nil, nil, nil)
+	if err := h.resumeLease(ctx); err != nil {
+		return err
+	}
+	if h.leaseEpoch == 0 {
+		return errors.New("no live session holds a lease that a new host could continue")
+	}
+	return nil
+}
+
+var errNoAuthority = errors.New("the session file holds no epoch and proof")
+
+func readAuthority(path string) (int64, string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, "", err
+	}
+	number, proof, _ := strings.Cut(string(data), ".")
+	epoch, err := strconv.ParseInt(number, 10, 64)
+	if err != nil || epoch <= 0 || proof == "" {
+		return 0, "", errNoAuthority
+	}
+	return epoch, proof, nil
+}
+
 // continueLease takes over the lease of the process that this one replaced.
 // The handover names its instance and session file, which holds epoch and proof.
 func (h *hostL3Supervisor) continueLease(handover string) error {
 	instance, path, _ := strings.Cut(handover, " ")
-	data, err := os.ReadFile(path)
+	epoch, proof, err := readAuthority(path)
 	if err != nil {
 		return fmt.Errorf("continue hosting lease: %w", err)
 	}
-	number, proof, _ := strings.Cut(string(data), ".")
-	epoch, err := strconv.ParseInt(number, 10, 64)
-	if err != nil || epoch <= 0 || proof == "" || instance == "" {
-		return errors.New("continue hosting lease: invalid handover")
+	if instance == "" {
+		return errors.New("continue hosting lease: the instance is missing")
 	}
 	h.instance, h.leaseEpoch, h.proof = instance, epoch, proof
 	return nil

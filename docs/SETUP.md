@@ -212,6 +212,19 @@ replacement process and waits for its heartbeat before draining the old
 process. If the replacement fails to report in time, the old process keeps
 running and the installation is restored.
 
+A hosted supervisor from before v0.11.0 cannot replace itself. To upgrade it
+without ending its session, upgrade the server first, install the new version
+with `teuet node upgrade --to`, and then run:
+
+```sh
+teuet node upgrade --host-l3
+```
+
+The old host serves until the new version has renewed its lease. The service
+then starts the new version, which continues the same session and lease. Do not
+restart the service instead: that ends the session. If you run the host without
+a service, start `teuet node run --host-l3` again when the command tells you to.
+
 Run `teuet node upgrade --rollback` from any directory to restore the
 previous binary, then restart the node. On Windows this also restores
 the adapters replaced by the upgrade.
