@@ -593,7 +593,7 @@ func wakeAndPullCoordinator(t *testing.T, ff *fleetFixture, d domain.Dossier, de
 }
 
 func TestCloseAsRightAfterUnchangedDeliveryAndFailedCheck(t *testing.T) {
-	for _, via := range []string{"coordinator", "cli"} {
+	for _, via := range []string{"coordinator", "coordinator without evidence", "cli"} {
 		t.Run(via, func(t *testing.T) {
 			ff, d, commit := confirmPostMergeItem(t)
 			ctx := t.Context()
@@ -641,14 +641,25 @@ func TestCloseAsRightAfterUnchangedDeliveryAndFailedCheck(t *testing.T) {
 				t.Fatalf("coordinator brief did not offer close_as_right for reopened unchanged delivery: %q", pack.IntentGuidance)
 			}
 			d = ff.dossier(d.ID)
+			var evidence []string
+			if via == "coordinator" {
+				evidence = []string{"pkg/calc.go:10"}
+			}
 			res := unwrap(ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
 				RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch,
 				Decision: domain.CoordinatorDecision{
 					DossierID: d.ID, BaseRev: d.Rev, Decision: domain.CoordCloseAsRight,
-					Brief: "earlier result was already right", Evidence: []string{"pkg/calc.go:10"},
+					Brief: "earlier result was already right", Evidence: evidence,
 				},
 			}))(t)
-			equal(t, "coordinator close_as_right applied", res.Applied, true)
+			if evidence == nil {
+				if !strings.Contains(res.Refused, "requires evidence") {
+					t.Fatalf("refused with %q", res.Refused)
+				}
+				equal(t, "goes to the supervisor", ff.dossier(d.ID).WaitingOn, domain.WaitL3)
+				return
+			}
+			equal(t, "coordinator close_as_right refused", res.Refused, "")
 			equal(t, "closed as confirmed via coordinator", ff.dossier(d.ID).State, domain.DossierConfirmed)
 		})
 	}
@@ -694,14 +705,15 @@ func TestCloseAsRightRefusesChangedDeliveryOnReopenedRevision(t *testing.T) {
 		t.Fatalf("coordinator brief offered close_as_right for changed delivery: %q", pack.IntentGuidance)
 	}
 	d = ff.dossier(d.ID)
-	if _, err := ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
+	res := unwrap(ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
 		RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch,
 		Decision: domain.CoordinatorDecision{
 			DossierID: d.ID, BaseRev: d.Rev, Decision: domain.CoordCloseAsRight,
 			Brief: "try to close over changed delivery", Evidence: []string{"pkg/calc.go:10"},
 		},
-	}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("coordinator close_as_right on changed delivery err = %v, want ErrInvalid", err)
+	}))(t)
+	if !strings.Contains(res.Refused, "already has a new delivery") {
+		t.Fatalf("coordinator close_as_right on changed delivery refused with %q", res.Refused)
 	}
 	if ff.dossier(d.ID).State == domain.DossierConfirmed {
 		t.Fatal("changed delivery must not be closed as right")
@@ -796,31 +808,19 @@ func TestCoordinatorDoesNotOfferCloseAsRightForNeverReopenedItem(t *testing.T) {
 	}
 }
 
-func TestCoordinatorRefusalToldToNextRunOnSameWake(t *testing.T) {
+func TestCoordinatorFailureToldToNextRunOnSameWake(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 	d := ff.create()
 
 	first, _ := wakeAndPullCoordinator(t, ff, d, "probe-1 failed")
-	d = ff.dossier(d.ID)
-	_, err := ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
-		RunID: first.Run.ID, LeaseEpoch: first.Run.LeaseEpoch,
-		Decision: domain.CoordinatorDecision{
-			DossierID: d.ID, BaseRev: d.Rev, Decision: domain.CoordCloseAsRight,
-			Brief: "trying close_as_right on never-reopened item", Evidence: []string{"pkg/calc.go:10"},
-		},
-	})
-	if !errors.Is(err, ErrInvalid) {
-		t.Fatalf("expected refusal on never-reopened item, got %v", err)
-	}
-
-	// Node reports the failed coordinator receipt with the refusal reason.
+	const reason = "coordinator must return one decision per triggered dossier"
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: first.Run.ID, LeaseEpoch: first.Run.LeaseEpoch, Outcome: domain.RunFailed,
-		ErrorClass: "failure", ErrorMessage: "submit coordinator decision: " + err.Error(),
+		ErrorClass: "failure", ErrorMessage: reason,
 	}))(t)
 
-	// Next run on the same wake is told the reason of the refusal.
+	// Next run on the same wake is told why the first failed.
 	ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow + time.Second)
 	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
 	check(t, ff.svc.Sweep(ctx))
@@ -829,12 +829,12 @@ func TestCoordinatorRefusalToldToNextRunOnSameWake(t *testing.T) {
 	check(t, json.Unmarshal([]byte(second.Brief), &pack))
 	found := false
 	for _, tr := range pack.Triggers {
-		if strings.Contains(tr.Detail, "only a reopened item can be closed as right") {
+		if strings.Contains(tr.Detail, reason) {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("next coordinator run triggers did not carry refusal reason: %+v", pack.Triggers)
+		t.Fatalf("next coordinator run triggers did not carry the failure: %+v", pack.Triggers)
 	}
 }

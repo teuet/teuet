@@ -1402,7 +1402,7 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 	}
 	var refused error
 	switch decision.Decision {
-	case domain.CoordEscalateIntent, domain.CoordCloseAsRight:
+	case domain.CoordEscalateIntent:
 	case domain.CoordPatch, domain.CoordRedesign, domain.CoordStop:
 		refused = cmd.refuseOverruledRework(d, decision.Decision)
 	default:
@@ -1411,7 +1411,7 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 			return saved, nil, nil
 		}
 	}
-	if errors.Is(refused, ErrInvalid) || errors.Is(refused, ErrForbidden) || errors.Is(refused, store.ErrConflict) || errors.Is(refused, store.ErrNotFound) {
+	if errors.Is(refused, ErrInvalid) || errors.Is(refused, ErrForbidden) {
 		refused = l2Refusal{refused}
 	}
 	if refused != nil {
@@ -1542,16 +1542,6 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		if err != nil {
 			return domain.Dossier{}, nil, err
 		}
-	case domain.CoordCloseAsRight:
-		text := strings.TrimSpace(decision.Brief)
-		if text == "" {
-			text = "Coordinator confirmed prior result was right"
-		}
-		saved, err = cmd.closeAsRight(d, text, decision.Evidence, run.ID)
-		if err != nil {
-			return domain.Dossier{}, nil, err
-		}
-		return saved, nil, nil
 	default:
 		return domain.Dossier{}, nil, invalid("unknown coordinator decision action")
 	}

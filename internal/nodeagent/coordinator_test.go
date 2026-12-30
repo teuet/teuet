@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,8 +29,10 @@ func TestCoordinatorPromptListsFailureClasses(t *testing.T) {
 	if !strings.Contains(coordinatorPrompt, "evidence") {
 		t.Errorf("coordinator prompt missing %q", "evidence")
 	}
-	if strings.Contains(coordinatorPrompt, "close_as_right") {
-		t.Errorf("coordinator prompt must not offer close_as_right unconditionally")
+	for _, action := range []string{"close_as_right", "say", "restart", "route", "order", "limit"} {
+		if strings.Contains(coordinatorPrompt, "\n- "+action+":") {
+			t.Errorf("coordinator prompt must not offer %s unconditionally", action)
+		}
 	}
 }
 
@@ -88,7 +91,6 @@ func TestCoordinatorRejectsInvalidDecisionFields(t *testing.T) {
 		{"alice", 8, "invented", `decision "invented"`},
 		{"bob", 8, "patch", `dossier_id "bob"`},
 		{"alice", 7, "patch", "base_rev 7"},
-		{"alice", 8, "close_as_right", "close_as_right requires evidence"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			client := &fakeKernelClient{}
@@ -211,8 +213,8 @@ func (c *testClock) Now() time.Time { return c.at }
 // TestCoordinatorCloseAsRightEndToEnd exercises L2's close_as_right path from raw coordinator
 // response text through finishCoordinatorRun (real parser) and ApplyCoordinatorDecision (real
 // kernel + coord + SQLite): confirms the reopened item unchanged, records evidence, restores KR
-// ConfirmedCount, marks the triggering blind sample wrongly_judged, and refuses missing evidence
-// or non-reopened items.
+// ConfirmedCount and marks the triggering blind sample wrongly_judged, although the decision before
+// it in the same answer is refused.
 func TestCoordinatorCloseAsRightEndToEnd(t *testing.T) {
 	ctx := t.Context()
 	db := openTestLedger(t)
@@ -406,7 +408,7 @@ func TestCoordinatorCloseAsRightEndToEnd(t *testing.T) {
 	if err := json.Unmarshal([]byte(coordPull.Brief), &pack); err != nil {
 		t.Fatalf("unmarshal coordinator brief: %v", err)
 	}
-	if !strings.Contains(pack.IntentGuidance, "close_as_right (for "+string(dReopened.ID)+")") || strings.Contains(pack.IntentGuidance, string(dFresh.ID)) {
+	if !strings.Contains(pack.IntentGuidance, "close_as_right (for "+string(dReopened.ID)+"):") {
 		t.Fatalf("expected close_as_right offered only for reopened item %s, got %q", dReopened.ID, pack.IntentGuidance)
 	}
 
@@ -414,39 +416,25 @@ func TestCoordinatorCloseAsRightEndToEnd(t *testing.T) {
 	dFresh, _ = svc.Dossier(ctx, dFresh.ID)
 	ag := &agent{client: &directKernelClient{fakeKernelClient: &fakeKernelClient{}, svc: svc, actor: nodeAct}}
 
-	// Refusal 1: close_as_right on dFresh (not in a reopened round) is rejected by L0.
-	badOutput, _ := json.Marshal([]domain.CoordinatorDecision{
-		{DossierID: dReopened.ID, BaseRev: dReopened.Rev, Decision: domain.CoordCloseAsRight, Brief: "already right", Evidence: []string{"pkg/caller.go:12"}},
-		{DossierID: dFresh.ID, BaseRev: dFresh.Rev, Decision: domain.CoordCloseAsRight, Brief: "not reopened", Evidence: []string{"pkg/caller.go:99"}},
-	})
-	// Check only dFresh fails when submitted directly.
-	if _, err := svc.ApplyCoordinatorDecision(ctx, nodeAct, kernel.ApplyCoordinatorDecisionRequest{
-		RunID: coordPull.Run.ID, LeaseEpoch: coordPull.Run.LeaseEpoch,
-		Decision: domain.CoordinatorDecision{DossierID: dFresh.ID, BaseRev: dFresh.Rev, Decision: domain.CoordCloseAsRight, Brief: "not reopened", Evidence: []string{"pkg/caller.go:99"}},
-	}); err == nil {
-		t.Fatalf("expected close_as_right on non-reopened item to fail, got nil (raw=%s)", badOutput)
-	}
-
-	// Refusal 2: close_as_right without evidence is rejected before reaching L0.
-	noEvOutput, _ := json.Marshal([]domain.CoordinatorDecision{
-		{DossierID: dReopened.ID, BaseRev: dReopened.Rev, Decision: domain.CoordCloseAsRight, Brief: "no evidence"},
-		{DossierID: dFresh.ID, BaseRev: dFresh.Rev, Decision: domain.CoordPatch, Brief: "keep going"},
-	})
-	var noEvReceipt kernel.RunReceipt
-	ag.finishCoordinatorRun(ctx, *coordPull.Run, coordPull.Brief, string(noEvOutput), &noEvReceipt)
-	if noEvReceipt.Outcome != domain.RunFailed || !strings.Contains(noEvReceipt.ErrorMessage, "close_as_right requires evidence") {
-		t.Fatalf("no-evidence receipt = %+v, want failed with evidence error", noEvReceipt)
-	}
-
-	// Success: real coordinator JSON response text closes dReopened as right with evidence and patches dFresh.
+	// The first decision is refused, the second closes dReopened as right with evidence.
 	okOutput, _ := json.Marshal([]domain.CoordinatorDecision{
+		{DossierID: dFresh.ID, BaseRev: dFresh.Rev, Decision: domain.CoordCloseAsRight, Brief: "not reopened", Evidence: []string{"pkg/caller.go:99"}},
 		{DossierID: dReopened.ID, BaseRev: dReopened.Rev, Decision: domain.CoordCloseAsRight, Brief: "caller already validates input", Evidence: []string{"pkg/caller.go:12", "run:r-check"}},
-		{DossierID: dFresh.ID, BaseRev: dFresh.Rev, Decision: domain.CoordPatch, Brief: "retry with fix"},
 	})
 	var okReceipt kernel.RunReceipt
 	ag.finishCoordinatorRun(ctx, *coordPull.Run, coordPull.Brief, string(okOutput), &okReceipt)
 	if okReceipt.Outcome == domain.RunFailed {
 		t.Fatalf("finishCoordinatorRun failed: %s", okReceipt.ErrorMessage)
+	}
+	var asks []domain.Ask
+	if err := db.View(ctx, func(r store.Reader) error {
+		asks, err = r.Asks(ctx, &dFresh.ID)
+		return err
+	}); err != nil || !slices.ContainsFunc(asks, func(a domain.Ask) bool {
+		return a.State == domain.AskOpen && strings.Contains(a.Question, "L0 refused close_as_right") &&
+			strings.Contains(a.Question, "only a reopened item can be closed as right")
+	}) {
+		t.Fatalf("the refusal did not reach the supervisor: %+v, %v", asks, err)
 	}
 
 	// Verify item is confirmed again unchanged, evidence recorded, KR count restored, and sample wrongly_judged.
