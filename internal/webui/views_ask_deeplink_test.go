@@ -106,6 +106,7 @@ func askDeepLinkBrowsers(t *testing.T, signedOut bool, check func(*testing.T, *c
 										map[string]any{"progress": map[string]any{"owner": "alice", "key_result": map[string]any{"id": "kr-alice-1", "handle": "O1.KR1", "title": "Search", "owner": "alice"}}},
 										map[string]any{"progress": map[string]any{"owner": "alice", "key_result": map[string]any{"id": "kr-alice-closed", "handle": "O1.KR2", "title": "Done", "owner": "alice", "closed": true}}},
 										map[string]any{"progress": map[string]any{"owner": "bob", "key_result": map[string]any{"id": "kr-bob-1", "handle": "O1.KR3", "title": "Bob's KR", "owner": "bob"}}},
+										map[string]any{"progress": map[string]any{"owner": "bob", "key_result": map[string]any{"id": "kr-unowned-1", "handle": "O1.KR4", "title": "Shared KR"}}},
 									},
 								},
 							},
@@ -295,9 +296,9 @@ func TestAskDeepLinkWorkRequestAcceptRefuseExplain(t *testing.T) {
 			page.WaitSelector(t, linkedAsk+` [data-option="accept"]`)
 			page.Click(t, linkedAsk+` [data-option="accept"]`)
 			page.WaitSelector(t, `form[data-action-sheet] [data-action-kr]`)
-			page.Wait(t, `document.querySelectorAll('[data-action-kr] option').length === 2`)
-			if got := page.EvalString(t, `[...document.querySelectorAll('[data-action-kr] option')].map((o) => o.value).join()`); got != ",kr-alice-1" {
-				t.Fatalf("KR options = %q, want ,kr-alice-1", got)
+			page.Wait(t, `document.querySelectorAll('[data-action-kr] option').length === 3`)
+			if got := page.EvalString(t, `[...document.querySelectorAll('[data-action-kr] option')].map((o) => o.value).join()`); got != ",kr-alice-1,kr-unowned-1" {
+				t.Fatalf("KR options = %q, want ,kr-alice-1,kr-unowned-1", got)
 			}
 			if disabled := page.EvalString(t, `String(document.querySelector('[data-confirm]').disabled)`); disabled != "true" {
 				t.Fatalf("confirm disabled before KR = %s, want true", disabled)
