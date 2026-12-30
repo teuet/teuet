@@ -516,8 +516,8 @@ The others consume no rework budget and need a reason, except `escalate_intent`.
 | `escalate_intent` | Leaves the item to L3 with the analysis | — |
 
 All but the last also need an `open` or `running` item.
-By the same checks the input names the items for which these and `close_as_right` are possible.
 L0 also refuses what §7.3 keeps from L2, and any point on which a person, or an L3 after a decision of L2, had the last word in this goal revision.
+By the same checks the input offers each item only the decisions that its state and history allow.
 A refused decision changes nothing and becomes `escalate_intent` with both reasons; the other decisions of the answer still take effect.
 L2 cannot change a goal or its acceptance, nor create an item.
 Each decision is an `l2.decision` with cause and reason.

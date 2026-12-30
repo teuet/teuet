@@ -1409,7 +1409,10 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 	switch decision.Decision {
 	case domain.CoordEscalateIntent:
 	case domain.CoordPatch, domain.CoordRedesign, domain.CoordStop:
-		refused = cmd.refuseOverruledRework(d, decision.Decision)
+		var why string
+		if _, why, refused = dispatch.RefuseL2(ctx, tx, cmd.s.cfg.CAS, d, decision.Decision, run.ID); why != "" {
+			refused = invalid(why)
+		}
 	default:
 		var saved domain.Dossier
 		if saved, refused = cmd.applyL2Action(d, decision); refused == nil {

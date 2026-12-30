@@ -146,8 +146,21 @@ func TestL2IsOfferedWhatIsPossible(t *testing.T) {
 		prepare func(f *l2Fixture)
 		want    string
 	}{
-		{"queued worker", func(f *l2Fixture) { check(f.t, f.svc.Sweep(f.ctx)) }, "route order limit"},
-		{"running worker", func(f *l2Fixture) { f.lease() }, "say restart route order limit"},
+		{"queued worker", func(f *l2Fixture) { check(f.t, f.svc.Sweep(f.ctx)) }, "patch redesign stop route order limit"},
+		{"running worker", func(f *l2Fixture) { f.lease() }, "patch redesign stop say restart route order limit"},
+		{"limit of a person", func(f *l2Fixture) {
+			check(f.t, f.svc.SetRunLimit(f.ctx, owner, f.d.KRID, new(3), domain.Setting{}))
+		}, "patch redesign stop route order"},
+		{"order of a person", func(f *l2Fixture) {
+			sibling := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{KRID: f.d.KRID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "bob's part"}}))(f.t)
+			unwrap(f.svc.SetDependencies(f.ctx, owner, f.d.ID, f.item().Rev, domain.Order{After: []domain.ID{sibling.ID}}))(f.t)
+		}, "patch redesign stop route limit"},
+		{"route of a person", func(f *l2Fixture) {
+			f.steer(owner, domain.SteerGoalAcceptance, domain.SteerPayload{RequiredCapabilities: &[]string{"test"}})
+		}, "patch redesign stop order limit"},
+		{"approach of a person", func(f *l2Fixture) {
+			f.steer(owner, domain.SteerApproach, domain.SteerPayload{Approach: new("alice's way")})
+		}, "stop route order limit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newL2Fixture(t)
@@ -158,6 +171,7 @@ func TestL2IsOfferedWhatIsPossible(t *testing.T) {
 			unwrap(f.svc.Heartbeat(f.ctx, f.nodeActor, HeartbeatRequest{NodeID: f.node.ID}))(t)
 			check(t, f.svc.Sweep(f.ctx))
 			pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
+			equal(t, "role", pull.Run.Role, domain.RunCoordinator)
 			var pack coord.ContextPack
 			check(t, json.Unmarshal([]byte(pull.Brief), &pack))
 			var offered []string

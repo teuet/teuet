@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
@@ -476,17 +475,12 @@ func (c command) setting(held *domain.Setting, kr domain.ID, set domain.Setting)
 			return nil, ErrForbidden
 		}
 	}
-	if held != nil {
-		byMember, err := store.ByMember(c.ctx, c.tx)
-		if err != nil {
-			return nil, err
-		}
-		author := *held
-		author.By = byMember(held.By)
-		held = &author
+	refusal, err := dispatch.RefuseSetting(c.ctx, c.tx, held, c.actor)
+	if err != nil {
+		return nil, err
 	}
-	if !held.Yields(c.actor) {
-		return nil, invalid(fmt.Sprintf("%s set this at %s and it stays: %s", held.By, held.At.Format(time.RFC3339), cmp.Or(held.Reason, "no reason given")))
+	if refusal != "" {
+		return nil, invalid(refusal)
 	}
 	reason, _ := domain.RedactText(strings.TrimSpace(set.Reason))
 	return &domain.Setting{By: c.actor, At: c.at, Reason: reason, Pin: set.Pin}, nil
