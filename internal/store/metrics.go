@@ -15,8 +15,8 @@ func (r *ledgerReader) metricAudit(ctx context.Context, filter AuditFilter) ([]d
  WHEN kind IN ('dossier.state_changed','hosted_l3.token_usage','side_effect.committed') THEN detail_json
  WHEN ` + window + ` AND (entity_kind = 'alert' OR kind IN ('dossier.steered','dossier.intent_revised',
       'run.revoked','rule.applied','l2.decision') OR ` + metricFlags + `) THEN detail_json
- WHEN json_extract(detail_json, '$.artifact_hashes') IS NOT NULL AND detail_json LIKE '%"repo_deliveries"%' THEN detail_json
  WHEN kind IN ('run.queued','run.failover') THEN NULL
+ WHEN detail_json LIKE '%"repo_deliveries"%' AND json_extract(detail_json, '$.artifact_hashes') IS NOT NULL THEN detail_json
  ELSE '{"artifact_hashes":' || json_extract(detail_json, '$.artifact_hashes') || '}'
  END`
 	query, args := auditSelection(filter, r.tx.postgres, fields, "")
