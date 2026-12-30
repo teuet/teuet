@@ -263,6 +263,14 @@ func loadWaitContext(ctx context.Context, r store.Reader, owner domain.ID) (wait
 	return wc, nil
 }
 
+// readDossiers answers with the items that the same snapshot has listed before.
+type readDossiers struct {
+	store.Reader
+	dossiers []domain.Dossier
+}
+
+func (r readDossiers) Dossiers(context.Context) ([]domain.Dossier, error) { return r.dossiers, nil }
+
 func (wc waitContext) isCreator(d domain.Dossier) bool {
 	return wc.byMember(d.CreatedBy).ID == wc.owner
 }
@@ -329,11 +337,11 @@ func (wc waitContext) l2OffGoalEvent(ev domain.AuditRow) bool {
 // hides behind an outbox cursor that has been consumed.
 func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner domain.ID, cursor int64, dossierID domain.ID) (waitCheck, error) {
 	at := utc(s.clock.Now())
-	r = onceOf(r)
 	wc, err := loadWaitContext(ctx, r, owner)
 	if err != nil {
 		return waitCheck{}, err
 	}
+	r = readDossiers{r, wc.dossiers}
 	inboxChanged := map[domain.ID]bool{}
 	var pressingLoaded bool
 	var pressingGroups []domain.InboxGroup

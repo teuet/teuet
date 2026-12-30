@@ -20,7 +20,6 @@ import (
 
 // workFacts is one ledger snapshot of the work, shared by every view that says where it stands.
 type workFacts struct {
-	reader     *readOnce // the snapshot, with what is read of it
 	asOf       time.Time
 	dossiers   []domain.Dossier
 	byID       map[domain.ID]domain.Dossier
@@ -61,13 +60,13 @@ func readWaitFacts(ctx context.Context, r store.Reader, asks []domain.Ask, asOf 
 			}
 		}
 	}
+	if err = routeAsks(ctx, r, w.asks, asOf); err != nil {
+		return w, err
+	}
 	if w.krs, err = r.KeyResults(ctx); err != nil {
 		return w, err
 	}
 	if w.effects, err = r.SideEffects(ctx, store.SideEffectFilter{DossierIDs: w.ids}); err != nil {
-		return w, err
-	}
-	if err = routeAsks(ctx, r, w.asks, asOf); err != nil {
 		return w, err
 	}
 	w.open, err = openDependencies(ctx, r, w.items, w.byID)
@@ -81,8 +80,6 @@ const recentRuns = 24 * time.Hour
 // shows their pipelines: what the other views show of them follows from the items themselves, the
 // inbox and the runs of the last day, so their cost does not grow with the finished items.
 func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, finished bool) (w workFacts, err error) {
-	once := onceOf(r)
-	r = once
 	asks, err := r.PendingAsks(ctx)
 	if err != nil {
 		return w, err
@@ -90,11 +87,14 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, 
 	if w, err = readWaitFacts(ctx, r, asks, asOf, finished); err != nil {
 		return w, err
 	}
-	w.reader = once
-	if err = once.readRuns(ctx, asOf.Add(-recentRuns)); err != nil {
+	if finished {
+		w.runs, err = r.Runs(ctx, nil)
+	} else {
+		w.runs, err = r.RunsOf(ctx, w.ids, asOf.Add(-recentRuns))
+	}
+	if err != nil {
 		return w, err
 	}
-	w.runs = once.runs
 	if w.requesters, err = workRequesters(ctx, r, w.asks); err != nil {
 		return w, err
 	}
@@ -111,7 +111,7 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, 
 	if w.members, err = r.TeamMembers(ctx); err != nil {
 		return w, err
 	}
-	w.groups, err = s.cfg.Inbox.Aggregate(ctx, r, asOf)
+	w.groups, err = s.cfg.Inbox.Aggregate(ctx, routedAsks{r, w.asks}, asOf)
 	return w, err
 }
 

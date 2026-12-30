@@ -454,8 +454,10 @@ func (r *ledgerReader) Asks(ctx context.Context, dossier *domain.ID) ([]domain.A
 
 func (r *ledgerReader) PendingAsks(ctx context.Context) ([]domain.Ask, error) {
 	return readList(ctx, r.tx, scanAsk, withMembers("asks", askColumns, askMembers)+
-		" WHERE state IN ('open', 'timed_out') OR COALESCE(root_cause_key, '') IN"+
-		" (SELECT COALESCE(root_cause_key, '') FROM asks WHERE state = 'timed_out') ORDER BY id")
+		" WHERE state IN ('open', 'timed_out') OR (id, COALESCE(root_cause_key, '')) IN"+
+		" (SELECT peer.ask_id, COALESCE(late.root_cause_key, '') FROM asks AS late"+
+		" JOIN ask_dossiers AS own ON own.ask_id = late.id JOIN ask_dossiers AS peer ON peer.dossier_id = own.dossier_id"+
+		" WHERE late.state = 'timed_out') ORDER BY id")
 }
 
 func (r *ledgerReader) OldestPressingAsk(ctx context.Context, owner domain.ID) (time.Time, error) {
@@ -572,17 +574,14 @@ func timePredicate(query string, args []any, column string, w domain.TimeRange) 
 	return query, args
 }
 
-func auditFields(filter AuditFilter) string {
-	if filter.Summary {
-		return `event_id, kind, entity_kind, entity_id, dossier_id, NULL, '', '', at,
- CASE WHEN entity_kind = 'key_result' THEN detail_json ELSE '{}' END`
-	}
-	return auditColumns
-}
-
 // auditQuery uses the audit kind, time and dossier indexes to find matching rows.
 func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
-	return auditSelection(filter, postgres, auditFields(filter))
+	columns := auditColumns
+	if filter.Summary {
+		columns = `event_id, kind, entity_kind, entity_id, dossier_id, NULL, '', '', at,
+ CASE WHEN entity_kind = 'key_result' THEN detail_json ELSE '{}' END`
+	}
+	return auditSelection(filter, postgres, columns)
 }
 
 func auditSelection(filter AuditFilter, postgres bool, fields string) (string, []any) {
@@ -636,10 +635,6 @@ func auditSelection(filter AuditFilter, postgres bool, fields string) (string, [
 			args = append(args, kind)
 		}
 	}
-	if len(filter.Except) > 0 {
-		predicate += " AND rowid NOT IN (SELECT CAST(value AS BIGINT) FROM json_each(?, '$'))"
-		args = append(args, jsonArray(filter.Except))
-	}
 	if filter.AfterPosition != 0 {
 		predicate += " AND rowid > ?"
 		args = append(args, filter.AfterPosition)
@@ -672,12 +667,8 @@ func auditSelection(filter AuditFilter, postgres bool, fields string) (string, [
 }
 
 func (r *ledgerReader) Audit(ctx context.Context, filter AuditFilter) ([]domain.AuditRow, error) {
-	query, args := auditSelection(filter, r.tx.postgres, "rowid, "+auditFields(filter))
-	return readList(ctx, r.tx, func(row scanner) (domain.AuditRow, error) {
-		var d domain.AuditRow
-		err := row.Scan(append([]any{&d.Position}, auditDestinations(&d)...)...)
-		return d, err
-	}, query, args...)
+	query, args := auditQuery(filter, r.tx.postgres)
+	return readList(ctx, r.tx, scanAudit, query, args...)
 }
 
 func (r *ledgerReader) LatestAudit(ctx context.Context, filter AuditFilter) (domain.AuditRow, error) {

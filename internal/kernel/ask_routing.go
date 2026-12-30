@@ -119,7 +119,14 @@ func irreversibleAsk(ctx context.Context, r store.Reader, a domain.Ask) (bool, e
 	return false, nil
 }
 
-// routedAsksTx reads the ledger with asks in place of its own.
+// routedAsks and routedAsksTx read the ledger with asks in place of its own.
+type routedAsks struct {
+	store.Reader
+	asks []domain.Ask
+}
+
+func (r routedAsks) PendingAsks(context.Context) ([]domain.Ask, error) { return r.asks, nil }
+
 type routedAsksTx struct {
 	store.Tx
 	asks []domain.Ask

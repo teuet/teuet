@@ -4,11 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -17,7 +15,6 @@ import (
 type pastLedger struct {
 	t     *testing.T
 	db    store.Store
-	files cas.Store
 	tx    store.Tx // of the running write
 	clock *manualClock
 	ids   *sequentialIDs
@@ -31,22 +28,19 @@ func newPastLedger(t *testing.T, path string) *pastLedger {
 	t.Helper()
 	db := unwrap(store.OpenSQLite(t.Context(), path))(t)
 	t.Cleanup(func() { check(t, db.Close()) })
-	files := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
-	l := &pastLedger{t: t, db: db, files: files, ids: &sequentialIDs{}, clock: &manualClock{at: time.Date(2030, 1, 15, 12, 0, 0, 0, time.UTC)}}
+	l := &pastLedger{t: t, db: db, ids: &sequentialIDs{}, clock: &manualClock{at: time.Date(2030, 1, 15, 12, 0, 0, 0, time.UTC)}}
 	svc := l.service(db)
 	o := unwrap(svc.CreateObjective(t.Context(), alicePerson, "Objective", 1))(t)
 	l.kr = unwrap(svc.CreateKeyResult(t.Context(), alicePerson, o.ID, "Result"))(t).ID
 	l.write(func() {
 		l.fleet()
-		l.rules()
 		l.stages()
 	})
-	unwrap(svc.L3JournalSet(t.Context(), domain.Principal{ID: "alice", Kind: domain.PrincipalL3}, L3JournalRequest{ExpectedVersion: new(0), Content: strings.Repeat("What is true. ", 180)}))(t)
 	return l
 }
 
 func (l *pastLedger) service(db store.Store) *service {
-	return New(db, l.clock, l.ids, Config{CAS: l.files}, testSteer{ids: l.ids}, nil).(*service)
+	return New(db, l.clock, l.ids, Config{}, testSteer{ids: l.ids}, nil).(*service)
 }
 
 func (l *pastLedger) write(fn func()) {
@@ -86,13 +80,6 @@ func (l *pastLedger) fleet() {
 	check(l.t, l.tx.UpsertBudgetPolicy(ctx, domain.BudgetPolicy{Scope: "team", DailyCapUSD: 1000, UpdatedBy: alicePerson, UpdatedAt: at}, l.event(domain.EventBudgetSet, domain.EntityBudget, "team", "", at)))
 }
 
-// rules puts a set of rules in force whose advice is too long for a brief that also has a journal.
-func (l *pastLedger) rules() {
-	payload := string(unwrap(json.Marshal(domain.PolicyPackPayload{BriefTemplates: map[domain.RunRole]string{domain.RunCoordinator: strings.Repeat("Advice. ", 500)}}))(l.t))
-	v := domain.GenomeVersion{Track: domain.TrackPolicyPack, Version: 1, Label: "policy-v1", SHA256: l.hash(payload), CreatedBy: l0, Active: true, DiffJSON: "{}", PayloadJSON: payload, CreatedAt: l.clock.at.Add(-48 * time.Hour)}
-	check(l.t, l.tx.InsertGenomeVersion(l.t.Context(), v, l.event(domain.EventPolicyPromoted, domain.EntityGenome, domain.ID(v.Label), "", v.CreatedAt)))
-}
-
 // item files an item and moves it to the state that change sets.
 func (l *pastLedger) item(id domain.ID, created time.Time, change func(*domain.Dossier)) domain.Dossier {
 	ctx := l.t.Context()
@@ -125,9 +112,8 @@ func (l *pastLedger) move(before, d domain.Dossier, kind domain.EventKind, at ti
 }
 
 func (l *pastLedger) artifact(text string, kind domain.ArtifactType) domain.Hash {
-	content := string(kind) + "\x001\x00" + text // as cas.Store keeps it
-	h := l.hash(content)
-	check(l.t, l.tx.InsertArtifact(l.t.Context(), domain.Artifact{SHA256: h, CASRef: "cas:sha256:" + string(h), Size: int64(len(content)), Type: kind, SchemaVer: 1, SecretScan: domain.ScanClean},
+	h := l.hash(text)
+	check(l.t, l.tx.InsertArtifact(l.t.Context(), domain.Artifact{SHA256: h, Type: kind, SchemaVer: 1, SecretScan: domain.ScanClean},
 		l.event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(h), "", l.clock.at)))
 	return h
 }
@@ -184,12 +170,7 @@ func (l *pastLedger) run(id domain.ID, d domain.Dossier, role domain.RunRole, ou
 
 func (l *pastLedger) probe(d domain.Dossier, run domain.ID, result domain.VerificationResult, at time.Time) {
 	id := domain.ID("probe-" + string(run))
-	text := "FAIL: evidence-" + string(run)
-	evidence := l.artifact(text, domain.ArtifactTestReceipt)
-	if result == domain.VerificationFail {
-		stored := unwrap(l.files.Put(l.t.Context(), domain.ArtifactTestReceipt, 1, "", []byte(text)))(l.t)
-		equal(l.t, "evidence", stored.SHA256, evidence)
-	}
+	evidence := l.artifact("evidence-"+string(run), domain.ArtifactTestReceipt)
 	check(l.t, l.tx.InsertProbeResult(l.t.Context(), domain.ProbeResult{ID: id, DossierID: d.ID, IntentRev: d.Intent.Rev, DeliverySHA256: d.Delivery.ArtifactSHA256,
 		CheckID: "check", RunID: run, EvidenceSHA256: evidence, Result: result, RecordedAt: at}, l.event(domain.EventProbeRecorded, domain.EntityProbe, id, d.ID, at)))
 }
@@ -199,14 +180,6 @@ func (l *pastLedger) verdict(d domain.Dossier, run domain.ID, decision domain.De
 	check(l.t, l.tx.InsertVerdict(l.t.Context(), domain.Verdict{ID: id, ArtifactSHA256: d.Delivery.ArtifactSHA256, DossierID: d.ID, IntentRev: d.Intent.Rev,
 		Decision: decision, Reason: "because of " + string(run), Provenance: domain.VerdictAgent, Principal: domain.Principal{ID: run, Kind: domain.PrincipalRun},
 		IdempotencyKey: string(id), CreatedAt: at}, l.event(domain.EventVerdictRecorded, domain.EntityVerdict, id, d.ID, at)))
-}
-
-// relayed records a rejection that alice's supervisor passed on.
-func (l *pastLedger) relayed(d domain.Dossier, at time.Time) {
-	id := "relayed-" + d.ID
-	check(l.t, l.tx.InsertVerdict(l.t.Context(), domain.Verdict{ID: id, ArtifactSHA256: d.Delivery.ArtifactSHA256, DossierID: d.ID, IntentRev: d.Intent.Rev,
-		Decision: domain.DecisionReject, Reason: "not yet", Provenance: domain.VerdictHumanRelayed, Principal: domain.Principal{ID: "alice", Kind: domain.PrincipalL3},
-		OnBehalfOf: &alicePerson.ID, SourceMsgID: "message", Quote: "not yet", IdempotencyKey: string(id), CreatedAt: at}, l.event(domain.EventVerdictRecorded, domain.EntityVerdict, id, d.ID, at)))
 }
 
 func (l *pastLedger) finding(d domain.Dossier, run domain.ID, state domain.FindingState, at time.Time) {
@@ -344,33 +317,14 @@ func (l *pastLedger) stages() {
 	d := delivered("verified-red", domain.WaitNone)
 	v := l.run("verified-red-verify", d, domain.RunVerifier, domain.RunSucceeded, "fake", at.Add(20*time.Minute))
 	l.probe(d, v.ID, domain.VerificationFail, at.Add(30*time.Minute))
-	at = at.Add(-time.Hour) // the first that waits for alice
-	d = delivered("red-for-alice", domain.WaitHuman)
-	v = l.run("red-for-alice-verify", d, domain.RunVerifier, domain.RunSucceeded, "fake", at.Add(20*time.Minute))
-	l.probe(d, v.ID, domain.VerificationFail, at.Add(30*time.Minute))
-	at = at.Add(time.Hour)
 	d = delivered("rejected", domain.WaitL2)
 	r := l.run("rejected-review", d, domain.RunReviewer, domain.RunSucceeded, "fake", at.Add(20*time.Minute))
 	l.verdict(d, r.ID, domain.DecisionReject, at.Add(30*time.Minute))
-	d = delivered("sent-back", domain.WaitNone)
-	l.relayed(d, at.Add(30*time.Minute))
-	before := d
-	d.State = domain.DossierRunning
-	l.run("sent-back-again", l.move(before, d, domain.EventDossierStateChanged, at.Add(31*time.Minute)), domain.RunWorker, "", "", at.Add(31*time.Minute))
 	d = delivered("approved", domain.WaitHuman)
 	r = l.run("approved-review", d, domain.RunReviewer, domain.RunSucceeded, "fake", at.Add(20*time.Minute))
 	l.verdict(d, r.ID, domain.DecisionApprove, at.Add(30*time.Minute))
 	d = delivered("merging", domain.WaitNone)
 	l.run("merging-merge", d, domain.RunMerge, "", "", at.Add(40*time.Minute))
-	for _, next := range []domain.RunRole{domain.RunVerifier, domain.RunMerge, domain.RunReviewer, domain.RunAuditor, domain.RunWorker} {
-		id := domain.ID("checked-" + next)
-		d = delivered(id, domain.WaitNone)
-		v = l.run(id+"-verify", d, domain.RunVerifier, domain.RunSucceeded, "fake", at.Add(12*time.Minute))
-		l.probe(d, v.ID, domain.VerificationPass, at.Add(22*time.Minute))
-		r = l.run(id+"-review", d, domain.RunReviewer, domain.RunSucceeded, "fake", at.Add(12*time.Minute))
-		l.verdict(d, r.ID, domain.DecisionApprove, at.Add(23*time.Minute))
-		l.run(id+"-next", d, next, "", "", at.Add(24*time.Minute))
-	}
 	d = delivered("audited", domain.WaitNone)
 	a := l.run("audited-audit", d, domain.RunAuditor, domain.RunSucceeded, "fake", at.Add(20*time.Minute))
 	l.finding(d, a.ID, domain.FindingOpen, at.Add(30*time.Minute))
@@ -398,7 +352,7 @@ func (l *pastLedger) stages() {
 	l.ask("ask-running", "", domain.AskOpen, []domain.ID{"running"}, at)
 	sampled := l.landed("sampled", old)
 	l.run("sampled-again", sampled, domain.RunAuditor, "", "fake", at)
-	l.relayed(l.landed("just-now", at.Add(-time.Hour)), at)
+	l.landed("just-now", at.Add(-time.Hour))
 
 	// A repository item whose confirmed dependency has not merged, so it still holds.
 	repo := domain.Repository{ID: "repo", Root: filepath.Join(l.t.TempDir(), "repo"), Rev: 1, RegisteredAt: old}
@@ -426,7 +380,7 @@ func (l *pastLedger) stages() {
 
 	// One that came back after it had landed.
 	d = l.landed("reopened", old)
-	before = d
+	before := d
 	d.State, d.ConfirmedAt, d.ConfirmBasis, d.LastEventAt = domain.DossierRunning, nil, nil, at
 	d.Intent.Rev++
 	d = l.move(before, d, domain.EventDossierReopened, at)

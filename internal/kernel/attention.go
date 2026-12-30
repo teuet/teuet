@@ -28,7 +28,6 @@ func (s *service) AttentionView(ctx context.Context, actor domain.Principal, own
 		if err != nil {
 			return domain.AttentionView{}, err
 		}
-		r = w.reader
 		pools, err := r.Pools(ctx, nil)
 		if err != nil {
 			return domain.AttentionView{}, err

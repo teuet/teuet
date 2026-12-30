@@ -619,13 +619,12 @@ func (tx *testTx) ProbeResultsOf(_ context.Context, ids []domain.ID) ([]domain.P
 	return ofItems(tx.probes, ids, func(p domain.ProbeResult) domain.ID { return p.DossierID })
 }
 
-func (tx *testTx) AuditFindingsOf(_ context.Context, ids, except []domain.ID) ([]domain.AuditFinding, error) {
-	rows, err := ofItems(tx.findings, ids, func(f domain.AuditFinding) domain.ID { return f.DossierID })
-	return slices.DeleteFunc(slices.Clone(rows), func(f domain.AuditFinding) bool { return slices.Contains(except, f.ID) }), err
+func (tx *testTx) AuditFindingsOf(_ context.Context, ids []domain.ID) ([]domain.AuditFinding, error) {
+	return ofItems(tx.findings, ids, func(f domain.AuditFinding) domain.ID { return f.DossierID })
 }
 
-func (tx *testTx) PendingFindings(_ context.Context, except []domain.ID) ([]domain.AuditFinding, error) {
-	return slices.DeleteFunc(slices.Clone(tx.findings), func(f domain.AuditFinding) bool { return !f.ForSupervisor() || slices.Contains(except, f.ID) }), nil
+func (tx *testTx) PendingFindings(context.Context) ([]domain.AuditFinding, error) {
+	return slices.DeleteFunc(slices.Clone(tx.findings), func(f domain.AuditFinding) bool { return !f.ForSupervisor() }), nil
 }
 
 func (tx *testTx) RunsOf(_ context.Context, ids []domain.ID, since time.Time) ([]domain.Run, error) {
@@ -766,13 +765,18 @@ func (tx *testTx) Audit(_ context.Context, f store.AuditFilter) ([]domain.AuditR
 	if slices.Equal(f.Kinds, teamDecisionAuditKinds) {
 		tx.teamScanCalls++
 	}
-	var out []domain.AuditRow
-	for i, ev := range tx.events {
-		if ev.Position = int64(i + 1); f.Match(ev) {
-			out = append(out, ev)
-		}
-	}
-	return out, nil
+	return slices.DeleteFunc(slices.Clone(tx.events[min(f.AfterPosition, int64(len(tx.events))):]), func(ev domain.AuditRow) bool {
+		return (!slices.Contains(f.HistoryKinds, ev.Kind) && !f.IncludesAction(ev)) || (f.TokenItem != "" && (ev.Detail.TokenIncrease == nil || f.TokenItem != ev.Detail.TokenIncrease.Item)) ||
+			(f.EntityID != nil && *f.EntityID != ev.EntityID) ||
+			(len(f.EntityIDs) > 0 && !slices.Contains(f.EntityIDs, ev.EntityID)) ||
+			(len(f.At) > 0 && !slices.Contains(f.At, ev.At.UnixMicro())) || (f.DossierID != nil && !sameOptional(f.DossierID, ev.DossierID)) ||
+			(len(f.DossierIDs) > 0 && (ev.DossierID == nil || !slices.Contains(f.DossierIDs, *ev.DossierID))) ||
+			(len(f.Kinds) != 0 && !slices.Contains(f.Kinds, ev.Kind)) ||
+			(f.AfterRev != nil && (ev.DossierRev == nil || *ev.DossierRev <= *f.AfterRev)) ||
+			(f.ThroughRev != nil && (ev.DossierRev == nil || *ev.DossierRev > *f.ThroughRev)) ||
+			((!f.Window.From.IsZero() && ev.At.Before(f.Window.From) || !f.Window.To.IsZero() && !ev.At.Before(f.Window.To)) &&
+				!slices.Contains(f.HistoryKinds, ev.Kind))
+	}), nil
 }
 
 func (tx *testTx) LatestAudit(ctx context.Context, f store.AuditFilter) (domain.AuditRow, error) {

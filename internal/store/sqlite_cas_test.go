@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
@@ -206,19 +205,7 @@ func testConcurrentCASAndAuditDelta(t *testing.T, open func() *ledgerDB) {
 		for _, tc := range tests {
 			audit, err := r.Audit(ctx, tc.filter)
 			must(t, err)
-			equal(t, withoutPosition(audit), tc.want)
-
-			// Match selects the same rows, and those of them in Except are left out.
-			matched, err := r.Audit(ctx, AuditFilter{})
-			must(t, err)
-			matched = slices.DeleteFunc(matched, func(row domain.AuditRow) bool { return !tc.filter.Match(row) })
-			equal(t, matched, audit)
-			if len(audit) > 0 {
-				tc.filter.Except = []int64{audit[0].Position}
-				rest, err := r.Audit(ctx, tc.filter)
-				must(t, err)
-				equal(t, rest, audit[1:])
-			}
+			equal(t, audit, tc.want)
 		}
 		return nil
 	}))

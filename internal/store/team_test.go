@@ -77,22 +77,6 @@ func testTeamRecords(t *testing.T, open func() *ledgerDB) {
 		verdicts, err := r.VerdictsOf(ctx, nil)
 		must(t, err)
 		equal(t, verdicts, []domain.Verdict{relayed, delegated})
-		oldest := relayed.CreatedAt
-		if delegated.CreatedAt.Before(oldest) {
-			oldest = delegated.CreatedAt
-		}
-		all, err := r.RecentRelayedVerdicts(ctx, nil, 10, 0)
-		must(t, err)
-		equal(t, len(all), 2)
-		since, err := r.RelayedVerdictsSince(ctx, oldest, nil)
-		must(t, err)
-		equal(t, since, all)
-		since, err = r.RelayedVerdictsSince(ctx, oldest, []domain.ID{all[0].ID})
-		must(t, err)
-		equal(t, since, all[1:])
-		since, err = r.RelayedVerdictsSince(ctx, all[0].CreatedAt.Add(time.Second), nil)
-		must(t, err)
-		equal(t, len(since), 0)
 		steers, err := r.AllSteers(ctx)
 		must(t, err)
 		equal(t, steers, []domain.Steer{laterSteer, steer})

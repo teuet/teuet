@@ -95,8 +95,7 @@ type AuditFilter struct {
 	MetricActions []domain.EventKind
 	// Summary keeps the event identity and key-result changes needed by Goals.
 	Summary       bool
-	Except        []int64 // positions to leave out
-	AfterPosition int64   // exclusive audit position, independent of outbox retention
+	AfterPosition int64 // exclusive audit position, independent of outbox retention
 	AfterRev      *domain.Revision
 	ThroughRev    *domain.Revision
 }
@@ -104,22 +103,6 @@ type AuditFilter struct {
 func (f AuditFilter) IncludesAction(row domain.AuditRow) bool {
 	return f.MetricActions == nil || row.Detail.ActiveCorrection || row.Detail.HumanIntervention ||
 		slices.Contains(f.MetricActions, row.Kind) || (len(f.MetricActions) > 0 && row.EntityKind == domain.EntityAlert)
-}
-
-// Match reports whether f selects row, as Reader.Audit does.
-func (f AuditFilter) Match(row domain.AuditRow) bool {
-	inWindow := (f.Window.From.IsZero() || !row.At.Before(f.Window.From)) && (f.Window.To.IsZero() || row.At.Before(f.Window.To))
-	return (inWindow && f.IncludesAction(row) || slices.Contains(f.HistoryKinds, row.Kind)) &&
-		(f.TokenItem == "" || row.Detail.TokenIncrease != nil && f.TokenItem == row.Detail.TokenIncrease.Item) &&
-		(f.EntityID == nil || *f.EntityID == row.EntityID) &&
-		(len(f.EntityIDs) == 0 || slices.Contains(f.EntityIDs, row.EntityID)) &&
-		(len(f.At) == 0 || slices.Contains(f.At, row.At.UnixMicro())) &&
-		(f.DossierID == nil || row.DossierID != nil && *f.DossierID == *row.DossierID) &&
-		(len(f.DossierIDs) == 0 || row.DossierID != nil && slices.Contains(f.DossierIDs, *row.DossierID)) &&
-		(len(f.Kinds) == 0 || slices.Contains(f.Kinds, row.Kind)) &&
-		(f.AfterRev == nil || row.DossierRev != nil && *row.DossierRev > *f.AfterRev) &&
-		(f.ThroughRev == nil || row.DossierRev != nil && *row.DossierRev <= *f.ThroughRev) &&
-		row.Position > f.AfterPosition && !slices.Contains(f.Except, row.Position)
 }
 
 // Note is the link of a plan or design artifact to an item.
@@ -187,7 +170,7 @@ type Reader interface {
 	Ask(context.Context, domain.ID) (domain.Ask, error)
 	Asks(context.Context, *domain.ID) ([]domain.Ask, error)
 	// PendingAsks returns the Asks that are open or timed out, and those that may have settled one
-	// that timed out (domain.Ask.KeepsWaiting).
+	// that timed out: they share its root cause, or have none either, and an item (domain.Ask.KeepsWaiting).
 	PendingAsks(context.Context) ([]domain.Ask, error)
 	OldestPressingAsk(context.Context, domain.ID) (time.Time, error)
 	Steer(context.Context, domain.ID) (domain.Steer, error)
@@ -258,10 +241,9 @@ type Reader interface {
 	// Self-review and evolution reads (SPEC §5, §6).
 	AuditFinding(context.Context, domain.ID) (domain.AuditFinding, error)
 	AuditFindings(ctx context.Context, dossierID *domain.ID) ([]domain.AuditFinding, error)
-	AuditFindingsOf(ctx context.Context, items, except []domain.ID) ([]domain.AuditFinding, error)
-	// PendingFindings returns the findings that can wait for a supervisor (domain.AuditFinding.ForSupervisor),
-	// except those in except.
-	PendingFindings(ctx context.Context, except []domain.ID) ([]domain.AuditFinding, error)
+	AuditFindingsOf(context.Context, []domain.ID) ([]domain.AuditFinding, error)
+	// PendingFindings returns the findings that can wait for a supervisor (domain.AuditFinding.ForSupervisor).
+	PendingFindings(context.Context) ([]domain.AuditFinding, error)
 	InboxPeers(context.Context, []string, []string) ([]domain.Ask, []domain.Alert, []domain.AuditFinding, error)
 	BlindSample(context.Context, domain.ID) (domain.BlindSample, error)
 	BlindSamples(ctx context.Context, weekKey string) ([]domain.BlindSample, error)
@@ -301,8 +283,6 @@ type Reader interface {
 	// RecentRelayedVerdicts / CountRelayedVerdicts are the same bounded shape for relayed and
 	// delegated verdicts (SPEC §7.5, §14.1), behind the Team view's capped RelayedVerdicts page.
 	RecentRelayedVerdicts(ctx context.Context, dossierID *domain.ID, limit, offset int) ([]domain.Verdict, error)
-	// RelayedVerdictsSince returns those from since on in the same order, except those in except.
-	RelayedVerdictsSince(ctx context.Context, since time.Time, except []domain.ID) ([]domain.Verdict, error)
 	CountRelayedVerdicts(ctx context.Context, dossierID *domain.ID) (int, error)
 }
 

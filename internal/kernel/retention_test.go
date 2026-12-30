@@ -199,7 +199,6 @@ func TestSweepPrunesAgedOutboxRows(t *testing.T) {
 		t.Fatalf("%d of %d audit rows kept an outbox row, want all but the %d aged ones", len(outbox), len(audit), len(aged))
 	}
 	for i, row := range outbox {
-		row.Event.Position = audit[len(aged)+i].Position // an outbox row has a cursor instead
 		if !reflect.DeepEqual(row.Event, audit[len(aged)+i]) {
 			t.Fatalf("outbox row %d = %+v, want %+v", i, row.Event, audit[len(aged)+i])
 		}
