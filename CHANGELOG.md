@@ -9,11 +9,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Breaking
 
 - **Removed `teuet join --install-hooks`.** Drop `--install-hooks` from scripts; it had no effect and is now rejected as an unknown option.
-- **Only a member makes node credentials for their name and changes their profile.** `teuet token mint --kind node`, node registration and `teuet member set` refuse everybody else once a person has joined under the name.
+- **Once a person has joined under a name, only that member makes its supervisor and node credentials and changes its profile.** `teuet token mint --kind l3` and `--kind node`, node registration and `teuet member set` refuse everybody else. A name without a person, such as that of an extension, stays open to every person.
 
 ### Changed
 
 - **You hear when somebody else revokes your credential or invitation.** Every person can still revoke; the owner gets one notice that says who did it and which one.
+- **Join checks for Git and a working agent before it uses the invitation.** If one is missing, the invitation stays unused and you can run join again. `teuet join --runtime none` registers a machine without an agent.
 
 ### Fixed
 
