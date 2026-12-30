@@ -47,7 +47,7 @@ func (c command) branchMerges() (map[domain.RepoBranch][]batchMerge, error) {
 	}
 	merges := map[domain.RepoBranch][]batchMerge{}
 	for _, se := range effects {
-		if se.Action != domain.ActionMerge || se.State != domain.SideEffectCommitted {
+		if se.Action != domain.ActionMerge || se.State != domain.SideEffectCommitted || se.Reason == domain.SideEffectAlreadyPresent {
 			continue
 		}
 		repo, ref, ok := effectBranch(repos, targets[se.DossierID], se)

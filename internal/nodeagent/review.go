@@ -150,7 +150,7 @@ const maxConflictPatchDiffBytes = 32 << 10
 func (a *agent) patchDiffSince(ctx context.Context, clone string, r reviewCheckout) string {
 	oid, err := a.readCommit(ctx, r.reviewed)
 	if err == nil {
-		_, err = merge.RunGit(ctx, clone, "cat-file", "-e", oid+"^{commit}")
+		err = ensureCommit(ctx, clone, r.root, oid)
 	}
 	if err != nil {
 		return "unavailable, the commit reviewed then is not on this machine"
@@ -307,7 +307,7 @@ func diffText(ctx context.Context, before, after string) (string, error) {
 func (a *agent) changedSince(ctx context.Context, clone string, r reviewCheckout) string {
 	oid, err := a.readCommit(ctx, r.reviewed)
 	if err == nil {
-		_, err = merge.RunGit(ctx, clone, "cat-file", "-e", oid+"^{commit}")
+		err = ensureCommit(ctx, clone, r.root, oid)
 	}
 	switch {
 	case err != nil:

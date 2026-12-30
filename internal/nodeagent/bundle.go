@@ -40,7 +40,7 @@ func (a *agent) workspacePath(dossierID, runID domain.ID) (string, error) {
 	if !ok || m.baseDir == "" {
 		return "", errors.New("the node has no base directory for workspaces")
 	}
-	base, err := filepath.Abs(m.baseDir)
+	base, err := WorktreeRoot(m.baseDir)
 	if err != nil {
 		return "", err
 	}
@@ -73,7 +73,8 @@ func (a *agent) workspace(run domain.Run) (string, error) {
 	if err := removeTree(dir); err != nil {
 		return "", err
 	}
-	return dir, os.MkdirAll(dir, 0o700)
+	// dir is <root>/<item>/<run>/workspace.
+	return dir, makeBelow(filepath.Join(dir, "..", "..", ".."), dir)
 }
 
 // takeOperation takes the permission for the operation of run on place, right before the runtime

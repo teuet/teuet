@@ -21,7 +21,8 @@ type RootReport struct {
 	Unavailable string           `json:"unavailable,omitempty"`
 }
 
-// InspectRoots reports apparent file bytes without following symlinks and processes under roots.
+// InspectRoots reports apparent file bytes and processes under roots. A root may be a link; links
+// below it are not followed.
 func InspectRoots(roots ...string) RootReport {
 	r := inspectRootUsage(context.Background(), roots...)
 	var err error
@@ -53,6 +54,7 @@ func inspectRootUsage(ctx context.Context, roots ...string) RootReport {
 
 // Read directory entries in batches so cancellation is checked even in a large directory.
 func rootBytes(ctx context.Context, root string) (int64, error) {
+	root = realPath(root)
 	info, err := os.Lstat(root)
 	if err != nil {
 		return 0, err
@@ -95,6 +97,14 @@ func rootBytes(ctx context.Context, root string) (int64, error) {
 		}
 	}
 	return size, nil
+}
+
+// realPath resolves links in path, or returns it as it is when it does not exist.
+func realPath(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	return path
 }
 
 func walkRootDir(ctx context.Context, f *os.File, visit func(os.DirEntry) error) error {

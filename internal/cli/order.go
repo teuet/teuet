@@ -17,7 +17,7 @@ func settingOperation(p *options, args []string) (parsedOp, error) {
 	after, at := &[]domain.ID{}, new(string)
 	switch name {
 	case "order":
-		after = repeated(p, "after", "item that has to land before (repeatable; replaces the present order), or none to clear", nonempty[domain.ID])
+		after = repeated(p, "after", "prerequisite ID. Wait for landing on all targets or confirmation. For start, prior confirmation counts after reopening. For merge, cancelled items and items without a merge never block. Repeat to replace the order, or pass none to clear", nonempty[domain.ID])
 		at = p.String("at", "start", "what waits: start, or merge to write, review and check meanwhile")
 	case "limit":
 		p.positionalUsage, p.maxPositional = "<key result, runtime or node/ID> <n>|none", 2

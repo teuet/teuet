@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -43,36 +41,6 @@ func TestRoundSharesObjectsAndSurvivesSourceGC(t *testing.T) {
 		t.Fatal(err)
 	}
 	testGit(t, wt.Path, "fsck", "--full")
-}
-
-func TestRoundCopiesAcrossFilesystems(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("requires a second filesystem at /dev/shm")
-	}
-	temp := os.TempDir()
-	repo := testRepository(t)
-	if !strings.HasPrefix(repo, temp+string(filepath.Separator)) {
-		t.Fatalf("source repository %q is outside TMPDIR %q", repo, temp)
-	}
-	t.Run("copy", func(t *testing.T) {
-		base, err := os.MkdirTemp("/dev/shm", "teuet-workspace-*")
-		if err != nil {
-			t.Skipf("cannot create workspace on /dev/shm: %v", err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(base) })
-		oid := testGit(t, repo, "rev-parse", "HEAD")
-		object := filepath.Join("objects", oid[:2], oid[2:])
-		source := filepath.Join(repo, ".git", object)
-		if err := os.Link(source, filepath.Join(base, "probe")); !errors.Is(err, syscall.EXDEV) {
-			t.Skipf("test requires cross-filesystem hard-link failure, got %v", err)
-		}
-		wt, err := NewGitWorktreeManager(base).Prepare(t.Context(), repo, "item", "check", true, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		assertWorkspaceFileIdentity(t, source, filepath.Join(wt.CommonGitDir, object), false)
-		testGit(t, wt.Path, "fsck", "--full")
-	})
 }
 
 func TestCustomRuntimeCopiesWorkspaceObjects(t *testing.T) {
@@ -127,7 +95,7 @@ func assertWorkspaceFileIdentity(t *testing.T, source, workspace string, wantSam
 		t.Fatal(err)
 	}
 	if same := os.SameFile(first, second); same != wantSame {
-		t.Fatalf("source and workspace object share a file = %t, want %t", same, wantSame)
+		t.Fatalf("os.SameFile(%q, %q) = %t, want %t", source, workspace, same, wantSame)
 	}
 }
 

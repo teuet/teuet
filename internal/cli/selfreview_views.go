@@ -569,7 +569,7 @@ func writeTokenWasteChanges(b *strings.Builder, changes []domain.TokenWasteChang
 			fmt.Fprintf(b, " (item %s)", change.ChangeItem)
 		}
 		if change.LandedAt != nil {
-			fmt.Fprintf(b, ", landed %s", change.LandedAt.Format(time.RFC3339))
+			fmt.Fprintf(b, ", confirmed %s", change.LandedAt.Format(time.RFC3339))
 		}
 		if change.Result != "" {
 			fmt.Fprintf(b, ", %s", change.ResultText())
@@ -579,7 +579,7 @@ func writeTokenWasteChanges(b *strings.Builder, changes []domain.TokenWasteChang
 		case change.Before != nil && change.After != nil:
 			fmt.Fprintf(b, "    %s\n", change.Before.Compare(*change.After))
 		case change.Before != nil:
-			fmt.Fprintf(b, "    Before: waste %s, repeated rounds %s, and post-merge problems %s\n",
+			fmt.Fprintf(b, "    Before: waste %s, repeated rounds %s, and post-confirmation problems %s\n",
 				change.Before.WasteText(), change.Before.Repeated, change.Before.Problems)
 		}
 	}

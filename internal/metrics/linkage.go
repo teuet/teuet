@@ -53,7 +53,7 @@ func DecodeReasonCode(reason string) (code string, params map[string]any, ok boo
 func deliveredCommits(effects []domain.SideEffect, rows []domain.AuditRow) func(domain.Observation) bool {
 	landed := make(map[string]bool)
 	for _, se := range effects {
-		if se.State == domain.SideEffectCommitted && domain.ValidOID(se.ResultRef) {
+		if se.State == domain.SideEffectCommitted && se.Reason != domain.SideEffectAlreadyPresent && domain.ValidOID(se.ResultRef) {
 			landed[se.ResultRef] = true
 		}
 	}

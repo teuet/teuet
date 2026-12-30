@@ -378,7 +378,7 @@ func (b TokenWasteMeasures) WasteText() string {
 }
 
 func (b TokenWasteMeasures) Compare(a TokenWasteMeasures) string {
-	return fmt.Sprintf("waste %s to %s, repeated rounds %s to %s, and post-merge problems %s to %s",
+	return fmt.Sprintf("waste %s to %s, repeated rounds %s to %s, and post-confirmation problems %s to %s",
 		b.WasteText(), a.WasteText(), b.Repeated, a.Repeated, b.Problems, a.Problems)
 }
 

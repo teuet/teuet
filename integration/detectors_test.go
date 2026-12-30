@@ -121,6 +121,7 @@ func TestM2Detectors(t *testing.T) {
 }
 
 func TestM2L2IdleWaitAsksSupervisor(t *testing.T) {
+	t.Parallel()
 	f := newM2Fleet(t, t.TempDir())
 	d := f.create(domain.DossierDraft{Intent: domain.IntentDraft{Goal: "Observe the coordinator deadline"}})
 	d.WaitingOn = domain.WaitL2

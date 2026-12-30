@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -282,38 +281,15 @@ func TestRemovedNodeFlagsAreRefused(t *testing.T) {
 	}
 }
 
-func TestNodeRunNamesAnotherWorker(t *testing.T) {
-	home, cfg := nodeConfigFixture(t, "{}")
-	lock, err := lockNodeWorker(home, cfg.NodeID, false)
+func TestNodeRunStartsBeforePreviousWorkerDrains(t *testing.T) {
+	home, cfg := nodeConfigFixture(t, `{"runtimes":[`+codexDeclaration+`]}`)
+	previous, err := lockNodeWorker(home, cfg.NodeID, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Close()
+	defer previous.Close()
 
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel() // A duplicate is rejected locally, even when the ledger cannot be reached.
-	var output bytes.Buffer
-	args := []string{"--home", home, "--server", cfg.Target.server, "--token-file", cfg.Target.tokenFile,
-		"node", "run", "--node", string(cfg.NodeID)}
-	if code := Run(ctx, args, nil, &output, &output); code == 0 ||
-		!strings.Contains(output.String(), "another node is already running for this home") ||
-		!strings.Contains(output.String(), "node service status") {
-		t.Fatalf("second node run = %d: %s", code, &output)
-	}
-
-	t.Setenv(workerHandoverEnv, "1")
-	successor, err := lockStartingNodeWorker(home, cfg.NodeID)
-	if err != nil {
-		t.Fatalf("upgrade successor could not take over: %v", err)
-	}
-	defer successor.Close()
-	lock.Close()
-
-	output.Reset()
-	if code := Run(ctx, args, nil, &output, &output); code == 0 ||
-		!strings.Contains(output.String(), "another node is already running for this home") {
-		t.Fatalf("node run after handover = %d: %s", code, &output)
-	}
+	runConfigNode(t, home, cfg, configNodeDeps(&configHost{}, &configNodeClient{}))
 }
 
 func TestNodeHostLockRejectsSecondStartAndSurvivesCrash(t *testing.T) {

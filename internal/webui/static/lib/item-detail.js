@@ -154,6 +154,7 @@ function latestSideEffect(effects) {
   });
 }
 
+const ALREADY_PRESENT = "already present on the branch";
 const STAGE_ROLE = { audit: "auditor", review: "reviewer" };
 function stageFailureReason(view, step) {
   const stage = step.stage;
@@ -210,6 +211,7 @@ function summaryText(view, stage, cell) {
     }
     case "merge": {
       const s = latestSideEffect(view.side_effects || []);
+      if (s?.reason === ALREADY_PRESENT) return t("detail.merge.alreadyPresent");
       const landed = s?.state === "committed" && s.result_ref;
       if (view.merge_name) return s ? (landed ? oneLine(s.result_ref, 40) : s.state) : t("detail.merge.none");
       return s ? `${s.action} ${landed ? shortHash(s.result_ref).slice(0, 7) : s.state}` : t("detail.merge.none");
@@ -442,6 +444,7 @@ function stageBody(ctx, item, stage, cell) {
     const effects = view.side_effects || [];
     const current = latestSideEffect(effects);
     rows = effects.flatMap((s) => {
+      if (s.reason === ALREADY_PRESENT) return [row(t("detail.merge.alreadyPresent"))];
       const done = s.state === "committed", bad = s.state === "fence_rejected" || s.state === "outcome_unknown";
       const line = view.merge_name ? (done ? t("detail.publish.done", { target: oneLine(s.target, 60), version: oneLine(s.result_ref, 40) }) : oneLine(s.target, 60))
         : done && s.action === "merge" && s.result_ref ? t(s === current ? "detail.merge.target" : "detail.merge.done", { target: oneLine(s.target, 60), sha: shortHash(s.result_ref).slice(0, 7) }) : `${s.action} ${oneLine(s.target, 60)}`;

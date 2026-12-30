@@ -166,6 +166,7 @@ func TestOperationWaitsForItsAuthorization(t *testing.T) {
 }
 
 func TestLostOperationIsNotRepeated(t *testing.T) {
+	t.Parallel()
 	ends := map[string]func(*testing.T, operationFixture, PullLeaseResult){
 		"lease lost": func(_ *testing.T, f operationFixture, _ PullLeaseResult) {
 			clock := f.svc.(*service).clock.(*manualClock)
@@ -184,6 +185,7 @@ func TestLostOperationIsNotRepeated(t *testing.T) {
 	}
 	for name, end := range ends {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newOperationFixture(t, 5)
 			worker := f.lease(t, domain.RunWorker)
 			equal(t, "permission", f.permit(t, worker).Allowed, true)

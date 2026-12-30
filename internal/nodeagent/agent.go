@@ -202,6 +202,7 @@ type agent struct {
 	hostError        string
 	configError      string
 	leaseError       string // why the last granted lease could not be read; guarded by mu
+	worktreeError    string // why the working copies have no place now; guarded by mu
 
 	// instance is a random id generated once for this `node run` process (SPEC §8.3, §9.3):
 	// it lets the kernel tell this instance from the one that ran before or after it on the
@@ -2033,6 +2034,10 @@ func (a *agent) prepareRuntimeWorkspace(ctx context.Context, run domain.Run, pul
 				if h, err := merge.RunGit(ctx, w.wt.Path, "rev-parse", "HEAD"); err == nil {
 					w.preHEAD = strings.TrimSpace(h)
 				}
+				if w.priorDeliveryOID != "" {
+					// The worker may look at it. Without it the round starts from the target.
+					_ = ensureCommit(ctx, w.wt.Path, w.repoRoot, w.priorDeliveryOID)
+				}
 				if w.priorDeliveryOID != "" && w.preHEAD != "" && !landed {
 					w.replayedOID, err = a.replayEarlierDelivery(ctx, w.repoRoot, w.wt.Path, w.preHEAD, w.priorDeliveryOID, pull.Title, pull.CommitBundles)
 					if err != nil {
@@ -2479,7 +2484,7 @@ func (a *agent) prepareRuntimeStart(ctx context.Context, run domain.Run, pull ke
 		prompt += a.earlierBundle(ctx, hash, tmpDir)
 	}
 	sandbox := plugin.Sandbox{Worktree: w.wt.Path, Network: false, ExtraWritable: []string{tmpDir}}
-	if (!readOnly || isShadow) && w.wt.CommonGitDir != "" && !pathWithinDir(w.wt.CommonGitDir, w.wt.Path) {
+	if (!readOnly || isShadow) && w.wt.externalCommonGitDir() {
 		sandbox.ExtraWritable = append(sandbox.ExtraWritable, w.wt.CommonGitDir)
 	}
 
@@ -2674,6 +2679,8 @@ func fetchCommit(ctx context.Context, wtPath, repoRoot, oid string) error {
 	return err
 }
 
+// ensureCommit fetches oid from repoRoot unless wtPath has it: a clone can lack a commit that no
+// ref of the source names.
 func ensureCommit(ctx context.Context, wtPath, repoRoot, oid string) error {
 	if _, err := merge.RunGit(ctx, wtPath, "cat-file", "-e", oid+"^{commit}"); err != nil {
 		return fetchCommit(ctx, wtPath, repoRoot, oid)
@@ -4121,6 +4128,9 @@ func (a *agent) sendHeartbeatReport(ctx context.Context, h *hostL3Supervisor) er
 	if a.leaseError != "" {
 		configErr = strings.TrimPrefix(configErr+"; "+a.leaseError, "; ")
 	}
+	if a.worktreeError != "" {
+		configErr = strings.TrimPrefix(configErr+"; "+a.worktreeError, "; ")
+	}
 	if a.hostError != "" {
 		configErr = strings.TrimPrefix(configErr+"; "+a.hostError, "; ")
 	}
@@ -4885,6 +4895,9 @@ func (a *agent) claimRun(claimCtx, runCtx context.Context, instance string, targ
 	if capacity.memoryStalled {
 		return capacity, kernel.PullLeaseResult{}, nil, nil
 	}
+	if err := a.checkWorktrees(); err != nil {
+		return capacity, kernel.PullLeaseResult{}, nil, err
+	}
 	// A drain waits for the answer because L0 may have granted the lease already.
 	a.mu.Lock()
 	wantMemory := !a.memoryReady
@@ -4911,6 +4924,29 @@ func (a *agent) claimRun(claimCtx, runCtx context.Context, instance string, targ
 		return capacity, pull, nil, err
 	}
 	return capacity, pull, a.countRun(*pull.Run), nil
+}
+
+// checkWorktrees refuses work while the working copies have no place, for example because their
+// disk is missing. The reason is logged once and reported on the heartbeat until they have one.
+func (a *agent) checkWorktrees() error {
+	m, ok := a.worktrees.(*gitWorktreeManager)
+	if !ok || m.baseDir == "" {
+		return nil
+	}
+	_, err := WorktreeRoot(m.baseDir)
+	problem := ""
+	if err != nil {
+		err = fmt.Errorf("the node takes no work: %w", err)
+		problem = err.Error()
+	}
+	a.mu.Lock()
+	changed := problem != a.worktreeError
+	a.worktreeError = problem
+	a.mu.Unlock()
+	if changed && problem != "" {
+		fmt.Fprintf(a.stderr(), "teuet node run: %s\n", problem)
+	}
+	return err
 }
 
 // pullLease asks L0 for a lease. An answer it cannot read is logged once per cause and reported on

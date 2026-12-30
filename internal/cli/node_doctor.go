@@ -188,15 +188,35 @@ func checkRepoRoot(ctx context.Context, id domain.ID, root string, registered []
 		return doctorCheck{Name: name, Detail: root, Hint: "run `teuet repo add` for this ID, or fix the repository ID in repo_roots"}
 	}
 	free, err := freeDiskBytes(root)
-	switch {
-	case err != nil:
-		return doctorCheck{Name: name, Detail: root, Hint: "cannot read free disk space for this path"}
-	case free < minFreeRepoDisk:
-		return doctorCheck{Name: name, Detail: fmt.Sprintf("%s (%.1f GiB free)%s", root, float64(free)/(1<<30), originNote),
-			Hint: "free at least 5 GiB on this filesystem for worktrees and CAS objects"}
-	default:
-		return doctorCheck{Name: name, OK: true, Detail: fmt.Sprintf("%s (%.1f GiB free)%s", root, float64(free)/(1<<30), originNote)}
+	check := checkFreeDisk(name, root, free, err)
+	check.Detail += originNote
+	return check
+}
+
+func checkFreeDisk(name, path string, free uint64, err error) doctorCheck {
+	if err != nil {
+		return doctorCheck{Name: name, Detail: path, Hint: "cannot read free disk space for this path"}
 	}
+	check := doctorCheck{Name: name, OK: free >= minFreeRepoDisk, Detail: fmt.Sprintf("%s (%.1f GiB free)", path, float64(free)/(1<<30))}
+	if !check.OK {
+		check.Hint = "free at least 5 GiB on this filesystem for worktrees and CAS objects"
+	}
+	return check
+}
+
+// checkWorkingCopies looks at the disk the working copies are on, which a link can name. Little
+// space is a warning: the node still takes work.
+func checkWorkingCopies(dir string, freeDisk func(string) (uint64, error)) doctorCheck {
+	const name = "working copies"
+	root, err := nodeagent.WorktreeRoot(dir)
+	if err != nil {
+		return doctorCheck{Name: name, Detail: "the node takes no work: " + err.Error(),
+			Hint: "mount the disk, or make the directory the link names and give this account full access to it"}
+	}
+	free, err := freeDisk(root)
+	check := checkFreeDisk(name, root, free, err)
+	check.Warning, check.OK = !check.OK, true
+	return check
 }
 
 func checkServerReachable(regErr error) doctorCheck {
@@ -361,7 +381,11 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 		checks = append(checks, doctorInstructionChecks(ctx, cfg, node, deps.newHost)...)
 	}
 	checks = append(checks, doctorLearnedRoutingCheck(ctx, viewer))
-	report := nodeagent.InspectRoots(filepath.Join(home, worktreeDir), filepath.Join(home, stateName, "runs"), filepath.Join(home, casName))
+	worktrees := filepath.Join(home, worktreeDir)
+	if _, err := os.Lstat(worktrees); err == nil {
+		checks = append(checks, checkWorkingCopies(worktrees, freeDiskBytes))
+	}
+	report := nodeagent.InspectRoots(worktrees, filepath.Join(home, stateName, "runs"), filepath.Join(home, casName))
 	for path, size := range report.Bytes {
 		checks = append(checks, doctorCheck{Name: "root bytes", OK: true, Detail: fmt.Sprintf("%s: %d bytes", path, size)})
 	}

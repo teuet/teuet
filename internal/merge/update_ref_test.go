@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -302,8 +303,15 @@ func TestUpdateBranchRestoresLegacyHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	userHooks := filepath.Join(root, "custom-hooks")
+	hooksRoot := root
+	if runtime.GOOS != "windows" {
+		hooksRoot = filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(root, hooksRoot); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for key, value := range map[string]string{
-		"core.hooksPath":          filepath.ToSlash(filepath.Join(common, "teuet-hooks")),
+		"core.hooksPath":          filepath.ToSlash(filepath.Join(hooksRoot, ".git", "teuet-hooks")),
 		"teuet.originalHooksPath": userHooks,
 	} {
 		if _, err := RunGit(ctx, root, "config", "--local", key, value); err != nil {

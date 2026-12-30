@@ -364,6 +364,43 @@ func TestNodeDoctorChecksOutageReport(t *testing.T) {
 	}
 }
 
+func TestNodeDoctorChecksDiskOfWorkingCopies(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links need a privilege on Windows")
+	}
+	home, cfg := nodeConfigFixture(t, `{}`)
+	disk := filepath.Join(t.TempDir(), "disk")
+	if err := os.Symlink(disk, filepath.Join(home, worktreeDir)); err != nil {
+		t.Fatal(err)
+	}
+	checks, err := runNodeDoctor(t.Context(), home, nodeDoctorConfig{nodeRunConfig: cfg}, configNodeDeps(&configHost{}, &configNodeClient{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if check := findDoctorCheck(t, checks, "working copies"); check.OK || !strings.Contains(check.Detail, disk) {
+		t.Errorf("check = %+v, want a failure that names %s", check, disk)
+	}
+
+	if err := os.Mkdir(disk, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.EvalSymlinks(disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, free := range []uint64{minFreeRepoDisk - 1, minFreeRepoDisk} {
+		check := checkWorkingCopies(filepath.Join(home, worktreeDir), func(path string) (uint64, error) {
+			if path != root {
+				t.Errorf("free space read at %s, want %s", path, root)
+			}
+			return free, nil
+		})
+		if !check.OK || check.Warning != (free < minFreeRepoDisk) || !strings.Contains(check.Detail, root) {
+			t.Errorf("check with %d bytes free = %+v", free, check)
+		}
+	}
+}
+
 func TestNodeDoctorNotesUnconfiguredNotifier(t *testing.T) {
 	setDoctorTestTools(t)
 	run := func(t *testing.T, configured bool) (int, string) {

@@ -177,7 +177,7 @@ func (g *gitFake) ApplyCandidate(_ context.Context, _, _ string, candidate Candi
 	return oid, nil
 }
 
-func (g *gitFake) CommitMessage(_ context.Context, _, oid string) (string, error) {
+func (g *gitFake) CommitMessages(_ context.Context, _, _, oid string) (string, error) {
 	g.tr.add("message %s", oid)
 	if g.messageErr != nil {
 		return "", g.messageErr

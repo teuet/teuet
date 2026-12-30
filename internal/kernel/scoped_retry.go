@@ -85,7 +85,7 @@ func waitingScoped(d domain.Dossier) bool {
 }
 
 func (c command) releaseScopedWaits(d domain.Dossier, se domain.SideEffect) error {
-	if !domain.ValidOID(se.ResultRef) {
+	if !domain.ValidOID(se.ResultRef) || se.Reason == domain.SideEffectAlreadyPresent {
 		return nil
 	}
 	repos, err := c.tx.Repositories(c.ctx)

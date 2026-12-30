@@ -336,6 +336,7 @@ func TestM1QuotaFailover(t *testing.T) {
 }
 
 func TestM1ReclaimPreservesUnknownMergeOutcome(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
 	g, _, _ := protectableRepo(t)
@@ -364,6 +365,7 @@ func TestM1ReclaimPreservesUnknownMergeOutcome(t *testing.T) {
 
 // The owner of a merge is lost between its first grant and the permission to publish.
 func TestM1ReclaimRetriesUnpublishedMerge(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
 	g, _, _ := protectableRepo(t)
@@ -390,6 +392,7 @@ func TestM1ReclaimRetriesUnpublishedMerge(t *testing.T) {
 }
 
 func TestM1StaleEpochSideEffect(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
 	g, base, tip := protectableRepo(t)
@@ -459,6 +462,7 @@ func (f *revokeAfterFinalCheck) Check(ctx context.Context, req merge.FenceCheckR
 }
 
 func TestM1RevocationAfterFinalCheckCannotMoveProtectedRef(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
 	g, base, tip := protectableRepo(t)
@@ -493,6 +497,7 @@ func TestM1RevocationAfterFinalCheckCannotMoveProtectedRef(t *testing.T) {
 }
 
 func TestM1OutstandingIrreversibleGrantSurvivesReclaim(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
 	node := f.registerNode("node-lost-grant", nil)
@@ -556,6 +561,7 @@ func TestM1OutstandingIrreversibleGrantSurvivesReclaim(t *testing.T) {
 // end (SPEC §10.1): every run keeps its requested tier, nothing parks, waits on budget, or
 // raises a budget alert, and the spend stays recorded and shown against the cap.
 func TestM1CostIsObservedNeverABreaker(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(100)
 	node := f.registerNode("node-cost", nil)
@@ -591,6 +597,7 @@ func TestM1CostIsObservedNeverABreaker(t *testing.T) {
 }
 
 func TestM1LeaseGrantOutboxRollback(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
 	node := f.registerNode("node-rollback", nil)

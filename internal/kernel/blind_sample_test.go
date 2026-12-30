@@ -90,6 +90,13 @@ func (f sampleFixture) pull() PullLeaseResult {
 
 func (f sampleFixture) confirmed(id domain.ID, at time.Time, repos ...domain.RepoTarget) domain.Dossier {
 	f.t.Helper()
+	var d domain.Dossier
+	f.write(func(c command) { d = f.insertConfirmed(c, id, at, repos...) })
+	return d
+}
+
+func (f sampleFixture) insertConfirmed(c command, id domain.ID, at time.Time, repos ...domain.RepoTarget) domain.Dossier {
+	f.t.Helper()
 	d := domain.Dossier{ID: id, KRID: f.kr, Owner: owner.ID, Rev: 1, State: domain.DossierConfirmed,
 		WaitingOn: domain.WaitNone, ConfirmedAt: &at, ConfirmBasis: ptr(domain.ConfirmHuman),
 		CreatedAt: at, LastEventAt: at, CreatedBy: owner, RepoTargets: repos,
@@ -97,14 +104,12 @@ func (f sampleFixture) confirmed(id domain.ID, at time.Time, repos ...domain.Rep
 			Goal: "Preserve alice's input", Acceptance: []domain.Check{{ID: "probe-1", Spec: "go test ./pkg", Kind: domain.CheckProbe, Required: true}},
 		}},
 	}
-	f.write(func(c command) {
-		a := artifact(domain.ArtifactCommit, "initial delivery for "+string(id))
-		check(f.t, c.tx.InsertArtifact(c.ctx, a, c.event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(a.SHA256), nil)))
-		d.Delivery = &domain.Delivery{ArtifactSHA256: a.SHA256, IntentRev: d.Intent.Rev, DeliveredAt: at}
-		ev := c.event(domain.EventDossierCreated, domain.EntityDossier, id, &id)
-		ev.At, ev.DossierRev = at, &d.Rev
-		check(f.t, c.tx.InsertDossier(c.ctx, d, ev))
-	})
+	a := artifact(domain.ArtifactCommit, "initial delivery for "+string(id))
+	check(f.t, c.tx.InsertArtifact(c.ctx, a, c.event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(a.SHA256), nil)))
+	d.Delivery = &domain.Delivery{ArtifactSHA256: a.SHA256, IntentRev: d.Intent.Rev, DeliveredAt: at}
+	ev := c.event(domain.EventDossierCreated, domain.EntityDossier, id, &id)
+	ev.At, ev.DossierRev = at, &d.Rev
+	check(f.t, c.tx.InsertDossier(c.ctx, d, ev))
 	return d
 }
 
@@ -526,20 +531,23 @@ func TestBlindSampleBriefHidesHistory(t *testing.T) {
 }
 
 func TestBlindSamplePopulation(t *testing.T) {
+	t.Parallel()
 	draw := func(reverse bool) []domain.ID {
 		f := newSampleFixture(t)
 		first := f.confirmed("flagged", sampleWeek)
 		auditor := insertEndedRun(t, f.db, f.ids, domain.RunAuditor, first, sampleWeek, nil, nil)
 		f.write(func(c command) { f.finding(c, first, auditor, "Existing finding") })
 		// Reverse insertion order and vary confirmation days while keeping item IDs fixed.
-		for i := range 39 {
-			id, day := i, i%7
-			if reverse {
-				id, day = 38-i, 6-day
+		f.write(func(c command) {
+			for i := range 39 {
+				id, day := i, i%7
+				if reverse {
+					id, day = 38-i, 6-day
+				}
+				f.insertConfirmed(c, domain.ID(fmt.Sprintf("item-%02d", id)), sampleWeek.AddDate(0, 0, day))
 			}
-			f.confirmed(domain.ID(fmt.Sprintf("item-%02d", id)), sampleWeek.AddDate(0, 0, day))
-		}
-		f.confirmed("this-week", sampleWeek.AddDate(0, 0, 7))
+			f.insertConfirmed(c, "this-week", sampleWeek.AddDate(0, 0, 7))
+		})
 		f.sweep()
 		equal(t, "current week not drawn", len(f.sampleRows()), 0)
 		f.clock.at = sampleWeek.AddDate(0, 0, 7)
@@ -552,16 +560,6 @@ func TestBlindSamplePopulation(t *testing.T) {
 		if slices.Contains(ids, "this-week") {
 			t.Fatal("open week entered the draw")
 		}
-		// With no competing items, the only eligible item has a finding.
-		f = newSampleFixture(t)
-		d := f.confirmed("flagged-only", sampleWeek.AddDate(0, 0, 6))
-		auditor = insertEndedRun(t, f.db, f.ids, domain.RunAuditor, d, sampleWeek, nil, nil)
-		f.write(func(c command) { f.finding(c, d, auditor, "Existing finding") })
-		f.clock.at = sampleWeek.AddDate(0, 0, 7)
-		f.sweep()
-		rows := f.sampleRows()
-		equal(t, "minimum one even with a finding", len(rows), 1)
-		equal(t, "flagged item drawn", rows[0].DossierID, d.ID)
 		return ids
 	}
 	forward, reverse := draw(false), draw(true)
@@ -569,13 +567,27 @@ func TestBlindSamplePopulation(t *testing.T) {
 		t.Fatalf("confirmation order and time changed the draw: %v vs %v", forward, reverse)
 	}
 
+	t.Run("only eligible item has a finding", func(t *testing.T) {
+		f := newSampleFixture(t)
+		d := f.confirmed("flagged-only", sampleWeek.AddDate(0, 0, 6))
+		auditor := insertEndedRun(t, f.db, f.ids, domain.RunAuditor, d, sampleWeek, nil, nil)
+		f.write(func(c command) { f.finding(c, d, auditor, "Existing finding") })
+		f.clock.at = sampleWeek.AddDate(0, 0, 7)
+		f.sweep()
+		rows := f.sampleRows()
+		equal(t, "minimum one even with a finding", len(rows), 1)
+		equal(t, "flagged item drawn", rows[0].DossierID, d.ID)
+	})
+
 	t.Run("weekly cap", func(t *testing.T) {
 		f := newSampleFixture(t)
 		var ids []domain.ID
-		for i := range 400 {
-			d := f.confirmed(domain.ID(fmt.Sprintf("item-%03d", i)), sampleWeek)
-			ids = append(ids, d.ID)
-		}
+		f.write(func(c command) {
+			for i := range 400 {
+				d := f.insertConfirmed(c, domain.ID(fmt.Sprintf("item-%03d", i)), sampleWeek)
+				ids = append(ids, d.ID)
+			}
+		})
 		f.clock.at = sampleWeek.AddDate(0, 0, 7)
 		f.sweep()
 		rows := f.sampleRows()

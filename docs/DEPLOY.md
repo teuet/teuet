@@ -218,17 +218,17 @@ forwarding enabled. The native worker uses its own checkout on the Windows
 disk. Use a drive path such as `C:\…` in Windows. Never use `\\wsl$` as
 a working directory. Install the Windows worker as above.
 
-Without a public remote, put a bare repository on the Windows disk and
-register its `main` as the shared target. In WSL, substitute your existing
-Linux checkout for `~/src/project`. Its `main` must already have a commit.
+Without a remote, share a bare repository on the Windows disk.
+Use your WSL checkout at `~/src/project` with a commit on `integration`.
+For Git items pass `--repo-target '{"repo_id":"<REPO_ID>","branch":"integration"}'`.
 
 ```sh
 cd ~/src/project
 windows_profile=$(cd /mnt/c && cmd.exe /d /c 'echo %USERPROFILE%' | tr -d '\r')
 shared="$(wslpath -u "$windows_profile")/teuet-local/project.git"
-git init --bare --initial-branch=main "$shared"
+git init --bare --initial-branch=integration "$shared"
 git config --local "url.$shared.insteadOf" file:///teuet-shared/project.git
-git push file:///teuet-shared/project.git main
+git push file:///teuet-shared/project.git integration
 server_home="$HOME/.teuet-wsl-server"
 teuet --home "$server_home" init --owner owner
 teuet --home "$server_home" serve --listen 127.0.0.1:8080 --interval 5s
@@ -241,7 +241,7 @@ the same server home.
 ```sh
 cd ~/src/project
 server_home="$HOME/.teuet-wsl-server"
-teuet --home "$server_home" --json repo add --path "$PWD" --target 'main:git=file:///teuet-shared/project.git#main'
+teuet --home "$server_home" --json repo add --path "$PWD" --target 'integration:git=file:///teuet-shared/project.git#integration'
 ```
 
 In native PowerShell, clone the bare repository and map the same target URL
@@ -256,7 +256,7 @@ $NodeHome = Join-Path $env:USERPROFILE '.teuet-windows-node'
 git clone $Shared $Checkout
 Set-Location -LiteralPath $Checkout
 git config --local "url.$Shared.insteadOf" 'file:///teuet-shared/project.git'
-git ls-remote 'file:///teuet-shared/project.git' refs/heads/main
+git ls-remote 'file:///teuet-shared/project.git' refs/heads/integration
 teuet --home $NodeHome join --no-service --repo "REPO_ID=$Checkout"
 teuet --home $NodeHome node service install
 teuet --home $NodeHome node service status
@@ -441,6 +441,16 @@ Point the node's `TMPDIR` to a short path on a memory disk (for example
 temporary directory and then again to the build cache (measured on one Go build:
 804 MB written to disk before, 374 MB after).
 
+To take the working copies off the system disk too, stop the node, move
+`<home>/worktrees` to a directory below the mount point of the other disk, and
+put a link in its place: `ln -s /mnt/disk/teuet-copies <home>/worktrees`. Any
+local disk whose filesystem has hard links is good enough, because everything
+there can be made again; only what an unfinished round has not delivered is lost
+with it. Starts there share one copy of the repository's objects, except that
+runs of a custom command or wrapper and all runs on Windows copy them at each
+start. While the directory is missing or not writable, the node takes no work
+and `teuet node doctor` names the path.
+
 `cost` is optional and is your own relative scale for that model — a
 subscription drain multiplier, an API price, whatever you want to compare
 by — never a price the harness looks up on its own. When every model a role
@@ -461,7 +471,7 @@ fast-forward push with the node user's Git configuration and credentials (never
 `--force`). Checks and review decide afterwards whether the item is confirmed, so
 keep the release branch out of the target list and move it yourself, to a commit whose
 items are confirmed and whose full checks passed. To land work in a review system or another external place, give the
-repository a publisher target instead (`--target "main:<publisher>=<target>"`).
+repository a publisher target instead (`--target "integration:<publisher>=<target>"`).
 [Setup](SETUP.md#publish-to-an-external-system) shows both, and
 `teuet publisher check` [checks a publisher](EXTENSIONS.md#check-a-publisher)
 before you use it.

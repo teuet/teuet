@@ -134,7 +134,7 @@ func (a *agent) verifierDiskDir(runID domain.ID) string {
 	if !ok || m.baseDir == "" {
 		return ""
 	}
-	base, err := filepath.Abs(m.baseDir)
+	base, err := WorktreeRoot(m.baseDir)
 	if err != nil {
 		return ""
 	}
@@ -143,9 +143,6 @@ func (a *agent) verifierDiskDir(runID domain.ID) string {
 
 func makeVerifierDiskDir(dir string, runID domain.ID) error {
 	log.Printf("nodeagent: temporary filesystem is full for verifier run %s, using the node worktree directory", runID)
-	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
-		return err
-	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err
 	}

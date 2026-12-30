@@ -2,14 +2,14 @@
 
 # teuet — a white-box superagent for long-running, self-supervised work
 
-`teuet` turns a fleet of coding agents — Claude, Codex, Grok, Agy, or any CLI agent — into one superagent: give it a goal, and it plans, dispatches, verifies, merges, and confirms the work on its own, shows every step as it happens, and improves its own harness from evidence. It ships as one static Go binary, from a solo developer's laptop to a team's shared server.
+`teuet` turns Claude, Codex, Grok, Agy or other CLI agents into one superagent. Give it a goal and it plans, assigns and confirms the work, shows each step live and learns from the results. One static Go binary runs on a laptop or a team server.
 
 **Live demo (read-only):** https://teuet-demo.binacs.space — the real ledger of the fleet that builds teuet, refreshed every 10 minutes.
 
 ## What it is
 
-- **Superagent:** Humans set OKRs and priorities, L3 supervisors break KRs into dossiers, stateless L2 coordinators handle exceptions, and L1 workers and reviewers of any vendor are routed by declared capability (tier, reasoning effort, and node capabilities). Each L1 run uses one sandbox. Workers produce artifacts and reviewers critique them.
-- **Long-running, self-supervised:** A deterministic L0 kernel is the sole state writer and never calls a model; deliveries are probed, cross-vendor reviewed when required, audited, and landed by exact commit SHA; failures retry, re-route, or stop with a stated reason, asking humans only for real decisions.
+- **Superagent:** People set goals and priorities. L3 supervisors split key results into work items. Stateless L2 coordinators handle exceptions. L1 workers and reviewers run in sandboxes, chosen by model tier, reasoning effort and node capabilities.
+- **Long-running, self-supervised:** The deterministic L0 kernel alone writes state and never calls a model. Ordinary Git deliveries land on the working branch as checks and review begin. These decide whether to confirm the item. Audits can finish later. See [SPEC §4.9](docs/SPEC.md#49-merge-coordination-and-multi-repo).
 - **White-box:** Every goal, item, decision, piece of evidence, and code change is visible live across Work, Activity, Fleet, and Insights — plus a read-only public demo mode.
 - **Recursive self-improvement:** Audits and human corrections turn recurring failures into harness proposals. A proposed rule is compared on half of the new items before it stays, other changes wait for approval, and one command rolls back.
 
@@ -89,9 +89,8 @@ From a Git checkout with at least one commit, with teuet and an authenticated ag
 teuet do "show an error message on the login page"
 ```
 
-Teuet selects the project space, creates an item, and follows it through landing,
-checks and review. Add `--check 'COMMAND'` to verify the delivery, or `--detach` to leave
-it queued for a background service. The command prints how to inspect the result.
+Teuet creates an item in the project space and follows it through confirmation or until it stops.
+Add `--check 'COMMAND'` to test the delivery or `--detach` to queue it for a background service.
 From then on teuet protects the branches of the checkout and refuses your own
 direct commits there; see
 [Protected branches](docs/SETUP.md#protected-branches-in-your-checkout).
@@ -124,7 +123,7 @@ export TEUET_FAKE_OUTPUT="$(printf 'Reviewed delivery.txt:1.\nReview-Disposition
 teuet do --check 'test -s delivery.txt' "Write a file and merge it"
 ```
 
-`node.json` in the ledger home holds the node's settings ([Node configuration](docs/DEPLOY.md#node-configuration)). The command follows the item until it is merged and prints how to inspect it with `teuet show`, which lists the runs, the review and the probe. `teuet do` always adds a required `review` check, and `TEUET_FAKE_OUTPUT` supplies the answer of the fake reviewer. Run `unset TEUET_HOME` to return to your own ledger.
+`node.json` in the ledger home holds the node's settings ([Node configuration](docs/DEPLOY.md#node-configuration)). The command follows the item through confirmation or until it stops. Inspect runs, review and checks with `teuet show`. `teuet do` always adds a required `review` check, and `TEUET_FAKE_OUTPUT` supplies the answer of the fake reviewer. Run `unset TEUET_HOME` to return to your own ledger.
 
 Leave `TEUET_FAKE_MODE` unset for that path. Set it in the environment of `teuet do` to see a run end another way: `noop` (exit without writing files); `quota`, `auth`, `environment`, and `failure` (report that error class on the run); `hang` (block until the run is cancelled); `growing_usage` (report increasing usage for up to 1,000 steps by default). The node still qualifies the runtime at startup with these. `no_session`, `write_ledger`, and `approval_prompt` instead make that startup qualification fail, which is how a misbehaving runtime is refused.
 
@@ -160,26 +159,26 @@ name still has to be one the vendor CLI accepts.
 
 ## Team mode quickstart
 
-Team mode runs one L0 server with an authenticated HTTP listener; other machines join over HTTP as pull-only nodes. The ledger is a SQLite file in the home of the server, so nothing else has to run; `--pg` keeps it in Postgres instead, for a standby server and read replicas. For a containerized server exposed to remote collaborators (tunnel, edge auth, the two push models), see [docs/DEPLOY.md](docs/DEPLOY.md). Flags below match `teuet <cmd> --help`.
+One L0 server serves pull-only nodes over authenticated HTTP. It keeps the ledger in SQLite or, with `--pg`, in Postgres for standby and read replicas. See [Deployment](docs/DEPLOY.md) for containers and remote access.
 
 On the server machine:
 
 ```sh
-# 1. Install the CLI (as above) and initialize the local home (the owner is the server's local operator).
-#    After the quickstart on this machine, set TEUET_HOME to a new directory first
+# 1. Install the CLI and set TEUET_HOME to a fresh directory if you ran the quickstart here.
 teuet init --owner lead
 
-# 2. Start L0 with an HTTP listener (--pg DSN, or TEUET_PG, only for Postgres).
-#    The same address serves the API and the web UI. Put TLS in front of it for anything beyond a trusted network.
+# 2. Start L0. Use TLS outside a trusted network. For Postgres use --pg or TEUET_PG.
 teuet serve --listen 0.0.0.0:8080 --cas-url http://server.example.com:8080
 
-# 3. In another terminal on the server, register the checkout and the Git address members can clone.
-teuet repo add --path /path/to/checkout --target "main:git=ssh://git@example.invalid/team/project.git#main"
+# 3. Create and push integration, then register it in another terminal.
+teuet repo add --path /path/to/checkout --target "integration:git=ssh://git@example.invalid/team/project.git#integration"
 ```
 
-[Invite a teammate](docs/SETUP.md#join-a-team) with one sentence to your supervisor.
-The member gives the invitation to their agent. Check that the link
-`<server>/join#member=<member>&token=<token>` names the address the member can reach.
+Use the printed ID in each Git item with `--repo-target '{"repo_id":"<REPO_ID>","branch":"integration"}'`.
+Keep release branches out of the target list. Release only confirmed work after full checks pass.
+
+[Ask your supervisor to invite a teammate](docs/SETUP.md#join-a-team). Check that the invitation
+`<server>/join#member=<member>&token=<token>` uses an address the member can reach.
 
 The server stores all artifacts in the `cas` directory of its own home.
 `--cas-url` in step 2 is the address of that L0 server as the other machines

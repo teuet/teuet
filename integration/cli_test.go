@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/nodeagent"
@@ -169,8 +170,16 @@ func newCLI(t *testing.T) *cliFixture {
 	bin, err := buildTeuet()
 	check(t, err)
 	f := &cliFixture{t: t, bin: bin, home: filepath.Join(cliTempDir(t), "home")}
-	f.run("init", "--owner", string(owner.ID))
+	f.initLedger(owner.ID)
 	return f
+}
+
+// initLedger starts from the migrated schema and leaves owner and policy setup to the CLI.
+func (f *cliFixture) initLedger(ownerID domain.ID) {
+	f.t.Helper()
+	check(f.t, os.Mkdir(f.home, 0o700))
+	copyEmptyLedger(f.t, filepath.Join(f.home, "ledger.sqlite"))
+	f.run("init", "--owner", string(ownerID))
 }
 
 func (f *cliFixture) invoke(args ...string) (out []byte, stderr string, err error) {
@@ -228,8 +237,18 @@ func (f *cliFixture) start(interval string, flags ...string) func() {
 	f.t.Helper()
 	watch := f.startProcess("watch", nil, append([]string{"watch", "--interval", interval}, flags...)...)
 	f.watcherLog = watch.logPath
+	ctx, cancel := context.WithTimeout(f.t.Context(), testutil.WaitTimeout)
+	defer cancel()
+	client, err := api.NewClient(api.ClientConfig{UnixSocket: filepath.Join(f.home, "watch.sock")})
+	check(f.t, err)
 	f.poll("the watcher socket to serve Now", func() bool {
-		_, _, err := f.invoke("--json", "status")
+		select {
+		case <-watch.done:
+			log, _ := os.ReadFile(watch.logPath)
+			f.t.Fatalf("watcher exited before serving Now\n%s", tail(log, 4000))
+		default:
+		}
+		_, err := client.Now(ctx)
 		return err == nil
 	})
 	return watch.stop

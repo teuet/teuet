@@ -1664,6 +1664,13 @@ func TestGitWorktreeManagerAndLocalMergeGit(t *testing.T) {
 	repo := testRepository(t)
 
 	baseDir := t.TempDir()
+	if runtime.GOOS != "windows" {
+		alias := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(baseDir, alias); err != nil {
+			t.Fatal(err)
+		}
+		baseDir = alias
+	}
 	wm := NewGitWorktreeManager(baseDir)
 
 	wt, err := wm.Prepare(t.Context(), repo, "dos-1", "run-1", false, "")
@@ -1673,9 +1680,9 @@ func TestGitWorktreeManagerAndLocalMergeGit(t *testing.T) {
 	if wt.Branch != "fleet/dos-1/run-1" {
 		t.Fatalf("branch = %q, want fleet/dos-1/run-1", wt.Branch)
 	}
-	wantCommon := filepath.Join(wt.Path, ".git")
-	if filepath.Clean(wt.CommonGitDir) != wantCommon {
-		t.Fatalf("CommonGitDir = %q, want %q", wt.CommonGitDir, wantCommon)
+	assertWorkspaceFileIdentity(t, filepath.Join(wt.Path, ".git"), wt.CommonGitDir, true)
+	if wt.externalCommonGitDir() {
+		t.Fatalf("common directory %q is inside worktree %q", wt.CommonGitDir, wt.Path)
 	}
 
 	// Commit one file and leave another modified/untracked, then verify ChangedPaths.

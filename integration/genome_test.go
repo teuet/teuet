@@ -176,6 +176,7 @@ func (f *m2Fleet) promotePolicy(req genome.PromotePolicyRequest) (version domain
 }
 
 func TestM2PolicyVersioningAndRollback(t *testing.T) {
+	t.Parallel()
 	f := newM2Fleet(t, t.TempDir())
 	baseline := f.activeGenome(domain.TrackPolicyPack)
 	req := genome.PromotePolicyRequest{
@@ -206,6 +207,7 @@ func TestM2PolicyVersioningAndRollback(t *testing.T) {
 }
 
 func TestM2OneInOneOutAndStaleRules(t *testing.T) {
+	t.Parallel()
 	f := newM2Fleet(t, t.TempDir())
 	req := genome.PromotePolicyRequest{
 		Layer: domain.LayerPolicy, LadderRung: domain.LadderGlobalRule,

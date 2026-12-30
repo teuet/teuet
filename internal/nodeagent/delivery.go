@@ -313,6 +313,7 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 		if hash := pull.EarlierCommits[claim.RepoID]; hash != "" {
 			if oid, readErr := a.readCommit(ctx, hash); readErr == nil {
 				earlier, prior = hash, oid
+				_ = ensureCommit(ctx, wt.Path, repoRoot, oid) // without it no comparison matches
 			}
 		}
 	}

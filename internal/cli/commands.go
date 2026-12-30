@@ -76,7 +76,7 @@ func init() {
 		operatorEntry("dossier transfer", " <D>      Transfer an item to another team member (--to, --reason)", transferOperation),
 		operatorEntry("repo add", moreHelp, local(repoAddOperation, false)),
 		operatorEntry("repo bind", "             Register a checkout (--since|--all) or bind a local ref", local(bindOperation, false)),
-		operatorEntry("order", " <later>             Start or merge an item after others landed (--after ID, --at merge, --after none)", settingOperation),
+		operatorEntry("order", " <later>             Order an item's start or merge (--after ID, --at merge, --after none)", settingOperation),
 		operatorEntry("limit", " <KR|runtime|node/ID> <n>  Cap simultaneous runs (0 holds new ones, none removes)", settingOperation),
 		operatorEntry("first", " <item>              Put an item before the others of its rank", settingOperation),
 		operatorEntry("await", " <item>              Wake l3 wait when this item closes, stops or needs a decision", awaitOperation),

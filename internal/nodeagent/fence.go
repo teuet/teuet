@@ -61,6 +61,9 @@ func (f *clientFence) check(ctx context.Context, req merge.FenceCheckRequest, an
 		state = domain.SideEffectFenceRejected
 	}
 	result := merge.FenceCheckResult{OpID: res.SideEffect.OpID, Allowed: res.Allowed, State: state, Reason: res.Reason}
+	if res.SideEffect.Reason == domain.SideEffectAlreadyPresent {
+		result.Reason = res.SideEffect.Reason
+	}
 	if domain.ValidOID(res.SideEffect.ResultRef) {
 		result.PendingOID = res.SideEffect.ResultRef
 	}
@@ -98,7 +101,9 @@ func (f *clientFence) record(ctx context.Context, req kernel.RecordSideEffectReq
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		req.GoLandingBase = goLandingBase(ctx, req.ResultRef)
+		if req.Reason != domain.SideEffectAlreadyPresent {
+			req.GoLandingBase = goLandingBase(ctx, req.ResultRef)
+		}
 	}
 	// Recording a known outcome is idempotent, so a dropped connection is resubmitted.
 	return retryTransient(ctx, func() error {
@@ -304,10 +309,8 @@ func mergeUncommitted(ctx context.Context, scratch, commitOID string) error {
 	return nil
 }
 
-// CommitMessage returns the full raw message (subject and body, trailers included) of
-// the commit at oid, used by the runner's commit-message guard before any push.
-func (g *localMergeGit) CommitMessage(ctx context.Context, repoRoot, oid string) (string, error) {
-	return merge.RunGit(ctx, repoRoot, "log", "-1", "--format=%B", oid)
+func (g *localMergeGit) CommitMessages(ctx context.Context, repoRoot, base, head string) (string, error) {
+	return merge.RunGit(ctx, repoRoot, "log", "--format=%B", base+".."+head, "--")
 }
 
 func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, targetRef string, opID domain.Hash) (string, error) {

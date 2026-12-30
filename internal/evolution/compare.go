@@ -423,7 +423,7 @@ func (s *halfStats) toHalf(asOf time.Time) domain.ComparisonHalf {
 		Items:             s.items,
 		ComparedItems:     len(s.results),
 		FirstPassRate:     s.share(accepted, asOf),
-		TokensPerClosed:   domain.Unavailable[float64]("no closed items with token usage", asOf),
+		TokensPerClosed:   domain.Unavailable[float64]("no confirmed items with token usage", asOf),
 		PostMergeProblems: s.share(troubled, asOf),
 	}
 	var sum int64
@@ -531,11 +531,11 @@ func evaluateChange(ch comparingChange, wStats, woStats *halfStats, asOf time.Ti
 	}
 	switch {
 	case fpWorse && probWorse:
-		comp.Verdict, comp.Summary = ComparisonVerdictStopWorse, "stopped: worse first-delivery acceptance and more post-merge problems"
+		comp.Verdict, comp.Summary = ComparisonVerdictStopWorse, "stopped: worse first-delivery acceptance and more post-confirmation problems"
 	case fpWorse:
 		comp.Verdict, comp.Summary = ComparisonVerdictStopWorse, "stopped: worse first-delivery acceptance"
 	case probWorse:
-		comp.Verdict, comp.Summary = ComparisonVerdictStopWorse, "stopped: more post-merge problems"
+		comp.Verdict, comp.Summary = ComparisonVerdictStopWorse, "stopped: more post-confirmation problems"
 	case crosses(passGap, pairs) && *w.PostMergeProblems.Value <= *wo.PostMergeProblems.Value,
 		crosses(-problemGap, pairs) && *w.FirstPassRate.Value >= *wo.FirstPassRate.Value:
 		comp.Verdict, comp.Summary = ComparisonVerdictProposeKeep, "clearly better — propose to keep"
@@ -609,10 +609,11 @@ func FormatComparison(c domain.RuleComparison) string {
 	}
 	out := c.Summary
 	if c.Kind != domain.ComparisonWording {
-		out += fmt.Sprintf(" | with (n=%d, %d compared): first-pass %s, tokens/closed %s, post-merge %s | without (n=%d, %d compared): first-pass %s, tokens/closed %s, post-merge %s",
+		out += fmt.Sprintf(" | with (n=%d, %d compared): first-pass %s, tokens/confirmed %s, post-confirmation problems %s | without (n=%d, %d compared): first-pass %s, tokens/confirmed %s, post-confirmation problems %s",
 			c.With.Items, c.With.ComparedItems, fmtPct(c.With.FirstPassRate), fmtTok(c.With.TokensPerClosed), fmtPct(c.With.PostMergeProblems),
 			c.Without.Items, c.Without.ComparedItems, fmtPct(c.Without.FirstPassRate), fmtTok(c.Without.TokensPerClosed), fmtPct(c.Without.PostMergeProblems),
 		)
+		out += " | Problems include reported defects, reopenings and legacy post-merge failures or regression questions"
 	}
 	if len(c.Concurrent) > 0 {
 		others := make([]string, len(c.Concurrent))

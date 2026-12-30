@@ -352,7 +352,7 @@ type RepositoryPublication struct {
 	Name   string `json:"name,omitempty"`
 	State  string `json:"state"`
 	Ref    string `json:"ref,omitempty"`
-	Reason string `json:"reason,omitempty"` // why it was closed
+	Reason string `json:"reason,omitempty"` // why the publication was closed or the branch was already up to date
 }
 
 // OutcomeKind names how a confirmed item ended.

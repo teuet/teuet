@@ -564,6 +564,8 @@ const (
 	ReceiptContextField             = "context_tokens"
 	InterruptedUsageCode            = "interrupted_usage" // the late receipt of a run that had ended
 	SideEffectAuthorizationRequired = "authorization_required"
+	// SideEffectAlreadyPresent means ResultRef is the observed branch tip and the delivery moved no ref.
+	SideEffectAlreadyPresent = "already present on the branch"
 )
 
 // EventDetail is the version 1 payload shared by audit, outbox and metrics (SPEC §7.1, §11.2, §13).

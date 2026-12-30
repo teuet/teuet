@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -54,6 +56,61 @@ func NewGitWorktreeManager(baseDir string) WorktreeManager {
 	}
 }
 
+// WorktreeRoot returns where the working copies under dir lie, for a link its target. It makes
+// dir when nothing is there, but never the target of a link: that disk may only be missing.
+func WorktreeRoot(dir string) (string, error) {
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		err = os.MkdirAll(root, 0o700)
+	} else if err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		if target, linkErr := os.Readlink(root); linkErr == nil {
+			dir = root + " -> " + target
+		}
+		root, err = filepath.EvalSymlinks(root)
+	} else if err == nil && info.Mode()&fs.ModeIrregular != 0 {
+		err = errors.New("a Windows junction is not supported, use a symbolic link")
+	}
+	if err == nil {
+		info, err = os.Stat(root)
+	}
+	if err == nil && !info.IsDir() {
+		err = errors.New("not a directory")
+	}
+	if err == nil {
+		err = checkWritable(root)
+	}
+	if err != nil {
+		return "", fmt.Errorf("the directory of the working copies %s cannot be used: %w", filepath.ToSlash(dir), err)
+	}
+	return root, nil
+}
+
+// makeBelow makes dir and its parents up to root. Unlike os.MkdirAll it fails when root is gone.
+func makeBelow(root, dir string) error {
+	if dir == root {
+		return nil
+	}
+	if !pathWithinDir(dir, root) {
+		return errors.New("worktree path escapes base directory")
+	}
+	if err := makeBelow(root, filepath.Dir(dir)); err != nil {
+		return err
+	}
+	if err := os.Mkdir(dir, 0o700); !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return nil
+}
+
+// root returns where the working copies of absRepo lie.
+func (m *gitWorktreeManager) root(absRepo string) (string, error) {
+	return WorktreeRoot(cmp.Or(m.baseDir, filepath.Join(absRepo, ".teuet-worktrees")))
+}
+
 // worktreeDir is the deterministic path Prepare and resume both use for one dossier, run,
 // and repository: dossierID and runID alone decide it (SPEC K2), so a node can recompute it
 // from the ledger's IDs without L0 ever learning the node-local base directory.
@@ -73,11 +130,7 @@ func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossie
 	if err != nil {
 		return Worktree{}, false
 	}
-	baseDir := m.baseDir
-	if baseDir == "" {
-		baseDir = filepath.Join(absRepo, ".teuet-worktrees")
-	}
-	absBase, err := filepath.Abs(baseDir)
+	absBase, err := m.root(absRepo)
 	if err != nil {
 		return Worktree{}, false
 	}
@@ -111,16 +164,9 @@ func (m *gitWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossi
 	if err != nil {
 		return Worktree{}, err
 	}
-	baseDir := m.baseDir
-	if baseDir == "" {
-		baseDir = filepath.Join(absRepo, ".teuet-worktrees")
-	}
-	absBase, err := filepath.Abs(baseDir)
+	absBase, err := m.root(absRepo)
 	if err != nil {
 		return Worktree{}, err
-	}
-	if err := os.MkdirAll(absBase, 0o700); err != nil {
-		return Worktree{}, fmt.Errorf("create worktree base directory: %w", err)
 	}
 	if err := cas.RestrictAccess(absBase); err != nil {
 		return Worktree{}, err
@@ -134,14 +180,11 @@ func (m *gitWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossi
 	}
 
 	wtDir := worktreeDir(absBase, absRepo, dossierID, runID)
-	if !pathWithinDir(wtDir, absBase) {
-		return Worktree{}, errors.New("worktree path escapes base directory")
-	}
-	if err := os.MkdirAll(filepath.Dir(wtDir), 0o700); err != nil {
+	if err := makeBelow(absBase, filepath.Dir(wtDir)); err != nil {
 		return Worktree{}, fmt.Errorf("create worktree parent directory: %w", err)
 	}
 
-	if err := cloneWorkspace(ctx, absRepo, wtDir); err != nil {
+	if err := cloneWorkspace(ctx, absRepo, absBase, wtDir, strings.TrimSpace(baseOID)); err != nil {
 		return Worktree{}, fmt.Errorf("clone isolated workspace: %w", err)
 	}
 	var branch string
@@ -175,7 +218,8 @@ func (m *gitWorktreeManager) dossierDirs() []domain.ID {
 	entries, _ := os.ReadDir(m.baseDir)
 	var ids []domain.ID
 	for _, e := range entries {
-		if e.IsDir() && !strings.HasPrefix(e.Name(), verifierDiskPrefix) {
+		// No item starts with a dot; the node's own directories do.
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
 			ids = append(ids, domain.ID(e.Name()))
 		}
 	}
@@ -221,8 +265,60 @@ func fleetBranch(dossierID, runID domain.ID) string {
 	return "fleet/" + domain.FleetPathSegment(string(dossierID)) + "/" + domain.FleetPathSegment(string(runID))
 }
 
-func cloneWorkspace(ctx context.Context, source, path string) error {
-	return merge.CloneWorkspace(ctx, source, path, ctx.Value(copyWorkspaceKey{}) == nil, cloneConfig...)
+const repositoriesDir = ".repositories"
+
+// cloneWorkspace makes the clone of a run at path below base. When it cannot hard-link the
+// source's objects, it links those of a bare repository that base keeps of the source. A private
+// clone copies the source's.
+func cloneWorkspace(ctx context.Context, source, base, path, oid string) error {
+	link := ctx.Value(copyWorkspaceKey{}) == nil
+	if link && runtime.GOOS != "windows" && !canLink(ctx, source, path+".link") {
+		kept := filepath.Join(base, repositoriesDir, fmt.Sprintf("%x", sha256.Sum256([]byte(source))))
+		if err := makeBelow(base, filepath.Dir(kept)); err != nil {
+			return err
+		}
+		// One lock for update and clone: a run never sees the repository half written or repacked.
+		unlock, err := lockFile(kept + ".lock")
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if err := updateKept(ctx, source, kept, oid); err != nil {
+			// A killed node or a full disk can leave it broken. Everything in it can be fetched again.
+			if ctx.Err() != nil {
+				return err
+			}
+			if err := errors.Join(removeTree(kept), updateKept(ctx, source, kept, oid)); err != nil {
+				return err
+			}
+		}
+		source = kept
+	}
+	return merge.CloneWorkspace(ctx, source, path, link, cloneConfig...)
+}
+
+func canLink(ctx context.Context, source, probe string) bool {
+	head, err := merge.RunGit(ctx, source, "rev-parse", "--path-format=absolute", "--git-path", "HEAD")
+	if err != nil || os.Link(strings.TrimSpace(head), probe) != nil {
+		return false
+	}
+	return os.Remove(probe) == nil
+}
+
+// updateKept brings the refs of source and oid into the bare repository kept. It has its own
+// object files, so no cleanup in source reaches them; its own cleanup only drops names, and
+// the clones hold links of their own.
+func updateKept(ctx context.Context, source, kept, oid string) error {
+	if _, err := os.Stat(kept); errors.Is(err, fs.ErrNotExist) {
+		if _, err := merge.RunGit(ctx, source, "clone", "--mirror", "--no-local", "--", source, kept); err != nil {
+			return err
+		}
+	}
+	if _, err := merge.RunGit(ctx, kept, "-c", "gc.autoDetach=false", "fetch", "--prune", "--update-shallow",
+		"--no-write-fetch-head", "--", source, "+refs/*:refs/*"); err != nil {
+		return err
+	}
+	return fetchCommit(merge.WithoutAutoMaintenance(ctx), kept, source, oid)
 }
 
 // publishWorker force-updates the worker's fleet branch from its worktree. Fleet branches are
@@ -279,6 +375,16 @@ func changedPathsFrom(ctx context.Context, wtPath, baseOID string) ([]string, er
 	}
 
 	return slices.Sorted(maps.Keys(seen)), nil
+}
+
+// Git can expand a symlink or a Windows short name in the common directory.
+func (wt Worktree) externalCommonGitDir() bool {
+	if wt.CommonGitDir == "" || pathWithinDir(wt.CommonGitDir, wt.Path) {
+		return false
+	}
+	common, commonErr := filepath.EvalSymlinks(wt.CommonGitDir)
+	root, rootErr := filepath.EvalSymlinks(wt.Path)
+	return commonErr != nil || rootErr != nil || !pathWithinDir(common, root)
 }
 
 // Worktree containment accepts relative paths, while CLI repository selection requires absolute paths.

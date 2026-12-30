@@ -260,7 +260,7 @@ function comparisonsSection(comparisons) {
             el('th', { scope: 'col' }, t('evolution.thItems')),
             el('th', { scope: 'col' }, t('evolution.thFirstPass')),
             el('th', { scope: 'col' }, t('evolution.thTokensClosed')),
-            el('th', { scope: 'col' }, t('evolution.thPostMerge')),
+            el('th', { scope: 'col', title: t('evolution.postMergeHelp') }, t('evolution.thPostMerge')),
           )),
           el('tbody', {},
             comparisonHalfRow(t('evolution.halfWith'), c.with),

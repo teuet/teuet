@@ -375,6 +375,7 @@ func TestProjectHomeAcrossCheckouts(t *testing.T) {
 }
 
 func TestJoinInvitationRepairsAndStartsService(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("uses a fake systemd user service")
 	}

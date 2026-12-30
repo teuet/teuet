@@ -6,7 +6,7 @@
 
 `teuet` is a white-box superagent that turns coding agents from any vendor into one system for long-running, complex, self-supervised work.
 Each person has an L3, their own supervising agent.
-Give it a goal, and it plans, starts agents, has their work checked and merged, and comes back with the result.
+Give it a goal and it plans, starts agents, lands their work and confirms it after checks and review.
 A deterministic kernel, L0, keeps the only record of a project and shows every step and piece of evidence live.
 The same system serves one developer on a laptop and a team with hundreds of concurrent runs, and it improves its own harness from evidence through recursive self-improvement (RSI).
 
@@ -157,17 +157,18 @@ State changes, the audit log, and outbound notifications commit in one transacti
 *Figure 4: Events go to a rule first, then to L2, and only then to the L3.*
 
 **Fast path:** After a human enters OKRs, an L3 breaks KRs into dossiers and cross-repository dependency DAGs that activate immediately.
-Once the work it depends on has landed, L0 starts an agent for each ready dossier.
+L0 starts ready dossiers once dependencies land on all targets or are confirmed.
+Confirmation still counts after reopening.
 The dossier decides which one: a person, its L3, or L2 named it, or the default rules choose it from what the dossier needs.
 There are no slots for a vendor or a machine.
 One total of parallel runs follows load, quota, and priority.
 When it is reached, the dossier waits, and says what it waits for and which other agent could take it.
 L0 records which file paths each run touches, but holds nothing back for them: `teuet order` does that where it matters.
 Workers run in a sandbox on `fleet/*` branches and upload artifacts directly to CAS.
-One review follows, by another vendor when one is available.
-Only a small change whose checks prove it skips the review, and only problems of ordinary use make it a rejection.
-What can be undone goes ahead and is checked afterwards: the delivery lands on the working branch as soon as it rebases cleanly, by a deterministic merge with one candidate per repository, in `repo_targets` order.
-Checks and review start at the same time and decide only on `confirmed`.
+Ordinary Git deliveries land on the working branch after a clean rebase, one candidate per repository in `repo_targets` order (SPEC §4.9).
+Checks and review start alongside landing and decide confirmation.
+One reviewer, from another vendor when available, rejects only for problems in ordinary use.
+Only a small change proved by checks skips review.
 When one says no, the same dossier returns to the same writer, who adds commits on top of what landed.
 We accept that the working branch sometimes holds a commit that needs a repair, and that a dependent sometimes starts on it; it is then told once.
 What cannot be undone or happens outside still waits for its checks, review, and authorization.
@@ -236,7 +237,8 @@ A new rule is compared on half of the new dossiers, then kept or dropped, and ca
 Every run records **2 genome tracks**: `router_state` (fast track) only records until a person turns learned routing on, and then updates online via a contextual bandit with a small exploration share, bounded step sizes, decaying capability scores, and automatic rollback on regressions; `policy_pack` (slow track) stays pinned per dossier, packages templates, rules, and lenses for sharing, and changes only in versions that name an author and a reason.
 
 A rule that a person gives applies to every new dossier.
-An L3 adds a rule of its own with one command, and by default **half of the new dossiers** get it, fixed at creation, and L0 compares both halves on three numbers: share accepted at the first delivery, tokens per closed dossier, and problems after the merge.
+By default an L3 rule applies to **half of the new dossiers**, assigned at creation.
+L0 compares first-delivery acceptance, tokens per confirmed dossier and post-confirmation problems.
 Every enrolled dossier counts, including parked and cancelled ones, so that a rule cannot look good by avoiding hard work.
 A rule that is clearly worse stops at once.
 After at most seven days the L3 keeps or drops it, and any version can be rolled back.
@@ -263,9 +265,9 @@ Running three adaptive loops concurrently invites reward hacking and oscillation
 - **Human-only zone:** Metric definitions, offline evaluation sets, visibility thresholds (Ask and alert triggers), audit triggers, and budget caps sit outside RSI's write boundary.
   Evolution can never reduce measured active corrections by hiding problems from humans.
 - **Few comparisons at once:** At most two changes (rules, anti-patterns, or lenses) are compared at the same time, each with its own halves, and their reports name each other.
-- **No AI self-scores:** A comparison is judged by first-delivery acceptance and problems after the merge, never by a model's opinion of itself.
+- **No AI self-scores:** A comparison is judged by first-delivery acceptance and post-confirmation problems, never by a model's opinion of itself.
   An imported policy pack advances one layer at a time, so it cannot change execution and audit together.
-- **Counter-metric:** A change counts as clearly better on first-delivery acceptance or on problems after the merge only if the other is not worse.
+- **Counter-metric:** A change counts as clearly better on first-delivery acceptance or on post-confirmation problems only if the other is not worse.
   (See SPEC §6 and SPEC §5.)
 
 ## 10. Working as a Team

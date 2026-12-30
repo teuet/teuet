@@ -250,7 +250,7 @@ Only a human creates, widens or revokes a grant; repository limits, expiry and r
 | Scope | What it allows |
 |---|---|
 | `verdict`, `verdict:<decision>` | A delegated verdict that never closes an item |
-| `acceptance`, `acceptance except <name>,<name>` | An `l3-delegated` approve that satisfies required `human` checks and closes merged items, except the listed task types or tags (an empty or malformed list is refused); the L3's answers to Asks (§4.5) |
+| `acceptance`, `acceptance except <name>,<name>` | An `l3-delegated` approval satisfying required `human` checks for confirmation, except the listed task types or tags (an empty or malformed list is refused); the L3's answers to Asks (§4.5) |
 
 `grantee` is the member whose supervisor may use the grant.
 A grant covers only items of the person who gave it, also older ones that name the person's supervisor as `owner`.
@@ -319,7 +319,7 @@ First match wins.
 |---|---|
 | KR `achieved` / `paused` | Closed / paused |
 | KR `no_work` | No item that is not cancelled |
-| KR `landed_open` / `in_progress` | Landed count equals scope / otherwise |
+| KR `landed_open` / `in_progress` | Confirmed count equals scope / otherwise |
 | Objective `archived` | Closed |
 | Objective `done` | At least one KR, and every one achieved |
 | Objective `in_progress` | An item is open, running or delivered |
@@ -867,6 +867,8 @@ Sessions are not collected.
   Rebase the delivered commits with Git on the observed target tip and publish by guarded fast-forward.
   Only the registered branch may move, using one refspec, `--no-follow-tags`, `--recurse-submodules=no`, and no force.
   Preserve authors and full messages and omit merge commits, empty commits and patches already on the target.
+  Check the messages of the commits that would be added to the target.
+  When replay adds no commits, record that the change was already on the branch and continue with the same checks and confirmation.
   If the target moved, repeat the rebase and guarded update immediately in the same lease.
   A conflict reported by Git ends the merge and returns the item once with the target and conflicting files.
   The next delivery gets its own checks.
@@ -1142,7 +1144,7 @@ One without an owner opens for each person of the space: its members, or without
 | Detector | Condition (default) |
 |---|---|
 | `idle_wait` | The deadline from §2.1 arrives without a new item event. An overdue system wait opens the existing supervisor escalation question with the reason and last event, unless a question already holds the item. One question or alert covers items with the same blocker. People retain their Ask deadline alert, and waiting for an active dependency does not alert. |
-| `loop` | Same `failure_class` on two consecutive attempts, neither recorded for a merge conflict by an earlier version, unless a current worker or verifier has a live lease with recent progress (§8.3); also the third delivery under one goal revision, and the fifth of the item, that follows a failed check or a rejection of the one before (T5, or a check that failed after the merge), once each. One after a merge conflict, a moved base, an interruption or a reopening does not count. The alert states how many followed a rejection and how many a failed check. It stops nothing |
+| `loop` | Same `failure_class` on two consecutive attempts, neither recorded for a merge conflict by an earlier version, unless a current worker or verifier has a live lease with recent progress (§8.3); also the third delivery under one goal revision, and the fifth of the item, that follows a failed check or a rejection of the one before (T5, before or after landing), once each. One after a merge conflict, a moved base, an interruption or a reopening does not count. The alert states how many followed a rejection and how many a failed check. It stops nothing |
 | `budget` | A token or wall-time cap crosses 70 / 85 / 100% (§10.1). Cost is never alerted |
 | `credential_invalid` | Probe failure on a credential pool (§8.1) |
 | `ready_unrunnable` | Ready for 15 min without an eligible node or runtime, unless waiting for a known quota reset. A routing rule that blocks the current step alerts on the next sweep (§4.3). It MUST name the cause |
@@ -1181,16 +1183,16 @@ The addressee answers from their brief or status with `teuet ask answer --alert 
 Acceptance covers the cause until the share rises by more than a quarter in the same unit.
 A change of unit makes the new reading the accepted baseline without reopening the alert.
 A `changed` answer can add `--item ITEM`.
-The alert and item show the answer, and `teuet efficiency` shows the item, its landing time and the comparison.
-The first sweep at least 24 h after confirmation with the commit on the target branch compares the first day after landing with the day before the answer, or before the landing if the item had already landed.
-Both measurements include counts and shares for waste, repeated rounds and confirmed items with problems found after merging.
+The alert and item show the answer, and `teuet efficiency` shows the item, confirmation time and comparison.
+The first sweep at least 24 h after confirmation with the delivery on all targets compares the day after confirmation with the day before the earlier of the answer and confirmation.
+Both show counts and shares for waste, repeated rounds and confirmed items with post-confirmation problems.
 Waste must fall and neither other share can rise.
 A failed or unknown comparison opens the alert again with the earlier answer, the item and all three pairs.
 A share with insufficient evidence is unknown and shows its counts.
 Waste comparisons across units are unknown and give the reason.
 Earlier readings without a stored unit use tokens.
 A change can be withdrawn in the same item by the supervisor.
-Reopening the item restarts the wait at its next landing.
+Reopening the item restarts the wait at its next confirmation.
 Cancellation ends the wait, and while the item is parked the alert returns with the answer if the waste share rises by more than a quarter.
 Without an item the first sweep at least 24 h after the answer still judges waste alone.
 After improvement, a different cause or a fresh day's breach can open a new alert.
@@ -1355,7 +1357,8 @@ Halves are compared only for changes no person asked for and for two wordings of
   For one of a supervisor or proposal L0 first queues a reviewer run without an item on another vendor than its author's, repeated an hour after a run without an answer: `approve` starts the comparison, `request_changes` drops the rule.
   One that also reaches supervisors or replaces a person's rule waits for a person, who can keep or drop it at any time.
 - **Results.**
-  Every enrolled item gives one result per number, read as of 24 hours after its creation: first acceptance on the first delivery, tokens if closed, a post-merge problem (a reported defect or a reopening).
+  At 24 hours each enrolled item yields first-delivery acceptance, tokens if confirmed and any post-confirmation problem.
+  Problems include reported defects, reopenings and pre-0.11 post-merge failures or regression questions.
   Unfinished items count as they stood.
   L0 pairs the halves in creation order for the sequential test.
 
@@ -1432,7 +1435,7 @@ An item may depend on another person's.
 - `accept --kr <KR>` (which may change goal or check and shows the difference) creates an item owned by that member and makes the requester's depend on it, in one transaction.
   `refuse` needs `--reason`.
   At the deadline the requester is reminded and nothing is accepted.
-- After a member's item lands, `teuet ask request --back <item> --reason "…"` asks them to `change`, `open_item` or `explain`.
+- For a member's delivered or confirmed item, `teuet ask request --back <item> --reason "…"` asks them to `change`, `open_item` or `explain`.
 
 **Remarks.**
 A `teuet say` from anybody else is kept with the item under its author, enters no brief and reaches no running worker.
@@ -1509,7 +1512,7 @@ Irreversible actions are **never** auto-approved.
 | When | What |
 |---|---|
 | At once | An L2 transfer; an item stopped or refused twice per goal revision; an item marked with `teuet await` that needs a person; a person's word; a pressing Ask, alert or P0 finding for the caller; a remark or transfer on their item; words to the supervisor (§7.8); the answer or expiry of their work request; any other event of a goal with L2 off; any state change of `--dossier <D>` |
-| 60 s after the first, or with the above | Closed awaited items, KRs with all items closed, `upstream_changed` alerts, other pressing findings |
+| 60 s after the first, or with the above | Closed awaited items, KRs with all items confirmed, `upstream_changed` alerts, other pressing findings |
 | With the next wake, after 30 minutes, or with the row above at once when the caller's last unfinished item closes | At most 40 lines: ordinary closings, settlements by L2 or a rule, runtime changes |
 
 - An update of a standing alert is no event unless its kind or addressee changes or its urgency rises; every upstream change is one.
@@ -2114,12 +2117,17 @@ When space runs out during checkout it logs once and falls back to the worktree 
 
 Workers and reviewers keep standalone clones for resume.
 Stock adapters can hard-link objects on the same filesystem.
-Across filesystems, on Windows, for custom commands and wrappers, and after a repack race, the node copies objects.
+On another filesystem they link the objects of a bare repository that the node keeps beside the clones and fetches into before each start, so no cleanup in the source reaches a clone.
+On Windows, for custom commands and wrappers, and after a repack race, the node copies the objects of the source.
 Before a confined runtime resumes, the node breaks any hard links.
-Clones have private refs and hooks and no alternates.
+Clones have private refs and hooks, no alternates and no automatic Git maintenance.
 Operators MUST enforce host filesystem isolation (§12.2).
 Use a custom runtime command or a separate filesystem if a sandbox hides the source or mounts it read-only.
 Object owners can change permissions through hard links.
+
+`<home>/worktrees`, where the clones lie, MAY be a symbolic link to a directory on another disk.
+While the directory is missing or not writable, the node takes no work, says so in its log, on the heartbeat and in `teuet node doctor`, and makes nothing in its place.
+Doctor warns when less than 5 GiB is free there.
 
 ### 9.5 Secret scanning
 Artifacts and logs MUST be secret-scanned before CAS acknowledges storage.
@@ -2679,7 +2687,7 @@ An unconfirmed item whose delivery is on its target reads "landed, not yet confi
 
 **Status lines** are computed by L0 for one member and their supervisor (K4), in the groups needs you, stopped, running, waiting, quota, longest standing first.
 `teuet status`, `teuet show`, Work, Activity > Decisions (`GET /api/v1/views/attention`), the L3 brief and `l3 wait` show the same lines, with the same name, reason and next step.
-- **What waits for a member** is their lines in "needs you" and "stopped": what is addressed to them, their items that wait for a decision or stopped, and their KRs whose items all landed.
+- **What waits for a member** in "needs you" and "stopped" includes requests to them, their stopped items or ones awaiting decisions, and their KRs with all non-cancelled items confirmed.
   What names no person is everybody's.
   An item that needs another member stands under "waiting" with that name.
 - **Who goes first.**

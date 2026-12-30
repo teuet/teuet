@@ -2221,7 +2221,7 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 				publishedEffects, _ = PublishedSideEffects(ctx, tx, *d, matches)
 			}
 			for _, t := range d.RepoTargets {
-				if se, landed := publishedEffects[t.RepoID]; landed {
+				if se, landed := publishedEffects[t.RepoID]; landed && se.Reason != domain.SideEffectAlreadyPresent {
 					if pubTo, err := RecordedPublishTo(ctx, tx, se); err == nil {
 						if _, _, ok := domain.ParseSharedGit(pubTo); ok {
 							shared[t.RepoID] = pubTo
