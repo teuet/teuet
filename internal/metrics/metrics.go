@@ -370,7 +370,7 @@ func InWindow(at time.Time, window domain.TimeRange) bool {
 	return (window.From.IsZero() || !at.Before(window.From)) && (window.To.IsZero() || at.Before(window.To))
 }
 
-func medianSorted(values []float64) float64 {
+func MedianSorted(values []float64) float64 {
 	n := len(values)
 	return (values[(n-1)/2] + values[n/2]) / 2
 }

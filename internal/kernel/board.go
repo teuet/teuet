@@ -16,11 +16,16 @@ import (
 // its state stage, grouped by what it waits on, and a dossier with an active run carries the worker executing it (K4).
 func (s *service) BoardView(ctx context.Context, member domain.ID) (domain.BoardView, error) {
 	board, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.BoardView, error) {
-		w, err := s.readWork(ctx, r, utc(s.clock.Now()), true)
+		w, err := s.readWork(ctx, r, utc(s.clock.Now()), false)
 		if err != nil {
 			return domain.BoardView{}, err
 		}
-		populateKROutlook(&w.goals, w.dossiers, w.runs)
+		if err := w.finishedPipelines(ctx, r); err != nil {
+			return domain.BoardView{}, err
+		}
+		if err := loadKROutlook(ctx, r, &w.goals, w.dossiers); err != nil {
+			return domain.BoardView{}, err
+		}
 		board := buildBoardView(w.goals, w.runs, w.facts)
 		accountForItemNumbers(&board, w.dossiers)
 		board.Status = statusLines(w, member)

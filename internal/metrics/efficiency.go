@@ -360,7 +360,7 @@ func ratioDistribution(hist, win []float64, kind string, asOf time.Time) (expect
 		return domain.Unavailable[float64](reason, asOf), domain.Unavailable[float64](reason, asOf), domain.Unavailable[float64](reason, asOf)
 	}
 	slices.Sort(hist)
-	exp := medianSorted(hist)
+	exp := MedianSorted(hist)
 	expected = domain.Measured(exp, asOf)
 	if len(win) == 0 {
 		reason := ReasonCode("no_window_tier_measurements_"+kindCode, nil)
@@ -375,7 +375,7 @@ func ratioDistribution(hist, win []float64, kind string, asOf time.Time) (expect
 		ratios[i] = actual / exp
 	}
 	slices.Sort(ratios)
-	return expected, domain.Measured(medianSorted(ratios), asOf), domain.Measured(p95Sorted(ratios), asOf)
+	return expected, domain.Measured(MedianSorted(ratios), asOf), domain.Measured(p95Sorted(ratios), asOf)
 }
 
 // aiOverturnRate computes SPEC §13.2: decisions by L2/L3/reviewer/auditor/router later overturned by a human / decisions.

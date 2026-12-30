@@ -76,9 +76,8 @@ func readWaitFacts(ctx context.Context, r store.Reader, asks []domain.Ask, asOf 
 // recentRuns is how far back the budget, the quota runways and the shortcuts look at the runs of any item.
 const recentRuns = 24 * time.Hour
 
-// readWork reads the work for a view. The history of finished items is only for the board, which
-// shows their pipelines: what the other views show of them follows from the items themselves, the
-// inbox and the runs of the last day, so their cost does not grow with the finished items.
+// readWork reads live waits, the inbox and recent runs. The board adds the
+// evidence for finished pipelines separately, after settling the live waits.
 func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, finished bool) (w workFacts, err error) {
 	asks, err := r.PendingAsks(ctx)
 	if err != nil {
@@ -121,7 +120,7 @@ func (w *workFacts) readHistory(ctx context.Context, r store.Reader) error {
 	if w.ids == nil || len(w.ids) > 0 {
 		kinds := slices.Concat(statusAuditKinds, pipelineAuditKinds)
 		if w.ids == nil {
-			kinds = append(kinds, landedAuditKinds...)
+			kinds = append(kinds, domain.EventProbeRecorded)
 		}
 		var err error
 		if rows, err = r.Audit(ctx, store.AuditFilter{DossierIDs: w.ids, Kinds: kinds}); err != nil {

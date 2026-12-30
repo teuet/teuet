@@ -153,7 +153,7 @@ func askResponseTimes(asks []domain.Ask, evidence evidenceIndex, window domain.T
 		p95.Reading.Unavailable = median.Reading.Unavailable
 		return median, p95
 	}
-	median.Reading.Value = new(medianSorted(seconds))
+	median.Reading.Value = new(MedianSorted(seconds))
 	p95.Reading.Value = new(p95Sorted(seconds))
 	return median, p95
 }

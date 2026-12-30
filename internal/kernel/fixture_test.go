@@ -554,15 +554,50 @@ func (tx *testTx) Runs(_ context.Context, dossier *domain.ID) ([]domain.Run, err
 	return slices.DeleteFunc(rows, func(r domain.Run) bool { return dossier != nil && !sameOptional(r.DossierID, dossier) }), nil
 }
 
-func (tx *testTx) WorkingRuns(ctx context.Context, at time.Time) ([]domain.Run, error) {
-	runs, err := tx.Runs(ctx, nil)
-	return slices.DeleteFunc(runs, func(run domain.Run) bool {
-		if run.DossierID == nil || run.Kind == domain.KindShadow {
-			return true
+func (tx *testTx) PipelineEvents(ctx context.Context, ids []domain.ID) ([]domain.AuditRow, error) {
+	return tx.Audit(ctx, store.AuditFilter{DossierIDs: ids, Kinds: slices.Concat(pipelineAuditKinds, []domain.EventKind{domain.EventProbeRecorded, domain.EventDossierReopened})})
+}
+
+func (tx *testTx) PipelineRuns(ctx context.Context, scopes []store.PipelineScope) ([]store.PipelineRun, error) {
+	var out []store.PipelineRun
+	for _, scope := range scopes {
+		runs, err := tx.Runs(ctx, &scope.ID)
+		if err != nil {
+			return nil, err
 		}
-		d := tx.dossiers[*run.DossierID]
-		return d.State != domain.DossierConfirmed || d.ComplexityTier == nil || d.ConfirmedAt == nil || !d.ConfirmedAt.Before(at)
-	}), err
+		for _, r := range runs {
+			if r.Kind == domain.KindShadow || scope.WorkersOnly && r.Role != domain.RunWorker || scope.Rev != 0 && (r.IntentRev != scope.Rev || !scope.WorkersOnly && r.EndedAt != nil && r.QueuedAt.UnixMicro() < scope.Since) {
+				continue
+			}
+			out = append(out, store.PipelineRun{Run: r})
+		}
+	}
+	return out, nil
+}
+
+func (tx *testTx) WorkingSeconds(ctx context.Context, at time.Time) (map[domain.ID]float64, error) {
+	runs, err := tx.Runs(ctx, nil)
+	totals := map[domain.ID]float64{}
+	unfinished := map[domain.ID]bool{}
+	for _, run := range runs {
+		if run.DossierID == nil || run.Kind.In(domain.KindShadow, domain.KindSample) {
+			continue
+		}
+		id := *run.DossierID
+		d := tx.dossiers[id]
+		if d.State != domain.DossierConfirmed || d.ComplexityTier == nil || d.ConfirmedAt == nil || !d.ConfirmedAt.Before(at) {
+			continue
+		}
+		if run.EndedAt == nil {
+			unfinished[id] = true
+		} else if elapsed, ok := run.WorkingTime(*run.EndedAt); ok {
+			totals[id] += elapsed.Seconds()
+		}
+	}
+	for id := range unfinished {
+		delete(totals, id)
+	}
+	return totals, err
 }
 
 func (tx *testTx) TokenWasteRuns(ctx context.Context, baseline, day, end time.Time) ([]domain.Run, error) {

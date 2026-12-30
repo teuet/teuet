@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +55,17 @@ func (r rowCountReader) Runs(ctx context.Context, item *domain.ID) ([]domain.Run
 }
 func (r rowCountReader) RunsOf(ctx context.Context, items []domain.ID, since time.Time) ([]domain.Run, error) {
 	return counted[domain.Run](r.s, "RunsOf")(r.Reader.RunsOf(ctx, items, since))
+}
+func (r rowCountReader) PipelineEvents(ctx context.Context, ids []domain.ID) ([]domain.AuditRow, error) {
+	return counted[domain.AuditRow](r.s, "PipelineEvents")(r.Reader.PipelineEvents(ctx, ids))
+}
+func (r rowCountReader) PipelineRuns(ctx context.Context, scopes []store.PipelineScope) ([]store.PipelineRun, error) {
+	return counted[store.PipelineRun](r.s, "PipelineRuns")(r.Reader.PipelineRuns(ctx, scopes))
+}
+func (r rowCountReader) WorkingSeconds(ctx context.Context, at time.Time) (map[domain.ID]float64, error) {
+	totals, err := r.Reader.WorkingSeconds(ctx, at)
+	r.s.rows["WorkingSeconds"] += len(totals)
+	return totals, err
 }
 func (r rowCountReader) Audit(ctx context.Context, f store.AuditFilter) ([]domain.AuditRow, error) {
 	return counted[domain.AuditRow](r.s, "Audit")(r.Reader.Audit(ctx, f))
@@ -138,6 +150,66 @@ func TestFinishedItemsAddOnlyTheirOwnRow(t *testing.T) {
 		if !maps.Equal(before[name], after[name]) {
 			t.Errorf("%s reads more with %d more finished items:\n%v\n%v", name, finished, before[name], after[name])
 		}
+	}
+}
+
+func TestBoardFinishedHistory(t *testing.T) {
+	l := newPastLedger(t, filepath.Join(t.TempDir(), "ledger.sqlite"))
+	db := &rowCountStore{Store: l.db}
+	svc := l.service(db)
+	l.finish(30, 0)
+	read := func() string {
+		db.reset()
+		board := unwrap(svc.BoardView(t.Context(), "alice"))(t)
+		// Compare every stage with the full-history path, including the
+		// distinction between no receipts and an unverified delivery.
+		check(t, l.db.View(t.Context(), func(r store.Reader) error {
+			w := unwrap(svc.readWork(t.Context(), r, l.clock.at, true))(t)
+			want := buildBoardView(w.goals, w.runs, w.facts)
+			for i, lane := range board.Lanes {
+				for j, kr := range lane.KeyResults {
+					for k, cell := range kr.Rows {
+						full := want.Lanes[i].KeyResults[j].Rows[k]
+						if !slices.Equal(unwrap(json.Marshal(cell))(t), unwrap(json.Marshal(full))(t)) {
+							t.Errorf("cell %s differs from full history", cell.DossierID)
+						}
+					}
+				}
+			}
+			return nil
+		}))
+		return string(unwrap(json.Marshal(board))(t))
+	}
+	before := read()
+	rows := db.rows
+	l.write(func() {
+		for i := range 30 {
+			id := domain.ID(fmt.Sprintf("past-%05d", i))
+			for range 10 {
+				check(t, l.tx.AppendEvent(t.Context(), l.event(domain.EventDossierTouched, domain.EntityDossier, id, id, l.clock.at)))
+			}
+		}
+	})
+	if got := read(); got != before {
+		t.Error("unrelated activity changed the board")
+	}
+	if !maps.Equal(rows, db.rows) {
+		t.Errorf("finished history increased reads from %v to %v", rows, db.rows)
+	}
+
+	// Retries in the present round change the count, but not the last worker.
+	l.write(func() {
+		d := unwrap(l.tx.Dossier(t.Context(), "past-00000"))(t)
+		for i := range 20 {
+			l.run(domain.ID(fmt.Sprintf("retry-%d", i)), d, domain.RunWorker, domain.RunFailed, "fake", d.CreatedAt.Add(21*time.Minute))
+		}
+	})
+	board := read()
+	if !maps.Equal(rows, db.rows) {
+		t.Errorf("retries increased reads from %v to %v", rows, db.rows)
+	}
+	if !strings.Contains(board, `"attempts":21`) || !strings.Contains(board, "past-00000-work-2") {
+		t.Error("board lost the retry count or the last worker")
 	}
 }
 

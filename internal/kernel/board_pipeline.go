@@ -16,6 +16,7 @@ import (
 // dossierFacts is what one dossier's pipeline is derived from: its runs and the records each stage leaves behind.
 type dossierFacts struct {
 	runs          []domain.Run
+	attempts      map[domain.RunRole]int
 	probes        []domain.ProbeResult
 	currentProbes []domain.ProbeResult // non-nil when verification is bound to a landed delivery
 	verdicts      []domain.Verdict
@@ -244,8 +245,57 @@ type noteFacts struct {
 
 func (n noteFacts) empty() bool { return len(n.hashes) == 0 && n.from == "" && n.by == "" }
 
-// collectFacts reads what the pipelines of the items are derived from. rows are their events of
-// pipelineAuditKinds, and of landedAuditKinds when a confirmed item is among them.
+// Finished items have no live waits. First locate the present round, then
+// fetch the stage runs within it, keeping their original attempt counts.
+func (w *workFacts) finishedPipelines(ctx context.Context, r store.Reader) error {
+	finished := workFacts{byID: w.byID}
+	for _, d := range w.dossiers {
+		if domain.TerminalState(d.State) && d.FoldedInto == nil {
+			finished.items = append(finished.items, d)
+			finished.ids = append(finished.ids, d.ID)
+		}
+	}
+	if len(finished.ids) == 0 {
+		return nil
+	}
+	rows, err := r.PipelineEvents(ctx, finished.ids)
+	if err != nil {
+		return err
+	}
+	finished.effects, err = r.SideEffects(ctx, store.SideEffectFilter{DossierIDs: finished.ids})
+	if err != nil {
+		return err
+	}
+	if err := finished.collectFacts(ctx, r, rows); err != nil {
+		return err
+	}
+	var scopes []store.PipelineScope
+	for _, d := range finished.items {
+		f := finished.facts[d.ID]
+		w.facts[d.ID] = f
+		f.present().runs = nil
+		scope := store.PipelineScope{ID: d.ID}
+		if ret := f.roundReturn; ret != nil {
+			scope.Rev, scope.Since = d.Intent.Rev, ret.At.UnixMicro()
+		}
+		scopes = append(scopes, scope)
+	}
+	runs, err := r.PipelineRuns(ctx, scopes)
+	if err != nil {
+		return err
+	}
+	for _, run := range runs {
+		f := w.facts[*run.DossierID].present()
+		f.runs = append(f.runs, run.Run)
+		if f.attempts == nil {
+			f.attempts = make(map[domain.RunRole]int)
+		}
+		f.attempts[run.Role] = run.Attempts
+	}
+	return nil
+}
+
+// collectFacts reads the records behind the pipelines of the selected items.
 func (w *workFacts) collectFacts(ctx context.Context, r store.Reader, rows []domain.AuditRow) error {
 	noted := w.ids // and the requirements and designs that these follow
 	for _, d := range w.items {
@@ -292,6 +342,25 @@ func (w *workFacts) collectFacts(ctx context.Context, r store.Reader, rows []dom
 			f.verdicts = append(f.verdicts, verdict)
 		}
 	}
+	// A worker-chosen design refers to the first worker. For a stopped
+	// L2 decision the latest worker tells us whether work resumed.
+	if w.runs == nil {
+		var workers []store.PipelineScope
+		for _, d := range w.items {
+			if domain.TerminalState(d.State) && (d.WaitingOn == domain.WaitL2 || slices.ContainsFunc(links[d.ID], func(n store.Note) bool { return n.Type == domain.ArtifactDesign })) {
+				workers = append(workers, store.PipelineScope{ID: d.ID, Rev: d.Intent.Rev, WorkersOnly: true})
+			}
+		}
+		if len(workers) > 0 {
+			runs, err := r.PipelineRuns(ctx, workers)
+			if err != nil {
+				return err
+			}
+			for _, run := range runs {
+				w.runs = append(w.runs, run.Run)
+			}
+		}
+	}
 	for _, run := range w.runs {
 		if f := facts[ptrID(run.DossierID)]; f != nil && run.Kind != domain.KindShadow {
 			f.runs = append(f.runs, run)
@@ -318,46 +387,19 @@ func (w *workFacts) collectFacts(ctx context.Context, r store.Reader, rows []dom
 	return w.collectPipelineHistory(ctx, r, rows)
 }
 
-// pipelineAuditKinds are the events that a pipeline shows. landedAuditKinds, with those of
-// statusAuditKinds, tell which checks a confirmed item landed with.
-var (
-	pipelineAuditKinds = []domain.EventKind{domain.EventDefectReported, domain.EventDossierTouched, domain.EventVerdictRecorded}
-	landedAuditKinds   = []domain.EventKind{domain.EventProbeRecorded, domain.EventRunLeased, domain.EventSideEffectRequested}
-)
+var pipelineAuditKinds = []domain.EventKind{domain.EventDefectReported, domain.EventDossierTouched, domain.EventVerdictRecorded}
 
 func (w *workFacts) collectPipelineHistory(ctx context.Context, r store.Reader, rows []domain.AuditRow) error {
 	facts := w.facts
-	reader := pipelineProbeReader{history: make(map[domain.ID][]domain.AuditRow), probes: make(map[domain.ID][]domain.ProbeResult)}
-	needsPublication := false
+	history := make(map[domain.ID][]domain.AuditRow)
 	for _, d := range w.items {
 		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 			facts[d.ID].delivery = d.Delivery.ArtifactSHA256
 		}
-		if d.State != domain.DossierConfirmed || d.Delivery == nil {
-			continue
-		}
-		f := facts[d.ID]
-		f.currentProbes = []domain.ProbeResult{}
-		if len(f.probes) > 0 && d.Delivery.IntentRev == d.Intent.Rev {
-			reader.history[d.ID] = nil
-			reader.probes[d.ID] = f.probes
-			needsPublication = needsPublication || dispatch.NeedsVerifier(d)
-		}
-	}
-	if needsPublication {
-		repos, err := r.Repositories(ctx)
-		if err != nil {
-			return err
-		}
-		reader.repos = make(map[domain.ID]domain.Repository, len(repos))
-		for _, repo := range repos {
-			reader.repos[repo.ID] = repo
-		}
-		reader.effects = make(map[domain.ID][]domain.SideEffect)
-		reader.ops = make(map[domain.Hash]domain.SideEffect, len(w.effects))
-		for _, e := range w.effects {
-			reader.effects[e.DossierID] = append(reader.effects[e.DossierID], e)
-			reader.ops[e.OpID] = e
+		// The present round distinguishes a landed delivery with no receipts
+		// from a delivery that still has to be checked.
+		if d.State == domain.DossierConfirmed && d.Delivery != nil {
+			facts[d.ID].currentProbes = []domain.ProbeResult{}
 		}
 	}
 	approvals := make(map[domain.ID][]domain.AuditRow) // those that replaced a review
@@ -385,10 +427,8 @@ func (w *workFacts) collectPipelineHistory(ctx context.Context, r store.Reader, 
 				slices.Contains(row.Detail.ArtifactHashes, f.delivery) {
 				f.reviewReason = row.Detail.ReasonCode
 			}
-		default:
-			if history, ok := reader.history[id]; ok {
-				reader.history[id] = append(history, row)
-			}
+		case domain.EventProbeRecorded:
+			history[id] = append(history[id], row)
 		}
 	}
 	for _, d := range w.items {
@@ -400,8 +440,8 @@ func (w *workFacts) collectPipelineHistory(ctx context.Context, r store.Reader, 
 			f.cur.seen = f.seen && f.cur.delivery != ""
 		}
 		f.outcome = itemOutcome(d, f.effects, f.seen)
-		if history, ok := reader.history[d.ID]; ok {
-			receipts, err := currentProbes(ctx, reader, d, f.probes, domain.NonNilSlice(history))
+		if d.State == domain.DossierConfirmed && d.Delivery != nil {
+			receipts, err := currentProbes(ctx, r, d, f.probes, domain.NonNilSlice(history[d.ID]))
 			if err != nil {
 				return err
 			}
@@ -409,51 +449,6 @@ func (w *workFacts) collectPipelineHistory(ctx context.Context, r store.Reader, 
 		}
 	}
 	return nil
-}
-
-// pipelineProbeReader serves the dossier-scoped reads used to match probes to a delivery.
-// Its embedded Reader is nil so a new read cannot silently query the store per dossier.
-type pipelineProbeReader struct {
-	store.Reader
-	history map[domain.ID][]domain.AuditRow
-	probes  map[domain.ID][]domain.ProbeResult
-	effects map[domain.ID][]domain.SideEffect
-	ops     map[domain.Hash]domain.SideEffect
-	repos   map[domain.ID]domain.Repository
-}
-
-func (r pipelineProbeReader) Audit(_ context.Context, filter store.AuditFilter) ([]domain.AuditRow, error) {
-	var rows []domain.AuditRow
-	for _, row := range r.history[*filter.DossierID] {
-		if slices.Contains(filter.Kinds, row.Kind) {
-			rows = append(rows, row)
-		}
-	}
-	return rows, nil
-}
-
-func (r pipelineProbeReader) ProbeResults(_ context.Context, id domain.ID) ([]domain.ProbeResult, error) {
-	return r.probes[id], nil
-}
-
-func (r pipelineProbeReader) SideEffects(_ context.Context, filter store.SideEffectFilter) ([]domain.SideEffect, error) {
-	return r.effects[*filter.DossierID], nil
-}
-
-func (r pipelineProbeReader) SideEffect(_ context.Context, opID domain.Hash) (domain.SideEffect, error) {
-	effect, ok := r.ops[opID]
-	if !ok {
-		return effect, store.ErrNotFound
-	}
-	return effect, nil
-}
-
-func (r pipelineProbeReader) Repository(_ context.Context, id domain.ID) (domain.Repository, error) {
-	repo, ok := r.repos[id]
-	if !ok {
-		return repo, store.ErrNotFound
-	}
-	return repo, nil
 }
 
 func taskType(d domain.Dossier) string { return strings.ToLower(strings.TrimSpace(d.TaskType)) }
@@ -678,6 +673,10 @@ func feedbackStep(f *dossierFacts) (domain.PipelineStep, bool) {
 	return domain.PipelineStep{Stage: domain.StageFeedback, Status: domain.PipelineFailed, Attempts: len(rows), EndedAt: &last}, true
 }
 
+func (f *dossierFacts) count(role domain.RunRole, runs []domain.Run) int {
+	return max(len(runs), f.attempts[role])
+}
+
 func roleRuns(f *dossierFacts, role domain.RunRole) []domain.Run {
 	var out []domain.Run
 	for _, r := range f.runs {
@@ -762,7 +761,7 @@ func workStep(state domain.DossierState, f *dossierFacts) domain.PipelineStep {
 	case last != nil && last.EndedAt != nil:
 		status = domain.PipelinePassed
 	}
-	st := step(domain.StageWork, status, len(runs), last)
+	st := step(domain.StageWork, status, f.count(domain.RunWorker, runs), last)
 	st.Queued = queued
 	return st
 }
@@ -794,12 +793,13 @@ func verifyStep(f *dossierFacts) domain.PipelineStep {
 		ids = append(ids, id)
 	}
 	slices.SortFunc(ids, func(a, b domain.ID) int { return cmp.Or(rounds[a].at.Compare(rounds[b].at), cmp.Compare(a, b)) })
-	st := domain.PipelineStep{Stage: domain.StageVerify, Status: domain.PipelinePending, Attempts: len(ids)}
+	attempts := len(ids) + f.count(domain.RunVerifier, runs) - len(runs)
+	st := domain.PipelineStep{Stage: domain.StageVerify, Status: domain.PipelinePending, Attempts: attempts}
 	if len(ids) > 0 && f.currentProbes == nil {
 		latest := ids[len(ids)-1]
 		st.RunID = latest
 		if i := slices.IndexFunc(runs, func(r domain.Run) bool { return r.ID == latest }); i >= 0 {
-			st = step(domain.StageVerify, domain.PipelinePending, len(ids), &runs[i])
+			st = step(domain.StageVerify, domain.PipelinePending, attempts, &runs[i])
 		}
 		if rd := rounds[latest]; !rd.at.IsZero() {
 			st.EndedAt = &rd.at
@@ -811,10 +811,10 @@ func verifyStep(f *dossierFacts) domain.PipelineStep {
 	}
 	if len(f.currentProbes) > 0 {
 		latest := slices.MaxFunc(f.currentProbes, compareProbeRecency)
-		st = step(domain.StageVerify, domain.PipelinePassed, len(ids), nil)
+		st = step(domain.StageVerify, domain.PipelinePassed, attempts, nil)
 		st.RunID, st.EndedAt = latest.RunID, &latest.RecordedAt
 		if i := slices.IndexFunc(runs, func(r domain.Run) bool { return r.ID == latest.RunID }); i >= 0 {
-			st = step(domain.StageVerify, domain.PipelinePassed, len(ids), &runs[i])
+			st = step(domain.StageVerify, domain.PipelinePassed, attempts, &runs[i])
 		}
 		for _, p := range f.currentProbes {
 			if p.Result != domain.VerificationPass {
@@ -826,7 +826,7 @@ func verifyStep(f *dossierFacts) domain.PipelineStep {
 	switch {
 	case anyActive(runs):
 		st.Status = domain.PipelineRunning
-	case len(ids) == 0 && !f.probed:
+	case attempts == 0 && !f.probed:
 		st.Status, st.SkipReason = domain.PipelineSkipped, "no_command_checks"
 	case st.Status == domain.PipelinePending && runFailed(lastRun(runs)):
 		st.Status = domain.PipelineFailed
@@ -856,7 +856,7 @@ func verdictsBy(f *dossierFacts, human bool) []domain.Verdict {
 func reviewStep(f *dossierFacts) domain.PipelineStep {
 	runs := roleRuns(f, domain.RunReviewer)
 	vs := verdictsBy(f, false)
-	st := step(domain.StageReview, domain.PipelinePending, max(len(runs), len(vs)), lastRun(runs))
+	st := step(domain.StageReview, domain.PipelinePending, max(f.count(domain.RunReviewer, runs), len(vs)), lastRun(runs))
 	last := lastRun(runs)
 	queued := last != nil && last.EndedAt == nil && f.confirmedAt == nil
 	// A rejection speaks for the delivery it judged only, an approval also for one that retains it.
@@ -908,7 +908,8 @@ func auditStep(f *dossierFacts) domain.PipelineStep {
 		open = open || af.ForSupervisor()
 		tally[af.State]++
 	}
-	st := step(domain.StageAudit, domain.PipelinePending, len(ids), lastRun(runs))
+	attempts := len(ids) + f.count(domain.RunAuditor, runs) - len(runs)
+	st := step(domain.StageAudit, domain.PipelinePending, attempts, lastRun(runs))
 	if len(f.findings) > 0 {
 		st.Findings = tally
 	}
@@ -925,7 +926,7 @@ func auditStep(f *dossierFacts) domain.PipelineStep {
 		st.Status = domain.PipelineFailed
 	case runCancelled(lastRun(runs)):
 		st.Status, st.SkipReason = domain.PipelineSkipped, "run_cancelled"
-	case len(ids) > 0:
+	case attempts > 0:
 		st.Status = domain.PipelinePassed
 	}
 	st.Queued = st.Status == domain.PipelinePending && anyQueued(runs)
@@ -941,7 +942,7 @@ func mergeStep(f *dossierFacts) domain.PipelineStep {
 			run = previous
 		}
 	}
-	st := step(domain.StageMerge, domain.PipelinePending, max(len(runs), len(f.effects)), run)
+	st := step(domain.StageMerge, domain.PipelinePending, max(f.count(domain.RunMerge, runs), len(f.effects)), run)
 	st.Name = f.mergeName
 	if len(f.effects) > 0 {
 		e := slices.MaxFunc(f.effects, func(a, b domain.SideEffect) int {

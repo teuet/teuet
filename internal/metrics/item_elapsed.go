@@ -81,7 +81,7 @@ func itemElapsed(dossiers []domain.Dossier, runs []domain.Run, evidence evidence
 		return out, facts.evidence
 	}
 	slices.Sort(whole)
-	out.MedianSeconds = domain.Measured(medianSorted(whole), asOf)
+	out.MedianSeconds = domain.Measured(MedianSorted(whole), asOf)
 	if n := len(whole); n >= 5 {
 		out.P90Seconds = domain.Measured(whole[n-1-n/10], asOf) // nearest rank: ceil(0.9*n)
 	}
@@ -91,7 +91,7 @@ func itemElapsed(dossiers []domain.Dossier, runs []domain.Run, evidence evidence
 		for _, value := range seconds[i] {
 			total += value
 		}
-		out.Parts = append(out.Parts, domain.ItemElapsedPart{Name: part.name, MedianSeconds: medianSorted(seconds[i]), TotalSeconds: total})
+		out.Parts = append(out.Parts, domain.ItemElapsedPart{Name: part.name, MedianSeconds: MedianSorted(seconds[i]), TotalSeconds: total})
 	}
 	return out, facts.evidence
 }

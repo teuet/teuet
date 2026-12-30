@@ -149,7 +149,9 @@ type Reader interface {
 	// RunsOf returns every run of the given items, and of any other item or none those that have
 	// not ended before since.
 	RunsOf(ctx context.Context, dossiers []domain.ID, since time.Time) ([]domain.Run, error)
-	WorkingRuns(context.Context, time.Time) ([]domain.Run, error)
+	WorkingSeconds(context.Context, time.Time) (map[domain.ID]float64, error)
+	PipelineEvents(context.Context, []domain.ID) ([]domain.AuditRow, error)
+	PipelineRuns(context.Context, []PipelineScope) ([]PipelineRun, error)
 	TokenWasteRuns(ctx context.Context, baseline, day, end time.Time) ([]domain.Run, error)
 	RecentResourceRuns(context.Context, domain.ID, domain.RunRole) ([]domain.Run, error)
 	// ActiveRuns returns every run across the ledger that has not ended (SPEC §4.3): the

@@ -34,34 +34,47 @@ func (s *service) GoalsView(ctx context.Context) (domain.GoalsView, error) {
 		if err != nil {
 			return domain.GoalsView{}, err
 		}
-		var runs []domain.Run
-		if slices.ContainsFunc(dossiers, func(d domain.Dossier) bool {
-			return isRemainingDossier(d) && d.ComplexityTier != nil
-		}) {
-			runs, err = r.WorkingRuns(ctx, view.AsOf)
-			if err != nil {
-				return domain.GoalsView{}, err
-			}
+		if err := loadKROutlook(ctx, r, &view, dossiers); err != nil {
+			return domain.GoalsView{}, err
 		}
-		populateKROutlook(&view, dossiers, runs)
 		trimGoalsView(&view, dossiers)
 		return view, nil
 	})
+}
+
+func loadKROutlook(ctx context.Context, r store.Reader, view *domain.GoalsView, dossiers []domain.Dossier) error {
+	var totals map[domain.ID]float64
+	if slices.ContainsFunc(dossiers, func(d domain.Dossier) bool {
+		return isRemainingDossier(d) && d.ComplexityTier != nil
+	}) {
+		var err error
+		totals, err = r.WorkingSeconds(ctx, view.AsOf)
+		if err != nil {
+			return err
+		}
+	}
+	populateKROutlook(view, dossiers, totals)
+	return nil
 }
 
 func isRemainingDossier(d domain.Dossier) bool {
 	return d.FoldedInto == nil && !domain.TerminalState(d.State)
 }
 
-func populateKROutlook(view *domain.GoalsView, dossiers []domain.Dossier, runs []domain.Run) {
+func populateKROutlook(view *domain.GoalsView, dossiers []domain.Dossier, totals map[domain.ID]float64) {
 	remaining := remainingByKR(dossiers)
 	at := view.AsOf
 	medians := make(map[domain.ComplexityTier]*float64)
-	if len(remaining) > 0 && len(runs) > 0 {
-		// An empty window ending at the snapshot time yields just the historical medians.
-		for _, stats := range metrics.TierPredictability(dossiers, runs, domain.TimeRange{From: at, To: at}, at) {
-			medians[stats.Tier] = stats.ExpectedWorkingSec.Value
+	samples := map[domain.ComplexityTier][]float64{}
+	for _, d := range dossiers {
+		if seconds, ok := totals[d.ID]; ok {
+			tier := *d.ComplexityTier
+			samples[tier] = append(samples[tier], seconds)
 		}
+	}
+	for tier, times := range samples {
+		slices.Sort(times)
+		medians[tier] = new(metrics.MedianSorted(times))
 	}
 	for _, group := range [][]domain.ObjectiveProgress{view.Objectives, view.Closed} {
 		for _, objective := range group {
