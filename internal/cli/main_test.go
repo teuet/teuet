@@ -65,6 +65,15 @@ func TestMain(m *testing.M) {
 	if err := setTestHome(home); err != nil {
 		panic(err)
 	}
+	if os.Getenv("GIT_CONFIG_GLOBAL") == os.DevNull {
+		gitconfig := filepath.Join(home, ".gitconfig")
+		if err := os.WriteFile(gitconfig, []byte("[user]\n\tname = alice\n\temail = alice@example.invalid\n"), 0o600); err != nil {
+			panic(err)
+		}
+		if err := os.Setenv("GIT_CONFIG_GLOBAL", gitconfig); err != nil {
+			panic(err)
+		}
+	}
 	code := m.Run()
 	_ = os.RemoveAll(home)
 	os.Exit(code)

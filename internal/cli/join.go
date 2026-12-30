@@ -381,6 +381,14 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 	})
 	probed := len(cfg.runtimes) > 0
 	if probed {
+		roots := maps.Clone(settings.RepoRoots)
+		if roots == nil {
+			roots = make(map[domain.ID]string, len(cfg.repoRoots))
+		}
+		maps.Copy(roots, cfg.repoRoots)
+		if check, missing := checkGitIdentity(ctx, roots); missing {
+			return errors.New(check.Hint)
+		}
 		discovered, err = discover(ctx, plugin.NewHost(), cfg.runtimes)
 		if err != nil {
 			return fmt.Errorf("discover runtimes: %w", err)
