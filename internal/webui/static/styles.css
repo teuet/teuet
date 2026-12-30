@@ -31,12 +31,12 @@
   --float: #ffffff;            /* E3 popover, palette: the only layer with a shadow */
   --ink: #1a2230;
   --ink-2: #3a4658;            /* secondary ink: KR handle, band figures */
-  --muted: #5b6676;
+  --muted: #5a6573;
   --line: #e2e6ec;
   --band: #f3f5f8;             /* KR header band, table head, sticky sub-headers */
   --band-done: #f1f7f4;        /* band of an achieved KR (a 4% --ok tint, flat) */
   --accent: #107d88;          /* the one accent: telemetry / live / selected; 4.5:1 on --bg */
-  --focus: #0b8793;           /* accent darkened to clear 3:1 on light surfaces */
+  --focus: #107d88;           /* same accent for the one focus ring */
 
   /* Functional state palette: each hue encodes one kernel state */
   --ok: #3ba776;              /* ok / proceed */
@@ -51,9 +51,9 @@
 
   /* Text-grade variants (>= 4.5:1 on their tint and on the surface) */
   --ok-text: #1b7048;
-  --hold-text: #86560a;
-  --held-text: #2a62d0;
-  --danger-text: #b02f44;
+  --hold-text: #8a5908;
+  --held-text: #275cc6;
+  --danger-text: #b52424;
   --l0-text: #4444c0;
   --relayed-text: #7344ad;
 
@@ -150,7 +150,7 @@
     --float: #1e232d;
     --ink: #e6ebf2;
     --ink-2: #c3ccd9;
-    --muted: #8c99ac;
+    --muted: #8a94a3;
     --line: #232833;
     --line-soft: #1b1f27;
     --band: #1b222d;
@@ -165,13 +165,13 @@
     --danger: #d1495b;
     --l0: #7f7fe8;
     --relayed: #a98adb;
-    --unavail: #8c99ac;
+    --unavail: #8a94a3;
     --rail-idle: #3a4452;
 
     --ok-text: #5ccb9a;
     --hold-text: #eeba6a;
     --held-text: #82aaf8;
-    --danger-text: #f08c9a;
+    --danger-text: #ff9a9a;
     --l0-text: #a4a4f2;
     --relayed-text: #bda3e6;
 
@@ -206,7 +206,7 @@
   --float: #1e232d;
   --ink: #e6ebf2;
   --ink-2: #c3ccd9;
-  --muted: #8c99ac;
+  --muted: #8a94a3;
   --line: #232833;
   --line-soft: #1b1f27;
   --band: #1b222d;
@@ -221,13 +221,13 @@
   --danger: #d1495b;
   --l0: #7f7fe8;
   --relayed: #a98adb;
-  --unavail: #8c99ac;
+  --unavail: #8a94a3;
   --rail-idle: #3a4452;
 
   --ok-text: #5ccb9a;
   --hold-text: #eeba6a;
   --held-text: #82aaf8;
-  --danger-text: #f08c9a;
+  --danger-text: #ff9a9a;
   --l0-text: #a4a4f2;
   --relayed-text: #bda3e6;
 
@@ -274,7 +274,40 @@
 .shortcuts-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .shortcut-list { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 8px 18px; margin: 12px 0 0; }
 .shortcut-list dd { margin: 0; }
-.row-selected { outline: 2px solid color-mix(in srgb, var(--focus) 60%, transparent); outline-offset: 2px; }
+.row-selected { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  :root[data-theme="light"] {
+    --ok-bg: #e7f4ee;
+    --hold-bg: #faf1e2;
+    --held-bg: #ebf2fe;
+    --danger-bg: #faeef0;
+    --l0-bg: #eff0fb;
+    --relayed-bg: #f3eff9;
+    --scrim: #1a2230;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ok-bg: #182b25;
+      --hold-bg: #2f281f;
+      --held-bg: #1a273c;
+      --danger-bg: #311d24;
+      --l0-bg: #22253a;
+      --relayed-bg: #292638;
+      --scrim: #0c0e12;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ok-bg: #182b25;
+    --hold-bg: #2f281f;
+    --held-bg: #1a273c;
+    --danger-bg: #311d24;
+    --l0-bg: #22253a;
+    --relayed-bg: #292638;
+    --scrim: #0c0e12;
+  }
+}
 
 @media (prefers-reduced-transparency: reduce) {
   :root, :root[data-theme="light"] { --scrim: #d8dde6; }
@@ -809,7 +842,7 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
 .verdict-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px 20px; margin-top: 8px; }
 .verdict-strip .kpi-value { font-size: 28px; font-weight: 600; }
 .off-target { margin: 0; font-size: 14px; }
-.off-target.tone-danger { color: var(--danger); }
+.off-target.tone-danger { color: var(--danger-text); }
 .metric-table td.metric-name { min-width: 11em; }
 .metric-table td.metric-name summary { cursor: pointer; }
 .metric-table td.metric-value { white-space: nowrap; font-weight: 600; }
