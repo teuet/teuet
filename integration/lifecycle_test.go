@@ -324,7 +324,7 @@ func TestConcurrentSteerCAS(t *testing.T) {
 	}
 	revision := revisionEvent(t, pairedEvents(t, f.db), current)
 	stale, ok := byOutcome[steer.Stale]
-	if !ok || stale.CurrentRev != current.Rev || len(stale.Delta) != 1 || !reflect.DeepEqual(stale.Delta[0], revision) {
+	if !ok || stale.CurrentRev != current.Rev || len(stale.Delta) != 1 || stale.Delta[0].EventID != revision.EventID {
 		t.Fatalf("stale response must return the winning revision event: %+v", stale)
 	}
 	if !slices.ContainsFunc(revision.Detail.Changes, func(change domain.FieldChange) bool {

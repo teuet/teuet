@@ -54,6 +54,14 @@ func (r *ledgerReader) RecentRelayedVerdicts(ctx context.Context, dossierID *dom
 	return readList(ctx, r.tx, scanVerdict, "SELECT "+verdictColumns+" FROM verdicts"+where+" ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?", args...)
 }
 
+// RelayedVerdictsSince implements Reader (see its doc comment).
+func (r *ledgerReader) RelayedVerdictsSince(ctx context.Context, since time.Time, except []domain.ID) ([]domain.Verdict, error) {
+	where, args := relayedVerdictsWhere(nil)
+	args = append(args, auditBound(since), jsonArray(except))
+	return readList(ctx, r.tx, scanVerdict, "SELECT "+verdictColumns+" FROM verdicts"+where+
+		" AND created_at >= ? AND id NOT IN ("+jsonIDs+") ORDER BY created_at DESC, id ASC", args...)
+}
+
 // CountRelayedVerdicts implements Reader (see its doc comment).
 func (r *ledgerReader) CountRelayedVerdicts(ctx context.Context, dossierID *domain.ID) (int, error) {
 	where, args := relayedVerdictsWhere(dossierID)

@@ -59,6 +59,7 @@ func TestSQLiteProcessCrash(t *testing.T) {
 			equal(t, readEvents(t, db), initial)
 			equal(t, readEvents(t, db), initial)
 			audit := readValue(t, db, func(r Reader) ([]domain.AuditRow, error) { return r.Audit(ctx, AuditFilter{}) })
+			audit = withoutPosition(audit)
 			equal(t, len(audit), len(initial))
 			for i, entry := range initial {
 				equal(t, audit[i], entry.Event)

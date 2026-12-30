@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,15 @@ func must(t *testing.T, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// withoutPosition returns the rows as they were written.
+func withoutPosition(rows []domain.AuditRow) []domain.AuditRow {
+	rows = slices.Clone(rows)
+	for i := range rows {
+		rows[i].Position = 0
+	}
+	return rows
 }
 
 func equal[T any](t *testing.T, got, want T) {
@@ -60,6 +70,12 @@ func TestMetricAuditSelection(t *testing.T) {
 		equal(t, len(got), 4)
 		for i, id := range []domain.ID{"history", "correction", "intervention", "action"} {
 			equal(t, got[i].EventID, id)
+		}
+		got = readValue(t, db, func(r Reader) ([]domain.AuditRow, error) {
+			return r.Audit(ctx, AuditFilter{Summary: true, EntityID: &rows[2].EntityID})
+		})
+		if len(got) == 0 || got[0].Position == 0 || slices.ContainsFunc(got, func(row domain.AuditRow) bool { return row.Detail.ActiveCorrection }) {
+			t.Fatalf("summary rows = %+v, want positions without details", got)
 		}
 	})
 }
@@ -181,7 +197,7 @@ func testSnapshotsAndOutboxReopen(t *testing.T, open func() *ledgerDB) {
 	must(t, reopened.View(ctx, func(r Reader) error {
 		audit, err := r.Audit(ctx, AuditFilter{DossierID: &before.ID})
 		must(t, err)
-		equal(t, audit, []domain.AuditRow{dossierEvent("created-d1", domain.EventDossierCreated, before), parkEvent})
+		equal(t, withoutPosition(audit), []domain.AuditRow{dossierEvent("created-d1", domain.EventDossierCreated, before), parkEvent})
 
 		first, err := r.Outbox(ctx, 0, 1)
 		must(t, err)

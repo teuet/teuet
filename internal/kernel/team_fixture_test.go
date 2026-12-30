@@ -194,6 +194,14 @@ func (tx *testTx) RecentRelayedVerdicts(_ context.Context, dossierID *domain.ID,
 	return pageSlice(rows, limit, offset), nil
 }
 
+func (tx *testTx) RelayedVerdictsSince(_ context.Context, since time.Time, except []domain.ID) ([]domain.Verdict, error) {
+	rows := slices.DeleteFunc(slices.Clone(tx.verdicts), func(v domain.Verdict) bool {
+		return !relayedVerdict(v.Provenance) || v.CreatedAt.Before(since) || slices.Contains(except, v.ID)
+	})
+	slices.SortFunc(rows, func(a, b domain.Verdict) int { return recentFirst(a.CreatedAt, a.ID, b.CreatedAt, b.ID) })
+	return rows, nil
+}
+
 func (tx *testTx) CountRelayedVerdicts(_ context.Context, dossierID *domain.ID) (int, error) {
 	n := 0
 	for _, v := range tx.verdicts {

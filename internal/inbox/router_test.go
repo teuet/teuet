@@ -434,7 +434,7 @@ func (m *mem) Asks(_ context.Context, _ *domain.ID) ([]domain.Ask, error) {
 
 func (m *mem) PendingAsks(ctx context.Context) ([]domain.Ask, error) { return m.Asks(ctx, nil) }
 
-func (m *mem) PendingFindings(ctx context.Context) ([]domain.AuditFinding, error) {
+func (m *mem) PendingFindings(ctx context.Context, _ []domain.ID) ([]domain.AuditFinding, error) {
 	return m.AuditFindings(ctx, nil)
 }
 

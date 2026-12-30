@@ -47,7 +47,7 @@ func (r *router) Aggregate(ctx context.Context, rd store.Reader, now time.Time) 
 	if err != nil {
 		return nil, fmt.Errorf("read alerts: %w", err)
 	}
-	findings, err := rd.PendingFindings(ctx)
+	findings, err := rd.PendingFindings(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("read audit findings: %w", err)
 	}

@@ -572,14 +572,17 @@ func timePredicate(query string, args []any, column string, w domain.TimeRange) 
 	return query, args
 }
 
-// auditQuery uses the audit kind, time and dossier indexes to find matching rows.
-func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
-	columns := auditColumns
+func auditFields(filter AuditFilter) string {
 	if filter.Summary {
-		columns = `event_id, kind, entity_kind, entity_id, dossier_id, NULL, '', '', at,
+		return `event_id, kind, entity_kind, entity_id, dossier_id, NULL, '', '', at,
  CASE WHEN entity_kind = 'key_result' THEN detail_json ELSE '{}' END`
 	}
-	return auditSelection(filter, postgres, columns)
+	return auditColumns
+}
+
+// auditQuery uses the audit kind, time and dossier indexes to find matching rows.
+func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
+	return auditSelection(filter, postgres, auditFields(filter))
 }
 
 func auditSelection(filter AuditFilter, postgres bool, fields string) (string, []any) {
@@ -633,6 +636,10 @@ func auditSelection(filter AuditFilter, postgres bool, fields string) (string, [
 			args = append(args, kind)
 		}
 	}
+	if len(filter.Except) > 0 {
+		predicate += " AND rowid NOT IN (SELECT CAST(value AS BIGINT) FROM json_each(?, '$'))"
+		args = append(args, jsonArray(filter.Except))
+	}
 	if filter.AfterPosition != 0 {
 		predicate += " AND rowid > ?"
 		args = append(args, filter.AfterPosition)
@@ -665,8 +672,12 @@ func auditSelection(filter AuditFilter, postgres bool, fields string) (string, [
 }
 
 func (r *ledgerReader) Audit(ctx context.Context, filter AuditFilter) ([]domain.AuditRow, error) {
-	query, args := auditQuery(filter, r.tx.postgres)
-	return readList(ctx, r.tx, scanAudit, query, args...)
+	query, args := auditSelection(filter, r.tx.postgres, "rowid, "+auditFields(filter))
+	return readList(ctx, r.tx, func(row scanner) (domain.AuditRow, error) {
+		var d domain.AuditRow
+		err := row.Scan(append([]any{&d.Position}, auditDestinations(&d)...)...)
+		return d, err
+	}, query, args...)
 }
 
 func (r *ledgerReader) LatestAudit(ctx context.Context, filter AuditFilter) (domain.AuditRow, error) {

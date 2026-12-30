@@ -305,7 +305,7 @@ func (w *workFacts) collectFacts(ctx context.Context, r store.Reader, rows []dom
 	for _, d := range w.items {
 		enrichDesignStep(d, facts[d.ID], links[d.ID])
 	}
-	findings, err := r.AuditFindingsOf(ctx, w.ids)
+	findings, err := r.AuditFindingsOf(ctx, w.ids, nil)
 	if err != nil {
 		return err
 	}

@@ -182,6 +182,14 @@ func (l *pastLedger) verdict(d domain.Dossier, run domain.ID, decision domain.De
 		IdempotencyKey: string(id), CreatedAt: at}, l.event(domain.EventVerdictRecorded, domain.EntityVerdict, id, d.ID, at)))
 }
 
+// relayed records a rejection that alice's supervisor passed on.
+func (l *pastLedger) relayed(d domain.Dossier, at time.Time) {
+	id := "relayed-" + d.ID
+	check(l.t, l.tx.InsertVerdict(l.t.Context(), domain.Verdict{ID: id, ArtifactSHA256: d.Delivery.ArtifactSHA256, DossierID: d.ID, IntentRev: d.Intent.Rev,
+		Decision: domain.DecisionReject, Reason: "not yet", Provenance: domain.VerdictHumanRelayed, Principal: domain.Principal{ID: "alice", Kind: domain.PrincipalL3},
+		OnBehalfOf: &alicePerson.ID, SourceMsgID: "message", Quote: "not yet", IdempotencyKey: string(id), CreatedAt: at}, l.event(domain.EventVerdictRecorded, domain.EntityVerdict, id, d.ID, at)))
+}
+
 func (l *pastLedger) finding(d domain.Dossier, run domain.ID, state domain.FindingState, at time.Time) {
 	id := domain.ID("finding-" + string(run))
 	f := domain.AuditFinding{ID: id, DossierID: d.ID, Category: domain.AuditOverBuilding, Severity: domain.SeverityP1, EvidenceRefs: []string{"evidence"},
@@ -320,6 +328,11 @@ func (l *pastLedger) stages() {
 	d = delivered("rejected", domain.WaitL2)
 	r := l.run("rejected-review", d, domain.RunReviewer, domain.RunSucceeded, "fake", at.Add(20*time.Minute))
 	l.verdict(d, r.ID, domain.DecisionReject, at.Add(30*time.Minute))
+	d = delivered("sent-back", domain.WaitNone)
+	l.relayed(d, at.Add(30*time.Minute))
+	before := d
+	d.State = domain.DossierRunning
+	l.run("sent-back-again", l.move(before, d, domain.EventDossierStateChanged, at.Add(31*time.Minute)), domain.RunWorker, "", "", at.Add(31*time.Minute))
 	d = delivered("approved", domain.WaitHuman)
 	r = l.run("approved-review", d, domain.RunReviewer, domain.RunSucceeded, "fake", at.Add(20*time.Minute))
 	l.verdict(d, r.ID, domain.DecisionApprove, at.Add(30*time.Minute))
@@ -352,7 +365,7 @@ func (l *pastLedger) stages() {
 	l.ask("ask-running", "", domain.AskOpen, []domain.ID{"running"}, at)
 	sampled := l.landed("sampled", old)
 	l.run("sampled-again", sampled, domain.RunAuditor, "", "fake", at)
-	l.landed("just-now", at.Add(-time.Hour))
+	l.relayed(l.landed("just-now", at.Add(-time.Hour)), at)
 
 	// A repository item whose confirmed dependency has not merged, so it still holds.
 	repo := domain.Repository{ID: "repo", Root: filepath.Join(l.t.TempDir(), "repo"), Rev: 1, RegisteredAt: old}
@@ -380,7 +393,7 @@ func (l *pastLedger) stages() {
 
 	// One that came back after it had landed.
 	d = l.landed("reopened", old)
-	before := d
+	before = d
 	d.State, d.ConfirmedAt, d.ConfirmBasis, d.LastEventAt = domain.DossierRunning, nil, nil, at
 	d.Intent.Rev++
 	d = l.move(before, d, domain.EventDossierReopened, at)

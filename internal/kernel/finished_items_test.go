@@ -51,8 +51,11 @@ func (r rowCountReader) Dossiers(ctx context.Context) ([]domain.Dossier, error) 
 	return counted[domain.Dossier](r.s, "Dossiers")(r.Reader.Dossiers(ctx))
 }
 func (r rowCountReader) Run(ctx context.Context, id domain.ID) (domain.Run, error) {
-	r.s.rows["Run"]++
-	return r.Reader.Run(ctx, id)
+	run, err := r.Reader.Run(ctx, id)
+	if err == nil {
+		_, _ = counted[domain.Run](r.s, "Run")([]domain.Run{run}, nil)
+	}
+	return run, err
 }
 func (r rowCountReader) Dossier(ctx context.Context, id domain.ID) (domain.Dossier, error) {
 	r.s.rows["Dossier"]++
@@ -88,6 +91,12 @@ func (r rowCountReader) VerdictsOf(ctx context.Context, items []domain.ID) ([]do
 func (r rowCountReader) RecentRelayedVerdicts(ctx context.Context, item *domain.ID, limit, offset int) ([]domain.Verdict, error) {
 	return counted[domain.Verdict](r.s, "RecentRelayedVerdicts")(r.Reader.RecentRelayedVerdicts(ctx, item, limit, offset))
 }
+func (r rowCountReader) RelayedVerdictsSince(ctx context.Context, since time.Time, except []domain.ID) ([]domain.Verdict, error) {
+	return counted[domain.Verdict](r.s, "RelayedVerdictsSince")(r.Reader.RelayedVerdictsSince(ctx, since, except))
+}
+func (r rowCountReader) ActiveRuns(ctx context.Context) ([]domain.Run, error) {
+	return counted[domain.Run](r.s, "ActiveRuns")(r.Reader.ActiveRuns(ctx))
+}
 func (r rowCountReader) Asks(ctx context.Context, item *domain.ID) ([]domain.Ask, error) {
 	return counted[domain.Ask](r.s, "Asks")(r.Reader.Asks(ctx, item))
 }
@@ -97,11 +106,11 @@ func (r rowCountReader) PendingAsks(ctx context.Context) ([]domain.Ask, error) {
 func (r rowCountReader) AuditFindings(ctx context.Context, item *domain.ID) ([]domain.AuditFinding, error) {
 	return counted[domain.AuditFinding](r.s, "AuditFindings")(r.Reader.AuditFindings(ctx, item))
 }
-func (r rowCountReader) AuditFindingsOf(ctx context.Context, items []domain.ID) ([]domain.AuditFinding, error) {
-	return counted[domain.AuditFinding](r.s, "AuditFindingsOf")(r.Reader.AuditFindingsOf(ctx, items))
+func (r rowCountReader) AuditFindingsOf(ctx context.Context, items, except []domain.ID) ([]domain.AuditFinding, error) {
+	return counted[domain.AuditFinding](r.s, "AuditFindingsOf")(r.Reader.AuditFindingsOf(ctx, items, except))
 }
-func (r rowCountReader) PendingFindings(ctx context.Context) ([]domain.AuditFinding, error) {
-	return counted[domain.AuditFinding](r.s, "PendingFindings")(r.Reader.PendingFindings(ctx))
+func (r rowCountReader) PendingFindings(ctx context.Context, except []domain.ID) ([]domain.AuditFinding, error) {
+	return counted[domain.AuditFinding](r.s, "PendingFindings")(r.Reader.PendingFindings(ctx, except))
 }
 
 // TestFinishedItemsAddOnlyTheirOwnRow holds what status, attention, brief and the waiting call read
@@ -110,19 +119,8 @@ func TestFinishedItemsAddOnlyTheirOwnRow(t *testing.T) {
 	l := newPastLedger(t, filepath.Join(t.TempDir(), "ledger.sqlite"))
 	db := &rowCountStore{Store: l.db}
 	svc := l.service(db)
-	ctx, l3 := t.Context(), domain.Principal{ID: "alice", Kind: domain.PrincipalL3}
-	views := map[string]func() error{
-		"status":    func() error { _, err := svc.Now(ctx, "alice"); return err },
-		"attention": func() error { _, err := svc.AttentionView(ctx, alicePerson, "alice"); return err },
-		"wait":      func() error { _, err := svc.WaitInbox(ctx, l3, WaitInboxRequest{Cursor: 60}); return err },
-		"brief": func() error {
-			return db.View(ctx, func(r store.Reader) error {
-				_, err := svc.buildBrief(ctx, r, "alice", l.clock.at, l3BriefTopLimit)
-				return err
-			})
-		},
-		"board": func() error { _, err := svc.BoardView(ctx, "alice"); return err },
-	}
+	ctx := t.Context()
+	views := l.answers(svc)
 	// The outbox has the same news for the waiting call in both measurements.
 	measure := func() map[string]map[string]int {
 		db.reset()
@@ -130,7 +128,7 @@ func TestFinishedItemsAddOnlyTheirOwnRow(t *testing.T) {
 		out := map[string]map[string]int{}
 		for name, view := range views {
 			db.reset()
-			check(t, view())
+			unwrap(view())(t)
 			out[name] = db.rows
 		}
 		return out
@@ -145,8 +143,11 @@ func TestFinishedItemsAddOnlyTheirOwnRow(t *testing.T) {
 		}
 		delete(before[name], "Dossiers")
 		delete(after[name], "Dossiers")
+		if n := after[name]["again"]; n != 0 {
+			t.Errorf("%s reads %d rows of history again", name, n)
+		}
 		if name == "board" { // shows the pipelines of the finished ones
-			before[name], after[name] = map[string]int{"again": before[name]["again"]}, map[string]int{"again": after[name]["again"]}
+			continue
 		}
 		if !maps.Equal(before[name], after[name]) {
 			t.Errorf("%s reads more with %d more finished items:\n%v\n%v", name, finished, before[name], after[name])

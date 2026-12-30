@@ -1,0 +1,2128 @@
+{
+ "attention": {
+  "contract_version": 8,
+  "as_of": "2030-01-15T12:00:00Z",
+  "owner": [
+   {
+    "group": "needs_you",
+    "dossier_id": "asked",
+    "ref": "asked-still",
+    "handle": "O1.KR1.W235",
+    "title": "Goal of asked",
+    "member": "alice",
+    "why": "ask",
+    "question": "Which way for still?",
+    "more": 1,
+    "ask": {
+     "id": "asked-still",
+     "kind": "product_tradeoff",
+     "addressee": "alice",
+     "dossier_ids": [
+      "asked"
+     ],
+     "root_cause_key": "still",
+     "question": "Which way for still?",
+     "options": [
+      "left",
+      "right"
+     ],
+     "deadline": "2030-01-02T22:00:00Z",
+     "timeout_default": "keep_waiting",
+     "tier": "P1",
+     "state": "timed_out",
+     "opened_at": "2030-01-02T21:00:00Z",
+     "closed_at": "2030-01-02T22:00:00Z",
+     "owner_reason": "The deadline passed. The question still needs your answer."
+    },
+    "owner_reason": "The deadline passed. The question still needs your answer.",
+    "since": "2030-01-02T21:00:00Z",
+    "next": "answer"
+   }
+  ],
+  "l3": [
+   {
+    "group": "needs_you",
+    "dossier_id": "passed-on",
+    "ref": "finding-passed-late",
+    "root": "alice:closed_findings:KR:id-0003",
+    "handle": "O1.KR1.W157",
+    "title": "Goal of passed-on",
+    "member": "alice",
+    "why": "finding",
+    "question": "Audit findings on closed items that need a decision: 1",
+    "since": "2030-01-03T00:00:00Z",
+    "next": "decide"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "changed-below",
+    "ref": "alert-below",
+    "handle": "O1.KR1.W197",
+    "title": "Goal of changed-below",
+    "member": "alice",
+    "why": "alert",
+    "question": "Look at alert-below",
+    "since": "2030-01-15T09:00:00Z",
+    "next": "look"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "held",
+    "handle": "O1.KR1.W372",
+    "title": "Goal of held",
+    "member": "alice",
+    "why": "waiting",
+    "reason": "No registered candidate to write because repository access excludes fake on node, spare on node (needs repo). Change it with `teuet node register`",
+    "waiting_on": "node",
+    "detail": {
+     "token": "No registered candidate to write because repository access excludes fake on node, spare on node (needs repo). Change it with `teuet node register`"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "until": "2030-01-15T10:00:00Z"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "running",
+    "ref": "ask-running",
+    "handle": "O1.KR1.W12",
+    "title": "Goal of running",
+    "member": "alice",
+    "why": "ask",
+    "question": "Which way for ?",
+    "ask": {
+     "id": "ask-running",
+     "kind": "product_tradeoff",
+     "addressee": "alice",
+     "dossier_ids": [
+      "running"
+     ],
+     "question": "Which way for ?",
+     "options": [
+      "left",
+      "right"
+     ],
+     "deadline": "2030-01-15T10:00:00Z",
+     "timeout_default": "keep_waiting",
+     "tier": "P1",
+     "state": "open",
+     "opened_at": "2030-01-15T09:00:00Z"
+    },
+    "waiting_on": "human",
+    "detail": {
+     "ref": "ask-running",
+     "token": "product_tradeoff"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "next": "answer",
+    "until": "2030-01-15T10:00:00Z"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "approved",
+    "handle": "O1.KR1.W65",
+    "title": "Goal of approved",
+    "member": "alice",
+    "why": "decision",
+    "waiting_on": "human",
+    "detail": {
+     "token": "human_decision"
+    },
+    "since": "2030-01-15T09:12:00Z",
+    "next": "approve",
+    "until_unavailable": "person_has_no_deadline"
+   },
+   {
+    "group": "stopped",
+    "dossier_id": "failed",
+    "handle": "O1.KR1.W16",
+    "title": "Goal of failed",
+    "member": "alice",
+    "why": "failed",
+    "stage": "work",
+    "reason": "stopped failed-work",
+    "waiting_on": "none",
+    "detail": {
+     "token": "waiting for the scheduler to start the next round"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "next": "decide",
+    "until": "2030-01-15T10:00:00Z"
+   },
+   {
+    "group": "stopped",
+    "dossier_id": "orphan",
+    "handle": "O1.KR1.W114",
+    "title": "Goal of orphan",
+    "member": "alice",
+    "why": "waiting",
+    "waiting_on": "deps",
+    "detail": {
+     "ref": "dropped",
+     "token": "cancelled"
+    },
+    "waits_for": [
+     {
+      "dossier_id": "dropped",
+      "handle": "O1.KR1.W111",
+      "title": "Goal of dropped",
+      "state": "cancelled"
+     }
+    ],
+    "since": "2030-01-15T09:00:00Z",
+    "next": "decide",
+    "until": "2030-01-15T10:00:00Z"
+   },
+   {
+    "group": "stopped",
+    "dossier_id": "parked",
+    "handle": "O1.KR1.W21",
+    "title": "Goal of parked",
+    "member": "alice",
+    "why": "parked",
+    "reason": "Later.",
+    "waiting_on": "none",
+    "since": "2030-01-15T09:00:00Z",
+    "next": "reactivate",
+    "until_unavailable": "person_has_no_deadline"
+   },
+   {
+    "group": "stopped",
+    "dossier_id": "rejected",
+    "handle": "O1.KR1.W42",
+    "title": "Goal of rejected",
+    "member": "alice",
+    "why": "failed",
+    "stage": "review",
+    "reason": "because of rejected-review",
+    "waiting_on": "l2",
+    "detail": {
+     "token": "l2"
+    },
+    "since": "2030-01-15T09:12:00Z",
+    "next": "coordinate",
+    "until": "2030-01-15T11:12:00Z"
+   }
+  ],
+  "reminders": [
+   "model costs incomplete on pool-fake",
+   "model costs incomplete on pool-spare",
+   "Consider fake/alpha@medium for complexity S (median cost $0.016, 97 items) over fake/beta@medium (median cost $0.064, 91 items). Costs are estimated and include rework and review under policy-v1."
+  ]
+ },
+ "brief": {
+  "contract_version": 8,
+  "as_of": "2030-01-15T12:00:00Z",
+  "owner": "alice",
+  "cursor": 6948,
+  "objectives": [
+   {
+    "id": "id-0001",
+    "title": "Objective",
+    "status": "in_progress",
+    "key_results": [
+     {
+      "id": "id-0003",
+      "title": "Result",
+      "total_dossiers": 227,
+      "open_count": 5,
+      "running_count": 6,
+      "delivered_count": 5,
+      "confirmed_count": 189,
+      "parked_count": 1,
+      "cancelled_count": 21,
+      "remaining": 17,
+      "checks": {
+       "right": 0,
+       "wrong": 0,
+       "not_yet": 2,
+       "impossible": 187
+      }
+     }
+    ]
+   }
+  ],
+  "waiting": [
+   {
+    "group": "needs_you",
+    "dossier_id": "asked",
+    "ref": "asked-still",
+    "handle": "O1.KR1.W235",
+    "title": "Goal of asked",
+    "member": "alice",
+    "why": "ask",
+    "question": "Which way for still?",
+    "more": 1,
+    "ask": {
+     "id": "asked-still",
+     "kind": "product_tradeoff",
+     "addressee": "alice",
+     "dossier_ids": [
+      "asked"
+     ],
+     "root_cause_key": "still",
+     "question": "Which way for still?",
+     "options": [
+      "left",
+      "right"
+     ],
+     "deadline": "2030-01-02T22:00:00Z",
+     "timeout_default": "keep_waiting",
+     "tier": "P1",
+     "state": "timed_out",
+     "opened_at": "2030-01-02T21:00:00Z",
+     "closed_at": "2030-01-02T22:00:00Z",
+     "owner_reason": "The deadline passed. The question still needs your answer."
+    },
+    "owner_reason": "The deadline passed. The question still needs your answer.",
+    "since": "2030-01-02T21:00:00Z",
+    "next": "answer"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "passed-on",
+    "ref": "finding-passed-late",
+    "root": "alice:closed_findings:KR:id-0003",
+    "handle": "O1.KR1.W157",
+    "title": "Goal of passed-on",
+    "member": "alice",
+    "why": "finding",
+    "question": "Audit findings on closed items that need a decision: 1",
+    "since": "2030-01-03T00:00:00Z",
+    "next": "decide"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "changed-below",
+    "ref": "alert-below",
+    "handle": "O1.KR1.W197",
+    "title": "Goal of changed-below",
+    "member": "alice",
+    "why": "alert",
+    "question": "Look at alert-below",
+    "since": "2030-01-15T09:00:00Z",
+    "next": "look"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "held",
+    "handle": "O1.KR1.W372",
+    "title": "Goal of held",
+    "member": "alice",
+    "why": "waiting",
+    "reason": "No registered candidate to write because repository access excludes fake on node, spare on node (needs repo). Change it with `teuet node register`",
+    "waiting_on": "node",
+    "detail": {
+     "token": "No registered candidate to write because repository access excludes fake on node, spare on node (needs repo). Change it with `teuet node register`"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "until": "2030-01-15T10:00:00Z"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "running",
+    "ref": "ask-running",
+    "handle": "O1.KR1.W12",
+    "title": "Goal of running",
+    "member": "alice",
+    "why": "ask",
+    "question": "Which way for ?",
+    "ask": {
+     "id": "ask-running",
+     "kind": "product_tradeoff",
+     "addressee": "alice",
+     "dossier_ids": [
+      "running"
+     ],
+     "question": "Which way for ?",
+     "options": [
+      "left",
+      "right"
+     ],
+     "deadline": "2030-01-15T10:00:00Z",
+     "timeout_default": "keep_waiting",
+     "tier": "P1",
+     "state": "open",
+     "opened_at": "2030-01-15T09:00:00Z"
+    },
+    "waiting_on": "human",
+    "detail": {
+     "ref": "ask-running",
+     "token": "product_tradeoff"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "next": "answer",
+    "until": "2030-01-15T10:00:00Z"
+   }
+  ],
+  "quota": [
+   {
+    "group": "quota",
+    "ref": "pool-fake",
+    "title": "fake",
+    "why": "quota_unknown",
+    "reason_unavailable": "probe_missing",
+    "pool_runway": {
+     "running_writers": 2,
+     "writers_until_reset": {
+      "unavailable": "measured quota remainder unavailable",
+      "freshness": "2030-01-15T12:00:00Z"
+     }
+    },
+    "since": "2030-01-13T12:00:00Z"
+   },
+   {
+    "group": "quota",
+    "ref": "pool-spare",
+    "title": "spare",
+    "why": "quota_unknown",
+    "reason_unavailable": "probe_missing",
+    "pool_runway": {
+     "running_writers": 0,
+     "writers_until_reset": {
+      "unavailable": "measured quota remainder unavailable",
+      "freshness": "2030-01-15T12:00:00Z"
+     }
+    },
+    "since": "2030-01-13T12:00:00Z"
+   }
+  ],
+  "recent_relayed": [
+   {
+    "id": "relayed-sent-back",
+    "dossier_id": "sent-back",
+    "dossier_goal": "Goal of sent-back",
+    "dossier_title": "Goal of sent-back",
+    "handle": "O1.KR1.W54",
+    "artifact_sha256": "40b1b51b07e1b1a6589670d69afc0e6887940bb42caeda914c39497663af0c53",
+    "decision": "reject",
+    "provenance": "human-relayed",
+    "principal": {
+     "id": "alice",
+     "kind": "l3"
+    },
+    "on_behalf_of": "alice",
+    "source_msg_id": "message",
+    "spot_checked": false,
+    "deny_eligible": true,
+    "deny_deadline": "2030-01-22T09:30:00Z",
+    "created_at": "2030-01-15T09:30:00Z"
+   },
+   {
+    "id": "relayed-just-now",
+    "dossier_id": "just-now",
+    "dossier_goal": "Goal of just-now",
+    "dossier_title": "Goal of just-now",
+    "handle": "O1.KR1.W315",
+    "artifact_sha256": "7b39d9b5b55b9107d841390704be1d1e6f029618a27d5bb07b84adae1680c0c1",
+    "decision": "reject",
+    "provenance": "human-relayed",
+    "principal": {
+     "id": "alice",
+     "kind": "l3"
+    },
+    "on_behalf_of": "alice",
+    "source_msg_id": "message",
+    "spot_checked": false,
+    "deny_eligible": true,
+    "deny_deadline": "2030-01-22T09:00:00Z",
+    "created_at": "2030-01-15T09:00:00Z"
+   }
+  ],
+  "totals": {
+   "objectives": {
+    "total": 1,
+    "has_more": false
+   },
+   "waiting": {
+    "total": 10,
+    "has_more": true
+   },
+   "recent_relayed": {
+    "total": 2,
+    "has_more": false
+   }
+  },
+  "evidence": {
+   "event_ids": [
+    "past-ev-0000272",
+    "past-ev-0000276",
+    "past-ev-0000352",
+    "past-ev-0000373",
+    "past-ev-0000374"
+   ],
+   "artifact_hashes": [
+    "e4e1a8c5d83200f7d891299c07888cf7bfb3109fb39fbbd0457ace8ba42438ab",
+    "d3de0e9757639f8d2a412bcbe7f30da7f56f2d02b79be32d571eb451543747d1",
+    "05eee7ec58b8d0ffc3218459de5742b39389d77acf20bf556c74a439d1b92919",
+    "c4cf898201be01474c6d42ec5e28ef781cabfa165306134215df5bbe1772de13",
+    "c0b1118c6ccd1172089af9af64f675e41e50ecadaa20a9aff7b635657d6bce37"
+   ]
+  }
+ },
+ "status": {
+  "status": [
+   {
+    "group": "needs_you",
+    "dossier_id": "asked",
+    "ref": "asked-still",
+    "handle": "O1.KR1.W235",
+    "title": "Goal of asked",
+    "member": "alice",
+    "why": "ask",
+    "question": "Which way for still?",
+    "more": 1,
+    "ask": {
+     "id": "asked-still",
+     "kind": "product_tradeoff",
+     "addressee": "alice",
+     "dossier_ids": [
+      "asked"
+     ],
+     "root_cause_key": "still",
+     "question": "Which way for still?",
+     "options": [
+      "left",
+      "right"
+     ],
+     "deadline": "2030-01-02T22:00:00Z",
+     "timeout_default": "keep_waiting",
+     "tier": "P1",
+     "state": "timed_out",
+     "opened_at": "2030-01-02T21:00:00Z",
+     "closed_at": "2030-01-02T22:00:00Z",
+     "owner_reason": "The deadline passed. The question still needs your answer."
+    },
+    "owner_reason": "The deadline passed. The question still needs your answer.",
+    "since": "2030-01-02T21:00:00Z",
+    "next": "answer"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "passed-on",
+    "ref": "finding-passed-late",
+    "root": "alice:closed_findings:KR:id-0003",
+    "handle": "O1.KR1.W157",
+    "title": "Goal of passed-on",
+    "member": "alice",
+    "why": "finding",
+    "question": "Audit findings on closed items that need a decision: 1",
+    "since": "2030-01-03T00:00:00Z",
+    "next": "decide"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "changed-below",
+    "ref": "alert-below",
+    "handle": "O1.KR1.W197",
+    "title": "Goal of changed-below",
+    "member": "alice",
+    "why": "alert",
+    "question": "Look at alert-below",
+    "since": "2030-01-15T09:00:00Z",
+    "next": "look"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "held",
+    "handle": "O1.KR1.W372",
+    "title": "Goal of held",
+    "member": "alice",
+    "why": "waiting",
+    "reason": "No registered candidate to write because repository access excludes fake on node, spare on node (needs repo). Change it with `teuet node register`",
+    "waiting_on": "node",
+    "detail": {
+     "token": "No registered candidate to write because repository access excludes fake on node, spare on node (needs repo). Change it with `teuet node register`"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "until": "2030-01-15T10:00:00Z"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "running",
+    "ref": "ask-running",
+    "handle": "O1.KR1.W12",
+    "title": "Goal of running",
+    "member": "alice",
+    "why": "ask",
+    "question": "Which way for ?",
+    "ask": {
+     "id": "ask-running",
+     "kind": "product_tradeoff",
+     "addressee": "alice",
+     "dossier_ids": [
+      "running"
+     ],
+     "question": "Which way for ?",
+     "options": [
+      "left",
+      "right"
+     ],
+     "deadline": "2030-01-15T10:00:00Z",
+     "timeout_default": "keep_waiting",
+     "tier": "P1",
+     "state": "open",
+     "opened_at": "2030-01-15T09:00:00Z"
+    },
+    "waiting_on": "human",
+    "detail": {
+     "ref": "ask-running",
+     "token": "product_tradeoff"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "next": "answer",
+    "until": "2030-01-15T10:00:00Z"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "approved",
+    "handle": "O1.KR1.W65",
+    "title": "Goal of approved",
+    "member": "alice",
+    "why": "decision",
+    "waiting_on": "human",
+    "detail": {
+     "token": "human_decision"
+    },
+    "since": "2030-01-15T09:12:00Z",
+    "next": "approve",
+    "until_unavailable": "person_has_no_deadline"
+   },
+   {
+    "group": "stopped",
+    "dossier_id": "failed",
+    "handle": "O1.KR1.W16",
+    "title": "Goal of failed",
+    "member": "alice",
+    "why": "failed",
+    "stage": "work",
+    "reason": "stopped failed-work",
+    "waiting_on": "none",
+    "detail": {
+     "token": "waiting for the scheduler to start the next round"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "next": "decide",
+    "until": "2030-01-15T10:00:00Z"
+   },
+   {
+    "group": "stopped",
+    "dossier_id": "orphan",
+    "handle": "O1.KR1.W114",
+    "title": "Goal of orphan",
+    "member": "alice",
+    "why": "waiting",
+    "waiting_on": "deps",
+    "detail": {
+     "ref": "dropped",
+     "token": "cancelled"
+    },
+    "waits_for": [
+     {
+      "dossier_id": "dropped",
+      "handle": "O1.KR1.W111",
+      "title": "Goal of dropped",
+      "state": "cancelled"
+     }
+    ],
+    "since": "2030-01-15T09:00:00Z",
+    "next": "decide",
+    "until": "2030-01-15T10:00:00Z"
+   },
+   {
+    "group": "stopped",
+    "dossier_id": "parked",
+    "handle": "O1.KR1.W21",
+    "title": "Goal of parked",
+    "member": "alice",
+    "why": "parked",
+    "reason": "Later.",
+    "waiting_on": "none",
+    "since": "2030-01-15T09:00:00Z",
+    "next": "reactivate",
+    "until_unavailable": "person_has_no_deadline"
+   },
+   {
+    "group": "stopped",
+    "dossier_id": "rejected",
+    "handle": "O1.KR1.W42",
+    "title": "Goal of rejected",
+    "member": "alice",
+    "why": "failed",
+    "stage": "review",
+    "reason": "because of rejected-review",
+    "waiting_on": "l2",
+    "detail": {
+     "token": "l2"
+    },
+    "since": "2030-01-15T09:12:00Z",
+    "next": "coordinate",
+    "until": "2030-01-15T11:12:00Z"
+   },
+   {
+    "group": "running",
+    "dossier_id": "reopened",
+    "handle": "O1.KR1.W375",
+    "title": "Goal of reopened",
+    "why": "running",
+    "stage": "work",
+    "role": "worker",
+    "round": 3,
+    "model": "alpha",
+    "return": {
+     "kind": "reopened",
+     "at": "2030-01-15T09:00:00Z",
+     "by": {
+      "id": "l0",
+      "kind": "kernel"
+     }
+    },
+    "waiting_on": "none",
+    "since": "2030-01-15T09:01:00Z",
+    "next": "verify"
+   },
+   {
+    "group": "waiting",
+    "dossier_id": "bobs",
+    "handle": "O1.KR1.W27",
+    "title": "Goal of bobs",
+    "member": "bob",
+    "why": "decision",
+    "waiting_on": "human",
+    "detail": {
+     "token": "human"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "next": "decide",
+    "until_unavailable": "person_has_no_deadline"
+   },
+   {
+    "group": "waiting",
+    "dossier_id": "coordinated",
+    "handle": "O1.KR1.W24",
+    "title": "Goal of coordinated",
+    "why": "waiting",
+    "waiting_on": "l2",
+    "detail": {
+     "token": "l2"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "next": "start",
+    "until": "2030-01-15T11:00:00Z"
+   },
+   {
+    "group": "waiting",
+    "dossier_id": "follows",
+    "handle": "O1.KR1.W108",
+    "title": "Goal of follows",
+    "why": "waiting",
+    "waiting_on": "deps",
+    "detail": {
+     "ref": "failed",
+     "token": "running"
+    },
+    "waits_for": [
+     {
+      "dossier_id": "failed",
+      "handle": "O1.KR1.W16",
+      "title": "Goal of failed",
+      "state": "running"
+     }
+    ],
+    "since": "2030-01-15T09:00:00Z",
+    "next": "start",
+    "until_unavailable": "dependency_has_no_deadline"
+   },
+   {
+    "group": "waiting",
+    "dossier_id": "open",
+    "handle": "O1.KR1.W7",
+    "title": "Goal of open",
+    "why": "waiting",
+    "waiting_on": "none",
+    "detail": {
+     "token": "waiting for the scheduler to start the next round"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "next": "start",
+    "until": "2030-01-15T10:00:00Z"
+   },
+   {
+    "group": "waiting",
+    "dossier_id": "queued",
+    "handle": "O1.KR1.W9",
+    "title": "Goal of queued",
+    "why": "waiting",
+    "role": "worker",
+    "round": 1,
+    "model": "alpha",
+    "waiting_on": "node",
+    "detail": {
+     "token": "waiting for continued work to take its turn",
+     "model": "alpha"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "next": "start",
+    "until": "2030-01-15T10:00:00Z"
+   },
+   {
+    "group": "waiting",
+    "dossier_id": "audited",
+    "handle": "O1.KR1.W86",
+    "title": "Goal of audited",
+    "why": "waiting",
+    "waiting_on": "none",
+    "detail": {
+     "token": "acceptance_review"
+    },
+    "since": "2030-01-15T09:11:00Z",
+    "next": "verify",
+    "until": "2030-01-15T10:11:00Z"
+   },
+   {
+    "group": "waiting",
+    "dossier_id": "merging",
+    "handle": "O1.KR1.W77",
+    "title": "Goal of merging",
+    "why": "waiting",
+    "role": "merge",
+    "round": 1,
+    "merge_queue_pos": 1,
+    "waiting_on": "none",
+    "detail": {
+     "token": "waiting for a queued round to be leased"
+    },
+    "since": "2030-01-15T09:11:00Z",
+    "next": "verify",
+    "until": "2030-01-15T10:40:00Z"
+   },
+   {
+    "group": "waiting",
+    "dossier_id": "verified-red",
+    "handle": "O1.KR1.W30",
+    "title": "Goal of verified-red",
+    "why": "failed",
+    "stage": "verify",
+    "reason": "check",
+    "reason_unavailable": "evidence_unavailable",
+    "evidence": "7d51b2393162c87549a27071e6a8f7257c6a500909835255323e63b63d9b61f0",
+    "waiting_on": "none",
+    "detail": {
+     "token": "acceptance_review"
+    },
+    "since": "2030-01-15T09:11:00Z",
+    "next": "retry",
+    "until": "2030-01-15T10:11:00Z"
+   },
+   {
+    "group": "waiting",
+    "dossier_id": "sent-back",
+    "handle": "O1.KR1.W54",
+    "title": "Goal of sent-back",
+    "why": "waiting",
+    "role": "worker",
+    "round": 2,
+    "return": {
+     "kind": "sent_back",
+     "reason": "not yet",
+     "at": "2030-01-15T09:30:00Z",
+     "by": {
+      "id": "alice",
+      "kind": "l3"
+     }
+    },
+    "waiting_on": "none",
+    "detail": {
+     "token": "waiting for a queued round to be leased"
+    },
+    "since": "2030-01-15T09:31:00Z",
+    "next": "start",
+    "until": "2030-01-15T10:31:00Z"
+   },
+   {
+    "group": "quota",
+    "ref": "pool-fake",
+    "title": "fake",
+    "why": "quota_unknown",
+    "reason_unavailable": "probe_missing",
+    "pool_runway": {
+     "running_writers": 2,
+     "writers_until_reset": {
+      "unavailable": "measured quota remainder unavailable",
+      "freshness": "2030-01-15T12:00:00Z"
+     }
+    },
+    "since": "2030-01-13T12:00:00Z"
+   },
+   {
+    "group": "quota",
+    "ref": "pool-spare",
+    "title": "spare",
+    "why": "quota_unknown",
+    "reason_unavailable": "probe_missing",
+    "pool_runway": {
+     "running_writers": 0,
+     "writers_until_reset": {
+      "unavailable": "measured quota remainder unavailable",
+      "freshness": "2030-01-15T12:00:00Z"
+     }
+    },
+    "since": "2030-01-13T12:00:00Z"
+   }
+  ],
+  "people": [
+   {
+    "member": "alice",
+    "running": [
+     {
+      "dossier_id": "running",
+      "handle": "O1.KR1.W12",
+      "title": "Goal of running",
+      "stage": "work"
+     },
+     {
+      "dossier_id": "reopened",
+      "handle": "O1.KR1.W375",
+      "title": "Goal of reopened",
+      "stage": "work"
+     }
+    ],
+    "waited_by": [
+     "bob"
+    ],
+    "on_critical_path": true
+   },
+   {
+    "member": "bob",
+    "waits_for": [
+     "alice"
+    ]
+   }
+  ],
+  "contract_version": 8,
+  "as_of": "2030-01-15T12:00:00Z",
+  "inbox": {
+   "value": [
+    {
+     "addressee": "alice",
+     "tier": "P1",
+     "asks": [
+      {
+       "id": "ask-running",
+       "kind": "product_tradeoff",
+       "addressee": "alice",
+       "dossier_ids": [
+        "running"
+       ],
+       "question": "Which way for ?",
+       "options": [
+        "left",
+        "right"
+       ],
+       "deadline": "2030-01-15T10:00:00Z",
+       "timeout_default": "keep_waiting",
+       "tier": "P1",
+       "state": "open",
+       "opened_at": "2030-01-15T09:00:00Z"
+      }
+     ],
+     "alerts": [],
+     "dossier_ids": [
+      "running"
+     ],
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000276"
+      ],
+      "artifact_hashes": []
+     },
+     "dossier_handles": [
+      "O1.KR1.W12"
+     ]
+    },
+    {
+     "addressee": "alice",
+     "root_cause_key": "closed_findings:KR:id-0003",
+     "tier": "P1",
+     "asks": [],
+     "alerts": [],
+     "findings": [
+      {
+       "id": "finding-passed-late",
+       "dossier_id": "passed-on",
+       "category": "over_building",
+       "severity": "P1",
+       "evidence_refs": [
+        "evidence"
+       ],
+       "evidence_hash": "ee8250fb76e094b34b471f13a73dbbe51d1ae142e9df59d7c0d31ec20f0a0a8e",
+       "dedupe_key": "finding-passed-late",
+       "recommended_action": "Trim passed-on",
+       "scope": "",
+       "addressee": "alice",
+       "shard_key": "KR:id-0003",
+       "auditor_run_id": "passed-late",
+       "policy_pack_ver": "policy-v1",
+       "state": "acknowledged",
+       "decision_by": {
+        "id": "l0",
+        "kind": "kernel"
+       },
+       "created_at": "2030-01-03T00:00:00Z"
+      }
+     ],
+     "dossier_ids": [
+      "passed-on"
+     ],
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000196"
+      ],
+      "artifact_hashes": []
+     },
+     "dossier_handles": [
+      "O1.KR1.W157"
+     ]
+    },
+    {
+     "addressee": "alice",
+     "root_cause_key": "still",
+     "tier": "P1",
+     "asks": [
+      {
+       "id": "asked-still",
+       "kind": "product_tradeoff",
+       "addressee": "alice",
+       "dossier_ids": [
+        "asked"
+       ],
+       "root_cause_key": "still",
+       "question": "Which way for still?",
+       "options": [
+        "left",
+        "right"
+       ],
+       "deadline": "2030-01-02T22:00:00Z",
+       "timeout_default": "keep_waiting",
+       "tier": "P1",
+       "state": "timed_out",
+       "opened_at": "2030-01-02T21:00:00Z",
+       "closed_at": "2030-01-02T22:00:00Z",
+       "owner_reason": "The deadline passed. The question still needs your answer."
+      }
+     ],
+     "alerts": [],
+     "dossier_ids": [
+      "asked"
+     ],
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000272"
+      ],
+      "artifact_hashes": []
+     },
+     "dossier_handles": [
+      "O1.KR1.W235"
+     ]
+    },
+    {
+     "addressee": "alice",
+     "root_cause_key": "upstream_changed:alert-below",
+     "tier": "P1",
+     "asks": [],
+     "alerts": [
+      {
+       "id": "alert-below",
+       "kind": "upstream_changed",
+       "root_cause_key": "upstream_changed:alert-below",
+       "addressee": "alice",
+       "tier": "P1",
+       "message": "Look at alert-below",
+       "dossier_ids": [
+        "changed-below"
+       ],
+       "state": "open",
+       "opened_at": "2030-01-15T09:00:00Z"
+      }
+     ],
+     "dossier_ids": [
+      "changed-below"
+     ],
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000234"
+      ],
+      "artifact_hashes": []
+     },
+     "dossier_handles": [
+      "O1.KR1.W197"
+     ]
+    },
+    {
+     "addressee": "alice",
+     "root_cause_key": "work_request:asked",
+     "tier": "P1",
+     "asks": [
+      {
+       "id": "work-request",
+       "kind": "product_tradeoff",
+       "addressee": "alice",
+       "dossier_ids": [
+        "asked"
+       ],
+       "root_cause_key": "work_request:asked",
+       "question": "Which way for work_request:asked?",
+       "options": [
+        "left",
+        "right"
+       ],
+       "deadline": "2030-01-15T10:00:00Z",
+       "timeout_default": "keep_waiting",
+       "tier": "P1",
+       "state": "open",
+       "opened_at": "2030-01-15T09:00:00Z",
+       "owner_reason": "No supervisor is assigned."
+      }
+     ],
+     "alerts": [],
+     "dossier_ids": [
+      "asked"
+     ],
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000275"
+      ],
+      "artifact_hashes": []
+     },
+     "dossier_handles": [
+      "O1.KR1.W235"
+     ]
+    }
+   ],
+   "freshness": "2030-01-15T12:00:00Z",
+   "basis": "measured"
+  },
+  "waiting": {
+   "value": [
+    {
+     "dossier_id": "approved",
+     "state": "delivered",
+     "waiting_on": "human",
+     "detail": {
+      "token": "human_decision"
+     },
+     "since": "2030-01-15T09:12:00Z",
+     "until_unavailable": "person_has_no_deadline",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000073"
+      ],
+      "artifact_hashes": [
+       "d7c36a401e6a343f5e4367013960288eb54a7cad88b4911c90b1177f4a548114"
+      ]
+     },
+     "for": "alice"
+    },
+    {
+     "dossier_id": "audited",
+     "state": "delivered",
+     "waiting_on": "none",
+     "detail": {
+      "token": "acceptance_review"
+     },
+     "since": "2030-01-15T09:11:00Z",
+     "until": "2030-01-15T10:11:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000093"
+      ],
+      "artifact_hashes": [
+       "d4fe23a43caab6b868de29b9cbfe0c5af86f78fae3882d95bd7013e9c0385dc5"
+      ]
+     }
+    },
+    {
+     "dossier_id": "bobs",
+     "state": "running",
+     "waiting_on": "human",
+     "detail": {
+      "token": "human"
+     },
+     "detail_unavailable": "wait_reason_not_recorded",
+     "since": "2030-01-15T09:00:00Z",
+     "until_unavailable": "person_has_no_deadline",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000029"
+      ],
+      "artifact_hashes": []
+     },
+     "for": "bob"
+    },
+    {
+     "dossier_id": "coordinated",
+     "state": "running",
+     "waiting_on": "l2",
+     "detail": {
+      "token": "l2"
+     },
+     "detail_unavailable": "wait_reason_not_recorded",
+     "since": "2030-01-15T09:00:00Z",
+     "until": "2030-01-15T11:00:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000026"
+      ],
+      "artifact_hashes": []
+     }
+    },
+    {
+     "dossier_id": "failed",
+     "state": "running",
+     "waiting_on": "none",
+     "detail": {
+      "token": "waiting for the scheduler to start the next round"
+     },
+     "since": "2030-01-15T09:00:00Z",
+     "until": "2030-01-15T10:00:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000018"
+      ],
+      "artifact_hashes": []
+     }
+    },
+    {
+     "dossier_id": "follows",
+     "state": "open",
+     "waiting_on": "deps",
+     "detail": {
+      "ref": "failed",
+      "token": "running"
+     },
+     "since": "2030-01-15T09:00:00Z",
+     "until_unavailable": "dependency_has_no_deadline",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000109"
+      ],
+      "artifact_hashes": []
+     }
+    },
+    {
+     "dossier_id": "held",
+     "state": "open",
+     "waiting_on": "node",
+     "detail": {
+      "token": "No registered candidate to write because repository access excludes fake on node, spare on node (needs repo). Change it with `teuet node register`"
+     },
+     "since": "2030-01-15T09:00:00Z",
+     "until": "2030-01-15T10:00:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000374"
+      ],
+      "artifact_hashes": []
+     }
+    },
+    {
+     "dossier_id": "merging",
+     "state": "delivered",
+     "waiting_on": "none",
+     "detail": {
+      "token": "waiting for a queued round to be leased"
+     },
+     "since": "2030-01-15T09:11:00Z",
+     "until": "2030-01-15T10:40:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000084"
+      ],
+      "artifact_hashes": [
+       "a59a96924a1c29cf5f6ebe79d0ca7aeac9326b84947dc3160880f4ecfab70287"
+      ]
+     }
+    },
+    {
+     "dossier_id": "open",
+     "state": "open",
+     "waiting_on": "none",
+     "detail": {
+      "token": "waiting for the scheduler to start the next round"
+     },
+     "since": "2030-01-15T09:00:00Z",
+     "until": "2030-01-15T10:00:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000008"
+      ],
+      "artifact_hashes": []
+     }
+    },
+    {
+     "dossier_id": "orphan",
+     "state": "open",
+     "waiting_on": "deps",
+     "detail": {
+      "ref": "dropped",
+      "token": "cancelled"
+     },
+     "since": "2030-01-15T09:00:00Z",
+     "until": "2030-01-15T10:00:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000116"
+      ],
+      "artifact_hashes": []
+     }
+    },
+    {
+     "dossier_id": "parked",
+     "state": "parked",
+     "waiting_on": "none",
+     "park_reason": {
+      "kind": "steer",
+      "text": "Later."
+     },
+     "since": "2030-01-15T09:00:00Z",
+     "until_unavailable": "person_has_no_deadline",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000023"
+      ],
+      "artifact_hashes": []
+     },
+     "for": "alice"
+    },
+    {
+     "dossier_id": "queued",
+     "state": "open",
+     "waiting_on": "node",
+     "detail": {
+      "token": "waiting for continued work to take its turn",
+      "model": "alpha"
+     },
+     "since": "2030-01-15T09:00:00Z",
+     "until": "2030-01-15T10:00:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000010"
+      ],
+      "artifact_hashes": []
+     }
+    },
+    {
+     "dossier_id": "rejected",
+     "state": "delivered",
+     "waiting_on": "l2",
+     "detail": {
+      "token": "l2"
+     },
+     "detail_unavailable": "wait_reason_not_recorded",
+     "since": "2030-01-15T09:12:00Z",
+     "until": "2030-01-15T11:12:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000050"
+      ],
+      "artifact_hashes": [
+       "24b032aba5062d2d7e8aeda2217065b119ef769f939ac9511fe8e1a4bf3f01c9"
+      ]
+     }
+    },
+    {
+     "dossier_id": "running",
+     "state": "running",
+     "waiting_on": "human",
+     "detail": {
+      "ref": "ask-running",
+      "token": "product_tradeoff"
+     },
+     "since": "2030-01-15T09:00:00Z",
+     "until": "2030-01-15T10:00:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000014"
+      ],
+      "artifact_hashes": []
+     },
+     "for": "alice"
+    },
+    {
+     "dossier_id": "sent-back",
+     "state": "running",
+     "waiting_on": "none",
+     "detail": {
+      "token": "waiting for a queued round to be leased"
+     },
+     "since": "2030-01-15T09:31:00Z",
+     "until": "2030-01-15T10:31:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000063"
+      ],
+      "artifact_hashes": [
+       "40b1b51b07e1b1a6589670d69afc0e6887940bb42caeda914c39497663af0c53"
+      ]
+     }
+    },
+    {
+     "dossier_id": "verified-red",
+     "state": "delivered",
+     "waiting_on": "none",
+     "detail": {
+      "token": "acceptance_review"
+     },
+     "since": "2030-01-15T09:11:00Z",
+     "until": "2030-01-15T10:11:00Z",
+     "evidence": {
+      "event_ids": [
+       "past-ev-0000037"
+      ],
+      "artifact_hashes": [
+       "468944ac48fe01fb08bb79a38397f912d97676cae5249c5abd2225c420523867"
+      ]
+     }
+    }
+   ],
+   "freshness": "2030-01-15T12:00:00Z",
+   "basis": "measured"
+  },
+  "active_runs": {
+   "value": [
+    {
+     "id": "reopened-work",
+     "dossier_id": "reopened",
+     "role": "worker",
+     "runtime": "fake",
+     "model": "alpha",
+     "effort": "medium",
+     "node_id": "node",
+     "lease_epoch": 1,
+     "lease_expires_at": "2030-01-15T12:01:00Z",
+     "last_event_at": "2030-01-15T09:01:00Z",
+     "pool_id": "pool-fake",
+     "shard_key": "KR:id-0003",
+     "router_state_ver": "router-v1",
+     "policy_pack_ver": "policy-v1",
+     "intent_rev": 2,
+     "reserved_cost": 0,
+     "queued_at": "2030-01-15T09:01:00Z",
+     "leased_at": "2030-01-15T09:01:00Z",
+     "handle": "O1.KR1.W375",
+     "title": "Goal of reopened",
+     "stage": "work"
+    },
+    {
+     "id": "running-work",
+     "dossier_id": "running",
+     "role": "worker",
+     "runtime": "fake",
+     "model": "beta",
+     "effort": "medium",
+     "node_id": "node",
+     "lease_epoch": 1,
+     "lease_expires_at": "2030-01-15T12:01:00Z",
+     "last_event_at": "2030-01-15T09:00:00Z",
+     "pool_id": "pool-fake",
+     "shard_key": "KR:id-0003",
+     "router_state_ver": "router-v1",
+     "policy_pack_ver": "policy-v1",
+     "intent_rev": 1,
+     "reserved_cost": 0,
+     "queued_at": "2030-01-15T09:00:00Z",
+     "leased_at": "2030-01-15T09:00:00Z",
+     "handle": "O1.KR1.W12",
+     "title": "Goal of running",
+     "stage": "work"
+    },
+    {
+     "id": "sampled-again",
+     "dossier_id": "sampled",
+     "role": "auditor",
+     "runtime": "fake",
+     "model": "beta",
+     "effort": "medium",
+     "node_id": "node",
+     "lease_epoch": 1,
+     "lease_expires_at": "2030-01-15T12:01:00Z",
+     "last_event_at": "2030-01-15T09:00:00Z",
+     "pool_id": "pool-fake",
+     "shard_key": "KR:id-0003",
+     "router_state_ver": "router-v1",
+     "policy_pack_ver": "policy-v1",
+     "intent_rev": 1,
+     "reserved_cost": 0,
+     "queued_at": "2030-01-15T09:00:00Z",
+     "leased_at": "2030-01-15T09:00:00Z",
+     "handle": "O1.KR1.W277",
+     "title": "Goal of sampled",
+     "stage": "audit"
+    }
+   ],
+   "freshness": "2030-01-15T12:00:00Z",
+   "basis": "measured"
+  },
+  "repositories": {
+   "value": [
+    {
+     "repo_id": "repo",
+     "name": "repo",
+     "last_success": {
+      "unavailable": "no successful repository scan",
+      "freshness": "2030-01-15T12:00:00Z"
+     }
+    }
+   ],
+   "freshness": "2030-01-15T12:00:00Z",
+   "basis": "measured"
+  },
+  "nodes": {
+   "value": [
+    {
+     "id": "node",
+     "owner": "alice",
+     "accept_from": [
+      "*"
+     ],
+     "repos": [
+      "*"
+     ],
+     "runtimes": [
+      "fake",
+      "spare"
+     ],
+     "capabilities": [],
+     "quota_sharing": "team_pool",
+     "registered_at": "2030-01-13T12:00:00Z",
+     "last_heartbeat": {
+      "unavailable": "no_heartbeat_recorded",
+      "freshness": "2030-01-15T12:00:00Z"
+     },
+     "healthy": false,
+     "runtime_roles": {
+      "coordinator": [
+       "fake",
+       "spare"
+      ],
+      "reviewer": [
+       "fake",
+       "spare"
+      ],
+      "worker": [
+       "fake",
+       "spare"
+      ]
+     }
+    }
+   ],
+   "freshness": "2030-01-15T12:00:00Z",
+   "basis": "measured"
+  },
+  "pools": {
+   "value": [
+    {
+     "id": "pool-fake",
+     "node_id": "node",
+     "runtime": "fake",
+     "vendor": "fake",
+     "models": [
+      "alpha",
+      "beta"
+     ],
+     "model_capabilities": [
+      {
+       "name": "alpha",
+       "tier": "mid",
+       "price": {
+        "input": 1,
+        "cache_read": 0,
+        "output": 0
+       }
+      },
+      {
+       "name": "beta",
+       "tier": "high",
+       "price": {
+        "input": 4,
+        "cache_read": 0,
+        "output": 0
+       }
+      }
+     ],
+     "allowed_repos": [],
+     "circuit": "closed",
+     "remaining_units": {
+      "unavailable": "probe_missing",
+      "freshness": "2030-01-15T12:00:00Z"
+     },
+     "remaining_fraction": {
+      "unavailable": "probe_missing",
+      "freshness": "2030-01-15T12:00:00Z"
+     },
+     "updated_at": "2030-01-13T12:00:00Z"
+    },
+    {
+     "id": "pool-spare",
+     "node_id": "node",
+     "runtime": "spare",
+     "vendor": "spare",
+     "models": [
+      "alpha",
+      "beta"
+     ],
+     "model_capabilities": [
+      {
+       "name": "alpha",
+       "tier": "mid",
+       "price": {
+        "input": 1,
+        "cache_read": 0,
+        "output": 0
+       }
+      },
+      {
+       "name": "beta",
+       "tier": "high",
+       "price": {
+        "input": 4,
+        "cache_read": 0,
+        "output": 0
+       }
+      }
+     ],
+     "allowed_repos": [],
+     "circuit": "closed",
+     "remaining_units": {
+      "unavailable": "probe_missing",
+      "freshness": "2030-01-15T12:00:00Z"
+     },
+     "remaining_fraction": {
+      "unavailable": "probe_missing",
+      "freshness": "2030-01-15T12:00:00Z"
+     },
+     "updated_at": "2030-01-13T12:00:00Z"
+    }
+   ],
+   "freshness": "2030-01-15T12:00:00Z",
+   "basis": "measured"
+  },
+  "pool_profiles": {
+   "pool-fake": {
+    "model": "alpha",
+    "effort": "medium",
+    "success_rate": {
+     "value": 0.9744094488188977,
+     "freshness": "2030-01-15T12:00:00Z",
+     "basis": "measured"
+    },
+    "median_dispatch_to_confirmed_seconds": {
+     "value": 2280,
+     "freshness": "2030-01-15T12:00:00Z",
+     "basis": "measured"
+    }
+   },
+   "pool-spare": {
+    "model": "beta",
+    "effort": "medium",
+    "success_rate": {
+     "value": 1,
+     "freshness": "2030-01-15T12:00:00Z",
+     "basis": "measured"
+    },
+    "median_dispatch_to_confirmed_seconds": {
+     "value": 3600,
+     "freshness": "2030-01-15T12:00:00Z",
+     "basis": "measured"
+    }
+   }
+  },
+  "detector_alerts": {
+   "value": 0,
+   "freshness": "2030-01-15T12:00:00Z",
+   "basis": "measured"
+  },
+  "node_health": {
+   "unavailable": "no_node_heartbeats",
+   "freshness": "2030-01-15T12:00:00Z"
+  },
+  "quota": {
+   "unavailable": "no_pool_quota_reading",
+   "freshness": "2030-01-15T12:00:00Z"
+  },
+  "budget_remaining_usd": {
+   "value": 1000,
+   "freshness": "2030-01-15T12:00:00Z",
+   "basis": "estimated"
+  },
+  "budget_capped": true,
+  "coverage": [
+   {
+    "area": "quota",
+    "item": "quota",
+    "reason": "no_pool_quota_reading"
+   },
+   {
+    "area": "nodes",
+    "item": "node_health",
+    "reason": "no_node_heartbeats"
+   },
+   {
+    "area": "quota",
+    "item": "remaining_units",
+    "where": "pool-fake",
+    "reason": "probe_missing"
+   },
+   {
+    "area": "quota",
+    "item": "remaining_fraction",
+    "where": "pool-fake",
+    "reason": "probe_missing"
+   },
+   {
+    "area": "quota",
+    "item": "remaining_units",
+    "where": "pool-spare",
+    "reason": "probe_missing"
+   },
+   {
+    "area": "quota",
+    "item": "remaining_fraction",
+    "where": "pool-spare",
+    "reason": "probe_missing"
+   },
+   {
+    "area": "nodes",
+    "item": "last_heartbeat",
+    "where": "node",
+    "reason": "no_heartbeat_recorded"
+   },
+   {
+    "area": "repositories",
+    "item": "last_scan",
+    "where": "repo",
+    "reason": "no successful repository scan"
+   }
+  ]
+ },
+ "wait": {
+  "contract_version": 8,
+  "as_of": "2030-01-15T12:00:00Z",
+  "owner": "alice",
+  "cursor": 560,
+  "timed_out": false,
+  "has_more": true,
+  "count": 5,
+  "asks": [
+   {
+    "id": "ask-running",
+    "kind": "product_tradeoff",
+    "addressee": "alice",
+    "dossier_ids": [
+     "running"
+    ],
+    "question": "Which way for ?",
+    "options": [
+     "left",
+     "right"
+    ],
+    "deadline": "2030-01-15T10:00:00Z",
+    "timeout_default": "keep_waiting",
+    "tier": "P1",
+    "state": "open",
+    "opened_at": "2030-01-15T09:00:00Z"
+   },
+   {
+    "id": "asked-still",
+    "kind": "product_tradeoff",
+    "addressee": "alice",
+    "dossier_ids": [
+     "asked"
+    ],
+    "root_cause_key": "still",
+    "question": "Which way for still?",
+    "options": [
+     "left",
+     "right"
+    ],
+    "deadline": "2030-01-02T22:00:00Z",
+    "timeout_default": "keep_waiting",
+    "tier": "P1",
+    "state": "timed_out",
+    "opened_at": "2030-01-02T21:00:00Z",
+    "closed_at": "2030-01-02T22:00:00Z",
+    "owner_reason": "The deadline passed. The question still needs your answer."
+   },
+   {
+    "id": "work-request",
+    "kind": "product_tradeoff",
+    "addressee": "alice",
+    "dossier_ids": [
+     "asked"
+    ],
+    "root_cause_key": "work_request:asked",
+    "question": "Which way for work_request:asked?",
+    "options": [
+     "left",
+     "right"
+    ],
+    "deadline": "2030-01-15T10:00:00Z",
+    "timeout_default": "keep_waiting",
+    "tier": "P1",
+    "state": "open",
+    "opened_at": "2030-01-15T09:00:00Z"
+   }
+  ],
+  "alerts": [
+   {
+    "id": "alert-below",
+    "kind": "upstream_changed",
+    "root_cause_key": "upstream_changed:alert-below",
+    "addressee": "alice",
+    "tier": "P1",
+    "message": "Look at alert-below",
+    "dossier_ids": [
+     "changed-below"
+    ],
+    "state": "open",
+    "opened_at": "2030-01-15T09:00:00Z"
+   }
+  ],
+  "findings": [
+   {
+    "id": "finding-passed-late",
+    "dossier_id": "passed-on",
+    "category": "over_building",
+    "severity": "P1",
+    "evidence_refs": [
+     "evidence"
+    ],
+    "evidence_hash": "ee8250fb76e094b34b471f13a73dbbe51d1ae142e9df59d7c0d31ec20f0a0a8e",
+    "dedupe_key": "finding-passed-late",
+    "recommended_action": "Trim passed-on",
+    "scope": "",
+    "addressee": "alice",
+    "shard_key": "KR:id-0003",
+    "auditor_run_id": "passed-late",
+    "policy_pack_ver": "policy-v1",
+    "state": "acknowledged",
+    "decision_by": {
+     "id": "l0",
+     "kind": "kernel"
+    },
+    "created_at": "2030-01-03T00:00:00Z"
+   }
+  ],
+  "status": [
+   {
+    "group": "needs_you",
+    "dossier_id": "asked",
+    "ref": "asked-still",
+    "handle": "O1.KR1.W235",
+    "title": "Goal of asked",
+    "member": "alice",
+    "why": "ask",
+    "question": "Which way for still?",
+    "more": 1,
+    "ask": {
+     "id": "asked-still",
+     "kind": "product_tradeoff",
+     "addressee": "alice",
+     "dossier_ids": [
+      "asked"
+     ],
+     "root_cause_key": "still",
+     "question": "Which way for still?",
+     "options": [
+      "left",
+      "right"
+     ],
+     "deadline": "2030-01-02T22:00:00Z",
+     "timeout_default": "keep_waiting",
+     "tier": "P1",
+     "state": "timed_out",
+     "opened_at": "2030-01-02T21:00:00Z",
+     "closed_at": "2030-01-02T22:00:00Z",
+     "owner_reason": "The deadline passed. The question still needs your answer."
+    },
+    "owner_reason": "The deadline passed. The question still needs your answer.",
+    "since": "2030-01-02T21:00:00Z",
+    "next": "answer"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "passed-on",
+    "ref": "finding-passed-late",
+    "root": "alice:closed_findings:KR:id-0003",
+    "handle": "O1.KR1.W157",
+    "title": "Goal of passed-on",
+    "member": "alice",
+    "why": "finding",
+    "question": "Audit findings on closed items that need a decision: 1",
+    "since": "2030-01-03T00:00:00Z",
+    "next": "decide"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "changed-below",
+    "ref": "alert-below",
+    "handle": "O1.KR1.W197",
+    "title": "Goal of changed-below",
+    "member": "alice",
+    "why": "alert",
+    "question": "Look at alert-below",
+    "since": "2030-01-15T09:00:00Z",
+    "next": "look"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "running",
+    "ref": "ask-running",
+    "handle": "O1.KR1.W12",
+    "title": "Goal of running",
+    "member": "alice",
+    "why": "ask",
+    "question": "Which way for ?",
+    "ask": {
+     "id": "ask-running",
+     "kind": "product_tradeoff",
+     "addressee": "alice",
+     "dossier_ids": [
+      "running"
+     ],
+     "question": "Which way for ?",
+     "options": [
+      "left",
+      "right"
+     ],
+     "deadline": "2030-01-15T10:00:00Z",
+     "timeout_default": "keep_waiting",
+     "tier": "P1",
+     "state": "open",
+     "opened_at": "2030-01-15T09:00:00Z"
+    },
+    "waiting_on": "human",
+    "detail": {
+     "ref": "ask-running",
+     "token": "product_tradeoff"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "next": "answer",
+    "until": "2030-01-15T10:00:00Z"
+   }
+  ],
+  "summary": [
+   "closed: Goal of needed [needed] — confirmed (probe)",
+   "closed: Goal of dropped [dropped] — cancelled",
+   "closed: Goal of found [found] — confirmed (probe)",
+   "closed: Goal of passed-on [assed-on] — confirmed (probe)",
+   "closed: Goal of changed-below [ed-below] — confirmed (probe)",
+   "closed: Goal of asked [asked] — confirmed (probe)",
+   "closed: Goal of sampled [sampled] — confirmed (probe)",
+   "closed: Goal of just-now [just-now] — confirmed (probe)",
+   "closed: Goal of reopened [reopened] — confirmed",
+   "closed: Goal of past-00000 [st-00000] — confirmed (probe)",
+   "closed: Goal of past-00001 [st-00001] — confirmed (probe)",
+   "closed: Goal of past-00002 [st-00002] — confirmed (probe)",
+   "closed: Goal of past-00003 [st-00003] — confirmed (probe)"
+  ],
+  "open": [
+   {
+    "group": "needs_you",
+    "dossier_id": "asked",
+    "ref": "asked-still",
+    "handle": "O1.KR1.W235",
+    "title": "Goal of asked",
+    "member": "alice",
+    "why": "ask",
+    "question": "Which way for still?",
+    "more": 1,
+    "ask": {
+     "id": "asked-still",
+     "kind": "product_tradeoff",
+     "addressee": "alice",
+     "dossier_ids": [
+      "asked"
+     ],
+     "root_cause_key": "still",
+     "question": "Which way for still?",
+     "options": [
+      "left",
+      "right"
+     ],
+     "deadline": "2030-01-02T22:00:00Z",
+     "timeout_default": "keep_waiting",
+     "tier": "P1",
+     "state": "timed_out",
+     "opened_at": "2030-01-02T21:00:00Z",
+     "closed_at": "2030-01-02T22:00:00Z",
+     "owner_reason": "The deadline passed. The question still needs your answer."
+    },
+    "owner_reason": "The deadline passed. The question still needs your answer.",
+    "since": "2030-01-02T21:00:00Z",
+    "next": "answer"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "passed-on",
+    "ref": "finding-passed-late",
+    "root": "alice:closed_findings:KR:id-0003",
+    "handle": "O1.KR1.W157",
+    "title": "Goal of passed-on",
+    "member": "alice",
+    "why": "finding",
+    "question": "Audit findings on closed items that need a decision: 1",
+    "since": "2030-01-03T00:00:00Z",
+    "next": "decide"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "changed-below",
+    "ref": "alert-below",
+    "handle": "O1.KR1.W197",
+    "title": "Goal of changed-below",
+    "member": "alice",
+    "why": "alert",
+    "question": "Look at alert-below",
+    "since": "2030-01-15T09:00:00Z",
+    "next": "look"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "held",
+    "handle": "O1.KR1.W372",
+    "title": "Goal of held",
+    "member": "alice",
+    "why": "waiting",
+    "reason": "No registered candidate to write because repository access excludes fake on node, spare on node (needs repo). Change it with `teuet node register`",
+    "waiting_on": "node",
+    "detail": {
+     "token": "No registered candidate to write because repository access excludes fake on node, spare on node (needs repo). Change it with `teuet node register`"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "until": "2030-01-15T10:00:00Z"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "running",
+    "ref": "ask-running",
+    "handle": "O1.KR1.W12",
+    "title": "Goal of running",
+    "member": "alice",
+    "why": "ask",
+    "question": "Which way for ?",
+    "ask": {
+     "id": "ask-running",
+     "kind": "product_tradeoff",
+     "addressee": "alice",
+     "dossier_ids": [
+      "running"
+     ],
+     "question": "Which way for ?",
+     "options": [
+      "left",
+      "right"
+     ],
+     "deadline": "2030-01-15T10:00:00Z",
+     "timeout_default": "keep_waiting",
+     "tier": "P1",
+     "state": "open",
+     "opened_at": "2030-01-15T09:00:00Z"
+    },
+    "waiting_on": "human",
+    "detail": {
+     "ref": "ask-running",
+     "token": "product_tradeoff"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "next": "answer",
+    "until": "2030-01-15T10:00:00Z"
+   },
+   {
+    "group": "needs_you",
+    "dossier_id": "approved",
+    "handle": "O1.KR1.W65",
+    "title": "Goal of approved",
+    "member": "alice",
+    "why": "decision",
+    "waiting_on": "human",
+    "detail": {
+     "token": "human_decision"
+    },
+    "since": "2030-01-15T09:12:00Z",
+    "next": "approve",
+    "until_unavailable": "person_has_no_deadline"
+   },
+   {
+    "group": "stopped",
+    "dossier_id": "failed",
+    "handle": "O1.KR1.W16",
+    "title": "Goal of failed",
+    "member": "alice",
+    "why": "failed",
+    "stage": "work",
+    "reason": "stopped failed-work",
+    "waiting_on": "none",
+    "detail": {
+     "token": "waiting for the scheduler to start the next round"
+    },
+    "since": "2030-01-15T09:00:00Z",
+    "next": "decide",
+    "until": "2030-01-15T10:00:00Z"
+   },
+   {
+    "group": "stopped",
+    "dossier_id": "orphan",
+    "handle": "O1.KR1.W114",
+    "title": "Goal of orphan",
+    "member": "alice",
+    "why": "waiting",
+    "waiting_on": "deps",
+    "detail": {
+     "ref": "dropped",
+     "token": "cancelled"
+    },
+    "waits_for": [
+     {
+      "dossier_id": "dropped",
+      "handle": "O1.KR1.W111",
+      "title": "Goal of dropped",
+      "state": "cancelled"
+     }
+    ],
+    "since": "2030-01-15T09:00:00Z",
+    "next": "decide",
+    "until": "2030-01-15T10:00:00Z"
+   },
+   {
+    "group": "stopped",
+    "dossier_id": "parked",
+    "handle": "O1.KR1.W21",
+    "title": "Goal of parked",
+    "member": "alice",
+    "why": "parked",
+    "reason": "Later.",
+    "waiting_on": "none",
+    "since": "2030-01-15T09:00:00Z",
+    "next": "reactivate",
+    "until_unavailable": "person_has_no_deadline"
+   },
+   {
+    "group": "stopped",
+    "dossier_id": "rejected",
+    "handle": "O1.KR1.W42",
+    "title": "Goal of rejected",
+    "member": "alice",
+    "why": "failed",
+    "stage": "review",
+    "reason": "because of rejected-review",
+    "waiting_on": "l2",
+    "detail": {
+     "token": "l2"
+    },
+    "since": "2030-01-15T09:12:00Z",
+    "next": "coordinate",
+    "until": "2030-01-15T11:12:00Z"
+   }
+  ]
+ }
+}

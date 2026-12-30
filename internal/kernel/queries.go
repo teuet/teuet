@@ -723,6 +723,7 @@ func (s *service) nowView(ctx context.Context, member domain.ID, all bool) (doma
 		if err != nil {
 			return domain.NowView{}, err
 		}
+		r = w.reader
 		completed, err := r.Audit(ctx, store.AuditFilter{Window: domain.TimeRange{From: asOf.Add(-recentRuns)}, Kinds: []domain.EventKind{domain.EventRunCompleted}})
 		if err != nil {
 			return domain.NowView{}, err

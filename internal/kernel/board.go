@@ -20,6 +20,7 @@ func (s *service) BoardView(ctx context.Context, member domain.ID) (domain.Board
 		if err != nil {
 			return domain.BoardView{}, err
 		}
+		r = w.reader
 		populateKROutlook(&w.goals, w.dossiers, w.runs)
 		board := buildBoardView(w.goals, w.runs, w.facts)
 		accountForItemNumbers(&board, w.dossiers)

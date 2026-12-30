@@ -252,6 +252,9 @@ func pairedEvents(t *testing.T, db store.Store) []domain.AuditRow {
 				break
 			}
 		}
+		for i := range audit {
+			audit[i].Position = 0 // outbox rows have a cursor instead
+		}
 		// Retention prunes only the oldest outbox rows (SPEC §11.2).
 		if len(outbox) > len(audit) || !reflect.DeepEqual(outbox, audit[len(audit)-len(outbox):]) {
 			t.Fatalf("%d outbox events do not pair, in order, with the newest of %d audit rows", len(outbox), len(audit))

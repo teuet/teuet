@@ -708,6 +708,7 @@ type ActionMark struct {
 // `events --json` output and internal/webui's SSE fixtures use this shape
 // (cli/watch_test.go, webui/webui_test.go).
 type AuditRow struct {
+	Position   int64       `json:"-"` // in commit order, set only by store.Reader.Audit
 	EventID    ID          `json:"event_id"`
 	Kind       EventKind   `json:"kind"`
 	EntityKind EntityKind  `json:"entity_kind"`
