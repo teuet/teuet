@@ -88,10 +88,15 @@ func TestWindowsWorktreeRootNeedsWriteAccess(t *testing.T) {
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("the directory must stay readable and empty: %v, %v", entries, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o600); err == nil {
-		t.Fatal("the access list does not keep this account from writing")
+	// An elevated account can write in spite of the access list, so a real write is the measure.
+	file := filepath.Join(dir, "file")
+	writeErr := os.WriteFile(file, nil, 0o600)
+	if writeErr == nil {
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := WorktreeRoot(dir); err == nil {
-		t.Fatal("a directory without write access was accepted")
+	if _, err := WorktreeRoot(dir); (err == nil) != (writeErr == nil) {
+		t.Fatalf("WorktreeRoot = %v, but a write = %v", err, writeErr)
 	}
 }
