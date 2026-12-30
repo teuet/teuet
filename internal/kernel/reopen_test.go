@@ -797,6 +797,125 @@ func TestCloseAsRightAfterLandedCommitRebased(t *testing.T) {
 		}))(t)
 		equal(t, "closed as confirmed for landed commit", closed.State, domain.DossierConfirmed)
 	})
+
+	t.Run("rebased without patch identity matches stored diff", func(t *testing.T) {
+		ff, d, commit := confirmPostMergeItem(t)
+		ctx := t.Context()
+		objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
+		ff.svc.(*service).cfg.CAS = objects
+
+		// Attach a stored patch artifact to rev 1's worker run without any recorded patch_identity.
+		const priorDiff = "diff --git a/pkg/calc.go b/pkg/calc.go\nindex 1111111..2222222 100644\n--- a/pkg/calc.go\n+++ b/pkg/calc.go\n@@ -1,3 +1,4 @@\n package calc\n+\n+func Ok() bool { return true }\n"
+		priorPatch := unwrap(objects.Put(ctx, domain.ArtifactPatch, 1, "evidence", []byte(priorDiff)))(t)
+		var rev1RunID domain.ID
+		for _, ev := range ff.db.tx.events {
+			if ev.Kind == domain.EventRunCompleted && slices.Contains(ev.Detail.ArtifactHashes, commit.SHA256) {
+				rev1RunID = ev.EntityID
+				break
+			}
+		}
+		if rev1RunID == "" {
+			t.Fatal("rev 1 delivery run not found")
+		}
+		put(&ff.db.tx.artifacts, priorPatch.SHA256, priorPatch)
+		ff.db.tx.links = append(ff.db.tx.links, domain.ArtifactLink{
+			ID: ff.ids.NewID(), ArtifactSHA256: priorPatch.SHA256,
+			DossierID: d.ID, IntentRev: 1, RunID: &rev1RunID, LinkedAt: ff.clock.at,
+		})
+
+		ff.clock.at = ff.clock.at.Add(time.Minute)
+		d = unwrap(ff.svc.ReopenDossier(ctx, owner, ReopenRequest{
+			DossierID: d.ID, Reason: "recheck rebased diff without patch identity", Evidence: []string{"pkg/calc.go:10"},
+		}))(t)
+
+		// Worker delivers a rebased commit (distinct OID, no patch_identity) whose diff has shifted line numbers and index hashes.
+		const rebasedDiff = "diff --git a/pkg/calc.go b/pkg/calc.go\nindex 3333333..4444444 100644\n--- a/pkg/calc.go\n+++ b/pkg/calc.go\n@@ -12,4 +12,5 @@\n // unrelated header added on main\n package calc\n+\n+func Ok() bool { return true }\n"
+		rebasedPatch := unwrap(objects.Put(ctx, domain.ArtifactPatch, 1, "evidence", []byte(rebasedDiff)))(t)
+		worker := pullRole(t, ff, domain.RunWorker)
+		rebasedCommit := unwrap(objects.Put(ctx, domain.ArtifactCommit, 1, "evidence", []byte(strings.Repeat("e", 40)+"\n")))(t)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+			RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+			Artifacts: []domain.Artifact{rebasedCommit, rebasedPatch}, DeliverySHA256: &rebasedCommit.SHA256,
+		}))(t)
+
+		d = ff.dossier(d.ID)
+		lease, pack := wakeAndPullCoordinator(t, ff, d, "check failed after rebase")
+		if !strings.Contains(pack.IntentGuidance, "close_as_right") {
+			t.Fatalf("coordinator brief did not offer close_as_right for matching stored diff: %q", pack.IntentGuidance)
+		}
+		d = ff.dossier(d.ID)
+		res := unwrap(ff.svc.ApplyCoordinatorDecision(ctx, ff.nodeAct, ApplyCoordinatorDecisionRequest{
+			RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch,
+			Decision: domain.CoordinatorDecision{
+				DossierID: d.ID, BaseRev: d.Rev, Decision: domain.CoordCloseAsRight,
+				Brief: "rebased diff matches confirmed change", Evidence: []string{"pkg/calc.go:10"},
+			},
+		}))(t)
+		equal(t, "coordinator close_as_right applied via stored diff", res.Applied, true)
+		equal(t, "closed as confirmed", ff.dossier(d.ID).State, domain.DossierConfirmed)
+	})
+
+	t.Run("rebased without patch identity refuses changed or truncated diff", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			diff string
+		}{
+			{
+				name: "changed diff",
+				diff: "diff --git a/pkg/calc.go b/pkg/calc.go\nindex 3333333..5555555 100644\n--- a/pkg/calc.go\n+++ b/pkg/calc.go\n@@ -12,4 +12,5 @@\n package calc\n+\n+func Ok() bool { return false }\n",
+			},
+			{
+				name: "truncated diff",
+				diff: "diff --git a/pkg/calc.go b/pkg/calc.go\nindex 1111111..2222222 100644\n--- a/pkg/calc.go\n+++ b/pkg/calc.go\n@@ -1,3 +1,4 @@\n package calc\n+\n+func Ok() bool { return true }\n... [diff truncated]\n",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ff, d, commit := confirmPostMergeItem(t)
+				ctx := t.Context()
+				objects := unwrap(cas.NewLocal(cas.LocalConfig{Root: t.TempDir()}))(t)
+				ff.svc.(*service).cfg.CAS = objects
+
+				const priorDiff = "diff --git a/pkg/calc.go b/pkg/calc.go\nindex 1111111..2222222 100644\n--- a/pkg/calc.go\n+++ b/pkg/calc.go\n@@ -1,3 +1,4 @@\n package calc\n+\n+func Ok() bool { return true }\n"
+				priorPatch := unwrap(objects.Put(ctx, domain.ArtifactPatch, 1, "evidence", []byte(priorDiff)))(t)
+				var rev1RunID domain.ID
+				for _, ev := range ff.db.tx.events {
+					if ev.Kind == domain.EventRunCompleted && slices.Contains(ev.Detail.ArtifactHashes, commit.SHA256) {
+						rev1RunID = ev.EntityID
+						break
+					}
+				}
+				put(&ff.db.tx.artifacts, priorPatch.SHA256, priorPatch)
+				ff.db.tx.links = append(ff.db.tx.links, domain.ArtifactLink{
+					ID: ff.ids.NewID(), ArtifactSHA256: priorPatch.SHA256,
+					DossierID: d.ID, IntentRev: 1, RunID: &rev1RunID, LinkedAt: ff.clock.at,
+				})
+
+				ff.clock.at = ff.clock.at.Add(time.Minute)
+				d = unwrap(ff.svc.ReopenDossier(ctx, owner, ReopenRequest{
+					DossierID: d.ID, Reason: "recheck", Evidence: []string{"pkg/calc.go:10"},
+				}))(t)
+
+				newPatch := unwrap(objects.Put(ctx, domain.ArtifactPatch, 1, "evidence", []byte(tc.diff)))(t)
+				worker := pullRole(t, ff, domain.RunWorker)
+				newCommit := unwrap(objects.Put(ctx, domain.ArtifactCommit, 1, "evidence", []byte(strings.Repeat("f", 40)+"\n")))(t)
+				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+					RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+					Artifacts: []domain.Artifact{newCommit, newPatch}, DeliverySHA256: &newCommit.SHA256,
+				}))(t)
+
+				d = ff.dossier(d.ID)
+				if _, err := ff.svc.CloseAsRight(ctx, owner, CloseAsRightRequest{
+					DossierID: d.ID, Reason: "try close", Evidence: []string{"pkg/calc.go:10"},
+				}); !errors.Is(err, ErrInvalid) {
+					t.Fatalf("CloseAsRight err = %v, want ErrInvalid", err)
+				}
+				_, pack := wakeAndPullCoordinator(t, ff, d, "check failed")
+				if strings.Contains(pack.IntentGuidance, "close_as_right") {
+					t.Fatalf("coordinator brief offered close_as_right for %s: %q", tc.name, pack.IntentGuidance)
+				}
+			})
+		}
+	})
 }
 
 func TestCoordinatorDoesNotOfferCloseAsRightForNeverReopenedItem(t *testing.T) {

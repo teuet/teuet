@@ -344,3 +344,27 @@ func gitOut(ctx context.Context, root string, args ...string) (string, error) {
 	}
 	return text, nil
 }
+
+func TestPatchIdentityFromDiff(t *testing.T) {
+	u0 := "diff --git a/a.go b/a.go\nindex 1111111..2222222 100644\n--- a/a.go\n+++ b/a.go\n@@ -1,0 +2 @@\n+// ok\n"
+	u3Rebased := "diff --git a/a.go b/a.go\nindex 3333333..4444444 100644\n--- a/a.go\n+++ b/a.go\n@@ -10,3 +10,4 @@\n package a\n+// ok\n var x = 1\n"
+	changed := "diff --git a/a.go b/a.go\nindex 3333333..5555555 100644\n--- a/a.go\n+++ b/a.go\n@@ -10,3 +10,4 @@\n package a\n+// changed\n var x = 1\n"
+
+	id0 := PatchIdentityFromDiff(u0)
+	if id0 == "" {
+		t.Fatal("expected non-empty patch identity for unified=0 diff")
+	}
+	if got := PatchIdentityFromDiff(u3Rebased); got != id0 {
+		t.Fatalf("rebased unified=3 diff identity = %q, want %q", got, id0)
+	}
+	if got := PatchIdentityFromDiff(changed); got == id0 {
+		t.Fatalf("changed diff produced same identity %q", got)
+	}
+	if got := PatchIdentityFromDiff(u0 + "... [diff truncated]\n"); got != "" {
+		t.Fatalf("truncated diff identity = %q, want empty", got)
+	}
+	binarySummary := "diff --git a/img.png b/img.png\nindex 1111111..2222222 100644\nBinary files a/img.png and b/img.png differ\n"
+	if got := PatchIdentityFromDiff(binarySummary); got != "" {
+		t.Fatalf("unexpanded binary diff identity = %q, want empty", got)
+	}
+}

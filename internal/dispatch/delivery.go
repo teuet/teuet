@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1101,7 +1102,7 @@ func ReopenedIntentRevision(row domain.AuditRow) domain.Revision {
 // CanCloseAsRight reports whether d may be closed as already right on its current revision,
 // returning the reopening event when allowed or the refusal reason when not (SPEC §3.2).
 // Both the kernel and the coordinator brief use this one rule.
-func CanCloseAsRight(ctx context.Context, r store.Reader, d domain.Dossier) (domain.AuditRow, string, error) {
+func CanCloseAsRight(ctx context.Context, r store.Reader, objects cas.Store, d domain.Dossier) (domain.AuditRow, string, error) {
 	if domain.TerminalState(d.State) {
 		return domain.AuditRow{}, "terminal item cannot be closed as right", nil
 	}
@@ -1126,7 +1127,7 @@ func CanCloseAsRight(ctx context.Context, r store.Reader, d domain.Dossier) (dom
 	if d.Delivery == nil || d.Delivery.IntentRev < d.Intent.Rev {
 		return reopenRow, "", nil
 	}
-	same, err := deliveryMatchesPriorConfirmed(ctx, r, d, reopenRow)
+	same, err := deliveryMatchesPriorConfirmed(ctx, r, objects, d, reopenRow)
 	if err != nil {
 		return domain.AuditRow{}, "", err
 	}
@@ -1138,8 +1139,8 @@ func CanCloseAsRight(ctx context.Context, r store.Reader, d domain.Dossier) (dom
 
 // deliveryMatchesPriorConfirmed reports whether d's current delivery adds nothing to the delivery
 // that was confirmed before reopenRow, comparing delivered content (artifact digest, landed commit,
-// or patch identity) rather than timestamps or run IDs.
-func deliveryMatchesPriorConfirmed(ctx context.Context, r store.Reader, d domain.Dossier, reopenRow domain.AuditRow) (bool, error) {
+// recorded patch identity, or stored patch diff) rather than timestamps or run IDs.
+func deliveryMatchesPriorConfirmed(ctx context.Context, r store.Reader, objects cas.Store, d domain.Dossier, reopenRow domain.AuditRow) (bool, error) {
 	stateRows, err := r.Audit(ctx, store.AuditFilter{
 		DossierID: &d.ID,
 		Kinds:     []domain.EventKind{domain.EventDossierReopened, domain.EventDossierStateChanged},
@@ -1170,9 +1171,10 @@ func deliveryMatchesPriorConfirmed(ctx context.Context, r store.Reader, d domain
 		if digest := landed[d.RepoTargets[0].RepoID]; digest != "" && d.Delivery.ArtifactSHA256 == digest {
 			return true, nil
 		}
-		priorPatch := patchIdentityForArtifact(completedRows, prior.ArtifactSHA256)
-		curPatch := patchIdentityForArtifact(completedRows, d.Delivery.ArtifactSHA256)
-		return priorPatch != "" && curPatch != "" && curPatch == priorPatch, nil
+		return singleDeliveryPatchMatches(ctx, r, objects, d.ID, completedRows, prior.ArtifactSHA256, d.Delivery.ArtifactSHA256)
+	}
+	if priorPatch, curPatch := patchIdentityForArtifact(completedRows, prior.ArtifactSHA256), patchIdentityForArtifact(completedRows, d.Delivery.ArtifactSHA256); priorPatch != "" && curPatch != "" && curPatch == priorPatch {
+		return true, nil
 	}
 	allRows := append(slices.Clone(stateRows), completedRows...)
 	priorRepos := manifestFromHistory(allRows, prior.ArtifactSHA256)
@@ -1301,6 +1303,86 @@ func patchIdentityForArtifact(rows []domain.AuditRow, artifact domain.Hash) doma
 		}
 	}
 	return ""
+}
+
+const maxUninspectedPatchBytes = 256 << 10
+
+func singleDeliveryPatchMatches(ctx context.Context, r store.Reader, objects cas.Store, dossierID domain.ID, completedRows []domain.AuditRow, priorArtifact, curArtifact domain.Hash) (bool, error) {
+	priorPatch := patchIdentityForArtifact(completedRows, priorArtifact)
+	curPatch := patchIdentityForArtifact(completedRows, curArtifact)
+	if priorPatch != "" && curPatch != "" {
+		return curPatch == priorPatch, nil
+	}
+	links, err := r.ArtifactLinks(ctx, dossierID)
+	if err != nil {
+		return false, err
+	}
+	var priorRaw, curRaw domain.Hash
+	if priorPatch == "" {
+		if priorPatch, priorRaw, err = patchIdentityFromStoredDiff(ctx, r, objects, completedRows, links, priorArtifact); err != nil {
+			return false, err
+		}
+	}
+	if curPatch == "" {
+		if curPatch, curRaw, err = patchIdentityFromStoredDiff(ctx, r, objects, completedRows, links, curArtifact); err != nil {
+			return false, err
+		}
+	}
+	if priorPatch != "" && curPatch != "" {
+		return curPatch == priorPatch, nil
+	}
+	return objects == nil && priorRaw != "" && curRaw != "" && curRaw == priorRaw, nil
+}
+
+func patchIdentityFromStoredDiff(ctx context.Context, r store.Reader, objects cas.Store, completedRows []domain.AuditRow, links []domain.ArtifactLink, artifact domain.Hash) (patchID domain.Hash, rawPatchHash domain.Hash, err error) {
+	var runID domain.ID
+	for _, ev := range slices.Backward(completedRows) {
+		if ev.Kind == domain.EventRunCompleted && slices.Contains(ev.Detail.ArtifactHashes, artifact) {
+			runID = ev.EntityID
+			break
+		}
+	}
+	if runID == "" {
+		return "", "", nil
+	}
+	for _, link := range slices.Backward(links) {
+		if link.RunID == nil || *link.RunID != runID {
+			continue
+		}
+		art, err := r.Artifact(ctx, link.ArtifactSHA256)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", "", err
+		}
+		if art.Type != domain.ArtifactPatch {
+			continue
+		}
+		if art.SecretScan != domain.ScanClean {
+			return "", "", nil
+		}
+		if objects == nil {
+			if art.Size < maxUninspectedPatchBytes {
+				return "", art.SHA256, nil
+			}
+			return "", "", nil
+		}
+		content, err := objects.Get(ctx, art.SHA256)
+		if errors.Is(err, cas.ErrNotFound) {
+			return "", "", nil
+		}
+		if err != nil {
+			return "", "", err
+		}
+		header, _ := cas.Envelope(domain.ArtifactPatch, art.SchemaVer, nil)
+		body, ok := bytes.CutPrefix(content, header)
+		if !ok || domain.SHA256Hex(content) != art.SHA256 {
+			return "", "", nil
+		}
+		return merge.PatchIdentityFromDiff(string(body)), art.SHA256, nil
+	}
+	return "", "", nil
 }
 
 func repoPatchIdentitiesForArtifact(rows []domain.AuditRow, artifact domain.Hash) map[domain.ID]domain.Hash {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/docs"
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
@@ -627,6 +628,7 @@ func (s *scheduler) Waits(ctx context.Context, r store.Reader, req PullRequest) 
 // earlier choices consume places, while liveUsage describes the actual holders.
 type leaseQueue struct {
 	reader      store.Reader
+	objects     cas.Store
 	now         time.Time
 	reportWaits bool
 
@@ -663,7 +665,7 @@ type leaseChoice struct {
 }
 
 func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullRequest, grant store.Tx, waits map[domain.ID]domain.DossierWait) (PullResult, error) {
-	q := leaseQueue{reader: tx, now: domain.UTC(req.Now), reportWaits: waits != nil}
+	q := leaseQueue{reader: tx, objects: req.CAS, now: domain.UTC(req.Now), reportWaits: waits != nil}
 	allRuns, queued, keys, err := q.loadQueue(ctx, req)
 	if err != nil || len(queued) == 0 {
 		return PullResult{}, err
@@ -1440,7 +1442,7 @@ func (s *scheduler) recordLease(ctx context.Context, tx store.Tx, q *leaseQueue,
 		}
 	}
 	if choice.brief != "" {
-		out.Brief, err = selfContainedBrief(ctx, tx, dossierPtr, leased, choice.brief)
+		out.Brief, err = selfContainedBrief(ctx, tx, q.objects, dossierPtr, leased, choice.brief)
 	} else {
 		out.Brief, err = s.renderLeaseBrief(ctx, tx, dossierPtr, leased, out.BaseRefs, publishedTargets, out.ChangedPaths)
 	}
@@ -2507,12 +2509,12 @@ func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 }
 
 // selfContainedBrief adds to the queued brief of a self-contained run what holds at its lease.
-func selfContainedBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, queued string) (string, error) {
+func selfContainedBrief(ctx context.Context, tx store.Reader, objects cas.Store, d *domain.Dossier, run domain.Run, queued string) (string, error) {
 	switch run.Role {
 	case domain.RunAuditor:
 		return resolveQueuedAuditBrief(ctx, tx, run, d, queued)
 	case domain.RunCoordinator:
-		return withCoordinatorContext(ctx, tx, queued)
+		return withCoordinatorContext(ctx, tx, objects, queued)
 	case domain.RunReviewer:
 		_, known, err := loadSpaceContext(ctx, tx, run.Role)
 		return known + queued, err
@@ -3613,7 +3615,7 @@ func loadSpaceContext(ctx context.Context, r store.Reader, role domain.RunRole) 
 
 // A queued coordinator pack is stored before its lease; the active coordinator template and
 // each triggered item's pinned coordinator rules are added at lease time via genome.ResolveBrief.
-func withCoordinatorContext(ctx context.Context, r store.Reader, brief string) (string, error) {
+func withCoordinatorContext(ctx context.Context, r store.Reader, objects cas.Store, brief string) (string, error) {
 	var pack coord.ContextPack
 	if err := json.Unmarshal([]byte(brief), &pack); err != nil {
 		return "", err
@@ -3635,7 +3637,7 @@ func withCoordinatorContext(ctx context.Context, r store.Reader, brief string) (
 	for _, dc := range pack.Triggered {
 		if !upstreamOnlyInPack(pack.Triggers, dc.Dossier.ID) {
 			for _, offer := range coordinatorOffers {
-				if refusal, err := refuseOffer(ctx, r, dc.Dossier, offer.action); err != nil {
+				if refusal, err := refuseOffer(ctx, r, objects, dc.Dossier, offer.action); err != nil {
 					return "", err
 				} else if refusal == "" {
 					possible[offer.action] = append(possible[offer.action], string(dc.Dossier.ID))
@@ -3690,9 +3692,9 @@ var coordinatorOffers = []struct {
 	{domain.CoordCloseAsRight, "close the item unchanged when evidence (a non-empty list of artifact, run, check, commit, or file:line references) proves the prior result was already right."},
 }
 
-func refuseOffer(ctx context.Context, r store.Reader, d domain.Dossier, action domain.CoordinatorAction) (string, error) {
+func refuseOffer(ctx context.Context, r store.Reader, objects cas.Store, d domain.Dossier, action domain.CoordinatorAction) (string, error) {
 	if action == domain.CoordCloseAsRight {
-		_, refusal, err := CanCloseAsRight(ctx, r, d)
+		_, refusal, err := CanCloseAsRight(ctx, r, objects, d)
 		return refusal, err
 	}
 	_, refusal, err := CanDirectWork(ctx, r, d, action)
