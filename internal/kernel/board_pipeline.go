@@ -50,7 +50,7 @@ func landedCommits(d domain.Dossier, effects []domain.SideEffect, rows []domain.
 	}
 	var out []domain.LandedCommit
 	for _, e := range slices.SortedStableFunc(slices.Values(effects), func(a, b domain.SideEffect) int { return a.UpdatedAt.Compare(b.UpdatedAt) }) {
-		if e.Action != domain.ActionMerge || e.State != domain.SideEffectCommitted || e.ResultRef == "" || e.IntentRev < firstRev {
+		if e.Action != domain.ActionMerge || e.State != domain.SideEffectCommitted || e.ResultRef == "" || e.Reason == domain.SideEffectAlreadyPresent || e.IntentRev < firstRev {
 			continue
 		}
 		branch, _, _ := strings.Cut(e.Target, "@")

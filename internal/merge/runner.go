@@ -163,11 +163,25 @@ func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceChec
 		return false, err
 	}
 	if state != domain.SideEffectRequested {
+		if state == domain.SideEffectCommitted {
+			reason = ""
+		}
 		acc.noteOutcome(state, reason)
 		if state == domain.SideEffectOutcomeUnknown {
 			return false, ErrOutcomeUnknown
 		}
 		return false, nil
+	}
+	if newOID == base {
+		tip, err := r.git.FetchRef(ctx, repoRoot, c.TargetRef)
+		if err != nil {
+			return false, r.failNotApplied(ctx, repoRoot, req, c.TargetRef, err)
+		}
+		if tip != base {
+			return true, nil
+		}
+		acc.State = domain.SideEffectCommitted
+		return false, r.record(ctx, req, domain.SideEffectCommitted, base, domain.SideEffectAlreadyPresent)
 	}
 	if pendingOID != "" {
 		ctx = WithPendingOID(ctx, pendingOID)
@@ -252,7 +266,11 @@ func (r *runner) preflight(ctx context.Context, repoRoot string, req FenceCheckR
 	case domain.SideEffectRequested:
 		state, value, err = r.queryOutcome(ctx, repoRoot, req, target)
 	case domain.SideEffectCommitted:
-		_, _, value, err = r.git.QueryOpID(ctx, repoRoot, target, req.OpID)
+		if value == domain.SideEffectAlreadyPresent {
+			value = ""
+		} else {
+			_, _, value, err = r.git.QueryOpID(ctx, repoRoot, target, req.OpID)
+		}
 	}
 	if err == nil || state == domain.SideEffectOutcomeUnknown {
 		acc.noteOutcome(state, value)
@@ -266,7 +284,9 @@ func (r *runner) checkFence(ctx context.Context, req FenceCheckRequest) (domain.
 		return "", "", "", err
 	}
 	switch {
-	case res.State == domain.SideEffectOutcomeUnknown || res.State == domain.SideEffectCommitted:
+	case res.State == domain.SideEffectCommitted:
+		return res.State, res.Reason, res.PendingOID, nil
+	case res.State == domain.SideEffectOutcomeUnknown:
 		return res.State, "", res.PendingOID, nil
 	case !res.Allowed || res.State == domain.SideEffectFenceRejected:
 		return domain.SideEffectFenceRejected, res.Reason, res.PendingOID, nil
@@ -329,7 +349,7 @@ func (r *runner) buildTemp(ctx context.Context, repoRoot string, c Candidate) (s
 	if err != nil {
 		return "", "", "", err
 	}
-	newOID, err := applyCandidate(ctx, r.git, repoRoot, temp, c)
+	newOID, err := applyCandidate(ctx, r.git, repoRoot, temp, base, c)
 	if err != nil {
 		r.deleteTemp(ctx, repoRoot, temp)
 		return "", "", "", err
@@ -348,12 +368,15 @@ func createCandidateRef(ctx context.Context, git Git, root, target, base string)
 	return temp, nil
 }
 
-func applyCandidate(ctx context.Context, git Git, root, temp string, c Candidate) (string, error) {
+func applyCandidate(ctx context.Context, git Git, root, temp, base string, c Candidate) (string, error) {
 	oid, err := git.ApplyCandidate(ctx, root, temp, c)
 	if err != nil {
 		return "", fmt.Errorf("merge: apply %s: %w", c.DossierID, err)
 	}
-	message, err := git.CommitMessage(ctx, root, oid)
+	if oid == base {
+		return oid, nil
+	}
+	message, err := git.CommitMessages(ctx, root, base, oid)
 	if err != nil {
 		return "", fmt.Errorf("merge: read commit message for %s: %w", c.DossierID, err)
 	}

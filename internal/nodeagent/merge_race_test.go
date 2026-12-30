@@ -64,6 +64,118 @@ func TestMergeRaceRecordsNotApplied(t *testing.T) {
 	}
 }
 
+func TestAlreadyPresentIgnoresTargetMessage(t *testing.T) {
+	t.Run("target", func(t *testing.T) {
+		root, delivery, _ := alreadyPresentDelivery(t, "wi"+"p: earlier delivery")
+		client := &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}
+		runner := merge.NewRunner(NewLocalGit(client), NewFence(client))
+		res, err := runner.Execute(t.Context(), root, "merge-1", 1, "", raceCandidate(delivery))
+		if err != nil || res.State != domain.SideEffectCommitted {
+			t.Fatalf("merge = %+v, %v, want committed", res, err)
+		}
+	})
+
+	t.Run("earlier delivery commit", func(t *testing.T) {
+		root := testRepository(t)
+		testGit(t, root, "checkout", "-b", "fleet/delivery")
+		writeFile(t, root, "first.txt", "first")
+		testGit(t, root, "add", "first.txt")
+		testGit(t, root, "commit", "-m", "wi"+"p: first commit")
+		delivery := deliver(t, root, "", "", "second.txt", "second", "alice <alice@example.invalid>")
+		testGit(t, root, "checkout", "main")
+		client := &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}
+		runner := merge.NewRunner(NewLocalGit(client), NewFence(client))
+		res, err := runner.Execute(t.Context(), root, "merge-1", 1, "", raceCandidate(delivery))
+		if err != nil || res.State != domain.SideEffectFenceRejected || len(client.recordSideEffect) != 1 ||
+			client.recordSideEffect[0].Reason != merge.ReasonForbiddenCommitMessage {
+			t.Fatalf("merge = %+v, %v, outcomes = %+v, want forbidden message rejection", res, err, client.recordSideEffect)
+		}
+	})
+}
+
+func TestAlreadyPresentRecordsNoLanding(t *testing.T) {
+	root, delivery, tip := alreadyPresentDelivery(t, "earlier delivery")
+	ctx := t.Context()
+	l0, db, d, actor, run, nonce := leaseTestMerge(t, root, nil,
+		domain.Check{ID: "probe", Kind: domain.CheckProbe, Spec: "git diff --check", Required: true})
+	client := &kernelForwardingClient{fakeKernelClient: &fakeKernelClient{}, l0: l0, actor: actor}
+	candidate := raceCandidate(delivery)
+	candidate.DossierID, candidate.RunID, candidate.IntentRev = d.ID, run.ID, d.Intent.Rev
+	runner := merge.NewRunner(NewLocalGit(client), NewFence(client))
+	res, err := runner.Execute(WithLeaseNonce(ctx, nonce), root, run.ID, run.LeaseEpoch, "", candidate)
+	if err != nil || res.State != domain.SideEffectCommitted || res.PublishedOID != "" {
+		t.Fatalf("merge = %+v, %v, want committed without a published commit", res, err)
+	}
+	op := merge.FenceRequest(run.ID, run.LeaseEpoch, candidate).OpID
+	if err := db.View(ctx, func(r store.Reader) error {
+		se, err := r.SideEffect(ctx, op)
+		if err == nil && (se.State != domain.SideEffectCommitted || se.ResultRef != tip || se.Reason != "already present on the branch") {
+			t.Errorf("side effect = %+v, want committed as already present", se)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if replayed, err := runner.Execute(WithLeaseNonce(ctx, nonce), root, run.ID, run.LeaseEpoch, "", candidate); err != nil || replayed != res {
+		t.Fatalf("retry = %+v, %v, want %+v", replayed, err, res)
+	}
+	if marker, err := merge.ReadOperation(ctx, root, op); err != nil || marker != "" {
+		t.Fatalf("operation ref = %q, %v, want no publication marker", marker, err)
+	}
+	if head := testGit(t, root, "rev-parse", "main"); head != tip {
+		t.Fatalf("main = %s, want %s", head, tip)
+	}
+	view, err := l0.DossierView(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.LandedCommits) != 0 || len(view.SideEffects) != 1 || view.SideEffects[0].ResultRef != "" ||
+		view.SideEffects[0].Reason != "already present on the branch" {
+		t.Fatalf("view commits = %+v, side effects = %+v, want already present without a commit", view.LandedCommits, view.SideEffects)
+	}
+	if _, err := l0.RecordReceipt(ctx, actor, kernel.RunReceipt{
+		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reviewer, _ := pullKernelRole(t, ctx, l0, actor, actor.ID, domain.RunReviewer)
+	if _, err := l0.RecordReceipt(ctx, actor, kernel.RunReceipt{
+		RunID: reviewer.ID, LeaseEpoch: reviewer.LeaseEpoch, Outcome: domain.RunSucceeded,
+		Artifacts: []domain.Artifact{fixtureKernelArtifact(domain.ArtifactReview, "approved")},
+		Review:    &kernel.ReviewDisposition{ArtifactSHA256: d.Delivery.ArtifactSHA256, Decision: domain.DecisionApprove},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := l0.Dossier(ctx, d.ID)
+	if err != nil || pending.State != domain.DossierDelivered {
+		t.Fatalf("dossier state = %s, %v, want delivered before verification", pending.State, err)
+	}
+	verifier, _ := pullKernelRole(t, ctx, l0, actor, actor.ID, domain.RunVerifier)
+	log := fixtureKernelArtifact(domain.ArtifactLog, "probe passed")
+	if _, err := l0.RecordReceipt(ctx, actor, kernel.RunReceipt{
+		RunID: verifier.ID, LeaseEpoch: verifier.LeaseEpoch, Outcome: domain.RunSucceeded,
+		Artifacts: []domain.Artifact{log}, Probes: []kernel.ProbeEvidence{{
+			CheckID: "probe", DeliverySHA256: d.Delivery.ArtifactSHA256, EvidenceSHA256: log.SHA256, Result: domain.VerificationPass,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := l0.Dossier(ctx, d.ID)
+	if err != nil || confirmed.State != domain.DossierConfirmed {
+		t.Fatalf("dossier state = %s, %v, want confirmed", confirmed.State, err)
+	}
+}
+
+func alreadyPresentDelivery(t *testing.T, tipMessage string) (root, delivery, tip string) {
+	t.Helper()
+	root = testRepository(t)
+	delivery = deliver(t, root, "fleet/delivery", "main", "delivery.txt", "d", "alice <alice@example.invalid>")
+	testGit(t, root, "checkout", "main")
+	testGit(t, root, "cherry-pick", delivery)
+	testGit(t, root, "commit", "--amend", "-m", tipMessage)
+	return root, delivery, testGit(t, root, "rev-parse", "main")
+}
+
 // A failure before any ref update (here: the temporary ref cannot be built) is not applied.
 func TestMergeRaceFailureBeforeUpdateIsNotApplied(t *testing.T) {
 	root := testRepository(t)
@@ -202,9 +314,41 @@ func rejectedConflictingMerge(t *testing.T, caps []domain.ModelCapability) (kern
 	testGit(t, root, "checkout", "main")
 	testGit(t, root, "merge", "--ff-only", "other")
 
-	// Build a real kernel over a real (SQLite) store, the way integration/fixture_test.go's
-	// service()/newLedger() do, then deliver and review a dossier targeting this repo so its
-	// merge run is auto-queued and leasable, exactly as nodeagent would see it in production.
+	ctx := t.Context()
+	l0, db, d, nodeActor, mergeRun, mergeNonce := leaseTestMerge(t, root, caps)
+
+	client := &kernelForwardingClient{fakeKernelClient: &fakeKernelClient{}, l0: l0, actor: nodeActor}
+	runner := merge.NewRunner(NewLocalGit(client), NewFence(client))
+	runCtx := WithLeaseNonce(ctx, mergeNonce)
+	candidate := merge.Candidate{
+		DossierID: d.ID, RunID: mergeRun.ID, IntentRev: d.Intent.Rev, Branch: "fleet/delivery", CommitOID: tip, TargetRef: "refs/heads/main",
+	}
+	result, err := runner.Execute(runCtx, root, mergeRun.ID, mergeRun.LeaseEpoch, "", candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.State != domain.SideEffectFenceRejected {
+		t.Fatalf("result = %+v, want the conflicting delivery rejected", result)
+	}
+
+	// The merge run's own overall receipt arrives after the side-effect report, the same
+	// two-call shape a real node agent reports; the rework decision (below) is already made
+	// by RecordSideEffect, inside Execute, before this ever lands.
+	if _, err := l0.RecordReceipt(ctx, nodeActor, kernel.RunReceipt{
+		RunID: mergeRun.ID, LeaseEpoch: mergeRun.LeaseEpoch, Outcome: domain.RunFailed,
+		ErrorClass: "failure", ErrorMessage: "merge batch rejected",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if d, err = l0.Dossier(ctx, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	return l0, db, d, nodeActor, nodeActor.ID
+}
+
+func leaseTestMerge(t *testing.T, root string, caps []domain.ModelCapability, checks ...domain.Check) (kernel.Service, store.Database, domain.Dossier, domain.Principal, domain.Run, string) {
+	t.Helper()
+
 	ctx := t.Context()
 	owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	db := openTestLedger(t)
@@ -214,11 +358,11 @@ func rejectedConflictingMerge(t *testing.T, caps []domain.ModelCapability) (kern
 	}
 	l0 := kernel.New(db, fixedClock{baseTime}, ids, cfg, steer.New(ids), work.New(ids))
 
-	obj, err := l0.CreateObjective(ctx, owner, "Merge the conflicting delivery", 1)
+	obj, err := l0.CreateObjective(ctx, owner, "Merge a delivery", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kr, err := l0.CreateKeyResult(ctx, owner, obj.ID, "Confirm a genuine conflict reworks")
+	kr, err := l0.CreateKeyResult(ctx, owner, obj.ID, "Settle a merge against the current branch")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,8 +398,8 @@ func rejectedConflictingMerge(t *testing.T, caps []domain.ModelCapability) (kern
 
 	d, err := l0.CreateDossier(ctx, owner, domain.DossierDraft{
 		KRID: kr.ID, Owner: owner.ID,
-		Intent:      domain.IntentDraft{Goal: "Deliver a conflicting change"},
-		RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"conflict.txt"}}},
+		Intent:      domain.IntentDraft{Goal: "Deliver a change", Acceptance: checks},
+		RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"delivery.txt", "conflict.txt"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -269,6 +413,7 @@ func rejectedConflictingMerge(t *testing.T, caps []domain.ModelCapability) (kern
 	if _, err := l0.RecordReceipt(ctx, nodeActor, kernel.RunReceipt{
 		RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, Outcome: domain.RunSucceeded,
 		Artifacts: []domain.Artifact{delivery}, DeliverySHA256: &delivery.SHA256,
+		DeliveryBases: map[domain.ID]string{repo.ID: testGit(t, root, "merge-base", "main", "fleet/delivery")},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -283,33 +428,7 @@ func rejectedConflictingMerge(t *testing.T, caps []domain.ModelCapability) (kern
 
 	mergeRun, mergeNonce := pullKernelRole(t, ctx, l0, nodeActor, nodeID, domain.RunMerge)
 
-	client := &kernelForwardingClient{fakeKernelClient: &fakeKernelClient{}, l0: l0, actor: nodeActor}
-	runner := merge.NewRunner(NewLocalGit(client), NewFence(client))
-	runCtx := WithLeaseNonce(ctx, mergeNonce)
-	candidate := merge.Candidate{
-		DossierID: d.ID, RunID: mergeRun.ID, IntentRev: d.Intent.Rev, Branch: "fleet/delivery", CommitOID: tip, TargetRef: "refs/heads/main",
-	}
-	result, err := runner.Execute(runCtx, root, mergeRun.ID, mergeRun.LeaseEpoch, "", candidate)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.State != domain.SideEffectFenceRejected {
-		t.Fatalf("result = %+v, want the conflicting delivery rejected", result)
-	}
-
-	// The merge run's own overall receipt arrives after the side-effect report, the same
-	// two-call shape a real node agent reports; the rework decision (below) is already made
-	// by RecordSideEffect, inside Execute, before this ever lands.
-	if _, err := l0.RecordReceipt(ctx, nodeActor, kernel.RunReceipt{
-		RunID: mergeRun.ID, LeaseEpoch: mergeRun.LeaseEpoch, Outcome: domain.RunFailed,
-		ErrorClass: "failure", ErrorMessage: "merge batch rejected",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if d, err = l0.Dossier(ctx, d.ID); err != nil {
-		t.Fatal(err)
-	}
-	return l0, db, d, nodeActor, nodeID
+	return l0, db, d, nodeActor, mergeRun, mergeNonce
 }
 
 // TestRealRunnerConflictingDeliveryGoesToRework covers the fix-forward of W74 (dossier goal):

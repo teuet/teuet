@@ -867,6 +867,8 @@ Sessions are not collected.
   Rebase the delivered commits with Git on the observed target tip and publish by guarded fast-forward.
   Only the registered branch may move, using one refspec, `--no-follow-tags`, `--recurse-submodules=no`, and no force.
   Preserve authors and full messages and omit merge commits, empty commits and patches already on the target.
+  Check the messages of the commits that would be added to the target.
+  When replay adds no commits, record that the change was already on the branch and continue with the same checks and confirmation.
   If the target moved, repeat the rebase and guarded update immediately in the same lease.
   A conflict reported by Git ends the merge and returns the item once with the target and conflicting files.
   The next delivery gets its own checks.

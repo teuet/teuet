@@ -109,6 +109,7 @@ export const messages = {
   "detail.runs.one": { en: "{n} run", zh: "{n} 次运行" },
   "detail.runs.last": { en: "{n} runs · last: {run}", zh: "{n} 次运行 · 最近：{run}" },
   "detail.runs.noTranscript": { en: "no transcript yet", zh: "暂无运行日志" },
+  "detail.merge.alreadyPresent": { en: "Already present on the branch", zh: "变更已在分支上" },
   "detail.merge.target": { en: "Fast-forwarded {target}", zh: "已快进 {target}" },
   "detail.publish.done": { en: "Published to {target} as {version}", zh: "已发布到 {target}，版本 {version}" },
   "detail.merge.done": { en: "Fast-forwarded {target} to {sha}", zh: "已将 {target} 快进到 {sha}" },

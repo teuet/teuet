@@ -70,8 +70,8 @@ func (g *localGit) ApplyCandidate(ctx context.Context, repoRoot, tempRef string,
 	return oid, nil
 }
 
-func (g *localGit) CommitMessage(ctx context.Context, repoRoot, oid string) (string, error) {
-	return gitOut(ctx, repoRoot, "log", "-1", "--format=%B", "--end-of-options", oid)
+func (g *localGit) CommitMessages(ctx context.Context, repoRoot, base, head string) (string, error) {
+	return gitOut(ctx, repoRoot, "log", "--format=%B", base+".."+head, "--")
 }
 
 func (g *localGit) PushFastForward(ctx context.Context, repoRoot, tempRef, targetRef string, opID domain.Hash) (string, error) {

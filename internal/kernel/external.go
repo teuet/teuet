@@ -581,6 +581,8 @@ func repositoryPublications(ctx context.Context, r store.Reader, d domain.Dossie
 			last = se
 		}
 		switch {
+		case done && last.Reason == domain.SideEffectAlreadyPresent:
+			status.State, status.Reason = "landed", last.Reason
 		case done:
 			status.State, status.Ref = "landed", last.ResultRef
 		case last.State == domain.SideEffectOutcomeUnknown:

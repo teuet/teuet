@@ -130,12 +130,24 @@ func TestRunCountsAgreeAndPluralize(t *testing.T) {
 
 func TestMergeHeaderNamesCommittedSideEffect(t *testing.T) {
 	t.Parallel()
-	f := newDetailFixture()
-	p := openDetailPage(t, f, "#/work", 900)
-	p.open("O3.KR9.W64", "merge")
-	p.Wait(t, `document.querySelector('[data-stage="merge"] .ip-stage-body')?.textContent.length > 0`)
-	p.eq("the header names the committed push, not the earlier rejection", `document.querySelector('[data-stage="merge"] .ip-meta').textContent`, "merge 4e17df5")
-	p.eq("the body still lists the rejected attempt too", `String(document.querySelector('[data-stage="merge"] .ip-stage-body').textContent.includes("fence_rejected"))`, "true")
+	t.Run("published", func(t *testing.T) {
+		f := newDetailFixture()
+		p := openDetailPage(t, f, "#/work", 900)
+		p.open("O3.KR9.W64", "merge")
+		p.Wait(t, `document.querySelector('[data-stage="merge"] .ip-stage-body')?.textContent.length > 0`)
+		p.eq("the header names the committed push, not the earlier rejection", `document.querySelector('[data-stage="merge"] .ip-meta').textContent`, "merge 4e17df5")
+		p.eq("the body still lists the rejected attempt too", `String(document.querySelector('[data-stage="merge"] .ip-stage-body').textContent.includes("fence_rejected"))`, "true")
+	})
+
+	t.Run("already present", func(t *testing.T) {
+		f := newDetailFixture()
+		f.mode = "already_present"
+		p := openDetailPage(t, f, "#/work", 900)
+		p.open("O3.KR9.W64", "merge")
+		p.Wait(t, `document.querySelector('[data-stage="merge"] .ip-stage-body')?.textContent.includes("Already present on the branch")`)
+		p.eq("merge summary", `document.querySelector('[data-stage="merge"] .ip-meta').textContent`, "Already present on the branch")
+		p.eq("landing entries", `String(document.querySelectorAll("[data-landed-commit]").length)`, "0")
+	})
 }
 
 func TestMergeRejectionOpensItsCheckOutput(t *testing.T) {

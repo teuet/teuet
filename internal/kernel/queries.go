@@ -464,6 +464,13 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			return out
 		}
 
+		viewEffects := slices.Clone(sideEffects)
+		for i := range viewEffects {
+			if viewEffects[i].Reason == domain.SideEffectAlreadyPresent {
+				viewEffects[i].ResultRef = ""
+			}
+		}
+
 		return domain.DossierView{
 			NamedResources:     named,
 			TokenWasteChanges:  wasteChanges,
@@ -497,7 +504,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			ProbeCommits:       commits,
 			Verdicts:           domain.NonNilSlice(verdicts),
 			Risk:               domain.DeriveRisk(d, domain.HasIrreversibleEffect(sideEffects)),
-			SideEffects:        domain.NonNilSlice(sideEffects),
+			SideEffects:        domain.NonNilSlice(viewEffects),
 			Decisions:          decisions,
 			Asks:               asks,
 			LiveMessages:       liveMessages,

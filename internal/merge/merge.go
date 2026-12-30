@@ -127,10 +127,8 @@ type Git interface {
 	// ApplyCandidate fast-forwards tempRef to the candidate commit, or to its commits replayed
 	// onto tempRef. It never creates a merge commit (SPEC §4.9).
 	ApplyCandidate(ctx context.Context, repoRoot, tempRef string, candidate Candidate) (newOID string, err error)
-	// CommitMessage returns the full raw message (subject and body) of the commit at
-	// oid, so the runner's commit-message guard can inspect it before anything is
-	// pushed (AGENTS.md "Commits and history").
-	CommitMessage(ctx context.Context, repoRoot, oid string) (string, error)
+	// CommitMessages returns the full messages of commits reachable from head but not base.
+	CommitMessages(ctx context.Context, repoRoot, base, head string) (string, error)
 	PushFastForward(ctx context.Context, repoRoot, tempRef, targetRef string, opID domain.Hash) (publishedOID string, err error)
 	// QueryOpID queries the target ref before any retry after a lost or timed-out publish (SPEC §4.10 step 4, §8.6).
 	QueryOpID(ctx context.Context, repoRoot, targetRef string, opID domain.Hash) (committed bool, known bool, publishedOID string, err error)
