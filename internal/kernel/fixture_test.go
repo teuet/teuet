@@ -615,7 +615,7 @@ func (tx *testTx) Runs(_ context.Context, dossier *domain.ID) ([]domain.Run, err
 }
 
 func (tx *testTx) PipelineEvents(ctx context.Context, ids []domain.ID) ([]domain.AuditRow, error) {
-	return tx.Audit(ctx, store.AuditFilter{DossierIDs: ids, Kinds: slices.Concat(pipelineAuditKinds, []domain.EventKind{domain.EventProbeRecorded, domain.EventDossierReopened})})
+	return tx.Audit(ctx, store.AuditFilter{DossierIDs: ids, Kinds: slices.Concat(pipelineAuditKinds, []domain.EventKind{domain.EventProbeRecorded, domain.EventDossierReopened, domain.EventDossierStateChanged})})
 }
 
 func (tx *testTx) PipelineRuns(ctx context.Context, scopes []store.PipelineScope) ([]store.PipelineRun, error) {

@@ -34,7 +34,7 @@ var (
 	cssRule     = regexp.MustCompile(`([^{}]+)\{([^{}]*)\}`)
 	cssComment  = regexp.MustCompile(`(?s)/\*.*?\*/`)
 	amberUse    = regexp.MustCompile(`var\(--(?:hold|warn)`)
-	needsYou    = regexp.MustCompile(`needs|queue|attention|waiting_human|flagged|m-new|flash`)
+	needsYou    = regexp.MustCompile(`needs|queue|attention|waiting_human|flagged|m-new|flash|data-warm|changed`)
 	tokenDef    = regexp.MustCompile(`--[\w-]+:[^;]*;?`) // a token definition names amber; only a use counts
 	jargon      = regexp.MustCompile(`(?i)dossier|SPEC\s*§|\bK[0-9]\b`)
 )
@@ -91,7 +91,7 @@ func TestPortalVocabularyAndAmberMeanOneThing(t *testing.T) {
 		}
 	})
 
-	t.Run("amber is referenced only by needs-you selectors", func(t *testing.T) {
+	t.Run("amber is referenced only by needs-you and lately-changed selectors", func(t *testing.T) {
 		for name, src := range files {
 			switch {
 			case strings.HasSuffix(name, ".js"):
@@ -101,7 +101,7 @@ func TestPortalVocabularyAndAmberMeanOneThing(t *testing.T) {
 			case strings.HasSuffix(name, ".css"):
 				for _, r := range cssRule.FindAllStringSubmatch(cssComment.ReplaceAllString(src, ""), -1) {
 					if amberUse.MatchString(tokenDef.ReplaceAllString(r[2], "")) && !needsYou.MatchString(r[1]) {
-						t.Errorf("%s: %q uses amber but is not a needs-you selector", name, strings.TrimSpace(r[1]))
+						t.Errorf("%s: %q uses amber but is not a needs-you or lately-changed selector", name, strings.TrimSpace(r[1]))
 					}
 				}
 			}

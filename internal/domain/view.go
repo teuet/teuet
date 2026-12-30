@@ -555,6 +555,8 @@ type BoardCell struct {
 	Title      string       `json:"title"`
 	Headline   CellHeadline `json:"headline"`
 	NeedsHuman bool         `json:"needs_human"`
+	// ChangedAt is when the item's state or stage last changed for a reader (SPEC §14.1), nil when the ledger does not say.
+	ChangedAt *time.Time `json:"changed_at,omitempty"`
 	// Outcome is set once the item is confirmed.
 	Outcome *Outcome `json:"outcome,omitempty"`
 }
@@ -601,8 +603,10 @@ type TreeProgress struct {
 	Cancelled  int `json:"cancelled"`
 	// Failed counts headline failures within Waiting/Running, excluding scheduled retries
 	// and node waits.
-	Failed int              `json:"failed"`
-	Ratio  Reading[float64] `json:"ratio"`
+	Failed int `json:"failed"`
+	// Changed counts the items, cancelled ones included, whose ChangedAt lies within the last day.
+	Changed int              `json:"changed,omitempty"`
+	Ratio   Reading[float64] `json:"ratio"`
 }
 
 // KRState is the L0-computed display state of a Key Result (SPEC §2.6, §5.2 item 1, §14.1).

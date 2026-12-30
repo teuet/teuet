@@ -68,6 +68,7 @@ func boardFixture(objectives [][]krSpec) domain.BoardView {
 					}
 					c := domain.BoardCell{DossierID: domain.ID(fmt.Sprintf("d-%s-%d", spec.id, n)), Handle: handle, Label: fmt.Sprintf("W%d", n),
 						Goal: "GOALTEXT of " + handle, State: state, WaitingOn: wait, OnCriticalPath: i == 0 && state == domain.DossierRunning}
+					c.ChangedAt = new(at.Add(-time.Duration(n*n) * 7919 * time.Millisecond))
 					if i == 0 {
 						c.ComplexityTier = &tier
 					}
@@ -174,6 +175,7 @@ type wItem struct {
 	wait   domain.WaitingOn      // overrides WaitingOn (default none, or human when needs is set)
 	title  string
 	n      int
+	ago    time.Duration // since its last change, 0 when unknown
 }
 
 type wKR struct {
@@ -236,7 +238,7 @@ found:
 
 func addTree(a, b domain.TreeProgress) domain.TreeProgress {
 	return domain.TreeProgress{Scope: a.Scope + b.Scope, Landed: a.Landed + b.Landed, Running: a.Running + b.Running, NeedsHuman: a.NeedsHuman + b.NeedsHuman,
-		Waiting: a.Waiting + b.Waiting, Parked: a.Parked + b.Parked, Cancelled: a.Cancelled + b.Cancelled}
+		Waiting: a.Waiting + b.Waiting, Parked: a.Parked + b.Parked, Cancelled: a.Cancelled + b.Cancelled, Changed: a.Changed + b.Changed}
 }
 
 func withRatio(p domain.TreeProgress, at time.Time) domain.TreeProgress {
@@ -295,6 +297,12 @@ func workBoard(objs []wObj) domain.BoardView {
 				c.Headline = headlineOf(c.State, c.NeedsHuman, c.Pipeline, wait)
 				if c.NeedsHuman {
 					c.Headline.WaitingFor = "alice"
+				}
+				if it.ago > 0 {
+					c.ChangedAt = new(at.Add(-it.ago))
+					if it.ago < 24*time.Hour {
+						p.Changed++
+					}
 				}
 				switch {
 				case it.state == domain.DossierConfirmed:

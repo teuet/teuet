@@ -204,7 +204,7 @@ func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
 			return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 		};
 		const selectors = [
-			".w-handle", ".w-landed-at", ".w-phrase", ".o-unit", ".o-items", ".rail-num",
+			".w-handle", ".w-age", ".w-phrase", ".o-unit", ".o-items", ".rail-num",
 			".now-handle", ".now-phrase", ".kr-cancel-toggle",
 			".kr-cancel-rows .w-title", ".kr-cancel-rows .w-handle",
 			'.w-row[data-hl="failed"] .w-phrase', ".chip-stuck",

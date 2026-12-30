@@ -65,6 +65,8 @@ export const messages = {
   "work.chip.needs": { en: "{n} awaiting decisions", zh: "{n} 项待决定" },
   "work.chip.running": { en: "{n} running", zh: "{n} 项运行中" },
   "work.chip.failed": { en: "{n} failed", zh: "{n} 项失败" },
+  "work.changed": { en: "{n} changed in 24h", zh: "24 小时内 {n} 项有变化" },
+  "work.changedAgo": { en: "Changed {when}", zh: "{when}有变化" },
   "work.foldedNumbers": { en: "Folded: {handles}", zh: "已合并：{handles}" },
   "work.missingNumber": { en: "1 number without an item in this KR", zh: "1 个编号无工作项记录" },
   "work.missingNumbers": { en: "{n} numbers without items in this KR", zh: "{n} 个编号无工作项记录" },

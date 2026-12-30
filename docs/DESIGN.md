@@ -330,7 +330,7 @@ When a patch is available, a human can select “View changes” to load the dif
 
 | Destination | What can I see? |
 |---|---|
-| **Work** | Expand an objective and key result to see each item’s progress. Select an item or stage to inspect its evidence. |
+| **Work** | Expand an objective and key result to see each item’s progress. What changed within an hour or a day is marked, with its age. Select an item or stage to inspect its evidence. |
 | **Activity** | Follow deliveries and human decisions in a plain-sentence feed grouped by day. |
 | **Fleet** | Inspect machines, pools, open circuits, model tiers and supported effort levels. |
 | **Insights** | Compare effort and quality in Efficiency and trace routing and policy changes in Evolution. |

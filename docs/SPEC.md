@@ -2777,6 +2777,10 @@ The Board shows six stages per item: work, verify, review, audit, merge (not for
 A **Requirement** or **Design** step stands before Work when a `plan` or `design` artifact is linked to the item or to a direct dependency (named with its status), or `--design-first` is set; a **Feedback** step after Confirm when a defect or reopening was recorded.
 In a `confirmed` or `cancelled` item no step reads `waiting_human`, `running` or `pending`: a leftover wait reads `skipped`, an audit step with findings `flagged`.
 The Board clears `NeedsHuman` for both states.
+`changed_at` of an item is when its state or stage last changed for a reader: filed, a run started, delivered, judged, landed, confirmed, cancelled, parked, blocked, unblocked, or a question about it opened or settled.
+L0 reads it from the ledger; heartbeats, a queued run, a wait for a node or for quota, a priority and a note do not count, and an unknown time is left out.
+After an item ended only a question moves it.
+`changed` of a key result and of an objective counts the items with a `changed_at` in the last 24 hours, cancelled ones included.
 
 **Outcome** of a confirmed item, named by L0: `reviewed` (no outside target), `published` (files at an external place, with `version` when known), `operated` (an operation) or `merged`.
 Only a merge reads as landed.

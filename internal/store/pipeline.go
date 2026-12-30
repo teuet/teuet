@@ -6,17 +6,21 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// PipelineEvents returns just the events that can affect a finished pipeline.
+// PipelineEvents returns just the events that can affect a finished pipeline, or when it last changed:
+// the cancellation, and questions since a confirmation.
 func (r *ledgerReader) PipelineEvents(ctx context.Context, ids []domain.ID) ([]domain.AuditRow, error) {
 	query := "SELECT " + auditColumns + ` FROM audit_events
-	WHERE dossier_id IN (` + jsonIDs + `) AND kind IN (?, ?, ?, ?, ?) AND (
+	WHERE dossier_id IN (` + jsonIDs + `) AND kind IN (?, ?, ?, ?, ?, ?, ?, ?, ?) AND (
 		kind IN (?, ?) OR
 		kind = ? AND entity_id IN (SELECT p.id FROM probe_results p JOIN dossiers d ON d.id = p.dossier_id
 			WHERE p.intent_rev = d.intent_rev AND p.delivery_sha256 = d.delivery_sha256) OR
 		kind = ? AND json_extract(detail_json, '$.reason_code') = 'seen_by_l3' OR
-		kind = ? AND substr(json_extract(detail_json, '$.reason_code'), 1, 15) = 'small_delivery_'
+		kind = ? AND substr(json_extract(detail_json, '$.reason_code'), 1, 15) = 'small_delivery_' OR
+		kind = ? AND dossier_id IN (SELECT id FROM dossiers WHERE state = 'cancelled') OR
+		kind IN (?, ?, ?) AND at > COALESCE((SELECT d.confirmed_at FROM dossiers d WHERE d.id = dossier_id), 0)
 	) ORDER BY rowid`
-	kinds := []any{domain.EventDefectReported, domain.EventDossierReopened, domain.EventProbeRecorded, domain.EventVerdictRecorded, domain.EventDossierTouched}
+	kinds := []any{domain.EventDefectReported, domain.EventDossierReopened, domain.EventProbeRecorded, domain.EventVerdictRecorded, domain.EventDossierTouched,
+		domain.EventDossierStateChanged, domain.EventAskOpened, domain.EventAskAnswered, domain.EventAskWithdrawn}
 	args := append([]any{jsonArray(ids)}, kinds...)
 	return readList(ctx, r.tx, scanAudit, query, append(args, kinds...)...)
 }

@@ -212,7 +212,7 @@ func (c command) openAsk(ask domain.Ask) (domain.Ask, error) {
 				joined.Deadline.Equal(existing.Deadline) && joined.Tier == existing.Tier {
 				return existing, nil
 			}
-			ev := c.askEvent(joined, domain.EventAskOpened, "root_cause_aggregation")
+			ev := c.askEvent(joined, domain.EventAskOpened, askJoinedCode)
 			if err := c.tx.UpdateAsk(c.ctx, domain.AskOpen, joined, ev); err != nil {
 				return domain.Ask{}, err
 			}
@@ -257,6 +257,9 @@ func (c command) insertAskWithDetails(ask domain.Ask, changes []domain.FieldChan
 	}
 	return ask, c.refreshAskDossiers(ask, "")
 }
+
+// askJoinedCode marks the event of an open Ask that took in another item with the same root cause.
+const askJoinedCode = "root_cause_aggregation"
 
 func (c command) askEvent(ask domain.Ask, kind domain.EventKind, reason string) domain.AuditRow {
 	ev := c.event(kind, domain.EntityAsk, ask.ID, domain.FirstIDPtr(ask.DossierIDs))

@@ -279,6 +279,9 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 			}
 			if f != nil {
 				cell.Outcome = f.outcome
+				if !f.changedAt.IsZero() {
+					cell.ChangedAt = &f.changedAt
+				}
 				if mw := f.mergeWait; mw != nil {
 					id := mw.Detail.Ref
 					cell.Headline = domain.CellHeadline{

@@ -111,8 +111,15 @@ function shortDate(ts) {
   return `${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 }
 
-// landedAt is the 64px mono figure beside a landed row: a bare duration or the day-month once it is a week old.
-function landedAt(ts, asOf) {
+// warmth says how lately an item changed; "" when unknown.
+function warmth(ts, asOf) {
+  const hours = (Date.parse(asOf) - Date.parse(ts)) / 3600000;
+  if (Number.isNaN(hours)) return "";
+  return hours < 1 ? "fresh" : hours < 24 ? "recent" : "settled";
+}
+
+// ageText is a bare duration, or the day-month once it is a week old.
+function ageText(ts, asOf) {
   if (!ts) return "";
   const d = new Date(ts);
   const ref = asOf ? new Date(asOf) : new Date();
@@ -365,7 +372,7 @@ export function createRow(hooks) {
       el("span", { class: "w-reruns mono", hidden: true }),
       el("div", { class: "w-track" }, STAGES.map(stageCell)),
       el("div", { class: "w-flag" })),
-    el("span", { class: "w-landed-at mono" }));
+    el("span", { class: "w-age mono" }));
   hooks.bind(row);
   return row;
 }
@@ -374,7 +381,7 @@ export function createRow(hooks) {
 // lets patchRow skip its DOM work (several querySelector calls, translation lookups, cell-by-cell patching)
 // whenever a fetch brought back the same cell unchanged — the common case for most rows on a 30 s idle
 // refresh, where only a handful of items actually moved.
-const rowSignature = (c, asOf, me) => JSON.stringify([c.state, c.needs_human, c.label, c.handle, c.title, c.headline, c.pipeline, c.deadline, asOf, me]);
+const rowSignature = (c, asOf, me) => JSON.stringify([c.state, c.needs_human, c.label, c.handle, c.title, c.headline, c.pipeline, c.deadline, c.changed_at, asOf, me]);
 
 // patchRow brings a row to its cell c. A density change (live to landed) animates the height.
 export function patchRow(row, c, fx, settled, asOf, me) {
@@ -417,8 +424,10 @@ export function patchRow(row, c, fx, settled, asOf, me) {
   const attempts = step(c, "work").attempts || 0;
   reruns.hidden = !(attempts > 1);
   setText(reruns, attempts > 1 ? `×${attempts}` : "");
-  const when = row.querySelector(".w-landed-at");
-  setText(when, landed ? landedAt(step(c, "confirm").ended_at, asOf) : "");
+  row.dataset.warm = warmth(c.changed_at, asOf);
+  const age = row.querySelector(".w-age");
+  setText(age, ageText(c.changed_at, asOf));
+  age.title = c.changed_at ? t("work.changedAgo", { when: agoText(c.changed_at, asOf) }) : "";
   if (before && fx.take()) {
     const after = row.getBoundingClientRect().height;
     if (Math.abs(after - before) > 1) animate(row, [{ height: `${before}px`, overflow: "hidden" }, { height: `${after}px`, overflow: "hidden" }]);
@@ -432,6 +441,12 @@ const KR_RAIL = { achieved: "ok", landed_open: "ok-quiet", in_progress: "l0", no
 
 function krBarFig() {
   return numberPair("kr-figure mono");
+}
+
+// patchChanged counts the items changed within a day.
+function patchChanged(node, n) {
+  node.hidden = !n;
+  setText(node, n ? t("work.changed", { n }) : "");
 }
 
 // The KR state chip plus, only while in_progress, the one count chip that matters most (needs you, then failed,
@@ -472,7 +487,7 @@ export function createKR(rowHooks) {
   const bar = el("span", { class: "kr-bar" }, barFill);
   const state = el("span", { class: "kr-state" });
   const chev = el("i", { class: "chev", "aria-hidden": "true" });
-  const stats = el("span", { class: "kr-stats" }, figure, nowork, bar, state);
+  const stats = el("span", { class: "kr-stats" }, el("span", { class: "changed", hidden: true }), figure, nowork, bar, state);
   const outlook = el("span", { class: "kr-outlook muted", hidden: true },
     el("span", { class: "kr-owner" }), el("span", { class: "kr-eta" }));
   const bandInner = el("div", { class: "kr-band-inner" }, handle, title, chev, stats, outlook);
@@ -556,6 +571,7 @@ export function patchKR(blk, kr, fx, settled, rows, asOf) {
   setText(outlook.querySelector(".kr-owner"), outlookOwner ? t("work.krOwner", { owner: outlookOwner }) : "");
   setText(outlook.querySelector(".kr-eta"), etaText ? t("work.krETA", { eta: etaText }) : "");
   patchPlanning(outlook, { ...k, closed: closedText(kr.progress) });
+  patchChanged(blk.querySelector(".kr-stats .changed"), p.changed);
   const figure = blk.querySelector(".kr-figure");
   const nowork = blk.querySelector(".kr-nowork");
   const bar = blk.querySelector(".kr-bar");
@@ -623,7 +639,7 @@ export function createBlock(rowHooks) {
     el("div", { class: "o-line" }, el("span", { class: "o-pill mono" }), el("h2", { class: "o-title" }),
       el("span", { class: "o-figures" }, numberPair("o-num tabular mono"), el("span", { class: "o-unit muted" }))),
     el("div", { class: "o-meter-row" }, el("div", { class: "meter", role: "img" })),
-    el("div", { class: "o-meta" }, el("span", { class: "o-status" }), el("span", { class: "o-items mono" }), el("span", { class: "counts o-counts" }), el("span", { class: "o-suffix muted" }),
+    el("div", { class: "o-meta" }, el("span", { class: "o-status" }), el("span", { class: "o-items mono" }), el("span", { class: "counts o-counts" }), el("span", { class: "changed", hidden: true }), el("span", { class: "o-suffix muted" }),
       // The leading and trailing spacers keep these six heads lined up with the row track below (2.5): each
       // sits in its own 44px column, with a real space between them so the rendered line reads as six words,
       // never one run-together string.
@@ -679,6 +695,7 @@ export function patchBlock(obj, lane, fx, settled, plan, scrollToKR, asOf) {
     ...(p.running > 0 ? [el("span", { class: "chip chip-running" }, t("work.chip.running", { n: p.running }))] : []),
     ...(p.failed > 0 ? [el("span", { class: "chip chip-stuck" }, t("work.chip.failed", { n: p.failed }))] : []),
   );
+  patchChanged(obj.querySelector(".o-meta .changed"), unfiled ? 0 : p.changed);
   // Cancelled dossiers are history, not progress (SPEC §2.6): the Objective header never
   // advertises a count of them; each one stays reachable inside its own KR's Cancelled fold.
   setText(obj.querySelector(".o-suffix"), "");

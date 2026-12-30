@@ -166,15 +166,15 @@
 .kr-cancel-rows[hidden] { display: none; }
 .kr-cancel-rows .w-title { color: var(--muted); }
 
-/* Item row: the six-stage track is the live-row progress; a landed row is one short line with six dots and a
-   landed-time column, no superscript, no flag (2.5). */
-.w-row { position: relative; display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr) 376px 64px; align-items: center; height: var(--h-w); padding: 0 var(--pad) 0 calc(var(--rail) + var(--pad)); box-sizing: border-box; border-top: 1px solid var(--line-soft); cursor: pointer; box-shadow: none; transition: background 80ms var(--ease-out); }
+/* Item row: the six-stage track is the live-row progress; a landed row is one short line with six dots and no
+   flag (2.5). The transparent left border keeps the Key Result's rail in sight. */
+.w-row { position: relative; display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr) 376px 64px; align-items: center; height: var(--h-w); padding: 0 var(--pad); box-sizing: border-box; border-top: 1px solid var(--line-soft); border-left: var(--rail) solid transparent; background-clip: padding-box; cursor: pointer; box-shadow: none; }
 .w-row[data-landed="false"] { height: var(--h-w-live); }
 .w-row:has(.planning) { height: auto; min-height: var(--h-w); padding-block: 8px; }
 .w-row[data-landed="false"]:has(.planning) { min-height: var(--h-w-live); }
-.w-row:hover { background: var(--panel-2); }
+.w-row:hover { background-color: var(--panel-2); transition: background-color 80ms var(--ease-out); }
 .w-row:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; z-index: 2; }
-.w-row[aria-current="true"] { z-index: 1; background: var(--panel-2); box-shadow: inset 3px 0 0 var(--accent); }
+.w-row[aria-current="true"] { z-index: 1; background-color: var(--panel-2); box-shadow: inset 3px 0 0 var(--accent); }
 .w-handle { font-size: 12px; color: var(--muted); }
 .w-main { display: flex; flex-direction: column; justify-content: center; min-width: 0; }
 .w-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-w); line-height: 20px; font-weight: 400; color: var(--ink); text-decoration: none; }
@@ -186,8 +186,18 @@
 .w-pending { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 18px; color: var(--muted); }
 .w-reason { position: sticky; bottom: calc(var(--sab) + 8px); z-index: 8; display: flex; gap: 8px; margin-top: 12px; padding: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-float); box-shadow: var(--shadow-float); }
 .w-reason-input { flex: 1 1 auto; min-width: 0; min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--surface); color: var(--ink); font: inherit; }
-.w-landed-at { justify-self: end; font-size: 11px; color: var(--muted); font-variant-numeric: var(--numeric); }
-.w-row[data-landed="false"] .w-landed-at { visibility: hidden; }
+.w-age { justify-self: end; font-size: 11px; color: var(--muted); font-variant-numeric: var(--numeric); white-space: nowrap; }
+
+/* Changed lately: amber edge, ground and age. The edge stands beside the selected row's accent. */
+.w-row:is([data-warm="fresh"], [data-warm="recent"]) { background-color: color-mix(in srgb, var(--hold) var(--share, 9%), var(--under, var(--surface))); }
+.w-row[data-warm]:is(:hover, [aria-current="true"], .row-selected) { --under: var(--panel-2); }
+.w-row:is([data-warm="fresh"], [data-warm="recent"])::before, .changed::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--hold); }
+.w-row[data-warm="recent"] { --share: 3.5%; }
+.w-row[data-warm="recent"]::before { opacity: 0.4; }
+.w-row:is([aria-current="true"], .row-selected)::before { left: 3px; }
+.w-row:is([data-warm="fresh"], [data-warm="recent"]) .w-age, .changed { color: var(--hold-text); font-weight: 500; }
+.changed { position: relative; flex: none; padding-left: 8px; font-size: 12px; white-space: nowrap; }
+.changed[hidden], .kr[aria-expanded="true"] .kr-stats .changed { display: none; }
 
 /* The track: a 56px early-marks slot (Requirement/Design), a 28px rerun figure, the six fixed stages, a 28px
    feedback slot. The marker and rerun slots stay the same width whether or not they carry anything, so the six
@@ -228,7 +238,7 @@
 .cell[data-status="pending"] .glyph { width: 10px; height: 10px; border: 2px solid var(--muted); opacity: 0.6; }
 .cell[data-status="skipped"] .glyph { width: 4px; height: 4px; background: var(--line); }
 
-/* A landed row drops to six quiet dots and a landed-time column: finished work goes quiet. */
+/* A landed row drops to six quiet dots: finished work goes quiet. */
 .w-row[data-landed="true"] .w-early, .w-row[data-landed="true"] .w-flag { visibility: hidden; }
 .w-row[data-landed="true"] .w-track .cell { cursor: default; pointer-events: none; }
 .w-row[data-landed="true"] .glyph { width: 8px; height: 8px; border: 0; border-radius: 50%; background: var(--rail-idle); box-shadow: none; transform: none; opacity: 1; }
@@ -297,16 +307,15 @@
      desktop two-line wrap above is a desktop-only fix (SPEC §2.1, desktop titles review). */
   .kr-title { flex: 1 1 0%; min-width: 0; display: block; -webkit-line-clamp: 1; white-space: nowrap; }
   .chev { order: 2; flex: none; }
-  .kr-stats { order: 3; flex-basis: 100%; width: 100%; }
+  .kr-stats { order: 3; flex-basis: 100%; width: 100%; flex-wrap: wrap; row-gap: 4px; }
   .kr-bar { width: 48px; }
 
-  .w-row { grid-template-columns: var(--gutter) minmax(0, 1fr) auto; padding: 0 var(--pad) 0 calc(var(--rail) + var(--pad)); }
+  .w-row { grid-template-columns: var(--gutter) minmax(0, 1fr) auto auto; }
   /* The compact dot track sits on the same line as the title (see .w-row[data-landed="true"] below),
      which otherwise leaves the title only its narrow remaining 1fr column: wrapping to two lines
      before truncating, instead of one line's nowrap ellipsis, keeps most of a title readable
      instead of cutting it at ~20 characters right where the dots begin (Work phone layout review). */
   .w-title { font-size: var(--t-w); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; line-height: 18px; }
-  .w-landed-at { display: none; }
   .w-row[data-landed="true"] { height: auto; min-height: var(--h-w); padding-top: 6px; padding-bottom: 6px; }
   /* The desktop fixed grid only fits a wide screen; every row here sizes its own track instead. */
   .w-stages { display: flex; align-items: center; gap: 4px; }
@@ -318,10 +327,12 @@
   .w-row[data-landed="true"] .w-track { display: flex; flex: none; gap: 2px; }
   .w-row[data-landed="true"] .w-track .cell { width: 10px; height: 10px; }
   .w-row[data-landed="true"] .w-track .cell[data-headline="true"] { width: 10px; }
-  .w-row[data-landed="false"] { height: auto; min-height: var(--h-w-live); grid-template-columns: var(--gutter) minmax(0, 1fr) auto; align-content: center; padding-top: 8px; padding-bottom: 8px; row-gap: 4px; }
+  .w-row[data-landed="false"] { height: auto; min-height: var(--h-w-live); align-content: center; padding-top: 8px; padding-bottom: 8px; row-gap: 4px; }
   /* A live row keeps the retry count beside the title and all six stage places in one line below;
      early/feedback marks sit on their own row only when present. */
   .w-row[data-landed="false"] .w-stages { display: contents; }
+  .w-age { padding-left: 8px; }
+  .w-row[data-landed="false"] .w-age { grid-column: 4; grid-row: 1; align-self: start; line-height: 18px; }
   .w-row[data-landed="false"] .w-reruns { grid-column: 3; grid-row: 1; align-self: start; padding-left: 6px; line-height: 18px; }
   .w-row[data-landed="false"] .w-track { grid-column: 1 / -1; }
   .w-row[data-landed="false"] .w-early, .w-row[data-landed="false"] .w-flag { grid-column: 1 / -1; display: flex; justify-content: flex-start; gap: 4px; }

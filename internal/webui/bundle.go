@@ -16,6 +16,9 @@ const (
 	portalStylesAsset = "portal.css"
 )
 
+var cssComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
+
+// portalStyles joins the stylesheets without their comments, which every cold open would pay for.
 var portalStyles = sync.OnceValue(func() []byte {
 	root := StaticFS()
 	var styles strings.Builder
@@ -30,7 +33,7 @@ var portalStyles = sync.OnceValue(func() []byte {
 		styles.Write(data)
 		styles.WriteByte('\n')
 	}
-	return []byte(styles.String())
+	return cssComment.ReplaceAll([]byte(styles.String()), nil)
 })
 
 // The browser selects the first view from the hash. Deferred imports carry
