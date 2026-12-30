@@ -54,10 +54,10 @@ type service struct {
 	// headline memoizes the team headline cost for effRecomputeInterval (see teamHeadlineCost).
 	headline   *headlineMemo
 	headlineMu sync.Mutex
-	// processGone holds each node's latest answer whether the process of a leased run is gone
+	// processGone holds the latest answer for each lease
 	// (SPEC §4.5). It is lost with L0, which then waits for the next heartbeat.
 	processGoneMu sync.Mutex
-	processGone   map[domain.ID]map[domain.ID]bool
+	processGone   map[runLease]bool
 	// failures holds what the evidence of each failed check says, by its hash (see explain).
 	failures sync.Map
 }

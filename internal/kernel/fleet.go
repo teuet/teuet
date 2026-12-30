@@ -814,7 +814,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 		}
 		return nil
 	})
-	if err == nil && !skipDetails {
+	if err == nil {
 		s.recordProcesses(req.NodeID, req.Leases)
 	}
 	s.finishHeartbeat(pending)

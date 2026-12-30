@@ -992,5 +992,5 @@ func New(db store.Store, clock domain.Clock, ids domain.IDGenerator, cfg Config,
 			return true, nil
 		})
 	}
-	return &service{db: db, clock: clock, ids: ids, cfg: cfg, steering: steering, intake: intake, processGone: make(map[domain.ID]map[domain.ID]bool)}
+	return &service{db: db, clock: clock, ids: ids, cfg: cfg, steering: steering, intake: intake, processGone: make(map[runLease]bool)}
 }

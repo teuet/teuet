@@ -299,15 +299,39 @@ func (c command) enqueueWorker(d domain.Dossier, pools []domain.PoolSnapshot) er
 	return err
 }
 
-// recordProcesses keeps the answer of each lease heartbeat to the question of a silent run.
+type runLease struct {
+	node, run domain.ID
+	epoch     int64
+}
+
+// Each instance reports only its own leases, including while draining.
 func (s *service) recordProcesses(node domain.ID, leases []domain.LeaseHeartbeat) {
-	gone := make(map[domain.ID]bool, len(leases))
-	for _, lease := range leases {
-		gone[lease.RunID] = lease.ProcessGone
+	if len(leases) == 0 {
+		return
 	}
 	s.processGoneMu.Lock()
 	defer s.processGoneMu.Unlock()
-	s.processGone[node] = gone
+	for _, lease := range leases {
+		s.processGone[runLease{node, lease.RunID, lease.LeaseEpoch}] = lease.ProcessGone
+	}
+}
+
+// Take a snapshot for the sweep and retain only answers for active leases.
+func (s *service) processAnswers(runs []domain.Run) map[runLease]bool {
+	s.processGoneMu.Lock()
+	defer s.processGoneMu.Unlock()
+	if len(s.processGone) == 0 {
+		return nil
+	}
+	answers := s.processGone
+	s.processGone = make(map[runLease]bool)
+	for _, run := range runs {
+		lease := runLease{run.NodeID, run.ID, run.LeaseEpoch}
+		if gone, ok := answers[lease]; ok {
+			s.processGone[lease] = gone
+		}
+	}
+	return answers
 }
 
 // sweepSilentRuns runs before the run_silent detector. A run whose node says that the process is
@@ -317,13 +341,12 @@ func (c command) sweepSilentRuns(pools []domain.PoolSnapshot) error {
 	if err != nil {
 		return err
 	}
+	answers := c.s.processAnswers(runs)
 	for _, run := range runs {
 		if run.Role != domain.RunWorker || run.Kind != domain.KindItem || !audit.Silent(run, pools, c.at) {
 			continue
 		}
-		c.s.processGoneMu.Lock()
-		gone, answered := c.s.processGone[run.NodeID][run.ID]
-		c.s.processGoneMu.Unlock()
+		gone, answered := answers[runLease{run.NodeID, run.ID, run.LeaseEpoch}]
 		if !answered {
 			continue // the next heartbeat answers
 		}
