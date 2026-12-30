@@ -88,13 +88,16 @@ func OpenSQLiteWithUpgradeReport(ctx context.Context, path string, report func(f
 	return newLedger(db, false), nil
 }
 
-// OpenSQLiteReadOnly opens an existing ledger file strictly read-only for demo serving (SPEC §14.4):
-// SQLite's own mode=ro plus query_only(1) refuse any write at the driver level, and no migration runs,
-// so a periodically refreshed copy of a live ledger can be served without this process ever touching
-// it. The caller is expected to re-point or restart against a freshly refreshed copy; this connection
-// does not watch the file for changes.
+// OpenSQLiteReadOnly reads an existing ledger, including any committed WAL frames, without migrating it.
 func OpenSQLiteReadOnly(ctx context.Context, path string) (Database, error) {
 	return openSQLiteReadOnly(ctx, path, false)
+}
+
+// OpenSQLiteSnapshot reads a self-contained copy published by atomic rename.
+// Immutable mode avoids sharing WAL files across generations. Keep one connection
+// so a concurrent read cannot reopen the path after it points to the next copy.
+func OpenSQLiteSnapshot(ctx context.Context, path string) (Database, error) {
+	return openSQLiteReadOnly(ctx, path, true)
 }
 
 func openSQLiteReadOnly(ctx context.Context, path string, immutable bool) (Database, error) {
@@ -116,6 +119,9 @@ func openSQLiteReadOnly(ctx context.Context, path string, immutable bool) (Datab
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, fmt.Errorf("open read-only ledger: %w", err)
+	}
+	if immutable {
+		db.SetMaxOpenConns(1)
 	}
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()

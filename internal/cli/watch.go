@@ -145,19 +145,19 @@ func (cfg *watchConfig) chooseStore() error {
 }
 
 type watchDeps struct {
-	sqliteReadOnly func(context.Context, string) (store.Database, error)
-	localCAS       func(cas.LocalConfig) (cas.Store, error)
-	s3CAS          func(cas.S3Config) (cas.Store, error)
-	handler        func(api.Config) (func(api.TransportKind) http.Handler, error)
-	webUI          func() http.Handler
-	listen         func(network, address string) (net.Listener, error) // demoServe's TCP listener, overridable for tests
-	demoRefresh    time.Duration                                       // demoServe's ledger-replacement check interval, overridable for tests
+	demoSnapshot func(context.Context, string) (store.Database, error)
+	localCAS     func(cas.LocalConfig) (cas.Store, error)
+	s3CAS        func(cas.S3Config) (cas.Store, error)
+	handler      func(api.Config) (func(api.TransportKind) http.Handler, error)
+	webUI        func() http.Handler
+	listen       func(network, address string) (net.Listener, error) // demoServe's TCP listener, overridable for tests
+	demoRefresh  time.Duration                                       // demoServe's ledger-replacement check interval, overridable for tests
 }
 
 func defaultWatchDeps() watchDeps {
 	return watchDeps{
-		sqliteReadOnly: store.OpenSQLiteReadOnly,
-		localCAS:       cas.NewLocal, s3CAS: cas.NewS3, webUI: webui.Handler,
+		demoSnapshot: store.OpenSQLiteSnapshot,
+		localCAS:     cas.NewLocal, s3CAS: cas.NewS3, webUI: webui.Handler,
 		listen: net.Listen, demoRefresh: demoRefreshInterval,
 		handler: func(cfg api.Config) (func(api.TransportKind) http.Handler, error) {
 			server, err := api.NewServer(cfg)

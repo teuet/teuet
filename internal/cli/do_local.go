@@ -275,12 +275,12 @@ func projectSpaceName(home string) string {
 	return strings.TrimPrefix(name, ".")
 }
 
-func showOffline(ctx context.Context, home string, parsed parsedOp, stdout io.Writer, jsonOut bool, deps watchDeps) error {
+func showOffline(ctx context.Context, home string, parsed parsedOp, stdout io.Writer, jsonOut bool) error {
 	path := filepath.Join(home, ledgerName)
 	if err := checkPrivateFile(path, os.O_RDONLY); err != nil {
 		return err
 	}
-	db, err := deps.sqliteReadOnly(ctx, path)
+	db, err := store.OpenSQLiteReadOnly(ctx, path)
 	if err != nil {
 		return err
 	}

@@ -205,7 +205,7 @@ func (c *invocation) runOperator(args []string) int {
 			req := request{Args: c.args, session: target.L3Session, JournalContent: parsed.journalContent}
 			err = callLocal(c.ctx, home, req, c.stdout, jsonOut)
 			if errors.Is(err, errWatcherUnavailable) && parsed.offline && !strings.Contains(c.args[0], " ") {
-				return showOffline(c.ctx, home, parsed, c.stdout, jsonOut, c.watchDeps)
+				return showOffline(c.ctx, home, parsed, c.stdout, jsonOut)
 			}
 		}
 		if c.command.name == "node retire" && err != nil && (errors.Is(err, kernel.ErrForbidden) || err.Error() == kernel.ErrForbidden.Error()) {
