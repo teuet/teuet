@@ -89,7 +89,7 @@ func (c command) endStoredNotices(over func(ask domain.Ask) bool) error {
 
 // sweepHostsAway tells members whose hosted supervisor the selection keeps away, and returns whose
 // supervisor is not back yet.
-func (c command) sweepHostsAway() (map[string]bool, error) {
+func (c command) sweepHostsAway(hosted []domain.HostedL3Heartbeat) (map[string]bool, error) {
 	leases, err := c.tx.HostedL3Leases(c.ctx)
 	if err != nil {
 		return nil, err
@@ -104,6 +104,13 @@ func (c command) sweepHostsAway() (map[string]bool, error) {
 			return nil, err
 		}
 		away[string(lease.MemberID)] = seen
+		i := slices.IndexFunc(hosted, func(h domain.HostedL3Heartbeat) bool { return h.MemberID == lease.MemberID })
+		if i >= 0 && hostedL3Problem(lease, hosted[i], c.at) != "" {
+			away[string(lease.MemberID)] = true
+			if err := c.tell(noticeHostAway+":"+string(lease.MemberID), lease.MemberID, hosted[i].Problem); err != nil {
+				return nil, err
+			}
+		}
 		if !seen || hostBlock(lease, lease.Runtime, c.at) == "" {
 			continue
 		}
@@ -148,7 +155,7 @@ func (c command) sweepNotices() error {
 			return err
 		}
 	}
-	away, err := c.sweepHostsAway()
+	away, err := c.sweepHostsAway(hosted)
 	if err != nil {
 		return err
 	}

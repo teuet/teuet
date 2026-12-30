@@ -3,6 +3,7 @@ package nodeagent
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1441,7 +1442,17 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 				err = errors.Join(err, findErr)
 				h.child, h.sessionPath, h.useTmux = session, session.path, session.tmuxID != ""
 			}
-			h.stopErr = fmt.Errorf("hosting stopped: %w", errors.Join(err, h.stopSession()))
+			stopErr := h.stopSession()
+			if stopErr == nil && len(h.cfg.Runtimes) == 0 && errors.Is(err, kernel.ErrHostL3LeaseHeld) {
+				// Keep the old grant for final usage until the heartbeat succeeds.
+				h.instance, h.stopErr = "", err
+				h.mu.Lock()
+				h.startedAt, h.nextRestartAt, h.restartCount = time.Time{}, time.Time{}, 0
+				h.proof = rand.Text() + rand.Text()
+				h.mu.Unlock()
+				return false, false, false, err
+			}
+			h.stopErr = fmt.Errorf("hosting stopped: %w", errors.Join(err, stopErr))
 			return false, false, false, h.stopErr
 		}
 		return false, false, false, err

@@ -1064,7 +1064,7 @@ func TestHostedLeaseLossStopsOwnSession(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin)
-	for _, loss := range []error{kernel.ErrStaleEpoch, kernel.ErrHostL3LeaseHeld, kernel.ErrForbidden} {
+	for _, loss := range []error{kernel.ErrStaleEpoch, kernel.ErrForbidden} {
 		t.Run(loss.Error(), func(t *testing.T) {
 			var log bytes.Buffer
 			client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}}
@@ -2154,6 +2154,11 @@ func TestCombinedNodeKeepsWorkingAfterHostedLeaseLoss(t *testing.T) {
 // ended, with one acquisition and the same conversation.
 func TestHostReturnsAfterManualSession(t *testing.T) {
 	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
+	t.Run("foreground", func(t *testing.T) { checkHostReturns(t, false) })
+	t.Run("service restart", func(t *testing.T) { checkHostReturns(t, true) })
+}
+
+func checkHostReturns(t *testing.T, restart bool) {
 	ctx := t.Context()
 	clock := &movingClock{at: baseTime}
 	svc := kernel.New(openTestLedger(t), clock, &atomicIDs{}, kernel.Config{}, nil, nil)
@@ -2179,7 +2184,8 @@ func TestHostReturnsAfterManualSession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	beat(host())
+	a := host()
+	beat(a)
 	if !strings.Contains(line, "--fresh") {
 		t.Fatalf("first launch: %q, log %s", line, &log)
 	}
@@ -2197,9 +2203,14 @@ func TestHostReturnsAfterManualSession(t *testing.T) {
 	session := manual(73)
 
 	line = ""
-	a := host() // its service started it again
+	if restart {
+		a = host()
+	}
 	for range 6 {
 		beat(a)
+		if a.hostL3.stopErr != nil {
+			t.Fatalf("foreground host would exit: %v", a.hostL3.stopErr)
+		}
 		clock.at = clock.at.Add(30 * time.Second)
 		if _, err := svc.RenewL3(session, owner); err != nil {
 			t.Fatal(err)
@@ -2222,5 +2233,24 @@ func TestHostReturnsAfterManualSession(t *testing.T) {
 	}
 	if _, err := svc.RenewL3(session, owner); !errors.Is(err, kernel.ErrStaleEpoch) {
 		t.Fatalf("the ended manual session: %v", err)
+	}
+	epoch := int64(75)
+	if _, err := svc.SwitchL3(ctx, owner, kernel.L3SwitchRequest{Mode: domain.L3Paused, ExpectedEpoch: &epoch}); err != nil {
+		t.Fatal(err)
+	}
+	line = ""
+	beat(a)
+	clock.at = clock.at.Add(24 * time.Hour)
+	beat(a)
+	if a.hostL3.stopErr != nil || line != "" || !strings.Contains(log.String(), "planning is paused since") {
+		t.Fatalf("paused host: %q, %v, log %s", line, a.hostL3.stopErr, &log)
+	}
+	epoch++
+	if _, err := svc.SwitchL3(ctx, owner, kernel.L3SwitchRequest{Mode: domain.L3Hosted, ExpectedEpoch: &epoch}); err != nil {
+		t.Fatal(err)
+	}
+	beat(a)
+	if !strings.Contains(line, "--continue") {
+		t.Fatalf("the host did not resume after pause: %q", line)
 	}
 }

@@ -908,6 +908,13 @@ func (c command) hostHeartbeat(req HeartbeatRequest, owner domain.ID) (int64, er
 			return 0, err
 		}
 	}
+	if req.Hosting && !req.Draining && !runtimeAllowed && req.HostRuntime != nil && hasText(*req.HostRuntime) && !c.at.Before(lease.ExpiresAt) {
+		// Record the refusal for this selection without binding the instance or reporting a live session.
+		return 0, c.tx.RecordHostedL3Heartbeat(c.ctx, domain.HostedL3Heartbeat{
+			MemberID: owner, NodeID: req.NodeID, Epoch: lease.Epoch, LastSeenAt: c.at,
+			Problem: hostBlock(lease, *req.HostRuntime, c.at),
+		})
+	}
 	if !runtimeAllowed || req.Draining {
 		return 0, nil
 	}

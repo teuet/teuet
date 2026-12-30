@@ -163,12 +163,12 @@ func TestSetupStartsHostedServiceAndShowsVendorPrompt(t *testing.T) {
 	started := filepath.Join(bin, "started")
 	home := setupTestHome(t, func() domain.HostedL3Lease {
 		if _, err := os.Stat(started); err != nil {
-			return domain.HostedL3Lease{}
+			return domain.HostedL3Lease{Mode: domain.L3Manual, Runtime: "claude", ExpiresAt: time.Now().Add(-time.Hour)}
 		}
 		return domain.HostedL3Lease{Mode: domain.L3Hosted, NodeID: "local", Runtime: "codex", ExpiresAt: time.Now().Add(time.Hour)}
 	}, `{"runtimes":[{"name":"codex","command":"teuet-runtime-codex"}]}`)
 	writeSetupFixture(t, filepath.Join(bin, "codex"), "#!/bin/sh\nexit 0\n")
-	writeSetupFixture(t, filepath.Join(bin, "systemctl"), "#!/bin/sh\n[ \"$2\" != restart ] || : > "+quoteJoinHome(started)+"\n")
+	writeSetupFixture(t, filepath.Join(bin, "systemctl"), "#!/bin/sh\n[ \"$2\" != is-active ] || exit 1\n[ \"$2\" != restart ] || : > "+quoteJoinHome(started)+"\n")
 	writeSetupFixture(t, filepath.Join(bin, "tmux"), "#!/bin/sh\ncase \"$1\" in\n-u) printf '$1\\tteuet-l3-alice\\t123\\t%s\\n' "+
 		quoteJoinHome(filepath.Join(home, stateName, "l3-session-123"))+" ;;\ncapture-pane) printf 'Do you trust this directory?\\n' ;;\n*) exit 1 ;;\nesac\n")
 	settings, err := readNodeConfig(home)
@@ -186,6 +186,17 @@ func TestSetupStartsHostedServiceAndShowsVendorPrompt(t *testing.T) {
 	if err != nil || report.SupervisorNode != "local" || report.SupervisorCLI != "codex" ||
 		!strings.Contains(report.FirstCommand, "tmux attach") || !strings.Contains(report.FirstStep, "answer the vendor prompt") {
 		t.Fatalf("hosted setup = %+v (%v)", report, err)
+	}
+	if err := os.Remove(started); err != nil {
+		t.Fatal(err)
+	}
+	settings, err = readNodeConfig(home)
+	if err != nil || settings.HostL3 == nil {
+		t.Fatalf("configured host: %+v (%v)", settings.HostL3, err)
+	}
+	report, err = configureSetup(t.Context(), home, profile, settings, setupOptions{}, false, nil, discover)
+	if err != nil || report.SupervisorNode != "local" || report.SupervisorCLI != "codex" {
+		t.Fatalf("configured host after manual expiry = %+v (%v)", report, err)
 	}
 }
 

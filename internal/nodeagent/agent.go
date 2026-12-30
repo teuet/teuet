@@ -373,7 +373,7 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 			if err == nil {
 				receivedHeartbeat()
 			}
-			if a.hostOnly() && a.hostL3.stopErr != nil {
+			if a.hostOnly() && a.hostL3.stopErr != nil && a.hostL3.instance != "" {
 				hostingErr = a.hostL3.stopErr
 				cancelClaim()
 			}
