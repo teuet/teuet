@@ -328,7 +328,7 @@ func sideEffectResolveOperation(p *options, args []string) (parsedOp, error) {
 func askAnswerOperation(p *options, args []string) (parsedOp, error) {
 	id := p.String("ask", "", "Ask ID")
 	alertID := p.String("alert", "", "token-waste alert ID")
-	changeItem := optional(p, "item", "change item for a changed token-waste answer; compare 24 hours after it lands", nonempty[domain.ID])
+	changeItem := optional(p, "item", "token-waste change item. Compare 24 hours after confirmation with the delivery on all targets", nonempty[domain.ID])
 	option := p.String("option", "", "selected option (required when answering)")
 	verdict := optional(p, "verdict", "verdict ID anchoring the answer", nonempty[domain.ID])
 	reason := p.String("reason", "", "one sentence for an alert, or the reason for an Ask answer, transfer, or refusal")
@@ -462,7 +462,7 @@ func reopenOperation(p *options, args []string) (parsedOp, error) {
 func defectReportOperation(p *options, args []string) (parsedOp, error) {
 	id := p.text("dossier", "confirmed dossier ID")
 	evidence := optional(p, "evidence", "evidence SHA-256", nonempty[domain.Hash])
-	repair := optional(p, "repaired-by", "item that repairs the defect; once it is closed the defect holds no merge", nonempty[domain.ID])
+	repair := optional(p, "repaired-by", "repair item. Confirmation clears this defect's hold on related external publications and non-merge effects", nonempty[domain.ID])
 	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
 		dossierID, err := resolveID(ctx, s, domain.EntityDossier, domain.ID(*id))
 		if err != nil {
@@ -926,8 +926,8 @@ func requestAskOperation(p *options, args []string) (parsedOp, error) {
 	goal := p.String("goal", "", "goal of the requested item")
 	title := p.String("title", "", "short title for the requested item")
 	reqChecks := checks(p)
-	back := optional(p, "back", "landed item owned by another member that did not meet what was needed", nonempty[domain.ID])
-	reason := p.String("reason", "", "why the landed item did not meet what was needed")
+	back := optional(p, "back", "delivered or confirmed item owned by another member", nonempty[domain.ID])
+	reason := p.String("reason", "", "why the item fell short")
 	deadline := optional(p, "deadline", "deadline in RFC3339 (defaults in L0)", date)
 	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
 		var forID, backID domain.ID

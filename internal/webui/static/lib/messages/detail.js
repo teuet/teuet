@@ -84,7 +84,7 @@ export const messages = {
   "detail.status.flagged": { en: "flagged", zh: "有发现" },
   "detail.status.waiting_human": { en: "waiting for you", zh: "等待你" },
   "detail.nothing": { en: "Nothing recorded for this stage.", zh: "此阶段暂无记录。" },
-  "detail.skip.landed_before_stage": { en: "skipped (landed before this stage)", zh: "已跳过（事项已落地）" },
+  "detail.skip.landed_before_stage": { en: "skipped (confirmed before this stage)", zh: "已跳过（事项在此阶段前已确认）" },
   "detail.skip.done_before_stage": { en: "skipped (done before this stage)", zh: "已跳过（事项已完成）" },
   "detail.skip.item_cancelled": { en: "skipped (item cancelled)", zh: "已跳过（事项已取消）" },
   "detail.skip.no_command_checks": { en: "skipped (no command checks)", zh: "已跳过（无命令检查）" },

@@ -25,7 +25,7 @@ func TestStageRecordShownOnce(t *testing.T) {
 			p.open("O4.KR1.W1", "review")
 			p.eq("confirmation header", `document.querySelector(".ip-intro [data-phrase]").textContent.split(" · ").slice(0, 2).join(" · ")`, "Confirm · confirmed")
 			p.eq("completed review once", `(() => {const s = document.querySelector('[data-stage="review"]'); return [s.querySelector(".ip-meta").textContent, s.querySelector(".ip-dur").textContent, s.querySelector(".ip-stage-body").textContent].join("|")})()`, "passed|working 9s|")
-			p.eq("skipped stage reason", `document.querySelector('[data-stage="audit"] .ip-meta').textContent`, "skipped (landed before this stage)")
+			p.eq("skipped stage reason", `document.querySelector('[data-stage="audit"] .ip-meta').textContent`, "skipped (confirmed before this stage)")
 		})
 	}
 }
@@ -144,7 +144,7 @@ func TestReviewSkipReasonAndHistoryReasonCode(t *testing.T) {
 	kr := f.boardOverride["lanes"].([]any)[0].(map[string]any)["key_results"].([]any)[0].(map[string]any)
 	kr["rows"] = []any{
 		cellOf("d-w9", "O4.KR1.W1", "Small item proven by check", "confirmed", "confirm", "passed", false, revProven),
-		cellOf("d-w10", "O4.KR1.W2", "Item landed before review", "confirmed", "confirm", "passed", false, revLanded),
+		cellOf("d-w10", "O4.KR1.W2", "Item confirmed before review", "confirmed", "confirm", "passed", false, revLanded),
 		cellOf("d-w11", "O4.KR1.W3", "Small item without a proof", "delivered", "review", "pending", false, revRequired),
 	}
 	f.auditOverride = []map[string]any{
@@ -172,7 +172,7 @@ func TestReviewSkipReasonAndHistoryReasonCode(t *testing.T) {
 	p.eq("unproven reason in History", `String(/small delivery fail on base unproven/.test(document.querySelector("[data-history]").textContent))`, "true")
 
 	p.open("O4.KR1.W2", "review")
-	p.eq("landed-before-stage text", `document.querySelector('[data-stage="review"] .ip-meta').textContent`, "skipped (landed before this stage)")
+	p.eq("skipped review text", `document.querySelector('[data-stage="review"] .ip-meta').textContent`, "skipped (confirmed before this stage)")
 
 	p.open("O4.KR1.W3", "review")
 	p.Wait(t, `document.querySelector('[data-stage="review"] .ip-meta').textContent`)

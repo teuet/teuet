@@ -44,7 +44,7 @@ func (c command) prepareWorkRequest(req AskRequest) (domain.Ask, domain.WorkRequ
 			return domain.Ask{}, domain.WorkRequest{}, err
 		}
 		if back.State != domain.DossierDelivered && back.State != domain.DossierConfirmed {
-			return domain.Ask{}, domain.WorkRequest{}, invalid("can only send back a landed item")
+			return domain.Ask{}, domain.WorkRequest{}, invalid("can only send back a delivered or confirmed item")
 		}
 		if addressee == "" {
 			addressee = back.Owner

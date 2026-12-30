@@ -23,10 +23,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A hosted supervisor keeps its lease while its host upgrades, so its commands work throughout. If the server cannot confirm the lease or the new version does not start, the old host goes on. The first upgrade from an older version still changes the lease.
 - Removed the constant `core_object_count` metric from `teuet metrics`, the efficiency view, and the documentation.
 - Tokens written to the prompt cache are counted on their own for runs and hosted supervisors, and a declared `price` can add a `cache_write` rate. Without that rate, estimates price cache writes as input and say so. Earlier runs show the part as not reported. The migration `202612301200_cache_write_tokens.sql` adds one column to `runs`.
-- **Breaking: deliveries land before they are confirmed.** A Git delivery rebases and lands on the item's target branch as soon as it is there. Its checks and review start at the same time and decide only whether the item is confirmed.
+- **Breaking: deliveries land before they are confirmed.** Ordinary Git deliveries land on clean rebase. Checks and review start alongside landing and decide confirmation.
   - The target of an item is a working branch and can hold unconfirmed commits. If you release from that branch, create an integration branch, register it with `teuet repo add --target` and name it in new items. Move the release branch yourself, to a commit whose items are confirmed and whose full checks passed.
   - A failed check or rejection after landing returns the same item to its writer and session, who adds commits on top. Nothing is reverted. This also holds when all of several repositories landed; each of them can land again.
-  - Dependents start once the work they build on has landed, and are told once if it is sent back.
+  - Landing on all targets or confirmation releases dependents. A send-back notifies them once.
   - Irreversible items, publisher targets and external places still need their checks, review and authorization first. The commit of a stopped worker still lands only after its checks, and so does a commit made by hand or a delivery that was in flight during the upgrade.
   - `teuet say --rework` also takes back a delivery that landed. `teuet reopen` is for confirmed items.
   - Status shows `landed, not yet confirmed`. The API adds `landed` to status lines and `landed_commits` to the item view, which also names what a cancelled or parked item leaves on the branch.
@@ -45,7 +45,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Install and join a team from the invitation link in one command. Join can resume, clone a shared checkout and verify that the machine can finish an item.
 - Join shows which agent CLIs do the work and how to reach your supervisor. Use `teuet setup` to change hosting and the quota kept for yourself.
 - Supervisor hold questions lead with the cause and name the item by handle and display title. Operation permission questions also use the handle and title.
-- Merge conflicts return to the writer without using rework budget. On the fifth conflict in a goal revision, the supervisor gets a question with the count and files.
+- Merge conflicts return to the writer without spending rework budget. L0 asks the supervisor if the conflict recurs on the same tip in that goal revision or the worker reports `Rebase: cannot keep both sides` without a commit.
 - The first failed check or rejecting review of a goal revision goes straight to the writer with its evidence. The coordinator handles later failures and answers that dispute the first.
 - Queued runs waiting for capacity, including machine load, behind live work on an online machine have no wait deadline and no longer count toward dispatch stall alerts.
 - Auditors and the people or agents deciding audit findings use one rule that requires a concrete problem in the delivered result.

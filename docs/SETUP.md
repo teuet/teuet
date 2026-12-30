@@ -7,7 +7,7 @@ teuet do "show an error message on the login page"
 ```
 
 The command finds the project space for the checkout and creates one if needed.
-It follows the item through the normal work, landing, checks and review.
+It follows the item through confirmation or until it stops.
 An available background service can take the work in a local or joined project
 space. If none can take it, this machine can serve while the command runs.
 Closing the terminal lets the command finish its work. Ctrl-C stops runs
@@ -365,7 +365,7 @@ available tools once it connects.
 | `--complexity` | `S`, `M` or `L`. Without it teuet derives the size. For `S` workers start with low tier models, otherwise with mid tier ones. | No limit. |
 | `--task-type` | One word for the kind of work, used like a tag. `deploy`, `migration`, `release`, `publish` and `purchase` get a high tier reviewer, and an L3 can never give the approval of a person for them. For `report`, name each report file in `paths_hint` so an L3 approval can replace its review. | No limit. |
 | `--tag` | Prefers models with this tag and adds the policy pack's advice for it. Repeatable. | No limit: without such a model another one takes the work. |
-| `--depends-on` | ID of an item that has to land first. Repeatable. An item that a person accepts or that is published outside has to be confirmed. | The item waits on `deps`, also when the other item was cancelled. |
+| `--depends-on` | Repeatable item ID. Start waits for landing on all targets or confirmation. Prior confirmation counts after reopening. | Waits on `deps` even if the prerequisite is cancelled. |
 | `--capability` | What the node or runtime must have, or `not:<runtime>` to keep every model run off it. Repeatable. | The item waits on `node` until one fits. |
 | `--min-model-tier` | `low`, `mid`, `high` or `strong`: the weakest model a worker may use. | The item waits on `node` until one fits. |
 | `--tokens-cap` | Tokens of all runs of the item together. | No new run with a model starts, and an item that needs one waits on `budget`. The same when a finished run did not report its tokens. A run in progress is not stopped. Command checks, the merge and the publication of a reviewed delivery still run. |
@@ -489,7 +489,7 @@ not embed a password or token; each machine uses its own Git configuration and
 credentials (including `url.<base>.insteadOf`), non-interactively. Without a
 target list everything merges locally and nothing is pushed; when two or more
 nodes serve such a repository, `teuet join`, `teuet node register`, and
-`teuet status` warn once until a target (including `--target "main:local"`) is
+`teuet status` warn once until a target (including `--target "integration:local"`) is
 registered.
 
 When deliveries are reviewed and merged elsewhere, or a release needs approval first, bind the repository to a
@@ -497,7 +497,7 @@ When deliveries are reviewed and merged elsewhere, or a release needs approval f
 ledger:
 
 ```sh
-teuet repo add --path /path/to/checkout --target "refs/heads/main:fake=example.invalid/alice/project:main"
+teuet repo add --path /path/to/checkout --target "refs/heads/integration:fake=example.invalid/alice/project:integration"
 ```
 
 Put `teuet-publisher-<name>` (here `teuet-publisher-fake`) on the `PATH` of
@@ -510,7 +510,7 @@ previous one and is complete: a branch that is not in it is refused. A branch
 marked `local` merges locally:
 
 ```sh
-teuet repo add --path /path/to/checkout --target "refs/heads/main:fake=example.invalid/alice/project:main" --target "refs/heads/integration:local"
+teuet repo add --path /path/to/checkout --target "refs/heads/review:fake=example.invalid/alice/project:review" --target "refs/heads/integration:local"
 ```
 
 An item lands on `refs/heads/main` unless it names another branch when it is created:
@@ -530,7 +530,7 @@ An item can change several repositories, which land in the order you name them:
 
 ```sh
 teuet do --detach --kr <KR_ID> \
-  --repo-target '{"repo_id":"<ALICE_REPO_ID>"}' --repo-target '{"repo_id":"<BOB_REPO_ID>"}' \
+  --repo-target '{"repo_id":"<ALICE_REPO_ID>","branch":"integration"}' --repo-target '{"repo_id":"<BOB_REPO_ID>","branch":"integration"}' \
   "Rename the field in both services"
 ```
 

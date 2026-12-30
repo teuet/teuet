@@ -105,7 +105,7 @@
   </div>
   <div class="srow l1" style="left:24px;top:340px;width:394px;height:56px;">
     <b>2. Sandbox &amp; Branch Isolation</b>
-    Workers run in worktrees/containers, restricted to <code>fleet/*</code>; merge queue writes <code>main</code>
+    Workers use <code>fleet/*</code> in sandboxes. Merges write to the working branch
   </div>
   <div class="srow human" style="left:24px;top:404px;width:394px;height:56px;">
     <b>3. Prompt-Injection Defense &amp; Human Tokens</b>

@@ -97,7 +97,7 @@ func TestTokenWasteChangeComparesQuality(t *testing.T) {
 	}{
 		{name: "improved", repeated: 1, confirmed: 5, want: "improved"},
 		{name: "more repeated rounds", repeated: 2, confirmed: 5, want: "did not improve"},
-		{name: "more post-merge problems", repeated: 1, problem: true, confirmed: 5, want: "did not improve"},
+		{name: "more post-confirmation problems", repeated: 1, problem: true, confirmed: 5, want: "did not improve"},
 		{name: "too few items", repeated: 1, confirmed: 4, want: "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -124,7 +124,7 @@ func TestTokenWasteChangeComparesQuality(t *testing.T) {
 				equal(t, "improved stays resolved", got.State, domain.AlertResolved)
 			} else {
 				equal(t, "failed or unknown reopens", got.State, domain.AlertOpen)
-				for _, part := range []string{string(item.ID), "waste ", "repeated rounds ", "post-merge problems "} {
+				for _, part := range []string{string(item.ID), "waste ", "repeated rounds ", "post-confirmation problems "} {
 					if !strings.Contains(got.Message, part) {
 						t.Fatalf("missing %q in %q", part, got.Message)
 					}

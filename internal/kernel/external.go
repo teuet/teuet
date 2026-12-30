@@ -873,7 +873,7 @@ func unregisteredSharedRepoWarnings(ctx context.Context, r store.Reader, filter 
 			continue
 		}
 		warnings = append(warnings, fmt.Sprintf(
-			`repository %s (%s) is served by %d nodes with no shared target, so each will merge for itself; register one with: teuet repo add --path %s --target "main:git=<URL>#main" (or --target "main:local" to keep local merges)`,
+			`repository %s (%s) is served by %d nodes with no shared target, so each will merge for itself. Register a working branch with teuet repo add --path %s --target "integration:git=<URL>#integration" (or --target "integration:local" for local merges). Name integration in each Git item with --repo-target.`,
 			repo.ID, path.Base(repo.Root), counts[repo.ID], strconv.Quote(repo.Root)))
 	}
 	return warnings, nil

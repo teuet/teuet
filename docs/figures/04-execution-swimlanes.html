@@ -88,15 +88,15 @@
       <line x1="318" y1="202" x2="352" y2="202" marker-end="url(#a)"/>
       <!-- L0 dispatch -> L1 worker -->
       <line x1="394" y1="234" x2="394" y2="274" marker-end="url(#a)"/>
-      <!-- L1 worker -> Reviewer -->
+      <!-- L1 worker -> Delivery -->
       <line x1="454" y1="314" x2="496" y2="314" marker-end="url(#a)"/>
-      <!-- Reviewer -> Verifier/Merge -->
+      <!-- Delivery -> Acceptance -->
       <line x1="634" y1="314" x2="666" y2="314" marker-end="url(#a)"/>
-      <!-- Verifier/Merge -> L0 confirmed -->
+      <!-- Acceptance -> L0 confirmed -->
       <line x1="724" y1="276" x2="724" y2="236" marker-end="url(#a)"/>
       <!-- Diamond fast? -> No (dashed down & right into L2) -->
       <polyline points="276,230 276,426 482,426" stroke-dasharray="5 3" marker-end="url(#a)"/>
-      <!-- Verifier fail -> L2 (dashed) -->
+      <!-- Acceptance failure -> L2 (dashed) -->
       <polyline points="688,354 688,372 560,372 560,390" stroke-dasharray="5 3" marker-end="url(#a)"/>
       <!-- L2 -> Diamond L2 decide -->
       <line x1="636" y1="426" x2="674" y2="426" marker-end="url(#a)"/>
@@ -138,12 +138,12 @@
     <span>fleet/* only · direct CAS upload</span>
   </div>
   <div class="node viz" style="left:498px;top:266px;width:136px;height:98px;">
-    <b>Review by Default</b>
-    <span>Skipped only if small and proven by checks · Facts decide what blocks · Reviewer repairs ≤ 50 lines</span>
+    <b>Ordinary Git Delivery</b>
+    <span>Clean rebase lands on the working branch as checks and review start. See SPEC §4.9 for holds</span>
   </div>
   <div class="node l0" style="left:668px;top:276px;width:112px;height:78px;">
-    <b>Verifier / Merge</b>
-    <span>Check lease · one candidate per repository</span>
+    <b>Acceptance</b>
+    <span>Checks and required review decide confirmation</span>
   </div>
 
   <!-- Lane 4 -->
@@ -173,10 +173,9 @@
   <div class="lbl" style="left:322px;top:184px;">yes</div>
   <div class="lbl" style="left:400px;top:248px;">pull lease</div>
   <div class="lbl" style="left:458px;top:296px;">deliver</div>
-  <div class="lbl" style="left:638px;top:296px;">pass</div>
-  <div class="lbl" style="left:728px;top:248px;">probes pass</div>
+  <div class="lbl" style="left:728px;top:248px;">accepted</div>
   <div class="lbl" style="left:282px;top:408px;">no / ambiguous</div>
-  <div class="lbl" style="left:566px;top:364px;">check fails</div>
+  <div class="lbl" style="left:566px;top:364px;">failure</div>
   <div class="lbl" style="left:639px;top:408px;">route</div>
   <div class="lbl" style="left:476px;top:466px;">Patch or redesign with attempt history (Fig 6)</div>
   <div class="lbl" style="left:716px;top:154px;">escalate / ask</div>
