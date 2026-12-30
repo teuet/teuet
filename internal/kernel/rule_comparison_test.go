@@ -572,6 +572,127 @@ func TestRuleComparisonLaterReopeningChangesNoResult(t *testing.T) {
 	equal(t, "summary", after.Summary, before.Summary)
 }
 
+func TestRuleComparisonCountsLandedDeliveryProblems(t *testing.T) {
+	t.Parallel()
+	t.Run("SQLite", func(t *testing.T) { testLandedDeliveryProblems(t, newRuleFixture) })
+	t.Run("Postgres", func(t *testing.T) {
+		testLandedDeliveryProblems(t, func(t *testing.T) *ruleTestFixture {
+			return newRuleFixtureOn(t, openSweepPostgres(t))
+		})
+	})
+}
+
+func testLandedDeliveryProblems(t *testing.T, fixture func(*testing.T) *ruleTestFixture) {
+	for _, tc := range []struct {
+		name string
+		want float64
+	}{
+		{"required check failed", 1},
+		{"rejected", 1},
+		{"at cutoff", 1},
+		{"goal revised after cutoff", 1},
+		{"before landing at the same time", 0},
+		{"uncommitted", 0},
+		{"optional check failed", 0},
+		{"different artifact", 0},
+		{"different goal revision", 0},
+		{"after cutoff", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixture(t)
+			ctx := t.Context()
+			_, _, err := f.svc.AddRule(ctx, f.l3, AddRuleRequest{
+				Text: "Rule with delivery problems on the target", Role: domain.RunWorker, Why: "trial",
+			})
+			check(t, err)
+			repo := domain.Repository{ID: "repo-1", Root: "/example/repo", Rev: 1, RegisteredAt: f.clock.at}
+			check(t, f.db.Update(ctx, func(tx store.Tx) error {
+				return tx.InsertRepository(ctx, repo, processorEvent(f.ids, domain.EventRepoRegistered, domain.EntityRepository, repo.ID, nil, f.clock.at))
+			}))
+			d := unwrap(f.svc.CreateDossier(ctx, f.owner, domain.DossierDraft{
+				KRID: f.krID, Owner: f.owner.ID, RepoTargets: []domain.RepoTarget{{RepoID: repo.ID}},
+				Intent: domain.IntentDraft{Goal: "Deliver to the target", Acceptance: []domain.Check{
+					{ID: "required", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true},
+					{ID: "optional", Kind: domain.CheckMutation, Spec: `{"command":"go test ./...","assertion":"answer"}`},
+				}},
+			}))(t)
+			worker := testutil.SeedRun(t, f.db, d, domain.RunWorker, f.node.ID, f.clock.at)
+			other := artifact(domain.ArtifactCommit, "other commit")
+			req := workReceipt(t, d, worker, "delivered commit")
+			req.Artifacts = append(req.Artifacts, other)
+			unwrap(f.svc.RecordReceipt(ctx, f.node, req))(t)
+			d = unwrap(f.svc.Dossier(ctx, d.ID))(t)
+
+			merge := testutil.SeedRun(t, f.db, d, domain.RunMerge, f.node.ID, f.clock.at)
+			verifier := testutil.SeedRun(t, f.db, d, domain.RunVerifier, f.node.ID, f.clock.at)
+			check(t, f.db.Update(ctx, func(tx store.Tx) error {
+				event := func(kind domain.EventKind, entity domain.EntityKind, id domain.ID) domain.AuditRow {
+					return processorEvent(f.ids, kind, entity, id, &d.ID, f.clock.at)
+				}
+				commit := func() error {
+					const target = "refs/heads/main"
+					se := domain.SideEffect{
+						OpID:      domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target),
+						DossierID: d.ID, RunID: merge.ID, LeaseEpoch: merge.LeaseEpoch, IntentRev: d.Intent.Rev,
+						Action: domain.ActionMerge, Target: target, State: domain.SideEffectCommitted, ResultRef: strings.Repeat("a", 40),
+						RequestedAt: f.clock.at, UpdatedAt: f.clock.at,
+					}
+					return tx.InsertSideEffect(ctx, se, event(domain.EventSideEffectCommitted, domain.EntitySideEffect, domain.ID(se.OpID)))
+				}
+				if tc.name != "before landing at the same time" && tc.name != "uncommitted" {
+					if err := commit(); err != nil {
+						return err
+					}
+				}
+				if tc.name == "at cutoff" {
+					f.clock.at = d.CreatedAt.Add(24 * time.Hour)
+				}
+				if tc.name == "after cutoff" {
+					f.clock.at = d.CreatedAt.Add(24*time.Hour + time.Second)
+				}
+				if tc.name == "rejected" {
+					v := domain.Verdict{ID: f.ids.NewID(), DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: *req.DeliverySHA256,
+						Decision: domain.DecisionReject, Provenance: domain.VerdictHuman, Principal: f.owner, CreatedAt: f.clock.at, IdempotencyKey: "reject"}
+					return tx.InsertVerdict(ctx, v, event(domain.EventVerdictRecorded, domain.EntityVerdict, v.ID))
+				}
+				p := domain.ProbeResult{ID: f.ids.NewID(), DossierID: d.ID, IntentRev: d.Intent.Rev,
+					DeliverySHA256: *req.DeliverySHA256, EvidenceSHA256: other.SHA256, RunID: verifier.ID,
+					CheckID: "required", Result: domain.VerificationFail, RecordedAt: f.clock.at}
+				switch tc.name {
+				case "different artifact":
+					p.DeliverySHA256 = other.SHA256
+				case "different goal revision":
+					p.IntentRev++
+				case "optional check failed":
+					p.CheckID = "optional"
+				}
+				if err := tx.InsertProbeResult(ctx, p, event(domain.EventProbeRecorded, domain.EntityProbe, p.ID)); err != nil {
+					return err
+				}
+				if tc.name == "before landing at the same time" {
+					return commit()
+				}
+				return nil
+			}))
+			f.clock.at = d.CreatedAt.Add(25 * time.Hour)
+			if tc.name == "goal revised after cutoff" {
+				unwrap(f.svc.ApplySteer(ctx, f.owner, steer.Request{
+					DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+					Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Revised goal"}},
+				}))(t)
+			}
+			comp := f.onlyComparison()
+			half := comp.Without
+			if genome.ChangeApplies(domain.RuleComparing, comp.ChangeID, d.ID) {
+				half = comp.With
+			}
+			if half.PostMergeProblems.Value == nil || *half.PostMergeProblems.Value != tc.want {
+				t.Fatalf("problem share = %s, want %.0f", evolution.FormatComparison(comp), tc.want)
+			}
+		})
+	}
+}
+
 func TestRuleComparisonPostMergeCheckFailureRegressions(t *testing.T) {
 	t.Parallel()
 	f := newRuleFixture(t)

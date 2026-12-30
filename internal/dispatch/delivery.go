@@ -557,7 +557,7 @@ func Landed(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.
 			if !PublishesRepository(d, repo, se) {
 				continue
 			}
-			art := publishedDelivery(se.RunID, rows)
+			art := PublishedDelivery(se.RunID, rows)
 			if art == d.Delivery.ArtifactSHA256 || current[repo.ID] != "" && manifestEntries(rows, art)[repo.ID] == current[repo.ID] {
 				out[repo.ID] = se
 			}
@@ -566,9 +566,9 @@ func Landed(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.
 	return out, nil
 }
 
-// publishedDelivery returns what the merge run published: the delivery it was leased for, or the
+// PublishedDelivery returns what the merge run published: the delivery it was leased for, or the
 // content its external change was given since.
-func publishedDelivery(runID domain.ID, rows []domain.AuditRow) domain.Hash {
+func PublishedDelivery(runID domain.ID, rows []domain.AuditRow) domain.Hash {
 	for _, row := range slices.Backward(rows) {
 		if DeliveryEvent(row) && row.Detail.ReasonCode == ExternalCommitCode && row.Detail.RelatedIDs[0] == runID {
 			return row.Detail.ArtifactHashes[0]

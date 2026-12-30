@@ -238,7 +238,7 @@ Every run records **2 genome tracks**: `router_state` (fast track) only records 
 
 A rule that a person gives applies to every new dossier.
 By default an L3 rule applies to **half of the new dossiers**, assigned at creation.
-L0 compares first-delivery acceptance, tokens per confirmed dossier and post-confirmation problems.
+L0 compares first-delivery acceptance, tokens per confirmed dossier and problems within the first 24 hours.
 Every enrolled dossier counts, including parked and cancelled ones, so that a rule cannot look good by avoiding hard work.
 A rule that is clearly worse stops at once.
 After at most seven days the L3 keeps or drops it, and any version can be rolled back.
@@ -265,9 +265,9 @@ Running three adaptive loops concurrently invites reward hacking and oscillation
 - **Human-only zone:** Metric definitions, offline evaluation sets, visibility thresholds (Ask and alert triggers), audit triggers, and budget caps sit outside RSI's write boundary.
   Evolution can never reduce measured active corrections by hiding problems from humans.
 - **Few comparisons at once:** At most two changes (rules, anti-patterns, or lenses) are compared at the same time, each with its own halves, and their reports name each other.
-- **No AI self-scores:** A comparison is judged by first-delivery acceptance and post-confirmation problems, never by a model's opinion of itself.
+- **No AI self-scores:** A comparison is judged by first-delivery acceptance and problems within the first 24 hours, never by a model's opinion of itself.
   An imported policy pack advances one layer at a time, so it cannot change execution and audit together.
-- **Counter-metric:** A change counts as clearly better on first-delivery acceptance or on post-confirmation problems only if the other is not worse.
+- **Counter-metric:** A change counts as clearly better on first-delivery acceptance or on problems within the first 24 hours only if the other is not worse.
   (See SPEC §6 and SPEC §5.)
 
 ## 10. Working as a Team

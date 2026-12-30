@@ -1357,7 +1357,8 @@ Halves are compared only for changes no person asked for and for two wordings of
   For one of a supervisor or proposal L0 first queues a reviewer run without an item on another vendor than its author's, repeated an hour after a run without an answer: `approve` starts the comparison, `request_changes` drops the rule.
   One that also reaches supervisors or replaces a person's rule waits for a person, who can keep or drop it at any time.
 - **Results.**
-  At 24 hours each enrolled item yields first-delivery acceptance, tokens if confirmed and any post-confirmation problem.
+  At 24 hours each enrolled item yields first-delivery acceptance, tokens if confirmed and whether the item had a problem.
+  An item counts once if a delivery was committed on any target and the same artifact in the same goal revision later failed a required check or was rejected within those 24 hours.
   Problems include reported defects, reopenings and pre-0.11 post-merge failures or regression questions.
   Unfinished items count as they stood.
   L0 pairs the halves in creation order for the sequential test.
