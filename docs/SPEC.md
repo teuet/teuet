@@ -2059,10 +2059,8 @@ L0 lets it work once and for at most 24 hours, whatever the client asks for, and
 - A person makes one directly.
   A supervisor MUST pass `--on-behalf-of`, `--source-msg-id` and `--quote`, which L0 verifies as for goals (§7.5) and records with the audit event of the invitation.
   Without verification nothing is made.
-  The whole quote MUST be a plain request to invite that name, such as "Please invite carol to the team", in English or Chinese and compared without case.
-  A person who asks for themselves can say "me" or a machine instead, such as "Add my laptop".
-  L0 knows a fixed set of phrasings and refuses every other quote, such as a negation, a condition, another name or an invitation link, before anything is written; the refusal says that the person can run the same command.
-  The supervisor MUST quote the words with everything that changes their meaning, since the message check confirms only that they were written.
+  The quote MUST contain the invited name as a word of its own, compared without case (next to Chinese characters or punctuation it counts as one), unless the person invites themselves.
+  A quote that holds an invitation link or its token is refused before anything is written.
   The token route (`teuet token mint --invite`, same limits) refuses a supervisor.
 - Joining with it issues the member's own human, L3 and node credentials and gives no authority of the inviter.
 - For a name that is already a member, only that member or their supervisor can make one.
