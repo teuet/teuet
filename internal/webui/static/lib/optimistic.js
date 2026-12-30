@@ -138,7 +138,8 @@ function undoToast(job) {
     anim?.cancel();
     line.style.transform = `scaleX(${job.left / UNDO_MS})`;
   };
-  for (const [on, off] of [["mouseenter", "mouseleave"], ["focusin", "focusout"]]) {
+  // A toast can appear under a stationary pointer. Only movement inside it signals interest.
+  for (const [on, off] of [["mousemove", "mouseleave"], ["focusin", "focusout"]]) {
     node.addEventListener(on, pause);
     node.addEventListener(off, () => job.state === "queued" && !job.since && run());
   }
@@ -200,7 +201,7 @@ async function finish(job, res) {
     job.unknownLabel = trayLabel(wire.unresolved().find((r) => r.key === job.key));
     const panel = job.saved.find(({ row }) => row.matches("[data-item-panel]"));
     if (panel?.row.dataset.handle === job.item.handle) panel.phrase.textContent = job.unknownLabel;
-    toast("warn", t("opt.unknown", { label: job.label }));
+    job.toast = toast("warn", t("opt.unknown", { label: job.label }));
     job.resolve("unknown");
   } else {
     job.resolve(refuse(job, res));
@@ -212,6 +213,7 @@ wire.subscribe((list) => {
   for (const [key, job] of unknown) {
     if (list.some((r) => r.key === key)) continue;
     unknown.delete(key);
+    job.toast.remove();
     unmark(job, { restore: false });
     job.ctx.refresh?.();
   }

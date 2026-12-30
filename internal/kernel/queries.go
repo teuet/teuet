@@ -226,7 +226,11 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			return domain.DossierView{}, err
 		}
 		liveMessages := []domain.Steer{}
+		var steerTexts []domain.SteerText
 		for _, s := range steers {
+			if text := steerText(s.Payload); text != "" {
+				steerTexts = append(steerTexts, domain.SteerText{ID: s.ID, Author: s.Author, At: s.CreatedAt, Text: redact(text)})
+			}
 			if s.Live {
 				liveMessages = append(liveMessages, s)
 			}
@@ -541,6 +545,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Decisions:          decisions,
 			Asks:               asks,
 			LiveMessages:       liveMessages,
+			SteerTexts:         steerTexts,
 			Actions:            domain.ItemActions(rows),
 			Findings:           findings,
 			Cost:               cost,

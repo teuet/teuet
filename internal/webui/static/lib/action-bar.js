@@ -49,7 +49,11 @@ export function actionBar(ctx, cell, view) {
   const me = principalId(ctx.me);
   const isOwner = Boolean(me && view.dossier?.owner === me);
   const [primary, more] = barActions(cell.state, isOwner);
-  const button = (name) => el("button", { type: "button", class: `btn ${TONE[name]}`, dataset: { action: name }, onclick: () => act(ctx, item, name) }, t(`action.${name}`));
+  const button = (name) => el("button", { type: "button", class: `btn ${TONE[name]}`, dataset: { action: name }, onclick: (e) => {
+    const menu = e.currentTarget.closest("details");
+    if (menu) menu.open = false;
+    act(ctx, item, name);
+  } }, t(`action.${name}`));
   const asks = visibleItemAsks(view)
     .filter((ask) => Boolean(me && ask.addressee === me))
     .flatMap((ask) =>

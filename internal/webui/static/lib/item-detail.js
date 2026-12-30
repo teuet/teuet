@@ -694,16 +694,6 @@ function syncNoteSections(cell) {
 // ---- History: the dossier's audit trail, read lazily once the collapsible section opens (goal item 2) ------------
 
 const HISTORY_PAGE = 15;
-const historyCache = new Map(); // dossier id -> Promise<AuditRow[]>
-
-function loadHistory(dossierID) {
-  if (!historyCache.has(dossierID)) {
-    const req = getAudit({ dossier_id: dossierID });
-    historyCache.set(dossierID, req);
-    req.catch(() => historyCache.delete(dossierID));
-  }
-  return historyCache.get(dossierID);
-}
 
 // fmtChangeValue reads one FieldChange side (JSON-encoded) as a short display string; a value too
 // long to show inline (goal item 2: "when small") is signalled by returning null.
@@ -717,7 +707,8 @@ function fmtChangeValue(raw) {
 
 // historyRow shows one audit event in plain words: when, what kind (humanized, not the raw
 // snake_case EventKind), who, and — only for small values — the changed fields' before→after.
-function historyRow(e) {
+function historyRow(e, steerTexts) {
+  const text = e.kind === "steer.applied" && steerTexts.get(e.entity_id);
   const changes = (e.detail?.changes || [])
     .map((c) => ({ field: c.field, before: fmtChangeValue(c.before), after: fmtChangeValue(c.after) }))
     .filter((c) => c.before !== null && c.after !== null)
@@ -729,13 +720,15 @@ function historyRow(e) {
     el("span", { class: "muted small mono", title: e.at }, e.at ? agoText(e.at) : ""),
     el("span", { class: "ip-history-kind" }, String(e.kind || "").replace(/_/g, " ")),
     el("span", { class: "muted small" }, e.actor ? principal(e.actor) : ""),
-    parts.length ? el("span", { class: "ip-history-changes muted small" }, parts.join(" · ")) : null);
+    parts.length ? el("span", { class: "ip-history-changes muted small" }, parts.join(" · ")) : null,
+    text ? el("span", { class: "ip-history-text" }, text) : null);
 }
 
 // renderHistoryRows folds every event but the latest HISTORY_PAGE behind a disclosure, same
 // convention as attemptsBlock's earlier-attempts fold (goal item 2: "paging for long histories").
-function renderHistoryRows(rows) {
-  const items = rows.map(historyRow);
+function renderHistoryRows(rows, steers) {
+  const texts = new Map(steers.map(s => [s.id, s.text]));
+  const items = rows.map(e => historyRow(e, texts));
   if (items.length <= HISTORY_PAGE) return items;
   const earlier = items.slice(0, -HISTORY_PAGE), latest = items.slice(-HISTORY_PAGE);
   return [el("details", { class: "ip-fold" }, el("summary", {}, t("detail.history.more", { n: earlier.length })), ...earlier), ...latest];
@@ -743,8 +736,8 @@ function renderHistoryRows(rows) {
 
 // historySection builds the collapsible History block; its audit rows are fetched only once it is
 // opened, and only the first time (goal: "load evidence lazily when its section opens").
-function historySection(dossierID, knownCount) {
-  const summary = el("summary", {}, t("detail.history.count", { n: knownCount }));
+function historySection(view) {
+  const summary = el("summary", {}, t("detail.history.count", { n: view.evidence?.event_ids?.length || 0 }));
   const body = el("div", { class: "ip-history-body" });
   const details = el("details", { class: "ip-history", dataset: { history: "" } }, summary, body);
   let loaded = false;
@@ -752,10 +745,10 @@ function historySection(dossierID, knownCount) {
     if (!details.open || loaded) return;
     loaded = true;
     body.replaceChildren(el("p", { class: "muted small" }, t("detail.history.loading")));
-    loadHistory(dossierID).then((rows) => {
+    getAudit({ dossier_id: view.dossier.id }).then((rows) => {
       if (!details.isConnected) return;
       summary.textContent = t("detail.history.count", { n: rows.length });
-      body.replaceChildren(...(rows.length ? renderHistoryRows(rows) : [el("p", { class: "muted small" }, t("detail.history.empty"))]));
+      body.replaceChildren(...(rows.length ? renderHistoryRows(rows, view.steer_texts || []) : [el("p", { class: "muted small" }, t("detail.history.empty"))]));
     }).catch(() => { if (details.isConnected) body.replaceChildren(el("p", { class: "muted small" }, t("detail.history.unavailable"))); });
   });
   return details;
@@ -1314,7 +1307,7 @@ function paintContent(entry, { quiet = false } = {}) {
     link("decisions", (view.decisions || []).length, (view.decisions || []).map((x) => x.event_id), []),
     recordLink(el("span", {}, t("detail.records.cost", { v: "" }).trim(), " ", renderReading(view.cost, fmtUSD, { showBasis: false })),
       () => open(t("detail.records.cost", { v: "" }).trim(), view.evidence?.event_ids, view.evidence?.artifact_hashes))),
-    historySection(d.id, (view.evidence?.event_ids || []).length));
+    historySection(view));
   if (!S.bar?.querySelector("[data-reason-form]")) {
     S.bar?.remove();
     S.bar = actionBar(ctx, { dossier_id: d.id, handle: S.handle, state: d.state }, view);

@@ -50,8 +50,6 @@ export const messages = {
   "action.phase.slow": { en: "Still processing — do not tap again", zh: "仍在处理 — 请勿重复点按" },
   "action.phase.unknown": { en: "Result unknown — attempted {time}", zh: "结果未知 — 尝试于 {time}" },
   "action.phase.empty": { en: "Checked: nothing was recorded. Sending again reuses the same token, so it cannot act twice.", zh: "已核查：未记录任何内容。再次发送沿用同一令牌，不会重复生效。" },
-  "action.phase.done": { en: "Sent. Waiting for the fleet view to update.", zh: "已发送。等待舰队视图更新。" },
-  "action.phase.found": { en: "The action is recorded.", zh: "该操作已记录。" },
   "action.phase.changed": { en: "This changed since you opened it. Nothing was recorded; the item is reloading.", zh: "自你打开后已发生变化。未记录任何内容；正在重新加载。" },
   "action.phase.refused": { en: "Refused: {reason}", zh: "被拒绝：{reason}" },
   "action.phase.auth": { en: "Your session expired. Sign in again; nothing was sent.", zh: "会话已过期。请重新登录；未发送任何内容。" },

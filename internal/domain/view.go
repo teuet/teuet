@@ -264,8 +264,17 @@ type IntentRevision struct {
 	ChangedAt  time.Time `json:"changed_at"`
 }
 
+// SteerText joins a steer to its applied audit row by entity ID.
+type SteerText struct {
+	ID     ID        `json:"id"`
+	Author Principal `json:"author"`
+	At     time.Time `json:"at"`
+	Text   string    `json:"text"`
+}
+
 // DossierView is the L0-computed drill-down read model for a single dossier (SPEC §1.3 K4, §14.1–§14.2).
 type DossierView struct {
+	SteerTexts        []SteerText                           `json:"steer_texts,omitempty"`
 	TokenWasteChanges []TokenWasteChange                    `json:"token_waste_changes,omitempty"`
 	NamedResources    map[ID]map[string]NamedResourceStatus `json:"named_resources,omitempty"`
 	Comments          []JudgedComment                       `json:"comments,omitempty"`

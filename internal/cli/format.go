@@ -489,12 +489,18 @@ func oneLineGoal(goal string, limit int) (string, bool) {
 func formatDossierBody(view domain.DossierView, now time.Time, all bool) string {
 	d := view.Dossier
 	var b strings.Builder
+	late := make(map[domain.ID]bool, len(view.NotesAfterDelivery))
 	if len(view.NotesAfterDelivery) > 0 {
 		b.WriteString("  Messages this delivery did not take into account\n")
 		for _, note := range view.NotesAfterDelivery {
-			fmt.Fprintf(&b, "    %s — %s\n", note.Author, *note.Payload.Note)
+			late[note.ID] = true
+			fmt.Fprintf(&b, "    %s  %s — %s\n", formatRunTime(note.CreatedAt), note.Author, *note.Payload.Note)
 		}
 	}
+	steers := slices.DeleteFunc(slices.Clone(view.SteerTexts), func(s domain.SteerText) bool { return late[s.ID] })
+	dossierSection(&b, "Steers", steers, func(s domain.SteerText) {
+		fmt.Fprintf(&b, "    %s  %s — %s\n", formatRunTime(s.At), s.Author, s.Text)
+	})
 	if view.ReopenedCount > 0 {
 		fmt.Fprintf(&b, "  Reopened:   %d\n", view.ReopenedCount)
 	}

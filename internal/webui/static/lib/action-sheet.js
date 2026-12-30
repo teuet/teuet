@@ -51,8 +51,8 @@ export const steerWeight = (scope) => (scope === "reactivate" ? "tap" : scope ==
 
 // ---- the sheet -----------------------------------------------------------------------------------------------------
 
-const PHASE_TONE = { sending: "warn", slow: "warn", unknown: "warn", empty: "warn", done: "ok", found: "ok", changed: "warn", refused: "danger", auth: "warn", checkFailed: "warn" };
-const SETTLED = new Set(["done", "found", "changed", "refused", "auth"]);
+const PHASE_TONE = { sending: "warn", slow: "warn", unknown: "warn", empty: "warn", changed: "warn", refused: "danger", auth: "warn", checkFailed: "warn" };
+const SETTLED = new Set(["changed", "refused", "auth"]);
 
 function holdButton(label, ready, onComplete) {
   const fill = el("span", { class: "hold-fill", "aria-hidden": "true" });
@@ -110,10 +110,8 @@ export function openActionSheet(ctx, spec) {
   function setPhase(phase, detail = {}) {
     const text = t(`action.phase.${phase}`, detail);
     status.dataset.phase = phase;
-    status.replaceChildren(
-      renderTonePill(text, PHASE_TONE[phase] || "muted"),
-      SETTLED.has(phase) ? null : el("span", { class: "small muted", dataset: { clientMarker: "" } }, t("action.clientMarker")),
-    );
+    status.replaceChildren(renderTonePill(text, PHASE_TONE[phase] || "muted"));
+    if (!SETTLED.has(phase)) status.append(el("span", { class: "small muted", dataset: { clientMarker: "" } }, t("action.clientMarker")));
   }
   function refresh() {
     const pending = rec.state !== "draft";
@@ -127,41 +125,40 @@ export function openActionSheet(ctx, spec) {
     againBtn.hidden = rec.state !== "empty" || busy;
     if (fieldWrap) fieldWrap.hidden = pending;
     value.disabled = busy || settled || pending || (isSelect && value.options.length <= 1);
-    reasonField.hidden = pending || Boolean(spec.hideReason);
+    reasonField.hidden = pending || settled || Boolean(spec.hideReason);
     reason.disabled = busy || settled;
   }
 
-  async function run() {
-    if (!ready()) return;
-    rec = act.begin(spec.key, spec.label);
+  async function send(request) {
     busy = true;
     refresh();
     status.setAttribute("aria-busy", "true");
-    const request = spec.build(reason.value.trim(), isSelect ? value.value : Number(value.value));
     const result = await act.send(rec, request, setPhase);
     busy = false;
     status.removeAttribute("aria-busy");
-    await settle(result);
+    settle(result);
   }
-  async function resend() {
-    busy = true;
-    refresh();
-    const stored = act.unresolved().find((r) => r.key === spec.key) || rec;
-    await settle(await act.send(stored, stored, setPhase));
-    busy = false;
-    refresh();
+  function run() {
+    if (!ready()) return;
+    send(spec.build(reason.value.trim(), isSelect ? value.value : Number(value.value)));
   }
-  async function settle(result) {
+  function settle(result) {
+    const recorded = result.phase === "done" || result.phase === "found";
+    if (recorded) {
+      if (result.phase === "done") remember(reason.value.trim());
+      off();
+      if (body.isConnected) ctx.closeModal();
+    }
+    if (recorded || result.phase === "changed") {
+      spec.settled?.(result);
+      ctx.refresh?.();
+    }
+    if (recorded) return;
     rec = act.unresolved().find((r) => r.key === spec.key) || { ...rec, state: "draft" };
     if (result.phase === "unknown") setPhase("unknown", { time: fmtTime(rec.attemptAt) });
     else if (result.phase === "refused") setPhase("refused", { reason: result.message || "" });
     else setPhase(result.phase);
-    if (result.phase === "done") remember(reason.value.trim());
     if (result.phase === "auth") ctx.openLogin?.();
-    else if (result.phase === "done" || result.phase === "changed") {
-      spec.settled?.(result);
-      ctx.refresh?.();
-    }
     refresh();
   }
   async function verify() {
@@ -169,13 +166,7 @@ export function openActionSheet(ctx, spec) {
     refresh();
     const found = await act.check(rec);
     busy = false;
-    rec = act.unresolved().find((r) => r.key === spec.key) || { ...rec, state: "draft" };
-    if (found === "found") {
-      setPhase("found");
-      ctx.refresh?.();
-    } else if (found === "empty") setPhase("empty");
-    else setPhase("checkFailed");
-    refresh();
+    settle({ phase: found === "error" ? "checkFailed" : found });
   }
 
   const hold = holdButton(t("action.hold"), ready, run);
@@ -197,7 +188,7 @@ export function openActionSheet(ctx, spec) {
   confirmBtn.addEventListener("click", run);
   typedBtn.addEventListener("click", run);
   checkBtn.addEventListener("click", verify);
-  againBtn.addEventListener("click", resend);
+  againBtn.addEventListener("click", () => send(rec));
 
   const fieldWrap = spec.field ? el("div", { class: "field" }, el("label", { class: "field-label", for: "action-value" }, spec.field.label), value) : null;
   const facts = el("dl", { class: "sheet-facts" }, (spec.facts || []).flatMap(([k, v]) => [el("dt", {}, k), el("dd", { class: "mono" }, v)]));
@@ -228,12 +219,13 @@ export function openActionSheet(ctx, spec) {
   if (rec.state !== "draft") setPhase(rec.state === "empty" ? "empty" : "unknown", { time: fmtTime(rec.attemptAt) });
   const off = act.subscribe((list) => {
     if (!body.isConnected) return off();
-    if (rec.state !== "draft" && !list.some((r) => r.key === spec.key)) {
-      rec = { ...rec, state: "draft" };
-      setPhase("found");
-      ctx.refresh?.();
-      refresh();
-    }
+    if (busy || rec.state === "draft") return;
+    const current = list.find((r) => r.key === spec.key);
+    if (!current) return settle({ phase: "found" });
+    if (current.state === rec.state) return;
+    rec = current;
+    if (rec.state === "empty") setPhase("empty");
+    refresh();
   });
   refresh();
   return { body, reason, status };
