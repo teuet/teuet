@@ -259,3 +259,360 @@ func TestSearchFindsUnfiledItemAndKeyResult(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkPaletteNavigationAndKeys(t *testing.T) {
+	t.Parallel()
+	view := portalFixture()
+	view.Archived = view.Lanes[1:]
+	view.Lanes = view.Lanes[:1]
+	h := newWorkShell(t, view)
+	b, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, b, 1280, 800, false)
+	b.Navigate(t, h.srv.URL+"/#/work")
+	b.Wait(t, `document.querySelectorAll(".w-row").length === 37`)
+	press := func(t *testing.T, key string, modifiers int) {
+		t.Helper()
+		for _, kind := range []string{"rawKeyDown", "keyUp"} {
+			b.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": kind, "key": key, "modifiers": modifiers}, nil)
+		}
+	}
+	open := func(t *testing.T, query string) {
+		t.Helper()
+		b.Eval(t, `document.getElementById("btn-search").focus()`)
+		press(t, "k", 2)
+		b.WaitSelector(t, ".palette-input")
+		b.SetInput(t, ".palette-input", query)
+	}
+	command := func(t *testing.T, query, label string) {
+		t.Helper()
+		open(t, query)
+		if !b.Eval(t, fmt.Sprintf(`[...document.querySelectorAll(".palette-item")].find(n => n.firstElementChild.textContent === %q)?.click() === undefined && !document.querySelector("#palette")`, label)).(bool) {
+			press(t, "Escape", 0)
+			t.Fatalf("missing command %q", label)
+		}
+	}
+	t.Run("scope", func(t *testing.T) {
+		for _, jump := range []struct{ query, label, handle, scope, key string }{
+			{"O2", "teuet develops itself through teuet", "O2", "archived", "o:o2"},
+			{"O1.KR1", "All views share one calm instrument panel", "O1.KR1", "open", "kr:kr-1-1"},
+			{"Self review", "Self review", "O2.KR1", "archived", "kr:kr-2-1"},
+			{"polished product", "The portal reads as a polished product where each view answers one question", "O1", "open", "o:o1"},
+		} {
+			command(t, jump.query, jump.label)
+			b.Wait(t, fmt.Sprintf(`location.hash === "#/work/%s"`, jump.handle))
+			b.Eval(t, `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`)
+			if !b.Eval(t, fmt.Sprintf(`document.querySelector('[data-scope="%s"]').ariaPressed === "true" && !!document.querySelector('[data-key="%s"]')?.getClientRects().length`, jump.scope, jump.key)).(bool) {
+				t.Errorf("%s did not reveal %s in %s", jump.query, jump.key, jump.scope)
+				b.Eval(t, fmt.Sprintf(`document.querySelector('[data-scope="%s"]').click()`, jump.scope))
+			}
+		}
+	})
+	t.Run("view", func(t *testing.T) {
+		for _, mode := range []string{"person", "goal"} {
+			command(t, "By "+mode, "By "+mode)
+			if b.Eval(t, `document.querySelector(".work-tree").hidden`) != (mode == "person") {
+				t.Errorf("By %s did not switch the Work view", mode)
+			}
+		}
+	})
+	t.Run("typing", func(t *testing.T) {
+		for _, mod := range []int{2, 4} {
+			open(t, "O2")
+			press(t, "k", mod)
+			if got := b.EvalString(t, `document.querySelector(".palette-input")?.value || ""`); got != "O2" {
+				t.Errorf("modifier %d cleared the query", mod)
+			} else {
+				press(t, "Escape", 0)
+			}
+		}
+	})
+	t.Run("nested escape", func(t *testing.T) {
+		open(t, "Jump to")
+		press(t, "Enter", 0)
+		b.Wait(t, `document.querySelector(".palette-input").value === ""`)
+		press(t, "Escape", 0)
+		if !b.Eval(t, `!document.querySelector("#palette") && document.activeElement.id === "btn-search"`).(bool) {
+			t.Error("Escape did not close the nested palette and restore focus")
+			press(t, "Escape", 0)
+		}
+	})
+	t.Run("sheet", func(t *testing.T) {
+		command(t, "Collapse all", "Collapse all")
+		press(t, "?", 0)
+		b.WaitSelector(t, "#shortcuts")
+		for _, key := range []string{"h / l", "z"} {
+			if !b.Eval(t, fmt.Sprintf(`[...document.querySelectorAll("#shortcuts kbd")].some(k => k.textContent === %q)`, key)).(bool) {
+				t.Errorf("sheet missing %s", key)
+			}
+		}
+		press(t, "e", 0)
+		if b.Eval(t, `!!document.querySelector('.kr[aria-expanded="true"]')`).(bool) {
+			t.Error("e expanded the board behind the sheet")
+		}
+		press(t, "/", 0)
+		if b.Eval(t, `!!document.querySelector("#palette")`).(bool) {
+			t.Error("slash opened the palette over the sheet")
+			press(t, "Escape", 0)
+		}
+		for _, mod := range []int{0, 8} {
+			b.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "rawKeyDown", "key": "Tab", "windowsVirtualKeyCode": 9, "modifiers": mod}, nil)
+			if !b.Eval(t, `document.activeElement === document.querySelector("#shortcuts button")`).(bool) {
+				t.Errorf("Tab with modifier %d left the sheet", mod)
+			}
+		}
+		press(t, "Escape", 0)
+	})
+}
+
+// TestPaletteTopbarKeyAndTouch pins that the application bar shows ⌘K on Mac, Ctrl K elsewhere,
+// and only the search symbol on touch devices (both narrow phones and wider touch screens).
+func TestPaletteTopbarKeyAndTouch(t *testing.T) {
+	t.Parallel()
+	h := newWorkShell(t, portalFixture())
+
+	t.Run("mac", func(t *testing.T) {
+		t.Parallel()
+		browser, cancel := workBrowser(t)
+		defer cancel()
+		setViewport(t, browser, 1280, 800, false)
+		browser.Call(t, "Emulation.setUserAgentOverride", map[string]any{
+			"userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+			"platform":  "MacIntel",
+		}, nil)
+		browser.Navigate(t, h.srv.URL+"/#/work")
+		browser.Wait(t, `document.querySelectorAll(".w-row").length === 40`)
+		if got := browser.EvalString(t, `document.querySelector("#btn-search kbd")?.textContent || ""`); got != "⌘K" {
+			t.Fatalf("Mac topbar search key = %q, want ⌘K", got)
+		}
+		if got := browser.EvalString(t, `getComputedStyle(document.querySelector("#btn-search .btn-search-icon")).display`); got != "none" {
+			t.Fatalf("Mac desktop search icon display = %q, want none", got)
+		}
+		browser.AssertClean(t)
+	})
+
+	t.Run("non-mac", func(t *testing.T) {
+		t.Parallel()
+		browser, cancel := workBrowser(t)
+		defer cancel()
+		setViewport(t, browser, 1280, 800, false)
+		browser.Call(t, "Emulation.setUserAgentOverride", map[string]any{
+			"userAgent": "Mozilla/5.0 (X11; Linux x86_64)",
+			"platform":  "Linux x86_64",
+		}, nil)
+		browser.Navigate(t, h.srv.URL+"/#/work")
+		browser.Wait(t, `document.querySelectorAll(".w-row").length === 40`)
+		if got := browser.EvalString(t, `document.querySelector("#btn-search kbd")?.textContent || ""`); got != "Ctrl K" {
+			t.Fatalf("non-Mac topbar search key = %q, want Ctrl K", got)
+		}
+		browser.AssertClean(t)
+	})
+
+	t.Run("touch", func(t *testing.T) {
+		t.Parallel()
+		browser, cancel := workBrowser(t)
+		defer cancel()
+		// A tablet-width touch viewport (1024px) with touch emulation exposes (hover: none) and (pointer: coarse).
+		setViewport(t, browser, 1024, 768, true)
+		browser.Call(t, "Emulation.setTouchEmulationEnabled", map[string]any{"enabled": true}, nil)
+		browser.Navigate(t, h.srv.URL+"/#/work")
+		browser.Wait(t, `document.querySelectorAll(".w-row").length === 40`)
+		if got := browser.EvalString(t, `(() => {
+			const icon = getComputedStyle(document.querySelector("#btn-search .btn-search-icon")).display;
+			const label = getComputedStyle(document.querySelector("#btn-search .btn-search-label")).display;
+			const kbd = getComputedStyle(document.querySelector("#btn-search kbd")).display;
+			return [icon, label, kbd].join(",");
+		})()`); got != "block,none,none" {
+			t.Fatalf("touch topbar search parts (icon,label,kbd) = %q, want block,none,none", got)
+		}
+		browser.AssertClean(t)
+	})
+}
+
+// TestPaletteReachesWorkAndShortcuts pins that the palette opens at once from page data (no extra board
+// fetch), exposes a labelled modal combobox dialog, restores focus on Escape, reaches objectives, key results,
+// items, view switches, fold open/close and theme toggle, and displays each command's shortcut where one exists.
+func TestPaletteReachesWorkAndShortcuts(t *testing.T) {
+	t.Parallel()
+	h := newWorkShell(t, portalFixture())
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, browser, 1280, 800, false)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".w-row").length === 40`)
+
+	boardsBefore := h.boards.Load()
+
+	// Focus a known control before opening so Escape can prove focus restoration.
+	browser.Eval(t, `document.getElementById("btn-search").focus()`)
+	browser.Eval(t, `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key: "k", ctrlKey: true, bubbles: true, cancelable: true}))`)
+	browser.WaitSelector(t, "#palette .palette-input")
+
+	// Opens at once from the board data already on the page: zero extra /api/v1/views/board fetches.
+	if after := h.boards.Load(); after != boardsBefore {
+		t.Fatalf("opening palette triggered %d extra board fetch(es), want 0", after-boardsBefore)
+	}
+
+	// Accessible labelled dialog + combobox + listbox.
+	if got := browser.EvalString(t, `(() => {
+		const dlg = document.querySelector('#palette [role="dialog"]');
+		const inp = document.querySelector("#palette .palette-input");
+		const list = document.getElementById("palette-list");
+		return [
+			Boolean(dlg && dlg.getAttribute("aria-modal") === "true" && (dlg.getAttribute("aria-label") || "").trim().length > 0),
+			Boolean(inp && inp.getAttribute("role") === "combobox" && inp.getAttribute("aria-controls") === "palette-list" && inp.getAttribute("aria-expanded") === "true" && inp.getAttribute("aria-autocomplete") === "list"),
+			Boolean(list && list.getAttribute("role") === "listbox" && (list.getAttribute("aria-label") || "").trim().length > 0),
+		].join(",");
+	})()`); got != "true,true,true" {
+		t.Fatalf("palette ARIA (dialog,combobox,listbox) = %q, want true,true,true", got)
+	}
+
+	// Shortcuts shown on entries that have one.
+	if got := browser.EvalString(t, `(() => {
+		const map = Object.fromEntries([...document.querySelectorAll("#palette .palette-item")].map((li) => [
+			li.firstElementChild.textContent.trim(),
+			li.lastElementChild.textContent.trim(),
+		]));
+		return [map["Go to Work"], map["Go to Activity"], map["Go to Fleet"], map["Go to Insights"], map["Expand all"]].join("|");
+	})()`); got != "g w|g a|g f|g i|e" {
+		t.Fatalf("palette entry shortcuts = %q, want %q", got, "g w|g a|g f|g i|e")
+	}
+
+	// Optional visual capture at 1280px light/dark and 390px light/dark when TEUET_SCREENSHOT_DIR is set.
+	if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+		capture := func(name string) {
+			if err := os.WriteFile(filepath.Join(dir, name), browser.Screenshot(t), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		browser.Eval(t, `document.documentElement.dataset.theme = "light"`)
+		capture("palette-1280-light.png")
+		browser.Eval(t, `document.documentElement.dataset.theme = "dark"`)
+		capture("palette-1280-dark.png")
+		setViewport(t, browser, 390, 844, true)
+		browser.Eval(t, `document.documentElement.dataset.theme = "light"`)
+		capture("palette-390-light.png")
+		browser.Eval(t, `document.documentElement.dataset.theme = "dark"`)
+		capture("palette-390-dark.png")
+		setViewport(t, browser, 1280, 800, false)
+		browser.Eval(t, `document.documentElement.dataset.theme = "light"`)
+	}
+
+	// Escape closes the palette and restores focus to where it was (#btn-search).
+	browser.Eval(t, `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true, cancelable: true}))`)
+	browser.Wait(t, `!document.querySelector("#palette")`)
+	if got := browser.EvalString(t, `document.activeElement?.id || ""`); got != "btn-search" {
+		t.Fatalf("focus after Escape = %q, want btn-search", got)
+	}
+
+	openPalette := func() {
+		browser.Eval(t, `document.body.focus()`)
+		browser.Eval(t, `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key: "k", ctrlKey: true, bubbles: true, cancelable: true}))`)
+		browser.WaitSelector(t, "#palette .palette-input")
+	}
+	runCommand := func(query, match string) {
+		openPalette()
+		browser.SetInput(t, "#palette .palette-input", query)
+		browser.Wait(t, `document.querySelectorAll("#palette .palette-item").length > 0`)
+		browser.Eval(t, fmt.Sprintf(`[...document.querySelectorAll("#palette .palette-item")].find((n) => n.textContent.includes(%q)).click()`, match))
+		browser.Wait(t, `!document.querySelector("#palette")`)
+	}
+
+	// Collapse all folds and expand all folds from the palette.
+	runCommand("Collapse all", "Collapse all")
+	browser.Wait(t, `[...document.querySelectorAll(".kr")].every((k) => k.getAttribute("aria-expanded") === "false")`)
+	runCommand("Expand all", "Expand all")
+	browser.Wait(t, `[...document.querySelectorAll(".kr")].every((k) => k.getAttribute("aria-expanded") === "true")`)
+
+	// Change theme from the palette.
+	themeBefore := browser.EvalString(t, `document.documentElement.dataset.theme || ""`)
+	runCommand("Toggle theme", "Toggle theme")
+	themeAfter := browser.EvalString(t, `document.documentElement.dataset.theme || ""`)
+	if themeAfter == "" || themeAfter == themeBefore {
+		t.Fatalf("theme did not toggle: before=%q after=%q", themeBefore, themeAfter)
+	}
+
+	// Go to an objective by its number and by words, and to a key result by its number and by words.
+	runCommand("O2", "teuet develops itself")
+	browser.Wait(t, `location.hash === "#/work/O2"`)
+	runCommand("polished product", "polished product")
+	browser.Wait(t, `location.hash === "#/work/O1"`)
+	runCommand("O2.KR1", "Self review")
+	browser.Wait(t, `location.hash === "#/work/O2.KR1"`)
+	runCommand("Self review", "Self review")
+	browser.Wait(t, `location.hash === "#/work/O2.KR1"`)
+	runCommand("Queued follow-up", "Queued follow-up")
+	browser.Wait(t, `location.hash === "#/work/O2.KR1.W3"`)
+
+	browser.AssertClean(t)
+}
+
+// TestSingleShortcutSheetAndFieldGuard pins that pressing "?" on Work opens exactly one shortcut sheet
+// (never a second list), that the sheet lists the same shortcuts from the same source as the topbar and
+// palette, and that shortcuts do not act while typing in a form field.
+func TestSingleShortcutSheetAndFieldGuard(t *testing.T) {
+	t.Parallel()
+	h := newWorkShell(t, portalFixture())
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, browser, 1280, 800, false)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".w-row").length === 40`)
+
+	// While typing in an input, textarea, or contenteditable field, shortcuts do not act.
+	for _, field := range []struct{ id, html string }{
+		{"guard-input", `<input id="guard-input" type="text">`},
+		{"guard-textarea", `<textarea id="guard-textarea"></textarea>`},
+		{"guard-editable", `<div id="guard-editable" contenteditable="true"></div>`},
+	} {
+		browser.Eval(t, fmt.Sprintf(`(() => { const w = document.createElement("div"); w.innerHTML = %q; document.body.append(w.firstElementChild); document.getElementById(%q).focus(); })()`, field.html, field.id))
+		for _, ev := range []string{
+			`{key: "/", bubbles: true, cancelable: true}`,
+			`{key: "?", bubbles: true, cancelable: true}`,
+			`{key: "k", ctrlKey: true, bubbles: true, cancelable: true}`,
+			`{key: "j", bubbles: true, cancelable: true}`,
+		} {
+			browser.Eval(t, fmt.Sprintf(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", %s))`, ev))
+		}
+		if got := browser.EvalString(t, `String(Boolean(document.querySelector("#palette") || document.querySelector("#shortcuts") || document.querySelector(".w-keys") || document.querySelector(".row-selected")))`); got != "false" {
+			t.Fatalf("shortcuts acted while typing in %s", field.id)
+		}
+		browser.Eval(t, fmt.Sprintf(`document.getElementById(%q).remove()`, field.id))
+	}
+
+	// Pressing "?" on Work opens exactly one shortcut dialog (#shortcuts, never .w-keys).
+	browser.Eval(t, `document.getElementById("btn-search").focus()`)
+	browser.Eval(t, `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key: "?", bubbles: true, cancelable: true}))`)
+	browser.WaitSelector(t, "#shortcuts")
+
+	if n := browser.EvalInt(t, `[...document.querySelectorAll('[role="dialog"]')].filter((d) => d.getClientRects().length > 0).length`); n != 1 {
+		t.Fatalf("visible dialog count after '?' on Work = %d, want 1 (no second shortcut list)", n)
+	}
+	if got := browser.EvalString(t, `String(Boolean(document.querySelector(".w-keys")))`); got != "false" {
+		t.Fatal("duplicate .w-keys shortcut sheet appeared on Work")
+	}
+
+	// The shortcut sheet lists the same shortcuts as the topbar and the palette (same source).
+	topbarKey := browser.EvalString(t, `document.querySelector("#btn-search kbd").textContent.trim()`)
+	sheetKeys := browser.EvalString(t, `Array.from(document.querySelectorAll("#shortcuts dt")).map((n) => n.textContent.trim()).join("|")`)
+	for _, want := range []string{topbarKey, "g w · g a · g f · g i", "e"} {
+		if !strings.Contains(sheetKeys, want) {
+			t.Fatalf("shortcut sheet keys %q missing %q", sheetKeys, want)
+		}
+	}
+
+	if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+		if err := os.WriteFile(filepath.Join(dir, "shortcuts-1280-light.png"), browser.Screenshot(t), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Escape closes the shortcut sheet and restores focus.
+	browser.Eval(t, `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true, cancelable: true}))`)
+	browser.Wait(t, `!document.querySelector("#shortcuts")`)
+	if got := browser.EvalString(t, `document.activeElement?.id || ""`); got != "btn-search" {
+		t.Fatalf("focus after closing shortcuts = %q, want btn-search", got)
+	}
+
+	browser.AssertClean(t)
+}

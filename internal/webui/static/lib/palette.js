@@ -4,7 +4,8 @@
 
 import { el, handleChildren } from "./components.js";
 import { getLang, setLang, t } from "./i18n.js";
-import { allBoardLanes, boardView } from "./api.js";
+import { allBoardLanes, boardSnapshot, boardView } from "./api.js";
+import { commandShortcut } from "./keys.js";
 
 const RECENT_KEY = "teuet.palette.recent";
 const THEME_KEY = "teuet.theme";
@@ -118,13 +119,18 @@ function dossierTargets(go) {
   return out;
 }
 
-// env: { views, go(hash), selected() -> row|null, announce(msg) }
+// env: { views, go(hash), selected() -> row|null, announce(msg), viewCommands() -> [] }
 function rootCommands(env) {
   const row = env.selected();
   const rowID = row?.dataset.key || row?.id || "";
   const evidence = row?.querySelector(".btn-evidence");
-  const cmds = env.views.map((v) => ({ id: `view:${v}`, label: t("palette.view", { view: t(`shell.view.${v}`) }), hint: `#/${v}`, run: () => env.go(`#/${v}`) }));
+  const cmds = env.views.map((v) => {
+    const id = `view:${v}`;
+    const shortcut = commandShortcut(id);
+    return { id, label: t("palette.view", { view: t(`shell.view.${v}`) }), hint: shortcut ? "" : `#/${v}`, shortcut, run: () => env.go(`#/${v}`) };
+  });
   cmds.push({ id: "jump", label: t("palette.jump"), hint: "O1.KR2.W3", children: () => dossierTargets(env.go) });
+  for (const extra of env.viewCommands?.() || []) cmds.push(extra);
   if (evidence) cmds.push({ id: "evidence", label: t("palette.evidence"), hint: rowID, run: () => evidence.click() });
   if (rowID) {
     cmds.push({
@@ -170,7 +176,7 @@ export function createPalette(env) {
     const seen = new Set();
     for (const item of items) {
       if (seen.has(item.id)) continue;
-      const hay = `${item.label} ${item.hint || ""}`;
+      const hay = `${item.label} ${item.hint || ""} ${item.shortcut || ""}`;
       const f = q ? fuzzy(q, hay) : 0;
       if (f === null) continue;
       seen.add(item.id);
@@ -206,7 +212,9 @@ export function createPalette(env) {
           el("span", {}, item.label),
           item.children
             ? el("span", { class: "palette-hint" }, "›")
-            : el("span", { class: "palette-hint mono" }, ...handleChildren(item.hint || "")),
+            : item.shortcut
+              ? el("kbd", { class: "palette-kbd mono" }, item.shortcut)
+              : el("span", { class: "palette-hint mono" }, ...handleChildren(item.hint || "")),
         ),
       );
     });
@@ -228,18 +236,6 @@ export function createPalette(env) {
     item.run();
   }
 
-  // back leaves one nested level, then closes.
-  function back() {
-    if (levels.length > 1) {
-      levels.pop();
-      input.value = "";
-      active = 0;
-      render();
-    } else {
-      close();
-    }
-  }
-
   function onKey(ev) {
     const move = { ArrowDown: 1, ArrowUp: -1 }[ev.key];
     if (move) {
@@ -248,7 +244,7 @@ export function createPalette(env) {
     } else if (ev.key === "Enter") {
       if (shown[active]) run(shown[active]);
     } else if (ev.key === "Escape") {
-      back();
+      close();
     } else if (ev.key === "Tab") {
       // The input is the only stop in the layer.
     } else {
@@ -263,18 +259,23 @@ export function createPalette(env) {
     returnFocus = document.activeElement;
     levels = [{ items: rootCommands(env) }];
     active = 0;
-    const { stale, fresh } = boardView();
-    targets = boardTargets(stale);
-    fresh.then((view) => {
-      targets = boardTargets(view);
-      if (isOpen()) render();
-    }, () => null);
+    const snap = boardSnapshot();
+    if (snap) {
+      targets = boardTargets(snap);
+    } else {
+      targets = [];
+      boardView().fresh.then((view) => {
+        targets = boardTargets(view);
+        if (isOpen()) render();
+      }, () => null);
+    }
     input = el("input", {
       class: "palette-input",
       type: "text",
       role: "combobox",
       autocomplete: "off",
       spellcheck: "false",
+      "aria-autocomplete": "list",
       "aria-expanded": "true",
       "aria-controls": "palette-list",
       "aria-label": t("palette.title"),
@@ -285,7 +286,7 @@ export function createPalette(env) {
         render();
       },
     });
-    list = el("ul", { id: "palette-list", class: "palette-list", role: "listbox" });
+    list = el("ul", { id: "palette-list", class: "palette-list", role: "listbox", "aria-label": t("palette.title") });
     box = el(
       "div",
       { id: "palette", class: "palette-scrim", onmousedown: (ev) => ev.target === box && close() },
@@ -297,10 +298,13 @@ export function createPalette(env) {
   }
 
   function close() {
-    box?.remove();
+    if (!box) return;
+    box.remove();
     box = null;
-    returnFocus?.focus?.();
+    const prev = returnFocus;
+    returnFocus = null;
+    if (prev?.isConnected) prev.focus({ preventScroll: true });
   }
 
-  return { open, close, back, isOpen };
+  return { open, close, isOpen };
 }

@@ -59,6 +59,7 @@ func TestUsageListsEveryOperatorCommand(t *testing.T) {
 		"reject",
 		"ask open|request|answer|withdraw",
 		"side-effect resolve",
+		"branch checks",
 		"defect report",
 		"finding ack|act|dismiss",
 		"blind-sample review",

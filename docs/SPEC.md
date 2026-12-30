@@ -286,7 +286,7 @@ An Ask that goes to the supervisor first keeps its human addressee and shows `su
 
 #### 2.6.1 OKR restructuring
 Humans add and edit Objectives and Key Results directly.
-An L3 does so (title, owner, due date, target value, priority, close, reopen, move) only for its own person and with a verified relayed message (§7.5).
+An L3 does so (title, owner, start and due date, expected values, target value, priority, close, reopen, move) only for its own person and with a verified relayed message (§7.5).
 A KR owner's L3 may update `current_value` and the recheck rate without a quote.
 It may also close a key result of its person without one when the key result has had items, all are confirmed or cancelled, and either its due date has passed or `--reason` says how the target was met.
 A key result without an owner belongs to the member who created it.
@@ -304,12 +304,19 @@ The event records the reason, or that the date has passed, and the supervisor; A
 A handle replaced by a move stays in `former_handles` and keeps resolving; its ordinal is never reissued.
 Every view and count reads the current binding.
 
-Goals accept an optional member `owner` and calendar `due_on`; KRs also single-line `target_value` and `current_value` (up to 120 characters).
-Changing or clearing a set owner or date requires a reason.
+Goals accept an optional member `owner`, calendar `starts_on` and `due_on`, and `expected`; KRs also single-line `target_value` and `current_value` (up to 120 characters).
+`starts_on` is not after `due_on`.
+`expected` holds at most 12 points, each a date and the value expected by then in the measure of the goal (for an Objective, whole numbers of key results met); dates rise and values do not fall.
+It is set, replaced and removed as a whole (`--expected 2030-01-01=0,2030-03-01=10`, or `none`) and keeps who set it and when.
+Changing or clearing a set owner, date or `expected` requires a reason.
 Items keep only their own date and otherwise inherit that of the KR.
 
 L0 marks a date through three calendar days ahead as due soon and one before today as overdue, in the effective owner's time zone (else UTC); a set KR owner wins over the one derived from its open items.
 Closed goals and finished items have no due status.
+In the same time zone L0 calculates `plan` for each goal in Goals and Work: the share of the days from `starts_on` to `due_on` that has passed (0 to 1), the reached value and its target (for an Objective, closed KRs of all its KRs; for a KR, the numbers its values begin with), the value expected today, and reached minus expected.
+The expected value follows the straight line between two points and keeps the last value after the last date; before the first date it is unavailable.
+Nothing is filled in (K7): a missing `starts_on` is unknown, not the creation time, and without `expected` there is no difference and no judgement, only the reason `expected_missing`.
+A closed goal has neither a time share nor an expected value.
 One overdue alert per ID stays open until the date moves, the item ends or the goal closes; items that inherit rely on the KR's alert, which counts them.
 The alert of a KR without a set owner goes to every owner of its open items, and one without any owner to the people of the space (§5.1).
 
@@ -551,7 +558,7 @@ A person may target a specific run for acceptance.
 
 | Step | Rule |
 |---|---|
-| Next run, in order | Objective priority, coordinators, item priority, items put first (§7.3), merge, verifier, reviewer, item audit and continued workers, rechecks of closed items (§5.6), first workers, the rest, queue time, run ID. The weekly blind draw comes last. Within the verifier positions, a batch run goes after every older check and before every newer one (§4.11) |
+| Next run, in order | The repair of a landed branch whose outside checks failed (§12.4), Objective priority, coordinators, item priority, items put first (§7.3), merge, verifier, reviewer, item audit and continued workers, rechecks of closed items (§5.6), first workers, the rest, queue time, run ID. The weekly blind draw comes last. Within the verifier positions, a batch run goes after every older check and before every newer one (§4.11) |
 | Eligibility | Item state, open Ask, dependencies for this role, paused KR, data policy, node acceptance (§9.3), capabilities, named runtime or model, exclusions, quota (§8.5), limits (§7.3), token and wall caps, tier floor |
 | Continuity | Runtime, model and effort of `resume_run_id` when eligible and available at the requested strength, subject to the vendor rule and an explicit preference |
 | Ranking, in order | Other vendor than the author's for reviews and audits, explicit runtime or model preference, nearest tier, work tag, predecessor node, then its runtime (§8.7), avoid failed pool then failed node. Below `min_runs_for_auto_routing` lower cost then higher tier if all have a cost, otherwise nearest tier. Then health, more tag matches, exploration, score, remaining units, pool, node, model |
@@ -1171,7 +1178,7 @@ One without an owner opens for each person of the space: its members, or without
 | `dispatch_stall` | A run queued for 15 min without a lease, one alert per role. Uses the same capacity wait as the item deadline (§2.1): a run waiting for a place, memory, machine load or a run limit on an online machine with a live lease does not count. A capacity wait with no live lease, an offline machine, or a wait with no known cause still counts. A queued merge or verification with a place it can take or a turn to wait for is FYI in the item and status. Checks with no eligible runner remain P1. The alert resolves when no stalled runs remain. Suppressed while every pool for the run has a scheduled retry or one returns soon (§8.5), or while the step has a routing-rule alert. When live leases fill the places a continued worker could use, the item view names the holding items and runs, their rounds and lease start times |
 | `run_silent` | A leased, heartbeating run without an adapter event, verifier output, or reported process CPU activity for 20 min, unless its pool is in a retry window (§8.5); one alert per pool. Delivery checks use the next detector |
 | `merge_check_slow` | An approved delivery, landed or not, has spent more than 30 min since its first check lease, including repeats. One alert for each affected owner, naming all items checked together, the start time, and the current check, elapsed time and last cleaned output line, or what the check is waiting for. It is FYI in the item and status while the lease is live or the check can take its turn. A dead lease or a queue with no eligible runner raises it to P1 and wakes the owner’s supervisor. Resolves when checking ends. Human waits and deliberate holds do not page. The alert changes no run |
-| `l3_absent` | A person has an open P0/P1 Ask or an open P0 finding waiting for their L3, and their L3 has made no authenticated call for 2 h. One never seen counts once the oldest such Ask or finding has been open for 2 h. Only for persons who ever had an L3 token. A hosted session seen within 2 h, started and without an unavailable reason, counts as present; §7.6 uses the same rule. One alert per person per absence covers all such items and names the findings. P0 to the person, and P1 to their deputy |
+| `l3_absent` | A person has an open P0/P1 Ask or an open P0 finding waiting for their L3, and their L3 has made no authenticated call for 2 h. One never seen counts once the oldest such Ask or finding has been open for 2 h. Only for persons who ever had an L3 token. A hosted session seen within 2 h, started and without an unavailable reason, counts as present; one whose host cannot read the server is not seen (§7.8); §7.6 uses the same rule. One alert per person per absence covers all such items and names the findings. P0 to the person, and P1 to their deputy |
 | `node_lost` | `node.lost` for 10 min without a drain. A supervisor heartbeat within one lease TTL suppresses this alert unless the stopped worker held work that has yet to go on. An expired run lease still counts until the work has gone on. Also a hosted grant expired for 10 min, even if workers still heartbeat. P1 in the owner's status, with a push outside quiet hours |
 | `node_flapping` | `node.lost` 3 or more times within 1 h. P1 to the node's owner |
 | `node_duplicate` | A superseded instance of a node ID still heartbeats, not draining, beside a live current one more than 5 min after the first change (§8.1). P0 to the node's owner; ends once one instance has been alone for a full lease TTL |
@@ -1736,6 +1743,9 @@ It receives the instance and the path of the private session file, which holds e
 Without a confirmed renewal, asked for a second time after a lost reply, the old host keeps serving and tries the upgrade again later.
 When the candidate does not start, the old host restores the installation and goes on under its lease.
 When the advertised version is already installed, the host starts it from disk.
+When a read of the host fails because the server has a newer read contract, the host replaces itself in the same way with the program now at its own path, under every `upgrade_policy` except `pinned` and without a download.
+It tries on each heartbeat with an idle session; a program that failed the check is tried again once its file changed or after the restart back-off below.
+Until a read succeeds, the host keeps its lease, reports why as `problem`, and does not count as seen, so `l3_absent` (§5.1) calls the person after its usual limit.
 A plain child session needs a manual upgrade and restart.
 A process lock for the member in this home refuses a duplicate with the holder's PID before contacting L0; the OS releases the lock when the process exits.
 - `wake_command`, `context_policy` and `context_window` apply on the next heartbeat; `model`, `effort`, `extra_args`, `resume_args` and `dir` on the next launch.
@@ -1747,7 +1757,7 @@ A process lock for the member in this home refuses a duplicate with the holder's
   The host wakes the session.
 - A brief that cannot be rendered does not keep the session down: its file holds the reason (`brief_unavailable`), and the host tries again on every tick and tells the session.
   Only a rotation waits for it.
-- Why no session is up, or that it has no brief, is reported as `problem`: one redacted line of at most 300 characters, also a warning in `teuet status`.
+- Why no session is up, that it has no brief, or that the host cannot read the server, is reported as `problem`: one redacted line of at most 300 characters, also a warning in `teuet status`.
 - An exited session is restarted with the latest brief and, if set, `resume_args` instead of `extra_args`, also on the first launch of a restarted host; when that launch exits before it is stable, the next uses `extra_args` once.
   Stable means seen alive **10 min** after launch.
   Earlier exits back off from 5 min, doubling to 60 min; three in a row raise a P0 to the member (`hosted_l3_failed`).
@@ -2567,6 +2577,11 @@ The client MUST refuse an unlisted form before sending, with class `invalid`.
   The publisher owns the credentials and knows its CI.
   Teuet retries nothing.
   A passing hiccup causes no rework.
+- An outside CI of a landed branch reports with `teuet branch checks <repository> <commit> pass|fail [--failed JSON] [--branch BRANCH]` (`POST /api/v1/branch-checks`).
+  `--failed` holds `[{name, summary, url?}]`, all failed checks of that commit at once; a failed report needs at least one and a passed one has none.
+  Whoever reports, such as a CI job or a publisher, owns the CI credentials and acts as an ordinary person or supervisor.
+  L0 asks no CI for anything.
+  §12.4 says what follows.
 - The same `op_id` with the same content takes effect once; with other content it updates the same change.
 - The publisher holds its own credentials, receives none from teuet and never prints them; `reason` is untrusted text.
 - With the `comments` capability, query replies (then up to 512 KiB) may add `comments` with `{id, author, member?, text, version, path?, line?, url?}` for unresolved comments of trusted people only; `member` is the author's teuet member ID, and `version` (`current` or `outdated`) is for display.
@@ -2624,6 +2639,20 @@ These rules apply to one repository of the item at a time (§4.9), each open cha
   The same change stays open and can still land or close while work is under way.
   A corrected delivery goes through the usual checks and review.
   At the existing rework limit, when a check of the same name fails again on the corrected commit, or when the worker reports the cause lies outside the code and leaves the delivery unchanged, L0 holds the item and asks once.
+- **Outside checks of a landed branch.**
+  L0 records each report (§12.3) as one `branch.checks` event on the repository, with the text bounded and redacted as above.
+  A report that repeats the last result of its commit writes nothing.
+  A failure puts one notice before the supervisor of each owner concerned, which wakes them at once; without a landing in question the reporter gets it.
+  In question are the recorded landings after the last commit reported as passed, up to the failed one.
+  - One item: L0 sends it back with the quoted failure, a confirmed one by reopening and a delivered one by the rework path above.
+    L0 puts it first, ahead of all other work (§4.3).
+    An item that is parked, cancelled or already in work is only named to the supervisor.
+  - Several items, or a commit that is no recorded landing: L0 names the items, at most the newest 20 landings, and sends none back.
+  - L0 changes no history of the branch.
+    The brief asks for a new commit of the same item, or for a revert commit in it when the writer has no safe repair at hand.
+  - A later pass of the same or a later landed commit ends the notice and the place ahead of other work.
+    A rework that no worker has started is dropped and the item stands as before; a started one goes on.
+    A failure reported after a later commit has passed is only recorded.
 - **Operation ID.**
   A corrected delivery updates the open change under the `op_id` that opened it, including after a goal revision.
   The earlier delivery stays outside until the update.
@@ -2976,4 +3005,4 @@ An event states a fact once and does not repeat what another event or an artifac
 | Cost | `budget.set` |
 | Team | `token.issued`, `token.revoked`, `member.updated`, `member.joined`, `grant.created`, `grant.revoked` |
 | Reliability & nodes | `node.registered`, `node.retired`, `node.declaration_changed`, `node.lost`, `node.recovered`, `probe.result`, `pool.probe_recorded`, `pool.available`, `pool.unavailable`, `pool.circuit_opened`, `pool.circuit_closed`, `deadman.alert` |
-| Observation | `repository.registered`, `repository.ref_bound`, `repository.scanned`, `observation.recorded`, `defect.reported` |
+| Observation | `repository.registered`, `repository.ref_bound`, `repository.scanned`, `observation.recorded`, `defect.reported`, `branch.checks` (§12.4) |

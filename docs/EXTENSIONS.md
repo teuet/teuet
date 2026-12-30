@@ -271,6 +271,13 @@ name is not red on the target branch. The publisher holds the credentials and
 knows how to check and rerun its CI. Teuet retries nothing. A passing hiccup
 causes no rework.
 
+A CI job or publisher reports the checks of a branch that already carries the
+landed commits with `teuet branch checks <repository> <commit> pass|fail`. On a
+failure, `--failed` takes the failed checks as
+`[{"name": "...", "summary": "...", "url": "..."}]`. Report passes too: they end
+the failure and tell L0 which later landings can have caused the next one. See
+[SPEC §12.4](SPEC.md).
+
 Rules, checked by `teuet publisher check` as far as it can (see below):
 
 - The same `op_id` with the same content takes effect once.

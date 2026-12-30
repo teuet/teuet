@@ -139,6 +139,7 @@ func (h *hostL3Supervisor) mendBrief(ctx context.Context) error {
 		return nil
 	}
 	_, err := h.writeBrief(ctx)
+	h.noteRead(err)
 	if err == nil && h.news == nil {
 		err = h.loadNews()
 	}
@@ -148,6 +149,13 @@ func (h *hostL3Supervisor) mendBrief(ctx context.Context) error {
 	}
 	h.briefError = problemText(err)
 	return err
+}
+
+// noteRead keeps from a read of the server whether this program is too old for it.
+func (h *hostL3Supervisor) noteRead(err error) {
+	if err == nil || errors.Is(err, errServerNewer) {
+		h.outdated = problemText(err)
+	}
 }
 
 func (h *hostL3Supervisor) newsPath() string {
@@ -192,6 +200,7 @@ func (h *hostL3Supervisor) gatherNews(ctx context.Context) error {
 	if h.waitAnswer != nil {
 		select {
 		case answer := <-h.waitAnswer:
+			h.noteRead(answer.err)
 			if err = answer.err; err == nil {
 				err = h.keepNews(answer.result)
 			}

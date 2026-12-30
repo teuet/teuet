@@ -24,7 +24,7 @@ func (s *service) RetitleDossier(ctx context.Context, actor domain.Principal, id
 		return domain.Dossier{}, ErrForbidden
 	}
 	patch := domain.FirstGoalFields(fields)
-	if patch.Owner != nil || patch.TargetValue != nil || patch.CurrentValue != nil || patch.Recheck != nil {
+	if patch.Owner != nil || patch.StartsOn != nil || patch.Expected != nil || patch.TargetValue != nil || patch.CurrentValue != nil || patch.Recheck != nil {
 		return domain.Dossier{}, invalid("only due_on can be edited here")
 	}
 	title, err := validTitle(title)
@@ -46,7 +46,7 @@ func (s *service) RetitleDossier(ctx context.Context, actor domain.Principal, id
 		}
 		if patch.DueOn != nil {
 			next.DueOn = *patch.DueOn
-			if err := changedDueOn(d.DueOn, next.DueOn, patch.Reason); err != nil {
+			if err := changedDate("due_on", d.DueOn, next.DueOn, patch.Reason); err != nil {
 				return domain.Dossier{}, err
 			}
 		}

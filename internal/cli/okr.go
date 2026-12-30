@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -145,8 +146,10 @@ func relayFlags(p *options) func() domain.MessageRelay {
 func goalFlags(p *options, kr bool) func() domain.GoalFields {
 	relay := relayFlags(p)
 	owner := optional(p, "owner", "member ID, or none", clearable[domain.ID])
+	starts := optional(p, "starts", "calendar date (YYYY-MM-DD) the work starts, or none", clearable[string])
+	expected := optional(p, "expected", "what is expected by when, as YYYY-MM-DD=value,... with rising dates (at most 12 points), or none", expectedPoints)
 	due := optional(p, "due", "calendar date (YYYY-MM-DD), or none", clearable[string])
-	reason := p.String("reason", "", "reason for changing or clearing an owner or date")
+	reason := p.String("reason", "", "reason for changing or clearing an owner, a date or the expected values")
 	target, current, recheck := new(*string), new(*string), new(*string)
 	if kr {
 		target = optional(p, "target", "target value, or none", clearable[string])
@@ -157,13 +160,31 @@ func goalFlags(p *options, kr bool) func() domain.GoalFields {
 		return domain.GoalFields{
 			MessageRelay: relay(),
 			Owner:        *owner,
+			StartsOn:     *starts,
 			DueOn:        *due,
+			Expected:     *expected,
 			TargetValue:  *target,
 			CurrentValue: *current,
 			Recheck:      *recheck,
 			Reason:       *reason,
 		}
 	}
+}
+
+func expectedPoints(raw string) ([]domain.ExpectedPoint, error) {
+	points := []domain.ExpectedPoint{}
+	if raw == "none" {
+		return points, nil
+	}
+	for part := range strings.SplitSeq(raw, ",") {
+		on, text, _ := strings.Cut(strings.TrimSpace(part), "=")
+		value, err := strconv.ParseFloat(text, 64)
+		if on == "" || err != nil {
+			return nil, fmt.Errorf("%q: want YYYY-MM-DD=value", part)
+		}
+		points = append(points, domain.ExpectedPoint{On: on, Value: value})
+	}
+	return points, nil
 }
 
 func goalRefused(err error, s *operator, relay domain.MessageRelay) error {

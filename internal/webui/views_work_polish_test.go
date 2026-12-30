@@ -1,6 +1,7 @@
 package webui_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -48,5 +49,228 @@ func TestWorkOutlineSpacingAndConsistentObjectiveMeasure(t *testing.T) {
 	if got := js(`const m = document.querySelector('.work-tree [data-key="o:o1"] .o-meta'), s = m.querySelector(".o-suffix");
 		return [s.textContent, m.scrollWidth <= m.clientWidth, s.getBoundingClientRect().right <= m.getBoundingClientRect().right].join()`); got != ",true,true" {
 		t.Errorf("phone meta row = %s", got)
+	}
+}
+
+// legibilityBoard populates every stage status, early/late marks, needs-human, failed,
+// landed, and cancelled rows so contrast, glyph shapes, alignment and focus can be verified together.
+func legibilityBoard() domain.BoardView {
+	view := workBoard([]wObj{
+		{title: "Work view legibility and keyboard access", krs: []wKR{
+			{title: "Achieved key result", items: landed(3), cancelled: 2, closed: true},
+			{title: "Active key result with every state", items: []wItem{
+				{state: domain.DossierConfirmed, title: "Landed item"},
+				{state: domain.DossierDelivered, needs: true, title: "Waiting on owner decision"},
+				{state: domain.DossierRunning, verify: domain.PipelineFailed, title: "Failed verification check"},
+				{state: domain.DossierRunning, verify: domain.PipelineRunning, title: "Running verification with marks"},
+			}},
+		}},
+		{title: "Second objective for rail navigation", krs: []wKR{
+			{title: "Queued work", items: []wItem{{state: domain.DossierOpen, title: "Pending item"}}},
+		}},
+	})
+	rows := view.Lanes[0].KeyResults[1].Rows
+	// Row 3 (running): give it Requirement (passed), Design (waiting_human), Feedback (failed),
+	// plus flagged Audit and skipped Merge so all 7 stage statuses and mark tones appear on live rows.
+	rows[3].Pipeline = append([]domain.PipelineStep{
+		{Stage: domain.StageRequirement, Status: domain.PipelinePassed, Attempts: 1, Artifacts: []domain.Hash{"aa11"}},
+		{Stage: domain.StageDesign, Status: domain.PipelineWaitingHuman, Attempts: 1, Artifacts: []domain.Hash{"bb22"}},
+	}, rows[3].Pipeline...)
+	rows[3].Pipeline[5].Status = domain.PipelineFlagged
+	rows[3].Pipeline[6].Status = domain.PipelineSkipped
+	rows[3].Pipeline = append(rows[3].Pipeline, domain.PipelineStep{Stage: domain.StageFeedback, Status: domain.PipelineFailed, Attempts: 1})
+	// Row 2 (failed): give it a failed Design mark so failed text mark contrast is tested too.
+	rows[2].Pipeline = append([]domain.PipelineStep{
+		{Stage: domain.StageDesign, Status: domain.PipelineFailed, Attempts: 1, Artifacts: []domain.Hash{"cc33"}},
+	}, rows[2].Pipeline...)
+	view.Lanes[0].Progress.Failed = 1
+	return view
+}
+
+// TestWorkLegibilityAlignmentAndFocusRing pins:
+//  1. Faint, danger, hold and mark text reach >= 4.5:1 on their real rendered backgrounds in light and dark themes.
+//  2. Every stage glyph differs by shape (not colour alone) and every live stage cell is keyboard-accessible.
+//  3. Segment labels stand directly over the six stage columns at 1280px and 390px.
+//  4. One 2px accent focus ring with a 2px gap everywhere in the view, unclipped and distinct from the flat selected row.
+func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
+	t.Parallel()
+	h := newWorkShell(t, legibilityBoard())
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
+
+	setViewport(t, browser, 1280, 900, false)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".w-row").length === 8 && Boolean(document.querySelector('.work-tree [data-key="o:o1"] .w-row[data-landed="false"]'))`)
+	// Expand the cancelled fold so cancelled row text is also measured for real contrast.
+	browser.Eval(t, `document.querySelector(".kr-cancel-toggle").click()`)
+	browser.Wait(t, `document.querySelectorAll(".kr-cancel-rows .w-row").length === 2`)
+	browser.AssertClean(t)
+
+	const contrastCheckJS = `
+		const parseRGBA = (s) => {
+			const m = s.match(/rgba?\(([^)]+)\)/);
+			if (!m) return [0, 0, 0, 0];
+			const p = m[1].split(",").map((x) => parseFloat(x.trim()));
+			return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1];
+		};
+		const over = (fg, bg) => {
+			const a = fg[3];
+			return [fg[0]*a + bg[0]*(1-a), fg[1]*a + bg[1]*(1-a), fg[2]*a + bg[2]*(1-a), 1];
+		};
+		const effectiveBg = (el) => {
+			const layers = [];
+			for (let n = el; n; n = n.parentElement) {
+				const bg = parseRGBA(getComputedStyle(n).backgroundColor);
+				if (bg[3] > 0) layers.push(bg);
+			}
+			let acc = [255, 255, 255, 1];
+			for (let i = layers.length - 1; i >= 0; i--) acc = over(layers[i], acc);
+			return acc;
+		};
+		const effectiveOpacity = (el) => {
+			let op = 1;
+			for (let n = el; n; n = n.parentElement) op *= parseFloat(getComputedStyle(n).opacity || "1");
+			return op;
+		};
+		const lum = ([r, g, b]) => {
+			const ch = [r, g, b].map((v) => { const f = v / 255; return f <= 0.03928 ? f / 12.92 : Math.pow((f + 0.055) / 1.055, 2.4); });
+			return 0.2126*ch[0] + 0.7152*ch[1] + 0.0722*ch[2];
+		};
+		const ratio = (c1, c2) => {
+			const l1 = lum(c1), l2 = lum(c2);
+			return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+		};
+		const selectors = [
+			".w-handle", ".w-landed-at", ".w-phrase", ".o-unit", ".o-items", ".rail-num",
+			".now-handle", ".now-phrase", ".kr-cancel-toggle",
+			".kr-cancel-rows .w-title", ".kr-cancel-rows .w-handle",
+			'.w-row[data-hl="failed"] .w-phrase', ".chip-stuck",
+			'.w-row[data-needs="true"] .w-phrase', ".chip-needs",
+			'.now-row[data-group="needs_you"] .now-phrase',
+			'.w-mark[data-status="passed"]', '.w-mark[data-status="waiting_human"]', '.w-mark[data-status="failed"]'
+		];
+		const bad = [];
+		for (const sel of selectors) {
+			const el = document.querySelector(sel);
+			if (!el) { bad.push("missing " + sel); continue; }
+			const bg = effectiveBg(el);
+			const fgRaw = parseRGBA(getComputedStyle(el).color);
+			const op = effectiveOpacity(el);
+			const fg = over([fgRaw[0], fgRaw[1], fgRaw[2], fgRaw[3] * op], bg);
+			const r = ratio(fg, bg);
+			if (r < 4.5) bad.push(sel + "=" + r.toFixed(2));
+		}
+		return bad.join("; ");
+	`
+
+	for _, theme := range []string{"light", "dark"} {
+		browser.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q`, theme))
+		if got := js(contrastCheckJS); got != "" {
+			t.Errorf("%s theme contrast < 4.5: %s", theme, got)
+		}
+	}
+
+	// Stage glyphs: every live status differs by shape (dimensions, border, radius, transform, gradient, or pseudo-elements).
+	if got := js(`
+		const statuses = ["passed", "running", "waiting_human", "failed", "flagged", "pending", "skipped"];
+		const sigs = new Map();
+		const bad = [];
+		for (const st of statuses) {
+			const cell = document.querySelector('.w-row[data-landed="false"] .cell[data-status="' + st + '"]');
+			if (!cell) { bad.push("missing " + st); continue; }
+			if (cell.tagName !== "BUTTON" || cell.tabIndex < 0 || !cell.getAttribute("aria-label")) bad.push("not-kb " + st);
+			const g = cell.querySelector(".glyph");
+			const cs = getComputedStyle(g);
+			const b = getComputedStyle(g, "::before").content;
+			const a = getComputedStyle(g, "::after").content;
+			const hasGrad = cs.backgroundImage !== "none";
+			const hasBorder = parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderRightWidth) > 0 || parseFloat(cs.borderBottomWidth) > 0 || parseFloat(cs.borderLeftWidth) > 0;
+			const sig = [cs.width, cs.height, cs.borderRadius, cs.transform !== "none", hasBorder, hasGrad, b !== "none", a !== "none"].join("|");
+			if (sigs.has(sig)) bad.push("same-shape:" + sigs.get(sig) + "=" + st);
+			sigs.set(sig, st);
+		}
+		return bad.join("; ");
+	`); got != "" {
+		t.Errorf("stage glyphs / keyboard access: %s", got)
+	}
+
+	// Segment labels stand exactly over the six stage columns at 1280px (live and landed rows).
+	if got := js(`
+		const obj = document.querySelector('.work-tree [data-key="o:o1"]');
+		const heads = [...obj.querySelectorAll(".o-stages .w-head")];
+		const center = (el) => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
+		const bad = [];
+		for (const kind of ['[data-landed="false"]', '[data-landed="true"]']) {
+			const row = obj.querySelector('.w-row' + kind);
+			const cells = [...row.querySelectorAll(".w-track .cell")];
+			cells.forEach((cell, i) => {
+				const d = Math.abs(center(heads[i]) - center(cell));
+				if (d > 0.5) bad.push(kind + "[" + i + "]=" + d.toFixed(2) + "px");
+			});
+		}
+		return bad.join("; ");
+	`); got != "" {
+		t.Errorf("1280px stage header alignment: %s", got)
+	}
+
+	// One focus ring everywhere: 2px solid accent with 2px offset, unclipped, distinct from selected row mark.
+	for _, theme := range []string{"light", "dark"} {
+		browser.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q`, theme))
+		if got := js(`
+			const probe = document.createElement("span");
+			probe.style.color = "var(--accent)";
+			document.body.append(probe);
+			const accent = getComputedStyle(probe).color;
+			probe.remove();
+
+			const targets = [
+				".rail-entry", ".now-expand", ".now-row", ".o-meter-row .meter-seg",
+				".kr-band", ".kr-cancel-toggle", ".w-row",
+				'.w-row[data-landed="false"] .w-mark',
+				'.w-row[data-landed="false"] .cell[data-stage="verify"]'
+			];
+			const bad = [];
+			for (const sel of targets) {
+				const el = document.querySelector(sel);
+				if (!el) { bad.push("missing " + sel); continue; }
+				el.focus();
+				const cs = getComputedStyle(el);
+				if (cs.outlineStyle !== "solid" || cs.outlineWidth !== "2px" || cs.outlineOffset !== "2px" || cs.outlineColor !== accent) {
+					bad.push(sel + "=" + [cs.outlineStyle, cs.outlineWidth, cs.outlineOffset, cs.outlineColor].join("/"));
+				}
+			}
+			const blkOverflow = getComputedStyle(document.querySelector(".kr.blk")).overflow;
+			if (blkOverflow === "hidden" || blkOverflow === "clip") bad.push("blk-clips=" + blkOverflow);
+			// Select a row and blur it: selected mark must be flat (no drop shadow blur) and have no focus outline.
+			const row = document.querySelector('.w-row[data-needs="true"]');
+			row.click();
+			document.activeElement?.blur?.();
+			const rs = getComputedStyle(row);
+			if (rs.outlineStyle !== "none" && rs.outlineWidth !== "0px") bad.push("selected-has-outline=" + rs.outlineStyle + "/" + rs.outlineWidth);
+			if (/\b\d+px\s+\d+px\s+[1-9]\d*px/.test(rs.boxShadow)) bad.push("selected-has-blur-shadow=" + rs.boxShadow);
+			return bad.join("; ");
+		`); got != "" {
+			t.Errorf("%s theme focus ring / selected row: %s", theme, got)
+		}
+	}
+
+	// At 390px, segment labels still stand directly over the six stage columns.
+	setViewport(t, browser, 390, 844, true)
+	browser.Wait(t, `getComputedStyle(document.querySelector(".work-rail")).display === "flex"`)
+	if got := js(`
+		const obj = document.querySelector('.work-tree [data-key="o:o1"]');
+		const heads = [...obj.querySelectorAll(".o-stages .w-head")];
+		const row = obj.querySelector('.w-row[data-landed="false"]');
+		const cells = [...row.querySelectorAll(".w-track .cell")];
+		const center = (el) => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
+		const bad = [];
+		cells.forEach((cell, i) => {
+			const d = Math.abs(center(heads[i]) - center(cell));
+			if (d > 1) bad.push("col[" + i + "]=" + d.toFixed(2) + "px");
+		});
+		return bad.join("; ");
+	`); got != "" {
+		t.Errorf("390px stage header alignment: %s", got)
 	}
 }

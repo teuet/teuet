@@ -97,6 +97,7 @@ func init() {
 		operatorEntry("ask answer", moreHelp, askAnswerOperation),
 		operatorEntry("ask withdraw", "  Manage an Ask or cross-member work request", askWithdrawOperation),
 		operatorEntry("side-effect resolve", "       Record a verified outcome for an irreversible action", local(sideEffectResolveOperation, false)),
+		operatorEntry("branch checks", " <repo> <commit> pass|fail  Report the result of an outside CI for a landed commit (--failed JSON, --branch)", branchChecksOperation),
 		operatorEntry("defect report", "             Report a post-confirmation defect", defectReportOperation),
 		operatorEntry("finding ack", moreHelp, bindOperator(decideFindingOperation, domain.FindingAcknowledged)),
 		operatorEntry("finding act", moreHelp, bindOperator(decideFindingOperation, domain.FindingActed)),

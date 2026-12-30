@@ -7,6 +7,7 @@ import { parseDate, principalId, shortID } from "../lib/format.js";
 import { agoText } from "../lib/time.js";
 import { el, humanToken } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
+import { isTyping } from "../lib/keys.js";
 import { skeleton, whenSlow, scrollToAndFlash, frame } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
@@ -508,9 +509,18 @@ function setScope(scope) {
   if (W.view) showProgressive(W.view);
 }
 
-// ---- keys: o, e, n, [, ], a, r, ? (the shell owns j, k, Enter and Esc) ------------------------------------
+// ---- keys: o, e, n, [, ], a, r (the shell owns j, k, Enter, Esc, /, ⌘K/Ctrl-K and ?) ---------------------
 
-const typing = (target) => target?.closest?.("input,textarea,select,[contenteditable]");
+const WORK_SHORTCUTS = [
+  ["o", "work.keys.o"],
+  ["e", "work.keys.e"],
+  ["[ / ]", "work.keys.brackets"],
+  ["n", "work.keys.n"],
+  ["a / r", "work.keys.ar"],
+  ["h / l", "work.keys.stages"],
+  ["z", "work.keys.undo"],
+];
+const [[fold], [expand], [previous, nextObjective], [flight], [approve, reject]] = WORK_SHORTCUTS.map(([keys]) => keys.split(" / "));
 
 function openReason(c) {
   W.main.querySelector(".w-reason")?.remove();
@@ -538,40 +548,28 @@ async function decide(c, name, opts) {
   if (result === "undone" || result === "refused") mark.remove();
 }
 
-function showKeySheet() {
-  W.root.querySelector(".w-keys")?.remove();
-  const rows = [["j / k", t("work.keys.jk")], ["Enter", t("work.keys.enter")], ["o", t("work.keys.o")], ["e", t("work.keys.e")],
-    ["[ / ]", t("work.keys.brackets")], ["n", t("work.keys.n")], ["a / r", t("work.keys.ar")], ["/", t("work.keys.slash")], ["?", t("work.keys.question")]];
-  const sheet = el("div", { class: "w-keys", role: "dialog", "aria-label": t("work.keys.title"), on: { click: (e) => { if (e.target === sheet) sheet.remove(); }, keydown: (e) => { if (e.key === "Escape") sheet.remove(); } } },
-    el("div", { class: "w-keys-block" }, el("h2", {}, t("work.keys.title")),
-      rows.map(([k, d]) => el("div", { class: "w-keys-row" }, el("kbd", {}, k), el("span", {}, d))),
-      el("button", { type: "button", class: "btn", on: { click: () => sheet.remove() } }, t("common.close"))));
-  document.body.append(sheet);
-  sheet.querySelector("button").focus();
-}
-
 function onKey(e) {
-  if (!W?.root.isConnected || e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
+  if (!W?.root.isConnected || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target)) return;
   const c = W.cells.get(W.selected);
   const blocks = [...W.tree.querySelectorAll(".o-block")];
-  if (e.key === "n") {
+  if (e.key === flight) {
     const rows = [...W.now.querySelectorAll(".now-group[open] .now-row")].filter((r) => r._cell);
     const at = rows.findIndex((r) => r._cell?.dossier_id === W.selected);
     const next = rows[(at + 1) % rows.length];
     if (next) { pick(next._cell); next.scrollIntoView({ block: "center", behavior: "auto" }); next.focus({ preventScroll: true }); }
-  } else if (e.key === "[" || e.key === "]") {
+  } else if (e.key === previous || e.key === nextObjective) {
     const now = blocks.filter((x) => x.getBoundingClientRect().top <= 140).length - 1;
-    const to = blocks[Math.max(0, Math.min(blocks.length - 1, now + (e.key === "]" ? 1 : -1)))];
+    const to = blocks[Math.max(0, Math.min(blocks.length - 1, now + (e.key === nextObjective ? 1 : -1)))];
     if (to) scrollToAndFlash(to);
-  } else if (e.key === "o") {
+  } else if (e.key === fold) {
     const blk = rowOf(c)?.closest(".kr");
     if (blk) blk.querySelector(".kr-band").click();
-  } else if (e.key === "e") {
+  } else if (e.key === expand) {
+    paintAll();
     expandAll(W.tree);
-  } else if (e.key === "?") {
-    showKeySheet();
-  } else if ((e.key === "a" || e.key === "r") && c?.state === "delivered" && W.ctx?.isHuman) {
-    if (e.key === "a") decide(c, "approve");
+    syncExpandAllLabel();
+  } else if ((e.key === approve || e.key === reject) && c?.state === "delivered" && W.ctx?.isHuman) {
+    if (e.key === approve) decide(c, "approve");
     else openReason(c);
   } else return;
   e.preventDefault();
@@ -636,6 +634,15 @@ function build(root, ctx) {
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
   W = { root, ctx, rail, scopeBar, viewBar, people, now, nowEmpty, nowExpand, knownStrip, knownHead, knownList, tree, empty, main, scope: "open", viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null };
+  ctx.setViewSurface?.({
+    shortcuts: WORK_SHORTCUTS,
+    commands: [
+      { id: "work:goal", label: t("work.view.goal"), run: () => setViewMode("goal") },
+      { id: "work:people", label: t("work.view.people"), run: () => setViewMode("people") },
+      { id: "work:expand-all", label: t("work.now.expandAll"), shortcut: WORK_SHORTCUTS[1][0], run: () => { paintAll(); expandAll(W.tree); syncExpandAllLabel(); } },
+      { id: "work:collapse-all", label: t("work.now.collapseAll"), run: () => { paintAll(); collapseAll(W.tree); syncExpandAllLabel(); } },
+    ],
+  });
   root.addEventListener("pointerdown", () => { W.down = Date.now(); });
   rail.addEventListener("click", (e) => { const b = e.target.closest("[data-target]"); if (b) jumpTo(b.dataset.target); });
   pullToRefresh(root, () => refresh(true).catch(fail));
@@ -646,10 +653,10 @@ function build(root, ctx) {
 // lib/tree.js), case-insensitively like cellOf.
 function treeTarget(view, id) {
   for (const lane of allBoardLanes(view)) {
-    if (lane.objective?.handle?.toLowerCase() === id) return { kind: "o", id: lane.objective.id };
+    if (lane.objective?.handle?.toLowerCase() === id || lane.objective?.id?.toLowerCase() === id) return { lane, kind: "o", id: lane.objective.id };
     for (const kr of lane.key_results || []) {
       const k = kr.progress?.key_result;
-      if (k?.handle?.toLowerCase() === id || k?.id?.toLowerCase() === id) return { kind: "kr", id: k.id };
+      if (k?.handle?.toLowerCase() === id || k?.id?.toLowerCase() === id) return { lane, kind: "kr", id: k.id };
     }
   }
   return null;
@@ -678,6 +685,7 @@ export function followHash(root, ctx) {
   markSelected();
   const target = id && W.view && treeTarget(W.view, id);
   if (target) {
+    setScope(W.view.archived?.includes(target.lane) ? "archived" : "open");
     // Close whatever panel module is already loaded, but never load it just to find out there is
     // nothing to close -- item-detail.js is lazy, for when a panel actually opens (W70 requirement 2).
     if (loaded) modules().then((m) => m.closeItem?.());

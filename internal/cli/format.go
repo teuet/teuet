@@ -1119,6 +1119,28 @@ func deadlineText(d *domain.Deadline) string {
 	return text
 }
 
+// planText says what is known about the course of an open goal, and what nobody said.
+func planText(starts string, expected *domain.Expected, plan *domain.GoalPlan) string {
+	if plan == nil || plan.TimeShare.Unavailable == "goal_closed" {
+		return ""
+	}
+	text := "  starts " + cmp.Or(starts, "unknown")
+	if share := plan.TimeShare.Value; share != nil {
+		text += fmt.Sprintf("  time passed=%.0f%%", *share*100)
+	}
+	if expected == nil {
+		return text + "  no expected values given"
+	}
+	basis := fmt.Sprintf("set by %s on %s", expected.By, expected.At.UTC().Format(time.DateOnly))
+	switch {
+	case plan.Expected.Value == nil:
+		return text + fmt.Sprintf("  expected from %s (%s)", expected.Points[0].On, basis)
+	case plan.Difference == nil:
+		return text + fmt.Sprintf("  expected today=%.6g (difference unavailable: %s; %s)", *plan.Expected.Value, plan.Reached.Unavailable, basis)
+	}
+	return text + fmt.Sprintf("  expected today=%.6g difference=%+.6g (%s)", *plan.Expected.Value, *plan.Difference, basis)
+}
+
 func goalValue(name, value string) string {
 	if value == "" {
 		return ""

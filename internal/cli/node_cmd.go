@@ -433,7 +433,10 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 	var upgrader *nodeagent.Upgrader
 	if Version != "" && Version != "dev" {
 		buildVersion = Version
-		// The policy can change to auto while the node runs.
+	}
+	// The policy can change to auto while the node runs. A host of any build can adopt
+	// the program that a deployment put in its place.
+	if buildVersion != "" || cfg.Hosting {
 		if exe, err := os.Executable(); err == nil && cfg.foreground == nil {
 			upgrader = nodeUpgrader(exe, cfg.ReleaseURL, home, cfg.NodeID, cfg.Target)
 			if cfg.Hosting {

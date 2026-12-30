@@ -145,7 +145,7 @@ func (c command) escapedDefect(d domain.Dossier, next domain.SideEffect, window 
 	}
 	seen, repaired := map[domain.ID]bool{}, map[string]bool{}
 	for _, row := range slices.Backward(rows) {
-		if row.DossierID == nil || row.Detail.ReasonCode == batchReopenedCode || row.At.After(c.at) || window > 0 && row.At.Before(c.at.Add(-window)) {
+		if row.DossierID == nil || row.Detail.ReasonCode == batchReopenedCode || row.Detail.ReasonCode == branchReopenedCode || row.At.After(c.at) || window > 0 && row.At.Before(c.at.Add(-window)) {
 			continue
 		}
 		fault := fmt.Sprint(*row.DossierID, row.Detail.ArtifactHashes)

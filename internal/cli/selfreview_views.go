@@ -15,6 +15,13 @@ import (
 	"github.com/teuet/teuet/internal/metrics"
 )
 
+func metText(op domain.ObjectiveProgress) string {
+	if plan := op.Objective.Plan; plan != nil && plan.Reached.Value != nil && plan.Target.Value != nil {
+		return fmt.Sprintf("  key results met=%.0f of %.0f", *plan.Reached.Value, *plan.Target.Value)
+	}
+	return ""
+}
+
 func formatGoalsView(view domain.GoalsView, now time.Time) string {
 	var b strings.Builder
 	asOf := view.AsOf
@@ -33,7 +40,7 @@ func formatGoalsView(view domain.GoalsView, now time.Time) string {
 		fmt.Fprintf(&b, "\nObjectives (%d)\n", len(view.Objectives))
 		for _, op := range view.Objectives {
 			fmt.Fprintf(&b, "  [%d] %s  %s  (%s)%s%s\n", op.Objective.Priority, shortID(op.Objective.ID), op.Objective.Title, op.Status,
-				goalValue("owner", string(op.Objective.Owner)), deadlineText(op.Objective.Deadline))
+				goalValue("owner", string(op.Objective.Owner)), deadlineText(op.Objective.Deadline)+metText(op)+planText(op.Objective.StartsOn, op.Objective.Expected, op.Objective.Plan))
 			for _, kr := range op.KeyResults {
 				paused := pick(kr.KeyResult.Paused, " (paused)", "")
 				ratio := formatReadingFloat(kr.ConfirmedRatio, "%.2f")
@@ -50,7 +57,7 @@ func formatGoalsView(view domain.GoalsView, now time.Time) string {
 					shortID(kr.KeyResult.ID), kr.KeyResult.Title, paused, kr.TotalDossiers,
 					kr.OpenCount, kr.RunningCount, kr.DeliveredCount, kr.ConfirmedCount, kr.ParkedCount, kr.CancelledCount, ratio, reopened, checks,
 					goalValue("owner", string(kr.KeyResult.Owner)), goalValue("target", kr.KeyResult.TargetValue),
-					goalValue("current", kr.KeyResult.CurrentValue)+goalValue("value status", kr.KeyResult.CurrentValueStatus), goalValue("recheck", kr.KeyResult.Recheck), deadlineText(kr.KeyResult.Deadline))
+					goalValue("current", kr.KeyResult.CurrentValue)+goalValue("value status", kr.KeyResult.CurrentValueStatus), goalValue("recheck", kr.KeyResult.Recheck), deadlineText(kr.KeyResult.Deadline)+planText(kr.KeyResult.StartsOn, kr.KeyResult.Expected, kr.KeyResult.Plan))
 			}
 		}
 	}

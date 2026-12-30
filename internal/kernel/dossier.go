@@ -267,7 +267,7 @@ func (c command) createDossierMarked(draft domain.DossierDraft, mark *domain.Act
 	if draft.DueOn != "" && c.actor.Kind != domain.PrincipalHuman {
 		return domain.Dossier{}, ErrForbidden
 	}
-	if err := validateDueOn(draft.DueOn); err != nil {
+	if err := validateDate("due_on", draft.DueOn); err != nil {
 		return domain.Dossier{}, err
 	}
 	if c.actor.Kind == domain.PrincipalL3 {

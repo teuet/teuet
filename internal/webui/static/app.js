@@ -5,7 +5,7 @@ import * as api from "./lib/api.js";
 import { fmtTime, setSnapshotTime, isHuman, shortHash, shortID } from "./lib/format.js";
 import { el, humanToken, principal, renderEmptyState, renderStatusPill, renderTonePill, renderUnavailable } from "./lib/components.js";
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
-import { createKeys } from "./lib/keys.js";
+import { createKeys, paletteKey } from "./lib/keys.js";
 import { frame, reduced, skeleton } from "./lib/motion.js";
 import { createPalette, initTheme, toggleTheme } from "./lib/palette.js";
 
@@ -42,6 +42,8 @@ const state = {
 };
 
 let dom = null;
+let viewCommands = [];
+let setViewShortcuts = null;
 initTheme();
 
 // boot holds the five boot-time reads (W70 requirement 1), fired together in start() before anything is
@@ -971,6 +973,10 @@ function buildContext(route) {
     toast,
     setFreshness,
     boardLines: (lines) => setAttention(ownerLines(lines)),
+    setViewSurface: ({ commands = [], shortcuts = [] } = {}) => {
+      viewCommands = commands;
+      setViewShortcuts?.(shortcuts);
+    },
   };
 }
 
@@ -1068,6 +1074,8 @@ async function renderActiveRoute({ silent = false, changed = null, navigation = 
       return;
     }
     const staging = el("div", { class: "page", dataset: { view: route.view } });
+    viewCommands = [];
+    setViewShortcuts?.([]);
     await mod.render(staging, ctx);
     if (seq !== state.renderSeq) return;
     const saved = silent ? captureViewState(dom.viewRoot) : null;
@@ -1157,6 +1165,8 @@ export async function start() {
   }
 
   applyLanguage();
+  const searchKbd = dom.btnSearch?.querySelector("kbd");
+  if (searchKbd) searchKbd.textContent = paletteKey();
   onLangChange(() => {
     applyLanguage();
     renderActiveRoute();
@@ -1177,8 +1187,10 @@ export async function start() {
     go: navigate,
     selected: () => keys.selected(),
     announce: (msg) => keys.announce(msg),
+    viewCommands: () => viewCommands,
   });
   const keys = createKeys({ viewRoot: dom.viewRoot, go: navigate, palette, blocked: () => layerOpen(dom.modalRoot) || layerOpen(dom.drawer) });
+  setViewShortcuts = keys.setViewShortcuts;
   state.announce = keys.announce;
   dom.btnSearch?.addEventListener("click", () => (palette.isOpen() ? palette.close() : palette.open()));
   window.addEventListener("keydown", (ev) => {

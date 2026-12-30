@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -228,7 +229,8 @@ func (t *ledgerTx) PruneOutboxBefore(ctx context.Context, cursor int64) error {
 
 func (t *ledgerTx) InsertObjective(ctx context.Context, d domain.Objective, e domain.AuditRow) error {
 	return t.insertRecord(ctx, e, domain.EntityObjective, d.ID, "objectives", objectiveColumns,
-		d.ID, d.Title, d.Priority, d.CreatedBy.ID, d.CreatedBy.Kind, d.CreatedAt.UnixMicro(), d.Ordinal, d.Handle.Handle, d.Closed, nullString(string(d.Owner)), nullString(d.DueOn))
+		d.ID, d.Title, d.Priority, d.CreatedBy.ID, d.CreatedBy.Kind, d.CreatedAt.UnixMicro(), d.Ordinal, d.Handle.Handle, d.Closed, nullString(string(d.Owner)), nullString(d.DueOn),
+		nullString(d.StartsOn), jsonColumn{value: d.Expected, nullable: true})
 }
 
 func (t *ledgerTx) SetObjectivePriority(ctx context.Context, id domain.ID, priority int, e domain.AuditRow) error {
@@ -244,7 +246,8 @@ func (t *ledgerTx) SetObjectivePriority(ctx context.Context, id domain.ID, prior
 
 func (t *ledgerTx) InsertKeyResult(ctx context.Context, d domain.KeyResult, e domain.AuditRow) error {
 	return t.insertRecord(ctx, e, domain.EntityKeyResult, d.ID, "key_results", keyResultColumns,
-		d.ID, d.ObjectiveID, d.Title, d.Paused, d.CreatedBy.ID, d.CreatedBy.Kind, d.CreatedAt.UnixMicro(), d.Ordinal, d.Handle.Handle, d.Closed, unixMicro(d.ClosedAt), nullString(string(d.Owner)), nullString(d.DueOn), nullString(d.TargetValue), nullString(d.CurrentValue), nullString(d.Recheck))
+		d.ID, d.ObjectiveID, d.Title, d.Paused, d.CreatedBy.ID, d.CreatedBy.Kind, d.CreatedAt.UnixMicro(), d.Ordinal, d.Handle.Handle, d.Closed, unixMicro(d.ClosedAt), nullString(string(d.Owner)), nullString(d.DueOn), nullString(d.TargetValue), nullString(d.CurrentValue), nullString(d.Recheck),
+		nullString(d.StartsOn), jsonColumn{value: d.Expected, nullable: true})
 }
 
 // NextOrdinal returns the next ordinal under parent: objectives are numbered among all objectives
@@ -277,7 +280,8 @@ func (t *ledgerTx) SetObjective(ctx context.Context, o domain.Objective, e domai
 		if err != nil {
 			return false, err
 		}
-		if old.Title == o.Title && old.Closed == o.Closed && old.Handle.Handle == o.Handle.Handle && old.Owner == o.Owner && old.DueOn == o.DueOn {
+		if old.Title == o.Title && old.Closed == o.Closed && old.Handle.Handle == o.Handle.Handle && old.Owner == o.Owner && old.DueOn == o.DueOn &&
+			old.StartsOn == o.StartsOn && reflect.DeepEqual(old.Expected, o.Expected) {
 			return false, nil
 		}
 		if old.Handle.Handle != o.Handle.Handle {
@@ -285,7 +289,8 @@ func (t *ledgerTx) SetObjective(ctx context.Context, o domain.Objective, e domai
 				return false, err
 			}
 		}
-		return t.execChanged(ctx, "UPDATE objectives SET title = ?, closed = ?, handle = ?, owner = ?, due_on = ? WHERE id = ?", o.Title, o.Closed, o.Handle.Handle, nullString(string(o.Owner)), nullString(o.DueOn), o.ID)
+		return t.execChanged(ctx, "UPDATE objectives SET title = ?, closed = ?, handle = ?, owner = ?, due_on = ?, starts_on = ?, expected_json = ? WHERE id = ?", o.Title, o.Closed, o.Handle.Handle, nullString(string(o.Owner)), nullString(o.DueOn),
+			nullString(o.StartsOn), jsonColumn{value: o.Expected, nullable: true}, o.ID)
 	})
 }
 
@@ -323,7 +328,8 @@ func (t *ledgerTx) SetKeyResult(ctx context.Context, kr domain.KeyResult, e doma
 		}
 		if old.Title == kr.Title && old.Closed == kr.Closed && equalTimePtr(old.ClosedAt, kr.ClosedAt) &&
 			old.ObjectiveID == kr.ObjectiveID && old.Handle.Handle == kr.Handle.Handle &&
-			old.Owner == kr.Owner && old.DueOn == kr.DueOn && old.TargetValue == kr.TargetValue && old.CurrentValue == kr.CurrentValue && old.Recheck == kr.Recheck {
+			old.Owner == kr.Owner && old.DueOn == kr.DueOn && old.TargetValue == kr.TargetValue && old.CurrentValue == kr.CurrentValue && old.Recheck == kr.Recheck &&
+			old.StartsOn == kr.StartsOn && reflect.DeepEqual(old.Expected, kr.Expected) {
 			return false, nil
 		}
 		if old.Handle.Handle != kr.Handle.Handle {
@@ -339,8 +345,9 @@ func (t *ledgerTx) SetKeyResult(ctx context.Context, kr domain.KeyResult, e doma
 				return false, err
 			}
 		}
-		return t.execChanged(ctx, "UPDATE key_results SET title = ?, closed = ?, closed_at = ?, objective_id = ?, ordinal = ?, handle = ?, owner = ?, due_on = ?, target_value = ?, current_value = ?, recheck = ? WHERE id = ?",
-			kr.Title, kr.Closed, unixMicro(kr.ClosedAt), kr.ObjectiveID, kr.Ordinal, kr.Handle.Handle, nullString(string(kr.Owner)), nullString(kr.DueOn), nullString(kr.TargetValue), nullString(kr.CurrentValue), nullString(kr.Recheck), kr.ID)
+		return t.execChanged(ctx, "UPDATE key_results SET title = ?, closed = ?, closed_at = ?, objective_id = ?, ordinal = ?, handle = ?, owner = ?, due_on = ?, target_value = ?, current_value = ?, recheck = ?, starts_on = ?, expected_json = ? WHERE id = ?",
+			kr.Title, kr.Closed, unixMicro(kr.ClosedAt), kr.ObjectiveID, kr.Ordinal, kr.Handle.Handle, nullString(string(kr.Owner)), nullString(kr.DueOn), nullString(kr.TargetValue), nullString(kr.CurrentValue), nullString(kr.Recheck),
+			nullString(kr.StartsOn), jsonColumn{value: kr.Expected, nullable: true}, kr.ID)
 	})
 }
 

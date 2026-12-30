@@ -375,17 +375,21 @@ item with `teuet route <item> --tokens-cap 2000000 --wall-cap none`. The goal, t
 delivery and running work stay, and what waited on `budget` starts by itself. A
 supervisor or another agent is refused.
 
-## Set goal and item due dates
+## Set goal dates, expected values and item due dates
 
 Use `objective add|edit` or `kr add|edit` with `--owner MEMBER` and
-`--due YYYY-MM-DD`. Key Results also take `--target TEXT`, `--current TEXT` and
-`--recheck PERCENT` (closing items checked again by another vendor).
+`--due YYYY-MM-DD`. `--starts YYYY-MM-DD` says when the work starts, and
+`--expected 2030-01-01=0,2030-03-01=10` what should be reached by when, in the
+measure of the goal (for an objective, key results met). Key Results also take
+`--target TEXT`, `--current TEXT` and `--recheck PERCENT` (closing items checked again by another vendor).
 Use `do --due` or `dossier retitle <id> --due` to give an item its own
-date. Pass `none` to clear a field and `--reason` when moving or clearing a set
-date or changing or clearing a set owner. Without its own date, an item follows
+date. Pass `none` to clear a field and `--reason` when changing or clearing a set
+date, owner or expected values. Without its own date, an item follows
 its Key Result. Overdue alerts go to the owner, with `operator` as the fallback.
-In Work, goal headers show the fields you set. Item rows and pages show the
-effective date, its source when inherited, and any due status.
+In Work, goal headers show the fields you set, the share of the time that has
+passed and, when you gave expected values, today's value and the difference.
+A missing start or expectation is shown as unknown and never guessed.
+Item rows and pages show the effective date, its source when inherited, and any due status.
 
 ## Require a reviewer of another vendor
 

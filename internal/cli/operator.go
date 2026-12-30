@@ -3,6 +3,7 @@ package cli
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -485,6 +486,44 @@ func defectReportOperation(p *options, args []string) (parsedOp, error) {
 			return opResult{}, err
 		}
 		return summary(success{true}, "defect reported on dossier %s", shortID(dossierID)), nil
+	})
+}
+
+func branchChecksOperation(p *options, args []string) (parsedOp, error) {
+	branch := p.String("branch", "", "landed branch, needed only when items landed on several")
+	failed := p.String("failed", "", `failed checks as JSON: [{"name","summary","url"}], url optional`)
+	p.maxPositional, p.positionalUsage = 3, "<repository> <commit> pass|fail"
+	var req kernel.BranchChecksRequest
+	return p.build(args, func() error {
+		if len(p.positionals) != 3 {
+			return errors.New("usage: teuet branch checks <repository> <commit> pass|fail [--failed JSON] [--branch BRANCH]")
+		}
+		req = kernel.BranchChecksRequest{Branch: *branch, Commit: p.positionals[1], Result: domain.VerificationResult(p.positionals[2])}
+		if *failed != "" {
+			if err := json.Unmarshal([]byte(*failed), &req.FailedChecks); err != nil {
+				return fmt.Errorf("--failed: %w", err)
+			}
+		}
+		return nil
+	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		var err error
+		if req.RepoID, err = resolveID(ctx, s, domain.EntityRepository, domain.ID(p.positionals[0])); err != nil {
+			return opResult{}, err
+		}
+		res, err := s.l0.ReportBranchChecks(ctx, s.actor, req)
+		if err != nil {
+			return opResult{}, err
+		}
+		text := fmt.Sprintf("%s on %s recorded", req.Result, res.Branch)
+		switch {
+		case !res.Recorded:
+			text = "already recorded, nothing changed"
+		case res.SentBack != "":
+			text += fmt.Sprintf("; item %s goes back to its writer", shortID(res.SentBack))
+		case len(res.Items) > 0:
+			text += fmt.Sprintf("; the supervisor is told, landed items in question: %d", len(res.Items))
+		}
+		return opResult{data: res, text: text}, nil
 	})
 }
 

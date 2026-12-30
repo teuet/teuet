@@ -134,11 +134,12 @@ func (c nullableText[T]) Scan(src any) error {
 	return err
 }
 
-const objectiveColumns = "id, title, priority, created_by, created_by_kind, created_at, ordinal, handle, closed, owner, due_on"
+const objectiveColumns = "id, title, priority, created_by, created_by_kind, created_at, ordinal, handle, closed, owner, due_on, starts_on, expected_json"
 
 func scanObjective(row scanner) (domain.Objective, error) {
 	var d domain.Objective
-	err := row.Scan(&d.ID, &d.Title, &d.Priority, &d.CreatedBy.ID, &d.CreatedBy.Kind, timestampColumn{&d.CreatedAt}, &d.Ordinal, &d.Handle.Handle, &d.Closed, textColumn(&d.Owner), textColumn(&d.DueOn))
+	err := row.Scan(&d.ID, &d.Title, &d.Priority, &d.CreatedBy.ID, &d.CreatedBy.Kind, timestampColumn{&d.CreatedAt}, &d.Ordinal, &d.Handle.Handle, &d.Closed, textColumn(&d.Owner), textColumn(&d.DueOn),
+		textColumn(&d.StartsOn), jsonColumn{value: &d.Expected, nullable: true})
 	return d, err
 }
 
@@ -146,11 +147,12 @@ func (r *ledgerReader) Objective(ctx context.Context, id domain.ID) (domain.Obje
 	return readOne(ctx, r.tx, scanObjective, "SELECT "+objectiveColumns+" FROM objectives WHERE id = ?", id)
 }
 
-const keyResultColumns = "id, objective_id, title, paused, created_by, created_by_kind, created_at, ordinal, handle, closed, closed_at, owner, due_on, target_value, current_value, recheck"
+const keyResultColumns = "id, objective_id, title, paused, created_by, created_by_kind, created_at, ordinal, handle, closed, closed_at, owner, due_on, target_value, current_value, recheck, starts_on, expected_json"
 
 func scanKeyResult(row scanner) (domain.KeyResult, error) {
 	var d domain.KeyResult
-	err := row.Scan(&d.ID, &d.ObjectiveID, &d.Title, &d.Paused, &d.CreatedBy.ID, &d.CreatedBy.Kind, timestampColumn{&d.CreatedAt}, &d.Ordinal, &d.Handle.Handle, &d.Closed, timestampColumn{&d.ClosedAt}, textColumn(&d.Owner), textColumn(&d.DueOn), textColumn(&d.TargetValue), textColumn(&d.CurrentValue), textColumn(&d.Recheck))
+	err := row.Scan(&d.ID, &d.ObjectiveID, &d.Title, &d.Paused, &d.CreatedBy.ID, &d.CreatedBy.Kind, timestampColumn{&d.CreatedAt}, &d.Ordinal, &d.Handle.Handle, &d.Closed, timestampColumn{&d.ClosedAt}, textColumn(&d.Owner), textColumn(&d.DueOn), textColumn(&d.TargetValue), textColumn(&d.CurrentValue), textColumn(&d.Recheck),
+		textColumn(&d.StartsOn), jsonColumn{value: &d.Expected, nullable: true})
 	return d, err
 }
 

@@ -386,11 +386,14 @@ func (s *service) RequestHostL3(ctx context.Context, actor domain.Principal, req
 // the restart streak; a failed restart attempt advances the counter and computes the next
 // backoff deadline via HostL3Backoff; reaching HostL3RestartP0Threshold consecutive
 // failures is the P0 condition. SessionID is set once and never cleared by a later report
-// carrying none, so a resume always has the last-known session id.
+// carrying none, so a resume always has the last-known session id. A deaf host does not advance
+// LastSeenAt, so its supervisor counts as absent after the usual limit.
 func applyHostedL3Report(prior domain.HostedL3Heartbeat, nodeID domain.ID, report domain.HostedL3Report, now time.Time) (domain.HostedL3Heartbeat, bool) {
 	hb := prior
 	hb.MemberID, hb.NodeID, hb.Epoch = report.MemberID, nodeID, report.Epoch
-	hb.LastSeenAt = now
+	if !report.Deaf() || hb.LastSeenAt.IsZero() {
+		hb.LastSeenAt = now
+	}
 	hb.ContextLeftPct, hb.ContextUnavailableReason = report.ContextLeftPct, report.ContextUnavailableReason
 	hb.Problem = report.Problem
 	if report.SessionID != "" {

@@ -87,7 +87,8 @@ func (s *service) EditKeyResult(ctx context.Context, actor domain.Principal, id 
 			return err
 		}
 	}
-	ownerL3 := title == "" && patch.Owner == nil && patch.DueOn == nil && patch.TargetValue == nil
+	ownerL3 := title == "" && patch.Owner == nil && patch.StartsOn == nil && patch.DueOn == nil &&
+		patch.Expected == nil && patch.TargetValue == nil
 	_, err := goalMutation(ctx, s, actor, patch.MessageRelay, ownerL3, func(c command) (struct{}, error) {
 		if id == domain.UnfiledKR {
 			return struct{}{}, invalid("Unfiled is maintained by the project space")
@@ -495,9 +496,11 @@ func (c command) revertRelayedGoal(orig domain.AuditRow, later []domain.AuditRow
 			kind = domain.EventOKRReopened
 			next.Closed = false
 		case domain.EventOKREdited:
-			restoreString(orig.Detail.Changes, "title", &next.Title)
-			restoreID(orig.Detail.Changes, "owner", &next.Owner)
-			restoreString(orig.Detail.Changes, "due_on", &next.DueOn)
+			restore(orig.Detail.Changes, "title", &next.Title)
+			restore(orig.Detail.Changes, "owner", &next.Owner)
+			restore(orig.Detail.Changes, "starts_on", &next.StartsOn)
+			restore(orig.Detail.Changes, "due_on", &next.DueOn)
+			restore(orig.Detail.Changes, "expected", &next.Expected)
 		}
 		ev := c.event(kind, domain.EntityObjective, o.ID, nil)
 		mark(&ev)
@@ -506,7 +509,8 @@ func (c command) revertRelayedGoal(orig domain.AuditRow, later []domain.AuditRow
 			before, after any
 		}{
 			{"title", o.Title, next.Title}, {"closed", o.Closed, next.Closed},
-			{"owner", o.Owner, next.Owner}, {"due_on", o.DueOn, next.DueOn},
+			{"owner", o.Owner, next.Owner}, {"starts_on", o.StartsOn, next.StartsOn},
+			{"due_on", o.DueOn, next.DueOn}, {"expected", o.Expected, next.Expected},
 		} {
 			if ev.Detail.Changes, err = fieldChange(ev.Detail.Changes, f.name, f.before, f.after); err != nil {
 				return err
@@ -552,12 +556,14 @@ func (c command) revertRelayedGoal(orig domain.AuditRow, later []domain.AuditRow
 		kind = domain.EventOKRReopened
 		next.Closed, next.ClosedAt = false, nil
 	case domain.EventOKREdited:
-		restoreString(orig.Detail.Changes, "title", &next.Title)
-		restoreID(orig.Detail.Changes, "owner", &next.Owner)
-		restoreString(orig.Detail.Changes, "due_on", &next.DueOn)
-		restoreString(orig.Detail.Changes, "target_value", &next.TargetValue)
-		restoreString(orig.Detail.Changes, "current_value", &next.CurrentValue)
-		restoreString(orig.Detail.Changes, "recheck", &next.Recheck)
+		restore(orig.Detail.Changes, "title", &next.Title)
+		restore(orig.Detail.Changes, "owner", &next.Owner)
+		restore(orig.Detail.Changes, "starts_on", &next.StartsOn)
+		restore(orig.Detail.Changes, "due_on", &next.DueOn)
+		restore(orig.Detail.Changes, "expected", &next.Expected)
+		restore(orig.Detail.Changes, "target_value", &next.TargetValue)
+		restore(orig.Detail.Changes, "current_value", &next.CurrentValue)
+		restore(orig.Detail.Changes, "recheck", &next.Recheck)
 	case domain.EventOKRMoved:
 		beforeObj, ok := changeBefore[domain.ID](orig.Detail.Changes, "objective_id")
 		if !ok {
@@ -584,7 +590,8 @@ func (c command) revertRelayedGoal(orig domain.AuditRow, later []domain.AuditRow
 	}{
 		{"title", kr.Title, next.Title}, {"closed", kr.Closed, next.Closed}, {"closed_at", kr.ClosedAt, next.ClosedAt},
 		{"objective_id", kr.ObjectiveID, next.ObjectiveID}, {"handle", kr.Handle.Handle, next.Handle.Handle},
-		{"owner", kr.Owner, next.Owner}, {"due_on", kr.DueOn, next.DueOn},
+		{"owner", kr.Owner, next.Owner}, {"starts_on", kr.StartsOn, next.StartsOn},
+		{"due_on", kr.DueOn, next.DueOn}, {"expected", kr.Expected, next.Expected},
 		{"target_value", kr.TargetValue, next.TargetValue}, {"current_value", kr.CurrentValue, next.CurrentValue},
 		{"recheck", kr.Recheck, next.Recheck},
 	} {
@@ -625,14 +632,8 @@ func changeBefore[T any](changes []domain.FieldChange, field string) (T, bool) {
 	return zero, false
 }
 
-func restoreString(changes []domain.FieldChange, field string, dst *string) {
-	if v, ok := changeBefore[string](changes, field); ok {
-		*dst = v
-	}
-}
-
-func restoreID(changes []domain.FieldChange, field string, dst *domain.ID) {
-	if v, ok := changeBefore[domain.ID](changes, field); ok {
+func restore[T any](changes []domain.FieldChange, field string, dst *T) {
+	if v, ok := changeBefore[T](changes, field); ok {
 		*dst = v
 	}
 }
@@ -668,7 +669,7 @@ func (c command) setObjective(o domain.Objective, kind domain.EventKind, change 
 	if ev.Detail.Changes, err = fieldChange(ev.Detail.Changes, "handle", o.Handle.Handle, next.Handle.Handle); err != nil {
 		return err
 	}
-	if err := c.applyGoalFields(domain.FirstGoalFields(fields), &next.Owner, &next.DueOn, nil, nil, nil, &ev.Detail); err != nil {
+	if err := c.applyGoalFields(domain.FirstGoalFields(fields), objectiveValues(&next), &ev.Detail); err != nil {
 		return err
 	}
 	if len(ev.Detail.Changes) == 0 {
@@ -721,7 +722,7 @@ func (c command) setKeyResult(kr domain.KeyResult, kind domain.EventKind, change
 			return ErrForbidden
 		}
 	}
-	if err := c.applyGoalFields(patch, &next.Owner, &next.DueOn, &next.TargetValue, &next.CurrentValue, &next.Recheck, &ev.Detail); err != nil {
+	if err := c.applyGoalFields(patch, keyResultValues(&next), &ev.Detail); err != nil {
 		return err
 	}
 	if kr == next {

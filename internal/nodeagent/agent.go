@@ -110,6 +110,7 @@ type agent struct {
 	runningChecks      int        // local checks actually executing, including shadow checks
 	checkAdmission     sync.Mutex // keeps check reservations and pull capacity in step
 	workReady          chan struct{}
+	hostOutdated       chan struct{}                     // asks the upgrade loop to replace a host that cannot read the server
 	pools              map[domain.ID]domain.PoolSnapshot // L0's answer to the last probe of each pool
 
 	checkCapacityChanged chan struct{} // guarded by mu, closed when waiting checks can retry admission
@@ -226,6 +227,7 @@ func New(
 		verifierConfigured: cfg.VerifierConcurrency,
 		drainUpdate:        make(chan struct{}, 1),
 		workReady:          make(chan struct{}, 1),
+		hostOutdated:       make(chan struct{}, 1),
 		pools:              make(map[domain.ID]domain.PoolSnapshot),
 		probeSync:          make(chan struct{}, 1),
 		registry:           newProcessRegistry(cfg.StateDir),

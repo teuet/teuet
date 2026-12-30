@@ -182,6 +182,11 @@ func (c *Client) SayToSupervisor(ctx context.Context, req kernel.SayToSupervisor
 	return send[domain.WaitNotice](ctx, c, "/api/v1/l3/say", req)
 }
 
+// ReportBranchChecks posts POST /api/v1/branch-checks (SPEC §12.4).
+func (c *Client) ReportBranchChecks(ctx context.Context, req kernel.BranchChecksRequest) (kernel.BranchChecksResult, error) {
+	return send[kernel.BranchChecksResult](ctx, c, "/api/v1/branch-checks", req)
+}
+
 // KnownShow reads GET /api/v1/known.
 func (c *Client) KnownShow(ctx context.Context) (domain.KnownPage, error) {
 	return get[domain.KnownPage](ctx, c, "/api/v1/known", nil)
@@ -647,7 +652,7 @@ func getVersionedView[T any](ctx context.Context, c *Client, path string, q url.
 	if marker.ContractVersion != domain.ReadContractVersion {
 		action := "Upgrade the server"
 		if marker.ContractVersion > domain.ReadContractVersion {
-			action = "Upgrade this teuet client"
+			action = domain.UpgradeClientAction
 		}
 		return result, fmt.Errorf("%w (server v%d, client v%d). %s to match",
 			ErrViewContractMismatch, marker.ContractVersion, domain.ReadContractVersion, action)
