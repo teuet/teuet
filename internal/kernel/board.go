@@ -12,6 +12,21 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+// markSupervised repeats on the cells which waiting items the reader's supervisor settles.
+func markSupervised(board *domain.BoardView) {
+	supervised := map[domain.ID]bool{}
+	for _, line := range board.Status {
+		supervised[line.DossierID] = line.Group == domain.StatusSupervisor
+	}
+	for _, lane := range board.Lanes {
+		for _, kr := range lane.KeyResults {
+			for i := range kr.Rows {
+				kr.Rows[i].Headline.WithSupervisor = kr.Rows[i].NeedsHuman && supervised[kr.Rows[i].DossierID]
+			}
+		}
+	}
+}
+
 // BoardView projects the Goals tree onto the real dossier lifecycle: per objective and KR, each dossier is a cell in
 // its state stage, grouped by what it waits on, and a dossier with an active run carries the worker executing it (K4).
 func (s *service) BoardView(ctx context.Context, member domain.ID) (domain.BoardView, error) {
@@ -38,6 +53,7 @@ func (s *service) BoardView(ctx context.Context, member domain.ID) (domain.Board
 		board := buildBoardView(w.goals, w.runs, w.facts)
 		accountForItemNumbers(&board, w.dossiers)
 		board.Status = statusLines(w, member)
+		markSupervised(&board)
 		board.People = peopleLines(w)
 		retired, err := retiredNodes(ctx, r)
 		if err != nil {

@@ -20,27 +20,29 @@ import (
 
 // workFacts is one ledger snapshot of the work, shared by every view that says where it stands.
 type workFacts struct {
-	asOf       time.Time
-	dossiers   []domain.Dossier
-	byID       map[domain.ID]domain.Dossier
-	ids        []domain.ID // of items
-	runs       []domain.Run
-	asks       []domain.Ask // with their routing
-	effects    []domain.SideEffect
-	rows       []domain.AuditRow
-	requesters map[domain.ID]domain.ID // of the open requests for work, by Ask
-	goals      domain.GoalsView
-	krs        []domain.KeyResult
-	landed     map[domain.ID]time.Time // latest landing by KR for status
-	facts      map[domain.ID]*dossierFacts
-	open       map[domain.ID]map[domain.ID]domain.DossierState // dependencies that hold their dependents
-	waits      []domain.DossierWait
-	runWaits   map[domain.ID]domain.DossierWait
-	groups     []domain.InboxGroup
-	members    []domain.TeamMember
-	titles     map[domain.ID]string
-	mergeRuns  []domain.Run
-	mergeItems map[domain.ID]domain.Dossier
+	asOf        time.Time
+	dossiers    []domain.Dossier
+	byID        map[domain.ID]domain.Dossier
+	ids         []domain.ID // of items
+	runs        []domain.Run
+	asks        []domain.Ask // with their routing
+	effects     []domain.SideEffect
+	rows        []domain.AuditRow
+	requesters  map[domain.ID]domain.ID // of the open requests for work, by Ask
+	goals       domain.GoalsView
+	krs         []domain.KeyResult
+	landed      map[domain.ID]time.Time // latest landing by KR for status
+	facts       map[domain.ID]*dossierFacts
+	open        map[domain.ID]map[domain.ID]domain.DossierState // dependencies that hold their dependents
+	waits       []domain.DossierWait
+	runWaits    map[domain.ID]domain.DossierWait
+	groups      []domain.InboxGroup
+	members     []domain.TeamMember
+	supervisors supervisors
+	delegated   map[domain.ID]bool // deliveries that a grant lets the owner's supervisor approve
+	titles      map[domain.ID]string
+	mergeRuns   []domain.Run
+	mergeItems  map[domain.ID]domain.Dossier
 }
 
 // readWaitFacts reads the inputs to waits without their history.
@@ -60,7 +62,10 @@ func readWaitFacts(ctx context.Context, r store.Reader, asks []domain.Ask, at ti
 	}
 	w.byID = indexDossiers(cached)
 	w.ids = dossierIDs(w.dossiers)
-	if err = routeAsks(ctx, r, w.asks, w.asOf); err != nil {
+	if w.supervisors, err = readSupervisors(ctx, r, w.asOf); err != nil {
+		return w, err
+	}
+	if err = w.supervisors.route(ctx, r, w.asks); err != nil {
 		return w, err
 	}
 	if w.krs, err = r.KeyResults(ctx); err != nil {
@@ -100,6 +105,12 @@ func (s *service) readLiveWork(ctx context.Context, r store.Reader, at time.Time
 	}
 	if w.members, err = r.TeamMembers(ctx); err != nil {
 		return w, err
+	}
+	deadlines := deadlineReader{ctx, r, at, map[domain.ID]*time.Location{}}
+	for i, kr := range w.krs {
+		if w.krs[i].Deadline, err = deadlines.date(kr.DueOn, goalPerson(kr, w.members), kr.Closed); err != nil {
+			return w, err
+		}
 	}
 	w.groups, err = s.cfg.Inbox.Aggregate(ctx, routedAsks{r, w.asks}, at)
 	if cached != nil || err != nil {
@@ -188,15 +199,29 @@ func (s *service) loadStatusWaits(ctx context.Context, r store.Reader, w *workFa
 			}
 		}
 	}
+	w.delegated = map[domain.ID]bool{}
+	grants := grantReader{ctx, r}
+	for _, wait := range w.waits {
+		d := w.byID[wait.DossierID]
+		if wait.WaitingOn != domain.WaitHuman || d.State != domain.DossierDelivered || !w.supervisors.assigned[d.Owner] {
+			continue
+		}
+		supervisor := domain.Principal{ID: d.Owner, Kind: domain.PrincipalL3}
+		grant, err := grants.accepting(func(domain.AuthorizationGrant) domain.Principal { return supervisor }, d, asOf)
+		if err != nil {
+			return err
+		}
+		w.delegated[d.ID] = grant != ""
+	}
 	return nil
 }
 
-// statusLines is the one place that decides what waits for a member and their supervisor, and why
-// (SPEC §14.1); waitsForMember picks those lines out. Every live item has one line, and so has each
-// pressing inbox entry of the member without an item of its own. An item's line carries the first
-// entry about it: a question that only the person can settle, then any other question, then the
-// alerts and findings. Groups come in their order, the longest standing line first. explain
-// completes the reasons of failed checks.
+// statusLines is the one place that decides what waits for a member and what for their supervisor,
+// and why (SPEC §14.1); waitsForMember picks those lines out. Every live item has one line, and so has
+// each pressing inbox entry of the member without an item of its own. An item's line carries the
+// first entry about it: what only the person can settle, then questions, alerts and findings.
+// Groups come in their order, the longest standing line first. explain completes the reasons of
+// failed checks.
 func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
 	return projectStatus(w, member, "")
 }
@@ -222,8 +247,8 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 		}
 		line := add(d)
 		f := cmp.Or(w.facts[d.ID], &dossierFacts{})
-		place(line, d, waits[d.ID], f, receipts)
-		if line.Group == domain.StatusNeedsYou || line.Group == domain.StatusStopped {
+		place(line, d, waits[d.ID], f, receipts, w.delegated[d.ID])
+		if line.Group == domain.StatusNeedsYou || line.Group == domain.StatusSupervisor {
 			line.Member = cmp.Or(waits[d.ID].For, d.Owner)
 			if audit.Unowned(line.Member) {
 				line.Member = ""
@@ -239,7 +264,7 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 		}
 	}
 
-	entry := func(ref domain.ID, why, next, text string, since time.Time, dossiers ...domain.ID) *domain.StatusLine {
+	entry := func(group domain.StatusGroup, ref domain.ID, why, next, text string, since time.Time, dossiers ...domain.ID) *domain.StatusLine {
 		if item != "" && (len(dossiers) != 1 || dossiers[0] != item) {
 			return nil
 		}
@@ -256,65 +281,72 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 			line = &domain.StatusLine{Title: text}
 			lines = append(lines, line)
 			text = ""
-		} else if line.Ref != "" {
-			line.More++
-			return line
+		} else if line.Ref != "" || group == domain.StatusSupervisor && line.Group == domain.StatusNeedsYou && line.WaitsForMember(member) {
+			line.More++ // what only the person can settle stays in sight
+			return nil
 		}
-		line.Group, line.Ref, line.Why, line.Next, line.Question, line.Since, line.Member = domain.StatusNeedsYou, ref, why, next, text, since, member
+		line.Group, line.Ref, line.Why, line.Next, line.Question, line.Since, line.Member = group, ref, why, next, text, since, member
 		return line
 	}
 	groups := pressing(w.groups, member)
-	for _, needsPerson := range []bool{true, false} {
+	for _, group := range []domain.StatusGroup{domain.StatusNeedsYou, domain.StatusSupervisor} {
+		person := group == domain.StatusNeedsYou
 		for _, g := range groups {
 			for _, a := range g.Asks {
-				if a.NeedsPerson() != needsPerson {
+				if a.NeedsPerson() != person {
 					continue
 				}
-				if line := entry(a.ID, "ask", "answer", a.Question, a.OpenedAt, a.DossierIDs...); line != nil && line.Ref == a.ID {
+				if line := entry(group, a.ID, "ask", "answer", a.Question, a.OpenedAt, a.DossierIDs...); line != nil {
 					line.Ask, line.SupervisorSince, line.OwnerReason = &a, a.SupervisorSince, a.OwnerReason
 				}
 			}
 		}
-	}
-	for _, g := range groups {
-		for _, a := range g.Alerts {
-			if a.Kind == domain.AlertTokenWaste {
-				if item != "" {
+		for _, g := range groups {
+			for _, a := range g.Alerts {
+				if a.NeedsPerson() != person || dispatch.RoutingRuleBlock(a.Message) { // the item's line carries the block as a note
 					continue
 				}
-				message := redact(a.Message)
-				if a.Answer != nil {
-					message += fmt.Sprintf(" — earlier answer (%s by %s): %q", a.Answer.Option, a.Answer.By, a.Answer.Reason)
+				if a.Kind == domain.AlertTokenWaste {
+					if item != "" {
+						continue
+					}
+					message := redact(a.Message)
+					if a.Answer != nil {
+						message += fmt.Sprintf(" — earlier answer (%s by %s): %q", a.Answer.Option, a.Answer.By, a.Answer.Reason)
+					}
+					lines = append(lines, &domain.StatusLine{Group: group, Ref: a.ID,
+						Why: "alert", Title: "Token waste", Question: message, Next: "answer_alert", Since: a.OpenedAt, Member: member})
+					continue
 				}
-				lines = append(lines, &domain.StatusLine{Group: domain.StatusNeedsYou, Ref: a.ID,
-					Why: "alert", Title: "Token waste", Question: message, Next: "answer_alert", Since: a.OpenedAt, Member: member})
+				line := entry(group, a.ID, "alert", "look", cmp.Or(a.Message, string(a.Kind)), a.OpenedAt, a.DossierIDs...)
+				if line != nil && person {
+					line.OwnerReason = "It concerns your machine, session or credentials."
+				}
+			}
+			if person {
+				continue // findings go to the supervisor first
+			}
+			if n := len(g.Findings); n > 0 && g.Findings[0].PassedOn() {
+				since := slices.MinFunc(g.Findings, func(a, b domain.AuditFinding) int { return a.CreatedAt.Compare(b.CreatedAt) }).CreatedAt
+				line := entry(group, g.Findings[0].ID, "finding", "decide", fmt.Sprintf("Audit findings on closed items that need a decision: %d", n), since, g.DossierIDs...)
+				if line != nil {
+					line.Root = string(g.Addressee) + ":" + g.RootCauseKey
+				}
 				continue
 			}
-			if dispatch.RoutingRuleBlock(a.Message) {
-				continue // the item's line carries it as a note
+			for _, f := range g.Findings {
+				entry(group, f.ID, "finding", "acknowledge", cmp.Or(f.RecommendedAction, string(f.Category)), f.CreatedAt, f.DossierID)
 			}
-			line := entry(a.ID, "alert", "look", cmp.Or(a.Message, string(a.Kind)), a.OpenedAt, a.DossierIDs...)
-			if line != nil && a.Kind == domain.AlertNotice && len(a.DossierIDs) == 0 {
-				line.OwnerReason = "It concerns your machine, session or credentials."
-			}
-		}
-		if n := len(g.Findings); n > 0 && g.Findings[0].PassedOn() {
-			since := slices.MinFunc(g.Findings, func(a, b domain.AuditFinding) int { return a.CreatedAt.Compare(b.CreatedAt) }).CreatedAt
-			line := entry(g.Findings[0].ID, "finding", "decide", fmt.Sprintf("Audit findings on closed items that need a decision: %d", n), since, g.DossierIDs...)
-			if line != nil {
-				line.Root = string(g.Addressee) + ":" + g.RootCauseKey
-			}
-			continue
-		}
-		for _, f := range g.Findings {
-			entry(f.ID, "finding", "acknowledge", cmp.Or(f.RecommendedAction, string(f.Category)), f.CreatedAt, f.DossierID)
 		}
 	}
 	if item == "" {
-		lines = append(lines, krLandedLines(w)...)
+		lines = append(lines, krLandedLines(w, member)...)
 	}
 	lines = slices.DeleteFunc(lines, func(l *domain.StatusLine) bool {
-		if (l.Group != domain.StatusNeedsYou && l.Group != domain.StatusStopped) || l.WaitsForMember(member) {
+		if l.Group == domain.StatusSupervisor && l.WaitsForMember(member) && !w.supervisors.active(member, l.Since) {
+			l.Group = domain.StatusNeedsYou // nobody else is there to settle it
+		}
+		if (l.Group != domain.StatusNeedsYou && l.Group != domain.StatusSupervisor) || l.WaitsForMember(member) {
 			return false
 		}
 		l.Group = domain.StatusWaiting // for the other member
@@ -349,8 +381,9 @@ func waitsForMember(lines []domain.StatusLine, member domain.ID) []domain.Status
 	return slices.DeleteFunc(lines, func(l domain.StatusLine) bool { return !l.WaitsForMember(member) })
 }
 
-// place decides the group of a live item from its own state, before the inbox speaks.
-func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f *dossierFacts, receipts map[domain.ID]runStopReason) {
+// place decides the group of a live item from its own state, before the inbox speaks. A person's
+// approval is theirs unless a grant delegated it to their supervisor, who settles every other stop.
+func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f *dossierFacts, receipts map[domain.ID]runStopReason, delegated bool) {
 	line.WaitingOn, line.Detail = cmp.Or(wait.WaitingOn, d.WaitingOn), wait.Detail
 	if wait.Ask != nil && wait.Ask.SupervisorSince != nil {
 		detail := domain.WaitDetail{}
@@ -399,14 +432,20 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 
 	switch on := line.WaitingOn; {
 	case wait.Detail != nil && dispatch.RoutingRuleBlock(wait.Detail.Token):
-		line.Group, line.Why, line.Next = domain.StatusNeedsYou, "waiting", ""
+		line.Group, line.Why, line.Next = domain.StatusSupervisor, "waiting", ""
 		line.Reason, line.ReasonUnavailable, line.Evidence = wait.Detail.Token, "", ""
 	case on == domain.WaitHuman && d.State == domain.DossierDelivered:
 		line.Group, line.Why, line.Next = domain.StatusNeedsYou, "decision", "approve"
+		if delegated {
+			line.Group = domain.StatusSupervisor
+		}
 	case on == domain.WaitHuman || on == domain.WaitL3:
-		line.Group, line.Why, line.Next = domain.StatusNeedsYou, "decision", "decide"
+		line.Group, line.Why, line.Next = domain.StatusSupervisor, "decision", "decide"
+		if wait.Ask != nil && wait.Ask.NeedsPerson() || wait.Ask == nil && on == domain.WaitHuman {
+			line.Group = domain.StatusNeedsYou
+		}
 	case d.State == domain.DossierParked:
-		line.Group, line.Why, line.Next = domain.StatusStopped, "parked", "reactivate"
+		line.Group, line.Why, line.Next = domain.StatusSupervisor, "parked", "reactivate"
 		if d.ParkReason != nil {
 			line.Reason, line.ReasonUnavailable, line.Evidence = reasonText(d.ParkReason.Text), "", ""
 		}
@@ -422,11 +461,11 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 		at := slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Stage == line.Stage })
 		line.Next = nextStage(steps[at+1:])
 	case wait.CancelledDependency():
-		line.Group, line.Why, line.Next = domain.StatusStopped, "waiting", "decide"
+		line.Group, line.Why, line.Next = domain.StatusSupervisor, "waiting", "decide"
 	case stopped && !queued && (on == "" || on == domain.WaitNone || on == domain.WaitL2):
-		line.Group, line.Why, line.Next = domain.StatusStopped, "failed", "decide"
+		line.Group, line.Why, line.Next = domain.StatusSupervisor, "failed", "decide"
 		if on == domain.WaitL2 {
-			line.Next = "coordinate"
+			line.Group, line.Next = domain.StatusWaiting, "coordinate" // L2 is at it
 		} else if line.Stage == domain.StageVerify && headline(d.State, steps, on, nil, nil, f).FailureDisposition != "" {
 			line.Group, line.Next = domain.StatusWaiting, "retry"
 			attachQueued()

@@ -57,7 +57,7 @@ func TestObjectiveStatusDoneNextInProgressArchived(t *testing.T) {
 	// An Objective whose only Key Result is achieved: done.
 	doneObj := unwrap(f.svc.CreateObjective(ctx, owner, "Done", 7))(t)
 	doneKR := unwrap(f.svc.CreateKeyResult(ctx, owner, doneObj.ID, "Finished result"))(t)
-	check(t, f.svc.SetKeyResultClosed(ctx, owner, doneKR.ID, true))
+	check(t, f.svc.SetKeyResultClosed(ctx, owner, doneKR.ID, true, ""))
 
 	// A human-closed Objective: archived, excluded from the active Objectives list.
 	archived := unwrap(f.svc.CreateObjective(ctx, owner, "Archived", 8))(t)
@@ -112,14 +112,14 @@ func TestKRCloseAllowedWhenRemainingTerminal(t *testing.T) {
 	f.steer(cancelled, domain.SteerCancel, domain.SteerPayload{})
 
 	// Remaining dossiers are confirmed/cancelled only: close is allowed (the rule change).
-	check(t, f.svc.SetKeyResultClosed(ctx, owner, f.kr.ID, true))
+	check(t, f.svc.SetKeyResultClosed(ctx, owner, f.kr.ID, true, ""))
 	krp, ok := findKeyResult(unwrap(f.svc.GoalsView(ctx))(t), f.kr.ID)
 	if !ok || !krp.KeyResult.Closed || krp.KeyResult.ClosedAt == nil {
 		t.Fatalf("key result not recorded as achieved: %+v", krp.KeyResult)
 	}
 
 	// Reopening clears the achieved date.
-	check(t, f.svc.SetKeyResultClosed(ctx, owner, f.kr.ID, false))
+	check(t, f.svc.SetKeyResultClosed(ctx, owner, f.kr.ID, false, ""))
 	krp, ok = findKeyResult(unwrap(f.svc.GoalsView(ctx))(t), f.kr.ID)
 	if !ok || krp.KeyResult.Closed || krp.KeyResult.ClosedAt != nil {
 		t.Fatalf("reopened key result still marked achieved: %+v", krp.KeyResult)
@@ -127,7 +127,7 @@ func TestKRCloseAllowedWhenRemainingTerminal(t *testing.T) {
 
 	// An open dossier under the key result blocks closing.
 	open := f.create()
-	err := f.svc.SetKeyResultClosed(ctx, owner, f.kr.ID, true)
+	err := f.svc.SetKeyResultClosed(ctx, owner, f.kr.ID, true, "")
 	if !errors.Is(err, ErrInvalid) {
 		t.Fatalf("close with open dossier %s = %v, want invalid", open.Handle.Handle, err)
 	}

@@ -94,7 +94,7 @@ func TestSupervisorOfAnEarlierLedger(t *testing.T) {
 
 	grant := domain.AuthorizationGrant{HumanID: alice.ID, GranteeID: oldName.ID, Scope: "acceptance", CreatedAt: clock.at}
 	covers := func(actor domain.Principal, item domain.Dossier) bool {
-		return unwrap(write(ctx, svc.(*service), actor, func(c command) (bool, error) { return c.grantAccepts(grant, actor, item, c.at) }))(t)
+		return unwrap(write(ctx, svc.(*service), actor, func(c command) (bool, error) { return c.grants().accepts(grant, actor, item, c.at) }))(t)
 	}
 	equal(t, "earlier grant", covers(supervisor, d), true)
 	equal(t, "grant for the supervisor of somebody else", covers(peer, d), false)

@@ -77,7 +77,7 @@ func (r Result) RateLimitMessage() string {
 	if r.RetryAt != nil {
 		when = "next accepted at " + r.RetryAt.UTC().Format(time.RFC3339) + "; "
 	}
-	return "interrupting correction limit reached; " + when + "use `teuet say` to reach the running worker without ending it"
+	return "interrupting correction limit reached; " + when + "use `teuet say` to reach the running worker now"
 }
 
 // CheckChanges tells what a correction did to the acceptance checks. Kept holds the checks of

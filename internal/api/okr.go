@@ -19,6 +19,11 @@ type closedRequest struct {
 	Closed bool `json:"closed"`
 }
 
+type keyResultClosedRequest struct {
+	closedRequest
+	Reason string `json:"reason,omitempty"`
+}
+
 type moveKeyResultRequest struct {
 	domain.MessageRelay
 	ObjectiveID domain.ID `json:"objective_id"`
@@ -54,8 +59,8 @@ func (rt router) okrWrites() {
 		err := svc.EditKeyResult(r.Context(), auth.Principal, id(r), req.Title, req.GoalFields)
 		return success{OK: err == nil}, err
 	})
-	post(rt, "POST /api/v1/key-results/{id}/closed", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req closedRequest) (success, error) {
-		err := svc.SetKeyResultClosed(r.Context(), auth.Principal, id(r), req.Closed, req.MessageRelay)
+	post(rt, "POST /api/v1/key-results/{id}/closed", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req keyResultClosedRequest) (success, error) {
+		err := svc.SetKeyResultClosed(r.Context(), auth.Principal, id(r), req.Closed, req.Reason, req.MessageRelay)
 		return success{OK: err == nil}, err
 	})
 	post(rt, "POST /api/v1/key-results/{id}/move", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req moveKeyResultRequest) (success, error) {
@@ -91,8 +96,8 @@ func (c *Client) EditKeyResult(ctx context.Context, id domain.ID, title string, 
 	return c.json(ctx, http.MethodPost, idPath("/api/v1/key-results/", id, "/edit"), nil, editFieldsRequest{GoalFields: domain.FirstGoalFields(fields), Title: title}, nil)
 }
 
-func (c *Client) SetKeyResultClosed(ctx context.Context, id domain.ID, closed bool, relay ...domain.MessageRelay) error {
-	return c.json(ctx, http.MethodPost, idPath("/api/v1/key-results/", id, "/closed"), nil, closedRequest{MessageRelay: domain.FirstRelay(relay), Closed: closed}, nil)
+func (c *Client) SetKeyResultClosed(ctx context.Context, id domain.ID, closed bool, reason string, relay ...domain.MessageRelay) error {
+	return c.json(ctx, http.MethodPost, idPath("/api/v1/key-results/", id, "/closed"), nil, keyResultClosedRequest{closedRequest{MessageRelay: domain.FirstRelay(relay), Closed: closed}, reason}, nil)
 }
 
 func (c *Client) MoveKeyResult(ctx context.Context, id, objectiveID domain.ID, relay ...domain.MessageRelay) error {

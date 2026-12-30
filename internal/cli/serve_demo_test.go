@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil/testcmd"
@@ -40,7 +41,7 @@ func startDemo(t *testing.T, home string, deps watchDeps) (string, func()) {
 	var serveErr error
 	go func() {
 		defer close(done)
-		serveErr = demoServe(ctx, home, cfg, io.Discard, deps)
+		serveErr = demoServe(ctx, home, cfg, t.Output(), deps)
 	}()
 	stop := sync.OnceFunc(func() {
 		cancel()
@@ -125,15 +126,6 @@ func goalsBody(t *testing.T, client *http.Client, base string) string {
 	return string(body)
 }
 
-// countingSQLiteReadOnly wraps store.OpenSQLiteReadOnly to let a test assert exactly how many
-// times demoServe reopened the ledger file.
-func countingSQLiteReadOnly(n *atomic.Int32) func(context.Context, string) (store.Database, error) {
-	return func(ctx context.Context, path string) (store.Database, error) {
-		n.Add(1)
-		return store.OpenSQLiteReadOnly(ctx, path)
-	}
-}
-
 // replaceLedger simulates the ops refresh (docs/DEPLOY.md demo section): it writes home's
 // ledger's new bytes to a temporary file in the same directory, then atomically renames it over
 // the live ledger path, exactly as the refresh does, without ever restarting demoServe.
@@ -145,6 +137,48 @@ func replaceLedger(t *testing.T, home string, newBytes []byte) {
 		t.Fatal(err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDemoSwapKeepsOldSnapshot(t *testing.T) {
+	requireTestServer(t)
+	home, next := t.TempDir(), t.TempDir()
+	seedLedger(t, home, "Before")
+	seedLedger(t, next, "After")
+	path := filepath.Join(home, ledgerName)
+	ctx := t.Context()
+	build := func() *demoGeneration {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gen, err := buildDemoGeneration(ctx, path, demoFileIDOf(info), nil, "", nil, 0, defaultWatchDeps())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { gen.db.Close() })
+		return gen
+	}
+	old := build()
+	// Keep the old transaction pinned while the replacement opens and reads its clock.
+	err := old.db.View(ctx, func(r store.Reader) error {
+		if err := os.Rename(filepath.Join(next, ledgerName), path); err != nil {
+			return err
+		}
+		build()
+		for _, suffix := range []string{"-wal", "-shm"} {
+			if _, err := os.Stat(path + suffix); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("overlapping snapshots share %s: stat returned %v", suffix, err)
+			}
+		}
+		objectives, err := r.Objectives(ctx)
+		if err == nil && (len(objectives) != 1 || objectives[0].Title != "Before") {
+			t.Errorf("old snapshot after replacement: %v", objectives)
+		}
+		return err
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 }
@@ -163,9 +197,22 @@ func TestDemoServeSwapsToReplacedLedgerWithoutRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var opens atomic.Int32
 	deps := defaultWatchDeps()
-	deps.sqliteReadOnly = countingSQLiteReadOnly(&opens)
+	// Fail after opening the replacement once. Only a successful handler build
+	// can install a generation, so the retry must still produce just one swap.
+	var builds atomic.Int32
+	var failed atomic.Bool
+	handler := deps.handler
+	deps.handler = func(cfg api.Config) (func(api.TransportKind) http.Handler, error) {
+		if builds.Load() == 1 && failed.CompareAndSwap(false, true) {
+			return nil, errors.New("forced refresh failure")
+		}
+		serve, err := handler(cfg)
+		if err == nil {
+			builds.Add(1)
+		}
+		return serve, err
+	}
 	deps.demoRefresh = time.Millisecond
 
 	base, stop := startDemo(t, before, deps)
@@ -238,8 +285,8 @@ func TestDemoServeSwapsToReplacedLedgerWithoutRestart(t *testing.T) {
 	}
 
 	stop()
-	if got := opens.Load(); got != 2 {
-		t.Errorf("sqliteReadOnly opens = %d, want 2 (initial + one swap)", got)
+	if got := builds.Load(); got != 2 {
+		t.Errorf("successful generation builds = %d, want 2 (initial + one swap)", got)
 	}
 }
 
@@ -253,7 +300,11 @@ func TestDemoServeIgnoresUnchangedLedger(t *testing.T) {
 
 	var opens atomic.Int32
 	deps := defaultWatchDeps()
-	deps.sqliteReadOnly = countingSQLiteReadOnly(&opens)
+	open := deps.demoSnapshot
+	deps.demoSnapshot = func(ctx context.Context, path string) (store.Database, error) {
+		opens.Add(1)
+		return open(ctx, path)
+	}
 	deps.demoRefresh = time.Millisecond
 
 	base, stop := startDemo(t, home, deps)
@@ -268,6 +319,6 @@ func TestDemoServeIgnoresUnchangedLedger(t *testing.T) {
 
 	stop()
 	if got := opens.Load(); got != 1 {
-		t.Errorf("sqliteReadOnly opens = %d, want 1 (no reopen of an unchanged ledger)", got)
+		t.Errorf("demo snapshot opens = %d, want 1 (no reopen of an unchanged ledger)", got)
 	}
 }

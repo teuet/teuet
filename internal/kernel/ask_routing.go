@@ -18,8 +18,65 @@ func supervisorQuestion(a domain.Ask) bool {
 		a.Rule().SupervisorFirst
 }
 
+// supervisors says which members have an active supervisor at one time.
+type supervisors struct {
+	at       time.Time
+	assigned map[domain.ID]bool
+	presence map[domain.ID]audit.L3Presence
+}
+
+func readSupervisors(ctx context.Context, r store.Reader, at time.Time) (supervisors, error) {
+	s := supervisors{at: at, assigned: make(map[domain.ID]bool)}
+	tokens, err := r.Tokens(ctx, nil)
+	if err != nil {
+		return s, err
+	}
+	interactive, err := r.L3Heartbeats(ctx)
+	if err != nil {
+		return s, err
+	}
+	hosted, err := r.HostedL3Heartbeats(ctx)
+	if err != nil {
+		return s, err
+	}
+	s.presence = audit.MemberL3Presence(interactive, hosted, at)
+	leases, err := r.HostedL3Leases(ctx)
+	if err != nil {
+		return s, err
+	}
+	for member, presence := range s.presence {
+		s.assigned[member] = presence.HostedBefore
+	}
+	for _, tok := range tokens {
+		if tok.Principal.Kind == domain.PrincipalL3 && credentialActive(tok.ExpiresAt, tok.RevokedAt, at) {
+			s.assigned[tok.Owner] = true
+		}
+	}
+	for _, lease := range leases {
+		s.assigned[lease.MemberID] = lease.Mode != domain.L3Paused && (s.assigned[lease.MemberID] || lease.Mode == domain.L3Hosted)
+	}
+	return s, nil
+}
+
+// active reports whether the supervisor of member settles what has waited since then. One that never
+// called counts as absent once something has waited for it as long as an absence takes.
+func (s supervisors) active(member domain.ID, since time.Time) bool {
+	return s.assigned[member] && !s.presence[member].Absent(s.at, since)
+}
+
 // routeAsks projects delivery without changing the owner, deadlines or answer permissions.
 func routeAsks(ctx context.Context, r store.Reader, asks []domain.Ask, at time.Time) error {
+	if !slices.ContainsFunc(asks, supervisorQuestion) {
+		return nil
+	}
+	s, err := readSupervisors(ctx, r, at)
+	if err != nil {
+		return err
+	}
+	return s.route(ctx, r, asks)
+}
+
+func (s supervisors) route(ctx context.Context, r store.Reader, asks []domain.Ask) error {
 	if !slices.ContainsFunc(asks, supervisorQuestion) {
 		return nil
 	}
@@ -36,32 +93,6 @@ func routeAsks(ctx context.Context, r store.Reader, asks []domain.Ask, at time.T
 	routed := make(map[domain.ID]string)
 	for _, row := range rows {
 		routed[row.EntityID] = row.Detail.ReasonCode
-	}
-	tokens, err := r.Tokens(ctx, nil)
-	if err != nil {
-		return err
-	}
-	interactive, err := r.L3Heartbeats(ctx)
-	if err != nil {
-		return err
-	}
-	hosted, err := r.HostedL3Heartbeats(ctx)
-	if err != nil {
-		return err
-	}
-	presence := audit.MemberL3Presence(interactive, hosted, at)
-	active := make(map[domain.ID]bool)
-	leases, err := r.HostedL3Leases(ctx)
-	if err != nil {
-		return err
-	}
-	for _, lease := range leases {
-		active[lease.MemberID] = lease.Mode == domain.L3Hosted
-	}
-	for _, tok := range tokens {
-		if tok.Principal.Kind == domain.PrincipalL3 && credentialActive(tok.ExpiresAt, tok.RevokedAt, at) {
-			active[tok.Owner] = true
-		}
 	}
 	waitingSince := make(map[domain.ID]time.Time)
 	for i := range asks {
@@ -92,11 +123,11 @@ func routeAsks(ctx context.Context, r store.Reader, asks []domain.Ask, at time.T
 			since = a.OpenedAt
 		}
 		switch {
-		case !active[a.Addressee] && !presence[a.Addressee].HostedBefore:
+		case !s.assigned[a.Addressee]:
 			a.OwnerReason = "No supervisor is assigned."
-		case at.Sub(a.OpenedAt) >= supervisorAskWindow:
+		case s.at.Sub(a.OpenedAt) >= supervisorAskWindow:
 			a.OwnerReason = "The question has been open for four hours."
-		case presence[a.Addressee].Absent(at, since):
+		case !s.active(a.Addressee, since):
 			a.OwnerReason = "The supervisor is absent."
 		default:
 			a.SupervisorSince = &a.OpenedAt
@@ -119,7 +150,7 @@ func irreversibleAsk(ctx context.Context, r store.Reader, a domain.Ask) (bool, e
 	return false, nil
 }
 
-// routedAsks and routedAsksTx read the ledger with asks in place of its own.
+// routedAsks reads the ledger with asks in place of its own.
 type routedAsks struct {
 	store.Reader
 	asks []domain.Ask
@@ -127,12 +158,33 @@ type routedAsks struct {
 
 func (r routedAsks) PendingAsks(context.Context) ([]domain.Ask, error) { return r.asks, nil }
 
-type routedAsksTx struct {
+// personalTx leaves out of the inbox what the active supervisor of its addressee settles, which is
+// no news for the person.
+type personalTx struct {
 	store.Tx
-	asks []domain.Ask
+	asks        []domain.Ask
+	supervisors supervisors
 }
 
-func (r routedAsksTx) PendingAsks(context.Context) ([]domain.Ask, error) { return r.asks, nil }
+func (r personalTx) PendingAsks(context.Context) ([]domain.Ask, error) {
+	return slices.DeleteFunc(slices.Clone(r.asks), func(a domain.Ask) bool {
+		return !a.NeedsPerson() && r.supervisors.active(a.Addressee, a.OpenedAt)
+	}), nil
+}
+
+func (r personalTx) Alerts(ctx context.Context, state *domain.AlertState) ([]domain.Alert, error) {
+	alerts, err := r.Tx.Alerts(ctx, state)
+	return slices.DeleteFunc(alerts, func(a domain.Alert) bool {
+		return !a.NeedsPerson() && r.supervisors.active(a.Addressee, a.OpenedAt)
+	}), err
+}
+
+func (r personalTx) PendingFindings(ctx context.Context) ([]domain.AuditFinding, error) {
+	findings, err := r.Tx.PendingFindings(ctx)
+	return slices.DeleteFunc(findings, func(f domain.AuditFinding) bool {
+		return r.supervisors.active(f.Addressee, f.CreatedAt)
+	}), err
+}
 
 func (c command) transferAsk(a domain.Ask, reason string) (domain.Ask, error) {
 	a.OwnerReason, a.SupervisorSince = reason, nil

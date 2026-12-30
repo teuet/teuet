@@ -172,7 +172,7 @@ type operatorLedger interface {
 	EditObjective(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) error
 	SetObjectiveClosed(ctx context.Context, actor domain.Principal, objectiveID domain.ID, closed bool, relay ...domain.MessageRelay) error
 	EditKeyResult(ctx context.Context, actor domain.Principal, keyResultID domain.ID, title string, fields ...domain.GoalFields) error
-	SetKeyResultClosed(ctx context.Context, actor domain.Principal, keyResultID domain.ID, closed bool, relay ...domain.MessageRelay) error
+	SetKeyResultClosed(ctx context.Context, actor domain.Principal, keyResultID domain.ID, closed bool, reason string, relay ...domain.MessageRelay) error
 	MoveKeyResult(ctx context.Context, actor domain.Principal, keyResultID, objectiveID domain.ID, relay ...domain.MessageRelay) error
 	RevertRelayedGoal(ctx context.Context, actor domain.Principal, id domain.ID) error
 	MoveDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
@@ -250,7 +250,7 @@ type commandClient interface {
 	EditObjective(ctx context.Context, objectiveID domain.ID, title string, fields ...domain.GoalFields) error
 	SetObjectiveClosed(ctx context.Context, objectiveID domain.ID, closed bool, relay ...domain.MessageRelay) error
 	EditKeyResult(ctx context.Context, keyResultID domain.ID, title string, fields ...domain.GoalFields) error
-	SetKeyResultClosed(ctx context.Context, keyResultID domain.ID, closed bool, relay ...domain.MessageRelay) error
+	SetKeyResultClosed(ctx context.Context, keyResultID domain.ID, closed bool, reason string, relay ...domain.MessageRelay) error
 	MoveKeyResult(ctx context.Context, keyResultID, objectiveID domain.ID, relay ...domain.MessageRelay) error
 	RevertRelayedGoal(ctx context.Context, id domain.ID) error
 	MoveDossier(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
@@ -579,8 +579,8 @@ func (r remoteLedger) EditKeyResult(ctx context.Context, _ domain.Principal, id 
 	return r.commandClient.EditKeyResult(ctx, id, title, fields...)
 }
 
-func (r remoteLedger) SetKeyResultClosed(ctx context.Context, _ domain.Principal, id domain.ID, closed bool, relay ...domain.MessageRelay) error {
-	return r.commandClient.SetKeyResultClosed(ctx, id, closed, relay...)
+func (r remoteLedger) SetKeyResultClosed(ctx context.Context, _ domain.Principal, id domain.ID, closed bool, reason string, relay ...domain.MessageRelay) error {
+	return r.commandClient.SetKeyResultClosed(ctx, id, closed, reason, relay...)
 }
 
 func (r remoteLedger) MoveKeyResult(ctx context.Context, _ domain.Principal, id, objectiveID domain.ID, relay ...domain.MessageRelay) error {

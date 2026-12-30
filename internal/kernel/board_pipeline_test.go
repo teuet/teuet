@@ -447,7 +447,7 @@ func TestPresentRoundConfirmedSeparationAndConcurrentStage(t *testing.T) {
 	// Concurrent reviewer (t1) + verifier (t2): headline and place both pick Review.
 	pCell := rows[concurrent.ID]
 	var line domain.StatusLine
-	place(&line, concurrent, domain.DossierWait{}, facts[concurrent.ID], nil)
+	place(&line, concurrent, domain.DossierWait{}, facts[concurrent.ID], nil, false)
 	if pCell.Headline.Stage != domain.StageReview || line.Stage != domain.StageReview {
 		t.Fatalf("concurrent review+verify stages: headline=%s cli=%s, want both review", pCell.Headline.Stage, line.Stage)
 	}

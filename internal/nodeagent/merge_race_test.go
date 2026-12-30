@@ -248,6 +248,10 @@ func (c *kernelForwardingClient) Heartbeat(ctx context.Context, req kernel.Heart
 	return c.l0.Heartbeat(ctx, c.actor, req)
 }
 
+func (c *kernelForwardingClient) LiveMessages(ctx context.Context, req kernel.LiveMessagesRequest) (kernel.LiveMessagesResult, error) {
+	return c.l0.LiveMessages(ctx, c.actor, req)
+}
+
 func (c *kernelForwardingClient) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
 	return c.l0.PullLease(ctx, c.actor, req)
 }

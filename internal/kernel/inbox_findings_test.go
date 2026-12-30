@@ -32,7 +32,7 @@ func TestInboxExcludesDecidedFindings(t *testing.T) {
 
 	view := unwrap(f.svc.AttentionView(ctx, owner, owner.ID))(t)
 	brief := unwrap(f.svc.L3Brief(ctx, owner, owner.ID))(t)
-	for name, lines := range map[string][]domain.StatusLine{"attention": view.L3, "brief": brief.Waiting} {
+	for name, lines := range map[string][]domain.StatusLine{"attention": view.Owner, "brief": brief.Waiting} {
 		if len(lines) != 1 || lines[0].Ref != "f-open" || lines[0].More != 0 {
 			t.Errorf("%s = %+v, want only the open finding", name, lines)
 		}

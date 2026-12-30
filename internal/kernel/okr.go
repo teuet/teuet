@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
@@ -106,9 +108,14 @@ func (s *service) EditKeyResult(ctx context.Context, actor domain.Principal, id 
 // SetKeyResultClosed closes or reopens a Key Result. Closing ACHIEVES it (SPEC §2.6): allowed
 // whenever its remaining dossiers are all confirmed or cancelled (no open, running, or delivered
 // ones). ClosedAt records when; it is cleared on reopen. Achieved Key Results stay visible
-// everywhere, never hidden.
-func (s *service) SetKeyResultClosed(ctx context.Context, actor domain.Principal, id domain.ID, closed bool, relay ...domain.MessageRelay) error {
-	_, err := goalMutation(ctx, s, actor, domain.FirstRelay(relay), false, func(c command) (struct{}, error) {
+// everywhere, never hidden. A supervisor closes one of its own person without their words when
+// supervisorCloses allows it. The reason is recorded with the event.
+func (s *service) SetKeyResultClosed(ctx context.Context, actor domain.Principal, id domain.ID, closed bool, reason string, relay ...domain.MessageRelay) error {
+	reason = redact(strings.TrimSpace(reason))
+	if utf8.RuneCountInString(reason) > domain.ReasonMax || strings.ContainsFunc(reason, unicode.IsControl) {
+		return invalid(fmt.Sprintf("reason must be one line of at most %d characters", domain.ReasonMax))
+	}
+	_, err := goalMutation(ctx, s, actor, domain.FirstRelay(relay), closed, func(c command) (struct{}, error) {
 		if id == domain.UnfiledKR {
 			return struct{}{}, invalid("Unfiled is maintained by the project space")
 		}
@@ -120,8 +127,14 @@ func (s *service) SetKeyResultClosed(ctx context.Context, actor domain.Principal
 		if closed {
 			kind = domain.EventOKRClosed
 		}
+		note := domain.GoalFields{Reason: reason}
+		if closed && actor.Kind == domain.PrincipalL3 && c.relay == nil {
+			if note.Reason, err = c.supervisorCloses(kr, reason); err != nil {
+				return struct{}{}, err
+			}
+		}
 		if kr.Closed == closed {
-			return struct{}{}, c.setKeyResult(kr, kind, func(*domain.KeyResult) {})
+			return struct{}{}, c.setKeyResult(kr, kind, func(*domain.KeyResult) {}, note)
 		}
 		if closed {
 			if err := c.requireNoOpenWork(kr.Handle.Handle, kr); err != nil {
@@ -136,9 +149,46 @@ func (s *service) SetKeyResultClosed(ctx context.Context, actor domain.Principal
 			} else {
 				kr.ClosedAt = nil
 			}
-		})
+		}, note)
 	})
 	return err
+}
+
+// supervisorCloses lets the supervisor of the person kr belongs to close it once all its items are
+// done or cancelled and its due date has passed or a reason says how the target was met (SPEC
+// §2.6.1). It returns the reason to record.
+func (c command) supervisorCloses(kr domain.KeyResult, reason string) (string, error) {
+	members, err := c.tx.TeamMembers(c.ctx)
+	if err != nil {
+		return "", err
+	}
+	person := goalPerson(kr, members)
+	if person == "" || c.planner == nil || c.planner.MemberID != person {
+		return "", forbidden("only the supervisor of the person this key result belongs to closes it without their words")
+	}
+	dossiers, err := c.tx.Dossiers(c.ctx)
+	if err != nil {
+		return "", err
+	}
+	dossiers = slices.DeleteFunc(dossiers, func(d domain.Dossier) bool { return d.KRID != kr.ID })
+	if len(dossiers) == 0 {
+		return "", invalid("key result " + kr.Handle.Handle + " has had no work; its person closes it")
+	}
+	if i := slices.IndexFunc(dossiers, isRemainingDossier); i >= 0 {
+		return "", invalid(fmt.Sprintf("cannot close %s: %s is %s; a supervisor closes a key result when all its items are done or cancelled",
+			kr.Handle.Handle, dossiers[i].Handle.Handle, dossiers[i].State))
+	}
+	deadline, err := deadlineReader{c.ctx, c.tx, c.at, map[domain.ID]*time.Location{}}.date(kr.DueOn, person, false)
+	if err != nil {
+		return "", err
+	}
+	if reason == "" && deadline != nil && deadline.Overdue {
+		return "due date " + kr.DueOn + " passed", nil
+	}
+	if reason == "" {
+		return "", invalid("the due date of " + kr.Handle.Handle + " has not passed; say with --reason how the target was met")
+	}
+	return reason, nil
 }
 
 // MoveKeyResult reparents a KR under another open Objective; its dossiers' handles follow.
@@ -271,7 +321,7 @@ func (c command) renumber(objs []domain.Objective, marker string) error {
 
 // goalMutation authorizes a goal add or edit: a person acts directly (with no relay fields), while
 // a supervisor acts only for the person it works for with a verified message (SPEC §7.5), except
-// when reporting only a Key Result's current value.
+// when it only reports a Key Result's current value or closes one (supervisorCloses).
 func goalMutation[T any](ctx context.Context, s *service, actor domain.Principal, relay domain.MessageRelay, allowUnrelayedL3 bool,
 	apply func(command) (T, error),
 ) (T, error) {

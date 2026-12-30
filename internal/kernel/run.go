@@ -2152,7 +2152,7 @@ func (c command) revokeRunList(runs []domain.Run, reason string) error {
 
 // revokeRun cancels one live run (K6: bumps its lease epoch) with reason, zeroing the
 // reservation of a run that was never leased.
-func (c command) revokeRun(run domain.Run, reason string) error {
+func (c command) revokeRun(run domain.Run, reason string, related ...domain.ID) error {
 	epoch := run.LeaseEpoch
 	run.LeaseEpoch++
 	outcome := domain.RunCancelled
@@ -2171,6 +2171,7 @@ func (c command) revokeRun(run domain.Run, reason string) error {
 		run.CloseWait(ended, &ev.Detail)
 	}
 	ev.Detail.ReasonCode = reason
+	ev.Detail.RelatedIDs = related
 	if err := c.tx.UpdateRun(c.ctx, epoch, run, ev); err != nil {
 		return err
 	}
@@ -2180,6 +2181,9 @@ func (c command) revokeRun(run domain.Run, reason string) error {
 func (c command) recordInterruptedUsage(run domain.Run, req RunReceipt) (domain.Run, error) {
 	if req.SessionID != "" {
 		run.SessionID = req.SessionID
+	}
+	if req.WorktreePath != "" {
+		run.WorktreePath = req.WorktreePath
 	}
 	if err := c.applyReceiptUsage(&run, req); err != nil {
 		return domain.Run{}, err

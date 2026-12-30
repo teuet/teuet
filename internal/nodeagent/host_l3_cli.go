@@ -180,7 +180,7 @@ func (l l3CLI) statusLines(ctx context.Context) ([]domain.StatusLine, error) {
 				if ask.Addressee != l.member || ask.SupervisorSince == nil || named[ask.ID] || !waiting[ask.ID] {
 					continue
 				}
-				view.Status = append(view.Status, domain.StatusLine{Group: domain.StatusNeedsYou, Member: l.member,
+				view.Status = append(view.Status, domain.StatusLine{Group: domain.StatusSupervisor, Member: l.member,
 					Ref: ask.ID, Why: "ask", Next: "answer", Since: ask.OpenedAt, Ask: &ask,
 					SupervisorSince: ask.SupervisorSince, Until: &ask.Deadline})
 				named[ask.ID] = true

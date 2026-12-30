@@ -3,14 +3,76 @@ package nodeagent
 import (
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/steer"
 )
+
+func TestSayContinuesRunningWriter(t *testing.T) {
+	x := newExternalDrill(t, "", t.TempDir())
+	x.node.worktrees = NewGitWorktreeManager(t.TempDir())
+	d := x.create("Update the guide")
+	first := x.pull(domain.RunWorker)
+	say := func(note string) steer.Result {
+		res, err := x.l0.ApplySteer(x.ctx, x.owner, steer.Request{
+			DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
+			Payload: domain.SteerPayload{Note: &note}, ActionToken: note,
+		})
+		x.ok(err)
+		return res
+	}
+	rt := &fakeRuntime{startHandler: func(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+		x.equal("message after lease", strings.Count(req.Prompt, "Check the title"), 1)
+		x.ok(os.WriteFile(filepath.Join(req.CWD, "draft"), []byte("unfinished"), 0o644))
+		x.ok(emit(plugin.Event{SessionID: "session"}))
+		for _, decision := range []bool{false, true} {
+			res, err := x.l0.ApplySteer(x.ctx, x.owner, steer.Request{
+				DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly,
+				Payload: domain.SteerPayload{Note: ptr("Use short headings"), Decision: decision},
+			})
+			x.ok(err)
+			x.equal("info stays out of the running round", res.Steer.TargetRunID == nil, true)
+		}
+		for _, note := range []string{"Check the index", "Check the links"} {
+			res := say(note)
+			x.equal("worker ended", x.live(*first.Run), false)
+			x.equal("reported stop", slices.Contains(res.EndedRuns, first.Run.ID), note == "Check the index")
+		}
+		x.ok(x.node.deliverLiveMessages(x.ctx))
+		return ctx.Err()
+	}}
+	x.node.runtimes["fake"] = rt
+	x.equal("before startup", len(say("Check the title").EndedRuns), 0)
+	x.equal("original lease", x.live(*first.Run), true)
+	x.ok(x.node.runClaimedLease(x.ctx, first))
+	next := x.pull(domain.RunWorker)
+	x.equal("session", next.Run.SessionID, "session")
+	x.equal("cause", next.Run.Cause, first.Run.Cause)
+	x.equal("predecessor", next.Run.ResumeRunID, first.Run.ID)
+	x.equal("attempts", len(x.dossier(d).Attempts), 0)
+	x.equal("replayed stop", slices.Contains(say("Check the index").EndedRuns, first.Run.ID), true)
+	x.equal("leased worker stays", x.live(*next.Run), true)
+	rt.startHandler = func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+		x.equal("directory", req.CWD, rt.startReqs[0].CWD)
+		data, err := os.ReadFile(filepath.Join(req.CWD, "draft"))
+		x.ok(err)
+		x.equal("uncommitted work", string(data), "unfinished")
+		for _, note := range []string{"Check the index", "Check the links"} {
+			x.equal(note, strings.Count(req.Prompt, note), 1)
+		}
+		return finish(emit)
+	}
+	x.node.executeRun(x.ctx, *next.Run, next)
+	x.equal("resumes", len(rt.resumeReqs), 1)
+}
 
 func TestCancelledRunStopsRuntime(t *testing.T) {
 	alice := domain.Run{ID: "alice", Role: domain.RunWorker, Runtime: "alice", LeaseEpoch: 1}

@@ -393,9 +393,9 @@ func statusOf(lanes []domain.BoardLane) []domain.StatusLine {
 				case c.NeedsHuman:
 					line.Group, line.Why, line.Stage = domain.StatusNeedsYou, "decision", ""
 				case c.State == domain.DossierParked:
-					line.Group, line.Why = domain.StatusStopped, "parked"
+					line.Group, line.Why = domain.StatusSupervisor, "parked"
 				case c.Headline.Status == domain.PipelineFailed:
-					line.Group, line.Why = domain.StatusStopped, "failed"
+					line.Group, line.Why = domain.StatusSupervisor, "failed"
 				case c.State == domain.DossierOpen:
 					line.Group, line.Why = domain.StatusWaiting, "waiting"
 				}

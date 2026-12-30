@@ -77,9 +77,9 @@ func TestWorkStripShowsStatusLines(t *testing.T) {
 	}
 	decide := line(domain.StatusNeedsYou, 0, "decision", "approve")
 	fleet := domain.StatusLine{Group: domain.StatusNeedsYou, Ref: "ask-1", Title: "Is the fleet ready?", Why: "ask", Next: "answer", OwnerReason: "The supervisor is absent.", Since: view.AsOf.Add(-time.Hour)}
-	failed := line(domain.StatusStopped, 1, "failed", "decide")
+	failed := line(domain.StatusSupervisor, 1, "failed", "decide")
 	failed.Stage, failed.Reason = domain.StageMerge, "git could not update the target: "+strings.Repeat("a_test.go:12: got 1, want 2 ", 9)
-	missing := line(domain.StatusStopped, 2, "failed", "coordinate")
+	missing := line(domain.StatusSupervisor, 2, "failed", "coordinate")
 	missing.Stage, missing.Reason, missing.ReasonUnavailable = domain.StageVerify, "suite", "evidence_unavailable"
 	running := line(domain.StatusRunning, 3, "running", "verify")
 	running.Stage = domain.StageWork
@@ -132,7 +132,8 @@ func TestWorkStripShowsStatusLines(t *testing.T) {
 			}, nil)
 		}
 	}
-	clickRow(`.now-group[data-group="stopped"] .now-row`)
+	page.Click(t, `.now-group[data-group="supervisor"] summary`) // the quiet line opens its list
+	clickRow(`.now-group[data-group="supervisor"] .now-row`)
 	page.Wait(t, `location.hash === "#/work/`+failed.Handle+`?stage=merge"`)
 	clickRow(`.now-row[data-key="now:ask-1"]`)
 	page.Wait(t, `location.hash === "#/now?ask=ask-1"`)
@@ -147,10 +148,10 @@ func TestWorkStripShowsStatusLines(t *testing.T) {
 	reason := strings.TrimSpace(failed.Reason)
 	mergePhrase := fmt.Sprintf(`[data-key="w:%s"] .w-phrase`, mergeWait.DossierID)
 	for lang, want := range map[string]string{
-		"en": `Needs you or L3 · 2
+		"en": `Needs you · 2
 Import|Decision · 3h ago|Next: approve or reject
 Is the fleet ready?|Question · 1h ago|The supervisor is absent. · Next: answer it
-Stopped · 2
+With the supervisor · 2
 Search|Failed · Merge · 3h ago|` + reason + ` · Next: decide how it goes on
 Index|Failed · Verify · 3h ago|suite · the evidence cannot be read · Next: the coordinator decides
 Running · 1
@@ -160,10 +161,10 @@ Logout|Waiting · 3h ago|Waits for “Login” (Running) · Next: starts by itse
 Export|Waiting · 3h ago|Waits for “Login” to finish merging · Next: Merge · Until 2026-12-15 10:00:00 UTC
 Quota · 1
 codex|40% left · just now|`,
-		"zh": `等你或 L3 · 2
+		"zh": `等你 · 2
 Import|待决策 · 3 小时前|下一步：批准或驳回
 Is the fleet ready?|提问 · 1 小时前|主管当前不在线。 · 下一步：回答
-已停下 · 2
+由主管处理 · 2
 Search|失败 · 合并 · 3 小时前|` + reason + ` · 下一步：决定如何继续
 Index|失败 · 验证 · 3 小时前|suite · 无法读取证据 · 下一步：由协调者决定
 进行中 · 1
@@ -207,7 +208,7 @@ codex|剩余 40% · 刚刚|`,
 				t.Errorf("%s: merge detail = %q, want %q", name, got, wantFailure)
 			}
 
-			if got := page.EvalString(t, `[...document.querySelectorAll(".now-group[open]")].map((g) => g.dataset.group).join()`); got != "needs_you,stopped,running" {
+			if got := page.EvalString(t, `[...document.querySelectorAll(".now-group[open]")].map((g) => g.dataset.group).join()`); got != "needs_you,running" {
 				t.Errorf("%s: open groups = %s", name, got)
 			}
 			page.Eval(t, `document.querySelectorAll(".now-group").forEach((g) => { g.open = true; })`)
@@ -227,7 +228,7 @@ codex|剩余 40% · 刚刚|`,
 
 	// Follow the Ask before the deferred item panel can open.
 	itemHash := page.EvalString(t, `(() => {
-		document.querySelector('.now-group[data-group="stopped"] .now-row').click();
+		document.querySelector('.now-group[data-group="supervisor"] .now-row').click();
 		const hash = location.hash;
 		document.querySelector('.now-row[data-key="now:ask-1"]').click();
 		return hash;
@@ -356,4 +357,25 @@ carol|空闲||`,
 	page.Eval(t, `document.querySelector('.work-rail [data-target]').click()`)
 	page.Wait(t, `!document.querySelector(".work-tree").hidden && document.querySelector(".work-people").hidden && document.querySelector('[data-view-mode="goal"][aria-pressed="true"]') !== null`)
 	page.AssertClean(t)
+}
+
+func TestWorkEmptyKRShowsIdleDate(t *testing.T) {
+	view := workBoard([]wObj{{title: "Release", krs: []wKR{{title: "Ship"}}}})
+	view.Lanes[0].KeyResults[0].Progress.KeyResult.Deadline = &domain.Deadline{DueOn: "2030-01-20"}
+	h := newWorkShell(t, view)
+	page, cancel := workBrowser(t)
+	defer cancel()
+	for lang, want := range map[string]string{"en": "No work until 2030-01-20", "zh": "2030-01-20 前没有工作"} {
+		page.Navigate(t, h.srv.URL+"/#/work")
+		page.Eval(t, fmt.Sprintf(`localStorage.setItem("teuet.lang", %q)`, lang))
+		page.Navigate(t, "about:blank")
+		page.Navigate(t, h.srv.URL+"/#/work")
+		page.WaitSelector(t, ".kr-chips")
+		for _, width := range []int{1280, 390} {
+			setViewport(t, page, width, 900, width == 390)
+			if got := page.EvalString(t, `document.querySelector(".kr-chips").innerText`); got != want {
+				t.Errorf("%s %d: %q, want %q", lang, width, got, want)
+			}
+		}
+	}
 }

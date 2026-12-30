@@ -81,10 +81,9 @@ func TestM3BrowserViewsAndLiveWrites(t *testing.T) {
 		case "activity":
 			page.Wait(t, fmt.Sprintf(`[...document.querySelectorAll('[data-key="verdict:%s"] .pill-danger')].some(e => e.textContent === 'denied')`, f.delegated.ID))
 		case "decisions":
-			// The Ask and the open finding ride on their item, which L3 holds: nothing there is the owner's alone.
-			page.Wait(t, fmt.Sprintf(`document.querySelector('[data-section="l3-handling"] [data-key="l3:%s"]')
-				&& document.querySelector('[data-section="needs-you"] [data-queue]')
-				&& !document.querySelector('[data-section="needs-you"] [data-attention-item]')`, f.dossier.ID))
+			// The Ask and the open finding ride on their item. Only the person may answer; the supervisor has an alert.
+			page.Wait(t, fmt.Sprintf(`document.querySelector('[data-section="needs-you"] [data-key="%s"] [data-attention-item]')
+				&& document.querySelectorAll('[data-section="l3-handling"] .decisions-l3-row').length === 1`, f.dossier.ID))
 		case "fleet":
 			// K7: the missing quota reading is stated in words, never as its raw reason token.
 			page.Wait(t, `document.querySelector('#view-root').innerText.includes('no credential pools reported')
@@ -103,15 +102,13 @@ func TestM3BrowserViewsAndLiveWrites(t *testing.T) {
 		page.AssertClean(t)
 	}
 
-	// Leave the browser on Work while a separate client commits an Ask on the waiting item. The Activity tab's
-	// own count is the Needs-you read alone (never L3's), so what L3 holds is read straight from the attention
-	// view instead.
+	// Leave the browser on Work while a separate client commits an Ask on the waiting item. The Activity tab
+	// counts what needs the person.
 	showBrowserView(t, page, "work")
-	l3Held := func(n int) string {
-		return fmt.Sprintf(`(async () => (await (await fetch('/api/v1/views/attention')).json()).l3.length === %d)()`, n)
+	needsYou := func(n int) string {
+		return fmt.Sprintf(`document.querySelector('.nav-tab[data-view="activity"] .nav-tab-count')?.textContent.trim() === '%d'`, n)
 	}
-	page.Wait(t, l3Held(1))                                                                  // L3 already holds the seeded Ask's item
-	page.Wait(t, `!document.querySelector('.nav-tab[data-view="activity"] .nav-tab-count')`) // nothing needs the owner yet
+	page.Wait(t, needsYou(1)) // the seeded Ask's item
 	page.Wait(t, fmt.Sprintf(`document.querySelector('[data-key="w:%s"]')`, f.waiter.ID))
 	// Stamp the item's row and scroll, so the update below can prove it patched in place.
 	page.Eval(t, fmt.Sprintf(`(() => {
@@ -126,17 +123,16 @@ func TestM3BrowserViewsAndLiveWrites(t *testing.T) {
 		Question: "Should the live release check continue?", Options: []string{"Approve", "Hold"},
 	})
 	check(t, err)
-	// The live refresh was surgical: the same row now waits on a human, L3's held count moved (the Ask is a
-	// product-tradeoff, which L3 still handles, never the owner), scroll untouched.
+	// The live refresh was surgical: the same row now waits on a human, the person's count moved, scroll untouched.
 	page.Wait(t, `window.__probe.row.dataset.hl === 'needs'`)
-	page.Wait(t, l3Held(2))
+	page.Wait(t, needsYou(2))
 	equal(t, "item row node survived the live update", page.Eval(t, fmt.Sprintf(`window.__probe.row.isConnected
 		&& window.__probe.row === document.querySelector('[data-key="w:%s"]') && window.__probe.row.__stamp === 'kept'`, f.waiter.ID)), any(true))
 	equal(t, "scroll survived the live update", page.Eval(t, `window.scrollY === window.__probe.y && window.scrollY > 0`), any(true))
 	page.Eval(t, `document.querySelector('#view-root').style.paddingBottom = ''`)
-	// The live Ask's item joins what L3 holds.
+	// The live Ask's item joins what needs the person.
 	showBrowserView(t, page, "activity/decisions")
-	page.Wait(t, fmt.Sprintf(`document.querySelector('[data-section="l3-handling"] [data-key="l3:%s"]')`, f.waiter.ID))
+	page.Wait(t, fmt.Sprintf(`document.querySelector('[data-section="needs-you"] [data-key="%s"]')`, f.waiter.ID))
 
 	page.AssertClean(t)
 	pairedEvents(t, f.db)

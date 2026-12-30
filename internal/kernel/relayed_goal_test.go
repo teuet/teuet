@@ -148,8 +148,8 @@ func TestKernelRelayedGoalsLifecycleAndRevert(t *testing.T) {
 	gotKR := unwrap(read(ctx, f.db, func(r store.Reader) (domain.KeyResult, error) { return r.KeyResult(ctx, kr.ID) }))(t)
 	equal(t, "kr moved back", gotKR.ObjectiveID, obj.ID)
 
-	check(t, f.svc.SetKeyResultClosed(ctx, aliceL3, kr.ID, true, relay))
-	check(t, f.svc.SetKeyResultClosed(ctx, aliceL3, kr.ID, false, relay))
+	check(t, f.svc.SetKeyResultClosed(ctx, aliceL3, kr.ID, true, "", relay))
+	check(t, f.svc.SetKeyResultClosed(ctx, aliceL3, kr.ID, false, "", relay))
 	check(t, f.svc.SetObjectiveClosed(ctx, aliceL3, obj.ID, true, relay))
 	check(t, f.svc.SetObjectiveClosed(ctx, aliceL3, obj.ID, false, relay))
 
@@ -303,9 +303,9 @@ func TestKernelRelayedGoalSupersededAndMoveDestinationAndOpenWork(t *testing.T) 
 	// 10. Taking back a relayed reopen with open work under the goal parks the work and records why.
 	objReopen := unwrap(f.svc.CreateObjective(ctx, alice, "Reopen me", 6))(t)
 	krReopen := unwrap(f.svc.CreateKeyResult(ctx, alice, objReopen.ID, "KR reopen"))(t)
-	check(t, f.svc.SetKeyResultClosed(ctx, alice, krReopen.ID, true))
+	check(t, f.svc.SetKeyResultClosed(ctx, alice, krReopen.ID, true, ""))
 	evReopenKR := capture(func(c context.Context) error {
-		return f.svc.SetKeyResultClosed(c, aliceL3, krReopen.ID, false, relay)
+		return f.svc.SetKeyResultClosed(c, aliceL3, krReopen.ID, false, "", relay)
 	})
 	workUnderReopened := unwrap(f.svc.CreateDossier(ctx, aliceL3, domain.DossierDraft{
 		KRID: krReopen.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Work added after reopen"},
@@ -339,7 +339,7 @@ func TestKernelRelayedGoalSupersededAndMoveDestinationAndOpenWork(t *testing.T) 
 	})
 	check(t, f.svc.RevertRelayedGoal(ctx, alice, evSameReopenObj))
 	evSameReopenKR := capture(func(c context.Context) error {
-		return f.svc.SetKeyResultClosed(c, aliceL3, sameKR.ID, false, relay)
+		return f.svc.SetKeyResultClosed(c, aliceL3, sameKR.ID, false, "", relay)
 	})
 	check(t, f.svc.RevertRelayedGoal(ctx, alice, evSameReopenKR))
 	evSameMoveKR := capture(func(c context.Context) error {
@@ -356,11 +356,11 @@ func TestKernelRelayedGoalSupersededAndMoveDestinationAndOpenWork(t *testing.T) 
 
 	// Same-state close on an already closed KR preserves ClosedAt and taking it back keeps it closed.
 	closedKR := unwrap(f.svc.CreateKeyResult(ctx, alice, sameObj.ID, "Closed KR"))(t)
-	check(t, f.svc.SetKeyResultClosed(ctx, alice, closedKR.ID, true))
+	check(t, f.svc.SetKeyResultClosed(ctx, alice, closedKR.ID, true, ""))
 	origClosedAt := unwrap(read(ctx, f.db, func(r store.Reader) (domain.KeyResult, error) { return r.KeyResult(ctx, closedKR.ID) }))(t).ClosedAt
 	f.clock.at = f.clock.at.Add(time.Hour)
 	evSameCloseKR := capture(func(c context.Context) error {
-		return f.svc.SetKeyResultClosed(c, aliceL3, closedKR.ID, true, relay)
+		return f.svc.SetKeyResultClosed(c, aliceL3, closedKR.ID, true, "", relay)
 	})
 	gotClosedKR := unwrap(read(ctx, f.db, func(r store.Reader) (domain.KeyResult, error) { return r.KeyResult(ctx, closedKR.ID) }))(t)
 	if origClosedAt == nil || gotClosedKR.ClosedAt == nil || !gotClosedKR.ClosedAt.Equal(*origClosedAt) {

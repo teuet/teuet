@@ -102,7 +102,10 @@ func (f *teamClientFake) DenyVerdict(_ context.Context, req kernel.DenyVerdictRe
 
 func (f *teamClientFake) L3Brief(_ context.Context, owner domain.ID) (domain.L3Brief, error) {
 	f.brief = owner
-	return domain.L3Brief{Owner: owner, AsOf: testTime, Waiting: []domain.StatusLine{{Title: "Resume the review"}}}, nil
+	return domain.L3Brief{Owner: owner, AsOf: testTime, Waiting: []domain.StatusLine{
+		{Group: domain.StatusNeedsYou, Title: "Vendor refused", Why: "ask", Next: "answer"},
+		{Group: domain.StatusSupervisor, Title: "Resume the review", Why: "finding", Next: "acknowledge"},
+	}}, nil
 }
 
 func (f *teamClientFake) TeamView(_ context.Context, filter kernel.TeamFilter) (domain.TeamView, error) {
@@ -192,7 +195,12 @@ func TestTeamCommandsUseAuthenticatedTarget(t *testing.T) {
 		"--decision", "approve", "--provenance", "human-relayed", "--on-behalf-of", "member-1", "--source-msg-id", "msg-1", "--quote", "Approved")
 	run(0, "denied", "verdict", "deny", "verdict-1", "--reason", "Incorrect")
 	run(0, "2 online nodes", "team", "--member", "member-1")
-	run(0, "Resume the review", "l3", "brief", "--owner", "member-1")
+	brief := string(run(0, "Resume the review", "l3", "brief", "--owner", "member-1", "--text"))
+	for _, section := range []string{"Needs you (1)\n  Vendor refused", "With the supervisor (1)\n  Resume the review"} {
+		if !strings.Contains(brief, section) {
+			t.Errorf("missing %q in brief:\n%s", section, brief)
+		}
+	}
 	run(0, "Remote objective", "objective", "add", "--title", "Remote objective")
 	run(1, "delta-1", "steer", "--scope", "cancel", "--dossier", "d-1", "--base-rev", "1")
 	if fake.revoke != "token-abcdef12" || fake.member.DeputyID == nil || *fake.member.DeputyID != "prev-owner" ||

@@ -349,7 +349,7 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 		unwrap(svc.ApplySteer(ctx, alice, steer.Request{
 			DossierID: dAlice.ID, BaseRev: &dAlice.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel,
 		}))(t)
-		check(t, svc.SetKeyResultClosed(ctx, alice, krAlice.ID, true))
+		check(t, svc.SetKeyResultClosed(ctx, alice, krAlice.ID, true, ""))
 
 		// Preview stays readable to a stranger.
 		preview := unwrap(svc.OKRPrune(ctx, bob, false))(t)
@@ -374,7 +374,7 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 		unwrap(svc.ApplySteer(ctx, bob, steer.Request{
 			DossierID: dBob.ID, BaseRev: &dBob.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel,
 		}))(t)
-		check(t, svc.SetKeyResultClosed(ctx, bob, krBob.ID, true))
+		check(t, svc.SetKeyResultClosed(ctx, bob, krBob.ID, true, ""))
 
 		for _, tc := range []struct {
 			actor domain.Principal
@@ -390,7 +390,7 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 		}
 
 		// Reopen bob's KR so only alice's KR is prunable; alice's supervisor may prune it.
-		check(t, svc.SetKeyResultClosed(ctx, bob, krBob.ID, false))
+		check(t, svc.SetKeyResultClosed(ctx, bob, krBob.ID, false, ""))
 		applied := unwrap(svc.OKRPrune(ctx, aliceSup, true))(t)
 		equal(t, "supervisor pruned alice KR", applied.Applied && len(applied.Removed) == 1, true)
 		if _, err := svc.Dossier(ctx, dAlice.ID); err == nil {
@@ -398,7 +398,7 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 		}
 
 		// Close bob's KR again; bob (owner) may prune his own KR.
-		check(t, svc.SetKeyResultClosed(ctx, bob, krBob.ID, true))
+		check(t, svc.SetKeyResultClosed(ctx, bob, krBob.ID, true, ""))
 		appliedBob := unwrap(svc.OKRPrune(ctx, bob, true))(t)
 		equal(t, "owner pruned bob KR", appliedBob.Applied && len(appliedBob.Removed) == 1, true)
 	})

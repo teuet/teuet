@@ -106,8 +106,9 @@ type demoSwapHandler struct {
 	build   func(os.FileInfo) (*demoGeneration, error)
 	stderr  io.Writer
 
-	mu  sync.RWMutex // guards gen against a concurrent swap draining it
-	gen *demoGeneration
+	mu      sync.RWMutex // guards gen against a concurrent swap draining it
+	gen     *demoGeneration
+	retired sync.WaitGroup
 
 	checkMu     sync.Mutex
 	lastChecked time.Time
@@ -159,7 +160,9 @@ func (h *demoSwapHandler) maybeSwap() {
 	old := h.gen
 	h.gen = next
 	h.mu.Unlock()
+	h.retired.Add(1)
 	go func() {
+		defer h.retired.Done()
 		old.wg.Wait()
 		if err := old.db.Close(); err != nil {
 			fmt.Fprintf(h.stderr, "teuet serve --demo: closing replaced ledger connection: %v\n", err)
@@ -238,6 +241,7 @@ func demoServe(ctx context.Context, home string, cfg watchConfig, stderr io.Writ
 		}
 	})
 
+	swap.retired.Wait()
 	swap.mu.RLock()
 	final := swap.gen
 	swap.mu.RUnlock()
@@ -252,7 +256,7 @@ func buildDemoGeneration(ctx context.Context, path string, id demoFileID, secret
 	if err := checkPrivateFile(path, os.O_RDONLY); err != nil {
 		return nil, err
 	}
-	db, err := deps.sqliteReadOnly(ctx, path)
+	db, err := deps.demoSnapshot(ctx, path)
 	if err != nil {
 		return nil, err
 	}

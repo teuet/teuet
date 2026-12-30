@@ -534,11 +534,20 @@ type LiveMessagesRequest struct {
 	NodeID domain.ID
 	RunIDs []domain.ID
 	Ack    []domain.ID
+	Start  *WorkerStart `json:",omitempty"`
+}
+
+// WorkerStart identifies the adapter about to take the worker's first prompt.
+type WorkerStart struct {
+	RunID      domain.ID
+	LeaseEpoch int64
+	CanInject  bool
 }
 
 // LiveMessagesResult carries undelivered live steer notes in send order by run ID,
 // and the requested IDs of runs that have ended on this node.
 type LiveMessagesResult struct {
+	Brief       string `json:",omitempty"`
 	Messages    map[domain.ID][]domain.Steer
 	EndedRunIDs []domain.ID `json:"ended_run_ids,omitempty"`
 }
@@ -815,7 +824,7 @@ type Commands interface {
 	EditObjective(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) error
 	SetObjectiveClosed(ctx context.Context, actor domain.Principal, objectiveID domain.ID, closed bool, relay ...domain.MessageRelay) error
 	EditKeyResult(ctx context.Context, actor domain.Principal, keyResultID domain.ID, title string, fields ...domain.GoalFields) error
-	SetKeyResultClosed(ctx context.Context, actor domain.Principal, keyResultID domain.ID, closed bool, relay ...domain.MessageRelay) error
+	SetKeyResultClosed(ctx context.Context, actor domain.Principal, keyResultID domain.ID, closed bool, reason string, relay ...domain.MessageRelay) error
 	MoveKeyResult(ctx context.Context, actor domain.Principal, keyResultID, objectiveID domain.ID, relay ...domain.MessageRelay) error
 	RevertRelayedGoal(ctx context.Context, actor domain.Principal, id domain.ID) error
 	MoveDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)

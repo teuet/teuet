@@ -358,7 +358,7 @@ func questionDue(shown string, idle time.Duration) bool {
 // status line, while the wait itself is on the lines for its items.
 func blockingItem(ask *domain.Ask, lines []domain.StatusLine, member domain.ID, now time.Time) *domain.StatusLine {
 	if ask == nil || ask.State != domain.AskOpen || ask.Addressee != member ||
-		ask.SupervisorSince == nil || ask.NeedsPerson() || !ask.Deadline.IsZero() && !now.Before(ask.Deadline) {
+		ask.SupervisorSince == nil || !ask.Deadline.IsZero() && !now.Before(ask.Deadline) {
 		return nil
 	}
 	for i := range lines {

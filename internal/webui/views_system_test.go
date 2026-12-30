@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -170,12 +169,13 @@ func systemShellServer(t *testing.T, owner, l3 *atomic.Int32) *httptest.Server {
 	})
 	mux.HandleFunc("/api/v1/views/board", func(w http.ResponseWriter, r *http.Request) {
 		view := board
+		view.Status = nil
 		for i := range owner.Load() + l3.Load() {
-			line := domain.StatusLine{Group: domain.StatusNeedsYou, Ref: domain.ID(fmt.Sprintf("line-%d", i)), Title: "x", Why: "finding", Since: view.AsOf}
+			line := domain.StatusLine{Group: domain.StatusSupervisor, Ref: domain.ID(fmt.Sprintf("line-%d", i)), Title: "x", Why: "finding", Since: view.AsOf}
 			if i < owner.Load() {
-				line.Why, line.Ask = "ask", &domain.Ask{ID: line.Ref, Kind: domain.AskIrreversibleRisk}
+				line.Group, line.Why = domain.StatusNeedsYou, "ask"
 			}
-			view.Status = append(slices.Clone(view.Status), line)
+			view.Status = append(view.Status, line)
 		}
 		writeTestJSON(w, http.StatusOK, view)
 	})

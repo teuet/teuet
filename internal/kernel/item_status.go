@@ -61,7 +61,10 @@ func (s *service) readItemStatus(ctx context.Context, r store.Reader, id domain.
 	if w.asks, err = r.Asks(ctx, &id); err != nil {
 		return w, err
 	}
-	if err = routeAsks(ctx, r, w.asks, w.asOf); err != nil {
+	if w.supervisors, err = readSupervisors(ctx, r, w.asOf); err != nil {
+		return w, err
+	}
+	if err = w.supervisors.route(ctx, r, w.asks); err != nil {
 		return w, err
 	}
 	if w.groups, err = inbox.ItemStatusGroups(ctx, r, id, w.asks, w.asOf); err != nil {

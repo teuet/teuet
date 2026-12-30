@@ -54,7 +54,7 @@
 .now-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; font-size: 13px; line-height: 18px; }
 .now-phrase { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .now-row[data-group="needs_you"] .now-phrase { color: var(--hold-text); }
-.now-row[data-group="stopped"] .now-phrase { color: var(--danger-text); }
+.now-group[data-group="supervisor"] > summary { font-weight: 400; color: var(--muted); }
 .now-detail { grid-column: 3 / -1; min-width: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .now-detail:empty { display: none; }
 

@@ -1284,12 +1284,7 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 	})
 }
 
-// sayOperation implements `teuet say <dossier> "text"` (SPEC §2.7):
-// an append-only, live info steer targeted at the dossier's current active worker run
-// (auto-resolved by L0; see steer.activeWorkerRunID), delivered on the node's next
-// heartbeat or folded into its next run's brief when none is active yet or injection
-// is unsupported. It reuses the ordinary steer pipeline, so it is attributed, audited,
-// and idempotent under --action-token exactly like `teuet steer --scope info` already is.
+// L0 targets the writer and reports whether the message ended its run (SPEC §2.7).
 func sayOperation(p *options, args []string) (parsedOp, error) {
 	p.maxPositional, p.positionalUsage = 2, "<item> [<text>]"
 	token := p.actionToken()
@@ -1373,8 +1368,15 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 		if req.Payload.Decision && res.Steer != nil {
 			return opResult{data: res, text: fmt.Sprintf("decision %s recorded on item %s", shortID(res.Steer.ID), shortID(dossierID))}, nil
 		}
-		notice := "message kept. No worker is reading it now. Use `teuet say --rework` to request rework"
+		notice := "message kept for the next worker brief. Use `teuet say --rework` to request rework"
 		switch {
+		case len(res.EndedRuns) > 0:
+			notice = "worker " + shortID(res.EndedRuns[0]) + " stopped and queued to continue with the message"
+			if res.RunNotice != "" {
+				notice = "worker stopped. Message kept for the next round. " + res.RunNotice
+			}
+		case len(res.ContinuingRuns) > 0:
+			notice = "message sent to running worker " + shortID(res.ContinuingRuns[0]) + " for live delivery"
 		case res.DeliveryTakenBack:
 			notice = "delivery taken back for rework"
 		case res.State == domain.DossierConfirmed:
@@ -1392,8 +1394,7 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 		case res.Steer != nil && res.Steer.Payload.Remark:
 			notice = "remark kept. No worker will read it. The item owner or their supervisor can request rework with `teuet say --rework`"
 		case res.Steer != nil && res.Steer.TargetRunID != nil:
-			notice = "message kept for running worker " + shortID(*res.Steer.TargetRunID) +
-				". The worker reads it during this run if its runtime takes live messages, otherwise in another round before review"
+			notice = "message kept for the worker's first prompt"
 		case req.Payload.Rework:
 			notice = "message kept. See `teuet show " + shortID(dossierID) + "`"
 		case res.Steer != nil && res.Steer.Payload.ForReviewer():

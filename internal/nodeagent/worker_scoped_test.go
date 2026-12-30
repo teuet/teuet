@@ -142,7 +142,7 @@ func TestWorkerBriefCommandUsesOwnTeuet(t *testing.T) {
 	testGit(t, x.root, "add", "go.mod")
 	testGit(t, x.root, "commit", "-m", "add Go module")
 	tip := testGit(t, x.root, "rev-parse", "refs/heads/main")
-	x.create("Update the guide", domain.Check{ID: "other-check", Kind: domain.CheckProbe, Required: true, Spec: "true"})
+	d := x.create("Update the guide", domain.Check{ID: "other-check", Kind: domain.CheckProbe, Required: true, Spec: "true"})
 	pull := x.pull(domain.RunWorker)
 	x.node.worktrees = NewGitWorktreeManager(t.TempDir())
 
@@ -199,14 +199,14 @@ func TestWorkerBriefCommandUsesOwnTeuet(t *testing.T) {
 		t.Fatalf("startReqs = %d, want 1", len(rt.startReqs))
 	}
 
-	resumedRun := *pull.Run
-	resumedRun.ID = "run-resumed"
-	resumedRun.ResumeRunID = pull.Run.ID
-	resumedRun.ResumeNodeID = x.node.cfg.NodeID
-	resumedRun.SessionID = "sess-1"
-	resumedRun.WorktreePath = first.WorktreePath
-	resumedRun.ResumeBriefDelta = "Run the scoped check again."
-	x.node.executeRun(x.ctx, resumedRun, pull)
+	// The node reports startup to L0, so the continuation needs a real lease.
+	x.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: ptr("Run the scoped check again.")})
+	x.finish(pull.Run, kernel.RunReceipt{
+		Outcome: domain.RunCancelled, SessionID: first.SessionID, WorktreePath: first.WorktreePath,
+		ContextTokens: ptr(int64(100)),
+	})
+	resumed := x.pull(domain.RunWorker)
+	x.node.executeRun(x.ctx, *resumed.Run, resumed)
 	if len(rt.resumeReqs) != 1 {
 		t.Fatalf("resumeReqs = %d, want 1", len(rt.resumeReqs))
 	}

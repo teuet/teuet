@@ -263,7 +263,9 @@ function buildEntry(st, burst) {
     if (soloHandle) soloHandle.prepend(' ');
     // Same rule as itemLine: the dossier's own title (item.title, set once by L0) wins over the Board's
     // own lookup and over item.text, the steer's rationale (SPEC review: mixed titles).
-    const soloTitle = item ? (() => { const title = item.title; return title ? el('span', { class: 'feed-title muted' }, ' ' + oneLine(title, TEXT_MAX)) : null; })() : null;
+    const reason = newest.kind === 'close' && item?.text;
+    const soloTitle = reason ? el('span', { class: 'feed-title-wrap muted' }, ' ' + reason)
+      : item?.title ? el('span', { class: 'feed-title muted' }, ' ' + oneLine(item.title, TEXT_MAX)) : null;
     row1 = el('div', { class: 'feed-entry-line1' }, ...[
       el('span', { class: 'feed-glyph', 'aria-hidden': 'true' }, glyph),
       soloHandle,

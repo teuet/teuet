@@ -1025,17 +1025,28 @@ func (s *service) LiveMessages(ctx context.Context, actor domain.Principal, req 
 	if actor != l0 && (actor.Kind != domain.PrincipalNode || actor.ID != req.NodeID) {
 		return LiveMessagesResult{}, ErrForbidden
 	}
-	if len(req.Ack) > 0 {
-		if _, err := write(ctx, s, actor, func(c command) (struct{}, error) {
-			return struct{}{}, c.ackLiveMessages(req.NodeID, req.Ack)
-		}); err != nil {
+	var result LiveMessagesResult
+	if len(req.Ack) > 0 || req.Start != nil {
+		brief, err := write(ctx, s, actor, func(c command) (string, error) {
+			if len(req.Ack) > 0 {
+				if err := c.ackLiveMessages(req.NodeID, req.Ack); err != nil {
+					return "", err
+				}
+			}
+			if req.Start == nil {
+				return "", nil
+			}
+			return c.startWorker(req.NodeID, *req.Start)
+		})
+		if err != nil {
 			return LiveMessagesResult{}, err
 		}
+		result.Brief = brief
 	}
 	if len(req.RunIDs) == 0 {
-		return LiveMessagesResult{}, nil
+		return result, nil
 	}
-	result := LiveMessagesResult{Messages: map[domain.ID][]domain.Steer{}}
+	result.Messages = map[domain.ID][]domain.Steer{}
 	if err := s.db.View(ctx, func(r store.Reader) error {
 		at := s.clock.Now()
 		workers := map[domain.ID]domain.Run{}
@@ -1079,6 +1090,45 @@ func (s *service) LiveMessages(ctx context.Context, actor domain.Principal, req 
 		return LiveMessagesResult{}, err
 	}
 	return result, nil
+}
+
+const workerInject = "inject"
+
+func (c command) workerStart(id domain.ID) (domain.AuditRow, error) {
+	return c.tx.LatestAudit(c.ctx, store.AuditFilter{EntityID: &id, Kinds: []domain.EventKind{domain.EventRunStarted}})
+}
+
+// Close the gap between lease and launch in the same transaction that makes
+// the adapter's capability visible to say. A failed run returns these notes
+// with the rest of its lease brief.
+func (c command) startWorker(nodeID domain.ID, start WorkerStart) (string, error) {
+	run, err := c.submissionRun(start.RunID)
+	if err != nil {
+		return "", err
+	}
+	if run.NodeID != nodeID || run.Role != domain.RunWorker || run.Kind != domain.KindItem || run.DossierID == nil || run.LeasedAt == nil {
+		return "", invalid("worker start requires an item worker lease")
+	}
+	if err := c.requireLiveSubmission(run, start.LeaseEpoch, "worker"); err != nil {
+		return "", err
+	}
+	if prior, err := c.workerStart(run.ID); err == nil {
+		if (prior.Detail.ReasonCode == workerInject) != start.CanInject {
+			return "", invalid("worker already started with a different capability")
+		}
+		return "", nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	event := c.event(domain.EventRunStarted, domain.EntityRun, run.ID, run.DossierID)
+	if start.CanInject {
+		event.Detail.ReasonCode = workerInject
+	}
+	if err := c.tx.AppendEvent(c.ctx, event); err != nil {
+		return "", err
+	}
+	brief, _, err := dispatch.TakePendingLiveMessages(c.ctx, c.tx, *run.DossierID, run.Role, *run.LeasedAt)
+	return brief, err
 }
 
 func liveMessageForWorker(msg domain.Steer, run domain.Run) bool {

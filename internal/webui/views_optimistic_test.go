@@ -193,6 +193,7 @@ window.fetch = (url, opts) => opts?.method === "POST" ? Promise.reject(new Error
 				p.Wait(t, `!document.querySelector("[data-send-again]").hidden`)
 				p.Click(t, "[data-send-again]")
 				p.Wait(t, `document.querySelector("#action-tray").hidden`)
+				p.Wait(t, `!document.querySelector(".action-sheet")`)
 				p.eq("offline warning cleared", toastCount, "0")
 				p.eq("retry sheet closed", `document.querySelector("#modal-root").textContent`, "")
 				p.Click(t, "[data-more] summary")
@@ -202,7 +203,7 @@ window.fetch = (url, opts) => opts?.method === "POST" ? Promise.reject(new Error
 				p.SetInput(t, "[data-action-reason]", "No longer needed")
 				p.Eval(t, `document.querySelector("[data-hold]").dispatchEvent(new PointerEvent("pointerdown"))`)
 				p.advance(1000, 2)
-				p.Wait(t, `window.__refreshes >= 2`)
+				p.Wait(t, `!document.querySelector(".action-sheet")`)
 				p.eq("cancel sheet closed", `document.querySelector("#modal-root").textContent`, "")
 			})
 		}

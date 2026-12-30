@@ -248,13 +248,18 @@ func TestWorkerHandsInEarlierDelivery(t *testing.T) {
 
 			const answer = "The guide already covers the command."
 			runWorker := func(edit func(plugin.StartRequest)) (*domain.Run, kernel.RunReceipt) {
-				x.node.runtimes["fake"] = &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				rt := &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
 					edit(req)
 					if err := emit(plugin.Event{Output: answer}); err != nil {
 						return err
 					}
 					return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
 				}}
+				if cause == "unread message" {
+					// The worker delivers before the node acknowledges the injection.
+					rt.hs.Capabilities = []string{plugin.CapabilityInject}
+				}
+				x.node.runtimes["fake"] = rt
 				lease := x.pull(domain.RunWorker)
 				receipt := x.node.executeRun(x.ctx, *lease.Run, lease)
 				x.finish(lease.Run, receipt)

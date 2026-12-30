@@ -1339,9 +1339,10 @@ func (s *scheduler) recordLease(ctx context.Context, tx store.Tx, q *leaseQueue,
 		}
 	}
 	var liveNotes string
+	var liveIDs []domain.ID
 	if leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker ||
 		leased.Role == domain.RunReviewer && !leased.CommentReview()) {
-		liveNotes, err = takePendingLiveMessages(ctx, tx, dossierPtr.ID, leased.Role, now)
+		liveNotes, liveIDs, err = TakePendingLiveMessages(ctx, tx, dossierPtr.ID, leased.Role, now)
 		if err != nil {
 			return PullResult{}, err
 		}
@@ -1444,7 +1445,7 @@ func (s *scheduler) recordLease(ctx context.Context, tx store.Tx, q *leaseQueue,
 	if choice.brief != "" {
 		out.Brief, err = selfContainedBrief(ctx, tx, q.objects, dossierPtr, leased, choice.brief)
 	} else {
-		out.Brief, err = s.renderLeaseBrief(ctx, tx, dossierPtr, leased, out.BaseRefs, publishedTargets, out.ChangedPaths)
+		out.Brief, err = s.renderLeaseBrief(ctx, tx, dossierPtr, leased, out.BaseRefs, publishedTargets, out.ChangedPaths, liveIDs...)
 	}
 	if err != nil {
 		return PullResult{}, err
@@ -2461,25 +2462,20 @@ const reviewFactsNote = "State each problem as one finding with these facts and 
 	"If your answer has fields for this, fill them. Otherwise write one line for each finding: Finding: <reach> | <effect> | <fix_lines> | <location> | <scenario>, " +
 	"and end with exactly one standalone final line: Review-Disposition: approve or Review-Disposition: request_changes (choose one).\n"
 
-// renderLeaseBrief produces the reproducible fast-path input (SPEC §4.1, §4.5).
-// The verifier and merge runner consume their inputs as JSON.
-// baseRefs is the typed copy of the "Merge target" lines (see leaseTargets).
-// takePendingLiveMessages returns a dossier's still-undelivered `teuet say` notes and marks
-// them delivered in the same transaction as the lease that carries them (SPEC §2.7): the
-// fallback for a live message that never reached a running adapter, because none was active,
-// the runtime declared no CapabilityInject, or the run ended first. Reviewer notes wait
-// for review unless they were sent too late and the delivery was taken back for them.
-func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.ID, role domain.RunRole, now time.Time) (string, error) {
+// TakePendingLiveMessages folds unread notes into the brief at lease or startup.
+// Both use the lease timestamp so an unsuccessful run returns the whole brief.
+// Reviewer notes wait for review unless the delivery was taken back for them.
+func TakePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.ID, role domain.RunRole, now time.Time) (string, []domain.ID, error) {
 	pending, err := tx.PendingLiveMessages(ctx, dossierID)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if role == domain.RunReviewer {
 		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return !m.Payload.ForReviewer() })
 	} else if slices.ContainsFunc(pending, func(m domain.Steer) bool { return m.Payload.ForReviewer() }) {
 		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &dossierID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		returned := map[domain.ID]bool{}
 		for _, row := range rows {
@@ -2492,7 +2488,7 @@ func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return m.Payload.ForReviewer() && !returned[m.ID] })
 	}
 	if len(pending) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
 	var lines []string
 	ids := make([]domain.ID, 0, len(pending))
@@ -2503,9 +2499,9 @@ func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 		ids = append(ids, msg.ID)
 	}
 	if err := tx.MarkLiveMessagesDelivered(ctx, ids, now); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return strings.Join(lines, "\n"), nil
+	return strings.Join(lines, "\n"), ids, nil
 }
 
 // selfContainedBrief adds to the queued brief of a self-contained run what holds at its lease.
@@ -2522,7 +2518,10 @@ func selfContainedBrief(ctx context.Context, tx store.Reader, objects cas.Store,
 	return queued, nil
 }
 
-func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, published map[domain.ID]string, reviewChangedPaths []string) (string, error) {
+// renderLeaseBrief produces the reproducible fast-path input (SPEC §4.1, §4.5).
+// The verifier and merge runner consume their inputs as JSON.
+// baseRefs is the typed copy of the "Merge target" lines (see leaseTargets).
+func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, published map[domain.ID]string, reviewChangedPaths []string, liveIDs ...domain.ID) (string, error) {
 	var err error
 	var knownText string
 	if run.Role == domain.RunWorker || run.Role == domain.RunReviewer {
@@ -2577,7 +2576,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				return "", err
 			}
 		}
-		if later, notes, err = infoNotes(ctx, tx, *d, goal.at, run.Role); err != nil {
+		if later, notes, err = infoNotes(ctx, tx, *d, goal.at, run.Role, liveIDs); err != nil {
 			return "", err
 		}
 	}
@@ -3121,7 +3120,7 @@ func decisionReasons(ctx context.Context, tx store.Reader, d domain.Dossier, goa
 // infoNotes returns, newest first, all that the owner or their supervisor said after goalAt, when the
 // goal was written, in an info-scope steer note or with a decision, and the other notes, capped.
 // Only a reviewer gets those addressed to it (SPEC §2.7).
-func infoNotes(ctx context.Context, tx store.Reader, d domain.Dossier, goalAt time.Time, role domain.RunRole) (later []saidWords, older []string, err error) {
+func infoNotes(ctx context.Context, tx store.Reader, d domain.Dossier, goalAt time.Time, role domain.RunRole, liveIDs []domain.ID) (later []saidWords, older []string, err error) {
 	steers, err := tx.Steers(ctx, d.ID)
 	if err != nil {
 		return nil, nil, err
@@ -3135,6 +3134,10 @@ func infoNotes(ctx context.Context, tx store.Reader, d domain.Dossier, goalAt ti
 		s := steers[i]
 		if s.Scope != domain.SteerInfo || s.Payload.Note == nil || s.Payload.Decision || s.Payload.Remark ||
 			role != domain.RunReviewer && s.Payload.ForReviewer() {
+			continue
+		}
+		// Only this lease's messages are already in the prompt. Consecutive leases can share a timestamp.
+		if s.Live && slices.Contains(liveIDs, s.ID) {
 			continue
 		}
 		note := strings.TrimSpace(*s.Payload.Note)

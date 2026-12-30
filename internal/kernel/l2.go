@@ -193,16 +193,9 @@ func (c command) moveRuntime(allowed []string, target string) ([]string, error) 
 
 // ownerGrant returns a grant of the owner under which the approval of a supervisor confirms d.
 func (c command) ownerGrant(d domain.Dossier) (domain.ID, error) {
-	grants, err := c.tx.Grants(c.ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	for _, grant := range grants {
-		if ok, err := c.grantAccepts(grant, domain.Principal{ID: grant.GranteeID, Kind: domain.PrincipalL3}, d, c.at); err != nil || ok {
-			return grant.ID, err
-		}
-	}
-	return "", nil
+	return c.grants().accepting(func(grant domain.AuthorizationGrant) domain.Principal {
+		return domain.Principal{ID: grant.GranteeID, Kind: domain.PrincipalL3}
+	}, d, c.at)
 }
 
 // l2Analysis is what L2 last said about the item for its present goal, for the question to the

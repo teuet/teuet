@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	MessageStop             = "worker_message"
 	worktreeEnvFailureLimit = 2
 	// A larger session costs more to go on in than a new one, and the vendor's cache lasts an hour.
 	sessionMaxTokens = 200_000
@@ -79,7 +80,11 @@ func continueSession(ctx context.Context, tx store.Reader, d domain.Dossier, pre
 		return err
 	}
 	ending := runEnding(prev, rows)
-	if ending.context == nil || *ending.context > sessionMaxTokens || ending.reasonCode == "refused" || endedForSilence(prev.ID, ending, rows) {
+	// A message can stop the adapter before it reports its first token count.
+	if ending.context == nil && ending.reasonCode != MessageStop {
+		return nil
+	}
+	if ending.context != nil && *ending.context > sessionMaxTokens || ending.reasonCode == "refused" || endedForSilence(prev.ID, ending, rows) {
 		return nil
 	}
 	if leased.Role == domain.RunWorker { // a reviewer's brief says itself what is new

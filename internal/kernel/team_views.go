@@ -776,7 +776,8 @@ func teamDecisions(ctx context.Context, r store.Reader, rows []domain.AuditRow, 
 			add(row.EventID, domain.ID(row.Actor.String()), "known", row.At, domain.TeamDecisionItem{Text: redact(text)}, row.EventID)
 			continue
 		}
-		if row.Actor.Kind != domain.PrincipalHuman || !metrics.InWindow(row.At, window) {
+		supervisorClosed := row.Kind == domain.EventOKRClosed && row.Actor.Kind == domain.PrincipalL3 && row.Detail.Relay == nil
+		if row.Actor.Kind != domain.PrincipalHuman && !supervisorClosed || !metrics.InWindow(row.At, window) {
 			continue
 		}
 		var dossierID domain.ID
@@ -802,13 +803,20 @@ func teamDecisions(ctx context.Context, r store.Reader, rows []domain.AuditRow, 
 			kind = "move"
 		case domain.EventOKRClosed, domain.EventOKRReopened, domain.EventOKRMoved:
 			item.Handle = handles[row.EntityID]
+			if row.Kind != domain.EventOKRMoved && row.EntityKind == domain.EntityKeyResult && row.Detail.ReasonCode != relayedGoalRevertedReason {
+				item.Text = redact(row.Detail.ReasonCode)
+			}
 			kind = map[domain.EventKind]string{domain.EventOKRClosed: "close", domain.EventOKRReopened: "reopen", domain.EventOKRMoved: "move"}[row.Kind]
 			if row.Kind == domain.EventOKRMoved && row.EntityKind == domain.EntityObjective {
 				kind = "renumber"
 			}
 		}
 		if kind != "" {
-			add(row.EventID, row.Actor.ID, kind, row.At, item, row.EventID)
+			actor := row.Actor.ID
+			if supervisorClosed {
+				actor = domain.ID(row.Actor.String())
+			}
+			add(row.EventID, actor, kind, row.At, item, row.EventID)
 		}
 	}
 	slices.SortFunc(all, func(a, b domain.TeamDecision) int { return recentFirst(a.At, a.ID, b.At, b.ID) })

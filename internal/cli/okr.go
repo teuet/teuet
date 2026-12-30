@@ -41,13 +41,19 @@ func okrOperation(p *options, args []string) (parsedOp, error) {
 		}
 	case verb == "close" || verb == "reopen":
 		closed := verb == "close"
-		relay := relayFlags(p)
+		relay, reason := relayFlags(p), new(string)
+		if kind == domain.EntityKeyResult {
+			reason = p.String("reason", "", "why; a supervisor says how the target was met unless the due date has passed")
+		}
 		apply = func(ctx context.Context, s *operator, id domain.ID) (string, domain.MessageRelay, error) {
-			r := relay()
+			r, done := relay(), verb+"d"
 			if kind == domain.EntityObjective {
-				return verb + "d", r, s.l0.SetObjectiveClosed(ctx, s.actor, id, closed, r)
+				return done, r, s.l0.SetObjectiveClosed(ctx, s.actor, id, closed, r)
 			}
-			return verb + "d", r, s.l0.SetKeyResultClosed(ctx, s.actor, id, closed, r)
+			if closed && !r.Any() && s.actor.Kind == domain.PrincipalL3 {
+				done += "; the person opens it again with teuet kr reopen " + shortID(id)
+			}
+			return done, r, s.l0.SetKeyResultClosed(ctx, s.actor, id, closed, *reason, r)
 		}
 	case kind == domain.EntityKeyResult:
 		objective := p.text("objective", "target Objective ID or handle")

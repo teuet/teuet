@@ -17,9 +17,9 @@ func TestAttentionSurfacesKRWithAllWorkLanded(t *testing.T) {
 	at := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 	landedAt := at.Add(-time.Hour)
 
-	allLanded := domain.KeyResult{ID: "kr-landed", ObjectiveID: "o1", Title: "Ship the thing", Handle: domain.NewHandle("O1", "KR", 1)}
-	closedAllLanded := domain.KeyResult{ID: "kr-closed", ObjectiveID: "o1", Title: "Closed already", Closed: true, Handle: domain.NewHandle("O1", "KR", 2)}
-	stillInFlight := domain.KeyResult{ID: "kr-inflight", ObjectiveID: "o1", Title: "Still cooking", Handle: domain.NewHandle("O1", "KR", 3)}
+	allLanded := domain.KeyResult{ID: "kr-landed", ObjectiveID: "o1", Owner: "u", Title: "Ship the thing", Handle: domain.NewHandle("O1", "KR", 1)}
+	closedAllLanded := domain.KeyResult{ID: "kr-closed", ObjectiveID: "o1", Owner: "u", Title: "Closed already", Closed: true, Handle: domain.NewHandle("O1", "KR", 2)}
+	stillInFlight := domain.KeyResult{ID: "kr-inflight", ObjectiveID: "o1", Owner: "u", Title: "Still cooking", Handle: domain.NewHandle("O1", "KR", 3)}
 	krs := []domain.KeyResult{allLanded, closedAllLanded, stillInFlight}
 
 	dossiers := []domain.Dossier{
@@ -70,8 +70,8 @@ func TestAttentionSurfacesKRWithAllWorkLanded(t *testing.T) {
 func TestAttentionSkipsKRWithNoItemsOrOpenWork(t *testing.T) {
 	at := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
 
-	noItems := domain.KeyResult{ID: "kr-empty", ObjectiveID: "o1", Title: "Not started", Handle: domain.NewHandle("O1", "KR", 1)}
-	paused := domain.KeyResult{ID: "kr-paused", ObjectiveID: "o1", Title: "Paused", Paused: true, Handle: domain.NewHandle("O1", "KR", 2)}
+	noItems := domain.KeyResult{ID: "kr-empty", ObjectiveID: "o1", Owner: "u", Title: "Not started", Handle: domain.NewHandle("O1", "KR", 1)}
+	paused := domain.KeyResult{ID: "kr-paused", ObjectiveID: "o1", Owner: "u", Title: "Paused", Paused: true, Handle: domain.NewHandle("O1", "KR", 2)}
 	krs := []domain.KeyResult{noItems, paused}
 
 	dossiers := []domain.Dossier{
@@ -91,4 +91,37 @@ func TestAttentionSkipsKRWithNoItemsOrOpenWork(t *testing.T) {
 	equal(t, "unpausing surfaces the KR", slices.ContainsFunc(again.L3, func(it domain.StatusLine) bool {
 		return it.Why == "kr_landed" && it.Handle == paused.Handle.Handle
 	}), true)
+}
+
+func TestPausedSupervisorReturnsCloseToPerson(t *testing.T) {
+	f := newStatusFixture(t)
+	ctx := t.Context()
+	unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: owner.ID}))(t)
+	routeTestSupervisor(t, f.fixture, ownerL3, owner.ID)
+	f.item("landed", domain.DossierConfirmed, domain.WaitNone)
+	equal(t, "before pause", f.line(f.kr.ID).Group, domain.StatusSupervisor)
+	unwrap(f.svc.SwitchL3(ctx, owner, L3SwitchRequest{Mode: domain.L3Paused, ExpectedEpoch: new(int64)}))(t)
+	board := unwrap(f.svc.BoardView(ctx, owner.ID))(t)
+	line := lineOf(board.Status, f.kr.ID)
+	if line == nil || line.Group != domain.StatusNeedsYou || line.Next != "close" {
+		t.Fatalf("after pause: %+v", line)
+	}
+}
+
+func TestFutureKRWithoutWork(t *testing.T) {
+	f := newStatusFixture(t)
+	due := f.clock.at.AddDate(0, 0, 2).Format(time.DateOnly)
+	check(t, f.svc.EditKeyResult(t.Context(), owner, f.kr.ID, f.kr.Title, domain.GoalFields{DueOn: &due}))
+	for _, state := range []string{"empty", "cancelled"} {
+		if state == "cancelled" {
+			f.item("cancelled", domain.DossierCancelled, domain.WaitNone)
+		}
+		t.Run(state, func(t *testing.T) {
+			now := unwrap(f.svc.Now(t.Context(), owner.ID))(t)
+			line := lineOf(now.Status, f.kr.ID)
+			if line == nil || line.Group != domain.StatusWaiting || line.Why != "kr_idle" || line.Next != "" || line.Deadline == nil || line.Deadline.DueOn != due {
+				t.Fatalf("idle goal: %+v", line)
+			}
+		})
+	}
 }

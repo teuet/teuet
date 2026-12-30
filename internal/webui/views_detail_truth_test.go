@@ -83,7 +83,7 @@ func TestOneStateVocabularyAcrossViews(t *testing.T) {
 	cell.Headline.Stage, cell.Headline.Status, cell.Headline.Kind, cell.Headline.WaitingOn = domain.StageVerify, domain.PipelineFailed, "failed", domain.WaitL3
 	kr.Tree.Failed = 1
 	view.Lanes[0].Progress.Failed = 1
-	view.Status = []domain.StatusLine{{Group: domain.StatusStopped, DossierID: cell.DossierID, Handle: cell.Handle, Title: cell.Title, Why: "failed", Stage: domain.StageVerify, Since: view.AsOf}}
+	view.Status = []domain.StatusLine{{Group: domain.StatusSupervisor, DossierID: cell.DossierID, Handle: cell.Handle, Title: cell.Title, Why: "failed", Stage: domain.StageVerify, Since: view.AsOf}}
 	h := newWorkShellWith(t, view, false)
 	p, cancel := workBrowser(t)
 	defer cancel()

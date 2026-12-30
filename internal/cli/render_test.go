@@ -467,7 +467,7 @@ func TestOperatorTextSummaries(t *testing.T) {
 			want:  "steer ffff6666 applied to dossier cccc3333 (scope=park, rev 4)"},
 		{args: strings.Fields("steer --scope park --dossier id-d-0000cccc3333 --base-rev 5 --reason Pause"),
 			steer: steer.Result{Outcome: steer.RateLimited, CurrentRev: 5, RetryAt: ptr(time.Date(2026, 1, 2, 3, 34, 5, 0, time.UTC))},
-			want:  "steer rate-limited on dossier cccc3333 (current rev 5): interrupting correction limit reached; next accepted at 2026-01-02T03:34:05Z; use `teuet say` to reach the running worker without ending it",
+			want:  "steer rate-limited on dossier cccc3333 (current rev 5): interrupting correction limit reached; next accepted at 2026-01-02T03:34:05Z; use `teuet say` to reach the running worker now",
 			err:   "interrupting correction limit reached"},
 		{args: strings.Fields("verdict --dossier id-d-0000cccc3333 --intent-rev 2 --artifact abcdef0123456789 --decision approve --reason LGTM"),
 			want: `verdict v-1 approve on dossier cccc3333 (intent rev 2, artifact abcdef012345): "LGTM"`},
