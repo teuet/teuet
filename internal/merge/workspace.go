@@ -75,7 +75,7 @@ func CloneWorkspace(ctx context.Context, source, path string, linkObjects bool, 
 				_, err = RunGit(ctx, path, "remote", "remove", "origin")
 			}
 			if err == nil && link {
-				err = os.WriteFile(filepath.Join(path, ".git", workspaceLinksFile), nil, 0o600)
+				err = os.WriteFile(filepath.Join(path, ".git", workspaceLinksFile), []byte(source), 0o600)
 			}
 		}
 		if err == nil {
@@ -92,15 +92,17 @@ func CloneWorkspace(ctx context.Context, source, path string, linkObjects bool, 
 
 // PrivatizeWorkspace breaks any hard links from CloneWorkspace before a
 // runtime with narrower filesystem access resumes it, preserving its session.
-func PrivatizeWorkspace(ctx context.Context, gitDir string) error {
+// Links to the objects of the repository own stay.
+func PrivatizeWorkspace(ctx context.Context, gitDir, own string) error {
 	marker := filepath.Join(gitDir, workspaceLinksFile)
-	if _, err := os.Lstat(marker); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
+	source, err := os.ReadFile(marker)
+	if errors.Is(err, os.ErrNotExist) || err == nil && string(source) == own {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	err := filepath.WalkDir(filepath.Join(gitDir, "objects"), func(path string, entry fs.DirEntry, err error) error {
+	err = filepath.WalkDir(filepath.Join(gitDir, "objects"), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}

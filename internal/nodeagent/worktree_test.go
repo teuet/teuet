@@ -1,14 +1,13 @@
 package nodeagent
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -45,63 +44,51 @@ func TestRoundSharesObjectsAndSurvivesSourceGC(t *testing.T) {
 	testGit(t, wt.Path, "fsck", "--full")
 }
 
-func TestRoundCopiesAcrossFilesystems(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("requires a second filesystem at /dev/shm")
-	}
-	temp := os.TempDir()
-	repo := testRepository(t)
-	if !strings.HasPrefix(repo, temp+string(filepath.Separator)) {
-		t.Fatalf("source repository %q is outside TMPDIR %q", repo, temp)
-	}
-	t.Run("copy", func(t *testing.T) {
-		base, err := os.MkdirTemp("/dev/shm", "teuet-workspace-*")
-		if err != nil {
-			t.Skipf("cannot create workspace on /dev/shm: %v", err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(base) })
-		oid := testGit(t, repo, "rev-parse", "HEAD")
-		object := filepath.Join("objects", oid[:2], oid[2:])
-		source := filepath.Join(repo, ".git", object)
-		if err := os.Link(source, filepath.Join(base, "probe")); !errors.Is(err, syscall.EXDEV) {
-			t.Skipf("test requires cross-filesystem hard-link failure, got %v", err)
-		}
-		wt, err := NewGitWorktreeManager(base).Prepare(t.Context(), repo, "item", "check", true, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		assertWorkspaceFileIdentity(t, source, filepath.Join(wt.CommonGitDir, object), false)
-		testGit(t, wt.Path, "fsck", "--full")
-	})
-}
-
-func TestCustomRuntimeCopiesWorkspaceObjects(t *testing.T) {
+func TestCustomRuntimeSharesObjectsOnlyWithItsCommand(t *testing.T) {
 	t.Parallel()
 	repo := testRepository(t)
 	wm := NewGitWorktreeManager(t.TempDir()).(*gitWorktreeManager)
 	ctx := workspaceContext(t.Context(), RuntimeSpec{Command: "container-wrapper"})
-	wt, err := wm.Prepare(ctx, repo, "item", "private", false, "")
-	if err != nil {
-		t.Fatal(err)
+	prepare := func(ctx context.Context, run domain.ID) Worktree {
+		t.Helper()
+		wt, err := wm.Prepare(ctx, repo, "item", run, false, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wt
 	}
+	resume := func(ctx context.Context, run domain.ID) {
+		t.Helper()
+		if _, ok := wm.resume(ctx, repo, "item", run, "HEAD"); !ok {
+			t.Fatalf("custom runtime could not resume %s", run)
+		}
+	}
+	wt := prepare(ctx, "first")
 	oid := testGit(t, repo, "rev-parse", "HEAD")
 	object := filepath.Join("objects", oid[:2], oid[2:])
 	if runtime.GOOS == "windows" {
 		assertWorkspaceFileIdentity(t, filepath.Join(repo, ".git", object), filepath.Join(wt.CommonGitDir, object), false)
-	} else {
-		packs, err := filepath.Glob(filepath.Join(wm.baseDir, repositoriesDir, "*", "objects", "pack", "*.pack"))
-		if err != nil || len(packs) != 1 {
-			t.Fatalf("packs of the kept repository = %v, %v", packs, err)
-		}
-		assertWorkspaceFileIdentity(t, packs[0], filepath.Join(wt.CommonGitDir, "objects", "pack", filepath.Base(packs[0])), false)
-	}
-	testGit(t, wt.Path, "fsck", "--full")
-	if _, ok := wm.resume(ctx, repo, "item", "private", "HEAD"); !ok {
-		t.Fatal("custom runtime could not resume its private workspace")
-	}
-	if runtime.GOOS == "windows" {
+		resume(ctx, "first")
 		return
 	}
+	pack := func(gitDir string) string {
+		t.Helper()
+		packs, err := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "*.pack"))
+		if err != nil || len(packs) != 1 {
+			t.Fatalf("packs in %s = %v, %v", gitDir, packs, err)
+		}
+		return packs[0]
+	}
+	first := pack(wt.CommonGitDir)
+	assertWorkspaceFileIdentity(t, first, pack(prepare(ctx, "second").CommonGitDir), true)
+	other := workspaceContext(t.Context(), RuntimeSpec{Command: "container-wrapper", Args: []string{"--open"}})
+	assertWorkspaceFileIdentity(t, first, pack(prepare(other, "other").CommonGitDir), false)
+
+	resume(ctx, "second")
+	assertWorkspaceFileIdentity(t, first, pack(filepath.Join(worktreeDir(wm.baseDir, repo, "item", "second"), ".git")), true)
+	resume(other, "second")
+	assertWorkspaceFileIdentity(t, first, pack(filepath.Join(worktreeDir(wm.baseDir, repo, "item", "second"), ".git")), false)
+	testGit(t, wt.Path, "fsck", "--full")
 	for i, cmd := range []string{
 		"teuet-runtime-claude",
 		"teuet-runtime-codex",

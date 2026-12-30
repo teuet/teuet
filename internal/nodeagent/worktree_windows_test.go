@@ -2,11 +2,13 @@ package nodeagent
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/merge"
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowsWorktreePreservesLFModeAndLongPaths(t *testing.T) {
@@ -63,5 +65,30 @@ func TestWindowsWorktreePreservesLFModeAndLongPaths(t *testing.T) {
 	if !pathWithinDir(strings.ToUpper(wt.Path), base) ||
 		worktreeDir(base, repo, "item", "run") != worktreeDir(base, strings.ToUpper(repo), "item", "run") {
 		t.Fatal("Windows worktree identity depends on case")
+	}
+}
+
+func TestWindowsWorktreeRootNeedsWriteAccess(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := WorktreeRoot(dir); err != nil {
+		t.Fatal(err)
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	icacls := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("icacls", append([]string{dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("icacls %v: %v\n%s", args, err, out)
+		}
+	}
+	icacls("/inheritance:r", "/grant:r", "*"+user.User.Sid.String()+":(OI)(CI)RX")
+	defer icacls("/reset")
+	if _, err := os.ReadDir(dir); err != nil {
+		t.Fatalf("the directory must stay readable: %v", err)
+	}
+	if _, err := WorktreeRoot(dir); err == nil {
+		t.Fatal("a directory without write access was accepted")
 	}
 }
