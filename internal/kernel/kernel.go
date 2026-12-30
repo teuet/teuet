@@ -534,11 +534,20 @@ type LiveMessagesRequest struct {
 	NodeID domain.ID
 	RunIDs []domain.ID
 	Ack    []domain.ID
+	Start  *WorkerStart `json:",omitempty"`
+}
+
+// WorkerStart identifies the adapter about to take the worker's first prompt.
+type WorkerStart struct {
+	RunID      domain.ID
+	LeaseEpoch int64
+	CanInject  bool
 }
 
 // LiveMessagesResult carries undelivered live steer notes in send order by run ID,
 // and the requested IDs of runs that have ended on this node.
 type LiveMessagesResult struct {
+	Brief       string `json:",omitempty"`
 	Messages    map[domain.ID][]domain.Steer
 	EndedRunIDs []domain.ID `json:"ended_run_ids,omitempty"`
 }

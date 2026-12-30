@@ -88,7 +88,7 @@ func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult
 	if context.Cause(runCtx) == errRunEnded {
 		// A revoked lease can account for model use through a usage-only late receipt.
 		if run.Role != domain.RunVerifier && run.Role != domain.RunMerge &&
-			(receipt.Tokens != nil || receipt.TokenParts != (domain.TokenParts{}) || receipt.Cost != nil) {
+			(receipt.SessionID != "" || receipt.Tokens != nil || receipt.TokenParts != (domain.TokenParts{}) || receipt.Cost != nil) {
 			receipt.RunID, receipt.LeaseEpoch = run.ID, run.LeaseEpoch
 			receipt.Outcome = domain.RunCancelled
 			receipt.Artifacts, receipt.Probes = nil, nil

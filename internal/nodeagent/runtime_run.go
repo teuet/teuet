@@ -292,7 +292,8 @@ func (a *agent) runPreparedRuntime(ctx context.Context, run domain.Run, pull ker
 		return environmentFailure("start another %q adapter: %v", run.Runtime, err)
 	}
 	defer release()
-	digest := rt.Handshake().InstructionSurfaceDigest
+	handshake := rt.Handshake()
+	digest := handshake.InstructionSurfaceDigest
 	defer func() {
 		if receipt.InstructionSurfaceDigest == "" {
 			receipt.InstructionSurfaceDigest = digest
@@ -465,6 +466,23 @@ func (a *agent) runPreparedRuntime(ctx context.Context, run domain.Run, pull ker
 		setZeroCost(&receipt)
 		execErr = onEvent(plugin.Event{Output: tooManyExposed(pull.Place, w.exposed)})
 	} else {
+		if run.Role == domain.RunWorker && run.Kind == domain.KindItem && run.DossierID != nil && a.client != nil {
+			res, err := a.client.LiveMessages(runCtx, kernel.LiveMessagesRequest{
+				NodeID: a.cfg.NodeID, Start: &kernel.WorkerStart{
+					RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
+					CanInject: slices.Contains(handshake.Capabilities, plugin.CapabilityInject),
+				},
+			})
+			if err != nil {
+				return environmentFailure("report worker start: %v", err)
+			}
+			if res.Brief != "" {
+				prefix := res.Brief + "\n\n"
+				startReq.Prompt = prefix + startReq.Prompt
+				initialPrompt = startReq.Prompt
+				basePrompt = prefix + basePrompt
+			}
+		}
 		execErr = execute(startReq)
 	}
 	// A lost session gets one fresh start in the same worktree. Refusals and unknown

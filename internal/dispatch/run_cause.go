@@ -41,6 +41,9 @@ func inferRunCause(ctx context.Context, tx store.Reader, d domain.Dossier, kind 
 	if last.IntentRev != d.Intent.Rev {
 		return domain.RunCauseGoalChanged, nil
 	}
+	if req.Continue {
+		return last.Cause, nil
+	}
 	// An interrupted conflict round stays one, so that it uses no rework budget (SPEC §4.2).
 	// A rejection that ends it is a round of its own.
 	interrupted := domain.RunCauseInterrupted

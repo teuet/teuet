@@ -359,8 +359,13 @@ Platform refusal, account failure, cancel and park always end work at once.
 
 **Notes.**
 An `info` payload carries a `note`.
-- `teuet say <item> <text>` reaches the active worker if its adapter declares `inject` (§12.2), otherwise it waits for the next worker brief.
-  If the worker delivers without reading it, L0 returns the delivery to the worker before review.
+- `teuet say <item> <text>` reaches the running writer through `inject` when its adapter declares it (§12.2).
+  The node reports the adapter's capability at startup and adds messages received since the lease to the first prompt.
+  Without `inject`, L0 ends the running writer's lease and queues a continuation with the message at once, using the session and working directory of the interrupted run (§8.7).
+  The continuation keeps the original cause and the stop counts toward no attempt, retry, rework or interruption limit and raises no alert.
+  Messages received before the continuation starts go into that same round.
+  A queued or leased writer awaiting startup keeps its run, and messages leave other roles alone.
+  If a targeted message is still unacknowledged when the worker delivers, L0 returns the delivery to the worker before review.
   Its brief says that leaving the commit in place delivers the same result and that putting the branch back to its base withdraws it (§4.5).
   A text that starts with `For the reviewer` waits for the next reviewer brief.
   A run that ends without success leaves its brief's messages unread.
@@ -369,7 +374,7 @@ An `info` payload carries a `note`.
 - `teuet say --rework <item> <text>` (a live steer with `payload.rework: true` in the API) returns the delivery to the worker with the message (§8.7); on an open item waiting on L2 it settles that wait and queues a worker round with the message, and on one waiting on L3 for an escalation or rework limit it answers the open Ask as `retry` with the message as reason.
   A delivery that landed can be taken back too: the worker goes on from the tip of the target with further commits.
   L0 refuses rework while the delivery is landing, and once the item is confirmed it names `teuet reopen`.
-  The answer identifies the targeted worker, says that the message was kept and how to ask for rework, or says that the delivery was taken back.
+  The answer reports live delivery, a stop and continuation, a message kept for the next brief, or a delivery taken back.
 - Use `teuet steer <item> --scope info --note <text>` for information that can wait.
   L0 records it for the next brief, including a continued session, without holding a review or merge or starting another worker.
 - `--decision "<text>" [--replaces <decision>]` records a decision, which is never live; `replaces` names the one, on any item, that it makes invalid.
@@ -2002,6 +2007,7 @@ An item with an `outcome_unknown` action (§4.10) MUST NOT take further irrevers
 
 ### 8.7 Going on in the last session
 The next round of the same role on the same item goes on in the session of its last round when runtime and model are the same, the session holds at most 200,000 tokens (the context of its last step), stopped less than an hour ago, and did not end by silence or a platform refusal.
+When a message stopped the writer before it reported the size, the session can still continue.
 Otherwise, also when the size is unknown, a new session starts in the same directory with the story of the item.
 L0 decides at the lease.
 A session belongs to its directory: with several repositories, to that of the first one still open.

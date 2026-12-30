@@ -117,8 +117,8 @@ func TestDecisionsCLILocalAndRemote(t *testing.T) {
 	}
 
 	running := runAs(targetedSay{svc}, alice, "say", "O1.KR1.W1", "Check the index")
-	if !strings.Contains(running.text, "kept for running worker") || !strings.Contains(running.text, "before review") {
-		t.Fatalf("say to a running worker = %q, want that it is kept and when it is read", running.text)
+	if !strings.Contains(running.text, "stopped and queued to continue with the message") {
+		t.Fatalf("say to a running worker = %q, want notice of the continuation", running.text)
 	}
 
 	// Saying on a confirmed or cancelled item must not suggest --rework.
@@ -196,6 +196,7 @@ func (l targetedSay) ApplySteer(ctx context.Context, actor domain.Principal, req
 	res, err := l.operatorLedger.ApplySteer(ctx, actor, req)
 	if err == nil {
 		res.Steer.TargetRunID = new(domain.ID("run-1"))
+		res.EndedRuns = []domain.ID{"run-1"}
 	}
 	return res, err
 }

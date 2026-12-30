@@ -379,6 +379,11 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 		req.BySupervisor = c.bySupervisor()
 		effects := steerEffects{command: c, now: req.Now}
 		result, err := s.steering.Apply(ctx, c.tx, &effects, actor, req, c.at)
+		if err == nil && result.Steer != nil && result.Steer.TargetRunID != nil && req.TargetRunID == nil {
+			if err := c.reachWorker(d, &result); err != nil {
+				return steer.Result{}, err
+			}
+		}
 		if err == nil && req.Payload.Rework {
 			if d.State == domain.DossierDelivered {
 				next, err := c.reconcileDelivery(d, nil)
@@ -442,6 +447,40 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 		}
 		return result, err
 	})
+}
+
+func (c command) reachWorker(d domain.Dossier, result *steer.Result) error {
+	id := *result.Steer.TargetRunID
+	start, err := c.workerStart(id)
+	if err == store.ErrNotFound {
+		return nil // the node will pick up the message with its first prompt
+	}
+	if err != nil {
+		return err
+	}
+	if start.Detail.ReasonCode == workerInject {
+		result.ContinuingRuns = []domain.ID{id}
+		return nil
+	}
+	run, err := c.tx.Run(c.ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := c.revokeRun(run, dispatch.MessageStop, result.Steer.ID); err != nil {
+		return err
+	}
+	queued, err := c.enqueueRun(&d, dispatch.EnqueueRequest{
+		DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromSteer,
+		Continue: true, LowestEffort: run.LowestEffort,
+	})
+	if err != nil {
+		return err
+	}
+	result.EndedRuns = []domain.ID{id}
+	if !queued.Queued {
+		result.RunNotice = queued.Cause
+	}
+	return nil
 }
 
 func validateDecisionSteer(ctx context.Context, tx store.Reader, req steer.Request) error {

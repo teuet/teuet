@@ -78,6 +78,9 @@ func (c command) replaySteer(row domain.AuditRow) (steer.Result, error) {
 		if s.ID == row.EntityID {
 			checks, err := c.recordedCheckChanges(s)
 			result := steer.Result{Outcome: steer.Applied, CurrentRev: d.Rev, State: d.State, Steer: &s, Checks: checks}
+			if err == nil && s.TargetRunID != nil {
+				err = c.replayWorkerMessage(&result)
+			}
 			if err != nil || !s.Payload.Rework {
 				return result, err
 			}
@@ -86,6 +89,35 @@ func (c command) replaySteer(row domain.AuditRow) (steer.Result, error) {
 		}
 	}
 	return steer.Result{}, store.ErrNotFound
+}
+
+// Ledger order distinguishes a message before startup from one sent during
+// the run even when both events have the same timestamp.
+func (c command) replayWorkerMessage(result *steer.Result) error {
+	id := *result.Steer.TargetRunID
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
+		EntityIDs: []domain.ID{id, result.Steer.ID},
+		Kinds:     []domain.EventKind{domain.EventRunRevoked, domain.EventRunStarted, domain.EventSteerApplied},
+	})
+	if err != nil {
+		return err
+	}
+	canInject := false
+	for _, event := range rows {
+		switch event.Kind {
+		case domain.EventRunStarted:
+			canInject = event.Detail.ReasonCode == workerInject
+		case domain.EventSteerApplied:
+			if canInject {
+				result.ContinuingRuns = []domain.ID{id}
+			}
+		case domain.EventRunRevoked:
+			if event.Detail.ReasonCode == dispatch.MessageStop && slices.Contains(event.Detail.RelatedIDs, result.Steer.ID) {
+				result.EndedRuns = []domain.ID{id}
+			}
+		}
+	}
+	return nil
 }
 
 func (c command) messageTookBackDelivery(dossierID, messageID domain.ID) (bool, error) {

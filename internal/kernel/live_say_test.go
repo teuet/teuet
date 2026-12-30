@@ -50,6 +50,42 @@ func TestLiveMessagesReportsEndedRuns(t *testing.T) {
 	equal(t, "ended runs visible to another node", len(other.EndedRunIDs), 0)
 }
 
+func TestSayStopsDoNotSpendAttemptsOrCorrections(t *testing.T) {
+	ctx := t.Context()
+	svc, _, kr, node, actor := newSteerReachFixture(t, time.Date(2030, 5, 1, 0, 0, 0, 0, time.UTC))
+	d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+		KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Ship the feature"},
+	}))(t)
+	check(t, svc.Sweep(ctx))
+	pull := func() *domain.Run {
+		t.Helper()
+		lease := unwrap(svc.PullLease(ctx, actor, PullLeaseRequest{NodeID: node.ID}))(t)
+		equal(t, "worker leased", lease.Leased, true)
+		return lease.Run
+	}
+	run := pull()
+	for _, note := range []string{"Review the index", "Check the links", "Fix the title"} {
+		unwrap(svc.LiveMessages(ctx, actor, LiveMessagesRequest{NodeID: node.ID, Start: &WorkerStart{
+			RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
+		}}))(t)
+		res := unwrap(svc.ApplySteer(ctx, owner, steer.Request{
+			DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
+			Payload: domain.SteerPayload{Note: &note},
+		}))(t)
+		equal(t, "stopped this worker", slices.Equal(res.EndedRuns, []domain.ID{run.ID}), true)
+		run = pull()
+		equal(t, "original cause", run.Cause, domain.RunCauseFirst)
+	}
+	d = unwrap(svc.Dossier(ctx, d.ID))(t)
+	equal(t, "attempts", len(d.Attempts), 0)
+	equal(t, "rework count", d.ReworkCount, 0)
+	res := unwrap(svc.ApplySteer(ctx, owner, steer.Request{
+		DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
+		Payload: domain.SteerPayload{Approach: ptr("Take a different approach")},
+	}))(t)
+	equal(t, "correction still available", res.Outcome, steer.Applied)
+}
+
 // TestSayRecordsLiveSteerAndHandsItToNode covers SPEC §2.7: `teuet say` (ApplySteer with Live set) records an append-only info
 // steer targeted at the dossier's active worker run, attributed and audited exactly like
 // any other info steer, and idempotent under the same action-token replay rule; L0 then
@@ -66,6 +102,9 @@ func TestSayRecordsLiveSteerAndHandsItToNode(t *testing.T) {
 	pull := unwrap(svc.PullLease(ctx, nodeActor, PullLeaseRequest{NodeID: node.ID}))(t)
 	equal(t, "worker lease", pull.Leased, true)
 	run := *pull.Run
+	unwrap(svc.LiveMessages(ctx, nodeActor, LiveMessagesRequest{NodeID: node.ID, Start: &WorkerStart{
+		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, CanInject: true,
+	}}))(t)
 
 	const note = "focus on the edge case the ticket missed"
 	result := unwrap(svc.ApplySteer(ctx, owner, steer.Request{
@@ -73,6 +112,8 @@ func TestSayRecordsLiveSteerAndHandsItToNode(t *testing.T) {
 		Payload: domain.SteerPayload{Note: ptr(note)}, ActionToken: "say-1",
 	}))(t)
 	equal(t, "say outcome", result.Outcome, steer.Applied)
+	equal(t, "no stop", len(result.EndedRuns), 0)
+	equal(t, "continues live", slices.Equal(result.ContinuingRuns, []domain.ID{run.ID}), true)
 	if result.Steer == nil || !result.Steer.Live {
 		t.Fatalf("expected a live steer, got %+v", result.Steer)
 	}
@@ -90,6 +131,7 @@ func TestSayRecordsLiveSteerAndHandsItToNode(t *testing.T) {
 		Payload: domain.SteerPayload{Note: ptr(note)}, ActionToken: "say-1",
 	}))(t)
 	equal(t, "replay returns the same steer id", replay.Steer.ID, result.Steer.ID)
+	equal(t, "replay reports live delivery", slices.Equal(replay.ContinuingRuns, result.ContinuingRuns), true)
 
 	// L0 hands the node its active lease's pending message.
 	handed := unwrap(svc.LiveMessages(ctx, nodeActor, LiveMessagesRequest{NodeID: node.ID, RunIDs: []domain.ID{run.ID}}))(t)
@@ -106,7 +148,7 @@ func TestSayRecordsLiveSteerAndHandsItToNode(t *testing.T) {
 	}
 }
 
-// TestLiveMessageFallsBackToNextBriefWhenUnsupported covers requirement 3's fallback: a
+// TestLiveMessageFallsBackToNextBriefWhenUnsupported covers the pre-start fallback: a
 // live say with no runtime to deliver to (nothing acknowledges it) is kept and becomes
 // part of the dossier's next run brief rather than being lost, and is then recorded
 // delivered so it does not appear a second time.
@@ -130,7 +172,7 @@ func TestLiveMessageFallsBackToNextBriefWhenUnsupported(t *testing.T) {
 
 	// Nothing ever delivers it live: an unrelated approach correction revokes the
 	// active worker run and re-enqueues the dossier, exactly as it would if the message
-	// simply never reached a running adapter (no CapabilityInject, or the run ended first).
+	// simply never reached a running adapter (the run ended before startup).
 	d = unwrap(svc.Dossier(ctx, d.ID))(t)
 	unwrap(svc.ApplySteer(ctx, owner, steer.Request{
 		DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,

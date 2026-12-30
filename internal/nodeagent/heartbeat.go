@@ -293,8 +293,7 @@ func (a *agent) sendHeartbeatReport(ctx context.Context, h *hostL3Supervisor) er
 // hands each to its runtime via Inject, when the adapter declared CapabilityInject and
 // the lease is still active; it reports delivery on the next call rather than this one,
 // since L0 only needs to know once the node is sure (SPEC §2.7). A
-// message whose runtime lacks the capability, or whose lease has already ended, is left
-// alone: L0 folds it into the dossier's next run brief itself. Called on the node's own
+// message that went unacknowledged stays pending for the next brief. Called on the node's own
 // heartbeat cadence, alongside Heartbeat.
 func (a *agent) deliverLiveMessages(ctx context.Context) error {
 	if a.client == nil {

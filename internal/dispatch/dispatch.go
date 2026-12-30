@@ -57,6 +57,7 @@ type EnqueueRequest struct {
 	Role             domain.RunRole
 	Kind             domain.RunKind  // set when the caller needs the kind before enqueue
 	Cause            domain.RunCause // requested cause, subject to the worker's leased history
+	Continue         bool            // continue the last worker's round under its original cause
 	FailoverFrom     *domain.ID
 	Provenance       domain.RunProvenance
 	Pools            []domain.PoolSnapshot

@@ -84,7 +84,7 @@ func init() {
 		operatorEntry("l2", " off|on <scope>         Send the events of an item, KR or objective past L2 to the supervisor, or back", l2Operation),
 		operatorEntry("steer", "                     Submit a dossier steer", steerOperation),
 		operatorEntry("route", " ITEM [ENTRY...|none]  Replace the routing entries of an item, none alone removes all (--tier TIER, --now)", routeOperation),
-		operatorEntry("say", " <item> <text>         Send a message (--rework takes back a delivery) or record a decision (--decision, --replaces); --to <member> tells a supervisor, --close <handle> says where it went", sayOperation),
+		operatorEntry("say", " <item> <text>         Tell the writer now. If the adapter cannot take a live message, the writer stops and continues with it. --rework takes back a delivery, --decision records a decision, --to <member> tells a supervisor, --close <handle> says where it went", sayOperation),
 		operatorEntry("recall", " WORD... [--limit BYTES]\n                            Find what earlier items concluded about a file, symbol or word", recallOperation),
 		operatorEntry("decisions", " [--kr KR]       List valid decisions with author and date", decisionsOperation),
 		operatorEntry("verdict", "                   Record a verdict", bindOperator(verdictOperation, "")),
