@@ -549,6 +549,13 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 		}
 	}
 	evidence.batchPasses = c.batchPasses(run, req.Probes, evidence, known)
+	if req.Outcome == domain.RunSucceeded && (allGreen && !run.ShortBatch() || allPassed(known, evidence.batchPasses)) {
+		if err := c.endNotices(func(topic, rest string, _ domain.Alert) bool {
+			return topic == noticeBatchRed && strings.HasPrefix(rest, batchRedBranch(branch))
+		}); err != nil {
+			return "", err
+		}
+	}
 	probes := slices.DeleteFunc(slices.Clone(req.Probes), func(probe ProbeEvidence) bool {
 		return probe.Result == domain.VerificationFail && probe.BatchFailure != nil &&
 			probe.BatchFailure.Reason == BatchKnown
@@ -723,6 +730,11 @@ func (c command) batchSuiteResult(run domain.Run, req RunReceipt, evidence *rece
 	}
 	if waves != "" {
 		notice += ". " + waves
+	}
+	if combined {
+		if err := c.tellBatchRed(run, recent, notice); err != nil {
+			return "", err
+		}
 	}
 	if run.ShortBatch() && combined {
 		if err := c.wakeBatchFinding(run, recent, notice); err != nil {
@@ -1070,6 +1082,41 @@ func (c command) batchHistory(branch domain.RepoBranch, includeShort bool) (time
 		}
 	}
 	return at, green, known, items, nil
+}
+
+// allPassed reports whether passes covers every known failure.
+func allPassed(known, passes map[domain.ID][]string) bool {
+	for check, keys := range known {
+		if slices.ContainsFunc(keys, func(key string) bool { return !BatchFailureKnown(passes, check, key) }) {
+			return false
+		}
+	}
+	return true
+}
+
+func batchRedBranch(branch domain.RepoBranch) string {
+	return string(branch.RepoID) + ":" + branch.Branch + ":"
+}
+
+// tellBatchRed tells each owner of the merges in question once about a failure without a named item.
+// It asks nobody for a repair: the finding or the report about the branch does.
+func (c command) tellBatchRed(run domain.Run, merges []batchMerge, notice string) error {
+	items := map[domain.ID][]domain.ID{}
+	for _, se := range merges {
+		d, err := c.tx.Dossier(c.ctx, se.DossierID)
+		if err != nil {
+			return err
+		}
+		items[d.Owner] = append(items[d.Owner], d.ID)
+	}
+	for _, owner := range slices.Sorted(maps.Keys(items)) {
+		if err := c.tell(noticeBatchRed+":"+batchRedBranch(run.BatchSuite())+string(run.ID)+":"+string(owner), owner,
+			"One of your merges may have broken the branch. This is for your information, the repair is assigned separately: "+notice,
+			domain.OrderedIDs(items[owner])...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c command) tellBatchGreen(run domain.Run, head string, items map[domain.ID]bool) error {

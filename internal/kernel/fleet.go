@@ -641,6 +641,11 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			pulled.Brief, err = c.addBatchBaseline(*run, pulled.Brief)
 		case run.Kind == domain.KindItem && run.Role == domain.RunVerifier:
 			pulled.Brief, err = c.refreshScopedBrief(*run, pulled.Brief)
+		case run.Kind == domain.KindItem && run.Role == domain.RunWorker:
+			// The node puts the reference before the prompt of a new and of a resumed session.
+			var failures string
+			failures, err = c.landedFailures(*run.DossierID, pulled.BaseRefs)
+			pulled.Reference.Text = failures + pulled.Reference.Text
 		}
 		if err != nil {
 			return PullLeaseResult{}, err

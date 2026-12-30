@@ -517,6 +517,9 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 				if closedKRHere || (cause == domain.WakeKRClosed && d.KRID != "") {
 					wokeKRs[d.KRID] = true
 				}
+				if cause == domain.WakeUpstreamChanged && dossierClosed(d) {
+					summaryRows = append(summaryRows, row) // the summary names the change
+				}
 			case rule.Who == "summary" || settled:
 				hold(&firstSummaryAt, prev, ev)
 				summaryRows = append(summaryRows, row)
@@ -897,7 +900,7 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 }
 
 // buildWaitSummary computes at most 40 lines from ledger records (no model): what L2 and the rules
-// settled by cause, changes of runtime and what closed.
+// settled by cause, what changed below closed items, changes of runtime and what closed.
 // Detached and unfiled closings are placed ahead of ordinary closings so bulk closings never crowd
 // them out; if even detached closings exceed the remaining cap, cutoffCursor is set just before the
 // first undelivered detached closing so the caller receives it on the next poll.
@@ -921,7 +924,7 @@ func buildWaitSummary(wc waitContext, rows []domain.OutboxRow, extra []string) (
 		}
 	}
 
-	var runtimeLines []string
+	var belowClosed, runtimeLines []string
 	seenRuntime := map[string]bool{}
 	type detachedClosing struct {
 		line   string
@@ -947,7 +950,12 @@ func buildWaitSummary(wc waitContext, rows []domain.OutboxRow, extra []string) (
 		switch ev.Kind {
 		case domain.EventRuleApplied:
 			cause, did, _ := strings.Cut(ev.Detail.ReasonCode, ":")
-			if did != "" && did != ruleWokeL2 && did != ruleEscalated {
+			detail, _ := changeString(ev, "detail")
+			if domain.WakeCause(cause) == domain.WakeUpstreamChanged && dossierClosed(d) && detail != "" {
+				if line := fmt.Sprintf("changed below: %s — %s", label, detail); !slices.Contains(belowClosed, line) {
+					belowClosed = append(belowClosed, line)
+				}
+			} else if did != "" && did != ruleWokeL2 && did != ruleEscalated {
 				addSettled(cause+" ("+did+")", label)
 			}
 		case domain.EventL2Decision:
@@ -1007,7 +1015,7 @@ func buildWaitSummary(wc waitContext, rows []domain.OutboxRow, extra []string) (
 		}
 	}
 
-	var rest []string
+	rest := belowClosed
 	slices.Sort(settledKeys)
 	for _, k := range settledKeys {
 		g := settled[k]
