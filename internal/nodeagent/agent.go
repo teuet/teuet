@@ -406,6 +406,42 @@ func ownProgram(cfg Config) string {
 	return kept
 }
 
+// ownTeuetBin returns a private directory holding only this node's executable as
+// "teuet" (or "teuet.exe" on Windows), so a run finds the node's own CLI before any
+// older installation on PATH without reordering other tools.
+func ownTeuetBin(tmpDir string) string {
+	if tmpDir == "" {
+		return ""
+	}
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return ""
+	}
+	info, err := os.Stat(exe)
+	if err != nil || info.IsDir() {
+		return ""
+	}
+	binDir := filepath.Join(tmpDir, "teuet-bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		return ""
+	}
+	dst := filepath.Join(binDir, releaseBinaryName)
+	if _, err := os.Lstat(dst); err == nil {
+		return binDir
+	}
+	if runtime.GOOS != "windows" {
+		err = os.Symlink(exe, dst)
+	} else {
+		err = os.Link(exe, dst)
+	}
+	if err != nil {
+		if err := copyFile(exe, dst); err != nil {
+			return ""
+		}
+	}
+	return binDir
+}
+
 func (l l3CLI) run(ctx context.Context, args ...string) ([]byte, error) {
 	args = slices.Concat(l.target, args)
 	out, err := exec.CommandContext(ctx, l.program, args...).Output()
@@ -2441,6 +2477,13 @@ func (a *agent) prepareRuntimeStart(ctx context.Context, run domain.Run, pull ke
 	for _, entry := range merge.CommandEnv(ctx) {
 		key, value, _ := strings.Cut(entry, "=")
 		env[key] = value
+	}
+	if bin := ownTeuetBin(tmpDir); bin != "" {
+		if path := cmp.Or(env["PATH"], os.Getenv("PATH")); path != "" {
+			env["PATH"] = bin + string(os.PathListSeparator) + path
+		} else {
+			env["PATH"] = bin
+		}
 	}
 	resources := ""
 	if a.cfg.ConfigFile != "" {
