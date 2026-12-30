@@ -27,25 +27,32 @@ func (r deadlineReader) date(due string, owner domain.ID, closed bool) (*domain.
 	if closed {
 		return result, nil
 	}
-	loc := time.UTC
-	if owner != "" {
-		loc = r.locations[owner]
-		if loc == nil {
-			member, err := r.r.TeamMember(r.ctx, owner)
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return nil, err
-			}
-			loc, err = memberLocation(member.Timezone)
-			if err != nil {
-				return nil, err
-			}
-			r.locations[owner] = loc
-		}
+	today, err := r.today(owner)
+	if err != nil {
+		return nil, err
 	}
-	today := r.at.In(loc)
 	result.Overdue = due < today.Format(time.DateOnly)
 	result.DueSoon = !result.Overdue && due <= today.AddDate(0, 0, 3).Format(time.DateOnly)
 	return result, nil
+}
+
+// today is the present time in the owner's time zone, else UTC.
+func (r deadlineReader) today(owner domain.ID) (time.Time, error) {
+	if owner == "" {
+		return r.at.In(time.UTC), nil
+	}
+	loc := r.locations[owner]
+	if loc == nil {
+		member, err := r.r.TeamMember(r.ctx, owner)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return time.Time{}, err
+		}
+		if loc, err = memberLocation(member.Timezone); err != nil {
+			return time.Time{}, err
+		}
+		r.locations[owner] = loc
+	}
+	return r.at.In(loc), nil
 }
 
 func remainingByKR(dossiers []domain.Dossier) map[domain.ID][]domain.Dossier {
@@ -107,9 +114,21 @@ func (r deadlineReader) dossier(d domain.Dossier) (domain.Dossier, error) {
 func (r deadlineReader) project(objectives []domain.Objective, krs []domain.KeyResult, dossiers []domain.Dossier, remaining map[domain.ID][]domain.Dossier) error {
 	var err error
 	closed := make(map[domain.ID]bool, len(objectives))
+	met, total := map[domain.ID]int{}, map[domain.ID]int{}
+	for _, kr := range krs {
+		total[kr.ObjectiveID]++
+		if kr.Closed {
+			met[kr.ObjectiveID]++
+		}
+	}
 	for i, o := range objectives {
 		closed[o.ID] = o.Closed
 		objectives[i].Deadline, err = r.date(o.DueOn, o.Owner, o.Closed)
+		if err != nil {
+			return err
+		}
+		objectives[i].Plan, err = r.plan(goalFacts{starts: o.StartsOn, due: o.DueOn, expected: o.Expected, owner: o.Owner, closed: o.Closed,
+			reached: known(float64(met[o.ID])), target: known(float64(total[o.ID]))})
 		if err != nil {
 			return err
 		}
@@ -117,7 +136,13 @@ func (r deadlineReader) project(objectives []domain.Objective, krs []domain.KeyR
 	byKR := make(map[domain.ID]domain.KeyResult, len(krs))
 	for i, kr := range krs {
 		parentClosed := closed[kr.ObjectiveID]
-		kr.Deadline, err = r.date(kr.DueOn, effectiveKROwner(kr, remaining[kr.ID]), kr.Closed || parentClosed)
+		owner, done := effectiveKROwner(kr, remaining[kr.ID]), kr.Closed || parentClosed
+		kr.Deadline, err = r.date(kr.DueOn, owner, done)
+		if err != nil {
+			return err
+		}
+		kr.Plan, err = r.plan(goalFacts{starts: kr.StartsOn, due: kr.DueOn, expected: kr.Expected, owner: owner, closed: done,
+			reached: reportedNumber("current_value", kr.CurrentValue), target: reportedNumber("target_value", kr.TargetValue)})
 		if err != nil {
 			return err
 		}

@@ -25,15 +25,30 @@ func testKeyResultMoveRehomesHandlesAndNeverReissuesOrdinals(t *testing.T, open 
 		return tx.InsertDossier(ctx, d, dossierEvent("ev-d", domain.EventDossierCreated, d))
 	}))
 
+	plan := &domain.Expected{Points: []domain.ExpectedPoint{{On: "2030-01-01"}, {On: "2030-02-01", Value: 2.5}},
+		Setting: domain.Setting{By: testActor, At: testTime}}
 	must(t, db.Update(ctx, func(tx Tx) error {
 		kr, err := tx.KeyResult(ctx, "kr-1")
 		must(t, err)
 		kr.ObjectiveID, kr.Ordinal, kr.Handle, kr.Recheck = "o-2", 1, domain.NewHandle("O2", "KR", 1), "25"
+		kr.StartsOn, kr.Expected = "2030-01-01", plan
 		return tx.SetKeyResult(ctx, kr, event("ev-move", domain.EventOKRMoved, domain.EntityKeyResult, kr.ID))
 	}))
 
 	kr := readValue(t, db, func(r Reader) (domain.KeyResult, error) { return r.KeyResult(ctx, "kr-1") })
 	equal(t, kr.Recheck, "25")
+	equal(t, kr.StartsOn, "2030-01-01")
+	equal(t, kr.Expected, plan)
+	must(t, db.Update(ctx, func(tx Tx) error {
+		o, err := tx.Objective(ctx, "o-1")
+		must(t, err)
+		equal(t, o.Expected, (*domain.Expected)(nil)) // a goal without a plan reads as without one
+		o.StartsOn, o.Expected = "2030-01-01", plan
+		return tx.SetObjective(ctx, o, event("ev-plan", domain.EventOKREdited, domain.EntityObjective, o.ID))
+	}))
+	o := readValue(t, db, func(r Reader) (domain.Objective, error) { return r.Objective(ctx, "o-1") })
+	equal(t, o.StartsOn, "2030-01-01")
+	equal(t, o.Expected, plan)
 	got := readValue(t, db, func(r Reader) (domain.Dossier, error) { return r.Dossier(ctx, "d-1") })
 	equal(t, got.Handle.Handle, "O2.KR1.W1")
 	former := readValue(t, db, func(r Reader) ([]domain.FormerHandle, error) { return r.FormerHandles(ctx) })

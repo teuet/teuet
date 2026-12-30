@@ -23,17 +23,19 @@ func FirstRelay(relays []MessageRelay) MessageRelay {
 // GoalFields patches optional planning fields. Nil leaves a field alone and an empty value clears it.
 type GoalFields struct {
 	MessageRelay
-	Owner        *ID     `json:"owner,omitempty"`
-	DueOn        *string `json:"due_on,omitempty"`
-	TargetValue  *string `json:"target_value,omitempty"`
-	CurrentValue *string `json:"current_value,omitempty"`
-	Recheck      *string `json:"recheck,omitempty"`
-	Reason       string  `json:"reason,omitempty"`
+	Owner        *ID              `json:"owner,omitempty"`
+	StartsOn     *string          `json:"starts_on,omitempty"`
+	DueOn        *string          `json:"due_on,omitempty"`
+	Expected     *[]ExpectedPoint `json:"expected,omitempty"` // an empty list clears it
+	TargetValue  *string          `json:"target_value,omitempty"`
+	CurrentValue *string          `json:"current_value,omitempty"`
+	Recheck      *string          `json:"recheck,omitempty"`
+	Reason       string           `json:"reason,omitempty"`
 }
 
 // Empty reports whether the patch changes no planning field.
 func (f GoalFields) Empty() bool {
-	return f.Owner == nil && f.DueOn == nil && f.TargetValue == nil && f.CurrentValue == nil && f.Recheck == nil
+	return f.Owner == nil && f.StartsOn == nil && f.DueOn == nil && f.Expected == nil && f.TargetValue == nil && f.CurrentValue == nil && f.Recheck == nil
 }
 
 // Deadline is calculated by the server from the effective calendar date.
@@ -42,6 +44,29 @@ type Deadline struct {
 	Own     *bool  `json:"own,omitempty"`
 	DueSoon bool   `json:"due_soon,omitempty"`
 	Overdue bool   `json:"overdue,omitempty"`
+}
+
+// ExpectedPoint is the value a goal should have reached by the end of a calendar date, in the
+// goal's own measure; for an objective that is the number of key results met.
+type ExpectedPoint struct {
+	On    string  `json:"on"`
+	Value float64 `json:"value"`
+}
+
+// Expected is what a person or their supervisor said a goal should reach by when, and who said it.
+type Expected struct {
+	Points []ExpectedPoint `json:"points"`
+	Setting
+}
+
+// GoalPlan compares a goal with its dates and expected values. L0 calculates it on every read; a
+// missing part has a reason.
+type GoalPlan struct {
+	TimeShare  Reading[float64] `json:"time_share"` // 0 to 1 between starts_on and due_on
+	Reached    Reading[float64] `json:"reached"`
+	Target     Reading[float64] `json:"target"`
+	Expected   Reading[float64] `json:"expected"`             // today; the expected member of the goal says who set it
+	Difference *float64         `json:"difference,omitempty"` // reached minus expected, when both are known
 }
 
 // FirstGoalFields provides the zero patch for callers that only supply a title.

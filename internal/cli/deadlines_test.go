@@ -87,7 +87,8 @@ func TestDeadlineCLIAndExistingLedger(t *testing.T) {
 		result := run(svc, command)
 		wire, err := json.Marshal(result.data)
 		fail(err)
-		if strings.Contains(string(wire), `"due_on"`) || strings.Contains(string(wire), `"deadline"`) {
+		if strings.Contains(string(wire), `"due_on"`) || strings.Contains(string(wire), `"deadline"`) ||
+			strings.Contains(string(wire), `"starts_on"`) || strings.Contains(string(wire), `"expected":{"points"`) {
 			t.Fatalf("unset fields appeared in %s: %s", command, wire)
 		}
 	}
@@ -117,6 +118,14 @@ func TestDeadlineCLIAndExistingLedger(t *testing.T) {
 		}
 	}
 	requireText("goals", "[overdue]", "[due soon]", `target="12"`, `current="8"`, `recheck="25"`)
+	requireText("goals", "starts unknown", "no expected values given", "key results met=0 of 1")
+	run(remote, "objective edit O1 --starts 2026-01-01")
+	run(remote, "kr edit O1.KR1 --starts 2025-12-01 --expected 2025-12-01=0,2026-01-01=10")
+	requireText("goals", "starts 2026-01-01", "starts 2025-12-01", "expected today=10 difference=-2 (set by alice on ")
+	run(remote, "kr edit O1.KR1 --starts none --expected none --reason Unknown")
+	if output := run(remote, "goals").text; strings.Contains(output, "expected today") {
+		t.Errorf("removed expected values still shown in %s", output)
+	}
 	run(remote, "kr edit O1.KR1 --recheck none")
 	if output := run(remote, "goals").text; strings.Contains(output, "recheck=") {
 		t.Errorf("removed rate still shown in %s", output)

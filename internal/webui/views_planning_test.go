@@ -118,7 +118,7 @@ func TestWorkPlanningFields(t *testing.T) {
 	routes := []string{"/api/v1/views/board", "/api/v1/views/goals", "/api/v1/views/dossiers/" + string(plain.ID)}
 	for _, route := range routes {
 		got := get(route)
-		for _, key := range []string{"due_on", "deadline", "target_value", "current_value", "due_soon", "overdue"} {
+		for _, key := range []string{"starts_on", "difference", "due_on", "deadline", "target_value", "current_value", "due_soon", "overdue"} {
 			if strings.Contains(got, fmt.Sprintf("%q:", key)) {
 				t.Errorf("%s emitted unset %s", route, key)
 			}
@@ -128,8 +128,10 @@ func TestWorkPlanningFields(t *testing.T) {
 	date, soon, late := "2030-01-17", "2030-01-12", "2030-01-09"
 	current, target := "4 checks", "10 checks"
 	bob := domain.ID("bob")
-	check(svc.EditObjective(ctx, alice, obj.ID, "", domain.GoalFields{Owner: &alice.ID, DueOn: &date}))
-	check(svc.EditKeyResult(ctx, alice, kr.ID, "", domain.GoalFields{Owner: &bob, DueOn: &soon, CurrentValue: &current, TargetValue: &target}))
+	check(svc.EditObjective(ctx, alice, obj.ID, "", domain.GoalFields{Owner: &alice.ID, StartsOn: new("2030-01-03"), DueOn: &date,
+		Expected: &[]domain.ExpectedPoint{{On: "2030-01-15", Value: 1}}}))
+	check(svc.EditKeyResult(ctx, alice, kr.ID, "", domain.GoalFields{Owner: &bob, DueOn: &soon, CurrentValue: &current, TargetValue: &target,
+		Expected: &[]domain.ExpectedPoint{{On: "2030-01-02"}, {On: "2030-01-12", Value: 10}}}))
 	check(svc.EditKeyResult(ctx, alice, checked.ID, "", domain.GoalFields{CurrentValue: new("Measuring"), TargetValue: new("4")}))
 	_, err = svc.RetitleDossier(ctx, alice, own.ID, "", domain.GoalFields{DueOn: &late})
 	check(err)
@@ -140,14 +142,16 @@ func TestWorkPlanningFields(t *testing.T) {
 	defer cancel()
 
 	for _, lang := range []struct {
-		id, objective, result, inherited, own, checks string
+		id, objective, result, inherited, own, checks, unset string
 	}{
-		{"en", "Owner: alice · Due 2030-01-17", "Owner: bob · Due 2030-01-12 · Current 4 checks · Target 10 checks · Due soon",
+		{"en", "Owner: alice · Start 2030-01-03 · Due 2030-01-17 · 50% of time passed · Expected values start 2030-01-15 · Expected values set by alice (human) on 2030-01-10", "Owner: bob · Start unknown · Due 2030-01-12 · Current 4 checks · Target 10 checks · Expected today 8 · Difference −4 · Expected values set by alice (human) on 2030-01-10 · Due soon",
 			"Due 2030-01-12 (from key result) · Due soon", "Due 2030-01-09 · Overdue",
-			"Current Measuring · Current value or target is non-numeric · Target 4 · Recheck 100% · Closed 4: 1 checked right, 1 judged wrong, 1 not checked yet, 1 cannot be checked"},
-		{"zh", "负责人：alice · 截止 2030-01-17", "负责人：bob · 截止 2030-01-12 · 当前值 4 checks · 目标值 10 checks · 即将到期",
+			"Start unknown · Current Measuring · Current value or target is non-numeric · Target 4 · No expected values given · Recheck 100% · Closed 4: 1 checked right, 1 judged wrong, 1 not checked yet, 1 cannot be checked",
+			"Start unknown · No expected values given"},
+		{"zh", "负责人：alice · 开始 2030-01-03 · 截止 2030-01-17 · 时间已过 50% · 预期值从 2030-01-15 开始 · 预期值由 alice (人类) 于 2030-01-10 设定", "负责人：bob · 开始日期未知 · 截止 2030-01-12 · 当前值 4 checks · 目标值 10 checks · 今日预期 8 · 差值 −4 · 预期值由 alice (人类) 于 2030-01-10 设定 · 即将到期",
 			"截止 2030-01-12（来自关键结果） · 即将到期", "截止 2030-01-09 · 已逾期",
-			"当前值 Measuring · 当前值或目标值不是数字 · 目标值 4 · 复查 100% · 已关闭 4：1 复查正确, 1 判为错误, 1 尚未复查, 1 无法复查"},
+			"开始日期未知 · 当前值 Measuring · 当前值或目标值不是数字 · 目标值 4 · 未给出预期值 · 复查 100% · 已关闭 4：1 复查正确, 1 判为错误, 1 尚未复查, 1 无法复查",
+			"开始日期未知 · 未给出预期值"},
 	} {
 		for _, width := range []int{1280, 390} {
 			t.Run(fmt.Sprintf("%s-%d", lang.id, width), func(t *testing.T) {
@@ -186,7 +190,7 @@ func TestWorkPlanningFields(t *testing.T) {
 				expect(row(own)+" .planning", lang.own)
 				browser.Wait(t, fmt.Sprintf(`document.querySelector(%q) !== null`, row(plain)))
 				absent(row(plain) + " .planning")
-				absent(fmt.Sprintf(`.kr[data-kr-id="%s"] .planning`, unset.ID))
+				expect(fmt.Sprintf(`.kr[data-kr-id="%s"] .kr-band-inner > .planning`, unset.ID), lang.unset)
 				fits(".work-main, .o-head, .w-main, .planning")
 
 				for _, entry := range []struct {
@@ -199,7 +203,7 @@ func TestWorkPlanningFields(t *testing.T) {
 					expect(panel+" .ip-ctx-o + .planning", lang.objective)
 					if entry.text == "" {
 						absent(panel + " .ip-intro .planning")
-						absent(panel + " .ip-ctx-kr + .planning")
+						expect(panel+" .ip-ctx-kr + .planning", lang.unset)
 					} else {
 						expect(panel+" .ip-ctx-kr + .planning", lang.result)
 						expect(panel+" .ip-intro .planning", entry.text)

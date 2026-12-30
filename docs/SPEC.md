@@ -286,7 +286,7 @@ An Ask that goes to the supervisor first keeps its human addressee and shows `su
 
 #### 2.6.1 OKR restructuring
 Humans add and edit Objectives and Key Results directly.
-An L3 does so (title, owner, due date, target value, priority, close, reopen, move) only for its own person and with a verified relayed message (§7.5).
+An L3 does so (title, owner, start and due date, expected values, target value, priority, close, reopen, move) only for its own person and with a verified relayed message (§7.5).
 A KR owner's L3 may update `current_value` and the recheck rate without a quote.
 It may also close a key result of its person without one when the key result has had items, all are confirmed or cancelled, and either its due date has passed or `--reason` says how the target was met.
 A key result without an owner belongs to the member who created it.
@@ -304,12 +304,19 @@ The event records the reason, or that the date has passed, and the supervisor; A
 A handle replaced by a move stays in `former_handles` and keeps resolving; its ordinal is never reissued.
 Every view and count reads the current binding.
 
-Goals accept an optional member `owner` and calendar `due_on`; KRs also single-line `target_value` and `current_value` (up to 120 characters).
-Changing or clearing a set owner or date requires a reason.
+Goals accept an optional member `owner`, calendar `starts_on` and `due_on`, and `expected`; KRs also single-line `target_value` and `current_value` (up to 120 characters).
+`starts_on` is not after `due_on`.
+`expected` holds at most 12 points, each a date and the value expected by then in the measure of the goal (for an Objective, whole numbers of key results met); dates rise and values do not fall.
+It is set, replaced and removed as a whole (`--expected 2030-01-01=0,2030-03-01=10`, or `none`) and keeps who set it and when.
+Changing or clearing a set owner, date or `expected` requires a reason.
 Items keep only their own date and otherwise inherit that of the KR.
 
 L0 marks a date through three calendar days ahead as due soon and one before today as overdue, in the effective owner's time zone (else UTC); a set KR owner wins over the one derived from its open items.
 Closed goals and finished items have no due status.
+In the same time zone L0 calculates `plan` for each goal in Goals and Work: the share of the days from `starts_on` to `due_on` that has passed (0 to 1), the reached value and its target (for an Objective, closed KRs of all its KRs; for a KR, the numbers its values begin with), the value expected today, and reached minus expected.
+The expected value follows the straight line between two points and keeps the last value after the last date; before the first date it is unavailable.
+Nothing is filled in (K7): a missing `starts_on` is unknown, not the creation time, and without `expected` there is no difference and no judgement, only the reason `expected_missing`.
+A closed goal has neither a time share nor an expected value.
 One overdue alert per ID stays open until the date moves, the item ends or the goal closes; items that inherit rely on the KR's alert, which counts them.
 The alert of a KR without a set owner goes to every owner of its open items, and one without any owner to the people of the space (§5.1).
 

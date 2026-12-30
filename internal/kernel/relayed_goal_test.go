@@ -137,10 +137,20 @@ func TestKernelRelayedGoalsLifecycleAndRevert(t *testing.T) {
 
 	evEditKR := capture(func(c context.Context) error {
 		return f.svc.EditKeyResult(c, aliceL3, kr.ID, "Zero p0 regressions", domain.GoalFields{
-			MessageRelay: relay, TargetValue: &newTarget,
+			MessageRelay: relay, TargetValue: &newTarget, StartsOn: ptr("2026-05-01"), Expected: points("2026-05-01", 0, "2026-06-01", 9), Reason: "alice's plan",
 		})
 	})
+	planned := unwrap(read(ctx, f.db, func(r store.Reader) (domain.KeyResult, error) { return r.KeyResult(ctx, kr.ID) }))(t)
+	equal(t, "supervisor set the expected values", planned.Expected.By, aliceL3)
+	for _, own := range []domain.GoalFields{{StartsOn: ptr("2026-05-02"), Reason: "x"}, {Expected: points("2026-05-02", 1), Reason: "x"}} {
+		if err := f.svc.EditKeyResult(ctx, aliceL3, kr.ID, "", own); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("plan without alice's words: got %v, want ErrForbidden", err)
+		}
+	}
 	check(t, f.svc.RevertRelayedGoal(ctx, alice, evEditKR))
+	planned = unwrap(read(ctx, f.db, func(r store.Reader) (domain.KeyResult, error) { return r.KeyResult(ctx, kr.ID) }))(t)
+	equal(t, "start taken back", planned.StartsOn, "")
+	equal(t, "expected values taken back", planned.Expected, nil)
 	evMoveKR := capture(func(c context.Context) error {
 		return f.svc.MoveKeyResult(c, aliceL3, kr.ID, humanObj.ID, relay)
 	})

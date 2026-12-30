@@ -2,9 +2,9 @@
 // Objective rail. Everything here renders what L0 sent (progress, outcome, headline); nothing is recomputed (K4).
 // Each part has a create function and a patch function so a live update keeps every surviving node (R1).
 
-import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, mergeWaitText, mergeWaitDetail, waitDetailText, waitOnLabel, askRoutingText, waitingLabel } from "./components.js";
+import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, principal, mergeWaitText, mergeWaitDetail, waitDetailText, waitOnLabel, askRoutingText, waitingLabel } from "./components.js";
 import { t, hasMessage } from "./i18n.js";
-import { fmtTime, shortID } from "./format.js";
+import { fmtNum, fmtTime, shortID } from "./format.js";
 import { agoText, elapsedText, durationText } from "./time.js";
 import { tick, pulse, enter, leave, flip, reduced, animate } from "./motion.js";
 
@@ -32,13 +32,36 @@ function closedText({ confirmed_count, checks } = {}) {
   return t("planning.closed", { n: confirmed_count, parts: parts.join(", ") });
 }
 
-export function patchPlanning(anchor, { owner, deadline, current_value, current_value_status, target_value, recheck, closed } = {}) {
+const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : "±"}${fmtNum(Math.abs(n))}`;
+
+// planParts says what L0 knows of a goal's course, and what nobody said. A closed goal keeps only its start.
+function planParts({ starts_on, expected, plan }) {
+  const open = plan && plan.time_share?.unavailable !== "goal_closed";
+  const parts = [
+    starts_on ? t("planning.starts", { date: starts_on }) : open && t("planning.startUnknown"),
+    plan?.time_share?.value != null && t("planning.time", { percent: Math.round(plan.time_share.value * 100) }),
+  ];
+  if (!open) return [parts, []];
+  if (!expected) return [parts, [t("planning.expectedNone")]];
+  const basis = t("planning.expectedBy", { who: principal(expected.by), date: String(expected.at).slice(0, 10) });
+  if (plan.expected?.value == null) return [parts, [t("planning.expectedFrom", { date: expected.points?.[0]?.on }), basis]];
+  const difference = plan.difference == null
+    ? t("planning.differenceNone", { reason: humanToken("reason", plan.reached?.unavailable) })
+    : t("planning.difference", { difference: signed(plan.difference) });
+  return [parts, [t("planning.expected", { value: fmtNum(plan.expected.value) }), difference, basis]];
+}
+
+export function patchPlanning(anchor, { owner, deadline, current_value, current_value_status, target_value, recheck, closed, ...course } = {}) {
+  const [time, expected] = planParts(course);
   const fields = [
     owner && t("work.krOwner", { owner }),
+    time[0],
     deadline?.due_on && t(deadline.own === false ? "planning.inherited" : "planning.due", { date: deadline.due_on }),
+    time[1],
     current_value && t("planning.current", { value: current_value }),
     current_value_status && t(`planning.valueStatus.${current_value_status}`),
     target_value && t("planning.target", { value: target_value }),
+    ...expected,
     recheck && t("planning.recheck", { percent: recheck }),
     closed,
   ].filter(Boolean);

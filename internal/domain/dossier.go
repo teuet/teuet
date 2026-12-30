@@ -11,8 +11,11 @@ import (
 // Objective is a human-entered planning record; lower ranks have higher priority (SPEC §1.2, §7.3).
 type Objective struct {
 	Owner     ID        `json:"owner,omitempty"`
+	StartsOn  string    `json:"starts_on,omitempty"`
 	DueOn     string    `json:"due_on,omitempty"`
+	Expected  *Expected `json:"expected,omitempty"`
 	Deadline  *Deadline `json:"deadline,omitempty"`
+	Plan      *GoalPlan `json:"plan,omitempty"` // Derived for planning views.
 	ID        ID        `json:"id"`
 	Title     string    `json:"title"`
 	Priority  int       `json:"priority"`
@@ -26,7 +29,10 @@ type Objective struct {
 // when a human closes it (`kr close`); ClosedAt records when. Achieved KRs stay visible, never hidden.
 type KeyResult struct {
 	Owner              ID         `json:"owner,omitempty"`
+	StartsOn           string     `json:"starts_on,omitempty"`
 	DueOn              string     `json:"due_on,omitempty"`
+	Expected           *Expected  `json:"expected,omitempty"`
+	Plan               *GoalPlan  `json:"plan,omitempty"` // Derived for planning views.
 	TargetValue        string     `json:"target_value,omitempty"`
 	CurrentValue       string     `json:"current_value,omitempty"`
 	CurrentValueStatus string     `json:"current_value_status,omitempty"` // Derived for planning views.

@@ -51,6 +51,7 @@ func TestFirstScreenPayloadBudget(t *testing.T) {
 	}
 
 	board := boardFixture(liveBoardSpec())
+	planBoard(&board, 4)
 	team := liveTeamView(now)
 	now_ := liveNowView(now)
 
