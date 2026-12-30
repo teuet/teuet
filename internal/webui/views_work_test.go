@@ -964,6 +964,51 @@ func TestWorkItemAddressRequests(t *testing.T) {
 	}
 }
 
+func TestWorkNewItemWithCachedBoard(t *testing.T) {
+	board := entryPointFixture()
+	var boardReqs atomic.Int32
+	releaseBoard := make(chan struct{})
+	h := newWorkShellWith(t, board, false, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/views/board" && boardReqs.Add(1) == 2 {
+				select {
+				case <-releaseBoard:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, browser, 1280, 800, false)
+
+	// Visit Work once so the initial board is cached in sessionStorage.
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".w-row").length === 5 && !document.querySelector(".work[data-updating]")`)
+
+	// Add a new item on the server, then open it directly while the cached board is stale
+	// and the fresh board read is still in flight.
+	updated := entryPointFixture()
+	added := updated.Lanes[0].KeyResults[0].Rows[0]
+	added.DossierID = "id-new"
+	added.Handle = "O1.KR1.W99"
+	added.Title = "Newly created item"
+	updated.Lanes[0].KeyResults[0].Rows = append(updated.Lanes[0].KeyResults[0].Rows, added)
+	h.serve(updated)
+
+	browser.Navigate(t, h.srv.URL+"/?reload#/work/O1.KR1.W99")
+	browser.Wait(t, `Boolean(document.querySelector("[data-item-panel]"))`)
+	close(releaseBoard)
+	assertRevealed(t, browser, "O1.KR1.W99")
+	browser.Wait(t, `!document.querySelector(".work[data-updating]")`)
+	if b, i := h.boards.Load(), h.items.Load(); b != 2 || i != 1 {
+		t.Errorf("new item with cached board: board=%d item=%d, want 2 and 1", b, i)
+	}
+	browser.AssertClean(t)
+}
+
 // TestWorkItemOpensFromEveryEntryPoint pins the owner report: selecting a work item sometimes left the panel
 // showing no progress until the reader also clicked its Key Result, and could not be reproduced from a fresh
 // load by clicking tree rows or deep links alone. This drives every other way a reader lands on an item —

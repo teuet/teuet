@@ -83,7 +83,7 @@ function loadEntry(handle, onCtx, known) {
   if (hit) return Promise.resolve(hit);
   if (inflight.has(handle)) return inflight.get(handle);
   const run = (async () => {
-    const ctx = known || locate(boardSnapshot() || await boardView().fresh.catch(() => null), handle);
+    const ctx = known || locate(boardSnapshot(), handle) || locate(await boardView().fresh.catch(() => null), handle);
     if (!ctx) throw Object.assign(new Error(t("detail.unknownItem")), { unknown: true });
     partial.set(handle, ctx);
     onCtx?.(ctx);
