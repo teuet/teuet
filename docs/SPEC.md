@@ -846,7 +846,9 @@ Sessions are not collected.
   - a result that already says no to this very delivery: a failed required check, a scoped regression, or a rejection;
   - for a commit on trial from a stopped worker (§4.5), its checks;
   - for a delivery that needs a verifier run and has no recorded base for one of its repositories, such as a commit made by hand or a delivery from before 0.11, its checks: after a landing they would compare it with itself (§4.11);
-  - for an irreversible item, and for one with a target outside, its checks, its review and its authorization, because nothing takes the act back.
+  - for an irreversible item or one with an external target, required command checks, review and authorization under the policy (§9.7).
+  To require a person before landing, use a publisher whose external system requires their approval (§4.10).
+  The policy can authorize landing without a person, including for `--task-type release`, and a required `human` check holds only confirmation.
 - **Branches.**
   An item names a working branch, never a release branch.
   A team with a single branch gives its items an integration branch and moves the release branch itself, forward to a commit whose items are confirmed and whose full checks passed.

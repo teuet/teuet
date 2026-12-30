@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -278,14 +277,20 @@ func (r Repository) Target(branch string) (PublicationTarget, error) {
 	if len(r.Targets) == 0 {
 		return PublicationTarget{Branch: branch}, nil
 	}
-	command := "teuet repo add --path " + strconv.Quote(r.Root)
+	branches := make([]string, 0, len(r.Targets))
 	for _, t := range r.Targets {
 		if t.Branch == branch {
 			return t, nil
 		}
-		command += fmt.Sprintf(" --target %q", t.Branch+":"+cmp.Or(t.PublishTo, "local"))
+		branches = append(branches, t.Branch)
 	}
-	return PublicationTarget{}, fmt.Errorf("repository %s does not list branch %s; add it with: %s --target %q", r.ID, branch, command, branch+":local")
+	choice := "BRANCH"
+	if len(branches) == 1 {
+		choice = branches[0]
+	}
+	argument := fmt.Sprintf(`{"repo_id":%q,"branch":%q}`, r.ID, choice)
+	return PublicationTarget{}, fmt.Errorf("repository %s does not list branch %s; allowed branches: %s. Choose one with --repo-target %s",
+		r.ID, branch, strings.Join(branches, ", "), ShellQuote(argument))
 }
 
 // Lacks reports that r was scanned and has no such ref. Before the first scan nothing is known.

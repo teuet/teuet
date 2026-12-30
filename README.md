@@ -91,9 +91,8 @@ teuet do "show an error message on the login page"
 
 Teuet creates an item in the project space and follows it through confirmation or until it stops.
 Add `--check 'COMMAND'` to test the delivery or `--detach` to queue it for a background service.
-From then on teuet protects the branches of the checkout and refuses your own
-direct commits there; see
-[Protected branches](docs/SETUP.md#protected-branches-in-your-checkout).
+Registered targets restrict where items can land. People can still write to branches directly with Git.
+See [Working and release branches](docs/SETUP.md#working-and-release-branches).
 For team invitations and configuration, see [Setup](docs/SETUP.md).
 
 A fresh dossier shows `waiting_on: none` (or `node`, once dispatch finds no
@@ -123,7 +122,7 @@ export TEUET_FAKE_OUTPUT="$(printf 'Reviewed delivery.txt:1.\nReview-Disposition
 teuet do --check 'test -s delivery.txt' "Write a file and merge it"
 ```
 
-`node.json` in the ledger home holds the node's settings ([Node configuration](docs/DEPLOY.md#node-configuration)). The command follows the item through confirmation or until it stops. Inspect runs, review and checks with `teuet show`. `teuet do` always adds a required `review` check, and `TEUET_FAKE_OUTPUT` supplies the answer of the fake reviewer. Run `unset TEUET_HOME` to return to your own ledger.
+`node.json` in the ledger home holds the node's settings ([Node configuration](docs/DEPLOY.md#node-configuration)). Inspect runs, review and checks with `teuet show ITEM`, using the item ID. `teuet do` always adds a required `review` check, and `TEUET_FAKE_OUTPUT` supplies the answer of the fake reviewer. Run `unset TEUET_HOME` to return to your own ledger.
 
 Leave `TEUET_FAKE_MODE` unset for that path. Set it in the environment of `teuet do` to see a run end another way: `noop` (exit without writing files); `quota`, `auth`, `environment`, and `failure` (report that error class on the run); `hang` (block until the run is cancelled); `growing_usage` (report increasing usage for up to 1,000 steps by default). The node still qualifies the runtime at startup with these. `no_session`, `write_ledger`, and `approval_prompt` instead make that startup qualification fail, which is how a misbehaving runtime is refused.
 
@@ -175,7 +174,8 @@ teuet repo add --path /path/to/checkout --target "integration:git=ssh://git@exam
 ```
 
 Use the printed ID in each Git item with `--repo-target '{"repo_id":"<REPO_ID>","branch":"integration"}'`.
-Keep release branches out of the target list. Release only confirmed work after full checks pass.
+Keep release branches out of the target list. Use the committed ref from `teuet show ITEM` to pick a release candidate.
+Confirm every item in the range and run the full checks on that exact commit before you fast-forward the release branch. See the [worked example](docs/SETUP.md#working-and-release-branches).
 
 [Ask your supervisor to invite a teammate](docs/SETUP.md#join-a-team). Check that the invitation
 `<server>/join#member=<member>&token=<token>` uses an address the member can reach.
@@ -204,7 +204,7 @@ See what needs you, what stopped and why with `teuet status`; inspect one or mor
 | Team | `steer` directs a dossier; `say` sends an informational note to a dossier's active or next run; `verdict` and `verdict deny` record or deny a judgement; `grant add\|revoke` manages L3 pre-authorization; `l3 brief` is the continuity summary; `l3 journal set\|show` writes or reads the rotation journal; `l3 attention` records a hosted L3's pending-attention signal; `member set\|list` edits profiles; `goals` reads the objective tree and who waits on whom. [SPEC §2.4](docs/SPEC.md), [§2.7](docs/SPEC.md), [§7](docs/SPEC.md), [§9.2](docs/SPEC.md), [§9.7](docs/SPEC.md), [§14.1](docs/SPEC.md). |
 | Recovery | `budget set` records the team's daily spend reference in the JSON of `teuet status` (cost never gates dispatch); `dossier fold` folds a cancelled or superseded dossier into its parent; `objective renumber` compacts Objective handles; `okr prune` lists or removes orphaned Objective/KR records; `deadman` watches the server from another machine and reports an outage; `side-effect resolve` records an irreversible outcome; `node retire` removes a node. [SPEC §2.6](docs/SPEC.md), [§4.10](docs/SPEC.md), [§8](docs/SPEC.md), [§10.1](docs/SPEC.md). |
 
-Fields that show up on `teuet show`, `teuet status`, and `teuet metrics`:
+Fields that show up on `teuet show ITEM`, `teuet status`, and `teuet metrics`:
 
 - `waiting_on` is derived visibility, not a state: `none`, `deps`, `node`, `quota`, `budget`, `l2`, `l3`, `human`, `time`, or `external` ([SPEC §2.1](docs/SPEC.md), [§3.2](docs/SPEC.md)).
 - `complexity_tier` is `S`, `M`, or `L`, declared or derived at creation ([SPEC §4.3](docs/SPEC.md), [§4.4](docs/SPEC.md), [Appendix A](docs/SPEC.md)).

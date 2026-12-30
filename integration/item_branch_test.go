@@ -328,7 +328,8 @@ func refusedBranches(t *testing.T) {
 		repo         domain.ID
 		branch, text string
 	}{
-		{f.repo.ID, "release/2", "does not list branch refs/heads/release/2; add it with: teuet repo add"},
+		{f.repo.ID, "release/2", "does not list branch refs/heads/release/2; allowed branches: refs/heads/main, refs/heads/release/1. " +
+			`Choose one with --repo-target '{"repo_id":"` + string(f.repo.ID) + `","branch":"BRANCH"}'`},
 		{f.repo.ID, "fleet/alice", "fleet branch"},
 		{f.repo.ID, "refs/tags/v1", "refs/tags/v1"},
 		{place.ID, "main", "is an external place and has no branch refs/heads/main"},

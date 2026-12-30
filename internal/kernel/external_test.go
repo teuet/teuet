@@ -244,10 +244,13 @@ func TestUnlistedBranchIsRefused(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s was accepted", what)
 		}
-		for _, part := range []string{branch, "repo-1", `teuet repo add --path "/alice/project"`, `--target "` + branch + `:local"`} {
+		for _, part := range []string{branch, "refs/heads/release/1", `--repo-target '{"repo_id":"repo-1","branch":`} {
 			if !strings.Contains(err.Error(), part) {
 				t.Fatalf("%s = %v, want it to name %s", what, err, part)
 			}
+		}
+		if strings.Contains(err.Error(), "repo add") || strings.Contains(err.Error(), ff.db.tx.repositories[0].Root) {
+			t.Fatalf("%s exposed registration advice: %v", what, err)
 		}
 	}
 	names("an unlisted binding", ff.bindItem(d, "refs/heads/other"), "refs/heads/other")

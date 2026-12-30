@@ -299,6 +299,12 @@ func TestRepoTargetDefaultsOnlyWhenUnambiguous(t *testing.T) {
 	if len(kept.RepoTargets) != 1 || kept.RepoTargets[0].RepoID != "repo-other" {
 		t.Fatalf("explicit target replaced: %+v", kept.RepoTargets)
 	}
+	f.db.tx.repositories[1].Targets = []domain.PublicationTarget{{Branch: "refs/heads/integration"}}
+	_, err := f.svc.CreateDossier(ctx, owner, explicit)
+	want := `does not list branch refs/heads/main; allowed branches: refs/heads/integration. Choose one with --repo-target '{"repo_id":"repo-other","branch":"refs/heads/integration"}'`
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("missing branch = %v, want %q", err, want)
+	}
 }
 
 func TestDependenciesAcrossKRs(t *testing.T) {
