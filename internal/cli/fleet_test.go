@@ -160,6 +160,13 @@ func (f *fleetKernelStub) Heartbeat(_ context.Context, actor domain.Principal, r
 	return kernel.HeartbeatResult{}, nil
 }
 
+func (f *fleetKernelStub) LiveMessages(_ context.Context, actor domain.Principal, _ kernel.LiveMessagesRequest) (kernel.LiveMessagesResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.principals = append(f.principals, actor)
+	return kernel.LiveMessagesResult{}, nil
+}
+
 func (f *fleetKernelStub) SyncNodeDeclaration(_ context.Context, actor domain.Principal, req kernel.SyncNodeDeclarationRequest) (domain.Node, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

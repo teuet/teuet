@@ -1127,7 +1127,8 @@ func (c command) startWorker(nodeID domain.ID, start WorkerStart) (string, error
 	if err := c.tx.AppendEvent(c.ctx, event); err != nil {
 		return "", err
 	}
-	return dispatch.TakePendingLiveMessages(c.ctx, c.tx, *run.DossierID, run.Role, *run.LeasedAt)
+	brief, _, err := dispatch.TakePendingLiveMessages(c.ctx, c.tx, *run.DossierID, run.Role, *run.LeasedAt)
+	return brief, err
 }
 
 func liveMessageForWorker(msg domain.Steer, run domain.Run) bool {
