@@ -334,9 +334,9 @@ function dayHeader(day, asOf, summary) {
 // The desired children of the feed, in order: {key, sig, build}. A line's sig changes only when its content does.
 function wanted(st) {
   const lines = [...list(st.data.view.decisions)].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-  if (!lines.length) return [{ key: 'empty', sig: '', build: () => el('div', { class: 'muted small', 'data-key': 'empty' }, t('team.decisions.empty')) }];
-  const bursts = burstsOf(lines);
   const filter = st.filter || 'all';
+  if (filter === 'all' && !lines.length) return [{ key: 'empty', sig: '', build: () => el('div', { class: 'muted small', 'data-key': 'empty' }, t('team.decisions.empty')) }];
+  const bursts = burstsOf(lines);
   // "filter on event type, not the summary line" (SPEC review): a burst matches when any of its raw decisions
   // falls in the chosen bucket, not only the newest one the burst's own line is built from.
   const filtered = filter === 'all' ? bursts : bursts.filter((b) => categoriesOf(b).has(filter));

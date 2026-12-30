@@ -362,6 +362,43 @@ func refreshActivity(t *testing.T, browser *cdp.Page) {
 	})()`, bundledModuleURL(t, browser, "/views/activity.js")))
 }
 
+func TestActivityFiltersBeforeFirstDecision(t *testing.T) {
+	t.Parallel()
+	var served atomic.Pointer[domain.TeamView]
+	served.Store(feedView())
+	srv := activityShell(t, &served)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			setViewport(t, browser, width, 800, width == 390)
+			browser.Navigate(t, srv.URL+"/#/activity")
+			browser.WaitSelector(t, `[data-key="empty"]`)
+			for _, filter := range []struct{ kind, label string }{
+				{"landed", "Confirmed"},
+				{"goals", "Goal changes"},
+			} {
+				browser.Click(t, fmt.Sprintf(`.feed-filter-btn[data-filter="%s"]`, filter.kind))
+				got := browser.EvalString(t, `document.querySelector(".feed").textContent`)
+				if !strings.Contains(got, "Nothing under "+filter.label+".") || !strings.Contains(got, "Show all") {
+					t.Errorf("empty %s feed = %q, want the filter name and Show all", filter.label, got)
+					continue
+				}
+				if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+					name := fmt.Sprintf("first-%s-%d.png", filter.kind, width)
+					if err := os.WriteFile(filepath.Join(dir, name), browser.Screenshot(t), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				browser.Click(t, `.feed [data-action="show-all"]`)
+				browser.Wait(t, `document.querySelector('[data-filter="all"]').getAttribute("aria-pressed") === "true" && document.querySelector('[data-key="empty"]')`)
+			}
+			browser.AssertClean(t)
+		})
+	}
+}
+
 // TestActivityFilteredEmptyAndDayTotals pins that a filter with no matching entries explains that
 // nothing of that kind exists and offers "Show all", and a filter with matches shows day totals
 // only for what is shown rather than the whole unfiltered day.
