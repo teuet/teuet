@@ -318,6 +318,10 @@ func TestWorkPhoneShowsStageLabelsAndTwoLineTitles(t *testing.T) {
 		}
 		if got := js(`const live = document.querySelector('.w-row[data-landed="false"]');
 			const cells = [...live.querySelectorAll('.w-track .cell')];
+			const heads = [...document.querySelectorAll('.o-stages .w-head')];
+			const center = (el) => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
+			const offsets = cells.map((cell, i) => Math.round(center(heads[i]) - center(cell)));
+			if (offsets.some((x) => Math.abs(x) > 1)) return "label offsets: " + offsets.join(",");
 			const tops = cells.map((c) => Math.round(c.getBoundingClientRect().top));
 			if (Math.max(...tops) - Math.min(...tops) > 2) return "stages wrapped: " + tops.join(",");
 			const reruns = live.querySelector('.w-reruns').getBoundingClientRect();

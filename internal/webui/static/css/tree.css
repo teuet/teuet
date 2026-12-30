@@ -285,9 +285,11 @@
      unlabelled (SPEC §14.1, Work phone layout review). The real word stays the element's actual
      text (font-size: 0 only hides it visually) so textContent is unchanged everywhere else that
      reads it. */
-  .o-stages { flex-basis: 100%; margin: 2px 0 0; justify-content: flex-end; gap: 10px; }
+  /* Match the live track inside the KR's margins, border and left rail. */
+  .o-stages { flex: 1 1 100%; margin: 2px calc(var(--space-3) + 1px) 0 calc(var(--space-3) + 1px + var(--rail)); }
+  .o-stages, .w-row[data-landed="false"] .w-track { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
   .o-stages-pad { display: none; }
-  .o-stages .w-head { flex: none; font-size: 0; }
+  .o-stages .w-head { font-size: 0; }
   .o-stages .w-head::after { content: attr(data-short); font-size: var(--t-meta); }
 
   .kr-band { padding: 6px 0; }
@@ -326,7 +328,7 @@
      early/feedback marks sit on their own row only when present. */
   .w-row[data-landed="false"] .w-stages { display: contents; }
   .w-row[data-landed="false"] .w-reruns { grid-column: 3; grid-row: 1; align-self: start; padding-left: 6px; line-height: 18px; }
-  .w-row[data-landed="false"] .w-track { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+  .w-row[data-landed="false"] .w-track { grid-column: 1 / -1; }
   .w-row[data-landed="false"] .w-early, .w-row[data-landed="false"] .w-flag { grid-column: 1 / -1; display: flex; justify-content: flex-start; gap: 4px; }
   .w-row[data-landed="false"] .w-early:empty, .w-row[data-landed="false"] .w-flag:empty { display: none; }
   .w-row[data-hl="waitingVendor"] .w-phrase { white-space: normal; overflow-wrap: anywhere; } /* the vendor's name comes last */

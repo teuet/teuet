@@ -183,6 +183,17 @@ func TestDetailPhoneEvidenceDrawerAbovePanelAndReturnsFocus(t *testing.T) {
 	if got := browser.EvalString(t, `String(document.activeElement === document.querySelector('[data-item-panel] .ip-records [data-evidence]'))`); got != "true" {
 		t.Errorf("focus returned to evidence trigger = %q, want true", got)
 	}
+	// A Safari tap can activate a button without moving focus from the panel.
+	if got := browser.EvalString(t, `(() => {
+		const panel = document.querySelector('[data-item-panel]');
+		const btn = panel.querySelector('.ip-records [data-evidence]');
+		panel.focus();
+		btn.click();
+		document.getElementById("drawer-close").click();
+		return String(document.activeElement === btn);
+	})()`); got != "true" {
+		t.Errorf("focus after a tap without button focus = %q, want true", got)
+	}
 	browser.AssertClean(t)
 }
 

@@ -273,6 +273,33 @@ func TestKRAndObjectiveRoutesResolve(t *testing.T) {
 	check()
 }
 
+func TestKRBreadcrumbShowsHeadingFromDeepItem(t *testing.T) {
+	t.Parallel()
+	view := workBoard([]wObj{{title: "Objective", krs: []wKR{{title: "Long list", items: landed(36)}}}})
+	h := newWorkShellWith(t, view, false)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	browser.Call(t, "Emulation.setEmulatedMedia", map[string]any{
+		"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}},
+	}, nil)
+	for _, width := range []int{390, 1280} {
+		setViewport(t, browser, width, 800, width == 390)
+		browser.Navigate(t, h.srv.URL+"/#/work/O1.KR1.W24")
+		browser.WaitSelector(t, "[data-item-panel] .ip-goal-text")
+		got := browser.EvalString(t, `(() => {
+			const band = document.querySelector(".kr-band");
+			window.scrollTo(0, document.documentElement.scrollHeight);
+			document.querySelector('[data-ctx="kr"]').click();
+			const top = band.getBoundingClientRect().top;
+			const sticky = document.querySelector(innerWidth <= 640 ? ".work-rail" : ".o-head");
+			return top >= sticky.getBoundingClientRect().bottom - 1 && top < innerHeight ? "ok" : "top " + top;
+		})()`)
+		if got != "ok" {
+			t.Errorf("%dpx KR breadcrumb missed the heading: %s", width, got)
+		}
+	}
+}
+
 // TestKRLinkClearsStickyHeadingDesktopAndPhone: following a KR link scrolls so the KR heading
 // (.kr-band) lands below the sticky top chrome (topbar + sticky Objective header on desktop,
 // topbar + sticky Objective rail on phone), never scrolled past or covered behind it.

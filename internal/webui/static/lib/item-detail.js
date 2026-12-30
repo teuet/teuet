@@ -253,12 +253,17 @@ function phraseOf(cell) {
 
 const row = (...cells) => el("div", { class: "ip-row" }, cells.map((c) => (c instanceof Node ? c : el("span", {}, c))));
 const tone = (label, kind) => el("span", { class: `pill pill-${kind}`, dataset: { status: kind } }, label);
+// Safari can activate a button without focusing it. Give the drawer the actual opener.
+const openFromButton = (open) => (event) => {
+  event.currentTarget.focus({ preventScroll: true });
+  open();
+};
 // evidence is a 24px icon button (no visible label — section 2.8): the accessible name carries "Evidence".
-const evidence = (label, open) => el("button", { type: "button", class: "ip-ev", dataset: { evidence: "" }, "aria-label": label, onclick: open }, "↗");
+const evidence = (label, open) => el("button", { type: "button", class: "ip-ev", dataset: { evidence: "" }, "aria-label": label, onclick: openFromButton(open) }, "↗");
 // recordLink is a Records-line entry: unlike the bare evidence() icon, each record carries its own visible
 // name next to the "↗" glyph -- "intent revisions 2", not a nameless icon with the name hidden
 // in aria-label.
-const recordLink = (text, open) => el("button", { type: "button", class: "ip-ev ip-record", dataset: { evidence: "" }, onclick: open },
+const recordLink = (text, open) => el("button", { type: "button", class: "ip-ev ip-record", dataset: { evidence: "" }, onclick: openFromButton(open) },
   el("span", { class: "ip-record-label" }, text), el("span", { "aria-hidden": "true" }, " ↗"));
 
 // ---- CAS artifacts, grouped per run under their stage (view.stage_artifacts, L0-computed) ------------------------
@@ -795,15 +800,17 @@ function build() {
 
 // scrollTree jumps to the Objective/KR node the Work tree already keys as `o:<id>`/`kr:<id>` (lib/tree.js), when
 // that tree happens to be in the document (the Work page beside the panel); elsewhere this is a quiet no-op. A KR
-// target unfolds first (a reader's earlier collapse must never hide the very node its own breadcrumb points at)
-// and, when the open item's own row is inside it, lands on that row rather than just the KR's band.
+// target unfolds first so its heading is visible even after the reader collapsed it.
 function scrollTree(target) {
   if (!target) return;
   const node = document.querySelector(`[data-key="${CSS.escape(target)}"]`);
   if (!node) return;
-  if (target.startsWith("kr:")) unfoldKR(node);
+  if (target.startsWith("kr:")) {
+    unfoldKR(node);
+    return scrollToAndFlash(node.querySelector(".kr-band") || node);
+  }
   const row = S.entry?.cell?.dossier_id && node.querySelector(`[data-key="w:${CSS.escape(S.entry.cell.dossier_id)}"]`);
-  scrollToAndFlash(row || (target.startsWith("kr:") ? node.querySelector(".kr-band") || node : node));
+  scrollToAndFlash(row || node);
 }
 
 // stepItem moves to the previous/next item in the current KR (cancelled rows already excluded from S.order),
