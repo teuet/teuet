@@ -6,6 +6,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Efficiency shows the median time from landing to confirmation and counts landings still awaiting confirmation. The web view drops objective cost totals and downloads based on the capped item list.
+- In the efficiency JSON, use `landing_to_confirmation` for the new measure and the `merge` part of `item_elapsed` (formerly `landing`) for merge execution time.
+
 ## [0.11.0] - 2026-12-30
 
 ### What changes for you

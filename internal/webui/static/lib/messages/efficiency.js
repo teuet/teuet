@@ -30,7 +30,10 @@ export const messages = {
   "efficiency.elapsed.writing": { en: "Writing", zh: "编写" },
   "efficiency.elapsed.checks": { en: "Checks", zh: "检查" },
   "efficiency.elapsed.review": { en: "Review", zh: "评审" },
-  "efficiency.elapsed.landing": { en: "Landing", zh: "合并" },
+  "efficiency.elapsed.merge": { en: "Merge execution", zh: "合并执行" },
+  "efficiency.landing.title": { en: "Landing to confirmation", zh: "从落地到确认" },
+  "efficiency.landing.confirmed": { en: "Landings confirmed", zh: "已确认的落地" },
+  "efficiency.landing.pending": { en: "Awaiting confirmation", zh: "等待确认的落地" },
   "efficiency.smallSampleN": { en: "n={n} (<10, raw fraction)", zh: "n={n}（<10，原始分数）" },
   "efficiency.ratio.itemsPriced": { en: "({n}/{of} items priced)", zh: "（{of} 个工作项中有 {n} 个成本已知）" },
   "efficiency.ratio.runsPriced": { en: "({n}/{of} runs priced)", zh: "（{of} 次运行中有 {n} 次成本已知）" },
@@ -209,17 +212,10 @@ export const messages = {
   "efficiency.cost.dossier": { en: "Item", zh: "Item" },
   "efficiency.cost.state": { en: "State", zh: "状态" },
   "efficiency.cost.runs": { en: "Runs", zh: "Run 数" },
-  "efficiency.cost.objective": { en: "Objective", zh: "Objective" },
-  "efficiency.cost.items": { en: "Items", zh: "条目" },
   "efficiency.cost.totalShort": { en: "Total", zh: "总成本" },
   "efficiency.cost.metaShort": { en: "Meta", zh: "Meta" },
-  "efficiency.cost.share": { en: "Share of total", zh: "占总额比例" },
-  // Only some of an Objective's items had a measured cost: the sum covers that many, not all of them.
-  "efficiency.cost.scopeNote": { en: "Items counts those with an attributable run or confirmation in this window, not every item an Objective confirmed or cancelled. The Share column divides by the same total settled cost the Meta-overhead share headline above does, so every row's Share — Other included — sums to that headline; Other also absorbs cost (chiefly shadow-proposal runs) no Item here is attributed to.", zh: "“条目”统计的是此窗口内有可归因 run 或确认的工作项，并非 Objective 已确认或取消的全部条目；占比列与上方额外开销占比使用同一个已结算成本总额作分母，因此每一行的占比（含“其他”）相加即为该总占比；“其他”还吸收了未归因到任何条目的成本（主要是 shadow 提案 run）。" },
   "efficiency.cost.titleCol": { en: "Title", zh: "标题" },
-  "efficiency.cost.other": { en: "Other", zh: "其他" },
   "efficiency.cost.top": { en: "Most expensive items (top {n})", zh: "成本最高的条目（前 {n}）" },
-  "efficiency.cost.all": { en: "All items ({n}) as", zh: "全部条目（{n}）：" },
   // Linkage/tier K7 "unavailable" reasons (internal/metrics linkage.go, efficiency.go): stable
   // codes with parameters, translated here instead of showing the server's English sentence
   // verbatim in zh mode (humanToken in lib/components.js decodes the code and fills these in).

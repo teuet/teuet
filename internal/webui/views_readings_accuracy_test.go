@@ -2,8 +2,6 @@ package webui_test
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -127,58 +125,23 @@ func TestActivityApprovalKeepsItsRecordedVerb(t *testing.T) {
 }
 
 // A total is unavailable when any item used a model without a price.
-func TestEfficiencyObjectiveCostKeepsUnavailable(t *testing.T) {
+func TestEfficiencyItemCostKeepsUnavailable(t *testing.T) {
 	t.Parallel()
-	chromeBin := cdp.RequireChromium(t)
-	mock := newGovMockState()
-	eff := mock.efficiency
-	now := eff.AsOf
-	measured := domain.BasisMeasured
-	reading := func(v float64) domain.Reading[float64] {
-		return domain.Reading[float64]{Value: ptrFloat(v), Basis: &measured, Freshness: &now}
-	}
-	unavail := domain.Unavailable[float64]("no price declared for local/example-model", now)
-
-	eff.DossierCosts = []domain.DossierCostRow{
-		{DossierID: "dos-1", Handle: "O1.KR1.W1", State: domain.DossierConfirmed, CostUSD: reading(10), MetaUSD: reading(1), RunCount: 2},
-		{DossierID: "dos-2", Handle: "O1.KR1.W2", State: domain.DossierConfirmed, CostUSD: unavail, MetaUSD: unavail, RunCount: 1},
-		{DossierID: "dos-3", Handle: "O2.KR1.W1", State: domain.DossierConfirmed, CostUSD: unavail, MetaUSD: unavail, RunCount: 1},
-	}
-	goals := domain.GoalsView{ContractVersion: domain.ReadContractVersion, AsOf: now, DAG: []domain.DAGNode{
-		{DossierID: "dos-1", Handle: "O1.KR1.W1", ObjectiveID: "obj-1", Goal: "g1"},
-		{DossierID: "dos-2", Handle: "O1.KR1.W2", ObjectiveID: "obj-1", Goal: "g2"},
-		{DossierID: "dos-3", Handle: "O2.KR1.W1", ObjectiveID: "obj-2", Goal: "g3"},
-	}, Objectives: []domain.ObjectiveProgress{
-		{Objective: domain.Objective{ID: "obj-1", Title: "Objective one", Handle: domain.Handle{Handle: "O1"}}},
-		{Objective: domain.Objective{ID: "obj-2", Title: "Objective two", Handle: domain.Handle{Handle: "O2"}}},
+	view := newGovMockState().efficiency
+	reason := "no price declared for local/example-model"
+	unavailable := domain.Unavailable[float64](reason, view.AsOf)
+	view.DossierCosts = []domain.DossierCostRow{{
+		DossierID: "dos-1", Handle: "O1.KR1.W1", State: domain.DossierConfirmed,
+		CostUSD: unavailable, MetaUSD: unavailable, RunCount: 1,
 	}}
-
-	inner := insightsServer(t, func(int) domain.EfficiencyView { return eff })
-	mux := http.NewServeMux()
-	mux.Handle("/", inner.Config.Handler)
-	mux.HandleFunc("/api/v1/views/goals", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, http.StatusOK, goals) })
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	browser := cdp.Start(t, ctx, chromeBin)
-	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
-	browser.WaitSelector(t, `[data-table="objective-rollup"] tbody tr`)
+	browser := cdp.Start(t, t.Context(), cdp.RequireChromium(t))
+	browser.Navigate(t, insightsServer(t, func(int) domain.EfficiencyView { return view }).URL+"/#/insights/efficiency")
+	browser.WaitSelector(t, `[data-table="top-items"] tbody tr`)
+	row := browser.EvalString(t, `document.querySelector('[data-table="top-items"] tbody tr').textContent`)
+	if strings.Contains(row, "$0.00") || !strings.Contains(row, reason) {
+		t.Errorf("item cost row = %q, want the unavailable reason", row)
+	}
 	browser.AssertClean(t)
-
-	obj1 := browser.EvalString(t, `document.querySelector('[data-objective-id="obj-1"]').textContent`)
-	if strings.Contains(obj1, "$10.00") || !strings.Contains(obj1, "no price declared for local/example-model") {
-		t.Errorf("obj-1 rollup row = %q, want the missing price reason", obj1)
-	}
-
-	obj2 := browser.EvalString(t, `document.querySelector('[data-objective-id="obj-2"]').textContent`)
-	if strings.Contains(obj2, "$0.00") {
-		t.Errorf("obj-2 rollup row = %q, an all-unavailable Objective must never show $0.00", obj2)
-	}
-	if !strings.Contains(obj2, "no price declared for local/example-model") {
-		t.Errorf("obj-2 rollup row = %q, want the unavailable reason instead of a figure", obj2)
-	}
 }
 
 // TestFleetHeadlineShowsUnavailableReasonAndStaleness: when the quota reading itself is

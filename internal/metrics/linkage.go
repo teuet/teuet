@@ -89,7 +89,7 @@ func deliveredCommits(effects []domain.SideEffect, rows []domain.AuditRow) func(
 // the repositories it covers into report. Work without an observed commit is outside its scope.
 // Pre-registration baseline commits and unlinked fleet-only or delivered commits are excluded
 // (SPEC §13.3 and K7).
-func linkageRate(ctx context.Context, rd store.Reader, evidence evidenceIndex, events []domain.AuditRow, window domain.TimeRange, asOf time.Time, scanInterval time.Duration, report *Report) (Measurement, error) {
+func linkageRate(ctx context.Context, rd store.Reader, sideEffects func() ([]domain.SideEffect, error), evidence evidenceIndex, events []domain.AuditRow, window domain.TimeRange, asOf time.Time, scanInterval time.Duration, report *Report) (Measurement, error) {
 	repos, err := rd.Repositories(ctx)
 	if err != nil {
 		return Measurement{}, fmt.Errorf("read registered repositories: %w", err)
@@ -125,7 +125,7 @@ func linkageRate(ctx context.Context, rd store.Reader, evidence evidenceIndex, e
 	if err != nil {
 		return Measurement{}, fmt.Errorf("read Git observations: %w", err)
 	}
-	effects, err := rd.SideEffects(ctx, store.SideEffectFilter{})
+	effects, err := sideEffects()
 	if err != nil {
 		return Measurement{}, fmt.Errorf("read side effects: %w", err)
 	}

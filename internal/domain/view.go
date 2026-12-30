@@ -865,16 +865,23 @@ type ItemElapsed struct {
 	PriorUnavailable string             `json:"prior_unavailable,omitempty"`
 }
 
+type LandingToConfirmation struct {
+	MedianSeconds Reading[float64] `json:"median_seconds"`
+	Confirmed     int              `json:"confirmed"`
+	Pending       int              `json:"pending"`
+}
+
 // EfficiencyView is the L0-computed Efficiency read contract for CLI and web SPA (SPEC §1.3 K4, §13, §14.1–§14.2).
 type EfficiencyView struct {
-	ItemElapsed     *ItemElapsed   `json:"item_elapsed,omitempty"`
-	TokenReport     *TokenReport   `json:"token_report,omitempty"`
-	CheckTimings    *CheckTimings  `json:"check_timings,omitempty"`
-	Actions         []ActionCounts `json:"actions,omitempty"`
-	ContractVersion int            `json:"contract_version"`
-	MetricDefVer    int            `json:"metric_def_ver"`
-	AsOf            time.Time      `json:"as_of"`
-	Window          TimeRange      `json:"window"`
+	LandingToConfirmation *LandingToConfirmation `json:"landing_to_confirmation,omitempty"`
+	ItemElapsed           *ItemElapsed           `json:"item_elapsed,omitempty"`
+	TokenReport           *TokenReport           `json:"token_report,omitempty"`
+	CheckTimings          *CheckTimings          `json:"check_timings,omitempty"`
+	Actions               []ActionCounts         `json:"actions,omitempty"`
+	ContractVersion       int                    `json:"contract_version"`
+	MetricDefVer          int                    `json:"metric_def_ver"`
+	AsOf                  time.Time              `json:"as_of"`
+	Window                TimeRange              `json:"window"`
 	// TokenWaste is the detector reading at AsOf, independent of the selected report window.
 	TokenWaste        []TokenWasteShare  `json:"token_waste,omitempty"`
 	TokenWasteChanges []TokenWasteChange `json:"token_waste_changes,omitempty"`

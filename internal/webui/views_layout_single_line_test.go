@@ -3,8 +3,6 @@ package webui_test
 import (
 	"context"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -136,63 +134,4 @@ func TestFleetPoolNamesUnmangled(t *testing.T) {
 		t.Errorf("pool labels = %q, want pool-selftest-agy shown unmangled (full id or \"pool-\" prefix dropped)", labels)
 	}
 
-}
-
-// TestInsightsCostTableRowsSingleLine: an Attributable Cost rollup row stays on
-// one line: the Objective's pill and title never wrap onto two lines, and a row with partial coverage marks its
-// number with a short marker instead of squeezing a full sentence into the Total/Meta column, with one footnote
-// under the table explaining the marker.
-func TestInsightsCostTableRowsSingleLine(t *testing.T) {
-	t.Parallel()
-	chromeBin := cdp.RequireChromium(t)
-	mock := newGovMockState()
-	eff := mock.efficiency
-	now := eff.AsOf
-	measured := domain.BasisMeasured
-	reading := func(v float64) domain.Reading[float64] {
-		return domain.Reading[float64]{Value: ptrFloat(v), Basis: &measured, Freshness: &now}
-	}
-	unavail := domain.Unavailable[float64]("run cost not reported", now)
-
-	eff.DossierCosts = []domain.DossierCostRow{
-		{DossierID: "dos-1", Handle: "O4.KR1.W1", State: domain.DossierConfirmed, CostUSD: reading(255.21), MetaUSD: reading(10), RunCount: 2},
-	}
-	for i := 2; i <= 38; i++ {
-		eff.DossierCosts = append(eff.DossierCosts, domain.DossierCostRow{
-			DossierID: domain.ID(fmt.Sprintf("dos-%d", i)), Handle: fmt.Sprintf("O4.KR1.W%d", i), State: domain.DossierConfirmed, CostUSD: unavail, MetaUSD: unavail, RunCount: 1,
-		})
-	}
-	goals := domain.GoalsView{ContractVersion: domain.ReadContractVersion, AsOf: now, DAG: func() []domain.DAGNode {
-		var nodes []domain.DAGNode
-		for i := 1; i <= 38; i++ {
-			nodes = append(nodes, domain.DAGNode{DossierID: domain.ID(fmt.Sprintf("dos-%d", i)), Handle: fmt.Sprintf("O4.KR1.W%d", i), ObjectiveID: "obj-4", Goal: fmt.Sprintf("g%d", i)})
-		}
-		return nodes
-	}(), Objectives: []domain.ObjectiveProgress{
-		{Objective: domain.Objective{ID: "obj-4", Title: "A very long Objective title that would otherwise wrap the pill onto its own second line", Handle: domain.Handle{Handle: "O4"}}},
-	}}
-
-	inner := insightsServer(t, func(int) domain.EfficiencyView { return eff })
-	mux := http.NewServeMux()
-	mux.Handle("/", inner.Config.Handler)
-	mux.HandleFunc("/api/v1/views/goals", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, http.StatusOK, goals) })
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	browser := cdp.Start(t, ctx, chromeBin)
-	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
-	browser.WaitSelector(t, `[data-table="objective-rollup"] tbody tr`)
-	browser.AssertClean(t)
-
-	// The row's own cells (pill+title, items, total, meta, share) all sit on one visual line.
-	oneLine := browser.EvalString(t, `(() => { const row = document.querySelector('[data-objective-id="obj-4"]'); const tops = [...row.children].map((c) => Math.round(c.getBoundingClientRect().top)); return String(Math.max(...tops) - Math.min(...tops) < 4); })()`)
-	if oneLine != "true" {
-		t.Errorf("objective rollup row is not one line (title dropped below the pill)")
-	}
-	totalCell := browser.EvalString(t, `document.querySelector('[data-objective-id="obj-4"] td:nth-child(3)').textContent`)
-	if strings.Contains(totalCell, "255.21") || !strings.Contains(totalCell, "run cost not reported") {
-		t.Errorf("total cell text = %q, want the unavailable reason", totalCell)
-	}
 }

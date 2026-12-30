@@ -18,7 +18,7 @@ var elapsedParts = [...]elapsedPart{
 	{"writing", domain.RunWorker},
 	{"checks", domain.RunVerifier},
 	{"review", domain.RunReviewer},
-	{"landing", domain.RunMerge},
+	{"merge", domain.RunMerge},
 }
 
 func itemElapsed(dossiers []domain.Dossier, runs []domain.Run, evidence evidenceIndex, window domain.TimeRange, asOf time.Time) (domain.ItemElapsedWindow, domain.Evidence) {
@@ -99,10 +99,7 @@ func itemElapsed(dossiers []domain.Dossier, runs []domain.Run, evidence evidence
 func firstConfirmation(d domain.Dossier, evidence evidenceIndex) (time.Time, *domain.AuditRow) {
 	var first *domain.AuditRow
 	for _, event := range evidence[evidenceKey{domain.EventDossierStateChanged, d.ID}] {
-		confirmed := event.Detail.ReasonCode == "acceptance_satisfied" || slices.ContainsFunc(event.Detail.Changes, func(ch domain.FieldChange) bool {
-			return ch.Field == "state" && string(ch.After) == `"confirmed"`
-		})
-		if confirmed && (first == nil || event.At.Before(first.At)) {
+		if isConfirmation(event) && (first == nil || event.At.Before(first.At)) {
 			first = &event
 		}
 	}
@@ -113,6 +110,13 @@ func firstConfirmation(d domain.Dossier, evidence evidenceIndex) (time.Time, *do
 		return *d.ConfirmedAt, nil
 	}
 	return time.Time{}, nil
+}
+
+func isConfirmation(event domain.AuditRow) bool {
+	return event.Kind == domain.EventDossierStateChanged && (event.Detail.ReasonCode == "acceptance_satisfied" ||
+		slices.ContainsFunc(event.Detail.Changes, func(ch domain.FieldChange) bool {
+			return ch.Field == "state" && string(ch.After) == `"confirmed"`
+		}))
 }
 
 func elapsedByPart(runs []*domain.Run, start, confirmed time.Time, evidence evidenceIndex, facts *cohort) [len(elapsedParts)]time.Duration {

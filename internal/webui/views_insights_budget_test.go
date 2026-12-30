@@ -6,17 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/testutil/cdp"
 )
 
-// TestInsightsCostRollupTopTenAndPageBudget: with a live-size fixture (150 items under 5 objectives) the
-// cost section is a per-Objective rollup plus the ten dearest items, never one block per item; no
-// "measured" pill appears; the trajectory SVG scales to its container; the page stays within budget.
-func TestInsightsCostRollupTopTenAndPageBudget(t *testing.T) {
+// A capped cost list shows its ten highest costs without objective totals or downloads.
+func TestInsightsCappedCostsShowTopTenWithoutTotalsOrDownloads(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
@@ -31,6 +28,7 @@ func TestInsightsCostRollupTopTenAndPageBudget(t *testing.T) {
 	for o := 1; o <= objectives; o++ {
 		goals.Objectives = append(goals.Objectives, domain.ObjectiveProgress{Objective: domain.Objective{ID: domain.ID(fmt.Sprintf("obj-%d", o)), Title: fmt.Sprintf("Objective title %d", o), Handle: domain.Handle{Handle: fmt.Sprintf("O%d", o)}}})
 	}
+	eff.DossierCostsTotal = domain.ListCount{Total: items * 2, HasMore: true}
 	eff.DossierCosts = nil
 	for i := 0; i < items; i++ {
 		id := domain.ID(fmt.Sprintf("dos-%03d", i))
@@ -62,14 +60,11 @@ func TestInsightsCostRollupTopTenAndPageBudget(t *testing.T) {
 		if got := js(`return document.querySelectorAll('[data-section="dossier-costs"] [data-dossier-id]').length`); got != "10" {
 			t.Errorf("%dpx: item rows on the page = %s, want at most 10", vp.width, got)
 		}
-		if got := js(`return document.querySelectorAll('[data-table="objective-rollup"] tbody tr').length`); got != strconv.Itoa(objectives) {
-			t.Errorf("%dpx: rollup rows = %s, want %d", vp.width, got, objectives)
+		if got := js(`return document.querySelectorAll('[data-table="objective-rollup"], [data-section="dossier-costs"] [download]').length`); got != "0" {
+			t.Errorf("%dpx: capped costs render %s objective rollups or downloads, want none", vp.width, got)
 		}
 		if got := js(`return document.querySelector('[data-table="top-items"] tbody tr a').getAttribute('href')`); got != "#/work/O5.KR1.W149" {
 			t.Errorf("%dpx: dearest item link = %s", vp.width, got)
-		}
-		if got := js(`return document.querySelector('[data-key="all-items"]').innerText`); !strings.Contains(got, "(150)") {
-			t.Errorf("%dpx: all-items evidence line = %q", vp.width, got)
 		}
 		if got := js(`return document.querySelectorAll('.pill-measured, [data-basis="measured"].pill').length`); got != "0" {
 			t.Errorf("%dpx: %s measured pills rendered", vp.width, got)

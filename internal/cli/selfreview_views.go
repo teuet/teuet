@@ -216,6 +216,10 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 	fmt.Fprintf(&b, "Efficiency (def v%d, %s to %s UTC)\n\n",
 		view.MetricDefVer, view.Window.From.UTC().Format("2006-01-02"), view.Window.To.UTC().Format("2006-01-02"))
 
+	if landing := view.LandingToConfirmation; landing != nil {
+		fmt.Fprintf(&b, "Landing to confirmation\n  Median %s, %d landings confirmed, %d awaiting confirmation\n\n",
+			formatReadingFloat(landing.MedianSeconds, "%.1fs"), landing.Confirmed, landing.Pending)
+	}
 	if view.ItemElapsed != nil {
 		writeItemElapsed(&b, *view.ItemElapsed)
 	}
@@ -363,7 +367,11 @@ func writeItemElapsed(b *strings.Builder, elapsed domain.ItemElapsed) {
 			tw := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
 			fmt.Fprintln(tw, "    PART\tMEDIAN\tTOTAL")
 			for _, part := range w.Parts {
-				fmt.Fprintf(tw, "    %s\t%.1fs\t%.1fs\n", part.Name, part.MedianSeconds, part.TotalSeconds)
+				name, median := part.Name, fmt.Sprintf("%.1fs", part.MedianSeconds)
+				if name == "merge" {
+					name, median = "merge execution", "—"
+				}
+				fmt.Fprintf(tw, "    %s\t%s\t%.1fs\n", name, median, part.TotalSeconds)
 			}
 			_ = tw.Flush()
 		}

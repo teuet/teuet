@@ -2713,6 +2713,10 @@ An unconfirmed item whose delivery is on its target reads "landed, not yet confi
 
 **Efficiency.**
 The view and `teuet efficiency` compare the selected window with its prior window of equal length.
+For landings in the selected window, `landing_to_confirmation` gives the median time from the committed merge event to the item's next confirmation and counts landings with and without that confirmation as of the report.
+Each branch movement counts separately, even when several landings share a confirmation.
+An already present delivery or a repeat of the same tip on the same item and target adds no landing.
+The median is unavailable without a confirmed landing.
 For each window, `item_elapsed` counts first confirmations and gives the median and 90th percentile elapsed time from the first worker lease to first confirmation.
 A reopened item belongs to its original window.
 Items without a recorded worker start count as confirmations and are excluded from durations.
@@ -2720,10 +2724,11 @@ The 90th percentile uses nearest rank and is unavailable with fewer than five me
 An open-ended window has no prior comparison.
 
 Each measured item contributes its entire elapsed time once.
-Between its first worker lease and first confirmation, assign time to the first live role in this order: worker (writing), verifier (checks), reviewer (review), merge (landing).
+Between its first worker lease and first confirmation, assign time to the first live role in this order: worker (writing), verifier (checks), reviewer (review), merge (merge execution).
 Gaps are waiting.
 Audits, coordinator runs, samples and shadow runs do not fill gaps.
 Each part shows a median per measured item and a total across those items.
+The CLI and web show the merge execution total and use the landing-to-confirmation median in place of the merge execution median.
 The totals add up to the total elapsed time.
 The independently calculated medians need not add up to the elapsed median.
 The report uses existing ledger records and shares a single bulk run read across both windows.

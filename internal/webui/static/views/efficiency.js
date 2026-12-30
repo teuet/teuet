@@ -21,7 +21,6 @@ import {
   renderFactStrip,
   renderEvidenceInset,
   renderWorkRow,
-  renderBar,
   humanToken,
   evidenceLabel,
 } from '../lib/components.js';
@@ -345,7 +344,7 @@ function section(name, title, sub, ...children) {
 }
 
 // Goal nodes give every dossier its handle; a failed fetch only degrades to short ids (K7: never
-// fatal). The goals view (handles, objective titles) doesn't vary with the efficiency window, so
+// fatal). The goals view (handles and item titles) doesn't vary with the efficiency window, so
 // one fetch serves every window change this session instead of repeating the ~1MB request on each
 // range click; a failed fetch is not cached, so the next window click retries it.
 let goalsOnce = null;
@@ -354,9 +353,8 @@ export async function loadGoals() {
     goalsOnce = api.getGoals().then((goals) => ({
       history_since: goals?.history_since, as_of: goals?.as_of,
       // DAG nodes carry Title, not the full Goal text, off the wire (live-budget requirement 2).
-      handles: Object.fromEntries(arr(goals?.dag).map((n) => [n.dossier_id, { handle: n.handle, title: n.title, objective_id: n.objective_id }])),
-      objectives: arr(goals?.objectives).map((o) => ({ id: o.objective.id, handle: o.objective.handle, title: o.objective.title })),
-    })).catch(() => { goalsOnce = null; return { handles: {}, objectives: [] }; });
+      handles: Object.fromEntries(arr(goals?.dag).map((n) => [n.dossier_id, { handle: n.handle, title: n.title }])),
+    })).catch(() => { goalsOnce = null; return { handles: {} }; });
   }
   return goalsOnce;
 }
@@ -370,7 +368,7 @@ export async function fetchData(days = DEFAULT_DAYS, asOf) {
   return { view, ...goals };
 }
 
-export function build({ view, handles: handleMap, objectives }, ctx, firstPaint = false) {
+export function build({ view, handles: handleMap }, ctx, firstPaint = false) {
   const handles = new Map(Object.entries(handleMap));
   ctx?.setFreshness?.(view);
   const asOf = view.as_of;
@@ -390,6 +388,7 @@ export function build({ view, handles: handleMap, objectives }, ctx, firstPaint 
   // Verdict first — it sits right under the chrome; every provenance line moves to the footer (SPEC §4.3).
   page.appendChild(verdictSection(all, days, anyPrior));
   const fill = () => {
+    if (view.landing_to_confirmation) page.appendChild(landingToConfirmationSection(view.landing_to_confirmation));
     if (view.item_elapsed) page.appendChild(itemElapsedSection(view.item_elapsed));
     const byName = (name) => all.find((m) => m.name === name);
     const groups = THEMES.map((th) => th.metrics.map(byName).filter(Boolean));
@@ -416,7 +415,7 @@ export function build({ view, handles: handleMap, objectives }, ctx, firstPaint 
     page.appendChild(el('h2', { class: 'section-title', 'data-key': 'drill' }, t('efficiency.drill.title')));
     page.appendChild(auditDetails(ah, asOf, ctx, handles, days, anyPrior));
     page.appendChild(predictabilitySection(arr(view.predictability), ctx, handles));
-    page.appendChild(costsSection(arr(view.dossier_costs), arr(objectives), handles, days, view.meta_overhead_totals));
+    page.appendChild(costsSection(arr(view.dossier_costs), handles, days));
 
     // One footer line: window range, metric definition version, basis chips, the page's own evidence (SPEC §4.3).
     // When the ledger is younger than this window, every wider window reads back only to
@@ -445,6 +444,14 @@ export function build({ view, handles: handleMap, objectives }, ctx, firstPaint 
 }
 
 const workTypeLabel = (wt) => (wt === 'all' ? t('efficiency.profiles.allTypes') : wt === 'other' ? t('efficiency.profiles.other') : wt);
+
+function landingToConfirmationSection(landing) {
+  return section('landing-to-confirmation', t('efficiency.landing.title'), null, renderFactStrip([
+    { label: t('efficiency.elapsed.median'), value: renderReading(landing.median_seconds, fmtDurationSec) },
+    { label: t('efficiency.landing.confirmed'), value: fmtNum(landing.confirmed, 0) },
+    { label: t('efficiency.landing.pending'), value: fmtNum(landing.pending, 0) },
+  ]));
+}
 
 function itemElapsedSection(elapsed) {
   const msg = (key, args) => t(`efficiency.elapsed.${key}`, args);
@@ -475,7 +482,7 @@ function itemElapsedSection(elapsed) {
         el('thead', {}, el('tr', {}, header('part'), header('median'), header('total'))),
         el('tbody', {}, ...parts.map((p) => el('tr', {},
           el('th', { scope: 'row' }, msg(p.name)),
-          el('td', {}, fmtDurationSec(p.median_seconds)),
+          el('td', {}, p.name === 'merge' ? dash : fmtDurationSec(p.median_seconds)),
           el('td', {}, fmtDurationSec(p.total_seconds)))))) : null);
   };
   return section('item-elapsed', msg('title'), null,
@@ -683,18 +690,6 @@ function predictabilitySection(rows, ctx, handles) {
 const TOP_ITEMS = 10;
 const readingValue = (r) => (r && r.value != null ? r.value : null);
 
-function sumCosts(rows, field) {
-  let value = 0, basis = 'measured', note;
-  for (const row of rows) {
-    const reading = row[field];
-    if (reading?.value == null) return { unavailable: reading?.unavailable };
-    value += reading.value;
-    if (reading.basis === 'estimated') basis = reading.basis;
-    note ||= reading.note;
-  }
-  return { value, basis, note };
-}
-
 function table(name, cols, rows) {
   return el('div', { class: 'table-wrap', 'data-key': name },
     el('table', { class: 'table cost-table', 'data-table': name },
@@ -704,40 +699,11 @@ function table(name, cols, rows) {
 
 const cell = (label, node, num) => el('td', { 'data-label': label, class: num ? 'num mono' : null }, node);
 
-// Cost reads as a verdict, not a ledger: a rollup per Objective, the ten dearest items, and the full list one download away.
-function costsSection(rows, objectives, handles, days, totals) {
-  const L = { obj: t('efficiency.cost.objective'), items: t('efficiency.cost.items'), total: t('efficiency.cost.totalShort'), meta: t('efficiency.cost.metaShort'), share: t('efficiency.cost.share'),
+function costsSection(rows, handles, days) {
+  const L = { total: t('efficiency.cost.totalShort'), meta: t('efficiency.cost.metaShort'),
     item: t('efficiency.cost.dossier'), title: t('efficiency.cost.titleCol'), state: t('efficiency.cost.state'), runs: t('efficiency.cost.runs') };
-  // The subtitle names the actual window ("the last 28 days"), never the placeholder "window W" (SPEC §4.3).
   const sub = t('efficiency.cost.sub', { days });
-  const settledUSD = totals && totals.settled_usd > 0 ? totals.settled_usd : null;
-  if (rows.length === 0 && settledUSD == null) return section('dossier-costs', t('efficiency.cost.title'), sub, renderEmptyState(t('efficiency.cost.empty')));
-
-  const objOf = (r) => handles.get(r.dossier_id)?.objective_id;
-  const groups = objectives.map((o) => ({ id: o.id, label: o.handle || shortID(o.id), title: o.title, rows: rows.filter((r) => objOf(r) === o.id) }));
-  const known = new Set(objectives.map((o) => o.id));
-  const other = rows.filter((r) => !known.has(objOf(r)));
-  groups.push({ id: '', label: t('efficiency.cost.other'), title: '', rows: other });
-  const covered = groups.map((g) => ({ g, total: sumCosts(g.rows, 'cost_usd'), meta: sumCosts(g.rows, 'meta_usd') }));
-  if (settledUSD != null) {
-    const otherRow = covered.at(-1);
-    const knownRows = covered.slice(0, -1);
-    for (const [key, field] of [['total', 'settled_usd'], ['meta', 'meta_usd']]) {
-      if (otherRow[key].value == null || knownRows.some((row) => row[key].value == null)) continue;
-      const value = Math.max(0, totals[field] - knownRows.reduce((sum, row) => sum + row[key].value, 0));
-      const basis = value > otherRow[key].value ? totals.basis : otherRow[key].basis;
-      otherRow[key] = { value, basis, note: value > otherRow[key].value ? totals.note : otherRow[key].note };
-    }
-  }
-  const rollup = covered.filter(({ g, total }) => g.rows.length > 0 || total.value > 0).map(({ g, total, meta }) => {
-    const share = settledUSD != null && meta.value != null ? meta.value / settledUSD : null;
-    const tr = el('tr', { 'data-key': g.id || 'other', 'data-objective-id': g.id },
-      cell(L.obj, el('span', { class: 'cost-obj' }, renderChip(g.label), g.title ? el('span', { class: 'cost-obj-title muted' }, g.title) : null)),
-      cell(L.items, String(g.rows.length), true), cell(L.total, renderReading(total, fmtUSD), true), cell(L.meta, renderReading(meta, fmtUSD), true),
-      cell(L.share, el('span', { class: 'row wrap', 'data-share': share != null ? share.toFixed(3) : null },
-        el('span', { class: 'share-bar' }, renderBar(share ?? 0)), share != null ? renderReading({ value: share, basis: meta.basis === 'estimated' || totals.basis === 'estimated' ? 'estimated' : totals.basis, note: totals.note }, fmtPct) : dash), true));
-    return tr;
-  });
+  if (!rows.length) return section('dossier-costs', t('efficiency.cost.title'), sub, renderEmptyState(t('efficiency.cost.empty')));
 
   const cost = (r) => readingValue(r.cost_usd) ?? -1;
   const top = [...rows].sort((a, b) => cost(b) - cost(a)).slice(0, TOP_ITEMS).map((r) => {
@@ -751,19 +717,7 @@ function costsSection(rows, objectives, handles, days, totals) {
       cell(L.runs, String(r.run_count ?? 0), true));
   });
 
-  const all = rows.map((r) => ({ handle: handles.get(r.dossier_id)?.handle || r.dossier_id, ...r }));
-  const csv = ['handle,state,cost_usd,meta_usd,runs,cost_basis,meta_basis,cost_note', ...all.map((r) => [r.handle, r.state, readingValue(r.cost_usd) ?? '', readingValue(r.meta_usd) ?? '', r.run_count ?? 0, r.cost_usd?.basis ?? '', r.meta_usd?.basis ?? '', r.cost_usd?.note ?? ''].join(','))].join('\n');
-  const download = (name, type, body, label) => el('a', { class: 'evidence-link', download: name, href: `data:${type};charset=utf-8,${encodeURIComponent(body)}` }, label);
-  const n = rows.length;
   return section('dossier-costs', t('efficiency.cost.title'), sub,
-    table('objective-rollup', [{ label: L.obj }, { label: L.items, num: true }, { label: L.total, num: true }, { label: L.meta, num: true }, { label: L.share, num: true }], rollup),
-    // What this table counts, once: Items is dossiers with an attributable run or confirmation in
-    // the window, not every item an Objective ever landed or cancelled (the Work board's own
-    // counts), and Meta here excludes shadow-proposal run cost, which the verdict's Meta-overhead
-    // share above does include (SPEC §6.4–§6.5, §13.3) — the two numbers answer different questions.
-    el('p', { class: 'muted small cost-scope-note' }, t('efficiency.cost.scopeNote')),
-    el('h3', { class: 'section-subtitle' }, t('efficiency.cost.top', { n: Math.min(TOP_ITEMS, n) })),
-    table('top-items', [{ label: L.item }, { label: L.title }, { label: L.state }, { label: L.total, num: true }, { label: L.meta, num: true }, { label: L.runs, num: true }], top),
-    el('p', { class: 'row wrap small', 'data-key': 'all-items' }, t('efficiency.cost.all', { n }), ' ',
-      download('item-costs.csv', 'text/csv', csv, 'CSV'), ' / ', download('item-costs.json', 'application/json', JSON.stringify(all, null, 1), 'JSON')));
+    el('h3', { class: 'section-subtitle' }, t('efficiency.cost.top', { n: top.length })),
+    table('top-items', [{ label: L.item }, { label: L.title }, { label: L.state }, { label: L.total, num: true }, { label: L.meta, num: true }, { label: L.runs, num: true }], top));
 }
