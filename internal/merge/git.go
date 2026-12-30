@@ -185,16 +185,16 @@ func PatchIdentity(ctx context.Context, root, base, tip string) domain.Hash {
 		return ""
 	}
 	raw, err := RunGit(ctx, root, "--no-replace-objects", "diff", "--no-renames", "--no-ext-diff",
-		"--no-relative", "--ignore-submodules=none", "--unified=0", "--binary", base, tip, "--")
+		"--no-relative", "--ignore-submodules=none", "--unified=1", "--binary", base, tip, "--")
 	if err != nil || raw == "" {
 		return ""
 	}
 	return PatchIdentityFromDiff(raw)
 }
 
-// PatchIdentityFromDiff identifies a unified diff apart from context lines, line positions,
-// blob object IDs, file ordering, and migration numbers. It returns "" when the diff is empty,
-// truncated, or contains an unexpanded binary diff so equivalence cannot be established.
+// PatchIdentityFromDiff keeps hunk labels and the context immediately beside each edit,
+// ignoring line positions, blob object IDs, file ordering, and migration numbers.
+// It returns "" for empty, truncated, or unexpanded binary diffs.
 func PatchIdentityFromDiff(raw string) domain.Hash {
 	if raw == "" || strings.Contains(raw, "\n"+diffTruncatedMarker) || strings.HasPrefix(raw, diffTruncatedMarker) {
 		return ""
@@ -207,11 +207,14 @@ func PatchIdentityFromDiff(raw string) domain.Hash {
 			cur.Reset()
 		}
 	}
-	inHeader, inBinary, prevContext := false, false, false
+	inHeader, inBinary := false, false
+	var before string
+	var editing bool
 	for line := range strings.SplitSeq(strings.TrimSuffix(raw, "\n"), "\n") {
 		if strings.HasPrefix(line, "diff --git ") {
 			flush()
-			inHeader, inBinary, prevContext = true, false, false
+			inHeader, inBinary = true, false
+			before, editing = "", false
 			line = migrationPathPattern.ReplaceAllString(line, "${1}0000${2}${3}")
 			cur.WriteString(line)
 			cur.WriteByte('\n')
@@ -221,6 +224,11 @@ func PatchIdentityFromDiff(raw string) domain.Hash {
 			continue
 		}
 		switch {
+		case !inBinary && strings.HasPrefix(line, "@@ "):
+			inHeader = false
+			before, editing = "", false
+			_, label, _ := strings.Cut(line, " @@")
+			cur.WriteString("@@" + label + "\n")
 		case inBinary:
 			cur.WriteString(line)
 			cur.WriteByte('\n')
@@ -230,8 +238,6 @@ func PatchIdentityFromDiff(raw string) domain.Hash {
 				continue
 			case strings.HasPrefix(line, "Binary files "):
 				return ""
-			case strings.HasPrefix(line, "@@ "):
-				inHeader, prevContext = false, false
 			case line == "GIT binary patch":
 				inHeader, inBinary = false, true
 				cur.WriteString(line)
@@ -246,17 +252,21 @@ func PatchIdentityFromDiff(raw string) domain.Hash {
 			}
 		default:
 			switch {
-			case strings.HasPrefix(line, "@@ "):
-				prevContext = false
 			case strings.HasPrefix(line, " "):
-				prevContext = true
+				if editing {
+					cur.WriteString(line + "\n")
+				}
+				before, editing = line, false
 			case strings.HasPrefix(line, `\ `):
-				if !prevContext {
+				if editing {
 					cur.WriteString(line)
 					cur.WriteByte('\n')
 				}
 			case strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-"):
-				prevContext = false
+				if before != "" {
+					cur.WriteString(before + "\n")
+				}
+				before, editing = "", true
 				cur.WriteString(line)
 				cur.WriteByte('\n')
 			}
