@@ -2364,6 +2364,7 @@ Delivery is at-least-once; consumers deduplicate by event id.
 SSE streams resume from a `Last-Event-ID` cursor.
 A server allows **4** simultaneous SSE streams per credential by default (`teuet serve --sse-limit`) and returns HTTP 429 with `Retry-After: 1` above that.
 An hourly sweep prunes outbox rows older than **30 days**, never audit history; a consumer with a pruned cursor continues at the oldest retained row.
+Like `GET /api/v1/events`, `GET /api/v1/audit` reads in commit order strictly after `after` (default 0), returns up to `limit` rows in `items` (default and maximum 100), and supplies the last returned audit position as `next_cursor` exactly when another row matches the same filters, including `event_ids`.
 
 ### 11.3 CAS
 Objects are keyed by SHA-256; the ledger stores hashes and metadata.

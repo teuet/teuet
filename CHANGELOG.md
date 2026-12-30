@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `GET /api/v1/audit` now returns an object with up to 100 rows in `items` instead of a bare array, and callers must pass `next_cursor` as `after` with the same filters while it is present.
+
 ## [0.12.0] - 2026-12-31
 
 ### What changes for you

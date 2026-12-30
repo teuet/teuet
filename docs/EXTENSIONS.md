@@ -112,6 +112,7 @@ ends it at once and touches no other token.
   silently at the oldest retained row (§11.2). Viewers get redacted SSE only.
   Concurrent SSE streams are capped per credential (default 4, returning HTTP 429
   with `Retry-After: 1`), and revoking a token closes its active streams.
+- **Audit.** Read `items` from `GET /api/v1/audit?after=0&limit=100` (100 rows maximum) and repeat the same filters with `after` set to the decimal string `next_cursor` until it is absent.
 - **MCP.** Initialize over stdio, then use `tools/list` and `tools/call`.
   L0 scopes the available tools per credential via `GET /api/v1/views/mcp-tools`,
   and calls to disallowed or unknown tools return JSON-RPC error `-32001`

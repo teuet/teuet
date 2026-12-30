@@ -246,13 +246,33 @@ func (c *Client) Audit(ctx context.Context, filter store.AuditFilter) ([]domain.
 	for _, kind := range filter.Kinds {
 		q.Add("kinds", string(kind))
 	}
+	for _, id := range filter.EventIDs {
+		q.Add("event_ids", string(id))
+	}
+	if filter.AfterPosition != 0 {
+		q.Set("after", strconv.FormatInt(filter.AfterPosition, 10))
+	}
 	if filter.AfterRev != nil {
 		q.Set("after_rev", strconv.FormatInt(int64(*filter.AfterRev), 10))
 	}
 	if filter.ThroughRev != nil {
 		q.Set("through_rev", strconv.FormatInt(int64(*filter.ThroughRev), 10))
 	}
-	return get[[]domain.AuditRow](ctx, c, "/api/v1/audit", q)
+	var rows []domain.AuditRow
+	for {
+		if filter.Limit > 0 {
+			q.Set("limit", strconv.Itoa(filter.Limit-len(rows)))
+		}
+		page, err := get[auditPage](ctx, c, "/api/v1/audit", q)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, page.Items...)
+		if page.NextCursor == "" || (filter.Limit > 0 && len(rows) >= filter.Limit) {
+			return list(rows), nil
+		}
+		q.Set("after", page.NextCursor)
+	}
 }
 
 func (c *Client) Outbox(ctx context.Context, afterCursor int64, limit int) ([]domain.OutboxRow, error) {

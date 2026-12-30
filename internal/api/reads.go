@@ -192,40 +192,45 @@ func (rt router) reads() {
 	})
 }
 
-func (s *Server) audit(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.AuditRow, error) {
+type auditPage struct {
+	Items      []domain.AuditRow `json:"items"`
+	NextCursor string            `json:"next_cursor,omitempty"`
+}
+
+func (s *Server) audit(r *http.Request, _ domain.AuthenticatedPrincipal) (auditPage, error) {
 	q := r.URL.Query()
+	position, limit, err := eventPage(q)
+	if err != nil {
+		return auditPage{}, err
+	}
+	limit = min(limit, eventBatch)
 	window, err := readWindow(q)
 	if err != nil {
-		return nil, err
+		return auditPage{}, err
 	}
 	after, err := queryRevision(q, "after_rev")
 	if err != nil {
-		return nil, err
+		return auditPage{}, err
 	}
 	through, err := queryRevision(q, "through_rev")
 	if err != nil {
-		return nil, err
+		return auditPage{}, err
 	}
 	filter := store.AuditFilter{
 		Window: window, DossierID: queryID(q, "dossier_id"), AfterRev: after, ThroughRev: through,
-		Kinds: queryList[domain.EventKind](q, "kinds"),
+		Kinds: queryList[domain.EventKind](q, "kinds"), EventIDs: queryList[domain.ID](q, "event_ids"),
+		AfterPosition: position, Limit: limit + 1,
 	}
 	rows, err := s.cfg.Service.Audit(r.Context(), filter)
-	ids := queryList[domain.ID](q, "event_ids")
-	if err != nil || len(ids) == 0 {
-		return list(rows), err
+	if err != nil {
+		return auditPage{}, err
 	}
-	result := make([]domain.AuditRow, 0, min(len(ids), len(rows)))
-	matches := make(map[domain.ID]bool, len(ids))
-	for _, id := range ids {
-		matches[id] = true
+	page := auditPage{Items: list(rows)}
+	if len(rows) > limit {
+		page.Items = rows[:limit]
+		page.NextCursor = strconv.FormatInt(rows[limit-1].Position, 10)
 	}
-	for _, row := range rows {
-		if matches[row.EventID] {
-			result = append(result, row)
-		}
-	}
-	return result, nil
+	return page, nil
 }
 
 // teamCursors collects the "Show more" cursor for each TeamView history list (SPEC §14.1) from

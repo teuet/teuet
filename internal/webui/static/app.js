@@ -755,13 +755,7 @@ async function openEvidence({
 
   eventsSection.appendChild(el("div", { class: "loading-state small" }, t("shell.loadingEvents")));
   try {
-    const rows = await api.getAudit({ dossier_id: dossierID || undefined, event_ids: evList.length > 0 ? evList : undefined });
-    const list = Array.isArray(rows) ? rows : [];
-    const wanted = new Set(evList);
-    const filtered = wanted.size > 0
-      ? list.filter((r) => wanted.has(r.event_id))
-      : list;
-    const shown = filtered.length > 0 ? filtered : list;
+    const shown = await api.getAudit({ dossier_id: dossierID || undefined, event_ids: evList.length > 0 ? evList : undefined });
 
     let addedHashes = false;
     for (const r of shown) {

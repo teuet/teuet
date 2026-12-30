@@ -118,7 +118,7 @@ func (f *changeDetailFixture) startChange(t *testing.T) *httptest.Server {
 		if rows == nil {
 			rows = historyRows(r.URL.Query().Get("dossier_id"), 17)
 		}
-		writeTestJSON(w, 200, rows)
+		writeTestJSON(w, 200, map[string]any{"items": rows})
 	})
 	mux.HandleFunc("/api/v1/actions/", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, 200, map[string]any{"found": false}) })
 	mux.Handle("/", webui.Handler())

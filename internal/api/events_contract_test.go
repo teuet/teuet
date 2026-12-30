@@ -150,6 +150,87 @@ func (s sqliteContractEvents) Outbox(ctx context.Context, after int64, limit int
 	return s.kernelEvents.Outbox(ctx, after, limit)
 }
 
+func appendContractEvents(t *testing.T, db store.Database, rows []domain.OutboxRow) {
+	t.Helper()
+	ctx := t.Context()
+	if err := db.Update(ctx, func(tx store.Tx) error {
+		for _, row := range rows {
+			if err := tx.AppendEvent(ctx, row.Event); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAuditPages(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenSQLite(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	events := contractEventRows(eventBatch + 2)
+	appendContractEvents(t, db, events[:eventBatch+1])
+	svc := askLedgerService{kernel.New(db, nil, nil, kernel.Config{}, nil, nil), newTestKernel()}
+	h := contractEventsHandler(t, svc)
+	read := func(query string) ([]domain.AuditRow, string) {
+		t.Helper()
+		res := hit(h, http.MethodGet, "/api/v1/audit"+query, "human-secret", "")
+		var page auditPage
+		if err := json.Unmarshal(res.Body.Bytes(), &page); err != nil || res.Code != http.StatusOK {
+			t.Fatalf("audit %q: HTTP %d, decode %v, %d bytes", query, res.Code, err, res.Body.Len())
+		}
+		return page.Items, page.NextCursor
+	}
+	first, next := read("")
+	if len(first) != eventBatch || next == "" {
+		t.Fatalf("first page: %d rows, next %q", len(first), next)
+	}
+	if capped, cursor := read("?limit=999999"); len(capped) != eventBatch || cursor != next {
+		t.Fatalf("oversized limit: %d rows, next %q", len(capped), cursor)
+	}
+	appendContractEvents(t, db, events[eventBatch+1:])
+	last, end := read("?after=" + next + "&limit=2")
+	if len(last) != 2 || end != "" {
+		t.Fatalf("last page: %d rows, next %q", len(last), end)
+	}
+	for i, row := range append(first, last...) {
+		if row.EventID != events[i].Event.EventID {
+			t.Fatalf("row %d: got %s, want %s", i, row.EventID, events[i].Event.EventID)
+		}
+	}
+	selected, next := read("?limit=1&event_ids=event-102,event-2&event_ids=event-2")
+	if len(selected) != 1 || selected[0].EventID != "event-2" || next == "" {
+		t.Fatalf("selected page: %v, next %q", selected, next)
+	}
+	selected, end = read("?after=" + next + "&event_ids=event-2,event-102")
+	if len(selected) != 1 || selected[0].EventID != "event-102" || end != "" {
+		t.Fatalf("selected last page: %v, next %q", selected, end)
+	}
+	for _, query := range []string{"?after=-1", "?after=bad", "?limit=0", "?limit=bad"} {
+		if res := hit(h, http.MethodGet, "/api/v1/audit"+query, "human-secret", ""); res.Code != http.StatusBadRequest {
+			t.Errorf("audit %q: HTTP %d, want 400", query, res.Code)
+		}
+	}
+
+	server := httptest.NewServer(h)
+	defer server.Close()
+	client := newTestClient(t, server.URL, "human-secret")
+	rows, err := client.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventSteerApplied}})
+	if err != nil || !reflect.DeepEqual(rows, append(first, last...)) {
+		t.Fatalf("client audit: %d rows, error %v", len(rows), err)
+	}
+	rows, err = client.Audit(ctx, store.AuditFilter{
+		AfterPosition: 1, EventIDs: []domain.ID{"event-1", "event-2", "event-102"}, Limit: 1,
+	})
+	if err != nil || len(rows) != 1 || rows[0].EventID != "event-2" {
+		t.Fatalf("limited client audit: %v, error %v", rows, err)
+	}
+}
+
 func TestEventsResumeAfterPrune(t *testing.T) {
 	ctx := t.Context()
 	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
@@ -161,16 +242,7 @@ func TestEventsResumeAfterPrune(t *testing.T) {
 	for i := range rows[:4] {
 		rows[i].Event.At = testTime.Add(-31 * 24 * time.Hour)
 	}
-	if err := db.Update(ctx, func(tx store.Tx) error {
-		for _, row := range rows {
-			if err := tx.AppendEvent(ctx, row.Event); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	appendContractEvents(t, db, rows)
 	h := contractEventsHandler(t, sqliteContractEvents{newTestKernel(), kernel.New(db, nil, nil, kernel.Config{}, nil, nil)})
 	assertContractEvents(t, contractEventsPage(t, h, "human-secret", 0, 10), rows)
 	if err := store.PruneOutbox(ctx, db, testTime.Add(-30*24*time.Hour)); err != nil {

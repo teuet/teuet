@@ -32,6 +32,39 @@ func equal[T any](t *testing.T, got, want T) {
 	}
 }
 
+func TestAuditPagesAcrossAppends(t *testing.T) {
+	onBothStores(t, func(t *testing.T, open func() *ledgerDB) {
+		db := open()
+		ctx := t.Context()
+		appendEvent := func(id domain.ID) {
+			t.Helper()
+			must(t, db.Update(ctx, func(tx Tx) error {
+				return tx.AppendEvent(ctx, event(id, domain.EventRunCompleted, domain.EntityRun, "run"))
+			}))
+		}
+		for _, id := range []domain.ID{"ignored", "z", "skip", "a", "b"} {
+			appendEvent(id)
+		}
+		filter := AuditFilter{EventIDs: []domain.ID{"a", "z", "b", "c", "z"}, Limit: 2}
+		page := func() []domain.AuditRow {
+			return readValue(t, db, func(r Reader) ([]domain.AuditRow, error) { return r.Audit(ctx, filter) })
+		}
+		first := page()
+		equal(t, len(first), 2)
+		equal(t, first[0].EventID, domain.ID("z"))
+		equal(t, first[1].EventID, domain.ID("a"))
+		filter.AfterPosition = first[1].Position
+		must(t, PruneOutbox(ctx, db, testTime.Add(time.Hour)))
+		appendEvent("c")
+		last := page()
+		equal(t, len(last), 2)
+		equal(t, last[0].EventID, domain.ID("b"))
+		equal(t, last[1].EventID, domain.ID("c"))
+		filter.AfterPosition = last[1].Position
+		equal(t, len(page()), 0)
+	})
+}
+
 func TestMetricAuditSelection(t *testing.T) {
 	onBothStores(t, func(t *testing.T, open func() *ledgerDB) {
 		db := open()

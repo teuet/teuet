@@ -507,7 +507,15 @@ func (f *detailFixture) start(t *testing.T) *httptest.Server {
 		if rows == nil {
 			rows = historyRows(r.URL.Query().Get("dossier_id"), 17)
 		}
-		writeTestJSON(w, 200, rows)
+		if r.URL.Query().Get("after") == "15" {
+			writeTestJSON(w, 200, map[string]any{"items": rows[15:]})
+			return
+		}
+		if len(rows) > 15 {
+			writeTestJSON(w, 200, map[string]any{"items": rows[:15], "next_cursor": "15"})
+			return
+		}
+		writeTestJSON(w, 200, map[string]any{"items": rows})
 	})
 	write := func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -879,8 +887,8 @@ func TestDetailShowsAuditTrail(t *testing.T) {
 
 	p.Click(t, `[data-history] summary`)
 	p.Wait(t, `document.querySelectorAll("[data-history] [data-event]").length > 0`)
-	if n := f.count("/api/v1/audit"); n != 1 {
-		t.Fatalf("audit fetch count = %d, want 1", n)
+	if n := f.count("/api/v1/audit"); n != 2 {
+		t.Fatalf("audit fetch count = %d, want 2", n)
 	}
 	p.eq("count updated from the fetched rows", `document.querySelector("[data-history] summary").textContent`, "History (17)")
 	p.eq("17 events render, newest page only 15 open", `String(document.querySelectorAll("[data-history] [data-event]").length)`, "17")
@@ -892,7 +900,7 @@ func TestDetailShowsAuditTrail(t *testing.T) {
 	// Reopening does not fetch again.
 	p.Click(t, `[data-history] summary`)
 	p.Click(t, `[data-history] summary`)
-	if n := f.count("/api/v1/audit"); n != 1 {
+	if n := f.count("/api/v1/audit"); n != 2 {
 		t.Fatalf("audit refetched on reopen: %d requests", n)
 	}
 }
