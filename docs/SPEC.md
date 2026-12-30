@@ -20,7 +20,7 @@ The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHALL**, **SHALL NOT**, **
   "Item" and "dossier" are the same thing.
 
 ### 0.3 Conformance
-An implementation conforms if it implements the five core objects (§2), the dossier lifecycle (§3), the kernel invariants (§1.3), side-effect fencing (§4.10), ownership and steers (§7.1), the forbidden zone (§6.10) and the metric definitions (§13).
+Conformance requires the core objects (§2), the dossier lifecycle (§3), the kernel invariants (§1.3), side-effect fencing (§4.10), ownership and steers (§7.1), the forbidden zone (§6.10) and the metric definitions (§13).
 Everything else is RECOMMENDED behavior.
 A statement marked "(not yet implemented)" is outside conformance.
 
@@ -109,8 +109,7 @@ It is empty by default, at most **3 KB** as rendered (a larger write or one with
 
 ## 2. Data model
 
-Exactly five core objects exist.
-Adding a sixth REQUIRES removing one (§15).
+The core objects are Dossier, Run, Artifact, Verdict and Ask.
 
 ### 2.1 Dossier
 
@@ -2821,7 +2820,7 @@ Entry (`POST /api/v1/auth/demo`) is rate-limited per client IP, requires a serve
 
 | Budget | Limit | On breach |
 |---|---|---|
-| Core objects | ≤ 5 | Add one ⇒ remove one |
+| Core objects | A new object must remove more complexity than it adds | Reject it |
 | Dossier states | ≤ 6 | No sub-states or phase machines |
 | Failure classes | ≤ 8 | Forbidden-zone change |
 | Kernel size | Observed by `make size`, not a gate | Review whether data-plane or plugin logic leaked into the kernel |

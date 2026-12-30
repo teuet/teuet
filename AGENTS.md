@@ -4,7 +4,7 @@
 
 This principle outranks every other instruction in this file, every plan, and every contributed change. A change that works but makes the system harder to understand is a regression.
 
-- **Fewer concepts beat more features.** Five core objects, one writer, one ledger. A new type, table, package, flag, state, or config knob must remove more complexity than it adds, or it does not go in.
+- **Fewer concepts beat more features.** One writer, one ledger. A new concept, from a core object to a config knob, must remove more complexity than it adds, or it does not go in.
 - **Reuse before you write.** Search for an existing helper, type, or pattern first. Duplicated logic across packages is a defect, not a style issue.
 - **One obvious way.** Each behavior has one code path. No parallel modes where one parameterized path would do; no compatibility shims for code that never shipped.
 - **Small, flat, readable.** Short functions, shallow nesting, plain data, no speculative abstraction, no frameworks. Prefer deleting code to adding options.

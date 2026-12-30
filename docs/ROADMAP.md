@@ -107,8 +107,8 @@ actions by role and state, and fits the phone screen. See [CHANGELOG](../CHANGEL
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel
-stays deterministic with five core objects. Integrations live in independent
-repositories. See [Extension contracts](SPEC.md#123-extension-contracts).
+stays deterministic. Integrations live in independent repositories.
+See [Extension contracts](SPEC.md#123-extension-contracts).
 
 This file names each milestone's objective and exit criterion only. Individual work items and
 their progress live in the ledger as Objectives, KRs and dossiers (the Goals view). Edit this file
@@ -175,7 +175,7 @@ Prove shared operation across machines and repositories when the workload warran
 These were considered and rejected because each adds a core object, a dossier state or a
 subsystem, or duplicates what L0 already guarantees:
 
-- Incident, capacity-remediation or extension objects in the ledger (five-object budget).
+- Ledger objects for incidents, capacity remediation or extensions.
 - A per-item step axis or phase states on the Board (SPEC §3.1); worker-authored live status
   surfaces (receipts and attempt history carry progress); interactive-session probes.
 - An active, stateful exception handler beside L0, or a multi-writer-on-one-commit protocol

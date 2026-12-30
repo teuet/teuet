@@ -72,8 +72,7 @@ Normative rules: SPEC §9.10.
 
 ## 4. Concepts
 
-The core data model is intentionally bounded at **5 objects** and **6 dossier states**, keeping all supporting concepts lightweight.
-(See SPEC §1.)
+Each new [core object](SPEC.md#2-data-model) must remove more complexity than it adds.
 
 - **Dossier:** The canonical unit of work, usually linked to an Objective / Key Result (O/KR).
   One goal is one dossier: requirement, design, development, acceptance, and any rework all happen in it, also after it landed or was confirmed.
@@ -143,8 +142,8 @@ Every subsequent diagram zooms into specific zones and highlights its location i
 
 ## 6. Life of a Dossier
 
-![Figure 3: Five core objects and the six-state dossier lifecycle](figures/03-data-model-lifecycle.png)
-*Figure 3: Dossiers cap complexity at five objects and six states, treating intent revisions as lightweight and strictly separating observable delivery from verified confirmation.*
+![Figure 3: Core objects and the six-state dossier lifecycle](figures/03-data-model-lifecycle.png)
+*Figure 3: Intent revisions stay within the dossier. Delivery records the result. Confirmation verifies it.*
 
 A dossier has **4 primary states** (`open`, `running`, `delivered`, `confirmed`) and **2 side states** (`parked`, `cancelled`).
 Editing a dossier's intent creates a new revision and content hash that takes effect immediately without pre-approval.
@@ -420,7 +419,7 @@ Three statistical rules apply across all reports: missing data is shown as unava
 - *Why:* The sequence was so long that no rule got through it.
   One comparison with quick rollback gives weaker evidence, but it is used.
 
-**7. Five objects, concise checklists, and `delivered` vs. `confirmed`**
+**7. Core objects, concise checklists, and `delivered` vs. `confirmed`**
 - *Alternatives:* Per-phase state machines with cascading parent-artifact invalidation.
 - *Why:* Rigid phase gates slow delivery and encourage bypass; structured attempt history carries progress cleanly while keeping confirmation honest.
 
