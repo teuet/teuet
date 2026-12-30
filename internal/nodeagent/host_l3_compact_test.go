@@ -3,6 +3,7 @@ package nodeagent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -418,4 +419,86 @@ func TestHostedCompactionWaitsForBoundary(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestHostedCompactionEndsWithoutUsageAndUnblocksNews(t *testing.T) {
+	t.Run("restart_without_usage_data_retries_once_then_tells_news", func(t *testing.T) {
+		h := newCompactRuntimeHarness(t, "claude")
+		h.tick() // try 1 persisted to StateDir
+		if h.compactCount() != 1 {
+			t.Fatalf("first try: compacts=%d, want 1", h.compactCount())
+		}
+
+		// Restart host with no usage data / no cache ratio, idle session, and pending news.
+		n := &newsHost{t: t, clock: h.clock, status: sessionIdle}
+		n.start(h.stateDir)
+		n.cfg.Stderr = &bytes.Buffer{}
+		n.startedAt = time.Time{}
+		n.launchOverride = func(context.Context, string) error { return nil }
+		n.aliveOverride = func() bool { return true }
+		n.probe = func(context.Context) (*float64, bool, string) { return nil, true, "context_unavailable" }
+		n.hostL3Supervisor.journal = func(context.Context) (domain.L3Journal, error) { return h.journal, nil }
+		n.cacheRatio, n.loadCacheRatio = nil, nil
+		n.payback = sessionPayback{}
+		n.pendingCompact, n.pendingCompactLoaded = nil, false
+
+		n.tick() // startup tick adopts session and loads pending compaction
+		n.say("say-1", "Resume work")
+		n.tick() // gathers news, still within first waiting period
+
+		// First waiting period elapses: sends at most one further /compact despite missing usage/ratio.
+		h.clock.at = h.clock.at.Add(kernel.HostL3CompactFallbackDelay)
+		n.tick()
+		if !slices.Equal(n.wakes, []string{compactCommand}) {
+			t.Fatalf("after first wait on restarted host: wakes=%q, want [/compact]", n.wakes)
+		}
+		n.wakes = nil
+
+		// Second waiting period elapses without boundary: gives up, clears pendingCompact, and tells news.
+		h.clock.at = h.clock.at.Add(kernel.HostL3CompactFallbackDelay + time.Second)
+		n.tick()
+		if n.pendingCompact != nil {
+			t.Fatalf("pendingCompact still set after two waiting periods: %+v", n.pendingCompact)
+		}
+		n.woken([]string{"say-1: Resume work"})
+	})
+
+	t.Run("persistent_journal_error_ends_pending_and_tells_news", func(t *testing.T) {
+		n := newNewsHost(t)
+		n.cfg.Stderr = &bytes.Buffer{}
+		pct := 60.0
+		n.probe = func(context.Context) (*float64, bool, string) { return &pct, true, "" }
+		journalErr := error(nil)
+		n.hostL3Supervisor.journal = func(context.Context) (domain.L3Journal, error) {
+			if journalErr != nil {
+				return domain.L3Journal{}, journalErr
+			}
+			return domain.L3Journal{Version: 1, Ready: true}, nil
+		}
+		n.cacheRatio = new(12.5)
+		n.payback = sessionPayback{known: true, base: 20_000, rewritten: 20_000, excessRead: 250_000, calls: 3}
+
+		n.tick() // try 1
+		if !slices.Equal(n.wakes, []string{compactCommand}) {
+			t.Fatalf("first try: wakes=%q, want [/compact]", n.wakes)
+		}
+		n.wakes = nil
+		n.say("say-2", "Check journal")
+		n.tick() // gathers news
+
+		// Journal reads keep failing while idle: waiting period elapses -> gives up and unblocks news.
+		journalErr = errors.New("l0 unavailable")
+		n.clock.at = n.clock.at.Add(kernel.HostL3CompactFallbackDelay)
+		if _, _, _, err := n.hostL3Supervisor.tick(t.Context()); err == nil {
+			t.Fatal("expected journal error")
+		}
+		if n.pendingCompact != nil {
+			t.Fatalf("pendingCompact still set after journal failure wait: %+v", n.pendingCompact)
+		}
+		n.clock.at = n.clock.at.Add(time.Second)
+		if _, _, _, err := n.hostL3Supervisor.tick(t.Context()); err == nil {
+			t.Fatal("expected journal error")
+		}
+		n.woken([]string{"say-2: Check journal"})
+	})
 }
