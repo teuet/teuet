@@ -206,7 +206,7 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 
 	db := openTestLedger(t)
 
-	clock := wallClock{}
+	clock := newAnchoredClock(liveClockStart)
 	ids := &atomicIDs{}
 	svc := kernel.New(db, clock, ids, kernel.Config{}, nil, work.New(ids))
 
@@ -462,7 +462,7 @@ func testDrainingNodeReportsNoPool(t *testing.T, ledger string) {
 	db, err := store.OpenSQLite(ctx, ledger)
 	check(err)
 	defer db.Close()
-	clock, ids := wallClock{}, &atomicIDs{}
+	clock, ids := newAnchoredClock(liveClockStart), &atomicIDs{}
 	svc := kernel.New(db, clock, ids, kernel.Config{}, nil, work.New(ids))
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	node := domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode}
