@@ -15,6 +15,7 @@ import (
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -117,7 +118,7 @@ func TestInvitePrintsOneTextAndKeepsTheSecretOutOfTheLedger(t *testing.T) {
 	}
 	verified = true
 	text := run(domain.PrincipalL3, 0, words...)
-	for _, want := range []string{"/join#member=dave&token=", "--join '", "-Join '", "works once", "UTC"} {
+	for _, want := range []string{"/join#member=dave&token=", "--join '", "-Join '", "works once", "UTC", "On a shared machine, run teuet join alone and paste the link"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("text lacks %q:\n%s", want, text)
 		}
@@ -135,6 +136,17 @@ func TestInvitePrintsOneTextAndKeepsTheSecretOutOfTheLedger(t *testing.T) {
 		t.Fatalf("list = %s", list)
 	}
 	list += run(domain.PrincipalL3, 0, "--json", "invite", "revoke", "carol")
+	home := t.TempDir()
+	var out strings.Builder
+	args := []string{"--home", home, "join", made.Link, "--runtime", "fake=adapter"}
+	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+		return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
+	})
+	if code := runCLI(ctx, args, &out, &out, dialCommand, watchDeps{}, discover); code == 0 ||
+		!strings.Contains(out.String(), "revoked") || !strings.Contains(out.String(), "new invitation") ||
+		!strings.Contains(out.String(), "teuet --home "+quoteJoinHome(home)+" join") || strings.Contains(out.String(), secret) {
+		t.Errorf("revoked link exit=%d: %s", code, &out)
+	}
 	if again := run(domain.PrincipalHuman, 1, "invite", "revoke", "carol"); !strings.Contains(again, "no unused invitation for carol") {
 		t.Fatalf("second revoke = %s", again)
 	}

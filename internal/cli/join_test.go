@@ -58,7 +58,7 @@ func joinTokenFile(t *testing.T, value string) string {
 // runtime was declared or skipped, and why, instead of claiming "declared" for every vendor CLI.
 func TestJoinRuntimeLinesStateOutcome(t *testing.T) {
 	// Vendor CLIs for all four runtimes are on PATH; adapters exist only for claude and grok.
-	putFakeExecutables(t, "claude", "agy", "grok", "teuet-runtime-claude", "teuet-runtime-grok")
+	putJoinExecutables(t, "claude", "agy", "grok", "teuet-runtime-claude", "teuet-runtime-grok")
 
 	home := t.TempDir()
 	const server = "https://team.invalid"
@@ -99,7 +99,7 @@ func TestJoinRuntimeLinesStateOutcome(t *testing.T) {
 // TestJoinNoRuntimesListsReasons covers requirement 2: when vendor CLIs are present but no runtime
 // qualifies, join fails with each runtime's skip reason and how to obtain the adapters.
 func TestJoinNoRuntimesListsReasons(t *testing.T) {
-	putFakeExecutables(t, "claude", "codex", "agy", "grok")
+	putJoinExecutables(t, "claude", "codex", "agy", "grok")
 
 	home := t.TempDir()
 	const server = "https://team.invalid"
@@ -161,7 +161,7 @@ func TestNeverStartedNodeNotUnhealthy(t *testing.T) {
 }
 
 func TestJoinNamesLoginCommandAndRetry(t *testing.T) {
-	putFakeExecutables(t, "teuet-runtime-example")
+	putJoinExecutables(t, "teuet-runtime-example")
 	home := t.TempDir()
 	var auth plugin.RuntimeError
 	if err := json.Unmarshal([]byte(`{"class":"auth","message":"signed out","login_command":"example auth login"}`), &auth); err != nil {
@@ -352,7 +352,7 @@ func TestJoinNextCommandRuns(t *testing.T) {
 // its vendor error's first line, clipped to 160 runes, never the raw multi-line text a vendor CLI
 // can dump (observed ~600 characters for one runtime).
 func TestJoinSkipReasonTruncated(t *testing.T) {
-	putFakeExecutables(t, "claude", "agy", "teuet-runtime-agy")
+	putJoinExecutables(t, "claude", "agy", "teuet-runtime-agy")
 	home := t.TempDir()
 	const server = "https://team.invalid"
 	fake := &teamClientFake{join: func(req kernel.JoinRequest) (kernel.JoinResult, error) {
@@ -620,6 +620,7 @@ func TestJoinSecondHomeUsesOwnTokenAndRefusalExplainsWhy(t *testing.T) {
 // TestJoinLostAnswerKeepsPendingAndSuggestsRetry verifies that when the server's answer is lost
 // (not an explicit refusal), join keeps join-pending and tells the user to repeat the invitation.
 func TestJoinLostAnswerKeepsPendingAndSuggestsRetry(t *testing.T) {
+	putJoinExecutables(t)
 	home := t.TempDir()
 	fake := &teamClientFake{join: func(kernel.JoinRequest) (kernel.JoinResult, error) {
 		return kernel.JoinResult{}, errors.New("connection reset by peer")
@@ -634,12 +635,138 @@ func TestJoinLostAnswerKeepsPendingAndSuggestsRetry(t *testing.T) {
 	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code == 0 {
 		t.Fatalf("join succeeded despite transport error")
 	}
-	if !strings.Contains(stderr.String(), "join was not confirmed. Run `teuet join` again with the same invitation") {
+	if !strings.Contains(stderr.String(), "join was not confirmed. Run `teuet --home "+quoteJoinHome(home)+" join` again with the same invitation") {
 		t.Fatalf("lost answer stderr = %q", stderr.String())
 	}
 	if _, err := os.Stat(filepath.Join(home, pendingJoin, remoteName)); err != nil {
 		t.Fatalf("lost answer should keep %s for retry: %v", pendingJoin, err)
 	}
+	if _, err := os.Stat(filepath.Join(home, nodeagent.NodeConfigName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unconfirmed registration published node.json")
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := runCLI(t.Context(), []string{"--home", home, "join", "--no-service"}, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
+		t.Fatalf("resume exit=%d: %s", code, &stderr)
+	}
+	settings, err := readNodeConfig(home)
+	if err != nil || len(settings.Runtimes) != 1 || settings.Runtimes[0].Name != "qualified" {
+		t.Fatalf("recovered settings = %+v, %v", settings, err)
+	}
+}
+
+func TestJoinRefusals(t *testing.T) {
+	server, mint := joinTestServer(t)
+	raw, err := readTokenFile(mint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := joinURL(server, "alice", raw)
+	home := filepath.Join(t.TempDir(), "new home")
+	retry := "teuet --home " + quoteJoinHome(home) + " join"
+	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+		return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
+	})
+	file := joinTokenFile(t, link)
+	if err := os.Chmod(file, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	offline := httptest.NewServer(nil)
+	offline.Close()
+	t.Run("checkout assignment", func(t *testing.T) {
+		// The default home is selected by the checkout, even without --home.
+		base := setEmptyGitHome(t)
+		runGit(t, ".", "init")
+		var out bytes.Buffer
+		args := []string{"join", joinURL(server, "bob", raw), "--runtime", "none"}
+		if code := runCLI(t.Context(), args, &out, &out, dialCommand, watchDeps{}, discover); code == 0 ||
+			!strings.Contains(out.String(), "invitation is for") {
+			t.Fatalf("checkout join exit=%d: %s", code, &out)
+		}
+		if _, err := os.Stat(filepath.Join(base, ".teuet", "projects.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("refused join assigned a project: %v", err)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"both missing", []string{link}, []string{"Git", "agent program"}},
+		{"missing Git", []string{link, "--runtime", "fake=adapter"}, []string{"Git"}},
+		{"invalid link", []string{server + "/join#token=" + raw}, []string{"invalid invitation link"}},
+		{"public file", []string{"--link-file", file}, []string{"private", "--link-file"}},
+		{"no agent", []string{link}, []string{"agent program"}},
+		{"wrong member", []string{joinURL(server, "bob", raw), "--runtime", "fake=adapter"}, []string{"invitation is for"}},
+		{"unreachable", []string{joinURL(offline.URL, "alice", raw), "--runtime", "fake=adapter"}, []string{"connect"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "public file" && runtime.GOOS == "windows" {
+				t.Skip("Unix file permissions")
+			}
+			switch tc.name {
+			case "both missing":
+				t.Setenv("PATH", t.TempDir())
+			case "missing Git":
+				putFakeExecutables(t, "codex")
+			default:
+				putJoinExecutables(t)
+			}
+			var out bytes.Buffer
+			args := append([]string{"--home", home, "join"}, tc.args...)
+			code := runCLI(t.Context(), args, &out, &out, dialCommand, watchDeps{}, discover)
+			if code == 0 || strings.Contains(out.String(), raw) || !strings.Contains(out.String(), retry) {
+				t.Errorf("exit=%d output=%q", code, &out)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("missing %q in %q", want, &out)
+				}
+			}
+			if files, err := os.ReadDir(home); !errors.Is(err, os.ErrNotExist) && (err != nil || len(files) != 0) {
+				t.Errorf("refusal changed home: %v, %v", files, err)
+			}
+		})
+	}
+	var out bytes.Buffer
+	// An earlier request may have reached a server that never answered. A
+	// corrected link must be able to use the same home and invitation.
+	fake := &teamClientFake{join: func(kernel.JoinRequest) (kernel.JoinResult, error) {
+		return kernel.JoinResult{}, io.EOF
+	}}
+	dial := func(api.ClientConfig) (commandClient, error) { return fake, nil }
+	bad := []string{"--home", home, "join", joinURL(offline.URL, "alice", raw), "--runtime", "fake=adapter"}
+	if code := runCLI(t.Context(), bad, &out, &out, dial, watchDeps{}, discover); code == 0 ||
+		!strings.Contains(out.String(), "join was not confirmed") {
+		t.Fatalf("lost response exit=%d: %s", code, &out)
+	}
+	out.Reset()
+	args := []string{"--home", home, "join", link, "--runtime", "none"}
+	if code := runCLI(t.Context(), args, &out, &out, dialCommand, watchDeps{}, discover); code != 0 {
+		t.Fatalf("corrected join exit=%d: %s", code, &out)
+	}
+	out.Reset()
+	args[3] = joinURL(server, "bob", raw)
+	if code := runCLI(t.Context(), args, &out, &out, dialCommand, watchDeps{}, discover); code == 0 ||
+		!strings.Contains(out.String(), "different team or member") || !strings.Contains(out.String(), retry) {
+		t.Fatalf("different member exit=%d: %s", code, &out)
+	}
+}
+
+func putJoinExecutables(t *testing.T, names ...string) {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	putFakeExecutables(t, names...)
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(git, filepath.Join(os.Getenv("PATH"), "git")); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+filepath.Dir(git))
 }
 
 func TestWindowsRegistrationCapabilities(t *testing.T) {
@@ -670,19 +797,7 @@ func TestWindowsRegistrationCapabilities(t *testing.T) {
 }
 
 func TestJoinWithoutRuntimeRegistersButIsUnready(t *testing.T) {
-	bin := t.TempDir()
-	if runtime.GOOS != "windows" {
-		for _, tool := range []string{"git", "sh"} {
-			exe, err := exec.LookPath(tool)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(exe, filepath.Join(bin, tool)); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	t.Setenv("PATH", bin)
+	putJoinExecutables(t)
 	home := t.TempDir()
 	server, mintInvite := joinTestServer(t)
 	args := []string{"--home", home, "join", server, "--no-service", "--json",
@@ -722,7 +837,7 @@ func TestJoinPositionalLinkFromFreshHome(t *testing.T) {
 	t.Setenv("TEUET_HOME", home)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("PATH", t.TempDir())
+	putJoinExecutables(t)
 	run := func(args ...string) (int, string) {
 		t.Helper()
 		var output bytes.Buffer
@@ -732,12 +847,12 @@ func TestJoinPositionalLinkFromFreshHome(t *testing.T) {
 		}
 		return code, output.String()
 	}
-	if code, out := run(joinURL(server, "bob", raw)); code != 1 ||
+	if code, out := run(joinURL(server, "bob", raw), "--runtime", "none"); code != 1 ||
 		!strings.Contains(out, "invitation is for") || !strings.Contains(out, "Use the name in the invitation") ||
 		!strings.Contains(out, "ask a team owner for a new invitation") {
 		t.Error("join did not explain how to recover from an invitation name mismatch")
 	}
-	if code, out := run(link); code != 1 || !strings.Contains(out, "machine joined") || !strings.Contains(out, "install a supported vendor CLI") {
+	if code, out := run(link, "--runtime", "none"); code != 0 || !strings.Contains(out, "machine joined") || !strings.Contains(out, "install a supported vendor CLI") {
 		t.Fatalf("fresh join = %d: %s", code, out)
 	}
 	profile, err := readRemote(home)
@@ -763,7 +878,7 @@ func TestJoinPositionalLinkFromFreshHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TEUET_HOME", filepath.Join(t.TempDir(), "other"))
-	if code, out := run(link); code != 1 || !strings.Contains(out, "another machine used this invitation") || !strings.Contains(out, "new invitation") {
+	if code, out := run(link, "--runtime", "none"); code != 1 || !strings.Contains(out, "another machine used this invitation") || !strings.Contains(out, "new invitation") {
 		t.Fatalf("used invitation = %d: %s", code, out)
 	}
 	if code, _ := run("--repo", link, "--unknown"); code == 0 {
@@ -779,7 +894,7 @@ func TestJoinPositionalLinkFromFreshHome(t *testing.T) {
 	}
 	clock.at = expiry
 	link = joinURL(expiringServer, "alice", raw)
-	if code, out := run(link); code != 1 || !strings.Contains(out, "invitation expired") || !strings.Contains(out, "new invitation") {
+	if code, out := run(link, "--runtime", "none"); code != 1 || !strings.Contains(out, "invitation expired") || !strings.Contains(out, "new invitation") {
 		t.Fatalf("expired invitation = %d: %s", code, out)
 	}
 }

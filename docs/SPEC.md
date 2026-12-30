@@ -1593,9 +1593,15 @@ Join never logs, prints or saves the invitation.
 Use the prompt or a private file when the calling shell records commands.
 In order, join
 
-1. qualifies the bundled adapters of installed vendor CLIs or the `--runtime` candidates, keeps existing declarations and saves newly qualified ones;
+1. checks for Git and qualifies the bundled adapters of installed vendor CLIs or the `--runtime` candidates before redeeming the invitation;
+   With no working agent, join names what to install and how to retry.
+   Use `--runtime none` to register without an agent, background service or trial.
+   The legacy server and token form with `--no-service` can still register a machine with no installed agent.
    When an adapter supplies a login command for a signed-out CLI, join shows it and asks the member to repeat the same join command.
 2. stages locally generated human, L3 and machine credentials, registers the machine and activates those credentials.
+   Join saves the checkout assignment and node configuration only after registration.
+   A refusal discards the staged files, and an unconfirmed request keeps the credentials needed to recover the same registration.
+   A corrected link can start a new registration if the previous server never answered.
    Repeating the command after interruption uses the same credentials and node if the invitation was already redeemed here.
    When another machine redeemed it or it expired, ask for a new invitation;
    When the name differs from the invitation, use its intended name or ask an owner for a new invitation.

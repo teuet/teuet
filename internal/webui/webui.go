@@ -165,7 +165,7 @@ func Handler() http.Handler {
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				if r.Method == http.MethodGet {
-					fmt.Fprint(w, "Run: teuet join '<whole invitation link>'\nPaste the entire link, including the part after #.\nhttps://github.com/teuet/teuet/blob/main/docs/SETUP.md#join-a-team\n")
+					fmt.Fprint(w, "Run: teuet join '<whole invitation link>'\nPaste the entire link, including the part after #.\nOn a shared machine, run teuet join alone and paste the link at the hidden prompt.\nhttps://github.com/teuet/teuet/blob/main/docs/SETUP.md#join-a-team\n")
 				}
 				return
 			}

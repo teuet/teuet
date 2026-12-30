@@ -42,6 +42,8 @@ Linux or macOS:
 
 Windows (PowerShell):
 %s
+
+On a shared machine, run teuet join alone and paste the link at the hidden prompt.
 `, i.MemberID, inviteTime(i.ExpiresAt), i.Link, i.UnixCommand, i.WindowsCommand)
 }
 

@@ -152,6 +152,7 @@ func (c command) revokeToken(id domain.ID) error {
 var (
 	ErrInvitationUsed    = fmt.Errorf("%w: invitation was used", ErrForbidden)
 	ErrInvitationExpired = fmt.Errorf("%w: invitation expired", ErrForbidden)
+	ErrInvitationRevoked = fmt.Errorf("%w: invitation was revoked", ErrForbidden)
 )
 
 const invitationConsumed = "invitation_consumed"
@@ -167,6 +168,7 @@ func inactiveInvitation(ctx context.Context, r store.Reader, tok domain.Principa
 				return ErrInvitationUsed
 			}
 		}
+		return ErrInvitationRevoked
 	} else if expiry := tokenExpiry(tok); expiry != nil && !at.Before(*expiry) {
 		return ErrInvitationExpired
 	}

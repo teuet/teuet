@@ -115,7 +115,7 @@ func putFakeExecutables(t *testing.T, names ...string) {
 // PATH, declares each found one with its bundled teuet-runtime-<name> adapter command, and
 // reports which were found and which were skipped and why.
 func TestJoinDetectsInstalledRuntimes(t *testing.T) {
-	putFakeExecutables(t, "claude", "grok")
+	putJoinExecutables(t, "claude", "grok")
 
 	home := t.TempDir()
 	const server = "https://team.invalid"
@@ -167,7 +167,7 @@ func TestJoinDetectsInstalledRuntimes(t *testing.T) {
 // TestJoinExplicitRuntimeWins covers requirement 2: an explicit --runtime still wins over
 // auto-detection, even when a bundled runtime's CLI is present on PATH.
 func TestJoinExplicitRuntimeWins(t *testing.T) {
-	putFakeExecutables(t, "claude")
+	putJoinExecutables(t, "claude")
 
 	home := t.TempDir()
 	const server = "https://team.invalid"

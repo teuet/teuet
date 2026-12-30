@@ -64,6 +64,19 @@ func TestNodeRetireCLIAndViews(t *testing.T) {
 	}
 	run(2, "node", "retire")
 	retiringID, activeID := nodeDisplayID(retiring.ID), nodeDisplayID(active.ID)
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	if _, err := svc.IssueToken(ctx, bob, kernel.IssueTokenRequest{
+		Principal: bob, Owner: bob.ID, TokenHash: api.TokenHash("bob-fixture"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var refusal bytes.Buffer
+	args := []string{"--home", home, "--server", httpServer.URL, "--token-file", joinTokenFile(t, "bob-fixture"), "node", "retire", retiringID}
+	if code := Run(ctx, args, nil, &refusal, &refusal); code == 0 ||
+		!strings.Contains(refusal.String(), "node owner") ||
+		!strings.Contains(refusal.String(), "teuet --home "+quoteJoinHome(home)+" node retire "+quoteJoinHome(retiringID)) {
+		t.Errorf("retirement refusal exit=%d: %s", code, &refusal)
+	}
 	if out := run(0, "node", "retire", retiringID, "--reason", "empty registration"); !strings.Contains(out, retiringID+" retired") {
 		t.Fatalf("retirement output = %q", out)
 	}

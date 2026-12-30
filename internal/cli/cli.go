@@ -18,6 +18,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -199,12 +200,20 @@ func (c *invocation) runOperator(args []string) int {
 			return err
 		}
 		if target.BaseURL != "" || target.Token != "" || target.L3Session != "" && !parsed.localPlanner {
-			return runRemoteOperator(c.ctx, target, parsed, c.stdout, jsonOut, c.dial)
+			err = runRemoteOperator(c.ctx, target, parsed, c.stdout, jsonOut, c.dial)
+		} else {
+			req := request{Args: c.args, session: target.L3Session, JournalContent: parsed.journalContent}
+			err = callLocal(c.ctx, home, req, c.stdout, jsonOut)
+			if errors.Is(err, errWatcherUnavailable) && parsed.offline && !strings.Contains(c.args[0], " ") {
+				return showOffline(c.ctx, home, parsed, c.stdout, jsonOut, c.watchDeps)
+			}
 		}
-		req := request{Args: c.args, session: target.L3Session, JournalContent: parsed.journalContent}
-		err = callLocal(c.ctx, home, req, c.stdout, jsonOut)
-		if errors.Is(err, errWatcherUnavailable) && parsed.offline && !strings.Contains(c.args[0], " ") {
-			return showOffline(c.ctx, home, parsed, c.stdout, jsonOut, c.watchDeps)
+		if c.command.name == "node retire" && err != nil && (errors.Is(err, kernel.ErrForbidden) || err.Error() == kernel.ErrForbidden.Error()) {
+			command := c.commandPrefix() + " node retire"
+			for _, arg := range args {
+				command += " " + quoteJoinHome(arg)
+			}
+			return fmt.Errorf("only the node owner or, for a lost node, the team owner can retire it. Ask them to run `%s` with their own credentials", command)
 		}
 		return err
 	})
@@ -297,11 +306,22 @@ func (c *invocation) nodeRun(cfg nodeRunConfig) int {
 	return c.inHome(func(home string) error { return runNodeAgent(c.ctx, home, cfg, c.stderr, defaultNodeRunDeps()) })
 }
 
+func (c *invocation) commandPrefix() string {
+	if c.home != "" {
+		return "teuet --home " + quoteJoinHome(c.home)
+	}
+	return "teuet"
+}
+
 func (c *invocation) join(args []string) int {
 	cfg, err := parseJoinArgs(args, runtime.GOOS)
 	if err != nil {
+		if errors.Is(err, errInvalidLink) {
+			return printError(c.stderr, fmt.Errorf("%w. Run `%s join` and paste the whole link", err, c.commandPrefix()), 2)
+		}
 		return optionResult(err, c.stdout, c.stderr)
 	}
+	cfg.retry = c.commandPrefix() + " join"
 	cfg.setup.input, cfg.setup.prompts = c.stdin, c.stderr
 	cfg.tokenFile = cmp.Or(cfg.tokenFile, c.target.tokenFile)
 	if c.target.server != "" || (cfg.profile.Server == "" && cfg.tokenFile != "") {
@@ -312,6 +332,23 @@ func (c *invocation) join(args []string) int {
 		mode = outputText
 	}
 	return c.withOutput(mode, func(home string, jsonOut bool) error {
+		if c.home == "" {
+			cfg.commitHome = func() error {
+				base, err := homePath("")
+				if err != nil || base == home {
+					return err
+				}
+				common, err := observer.CommonDir(c.ctx, ".")
+				if err != nil {
+					return err
+				}
+				selected, _, err := selectProject(c.ctx, base, common, true, true)
+				if err == nil && selected != home {
+					return errors.New("the checkout's home changed during join")
+				}
+				return err
+			}
+		}
 		return runJoin(c.ctx, home, cfg, c.stdout, c.stderr, jsonOut, c.dial, c.discover)
 	})
 }
