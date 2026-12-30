@@ -6,7 +6,7 @@ import { principalId } from "../lib/format.js";
 import { t } from "../lib/i18n.js";
 
 export async function render(root, ctx) {
-  root.append(el("h1", {}, "Now"));
+  root.append(el("h1", {}, t("shell.view.now")));
   const status = key => root.append(el("p", { role: "status", dataset: { askStatus: "" } }, t(key)));
   let ask;
   try {

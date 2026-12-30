@@ -309,6 +309,7 @@ function paint(view, budget, fx) {
     W.ctx.boardLines?.(view.status);
   }
   patchNow(W.now, W.nowEmpty, view.status || [], W.cells, view.as_of, W._lastConfirmedText, fx, pickLine);
+  frame(fitNow);
   paintKnown(view.known);
   paintPeople(view.people);
   const left = { n: budget };
@@ -585,6 +586,23 @@ window.addEventListener("pointercancel", release);
 
 // ---- page ----------------------------------------------------------------------------------------------
 
+// Snap points align rows after scrolling. At the top, shorten the box to the last complete row.
+function fitNow() {
+  const strip = W?.now;
+  if (!strip?.isConnected) return;
+  strip.style.blockSize = "";
+  if (strip.scrollHeight <= strip.clientHeight) return;
+  const top = strip.getBoundingClientRect().top - strip.scrollTop;
+  let height = 0;
+  for (const row of strip.querySelectorAll(".now-group[open] .now-row")) {
+    const bottom = row.getBoundingClientRect().bottom - top;
+    if (bottom > strip.clientHeight) break;
+    height = bottom;
+  }
+  if (height) strip.style.blockSize = `${height}px`;
+}
+window.addEventListener("resize", fitNow);
+
 function build(root, ctx) {
   const rail = el("nav", { class: "work-rail", "aria-label": t("work.rail.label") },
     el("div", { class: "rail-list" }, el("i", { class: "rail-mark", hidden: true })));
@@ -592,10 +610,11 @@ function build(root, ctx) {
     ["open", "archived"].map((s) => el("button", { type: "button", class: "scope-btn", dataset: { scope: s }, "aria-pressed": String(s === "open"), on: { click: () => setScope(s) } })));
   rail.append(scopeBar);
   const now = el("div", { class: "now-groups" });
+  now.addEventListener("toggle", fitNow, true);
   const nowEmpty = el("p", { class: "now-empty muted" });
   const nowExpand = el("button", { type: "button", class: "btn btn-sm now-expand", on: { click: () => toggleExpandAll() } }, t("work.now.expandAll"));
   const nowStrip = el("div", { class: "now-strip" },
-    el("div", { class: "now-head" }, t("work.now.heading"), nowExpand),
+    el("div", { class: "now-head" }, t("shell.view.now"), nowExpand),
     nowEmpty, now);
   const knownList = el("ul", { class: "known-list" });
   const knownHead = el("div", { class: "known-head" },

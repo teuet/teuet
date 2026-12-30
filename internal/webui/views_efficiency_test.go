@@ -204,14 +204,13 @@ func TestInsightsRendersModelUse(t *testing.T) {
 			t.Errorf("at %d px, page overflows: scrollWidth=%d", tc.width, pageWidth)
 		}
 		if tc.mobile {
-			if got := browser.EvalString(t, `getComputedStyle(document.querySelector('.model-use-wrap')).overflowX`); got != "auto" && got != "scroll" {
-				t.Errorf("at 390 px, .model-use-wrap overflow-x = %q, want auto or scroll", got)
-			}
-			if scrolls := browser.EvalInt(t, `(() => { const w = document.querySelector('.model-use-wrap'); return w.scrollWidth > w.clientWidth ? 1 : 0; })()`); scrolls != 1 {
-				t.Errorf("at 390 px, expected .model-use-wrap to scroll horizontally inside its own container")
-			}
-			if got := browser.EvalString(t, `getComputedStyle(document.querySelector('.model-use-table thead')).display`); got == "none" {
-				t.Errorf("at 390 px, expected .model-use-table to remain a single table with visible thead")
+			if got := browser.Eval(t, `(() => {
+				const wrap = document.querySelector('.model-use-wrap');
+				const tokens = wrap.querySelector('td[data-label="Tokens"]');
+				return wrap.scrollWidth <= wrap.clientWidth && tokens?.innerText.includes('420,000')
+					&& getComputedStyle(tokens, '::before').content.includes('Tokens');
+			})()`); got != true {
+				t.Errorf("at 390 px, expected labelled model tokens without horizontal scrolling")
 			}
 		}
 		browser.EvalString(t, `(() => { document.querySelector('[data-section="model-use"]').scrollIntoView({block: 'start'}); return 'ok'; })()`)
@@ -295,6 +294,10 @@ func TestEfficiencyTokenReportBilingual(t *testing.T) {
 			}
 			if got := browser.EvalInt(t, `document.documentElement.scrollWidth`); got > width {
 				t.Errorf("%s %d px overflows to %d", locale.lang, width, got)
+			}
+			if width == 390 && browser.Eval(t, `[...document.querySelectorAll('[data-section="token-report"] .table-wrap')]
+				.every(w => w.scrollWidth <= w.clientWidth)`) != true {
+				t.Errorf("%s token tables overflow at 390 px", locale.lang)
 			}
 			browser.AssertClean(t)
 		}

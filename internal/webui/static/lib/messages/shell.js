@@ -15,6 +15,7 @@ export const messages = {
   "shell.nav.fleet": { en: "Fleet", zh: "机群" },
   "shell.nav.insights": { en: "Insights", zh: "洞察" },
   "shell.view.work": { en: "Work", zh: "工作" },
+  "shell.view.now": { en: "Now", zh: "此刻" },
   "shell.view.activity": { en: "Activity", zh: "动态" },
   "shell.view.fleet": { en: "Fleet", zh: "机群" },
   "shell.view.insights": { en: "Insights", zh: "洞察" },

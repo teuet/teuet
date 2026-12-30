@@ -133,7 +133,6 @@ export const messages = {
   "work.next.start": { en: "starts by itself", zh: "自动开始" },
   "work.next.retry": { en: "tries again", zh: "自动重试" },
   "work.next.reset": { en: "resets", zh: "重置" },
-  "work.now.heading": { en: "Now", zh: "此刻" },
   "work.now.expandAll": { en: "Expand all", zh: "全部展开" },
   "work.now.collapseAll": { en: "Collapse all", zh: "全部收起" },
   "work.now.empty": { en: "Nothing in flight", zh: "当前没有进行中的工作" },

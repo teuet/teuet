@@ -17,7 +17,7 @@ const VIEWS = {
   insights: () => import("./views/insights.js"),
 };
 
-const viewTitle = (view) => view === "now" ? "Now" : t(`shell.view.${VIEWS[view] ? view : "work"}`);
+const viewTitle = (view) => t(`shell.view.${VIEWS[view] ? view : "work"}`);
 
 const state = {
   started: false,

@@ -17,7 +17,7 @@
    unavailable instead of a number (a td keeps its num/right-align styling either way). */
 .insights-body .reading-unavail { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px; border: 0; padding: 0; background: none; border-radius: 0; color: var(--muted); white-space: normal; }
 .insights-body .reading-unavail-tag { font-weight: 500; color: var(--muted); }
-.elapsed-table th { white-space: normal; }
+.elapsed-table th { white-space: normal; overflow-wrap: normal; }
 .elapsed-table :is(th, td):last-child { padding-right: 0; }
 /* A verdict tile's value can itself be an unavailable node; reset it off .kpi-value's large bold
    mono so it reads as one muted body-size line, not four lines of 28px tabular text. */
@@ -173,40 +173,22 @@ details.fold { display: block; width: auto; height: auto; }
   .switch-mark { transition: none; }
 }
 
-.profile-table td { min-width: 0; overflow-wrap: anywhere; }
-
-.insights-body .table-wrap.model-use-wrap {
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  max-width: 100%;
-}
-.model-use-table {
-  width: 100%;
-  min-width: max-content;
-}
-.model-use-table th,
-.model-use-table td:not(:has(.reading-unavail)) {
-  white-space: nowrap;
-}
-.model-use-table td:has(.reading-unavail) {
-  white-space: normal;
-  min-width: 110px;
-  max-width: 180px;
-}
+.stacked-table td { min-width: 0; overflow-wrap: anywhere; }
 
 @media (min-width: 641px) {
+  .model-use-table { min-width: max-content; }
+  .model-use-table td:not(:has(.reading-unavail)) { white-space: nowrap; }
+  .model-use-table td:has(.reading-unavail) { min-width: 110px; max-width: 180px; }
   .profile-table {
     display: grid;
     grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.8fr) repeat(5, minmax(0, 1fr));
   }
 }
 @media (max-width: 640px) {
-  .profile-table, .profile-table tbody { display: block; }
-  .profile-table thead { display: none; }
-  .profile-table tr { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
-  .profile-table td { padding: 0; border: 0; }
-  .profile-table td[data-label]::before { content: attr(data-label); display: block; font-weight: 600; }
-  /* The profile identity is the one cell worth its own full-width line; task type and every
-     metric stay ordinary stacked label/value pairs (SPEC §4.3, usable at 390px). */
-  .profile-table .profile-identity { grid-column: 1 / -1; }
+  .stacked-table, .stacked-table tbody { display: block; }
+  .stacked-table thead { display: none; }
+  .stacked-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .stacked-table td { padding: 0; border: 0; }
+  .stacked-table td[data-label]::before { content: attr(data-label); display: block; font: 600 12px var(--font-sans); white-space: normal; color: var(--muted); }
+  .stacked-table :is(.profile-identity, .model-name) { grid-column: 1 / -1; }
 }

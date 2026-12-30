@@ -147,7 +147,7 @@ function poolModelsText(p) {
     const c = caps.get(name);
     const meta = [];
     if (c?.tier) meta.push(c.tier);
-    if (c?.efforts?.length) meta.push(c.efforts.join("/"));
+    if (c?.efforts?.length) meta.push(c.efforts.map((effort) => effort.name ?? effort).join("/"));
     return meta.length ? `${name} (${meta.join(" · ")})` : name;
   }).join(", ");
 }

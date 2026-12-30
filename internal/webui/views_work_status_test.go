@@ -38,12 +38,17 @@ func TestWorkPhoneShowsRowsBelowRoutingBlocks(t *testing.T) {
 	}
 	if got := page.Eval(t, `(() => {
 		const groups = document.querySelector(".now-groups");
+		const bottom = groups.getBoundingClientRect().bottom;
+		const clipped = [...groups.querySelectorAll(".now-row")].some(row => {
+			const box = row.getBoundingClientRect();
+			return box.top < bottom && box.bottom > bottom;
+		});
 		groups.scrollTop = groups.scrollHeight;
 		const reason = groups.querySelector(".now-row:last-child .now-detail");
-		return groups.scrollTop > 0 && reason.getBoundingClientRect().bottom <= groups.getBoundingClientRect().bottom
+		return !clipped && groups.scrollTop > 0 && reason.getBoundingClientRect().bottom <= bottom
 			&& reason.textContent.includes("--capability none");
 	})()`); got != true {
-		t.Errorf("last routing reason cannot be read by scrolling Now")
+		t.Errorf("Now clips an initial row or the last routing reason cannot be read by scrolling")
 	}
 }
 
