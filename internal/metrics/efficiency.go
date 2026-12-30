@@ -24,13 +24,13 @@ var m2EvidenceKinds = slices.Concat(findingEvidenceKinds, []domain.EventKind{
 })
 
 func (r *reporter) Efficiency(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {
-	return r.EfficiencyAt(ctx, window, window)
+	return r.EfficiencyAt(ctx, window, window, nil)
 }
 
 // EfficiencyAt keeps resource intervals on the requested edges when other aggregates are minute-aligned.
-func (r *reporter) EfficiencyAt(ctx context.Context, window, resources domain.TimeRange) (domain.EfficiencyView, error) {
+func (r *reporter) EfficiencyAt(ctx context.Context, window, resources domain.TimeRange, profiles ProfileFunc) (domain.EfficiencyView, error) {
 	var view domain.EfficiencyView
-	_, err := r.measure(ctx, window, resources, &view)
+	_, err := r.measure(ctx, window, resources, &view, profiles)
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
@@ -145,16 +145,17 @@ func loadDecisions(ctx context.Context, rd store.Reader, dossiers []domain.Dossi
 	return d, nil
 }
 
-func projectEfficiency(ctx context.Context, rd store.Reader, report Report, dossiers []domain.Dossier, runs []domain.Run,
+func projectEfficiency(ctx context.Context, rd store.Reader, readFindings func() ([]domain.AuditFinding, error),
+	readRules func() (Measurement, error), report Report, dossiers []domain.Dossier, runs []domain.Run,
 	events []domain.AuditRow, evidence evidenceIndex, decisions decisions, corrections []Correction, confirmed cohort,
-	prices Prices, metaOverheadTotals *domain.MetaOverheadTotals, details bool,
+	prices Prices, metaOverheadTotals *domain.MetaOverheadTotals, details bool, pools []domain.PoolSnapshot, profiles ProfileFunc,
 ) (domain.EfficiencyView, error) {
-	findings, err := rd.AuditFindings(ctx, nil)
+	findings, err := readFindings()
 	if err != nil {
 		return domain.EfficiencyView{}, fmt.Errorf("read audit findings: %w", err)
 	}
 	window, asOf := report.Window, report.AsOf
-	rules, err := activeGlobalRuleCount(ctx, rd, evidence, asOf)
+	rules, err := readRules()
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
@@ -202,6 +203,9 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 	view.Predictability = TierPredictability(dossiers, runs, window, asOf)
 	view.DossierCosts = dossierCosts(dossiers, runs, prices, window, asOf)
 	view.ModelUse = modelUse(dossiers, runs, passes, prices, window, asOf)
+	if profiles != nil {
+		profiles(&view, dossiers, runs, passes, pools, prices)
+	}
 	health, auditEvidence := auditHealthMetrics(findings, samples, corrections, confirmed, evidence, window, asOf)
 	view.AuditHealth = health
 	view.MetaOverheadTotals = metaOverheadTotals

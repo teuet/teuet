@@ -395,11 +395,6 @@ func (tx *testTx) ResourceReport(_ context.Context, w domain.TimeRange) (*domain
 	return &domain.ResourceReport{Window: w}, nil
 }
 
-func (tx *testTx) TokenReport(ctx context.Context, _ domain.TimeRange, resources domain.TimeRange) (domain.TokenReport, error) {
-	report, err := tx.ResourceReport(ctx, resources)
-	return domain.TokenReport{Resources: report}, err
-}
-
 type testTx struct {
 	store.Tx
 
@@ -450,6 +445,9 @@ type testTx struct {
 	teamScanCalls    int
 	headlineReads    int
 	resourceReads    int
+	dossierReads     int
+	runReads         int
+	metricAuditReads int
 	allVerdictsCalls int // counts VerdictsOf() calls, to pin EfficiencyView's cache (see efficiency_cache_test.go)
 	allSteersCalls   int // counts AllSteers() calls, to pin loadDecisions' bulk read (see efficiency_cache_test.go)
 	// grantCalls and grantsCalls count Grant() (per-id) and Grants() (bulk) reads, to pin
@@ -487,7 +485,16 @@ func (tx *testTx) Dossier(_ context.Context, id domain.ID) (domain.Dossier, erro
 	return get(tx.dossiers, id)
 }
 
+func (tx *testTx) MetricDossiers(ctx context.Context) ([]domain.Dossier, error) {
+	return tx.Dossiers(ctx)
+}
+
+func (tx *testTx) MetricRuns(ctx context.Context, _ domain.TimeRange, _ []domain.ID, _ domain.TimeRange) ([]domain.Run, error) {
+	return tx.Runs(ctx, nil)
+}
+
 func (tx *testTx) Dossiers(context.Context) ([]domain.Dossier, error) {
+	tx.dossierReads++
 	return ordered(tx.dossiers), nil
 }
 
@@ -550,6 +557,7 @@ func (tx *testTx) Run(_ context.Context, id domain.ID) (domain.Run, error) {
 }
 
 func (tx *testTx) Runs(_ context.Context, dossier *domain.ID) ([]domain.Run, error) {
+	tx.runReads++
 	rows := classified(ordered(tx.runs))
 	return slices.DeleteFunc(rows, func(r domain.Run) bool { return dossier != nil && !sameOptional(r.DossierID, dossier) }), nil
 }
@@ -788,6 +796,9 @@ func (tx *testTx) Observations(_ context.Context, repo *domain.ID) ([]domain.Obs
 }
 
 func (tx *testTx) Audit(_ context.Context, f store.AuditFilter) ([]domain.AuditRow, error) {
+	if f.MetricActions != nil || slices.Contains(f.Kinds, domain.EventHostedTokenUsage) {
+		tx.metricAuditReads++
+	}
 	if slices.Contains(f.Kinds, domain.EventFindingDismissed) && slices.Contains(f.Kinds, domain.EventProbeRecorded) {
 		tx.acceptanceReads++
 	}

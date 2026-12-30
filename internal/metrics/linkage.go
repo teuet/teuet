@@ -2,7 +2,6 @@ package metrics
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/store"
 )
 
 const baselineExclusionReason = "pre-registration commits older than the repository retro-registration window are recorded as baseline and excluded from the linkage rate"
@@ -89,8 +87,8 @@ func deliveredCommits(effects []domain.SideEffect, rows []domain.AuditRow) func(
 // the repositories it covers into report. Work without an observed commit is outside its scope.
 // Pre-registration baseline commits and unlinked fleet-only or delivered commits are excluded
 // (SPEC §13.3 and K7).
-func linkageRate(ctx context.Context, rd store.Reader, sideEffects func() ([]domain.SideEffect, error), evidence evidenceIndex, events []domain.AuditRow, window domain.TimeRange, asOf time.Time, scanInterval time.Duration, report *Report) (Measurement, error) {
-	repos, err := rd.Repositories(ctx)
+func linkageRate(repositories func() ([]domain.Repository, error), readObservations func() ([]domain.Observation, error), sideEffects func() ([]domain.SideEffect, error), evidence evidenceIndex, events []domain.AuditRow, window domain.TimeRange, asOf time.Time, scanInterval time.Duration, report *Report) (Measurement, error) {
+	repos, err := repositories()
 	if err != nil {
 		return Measurement{}, fmt.Errorf("read registered repositories: %w", err)
 	}
@@ -121,7 +119,7 @@ func linkageRate(ctx context.Context, rd store.Reader, sideEffects func() ([]dom
 		return rate(LinkageRate, linked, observed, asOf, fmt.Sprintf("no successful scan for registered repositories %v", unscanned)), nil
 	}
 
-	observations, err := rd.Observations(ctx, nil)
+	observations, err := readObservations()
 	if err != nil {
 		return Measurement{}, fmt.Errorf("read Git observations: %w", err)
 	}

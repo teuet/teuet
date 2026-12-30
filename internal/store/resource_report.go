@@ -15,23 +15,28 @@ const resourceReportSQL = `WITH bounds AS (
     CAST(json_extract(r.resources, '$.process.peak_bytes') AS DOUBLE PRECISION) AS memory
   FROM runs r LEFT JOIN dossiers d ON d.id=r.dossier_id CROSS JOIN bounds b
   WHERE r.ended_at >= b.lo AND r.ended_at < b.hi
+), counts AS (
+  SELECT role, task_type, COUNT(*) AS runs FROM measured GROUP BY role, task_type
 ), ranked AS (
   SELECT role, task_type, cpu, memory,
     ROW_NUMBER() OVER (PARTITION BY role, task_type ORDER BY cpu NULLS LAST) AS cpu_rank,
     COUNT(cpu) OVER (PARTITION BY role, task_type) AS cpu_count,
     ROW_NUMBER() OVER (PARTITION BY role, task_type ORDER BY memory NULLS LAST) AS memory_rank,
     COUNT(memory) OVER (PARTITION BY role, task_type) AS memory_count
-  FROM measured
-), usage AS (
-  SELECT role, task_type, COUNT(*) AS runs,
+  FROM measured WHERE cpu IS NOT NULL OR memory IS NOT NULL
+), stats AS (
+  SELECT role, task_type,
     COUNT(cpu) AS cpu_n, AVG(CASE WHEN cpu_rank IN ((cpu_count+1)/2,(cpu_count+2)/2) THEN cpu END) AS cpu_med, MAX(cpu) AS cpu_high,
     COUNT(memory) AS memory_n, AVG(CASE WHEN memory_rank IN ((memory_count+1)/2,(memory_count+2)/2) THEN memory END) AS memory_med, MAX(memory) AS memory_high
   FROM ranked GROUP BY role, task_type
+), usage AS (
+  SELECT counts.*, stats.cpu_n, stats.cpu_med, stats.cpu_high, stats.memory_n, stats.memory_med, stats.memory_high
+  FROM counts LEFT JOIN stats ON counts.role=stats.role AND counts.task_type=stats.task_type
 ), spans AS (
   SELECT a.entity_id AS run_id, json_extract(a.detail_json, '$.wait_span.cause') AS cause,
     CAST(json_extract(a.detail_json, '$.wait_span.start') AS BIGINT) AS start_at, a.at AS end_at
   FROM audit_events a CROSS JOIN bounds b
-  WHERE CAST(json_extract(a.detail_json, '$.wait_span.start') AS BIGINT) < b.hi AND a.at > b.lo
+  WHERE a.kind IN ('run.wait_observed','run.queued','run.leased','run.revoked') AND a.at > b.lo AND CAST(json_extract(a.detail_json, '$.wait_span.start') AS BIGINT) < b.hi
   UNION ALL
   SELECT r.id, COALESCE(json_extract(r.resources, '$.cause'), 'unobserved'),
     COALESCE(CAST(json_extract(r.resources, '$.since_us') AS BIGINT), r.queued_at), b.hi

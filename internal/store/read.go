@@ -614,6 +614,9 @@ func timePredicate(query string, args []any, column string, w domain.TimeRange) 
 // auditQuery uses the audit kind, time and dossier indexes to find matching rows.
 func auditQuery(filter AuditFilter, postgres bool) (string, []any) {
 	columns := auditColumns
+	if len(filter.HistoryKinds) > 0 && filter.MetricActions != nil {
+		columns = "event_id, kind, entity_kind, entity_id, dossier_id, NULL, '', actor_kind, at, detail_json"
+	}
 	if filter.Summary {
 		columns = `event_id, kind, entity_kind, entity_id, dossier_id, NULL, '', '', at,
  CASE WHEN entity_kind = 'key_result' THEN detail_json ELSE '{}' END`

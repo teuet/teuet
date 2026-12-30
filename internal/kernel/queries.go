@@ -1382,14 +1382,11 @@ func (s *service) cachedEfficiencyView(ctx context.Context, window domain.TimeRa
 	if view, ok := s.lookupEfficiency(key, cursor, now); ok {
 		return view, nil
 	}
-	view, err := s.cfg.Metrics.EfficiencyAt(ctx, window, requested)
+	view, err := s.cfg.Metrics.EfficiencyAt(ctx, window, requested, efficiencyProfiles)
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
 	capDossierCosts(&view)
-	if err := s.loadEfficiencyProfiles(ctx, &view); err != nil {
-		return domain.EfficiencyView{}, err
-	}
 	s.effCacheMu.Lock()
 	if s.effCache == nil {
 		s.effCache = make(map[effCacheKey]effCacheEntry)
@@ -1404,38 +1401,15 @@ func (s *service) cachedEfficiencyView(ctx context.Context, window domain.TimeRa
 	return view, nil
 }
 
-func (s *service) loadEfficiencyProfiles(ctx context.Context, view *domain.EfficiencyView) error {
-	return s.cfg.ReadDB.View(ctx, func(r store.Reader) error {
-		runs, err := r.Runs(ctx, nil)
-		if err != nil {
-			return err
+func efficiencyProfiles(view *domain.EfficiencyView, dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID]bool, pools []domain.PoolSnapshot, prices metrics.Prices) {
+	var settled []domain.Run
+	for _, run := range runs {
+		if modelNameOf(run.Model) != "" && run.EndedAt != nil && metrics.InWindow(*run.EndedAt, view.Window) {
+			settled = append(settled, run)
 		}
-		settled := make([]domain.Run, 0)
-		for _, run := range runs {
-			if modelNameOf(run.Model) != "" && run.EndedAt != nil && metrics.InWindow(*run.EndedAt, view.Window) {
-				settled = append(settled, run)
-			}
-		}
-		view.Profiles = []domain.ModelProfile{}
-		if len(settled) == 0 {
-			return nil
-		}
-		dossiers, err := r.Dossiers(ctx)
-		if err != nil {
-			return err
-		}
-		passes, err := metrics.WorkerFirstPass(ctx, r, runs, view.Window.To)
-		if err != nil {
-			return err
-		}
-		pools, err := r.Pools(ctx, nil)
-		if err != nil {
-			return err
-		}
-		samples := scorecardSamples(settled, indexDossiers(dossiers), passes, metrics.ModelPrices(pools))
-		view.Profiles, view.ProfilesTotal = modelProfiles(samples, profileDeclaredCosts(pools), view.AsOf)
-		return nil
-	})
+	}
+	samples := scorecardSamples(settled, indexDossiers(dossiers), passes, prices)
+	view.Profiles, view.ProfilesTotal = modelProfiles(samples, profileDeclaredCosts(pools), view.AsOf)
 }
 
 func indexDossiers(dossiers []domain.Dossier) map[domain.ID]domain.Dossier {

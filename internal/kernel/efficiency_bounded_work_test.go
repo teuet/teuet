@@ -37,23 +37,25 @@ func TestEfficiencyViewBoundedWorkLiveSize(t *testing.T) {
 		cost := float64(i%97) + 1
 		run := domain.Run{
 			ID: domain.ID(fmt.Sprintf("run-%05d", i)), DossierID: &id, Role: domain.RunWorker, Runtime: "local",
+			Model: new("example"), Outcome: new(domain.RunSucceeded),
 			QueuedAt: confirmedAt.Add(-time.Minute), EndedAt: &confirmedAt, Cost: &cost, CostBasis: &measured,
 		}
 		put(&f.db.tx.runs, run.ID, run)
 	}
 	window := domain.TimeRange{From: base.Add(-time.Minute), To: f.clock.at.Add(time.Hour)}
 
+	beforeDossiers, beforeRuns, beforeAudit := f.db.tx.dossierReads, f.db.tx.runReads, f.db.tx.metricAuditReads
 	before := f.db.tx.allVerdictsCalls
 	beforeSteers := f.db.tx.allSteersCalls
 	view := unwrap(f.svc.EfficiencyView(ctx, window))(t)
 	calls := f.db.tx.allVerdictsCalls - before
 	steerCalls := f.db.tx.allSteersCalls - beforeSteers
 
-	// Efficiency() measures the window and the equal-length prior window once each (see
-	// metrics.Efficiency), so a correct, bounded implementation makes exactly two bulk reads of
-	// each kind here, never one per dossier: with dossierCount seeded, "one per dossier" would be
-	// orders of magnitude more.
-	const wantCalls = 2
+	// Both windows and the model profiles use the same decisions.
+	const wantCalls = 1
+	if dossiers, runs, audit := f.db.tx.dossierReads-beforeDossiers, f.db.tx.runReads-beforeRuns, f.db.tx.metricAuditReads-beforeAudit; dossiers != 1 || runs != 1 || audit != 1 {
+		t.Fatalf("bulk reads of dossiers, runs, audit = %d, %d, %d, want one each", dossiers, runs, audit)
+	}
 	if calls != wantCalls {
 		t.Fatalf("VerdictsOf() calls = %d, want exactly %d (independent of the %d seeded dossiers)", calls, wantCalls, dossierCount)
 	}

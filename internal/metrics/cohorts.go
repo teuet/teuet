@@ -19,9 +19,12 @@ type evidenceKey struct {
 
 type evidenceIndex map[evidenceKey][]domain.AuditRow
 
-func indexEvidence(events []domain.AuditRow) evidenceIndex {
+func indexEvidence(events []domain.AuditRow, kinds []domain.EventKind) evidenceIndex {
 	index := make(evidenceIndex)
 	for _, event := range events {
+		if !slices.Contains(kinds, event.Kind) {
+			continue
+		}
 		id := event.EntityID
 		if (event.Kind == domain.EventDossierStateChanged || event.Kind == domain.EventDefectReported || event.Kind == domain.EventDossierReopened) && event.DossierID != nil {
 			id = *event.DossierID
