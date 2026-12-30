@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -245,126 +244,92 @@ type noteFacts struct {
 
 func (n noteFacts) empty() bool { return len(n.hashes) == 0 && n.from == "" && n.by == "" }
 
-func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier, runs []domain.Run) (map[domain.ID]*dossierFacts, error) {
-	return collectPipelineFacts(ctx, r, dossiers, runs, indexDossiers(dossiers), nil)
-}
-
-func collectPipelineFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier, runs []domain.Run, byID map[domain.ID]domain.Dossier, item *domain.ID) (map[domain.ID]*dossierFacts, error) {
-	allLinks, artifactTypes, err := pipelineArtifacts(ctx, r, byID, item)
+// collectFacts reads what the pipelines of the items are derived from. rows are their events of
+// pipelineAuditKinds, and of landedAuditKinds when a confirmed item is among them.
+func (w *workFacts) collectFacts(ctx context.Context, r store.Reader, rows []domain.AuditRow) error {
+	noted := w.ids // and the requirements and designs that these follow
+	for _, d := range w.items {
+		for _, id := range d.DependsOn {
+			if noted != nil && slices.Contains([]string{"requirement", "design"}, taskType(w.byID[id])) {
+				noted = append(slices.Clip(noted), id)
+			}
+		}
+	}
+	notes, err := r.NotesOf(ctx, noted)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	links := make(map[domain.ID][]domain.ArtifactLink, len(dossiers))
-	for _, link := range allLinks {
-		links[link.DossierID] = append(links[link.DossierID], link)
+	links := make(map[domain.ID][]store.Note, len(w.items))
+	for _, note := range notes {
+		links[note.DossierID] = append(links[note.DossierID], note)
 	}
 
-	facts := make(map[domain.ID]*dossierFacts, len(dossiers))
-	for _, d := range dossiers {
+	facts := make(map[domain.ID]*dossierFacts, len(w.items))
+	for _, d := range w.items {
 		f := &dossierFacts{confirmedAt: d.ConfirmedAt, noMerge: !d.HasMerge(), mergeName: d.MergeName()}
 		for _, c := range d.Intent.Acceptance {
 			f.probed = f.probed || c.Kind.IsCommand()
 		}
-		f.requirement = noteStep(d, byID, links, artifactTypes, domain.ArtifactPlan, "requirement")
-		f.design = noteStep(d, byID, links, artifactTypes, domain.ArtifactDesign, "design")
+		f.requirement = noteStep(d, w.byID, links, domain.ArtifactPlan, "requirement")
+		f.design = noteStep(d, w.byID, links, domain.ArtifactDesign, "design")
 		facts[d.ID] = f
 	}
-	probes, err := pipelineRows(ctx, item, r.AllProbeResults, r.ProbeResults)
+	probes, err := r.ProbeResultsOf(ctx, w.ids)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, probe := range probes {
 		if f := facts[probe.DossierID]; f != nil {
 			f.probes = append(f.probes, probe)
 		}
 	}
-	verdicts, err := pipelineRows(ctx, item, r.AllVerdicts, r.Verdicts)
+	verdicts, err := r.VerdictsOf(ctx, w.ids)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, verdict := range verdicts {
 		if f := facts[verdict.DossierID]; f != nil {
 			f.verdicts = append(f.verdicts, verdict)
 		}
 	}
-	for _, run := range runs {
+	for _, run := range w.runs {
 		if f := facts[ptrID(run.DossierID)]; f != nil && run.Kind != domain.KindShadow {
 			f.runs = append(f.runs, run)
 		}
 	}
-	effects, err := r.SideEffects(ctx, store.SideEffectFilter{DossierID: item})
-	if err != nil {
-		return nil, err
-	}
-	for _, e := range effects {
+	for _, e := range w.effects {
 		if f := facts[e.DossierID]; f != nil && (e.Action == domain.ActionMerge || e.Action == domain.ActionPush) {
 			f.effects = append(f.effects, e)
 		}
 	}
-	for _, d := range dossiers {
-		f := facts[d.ID]
-		enrichDesignStep(d, f, links[d.ID], artifactTypes)
+	for _, d := range w.items {
+		enrichDesignStep(d, facts[d.ID], links[d.ID])
 	}
-	findings, err := r.AuditFindings(ctx, item)
+	findings, err := r.AuditFindingsOf(ctx, w.ids)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, af := range findings {
 		if f := facts[af.DossierID]; f != nil {
 			f.findings = append(f.findings, af)
 		}
 	}
-	if err := collectPipelineHistory(ctx, r, dossiers, facts, effects, item); err != nil {
-		return nil, err
-	}
-	return facts, nil
+	w.facts = facts
+	return w.collectPipelineHistory(ctx, r, rows)
 }
 
-func pipelineRows[T any](ctx context.Context, item *domain.ID, all func(context.Context) ([]T, error), one func(context.Context, domain.ID) ([]T, error)) ([]T, error) {
-	if item == nil {
-		return all(ctx)
-	}
-	return one(ctx, *item)
-}
+// pipelineAuditKinds are the events that a pipeline shows. landedAuditKinds, with those of
+// statusAuditKinds, tell which checks a confirmed item landed with.
+var (
+	pipelineAuditKinds = []domain.EventKind{domain.EventDefectReported, domain.EventDossierTouched, domain.EventVerdictRecorded}
+	landedAuditKinds   = []domain.EventKind{domain.EventProbeRecorded, domain.EventRunLeased, domain.EventSideEffectRequested}
+)
 
-func pipelineArtifacts(ctx context.Context, r store.Reader, dossiers map[domain.ID]domain.Dossier, item *domain.ID) ([]domain.ArtifactLink, map[domain.Hash]domain.ArtifactType, error) {
-	if item == nil {
-		types, err := artifactTypesByHash(ctx, r)
-		if err != nil {
-			return nil, nil, err
-		}
-		links, err := r.AllArtifactLinks(ctx)
-		return links, types, err
-	}
-	types := make(map[domain.Hash]domain.ArtifactType)
-	var links []domain.ArtifactLink
-	for _, d := range dossiers {
-		if d.ID != *item && !slices.Contains([]string{"requirement", "design"}, strings.ToLower(strings.TrimSpace(d.TaskType))) {
-			continue
-		}
-		got, err := r.ArtifactLinks(ctx, d.ID)
-		if err != nil {
-			return nil, nil, err
-		}
-		links = append(links, got...)
-		for _, l := range got {
-			if _, ok := types[l.ArtifactSHA256]; ok {
-				continue
-			}
-			a, err := r.Artifact(ctx, l.ArtifactSHA256)
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return nil, nil, err
-			}
-			types[l.ArtifactSHA256] = a.Type
-		}
-	}
-	return links, types, nil
-}
-
-func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []domain.Dossier, facts map[domain.ID]*dossierFacts, effects []domain.SideEffect, item *domain.ID) error {
+func (w *workFacts) collectPipelineHistory(ctx context.Context, r store.Reader, rows []domain.AuditRow) error {
+	facts := w.facts
 	reader := pipelineProbeReader{history: make(map[domain.ID][]domain.AuditRow), probes: make(map[domain.ID][]domain.ProbeResult)}
 	needsPublication := false
-	for _, d := range dossiers {
+	for _, d := range w.items {
 		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 			facts[d.ID].delivery = d.Delivery.ArtifactSHA256
 		}
@@ -379,12 +344,7 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 			needsPublication = needsPublication || dispatch.NeedsVerifier(d)
 		}
 	}
-	kinds := []domain.EventKind{domain.EventDefectReported, domain.EventDossierTouched, domain.EventDossierReopened, domain.EventVerdictRecorded}
-	if len(reader.history) > 0 {
-		kinds = append(kinds, domain.EventProbeRecorded)
-	}
 	if needsPublication {
-		kinds = append(kinds, domain.EventDossierStateChanged, domain.EventRunLeased, domain.EventRunCompleted, domain.EventSideEffectRequested)
 		repos, err := r.Repositories(ctx)
 		if err != nil {
 			return err
@@ -394,15 +354,11 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 			reader.repos[repo.ID] = repo
 		}
 		reader.effects = make(map[domain.ID][]domain.SideEffect)
-		reader.ops = make(map[domain.Hash]domain.SideEffect, len(effects))
-		for _, e := range effects {
+		reader.ops = make(map[domain.Hash]domain.SideEffect, len(w.effects))
+		for _, e := range w.effects {
 			reader.effects[e.DossierID] = append(reader.effects[e.DossierID], e)
 			reader.ops[e.OpID] = e
 		}
-	}
-	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: kinds, DossierID: item})
-	if err != nil {
-		return err
 	}
 	approvals := make(map[domain.ID][]domain.AuditRow) // those that replaced a review
 	for _, row := range rows {
@@ -435,7 +391,7 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 			}
 		}
 	}
-	for _, d := range dossiers {
+	for _, d := range w.items {
 		f := facts[d.ID]
 		f.roundReturn = deriveRoundReturn(d, f.runs, f.verdicts, f.reopens, f.design.hashes)
 		f.cur = presentRoundFacts(d, f)
@@ -500,35 +456,23 @@ func (r pipelineProbeReader) Repository(_ context.Context, id domain.ID) (domain
 	return repo, nil
 }
 
-// artifactTypesByHash maps every known artifact's hash to its type, so a link can be read as a
-// requirement (plan) or design note without a second store round trip per dossier.
-func artifactTypesByHash(ctx context.Context, r store.Reader) (map[domain.Hash]domain.ArtifactType, error) {
-	all, err := r.Artifacts(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[domain.Hash]domain.ArtifactType, len(all))
-	for _, a := range all {
-		out[a.SHA256] = a.Type
-	}
-	return out, nil
-}
+func taskType(d domain.Dossier) string { return strings.ToLower(strings.TrimSpace(d.TaskType)) }
 
 // noteStep derives the evidence behind one Requirement or Design step for dossier d: its own
 // linked notes of artifact type want, else, when it directly depends on an item whose task_type
-// is taskType, that item's own notes or (absent those) its live status while it runs.
-func noteStep(d domain.Dossier, byID map[domain.ID]domain.Dossier, links map[domain.ID][]domain.ArtifactLink,
-	artifactTypes map[domain.Hash]domain.ArtifactType, want domain.ArtifactType, taskType string,
+// is task, that item's own notes or (absent those) its live status while it runs.
+func noteStep(d domain.Dossier, byID map[domain.ID]domain.Dossier, links map[domain.ID][]store.Note,
+	want domain.ArtifactType, task string,
 ) noteFacts {
-	if hashes, latest := notedHashes(d.ID, links, artifactTypes, want); len(hashes) > 0 {
+	if hashes, latest := notedHashes(links[d.ID], want); len(hashes) > 0 {
 		return noteFacts{hashes: hashes, endedAt: latest}
 	}
 	for _, depID := range domain.OrderedIDs(d.DependsOn) {
 		dep, ok := byID[depID]
-		if !ok || strings.ToLower(strings.TrimSpace(dep.TaskType)) != taskType {
+		if !ok || taskType(dep) != task {
 			continue
 		}
-		if hashes, latest := notedHashes(dep.ID, links, artifactTypes, want); len(hashes) > 0 {
+		if hashes, latest := notedHashes(links[dep.ID], want); len(hashes) > 0 {
 			return noteFacts{hashes: hashes, endedAt: latest, from: dep.Handle.Handle}
 		}
 		if status, ok := upstreamLiveStatus(dep.State); ok {
@@ -540,17 +484,12 @@ func noteStep(d domain.Dossier, byID map[domain.ID]domain.Dossier, links map[dom
 
 // notedHashes returns one dossier's own linked artifact hashes of type want, oldest first, with
 // the latest link time (zero when there are none).
-func notedHashes(id domain.ID, links map[domain.ID][]domain.ArtifactLink, artifactTypes map[domain.Hash]domain.ArtifactType, want domain.ArtifactType) ([]domain.Hash, *time.Time) {
-	matches := make([]domain.ArtifactLink, 0, len(links[id]))
-	for _, l := range links[id] {
-		if artifactTypes[l.ArtifactSHA256] == want {
-			matches = append(matches, l)
-		}
-	}
+func notedHashes(notes []store.Note, want domain.ArtifactType) ([]domain.Hash, *time.Time) {
+	matches := slices.DeleteFunc(slices.Clone(notes), func(n store.Note) bool { return n.Type != want })
 	if len(matches) == 0 {
 		return nil, nil
 	}
-	slices.SortFunc(matches, func(a, b domain.ArtifactLink) int {
+	slices.SortFunc(matches, func(a, b store.Note) int {
 		return cmp.Or(a.LinkedAt.Compare(b.LinkedAt), cmp.Compare(a.ID, b.ID))
 	})
 	hashes := make([]domain.Hash, len(matches))
@@ -637,7 +576,7 @@ func pipeline(state domain.DossierState, wait domain.WaitingOn, f *dossierFacts)
 
 // enrichDesignStep derives Design stage status, review outcome, and decider for an item
 // that used --design-first or a worker-chosen design run on its current intent revision.
-func enrichDesignStep(d domain.Dossier, f *dossierFacts, dlinks []domain.ArtifactLink, artifactTypes map[domain.Hash]domain.ArtifactType) {
+func enrichDesignStep(d domain.Dossier, f *dossierFacts, notes []store.Note) {
 	var firstWorker *domain.Run
 	for i := range f.runs {
 		rn := &f.runs[i]
@@ -647,10 +586,10 @@ func enrichDesignStep(d domain.Dossier, f *dossierFacts, dlinks []domain.Artifac
 			}
 		}
 	}
-	var first *domain.ArtifactLink
-	for i := range dlinks {
-		l := &dlinks[i]
-		if l.IntentRev == d.Intent.Rev && l.RunID != nil && artifactTypes[l.ArtifactSHA256] == domain.ArtifactDesign {
+	var first *store.Note
+	for i := range notes {
+		l := &notes[i]
+		if l.IntentRev == d.Intent.Rev && l.RunID != nil && l.Type == domain.ArtifactDesign {
 			if !d.Intent.DesignFirst && (firstWorker == nil || *l.RunID != firstWorker.ID) {
 				continue
 			}

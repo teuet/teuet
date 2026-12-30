@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -210,7 +211,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			return domain.DossierView{}, err
 		}
 		asks = append([]domain.Ask{}, asks...)
-		if err := routeAskDelivery(ctx, r, asks, asOf, true); err != nil {
+		if err := routeAsks(ctx, r, asks, asOf); err != nil {
 			return domain.DossierView{}, err
 		}
 		if err := attachWorkSummaries(ctx, r, asks); err != nil {
@@ -374,7 +375,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		if err != nil {
 			return domain.DossierView{}, err
 		}
-		open, err := openDependencies(ctx, r, group)
+		open, err := openDependencies(ctx, r, group, indexDossiers(group))
 		if err != nil {
 			return domain.DossierView{}, err
 		}
@@ -718,7 +719,11 @@ func (s *service) NowAll(ctx context.Context, member domain.ID) (domain.NowView,
 func (s *service) nowView(ctx context.Context, member domain.ID, all bool) (domain.NowView, error) {
 	view, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.NowView, error) {
 		asOf := utc(s.clock.Now())
-		w, err := s.readWork(ctx, r, asOf)
+		w, err := s.readWork(ctx, r, asOf, false)
+		if err != nil {
+			return domain.NowView{}, err
+		}
+		completed, err := r.Audit(ctx, store.AuditFilter{Window: domain.TimeRange{From: asOf.Add(-recentRuns)}, Kinds: []domain.EventKind{domain.EventRunCompleted}})
 		if err != nil {
 			return domain.NowView{}, err
 		}
@@ -737,7 +742,7 @@ func (s *service) nowView(ctx context.Context, member domain.ID, all bool) (doma
 			AsOf:            asOf,
 			Status:          statusLines(w, member),
 			People:          peopleLines(w),
-			Shortcuts:       shortcutCounts(w.rows, asOf.Add(-24*time.Hour)),
+			Shortcuts:       shortcutCounts(completed),
 			Deadlines:       dueEntries(w.goals),
 			Waiting:         domain.Measured(w.waits, asOf),
 			ActiveRuns:      domain.Measured(active, asOf),
@@ -784,7 +789,11 @@ func (s *service) nowView(ctx context.Context, member domain.ID, all bool) (doma
 				return view, err
 			}
 			view.Status = append(view.Status, quota...)
-			view.PoolProfiles = poolProfileHeadlines(*pools, w.runs, w.byID, asOf)
+			runs, _, err := s.runHistory.read(ctx, r)
+			if err != nil {
+				return view, err
+			}
+			view.PoolProfiles = poolProfileHeadlines(*pools, runs, w.byID, asOf)
 		}
 		view.Coverage = coverageGaps(view)
 		if view.Warnings, err = unregisteredSharedRepoWarnings(ctx, r, nil); err != nil {
@@ -985,8 +994,27 @@ func (s *service) buildFleetBudgetReading(ctx context.Context, r store.Reader, r
 	return domain.Unavailable[float64]("no cap", asOf), false, nil
 }
 
-func openDependencies(ctx context.Context, r store.Reader, dossiers []domain.Dossier) (map[domain.ID]map[domain.ID]domain.DossierState, error) {
-	return dispatch.OpenDependencies(ctx, r, dossiers, indexDossiers(dossiers))
+// openDependencies maps the items to the dependencies that hold them. A finished one can hold too, as
+// long as it has not merged, so the result also has what holds that one, and so on.
+func openDependencies(ctx context.Context, r store.Reader, items []domain.Dossier, byID map[domain.ID]domain.Dossier) (map[domain.ID]map[domain.ID]domain.DossierState, error) {
+	open := make(map[domain.ID]map[domain.ID]domain.DossierState)
+	for len(items) > 0 {
+		more, err := dispatch.OpenDependencies(ctx, r, items, byID)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(open, more)
+		items = nil
+		for _, held := range more {
+			for id := range held {
+				if _, known := open[id]; !known && len(byID[id].DependsOn) > 0 {
+					open[id] = nil
+					items = append(items, byID[id])
+				}
+			}
+		}
+	}
+	return open, nil
 }
 
 // heldPredicates maps each dossier to the predicate of its current fence-rejected Hold, if any
@@ -1118,14 +1146,11 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 		if err != nil {
 			return nil, nil, err
 		}
-		allRuns := runs
-		if len(dossiers) == 1 {
-			allRuns, err = r.Runs(ctx, nil)
-			if err != nil {
-				return nil, nil, err
-			}
+		active, err := r.ActiveRuns(ctx)
+		if err != nil {
+			return nil, nil, err
 		}
-		retries, err := dispatch.CoordinatorRetries(ctx, r, indexDossiers(dossiers), allRuns, nodes, pools, now)
+		retries, err := dispatch.CoordinatorRetries(ctx, r, indexDossiers(dossiers), active, nodes, pools, now)
 		if err != nil {
 			return nil, nil, err
 		}

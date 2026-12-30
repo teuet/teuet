@@ -28,7 +28,7 @@ func TestShellFourDestinationsRedirectsAndBadge(t *testing.T) {
 	mux.HandleFunc("/api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
 		writeTestJSON(w, http.StatusOK, map[string]any{"auth": map[string]any{"principal": map[string]any{"id": "alice", "kind": "human"}, "owner": "alice", "token_id": "t", "scope": map[string]any{}}})
 	})
-	mux.HandleFunc("/api/v1/views/attention", func(w http.ResponseWriter, r *http.Request) {
+	owner := func() []map[string]any {
 		// Only items an L0 autonomy-policy hold raised (and so only the owner can settle) count toward the badge;
 		// a plain delivery awaiting confirmation would be L3's job, not the owner's.
 		owner := make([]map[string]any, waiting.Load())
@@ -36,7 +36,18 @@ func TestShellFourDestinationsRedirectsAndBadge(t *testing.T) {
 			owner[i] = map[string]any{"group": "needs_you", "why": "ask", "next": "answer", "ref": fmt.Sprintf("ask-%d", i),
 				"title": fmt.Sprintf("item %d", i), "question": "Proceed?", "ask": map[string]any{"kind": "irreversible_risk", "options": []string{}}}
 		}
-		writeTestJSON(w, http.StatusOK, map[string]any{"owner": owner, "l3": []any{}})
+		return owner
+	}
+	mux.HandleFunc("/api/v1/views/attention", func(w http.ResponseWriter, r *http.Request) {
+		writeTestJSON(w, http.StatusOK, map[string]any{"owner": owner(), "l3": []any{}})
+	})
+	mux.HandleFunc("/api/v1/views/board", func(w http.ResponseWriter, r *http.Request) {
+		writeTestJSON(w, http.StatusOK, map[string]any{"as_of": "2026-12-11T09:00:00Z", "lanes": []any{}, "status": owner()})
+	})
+	// The real item panel steps back in the history when it closes, which would race with the next address below.
+	mux.HandleFunc("/lib/item-detail.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript")
+		fmt.Fprint(w, workDetailStub)
 	})
 	mux.HandleFunc("/api/v1/events/stream", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -53,7 +64,7 @@ func TestShellFourDestinationsRedirectsAndBadge(t *testing.T) {
 	browser := cdp.Start(t, ctx, chromeBin)
 
 	// The nav has exactly four links and "#/" lands on Work. The Activity tab carries the same attention count
-	// as the needs-you badge (2 owner items waiting, amber) once the first attention read lands.
+	// as the needs-you badge (2 owner items waiting, amber) once the board lands.
 	browser.Navigate(t, srv.URL+"/#/")
 	browser.Wait(t, `location.hash === "#/work"`)
 	browser.Wait(t, `document.querySelector('.nav-tab[data-view="activity"]').textContent.trim() === "Activity 2"`)

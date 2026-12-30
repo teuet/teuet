@@ -150,7 +150,7 @@ func TestWorkPageNoLongTaskOver200ms(t *testing.T) {
 }
 
 // bootShell serves the real webui.Handler() behind five stand-in endpoints for the two boot waves:
-// wave 1 (demo config, me) and wave 2 (health, attention, board). Each handler records its arrival
+// wave 1 (demo config, me) and wave 2 (health, board). Each handler records its arrival
 // and waits on its wave's release channel before answering. If any request in a wave waited for
 // another in the same wave to answer first, the barrier would never fill, proving parallel start
 // without relying on wall-clock thresholds.
@@ -274,8 +274,8 @@ func (b *bootShell) assertNotSeen(t *testing.T, names ...string) {
 }
 
 // TestBootRequestsRunInParallel proves app.js fires GET /auth/demo/config and GET /auth/me together
-// as soon as it runs, and once that confirms a session, fires GET /health, GET /views/attention and
-// GET /views/board together too -- never waiting for one request in a wave to answer before asking
+// as soon as it runs, and once that confirms a session, fires GET /health and GET /views/board
+// together too -- never waiting for one request in a wave to answer before asking
 // for the next. Holding each wave's answers until every request in that wave arrives proves both
 // waves run in parallel without relying on wall-clock timing, and checking the protected views
 // before releasing wave 1 proves none of them start before auth/me answers (SPEC §9.2, K5).
@@ -289,7 +289,7 @@ func TestBootRequestsRunInParallel(t *testing.T) {
 	b.assertNotSeen(t, "health", "attention", "board")
 	b.releaseWave1()
 
-	b.await(t, 10*time.Second, "health", "attention", "board")
+	b.await(t, 10*time.Second, "health", "board")
 	b.releaseWave2()
 }
 

@@ -442,11 +442,11 @@ type testTx struct {
 	err                error
 	auditCalls         int // counts Audit() calls filtered to EventNodeRetired, to pin retiredNodes' per-transaction cache
 	acceptanceReads    int
-	// teamScanCalls counts AllSteers/AllVerdicts/Audit calls, the full-history scans TeamView's
+	// teamScanCalls counts AllSteers/VerdictsOf/Audit calls, the full-history scans TeamView's
 	// bounded history pages (SPEC §14.1) must avoid once a cached aggregate or an indexed Recent*
 	// query covers the same read.
 	teamScanCalls    int
-	allVerdictsCalls int // counts AllVerdicts() calls, to pin EfficiencyView's cache (see efficiency_cache_test.go)
+	allVerdictsCalls int // counts VerdictsOf() calls, to pin EfficiencyView's cache (see efficiency_cache_test.go)
 	allSteersCalls   int // counts AllSteers() calls, to pin loadDecisions' bulk read (see efficiency_cache_test.go)
 	// grantCalls and grantsCalls count Grant() (per-id) and Grants() (bulk) reads, to pin
 	// TeamView's delegated-verdict resolution to one bulk read regardless of page size (see
@@ -585,13 +585,40 @@ func (tx *testTx) Artifacts(context.Context) ([]domain.Artifact, error) {
 	return out, nil
 }
 
-func (tx *testTx) AllArtifactLinks(context.Context) ([]domain.ArtifactLink, error) {
-	return slices.Clone(tx.links), nil
+// ofItems keeps the rows of the given items, or every row when ids is nil.
+func ofItems[T any](rows []T, ids []domain.ID, item func(T) domain.ID) ([]T, error) {
+	return slices.DeleteFunc(slices.Clone(rows), func(row T) bool { return ids != nil && !slices.Contains(ids, item(row)) }), nil
 }
 
-func (tx *testTx) AllProbeResults(context.Context) ([]domain.ProbeResult, error) {
-	return slices.Clone(tx.probes), nil
+func (tx *testTx) NotesOf(_ context.Context, ids []domain.ID) ([]store.Note, error) {
+	var notes []store.Note
+	for _, link := range tx.links {
+		if kind := tx.artifacts[link.ArtifactSHA256].Type; kind == domain.ArtifactPlan || kind == domain.ArtifactDesign {
+			notes = append(notes, store.Note{ArtifactLink: link, Type: kind})
+		}
+	}
+	return ofItems(notes, ids, func(n store.Note) domain.ID { return n.DossierID })
 }
+
+func (tx *testTx) ProbeResultsOf(_ context.Context, ids []domain.ID) ([]domain.ProbeResult, error) {
+	return ofItems(tx.probes, ids, func(p domain.ProbeResult) domain.ID { return p.DossierID })
+}
+
+func (tx *testTx) AuditFindingsOf(_ context.Context, ids []domain.ID) ([]domain.AuditFinding, error) {
+	return ofItems(tx.findings, ids, func(f domain.AuditFinding) domain.ID { return f.DossierID })
+}
+
+func (tx *testTx) PendingFindings(context.Context) ([]domain.AuditFinding, error) {
+	return slices.DeleteFunc(slices.Clone(tx.findings), func(f domain.AuditFinding) bool { return !f.ForSupervisor() }), nil
+}
+
+func (tx *testTx) RunsOf(_ context.Context, ids []domain.ID, since time.Time) ([]domain.Run, error) {
+	return slices.DeleteFunc(classified(ordered(tx.runs)), func(r domain.Run) bool {
+		return !slices.Contains(ids, ptrID(r.DossierID)) && r.EndedAt != nil && r.EndedAt.Before(since)
+	}), nil
+}
+
+func (tx *testTx) PendingAsks(ctx context.Context) ([]domain.Ask, error) { return tx.Asks(ctx, nil) }
 
 func (tx *testTx) ArtifactLinks(_ context.Context, id domain.ID) ([]domain.ArtifactLink, error) {
 	return slices.DeleteFunc(slices.Clone(tx.links), func(link domain.ArtifactLink) bool { return link.DossierID != id }), nil
@@ -936,7 +963,7 @@ func (tx *testTx) SideEffects(_ context.Context, filter store.SideEffectFilter) 
 	out := make([]domain.SideEffect, 0, len(tx.sideEffects))
 	for _, k := range slices.Sorted(maps.Keys(tx.sideEffects)) {
 		se := tx.sideEffects[k]
-		if filter.DossierID != nil && se.DossierID != *filter.DossierID {
+		if filter.DossierID != nil && se.DossierID != *filter.DossierID || filter.DossierIDs != nil && !slices.Contains(filter.DossierIDs, se.DossierID) {
 			continue
 		}
 		if filter.Scope == store.SideEffectsAll || merge.ExternalOpen(se) || landingUnrecorded(se) ||

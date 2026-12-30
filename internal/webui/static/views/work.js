@@ -306,6 +306,7 @@ function paint(view, budget, fx) {
   if (W._lastConfirmedView !== view) {
     W._lastConfirmedView = view;
     W._lastConfirmedText = lastConfirmedText(view);
+    W.ctx.boardLines?.(view.status);
   }
   patchNow(W.now, W.nowEmpty, view.status || [], W.cells, view.as_of, W._lastConfirmedText, fx, pickLine);
   paintKnown(view.known);

@@ -106,7 +106,7 @@ func loadDecisions(ctx context.Context, rd store.Reader, dossiers []domain.Dossi
 			verdictDossiers[*ev.DossierID] = true
 		}
 	}
-	allVerdicts, err := rd.AllVerdicts(ctx)
+	allVerdicts, err := rd.VerdictsOf(ctx, nil)
 	if err != nil {
 		return decisions{}, fmt.Errorf("read all verdicts: %w", err)
 	}
@@ -183,7 +183,7 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 	if err != nil {
 		return domain.EfficiencyView{}, fmt.Errorf("compute worker first pass: %w", err)
 	}
-	probes, err := rd.AllProbeResults(ctx)
+	probes, err := rd.ProbeResultsOf(ctx, nil)
 	if err != nil {
 		return domain.EfficiencyView{}, fmt.Errorf("read probe results: %w", err)
 	}

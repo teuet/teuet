@@ -57,11 +57,11 @@ func (s *service) readItemStatus(ctx context.Context, r store.Reader, id domain.
 		return w, err
 	}
 	w.dossiers = []domain.Dossier{d}
-	w.byID = indexDossiers(w.dossiers)
+	w.byID, w.items, w.ids = indexDossiers(w.dossiers), w.dossiers, []domain.ID{id}
 	if w.asks, err = r.Asks(ctx, &id); err != nil {
 		return w, err
 	}
-	if err = routeAskDelivery(ctx, r, w.asks, w.asOf, true); err != nil {
+	if err = routeAsks(ctx, r, w.asks, w.asOf); err != nil {
 		return w, err
 	}
 	if w.groups, err = inbox.ItemStatusGroups(ctx, r, id, w.asks, w.asOf); err != nil {
@@ -82,10 +82,13 @@ func (s *service) readItemStatus(ctx context.Context, r store.Reader, id domain.
 	if w.runs, err = r.Runs(ctx, &id); err != nil {
 		return w, err
 	}
-	if w.rows, err = r.Audit(ctx, store.AuditFilter{DossierID: &id, Kinds: statusAuditKinds}); err != nil {
-		return w, err
-	}
 	if isRemainingDossier(d) {
+		if w.effects, err = r.SideEffects(ctx, store.SideEffectFilter{DossierIDs: w.ids}); err != nil {
+			return w, err
+		}
+		if err = w.readHistory(ctx, r); err != nil {
+			return w, err
+		}
 		if err := s.loadItemWaits(ctx, r, &w, d); err != nil {
 			return w, err
 		}
@@ -100,12 +103,6 @@ func (s *service) loadItemWaits(ctx context.Context, r store.Reader, w *workFact
 		return err
 	}
 	w.krs = []domain.KeyResult{kr}
-	if w.effects, err = r.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID}); err != nil {
-		return err
-	}
-	if w.facts, err = collectPipelineFacts(ctx, r, w.dossiers, w.runs, w.byID, &d.ID); err != nil {
-		return err
-	}
 	if err = s.loadStatusWaits(ctx, r, w); err != nil {
 		return err
 	}

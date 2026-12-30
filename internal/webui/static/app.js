@@ -165,16 +165,27 @@ function renderActivityTabCount() {
   }
 }
 
-async function refreshAttention() {
-  try {
-    const view = await bootOnce("attention", api.getAttention);
-    state.attention = Array.isArray(view?.owner) ? view.owner.length : 0;
-  } catch (err) {
-    if (err?.status === 404 || err?.status === 401) {
-      state.attention = 0; // not served yet / signed out: nothing waits
-    } else return; // transient: keep the last counts
-  }
+// ownerLines picks the lines that only the person settles out of the board's, as L0 does for the attention
+// view (domain.Ask.NeedsPerson): needs you and stopped are the reader's own, an Ask goes by its routing.
+export function ownerLines(lines) {
+  return (lines || []).filter(({ group, ask, owner_reason }) => (group === "needs_you" || group === "stopped") && (ask
+    ? !ask.supervisor_since && (ask.owner_reason || ask.uniquely_human || ["irreversible_risk", "authorization"].includes(ask.kind))
+    : owner_reason));
+}
+
+function setAttention(owner) {
+  state.attention = owner?.length || 0;
   renderBadge();
+}
+
+async function refreshAttention() {
+  if (parseHash(window.location.hash).view === "work") return; // the board brings the same lines
+  try {
+    setAttention((await bootOnce("attention", api.getAttention))?.owner);
+  } catch (err) {
+    if (err?.status === 404 || err?.status === 401) setAttention([]); // not served yet / signed out: nothing waits
+    // transient: keep the last counts
+  }
 }
 
 // --- Freshness & Health ---
@@ -881,7 +892,7 @@ export function checkBuild(health, previous = state.build) {
 
 async function refreshHealth() {
   if (!state.loaded) return;
-  // Health and attention run together, not one after the other: refreshAttention() fires its own
+  // Health and attention (not on Work) run together, not one after the other: refreshAttention() fires its own
   // read right away and is awaited only after health's own result is in, so neither waits on the
   // other's round trip (W70 requirement 1).
   const attention = refreshAttention();
@@ -973,6 +984,7 @@ function buildContext(route) {
     openLogin: openLoginModal,
     toast,
     setFreshness,
+    boardLines: (lines) => setAttention(ownerLines(lines)),
   };
 }
 

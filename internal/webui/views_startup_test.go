@@ -21,7 +21,7 @@ const seedPendingAction = `
 	}
 `
 
-func TestWorkResumesPendingActionWhileAttentionIsBlocked(t *testing.T) {
+func TestWorkResumesPendingActionWithoutAttention(t *testing.T) {
 	t.Parallel()
 	var attention, lookups, writes atomic.Int32
 	h := newWorkShellWith(t, portalFixture(), false, func(next http.Handler) http.Handler {
@@ -34,7 +34,6 @@ func TestWorkResumesPendingActionWhileAttentionIsBlocked(t *testing.T) {
 			switch r.URL.Path {
 			case "/api/v1/views/attention":
 				attention.Add(1)
-				<-r.Context().Done()
 			case pendingLookup:
 				lookups.Add(1)
 				writeTestJSON(w, http.StatusOK, map[string]bool{"found": false})
@@ -50,8 +49,8 @@ func TestWorkResumesPendingActionWhileAttentionIsBlocked(t *testing.T) {
 	page.Navigate(t, h.srv.URL+"/#/work")
 	page.WaitSelector(t, ".w-row a.w-title")
 	page.WaitSelector(t, `#action-tray:not([hidden]) [data-tray-key="pending"][data-phase="empty"]`)
-	if attention.Load() != 1 || lookups.Load() != 1 || writes.Load() != 0 {
-		t.Fatalf("got %d attention reads, %d lookups and %d writes, want 1, 1, 0", attention.Load(), lookups.Load(), writes.Load())
+	if attention.Load() != 0 || lookups.Load() != 1 || writes.Load() != 0 {
+		t.Fatalf("got %d attention reads, %d lookups and %d writes, want 0, 1, 0", attention.Load(), lookups.Load(), writes.Load())
 	}
 	page.AssertClean(t)
 }

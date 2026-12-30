@@ -87,10 +87,10 @@ func (tx *testTx) RevokeGrant(ctx context.Context, id domain.ID, at time.Time, e
 	return tx.AppendEvent(ctx, event)
 }
 
-func (tx *testTx) AllVerdicts(context.Context) ([]domain.Verdict, error) {
+func (tx *testTx) VerdictsOf(_ context.Context, ids []domain.ID) ([]domain.Verdict, error) {
 	tx.teamScanCalls++
 	tx.allVerdictsCalls++
-	return slices.Clone(tx.verdicts), nil
+	return ofItems(tx.verdicts, ids, func(v domain.Verdict) domain.ID { return v.DossierID })
 }
 
 func (tx *testTx) Verdict(_ context.Context, id domain.ID) (domain.Verdict, error) {

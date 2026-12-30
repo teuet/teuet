@@ -64,8 +64,9 @@ type Database interface {
 // SideEffectFilter selects side effects for a dossier and optionally narrows the read
 // to merge probes. The zero value selects all rows.
 type SideEffectFilter struct {
-	DossierID *domain.ID
-	Scope     SideEffectScope
+	DossierID  *domain.ID
+	DossierIDs []domain.ID // nil selects every item, an empty list none; read without a Scope
+	Scope      SideEffectScope
 }
 
 type SideEffectScope int
@@ -92,6 +93,12 @@ type AuditFilter struct {
 	AfterPosition int64 // exclusive audit position, independent of outbox retention
 	AfterRev      *domain.Revision
 	ThroughRev    *domain.Revision
+}
+
+// Note is the link of a plan or design artifact to an item.
+type Note struct {
+	domain.ArtifactLink
+	Type domain.ArtifactType
 }
 
 // Reader reads one snapshot. Lists have deterministic order by primary key, except Audit and Outbox
@@ -127,6 +134,9 @@ type Reader interface {
 	ActiveDossiers(context.Context) ([]domain.Dossier, error)
 	Run(context.Context, domain.ID) (domain.Run, error)
 	Runs(context.Context, *domain.ID) ([]domain.Run, error)
+	// RunsOf returns every run of the given items, and of any other item or none those that have
+	// not ended before since.
+	RunsOf(ctx context.Context, dossiers []domain.ID, since time.Time) ([]domain.Run, error)
 	TokenWasteRuns(ctx context.Context, baseline, day, end time.Time) ([]domain.Run, error)
 	RecentResourceRuns(context.Context, domain.ID, domain.RunRole) ([]domain.Run, error)
 	// ActiveRuns returns every run across the ledger that has not ended (SPEC §4.3): the
@@ -136,17 +146,21 @@ type Reader interface {
 	Artifact(context.Context, domain.Hash) (domain.Artifact, error)
 	Artifacts(context.Context) ([]domain.Artifact, error)
 	ArtifactLinks(context.Context, domain.ID) ([]domain.ArtifactLink, error)
-	AllArtifactLinks(context.Context) ([]domain.ArtifactLink, error)
+	// The lists ending in Of are those of the given items; nil selects every item, an empty list none.
+	NotesOf(context.Context, []domain.ID) ([]Note, error)
 	ProbeResults(context.Context, domain.ID) ([]domain.ProbeResult, error)
 	ProbeResultsByID(context.Context, []domain.ID) ([]domain.ProbeResult, error)
 	ProbeResultsIn(context.Context, domain.ID, domain.TimeRange) ([]domain.ProbeResult, error)
-	AllProbeResults(context.Context) ([]domain.ProbeResult, error)
+	ProbeResultsOf(context.Context, []domain.ID) ([]domain.ProbeResult, error)
 
 	Verdicts(context.Context, domain.ID) ([]domain.Verdict, error)
 	VerdictsIn(context.Context, domain.ID, domain.TimeRange) ([]domain.Verdict, error)
 	VerdictByKey(context.Context, domain.ID, string) (domain.Verdict, error)
 	Ask(context.Context, domain.ID) (domain.Ask, error)
 	Asks(context.Context, *domain.ID) ([]domain.Ask, error)
+	// PendingAsks returns the Asks that are open or timed out, and those that may have settled one
+	// that timed out (domain.Ask.KeepsWaiting).
+	PendingAsks(context.Context) ([]domain.Ask, error)
 	OldestPressingAsk(context.Context, domain.ID) (time.Time, error)
 	Steer(context.Context, domain.ID) (domain.Steer, error)
 	Steers(context.Context, domain.ID) ([]domain.Steer, error)
@@ -216,6 +230,9 @@ type Reader interface {
 	// Self-review and evolution reads (SPEC §5, §6).
 	AuditFinding(context.Context, domain.ID) (domain.AuditFinding, error)
 	AuditFindings(ctx context.Context, dossierID *domain.ID) ([]domain.AuditFinding, error)
+	AuditFindingsOf(context.Context, []domain.ID) ([]domain.AuditFinding, error)
+	// PendingFindings returns the findings that can wait for a supervisor (domain.AuditFinding.ForSupervisor).
+	PendingFindings(context.Context) ([]domain.AuditFinding, error)
 	InboxPeers(context.Context, []string, []string) ([]domain.Ask, []domain.Alert, []domain.AuditFinding, error)
 	BlindSample(context.Context, domain.ID) (domain.BlindSample, error)
 	BlindSamples(ctx context.Context, weekKey string) ([]domain.BlindSample, error)
@@ -237,7 +254,7 @@ type Reader interface {
 	Grant(context.Context, domain.ID) (domain.AuthorizationGrant, error)
 	Grants(ctx context.Context, granteeID *domain.ID) ([]domain.AuthorizationGrant, error)
 	Verdict(context.Context, domain.ID) (domain.Verdict, error)
-	AllVerdicts(context.Context) ([]domain.Verdict, error)
+	VerdictsOf(context.Context, []domain.ID) ([]domain.Verdict, error)
 	AllSteers(context.Context) ([]domain.Steer, error)
 	// LatestOutboxCursor answers the ledger's current write position with one indexed query
 	// (SPEC §11.2, §14.1): the cheap fingerprint a cached read aggregate (e.g. TeamView's

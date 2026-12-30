@@ -212,6 +212,30 @@ func workRequestOf(ctx context.Context, r store.Reader, askID domain.ID) (domain
 	return domain.WorkRequest{}, false, nil
 }
 
+// workRequesters names who made each open request for work.
+func workRequesters(ctx context.Context, r store.Reader, asks []domain.Ask) (map[domain.ID]domain.ID, error) {
+	var ids []domain.ID
+	for _, ask := range asks {
+		if ask.State == domain.AskOpen && domain.WorkRequestAsk(ask) {
+			ids = append(ids, ask.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := r.Audit(ctx, store.AuditFilter{EntityIDs: ids, Kinds: []domain.EventKind{domain.EventAskOpened}})
+	if err != nil {
+		return nil, err
+	}
+	out := map[domain.ID]domain.ID{}
+	for _, row := range rows {
+		if w, ok, err := workRequestFromAudit(row); err == nil && ok && w.Requester != "" {
+			out[row.EntityID] = w.Requester
+		}
+	}
+	return out, nil
+}
+
 type workAnswerResult struct {
 	summary    string
 	changes    []domain.FieldChange

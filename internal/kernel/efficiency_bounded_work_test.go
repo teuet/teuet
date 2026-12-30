@@ -11,7 +11,7 @@ import (
 // TestEfficiencyViewBoundedWorkLiveSize seeds a live-size ledger (far more confirmed dossiers and
 // settled runs than the window would need to answer) and asserts EfficiencyView's own cost stays
 // flat, not proportional to the ledger's size: a single bulk read of verdicts and one of steers
-// (never one query per dossier, pinned by the AllVerdicts()/AllSteers() store-hook counters), and
+// (never one query per dossier, pinned by the VerdictsOf()/AllSteers() store-hook counters), and
 // a bounded, gzip-budgeted payload (the owner's wall-clock <=300ms budget itself is a separate,
 // TEUET_PERF=1-gated measurement of live server time, not asserted here; see 4b16a61).
 func TestEfficiencyViewBoundedWorkLiveSize(t *testing.T) {
@@ -55,7 +55,7 @@ func TestEfficiencyViewBoundedWorkLiveSize(t *testing.T) {
 	// orders of magnitude more.
 	const wantCalls = 2
 	if calls != wantCalls {
-		t.Fatalf("AllVerdicts() calls = %d, want exactly %d (independent of the %d seeded dossiers)", calls, wantCalls, dossierCount)
+		t.Fatalf("VerdictsOf() calls = %d, want exactly %d (independent of the %d seeded dossiers)", calls, wantCalls, dossierCount)
 	}
 	if steerCalls != wantCalls {
 		t.Fatalf("AllSteers() calls = %d, want exactly %d (independent of the %d seeded dossiers)", steerCalls, wantCalls, dossierCount)

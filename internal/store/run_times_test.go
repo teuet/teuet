@@ -129,7 +129,7 @@ func TestMigrationRunTimesAndOldRows(t *testing.T) {
 		t.Fatalf("run-twice LeasedAt = %v, want first lease %v", twice.LeasedAt, t0.Add(5*time.Minute))
 	}
 
-	probes, err := r.AllProbeResults(ctx)
+	probes, err := r.ProbeResultsOf(ctx, nil)
 	must(t, err)
 	equal(t, len(probes), 1)
 	if probes[0].DurationMs != nil || probes[0].PackageDurations != nil {

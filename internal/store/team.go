@@ -120,8 +120,8 @@ func (r *ledgerReader) Verdict(ctx context.Context, id domain.ID) (domain.Verdic
 	return readOne(ctx, r.tx, scanVerdict, "SELECT "+verdictColumns+" FROM verdicts WHERE id = ?", id)
 }
 
-func (r *ledgerReader) AllVerdicts(ctx context.Context) ([]domain.Verdict, error) {
-	return readList(ctx, r.tx, scanVerdict, "SELECT "+verdictColumns+" FROM verdicts ORDER BY id")
+func (r *ledgerReader) VerdictsOf(ctx context.Context, dossiers []domain.ID) ([]domain.Verdict, error) {
+	return readListOf(ctx, r.tx, scanVerdict, "SELECT "+verdictColumns+" FROM verdicts", dossiers)
 }
 
 func (r *ledgerReader) AllSteers(ctx context.Context) ([]domain.Steer, error) {

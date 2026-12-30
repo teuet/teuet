@@ -303,11 +303,13 @@ func (r *reader) SideEffects(context.Context, store.SideEffectFilter) ([]domain.
 	return r.effects, r.readError("side effects")
 }
 
-// AllVerdicts, AllSteers, and AllProbeResults are the bulk reads efficiency makes instead of one
+// VerdictsOf, AllSteers, and ProbeResultsOf are the bulk reads efficiency makes instead of one
 // query per dossier; no fixture here exercises their own content unless set on reader.
-func (r *reader) AllVerdicts(context.Context) ([]domain.Verdict, error)         { return nil, nil }
-func (r *reader) AllSteers(context.Context) ([]domain.Steer, error)             { return nil, nil }
-func (r *reader) AllProbeResults(context.Context) ([]domain.ProbeResult, error) { return nil, nil }
+func (r *reader) VerdictsOf(context.Context, []domain.ID) ([]domain.Verdict, error) { return nil, nil }
+func (r *reader) AllSteers(context.Context) ([]domain.Steer, error)                 { return nil, nil }
+func (r *reader) ProbeResultsOf(context.Context, []domain.ID) ([]domain.ProbeResult, error) {
+	return nil, nil
+}
 func (r *reader) AuditFindings(context.Context, *domain.ID) ([]domain.AuditFinding, error) {
 	return nil, nil
 }

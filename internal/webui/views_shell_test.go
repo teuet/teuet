@@ -195,7 +195,7 @@ func TestCancelledRowsShowCancelled(t *testing.T) {
 }
 
 // TestLiveRefetchIsDebounced covers the read-only UX sweep's finding that the Work view refetched
-// the whole board and attention view once per live event — 5 times in 65s, twice within 400ms.
+// the whole board once per live event — 5 times in 65s, twice within 400ms.
 // A burst of events inside one quiet window must now coalesce into a single refetch, and that
 // refetch must wait out a real debounce window (>=2s), not fire within a few hundred milliseconds.
 func TestLiveRefetchIsDebounced(t *testing.T) {
@@ -247,7 +247,7 @@ func TestLiveRefetchIsDebounced(t *testing.T) {
 	browser.Wait(t, `document.querySelectorAll(".w-row").length === 1`)
 	browser.AssertClean(t)
 
-	boardBefore, attnBefore := boardFetches.Load(), attentionFetches.Load()
+	boardBefore := boardFetches.Load()
 	browser.Eval(t, holdClock)
 	browser.Eval(t, `(() => {
 		window.__sseSeen = 0;
@@ -281,14 +281,9 @@ func TestLiveRefetchIsDebounced(t *testing.T) {
 	if got := boardFetches.Load() - boardBefore; got != 0 {
 		t.Fatalf("board refetched %d time(s) before 2s debounce window elapsed; want 0", got)
 	}
-	if got := attentionFetches.Load() - attnBefore; got != 0 {
-		t.Fatalf("attention refetched %d time(s) before 2s debounce window elapsed; want 0", got)
-	}
 
 	browser.Eval(t, `window.__clock.advance(1)`)
-	waitUntil(t, "coalesced board and attention fetch", func() bool {
-		return boardFetches.Load()-boardBefore >= 1 && attentionFetches.Load()-attnBefore >= 1
-	})
+	waitUntil(t, "coalesced board fetch", func() bool { return boardFetches.Load()-boardBefore >= 1 })
 	browser.Wait(t, `window.__inFlight === 0`)
 	// Advance past every possible uncoalesced refresh deadline (320 + 2000 = 2320ms) so stray timers would fire.
 	for i := 0; i < 6; i++ {
@@ -298,7 +293,7 @@ func TestLiveRefetchIsDebounced(t *testing.T) {
 	if got := boardFetches.Load() - boardBefore; got != 1 {
 		t.Errorf("board refetches once the debounce window settled = %d, want exactly 1 coalesced fetch", got)
 	}
-	if got := attentionFetches.Load() - attnBefore; got != 1 {
-		t.Errorf("attention refetches once the debounce window settled = %d, want exactly 1 coalesced fetch", got)
+	if got := attentionFetches.Load(); got != 0 {
+		t.Errorf("Work asked for attention %d time(s); the board brings the same lines", got)
 	}
 }

@@ -1,11 +1,13 @@
 package kernel
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
 )
 
 func TestBoardPipelineStageStatuses(t *testing.T) {
@@ -449,4 +451,11 @@ func TestPresentRoundConfirmedSeparationAndConcurrentStage(t *testing.T) {
 	if pCell.Headline.Stage != domain.StageReview || line.Stage != domain.StageReview {
 		t.Fatalf("concurrent review+verify stages: headline=%s cli=%s, want both review", pCell.Headline.Stage, line.Stage)
 	}
+}
+
+// collectFacts returns what the pipelines of these items show.
+func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier, runs []domain.Run) (map[domain.ID]*dossierFacts, error) {
+	w := workFacts{items: dossiers, byID: indexDossiers(dossiers), runs: runs}
+	err := w.readHistory(ctx, r)
+	return w.facts, err
 }

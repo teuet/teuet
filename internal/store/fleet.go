@@ -278,6 +278,9 @@ const mergeProbePredicate = `(action = 'merge' AND (
 
 func (r *ledgerReader) SideEffects(ctx context.Context, filter SideEffectFilter) ([]domain.SideEffect, error) {
 	query := "SELECT " + sideEffectColumns + " FROM side_effects"
+	if filter.DossierIDs != nil {
+		return readList(ctx, r.tx, scanSideEffect, query+" WHERE dossier_id IN ("+jsonIDs+") ORDER BY op_id", jsonArray(filter.DossierIDs))
+	}
 	if filter.Scope == SideEffectsAll {
 		return readFilteredList(ctx, r.tx, scanSideEffect, query, "dossier_id = ?", "op_id", filter.DossierID)
 	}

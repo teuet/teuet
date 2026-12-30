@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -195,6 +196,26 @@ func briefObjective(o domain.ObjectiveProgress, limit int) domain.BriefObjective
 	return out
 }
 
+// deniableVerdicts returns the relayed verdicts that a person can still deny, newest first.
+func deniableVerdicts(ctx context.Context, r store.Reader, at time.Time) ([]domain.Verdict, error) {
+	const page = 100
+	var out []domain.Verdict
+	for {
+		verdicts, err := r.RecentRelayedVerdicts(ctx, nil, page, len(out))
+		if err != nil {
+			return nil, err
+		}
+		end := slices.IndexFunc(verdicts, func(v domain.Verdict) bool { return v.CreatedAt.Before(at.Add(-domain.RelayedDenyWindow)) })
+		if end >= 0 {
+			return append(out, verdicts[:end]...), nil
+		}
+		out = append(out, verdicts...)
+		if len(verdicts) < page {
+			return out, nil
+		}
+	}
+}
+
 // buildBrief assembles the L3 brief's kernel facts, capping every list at limit (count plus
 // top `limit`, never a fuller list) so its only caller, L3Brief, stays within its own
 // rendered-size cap (SPEC §7.8, requirement 2).
@@ -209,7 +230,7 @@ func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.I
 	if brief.Cursor, err = r.LatestOutboxCursor(ctx); err != nil {
 		return brief, err
 	}
-	w, err := s.readWork(ctx, r, at)
+	w, err := s.readWork(ctx, r, at, false)
 	if err != nil {
 		return brief, err
 	}
@@ -258,11 +279,10 @@ func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.I
 		}
 	}
 
-	verdicts, err := r.AllVerdicts(ctx)
+	verdicts, err := deniableVerdicts(ctx, r, at)
 	if err != nil {
 		return brief, err
 	}
-	slices.SortFunc(verdicts, func(a, b domain.Verdict) int { return recentFirst(a.CreatedAt, a.ID, b.CreatedAt, b.ID) })
 	grants, err := delegatedGrants(ctx, r, verdicts)
 	if err != nil {
 		return brief, err
@@ -270,9 +290,6 @@ func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.I
 	brief.RecentRelayed = []domain.TeamVerdictRow{}
 	relayed := 0
 	for _, v := range verdicts {
-		if !relayedVerdict(v.Provenance) || v.CreatedAt.Before(at.Add(-domain.RelayedDenyWindow)) {
-			continue
-		}
 		row := teamVerdict(v, w.byID[v.DossierID], at, grants)
 		if row.OnBehalfOf == nil || *row.OnBehalfOf != owner {
 			continue
@@ -313,14 +330,6 @@ func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.I
 		}
 	}
 
-	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
-		domain.EventDossierCreated, domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
-		domain.EventL3Escalated, domain.EventAskOpened,
-		domain.EventFindingOpened, domain.EventVerdictRecorded, domain.EventVerdictDenied,
-	}})
-	if err != nil {
-		return brief, err
-	}
 	ids := make(map[domain.ID]bool)
 	for _, line := range brief.Waiting {
 		ids[line.DossierID], ids[line.Ref] = true, true
@@ -328,6 +337,17 @@ func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.I
 	delete(ids, "")
 	for _, v := range brief.RecentRelayed {
 		ids[v.ID] = true
+	}
+	var rows []domain.AuditRow
+	if len(ids) > 0 {
+		rows, err = r.Audit(ctx, store.AuditFilter{EntityIDs: slices.Sorted(maps.Keys(ids)), Kinds: []domain.EventKind{
+			domain.EventDossierCreated, domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
+			domain.EventL3Escalated, domain.EventAskOpened,
+			domain.EventFindingOpened, domain.EventVerdictRecorded, domain.EventVerdictDenied,
+		}})
+		if err != nil {
+			return brief, err
+		}
 	}
 	evidence := teamEvidence(rows, ids)
 	brief.Evidence.EventIDs = cappedList(evidence.EventIDs[max(0, len(evidence.EventIDs)-limit):], limit)

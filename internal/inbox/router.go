@@ -38,7 +38,7 @@ func (r *router) Aggregate(ctx context.Context, rd store.Reader, now time.Time) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	asks, err := rd.Asks(ctx, nil)
+	asks, err := rd.PendingAsks(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read Asks: %w", err)
 	}
@@ -47,13 +47,25 @@ func (r *router) Aggregate(ctx context.Context, rd store.Reader, now time.Time) 
 	if err != nil {
 		return nil, fmt.Errorf("read alerts: %w", err)
 	}
-	findings, err := rd.AuditFindings(ctx, nil)
+	findings, err := rd.PendingFindings(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read audit findings: %w", err)
 	}
-	rows, err := rd.Audit(ctx, store.AuditFilter{Kinds: inboxAuditKinds})
-	if err != nil {
-		return nil, fmt.Errorf("read inbox evidence: %w", err)
+	var ids []domain.ID
+	for _, a := range asks {
+		ids = append(ids, a.ID)
+	}
+	for _, a := range alerts {
+		ids = append(ids, a.ID)
+	}
+	for _, f := range findings {
+		ids = append(ids, f.ID)
+	}
+	var rows []domain.AuditRow
+	if len(ids) > 0 {
+		if rows, err = rd.Audit(ctx, store.AuditFilter{EntityIDs: ids, Kinds: inboxAuditKinds}); err != nil {
+			return nil, fmt.Errorf("read inbox evidence: %w", err)
+		}
 	}
 	alertAddressees, err := sharedAlertAddressees(ctx, rd, alerts)
 	if err != nil {

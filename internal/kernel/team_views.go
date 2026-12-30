@@ -185,7 +185,7 @@ func (s *service) teamScanInputs(ctx context.Context, r store.Reader, cursor int
 	if err != nil {
 		return nil, nil, err
 	}
-	verdicts, err := r.AllVerdicts(ctx)
+	verdicts, err := r.VerdictsOf(ctx, nil)
 	if err != nil {
 		return nil, nil, err
 	}

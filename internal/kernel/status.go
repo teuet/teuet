@@ -23,10 +23,13 @@ type workFacts struct {
 	asOf       time.Time
 	dossiers   []domain.Dossier
 	byID       map[domain.ID]domain.Dossier
+	items      []domain.Dossier // those whose history is read
+	ids        []domain.ID      // of items, nil when that is every item
 	runs       []domain.Run
 	asks       []domain.Ask // with their routing
 	effects    []domain.SideEffect
 	rows       []domain.AuditRow
+	requesters map[domain.ID]domain.ID // of the open requests for work, by Ask
 	goals      domain.GoalsView
 	krs        []domain.KeyResult
 	facts      map[domain.ID]*dossierFacts
@@ -40,15 +43,22 @@ type workFacts struct {
 	mergeItems map[domain.ID]domain.Dossier
 }
 
-// readWaitFacts reads what the waits of all items follow from, without their history.
-func readWaitFacts(ctx context.Context, r store.Reader, asOf time.Time) (w workFacts, err error) {
-	w.asOf = asOf
+// readWaitFacts reads what the waits of all items follow from, without their history. It settles
+// whose history the caller reads: that of the unfinished items, or also of the finished ones.
+func readWaitFacts(ctx context.Context, r store.Reader, asks []domain.Ask, asOf time.Time, finished bool) (w workFacts, err error) {
+	w.asOf, w.asks = asOf, asks
 	if w.dossiers, err = r.Dossiers(ctx); err != nil {
 		return w, err
 	}
 	w.byID = indexDossiers(w.dossiers)
-	if w.asks, err = r.Asks(ctx, nil); err != nil {
-		return w, err
+	w.items = w.dossiers
+	if !finished {
+		w.items, w.ids = nil, []domain.ID{}
+		for _, d := range w.dossiers {
+			if !domain.TerminalState(d.State) {
+				w.items, w.ids = append(w.items, d), append(w.ids, d.ID)
+			}
+		}
 	}
 	if err = routeAsks(ctx, r, w.asks, asOf); err != nil {
 		return w, err
@@ -56,27 +66,42 @@ func readWaitFacts(ctx context.Context, r store.Reader, asOf time.Time) (w workF
 	if w.krs, err = r.KeyResults(ctx); err != nil {
 		return w, err
 	}
-	if w.effects, err = r.SideEffects(ctx, store.SideEffectFilter{}); err != nil {
+	if w.effects, err = r.SideEffects(ctx, store.SideEffectFilter{DossierIDs: w.ids}); err != nil {
 		return w, err
 	}
-	w.open, err = openDependencies(ctx, r, w.dossiers)
+	w.open, err = openDependencies(ctx, r, w.items, w.byID)
 	return w, err
 }
 
-func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) (w workFacts, err error) {
-	if w, err = readWaitFacts(ctx, r, asOf); err != nil {
+// recentRuns is how far back the budget, the quota runways and the shortcuts look at the runs of any item.
+const recentRuns = 24 * time.Hour
+
+// readWork reads the work for a view. The history of finished items is only for the board, which
+// shows their pipelines: what the other views show of them follows from the items themselves, the
+// inbox and the runs of the last day, so their cost does not grow with the finished items.
+func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, finished bool) (w workFacts, err error) {
+	asks, err := r.PendingAsks(ctx)
+	if err != nil {
 		return w, err
 	}
-	if w.runs, err = r.Runs(ctx, nil); err != nil {
+	if w, err = readWaitFacts(ctx, r, asks, asOf, finished); err != nil {
 		return w, err
 	}
-	if w.rows, err = r.Audit(ctx, store.AuditFilter{Kinds: statusAuditKinds}); err != nil {
+	if finished {
+		w.runs, err = r.Runs(ctx, nil)
+	} else {
+		w.runs, err = r.RunsOf(ctx, w.ids, asOf.Add(-recentRuns))
+	}
+	if err != nil {
 		return w, err
 	}
-	if w.goals, err = loadGoals(ctx, r, w.dossiers, nil, asOf); err != nil {
+	if w.requesters, err = workRequesters(ctx, r, w.asks); err != nil {
 		return w, err
 	}
-	if w.facts, err = collectFacts(ctx, r, w.dossiers, w.runs); err != nil {
+	if w.goals, err = loadGoals(ctx, r, w.dossiers, w.open, nil, asOf); err != nil {
+		return w, err
+	}
+	if err = w.readHistory(ctx, r); err != nil {
 		return w, err
 	}
 	w.titles = dagTitles(w.goals.DAG)
@@ -90,22 +115,43 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time) 
 	return w, err
 }
 
+// readHistory reads the events of the items once, for their waits and for their pipelines.
+func (w *workFacts) readHistory(ctx context.Context, r store.Reader) error {
+	var rows []domain.AuditRow
+	if w.ids == nil || len(w.ids) > 0 {
+		kinds := slices.Concat(statusAuditKinds, pipelineAuditKinds)
+		if w.ids == nil {
+			kinds = append(kinds, landedAuditKinds...)
+		}
+		var err error
+		if rows, err = r.Audit(ctx, store.AuditFilter{DossierIDs: w.ids, Kinds: kinds}); err != nil {
+			return err
+		}
+	}
+	for _, row := range rows {
+		if slices.Contains(statusAuditKinds, row.Kind) {
+			w.rows = append(w.rows, row)
+		}
+	}
+	return w.collectFacts(ctx, r, rows)
+}
+
 var statusAuditKinds = []domain.EventKind{
 	domain.EventDossierCreated, domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
 	domain.EventDossierAutoParked, domain.EventDossierSteered, domain.EventDependencyChanged, domain.EventDossierFirstSet,
 	domain.EventIntentRevised, domain.EventDossierReopened, domain.EventL2Decision, domain.EventAttemptRecorded,
-	domain.EventRunCompleted, domain.EventAskOpened,
+	domain.EventRunCompleted,
 }
 
 func (s *service) loadStatusWaits(ctx context.Context, r store.Reader, w *workFacts) (err error) {
 	asOf := w.asOf
-	holds, runWaits, err := s.runHolds(ctx, r, w.dossiers, w.runs, w.facts, asOf)
+	holds, runWaits, err := s.runHolds(ctx, r, w.items, w.runs, w.facts, asOf)
 	if err != nil {
 		return err
 	}
 	w.runWaits = runWaits
-	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.krs, w.effects, holds, w.open, w.runs)
-	if w.waits, err = overlayRoutingWaits(ctx, r, w.dossiers, w.waits, w.runs, asOf); err != nil {
+	w.waits = dossierWaits(w.items, w.rows, w.asks, w.krs, w.effects, holds, w.open, w.runs)
+	if w.waits, err = overlayRoutingWaits(ctx, r, w.items, w.waits, w.runs, asOf); err != nil {
 		return err
 	}
 	if err = markCapabilityWaits(ctx, r, w.waits, w.byID); err != nil {
@@ -542,13 +588,10 @@ func runStopReasons(rows []domain.AuditRow) map[domain.ID]runStopReason {
 	return out
 }
 
-// shortcutCounts counts the shortcuts of the runs that ended since from, or nothing when none failed.
-func shortcutCounts(rows []domain.AuditRow, from time.Time) map[domain.Shortcut]domain.ShortcutCount {
+// shortcutCounts counts the shortcuts of the runs that completed in rows, or nothing when none failed.
+func shortcutCounts(rows []domain.AuditRow) map[domain.Shortcut]domain.ShortcutCount {
 	out, failed := map[domain.Shortcut]domain.ShortcutCount{}, false
 	for _, row := range rows {
-		if row.Kind != domain.EventRunCompleted || row.At.Before(from) {
-			continue
-		}
 		for _, change := range row.Detail.Changes {
 			var shortcuts map[domain.Shortcut]string
 			if change.Field != domain.ReceiptShortcutsField || json.Unmarshal(change.After, &shortcuts) != nil {
@@ -751,24 +794,12 @@ func peopleLines(w workFacts) []domain.PersonStatus {
 			}
 		})
 	}
-	var askRequester map[domain.ID]domain.ID
 	for _, ask := range w.asks {
 		if ask.State != domain.AskOpen || ask.Addressee == "" {
 			continue
 		}
 		if domain.WorkRequestAsk(ask) {
-			if askRequester == nil {
-				askRequester = map[domain.ID]domain.ID{}
-				for _, row := range w.rows {
-					if row.Kind != domain.EventAskOpened {
-						continue
-					}
-					if wr, ok, err := workRequestFromAudit(row); err == nil && ok && wr.Requester != "" {
-						askRequester[row.EntityID] = wr.Requester
-					}
-				}
-			}
-			if req := askRequester[ask.ID]; req != "" {
+			if req := w.requesters[ask.ID]; req != "" {
 				addWait(req, ask.Addressee)
 			}
 		}

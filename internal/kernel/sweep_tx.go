@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -36,6 +37,14 @@ func newSweepTx(ctx context.Context, tx store.Tx, cursor int64, runs []domain.Ru
 	if err != nil {
 		return nil, err
 	}
+	if runs, err = followRuns(ctx, tx, runs, events); err != nil {
+		return nil, err
+	}
+	return &sweepTx{Tx: tx, runs: sweepRows[domain.Run]{rows: runs, dirty: make(map[domain.ID]struct{})}}, nil
+}
+
+// followRuns brings runs, which it may change, up to the snapshot of r. events are what r has recorded since runs were read.
+func followRuns(ctx context.Context, r store.Reader, runs []domain.Run, events []domain.AuditRow) ([]domain.Run, error) {
 	changed := make(map[domain.ID]struct{})
 	pruned := make(map[domain.ID]bool)
 	for _, event := range events {
@@ -47,9 +56,12 @@ func newSweepTx(ctx context.Context, tx store.Tx, cursor int64, runs []domain.Ru
 		}
 	}
 	// Heartbeats update leases without recording an outbox event.
-	active, err := tx.ActiveRuns(ctx)
+	active, err := r.ActiveRuns(ctx)
 	if err != nil {
 		return nil, err
+	}
+	for _, run := range active {
+		changed[run.ID] = struct{}{}
 	}
 	runs = slices.DeleteFunc(runs, func(run domain.Run) bool {
 		_, touched := changed[run.ID]
@@ -59,7 +71,7 @@ func newSweepTx(ctx context.Context, tx store.Tx, cursor int64, runs []domain.Ru
 		delete(changed, run.ID)
 	}
 	for _, id := range slices.Sorted(maps.Keys(changed)) {
-		run, err := tx.Run(ctx, id)
+		run, err := r.Run(ctx, id)
 		if errors.Is(err, store.ErrNotFound) {
 			continue // A later prune in the same tail can remove the run.
 		}
@@ -70,7 +82,48 @@ func newSweepTx(ctx context.Context, tx store.Tx, cursor int64, runs []domain.Ru
 	}
 	runs = append(runs, active...)
 	slices.SortFunc(runs, func(a, b domain.Run) int { return cmp.Compare(a.ID, b.ID) })
-	return &sweepTx{Tx: tx, runs: sweepRows[domain.Run]{rows: runs, dirty: make(map[domain.ID]struct{})}}, nil
+	return runs, nil
+}
+
+// runHistory keeps every run and the runs that made a delivery, oldest delivery first. Two readings
+// compare the finished work of all time (SPEC §4.3), so it is read once and then follows the audit
+// tail: what a view reads does not grow with the finished items.
+type runHistory struct {
+	mu        sync.Mutex
+	cursor    int64
+	runs      []domain.Run
+	delivered []domain.ID
+}
+
+// read returns the history as of the snapshot of r. The caller must not change it.
+func (h *runHistory) read(ctx context.Context, r store.Reader) (runs []domain.Run, delivered []domain.ID, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	cursor, err := r.LatestAuditPosition(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var events []domain.AuditRow
+	if h.cursor == 0 {
+		if runs, err = r.Runs(ctx, nil); err == nil {
+			events, err = r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+		}
+	} else if events, err = r.Audit(ctx, store.AuditFilter{AfterPosition: h.cursor}); err == nil {
+		runs, err = followRuns(ctx, r, slices.Clone(h.runs), events)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	delivered = slices.Clip(h.delivered)
+	for _, ev := range events {
+		if ev.Kind == domain.EventDossierStateChanged && ev.Detail.ReasonCode == "run_receipt" && len(ev.Detail.RelatedIDs) > 0 {
+			delivered = append(delivered, ev.Detail.RelatedIDs[0])
+		}
+	}
+	if cursor >= h.cursor { // else a newer snapshot has been read meanwhile
+		h.cursor, h.runs, h.delivered = cursor, runs, delivered
+	}
+	return runs, delivered, nil
 }
 
 // sweepTx shares the full-list reads across maintenance steps. The sweep can
