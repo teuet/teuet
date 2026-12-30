@@ -305,3 +305,35 @@ func TestRouteNowRepeatsTheTierAlone(t *testing.T) {
 	equal(t, "run continues", slices.Equal(route(false).ContinuingRuns, []domain.ID{run.ID}), true)
 	equal(t, "run ended", slices.Equal(route(true).EndedRuns, []domain.ID{run.ID}), true)
 }
+
+func TestRouteWarnsWhenOnlyAnotherRuntimeHasRoom(t *testing.T) {
+	f := newRefusalFixture(t, "alice-1", "bob-1")
+	probe := func(runtime string, units int) {
+		t.Helper()
+		unwrap(f.svc.ReportProbe(f.ctx, f.nodeActor, ReportProbeRequest{
+			NodeID: f.node.ID, PoolID: domain.ID(runtime), Runtime: runtime, OK: true,
+			Models: []string{"test-model"}, RemainingUnits: &units, CapacityUnits: ptr(10),
+		}))(t)
+	}
+	route := func(entries ...string) string {
+		t.Helper()
+		d := f.item(t)
+		res := unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
+			DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+			Payload: domain.SteerPayload{RequiredCapabilities: &entries},
+		}))(t)
+		equal(t, "edit applied", res.Outcome, steer.Applied)
+		equal(t, "entries saved as requested", slices.Equal(slices.Sorted(slices.Values(f.item(t).RequiredCapabilities)), slices.Sorted(slices.Values(entries))), true)
+		return strings.Join(res.RoutingWarnings, "\n")
+	}
+
+	probe("alice-1", 0)
+	if got := route("alice-1", "not:test"); !strings.Contains(got, "alice-1 cannot take this item now") ||
+		!strings.Contains(got, "bob-1 can") || !strings.Contains(got, "prefer:alice-1") {
+		t.Fatalf("routing warnings = %q, want the blocked runtime, alternative, and soft form", got)
+	}
+	equal(t, "no warning for a preference", route("prefer:alice-1", "not:test"), "")
+	equal(t, "no warning for an excluded alternative", route("alice-1", "not:test", "not:bob-1"), "")
+	probe("alice-1", 5)
+	equal(t, "no warning for an available pin", route("alice-1", "not:test"), "")
+}

@@ -541,9 +541,9 @@ A person may target a specific run for acceptance.
 |---|---|
 | Next run, in order | Objective priority, coordinators, item priority, items put first (§7.3), merge, verifier, reviewer, item audit and continued workers, rechecks of closed items (§5.6), first workers, the rest, queue time, run ID. The weekly blind draw comes last. Within the verifier positions, a batch run goes after every older check and before every newer one (§4.11) |
 | Eligibility | Item state, open Ask, dependencies for this role, paused KR, data policy, node acceptance (§9.3), capabilities, named runtime or model, exclusions, quota (§8.5), limits (§7.3), token and wall caps, tier floor |
-| Continuity | Runtime, model and effort of `resume_run_id` when eligible and available at the requested strength, subject to the vendor rule |
-| Ranking, in order | Other vendor than the author's for reviews and audits, nearest tier, work tag, predecessor node, then its runtime (§8.7), avoid failed pool then failed node. Below `min_runs_for_auto_routing` lower cost then higher tier if all have a cost, otherwise nearest tier. Then health, more tag matches, exploration, score, remaining units, pool, node, model |
-| Start | The first eligible choice with room, subject to the worker rule below. A better account that returns soon (§8.5) can hold this run. Later items go on |
+| Continuity | Runtime, model and effort of `resume_run_id` when eligible and available at the requested strength, subject to the vendor rule and an explicit preference |
+| Ranking, in order | Other vendor than the author's for reviews and audits, explicit runtime or model preference, nearest tier, work tag, predecessor node, then its runtime (§8.7), avoid failed pool then failed node. Below `min_runs_for_auto_routing` lower cost then higher tier if all have a cost, otherwise nearest tier. Then health, more tag matches, exploration, score, remaining units, pool, node, model |
+| Start | The first eligible choice with room, subject to the worker rule below. A near-term reset explains the wait if none can start (§8.5). Later items go on |
 
 A pool that can take a queued continued worker, including rework and conflict resolution, gives it precedence over a first worker even across item and Objective priorities.
 Where pools share a runtime or machine limit, first workers leave it the free places that such continued workers need.
@@ -577,11 +577,13 @@ An unknown runtime is refused with the existing names.
 - `runtime`: workers use only its pools; other roles ignore it.
 - `runtime/model`: the name goes unchanged to any eligible pool, listed or not, and wins over the tier and `min_model_tier`.
   An unlisted model shows tier and cost as unavailable (K7).
-- `prefer:` only ranks, once the runtime's first check on a node ended; `teuet do --runtime` writes it for a bare runtime.
+- `prefer:` only ranks eligible pools for the item's model runs; `teuet do --runtime` writes it for a bare runtime.
 - `not:` keeps every worker, reviewer, auditor and shadow off that runtime or model (not its vendor).
   A coordinator takes only pools that none of its items exclude; a proposer omits such items.
 - `machine:<node-id>`: restricts worker leases to that node (`teuet do --on <machine>` resolves the machine to its node ID and writes this); other roles ignore it.
 
+A routing edit that pins the worker to a runtime that cannot take work now warns when another eligible runtime has room and names the corresponding preference.
+The requested pin is saved.
 A pool whose quota is read for one model family refuses another by name with a working alternative.
 A model the vendor refuses (`unknown_model`) holds the item with an `unknown_model:` Ask to whoever named it, with the vendor's words, until the routing changes, without retry or L2.
 A runtime whose vendor's platform refused the item in a role (§8.5) is avoided for that role across goal revisions, except for coordinators.
@@ -1942,8 +1944,9 @@ The old run is stopped (§8.3) and its side effects are fenced (§4.10).
   Without a successor it keeps reporting its pools.
 - **Returns soon.**
   A pool closed for quota whose governing window's known reset lies within the wait window and overdue grace of Appendix A, and whose circuit opened less than **35 min** ago.
-  A queued run waits for it only if it ranks ahead of the next available agent (§4.3), and shows the reset time.
-  A run whose item names a runtime keeps waiting for it.
+  A queued run can use another eligible pool with room immediately (§4.3).
+  If none can start, the wait shows the reset time when this pool is eligible.
+  A hard pin keeps the worker on the named runtime.
 - **Refused by the platform.**
   A run stopped for safety reasons ends with error class `refused`.
   The attempt counts as `environment` but raises no tier, does not count toward the tries of `environment_failure` (§4.2), leaves the pool open, and is not started again in a new session.

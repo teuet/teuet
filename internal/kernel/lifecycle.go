@@ -418,7 +418,7 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 				if err != nil {
 					return steer.Result{}, err
 				}
-				_, result.RoutingWarnings, err = dossierRouting(ctx, c.tx, d, c.at)
+				_, result.RoutingWarnings, err = dossierRouting(ctx, c.tx, d, c.at, req.Payload.RequiredCapabilities != nil)
 				if err != nil {
 					return steer.Result{}, err
 				}

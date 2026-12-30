@@ -1096,11 +1096,6 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 		if pinned != nil {
 			out.survivors = slices.DeleteFunc(out.survivors, func(c armCandidate) bool { return c.node.ID != pinned.NodeID })
 		}
-		if run.Role == domain.RunWorker {
-			if runtime := checkingPreference(dossier, q.nodes, q.room, out.survivors); runtime != "" {
-				return filterOutcome{waitReason: domain.WaitNode, cause: "waiting for the first check of " + runtime, resource: domain.WaitCheckPlace}
-			}
-		}
 		return out
 	}
 	returning := q.returning

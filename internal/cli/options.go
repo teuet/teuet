@@ -46,6 +46,7 @@ type options struct {
 	required        []string
 	maxPositional   int
 	positionalUsage string
+	helpText        string
 	positionals     []string
 	jsonFlag        *bool
 	textFlag        *bool
@@ -186,6 +187,9 @@ func (p *options) parse(args []string) error {
 					fmt.Fprintf(&output, "Usage: %s %s [options]\n", p.Name(), p.positionalUsage)
 				} else {
 					fmt.Fprintf(&output, "Usage: %s [options]\n", p.Name())
+				}
+				if p.helpText != "" {
+					fmt.Fprintln(&output, p.helpText)
 				}
 				p.SetOutput(&output)
 				p.printDefaults(&output)

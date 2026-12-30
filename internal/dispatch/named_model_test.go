@@ -192,7 +192,7 @@ func TestPreferredModelNeverReachesAnotherRuntime(t *testing.T) {
 	}
 }
 
-func TestPreferredRuntimeWaitsForItsFirstCheck(t *testing.T) {
+func TestPreferredRuntimeDoesNotHoldForItsFirstCheck(t *testing.T) {
 	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
 	tx, d, node, pool := seedBasicFixture(now)
 	node.Runtimes = []string{"agy", "claude"}
@@ -203,20 +203,10 @@ func TestPreferredRuntimeWaitsForItsFirstCheck(t *testing.T) {
 	if enq, err := sched.Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now}); err != nil || !enq.Queued {
 		t.Fatalf("Enqueue: %+v err=%v", enq, err)
 	}
-	pull := func(checking ...string) PullResult {
-		t.Helper()
-		res, err := sched.Pull(t.Context(), tx, PullRequest{NodeID: node.ID, Now: now, Capacity: &domain.NodeCapacity{More: 1, Checking: checking}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res
-	}
-	if res := pull("claude"); res.Leased {
-		t.Fatalf("leased on %s while claude is still checked", res.Run.Runtime)
-	}
-	// The check ended without claude, so the preference drops.
-	if res := pull(); !res.Leased || res.Run.Runtime != "agy" {
-		t.Fatalf("after the check = %+v, want agy", res)
+	res, err := sched.Pull(t.Context(), tx, PullRequest{NodeID: node.ID, Now: now,
+		Capacity: &domain.NodeCapacity{More: 1, Checking: []string{"claude"}}})
+	if err != nil || !res.Leased || res.Run.Runtime != "agy" {
+		t.Fatalf("pull during claude's first check = %+v, %v, want agy", res, err)
 	}
 }
 

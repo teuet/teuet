@@ -384,7 +384,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		}
 		var wait *domain.DossierWait
 		waits := dossierWaits([]domain.Dossier{d}, rows, asks, []domain.KeyResult{kr}, groupEffects, holds, open, runs)
-		blocks, routingWarnings, err := dossierRouting(ctx, r, d, asOf)
+		blocks, routingWarnings, err := dossierRouting(ctx, r, d, asOf, false)
 		if err != nil {
 			return domain.DossierView{}, err
 		}
