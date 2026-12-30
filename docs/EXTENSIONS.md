@@ -15,24 +15,25 @@ files, the fakes and every path under `internal/` or `plugins/` named here are i
 
 ## Give an extension its own account
 
-**Run only extensions you trust.** The token of an extension is not limited to a
-repository, an operation or its own items. **It can change the priority or the goal of items of other
-members and cancel them.**
+**Run only extensions you trust.** An extension's L3 token can read other members'
+items and leave remarks on them. It cannot change their priority or goal or cancel
+them. Use `teuet ask request` to ask the owner for a change.
 
 An extension that writes to teuet gets its own member and an L3 token of that
 member. A person makes both on the team server:
 
 ```sh
+umask 077
 teuet member set --member tracker --timezone UTC
-teuet token mint --kind l3 --member tracker --label "tracker extension"
+teuet --text token mint --kind l3 --member tracker --label "tracker extension" > tracker.token
 ```
 
-The token is printed once. Keep it in a private file and pass it with `--server`
+The token is printed once. Keep the file private and pass it with `--server`
 and `--token-file`, or as a bearer token over HTTP. Use one member
 for each extension.
 
-**What it can do.** The token can read, create items under an existing key result,
-write notes and steer. It cannot create objectives or key results, mint or list
+**What it can do.** The token can create items under an existing key result,
+write notes and steer its own items. It cannot create objectives or key results, mint or list
 tokens, change members, grant authority or change the autonomy policy.
 Repositories are registered only at the server itself.
 
@@ -136,6 +137,40 @@ ends it at once and touches no other token.
   `/api/v1/cas/presign`, then upload to the signed URL. Authorized readers use
   `GET /api/v1/artifacts/{sha256}`. Preserve scanning and digest verification.
   The type decides what the scan refuses ([SPEC §9.5](SPEC.md)).
+
+### Answer an Ask over HTTP
+
+With `teuet`, `curl` and `jq` on your PATH, start in an empty home directory
+with a fresh teuet home. Keep this server running in the first terminal.
+
+```sh
+teuet init --owner alice
+teuet serve --listen 127.0.0.1:8080
+```
+
+In a second terminal in the same directory, run the [tracker setup](#give-an-extension-its-own-account).
+Tracker requests work from Alice. Her app uses her human token to refuse the
+request at `POST /api/v1/asks/{id}/answer` and repeats the same request.
+
+```sh
+umask 077
+teuet --text token mint --kind human --member alice > alice.token
+api=http://127.0.0.1:8080/api/v1
+ask=$(teuet --server http://127.0.0.1:8080 --token-file tracker.token --json \
+  ask request --to alice --goal "Review the draft" | jq -er .id)
+call() {
+  printf 'Authorization: Bearer %s\n' "$(cat alice.token)" | curl -fsS -H @- "$@"
+}
+answer='{"option":"refuse","reason":"No time today","action_token":"draft-1"}'
+for attempt in 1 2; do
+  call -H 'Content-Type: application/json' -d "$answer" "$api/asks/$ask/answer"
+done
+call "$api/actions/draft-1"
+```
+
+Both replies show `state` as `answered` and `answer_option` as `refuse`.
+The lookup returns `found: true`, `kind: ask.answered` and the Ask ID as
+`entity_id`. Use a fresh action token for each new decision.
 
 ## Checked exchanges
 
@@ -471,6 +506,8 @@ the release archive. Under `internal/`, see
 The standalone adapter check is planned for M12. Check a publisher with [`teuet publisher check`](#check-a-publisher). The checked transcripts are in `internal/plugin/testdata/transcripts`, and `plugins/publisher/fake` is the reference.
 Portable vectors cover the [policy-pack archive](../internal/genome/testdata/policy-pack.json), [forbidden policy field](../internal/genome/testdata/policy-pack-forbidden.json), and [CAS artifact](../internal/cas/testdata/artifact.json).
 
-See [SETUP](SETUP.md) for MCP. The planned owner-maintained `teuet/extensions`
-index will link private push, phone confirmation, native L3 and scheduled brief
-recipes. A failed conformance check on the current release marks an entry stale.
+See [SETUP](SETUP.md) for MCP and the [public extension index](https://github.com/teuet/extensions)
+for recipes. All six entries are marked `tested` for the releases listed in
+[index.json](https://github.com/teuet/extensions/blob/main/index.json), through
+`v0.3.0`. The index marks pending verification `experimental` and failed
+conformance on the current release `stale`.

@@ -165,6 +165,7 @@ func TestContractExamplesMatchCode(t *testing.T) {
 					}
 				}
 			case "Action tokens":
+				checkDocsAskAnswer(t)
 				result := contractJSON[kernel.ActionResult](t, e.Reply)
 				if result.Found || !bytes.Contains(e.Reply, []byte(`"found"`)) {
 					t.Fatal("example action lookup should be empty")
@@ -246,6 +247,38 @@ type docsContractService struct {
 	kind domain.PrincipalKind
 }
 
+func (s docsContractService) AnswerAsk(_ context.Context, actor domain.Principal, req kernel.AskAnswer) (domain.Ask, error) {
+	if actor.Kind != domain.PrincipalHuman || req.AskID != "ask-1" || req.Option != "refuse" || req.Reason == "" || req.ActionToken == "" {
+		return domain.Ask{}, kernel.ErrInvalid
+	}
+	return domain.Ask{ID: req.AskID}, nil
+}
+
+func checkDocsAskAnswer(t *testing.T) {
+	t.Helper()
+	docs := readRepoFile(t, "docs/EXTENSIONS.md")
+	body := regexp.MustCompile("(?m)^answer='(.*)'$").FindStringSubmatch(docs)
+	path := regexp.MustCompile(`-d "\$answer" "\$api(/[^"]+)"`).FindStringSubmatch(docs)
+	if body == nil || path == nil {
+		t.Fatal("missing Ask answer request")
+	}
+	e := contractExample{
+		Route:   "POST /api/v1" + strings.ReplaceAll(path[1], "$ask", "ask-1"),
+		Request: json.RawMessage(body[1]),
+	}
+	res := runDocsHTTP(t, e, domain.PrincipalHuman)
+	if res.Code != 200 {
+		t.Fatalf("Ask answer returned %d: %s", res.Code, res.Body.String())
+	}
+	var answer kernel.AskAnswer
+	if err := domain.DecodeJSON(e.Request, &answer, domain.IgnoreFieldCase); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(docs, `call "$api/actions/`+answer.ActionToken+`"`) {
+		t.Fatal("lookup must use the answer's action token")
+	}
+}
+
 func (s docsContractService) AuthenticateToken(context.Context, domain.Hash) (domain.AuthenticatedPrincipal, error) {
 	id, dossier, epoch := domain.ID("alice"), domain.ID("d1"), int64(1)
 	auth := domain.AuthenticatedPrincipal{Principal: domain.Principal{ID: id, Kind: s.kind}}
@@ -257,24 +290,11 @@ func (s docsContractService) AuthenticateToken(context.Context, domain.Hash) (do
 
 func checkDocsHTTPFailure(t *testing.T, e contractExample, kind domain.PrincipalKind) {
 	t.Helper()
-	method, path, ok := strings.Cut(e.Route, " ")
-	if !ok || !strings.HasPrefix(path, "/api/v1/") {
-		t.Fatalf("expected a versioned HTTP route, got %q", e.Route)
-	}
 	want := contractJSON[struct {
 		Status int    `json:"status"`
 		Code   string `json:"code"`
 	}](t, e.Failure)
-	server, err := api.NewServer(api.Config{Service: docsContractService{kind: kind}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest(method, path, bytes.NewReader(e.Request))
-	if kind != "" {
-		req.Header.Set("Authorization", "Bearer example")
-	}
-	res := httptest.NewRecorder()
-	server.Handler(api.TransportHTTP).ServeHTTP(res, req)
+	res := runDocsHTTP(t, e, kind)
 	got := contractJSON[struct {
 		Code  string `json:"code"`
 		Error string `json:"error"`
@@ -282,4 +302,26 @@ func checkDocsHTTPFailure(t *testing.T, e contractExample, kind domain.Principal
 	if res.Code != want.Status || got.Code != want.Code || got.Error == "" {
 		t.Fatalf("%s returned %d %s, want %d %s", e.Route, res.Code, got.Code, want.Status, want.Code)
 	}
+}
+
+func runDocsHTTP(t *testing.T, e contractExample, kind domain.PrincipalKind) *httptest.ResponseRecorder {
+	t.Helper()
+	method, path, ok := strings.Cut(e.Route, " ")
+	if !ok || !strings.HasPrefix(path, "/api/v1/") {
+		t.Fatalf("expected a versioned HTTP route, got %q", e.Route)
+	}
+	server, err := api.NewServer(api.Config{Service: docsContractService{kind: kind}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(method, path, bytes.NewReader(e.Request))
+	if len(e.Request) != 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if kind != "" {
+		req.Header.Set("Authorization", "Bearer example")
+	}
+	res := httptest.NewRecorder()
+	server.Handler(api.TransportHTTP).ServeHTTP(res, req)
+	return res
 }
