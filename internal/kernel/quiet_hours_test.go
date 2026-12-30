@@ -416,12 +416,21 @@ func TestNotifierGatedDigestsAndPushes(t *testing.T) {
 }
 
 func TestAuditP0FindingCopiesAwakeDeputy(t *testing.T) {
+	t.Run("without supervisor", func(t *testing.T) { checkFindingPush(t, false, []domain.ID{owner.ID, "deputy"}) })
+	t.Run("with supervisor", func(t *testing.T) { checkFindingPush(t, true, nil) })
+}
+
+func checkFindingPush(t *testing.T, supervised bool, want []domain.ID) {
+	t.Helper()
 	ctx := t.Context()
 	f := newFixture(t)
 	unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: "deputy", Timezone: "UTC"}))(t)
 	unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{
 		MemberID: owner.ID, Timezone: "UTC", DeputyID: ptr(domain.ID("deputy")),
 	}))(t)
+	if supervised {
+		routeTestSupervisor(t, f, ownerL3, owner.ID)
+	}
 	d := f.create()
 	run := f.start(d, domain.RunAuditor)
 
@@ -440,7 +449,7 @@ func TestAuditP0FindingCopiesAwakeDeputy(t *testing.T) {
 		}},
 	}))(t)
 	equal(t, "finding addressee", findings[0].Addressee, owner.ID)
-	if want := []domain.ID{owner.ID, "deputy"}; !slices.Equal(recipients, want) {
+	if !slices.Equal(recipients, want) {
 		t.Fatalf("P0 finding recipients=%v, want %v", recipients, want)
 	}
 }

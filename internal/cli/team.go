@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -387,7 +388,12 @@ func formatBrief(b domain.L3Brief) string {
 	if line := resourceStatus(b.Shortages, b.AsOf); line != "" {
 		text += "\n" + line + "\n"
 	}
-	text += formatRows("Status", b.Waiting, func(l domain.StatusLine) string { return statusText(l, b.AsOf) })
+	for _, group := range []domain.StatusGroup{domain.StatusNeedsYou, domain.StatusSupervisor, domain.StatusWaiting} {
+		rows := slices.DeleteFunc(slices.Clone(b.Waiting), func(l domain.StatusLine) bool { return l.Group != group })
+		if len(rows) > 0 {
+			text += formatRows(statusHeadings[group], rows, func(l domain.StatusLine) string { return statusText(l, b.AsOf) })
+		}
+	}
 	text += formatRows("Quota", b.Quota, func(l domain.StatusLine) string { return statusText(l, b.AsOf) })
 	return text + formatRows("Recent relayed verdicts", b.RecentRelayed, formatTeamVerdict)
 }

@@ -1505,7 +1505,7 @@ A stored question about a sign-in, session or node that can only be acknowledged
 **Sources:** Asks, audit findings that wait for L3 (§5.3), detector alerts, the daily relayed-verdict digest.
 In digests, items that share a `root_cause_key` count as one; resolving the cause resolves it.
 What waits for a member is decided once, by the status lines (§14.1).
-Digests to the person leave out what their active supervisor settles; an immediate P0 push goes out all the same.
+Digests to the person leave out what their active supervisor settles, and P0 findings that wait for that supervisor raise no push.
 There is **no** per-person cap on pending items.
 
 **Supervisor-first delivery.**
@@ -1517,7 +1517,7 @@ L0 then sends one notification with the reason, respecting quiet hours.
 
 | Tier | Contents | Delivery |
 |---|---|---|
-| P0 | P0 findings; irreversible-risk Asks due before the next digest; the alert about a missing daily digest (§8.2); `credential_invalid` | Immediate push, also in quiet hours; a copy to the deputy outside the deputy's own quiet hours |
+| P0 | P0 findings; irreversible-risk Asks due before the next digest; the alert about a missing daily digest (§8.2); `credential_invalid` | Immediate push except for findings with an active supervisor, also in quiet hours; a copy to the deputy outside the deputy's own quiet hours |
 | P1 | Other Asks, findings and detector alerts; digests | Digest every **4 h** in the addressee's `timezone`. A batch due in quiet hours folds into the first one after them |
 | FYI | Everything else | Dashboard only; those opened in quiet hours join that same first digest |
 
@@ -2760,7 +2760,7 @@ Except for the board, which shows finished pipelines, they read history only for
   `needs_you` holds the rest, such as an authorization, an approval without a grant, or a question after a platform refusal.
   Without an active supervisor (none assigned, or absent, §5.1) everything stands under `needs_you`.
   Work and the phone show `supervisor` as one closed line with its count; only `needs_you` counts for the badge.
-- A KR with confirmed items, none left to do and its due date ahead stands under `waiting` and says that it has no work until then.
+- An open, unpaused KR with no work left and its due date ahead stands under `waiting` and says that it has no work until then.
   A stopped item that L2 has stands under `waiting` too.
 - Each live item has one line: title, ID, why, since when, what comes next.
   Running and waiting lines also carry role, round, model, and merge queue position when present.

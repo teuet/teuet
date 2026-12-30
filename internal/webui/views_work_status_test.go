@@ -358,3 +358,24 @@ carol|空闲||`,
 	page.Wait(t, `!document.querySelector(".work-tree").hidden && document.querySelector(".work-people").hidden && document.querySelector('[data-view-mode="goal"][aria-pressed="true"]') !== null`)
 	page.AssertClean(t)
 }
+
+func TestWorkEmptyKRShowsIdleDate(t *testing.T) {
+	view := workBoard([]wObj{{title: "Release", krs: []wKR{{title: "Ship"}}}})
+	view.Lanes[0].KeyResults[0].Progress.KeyResult.Deadline = &domain.Deadline{DueOn: "2030-01-20"}
+	h := newWorkShell(t, view)
+	page, cancel := workBrowser(t)
+	defer cancel()
+	for lang, want := range map[string]string{"en": "No work until 2030-01-20", "zh": "2030-01-20 前没有工作"} {
+		page.Navigate(t, h.srv.URL+"/#/work")
+		page.Eval(t, fmt.Sprintf(`localStorage.setItem("teuet.lang", %q)`, lang))
+		page.Navigate(t, "about:blank")
+		page.Navigate(t, h.srv.URL+"/#/work")
+		page.WaitSelector(t, ".kr-chips")
+		for _, width := range []int{1280, 390} {
+			setViewport(t, page, width, 900, width == 390)
+			if got := page.EvalString(t, `document.querySelector(".kr-chips").innerText`); got != want {
+				t.Errorf("%s %d: %q, want %q", lang, width, got, want)
+			}
+		}
+	}
+}

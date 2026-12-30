@@ -47,13 +47,13 @@ func readSupervisors(ctx context.Context, r store.Reader, at time.Time) (supervi
 	for member, presence := range s.presence {
 		s.assigned[member] = presence.HostedBefore
 	}
-	for _, lease := range leases {
-		s.assigned[lease.MemberID] = s.assigned[lease.MemberID] || lease.Mode == domain.L3Hosted
-	}
 	for _, tok := range tokens {
 		if tok.Principal.Kind == domain.PrincipalL3 && credentialActive(tok.ExpiresAt, tok.RevokedAt, at) {
 			s.assigned[tok.Owner] = true
 		}
+	}
+	for _, lease := range leases {
+		s.assigned[lease.MemberID] = lease.Mode != domain.L3Paused && (s.assigned[lease.MemberID] || lease.Mode == domain.L3Hosted)
 	}
 	return s, nil
 }

@@ -248,3 +248,19 @@ func TestActivityPhoneEntryTwoLinesWithLongTitles(t *testing.T) {
 	}
 	browser.AssertClean(t)
 }
+
+func TestActivityShowsSupervisorCloseReason(t *testing.T) {
+	close := feedLine("close-1", "close", time.Minute, "O1.KR1")
+	close.Actor = "l3:alice"
+	close.Items[0] = domain.TeamDecisionItem{Handle: "O1.KR1", Text: "Both imports run."}
+	var served atomic.Pointer[domain.TeamView]
+	served.Store(feedView(close))
+	srv := activityShell(t, &served)
+	page, cancel := workBrowser(t)
+	defer cancel()
+	page.Navigate(t, srv.URL+"/#/activity")
+	page.WaitSelector(t, `[data-key="decision:close-1"]`)
+	if got := page.EvalString(t, `document.querySelector('[data-key="decision:close-1"]').innerText`); !strings.Contains(got, close.Items[0].Text) {
+		t.Errorf("missing reason in %q", got)
+	}
+}

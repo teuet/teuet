@@ -420,13 +420,12 @@ function krChip(kr, p) {
       chip = stateChip("achieved", `✓ ${t("work.achieved")}${k.closed_at ? ` ${shortDate(k.closed_at)}` : ""}`);
       break;
     case "landed_open":
-      chip = stateChip("landed_open", k.deadline && !k.deadline.overdue ? t("work.why.kr_idle", { date: k.deadline.due_on }) : t("work.chip.landedOpen"));
+    case "no_work":
+      const label = kr.state === "landed_open" ? "work.chip.landedOpen" : "work.noWork";
+      chip = stateChip(kr.state, k.deadline && !k.deadline.overdue ? t("work.why.kr_idle", { date: k.deadline.due_on }) : t(label));
       break;
     case "paused":
       chip = stateChip("paused", t("work.paused"));
-      break;
-    case "no_work":
-      chip = stateChip("no_work", t("work.noWork"));
       break;
     default:
       chip = stateChip("in_progress", t("work.status.in_progress").replace(/^●\s*/, ""));

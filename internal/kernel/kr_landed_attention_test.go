@@ -92,3 +92,36 @@ func TestAttentionSkipsKRWithNoItemsOrOpenWork(t *testing.T) {
 		return it.Why == "kr_landed" && it.Handle == paused.Handle.Handle
 	}), true)
 }
+
+func TestPausedSupervisorReturnsCloseToPerson(t *testing.T) {
+	f := newStatusFixture(t)
+	ctx := t.Context()
+	unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: owner.ID}))(t)
+	routeTestSupervisor(t, f.fixture, ownerL3, owner.ID)
+	f.item("landed", domain.DossierConfirmed, domain.WaitNone)
+	equal(t, "before pause", f.line(f.kr.ID).Group, domain.StatusSupervisor)
+	unwrap(f.svc.SwitchL3(ctx, owner, L3SwitchRequest{Mode: domain.L3Paused, ExpectedEpoch: new(int64)}))(t)
+	board := unwrap(f.svc.BoardView(ctx, owner.ID))(t)
+	line := lineOf(board.Status, f.kr.ID)
+	if line == nil || line.Group != domain.StatusNeedsYou || line.Next != "close" {
+		t.Fatalf("after pause: %+v", line)
+	}
+}
+
+func TestFutureKRWithoutWork(t *testing.T) {
+	f := newStatusFixture(t)
+	due := f.clock.at.AddDate(0, 0, 2).Format(time.DateOnly)
+	check(t, f.svc.EditKeyResult(t.Context(), owner, f.kr.ID, f.kr.Title, domain.GoalFields{DueOn: &due}))
+	for _, state := range []string{"empty", "cancelled"} {
+		if state == "cancelled" {
+			f.item("cancelled", domain.DossierCancelled, domain.WaitNone)
+		}
+		t.Run(state, func(t *testing.T) {
+			now := unwrap(f.svc.Now(t.Context(), owner.ID))(t)
+			line := lineOf(now.Status, f.kr.ID)
+			if line == nil || line.Group != domain.StatusWaiting || line.Why != "kr_idle" || line.Next != "" || line.Deadline == nil || line.Deadline.DueOn != due {
+				t.Fatalf("idle goal: %+v", line)
+			}
+		})
+	}
+}

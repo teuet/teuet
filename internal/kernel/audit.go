@@ -38,8 +38,16 @@ func (s *service) SubmitAuditFindings(ctx context.Context, actor domain.Principa
 		if err != nil {
 			return nil, err
 		}
+		if s.cfg.Notifier == nil {
+			return domain.NonNilSlice(findings), nil
+		}
+		presence, err := readSupervisors(ctx, c.tx, c.at)
+		if err != nil {
+			return nil, err
+		}
 		for _, f := range findings {
-			if f.Severity == domain.SeverityP0 && !f.HeldFromDigest {
+			supervised := f.ForSupervisor() && presence.active(f.Addressee, f.CreatedAt)
+			if f.Severity == domain.SeverityP0 && !f.HeldFromDigest && !supervised {
 				msg := fmt.Sprintf("P0 audit finding (%s) on dossier %s: %s", f.Category, f.DossierID, f.RecommendedAction)
 				if err := c.queueP0Push(domain.EntityFinding, f.ID, &f.DossierID, f.Addressee, domain.InboxP0, msg); err != nil {
 					return nil, err
