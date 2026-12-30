@@ -1125,17 +1125,23 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		customAsk := domain.Ask{
 			ID: "ask-allow-deny", Kind: domain.AskAuthorization, Addressee: owner.ID,
 			DossierIDs: []domain.ID{d.ID}, RootCauseKey: "custom_auth:1",
-			Question: "Allow this action?", Options: []string{"allow", "deny"},
-			State: domain.AskOpen, OpenedAt: ff.clock.at, Deadline: ff.clock.at.Add(time.Hour),
+			Question: "Allow this action?",
+			State:    domain.AskOpen, OpenedAt: ff.clock.at, Deadline: ff.clock.at.Add(time.Hour),
 		}
-		ff.db.tx.asks[customAsk.ID] = customAsk
 		vCustom := verdict(d, "approve-custom-auth", domain.DecisionApprove)
 		vCustom.AskID = &customAsk.ID
-		_, err = ff.svc.RecordVerdict(ctx, owner, vCustom)
-		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "allow, deny") ||
-			!strings.Contains(err.Error(), "teuet ask answer --ask "+string(customAsk.ID)+" --option allow") ||
-			strings.Contains(err.Error(), "--option approve") {
-			t.Fatalf("verdict on allow/deny authorization Ask = %v, want allow/deny options without --option approve", err)
+		for _, tc := range []struct{ option, argument string }{
+			{"allow", "allow"},
+			{"allow once", "'allow once'"},
+		} {
+			customAsk.Options = []string{tc.option, "deny"}
+			ff.db.tx.asks[customAsk.ID] = customAsk
+			_, err = ff.svc.RecordVerdict(ctx, owner, vCustom)
+			want := "teuet ask answer --ask " + string(customAsk.ID) + " --option " + tc.argument + "`"
+			if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tc.option+", deny") ||
+				!strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "--option approve") {
+				t.Fatalf("verdict on authorization Ask = %v, want options and command %q", err, want)
+			}
 		}
 		delete(ff.db.tx.asks, customAsk.ID)
 

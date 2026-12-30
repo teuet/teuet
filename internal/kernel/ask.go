@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -365,12 +366,18 @@ func (c command) solicitedAsk(id, dossier domain.ID) (domain.Ask, error) {
 	return ask, nil
 }
 
+var plainOption = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+
 func authorizationAskVerdictError(ask domain.Ask) error {
 	if len(ask.Options) == 0 {
 		return invalid(fmt.Sprintf("authorization Ask requires an option. Run `teuet ask answer --ask %s --option OPTION`", ask.ID))
 	}
+	option := ask.Options[0]
+	if !plainOption.MatchString(option) {
+		option = domain.ShellQuote(option)
+	}
 	return invalid(fmt.Sprintf("authorization Ask requires an option (%s). Run `teuet ask answer --ask %s --option %s`",
-		strings.Join(ask.Options, ", "), ask.ID, ask.Options[0]))
+		strings.Join(ask.Options, ", "), ask.ID, option))
 }
 
 func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req AskAnswer) (domain.Ask, error) {
