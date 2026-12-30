@@ -234,7 +234,7 @@ export async function act(ctx, item, name, opts = {}) {
     item.view || (await import("./item-detail.js").then((m) => m.prefetchItem(ctx, item.handle)));
   item = { ...item, view, state: view.dossier?.state || item.state };
   const weight = weightOf(sheet, name, view, opts);
-  if (weight === "hold" || (name === "approve" && view.notes_after_delivery?.length) || (name === "answer" && sheet.isCommentContinuation(opts.ask, opts.option))) {
+  if (weight === "hold" || (name === "approve" && view.notes_after_delivery?.length) || (name === "answer" && sheet.askNeedsSheet(opts.ask, opts.option))) {
     return confirmInSheet(ctx, sheet, item, name, opts);
   }
   if (needsInput(name, weight, opts)) {

@@ -194,7 +194,7 @@ A new item is filed only for a different goal or for follow-up work, linked by `
 | `runtime`, `model`, `model_tier`, `pool_id` | | Chosen at the lease (§4.3); none before it, and none ever for `verifier` and `merge`. |
 | `node_id`, `lease_epoch` | ref, int | §8.3. |
 | `router_state_ver`, `policy_pack_ver`, `known_version`, `intent_rev` | | What the run was actually given: genome (§6.6), space page (§1.4, 0 when empty), goal revision. |
-| `tokens`, `cost`, `cost_basis` | | Of this run only; `cost_basis ∈ {measured, estimated}`. An interrupted run records what it used or marks it unavailable (K7). `turns` counts observed model calls for Codex. `tokens_before_first_write` counts through the first call associated with an observed file write. The optional step measurements include median and peak tokens per call and tokens on wait-only calls. Absent measurements mean unavailable. |
+| `tokens`, `cost`, `cost_basis` | | Of this run only; `cost_basis ∈ {measured, estimated}`. The stored `cost` and `cost_basis` record only what the runtime itself reported; when it reports none they are empty, and views, metrics and the command line estimate the cost from tokens at declared prices when read. Checks (`verifier`) and merges (`merge`) use no model and cost 0. An interrupted run records what it used or marks it unavailable (K7). `turns` counts observed model calls for Codex. `tokens_before_first_write` counts through the first call associated with an observed file write. The optional step measurements include median and peak tokens per call and tokens on wait-only calls. Absent measurements mean unavailable. |
 | `cause` | enum{first, rejected, conflict, failed_check, goal_changed, interrupted} | Why L0 queued it, based for worker rounds on the latest previously leased worker run and relevant delivery evidence. |
 | `queued_at`, `leased_at?`, `ended_at?` | ts | `leased_at` is the first lease. Waiting ends there, working starts there. |
 | `outcome` | enum{succeeded, failed, cancelled, lease_lost, outcome_unknown} | |
@@ -415,6 +415,7 @@ Acceptance evidence counts only for its `intent_rev`.
   The first worker starts fresh from the present target.
   The reason stands ahead of the goal in every worker and reviewer brief until the item closes.
 - When the earlier result was right, L2 (`close_as_right`) or the owner or L3 (`teuet reopen --close`) closes the item unchanged, and a blind sample that caused it is marked `wrongly_judged`.
+  This holds also when the current revision delivered the same content again (unchanged or rebased), and is refused once a changed delivery exists on the current revision.
 - Dependents, closed ones too, hear `upstream_changed:reopened` once.
   Start dependencies stay met.
   Merge dependencies wait again until the present round lands or is confirmed.
@@ -513,8 +514,10 @@ The others consume no rework budget and need a reason, except `escalate_intent`.
 | `limit` | Caps the worker runs of the KR, never of a runtime | Without a number |
 | `escalate_intent` | Leaves the item to L3 with the analysis | — |
 
+All but the last also need an `open` or `running` item.
+By the same checks the input names the items for which these and `close_as_right` are possible.
 L0 also refuses what §7.3 keeps from L2, and any point on which a person, or an L3 after a decision of L2, had the last word in this goal revision.
-A refused decision changes nothing and becomes `escalate_intent` with both reasons.
+A refused decision changes nothing and becomes `escalate_intent` with both reasons; the other decisions of the answer still take effect.
 L2 cannot change a goal or its acceptance, nor create an item.
 Each decision is an `l2.decision` with cause and reason.
 

@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -139,6 +140,37 @@ func TestL2ActsOnAWorker(t *testing.T) {
 	}
 }
 
+func TestL2IsOfferedWhatIsPossible(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(f *l2Fixture)
+		want    string
+	}{
+		{"queued worker", func(f *l2Fixture) { check(f.t, f.svc.Sweep(f.ctx)) }, "route order limit"},
+		{"running worker", func(f *l2Fixture) { f.lease() }, "say restart route order limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newL2Fixture(t)
+			tc.prepare(f)
+			f.event(domain.WakeCoordination)
+			clock := f.svc.(*service).clock.(*manualClock)
+			clock.at = clock.at.Add(coord.CoalesceWindow)
+			unwrap(f.svc.Heartbeat(f.ctx, f.nodeActor, HeartbeatRequest{NodeID: f.node.ID}))(t)
+			check(t, f.svc.Sweep(f.ctx))
+			pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
+			var pack coord.ContextPack
+			check(t, json.Unmarshal([]byte(pull.Brief), &pack))
+			var offered []string
+			for line := range strings.Lines(pack.IntentGuidance) {
+				if action, _, ok := strings.Cut(line, " (for "+string(f.d.ID)+"): "); ok {
+					offered = append(offered, action)
+				}
+			}
+			equal(t, "offered", strings.Join(offered, " "), tc.want)
+		})
+	}
+}
+
 func TestL2Routes(t *testing.T) {
 	f := newL2Fixture(t)
 	f.addPool("other", "other-model")
@@ -196,6 +228,9 @@ func TestL0RefusesL2(t *testing.T) {
 		{"no worker", func(*l2Fixture) domain.CoordinatorDecision {
 			return domain.CoordinatorDecision{Decision: domain.CoordSay, Brief: "b"}
 		}, "no worker"},
+		{"not reopened", func(*l2Fixture) domain.CoordinatorDecision {
+			return domain.CoordinatorDecision{Decision: domain.CoordCloseAsRight, Brief: "b", Evidence: []string{"pkg/calc.go:10"}}
+		}, "only a reopened item"},
 		{"another key result", func(f *l2Fixture) domain.CoordinatorDecision {
 			return domain.CoordinatorDecision{Decision: domain.CoordOrder, After: []domain.ID{foreign(f)}, Brief: "b"}
 		}, ErrForbidden.Error()},

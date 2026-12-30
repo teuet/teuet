@@ -51,23 +51,22 @@ func (c command) applyL2Action(d domain.Dossier, dec domain.CoordinatorDecision)
 	if !hasText(dec.Brief) {
 		return d, invalid("the decision gives no reason")
 	}
-	if d.State != domain.DossierOpen && d.State != domain.DossierRunning {
-		return d, invalid(fmt.Sprintf("the item is %s", d.State))
+	if dec.Decision == domain.CoordCloseAsRight {
+		return c.closeAsRight(d, dec.Brief, dec.Evidence, c.actor.ID)
 	}
-	d, err := c.setWaiting(d, domain.WaitNone, "l2_"+string(dec.Decision))
+	worker, refusal, err := dispatch.CanDirectWork(c.ctx, c.tx, d, dec.Decision)
+	if err != nil {
+		return d, err
+	}
+	if refusal != "" {
+		return d, invalid(refusal)
+	}
+	d, err = c.setWaiting(d, domain.WaitNone, "l2_"+string(dec.Decision))
 	if err != nil {
 		return d, err
 	}
 	switch dec.Decision {
 	case domain.CoordSay, domain.CoordRestart:
-		runs, err := c.tx.Runs(c.ctx, &d.ID)
-		if err != nil {
-			return d, err
-		}
-		worker := activeWorkerRun(runs, d.Intent.Rev)
-		if worker == nil || worker.LeaseEpoch == 0 {
-			return d, invalid("no worker is running")
-		}
 		if dec.Decision == domain.CoordSay {
 			_, err = c.s.steering.Apply(c.ctx, c.tx, nil, c.actor, steer.Request{
 				DossierID: d.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Live: true,

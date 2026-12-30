@@ -101,7 +101,36 @@ func RunGit(ctx context.Context, dir string, args ...string) (string, error) {
 
 // ConfiguredGitIdent reads a Git author or committer ident without guessing missing values.
 func ConfiguredGitIdent(ctx context.Context, dir, ident string) (string, error) {
-	return runHookGit(ctx, dir, "-c", "user.useConfigOnly=true", "var", ident)
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	args := []string{"-c", "user.useConfigOnly=true", "var", ident}
+	return runGitCommand(ctx, func() *exec.Cmd {
+		cmd := hookGitCommand(ctx, dir, args...)
+		for _, entry := range os.Environ() {
+			key, _, _ := strings.Cut(entry, "=")
+			switch key {
+			case "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL":
+				cmd.Env = append(cmd.Env, entry)
+			}
+		}
+		return cmd
+	}, args)
+}
+
+// HasConfiguredGitIdentity reports whether Git has both author and committer
+// identity configured for dir without guessing missing values. An empty dir
+// checks user, system, and environment configuration outside any repository.
+func HasConfiguredGitIdentity(ctx context.Context, dir string) bool {
+	for _, ident := range []string{"GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"} {
+		out, err := ConfiguredGitIdent(ctx, dir, ident)
+		name, rest, ok := strings.Cut(strings.TrimSpace(out), " <")
+		email, _, closed := strings.Cut(rest, ">")
+		if err != nil || !ok || !closed || name == "" || email == "" {
+			return false
+		}
+	}
+	return true
 }
 
 // RunGitInput uses the same isolated Git environment with an optional standard input.

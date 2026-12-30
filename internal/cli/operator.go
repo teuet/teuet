@@ -329,7 +329,7 @@ func askAnswerOperation(p *options, args []string) (parsedOp, error) {
 	id := p.String("ask", "", "Ask ID")
 	alertID := p.String("alert", "", "token-waste alert ID")
 	changeItem := optional(p, "item", "token-waste change item. Compare 24 hours after confirmation with the delivery on all targets", nonempty[domain.ID])
-	option := p.String("option", "", "selected option (required when answering)")
+	option := p.String("option", "", "selected option (required unless --verdict or --to-owner)")
 	verdict := optional(p, "verdict", "verdict ID anchoring the answer", nonempty[domain.ID])
 	reason := p.String("reason", "", "one sentence for an alert, or the reason for an Ask answer, transfer, or refusal")
 	toOwner := p.Bool("to-owner", false, "transfer the question to its owner without answering")
@@ -372,8 +372,8 @@ func askAnswerOperation(p *options, args []string) (parsedOp, error) {
 		if strings.TrimSpace(*id) == "" {
 			return opResult{}, errors.New("--ask or --alert is required")
 		}
-		if !*toOwner && strings.TrimSpace(*option) == "" {
-			return opResult{}, errors.New("--option is required")
+		if !*toOwner && strings.TrimSpace(*option) == "" && *verdict == nil {
+			return opResult{}, errors.New("--option or --verdict is required")
 		}
 		askID, err := resolveID(ctx, s, domain.EntityAsk, domain.ID(*id))
 		if err != nil {
@@ -405,7 +405,14 @@ func askAnswerOperation(p *options, args []string) (parsedOp, error) {
 			return summary(a, "ask %s transferred to %s", shortID(a.ID), a.Addressee), nil
 		}
 		if a.AnswerSummary != "" {
-			return summary(a, "ask %s answered: %q — %s", shortID(a.ID), *option, a.AnswerSummary), nil
+			chosen := *option
+			if chosen == "" && verdictID != nil {
+				chosen = "verdict " + shortID(*verdictID)
+			}
+			return summary(a, "ask %s answered: %q — %s", shortID(a.ID), chosen, a.AnswerSummary), nil
+		}
+		if *option == "" && verdictID != nil {
+			return summary(a, "ask %s answered with verdict %s", shortID(a.ID), shortID(*verdictID)), nil
 		}
 		return summary(a, "ask %s answered: %q", shortID(a.ID), *option), nil
 	})
@@ -1370,6 +1377,18 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 		switch {
 		case res.DeliveryTakenBack:
 			notice = "delivery taken back for rework"
+		case res.State == domain.DossierConfirmed:
+			if res.Steer != nil && res.Steer.Payload.Remark {
+				notice = "remark kept. The item is closed, so no worker will read it. The item owner or their supervisor can reopen it with `teuet reopen " + shortID(dossierID) + " --reason <text> --evidence <file:line>`"
+			} else {
+				notice = "message kept. The item is closed, so no worker will read it. Use `teuet reopen " + shortID(dossierID) + " --reason <text> --evidence <file:line>`"
+			}
+		case res.State == domain.DossierCancelled:
+			if res.Steer != nil && res.Steer.Payload.Remark {
+				notice = "remark kept. The item is cancelled, so no worker will read it"
+			} else {
+				notice = "message kept. The item is cancelled, so no worker will read it"
+			}
 		case res.Steer != nil && res.Steer.Payload.Remark:
 			notice = "remark kept. No worker will read it. The item owner or their supervisor can request rework with `teuet say --rework`"
 		case res.Steer != nil && res.Steer.TargetRunID != nil:

@@ -1055,7 +1055,7 @@ func TestReviewerRepairsInItsSession(t *testing.T) {
 					}
 					return emit(plugin.Event{Output: "Finding: ordinary | fails | " + tc.lines + " | example.go:1 | alice gets an error\nReview-Disposition: request_changes"})
 				}
-				if !strings.Contains(req.Prompt, "at most 50 changed lines") || !strings.Contains(req.Prompt, "alice gets an error") || !strings.HasSuffix(req.Prompt, "\n"+later) {
+				if !strings.Contains(req.Prompt, "at most 50 changed lines") || !strings.Contains(req.Prompt, "binary file outside tests") || !strings.Contains(req.Prompt, "alice gets an error") || !strings.HasSuffix(req.Prompt, "\n"+later) {
 					t.Errorf("prompt = %s", req.Prompt)
 				}
 				if tc.lost != "" {

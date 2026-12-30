@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- **Removed `teuet join --install-hooks`.** Drop `--install-hooks` from scripts; it had no effect and is now rejected as an unknown option.
+
 ## [0.11.0] - 2026-12-30
 
 ### What changes for you

@@ -4,6 +4,7 @@
 // here writes.
 
 import { el, visibleItemAsks } from "./components.js";
+import { principalId } from "./format.js";
 import { t } from "./i18n.js";
 import { act } from "./optimistic.js";
 
@@ -11,9 +12,11 @@ const TERMINAL = new Set(["confirmed", "cancelled"]);
 const TONE = { approve: "btn-ok", reject: "btn-danger", reactivate: "btn-primary", park: "btn-ghost", priority: "btn-ghost", info: "btn-ghost", cancel: "btn-danger" };
 const RECENT = "teuet.reasons";
 
-// The bar's actions by dossier state: [primary, more]. A finished dossier only takes a note.
-export function barActions(state) {
+// The bar's actions by dossier state: [primary, more]. A finished dossier only takes a note;
+// only the item's owner sees state-changing steers, while allowed verdicts and notes stay visible.
+export function barActions(state, isOwner = true) {
   if (TERMINAL.has(state)) return [[], ["info"]];
+  if (!isOwner) return [state === "delivered" ? ["approve", "reject"] : [], ["info"]];
   if (state === "parked") return [["reactivate"], ["priority", "info", "cancel"]];
   return [state === "delivered" ? ["approve", "reject"] : [], ["park", "priority", "info", "cancel"]];
 }
@@ -43,11 +46,15 @@ export function actionBar(ctx, cell, view) {
   if (!ctx?.isHuman || !view) return null;
   import("./action-sheet.js"); // warm the held sheet so a hold-weight action opens at once
   const item = { dossier_id: cell.dossier_id, handle: cell.handle, state: cell.state, view };
-  const [primary, more] = barActions(cell.state);
+  const me = principalId(ctx.me);
+  const isOwner = Boolean(me && view.dossier?.owner === me);
+  const [primary, more] = barActions(cell.state, isOwner);
   const button = (name) => el("button", { type: "button", class: `btn ${TONE[name]}`, dataset: { action: name }, onclick: () => act(ctx, item, name) }, t(`action.${name}`));
-  const asks = visibleItemAsks(view).flatMap((ask) =>
-    (ask.options || []).map((option) => el("button", { type: "button", class: "btn btn-primary", dataset: { option, ask: ask.id }, onclick: () => act(ctx, item, "answer", { ask, option }) }, option)));
-  const menu = more.length === 1 && !primary.length && !asks.length
+  const asks = visibleItemAsks(view)
+    .filter((ask) => Boolean(me && ask.addressee === me))
+    .flatMap((ask) =>
+      (ask.options || []).map((option) => el("button", { type: "button", class: "btn btn-primary", dataset: { option, ask: ask.id }, onclick: () => act(ctx, item, "answer", { ask, option }) }, option)));
+  const menu = more.length === 1
     ? button(more[0])
     : el("details", { class: "more-menu", dataset: { more: "" } }, el("summary", { class: "btn btn-ghost", "aria-label": t("action.more") }, "…"), el("div", { class: "more-items" }, more.map(button)));
   return el("div", { class: "action-bar", role: "group", "aria-label": t("action.bar"), dataset: { actionBar: cell.dossier_id } },

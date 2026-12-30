@@ -28,7 +28,7 @@ func setDoctorTestTools(t *testing.T) {
 	putFakeExecutables(t, "claude")
 	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+path)
 	config := filepath.Join(t.TempDir(), "gitconfig")
-	if err := os.WriteFile(config, []byte("[core]\nlongpaths = true\n"), 0o600); err != nil {
+	if err := os.WriteFile(config, []byte("[core]\nlongpaths = true\n[user]\nname = alice\nemail = alice@example.invalid\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", config)

@@ -7,7 +7,7 @@
 import { openAskSheet } from "./action-sheet.js";
 import { el } from "./components.js";
 import { drag } from "./gesture.js";
-import { fmtRelative } from "./format.js";
+import { fmtRelative, principalId } from "./format.js";
 import { t } from "./i18n.js";
 import { enter, flip, leave, tick } from "./motion.js";
 import { openItem } from "./item-detail.js";
@@ -152,9 +152,11 @@ function fill(q, item, it, first) {
   const button = (name, tone, extra = {}) => el("button", { type: "button", class: `btn ${tone}`, dataset: { action: name, ...extra.dataset }, onclick: extra.onclick || (() => run(q, item, name)) }, extra.text || label(name));
   // Navigation (Open) is never an action: a viewer keeps it even though q.ctx.isHuman gates every button above.
   const open_ = el("button", { type: "button", class: "btn btn-ghost", dataset: { nav: "open" }, onclick: () => open(q, item) }, t("attention.open"));
+  const me = principalId(q.ctx?.me);
+  const canAnswer = !it.ask?.addressee || it.ask.addressee === me;
   const buttons = q.ctx?.isHuman
     ? [...(it.ask
-        ? (it.ask.options || []).map((o, i) => button("answer", i === 0 ? "btn-primary" : "btn-ghost", { text: o, dataset: { option: o }, onclick: () => (it.dossier_id ? run(q, item, "answer", { ask: item._it.ask, option: o }) : openAskSheet(q.ctx, item._it.ask, o)) }))
+        ? (canAnswer ? (it.ask.options || []).map((o, i) => button("answer", i === 0 ? "btn-primary" : "btn-ghost", { text: o, dataset: { option: o }, onclick: () => (it.dossier_id ? run(q, item, "answer", { ask: item._it.ask, option: o }) : openAskSheet(q.ctx, item._it.ask, o)) })) : [])
         : (PRIMARY[it.next] || []).map(([name, tone]) => button(name, tone))), open_]
     : [open_];
   face.querySelector(".queue-actions").replaceChildren(...buttons);

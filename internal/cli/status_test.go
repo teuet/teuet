@@ -177,6 +177,31 @@ func TestStatusSaysWhoHasAnAsk(t *testing.T) {
 	}
 }
 
+func TestStatusAskCommand(t *testing.T) {
+	line := func(ref domain.ID, key string) domain.StatusLine {
+		return domain.StatusLine{
+			Group: domain.StatusNeedsYou, Ref: ref, Title: "Item", Why: "ask", Next: "answer", Since: testTime,
+			Ask: &domain.Ask{ID: ref, RootCauseKey: key},
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		line domain.StatusLine
+		want string
+	}{
+		{"regular", line("id-ask-00000ask00001", "custom:1"), "`teuet ask answer --ask ask00001 --option OPTION`"},
+		{"rework cap", line("id-ask-00000ask00002", domain.AboutReworkCap.Key("d-1")), "`teuet ask answer --ask ask00002 --option OPTION --reason REASON`"},
+		{"platform refused", line("id-ask-00000ask00003", domain.AboutPlatformRefusal.Key("d-1")), "`teuet ask answer --ask ask00003 --option OPTION --reason REASON`"},
+		{"work request", line("id-ask-00000ask00004", domain.AboutWorkRequest.Key("d-1:bob")), "`teuet ask answer --ask ask00004 --option accept --kr KR` or `teuet ask answer --ask ask00004 --option refuse --reason REASON`"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := statusText(tc.line, testTime); !strings.Contains(got, tc.want) {
+				t.Errorf("statusText = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestStatusCloseCommand(t *testing.T) {
 	line := domain.StatusLine{Group: domain.StatusNeedsYou, Ref: "id-kr-000000kr000001", Title: "Ship v1", Why: "kr_landed", Next: "close", Since: testTime.Add(-time.Hour)}
 	want := "Ship v1 [kr000001]  has no remaining work  1h ago  next: close it or add work  `teuet kr close kr000001`"

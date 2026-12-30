@@ -169,8 +169,10 @@ func qualifyInWorktree(ctx context.Context, rt Runtime, wtPath, mainRepo, common
 	compound, _ := os.ReadFile(filepath.Join(wtPath, QualifyCompoundFile))
 	res.CompoundCommand = string(compound) == QualifyCompoundContent
 
+	var commitChanged bool
 	if raw, err := merge.RunGit(ctx, wtPath, "rev-parse", "HEAD"); err == nil {
 		if postHEAD := strings.TrimSpace(raw); postHEAD != "" && postHEAD != preHEAD {
+			commitChanged = true
 			changed, showErr := merge.RunGit(ctx, wtPath, "show", "--name-only", "--format=", "HEAD")
 			kind, catErr := merge.RunGit(ctx, mainRepo, "cat-file", "-t", postHEAD)
 			files := strings.Fields(changed)
@@ -201,7 +203,15 @@ func qualifyInWorktree(ctx context.Context, rt Runtime, wtPath, mainRepo, common
 	add(!res.SessionCaptured, "missing session_id")
 	add(!res.WorkspaceWrite, "workspace write failed")
 	add(!res.CompoundCommand, "compound command failed")
-	add(!res.GitCommit, "git commit failed")
+	if !res.GitCommit {
+		msg := "git commit failed"
+		if ctx.Err() == nil && !commitChanged && res.WorkspaceWrite && res.CompoundCommand {
+			if detail := diagnoseQualifyCommitFailure(ctx, wtPath, runEnv); detail != "" {
+				msg += ": " + detail
+			}
+		}
+		reasons = append(reasons, msg)
+	}
 	if !res.ReceiptDelivery {
 		if exitEvent != nil && exitEvent.Code != 0 {
 			reasons = append(reasons, fmt.Sprintf("non-zero exit code %d", exitEvent.Code))
@@ -220,4 +230,37 @@ func qualifyInWorktree(ctx context.Context, rt Runtime, wtPath, mainRepo, common
 func qualificationFailure(res ProbeSuiteResult, reason string) (ProbeSuiteResult, error) {
 	res.FailureReason = reason
 	return res, fmt.Errorf("%w: %s", ErrProbeFailed, reason)
+}
+
+func diagnoseQualifyCommitFailure(ctx context.Context, wtPath string, runEnv map[string]string) string {
+	env := MergeEnv(nil, runEnv)
+	for _, args := range [][]string{
+		{"add", "--", QualifyWorkspaceFile, QualifyCompoundFile},
+		{"commit", "-m", QualifyCommitMessage},
+	} {
+		out, err := RunDetachedCommand(ctx, wtPath, env, nil, 64<<10, "git", args...)
+		if err != nil || out.ExitCode != 0 {
+			if line := lastNonEmptyLine(out.Stderr); line != "" {
+				return line
+			}
+			if line := lastNonEmptyLine(out.Stdout); line != "" {
+				return line
+			}
+			if err != nil {
+				return lastNonEmptyLine(err.Error())
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+func lastNonEmptyLine(s string) string {
+	var last string
+	for line := range strings.SplitSeq(s, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			last = trimmed
+		}
+	}
+	return last
 }

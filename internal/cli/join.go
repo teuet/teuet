@@ -73,7 +73,6 @@ func parseJoinArgs(args []string, goos string) (joinConfig, error) {
 	accept := repeated(p, "accept-from", "accepted principal or team (repeatable, defaults to member)", nonempty[domain.ID])
 	caps := repeated(p, "capability", "declared node capability (repeatable)", nonempty[string])
 	quota := p.String("quota-sharing", string(domain.QuotaOwnOnly), "own_only or team_pool")
-	hooks := p.Bool("install-hooks", false, "accepted for compatibility with older scripts")
 	bindL3 := p.Bool("bind-l3", false, "use the joined L3 credential for l3 brief")
 	bindIM := p.String("bind-im", "", "command this machine runs to report that the server is gone (deadman_notifier in node.json)")
 	if err := p.parse(args); err != nil {
@@ -126,9 +125,6 @@ func parseJoinArgs(args []string, goos string) (joinConfig, error) {
 			}
 			roots[repo.id] = repo.root
 		}
-	}
-	if *hooks && len(roots) == 0 {
-		return joinConfig{}, errors.New("--install-hooks requires a --repo ID=/path mapping")
 	}
 	if _, err := time.LoadLocation(*timezone); err != nil {
 		return joinConfig{}, errors.New("--timezone must be an IANA time zone")
@@ -385,6 +381,20 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 	})
 	probed := len(cfg.runtimes) > 0
 	if probed {
+		roots := maps.Clone(settings.RepoRoots)
+		if roots == nil {
+			roots = make(map[domain.ID]string, len(cfg.repoRoots))
+		}
+		maps.Copy(roots, cfg.repoRoots)
+		// First join matches the current checkout to a repository ID only after discovery.
+		if len(roots) == 0 {
+			if root, err := observer.NewGit("").Discover(ctx, "."); err == nil {
+				roots[""] = root
+			}
+		}
+		if check, missing := checkGitIdentity(ctx, roots); missing {
+			return errors.New(check.Hint)
+		}
 		discovered, err = discover(ctx, plugin.NewHost(), cfg.runtimes)
 		if err != nil {
 			return fmt.Errorf("discover runtimes: %w", err)

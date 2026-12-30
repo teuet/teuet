@@ -3631,7 +3631,17 @@ func withCoordinatorContext(ctx context.Context, r store.Reader, brief string) (
 		items []string
 	}
 	byRule := map[domain.ID]*scoped{}
+	possible := map[domain.CoordinatorAction][]string{}
 	for _, dc := range pack.Triggered {
+		if !upstreamOnlyInPack(pack.Triggers, dc.Dossier.ID) {
+			for _, offer := range coordinatorOffers {
+				if refusal, err := refuseOffer(ctx, r, dc.Dossier, offer.action); err != nil {
+					return "", err
+				} else if refusal == "" {
+					possible[offer.action] = append(possible[offer.action], string(dc.Dossier.ID))
+				}
+			}
+		}
 		bc, err := genome.ResolveBrief(ctx, r, dc.Dossier.PolicyPackVer, domain.RunCoordinator, dc.Dossier.Tags, dc.Dossier.ID)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
@@ -3652,6 +3662,11 @@ func withCoordinatorContext(ctx context.Context, r store.Reader, brief string) (
 			entry.items = append(entry.items, string(dc.Dossier.ID))
 		}
 	}
+	for _, offer := range coordinatorOffers {
+		if items := possible[offer.action]; len(items) > 0 {
+			lines = append(lines, fmt.Sprintf("%s (for %s): %s", offer.action, strings.Join(items, ", "), offer.text))
+		}
+	}
 	for _, id := range slices.Sorted(maps.Keys(byRule)) {
 		entry := byRule[id]
 		lines = append(lines, fmt.Sprintf("Rule (for %s): %s", strings.Join(entry.items, ", "), entry.text))
@@ -3659,6 +3674,65 @@ func withCoordinatorContext(ctx context.Context, r store.Reader, brief string) (
 	pack.IntentGuidance, _ = domain.RedactText(strings.Join(lines, "\n"))
 	out, err := json.Marshal(pack)
 	return string(out), err
+}
+
+// coordinatorOffers are the decisions that the state of an item can rule out. A coordinator brief
+// names each with the items it is possible for.
+var coordinatorOffers = []struct {
+	action domain.CoordinatorAction
+	text   string
+}{
+	{domain.CoordSay, "add the brief as a line to the running worker."},
+	{domain.CoordRestart, "end the worker run and start it again."},
+	{domain.CoordRoute, "move the item to another runtime (runtime or runtime/model) or tier it allows."},
+	{domain.CoordOrder, "wait for the items in after, a list that replaces the present one; at_merge holds only the merge."},
+	{domain.CoordLimit, "cap the worker runs of the key result at limit."},
+	{domain.CoordCloseAsRight, "close the item unchanged when evidence (a non-empty list of artifact, run, check, commit, or file:line references) proves the prior result was already right."},
+}
+
+func refuseOffer(ctx context.Context, r store.Reader, d domain.Dossier, action domain.CoordinatorAction) (string, error) {
+	if action == domain.CoordCloseAsRight {
+		_, refusal, err := CanCloseAsRight(ctx, r, d)
+		return refusal, err
+	}
+	_, refusal, err := CanDirectWork(ctx, r, d, action)
+	return refusal, err
+}
+
+// CanDirectWork returns why say, restart, route, order or limit is not possible for d now, or ""
+// with the running worker that say and restart act on (SPEC §4.2). Both the kernel and the
+// coordinator brief use this one rule.
+func CanDirectWork(ctx context.Context, r store.Reader, d domain.Dossier, action domain.CoordinatorAction) (*domain.Run, string, error) {
+	if d.State != domain.DossierOpen && d.State != domain.DossierRunning {
+		return nil, fmt.Sprintf("the item is %s", d.State), nil
+	}
+	if action != domain.CoordSay && action != domain.CoordRestart {
+		return nil, "", nil
+	}
+	runs, err := r.Runs(ctx, &d.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	for i, run := range runs {
+		if itemWorker(run) && run.IntentRev == d.Intent.Rev && run.LeaseEpoch > 0 && run.EndedAt == nil {
+			return &runs[i], "", nil
+		}
+	}
+	return nil, "no worker is running", nil
+}
+
+func upstreamOnlyInPack(triggers []domain.WakeTrigger, dossierID domain.ID) bool {
+	found := false
+	for _, tr := range triggers {
+		if tr.DossierID != dossierID {
+			continue
+		}
+		if tr.Cause != domain.WakeUpstreamChanged {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // resolveQueuedAuditBrief fills in the audit lenses of the item's pinned pack and half, or the

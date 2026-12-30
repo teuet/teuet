@@ -44,7 +44,7 @@ func landedCommits(d domain.Dossier, effects []domain.SideEffect, rows []domain.
 	}
 	var firstRev domain.Revision
 	for _, row := range slices.Backward(rows) {
-		if firstRev = reopenedIntentRevision(row); firstRev != 0 {
+		if firstRev = dispatch.ReopenedIntentRevision(row); firstRev != 0 {
 			break
 		}
 	}

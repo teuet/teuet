@@ -77,7 +77,7 @@ func (c command) replaySteer(row domain.AuditRow) (steer.Result, error) {
 	for _, s := range history {
 		if s.ID == row.EntityID {
 			checks, err := c.recordedCheckChanges(s)
-			result := steer.Result{Outcome: steer.Applied, CurrentRev: d.Rev, Steer: &s, Checks: checks}
+			result := steer.Result{Outcome: steer.Applied, CurrentRev: d.Rev, State: d.State, Steer: &s, Checks: checks}
 			if err != nil || !s.Payload.Rework {
 				return result, err
 			}

@@ -1121,6 +1121,24 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		equal(t, "invalid verdict writes nothing beside the review", len(unwrap(ff.db.tx.Verdicts(ctx, d.ID))(t)), 1)
 		equal(t, "ask remains open", asks()[0].State, domain.AskOpen)
 
+		// An authorization Ask with other options names those options, not "approve".
+		customAsk := domain.Ask{
+			ID: "ask-allow-deny", Kind: domain.AskAuthorization, Addressee: owner.ID,
+			DossierIDs: []domain.ID{d.ID}, RootCauseKey: "custom_auth:1",
+			Question: "Allow this action?", Options: []string{"allow", "deny"},
+			State: domain.AskOpen, OpenedAt: ff.clock.at, Deadline: ff.clock.at.Add(time.Hour),
+		}
+		ff.db.tx.asks[customAsk.ID] = customAsk
+		vCustom := verdict(d, "approve-custom-auth", domain.DecisionApprove)
+		vCustom.AskID = &customAsk.ID
+		_, err = ff.svc.RecordVerdict(ctx, owner, vCustom)
+		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "allow, deny") ||
+			!strings.Contains(err.Error(), "teuet ask answer --ask "+string(customAsk.ID)+" --option allow") ||
+			strings.Contains(err.Error(), "--option approve") {
+			t.Fatalf("verdict on allow/deny authorization Ask = %v, want allow/deny options without --option approve", err)
+		}
+		delete(ff.db.tx.asks, customAsk.ID)
+
 		// Seed the answer stored by the old verdict path.
 		v.AskID = nil
 		vote := unwrap(ff.svc.RecordVerdict(ctx, owner, v))(t)

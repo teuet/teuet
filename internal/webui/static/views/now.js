@@ -2,6 +2,7 @@
 import { getAsk, getAttention } from "../lib/api.js";
 import { el, askRoutingText } from "../lib/components.js";
 import { openAskSheet } from "../lib/action-sheet.js";
+import { principalId } from "../lib/format.js";
 import { t } from "../lib/i18n.js";
 
 export async function render(root, ctx) {
@@ -14,7 +15,7 @@ export async function render(root, ctx) {
     if (err?.status !== 404) throw err;
     return status("inbox.missingAsk");
   }
-  if (ask.addressee !== ctx.me?.auth?.owner) return status("inbox.otherAsk");
+  if (ask.addressee !== principalId(ctx.me)) return status("inbox.otherAsk");
   if (ask.state === "timed_out") {
     const view = await getAttention();
     if (![...(view.owner || []), ...(view.l3 || [])].some(line => line.ask?.id === ask.id)) return status("inbox.closedAsk");

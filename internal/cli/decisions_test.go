@@ -121,6 +121,62 @@ func TestDecisionsCLILocalAndRemote(t *testing.T) {
 		t.Fatalf("say to a running worker = %q, want that it is kept and when it is read", running.text)
 	}
 
+	// Saying on a confirmed or cancelled item must not suggest --rework.
+	for _, tc := range []struct {
+		name    string
+		state   domain.DossierState
+		want    []string
+		notWant []string
+	}{
+		{"confirmed", domain.DossierConfirmed, []string{"teuet reopen ", "--reason", "--evidence"}, []string{"--rework"}},
+		{"cancelled", domain.DossierCancelled, []string{"cancelled"}, []string{"--rework", "reopen"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{KRID: kr2, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Item " + tc.name}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Update(ctx, func(tx store.Tx) error {
+				next := d
+				next.Rev++
+				next.State = tc.state
+				if tc.state == domain.DossierConfirmed {
+					now := clock.Now()
+					hash := domain.Hash(strings.Repeat("a", 64))
+					if err := tx.InsertArtifact(ctx, domain.Artifact{
+						SHA256: hash, Type: domain.ArtifactCommit, SchemaVer: 1, CASRef: "cas:sha256:" + string(hash),
+						Size: 1, RetentionClass: "evidence", SecretScan: domain.ScanClean,
+					}, domain.AuditRow{
+						EventID: ids.NewID(), Kind: domain.EventArtifactRecorded, EntityKind: domain.EntityArtifact,
+						EntityID: domain.ID(hash), Actor: alice, At: now,
+					}); err != nil {
+						return err
+					}
+					next.ConfirmedAt = &now
+					next.ConfirmBasis = new(domain.ConfirmHuman)
+					next.Delivery = &domain.Delivery{ArtifactSHA256: hash, IntentRev: d.Intent.Rev, DeliveredAt: now}
+				}
+				return tx.UpdateDossier(ctx, d.Rev, next, domain.AuditRow{
+					EventID: ids.NewID(), Kind: domain.EventDossierStateChanged, EntityKind: domain.EntityDossier,
+					EntityID: d.ID, DossierID: &d.ID, DossierRev: &next.Rev, Actor: alice, At: clock.Now(),
+				})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			reply := runAs(svc, alice, "say", string(d.ID), "After the end")
+			for _, w := range tc.want {
+				if !strings.Contains(reply.text, w) {
+					t.Errorf("say on %s item = %q, want %q", tc.name, reply.text, w)
+				}
+			}
+			for _, nw := range tc.notWant {
+				if strings.Contains(reply.text, nw) {
+					t.Errorf("say on %s item = %q, must not contain %q", tc.name, reply.text, nw)
+				}
+			}
+		})
+	}
+
 	// Words to a supervisor need no item (SPEC §7.8).
 	runAs(remote, bob, "say", "--to", "alice", "Please land the schema first")
 	if brief := runAs(svc, alice, "l3", "brief").text; !strings.Contains(brief, "request say-1 from bob: Please land the schema first") {

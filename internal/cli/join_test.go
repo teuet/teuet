@@ -783,3 +783,10 @@ func TestJoinPositionalLinkFromFreshHome(t *testing.T) {
 		t.Fatalf("expired invitation = %d: %s", code, out)
 	}
 }
+
+func TestJoinRejectsInstallHooks(t *testing.T) {
+	_, err := parseJoinArgs([]string{"--install-hooks", "--member", "alice", "--token-file", "token", "--repo", "r=/tmp/repo", "https://example.invalid"}, "linux")
+	if err == nil || !strings.Contains(err.Error(), "not defined") {
+		t.Fatalf("join --install-hooks: %v", err)
+	}
+}

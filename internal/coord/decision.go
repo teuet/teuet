@@ -120,7 +120,7 @@ func decisionChanges(consumed []domain.WakeTrigger, decision domain.CoordinatorD
 
 func (w waker) rejectStale(ctx context.Context, tx store.Tx, run domain.Run, dossier domain.Dossier, consumed []domain.WakeTrigger, now time.Time) (ApplyResult, error) {
 	result := ApplyResult{StaleBaseRev: true, CurrentRev: dossier.Rev}
-	escalated, err := w.retryWake(ctx, tx, dossier, consumed, run.ID, now, ReasonStaleBaseRev)
+	escalated, err := w.retryWake(ctx, tx, dossier, consumed, run.ID, now, ReasonStaleBaseRev, "")
 	if err != nil {
 		return ApplyResult{}, err
 	}
@@ -135,7 +135,7 @@ func (w waker) rejectStale(ctx context.Context, tx store.Tx, run domain.Run, dos
 	return result, nil
 }
 
-func (w waker) retryWake(ctx context.Context, tx store.Tx, d domain.Dossier, triggers []domain.WakeTrigger, runID domain.ID, now time.Time, reason string) (bool, error) {
+func (w waker) retryWake(ctx context.Context, tx store.Tx, d domain.Dossier, triggers []domain.WakeTrigger, runID domain.ID, now time.Time, reason, failureNote string) (bool, error) {
 	triggers = slices.DeleteFunc(triggers, func(trigger domain.WakeTrigger) bool { return outdated(d, trigger) })
 	if len(triggers) == 0 {
 		return false, nil
@@ -149,7 +149,7 @@ func (w waker) retryWake(ctx context.Context, tx store.Tx, d domain.Dossier, tri
 		return false, err
 	}
 	if !escalate {
-		return false, w.requeueTriggers(ctx, tx, d, triggers, now, reason)
+		return false, w.requeueTriggers(ctx, tx, d, triggers, now, reason, failureNote)
 	}
 	event := w.event(now, domain.EventL3Escalated, domain.EntityDossier, d.ID)
 	event.DossierID = &d.ID
@@ -158,15 +158,19 @@ func (w waker) retryWake(ctx context.Context, tx store.Tx, d domain.Dossier, tri
 	return true, tx.AppendEvent(ctx, event)
 }
 
-func (w waker) requeueTriggers(ctx context.Context, tx store.Tx, dossier domain.Dossier, consumed []domain.WakeTrigger, now time.Time, reason string) error {
+func (w waker) requeueTriggers(ctx context.Context, tx store.Tx, dossier domain.Dossier, consumed []domain.WakeTrigger, now time.Time, reason, failureNote string) error {
 	key, err := w.assignShard(ctx, tx, dossier, now, activeShardCounts(ctx, tx))
 	if err != nil {
 		return err
 	}
-	for _, previous := range consumed {
+	for i, previous := range consumed {
+		detail := previous.Detail
+		if i == 0 && failureNote != "" {
+			detail = appendCoordinatorFailureNote(detail, failureNote)
+		}
 		trigger := domain.WakeTrigger{
 			ID: w.ids.NewID(), ShardKey: key, DossierID: dossier.ID, IntentRev: dossier.Intent.Rev,
-			Cause: previous.Cause, Detail: previous.Detail, CreatedAt: now,
+			Cause: previous.Cause, Detail: detail, CreatedAt: now,
 		}
 		event := w.event(now, domain.EventL2WakeRequested, domain.EntityWakeTrigger, trigger.ID)
 		event.DossierID = &dossier.ID
@@ -176,6 +180,47 @@ func (w waker) requeueTriggers(ctx context.Context, tx store.Tx, dossier domain.
 		}
 	}
 	return nil
+}
+
+func appendCoordinatorFailureNote(detail, failureNote string) string {
+	note := strings.TrimSpace(failureNote)
+	if note == "" {
+		return detail
+	}
+	const maxNote = 512
+	if len(note) > maxNote {
+		note = strings.TrimSpace(note[:maxNote]) + "..."
+	}
+	line := "Previous coordinator decision refused or failed: " + note
+	if strings.Contains(detail, line) {
+		return detail
+	}
+	detail = strings.TrimSpace(detail)
+	if detail == "" {
+		return line
+	}
+	return detail + "\n" + line
+}
+
+func coordinatorFailureNote(ctx context.Context, r store.Reader, run domain.Run) (string, error) {
+	if run.Outcome == nil || *run.Outcome != domain.RunFailed {
+		return "", nil
+	}
+	rows, err := r.Audit(ctx, store.AuditFilter{EntityID: &run.ID, Kinds: []domain.EventKind{domain.EventRunCompleted}})
+	if err != nil {
+		return "", err
+	}
+	for _, row := range slices.Backward(rows) {
+		for _, ch := range row.Detail.Changes {
+			if ch.Field == domain.ReceiptErrorMessageField {
+				var msg string
+				if json.Unmarshal(ch.After, &msg) == nil {
+					return strings.TrimSpace(msg), nil
+				}
+			}
+		}
+	}
+	return "", nil
 }
 
 func decisionsForRun(ctx context.Context, tx store.Reader, runID domain.ID) (map[domain.ID]domain.EventKind, error) {
@@ -221,6 +266,10 @@ func FinishRun(ctx context.Context, tx store.Tx, ids domain.IDGenerator, run dom
 		}
 		byDossier[trigger.DossierID] = append(byDossier[trigger.DossierID], trigger)
 	}
+	failureNote, err := coordinatorFailureNote(ctx, tx, run)
+	if err != nil {
+		return nil, err
+	}
 	var escalated []domain.ID
 	for _, id := range domain.OrderedIDs(dossierIDs) {
 		d, err := tx.Dossier(ctx, id)
@@ -230,7 +279,7 @@ func FinishRun(ctx context.Context, tx store.Tx, ids domain.IDGenerator, run dom
 		if stale(d, byDossier[id][0]) || d.State == domain.DossierParked {
 			continue
 		}
-		exhausted, err := w.retryWake(ctx, tx, d, byDossier[id], run.ID, now, reason)
+		exhausted, err := w.retryWake(ctx, tx, d, byDossier[id], run.ID, now, reason, failureNote)
 		if err != nil {
 			return nil, err
 		}
@@ -298,9 +347,6 @@ func validateDecision(decision domain.CoordinatorDecision) error {
 	}
 	if decision.DossierID == "" {
 		return fmt.Errorf("coord: decision has no dossier: %w", ErrInvalidDecision)
-	}
-	if decision.Decision == domain.CoordCloseAsRight && !slices.ContainsFunc(decision.Evidence, func(s string) bool { return strings.TrimSpace(s) != "" }) {
-		return fmt.Errorf("coord: close_as_right requires evidence: %w", ErrInvalidDecision)
 	}
 	if decision.FailureClass != "" && !decision.FailureClass.Valid() {
 		return fmt.Errorf("coord: failure class %q: %w", decision.FailureClass, ErrInvalidDecision)

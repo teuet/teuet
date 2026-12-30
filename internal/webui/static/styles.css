@@ -983,7 +983,7 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
 .more-items .btn, .more-menu summary { min-height: var(--tap); }
 
 .action-sheet { gap: var(--space-3); }
-.action-sheet .textarea, .action-sheet .input { font-size: 16px; }
+.action-sheet .textarea, .action-sheet .input, .action-sheet .select { font-size: 16px; }
 .sheet-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px var(--space-3); margin: 0; font-size: 13px; }
 .sheet-facts dt { color: var(--muted); }
 .sheet-facts dd { margin: 0; overflow-wrap: anywhere; }

@@ -3,11 +3,13 @@
 // the client; a fact that is unavailable takes the heaviest weight (K7). Between tap and projection it shows only its
 // own pending marker, labelled as this device's, never fleet state (K4).
 
+import { getBoard } from "./api.js";
 import { el, notesAfterDelivery, renderTonePill } from "./components.js";
-import { fmtTime } from "./format.js";
+import { fmtTime, principalId } from "./format.js";
 import { t } from "./i18n.js";
 import * as act from "./actions.js";
 import { recentReasons as recent, rememberReason as remember } from "./action-bar.js";
+import { cached } from "./swr.js";
 
 export const HOLD_MS = 1000;
 
@@ -17,7 +19,21 @@ export const HOLD_MS = 1000;
 const DECLINES = new Set(["deny", "reject", "decline", "no", "abort", "cancel", "stop", "keep_waiting"]);
 const REVERSIBLE_RISK = new Set(["docs_mechanical", "code_config"]);
 
+export const isCommentContinuation = (ask, option) =>
+  option === "continue" && /^publication_comments:[^:]+:(review|owner):/.test(ask?.root_cause_key || "");
+
+const isWorkRequestAccept = (ask, option) =>
+  option === "accept" && Boolean(ask?.root_cause_key?.startsWith("work_request:"));
+
+const isWorkRequestReason = (ask, option) =>
+  (option === "refuse" && Boolean(ask?.root_cause_key?.startsWith("work_request:"))) ||
+  (option === "explain" && Boolean(ask?.root_cause_key?.startsWith("work_request_back:")));
+
+export const askNeedsSheet = (ask, option) =>
+  isCommentContinuation(ask, option) || isWorkRequestAccept(ask, option) || isWorkRequestReason(ask, option);
+
 export function askWeight(ask, option) {
+  if (isWorkRequestReason(ask, option)) return "reason";
   switch (ask?.kind) {
     case "product_tradeoff":
     case "field_acceptance":
@@ -81,9 +97,12 @@ export function openActionSheet(ctx, spec) {
   const closeBtn = el("button", { type: "button", class: "btn btn-ghost", dataset: { cancel: "" }, onclick: () => ctx.closeModal() }, t("action.close"));
   let busy = false;
 
-  const value = el("input", { class: "input", type: "number", min: "0", step: "1", inputmode: "numeric", id: "action-value", dataset: { actionValue: "" } });
-  const needsReason = spec.weight !== "tap";
-  const valueOk = () => !spec.field || /^\d+$/.test(value.value.trim());
+  const isSelect = spec.field?.kind === "select";
+  const value = isSelect
+    ? el("select", { class: "select", id: "action-value", dataset: { actionValue: "", actionKr: "" } })
+    : el("input", { class: "input", type: "number", min: "0", step: "1", inputmode: "numeric", id: "action-value", dataset: { actionValue: "" } });
+  const needsReason = !spec.hideReason && spec.weight !== "tap";
+  const valueOk = () => !spec.field || (isSelect ? value.value !== "" : /^\d+$/.test(value.value.trim()));
   const ready = () => !busy && rec.state === "draft" && valueOk() && (!needsReason || reason.value.trim() !== "");
   const holdWord = t("action.confirm");
   const typed = el("input", { class: "input", id: "action-typed", autocomplete: "off", autocapitalize: "off", dataset: { holdWord: "" } });
@@ -107,7 +126,9 @@ export function openActionSheet(ctx, spec) {
     typedBtn.disabled = !ready() || typed.value.trim().toLowerCase() !== holdWord.toLowerCase() || settled;
     checkBtn.hidden = !pending || busy;
     againBtn.hidden = rec.state !== "empty" || busy;
-    reasonField.hidden = pending;
+    if (fieldWrap) fieldWrap.hidden = pending;
+    value.disabled = busy || settled || pending || (isSelect && value.options.length <= 1);
+    reasonField.hidden = pending || Boolean(spec.hideReason);
     reason.disabled = busy || settled;
   }
 
@@ -117,7 +138,7 @@ export function openActionSheet(ctx, spec) {
     busy = true;
     refresh();
     status.setAttribute("aria-busy", "true");
-    const request = spec.build(reason.value.trim(), Number(value.value));
+    const request = spec.build(reason.value.trim(), isSelect ? value.value : Number(value.value));
     const result = await act.send(rec, request, setPhase);
     busy = false;
     status.removeAttribute("aria-busy");
@@ -172,24 +193,38 @@ export function openActionSheet(ctx, spec) {
 
   reason.addEventListener("input", refresh);
   value.addEventListener("input", refresh);
+  value.addEventListener("change", refresh);
   typed.addEventListener("input", refresh);
   confirmBtn.addEventListener("click", run);
   typedBtn.addEventListener("click", run);
   checkBtn.addEventListener("click", verify);
   againBtn.addEventListener("click", resend);
 
+  const fieldWrap = spec.field ? el("div", { class: "field" }, el("label", { class: "field-label", for: "action-value" }, spec.field.label), value) : null;
   const facts = el("dl", { class: "sheet-facts" }, (spec.facts || []).flatMap(([k, v]) => [el("dt", {}, k), el("dd", { class: "mono" }, v)]));
   const body = el("form", { class: "action-sheet stack", dataset: { actionSheet: spec.key, weight: spec.weight }, onsubmit: (e) => e.preventDefault() },
-    rec.state === "draft" ? renderTonePill(t(`action.weight.${spec.pill || spec.weight}`), spec.weight === "tap" ? "l0" : spec.weight === "reason" ? "warn" : "danger") : null,
+    rec.state === "draft" ? renderTonePill(t(`action.weight.${spec.pill || spec.weight}`), spec.pillTone || (spec.weight === "tap" ? "l0" : spec.weight === "reason" ? "warn" : "danger")) : null,
     spec.note ? el("p", { class: "small" }, spec.note) : null,
     facts,
     ...(spec.context || []),
-    spec.field ? el("div", { class: "field" }, el("label", { class: "field-label", for: "action-value" }, spec.field.label), value) : null,
+    fieldWrap,
     reasonField,
     status,
     el("div", { class: "sheet-actions" }, closeBtn, el("span", { class: "sheet-gap", "aria-hidden": "true" }), checkBtn, againBtn, confirmBtn, hold),
     holdAlt);
   ctx.openModal({ title: spec.title, body, sheet: true });
+
+  if (isSelect && spec.field.load) {
+    value.replaceChildren(el("option", { value: "" }, t("common.loading")));
+    spec.field.load((options) => {
+      if (!body.isConnected) return;
+      const prev = value.value;
+      const first = options.length ? t(spec.field.placeholder || "action.kr.choose") : t(spec.field.empty || "action.kr.empty");
+      value.replaceChildren(el("option", { value: "" }, first), ...options.map((o) => el("option", { value: o.value }, o.label)));
+      if (prev && options.some((o) => o.value === prev)) value.value = prev;
+      refresh();
+    });
+  }
 
   if (rec.state !== "draft") setPhase(rec.state === "empty" ? "empty" : "unknown", { time: fmtTime(rec.attemptAt) });
   const off = act.subscribe((list) => {
@@ -209,22 +244,52 @@ export function openActionSheet(ctx, spec) {
 
 const handleOf = (c) => c?.handle || c?.dossier_id || "";
 
-export const isCommentContinuation = (ask, option) =>
-  option === "continue" && /^publication_comments:[^:]+:(review|owner):/.test(ask.root_cause_key);
+function openKeyResults(board, addressee) {
+  const out = [];
+  for (const lane of board?.lanes || []) {
+    if (lane.objective?.closed) continue;
+    for (const bkr of lane.key_results || []) {
+      const kr = bkr.progress?.key_result;
+      const owner = kr?.owner || bkr.progress?.owner;
+      if (!kr?.id || kr.closed || (owner && addressee && owner !== addressee)) continue;
+      out.push({ value: kr.id, label: kr.handle ? `${kr.handle} — ${kr.title}` : kr.title || kr.id });
+    }
+  }
+  return out;
+}
 
 export function openAskSheet(ctx, ask, option, settled) {
   const weight = askWeight(ask, option);
-  const recordReason = isCommentContinuation(ask, option);
+  const acceptKR = isWorkRequestAccept(ask, option);
+  const recordReason = isCommentContinuation(ask, option) || isWorkRequestReason(ask, option);
+  const addressee = ask.addressee || principalId(ctx?.me);
   return openActionSheet(ctx, {
     key: `ask:${ask.id}:${option}`,
     label: t("action.answerAs", { option }),
     title: t("action.sheet.askTitle", { option }),
     facts: [[t("action.fact.question"), ask.question || ask.id], [t("action.fact.kind"), ask.kind || t("common.unavailable")]],
     weight,
+    pill: acceptKR ? "kr" : null,
+    pillTone: acceptKR ? "warn" : null,
+    hideReason: acceptKR,
+    field: acceptKR ? {
+      kind: "select",
+      label: t("action.kr.required"),
+      load: (onOptions) => {
+        const { stale, fresh } = cached("board", getBoard);
+        if (stale) onOptions(openKeyResults(stale, addressee));
+        fresh.then((b) => onOptions(openKeyResults(b, addressee)), () => { if (!stale) onOptions([]); });
+      },
+    } : null,
     reasonRecorded: recordReason,
     confirm: t("action.answerAs", { option }),
     tone: weight === "hold" ? "btn-danger" : "btn-primary",
-    build: (reason) => act.askAnswerRequest({ askId: ask.id, option, reason: recordReason ? reason : undefined }),
+    build: (reason, krId) => act.askAnswerRequest({
+      askId: ask.id,
+      option,
+      reason: recordReason ? reason : undefined,
+      krId: acceptKR ? krId : undefined,
+    }),
     settled,
   });
 }

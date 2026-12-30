@@ -67,6 +67,9 @@ func nodeDoctorChecks(ctx context.Context, cfg nodeRunConfig, registered []domai
 		checks = append(checks, checkRuntime(spec))
 	}
 	checks = append(checks, platformToolChecks(ctx, cfg)...)
+	if check, missing := checkGitIdentity(ctx, cfg.RepoRoots); missing {
+		checks = append(checks, check)
+	}
 	// go is only required when a bound repo is itself a Go module (acceptance probes run
 	// `go build`/`go vet`/`go test` there); a non-Go team binding non-Go repos must not be
 	// told to stop over a tool their repos never need.
@@ -119,6 +122,40 @@ func checkPathTool(name string) doctorCheck {
 		return doctorCheck{Name: "tool " + name, Hint: fmt.Sprintf("install %s and add it to PATH; acceptance probes inherit this process's PATH", name)}
 	}
 	return doctorCheck{Name: "tool " + name, OK: true, Detail: path}
+}
+
+const gitIdentityHint = `Git user.name and user.email are not set; run ` + "`" + `git config --global user.name "..."` + "`" + ` and ` + "`" + `git config --global user.email "..."` + "`."
+
+func checkGitIdentity(ctx context.Context, roots map[domain.ID]string) (doctorCheck, bool) {
+	if _, err := exec.LookPath("git"); err != nil {
+		return doctorCheck{}, false
+	}
+	if gitIdentityConfigured(ctx, roots) {
+		return doctorCheck{}, false
+	}
+	return doctorCheck{Name: "git identity", Hint: gitIdentityHint}, true
+}
+
+func gitIdentityConfigured(ctx context.Context, roots map[domain.ID]string) bool {
+	var localRoots []string
+	for _, id := range slices.Sorted(maps.Keys(roots)) {
+		root := roots[id]
+		if root == "" {
+			continue
+		}
+		if info, err := os.Stat(root); err == nil && info.IsDir() {
+			localRoots = append(localRoots, root)
+		}
+	}
+	if len(localRoots) == 0 {
+		return merge.HasConfiguredGitIdentity(ctx, "")
+	}
+	for _, root := range localRoots {
+		if !merge.HasConfiguredGitIdentity(ctx, root) {
+			return false
+		}
+	}
+	return true
 }
 
 // anyGoModuleRepo reports whether any root in repo_roots is itself a Go module (has a
@@ -356,9 +393,19 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 			checks = append(checks, note)
 		}
 	}
-	if len(cfg.Runtimes) > 0 {
+	gitIdentityMissing := slices.ContainsFunc(checks, func(c doctorCheck) bool {
+		return c.Name == "git identity" && !c.OK
+	})
+	// The environment report starts with runtime checks, in declaration order.
+	if gitIdentityMissing {
+		for i := range cfg.Runtimes {
+			if checks[i].OK {
+				checks[i].OK = false
+				checks[i].Detail += " — qualification skipped because Git identity is missing"
+			}
+		}
+	} else if len(cfg.Runtimes) > 0 {
 		host := deps.newHost()
-		// The environment report starts with runtime checks, in declaration order.
 		for i, spec := range cfg.Runtimes {
 			if checks[i].OK {
 				checks[i] = checkRuntimeQualification(ctx, host, spec, checks[i])

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -145,18 +146,12 @@ func (c command) reopenWithCode(d domain.Dossier, reason string, evidence []stri
 // closeAsRight closes a reopened item again as it was when evidence proves the prior result was
 // right. Nothing is changed, and any blind sample that caused the reopening is marked wrongly_judged.
 func (c command) closeAsRight(d domain.Dossier, reason string, evidence []string, keepRun domain.ID) (domain.Dossier, error) {
-	if domain.TerminalState(d.State) {
-		return domain.Dossier{}, invalid("terminal item cannot be closed as right")
-	}
-	reopenRow, ok, err := c.currentReopenEvent(d)
+	reopenRow, refusal, err := dispatch.CanCloseAsRight(c.ctx, c.tx, d)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	if !ok {
-		return domain.Dossier{}, invalid("only a reopened item can be closed as right")
-	}
-	if d.Delivery != nil && d.Delivery.IntentRev >= d.Intent.Rev {
-		return domain.Dossier{}, invalid("item already has a new delivery on this revision")
+	if refusal != "" {
+		return domain.Dossier{}, invalid(refusal)
 	}
 	reason, evidence, err = validateReopenInputs(reason, evidence)
 	if err != nil {
@@ -242,33 +237,6 @@ func (c command) markSampleWronglyJudged(sampleID, dossierID domain.ID) error {
 		}
 	}
 	return nil
-}
-
-func (c command) currentReopenEvent(d domain.Dossier) (domain.AuditRow, bool, error) {
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierReopened}})
-	if err != nil {
-		return domain.AuditRow{}, false, err
-	}
-	for i := len(rows) - 1; i >= 0; i-- {
-		if rev := reopenedIntentRevision(rows[i]); rev != 0 && rev == d.Intent.Rev {
-			return rows[i], true, nil
-		}
-	}
-	return domain.AuditRow{}, false, nil
-}
-
-func reopenedIntentRevision(row domain.AuditRow) domain.Revision {
-	if row.Kind == domain.EventDossierReopened {
-		for _, ch := range row.Detail.Changes {
-			if ch.Field == "intent" {
-				var after domain.Intent
-				if json.Unmarshal(ch.After, &after) == nil {
-					return after.Rev
-				}
-			}
-		}
-	}
-	return 0
 }
 
 func (c command) wasReopened(id domain.ID) (bool, error) {
