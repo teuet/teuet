@@ -70,6 +70,15 @@ func (r deadlineReader) plan(g goalFacts) (*domain.GoalPlan, error) {
 	}
 	if plan.Expected.Value != nil && plan.Reached.Value != nil {
 		plan.Difference = new(*plan.Reached.Value - *plan.Expected.Value)
+		points := g.expected.Points
+		if today <= points[len(points)-1].On {
+			falling := points[len(points)-1].Value < points[0].Value
+			behind := *plan.Reached.Value < *plan.Expected.Value
+			if falling {
+				behind = *plan.Reached.Value > *plan.Expected.Value
+			}
+			plan.Behind = &behind
+		}
 	}
 	return plan, nil
 }

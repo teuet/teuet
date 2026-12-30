@@ -66,6 +66,7 @@ func TestGoalPlanSaysOnlyWhatWasGiven(t *testing.T) {
 	equal(t, "share of the owner's days", *k.Plan.TimeShare.Value, 0.5)
 	equal(t, "expected between two points", *k.Plan.Expected.Value, 6.0)
 	equal(t, "signed difference", *k.Plan.Difference, -2.0)
+	equal(t, "behind rising course", *k.Plan.Behind, true)
 	equal(t, "who set it", k.Expected.By, deadlineAlice)
 	equal(t, "when", k.Expected.At.Equal(setAt), true)
 
@@ -77,11 +78,13 @@ func TestGoalPlanSaysOnlyWhatWasGiven(t *testing.T) {
 	k = goal().KeyResults[0].KeyResult
 	equal(t, "all time passed", *k.Plan.TimeShare.Value, 1.0)
 	equal(t, "the last value stays expected", *k.Plan.Expected.Value, 10.0)
+	equal(t, "expired expectation gives no judgement", k.Plan.Behind, nil)
 	clock.at = clock.at.AddDate(0, 0, -60)
 	k = goal().KeyResults[0].KeyResult
 	equal(t, "before the start", *k.Plan.TimeShare.Value, 0.0)
 	equal(t, "before the first point", k.Plan.Expected, unknown("expected_not_started"))
 	equal(t, "no difference before the first point", k.Plan.Difference, nil)
+	equal(t, "no judgement before the first point", k.Plan.Behind, nil)
 
 	// The rules of due_on hold for both, and a refused edit changes nothing.
 	for name, f := range map[string]domain.GoalFields{
@@ -91,7 +94,7 @@ func TestGoalPlanSaysOnlyWhatWasGiven(t *testing.T) {
 		"not a date":            {StartsOn: ptr("March"), Reason: "x"},
 		"points without reason": {Expected: points("2030-03-08", 3)},
 		"clear without reason":  {Expected: points()},
-		"falling values":        {Expected: points("2030-03-08", 3, "2030-03-09", 2), Reason: "x"},
+		"mixed direction":       {Expected: points("2030-03-08", 3, "2030-03-09", 2, "2030-03-10", 4), Reason: "x"},
 		"same date twice":       {Expected: points("2030-03-08", 3, "2030-03-08", 4), Reason: "x"},
 		"point without date":    {Expected: points("", 3), Reason: "x"},
 		"thirteen points": {Reason: "x", Expected: points("2030-01-01", 1, "2030-01-02", 1, "2030-01-03", 1, "2030-01-04", 1, "2030-01-05", 1,
@@ -103,6 +106,9 @@ func TestGoalPlanSaysOnlyWhatWasGiven(t *testing.T) {
 	}
 	if err := svc.EditObjective(ctx, deadlineAlice, o.ID, "", domain.GoalFields{Expected: &[]domain.ExpectedPoint{{On: "2030-03-08", Value: 0.5}}}); !errors.Is(err, ErrInvalid) {
 		t.Errorf("half a key result: got %v, want ErrInvalid", err)
+	}
+	if err := svc.EditObjective(ctx, deadlineAlice, o.ID, "", domain.GoalFields{Expected: points("2030-03-08", 2, "2030-03-12", 1)}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("falling objective values: got %v, want ErrInvalid", err)
 	}
 	if _, err := svc.RetitleDossier(ctx, deadlineAlice, "any", "", domain.GoalFields{StartsOn: ptr("2030-03-08")}); !errors.Is(err, ErrInvalid) {
 		t.Errorf("start of an item: got %v, want ErrInvalid", err)
@@ -116,4 +122,37 @@ func TestGoalPlanSaysOnlyWhatWasGiven(t *testing.T) {
 	equal(t, "cleared start", k.StartsOn, "")
 	equal(t, "cleared points", k.Expected, nil)
 	equal(t, "reason after clearing", k.Plan.Expected, unknown("expected_missing"))
+}
+
+func TestGoalPlanFallingCourse(t *testing.T) {
+	svc, _, clock := deadlineLedger(t) // 2030-03-11 00:00 UTC -> 2030-03-10 for alice
+	ctx := t.Context()
+	o := unwrap(svc.CreateObjective(ctx, deadlineAlice, "Wait time", 1))(t)
+	kr := unwrap(svc.CreateKeyResult(ctx, deadlineAlice, o.ID, "Median wait", domain.GoalFields{
+		Owner:        &deadlineAlice.ID,
+		CurrentValue: ptr("8 minutes"),
+		TargetValue:  ptr("2 minutes"),
+		Expected:     points("2030-03-08", 10, "2030-03-12", 2),
+	}))(t)
+	planOf := func() *domain.GoalPlan {
+		t.Helper()
+		got, _ := findObjective(unwrap(svc.GoalsView(ctx))(t), o.ID)
+		return got.KeyResults[0].KeyResult.Plan
+	}
+	// On 2030-03-10 expected is 6; current 8 is above the falling course -> behind.
+	p := planOf()
+	equal(t, "falling expected", *p.Expected.Value, 6.0)
+	equal(t, "falling difference", *p.Difference, 2.0)
+	equal(t, "above falling course is behind", *p.Behind, true)
+
+	// Lowering current to 5 (below expected 6) -> not behind.
+	check(t, svc.EditKeyResult(ctx, deadlineAlice, kr.ID, "", domain.GoalFields{CurrentValue: ptr("5 minutes")}))
+	p = planOf()
+	equal(t, "below falling course is not behind", *p.Behind, false)
+
+	// Past the last point (2030-03-13) -> no judgement.
+	clock.at = clock.at.AddDate(0, 0, 5)
+	p = planOf()
+	equal(t, "last value stays expected", *p.Expected.Value, 2.0)
+	equal(t, "expired falling expectation gives no judgement", p.Behind, nil)
 }

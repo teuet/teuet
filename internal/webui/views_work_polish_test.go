@@ -278,7 +278,8 @@ func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
 
 	// One focus ring everywhere: 2px solid accent with 2px offset, unclipped, distinct from selected row mark.
 	for _, theme := range []string{"light", "dark"} {
-		browser.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q`, theme))
+		browser.Eval(t, fmt.Sprintf(`window.scrollTo(0, 0); document.documentElement.dataset.theme = %q`, theme))
+		browser.Wait(t, `!document.querySelector(".o-block").classList.contains("is-compact")`)
 		if got := js(`
 			const probe = document.createElement("span");
 			probe.style.color = "var(--accent)";

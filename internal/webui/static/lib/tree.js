@@ -756,6 +756,233 @@ export function patchRail(list, lanes, fx, scrollToKR) {
   });
 }
 
+// ---- plan overview: neutral progress, optional expectation mark, six stage totals, top blocker ----------
+
+function stageTotalsOf(lane) {
+  const counts = Object.fromEntries(STAGES.map((s) => [s, 0]));
+  for (const kr of lane.key_results || []) {
+    for (const c of kr.rows || []) {
+      if (c.state === "confirmed" || c.state === "cancelled" || c.state === "parked") continue;
+      const stage = c.headline?.stage;
+      if (stage in counts) counts[stage]++;
+    }
+  }
+  return counts;
+}
+
+function peakStageOf(counts) {
+  let best = null;
+  for (const stage of STAGES) {
+    const count = counts[stage] || 0;
+    if (count > 0 && (!best || count > best.count)) best = { stage, count };
+  }
+  return best;
+}
+
+function topBlockerText(view) {
+  const counts = new Map();
+  for (const lane of view.lanes || []) {
+    for (const kr of lane.key_results || []) {
+      for (const c of kr.rows || []) {
+        if (c.state === "confirmed" || c.state === "cancelled") continue;
+        for (const handle of c.headline?.blocked_by || []) {
+          counts.set(handle, (counts.get(handle) || 0) + 1);
+        }
+      }
+    }
+  }
+  let top = null;
+  for (const [handle, n] of counts) {
+    if (!top || n > top.n || (n === top.n && handle < top.handle)) top = { handle, n };
+  }
+  const people = (view.people || []).filter((p) => p.at_risk).map((p) => p.member);
+  const list = people.join(t("work.people.sep"));
+  if (top && people.length) {
+    return t(top.n === 1 ? "work.overview.blocksOneWithRisk" : "work.overview.blocksWithRisk", { handle: top.handle, n: top.n, people: list });
+  }
+  if (top) return t(top.n === 1 ? "work.overview.blocksOne" : "work.overview.blocksMany", { handle: top.handle, n: top.n });
+  if (people.length) return t("work.overview.atRiskOnly", { people: list });
+  return "";
+}
+
+function overviewRow(onJump) {
+  const link = el("button", { type: "button", class: "ov-link", on: { click: () => link.dataset.target && onJump(link.dataset.target) } },
+    el("span", { class: "ov-pill mono" }),
+    el("span", { class: "ov-title" }));
+  const name = el("span", { class: "ov-name" });
+  const figure = el("span", { class: "ov-figure" },
+    el("span", { class: "ov-num mono tabular" }),
+    el("span", { class: "ov-diff mono tabular", hidden: true }));
+  const meter = el("div", { class: "ov-meter", role: "img" },
+    el("span", { class: "ov-meter-fill" }),
+    el("span", { class: "ov-meter-hatch", hidden: true }),
+    el("span", { class: "ov-meter-expected", hidden: true }));
+  const pace = el("div", { class: "ov-pace" });
+  const stages = el("div", { class: "ov-stages" },
+    STAGES.map((stage) => el("span", { class: "ov-stage", dataset: { stage } },
+      el("span", { class: "ov-stage-short", "aria-hidden": "true" }, t(`board.stage.short.${stage}`)),
+      el("span", { class: "ov-stage-val mono tabular" }))));
+  return el("div", { class: "ov-row" },
+    el("div", { class: "ov-info" },
+      el("div", { class: "ov-top" }, name, link, figure),
+      meter,
+      pace),
+    stages);
+}
+
+function patchOverviewRow(row, item) {
+  row.dataset.kind = item.all ? "all" : "objective";
+  const name = row.querySelector(".ov-name");
+  const link = row.querySelector(".ov-link");
+  if (item.all) {
+    name.hidden = false;
+    link.hidden = true;
+    setText(name, t("work.overview.all"));
+  } else {
+    const o = item.lane.objective || {};
+    name.hidden = true;
+    link.hidden = false;
+    link.dataset.target = `o:${o.id}`;
+    link.querySelector(".ov-pill").replaceChildren(...handleChildren(lastSeg(o.handle)));
+    const title = link.querySelector(".ov-title");
+    setText(title, o.title || lastSeg(o.handle));
+    title.title = o.title || "";
+  }
+  const o = item.lane?.objective;
+  const plan = o?.plan;
+  const expected = o?.expected;
+  const judged = Boolean(!item.all && expected && plan && plan.behind != null && plan.expected?.value != null && plan.difference != null);
+  const behind = judged && plan.behind === true;
+  const metText = t("work.overview.met", { reached: planNumber.format(item.reached), target: planNumber.format(item.target) });
+  setText(row.querySelector(".ov-num"), metText);
+  const diff = row.querySelector(".ov-diff");
+  diff.hidden = !judged;
+  diff.dataset.behind = String(behind);
+  setText(diff, judged ? signed(plan.difference) : "");
+
+  const pct = (v) => (item.target > 0 ? Math.max(0, Math.min(100, (v / item.target) * 100)) : 0);
+  const reachedPct = pct(item.reached);
+  const meter = row.querySelector(".ov-meter");
+  meter.querySelector(".ov-meter-fill").style.width = `${reachedPct}%`;
+  const expectedMark = meter.querySelector(".ov-meter-expected");
+  const hatch = meter.querySelector(".ov-meter-hatch");
+  const showExpected = judged && item.target > 0;
+  expectedMark.hidden = !showExpected;
+  hatch.hidden = !(behind && item.target > 0);
+  if (showExpected) {
+    const expPct = pct(plan.expected.value);
+    expectedMark.style.left = `${expPct}%`;
+    if (behind) {
+      hatch.style.left = `${Math.min(reachedPct, expPct)}%`;
+      hatch.style.width = `${Math.abs(expPct - reachedPct)}%`;
+    }
+  }
+  meter.setAttribute("aria-label", judged
+    ? `${metText} · ${t("planning.expected", { value: planNumber.format(plan.expected.value) })}${behind ? ` · ${t("work.overview.behind")}` : ""}`
+    : metText);
+
+  const pace = row.querySelector(".ov-pace");
+  const parts = [];
+  if (!item.all) {
+    if (plan?.time_share?.value != null) {
+      parts.push(t("work.overview.time", { percent: Math.round(plan.time_share.value * 100) }));
+    } else if (plan?.time_share?.unavailable === "starts_on_missing" || !o?.starts_on) {
+      parts.push(t("work.overview.startUnknown"));
+    } else if (plan?.time_share?.unavailable === "due_on_missing") {
+      parts.push(t("work.overview.dueUnknown"));
+    }
+    if (judged) {
+      parts.push(t("work.overview.estimate"));
+      if (behind) parts.push(t("work.overview.behind"));
+      parts.push(t("planning.expected", { value: planNumber.format(plan.expected.value) }));
+      parts.push(t("work.overview.expectedBy", { who: principal(expected.by), date: String(expected.at).slice(0, 10) }));
+    } else if (expected && plan?.expected?.unavailable === "expected_not_started") {
+      parts.push(t("planning.expectedFrom", { date: expected.points?.[0]?.on }));
+      parts.push(t("work.overview.expectedBy", { who: principal(expected.by), date: String(expected.at).slice(0, 10) }));
+    } else if (expected && plan?.expected?.value != null && plan?.behind == null && expected.points?.length) {
+      parts.push(t("work.overview.expectedEnded", { date: expected.points[expected.points.length - 1].on }));
+    }
+  }
+  pace.hidden = parts.length === 0;
+  setText(pace, parts.join(" · "));
+
+  for (const stage of STAGES) {
+    const cell = row.querySelector(`.ov-stage[data-stage="${stage}"]`);
+    const count = item.counts[stage] || 0;
+    cell.dataset.zero = String(count === 0);
+    cell.dataset.peak = String(item.peak?.stage === stage);
+    cell.title = `${stageName(stage)}: ${count}`;
+    setText(cell.querySelector(".ov-stage-val"), String(count));
+  }
+}
+
+export function createOverview(onJump) {
+  const head = el("div", { class: "ov-head" },
+    el("div", { class: "ov-head-left" },
+      el("span", { class: "ov-heading" }, t("work.overview.label")),
+      el("span", { class: "ov-peak" })),
+    el("div", { class: "ov-head-stages", "aria-hidden": "true" },
+      STAGES.map((stage) => el("span", { class: "ov-stage-head", dataset: { stage } }, stageName(stage)))));
+  const rows = el("div", { class: "ov-rows" });
+  const blocker = el("p", { class: "ov-blocker", hidden: true });
+  const section = el("section", { class: "plan-overview", dataset: { section: "overview" }, "aria-label": t("work.overview.label"), hidden: true },
+    head, rows, blocker);
+  section._onJump = onJump;
+  return section;
+}
+
+export function patchOverview(section, view, fx) {
+  const lanes = view.lanes || [];
+  section.hidden = lanes.length === 0;
+  if (lanes.length === 0) return;
+  const allCounts = Object.fromEntries(STAGES.map((s) => [s, 0]));
+  let totalReached = 0;
+  let totalTarget = 0;
+  const laneItems = lanes.map((lane) => {
+    const counts = stageTotalsOf(lane);
+    for (const stage of STAGES) allCounts[stage] += counts[stage];
+    const reached = lane.objective?.plan?.reached?.value ?? lane.outcome?.achieved ?? 0;
+    const target = lane.objective?.plan?.target?.value ?? lane.outcome?.krs ?? 0;
+    totalReached += reached;
+    totalTarget += target;
+    return { key: `ov:${lane.objective.id}`, all: false, lane, reached, target, counts, peak: peakStageOf(counts) };
+  });
+  const allPeak = peakStageOf(allCounts);
+  const peakNode = section.querySelector(".ov-peak");
+  peakNode.hidden = !allPeak;
+  setText(peakNode, allPeak ? t("work.overview.peak", { stage: stageName(allPeak.stage), n: allPeak.count }) : "");
+  for (const stage of STAGES) {
+    section.querySelector(`.ov-stage-head[data-stage="${stage}"]`).dataset.peak = String(allPeak?.stage === stage);
+  }
+  const items = [
+    { key: "ov:all", all: true, reached: totalReached, target: totalTarget, counts: allCounts, peak: allPeak },
+    ...laneItems,
+  ];
+  // Key overview rows with data-ov-key rather than data-key so j/k tree navigation (keys.js) stays on the tree.
+  const rows = section.querySelector(".ov-rows");
+  const have = new Map([...rows.children].map((n) => [n.dataset.ovKey, n]));
+  const next = items.map((item) => {
+    let node = have.get(item.key);
+    if (node) have.delete(item.key);
+    else {
+      node = overviewRow(section._onJump);
+      node.dataset.ovKey = item.key;
+    }
+    patchOverviewRow(node, item);
+    return node;
+  });
+  let ref = rows.firstChild;
+  for (const node of next) {
+    if (node === ref) ref = ref.nextSibling;
+    else rows.insertBefore(node, ref);
+  }
+  for (const gone of have.values()) gone.remove();
+  const blocker = section.querySelector(".ov-blocker");
+  const sentence = topBlockerText(view);
+  blocker.hidden = !sentence;
+  setText(blocker, sentence);
+}
+
 // ---- the Now strip (2.6): BoardView.status, the lines `teuet status` prints, in L0's groups and order -----
 
 const NOW_GROUPS = ["needs_you", "supervisor", "running", "waiting", "quota"];

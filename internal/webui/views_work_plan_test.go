@@ -126,3 +126,207 @@ func TestWorkPlanUpdatesInPlace(t *testing.T) {
 		}
 	}
 }
+
+func overviewFixture(behind bool) domain.BoardView {
+	board := portalFixture()
+	reading := func(v float64) domain.Reading[float64] { return domain.Reading[float64]{Value: &v} }
+	expectedBy := domain.Setting{By: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}, At: board.AsOf}
+	// Objective 1: active expectation, behind or caught up depending on argument.
+	reached := 1.0
+	if !behind {
+		reached = 2.0
+	}
+	o1 := &board.Lanes[0].Objective
+	o1.StartsOn, o1.DueOn = "2026-01-15", "2026-12-31"
+	o1.Expected = &domain.Expected{
+		Points:  []domain.ExpectedPoint{{On: "2026-01-15", Value: 0}, {On: "2026-12-31", Value: 3}},
+		Setting: expectedBy,
+	}
+	o1.Plan = &domain.GoalPlan{
+		TimeShare:  reading(0.75),
+		Reached:    reading(reached),
+		Target:     reading(3),
+		Expected:   reading(2),
+		Difference: new(reached - 2),
+		Behind:     &behind,
+	}
+	// Objective 2: neutral, start unknown, no expectation.
+	o2 := &board.Lanes[1].Objective
+	o2.StartsOn, o2.DueOn, o2.Expected = "", "2026-12-31", nil
+	o2.Plan = &domain.GoalPlan{
+		TimeShare: domain.Reading[float64]{Unavailable: "starts_on_missing"},
+		Reached:   reading(0),
+		Target:    reading(2),
+		Expected:  domain.Reading[float64]{Unavailable: "expected_missing"},
+	}
+	// Objective 3: expired expectation (older than its last point -> Behind is nil -> no judgement).
+	lane3 := board.Lanes[1]
+	lane3.Objective.ID = "obj-3"
+	lane3.Objective.Handle = domain.Handle{Handle: "O3"}
+	lane3.Objective.Title = "Expired expectation stays neutral"
+	lane3.Objective.StartsOn, lane3.Objective.DueOn = "2026-01-01", "2026-11-30"
+	lane3.Objective.Expected = &domain.Expected{
+		Points:  []domain.ExpectedPoint{{On: "2026-01-01", Value: 0}, {On: "2026-11-30", Value: 2}},
+		Setting: expectedBy,
+	}
+	lane3.Objective.Plan = &domain.GoalPlan{
+		TimeShare:  reading(1.0),
+		Reached:    reading(1),
+		Target:     reading(2),
+		Expected:   reading(2),
+		Difference: new(-1.0),
+		Behind:     nil,
+	}
+	lane3.Outcome = domain.TreeOutcome{KRs: 2, Achieved: 1, InProgress: 1}
+	lane3.KeyResults = nil
+	board.Lanes = append(board.Lanes, lane3)
+
+	// Make Review the clear peak stage and add blocked_by + at-risk people.
+	for i := range board.Lanes[0].KeyResults {
+		for j := range board.Lanes[0].KeyResults[i].Rows {
+			r := &board.Lanes[0].KeyResults[i].Rows[j]
+			if r.State != domain.DossierConfirmed && r.State != domain.DossierCancelled && r.State != domain.DossierParked {
+				r.Headline.Stage = domain.StageReview
+				r.Headline.BlockedBy = []string{"O1.KR1.W1"}
+			}
+		}
+	}
+	board.People = []domain.PersonStatus{
+		{Member: "alice", AtRisk: true, RiskReasons: []string{"overdue"}},
+		{Member: "bob", AtRisk: false},
+	}
+	return board
+}
+
+// TestWorkPlanOverview verifies the top-of-Work plan overview across light/dark and 1280/390:
+// neutral by default, expectation mark/hatch/difference only when L0 sets plan.behind, expired
+// expectations give no judgement, six stage totals align with the rows below, peak stage is
+// underlined and named in text, top blocker sentence renders, and keyed rows/focus survive updates.
+func TestWorkPlanOverview(t *testing.T) {
+	t.Parallel()
+	for _, width := range []int{1280, 390} {
+		for _, theme := range []string{"light", "dark"} {
+			t.Run(fmt.Sprintf("%s-%d", theme, width), func(t *testing.T) {
+				t.Parallel()
+				before := overviewFixture(true)
+				after := overviewFixture(false)
+				h := newWorkShell(t, before)
+				browser, cancel := workBrowser(t)
+				defer cancel()
+				browser.Call(t, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-color-scheme", "value": theme}}}, nil)
+				setViewport(t, browser, width, 900, width == 390)
+				browser.Navigate(t, h.srv.URL+"/#/work")
+				browser.Wait(t, `document.querySelectorAll(".plan-overview .ov-row").length === 4 && document.querySelector(".w-row") !== null`)
+
+				got := browser.EvalString(t, fmt.Sprintf(`(() => {
+					const errors = [];
+					const ov = document.querySelector(".plan-overview");
+					const all = ov.querySelector('[data-ov-key="ov:all"]');
+					const o1 = ov.querySelector('[data-ov-key="ov:%s"]');
+					const o2 = ov.querySelector('[data-ov-key="ov:%s"]');
+					const o3 = ov.querySelector('[data-ov-key="ov:%s"]');
+					if (!all.querySelector(".ov-num").textContent.includes("2 of 7 met")) errors.push("all num: " + all.querySelector(".ov-num").textContent);
+					if (!ov.querySelector(".ov-peak").textContent.includes("Most work waits in Review")) errors.push("peak: " + ov.querySelector(".ov-peak").textContent);
+					const peakCell = all.querySelector('.ov-stage[data-stage="review"]');
+					if (peakCell.dataset.peak !== "true") errors.push("review not peak");
+					if (!getComputedStyle(peakCell.querySelector(".ov-stage-val")).textDecorationLine.includes("underline")) errors.push("peak not underlined");
+
+					// O1: active expectation, behind -> expected line, hatch, signed diff, estimate, author/date.
+					if (o1.querySelector(".ov-diff").hidden || o1.querySelector(".ov-diff").textContent !== "−1") errors.push("o1 diff: " + o1.querySelector(".ov-diff").textContent);
+					if (o1.querySelector(".ov-meter-expected").hidden) errors.push("o1 expected line hidden");
+					if (o1.querySelector(".ov-meter-hatch").hidden) errors.push("o1 hatch hidden");
+					const o1Pace = o1.querySelector(".ov-pace").textContent;
+					for (const want of ["75%% of the time passed", "Estimate", "behind expected", "Expected today 2", "expected set by alice (human) on 2026-12-15"]) {
+						if (!o1Pace.includes(want)) errors.push("o1 pace missing " + want + ": " + o1Pace);
+					}
+
+					// O2: neutral, start unknown, no expectation -> no line, no hatch, no diff, no "late".
+					if (!o2.querySelector(".ov-diff").hidden) errors.push("o2 diff shown");
+					if (!o2.querySelector(".ov-meter-expected").hidden) errors.push("o2 expected shown");
+					if (!o2.querySelector(".ov-meter-hatch").hidden) errors.push("o2 hatch shown");
+					if (!o2.querySelector(".ov-pace").textContent.includes("Start unknown")) errors.push("o2 pace: " + o2.querySelector(".ov-pace").textContent);
+					if (/late/i.test(ov.textContent)) errors.push("word late present");
+
+					// O3: expired expectation -> no judgement (no line, no hatch, no diff, no estimate).
+					if (!o3.querySelector(".ov-diff").hidden) errors.push("o3 expired diff shown");
+					if (!o3.querySelector(".ov-meter-expected").hidden) errors.push("o3 expired expected shown");
+					if (!o3.querySelector(".ov-meter-hatch").hidden) errors.push("o3 expired hatch shown");
+					if (o3.querySelector(".ov-pace").textContent.includes("Estimate")) errors.push("o3 expired marked estimate");
+
+					// Top blocker sentence.
+					const blocker = ov.querySelector(".ov-blocker").textContent;
+					if (!blocker.includes("O1.KR1.W1 blocks") || !blocker.includes("alice")) errors.push("blocker: " + blocker);
+
+					// Desktop column alignment vs phone stacking.
+					if (%d === 1280) {
+						const ovCols = [...all.querySelectorAll(".ov-stage")].map((n) => n.getBoundingClientRect().left + n.getBoundingClientRect().width / 2);
+						const rowCols = [...document.querySelector(".w-row .w-track").querySelectorAll(".cell")].map((n) => n.getBoundingClientRect().left + n.getBoundingClientRect().width / 2);
+						for (let i = 0; i < 6; i++) {
+							if (Math.abs(ovCols[i] - rowCols[i]) > 1.5) errors.push("col " + i + " drift " + Math.round(ovCols[i] - rowCols[i]));
+						}
+					} else {
+						const fig = o1.querySelector(".ov-figure").getBoundingClientRect();
+						const meter = o1.querySelector(".ov-meter").getBoundingClientRect();
+						const pace = o1.querySelector(".ov-pace").getBoundingClientRect();
+						if (fig.bottom > meter.top + 1 || meter.bottom > pace.top + 1) errors.push("phone not stacked");
+						const tops = [...o1.querySelectorAll(".ov-stage")].map((n) => Math.round(n.getBoundingClientRect().top));
+						if (new Set(tops).size !== 1) errors.push("phone stages not one row: " + tops.join(","));
+					}
+
+					// No horizontal overflow and weights stay in 400/500/600.
+					const overflow = [document.documentElement, ov, ...ov.querySelectorAll(".ov-row")].filter((e) => e.scrollWidth > e.clientWidth);
+					if (overflow.length) errors.push("overflow: " + overflow.map((e) => e.className).join(","));
+					for (const node of ov.querySelectorAll(".ov-num, .ov-diff, .ov-pace, .ov-peak, .ov-blocker, .ov-stage-val")) {
+						const w = getComputedStyle(node).fontWeight;
+						if (!["400", "500", "600"].includes(w)) errors.push(node.className + " weight " + w);
+					}
+					const hex = color => "#" + color.match(/\d+/g).map(n => Number(n).toString(16).padStart(2, "0")).join("");
+					const bg = hex(getComputedStyle(document.body).backgroundColor);
+					const inks = [".ov-num", ".ov-pace", ".ov-peak", ".ov-blocker"].map((s) => hex(getComputedStyle(ov.querySelector(s)).color));
+					return JSON.stringify({ bg, inks, errors });
+				})()`, before.Lanes[0].Objective.ID, before.Lanes[1].Objective.ID, before.Lanes[2].Objective.ID, width))
+				if strings.Contains(got, `"errors":["`) {
+					t.Fatalf("overview assertions failed: %s", got)
+				}
+				// Verify >= 4.5:1 contrast on real background.
+				if parts := strings.Split(got, `"inks":[`); len(parts) == 2 {
+					bgStart := strings.Index(got, `"bg":"#`)
+					bgHex := got[bgStart+6 : bgStart+13]
+					rawInks := strings.Split(strings.Split(parts[1], "]")[0], ",")
+					for _, raw := range rawInks {
+						ink := strings.Trim(raw, `"`)
+						if ratio := contrast(ink, bgHex); ratio < 4.5 {
+							t.Errorf("overview ink %s on %s contrast %.2f < 4.5", ink, bgHex, ratio)
+						}
+					}
+				}
+
+				if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+					if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("overview-%s-%d.png", theme, width)), browser.Screenshot(t), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				// Live update: keyed node and keyboard focus on O1 link survive; hatch disappears once caught up.
+				o1Key := "ov:" + string(before.Lanes[0].Objective.ID)
+				browser.Eval(t, fmt.Sprintf(`(() => {
+					const o1 = document.querySelector('.plan-overview [data-ov-key="%s"]');
+					const link = o1.querySelector(".ov-link");
+					link.focus();
+					window.__ovRow = o1;
+					window.__ovLink = link;
+				})()`, o1Key))
+				h.serve(after)
+				h.push()
+				browser.Wait(t, fmt.Sprintf(`document.querySelector('.plan-overview [data-ov-key="%s"] .ov-diff')?.textContent === "±0"`, o1Key))
+				if kept := browser.EvalString(t, fmt.Sprintf(`(() => {
+					const o1 = document.querySelector('.plan-overview [data-ov-key="%s"]');
+					return JSON.stringify([o1 === window.__ovRow, document.activeElement === window.__ovLink, o1.querySelector(".ov-meter-hatch").hidden]);
+				})()`, o1Key)); kept != `[true,true,true]` {
+					t.Errorf("[same row, focus kept, hatch hidden] = %s", kept)
+				}
+				browser.AssertClean(t)
+			})
+		}
+	}
+}

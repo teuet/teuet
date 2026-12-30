@@ -31,6 +31,50 @@
 .scope-btn { min-height: 24px; padding: 0 8px; border: 0; border-radius: var(--r-tag); background: none; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap; }
 .scope-btn[aria-pressed="true"] { background: var(--panel-2); color: var(--ink); font-weight: 600; }
 
+/* ---- Plan overview: neutral progress, optional expectation mark, six stage totals, top blocker. ---- */
+.plan-overview { display: flex; flex-direction: column; border-bottom: 1px solid var(--line); padding-bottom: 8px; min-width: 0; }
+.plan-overview[hidden] { display: none; }
+.ov-head { display: grid; grid-template-columns: minmax(0, 1fr) 264px; column-gap: 16px; align-items: baseline; padding: 0 calc(92px + var(--pad) + 1px) 6px 0; }
+.ov-head-left { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+.ov-heading { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.ov-peak { font-size: 12px; font-weight: 500; color: var(--ink); }
+.ov-peak[hidden] { display: none; }
+.ov-head-stages, .ov-stages { display: grid; grid-template-columns: repeat(6, 44px); align-items: center; }
+.ov-stage-head { display: inline-flex; justify-content: center; font-size: var(--t-meta); font-weight: 600; color: var(--muted); white-space: nowrap; }
+.ov-stage-head[data-peak="true"] { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 2px; }
+.ov-rows { display: flex; flex-direction: column; min-width: 0; }
+.ov-row { display: grid; grid-template-columns: minmax(0, 1fr) 264px; column-gap: 16px; align-items: center; padding: 8px calc(92px + var(--pad) + 1px) 8px 0; border-top: 1px solid var(--line-soft); min-width: 0; }
+.ov-row[data-kind="all"] { border-top-color: var(--line); }
+.ov-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ov-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
+.ov-name { font-size: 13px; font-weight: 600; color: var(--ink); }
+.ov-name[hidden], .ov-link[hidden] { display: none; }
+.ov-link { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; padding: 0; border: 0; border-radius: var(--r-tag); background: none; color: var(--ink); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.ov-link:hover .ov-title { color: var(--accent-text); }
+.ov-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.ov-pill { flex: none; padding: 0 6px; border-radius: var(--r-tag); background: var(--panel-2); color: var(--ink); font-size: 11px; line-height: 18px; font-weight: 600; }
+.ov-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.ov-figure { flex: none; display: inline-flex; align-items: baseline; gap: 8px; white-space: nowrap; }
+.ov-num { font-family: var(--font-mono); font-size: 16px; line-height: 22px; font-weight: 600; font-variant-numeric: var(--numeric); color: var(--ink); }
+.ov-diff { font-family: var(--font-mono); font-size: 16px; line-height: 22px; font-weight: 600; font-variant-numeric: var(--numeric); color: var(--ink-2); }
+.ov-diff[data-behind="true"] { color: var(--ink); }
+.ov-diff[hidden] { display: none; }
+.ov-meter { position: relative; height: 8px; border-radius: 2px; background: var(--track); }
+.ov-meter-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 2px; background: var(--ink-2); }
+.ov-meter-hatch { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(-45deg, var(--ink) 0 2px, transparent 2px 5px); }
+.ov-meter-hatch[hidden] { display: none; }
+.ov-meter-expected { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--ink); }
+.ov-meter-expected[hidden] { display: none; }
+.ov-pace { font-size: 12px; line-height: 18px; color: var(--muted); overflow-wrap: anywhere; }
+.ov-pace[hidden] { display: none; }
+.ov-stage { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; }
+.ov-stage-short { display: none; font-size: 11px; line-height: 14px; font-weight: 600; color: var(--muted); }
+.ov-stage-val { font-family: var(--font-mono); font-size: 13px; line-height: 20px; font-weight: 400; font-variant-numeric: var(--numeric); color: var(--ink); }
+.ov-stage[data-zero="true"] .ov-stage-val { color: var(--muted); }
+.ov-stage[data-peak="true"] .ov-stage-val { font-weight: 600; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 2px; }
+.ov-blocker { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line-soft); font-size: 12px; line-height: 18px; color: var(--ink-2); }
+.ov-blocker[hidden] { display: none; }
+
 /* ---- The Now strip (2.6): the lines of BoardView.status in their groups, with its empty line. ---- */
 .now-strip { display: flex; flex-direction: column; gap: 4px; }
 .now-head { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
@@ -273,6 +317,20 @@
   .rail-list::-webkit-scrollbar { display: none; }
   .rail-entry { flex: none; flex-direction: row; width: auto; gap: 6px; height: 36px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; white-space: nowrap; }
   .work-scope { flex: none; flex-direction: row; margin: 0 0 0 4px; margin-top: 0; padding: 0; border: 0; }
+  .plan-overview { padding: 0 var(--pad) 4px; }
+  .ov-head { display: block; padding: 0 0 4px; }
+  .ov-head-stages { display: none; }
+  .ov-row { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 6px 0; }
+  .ov-info { gap: 3px; }
+  .ov-top { gap: 8px; }
+  .ov-num, .ov-diff { font-size: 14px; line-height: 18px; }
+  .ov-meter { height: 6px; }
+  .ov-pace { font-size: 11px; line-height: 15px; }
+  .ov-stages { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+  .ov-stage { flex-direction: row; gap: 3px; }
+  .ov-stage-short { display: inline; }
+  .ov-stage-val { font-size: 12px; line-height: 16px; }
+  .ov-blocker { margin-top: 4px; padding-top: 4px; font-size: 11px; line-height: 16px; }
   .now-strip { padding: 0 var(--pad); }
   .now-groups { max-block-size: 24svh; overflow-y: auto; scroll-snap-type: y proximity; }
   .now-row { scroll-snap-align: end; }

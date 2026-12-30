@@ -67,6 +67,7 @@ type GoalPlan struct {
 	Target     Reading[float64] `json:"target"`
 	Expected   Reading[float64] `json:"expected"`             // today; the expected member of the goal says who set it
 	Difference *float64         `json:"difference,omitempty"` // reached minus expected, when both are known
+	Behind     *bool            `json:"behind,omitempty"`     // below a rising course or above a falling one; nil when expired or unknown
 }
 
 // FirstGoalFields provides the zero patch for callers that only supply a title.
