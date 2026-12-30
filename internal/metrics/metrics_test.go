@@ -33,8 +33,11 @@ func TestReportEmpty(t *testing.T) {
 	if report.AsOf != now || report.Window != (domain.TimeRange{From: now.Add(-28 * day), To: now}) {
 		t.Fatalf("report time = %v, window = %+v", report.AsOf, report.Window)
 	}
-	if report.ContractVersion != domain.ReadContractVersion || report.MetricDefVer != metrics.DefinitionVersion || len(report.Measurements) != 9 {
+	if report.ContractVersion != domain.ReadContractVersion || report.MetricDefVer != metrics.DefinitionVersion || len(report.Measurements) != 8 {
 		t.Fatalf("unexpected report metadata: %+v", report)
+	}
+	if slices.ContainsFunc(report.Measurements, func(m metrics.Measurement) bool { return m.Name == "core_object_count" }) {
+		t.Fatalf("unexpected core_object_count in report: %+v", report.Measurements)
 	}
 	if len(report.RepoIDs) != 0 || report.Repositories == nil || len(report.Repositories) != 0 || len(report.ConfirmedByBasis) != 2 {
 		t.Fatalf("unexpected source scope or basis split: %+v", report)
@@ -51,9 +54,6 @@ func TestReportEmpty(t *testing.T) {
 			if m.Reading.Basis != nil || m.Reading.Freshness == nil || *m.Reading.Freshness != now {
 				t.Errorf("%s reading = %+v, want unavailable at %v without a basis", m.Name, m.Reading, now)
 			}
-		case metrics.CoreObjectCount:
-			assertMeasuredAt(t, m, now)
-			assertValue(t, m, 5)
 		default:
 			assertMeasuredAt(t, m, now)
 			assertUnavailable(t, m, "no ")

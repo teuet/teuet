@@ -2258,12 +2258,13 @@ func subtractSessionUsage(run *domain.Run, req RunReceipt, earlier *domain.Sessi
 		}
 		return new(*cur - *prev), false
 	}
-	var prevTokens, prevIn, prevCache, prevOut, prevTurns *int64
+	var prevTokens *int64
+	var previous domain.TokenParts
 	var prevCost *float64
 	if earlier != nil {
-		prevTokens, prevIn, prevCache, prevOut, prevTurns, prevCost =
-			earlier.Tokens, earlier.Input, earlier.CacheRead, earlier.Output, earlier.Turns, earlier.Cost
+		prevTokens, previous, prevCost = earlier.Tokens, earlier.TokenParts, earlier.Cost
 	}
+	current, previous := domain.AlignWrites(req.TokenParts, previous)
 	var unknownTotal bool
 	run.Tokens, unknownTotal = subInt(req.Tokens, prevTokens)
 	if unknownTotal {
@@ -2271,10 +2272,11 @@ func subtractSessionUsage(run *domain.Run, req RunReceipt, earlier *domain.Sessi
 	} else {
 		run.TokensUnavailable = ""
 	}
-	run.Input, _ = subInt(req.Input, prevIn)
-	run.CacheRead, _ = subInt(req.CacheRead, prevCache)
-	run.Output, _ = subInt(req.Output, prevOut)
-	run.Turns, _ = subInt(req.Turns, prevTurns)
+	run.Input, _ = subInt(current.Input, previous.Input)
+	run.CacheWrite, _ = subInt(current.CacheWrite, previous.CacheWrite)
+	run.CacheRead, _ = subInt(current.CacheRead, previous.CacheRead)
+	run.Output, _ = subInt(current.Output, previous.Output)
+	run.Turns, _ = subInt(current.Turns, previous.Turns)
 	if req.PeakStepTokens != nil {
 		run.Turns = req.Turns // Measured steps describe the current run even when spend is cumulative.
 	}

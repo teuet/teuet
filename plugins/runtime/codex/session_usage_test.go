@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/plugin"
@@ -174,5 +176,24 @@ func TestCodexPollInsideCell(t *testing.T) {
 				t.Fatalf("waiting tokens = %d, want %d", *got, *tc.waiting)
 			}
 		})
+	}
+}
+
+func TestCodexCacheWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name, usage  string
+		input, write *int64
+	}{
+		{"real capture", strings.Split(probeStream, "\n")[3], new(int64(3716)), new(int64(0))},
+		{"writes inside the input", `{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":60,"cache_write_input_tokens":30,"output_tokens":5}}`, new(int64(10)), new(int64(30))},
+		{"writes not reported", `{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":5}}`, new(int64(40)), nil},
+	} {
+		tokens, parts := extractCodexUsage([]byte(tc.usage))
+		if !reflect.DeepEqual(parts.Input, tc.input) || !reflect.DeepEqual(parts.CacheWrite, tc.write) {
+			t.Errorf("%s: parts = %+v", tc.name, parts)
+		}
+		if tc.name != "real capture" && *tokens != 105 {
+			t.Errorf("%s: tokens = %d, want 105", tc.name, *tokens)
+		}
 	}
 }

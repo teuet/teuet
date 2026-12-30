@@ -15,7 +15,7 @@ import (
 
 // Metric definitions and reporting thresholds are fixed by SPEC §13 and Appendix A.
 const (
-	DefinitionVersion = 4 // 4: cost estimates use declared model prices
+	DefinitionVersion = 5 // 5: cost estimates price cache writes on their own
 	Window            = 28 * 24 * time.Hour
 	DefectMaturity    = 30 * 24 * time.Hour
 	HitWindow         = 24 * time.Hour
@@ -33,7 +33,6 @@ const (
 	AskResponseMedian  Name = "ask_response_median_seconds"
 	AskResponseP95     Name = "ask_response_p95_seconds"
 	LinkageRate        Name = "linkage_rate"
-	CoreObjectCount    Name = "core_object_count"
 
 	// Cost and meta-overhead metrics (SPEC §13.1, §13.3).
 	CostPerConfirmed  Name = "cost_per_confirmed_dossier"
@@ -222,13 +221,11 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 				return err
 			}
 			costPer, metaShare, metaOverheadTotals := costMetrics(runs, prices, confirmed, evidence, window, asOf)
-			core := measurement(CoreObjectCount, asOf, cohort{}, cohort{})
-			core.Reading.Value = new(5.0)
 			report.Measurements = []Measurement{
 				rate(ActiveCorrections, corrections, confirmed, asOf, "no confirmed dossiers in the window"),
 				rate(HumanInterventions, interventions, confirmed, asOf, "no confirmed dossiers in the window"),
 				rate(ReportedDefectRate, defects, mature, asOf, "no mature confirmations for ledger-reported defects"),
-				median, p95, linkage, core, costPer, metaShare,
+				median, p95, linkage, costPer, metaShare,
 			}
 			if efficiency == nil {
 				return nil

@@ -262,6 +262,7 @@ type itemCost struct {
 	policy    string
 	usd       float64
 	estimated bool
+	note      string
 	unusable  bool
 }
 
@@ -282,6 +283,7 @@ func itemCosts(runs []domain.Run, prices metrics.Prices) map[domain.ID]itemCost 
 		} else {
 			c.usd += *amount.Value
 			c.estimated = c.estimated || *amount.Basis == domain.BasisEstimated
+			c.note = cmp.Or(c.note, amount.Note)
 		}
 		costs[*run.DossierID] = c
 	}
@@ -306,6 +308,7 @@ func cheaperProfileReminder(w workFacts, prices metrics.Prices) string {
 	type sample struct {
 		amounts   []float64
 		estimated bool
+		note      string
 	}
 	samples := make(map[profile]map[string]sample) // by policy version
 	newest := make(map[string]time.Time)           // an item pins the version in force when it is created
@@ -331,6 +334,7 @@ func cheaperProfileReminder(w workFacts, prices metrics.Prices) string {
 		s := samples[p][cost.policy]
 		s.amounts = append(s.amounts, cost.usd)
 		s.estimated = s.estimated || cost.estimated
+		s.note = cmp.Or(s.note, cost.note)
 		samples[p][cost.policy] = s
 		if at, ok := newest[cost.policy]; !ok || d.CreatedAt.After(at) {
 			newest[cost.policy] = d.CreatedAt
@@ -366,6 +370,9 @@ func cheaperProfileReminder(w workFacts, prices metrics.Prices) string {
 				basis := "measured"
 				if a.estimated || b.estimated {
 					basis = "estimated"
+				}
+				if cmp.Or(a.note, b.note) == domain.NoteCacheWritesAsInput {
+					basis += " with cache writes priced as input"
 				}
 				reminder = fmt.Sprintf("Consider %s for complexity %s (median cost $%.4g, %d items) over %s (median cost $%.4g, %d items). Costs are %s and include rework and review under %s.",
 					name(cheap.key), cheap.size, low, len(a.amounts), name(dear.key), high, len(b.amounts), basis, versions[i])

@@ -117,7 +117,7 @@ func testTokenReportAvailability(t *testing.T, open func() *ledgerDB) {
 	ctx := t.Context()
 	d := makeDossier("alice-item")
 	insertDossiers(t, db, d)
-	parts := domain.TokenParts{Input: new(int64(4)), CacheRead: new(int64(3)), Output: new(int64(2))}
+	parts := domain.TokenParts{Input: new(int64(3)), CacheWrite: new(int64(1)), CacheRead: new(int64(3)), Output: new(int64(2))}
 	must(t, db.Update(ctx, func(tx Tx) error {
 		add := func(id domain.ID, role domain.RunRole, outcome *domain.RunOutcome, tokens *int64, parts domain.TokenParts) {
 			run := domain.Run{ID: id, DossierID: &d.ID, IntentRev: 1, Role: role, Runtime: "claude",
@@ -149,6 +149,7 @@ func testTokenReportAvailability(t *testing.T, open func() *ledgerDB) {
 	equal(t, writing.Runs, 3)
 	equal(t, *writing.Tokens, int64(9))
 	equal(t, *writing.Input, *parts.Input)
+	equal(t, *writing.CacheWrite, *parts.CacheWrite)
 	equal(t, *writing.CacheRead, *parts.CacheRead)
 	equal(t, *writing.Output, *parts.Output)
 	equal(t, writing.Unavailable, "")
@@ -164,7 +165,7 @@ func testTokenReportAvailability(t *testing.T, open func() *ledgerDB) {
 		g := groups[name]
 		equal(t, g.Runs, 0)
 		equal(t, g.Unavailable, "")
-		for _, value := range []*int64{g.Tokens, g.Input, g.CacheRead, g.Output} {
+		for _, value := range []*int64{g.Tokens, g.Input, g.CacheWrite, g.CacheRead, g.Output} {
 			if value == nil || *value != 0 {
 				t.Errorf("empty %s group = %+v, want zero usage", name, g)
 			}
@@ -328,4 +329,50 @@ func testTokenReportConfirmedByTaskType(t *testing.T, open func() *ledgerDB) {
 		sum += got.Count
 	}
 	equal(t, sum, report.Confirmed.Count)
+}
+
+func TestTokenReportMixesKnownAndUnknownCacheWrites(t *testing.T) {
+	onBothStores(t, func(t *testing.T, open func() *ledgerDB) {
+		db := open()
+		ctx := t.Context()
+		must(t, db.Update(ctx, func(tx Tx) error {
+			for id, parts := range map[domain.ID]domain.TokenParts{
+				"new": {Input: new(int64(1)), CacheWrite: new(int64(6)), CacheRead: new(int64(2)), Output: new(int64(1)), Turns: new(int64(2))},
+				"old": {Input: new(int64(7)), CacheRead: new(int64(2)), Output: new(int64(1))},
+			} {
+				must(t, tx.InsertRun(ctx, domain.Run{ID: id, Role: domain.RunAuditor, Runtime: "claude", QueuedAt: testTime, EndedAt: &testTime,
+					LeaseEpoch: 1, NodeID: "node", Outcome: new(domain.RunSucceeded), Tokens: new(int64(10)), TokenParts: parts},
+					event(id, domain.EventRunQueued, domain.EntityRun, id)))
+			}
+			e := event("hosted", domain.EventHostedTokenUsage, domain.EntityMember, "alice")
+			e.At = testTime
+			usage := domain.HostedTokenUsage{Session: "session", Tokens: new(int64(10)),
+				TokenParts: domain.TokenParts{Input: new(int64(1)), CacheWrite: new(int64(6)), CacheRead: new(int64(2)), Output: new(int64(1))}}
+			e.Detail.HostedTokenUsage, e.Detail.TokenIncrease = &usage, &usage
+			return tx.AppendEvent(ctx, e)
+		}))
+		report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
+			return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: testTime.Add(time.Second)})
+		})
+		for _, g := range report.Stages {
+			switch g.Name {
+			case "audit":
+				equal(t, *g.Tokens, int64(20))
+				equal(t, *g.Input, int64(14))
+				equal(t, g.CacheWrite, nil)
+				equal(t, g.Unavailable, "token_parts_not_reported")
+			case "supervisor":
+				equal(t, *g.Input, int64(1))
+				equal(t, *g.CacheWrite, int64(6))
+			}
+		}
+		for _, run := range report.Expensive {
+			if run.ID == "new" {
+				equal(t, *run.CacheWrite, int64(6))
+				equal(t, *run.InputPerTurn, 3.5)
+			} else {
+				equal(t, run.CacheWrite, nil)
+			}
+		}
+	})
 }

@@ -33,9 +33,9 @@ func (s Spend) parts() domain.TokenParts {
 		if read == nil {
 			read = s.CacheReadShort
 		}
-		return domain.TokenParts{Input: sumTokens(s.Input, s.CacheWrite), CacheRead: read, Output: s.Output}
+		return domain.TokenParts{Input: s.Input, CacheWrite: s.CacheWrite, CacheRead: read, Output: s.Output}
 	}
-	return domain.TokenParts{Input: sumTokens(s.InputCamel, s.WriteCamel), CacheRead: s.ReadCamel, Output: s.OutputCamel}
+	return domain.TokenParts{Input: s.InputCamel, CacheWrite: s.WriteCamel, CacheRead: s.ReadCamel, Output: s.OutputCamel}
 }
 
 func (s Spend) tokens() *int64 {

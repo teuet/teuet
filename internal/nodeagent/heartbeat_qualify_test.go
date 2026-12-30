@@ -415,7 +415,7 @@ func TestRollingRestartHeartbeatBeforeQualification(t *testing.T) {
 
 	db := openTestLedger(t)
 
-	clock := wallClock{}
+	clock := newAnchoredClock(liveClockStart)
 	ids := &atomicIDs{}
 	svc := kernel.New(db, clock, ids, kernel.Config{}, nil, work.New(ids))
 

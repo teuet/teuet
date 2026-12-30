@@ -406,6 +406,42 @@ func ownProgram(cfg Config) string {
 	return kept
 }
 
+// ownTeuetBin returns a private directory holding only this node's executable as
+// "teuet" (or "teuet.exe" on Windows), so a run finds the node's own CLI before any
+// older installation on PATH without reordering other tools.
+func ownTeuetBin(tmpDir string) string {
+	if tmpDir == "" {
+		return ""
+	}
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return ""
+	}
+	info, err := os.Stat(exe)
+	if err != nil || info.IsDir() {
+		return ""
+	}
+	binDir := filepath.Join(tmpDir, "teuet-bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		return ""
+	}
+	dst := filepath.Join(binDir, releaseBinaryName)
+	if _, err := os.Lstat(dst); err == nil {
+		return binDir
+	}
+	if runtime.GOOS != "windows" {
+		err = os.Symlink(exe, dst)
+	} else {
+		err = os.Link(exe, dst)
+	}
+	if err != nil {
+		if err := copyFile(exe, dst); err != nil {
+			return ""
+		}
+	}
+	return binDir
+}
+
 func (l l3CLI) run(ctx context.Context, args ...string) ([]byte, error) {
 	args = slices.Concat(l.target, args)
 	out, err := exec.CommandContext(ctx, l.program, args...).Output()
@@ -1845,16 +1881,16 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 }
 
 type runtimeWorkspace struct {
-	wt                                                            Worktree
-	repoID                                                        domain.ID
-	repoRoot, outputDir                                           string
-	preHEAD, patchBase, priorDraft, priorDeliveryOID, replayedOID string
-	prompt                                                        string
-	scopedCheckLine                                               string
-	resumed, bundled                                              bool
-	reviews                                                       []reviewCheckout
-	exposed                                                       []domain.Hit
-	shadowChecks                                                  []domain.Check
+	wt                                                                            Worktree
+	repoID                                                                        domain.ID
+	repoRoot, outputDir                                                           string
+	preHEAD, patchBase, priorDraft, priorDeliveryOID, replayedOID, supersededHEAD string
+	prompt                                                                        string
+	scopedCheckLine                                                               string
+	resumed, bundled                                                              bool
+	reviews                                                                       []reviewCheckout
+	exposed                                                                       []domain.Hit
+	shadowChecks                                                                  []domain.Check
 }
 
 // executeRun owns the temporary directory. Worktrees and bundle workspaces are retained for resume.
@@ -1991,6 +2027,11 @@ func (a *agent) prepareRuntimeWorkspace(ctx context.Context, run domain.Run, pul
 						return w, fmt.Errorf("replay earlier delivery: %w", err)
 					}
 				}
+			}
+		} else if !readOnly && w.priorDeliveryOID != "" {
+			w.supersededHEAD, err = syncResumedDelivery(ctx, w.repoRoot, w.wt.Path, baseRef, w.priorDeliveryOID)
+			if err != nil {
+				return w, err
 			}
 		}
 		if !readOnly && strings.Contains(w.prompt, dispatch.WorkerScopedCheckLine) {
@@ -2442,6 +2483,13 @@ func (a *agent) prepareRuntimeStart(ctx context.Context, run domain.Run, pull ke
 		key, value, _ := strings.Cut(entry, "=")
 		env[key] = value
 	}
+	if bin := ownTeuetBin(tmpDir); bin != "" {
+		if path := cmp.Or(env["PATH"], os.Getenv("PATH")); path != "" {
+			env["PATH"] = bin + string(os.PathListSeparator) + path
+		} else {
+			env["PATH"] = bin
+		}
+	}
 	resources := ""
 	if a.cfg.ConfigFile != "" {
 		if data, err := a.readConfigFile(); err == nil {
@@ -2526,7 +2574,7 @@ func (a *agent) collectRuntimeOutput(ctx context.Context, run domain.Run, pull k
 		a.finishProposerRun(ctx, run, output, receipt)
 	case run.Role == domain.RunWorker && w.wt.Path != "":
 		a.finishWorkerDelivery(ctx, run, pull, w.wt, w.bundled, w.resumed, w.repoRoot, w.outputDir, output,
-			w.patchBase, w.preHEAD, w.priorDeliveryOID, w.replayedOID, w.priorDraft, receipt)
+			w.patchBase, w.preHEAD, w.priorDeliveryOID, w.replayedOID, w.supersededHEAD, w.priorDraft, receipt)
 	}
 }
 
@@ -2554,6 +2602,48 @@ func (a *agent) describeChange(ctx context.Context, root, tip, base string, rece
 
 const replayedDeliveryPrompt = "The worktree already contains the earlier delivery on top of main; any instruction to cherry-pick it is already done.\n\n"
 
+func fetchCommit(ctx context.Context, wtPath, repoRoot, oid string) error {
+	_, err := merge.RunGit(ctx, wtPath, "fetch", "--no-tags", "--no-write-fetch-head",
+		"--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack", "--", repoRoot, oid)
+	return err
+}
+
+// syncResumedDelivery ensures commitOID is present in a resumed worker worktree and
+// checks it out on a clean worktree unless HEAD already holds newer work (SPEC §8.7).
+// When HEAD predates commitOID, it returns that superseded HEAD so handing it back is not a new delivery.
+func syncResumedDelivery(ctx context.Context, repoRoot, wtPath, baseRef, commitOID string) (string, error) {
+	head, err := gitLine(ctx, wtPath, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("read resumed worktree HEAD: %w", err)
+	}
+	if head == commitOID {
+		return "", nil
+	}
+	if _, err := merge.RunGit(ctx, wtPath, "cat-file", "-e", commitOID+"^{commit}"); err != nil {
+		if err := fetchCommit(ctx, wtPath, repoRoot, commitOID); err != nil {
+			return "", fmt.Errorf("fetch current delivery %s into resumed worktree: %w", commitOID, err)
+		}
+	}
+	// Preserve commits newer than the delivery made by an unfinished round.
+	if _, err := merge.RunGit(ctx, wtPath, "merge-base", "--is-ancestor", commitOID, head); err == nil {
+		return "", nil
+	}
+	if baseOID, err := resolveLocalRef(ctx, repoRoot, cmp.Or(strings.TrimSpace(baseRef), "HEAD")+"^{commit}"); err == nil {
+		headFork, err1 := gitLine(ctx, wtPath, "merge-base", baseOID, head)
+		priorFork, err2 := gitLine(ctx, wtPath, "merge-base", baseOID, commitOID)
+		if err1 == nil && err2 == nil && head != headFork && scopedBaseAdvanced(ctx, wtPath, priorFork, headFork) {
+			return "", nil
+		}
+	}
+	status, err := merge.RunGit(ctx, wtPath, "status", "--porcelain", "--untracked-files=all")
+	if err == nil && status == "" {
+		if _, err := merge.RunGit(ctx, wtPath, "reset", "--hard", commitOID); err != nil {
+			return "", fmt.Errorf("checkout current delivery %s in resumed worktree: %w", commitOID, err)
+		}
+	}
+	return head, nil
+}
+
 // replayEarlierDelivery replays the item's unmerged delivery commit onto the prepared base
 // when its Git object exists on this node (or can be applied from a scanned CAS patch) and
 // replays cleanly. Missing commits or conflicts leave the fresh worktree at its prepared base (SPEC §8.7).
@@ -2568,8 +2658,7 @@ func (a *agent) replayEarlierDelivery(ctx context.Context, repoRoot, wtPath, bas
 	if err != nil || replayedOID == "" || replayedOID == baseOID {
 		return "", nil
 	}
-	if _, err := merge.RunGit(ctx, wtPath, "fetch", "--no-tags", "--no-write-fetch-head",
-		"--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack", "--", repoRoot, replayedOID); err != nil {
+	if err := fetchCommit(ctx, wtPath, repoRoot, replayedOID); err != nil {
 		return "", nil
 	}
 	if _, err := merge.RunGit(ctx, wtPath, "reset", "--hard", replayedOID); err != nil {

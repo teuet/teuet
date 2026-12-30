@@ -49,22 +49,13 @@ func (u claudeUsage) cacheWriteSplit() (write5m, write1h int64) {
 }
 
 func (u claudeUsage) parts() (int64, domain.TokenParts) {
-	var input, total int64
+	var total int64
 	for _, n := range []*int64{u.Input, u.Write, u.Read, u.Output} {
 		if n != nil {
 			total += *n
 		}
 	}
-	var combined *int64
-	if u.Input != nil || u.Write != nil {
-		for _, n := range []*int64{u.Input, u.Write} {
-			if n != nil {
-				input += *n
-			}
-		}
-		combined = &input
-	}
-	return total, domain.TokenParts{Input: combined, CacheRead: u.Read, Output: u.Output}
+	return total, domain.TokenParts{Input: u.Input, CacheWrite: u.Write, CacheRead: u.Read, Output: u.Output}
 }
 
 type claudeTranscriptEntry struct {

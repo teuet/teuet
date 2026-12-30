@@ -533,10 +533,6 @@ func newGovMockState() *govMockState {
 				Name: "active_global_rule_count", Category: "weight",
 				Reading: domain.Measured(2.0, now), SampleSize: 2, Evidence: domain.EmptyEvidence(),
 			},
-			{
-				Name: "core_object_count", Category: "weight",
-				Reading: domain.Measured(5.0, now), SampleSize: 5, Evidence: domain.EmptyEvidence(),
-			},
 		},
 		AuditHealth: domain.AuditHealthReading{
 			Precision: domain.MetricReading{

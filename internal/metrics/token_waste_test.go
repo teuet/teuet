@@ -246,6 +246,13 @@ func TestTokenWasteUsesDeclaredPricesForTheWholeDay(t *testing.T) {
 		t.Fatalf("contributors = %+v", s.Parts)
 	}
 
+	l.runs[1].Input, l.runs[1].CacheWrite, l.runs[1].Output = new(int64(0)), new(int64(million)), new(int64(0))
+	s = l.share(hosted, zeroIncrease)
+	if s.Unit != domain.WasteUSD || !strings.Contains(s.PricingReason, "Cache writes are priced as input") {
+		t.Fatalf("reading with cache writes = %+v", s)
+	}
+	checkAmount("total with cache writes", s.TotalUSD, 71)
+
 	l.runs[2].Model = new("unpriced")
 	s = l.share(hosted, zeroIncrease)
 	if s.Unit != domain.WasteTokens || s.TotalUSD != nil || s.WasteUSD != nil || s.Parts[0].USD != nil ||

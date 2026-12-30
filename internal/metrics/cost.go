@@ -31,7 +31,7 @@ func ModelPrices(pools []domain.PoolSnapshot) Prices {
 func (prices Prices) declare(key [2]string, price *domain.ModelPrice) {
 	if previous, ok := prices[key]; !ok {
 		prices[key] = price
-	} else if price == nil || previous != nil && *previous != *price {
+	} else if price == nil || previous != nil && !previous.Equal(*price) {
 		prices[key] = nil
 	}
 }
@@ -71,7 +71,7 @@ func (prices Prices) RunAmount(run domain.Run) domain.Reading[float64] {
 
 func (prices Prices) estimatedRunAmount(run domain.Run) domain.Reading[float64] {
 	at := *run.EndedAt
-	if run.Input == nil && run.CacheRead == nil && run.Output == nil && run.Tokens == nil {
+	if run.Input == nil && run.CacheWrite == nil && run.CacheRead == nil && run.Output == nil && run.Tokens == nil {
 		return domain.Reading[float64]{}
 	}
 	model := ""
@@ -89,8 +89,18 @@ func (prices Prices) estimatedRunAmount(run domain.Run) domain.Reading[float64] 
 		return domain.Unavailable[float64](fmt.Sprintf("conflicting prices for %s/%s", run.Runtime, model), at)
 	}
 	var amount float64
-	counts := [...]*int64{run.Input, run.CacheRead, run.Output}
-	rates := [...]float64{price.Input, price.CacheRead, price.Output}
+	// An unknown count of cache writes is not a missing part: Input includes them then.
+	writes, writeRate, note := int64(0), price.Input, ""
+	if run.CacheWrite != nil {
+		writes = *run.CacheWrite
+	}
+	if price.CacheWrite != nil {
+		writeRate = *price.CacheWrite
+	} else if writes > 0 {
+		note = domain.NoteCacheWritesAsInput
+	}
+	counts := [...]*int64{run.Input, &writes, run.CacheRead, run.Output}
+	rates := [...]float64{price.Input, writeRate, price.CacheRead, price.Output}
 	var tokens int64
 	missing := false
 	reason := fmt.Sprintf("token breakdown is unavailable for %s/%s (run %s)", run.Runtime, model, run.ID)
@@ -108,7 +118,7 @@ func (prices Prices) estimatedRunAmount(run domain.Run) domain.Reading[float64] 
 	if (missing && run.Tokens == nil) || (run.Tokens != nil && *run.Tokens != tokens) || math.IsInf(amount, 0) {
 		return domain.Unavailable[float64](reason, at)
 	}
-	return domain.Reading[float64]{Value: &amount, Basis: new(domain.BasisEstimated), Freshness: &at}
+	return domain.Reading[float64]{Value: &amount, Basis: new(domain.BasisEstimated), Freshness: &at, Note: note}
 }
 
 type costTotal struct {
@@ -116,6 +126,7 @@ type costTotal struct {
 	settled                    int
 	missingModel, settledModel bool
 	estimated                  bool
+	note                       string
 	missing                    []string
 	reasons                    []string
 }
@@ -138,6 +149,7 @@ func (c *costTotal) add(run domain.Run, amount domain.Reading[float64]) {
 		c.meta += *amount.Value
 	}
 	c.estimated = c.estimated || *amount.Basis == domain.BasisEstimated
+	c.note = cmp.Or(c.note, amount.Note)
 }
 
 func (c costTotal) reading(value float64, at time.Time) domain.Reading[float64] {
@@ -154,7 +166,7 @@ func (c costTotal) reading(value float64, at time.Time) domain.Reading[float64] 
 	case math.IsInf(c.total, 0):
 		return domain.Unavailable[float64]("total cost exceeds the supported range", at)
 	case c.estimated:
-		return domain.Reading[float64]{Value: &value, Basis: new(domain.BasisEstimated), Freshness: &at}
+		return domain.Reading[float64]{Value: &value, Basis: new(domain.BasisEstimated), Freshness: &at, Note: c.note}
 	default:
 		return domain.Measured(value, at)
 	}
@@ -222,7 +234,7 @@ func costMetrics(runs []domain.Run, prices Prices, confirmed cohort, evidence ev
 	}
 	share.Reading.Value = new(overhead.meta / overhead.total)
 	return cost, share, &domain.MetaOverheadTotals{
-		SettledUSD: overhead.total, MetaUSD: overhead.meta, Basis: share.Reading.Basis,
+		SettledUSD: overhead.total, MetaUSD: overhead.meta, Basis: share.Reading.Basis, Note: share.Reading.Note,
 	}
 }
 

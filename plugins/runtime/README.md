@@ -245,7 +245,7 @@ A plugin writes exactly one handshake line on stdout when it starts:
 
 In `node.json`, a model declaration can also carry `price` beside `cost` (SPEC §10).
 The node operator copies the public list rates in USD per million tokens for
-`input`, `cache_read`, and `output`. Teuet ships no price defaults and uses
+`input`, `cache_read`, and `output`, and optionally `cache_write`. Teuet ships no price defaults and uses
 these rates only for reporting cost.
 
 The host validates the handshake as soon as the process starts, before
@@ -286,7 +286,7 @@ tool updates): the node shows it in the live stream and counts it as activity
 for silent-run detection, but does not add it to the final `output` or parsed
 answer. The codex, claude, grok and agy adapters send one short line per row that shows work (never command output, never error or retry rows); the first three also send one line a minute while a command or tool call is open. An adapter that does not send `progress` stays valid. `output` carries
 the final answer once (with optional `approach` alongside it). `usage` is
-`{tokens?, input?, cache_read?, output?, turns?, context?, cost?, basis?}`, where `cost` and `basis` appear together and
+`{tokens?, input?, cache_write?, cache_read?, output?, turns?, context?, cost?, basis?}`, where `cost` and `basis` appear together and
 `basis` is `measured` or `estimated`. A runtime `error` event has
 `{class, message, retry_at?}` with `class` one of `quota`, `auth`,
 `environment`, `failure`, `refused` (the model platform stopped the run for safety
@@ -308,7 +308,9 @@ with `output`. These are the lines for the request with `id` `2`:
 - `session_id` is a string. A later `resume` request carries it.
 - `output` is text. Several `output` events are joined with line breaks.
 - `usage` is cumulative for the request. The last reading counts. Keep the adapter's
-  existing `tokens` total. Report `input` including cache writes and excluding cache reads,
+  existing `tokens` total. Report `cache_write` for input written to the cache, whatever
+  its lifetime, and `input` excluding cache reads and those writes. If the runtime does not
+  tell the writes apart, omit `cache_write` and leave them in `input`. Never send zero for an unknown count. Report
   `cache_read` for cached input, and `output` for output tokens. Report `turns` when the
   runtime supplies a count. Report as `context` what the session holds: all tokens of its
   last step alone, cached ones included. Without it no later run goes on in the session. An omitted field means unavailable. Old adapters can continue

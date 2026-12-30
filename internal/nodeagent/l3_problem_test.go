@@ -34,6 +34,8 @@ func TestMain(m *testing.M) {
 		os.Exit(wakeTUIForTest(args[1:]))
 	case slices.Equal(args, strings.Fields("--home /host l3 brief --json --owner alice")):
 		fmt.Print(ownProgramBrief)
+	case args[0] == "scoped-test" && len(args) == 2:
+		fmt.Printf("own-teuet %s %s\n", args[0], args[1])
 	default:
 		os.Exit(2)
 	}

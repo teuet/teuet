@@ -27,13 +27,13 @@ func writeTokenReport(b *strings.Builder, report domain.TokenReport) {
 	name := func(s string) string { return strings.ReplaceAll(s, "_", " ") }
 	fmt.Fprintf(b, "\nTokens by stage (recorded total %s)\nSupervisor usage covers sessions hosted by teuet.\n", tokens(report.Total))
 	table := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "STAGE\tRUNS / SESSIONS\tTOTAL\tINPUT\tCACHE READ\tOUTPUT\tSHARE OF WINDOW TOKENS")
+	fmt.Fprintln(table, "STAGE\tRUNS / SESSIONS\tTOTAL\tINPUT\tCACHE WRITE\tCACHE READ\tOUTPUT\tSHARE OF WINDOW TOKENS")
 	for _, g := range report.Stages {
 		total := tokens(g.Tokens)
 		if g.Tokens == nil && g.Name == "supervisor" && g.Unavailable != "" {
 			total = fmt.Sprintf("unavailable (%s)", name(g.Unavailable))
 		}
-		fmt.Fprintf(table, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n", name(g.Name), g.Runs, total, tokens(g.Input), tokens(g.CacheRead), tokens(g.Output), formatReadingPercent(domain.Reading[float64]{Value: g.Share}))
+		fmt.Fprintf(table, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n", name(g.Name), g.Runs, total, tokens(g.Input), tokens(g.CacheWrite), tokens(g.CacheRead), tokens(g.Output), formatReadingPercent(domain.Reading[float64]{Value: g.Share}))
 	}
 	_ = table.Flush()
 	if n := report.SupervisorNotAssigned; n != nil {
@@ -68,8 +68,8 @@ func writeTokenReport(b *strings.Builder, report domain.TokenReport) {
 	}
 	fmt.Fprintln(b, "\nMost expensive runs")
 	for _, run := range report.Expensive {
-		fmt.Fprintf(b, "  %s  %s  %s  %s  total=%s  input=%s  cache read=%s  output=%s",
-			run.ID, run.Item, name(run.Stage), run.Model, tokens(run.Tokens), tokens(run.Input), tokens(run.CacheRead), tokens(run.Output))
+		fmt.Fprintf(b, "  %s  %s  %s  %s  total=%s  input=%s  cache write=%s  cache read=%s  output=%s",
+			run.ID, run.Item, name(run.Stage), run.Model, tokens(run.Tokens), tokens(run.Input), tokens(run.CacheWrite), tokens(run.CacheRead), tokens(run.Output))
 		if run.BeforeFirstWrite != nil && run.AfterFirstWrite != nil {
 			fmt.Fprintf(b, "  before first write=%d  after first write=%d", *run.BeforeFirstWrite, *run.AfterFirstWrite)
 		} else {

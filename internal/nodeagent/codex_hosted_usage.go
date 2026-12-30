@@ -67,19 +67,15 @@ func codexRolloutSource(path string) (cli, subagent bool) {
 }
 
 type codexRolloutUsage struct {
-	Input     *int64 `json:"input_tokens"`
-	CacheRead *int64 `json:"cached_input_tokens"`
-	Output    *int64 `json:"output_tokens"`
-	Tokens    *int64 `json:"total_tokens"`
+	Input      *int64 `json:"input_tokens"`
+	CacheWrite *int64 `json:"cache_write_input_tokens"`
+	CacheRead  *int64 `json:"cached_input_tokens"`
+	Output     *int64 `json:"output_tokens"`
+	Tokens     *int64 `json:"total_tokens"`
 }
 
 func (u codexRolloutUsage) parts() domain.TokenParts {
-	// Codex includes cache reads in the input count.
-	var input *int64
-	if u.Input != nil && u.CacheRead != nil && *u.Input >= *u.CacheRead && *u.CacheRead >= 0 {
-		input = new(*u.Input - *u.CacheRead)
-	}
-	return domain.TokenParts{Input: input, CacheRead: u.CacheRead, Output: u.Output}
+	return domain.CachedInputParts(u.Input, u.CacheWrite, u.CacheRead, u.Output)
 }
 
 func readCodexRollout(path string) sessionReading {
@@ -181,9 +177,9 @@ func (r *sessionReading) applyCodexCall(last codexRolloutUsage, firstCall bool) 
 	}
 	r.tokens, r.reason = int(*last.Tokens), ""
 	parts := last.parts()
-	if firstCall && parts.Input != nil {
-		r.payback.rewritten = *parts.Input
-		r.payback.base = *parts.Input
+	if uncached := parts.Uncached(); firstCall && uncached != nil {
+		r.payback.rewritten = *uncached
+		r.payback.base = *uncached
 		if r.boundary != "" {
 			r.payback.base = *last.Tokens
 		}

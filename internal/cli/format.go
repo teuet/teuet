@@ -790,7 +790,7 @@ func formatDossierViewMode(view dossierJSON, now time.Time, all bool) string {
 	if view.Cost.Value != nil {
 		fmt.Fprintf(&b, "  Cost:       $%.2f", *view.Cost.Value)
 		if view.Cost.Basis != nil {
-			fmt.Fprintf(&b, " (%s)", *view.Cost.Basis)
+			fmt.Fprintf(&b, " (%s)", formatBasis(view.Cost))
 		}
 		b.WriteByte('\n')
 	} else if view.Cost.Unavailable != "" {
@@ -919,10 +919,6 @@ func formatMetrics(view metricView) string {
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "METRIC\tVALUE / STATUS\tSAMPLES\tBASIS")
 	for _, m := range view.Measurements {
-		basis := "-"
-		if m.Reading.Basis != nil {
-			basis = string(*m.Reading.Basis)
-		}
 		status := "unavailable"
 		switch {
 		case m.Reading.Unavailable != "":
@@ -942,7 +938,7 @@ func formatMetrics(view metricView) string {
 				status += " [" + formatShortIDs(m.NamedDossiers) + "]"
 			}
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", m.Name, status, m.SampleSize, basis)
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", m.Name, status, m.SampleSize, formatBasis(m.Reading))
 	}
 	_ = tw.Flush()
 

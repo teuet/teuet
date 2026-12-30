@@ -133,23 +133,27 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
 		return cmp.Compare(a.TaskType, b.TaskType)
 	})
 	window := tokenFacts + `, usage AS (
-  SELECT stage,waste,cause,id,tokens,input_tokens,cache_read_tokens,output_tokens,CAST(NULL AS TEXT) AS unavailable
+  SELECT stage,waste,cause,id,tokens,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,CAST(NULL AS TEXT) AS unavailable
   FROM facts WHERE COALESCE(ended_at,queued_at) >= ? AND COALESCE(ended_at,queued_at) < ?
   UNION ALL SELECT 'supervisor', NULL, CASE WHEN json_extract(detail_json, '$.token_increase.item') IS NULL THEN 'not_assigned' END,
    entity_id || ':' || json_extract(detail_json, '$.token_increase.session'),
    CAST(json_extract(detail_json, '$.token_increase.tokens') AS BIGINT), CAST(json_extract(detail_json, '$.token_increase.input') AS BIGINT),
+   CAST(json_extract(detail_json, '$.token_increase.cache_write') AS BIGINT),
    CAST(json_extract(detail_json, '$.token_increase.cache_read') AS BIGINT), CAST(json_extract(detail_json, '$.token_increase.output') AS BIGINT),
    json_extract(detail_json, '$.hosted_token_usage.unavailable')
   FROM events WHERE kind='hosted_l3.token_usage' AND at >= ? AND at < ?)`
 	groups, err := readList(ctx, r.tx, scanTokenGroup, window+`
  SELECT stage, COUNT(DISTINCT id), SUM(tokens),
-  CASE WHEN COUNT(input_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(input_tokens) FILTER (WHERE tokens IS NOT NULL) END,
+  CASE WHEN COUNT(input_tokens) FILTER (WHERE tokens IS NOT NULL)<COUNT(tokens) THEN NULL
+   WHEN COUNT(cache_write_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(input_tokens) FILTER (WHERE tokens IS NOT NULL)
+   ELSE SUM(input_tokens+COALESCE(cache_write_tokens,0)) FILTER (WHERE tokens IS NOT NULL) END,
+  CASE WHEN COUNT(cache_write_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(cache_write_tokens) FILTER (WHERE tokens IS NOT NULL) END,
   CASE WHEN COUNT(cache_read_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(cache_read_tokens) FILTER (WHERE tokens IS NOT NULL) END,
   CASE WHEN COUNT(output_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(output_tokens) FILTER (WHERE tokens IS NOT NULL) END,
   CASE WHEN COUNT(tokens)=0 THEN COALESCE(MIN(unavailable),'') ELSE '' END
  FROM usage GROUP BY stage
- UNION ALL SELECT waste,COUNT(*),SUM(tokens),NULL,NULL,NULL,'' FROM usage WHERE waste IS NOT NULL GROUP BY waste
- UNION ALL SELECT 'cause:' || cause,COUNT(*),SUM(tokens),NULL,NULL,NULL,'' FROM usage
+ UNION ALL SELECT waste,COUNT(*),SUM(tokens),NULL,NULL,NULL,NULL,'' FROM usage WHERE waste IS NOT NULL GROUP BY waste
+ UNION ALL SELECT 'cause:' || cause,COUNT(*),SUM(tokens),NULL,NULL,NULL,NULL,'' FROM usage
   WHERE cause IN ('rejected','conflict','failed_check','goal_changed','interrupted','not_assigned') GROUP BY cause`, to, from, to, from, to)
 	if err != nil {
 		return view, err
@@ -187,7 +191,7 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
 	}
 	// Historical Codex receipts counted CLI turns. Step statistics identify measured model calls.
 	view.Expensive, err = readList(ctx, r.tx, scanExpensiveRun, tokenFacts+`
- SELECT id,COALESCE(dossier_id,''),stage,COALESCE(model,''),tokens,input_tokens,cache_read_tokens,output_tokens,
+ SELECT id,COALESCE(dossier_id,''),stage,COALESCE(model,''),tokens,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,
   CASE WHEN runtime='codex' AND step_usage IS NULL THEN NULL ELSE turns END,tokens_before_first_write,step_usage,
   working_seconds, waiting_seconds
  FROM facts WHERE ended_at >= ? AND ended_at < ? AND tokens IS NOT NULL
@@ -202,7 +206,7 @@ func tokenGroup(groups map[string]domain.TokenGroup, name string) domain.TokenGr
 	g, ok := groups[name]
 	g.Name = name
 	if !ok {
-		g.Tokens, g.Input, g.CacheRead, g.Output = new(int64), new(int64), new(int64), new(int64)
+		g.Tokens, g.Input, g.CacheWrite, g.CacheRead, g.Output = new(int64), new(int64), new(int64), new(int64), new(int64)
 	} else if g.Unavailable == "" {
 		g.Unavailable = tokenUnavailable(g.TokenTally)
 	}
@@ -211,27 +215,27 @@ func tokenGroup(groups map[string]domain.TokenGroup, name string) domain.TokenGr
 
 func scanTokenGroup(s scanner) (domain.TokenGroup, error) {
 	var g domain.TokenGroup
-	err := s.Scan(&g.Name, &g.Runs, &g.Tokens, &g.Input, &g.CacheRead, &g.Output, &g.Unavailable)
+	err := s.Scan(&g.Name, &g.Runs, &g.Tokens, &g.Input, &g.CacheWrite, &g.CacheRead, &g.Output, &g.Unavailable)
 	return g, err
 }
 
 func scanExpensiveRun(s scanner) (domain.ExpensiveRun, error) {
 	var run domain.ExpensiveRun
-	err := s.Scan(&run.ID, &run.Item, &run.Stage, &run.Model, &run.Tokens, &run.Input, &run.CacheRead, &run.Output, &run.Turns, &run.BeforeFirstWrite, jsonColumn{value: &run.StepUsage, nullable: true}, &run.WorkingSeconds, &run.WaitingSeconds)
+	err := s.Scan(&run.ID, &run.Item, &run.Stage, &run.Model, &run.Tokens, &run.Input, &run.CacheWrite, &run.CacheRead, &run.Output, &run.Turns, &run.BeforeFirstWrite, jsonColumn{value: &run.StepUsage, nullable: true}, &run.WorkingSeconds, &run.WaitingSeconds)
 	run.Unavailable = tokenUnavailable(run.TokenTally)
 	if run.Tokens != nil && run.BeforeFirstWrite != nil {
 		before := min(*run.BeforeFirstWrite, *run.Tokens)
 		run.BeforeFirstWrite = new(before)
 		run.AfterFirstWrite = new(*run.Tokens - before)
 	}
-	if run.Input != nil && run.Turns != nil && *run.Turns > 0 {
-		run.InputPerTurn = new(float64(*run.Input) / float64(*run.Turns))
+	if input := run.Uncached(); input != nil && run.Turns != nil && *run.Turns > 0 {
+		run.InputPerTurn = new(float64(*input) / float64(*run.Turns))
 	}
 	return run, err
 }
 
 func tokenUnavailable(t domain.TokenTally) string {
-	if t.Input == nil || t.CacheRead == nil || t.Output == nil {
+	if t.Input == nil || t.CacheWrite == nil || t.CacheRead == nil || t.Output == nil {
 		return "token_parts_not_reported"
 	}
 	return ""

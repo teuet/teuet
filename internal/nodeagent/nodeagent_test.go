@@ -36,9 +36,25 @@ func skipOnWindows(t *testing.T, reason string) {
 
 var baseTime = time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
 
+// liveClockStart is a fixed UTC day on which deterministicAuditSample draws none of
+// the counted id-1..id-50 items used by tests that pair a real kernel with atomicIDs.
+var liveClockStart = time.Date(2026, time.May, 7, 12, 0, 0, 0, time.UTC)
+
 type fixedClock struct{ at time.Time }
 
 func (c fixedClock) Now() time.Time { return c.at }
+
+// anchoredClock starts at a fixed UTC time and advances with real elapsed time.
+type anchoredClock struct {
+	start time.Time
+	real  time.Time
+}
+
+func newAnchoredClock(start time.Time) anchoredClock {
+	return anchoredClock{start: start.UTC(), real: time.Now()}
+}
+
+func (c anchoredClock) Now() time.Time { return c.start.Add(time.Since(c.real)) }
 
 func ptr[T any](v T) *T { return &v }
 

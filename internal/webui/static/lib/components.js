@@ -245,12 +245,13 @@ export function renderUnavailable(reason, freshness) {
   );
 }
 
-// One pill for the three K7 readings: measured, estimated, or unavailable (with its reason as the tooltip).
+// One pill for the three K7 readings: measured, estimated (with any note on the estimate in the tooltip),
+// or unavailable (with its reason as the tooltip).
 export function renderBasisPill(basis, reason) {
   if (!basis) return null;
   const norm = String(basis).toLowerCase();
   if (norm === "estimated") {
-    return el("span", { class: "pill pill-estimated", dataset: { basis: "estimated", status: "estimated" }, title: t("common.estimatedTitle") }, t("common.estimatedShort"));
+    return el("span", { class: "pill pill-estimated", dataset: { basis: "estimated", status: "estimated" }, title: reason ? `${t("common.estimatedTitle")}: ${humanToken("reason", reason)}` : t("common.estimatedTitle") }, t("common.estimatedShort"));
   }
   if (norm === "measured") {
     return el("span", { class: "pill pill-measured", dataset: { basis: "measured", status: "measured" }, title: t("common.measuredTitle") }, t("common.measuredShort"));
@@ -284,7 +285,7 @@ export function renderReading(reading, formatter, opts = {}) {
     "span",
     attrs,
     el("span", { class: "reading-val tabular" }, formatted),
-    stale ? renderStalePill() : showPill ? renderBasisPill(basis) : null,
+    stale ? renderStalePill() : showPill ? renderBasisPill(basis, reading.note) : null,
   );
 }
 
@@ -423,7 +424,7 @@ export function renderBarRow(label, fractionOrReading, valueText, tone = "l0") {
   const raw = isReading ? Number(fractionOrReading.value) : Number(fractionOrReading);
   const pct = Number.isFinite(raw) ? Math.max(0, Math.min(100, raw * 100)) : 0;
   const basisPill = isReading && fractionOrReading.basis === "estimated"
-    ? renderBasisPill("estimated")
+    ? renderBasisPill("estimated", fractionOrReading.note)
     : null;
 
   return el(
@@ -628,7 +629,7 @@ export function outputRows(view, rel, wrap = (row) => row) {
     const unlisted = Boolean(r.model && !r.model_tier);
     const tier = r.model_tier ? ` (${r.model_tier})` : (unlisted ? ` (${t("dossier.runTierUnavailable")})` : "");
     const tokens = renderReading(r.tokens == null ? { unavailable: t("dossier.runTokensUnavailable") } : { value: r.tokens }, (v) => fmtNum(v));
-    const cost = renderReading(r.cost == null ? { unavailable: r.cost_unavailable || t(unlisted ? "dossier.runCostUnlisted" : "dossier.runCostUnavailable") } : { value: r.cost, basis: r.cost_basis }, (v) => fmtUSD(v));
+    const cost = renderReading(r.cost == null ? { unavailable: r.cost_unavailable || t(unlisted ? "dossier.runCostUnlisted" : "dossier.runCostUnavailable") } : { value: r.cost, basis: r.cost_basis, note: r.cost_note }, (v) => fmtUSD(v));
     return renderWorkRow({
       key: `run:${r.id}`,
       handle: shortID(r.id),

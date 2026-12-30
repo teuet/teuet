@@ -664,7 +664,7 @@ func runValues(d domain.Run) []any {
 		d.QueuedAt.UnixMicro(), unixMicro(d.LeasedAt), unixMicro(d.EndedAt), d.Outcome, d.FailoverFrom, d.Provenance,
 		d.ShadowProposalID, d.ShadowOfRunID, nullString(d.TriggerKind), d.LeaseNonceHash,
 		nullString(string(d.ResumeNodeID)), nullString(string(d.ResumeRunID)), nullString(d.ResumeBriefDelta),
-		nullString(d.InstructionSurfaceDigest), d.Input, d.CacheRead, d.Output, d.Turns,
+		nullString(d.InstructionSurfaceDigest), d.Input, d.CacheWrite, d.CacheRead, d.Output, d.Turns,
 		nullString(string(d.Cause)), d.TokensBeforeFirstWrite, nullString(d.TokensUnavailable), sessionUsage, d.KnownVersion, jsonColumn{value: d.Checks, nullable: true}, jsonColumn{value: steps, nullable: true}, jsonColumn{value: d.Resources, nullable: true}, nullString(string(d.MemoryRepo))}
 }
 

@@ -142,11 +142,14 @@ func formatMetricReadingStatus(m domain.MetricReading) string {
 	}
 }
 
-func formatBasis(b *domain.Basis) string {
-	if b == nil {
+func formatBasis(r domain.Reading[float64]) string {
+	if r.Basis == nil {
 		return "-"
 	}
-	return string(*b)
+	if r.Note != "" {
+		return string(*r.Basis) + ", " + strings.ReplaceAll(r.Note, "_", " ")
+	}
+	return string(*r.Basis)
 }
 
 func formatReadingFloat(r domain.Reading[float64], verb string) string {
@@ -158,7 +161,7 @@ func formatReadingFloat(r domain.Reading[float64], verb string) string {
 	}
 	out := fmt.Sprintf(verb, *r.Value)
 	if r.Basis != nil {
-		out += fmt.Sprintf(" (%s)", *r.Basis)
+		out += fmt.Sprintf(" (%s)", formatBasis(r))
 	}
 	if r.Stale {
 		out += " [stale]"
@@ -175,7 +178,7 @@ func formatReadingPercent(r domain.Reading[float64]) string {
 	}
 	out := fmt.Sprintf("%.1f%%", *r.Value*100)
 	if r.Basis != nil {
-		out += fmt.Sprintf(" (%s)", *r.Basis)
+		out += fmt.Sprintf(" (%s)", formatBasis(r))
 	}
 	if r.Stale {
 		out += " [stale]"
@@ -207,7 +210,7 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 			if m.Category != "" {
 				cat = m.Category
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", cat, m.Name, formatMetricReadingStatus(m), m.SampleSize, formatBasis(m.Reading.Basis))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", cat, m.Name, formatMetricReadingStatus(m), m.SampleSize, formatBasis(m.Reading))
 		}
 	}
 	_ = tw.Flush()
@@ -224,8 +227,8 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 
 	ah := view.AuditHealth
 	b.WriteString("\nAudit health (paired)\n")
-	fmt.Fprintf(&b, "  precision:               %s (n=%d, basis=%s)\n", formatMetricReadingStatus(ah.Precision), ah.Precision.SampleSize, formatBasis(ah.Precision.Reading.Basis))
-	fmt.Fprintf(&b, "  catch_rate:              %s (n=%d, basis=%s)\n", formatMetricReadingStatus(ah.CatchRate), ah.CatchRate.SampleSize, formatBasis(ah.CatchRate.Reading.Basis))
+	fmt.Fprintf(&b, "  precision:               %s (n=%d, basis=%s)\n", formatMetricReadingStatus(ah.Precision), ah.Precision.SampleSize, formatBasis(ah.Precision.Reading))
+	fmt.Fprintf(&b, "  catch_rate:              %s (n=%d, basis=%s)\n", formatMetricReadingStatus(ah.CatchRate), ah.CatchRate.SampleSize, formatBasis(ah.CatchRate.Reading))
 	fmt.Fprintf(&b, "  findings_per_100:        %s\n", formatReadingFloat(ah.FindingsPer100Dossiers, "%.2f"))
 	fmt.Fprintf(&b, "  wrong_share:             %s\n", formatWrongShare(ah.WrongShare))
 	fmt.Fprintf(&b, "  dismissals:              l3_provisional=%d, human_verbatim=%d; undecided findings=%d\n",

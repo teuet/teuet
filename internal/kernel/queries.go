@@ -459,7 +459,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			out := reportedRuns(runs)
 			for i, run := range out {
 				amount := prices.RunAmount(run)
-				out[i].Cost, out[i].CostBasis, out[i].CostUnavailable = amount.Value, amount.Basis, amount.Unavailable
+				out[i].Cost, out[i].CostBasis, out[i].CostUnavailable, out[i].CostNote = amount.Value, amount.Basis, amount.Unavailable, amount.Note
 			}
 			return out
 		}

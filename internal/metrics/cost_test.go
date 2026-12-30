@@ -309,3 +309,44 @@ func TestEstimatedCostAcrossPeriods(t *testing.T) {
 		t.Fatalf("check plus interrupted model run = %+v, want unavailable with 1/2 settled", costWithMissing)
 	}
 }
+
+func TestCacheWritePrice(t *testing.T) {
+	const million = 1_000_000
+	id := domain.ID("item")
+	run := domain.Run{ID: "run", DossierID: &id, Runtime: "local", Model: new("example-model"), Role: domain.RunWorker, EndedAt: &now, Tokens: new(int64(4 * million)),
+		TokenParts: domain.TokenParts{Input: new(int64(million)), CacheWrite: new(int64(million)), CacheRead: new(int64(million)), Output: new(int64(million))}}
+	older := run
+	older.TokenParts = domain.TokenParts{Input: new(int64(2 * million)), CacheRead: new(int64(million)), Output: new(int64(million))}
+	unwritten := run
+	unwritten.TokenParts = older.TokenParts
+	unwritten.CacheWrite = new(int64(0))
+	for _, tc := range []struct {
+		name  string
+		run   domain.Run
+		write *float64
+		usd   float64
+		note  string
+	}{
+		{"declared", run, new(4.0), 17, ""},
+		{"declared as free", run, new(0.0), 13, ""},
+		{"not declared", run, nil, 15, domain.NoteCacheWritesAsInput},
+		{"nothing written", unwritten, nil, 15, ""},
+		{"earlier run without the part", older, new(4.0), 15, ""},
+	} {
+		// Two pools with the same declaration agree.
+		pool := func() domain.PoolSnapshot {
+			price := domain.ModelPrice{Input: 2, CacheRead: 1, Output: 10}
+			if tc.write != nil {
+				price.CacheWrite = new(*tc.write)
+			}
+			return domain.PoolSnapshot{Runtime: "local", ModelCapabilities: []domain.ModelCapability{{Name: "example-model", Price: &price}}}
+		}
+		prices := metrics.ModelPrices([]domain.PoolSnapshot{pool(), pool()})
+		for _, amount := range []domain.Reading[float64]{prices.RunAmount(tc.run), prices.DossierCost([]domain.Run{tc.run}, now)} {
+			assertNear(t, tc.name, amount, tc.usd)
+			if amount.Basis == nil || *amount.Basis != domain.BasisEstimated || amount.Note != tc.note {
+				t.Errorf("%s = %+v, want an estimate with note %q", tc.name, amount, tc.note)
+			}
+		}
+	}
+}

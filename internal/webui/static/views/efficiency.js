@@ -44,7 +44,6 @@ const METRIC_META = {
   meta_overhead_share: { better: 'lower', kind: 'pct', cap: 0.15, ratioLabel: 'runsSettled' },
   linkage_rate: { better: 'higher', kind: 'pct' },
   active_global_rule_count: { better: 'lower', kind: 'count', capCount: 15 },
-  core_object_count: { better: 'lower', kind: 'count', capCount: 5 },
   audit_precision: { better: 'higher', kind: 'pct' },
   audit_catch_rate: { better: 'higher', kind: 'pct' },
 };
@@ -64,7 +63,7 @@ const THEMES = [
   { key: 'autonomy', metrics: ['human_interventions_per_confirmed', 'ai_decision_overturn_rate', 'active_corrections_per_confirmed', 'ask_response_median_seconds', 'ask_response_p95_seconds'] },
   { key: 'quality', metrics: ['post_confirmation_defect_rate'] }, // audit precision + catch rate are appended as a pair
   { key: 'throughput', metrics: ['linkage_rate'] },
-  { key: 'cost', metrics: ['cost_per_confirmed_dossier', 'meta_overhead_share', 'active_global_rule_count', 'core_object_count'] },
+  { key: 'cost', metrics: ['cost_per_confirmed_dossier', 'meta_overhead_share', 'active_global_rule_count'] },
 ];
 
 const STALE_AFTER_MS = 5 * 60 * 1000; // a reading older than this shows its age
@@ -109,7 +108,7 @@ function metricDelta(m, meta, days) {
   return el('span', { class: 'metric-delta', 'data-delta': tone },
     el('span', { 'aria-hidden': 'true' }, arrow), ` ${amount} `,
     el('span', { class: 'muted' }, t('efficiency.delta.vsPrior', { days })),
-    cur.basis === 'estimated' || prior.basis === 'estimated' ? renderBasisPill('estimated') : null);
+    cur.basis === 'estimated' || prior.basis === 'estimated' ? renderBasisPill('estimated', cur.note || prior.note) : null);
 }
 
 // The one bold reading of a MetricReading as plain text or an unavailable node (SPEC §13.4, K7).
@@ -214,7 +213,7 @@ function metricRow(m, asOf, ctx, handles, days, hasDelta, hasTarget) {
   const valueCell = el('td', { class: 'metric-value', title: reading.freshness ? fmtTime(reading.freshness) : undefined },
     v.node || el('span', { class: 'num', 'data-small-sample': v.small ? 'true' : null }, v.text),
     v.ratio ? el('span', { class: 'muted mono small num' }, v.ratio) : null,
-    !reading.unavailable && reading.basis ? renderBasisPill(reading.basis) : null,
+    !reading.unavailable && reading.basis ? renderBasisPill(reading.basis, reading.note) : null,
     old ? el('span', { class: 'muted small' }, ` ${fmtRelative(reading.freshness, asOf)}`) : null,
     v.small ? renderTonePill(t('efficiency.smallSampleN', { n: m.sample_size ?? 0 }), 'warn') : null,
     TONE_LABEL[tone] ? renderTonePill(t(TONE_LABEL[tone]), tone) : null);
@@ -296,7 +295,7 @@ function verdictSection(all, days, anyPrior) {
     const delta = anyPrior ? metricDelta(m, meta, days) : null;
     if (delta) block.appendChild(delta);
     const value = block.querySelector('.kpi-value');
-    if (m.reading?.basis === 'estimated') value.after(renderBasisPill('estimated'));
+    if (m.reading?.basis === 'estimated') value.after(renderBasisPill('estimated', m.reading.note));
     if (!v.node && !v.small && TICK_KINDS.has(meta.kind)) Object.assign(value.dataset, { tick: String(meta.kind === 'pct' ? m.reading.value * 100 : m.reading.value), tickKind: meta.kind, tickKey: m.name });
     return block;
   });
@@ -510,9 +509,9 @@ function tokenReportSection(report, ctx, handles) {
   const parts = (row) => [
     row.tokens == null && row.name === 'supervisor' && row.unavailable
       ? msg('unavailableReason', { reason: humanToken('reason', row.unavailable) }) : count(row.tokens),
-    ...[row.input, row.cache_read, row.output].map(count),
+    ...[row.input, row.cache_write, row.cache_read, row.output].map(count),
   ];
-  const columns = ['total', 'input', 'cacheRead', 'output'];
+  const columns = ['total', 'input', 'cacheWrite', 'cacheRead', 'output'];
   const table = (title, keys, rows) => el('div', { class: 'table-wrap model-use-wrap' },
     el('table', { class: 'table model-use-table', 'aria-label': msg(title) },
       el('thead', {}, el('tr', {}, ...keys.map((key) => el('th', { scope: 'col' }, msg(key))))),
@@ -682,14 +681,15 @@ const TOP_ITEMS = 10;
 const readingValue = (r) => (r && r.value != null ? r.value : null);
 
 function sumCosts(rows, field) {
-  let value = 0, basis = 'measured';
+  let value = 0, basis = 'measured', note;
   for (const row of rows) {
     const reading = row[field];
     if (reading?.value == null) return { unavailable: reading?.unavailable };
     value += reading.value;
     if (reading.basis === 'estimated') basis = reading.basis;
+    note ||= reading.note;
   }
-  return { value, basis };
+  return { value, basis, note };
 }
 
 function table(name, cols, rows) {
@@ -723,7 +723,7 @@ function costsSection(rows, objectives, handles, days, totals) {
       if (otherRow[key].value == null || knownRows.some((row) => row[key].value == null)) continue;
       const value = Math.max(0, totals[field] - knownRows.reduce((sum, row) => sum + row[key].value, 0));
       const basis = value > otherRow[key].value ? totals.basis : otherRow[key].basis;
-      otherRow[key] = { value, basis };
+      otherRow[key] = { value, basis, note: value > otherRow[key].value ? totals.note : otherRow[key].note };
     }
   }
   const rollup = covered.filter(({ g, total }) => g.rows.length > 0 || total.value > 0).map(({ g, total, meta }) => {
@@ -732,7 +732,7 @@ function costsSection(rows, objectives, handles, days, totals) {
       cell(L.obj, el('span', { class: 'cost-obj' }, renderChip(g.label), g.title ? el('span', { class: 'cost-obj-title muted' }, g.title) : null)),
       cell(L.items, String(g.rows.length), true), cell(L.total, renderReading(total, fmtUSD), true), cell(L.meta, renderReading(meta, fmtUSD), true),
       cell(L.share, el('span', { class: 'row wrap', 'data-share': share != null ? share.toFixed(3) : null },
-        el('span', { class: 'share-bar' }, renderBar(share ?? 0)), share != null ? renderReading({ value: share, basis: meta.basis === 'estimated' || totals.basis === 'estimated' ? 'estimated' : totals.basis }, fmtPct) : dash), true));
+        el('span', { class: 'share-bar' }, renderBar(share ?? 0)), share != null ? renderReading({ value: share, basis: meta.basis === 'estimated' || totals.basis === 'estimated' ? 'estimated' : totals.basis, note: totals.note }, fmtPct) : dash), true));
     return tr;
   });
 
@@ -749,7 +749,7 @@ function costsSection(rows, objectives, handles, days, totals) {
   });
 
   const all = rows.map((r) => ({ handle: handles.get(r.dossier_id)?.handle || r.dossier_id, ...r }));
-  const csv = ['handle,state,cost_usd,meta_usd,runs,cost_basis,meta_basis', ...all.map((r) => [r.handle, r.state, readingValue(r.cost_usd) ?? '', readingValue(r.meta_usd) ?? '', r.run_count ?? 0, r.cost_usd?.basis ?? '', r.meta_usd?.basis ?? ''].join(','))].join('\n');
+  const csv = ['handle,state,cost_usd,meta_usd,runs,cost_basis,meta_basis,cost_note', ...all.map((r) => [r.handle, r.state, readingValue(r.cost_usd) ?? '', readingValue(r.meta_usd) ?? '', r.run_count ?? 0, r.cost_usd?.basis ?? '', r.meta_usd?.basis ?? '', r.cost_usd?.note ?? ''].join(','))].join('\n');
   const download = (name, type, body, label) => el('a', { class: 'evidence-link', download: name, href: `data:${type};charset=utf-8,${encodeURIComponent(body)}` }, label);
   const n = rows.length;
   return section('dossier-costs', t('efficiency.cost.title'), sub,

@@ -19,7 +19,11 @@ type Reading[T any] struct {
 	Freshness   *time.Time `json:"freshness,omitempty"`
 	Basis       *Basis     `json:"basis,omitempty"`
 	Stale       bool       `json:"stale,omitempty"`
+	Note        string     `json:"note,omitempty"` // code for how an estimate was made
 }
+
+// NoteCacheWritesAsInput marks an estimate whose model price names no rate for cache writes.
+const NoteCacheWritesAsInput = "cache_writes_priced_as_input"
 
 // Evidence points to the audit rows and artifact hashes underlying a read result (SPEC §14.2).
 // A first-screen view bounds this to a count and a digest instead of the ids themselves
@@ -765,6 +769,7 @@ type MetaOverheadTotals struct {
 	SettledUSD float64 `json:"settled_usd"`
 	MetaUSD    float64 `json:"meta_usd"`
 	Basis      *Basis  `json:"basis,omitempty"`
+	Note       string  `json:"note,omitempty"`
 }
 
 // DossierCostRow reports per-dossier attributable cost alongside fleet cost per confirmed dossier (SPEC §13.1).

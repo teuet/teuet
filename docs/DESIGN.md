@@ -220,7 +220,7 @@ Cost is observed, never a gate. Every node runs on its operator's own subscripti
 |---|---|---|
 | **Primary** | Active corrections per confirmed dossier; post-confirmation escaped defect rate; total cost per confirmed dossier | Jointly verify reduced human intervention, preserved quality, and unit economics |
 | **Diagnostic** | Predictability (actual vs. expected duration/tokens by complexity tier); AI override rate; paired audit precision & catch rate; Ask wall-clock latency; total human intervention count | Pinpoint where friction, misrouting, or audit noise originates |
-| **Weight** | Meta overhead share of spend; linkage rate (observed commits that belong to a dossier); active global rule count; core object count | Detect process bloat early—a falling linkage rate signals the harness is becoming too heavy |
+| **Weight** | Meta overhead share of spend; linkage rate (observed commits that belong to a dossier); active global rule count | Detect process bloat early—a falling linkage rate signals the harness is becoming too heavy |
 | **Control** | Results of rule comparisons | Isolate the net value of harness changes |
 
 Three statistical rules apply across all reports: missing data is shown as unavailable and excluded from ratios rather than coerced to zero; buckets below a minimum sample size report raw fractions and named dossiers instead of percentages; and metric definitions are versioned, and only a human changes them.
