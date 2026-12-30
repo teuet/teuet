@@ -6,10 +6,6 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Breaking
-
-- `GET /api/v1/audit` now returns an object with up to 100 rows in `items` instead of a bare array, and callers must pass `next_cursor` as `after` with the same filters while it is present.
-
 ## [0.12.0] - 2026-12-31
 
 ### What changes for you
@@ -41,6 +37,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Close a reopened item when the original work was right.** `teuet reopen --close` and the coordinator can accept evidence that a new delivery has the same content, even after a rebase.
   The coordinator sees the choices available for each item.
 - **Search and Activity.** Search includes items and key results without an objective. Activity counts only the entries shown and offers to clear a filter with no matches.
+- **The server checks silent worker runs even on draining nodes.** If the process is gone, the server queues the work again.
+  If the process is still alive, the server alerts the coordinator.
+- **Checks can compare the whole item.** For a single repository, `TEUET_ITEM_BASE` gives the commit the first delivery started from.
+  Use `git diff "$TEUET_ITEM_BASE"` across rebases and later rounds. The variable is absent if the base is unknown.
 
 ### Known limits
 
@@ -57,6 +57,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A reopened item needs proof that the delivery matches the earlier one. A truncated diff alone cannot prove a match.
 
 ### Breaking
+
+- **Audit pages.** `GET /api/v1/audit` now returns an object with up to 100 rows in `items` instead of a bare array.
+  While `next_cursor` is present, pass it as `after` with the same filters to read the next page.
 
 - **Member rights.** `teuet member set`, `teuet node register` and `teuet token mint --kind node` now refuse another person acting for a member.
   The same checks apply over HTTP. A name belongs to a person once they have a human credential or have issued credentials. Revocation leaves that rule in force.
@@ -87,16 +90,9 @@ SQLite and Postgres go from schema `202612301300` to `202612301900`.
 Both [SQLite](internal/store/migrations/202612301900_audit_entity.sql) and [Postgres](internal/store/pgmigrations/202612301900_audit_entity.sql) add one migration, `202612301900_audit_entity.sql`.
 It indexes `audit_events` by `entity_id` and `kind`.
 
-Follow [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) for backup checks, service commands and recovery.
+Follow [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) to upgrade or go back to v0.11.0.
 
-1. Stop workers and hosted supervisors, then every server using the ledger.
-   For Postgres, make and verify a manual backup of the stopped database.
-2. Install v0.12.0 everywhere, including the CLI and adapters. Start the server first.
-   For SQLite, the server automatically copies the ledger to `ledger.sqlite.before-upgrade-v<N>` before migrating.
-3. Check the server and run `teuet node doctor` before restarting workers and supervisors. Check `teuet team` afterwards.
-
-**To go back to v0.11.0**, stop in the same order. Put the SQLite copy back in place or restore the Postgres dump into a new, empty database.
-Reinstall v0.11.0 everywhere. Start the server, reconcile later landings, then restart workers and supervisors.
+In v0.11.0, a pause ends a running supervisor's session and keeps a new host from starting one.
 
 ## [0.11.0] - 2026-12-30
 
@@ -939,7 +935,7 @@ Supervisors:
 
 ### Upgrade from v0.2.0
 
-The commands are in [SETUP](docs/SETUP.md#upgrade-from-v020).
+See [SETUP](docs/SETUP.md#upgrade-from-v020) for the Postgres exception and a publisher check.
 
 1. Back up the ledger: `teuet ledger backup --to <dir>`, or `pg_dump` for Postgres.
 2. Remove `weight` and `spot_check` from your own scripts and item drafts. Use the check

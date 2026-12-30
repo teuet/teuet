@@ -220,92 +220,71 @@ On Linux and macOS, reinstall the previous release with
 
 ### Upgrade a project space
 
-1. Stop the node workers and hosted supervisors while the server is still running.
-   Use one stop signal, or stop the [node service](DEPLOY.md#restart-a-node-service).
-   Wait for workers to finish and report their runs. Then stop the server (for
-   Postgres, stop every server that uses the ledger).
-2. Install the same release on the server and every machine that runs teuet.
+Read the [changelog](../CHANGELOG.md) for steps specific to your release.
+
+1. Stop workers and hosted supervisors while the server is running.
+   Send one stop signal to each foreground process. For services, run
+   `teuet node service uninstall` for workers and
+   `teuet node service uninstall --host-l3` for supervisors.
+   Wait for workers to finish and report their runs.
+   Stop any standalone `teuet deadman`, then stop the server.
+   For Postgres, stop every server that uses the ledger.
+2. Record the commit ID at the tip of each target branch.
+   For Postgres, dump the stopped primary with `pg_dump -Fc`.
+   Check the dump by restoring it into an empty database.
+3. Install the same release everywhere, including the CLI and adapters.
    Use the [installer's version option](../README.md#install) or the
-   [Windows version option](#windows-11-worker). For Postgres, dump the stopped
-   primary with `pg_dump -Fc` and restore the dump into an empty database to
-   check it before starting the new server. Note the tips of target branches
-   when you take the backup.
-3. Start the server with its usual home and options. When the SQLite schema
-   changes, `teuet serve` prints the old and new schema versions and the path
-   of its copy. The copy is in the server home beside `ledger.sqlite` and is
-   named `ledger.sqlite.before-upgrade-v<N>`, where N is the old migration count.
-   The server keeps the two newest copies.
-4. Run `teuet status --all` against the server and check that the expected items
-   are there. Run `teuet node doctor` on each node, start the nodes, and run
-   `teuet team` to check that they are healthy.
+   [Windows version option](#windows-11-worker).
+4. Start the server with its usual home and options.
+   Before changing the SQLite schema, `teuet serve` saves a copy beside
+   `ledger.sqlite`. It keeps the two newest copies.
+   After the upgrade it prints the backup path and both migration counts.
+   From v0.11.0 to v0.12.0, SQLite goes from v48 (`202612301300`)
+   to v49 (`202612301900`). The copy is `ledger.sqlite.before-upgrade-v48`.
+   In general, `ledger.sqlite.before-upgrade-v<N>` uses the old count for N.
+5. Run `teuet status --all` and check that the expected items are there.
+   Restart any standalone `teuet deadman`.
+6. Run `teuet node doctor` on each node before starting it.
+   Restart foreground workers and supervisors. For services, run
+   `teuet node service install` for workers and
+   `teuet node service install --host-l3` for supervisors.
+   Run `teuet team` to check that the nodes are healthy.
 
-To go back, stop the nodes and then every server in the same order. If the
-SQLite schema changed, move `ledger.sqlite` and any `ledger.sqlite-wal` and
-`ledger.sqlite-shm` files aside. Copy the backup named at startup into place
-as `ledger.sqlite`, keeping it private. For a Postgres schema change, restore
-the dump into a new empty database, never into the migrated one. Restoring a
-backup discards ledger changes recorded after it, and does not take back Git
-commits or anything published outside that landed after the backup. Compare
-target branch tips with the ones noted at backup and settle later landings
-before starting the old workers. Reinstall the previous release everywhere.
-If you restored a Postgres dump, point the server at the restored database.
-Start the old server with the same home and artifacts. Check the server,
-then start and check the nodes. For version-specific steps, see the
-[changelog](../CHANGELOG.md).
+To go back, stop everything as in step 1. Reinstall the previous release
+everywhere as in step 3. If the schema changed, restore the backup.
 
-### Upgrade from v0.8.0
+- **SQLite.** Move `ledger.sqlite` and any `ledger.sqlite-wal` and
+  `ledger.sqlite-shm` files aside first. Copy the backup named at startup
+  into place as `ledger.sqlite` with mode `0600`.
+- **Postgres.** Restore the dump into a new, empty database.
+  Point every server at that database.
 
-Follow the steps in the [changelog](../CHANGELOG.md#upgrade-from-v080).
+The restored ledger loses all changes since the backup. It has no record
+of members, machines or credentials added since then. Invitations accepted
+since the backup are no longer marked as used. Invitations issued after
+the backup are gone.
 
-### Upgrade from v0.7.0
+Git commits and external publications remain. Compare the target branch tips
+with those you noted in step 2. Settle later landings with the owners before
+startup. The server scans the branches as soon as it starts.
 
-Follow the steps in the [changelog](../CHANGELOG.md#upgrade-from-v070).
-
-### Upgrade from v0.6.0
-
-Follow the steps in the [changelog](../CHANGELOG.md#upgrade-from-v060).
-
-### Upgrade from v0.5.0
-
-Follow the steps in the [changelog](../CHANGELOG.md#upgrade-from-v050).
-
-### Upgrade from v0.4.0
-
-Follow the steps in the [changelog](../CHANGELOG.md#upgrade-from-v040).
-
-### Upgrade from v0.3.0
-
-Follow the steps in the [changelog](../CHANGELOG.md#upgrade-from-v030).
+Start the old server with the same home and artifacts. Follow step 5.
+Have machines that joined after the backup join again. On each one, run
+`teuet --home NEW_HOME join --no-service` and paste a valid invitation link.
+Use that new home for step 6.
 
 ### Upgrade from v0.2.0
 
-The [changelog](../CHANGELOG.md) lists what breaks.
+Follow the [v0.3.0 upgrade steps](../CHANGELOG.md#upgrade-from-v020).
+The new server refuses a v0.2.0 Postgres ledger. Use a new, empty database.
+The `repo_roots` list in `node.json` replaces the list from `--repo`.
 
-1. Back up the ledger on the team server:
+Check each upgraded publisher. Repeat with `--publish` where test changes
+are allowed.
 
-   ```sh
-   teuet ledger backup --to /path/to/backups
-   ```
-
-   The new server migrates the ledger at startup, and an older binary refuses it then.
-   It refuses a v0.2.0 Postgres ledger, which needs a new, empty database.
-2. Remove `weight` and `spot_check` from your own scripts and item drafts. Use the
-   check kind `human` where a person decides.
-3. List every repository a node serves in `repo_roots` of its `node.json`. The list
-   replaces the one from `--repo` at registration.
-4. Replace the server and every command line together. An older command line on
-   another machine sends `weight` with each new item and is refused.
-5. Upgrade the nodes right after the server. Until then an older node serves nothing new.
-6. Upgrade your publishers and check each one, and again with `--publish` where test
-   changes are allowed:
-
-   ```sh
-   teuet publisher check ./teuet-publisher-fake --target example.invalid/alice/project:main
-   ```
-
-   An existing `publish_to` became the target of `refs/heads/main`. For each other
-   branch items are bound to, set the [whole list](#publish-to-an-external-system)
-   again, main included, because `--target` replaces it.
+```sh
+teuet publisher check ./teuet-publisher-fake --target example.invalid/alice/project:main
+```
 
 ### Share a local build resource
 
