@@ -309,7 +309,7 @@ func AcceptsOwner(node domain.ID, sharing domain.QuotaSharing, acceptFrom []doma
 
 // ServesOthers reports whether a node takes items of anyone but its own owner.
 func ServesOthers(node domain.ID, sharing domain.QuotaSharing, acceptFrom []domain.ID) bool {
-	return sharing == domain.QuotaTeamPool && slices.ContainsFunc(acceptFrom, func(id domain.ID) bool { return id != node })
+	return sharing == domain.QuotaTeamPool && slices.ContainsFunc(acceptFrom, func(id domain.ID) bool { return id != node || id == "team" || id == "*" })
 }
 
 // routingEntries parses a dossier's required_capabilities. A list that no longer parses

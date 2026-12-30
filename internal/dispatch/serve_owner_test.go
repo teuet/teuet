@@ -70,3 +70,21 @@ func TestDefaultNodeLeasesOnlyItemsOfItsOwner(t *testing.T) {
 		t.Error("a default machine leased a coordinator run that also covers an item of a teammate")
 	}
 }
+
+// "team" and "*" mean everybody, also on the machine of a member with that name.
+func TestServesOthers(t *testing.T) {
+	for _, tc := range []struct {
+		owner, accept domain.ID
+		sharing       domain.QuotaSharing
+		want          bool
+	}{
+		{"alice", "team", domain.QuotaTeamPool, true},
+		{"alice", "alice", domain.QuotaTeamPool, false},
+		{"team", "team", domain.QuotaTeamPool, true},
+		{"team", "team", domain.QuotaOwnOnly, false},
+	} {
+		if got := ServesOthers(tc.owner, tc.sharing, []domain.ID{tc.accept}); got != tc.want {
+			t.Errorf("machine of %s, accept_from %s, %s: serves others = %v, want %v", tc.owner, tc.accept, tc.sharing, got, tc.want)
+		}
+	}
+}
