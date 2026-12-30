@@ -39,6 +39,22 @@ func counted[T any](s *rowCountStore, list string) func([]T, error) ([]T, error)
 	}
 }
 
+func (r rowCountReader) GoalDossiers(ctx context.Context, limit int) ([]domain.Dossier, error) {
+	return counted[domain.Dossier](r.s, "GoalDossiers")(r.Reader.GoalDossiers(ctx, limit))
+}
+func (r rowCountReader) EvidenceIDs(ctx context.Context, f store.AuditFilter) ([]domain.ID, error) {
+	return counted[domain.ID](r.s, "EvidenceIDs")(r.Reader.EvidenceIDs(ctx, f))
+}
+func (r rowCountReader) ClosedProgress(ctx context.Context) (map[domain.ID]domain.KRProgress, error) {
+	progress, err := r.Reader.ClosedProgress(ctx)
+	r.s.rows["ClosedProgress"] += len(progress)
+	return progress, err
+}
+func (r rowCountReader) ProfileDossiers(ctx context.Context) (map[domain.ID]domain.Dossier, error) {
+	items, err := r.Reader.ProfileDossiers(ctx)
+	r.s.rows["ProfileDossiers"] += len(items)
+	return items, err
+}
 func (r rowCountReader) Dossiers(ctx context.Context) ([]domain.Dossier, error) {
 	return counted[domain.Dossier](r.s, "Dossiers")(r.Reader.Dossiers(ctx))
 }
@@ -182,9 +198,7 @@ func TestFleetHistoryReads(t *testing.T) {
 	}
 }
 
-// TestFinishedItemsAddOnlyTheirOwnRow holds what attention, brief and the waiting call read
-// against the number of finished items.
-func TestFinishedItemsAddOnlyTheirOwnRow(t *testing.T) {
+func TestDecisionHistoryReads(t *testing.T) {
 	l := newPastLedger(t, filepath.Join(t.TempDir(), "ledger.sqlite"))
 	db := &rowCountStore{Store: l.db}
 	svc := l.service(db)
@@ -192,6 +206,7 @@ func TestFinishedItemsAddOnlyTheirOwnRow(t *testing.T) {
 	views := map[string]func() error{
 		"attention": func() error { _, err := svc.AttentionView(ctx, alicePerson, "alice"); return err },
 		"wait":      func() error { _, err := svc.WaitInbox(ctx, l3, WaitInboxRequest{Cursor: 60}); return err },
+		"goals":     func() error { _, err := svc.GoalsView(ctx); return err },
 		"brief": func() error {
 			return db.View(ctx, func(r store.Reader) error {
 				_, err := svc.buildBrief(ctx, r, "alice", l.clock.at, l3BriefTopLimit)
@@ -201,9 +216,11 @@ func TestFinishedItemsAddOnlyTheirOwnRow(t *testing.T) {
 	}
 	// The outbox has the same news for the waiting call in both measurements.
 	measure := func() map[string]map[string]int {
+		// Keep the cost comparison's lifetime reads visible, including the
+		// first read and the audit tail after items finish.
 		db.reset()
 		check(t, db.View(ctx, func(r store.Reader) error { _, _, err := svc.runHistory.read(ctx, r); return err }))
-		out := map[string]map[string]int{}
+		out := map[string]map[string]int{"history": db.rows}
 		for name, view := range views {
 			db.reset()
 			check(t, view())
@@ -215,15 +232,57 @@ func TestFinishedItemsAddOnlyTheirOwnRow(t *testing.T) {
 	const finished = 100
 	l.finish(finished, 0)
 	after := measure()
+	equal(t, "runs read from the audit tail", after["history"]["Run"]-before["history"]["Run"], 730)
+	equal(t, "full runs on a repeat read", after["history"]["Runs"], 0)
 	for name := range views {
-		if after[name]["Dossiers"] != before[name]["Dossiers"]+finished {
-			t.Errorf("%s lists %d items after %d, want one more row for each finished one", name, after[name]["Dossiers"], before[name]["Dossiers"])
+		if name == "wait" {
+			equal(t, "additional wait items", after[name]["Dossiers"]-before[name]["Dossiers"], finished)
+			delete(before[name], "Dossiers")
+			delete(after[name], "Dossiers")
 		}
-		delete(before[name], "Dossiers")
-		delete(after[name], "Dossiers")
+		// The fixture puts all untitled items in one KR. A derived title
+		// can change when a new peer has the same first clause.
+		if name == "attention" || name == "brief" {
+			equal(t, "additional title peers", after[name]["DerivedTitlePeers"]-before[name]["DerivedTitlePeers"], finished)
+			delete(before[name], "DerivedTitlePeers")
+			delete(after[name], "DerivedTitlePeers")
+		}
+		if name == "goals" {
+			equal(t, "additional goal items", after[name]["GoalDossiers"]-before[name]["GoalDossiers"], finished)
+			equal(t, "additional tier samples", after[name]["WorkingSeconds"]-before[name]["WorkingSeconds"], 90)
+			equal(t, "additional evidence IDs", after[name]["EvidenceIDs"]-before[name]["EvidenceIDs"], 470)
+			for _, key := range []string{"GoalDossiers", "WorkingSeconds", "EvidenceIDs"} {
+				delete(before[name], key)
+				delete(after[name], key)
+			}
+		}
+		if name == "attention" {
+			equal(t, "additional cost inputs", after[name]["ProfileDossiers"]-before[name]["ProfileDossiers"], 90)
+			delete(before[name], "ProfileDossiers")
+			delete(after[name], "ProfileDossiers")
+		}
 		if !maps.Equal(before[name], after[name]) {
 			t.Errorf("%s reads more with %d more finished items:\n%v\n%v", name, finished, before[name], after[name])
 		}
+	}
+
+	// The live path has to keep the same lines for pending questions and
+	// findings on closed items, as well as the counts in the brief.
+	var full workFacts
+	check(t, l.db.View(ctx, func(r store.Reader) error {
+		full = unwrap(svc.readWork(ctx, r, l.clock.at, false))(t)
+		brief := unwrap(svc.buildBrief(ctx, r, "alice", l.clock.at, l3BriefTopLimit))(t)
+		want := briefObjective(full.goals.Objectives[0], l3BriefTopLimit)
+		equal(t, "brief progress", string(unwrap(json.Marshal(brief.Objectives[0]))(t)), string(unwrap(json.Marshal(want))(t)))
+		return nil
+	}))
+	for _, member := range []domain.ID{"alice", "bob"} {
+		attention := unwrap(svc.AttentionView(ctx, alicePerson, member))(t)
+		want := buildAttentionView(full, member)
+		svc.explain(ctx, want.Owner)
+		svc.explain(ctx, want.L3)
+		equal(t, "owner decisions", string(unwrap(json.Marshal(attention.Owner))(t)), string(unwrap(json.Marshal(want.Owner))(t)))
+		equal(t, "supervisor decisions", string(unwrap(json.Marshal(attention.L3))(t)), string(unwrap(json.Marshal(want.L3))(t)))
 	}
 }
 

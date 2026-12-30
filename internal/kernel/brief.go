@@ -230,7 +230,7 @@ func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.I
 	if brief.Cursor, err = r.LatestOutboxCursor(ctx); err != nil {
 		return brief, err
 	}
-	w, err := s.readWork(ctx, r, at, false)
+	w, err := s.readLiveWork(ctx, r, at)
 	if err != nil {
 		return brief, err
 	}
@@ -253,7 +253,25 @@ func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.I
 		}
 		brief.Quota = cappedList(quota, limit)
 	}
-	goals := w.goals
+	objectives, err := r.Objectives(ctx)
+	if err != nil {
+		return brief, err
+	}
+	goals := buildGoalsView(objectives, w.krs, w.dossiers, nil, at, w.open)
+	closed, err := r.ClosedProgress(ctx)
+	if err != nil {
+		return brief, err
+	}
+	for i := range goals.Objectives {
+		o := &goals.Objectives[i]
+		for j := range o.KeyResults {
+			kr := &o.KeyResults[j]
+			c := closed[kr.KeyResult.ID]
+			kr.ConfirmedCount, kr.CancelledCount, kr.Checks = c.ConfirmedCount, c.CancelledCount, c.Checks
+			kr.TotalDossiers += c.ConfirmedCount + c.CancelledCount
+		}
+		o.Status = objectiveStatus(o.Objective, o.KeyResults)
+	}
 	brief.Totals.Objectives = cappedCount(len(goals.Objectives), limit)
 	brief.Objectives = []domain.BriefObjective{}
 	for _, o := range cappedList(goals.Objectives, limit) {
@@ -290,6 +308,9 @@ func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.I
 	brief.RecentRelayed = []domain.TeamVerdictRow{}
 	relayed := 0
 	for _, v := range verdicts {
+		if err := loadStatusDossier(ctx, r, w.byID, v.DossierID); err != nil {
+			return brief, err
+		}
 		row := teamVerdict(v, w.byID[v.DossierID], at, grants)
 		if row.OnBehalfOf == nil || *row.OnBehalfOf != owner {
 			continue

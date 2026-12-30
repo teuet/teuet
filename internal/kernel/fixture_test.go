@@ -1593,3 +1593,86 @@ func (tx *testTx) RecallChanges(ctx context.Context, after time.Time, except dom
 func (tx *testTx) ReferenceDecisions(_ context.Context, items, upstream, krs []domain.ID, limit int) ([]domain.Steer, error) {
 	return reference.ReferenceDecisions(tx.dossiers, tx.steers, items, upstream, krs, limit), nil
 }
+
+func (tx *testTx) GoalDossiers(ctx context.Context, limit int) ([]domain.Dossier, error) {
+	return tx.Dossiers(ctx)
+}
+
+func (tx *testTx) EvidenceIDs(ctx context.Context, f store.AuditFilter) ([]domain.ID, error) {
+	rows, err := tx.Audit(ctx, f)
+	var ids []domain.ID
+	for _, row := range rows {
+		ids = append(ids, row.EventID)
+	}
+	return ids, err
+}
+
+func (tx *testTx) LastConfirmed(_ context.Context, from, to time.Time) (domain.Dossier, error) {
+	var last domain.Dossier
+	for _, d := range ordered(tx.dossiers) {
+		if d.State == domain.DossierConfirmed && d.ConfirmedAt != nil && !d.ConfirmedAt.Before(from) && !d.ConfirmedAt.After(to) &&
+			(last.ConfirmedAt == nil || d.ConfirmedAt.After(*last.ConfirmedAt)) {
+			last = d
+		}
+	}
+	return last, nil
+}
+
+func (tx *testTx) ClosedProgress(ctx context.Context) (map[domain.ID]domain.KRProgress, error) {
+	samples, err := tx.BlindSamples(ctx, "")
+	items := ordered(tx.dossiers)
+	checks := closedChecks(items, samples)
+	out := map[domain.ID]domain.KRProgress{}
+	for _, d := range items {
+		if d.FoldedInto != nil {
+			continue
+		}
+		p := out[d.KRID]
+		p.Checks = checks[d.KRID]
+		switch d.State {
+		case domain.DossierConfirmed:
+			p.ConfirmedCount++
+		case domain.DossierCancelled:
+			p.CancelledCount++
+		}
+		out[d.KRID] = p
+	}
+	return out, err
+}
+
+// countChecks splits the confirmed items of each Key Result by the newest blind sample that covers
+// their present delivery.
+func closedChecks(dossiers []domain.Dossier, samples []domain.BlindSample) map[domain.ID]domain.ClosedChecks {
+	closed := make(map[domain.ID]domain.Dossier)
+	for _, d := range dossiers {
+		if d.State == domain.DossierConfirmed && d.FoldedInto == nil {
+			closed[d.ID] = d
+		}
+	}
+	newest := make(map[domain.ID]domain.BlindSample)
+	for _, s := range samples {
+		if s.Covers(closed[s.DossierID]) && s.SelectedAt.After(newest[s.DossierID].SelectedAt) {
+			newest[s.DossierID] = s
+		}
+	}
+	checks := make(map[domain.ID]domain.ClosedChecks)
+	for _, d := range closed {
+		n := checks[d.KRID]
+		switch state := newest[d.ID].State; {
+		case state == domain.BlindSampleMissedDrift:
+			n.Wrong++
+		case state == domain.BlindSampleReviewedClean, state == domain.BlindSampleWronglyJudged:
+			n.Right++
+		case len(d.RepoTargets) != 1:
+			n.Impossible++
+		default:
+			n.NotYet++
+		}
+		checks[d.KRID] = n
+	}
+	return checks
+}
+
+func (tx *testTx) ProfileDossiers(context.Context) (map[domain.ID]domain.Dossier, error) {
+	return tx.dossiers, nil
+}

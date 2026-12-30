@@ -11,18 +11,30 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+var goalProgressEvents = []domain.EventKind{
+	domain.EventOKREntered, domain.EventOKRPrioritySet, domain.EventOKREdited,
+	domain.EventOKRClosed, domain.EventOKRReopened, domain.EventOKRMoved, domain.EventDossierReopened,
+}
+
+var goalEvents = slices.Concat(goalProgressEvents, []domain.EventKind{
+	domain.EventDossierMoved, domain.EventDossierCreated, domain.EventDependencyChanged,
+	domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
+})
+
+func compareDossiers(a, b domain.Dossier) int { return cmp.Compare(a.ID, b.ID) }
+
 func (s *service) GoalsView(ctx context.Context) (domain.GoalsView, error) {
 	return read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.GoalsView, error) {
-		dossiers, err := r.Dossiers(ctx)
+		dossiers, err := r.GoalDossiers(ctx, goalsDAGCap)
 		if err != nil {
 			return domain.GoalsView{}, err
 		}
-		rows, err := r.Audit(ctx, store.AuditFilter{Summary: true, Kinds: []domain.EventKind{
-			domain.EventOKREntered, domain.EventOKRPrioritySet,
-			domain.EventOKREdited, domain.EventOKRClosed, domain.EventOKRReopened, domain.EventOKRMoved, domain.EventDossierMoved,
-			domain.EventDossierCreated, domain.EventDependencyChanged,
-			domain.EventDossierStateChanged, domain.EventDossierWaitingChanged, domain.EventDossierReopened,
-		}})
+		slices.SortFunc(dossiers, compareDossiers)
+		ids, err := r.EvidenceIDs(ctx, store.AuditFilter{Kinds: goalEvents})
+		if err != nil {
+			return domain.GoalsView{}, err
+		}
+		rows, err := r.Audit(ctx, store.AuditFilter{Summary: true, Kinds: goalProgressEvents})
 		if err != nil {
 			return domain.GoalsView{}, err
 		}
@@ -37,6 +49,7 @@ func (s *service) GoalsView(ctx context.Context) (domain.GoalsView, error) {
 		if err := loadKROutlook(ctx, r, &view, dossiers); err != nil {
 			return domain.GoalsView{}, err
 		}
+		view.Evidence.EventIDs = ids
 		trimGoalsView(&view, dossiers)
 		return view, nil
 	})
@@ -229,56 +242,24 @@ func loadGoals(ctx context.Context, r store.Reader, dossiers []domain.Dossier, o
 	}
 	view := buildGoalsView(objectives, krs, dossiers, rows, at, open)
 	view.FormerHandles = former
-	samples, err := r.BlindSamples(ctx, "")
+	closed, err := r.ClosedProgress(ctx)
 	if err != nil {
 		return domain.GoalsView{}, err
 	}
-	countChecks(&view, dossiers, samples)
+	for _, group := range [][]domain.ObjectiveProgress{view.Objectives, view.Closed} {
+		for _, objective := range group {
+			for i := range objective.KeyResults {
+				kr := &objective.KeyResults[i]
+				kr.Checks = closed[kr.KeyResult.ID].Checks
+			}
+		}
+	}
 	for _, d := range dossiers {
 		if d.KRID == domain.UnfiledKR && d.FoldedInto == nil {
 			view.Unfiled = append(view.Unfiled, d.ID)
 		}
 	}
 	return view, nil
-}
-
-// countChecks splits the confirmed items of each Key Result by the newest blind sample that covers
-// their present delivery.
-func countChecks(view *domain.GoalsView, dossiers []domain.Dossier, samples []domain.BlindSample) {
-	closed := make(map[domain.ID]domain.Dossier)
-	for _, d := range dossiers {
-		if d.State == domain.DossierConfirmed && d.FoldedInto == nil {
-			closed[d.ID] = d
-		}
-	}
-	newest := make(map[domain.ID]domain.BlindSample)
-	for _, s := range samples {
-		if s.Covers(closed[s.DossierID]) && s.SelectedAt.After(newest[s.DossierID].SelectedAt) {
-			newest[s.DossierID] = s
-		}
-	}
-	checks := make(map[domain.ID]domain.ClosedChecks)
-	for _, d := range closed {
-		n := checks[d.KRID]
-		switch state := newest[d.ID].State; {
-		case state == domain.BlindSampleMissedDrift:
-			n.Wrong++
-		case state == domain.BlindSampleReviewedClean, state == domain.BlindSampleWronglyJudged:
-			n.Right++
-		case len(d.RepoTargets) != 1:
-			n.Impossible++
-		default:
-			n.NotYet++
-		}
-		checks[d.KRID] = n
-	}
-	for _, group := range [][]domain.ObjectiveProgress{view.Objectives, view.Closed} {
-		for _, objective := range group {
-			for i := range objective.KeyResults {
-				objective.KeyResults[i].Checks = checks[objective.KeyResults[i].KeyResult.ID]
-			}
-		}
-	}
 }
 
 func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossiers []domain.Dossier, rows []domain.AuditRow, asOf time.Time, open map[domain.ID]map[domain.ID]domain.DossierState) domain.GoalsView {
@@ -301,8 +282,11 @@ func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossi
 		}) // KR1, KR2, KR3
 	}
 
-	sortedDossiers := slices.Clone(dossiers)
-	slices.SortFunc(sortedDossiers, func(a, b domain.Dossier) int { return cmp.Compare(a.ID, b.ID) })
+	sortedDossiers := dossiers
+	if !slices.IsSortedFunc(dossiers, compareDossiers) {
+		sortedDossiers = slices.Clone(dossiers)
+		slices.SortFunc(sortedDossiers, compareDossiers)
+	}
 	dossierByID := make(map[domain.ID]domain.Dossier, len(sortedDossiers))
 	for _, d := range sortedDossiers {
 		dossierByID[d.ID] = d
@@ -311,9 +295,13 @@ func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossi
 	// attempt: it never renders as a separate row, so Board/Goals/efficiency counts and the
 	// dependency graph are built from the visible set only. dossierByID keeps every dossier so
 	// a dependency on a folded (terminal) item still resolves correctly.
-	visibleDossiers := slices.DeleteFunc(slices.Clone(sortedDossiers), func(d domain.Dossier) bool { return d.FoldedInto != nil })
+	visibleDossiers := make([]domain.Dossier, 0, len(sortedDossiers))
 	dossiersByKR := make(map[domain.ID][]domain.Dossier)
-	for _, d := range visibleDossiers {
+	for _, d := range sortedDossiers {
+		if d.FoldedInto != nil {
+			continue
+		}
+		visibleDossiers = append(visibleDossiers, d)
 		dossiersByKR[d.KRID] = append(dossiersByKR[d.KRID], d)
 	}
 
@@ -381,7 +369,7 @@ func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossi
 			}
 			krProg = append(krProg, prog)
 		}
-		status := objectiveStatus(obj, objKRs, dossiersByKR)
+		status := objectiveStatus(obj, krProg)
 		if obj.Closed {
 			closedProgress = append(closedProgress, domain.ObjectiveProgress{Objective: obj, KeyResults: krProg, Status: status})
 		} else {
@@ -483,14 +471,14 @@ func nextMilestone(ds []domain.Dossier, blockedBy map[domain.ID][]domain.ID) *do
 // but at least one non-cancelled dossier exists (work landed, no KR closed yet); next when nothing
 // is in flight and no non-cancelled dossier exists, including Key Results with zero dossiers. A
 // closed Objective is archived regardless of its Key Results.
-func objectiveStatus(obj domain.Objective, krs []domain.KeyResult, dossiersByKR map[domain.ID][]domain.Dossier) domain.ObjectiveStatus {
+func objectiveStatus(obj domain.Objective, krs []domain.KRProgress) domain.ObjectiveStatus {
 	if obj.Closed {
 		return domain.ObjectiveArchived
 	}
 	if len(krs) > 0 {
 		allAchieved := true
 		for _, kr := range krs {
-			if !kr.Closed {
+			if !kr.KeyResult.Closed {
 				allAchieved = false
 				break
 			}
@@ -501,14 +489,10 @@ func objectiveStatus(obj domain.Objective, krs []domain.KeyResult, dossiersByKR 
 	}
 	hasNonCancelled := false
 	for _, kr := range krs {
-		for _, d := range dossiersByKR[kr.ID] {
-			if d.State == domain.DossierOpen || d.State == domain.DossierRunning || d.State == domain.DossierDelivered {
-				return domain.ObjectiveInProgress
-			}
-			if d.State != domain.DossierCancelled {
-				hasNonCancelled = true
-			}
+		if kr.OpenCount+kr.RunningCount+kr.DeliveredCount > 0 {
+			return domain.ObjectiveInProgress
 		}
+		hasNonCancelled = hasNonCancelled || kr.TotalDossiers > kr.CancelledCount
 	}
 	if hasNonCancelled {
 		return domain.ObjectiveIdle

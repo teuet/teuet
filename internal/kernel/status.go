@@ -83,7 +83,7 @@ const recentRuns = 24 * time.Hour
 
 // Status needs the active graph and the finished items named by a dependency,
 // inbox entry or active run. Only the latest landing matters for each KR.
-func (s *service) readStatusWork(ctx context.Context, r store.Reader, at time.Time) (w workFacts, err error) {
+func (s *service) readLiveWork(ctx context.Context, r store.Reader, at time.Time) (w workFacts, err error) {
 	w.asOf = at
 	if w.dossiers, err = r.ActiveDossiers(ctx); err != nil {
 		return w, err
@@ -114,6 +114,15 @@ func (s *service) readStatusWork(ctx context.Context, r store.Reader, at time.Ti
 			return w, err
 		}
 	}
+	w.titles, err = itemStatusTitles(ctx, r, w.byID)
+	return w, err
+}
+
+func (s *service) readStatusWork(ctx context.Context, r store.Reader, at time.Time) (w workFacts, err error) {
+	w, err = s.readLiveWork(ctx, r, at)
+	if err != nil {
+		return w, err
+	}
 	objectives, err := r.Objectives(ctx)
 	if err != nil {
 		return w, err
@@ -124,13 +133,8 @@ func (s *service) readStatusWork(ctx context.Context, r store.Reader, at time.Ti
 	if err = reader.project(objectives, krs, items, remainingByKR(items)); err != nil {
 		return w, err
 	}
-	// A finished peer can still disambiguate a derived title.
-	titles, err := itemStatusTitles(ctx, r, w.byID)
-	if err != nil {
-		return w, err
-	}
 	for i, d := range items {
-		if title := titles[d.ID]; title != "" {
+		if title := w.titles[d.ID]; title != "" {
 			items[i].Intent.Title = title
 		}
 	}
