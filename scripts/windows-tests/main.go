@@ -25,7 +25,8 @@ var workerPackages = []string{"./cmd/teuet", "./internal/plugin/...", "./interna
 
 type report struct {
 	ran, passed, skipped, listed int
-	failures, notes              []string
+	topLevel                     int
+	failures, notes, unfinished  []string
 }
 
 func (r *report) fail(format string, args ...any) {
@@ -286,6 +287,9 @@ func (r *report) readPackage(pkg string, input io.Reader, exitCode int, exceptio
 	var running, failedNames []string
 	for _, name := range slices.Sorted(maps.Keys(tests)) {
 		r.ran++
+		if scoped && !strings.Contains(name, "/") {
+			r.topLevel++
+		}
 		key := pkg + " " + name
 		line := exceptions[key]
 		switch tests[name] {
@@ -312,6 +316,9 @@ func (r *report) readPackage(pkg string, input io.Reader, exitCode int, exceptio
 			running = append(running, name)
 			unfinished = true
 		case "pause":
+			if scoped {
+				running = append(running, name)
+			}
 			unfinished = true
 		}
 	}
@@ -326,12 +333,21 @@ func (r *report) readPackage(pkg string, input io.Reader, exitCode int, exceptio
 		}
 		if scoped {
 			r.notes = append(r.notes, fmt.Sprintf("%s: not finished (%s)", pkg, detail))
+			if len(running) == 0 {
+				r.unfinished = append(r.unfinished, pkg)
+			}
+			for _, name := range running {
+				r.unfinished = append(r.unfinished, pkg+" "+name)
+			}
 		} else {
 			r.fail("%s ended early (%s). Subsequent tests may not have run.", pkg, detail)
 		}
 	case unfinished || outcome == "" ||
 		(outcome == "pass" && completed != "PASS") ||
 		(outcome == "fail" && completed != "FAIL"):
+		if scoped {
+			r.unfinished = append(r.unfinished, pkg)
+		}
 		r.fail("%s ended early (go test exit %d). Subsequent tests may not have run.", pkg, exitCode)
 	case (outcome == "fail" && (!failed || exitCode != 1)) || (outcome != "fail" && exitCode != 0):
 		r.fail("%s: unexpected go test exit %d with package result %s", pkg, exitCode, outcome)
