@@ -319,6 +319,11 @@ func TestPageFaultsFirstGlanceChinese(t *testing.T) {
 			Group: domain.StatusNeedsYou, Ref: "ask-retry", Handle: "O1.KR1.W1", Title: "Retry work?",
 			Why: "ask", Next: "answer", Question: "Rework limit reached. Retry or cancel?", Since: now.Add(-5 * time.Minute),
 			Ask: &domain.Ask{ID: "ask-retry", Kind: domain.AskProductTradeoff, Addressee: "alice", Options: []string{"rerun_check", "retry", "cancel", "custom_keep"}},
+		}, {
+			Group: domain.StatusNeedsYou, Ref: "ask-back", Handle: "O1.KR1.W2", DossierID: "d-2",
+			Why: "ask", Next: "answer", Question: "The item is missing a header.", Since: now,
+			Ask: &domain.Ask{ID: "ask-back", Kind: domain.AskProductTradeoff, Addressee: "alice",
+				RootCauseKey: domain.AboutWorkBack.Key("d-2:bob"), Options: []string{"change", "open_item", "explain"}},
 		}},
 	}
 
@@ -437,7 +442,21 @@ func TestPageFaultsFirstGlanceChinese(t *testing.T) {
 	if browser.EvalString(t, `String(document.querySelector('[data-verdict="cost_per_confirmed_dossier"] details.reason-more')?.open)`) != "false" {
 		t.Errorf("Efficiency 3rd cost note clause should start folded in details.reason-more")
 	}
-	browser.Click(t, `[data-verdict="cost_per_confirmed_dossier"] details.reason-more summary`)
+	// Inspect the actual keyframes in the click task, including an immediate reversal.
+	motion := browser.EvalString(t, `(() => {
+		const note = document.querySelector('[data-verdict="cost_per_confirmed_dossier"] details.reason-more');
+		const summary = note.querySelector('summary');
+		const frames = [];
+		for (let i = 0; i < 3; i++) {
+			summary.click();
+			frames.push(...note.getAnimations({subtree: true}).flatMap(a => a.effect.getKeyframes()));
+		}
+		const keys = new Set(frames.flatMap(f => Object.keys(f)));
+		return [...keys].filter(k => !['offset', 'computedOffset', 'easing', 'composite'].includes(k)).sort().join(',');
+	})()`)
+	if motion != "opacity" {
+		t.Errorf("cost note animated properties = %q, want opacity", motion)
+	}
 	browser.Wait(t, `document.querySelector('[data-verdict="cost_per_confirmed_dossier"] details.reason-more').open === true`)
 	effVerdictAfter := browser.EvalString(t, `document.querySelector('[data-verdict="cost_per_confirmed_dossier"]').innerText`)
 	if !strings.Contains(effVerdictAfter, "缺少共享主管用量：未声明价格（3）") {
@@ -445,8 +464,12 @@ func TestPageFaultsFirstGlanceChinese(t *testing.T) {
 	}
 
 	// 3b. Fleet cost note in Chinese: first two shown, 3rd on unfolding.
+	setViewport(t, browser, 390, 844, true)
 	browser.Navigate(t, srv.URL+"/#/fleet")
 	browser.WaitSelector(t, `[data-view="fleet"] .fleet-cost`)
+	if height := browser.Eval(t, `document.querySelector('.fleet-cost details.reason-more summary').getBoundingClientRect().height`).(float64); height < 44 {
+		t.Errorf("Fleet cost note touch height = %.1fpx, want >= 44", height)
+	}
 	fleetBefore := browser.EvalString(t, `document.querySelector('[data-view="fleet"] .fleet-cost').innerText`)
 	for _, want := range []string{"1133 个工作项中有 403 个成本已知", "缓存写入按输入价格计算"} {
 		if !strings.Contains(fleetBefore, want) {
@@ -504,10 +527,15 @@ func TestPageFaultsFirstGlanceChinese(t *testing.T) {
 		setViewport(t, browser, 1280, 900, false)
 	}
 
+	setViewport(t, browser, 1280, 900, false)
 	// 4. Decisions ask options in Chinese (known translated, unknown kept verbatim).
 	browser.Navigate(t, srv.URL+"/#/activity/decisions")
 	browser.WaitSelector(t, `[data-attention-item] [data-option="retry"]`)
-	gotOpts := browser.EvalString(t, `JSON.stringify([...document.querySelectorAll('[data-attention-item] [data-option]')].map((b) => [b.dataset.option, b.textContent]))`)
+	options := `(option => JSON.stringify([...document.querySelector('[data-option="' + option + '"]').closest('[data-attention-item]').querySelectorAll('[data-option]')].map(b => [b.dataset.option, b.textContent])))`
+	gotOpts := browser.EvalString(t, options+`("retry")`)
+	if got := browser.EvalString(t, options+`("open_item")`); got != `[["change","修改"],["open_item","新建工作项"],["explain","解释"]]` {
+		t.Errorf("Decisions zh work return options = %s", got)
+	}
 	wantOpts := `[["rerun_check","重跑检查"],["retry","重试"],["cancel","取消"],["custom_keep","custom_keep"]]`
 	if gotOpts != wantOpts {
 		t.Errorf("Decisions zh ask options = %s, want %s", gotOpts, wantOpts)
@@ -542,7 +570,10 @@ func TestPageFaultsFirstGlanceChinese(t *testing.T) {
 	}
 	browser.Navigate(t, srv.URL+"/#/activity/decisions")
 	browser.WaitSelector(t, `html[lang="en"] [data-attention-item] [data-option="retry"]`)
-	gotEnOpts := browser.EvalString(t, `JSON.stringify([...document.querySelectorAll('[data-attention-item] [data-option]')].map((b) => [b.dataset.option, b.textContent]))`)
+	gotEnOpts := browser.EvalString(t, options+`("retry")`)
+	if got := browser.EvalString(t, options+`("open_item")`); got != `[["change","Change"],["open_item","Open item"],["explain","Explain"]]` {
+		t.Errorf("Decisions en work return options = %s", got)
+	}
 	wantEnOpts := `[["rerun_check","Rerun check"],["retry","Retry"],["cancel","Cancel"],["custom_keep","custom_keep"]]`
 	if gotEnOpts != wantEnOpts {
 		t.Errorf("Decisions en ask options = %s, want %s", gotEnOpts, wantEnOpts)

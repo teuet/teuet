@@ -253,7 +253,7 @@ export function renderReasonNote(note) {
   const rest = parts.slice(2);
   const sum = el("summary", { class: "reason-more-toggle" }, t("common.moreNotes", { n: rest.length }));
   const det = el("details", { class: "reason-more" }, sum, el("span", { class: "reason-more-rest" }, rest.join(sep)));
-  sum.addEventListener("click", (e) => { e.preventDefault(); reveal(det); });
+  sum.addEventListener("click", (e) => { e.preventDefault(); reveal(det, undefined, { large: true }); });
   return el("span", { class: "muted small" }, head, " ", det);
 }
 

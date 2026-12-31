@@ -528,7 +528,7 @@ code, pre, kbd, .mono, .tabular, .num, .brand-mark, .auth-principal, .kpi-value,
 .reading-coverage { font-weight: 400; white-space: normal; }
 .reading-stale .reading-val { border-bottom: 1px dashed var(--ink-faint); color: var(--ink-faint); }
 .reason-more { display: inline-block; vertical-align: baseline; }
-.reason-more-toggle { display: inline-block; list-style: none; cursor: pointer; color: var(--ink-faint); text-decoration: underline dotted; text-underline-offset: 3px; }
+.reason-more-toggle { display: inline-flex; align-items: center; list-style: none; cursor: pointer; color: var(--ink-faint); text-decoration: underline dotted; text-underline-offset: 3px; }
 .reason-more-toggle::-webkit-details-marker { display: none; }
 .reason-more-rest { display: block; }
 
@@ -817,7 +817,7 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
 
 /* Touch: every control reaches 44px, form fields stay at 16px so iOS does not zoom. */
 @media (max-width: 640px), (pointer: coarse) {
-  .btn, .btn-sm, .btn-evidence, .input, .select, .textarea { min-height: var(--tap); }
+  .btn, .btn-sm, .btn-evidence, .input, .select, .textarea, .reason-more-toggle { min-height: var(--tap); }
   .input, .select, .textarea { font-size: 16px; }
   .table th, .table td { padding-top: 11px; padding-bottom: 11px; }
 }
