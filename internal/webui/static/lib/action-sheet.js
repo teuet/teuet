@@ -258,7 +258,6 @@ function openKeyResults(board, addressee) {
 export function openAskSheet(ctx, ask, option, settled) {
   const weight = askWeight(ask, option);
   const acceptKR = isWorkRequestAccept(ask, option);
-  const recordReason = isCommentContinuation(ask, option) || isWorkRequestReason(ask, option);
   const addressee = ask.addressee || principalId(ctx?.me);
   const optionLabel = humanToken("ask.option", option);
   return openActionSheet(ctx, {
@@ -279,13 +278,12 @@ export function openAskSheet(ctx, ask, option, settled) {
         fresh.then((b) => onOptions(openKeyResults(b, addressee)), () => { if (!stale) onOptions([]); });
       },
     } : null,
-    reasonRecorded: recordReason,
     confirm: t("action.answerAs", { option: optionLabel }),
     tone: weight === "hold" ? "btn-danger" : "btn-primary",
     build: (reason, krId) => act.askAnswerRequest({
       askId: ask.id,
       option,
-      reason: recordReason ? reason : undefined,
+      reason: acceptKR ? undefined : reason,
       krId: acceptKR ? krId : undefined,
     }),
     settled,

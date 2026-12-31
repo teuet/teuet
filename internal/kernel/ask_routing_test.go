@@ -202,3 +202,43 @@ func TestRefusedSupervisorAnswerRoutesBlockingAskToOwner(t *testing.T) {
 	req.Option = "acknowledge"
 	equal(t, "owner can answer", unwrap(f.svc.AnswerAsk(ctx, aliceOwner, req))(t).State, domain.AskAnswered)
 }
+
+func TestAnswerAskRecordsHumanReason(t *testing.T) {
+	f := newFixture(t)
+	d := routeTestItem(t, f, "")
+	for _, tc := range []struct {
+		name   string
+		kind   domain.AskKind
+		option string
+		reason string
+	}{
+		{"authorization", domain.AskAuthorization, "approve", "checked the release window"},
+		{"decline_irreversible", domain.AskIrreversibleRisk, "deny", "freeze is still active"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := domain.Ask{
+				Kind: tc.kind, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
+				RootCauseKey: "reason_test:" + tc.name, Question: "Proceed?",
+				Options: []string{"approve", "deny"}, OpenedAt: utc(f.clock.at),
+				Deadline: utc(f.clock.at).Add(48 * time.Hour), Tier: domain.InboxP1, State: domain.AskOpen,
+			}
+			opened := unwrap(write(t.Context(), f.svc.(*service), l0, func(c command) (domain.Ask, error) {
+				return c.openAsk(a)
+			}))(t)
+			unwrap(f.svc.AnswerAsk(t.Context(), aliceOwner, AskAnswer{
+				AskID: opened.ID, Option: tc.option, Reason: tc.reason,
+			}))(t)
+			rows, err := f.db.tx.Audit(t.Context(), store.AuditFilter{
+				EntityID: &opened.ID, Kinds: []domain.EventKind{domain.EventAskAnswered},
+			})
+			check(t, err)
+			if len(rows) != 1 {
+				t.Fatalf("got %d ask.answered rows, want 1", len(rows))
+			}
+			got, ok := changeString(rows[0], "reason")
+			if !ok || got != tc.reason {
+				t.Fatalf("ledger ask.answered reason = (%q, %v), want (%q, true); changes=%+v", got, ok, tc.reason, rows[0].Detail.Changes)
+			}
+		})
+	}
+}

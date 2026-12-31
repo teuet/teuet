@@ -499,3 +499,133 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 		p.endUndoWindow(f)
 	})
 }
+
+func TestOptimisticAskAnswerSendsReason(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, askID, kind, option, reason string
+	}{
+		{"authorization", "ask-auth-1", "authorization", "approve", "checked the release window"},
+		{"decline_irreversible", "ask-irrev-1", "irreversible_risk", "deny", "freeze is still active"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newDetailFixture()
+			f.asksOverride = []any{map[string]any{
+				"id": tc.askID, "kind": tc.kind, "addressee": "alice", "state": "open",
+				"question": "Proceed with deployment?", "options": []string{"approve", "deny"},
+			}}
+			p := openDetailPage(t, f, "#/work", 800)
+			p.open("O4.KR2.W8", "confirm")
+			btn := fmt.Sprintf(`[data-ask=%q][data-option=%q]`, tc.askID, tc.option)
+			p.WaitSelector(t, btn)
+			p.Click(t, btn)
+			p.WaitSelector(t, `[data-action-bar] [data-reason-input]`)
+			p.SetInput(t, `[data-action-bar] [data-reason-input]`, tc.reason)
+			p.Eval(t, holdClock)
+			p.Click(t, `[data-action-bar] [data-reason-send]`)
+			posts := p.endUndoWindow(f)
+			if got := posts[0]; got.Path != "/api/v1/asks/"+tc.askID+"/answer" ||
+				got.Body["ask_id"] != tc.askID || got.Body["option"] != tc.option ||
+				got.Body["reason"] != tc.reason || got.Body["action_token"] == "" {
+				t.Fatalf("answer request = %+v, want reason %q", got, tc.reason)
+			}
+		})
+	}
+
+	t.Run("sheet_sends_reason", func(t *testing.T) {
+		t.Parallel()
+		f := newDetailFixture()
+		p := openDetailPage(t, f, "#/work", 800)
+		p.Eval(t, `(async () => {
+  const { openAskSheet } = await import("/lib/action-sheet.js");
+  openAskSheet(window.__ctx, { id: "ask-sheet-1", kind: "authorization", addressee: "alice", question: "Authorize?" }, "approve");
+})()`)
+		p.WaitSelector(t, `form[data-action-sheet] [data-action-reason]`)
+		p.SetInput(t, `form[data-action-sheet] [data-action-reason]`, "verified on staging")
+		p.Click(t, `form[data-action-sheet] [data-confirm]`)
+		posts := p.waitPosts(f, 1)
+		if got := posts[0]; got.Path != "/api/v1/asks/ask-sheet-1/answer" ||
+			got.Body["ask_id"] != "ask-sheet-1" || got.Body["option"] != "approve" ||
+			got.Body["reason"] != "verified on staging" || got.Body["action_token"] == "" {
+			t.Fatalf("sheet answer request = %+v, want reason %q", got, "verified on staging")
+		}
+	})
+}
+
+func TestOptimisticRetryAfterConflict(t *testing.T) {
+	t.Parallel()
+
+	t.Run("SteerRetryReadsFreshRevision", func(t *testing.T) {
+		t.Parallel()
+		f := newDetailFixture()
+		f.rev = 3
+		f.mode = "conflict"
+		p := openDetailPage(t, f, "#/work", 800)
+		p.open("O4.KR2.W8", "confirm")
+		p.Click(t, "[data-more] summary")
+		p.Click(t, "[data-action=park]")
+		p.WaitSelector(t, "[data-reason-input]")
+		p.SetInput(t, "[data-reason-input]", "wait for upstream")
+		p.Eval(t, holdClock)
+		p.Click(t, "[data-reason-send]")
+		posts := p.endUndoWindow(f)
+		if got := posts[0].Body["base_rev"]; got != float64(3) {
+			t.Fatalf("first base_rev = %v, want 3", got)
+		}
+		p.WaitSelector(t, `[data-toast="danger"] [data-retry]`)
+		f.set(func() {
+			f.rev = 4
+			f.mode = "ok"
+		})
+		p.Click(t, `[data-toast="danger"] [data-retry]`)
+		p.Wait(t, `document.querySelectorAll('#toast-stack [data-undo-toast]:not([data-leaving="true"])').length === 1`)
+		p.advance(5000, 2)
+		posts = p.waitPosts(f, 2)
+		if got := posts[1].Body["base_rev"]; got != float64(4) {
+			t.Fatalf("retry base_rev = %v, want 4", got)
+		}
+		payload, _ := posts[1].Body["payload"].(map[string]any)
+		park, _ := payload["park"].(map[string]any)
+		if park["text"] != "wait for upstream" {
+			t.Fatalf("retry park payload = %+v, want text preserved", payload)
+		}
+	})
+
+	for _, decision := range []string{"approve", "reject"} {
+		t.Run("VerdictRetryOpensChangedDelivery_"+decision, func(t *testing.T) {
+			t.Parallel()
+			f := newDetailFixture()
+			f.deliverySHA = hashA
+			f.mode = "conflict"
+			p := openDetailPage(t, f, "#/work", 800)
+			p.open("O4.KR2.W8", "confirm")
+			p.Eval(t, holdClock)
+			p.Click(t, fmt.Sprintf("[data-action=%s]", decision))
+			if decision == "reject" {
+				p.WaitSelector(t, "[data-reason-input]")
+				p.SetInput(t, "[data-reason-input]", "missing edge case")
+				p.Click(t, "[data-reason-send]")
+			}
+			posts := p.endUndoWindow(f)
+			if got := posts[0].Body["artifact_sha256"]; got != hashA {
+				t.Fatalf("first artifact_sha256 = %v, want %s", got, hashA)
+			}
+			p.WaitSelector(t, `[data-toast="danger"] [data-retry]`)
+			const hashB = "cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34"
+			f.set(func() {
+				f.deliverySHA = hashB
+				f.mode = "ok"
+			})
+			getsBefore := f.count("/api/v1/views/dossiers/")
+			p.Click(t, `[data-toast="danger"] [data-retry]`)
+			waitUntil(t, "item reloaded on retry", func() bool { return f.count("/api/v1/views/dossiers/") > getsBefore })
+			p.advance(5000, 1)
+			if n := len(f.postsNow()); n != 1 {
+				t.Fatalf("retry sent verdict for unseen delivery (%d posts): %+v", n, f.postsNow())
+			}
+			p.eq("no live undo toast for unseen delivery", `String(document.querySelectorAll('#toast-stack [data-undo-toast]:not([data-leaving="true"])').length)`, "0")
+			p.WaitSelector(t, `[data-item-panel][data-handle="O4.KR2.W8"]`)
+		})
+	}
+}

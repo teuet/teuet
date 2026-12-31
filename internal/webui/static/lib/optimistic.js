@@ -44,7 +44,7 @@ function requestOf(item, name, o) {
   const d = item.view.dossier;
   if (name === "approve" || name === "reject") return wire.verdictRequest({ dossierId: item.dossier_id, artifactSha: d.delivery?.artifact_sha256, intentRev: d.delivery?.intent_rev, decision: name, reason: o.reason });
   if (name === "acknowledge" || name === "dismiss") return wire.findingRequest({ findingId: o.finding.id, action: name === "acknowledge" ? "acknowledged" : "dismissed", reason: o.reason });
-  if (name === "answer") return wire.askAnswerRequest({ askId: o.ask.id, option: o.option });
+  if (name === "answer") return wire.askAnswerRequest({ askId: o.ask.id, option: o.option, reason: o.reason });
   return wire.steerRequest({ dossierId: item.dossier_id, baseRev: d.rev, scope: name, reason: o.reason, value: o.value });
 }
 
@@ -186,7 +186,7 @@ function refuse(job, res) {
   shake(job);
   const reason = res.message || t(res.phase === "changed" ? "action.phase.changed" : res.phase === "auth" ? "action.phase.auth" : "action.phase.refused", { reason: "" });
   toast("danger", t("opt.refused", { label: job.label, reason }), [
-    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { retry: "" }, onclick: (e) => { dismissMessage(e.target.closest(".toast")); act(job.ctx, job.item, job.name, job.opts); } }, t("opt.retry")),
+    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { retry: "" }, onclick: (e) => { dismissMessage(e.target.closest(".toast")); act(job.ctx, job.item, job.name, { ...job.opts, retry: true }); } }, t("opt.retry")),
     el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { open: "" }, onclick: () => import("./item-detail.js").then((m) => m.openItem(job.ctx, job.item.handle)) }, t("opt.open")),
   ], { opener: job.opener });
   if (res.phase === "auth") job.ctx.openLogin?.();
@@ -269,12 +269,20 @@ export async function act(ctx, item, name, opts = {}) {
   if (pending) await start(pending);
   const sheet = await import("./action-sheet.js");
   const job = { ctx, item, name, opts, opener, label: t(`opt.did.${name}`, { handle: item.handle }) };
+  const prev = item.view?.dossier?.delivery;
   let view;
   try {
-    view = name === "approve" ? await getDossier(item.dossier_id) :
+    view = name === "approve" || opts.retry ? await getDossier(item.dossier_id) :
       item.view || (await import("./item-detail.js").then((m) => m.prefetchItem(ctx, item.handle)));
   } catch (err) {
     return refuse(job, { message: err.message, phase: err.status === 401 ? "auth" : "refused" });
+  }
+  const next = view.dossier?.delivery;
+  if ((name === "approve" || name === "reject") && prev && (prev.artifact_sha256 !== next?.artifact_sha256 || prev.intent_rev !== next?.intent_rev)) {
+    const m = await import("./item-detail.js");
+    m.forgetItem(item.handle);
+    await m.openItem(ctx, item.handle, "", true);
+    return "refused";
   }
   item = { ...item, view, state: view.dossier?.state || item.state };
   const weight = weightOf(sheet, name, view, opts);

@@ -116,6 +116,38 @@ func TestNeedsYouQueueActsOnlyThroughAct(t *testing.T) {
 	}
 }
 
+func TestNeedsYouEmptyReasonWaits(t *testing.T) {
+	t.Parallel()
+	b := queueBrowser(t, queueServer(t), false)
+	b.Eval(t, `show([item("a")])`)
+	b.Click(t, `[data-attention-item] [data-action="reject"]`)
+	b.Wait(t, `!document.querySelector(".queue-reason").hidden && document.activeElement === document.querySelector(".queue-reason-input")`)
+	if got := b.EvalString(t, `String(document.querySelector('[data-action="reason-send"]').disabled)`); got != "true" {
+		t.Fatalf("send button disabled when empty = %s, want true", got)
+	}
+	// Enter on an empty or whitespace-only field does nothing and leaves the row in place.
+	for _, value := range []string{"", "   "} {
+		b.SetInput(t, ".queue-reason-input", value)
+		if got := b.EvalString(t, `String(document.querySelector('[data-action="reason-send"]').disabled)`); got != "true" {
+			t.Fatalf("send button disabled for %q = %s, want true", value, got)
+		}
+		b.Eval(t, `document.querySelector(".queue-reason").dispatchEvent(new Event("submit", { cancelable: true }))`)
+		if got := b.EvalString(t, `document.querySelectorAll("[data-attention-item]").length + "|" + JSON.stringify(window.__acts) + "|" + JSON.stringify(window.__opened || [])`); got != "1|[]|[]" {
+			t.Fatalf("empty submit (%q) = %s, want row kept and no act/open", value, got)
+		}
+	}
+	// Typing a reason enables Send and submits it to act().
+	b.SetInput(t, ".queue-reason-input", "missing test")
+	if got := b.EvalString(t, `String(document.querySelector('[data-action="reason-send"]').disabled)`); got != "false" {
+		t.Fatalf("send button disabled with reason = %s, want false", got)
+	}
+	b.Click(t, `[data-action="reason-send"]`)
+	b.Wait(t, `window.__acts.length === 1`)
+	if got := b.EvalString(t, `JSON.stringify(window.__acts)`); got != `[{"handle":"O1.KR1.a","name":"reject","reason":"missing test"}]` {
+		t.Fatalf("acts = %s", got)
+	}
+}
+
 // touch sends one finger down at (x, y), moves it by (dx, dy) in steps and lifts it.
 func touch(t *testing.T, b *cdp.Page, x, y, dx, dy float64) {
 	t.Helper()
