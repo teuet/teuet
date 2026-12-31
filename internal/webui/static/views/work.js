@@ -27,7 +27,7 @@ const hashParts = () => {
   // reader actually typed, for the one place nothing was found and the panel reports the
   // handle back to them (goal item 1: as typed, never lowercased).
   const params = new URLSearchParams(query || "");
-  return { view, id: raw.toLowerCase(), rawId: raw, stage: params.get("stage") || "", mode: params.get("view") || "" };
+  return { view, id: raw.toLowerCase(), rawId: raw, stage: params.get("stage") || "", mode: params.get("view") || "", full: params.get("full") === "1" };
 };
 const isDirectItemHash = (id) => Boolean(id) && !/^o\d+(\.kr\d+)?$/i.test(id);
 
@@ -85,6 +85,10 @@ function showPendingPanel(handle, title = "") {
           el("h2", { class: "ip-title", id: "ip-title", tabindex: "-1", dataset: { itemTitle: "" } })),
         skeleton("detail")));
     if (scrim) document.body.append(scrim);
+    if (hashParts().full) {
+      panel.dataset.full = "1";
+      document.body.dataset.itemFull = "1";
+    }
     document.body.append(panel);
     document.body.dataset.itemOpen = "1";
     const entry = { panel, scrim, opener, layer: null, replacing: false, dismissed: false };
@@ -112,7 +116,10 @@ function showPendingPanel(handle, title = "") {
         queueMicrotask(() => {
           if (panel.hasAttribute("data-pending-panel")) panel.remove();
           if (scrim?.hasAttribute("data-pending-panel")) scrim.remove();
-          if (!document.querySelector("[data-item-panel]")) delete document.body.dataset.itemOpen;
+          if (!document.querySelector("[data-item-panel]")) {
+            delete document.body.dataset.itemOpen;
+            delete document.body.dataset.itemFull;
+          }
         });
         if (pendingPanel === entry) pendingPanel = null;
       },

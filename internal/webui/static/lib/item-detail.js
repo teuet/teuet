@@ -1000,10 +1000,9 @@ function paintShell(ctx) {
   const cell = ctx?.cell;
   const handle = S.handle;
   S.panel.dataset.handle = handle;
-  // A previous open on this same panel may have hidden the intro/pipeline for an unknown handle
-  // (paintError below); painting a new one always starts from both shown again.
+  // A previous open on this same panel may have hidden the intro for an unknown handle
+  // (paintError below); painting a new one always starts from it shown again.
   $(".ip-intro").hidden = false;
-  $('[data-section="pipeline"]').hidden = false;
   $(".ip-grabber")?.setAttribute("title", t("detail.grabber"));
   for (const [sel, key] of [['[data-step="prev"]', "detail.prev"], ['[data-step="next"]', "detail.next"], ["[data-expand]", "detail.expand"], ["[data-close]", "detail.close"]]) {
     const btn = $(sel);
@@ -1038,15 +1037,25 @@ function paintShell(ctx) {
   syncNoteSections(cell);
 }
 
-function skeletons() {
-  for (const body of S.panel.querySelectorAll(".ip-stage-body")) {
-    if (body.closest("[data-status=skipped], .ip-note")) continue;
-    body.dataset.skeleton = "";
-    body.replaceChildren(el("div", { class: "skeleton skeleton-line" }), el("div", { class: "skeleton skeleton-line" }));
+function setContentHidden(hidden) {
+  for (const sel of ['[data-section="pipeline"]', ".ip-goal", ".ip-attempts", ".ip-records"]) {
+    const n = $(sel);
+    if (n) n.hidden = hidden;
   }
-  const goal = $(".ip-goal");
-  goal.dataset.skeleton = "";
-  goal.replaceChildren(skeleton("detail"));
+}
+
+function clearLoading() {
+  $("[data-loading]")?.remove();
+}
+
+function skeletons() {
+  let slot = $("[data-loading]");
+  if (!slot) {
+    slot = el("div", { class: "ip-loading", dataset: { loading: "", skeleton: "" } });
+    $(".ip-intro")?.after(slot);
+  }
+  slot.dataset.skeleton = "";
+  slot.replaceChildren(skeleton("detail"));
   return () => {};
 }
 
@@ -1275,6 +1284,8 @@ function paintContent(entry, { quiet = false } = {}) {
   const { cell, view } = entry;
   const d = view.dossier;
   const item = { dossier_id: d.id, handle: S.handle, state: d.state, view };
+  clearLoading();
+  setContentHidden(false);
   const merge = $('[data-stage="merge"]');
   merge.hidden = Boolean(view.no_target || view.operation);
   merge.querySelector(".ip-word").textContent = t(`detail.stage.${view.merge_name || "merge"}`);
@@ -1438,8 +1449,10 @@ function goalBlocks(src) {
 // 1): the previous item's attempts, Records and action bar must never still sit underneath it just because
 // this item never got far enough to repaint them.
 function paintError(err) {
+  clearLoading();
   for (const body of S.panel.querySelectorAll(".ip-stage-body")) delete body.dataset.skeleton;
   delete $(".ip-goal").dataset.skeleton;
+  $(".ip-goal").hidden = false;
   const message = err?.unknown ? t("detail.error.missing", { handle: S.handle }) : t("detail.error", { reason: err?.message || String(err) });
   $(".ip-goal").replaceChildren(el("div", { class: "ip-error", role: "alert" }, el("span", {}, message),
     err?.unknown ? null : el("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => { forgetItem(S.handle); openItem(S.ctx, S.handle, S.stage, true); } }, t("detail.retry"))));
@@ -1494,28 +1507,36 @@ export async function openItem(ctx, handle, stage = "", force = false, known = n
   S.handle = handle;
   S.stage = stage;
   S.entry = null;
+  let continued = false;
   if (first) {
     S.full = !!route?.full;
     S.opener = document.activeElement !== document.body ? document.activeElement : null;
     S.pushed = !route; // opening from any other hash pushes one entry; Back then closes
-    mount();
+    continued = mount();
   }
   if (!route || (route.handle !== handle && !sameItem(known?.cell, route.handle))) setURL(handle, stage, S.full, !first || !!route);
   // A step swaps the title/shell at once, before the new item's view has loaded; reset the scroll in the same
   // task so the new item never flashes at the previous item's offset while paintContent's own restore (below)
   // would otherwise keep it there (section 2.8).
   if (!first && !stage) $("[data-item-body]").scrollTop = 0;
-  if (!first) for (const s of S.panel.querySelectorAll(".ip-change, .ip-files")) s.remove();
+  if (!first) for (const s of S.panel.querySelectorAll('.ip-change, .ip-files, [data-section="messages"]')) s.remove();
   if (known) partial.set(handle, known);
-  paintShell(fresh(handle) || partial.get(handle));
-  const ready = loadEntry(handle, (c) => seq === S.seq && paintShell(c), known);
   const hit = fresh(handle);
   if (!first) animate($("[data-item-body]"), [{ opacity: 0.4 }, { opacity: 1 }], { dur: "fast" });
   S.panel.focus({ preventScroll: true });
+  if (hit) {
+    paintContent(hit, { quiet: true });
+    goStage(stage, { smooth: false });
+    return;
+  }
+  setContentHidden(true);
+  paintShell(partial.get(handle));
+  if (continued) skeletons();
+  const ready = loadEntry(handle, (c) => seq === S.seq && paintShell(c), known);
   try {
-    const entry = await (hit ? ready : whenSlow(ready, () => (seq === S.seq ? skeletons() : null), { delay: 80 }));
+    const entry = await (continued ? ready : whenSlow(ready, () => (seq === S.seq ? skeletons() : null), { delay: 80 }));
     if (seq !== S.seq) return;
-    paintContent(entry, { quiet: !!hit });
+    paintContent(entry, { quiet: false });
     goStage(stage, { smooth: false });
   } catch (err) {
     if (seq === S.seq) paintError(err);
@@ -1597,6 +1618,7 @@ function mount() {
     slide(panel, { from: sheet ? "bottom" : "right", open: true }).then(() => panel.getAnimations?.().forEach((a) => a.cancel()));
     if (scrim) animate(scrim, [{ opacity: 0 }, { opacity: 1 }], { dur: "panel" });
   }
+  return Boolean(pending);
 }
 
 function teardown() {

@@ -253,6 +253,14 @@
   .ip-diff { margin-left: calc(var(--space-4) * -1); margin-right: calc(var(--space-4) * -1); }
   .ip-commit .ip-diff { margin-left: 0; margin-right: 0; }
   .ip-diff-file { border-radius: 0; }
+  /* On a phone the stage summary uses the full content width below the stage name and durations. */
+  .ip-stage-head { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; column-gap: var(--space-3); row-gap: var(--space-1); align-items: baseline; }
+  .ip-head-main { display: contents; }
+  .ip-glyph { grid-column: 1; grid-row: 1; align-self: center; }
+  .ip-word { grid-column: 2; grid-row: 1; }
+  .ip-dur { grid-column: 3; grid-row: 1; justify-self: end; align-self: baseline; }
+  .ip-meta { grid-column: 2 / -1; grid-row: 2; }
+  .ip-meta:empty { display: none; }
   /* An artifact row takes two lines: what it is, then size, hash and scan; the action is a 44px target beside both. */
   .ip-artifact { grid-template-columns: 5.25em 7em minmax(0, 1fr) var(--tap); grid-template-areas: "what what what act" "size hash scan act"; height: var(--tap); }
   .ip-artifact-what { grid-area: what; }
