@@ -50,7 +50,7 @@ func TestAskRequestFromRefusalCommand(t *testing.T) {
 	quoted := err.Error()[start+len("`teuet ") : end]
 	// Substitute a concrete goal into the quoted command and run it directly.
 	quoted = strings.Replace(quoted, `"..."`, `"Add pagination"`, 1)
-	args := splitQuotedArgs(quoted)
+	args := append(splitQuotedArgs(quoted), "--action-token", "pagination")
 	res, err := runOperatorArgs(ctx, opBob, args)
 	if err != nil {
 		t.Fatalf("running refusal command %v failed: %v", args, err)
@@ -61,6 +61,14 @@ func TestAskRequestFromRefusalCommand(t *testing.T) {
 	}
 	if !strings.Contains(res.text, "alice") || !strings.Contains(res.text, "bob") {
 		t.Fatalf("output %q must name both people", res.text)
+	}
+
+	replay, err := runOperatorArgs(ctx, opBob, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replay.data.(domain.Ask).ID != ask.ID {
+		t.Fatalf("retry returned %v, want %s", replay.data, ask.ID)
 	}
 
 	// Alice accepts with --kr and --goal change via CLI.

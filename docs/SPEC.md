@@ -1551,6 +1551,7 @@ An item may depend on another person's.
 
 **Work requests.**
 `teuet ask request --to <member> [--for <item>] --goal "…" [--check "…"]` opens a supervisor-first Ask with a draft item, at most one open per item and member; `--for` holds the requester's item on the answer.
+With `--action-token`, the same member repeating the same work request gets the first Ask even after an answer or timeout, and a different request under that token conflicts.
 - The addressee's supervisor answers, or the person when there is none or when it concerns spending, irreversible work or goal changes (`--to-owner`).
 - `accept --kr <KR>` (which may change goal or check and shows the difference) creates an item owned by that member and makes the requester's depend on it, in one transaction.
   `refuse` needs `--reason`.

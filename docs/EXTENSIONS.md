@@ -127,7 +127,7 @@ ends it at once and touches no other token.
   Include `"rework":true` in the payload to take the delivery back. The result's
   `DeliveryTakenBack` flag reports a withdrawal, and `Steer.target_run_id` names
   the running worker targeted by a live message when there is one.
-- **Action tokens.** For steer, answer or finding decisions, use a fresh nonblank
+- **Action tokens.** For work requests, steer, answer or finding decisions, use a fresh nonblank
   `action_token` of at most 128 bytes per confirmed intent. After a timeout,
   check `GET /api/v1/actions/{token}` as the same actor before an identical retry.
   Changed requests conflict; another `base_rev` alone is no change. Refresh and reconfirm stale revisions with new keys.

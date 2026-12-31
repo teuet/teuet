@@ -241,6 +241,7 @@ type AskRequest struct {
 	TimeoutDefault domain.AskTimeout
 	Tier           domain.InboxTier
 	Work           *domain.WorkRequest `json:"work,omitempty"`
+	ActionToken    string              `json:"action_token,omitempty"`
 }
 
 // AskAnswer selects an option, optionally anchored to a verdict (SPEC §2.5, §9.2).

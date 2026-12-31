@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Retrying `teuet ask request` with the same `--action-token` and request returns the original Ask, even after an answer or timeout.
 - Fleet repositories no longer show "scanned" when `last_success` is unavailable, and Efficiency shows the "all history" window note and button title only when recorded history is no longer than the chosen window.
 
 - Opening an item panel now keeps its stages hidden under the detail skeleton until the item view arrives so the summary and unfolded stages fill in one step without layout shift, and on phones each stage's summary line uses the full content width below the stage name and durations.

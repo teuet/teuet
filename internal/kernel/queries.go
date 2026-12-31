@@ -31,17 +31,21 @@ func (s *service) Dossier(ctx context.Context, id domain.ID) (domain.Dossier, er
 
 func (s *service) Ask(ctx context.Context, id domain.ID) (domain.Ask, error) {
 	return read(ctx, s.db, func(r store.Reader) (domain.Ask, error) {
-		a, err := r.Ask(ctx, id)
-		if err != nil {
-			return domain.Ask{}, err
-		}
-		asks := []domain.Ask{a}
-		if err = routeAsks(ctx, r, asks, utc(s.clock.Now())); err != nil {
-			return domain.Ask{}, err
-		}
-		err = attachWorkSummaries(ctx, r, asks)
-		return asks[0], err
+		return readAsk(ctx, r, id, utc(s.clock.Now()))
 	})
+}
+
+func readAsk(ctx context.Context, r store.Reader, id domain.ID, at time.Time) (domain.Ask, error) {
+	a, err := r.Ask(ctx, id)
+	if err != nil {
+		return domain.Ask{}, err
+	}
+	asks := []domain.Ask{a}
+	if err = routeAsks(ctx, r, asks, at); err != nil {
+		return domain.Ask{}, err
+	}
+	err = attachWorkSummaries(ctx, r, asks)
+	return asks[0], err
 }
 
 func (s *service) Repositories(ctx context.Context) ([]domain.Repository, error) {
