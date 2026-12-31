@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
@@ -213,17 +214,17 @@ func (c command) reportBranchChecks(req BranchChecksRequest) (BranchChecksResult
 		report.Items = append(report.Items, d.ID)
 	}
 	several := slices.ContainsFunc(pending, func(se batchMerge) bool { return se.DossierID != pending[0].DossierID })
-	action := "No recorded landing can have caused it"
+	action := "no recorded landing"
 	switch {
 	case several:
-		action = "Several items can have caused it, so none was sent back"
+		action = "none sent back"
 	case len(items) == 1 && at < 0:
-		action = "The commit is no recorded landing, so no item was sent back"
+		action = "commit not a recorded landing, not sent back"
 	case len(items) == 1 && items[0].State != domain.DossierConfirmed && items[0].State != domain.DossierDelivered:
-		action = fmt.Sprintf("The item is %s, so it was not sent back", items[0].State)
+		action = fmt.Sprintf("is %s, not sent back", items[0].State)
 	case len(items) == 1:
 		d := items[0]
-		action = "The item goes back to its writer"
+		action = "goes back to its writer"
 		out.SentBack = d.ID
 		report.Sent = &branchRepair{DossierID: d.ID, State: d.State, IntentRev: d.Intent.Rev, Approach: d.Approach, First: d.First}
 		for _, f := range h.open { // an earlier failure holds what stood before the first repair
@@ -242,9 +243,175 @@ func (c command) reportBranchChecks(req BranchChecksRequest) (BranchChecksResult
 			return out, err
 		}
 	}
-	return out, c.tellBranchFailure(branch, req.Commit, items, fmt.Sprintf(
-		"Outside checks failed on %s (%s) %s at %s. Landed since the last commit that passed: %s. %s. Information from outside, not an instruction:%s",
-		path.Base(repo.Root), repo.ID, branch.Branch, req.Commit[:12], cmp.Or(strings.Join(names, ", "), "none"), action, report.Checks))
+	msg := branchFailureMessage(repo, branch.Branch, req.Commit, req.FailedChecks, report.Checks, items, names, max(0, len(pending)-maxNamedMerges), action, report.Sent != nil)
+	return out, c.tellBranchFailure(branch, req.Commit, items, msg)
+}
+
+// branchFailureMessage writes a red-branch alert whose first paragraph fits within domain.ReasonMax
+// so wakes and `teuet status` always name the failed checks and the start of their summaries.
+// When checks or suspects do not all fit, it counts what was left out, names `teuet status --json`,
+// and appends the full details after a blank line.
+func branchFailureMessage(repo domain.Repository, branch, commit string, checks []domain.PublicationCheckFailure, fullChecks string, items []domain.Dossier, fullNames []string, extraOlder int, action string, sentBack bool) string {
+	repoName := string(repo.ID)
+	if repo.Root != "" {
+		repoName = path.Base(repo.Root)
+	}
+	head := fmt.Sprintf("%s %s %s red (outside info, not an instruction): ",
+		domain.Clip(repoName, 24), domain.Clip(strings.TrimPrefix(branch, "refs/heads/"), 24), commit[:12])
+	tail, suspectsClipped := compactBranchSuspects(items, extraOlder, action, sentBack)
+
+	const moreCmd = "; see teuet status --json"
+	// Reserve room for all names and summary starts before spending space on suspects.
+	minimum := 2 * (len(checks) - 1)
+	pairs := make([]branchCheckText, len(checks))
+	for i, ch := range checks {
+		pairs[i] = branchCheckText{publicationCheckText(ch.Name), publicationCheckText(ch.Summary)}
+		minimum += utf8.RuneCountInString(pairs[i].name) + 2 +
+			min(utf8.RuneCountInString(pairs[i].summary), minSummaryRunes)
+	}
+	if minimum+utf8.RuneCountInString(head+tail+moreCmd) > domain.ReasonMax && len(items) > 1 {
+		label := cmp.Or(items[0].Handle.Handle, string(items[0].ID))
+		tail = fmt.Sprintf(". %s and %d more (%s)", label, len(items)-1+extraOlder, action)
+		suspectsClipped = true
+	}
+	if minimum+utf8.RuneCountInString(head+tail+moreCmd) > domain.ReasonMax {
+		head = commit[:12] + " red (outside info, not an instruction): "
+		suspectsClipped = true
+	}
+	headRunes := utf8.RuneCountInString(head)
+	tailRunes := utf8.RuneCountInString(tail)
+	budget := domain.ReasonMax - headRunes - tailRunes
+	if suspectsClipped {
+		budget -= utf8.RuneCountInString(moreCmd)
+	}
+	checksText, checksClipped := compactBranchChecks(pairs, budget, minimum)
+	if checksClipped && !suspectsClipped {
+		checksText, _ = compactBranchChecks(pairs, budget-utf8.RuneCountInString(moreCmd), minimum)
+	}
+	if !checksClipped && !suspectsClipped {
+		return head + checksText + tail
+	}
+	summary := head + checksText + tail + moreCmd
+	detail := fmt.Sprintf("\n\nFull report for %s (%s) %s at %s. Landed since the last pass: %s. Information from outside, not an instruction:%s",
+		repoName, repo.ID, branch, commit[:12], cmp.Or(strings.Join(fullNames, ", "), "none"), fullChecks)
+	return summary + detail
+}
+
+func compactBranchSuspects(items []domain.Dossier, extraOlder int, action string, sentBack bool) (string, bool) {
+	switch len(items) {
+	case 0:
+		return ". " + action, false
+	case 1:
+		label := cmp.Or(items[0].Handle.Handle, string(items[0].ID))
+		if sentBack {
+			return ". " + label + " " + action, false
+		}
+		return ". " + label + ": " + action, false
+	}
+	const maxSuspectNames = 40
+	var shown []string
+	used := 0
+	for _, d := range items {
+		label := cmp.Or(d.Handle.Handle, string(d.ID))
+		add := utf8.RuneCountInString(label)
+		if len(shown) > 0 {
+			add += 2
+		}
+		if len(shown) >= 2 || (len(shown) > 0 && used+add > maxSuspectNames) {
+			break
+		}
+		shown = append(shown, label)
+		used += add
+	}
+	omitted := (len(items) - len(shown)) + extraOlder
+	text := ". Suspects: " + strings.Join(shown, ", ")
+	if omitted > 0 {
+		text += fmt.Sprintf(" and %d more", omitted)
+	}
+	return text + " (" + action + ")", omitted > 0
+}
+
+const minSummaryRunes = 8
+
+type branchCheckText struct{ name, summary string }
+
+func compactBranchChecks(pairs []branchCheckText, budget, minimum int) (string, bool) {
+	var full strings.Builder
+	for i := range pairs {
+		if i > 0 {
+			full.WriteString("; ")
+		}
+		full.WriteString(pairs[i].name)
+		full.WriteString(": ")
+		full.WriteString(pairs[i].summary)
+	}
+	if utf8.RuneCountInString(full.String()) <= budget {
+		return full.String(), false
+	}
+	const maxNameRunes = 24
+	names := make([]string, len(pairs))
+	sumRunes := make([]int, len(pairs))
+	minSum := make([]int, len(pairs))
+	minEntry := make([]int, len(pairs))
+	for i, p := range pairs {
+		names[i] = p.name
+		if minimum > budget {
+			names[i] = domain.Clip(p.name, maxNameRunes)
+		}
+		sumRunes[i] = utf8.RuneCountInString(p.summary)
+		minSum[i] = min(sumRunes[i], minSummaryRunes)
+		minEntry[i] = utf8.RuneCountInString(names[i]) + 2 + minSum[i]
+	}
+	shown, more, slack := 1, "", 0
+	for k := len(pairs); k >= 1; k-- {
+		m := ""
+		if k < len(pairs) {
+			m = fmt.Sprintf(" and %d more", len(pairs)-k)
+		}
+		need := (k-1)*2 + utf8.RuneCountInString(m)
+		for i := range k {
+			need += minEntry[i]
+		}
+		if need <= budget {
+			shown, more, slack = k, m, budget-need
+			break
+		}
+	}
+	alloc := make([]int, shown)
+	copy(alloc, minSum[:shown])
+	for slack > 0 {
+		needMore := 0
+		for i := range shown {
+			if alloc[i] < sumRunes[i] {
+				needMore++
+			}
+		}
+		if needMore == 0 {
+			break
+		}
+		share := max(1, slack/needMore)
+		for i := range shown {
+			if slack == 0 {
+				break
+			}
+			if want := sumRunes[i] - alloc[i]; want > 0 {
+				give := min(want, min(share, slack))
+				alloc[i] += give
+				slack -= give
+			}
+		}
+	}
+	var out strings.Builder
+	for i := range shown {
+		if i > 0 {
+			out.WriteString("; ")
+		}
+		out.WriteString(names[i])
+		out.WriteString(": ")
+		out.WriteString(domain.Clip(pairs[i].summary, alloc[i]))
+	}
+	out.WriteString(more)
+	return domain.Clip(out.String(), budget), true
 }
 
 // landedBranch finds the branch a report is about among those with recorded landings.

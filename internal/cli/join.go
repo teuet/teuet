@@ -572,7 +572,7 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 	case cfg.noService && !cfg.noTrial:
 		hint = foreground
 	case !cfg.noTrial:
-		trialID, err = runJoinTrial(ctx, home, profile, settings.Runtimes, node.Capabilities, progress)
+		trialID, err = runJoinTrial(ctx, home, profile, settings.Runtimes, progress)
 		if errors.Is(err, errJoinTrialRunning) {
 			hint = fmt.Sprintf("Trial item %s is still running. Run `%s` again to follow it", trialID, retry)
 		} else if err != nil {

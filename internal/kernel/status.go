@@ -334,7 +334,8 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 						Why: "alert", Title: "Token waste", Question: message, Next: "answer_alert", Since: a.OpenedAt, Member: member})
 					continue
 				}
-				line := entry(group, a.ID, "alert", "look", cmp.Or(a.Message, string(a.Kind)), a.OpenedAt, a.DossierIDs...)
+				summary, _, _ := strings.Cut(cmp.Or(a.Message, string(a.Kind)), "\n\n")
+				line := entry(group, a.ID, "alert", "look", summary, a.OpenedAt, a.DossierIDs...)
 				if line != nil && person {
 					line.OwnerReason = "It concerns your machine, session or credentials."
 				}

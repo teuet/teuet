@@ -7,6 +7,30 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
+// TestEfficiencyExplicitWindowCountsSubMinuteEnd pins that an explicit time window is used as
+// given for every figure: a first confirmation one second before an explicit end inside a minute
+// must be counted rather than dropped by minute truncation.
+func TestEfficiencyExplicitWindowCountsSubMinuteEnd(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	start := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	f.clock.at = start
+	d := f.deliver(f.create())
+	f.clock.at = start.Add(23 * time.Second)
+	unwrap(f.svc.RecordVerdict(ctx, owner, verdict(d, "confirm-subminute", domain.DecisionApprove)))(t)
+
+	end := start.Add(24 * time.Second)
+	f.clock.at = end
+	window := domain.TimeRange{From: start, To: end}
+	view := unwrap(f.svc.EfficiencyView(ctx, window))(t)
+	equal(t, "window", view.Window, window)
+	if view.ItemElapsed == nil {
+		t.Fatalf("ItemElapsed is nil")
+	}
+	equal(t, "item elapsed first confirmations", view.ItemElapsed.Current.Confirmed, 1)
+	equal(t, "confirmed by basis", view.ConfirmedByBasis[domain.ConfirmHuman], 1)
+}
+
 // TestEfficiencyViewCachedAggregates pins the Efficiency window-aggregate cache (see
 // cachedEfficiencyView in queries.go): a second read of the same window, with nothing new on the
 // ledger, must reuse the memoized aggregate instead of recomputing it. A ledger mutation that
@@ -61,21 +85,32 @@ func TestEfficiencyViewCachedAggregates(t *testing.T) {
 	}
 }
 
-// TestEfficiencyCacheKeyIgnoresSubMinuteTo pins the minute-aligned window key (live-budget
-// requirement 5): Insights sends to=<now> with millisecond precision, so two requests inside the
-// same minute name different instants but the same aligned window and must share one cache entry.
-func TestEfficiencyCacheKeyIgnoresSubMinuteTo(t *testing.T) {
+// TestEfficiencyLiveWindowHitsMinuteCache pins that live efficiency reads still hit the cache
+// inside the same minute: both the open default window (no explicit bounds) and Insights'
+// minute-aligned window reuse the cached aggregate across sub-minute clock advances.
+func TestEfficiencyLiveWindowHitsMinuteCache(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	unwrap(f.svc.CreateDossier(ctx, owner, f.draft()))(t)
 
-	at := f.clock.at
-	unwrap(f.svc.EfficiencyView(ctx, domain.TimeRange{From: at.Add(-time.Hour), To: at}))(t)
+	// Open live window (no explicit bounds): two reads 20s apart hit the cache.
+	unwrap(f.svc.EfficiencyView(ctx, domain.TimeRange{}))(t)
 	before := f.db.tx.allVerdictsCalls
-	later := at.Add(20 * time.Second)
-	view := unwrap(f.svc.EfficiencyView(ctx, domain.TimeRange{From: later.Add(-time.Hour), To: later}))(t)
+	f.clock.at = f.clock.at.Add(20 * time.Second)
+	unwrap(f.svc.EfficiencyView(ctx, domain.TimeRange{}))(t)
 	if got := f.db.tx.allVerdictsCalls - before; got != 0 {
-		t.Fatalf("sub-minute to=<now> missed the cache: aggregate re-ran %d time(s), want 0", got)
+		t.Fatalf("live default window missed the cache: aggregate re-ran %d time(s), want 0", got)
+	}
+
+	// Minute-aligned live window (Insights / teamHeadlineCost): two timestamps inside the same
+	// minute align to the same bounds and share one cache entry.
+	at := f.clock.at
+	unwrap(f.svc.EfficiencyView(ctx, alignWindow(domain.TimeRange{From: at.Add(-time.Hour), To: at})))(t)
+	before = f.db.tx.allVerdictsCalls
+	later := at.Add(20 * time.Second)
+	view := unwrap(f.svc.EfficiencyView(ctx, alignWindow(domain.TimeRange{From: later.Add(-time.Hour), To: later})))(t)
+	if got := f.db.tx.allVerdictsCalls - before; got != 0 {
+		t.Fatalf("minute-aligned live window missed the cache: aggregate re-ran %d time(s), want 0", got)
 	}
 	if view.Window.To.Second() != 0 || view.Window.To.Nanosecond() != 0 {
 		t.Fatalf("view window end %v is not minute-aligned", view.Window.To)
@@ -107,14 +142,14 @@ func TestEfficiencyCacheDropsOldWindows(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		before := f.db.tx.allVerdictsCalls
 		at := f.clock.at
-		unwrap(f.svc.EfficiencyView(ctx, domain.TimeRange{From: at.Add(-windowLen), To: at}))(t)
+		unwrap(f.svc.EfficiencyView(ctx, alignWindow(domain.TimeRange{From: at.Add(-windowLen), To: at})))(t)
 		afterFirst := f.db.tx.allVerdictsCalls
 		if afterFirst == before {
 			t.Fatalf("minute %d first request did not compute: calls stayed at %d", i, before)
 		}
 
 		later := at.Add(20 * time.Second)
-		unwrap(f.svc.EfficiencyView(ctx, domain.TimeRange{From: later.Add(-windowLen), To: later}))(t)
+		unwrap(f.svc.EfficiencyView(ctx, alignWindow(domain.TimeRange{From: later.Add(-windowLen), To: later})))(t)
 		if got := f.db.tx.allVerdictsCalls; got != afterFirst {
 			t.Fatalf("minute %d second request recomputed: calls %d -> %d, want no change", i, afterFirst, got)
 		}
@@ -136,7 +171,7 @@ func TestEfficiencyCacheDropsOldWindows(t *testing.T) {
 	lastAt := f.clock.at
 	f.clock.at = f.clock.at.Add(2 * effRecomputeInterval)
 	beforeHit := f.db.tx.allVerdictsCalls
-	unwrap(f.svc.EfficiencyView(ctx, domain.TimeRange{From: lastAt.Add(-windowLen), To: lastAt}))(t)
+	unwrap(f.svc.EfficiencyView(ctx, alignWindow(domain.TimeRange{From: lastAt.Add(-windowLen), To: lastAt})))(t)
 	if got := f.db.tx.allVerdictsCalls; got != beforeHit {
 		t.Fatalf("older entry with unchanged cursor missed cache: calls %d -> %d, want no change", beforeHit, got)
 	}

@@ -470,8 +470,39 @@ esac
 		t.Fatalf("join installed a reference transaction hook: %v", err)
 	}
 	equal(t, "checkout status after join", checkout.run("status", "--porcelain"), "")
+	// Stand in for the host process started by systemd. Acquire the real lease
+	// before join files the item, then let the worker and verifier run normally.
+	tmux := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+-u) printf '$1\tteuet-l3-bob\t123\t%%s\n' %q ;;
+capture-pane) exit 0 ;;
+*) exit 1 ;;
+esac
+`, filepath.Join(profiles[0], "node-state", "l3-session-123"))
+	check(t, os.WriteFile(filepath.Join(commands, "tmux"), []byte(tmux), 0o700))
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	var machine domain.Node
+	f.view(func(r store.Reader) error {
+		nodes, err := r.Nodes(t.Context())
+		for _, n := range nodes {
+			if n.Owner == bob.ID {
+				machine = n
+			}
+		}
+		return err
+	})
+	host := domain.Principal{ID: machine.ID, Kind: domain.PrincipalNode}
+	hb, err := f.l0.Heartbeat(t.Context(), host, kernel.HeartbeatRequest{
+		NodeID: host.ID, Hosting: true, Instance: "host", HostRuntime: new("codex"),
+	})
+	check(t, err)
+	lease, err := f.l0.RequestHostL3(t.Context(), host, kernel.HostL3Request{
+		NodeID: host.ID, MemberID: bob.ID, Runtime: "codex", Instance: "host", Epoch: hb.L3Epoch,
+		Acquire: true, ProofHash: domain.SHA256Hex([]byte("host")),
+	})
+	check(t, err)
 	for range 2 {
-		out, err = run("join", "--no-trial", "--host-l3=no")
+		out, err = run("join", "--no-trial")
 		check(t, err)
 		if !strings.Contains(out, "background service started") || !strings.Contains(out, "Work readiness was not tried") {
 			t.Fatalf("service setup: %s", out)
@@ -479,7 +510,7 @@ esac
 	}
 	log, err := os.ReadFile(serviceLog)
 	check(t, err)
-	equal(t, "worker service restarts", strings.Count(string(log), "--user restart "), 1)
+	equal(t, "worker and host service restarts", strings.Count(string(log), "--user restart "), 2)
 	equal(t, "join requests", joins.Load(), int32(1))
 
 	// The mock service manager has recorded the command. Run that command
@@ -500,6 +531,9 @@ esac
 	trial := proc.start(t, checkout, "join")
 	var items []domain.Dossier
 	(&cliFixture{t: t, watcherLog: node.logPath}).poll("join trial delivery", func() bool {
+		if out := trial.output(); bytes.Contains(out, []byte("could not confirm creation")) {
+			t.Fatalf("trial: %s", out)
+		}
 		select {
 		case <-node.done:
 			log, _ := os.ReadFile(node.logPath)
@@ -514,14 +548,18 @@ esac
 		})
 		return len(items) == 1 && items[0].Delivery != nil
 	})
-	if out := trial.wait(t, 0); !bytes.Contains(out, []byte(`"ready": true`)) || bytes.Contains(out, []byte(token)) {
+	if out := trial.wait(t, 0); !bytes.Contains(out, []byte(`"ready": true`)) || !bytes.Contains(out, []byte("hosted on this machine")) || bytes.Contains(out, []byte(token)) {
 		t.Fatalf("join did not report its passing trial safely: %s", out)
 	}
 	out, err = run("join", link)
 	check(t, err)
-	if !strings.HasSuffix(out, "this machine is ready to work\n") {
+	if !strings.HasSuffix(out, "this machine is ready to work\n") || !strings.Contains(out, "hosted on this machine") || !strings.Contains(out, string(items[0].ID)) {
 		t.Fatalf("resumed join did not end with readiness: %s", out)
 	}
+	after, err := f.l0.L3Status(t.Context(), bob)
+	check(t, err)
+	equal(t, "hosted epoch", after.Epoch, lease.Epoch)
+	equal(t, "hosted machine", after.NodeID, lease.NodeID)
 	equal(t, "trial owner", items[0].Owner, domain.ID("bob"))
 	equal(t, "trial repository targets", len(items[0].RepoTargets), 0)
 }

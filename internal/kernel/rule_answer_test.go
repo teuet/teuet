@@ -272,6 +272,10 @@ func TestStricterCheckBySupervisorLooserChangeByThePerson(t *testing.T) {
 				t.Fatalf("%s rejected %+v: %v", other, diff, err)
 			}
 		}
+		// The pending decision belongs to the person even with a hosted selection.
+		if len(diff.AddGlobalRules) > 0 {
+			unwrap(f.svc.SwitchL3(ctx, f.owner, L3SwitchRequest{Mode: domain.L3Hosted, ExpectedEpoch: new(int64)}))(t)
+		}
 		_, err = f.svc.RejectProposal(ctx, f.owner, RejectProposalRequest{ProposalID: p.ID, Reason: "no"})
 		check(t, err)
 		f.endProposer(lease, domain.RunSucceeded, "")

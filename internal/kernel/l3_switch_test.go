@@ -293,16 +293,18 @@ func TestStalePlannerCannotWrite(t *testing.T) {
 	takeover(0, first)
 	replay := kernel.VerdictRequest{DossierID: delivered.ID, ArtifactSHA256: delivered.Delivery.ArtifactSHA256, IntentRev: delivered.Intent.Rev,
 		Decision: domain.DecisionApprove, Provenance: domain.VerdictHuman, IdempotencyKey: "approved"}
-	recorded := f.call("alice", old, "verdicts", replay, "")
+	f.call("alice", old, "verdicts", replay, "forbidden")
+	recorded := f.call("alice", "", "verdicts", replay, "")
 	// Advance authority after authentication, before the mutation gets its writer lock.
 	f.beforeWrite = func() { takeover(1, second) }
 	f.call("planner", old, "dossiers", draft, "stale_epoch")
 	journal := kernel.L3JournalRequest{Content: "keep", ExpectedVersion: new(0)}
 	f.call("planner", active, "l3/journal", journal, "")
 	before := len(require(f.svc.Audit(ctx, store.AuditFilter{}))(t))
-	if recorded.ID == "" || f.call("alice", active, "verdicts", replay, "").ID != recorded.ID {
-		t.Fatal("active replay lost verdict")
+	if recorded.ID == "" || f.call("alice", "", "verdicts", replay, "").ID != recorded.ID {
+		t.Fatal("person's replay lost verdict")
 	}
+	f.call("alice", active, "verdicts", replay, "forbidden")
 	f.call("alice", old, "verdicts", replay, "stale_epoch")
 	f.call("planner", active, "l3/journal", journal, "conflict")
 	journal.Content, journal.ExpectedVersion = "replace", new(1)
@@ -339,7 +341,9 @@ func TestStalePlannerCannotWrite(t *testing.T) {
 		}
 		post("dossiers", draft)
 		post("dossiers/"+string(d.ID)+"/steer", steer.Request{DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel})
-		post("verdicts", v)
+		if actor != "alice" || session != "" {
+			post("verdicts", v)
+		}
 		post("dossiers/"+string(d.ID)+"/dependencies", map[string]any{"base_rev": d.Rev, "dependencies": []domain.ID{delivered.ID}})
 		post("l3/journal", journal)
 	}

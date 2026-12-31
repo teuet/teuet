@@ -19,6 +19,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -107,7 +108,7 @@ func (s *joinTrialLedger) DossierView(ctx context.Context, id domain.ID) (domain
 	view.Dossier.Delivery = &domain.Delivery{ArtifactSHA256: hash, IntentRev: d.Intent.Rev}
 	view.Runs = []domain.Run{{ID: "worker", Role: domain.RunWorker, NodeID: "alice-node", IntentRev: d.Intent.Rev, Outcome: new(domain.RunSucceeded)}}
 	view.ArtifactLinks = []domain.ArtifactLink{{RunID: new(domain.ID("worker")), ArtifactSHA256: hash, IntentRev: d.Intent.Rev}}
-	view.CurrentProbes = []domain.ProbeResult{{CheckID: joinTrialCheck, IntentRev: d.Intent.Rev, DeliverySHA256: hash, RunID: "verifier", Result: result}}
+	view.CurrentProbes = []domain.ProbeResult{{CheckID: kernel.JoinTrialCheck, IntentRev: d.Intent.Rev, DeliverySHA256: hash, RunID: "verifier", Result: result}}
 	return view, err
 }
 
@@ -129,6 +130,21 @@ func TestJoinTrialResumesAfterLostCreationAndNamesFailure(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	trial := kernel.JoinTrialRequest{NodeID: "alice-node"}
+	stale := kernel.WithL3Session(ctx, 1, domain.SHA256Hex([]byte("stale")))
+	if _, err := l0.JoinTrial(stale, principal, trial); !errors.Is(err, kernel.ErrStaleEpoch) {
+		t.Fatalf("stale trial: %v", err)
+	}
+	for _, actor := range []domain.Principal{
+		{ID: "bob", Kind: domain.PrincipalHuman}, {ID: principal.ID, Kind: domain.PrincipalL3},
+	} {
+		if _, err := l0.JoinTrial(ctx, actor, trial); !errors.Is(err, kernel.ErrForbidden) {
+			t.Fatalf("trial by %v: %v", actor, err)
+		}
+	}
+	if _, err := l0.JoinTrial(ctx, principal, kernel.JoinTrialRequest{NodeID: trial.NodeID, Model: "machine:other"}); !errors.Is(err, kernel.ErrInvalid) {
+		t.Fatalf("trial routing: %v", err)
+	}
 	server, err := api.NewServer(api.Config{Service: l0})
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +152,7 @@ func TestJoinTrialResumesAfterLostCreationAndNamesFailure(t *testing.T) {
 	handler := server.Handler(api.TransportHTTP)
 	var lost atomic.Bool
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/dossiers" && lost.CompareAndSwap(false, true) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/join/trial" && lost.CompareAndSwap(false, true) {
 			res := httptest.NewRecorder()
 			handler.ServeHTTP(res, r)
 			if res.Code != http.StatusOK {
@@ -159,7 +175,7 @@ func TestJoinTrialResumesAfterLostCreationAndNamesFailure(t *testing.T) {
 	var lines []string
 	join := func() (domain.ID, error) {
 		lines = nil
-		return tryJoinWork(ctx, client, profile, runtimes, nil, joinTrialLimit, func(line string) {
+		return tryJoinWork(ctx, client, profile, runtimes, joinTrialLimit, func(line string) {
 			lines = append(lines, line)
 		})
 	}
@@ -168,7 +184,7 @@ func TestJoinTrialResumesAfterLostCreationAndNamesFailure(t *testing.T) {
 	}
 	trialCtx, cancelTrial := context.WithCancel(ctx)
 	defer cancelTrial()
-	id, err := tryJoinWork(trialCtx, client, profile, runtimes, nil, joinTrialLimit, func(line string) {
+	id, err := tryJoinWork(trialCtx, client, profile, runtimes, joinTrialLimit, func(line string) {
 		lines = append(lines, line)
 		cancelTrial()
 	})
@@ -176,12 +192,22 @@ func TestJoinTrialResumesAfterLostCreationAndNamesFailure(t *testing.T) {
 		t.Fatalf("running trial = %q, %v, progress %v", id, err, lines)
 	}
 	lines = nil
-	failed, err := tryJoinWork(ctx, client, profile, runtimes, nil, joinTrialLimit, func(line string) {
+	failed, err := tryJoinWork(ctx, client, profile, runtimes, joinTrialLimit, func(line string) {
 		lines = append(lines, line)
 		l0.failed.Store(&id)
 	})
 	if failed != id || err == nil || !strings.Contains(err.Error(), "failed its file check") || len(lines) != 2 {
 		t.Fatalf("failed trial = %q, %v, progress %v", failed, err, lines)
+	}
+	// The next join needs an ended trial in the ledger, even when the view simulates a failed probe.
+	d, err := l0.Dossier(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l0.ApplySteer(ctx, principal, steer.Request{
+		DossierID: id, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel,
+	}); err != nil {
+		t.Fatal(err)
 	}
 	ready, err := join()
 	if err != nil || ready == id || ready == "" {
@@ -217,14 +243,14 @@ func TestJoinTrialRequiresPassingDeliveryHere(t *testing.T) {
 			{RunID: new(domain.ID("local")), ArtifactSHA256: "earlier"},
 			{RunID: new(domain.ID("remote")), ArtifactSHA256: "current"},
 		},
-		CurrentProbes: []domain.ProbeResult{{CheckID: joinTrialCheck, DeliverySHA256: "current", Result: domain.VerificationPass}},
+		CurrentProbes: []domain.ProbeResult{{CheckID: kernel.JoinTrialCheck, DeliverySHA256: "current", Result: domain.VerificationPass}},
 	}
-	if done, err := joinTrialResult(view, "alice-node"); done || err != nil {
+	if done, err := kernel.JoinTrialResult(view, "alice-node"); done || err != nil {
 		t.Fatalf("another machine's delivery ended the trial: %v, %v", done, err)
 	}
 	for _, state := range []domain.DossierState{domain.DossierParked, domain.DossierCancelled, domain.DossierConfirmed} {
 		view.Dossier.State = state
-		if done, err := joinTrialResult(view, "alice-node"); !done || err == nil {
+		if done, err := kernel.JoinTrialResult(view, "alice-node"); !done || err == nil {
 			t.Fatalf("trial %s without a local delivery: %v, %v", state, done, err)
 		}
 	}
@@ -276,7 +302,7 @@ func TestJoinTrialRoutesWindowsNode(t *testing.T) {
 	runtimes := []nodeagent.RuntimeSpec{{Name: "codex", Models: []string{"cheap"}}}
 	trialCtx, cancelTrial := context.WithCancel(ctx)
 	defer cancelTrial()
-	id, _ := tryJoinWork(trialCtx, client, remoteProfile{MemberID: human.ID, NodeID: nodeActor.ID}, runtimes, cfg.request.Node.Capabilities, joinTrialLimit, func(line string) {
+	id, _ := tryJoinWork(trialCtx, client, remoteProfile{MemberID: human.ID, NodeID: nodeActor.ID}, runtimes, joinTrialLimit, func(line string) {
 		t.Log(line)
 		cancelTrial()
 	})

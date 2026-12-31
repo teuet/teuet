@@ -28,7 +28,8 @@ func TestInsightsItemElapsedPhone(t *testing.T) {
 			P90Seconds:    domain.Unavailable[float64]("fewer than 5 items with a recorded worker start", view.AsOf),
 		},
 	}
-	browser.Navigate(t, insightsServer(t, func(int) domain.EfficiencyView { return view }).URL+"/#/insights/efficiency")
+	srv := insightsServer(t, func(int) domain.EfficiencyView { return view })
+	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
 	browser.WaitSelector(t, `[data-section="item-elapsed"]`)
 	landing := browser.EvalString(t, `document.querySelector('[data-section="landing-to-confirmation"]').innerText`)
 	for _, want := range []string{"Landing to confirmation", "Median", "5m", "Landings confirmed", "3", "Awaiting confirmation", "1"} {
@@ -37,7 +38,9 @@ func TestInsightsItemElapsedPhone(t *testing.T) {
 		}
 	}
 	block := browser.EvalString(t, `document.querySelector('[data-section="item-elapsed"]').textContent`)
-	for _, want := range []string{"First worker start to first confirmation", "Selected window", "Prior window", "2m",
+	for _, want := range []string{"First worker start to first confirmation",
+		"Each second counts once (writing before checks before review before merge; gaps are waiting), so totals add up while medians need not.",
+		"Selected window", "Prior window", "2m",
 		"1 without a recorded worker start", "fewer than 5 items", "no first confirmations", "Checks", "Merge execution", "Total"} {
 		if !strings.Contains(block, want) {
 			t.Errorf("missing %q in %q", want, block)
@@ -49,5 +52,23 @@ func TestInsightsItemElapsedPhone(t *testing.T) {
 	}
 	browser.Wait(t, `[...document.querySelectorAll('[data-section="item-elapsed"] table')].every((table) =>
 		table.scrollWidth <= table.clientWidth && table.getBoundingClientRect().right <= 390)`)
+
+	// Verify the Chinese shared-time sentence and minute-aligned live window bounds.
+	browser.Eval(t, `localStorage.setItem("teuet.lang", "zh")`)
+	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
+	browser.WaitSelector(t, `[data-section="item-elapsed"]`)
+	zhBlock := browser.EvalString(t, `document.querySelector('[data-section="item-elapsed"]').textContent`)
+	wantZH := "每一秒只计一次（依次归入编写、检查、评审、合并执行，空档计入等待）；各阶段合计相加等于总时长，中位数不必相加。"
+	if !strings.Contains(zhBlock, wantZH) {
+		t.Errorf("missing zh elapsed note %q in %q", wantZH, zhBlock)
+	}
+	aligned := browser.EvalString(t, `JSON.stringify([
+		efficiencyRange(28, new Date("2026-12-31T10:00:05.123Z")),
+		efficiencyRange(28, new Date("2026-12-31T10:00:59.999Z")),
+	])`)
+	wantAligned := `[{"from":"2026-12-03T10:00:00.000Z","to":"2026-12-31T10:00:00.000Z"},{"from":"2026-12-03T10:00:00.000Z","to":"2026-12-31T10:00:00.000Z"}]`
+	if aligned != wantAligned {
+		t.Errorf("efficiencyRange sub-minute alignment = %s, want %s", aligned, wantAligned)
+	}
 	browser.AssertClean(t)
 }

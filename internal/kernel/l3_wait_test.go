@@ -415,7 +415,7 @@ func TestL2OffOnUnfiledKeyResultWakesItsItemsOwnerOnly(t *testing.T) {
 	}
 }
 
-func TestUnfiledSweepEnqueuesAndDetachedKRClosingGoesToSummary(t *testing.T) {
+func TestUnfiledSweepEnqueuesAndDetachedClosingGoesToSummary(t *testing.T) {
 	ctx := t.Context()
 
 	t.Run("sweep_enqueues_unfiled_dossier", func(t *testing.T) {
@@ -447,32 +447,34 @@ func TestUnfiledSweepEnqueuesAndDetachedKRClosingGoesToSummary(t *testing.T) {
 		}
 	})
 
-	t.Run("detached_with_kr_closing_goes_to_summary", func(t *testing.T) {
+	t.Run("detached_unfiled_closing_goes_to_summary", func(t *testing.T) {
 		f := newFixture(t)
+		f.create() // Keep other work open.
 		draft := f.draft()
-		draft.Intent.Title = "Detached KR task"
+		draft.KRID = ""
+		draft.Intent.Title = "Detached task"
 		draft.Tags = []string{domain.TagDetached}
 		detached := unwrap(f.svc.CreateDossier(ctx, owner, draft))(t)
-		unwrap(f.svc.CreateDossier(ctx, owner, domain.DossierDraft{Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Stay open"}}))(t)
+		equal(t, "unfiled", detached.KRID, domain.UnfiledKR)
 		cursor := waitCursor(t, f)
 
-		// Even as the sole item in the KR, closing a detached item must go to the summary while other work is open.
 		closeAsSystem(t, f, detached)
+		f.clock.at = f.clock.at.Add(gatherWindow)
 		noWake := waitNoWake(t, f.svc, owner, cursor)
 		if !noWake.TimedOut {
-			t.Fatalf("closing detached --kr item should not wake immediately, got %+v", noWake)
+			t.Fatalf("closing the last unfiled item woke the supervisor after the gathering window: %+v", noWake)
 		}
 		if noWake.Cursor != cursor {
 			t.Fatalf("timed-out cursor = %d, want %d", noWake.Cursor, cursor)
 		}
 
-		f.clock.at = f.clock.at.Add(30 * time.Minute)
+		f.clock.at = f.clock.at.Add(summaryInterval - gatherWindow)
 		res := unwrap(f.svc.WaitInbox(ctx, owner, WaitInboxRequest{Cursor: noWake.Cursor}))(t)
 		if res.TimedOut {
 			t.Fatalf("expected 30m summary with detached closing, got TimedOut")
 		}
 		joined := strings.Join(res.Summary, "\n")
-		if !strings.Contains(joined, "closed: Detached KR task") || !strings.Contains(joined, "confirmed") {
+		if !strings.Contains(joined, "closed: Detached task") || !strings.Contains(joined, "confirmed") {
 			t.Fatalf("summary missing detached closing title/result:\n%s", joined)
 		}
 	})

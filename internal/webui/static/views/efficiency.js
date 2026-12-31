@@ -454,7 +454,7 @@ function itemElapsedSection(elapsed) {
           el('td', {}, name === 'merge' ? notApplicable(msg('mergeMedian')) : orNotAvailable(parts.get(name)?.median_seconds, reason, elapsedText)),
           el('td', {}, orNotAvailable(parts.get(name)?.total_seconds, reason, elapsedText)))))));
   };
-  return section('item-elapsed', msg('title'), null,
+  return section('item-elapsed', msg('title'), msg('note'),
     el('div', { class: 'stack-sm' }, summary, breakdown('current', elapsed.current), breakdown('prior', elapsed.prior, elapsed.prior_unavailable)));
 }
 

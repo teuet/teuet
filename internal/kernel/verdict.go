@@ -57,13 +57,13 @@ func (s *service) RecordVerdict(ctx context.Context, actor domain.Principal, req
 	}
 	verify := s.messageVerifier(ctx, relay)
 	var refused error
-	v, err := plannerWrite(ctx, s, actor, func(c command) (domain.Verdict, error) {
+	v, err := write(ctx, s, actor, func(c command) (domain.Verdict, error) {
+		if err := c.authorizePlan(req.Provenance == domain.VerdictHuman); err != nil {
+			return domain.Verdict{}, err
+		}
 		refused = nil
 		return c.recordVerdict(req, verify, &refused)
 	})
-	if errors.Is(err, errHostedL3OnDuty) && req.Provenance == domain.VerdictHuman {
-		return domain.Verdict{}, fmt.Errorf("a hosted L3 is on duty. Approve or reject on the web page: %w", ErrStaleEpoch)
-	}
 	if err == nil && refused != nil {
 		return domain.Verdict{}, refused
 	}

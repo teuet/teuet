@@ -387,6 +387,7 @@ A `goal_acceptance` payload names what changes: `intent` (`goal`, `title`, `acce
   An empty list, `none` for the tier or 0 for a cap clears.
   A repository that stays keeps its `paths_hint` unless a new one is given.
   Only the owner in person changes a cap.
+  Set one or both caps in a separate steer without planning changes.
   Checks of active rules stay (§6.5): the result lists the checks added, removed and kept by a rule, and a clear that would change nothing is refused.
 - A title, routing or cap alone keeps the intent revision, delivery and evidence.
   A changed goal text clears the approach.
@@ -1589,7 +1590,7 @@ Irreversible actions are **never** auto-approved.
 | When | What |
 |---|---|
 | At once | A new rejection, failed check or question; an L2 transfer; an item stopped or refused twice per goal revision; an item marked with `teuet await` that needs a person; a person's word; a pressing Ask, alert or P0 finding for the caller; a remark or transfer on their item; words to the supervisor (§7.8); the answer or expiry of their work request; any other event of a goal with L2 off; any state change of `--dossier <D>` |
-| 60 s after the first, or with the above | Closed awaited items, KRs with all items confirmed, `upstream_changed` alerts, other pressing findings |
+| 60 s after the first, or with the above | Closed awaited items, the last open item of a named key result closing even with `--detach`, `upstream_changed` alerts, other pressing findings |
 | With the next wake, after 30 minutes, or with the row above at once when the caller's last unfinished item closes | At most 40 lines: what changed below a closed item, also when its alert is settled, ordinary closings, settlements by L2 or a rule, runtime changes |
 
 - The reason for a return stays in the history of its round.
@@ -1686,6 +1687,8 @@ In order, join
 4. starts the background service unless `--no-service` was given, then runs the doctor checks;
    With `--no-service`, join shows how to run the node in the foreground for the selected home.
 5. files and follows a repository-free trial item owned by the member and routed to this machine, choosing the cheapest model when declared costs can be compared.
+   With `POST /api/v1/join/trial` the person names the machine and optionally a model of one of its runtimes.
+   L0 checks the active registration and ownership, constructs the fixed goal and file check, and uses the recorded trial and its evidence to decide whether to reuse it or file its one successor.
    It reports “this machine is ready to work” as soon as a worker on this machine delivers and the file check passes on that delivery.
    Review and confirmation can still be pending.
    `--no-trial` skips the item and reports that work readiness was not tried.
@@ -1740,12 +1743,15 @@ L0 checks epoch, digest, expiry and for hosted writers the live instance in the 
 
 | Write, once a member's L3 is managed | Proof |
 |---|---|
-| Dispatch, steer, verdict, work item, journal; bearer or local socket | Required |
+| Dispatch, planning steers, supervisor verdicts, work items, journal; bearer or local socket | Required |
+| Decisions reserved for the person, including cap-only steers, human verdicts, opening a side-effect authorization Ask, withdrawing an Ask as its human addressee and rejecting a proposal awaiting that person's decision | Human credential without a session |
+| Join trial for the person's registered machine | Human credential without a session |
 | Goals (Objectives, KRs, renumber, prune) | Required from an L3 credential, not from the person |
 | Human writes with the portal's browser session | Not required |
 | Reads, human Ask answers, node and run work | Own authorization |
 
 A supplied proof is always checked.
+The person can make these decisions and run the join trial while their hosted supervisor is on duty, leaving its lease and epoch intact.
 Missing or stale authority returns HTTP 409 `stale_epoch` and writes nothing.
 Journal writes also compare `expected_version` (409 `conflict`).
 `objective renumber` and `okr prune --apply` go through the local owner's Unix socket (`POST /command`), which a remote target or bearer token cannot use; a session grants no owner rights.
@@ -1823,6 +1829,7 @@ While the session is up the host keeps `teuet l3 wait` (§7.4) open for the memb
 Cursor and untold news are in one private file, written before the next wait; without it the wait starts at the brief's `cursor`.
 - Right before it sends, the host asks L0 what is still open (`teuet l3 brief`, `teuet status`) and leaves out closed words and decisions that are no longer open.
   What else happened to the item of such a decision stays, with its state of now, and so do the audit findings left in a group.
+  An untold rejection or reopening by a person stays on its item's line beside the state of now until it is told once.
   Without other news it sends nothing.
   What L0 does not answer for goes as it is.
 - On each tick with an idle session all news and reminders go as one message: what persons said first, redacted, at most 60 lines and 12 KiB, the rest counted.

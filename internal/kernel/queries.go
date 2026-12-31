@@ -1347,9 +1347,9 @@ type effCacheEntry struct {
 // marked Stale when the ledger has since moved past it.
 const effRecomputeInterval = 60 * time.Second
 
-// alignWindow truncates both bounds to the minute, so a caller whose "now" carries seconds or
-// milliseconds (Insights' to=<now>, the team headline's at) asks for the same window -- and hits
-// the same cache entry -- for every request inside that minute (live-budget requirement 5).
+// alignWindow truncates both bounds to the minute, matching Insights' live window so callers
+// such as the team headline share the same cache entry for every request inside that minute
+// (live-budget requirement 5).
 func alignWindow(window domain.TimeRange) domain.TimeRange {
 	if !window.From.IsZero() {
 		window.From = window.From.Truncate(time.Minute)
@@ -1398,8 +1398,6 @@ func (s *service) lookupEfficiency(key effCacheKey, cursor int64, now time.Time)
 // (s.clock), not wall time, decides whether the interval has elapsed, so the throttle stays
 // deterministic under test (K2).
 func (s *service) cachedEfficiencyView(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {
-	requested := window
-	window = alignWindow(window)
 	key := effCacheKeyOf(window)
 	cursor, err := s.LatestCursor(ctx)
 	if err != nil {
@@ -1409,7 +1407,7 @@ func (s *service) cachedEfficiencyView(ctx context.Context, window domain.TimeRa
 	if view, ok := s.lookupEfficiency(key, cursor, now); ok {
 		return view, nil
 	}
-	view, err := s.cfg.Metrics.EfficiencyAt(ctx, window, requested, efficiencyProfiles)
+	view, err := s.cfg.Metrics.EfficiencyAt(ctx, window, efficiencyProfiles)
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
@@ -1458,27 +1456,6 @@ func (s *service) EfficiencyView(ctx context.Context, window domain.TimeRange) (
 	view, err := s.cachedEfficiencyView(ctx, window)
 	if err != nil {
 		return domain.EfficiencyView{}, err
-	}
-	if view.TokenReport != nil && window != (domain.TimeRange{}) {
-		unaligned := window != alignWindow(window)
-		// Resource intervals use the requested edges even when general
-		// efficiency aggregates come from the minute cache.
-		now := utc(s.clock.Now())
-		if window.To.IsZero() || window.To.After(now) {
-			window.To = now
-		}
-		if view.TokenReport.Resources != nil && view.TokenReport.Resources.Window == window && (!view.Stale || !unaligned) {
-			return trimEfficiencyEvidence(view), nil
-		}
-		resources, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (*domain.ResourceReport, error) {
-			return r.ResourceReport(ctx, window)
-		})
-		if err != nil {
-			return domain.EfficiencyView{}, err
-		}
-		usage := *view.TokenReport
-		usage.Resources = resources
-		view.TokenReport = &usage
 	}
 	return trimEfficiencyEvidence(view), nil
 }

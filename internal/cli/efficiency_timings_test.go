@@ -55,6 +55,7 @@ func TestFormatEfficiencyViewTimingsAndActiveRun(t *testing.T) {
 	out := formatEfficiencyView(view)
 	compact := strings.Join(strings.Fields(out), " ")
 	for _, want := range []string{
+		"Efficiency (def v1, 2026-12-10 10:00:00 to 2026-12-11 10:00:00 UTC)",
 		"Landing to confirmation", "Median 300.0s (measured), 3 landings confirmed, 1 awaiting confirmation",
 		"merge execution — 0.3s",
 		"First worker start to first confirmation",
@@ -86,5 +87,29 @@ func TestFormatEfficiencyViewTimingsAndActiveRun(t *testing.T) {
 	}, t0.Add(45*time.Second))
 	if !strings.Contains(line, "working 45s") {
 		t.Errorf("formatActiveRun = %q, want working 45s", line)
+	}
+}
+
+func TestFormatEfficiencyViewWindowHeader(t *testing.T) {
+	wholeDays := formatEfficiencyView(domain.EfficiencyView{
+		MetricDefVer: 8,
+		Window: domain.TimeRange{
+			From: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+			To:   time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC),
+		},
+	})
+	if !strings.HasPrefix(wholeDays, "Efficiency (def v8, 2026-12-01 to 2026-12-29 UTC)\n") {
+		t.Errorf("whole-day header = %q", strings.SplitN(wholeDays, "\n", 2)[0])
+	}
+
+	subMinute := formatEfficiencyView(domain.EfficiencyView{
+		MetricDefVer: 8,
+		Window: domain.TimeRange{
+			From: time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC),
+			To:   time.Date(2026, 12, 31, 10, 0, 24, 0, time.UTC),
+		},
+	})
+	if !strings.HasPrefix(subMinute, "Efficiency (def v8, 2026-12-31 10:00:00 to 2026-12-31 10:00:24 UTC)\n") {
+		t.Errorf("sub-minute header = %q", strings.SplitN(subMinute, "\n", 2)[0])
 	}
 }

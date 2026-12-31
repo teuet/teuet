@@ -20,6 +20,7 @@ import (
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
@@ -245,6 +246,57 @@ func TestDoSpaceAssignmentAndDetach(t *testing.T) {
 			t.Fatalf("missing repository %s in %s", path, spaces)
 		}
 	}
+}
+
+// Cancel only once WaitInbox has read the ledger and would block for more news.
+type pollLedger struct {
+	store.Store
+	cancel context.CancelFunc
+}
+
+func (p pollLedger) Wait(context.Context, int64) error {
+	p.cancel()
+	return context.Canceled
+}
+
+func TestDoDetachedLastItemWakesSupervisorOnce(t *testing.T) {
+	t.Parallel()
+	ledger := newLedger(t)
+	ledger.create(domain.DossierDraft{Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Keep other work open"}})
+	const token = "fixture-do-token"
+	issueTeamToken(t, ledger.l0, owner, owner.ID, token, domain.TokenScope{})
+	server := teamServer(t, api.Config{Service: ledger.l0, Clock: ledger.time})
+	f := newDoFixture(t)
+	tokenPath := filepath.Join(f.home, "operator.token")
+	check(t, os.WriteFile(tokenPath, []byte(token+"\n"), 0o600))
+	out := f.run(t, newGitRepo(t), "--server", server.URL, "--token-file", tokenPath,
+		"do", "--detach", "--kr", string(ledger.kr), "--no-repo", "Finish the goal")
+	item := doEventItem(t, out, "created")
+	equal(t, "detached", slices.Contains(item.Tags, domain.TagDetached), true)
+	equal(t, "key result", item.KRID, ledger.kr)
+
+	rows, err := ledger.l0.Outbox(t.Context(), 0, 10000)
+	check(t, err)
+	cursor := rows[len(rows)-1].Cursor
+	closed := ledger.deliver(item, "delivery")
+	equal(t, "confirmed", closed.State, domain.DossierConfirmed)
+	poll := func(after int64) domain.WaitInboxResult {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		svc := service(pollLedger{ledger.db, cancel}, ledger.time, newIDs(t))
+		res, err := svc.WaitInbox(ctx, owner, kernel.WaitInboxRequest{Cursor: after})
+		check(t, err)
+		return res
+	}
+	equal(t, "still gathering", poll(cursor).TimedOut, true)
+	ledger.time.at = ledger.time.at.Add(time.Minute)
+	res := poll(cursor)
+	if res.TimedOut || len(res.Status) != 1 || res.Status[0].Ref != ledger.kr || res.Status[0].Why != "kr_landed" {
+		t.Fatalf("expected one key result notification after a minute, got %+v", res)
+	}
+	ledger.time.at = ledger.time.at.Add(30 * time.Minute)
+	equal(t, "no repeat", poll(res.Cursor).TimedOut, true)
 }
 
 func TestDoRemoteDetach(t *testing.T) {

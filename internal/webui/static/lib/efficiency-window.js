@@ -12,5 +12,6 @@ export function allowedWindows(days) {
 }
 
 export function efficiencyRange(days, to) {
-  return { from: new Date(to.getTime() - days * 86400000).toISOString(), to: to.toISOString() };
+  const end = new Date(Math.floor(to.getTime() / 60000) * 60000);
+  return { from: new Date(end.getTime() - days * 86400000).toISOString(), to: end.toISOString() };
 }

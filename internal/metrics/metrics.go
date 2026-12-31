@@ -90,7 +90,7 @@ type Reporter interface {
 	Report(context.Context, domain.TimeRange) (Report, error)
 	// Efficiency reports cost, predictability, and governance (SPEC §5.5–§5.6, §13, §14.1–§14.2).
 	Efficiency(context.Context, domain.TimeRange) (domain.EfficiencyView, error)
-	EfficiencyAt(ctx context.Context, window, resources domain.TimeRange, profiles ProfileFunc) (domain.EfficiencyView, error)
+	EfficiencyAt(ctx context.Context, window domain.TimeRange, profiles ProfileFunc) (domain.EfficiencyView, error)
 }
 
 // New constructs a read-only reporter using ledger snapshots and deterministic time (SPEC §1.3 K2, §13).
@@ -134,11 +134,11 @@ func efficiencyEvidence(window domain.TimeRange) (store.AuditFilter, []domain.Ev
 }
 
 func (r *reporter) Report(ctx context.Context, window domain.TimeRange) (Report, error) {
-	return r.measure(ctx, window, window, nil, nil)
+	return r.measure(ctx, window, nil, nil)
 }
 
 // measure uses one ledger snapshot for the selected window and its comparison.
-func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRange, efficiency *domain.EfficiencyView, profiles ProfileFunc) (Report, error) {
+func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficiency *domain.EfficiencyView, profiles ProfileFunc) (Report, error) {
 	asOf := domain.UTC(r.clock.Now())
 	window, err := normalizeWindow(window, asOf)
 	if err != nil {
@@ -287,13 +287,8 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 			if usageWindow.To.IsZero() || usageWindow.To.After(asOf) {
 				usageWindow.To = asOf
 			}
-			if resources == (domain.TimeRange{}) {
-				resources = usageWindow
-			} else if resources.To.IsZero() || resources.To.After(asOf) {
-				resources.To = asOf
-			}
 			usage := store.TokenReport(usageWindow, dossiers, runs, auditRows, decisions.verdicts)
-			usage.Resources, err = rd.ResourceReport(ctx, resources)
+			usage.Resources, err = rd.ResourceReport(ctx, usageWindow)
 			if err != nil {
 				return fmt.Errorf("read resources: %w", err)
 			}

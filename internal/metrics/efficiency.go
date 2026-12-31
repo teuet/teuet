@@ -23,13 +23,12 @@ var m2EvidenceKinds = slices.Concat(findingEvidenceKinds, []domain.EventKind{
 })
 
 func (r *reporter) Efficiency(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {
-	return r.EfficiencyAt(ctx, window, window, nil)
+	return r.EfficiencyAt(ctx, window, nil)
 }
 
-// EfficiencyAt keeps resource intervals on the requested edges when other aggregates are minute-aligned.
-func (r *reporter) EfficiencyAt(ctx context.Context, window, resources domain.TimeRange, profiles ProfileFunc) (domain.EfficiencyView, error) {
+func (r *reporter) EfficiencyAt(ctx context.Context, window domain.TimeRange, profiles ProfileFunc) (domain.EfficiencyView, error) {
 	var view domain.EfficiencyView
-	_, err := r.measure(ctx, window, resources, &view, profiles)
+	_, err := r.measure(ctx, window, &view, profiles)
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}

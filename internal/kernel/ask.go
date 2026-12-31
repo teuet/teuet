@@ -85,7 +85,10 @@ func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRe
 	if slices.Equal(options, []string{"acknowledge"}) {
 		return domain.Ask{}, invalid("an Ask needs a choice; leave a note on the item for what somebody only has to know")
 	}
-	return plannerWrite(ctx, s, actor, func(c command) (domain.Ask, error) {
+	return write(ctx, s, actor, func(c command) (domain.Ask, error) {
+		if err := c.authorizePlan(topic == domain.AboutAuthorization && actor != l0); err != nil {
+			return domain.Ask{}, err
+		}
 		ask := domain.Ask{
 			Kind: req.Kind, Addressee: req.Addressee, DossierIDs: domain.OrderedIDs(req.DossierIDs),
 			RootCauseKey: req.RootCauseKey, Question: req.Question, Options: options, UniquelyHuman: req.UniquelyHuman,
@@ -553,18 +556,22 @@ func (s *service) WithdrawAsk(ctx context.Context, actor domain.Principal, id do
 	if !canPlan(actor) && actor != l0 {
 		return domain.Ask{}, ErrForbidden
 	}
-	return plannerWrite(ctx, s, actor, func(c command) (domain.Ask, error) {
+	return write(ctx, s, actor, func(c command) (domain.Ask, error) {
 		ask, err := c.tx.Ask(ctx, id)
 		if err != nil {
 			return domain.Ask{}, err
 		}
-		if actor != l0 && (actor.Kind != domain.PrincipalHuman || actor.ID != ask.Addressee) {
+		addressee := actor.Kind == domain.PrincipalHuman && actor.ID == ask.Addressee && !c.bySupervisor()
+		if err := c.authorizePlan(addressee); err != nil {
+			return domain.Ask{}, err
+		}
+		if actor != l0 && !addressee {
 			rows, err := c.tx.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskOpened}})
 			if err != nil {
 				return domain.Ask{}, err
 			}
 			openedByActor := slices.ContainsFunc(rows, func(ev domain.AuditRow) bool {
-				return ev.EntityID == ask.ID && ev.Actor == actor && ev.Detail.ReasonCode == ""
+				return ev.EntityID == ask.ID && ev.Actor == actor && ev.Detail.BySupervisor == c.bySupervisor() && ev.Detail.ReasonCode == ""
 			})
 			if !openedByActor {
 				return domain.Ask{}, ErrForbidden
