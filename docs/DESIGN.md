@@ -271,7 +271,7 @@ Running three adaptive loops concurrently invites reward hacking and oscillation
 
 ## 10. Working as a Team
 
-Each member's L3 works on that member's machine and quota.
+Each member's L3 works on that member's machine and quota, and never leases, steers or stops work on another's.
 Sharing quota or running a teammate's dossiers is an option, off until its owner turns it on.
 Goals, evidence, decisions, and the harness genome are common to all.
 (See SPEC §7.)
@@ -284,7 +284,8 @@ Goals, evidence, decisions, and the harness genome are common to all.
 - **Upstream changes:** When an upstream dossier gets a new goal or date, is parked or cancelled, or goes back to rework, L2 checks which dependents are affected and tells the L3s that need to know.
   Their work is not stopped automatically.
 
-Only an item's owner, their own supervisor, L2, and L0 rules may change an item.
+Only an item's owner, their own supervisor, L2, L0 rules, and the space owner in person may change an item.
+Anybody else needs the owner's consent first, by request, grant or transfer.
 State-mutating steers use optimistic concurrency (`base_rev` compare-and-swap); stale writes are rejected with the intervening diff.
 Remarks from others stay on the item without entering run briefs or reaching running workers, and notify the owner's supervisor (or the owner when there is none).
 

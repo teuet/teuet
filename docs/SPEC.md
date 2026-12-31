@@ -116,7 +116,7 @@ The core objects are Dossier, Run, Artifact, Verdict and Ask.
 | Field | Type | Notes |
 |---|---|---|
 | `id`, `kr_id` | id, ref<KR> | Exactly one KR. |
-| `owner` | principal (human) | Sole human with change authority (§7.1). For an item an L3 creates, L0 sets the L3's member whatever owner was requested. |
+| `owner` | principal (human) | The member whose item it is (§7.1). For an item an L3 creates, L0 sets the L3's member whatever owner was requested. |
 | `rev` | int | Incremented by every state-mutating change; target of `base_rev` CAS. |
 | `intent` | object | `{intent_rev, goal, acceptance:[]Check, design_first?, sha256}`. A change makes a new `intent_rev` and hash and needs no approval. `design_first` resets to `false` on each new goal revision unless given again. |
 | `acceptance[]` | Check | `{id, kind:enum{probe,mutation,human,review}, spec, required, fail_on_base, final?, before_landing?, rule_id?}`; see below. |
@@ -253,8 +253,8 @@ Invariant **A1**: artifacts are immutable, and none invalidates another automati
 
 | Provenance | Written by | Requirements |
 |---|---|---|
-| `human` | Human token, in the dashboard or the CLI | — |
-| `human-relayed` | L3 token | Verbatim `quote`, and a `source_msg_id` that the message verifier accepted before the write (§7.5, §12.1) |
+| `human` | Human token, in the dashboard or the CLI | The person may change the item (§7.1) |
+| `human-relayed` | L3 token | The supervisor's own member may change the item (§7.1); verbatim `quote`, and a `source_msg_id` that the message verifier accepted before the write (§7.5, §12.1) |
 | `l3-delegated` | L3 token | A human's authorization grant that covers the decision, repository and item |
 | `agent` | Run token | Reviewer, auditor or verifier output |
 
@@ -424,7 +424,7 @@ A `goal_acceptance` payload names what changes: `intent` (`goal`, `title`, `acce
 - L0 keeps what is omitted.
   An empty list, `none` for the tier or 0 for a cap clears.
   A repository that stays keeps its `paths_hint` unless a new one is given.
-  Only the owner in person changes a cap.
+  Only a person who may change the item (§7.1) changes a cap.
   Set one or both caps in a separate steer without planning changes.
   Checks of active rules stay (§6.5): the result lists the checks added, removed and kept by a rule, and a clear that would change nothing is refused.
 - A title, routing or cap alone keeps the intent revision, delivery and evidence.
@@ -1555,10 +1555,19 @@ With insufficient samples, proposals argue from named cases.
 
 **Who may change an item.**
 Its owner; the owner's supervisor; L2 and the rules of L0 within their limits.
-One kernel check decides this for every command that changes or removes an item: every steer scope but a plain remark, `order`, `limit` on its KR, `first`, title, due date, `move`, `fold`, `okr prune --apply`, and claiming work for it.
-L0 refuses anyone else, writes nothing, and names the owner and `teuet ask request`.
-Verdicts, reviews, audit findings, rechecks and grants judge an item without changing it.
-An item may depend on another person's.
+Every principal acts for one member: a person and their supervisor for the member whose ID they carry (§7.6), a node for its owner, a run for the owner of its item.
+One kernel check compares that member with the `owner` of the item or node, whatever the kind of the principal; what is reserved to the person (§2.7, §7.8) stays so.
+- On an item it gates filing it for a member, every steer scope but a plain remark (so also caps, park, cancel and `--now`), `order`, `first`, title, due date, `move`, `fold`, `okr prune --apply`, claiming work for it, a person's verdict, a decision on its audit finding, and a recheck that reopens it.
+  `limit` on a KR and `l2 on|off` need it for the goal's owner, if set, and for every unfinished item beneath.
+- On a machine it gates `limit node/<ID>`; `limit` on a runtime needs it for every machine that offers the runtime.
+  Leases follow §9.3.
+  A run is stopped or steered only through its item.
+- The space owner (`teuet init --owner`) passes it in person, never through their supervisor, for an existing item without a run leased on another member's machine, and for no machine (§8.3 has the one exception).
+- Another member acts only through what the owner gave before: a grant (§2.4), a transfer, a deputy (§3.2), a machine that serves the team (§9.3), or an accepted work request.
+
+L0 refuses anyone else with `forbidden`, writes nothing but the audit row of a refused relayed or delegated verdict, and names the owner and `teuet ask request`, or `teuet say --to <owner>` for a machine.
+Not enforced yet: the check on filing for another member, verdicts of persons, findings, rechecks, `l2 on|off` and `limit` on a node or runtime, and the pass of the space owner.
+Goals, KRs, dependencies and merge points are open to every member, several may work on one KR, and an item may depend on another person's.
 
 **Work requests.**
 `teuet ask request --to <member> [--for <item>] --goal "…" [--check "…"]` opens a supervisor-first Ask with a draft item, at most one open per item and member; `--for` holds the requester's item on the answer.
@@ -2228,6 +2237,7 @@ A node declares `{accept_from: [principals|team], repos: [...], runtimes: [...],
 The node reports `runtimes` and, as `repos`, the keys of `repo_roots`; an unregistered repository is refused.
 A human sets `accept_from`, `quota_sharing` and the capabilities at registration.
 By default a node serves only its owner: it leases no run of another member's item in any role.
+A teammate's item that it accepts stays under the authority of the item's owner (§7.1) while it runs there.
 For a coordinator run every item in its input counts.
 Runs without an item, such as batch suites and audits of a random sample, belong to the space and go to any eligible node.
 `--serve-team yes` (`POST /api/v1/nodes/serve-team`) sets `accept_from` to `team` and `quota_sharing` to `team_pool`, and `no` sets the owner and `own_only`.
@@ -2964,6 +2974,7 @@ Except for the board, which shows finished pipelines, they read history only for
   Of the alerts only `token_waste` does (answered `changed` or `accepted`); any other alert is a note on the line of its item, and one for none or several items has its own line under `waiting`.
   What names no person is everybody's.
   An item that needs another member stands under "waiting" with that name.
+  Second priority, not built yet: a decision that names no person is the space owner's, only a member and their supervisor read their decisions list, and item lists show the caller's own items unless asked for all.
 - **Who settles it.**
   `supervisor` holds what the member's supervisor may settle by the rules that accept its commands: an Ask that is with it (§7.4) or offers an answer it may give with its own token (§4.5), a delivery that an `acceptance` grant lets it approve (§2.4), an audit finding, a `token_waste` alert that is not the person's (§7.4), stopped work, and a KR to close (§2.6.1).
   `needs_you` holds the rest, such as an authorization, an approval without a grant, or a question after a platform refusal.
