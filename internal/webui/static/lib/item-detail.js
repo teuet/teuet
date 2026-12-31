@@ -154,7 +154,7 @@ function stageRecords(view, stage, step) {
   const recs = (kind, list) => (list || []).map((rec) => ({ kind, rec }));
   const runs = (role) => (view.runs || []).filter((r) => r.role === role);
   const own = {
-    work: () => recs("run", runs("worker")),
+    work: () => recs("run", (view.runs || []).filter((r) => r.role === "worker" || r.id === view.present?.repair_run_id)),
     verify: () => {
       const cur = latestProbes(view);
       return recs("check", [...cur, ...(view.probe_results || []).filter((p) => !cur.some((c) => c.id === p.id))]);
@@ -244,7 +244,9 @@ function presentText(view, stage, cell, me) {
   switch (stage) {
     case "work": {
       if (deliveryIsCurrent(d, view)) {
-        const text = t("detail.delivery", { sha: shortHash(d.delivery.artifact_sha256).slice(0, 7), rev: d.delivery.intent_rev, n: (view.artifacts || []).length });
+        let text = t("detail.delivery", { sha: shortHash(d.delivery.artifact_sha256).slice(0, 7), rev: d.delivery.intent_rev, n: (view.artifacts || []).length });
+        const run = workRun(step, view);
+        if (run?.role === "reviewer") text += ` · ${runLabel(run)}`;
         // How often the item was delivered and its goal revised (L0-derived; replaces the old rework number).
         return view.deliveries > 1 || view.goal_revisions > 0 ? `${text} · ${t("detail.history", { d: view.deliveries, r: view.goal_revisions })}` : text;
       }
@@ -287,10 +289,11 @@ function summaryText(view, stage, cell, me) {
 // `cell` is the board cell (its pipeline step), when the caller has one at hand (SPEC: K4 computed state).
 export const stageSummary = (view, stage, cell, me) => el("span", { class: "ip-summary", dataset: { stageSummary: stage } }, summaryText(view, stage, cell, me));
 
-// workRun is the worker run of this round the Build stage speaks of: the step's own, else the latest.
+// Build names the run that delivered the repair, or the step's worker, else the latest.
 function workRun(step, view) {
   const runs = presentOf(view, "work", step, "run");
-  return runs.find((r) => r.id === step?.run_id) || runs.at(-1);
+  const id = view.present?.repair_run_id || step?.run_id;
+  return runs.find((r) => r.id === id) || runs.at(-1);
 }
 
 function runTone(r) {
@@ -302,11 +305,18 @@ function runTone(r) {
 function workMeta(step, view) {
   const w = step?.worker;
   const run = workRun(step, view);
+  if (run?.role === "reviewer") return "";
   const n = presentOf(view, "work", step, "run").length;
   return [w?.model || run?.model, w?.effort || run?.effort, w?.node_id ? t("detail.node", { id: String(w.node_id).slice(-4) }) : null, n > 1 ? `×${n}` : null].filter(Boolean).join(" · ");
 }
 
-const runLabel = (r) => (r ? [r.model, r.effort, r.node_id ? t("detail.node", { id: String(r.node_id).slice(-4) }) : null].filter(Boolean).join(" · ") : "");
+function runLabel(r) {
+  if (!r) return "";
+  const reviewer = r.role === "reviewer";
+  const model = reviewer ? r.model || r.runtime : r.model;
+  const node = r.node_id ? t("detail.node", { id: String(r.node_id).slice(-4) }) : null;
+  return [reviewer && humanToken("run.role", r.role), model, r.effort, node].filter(Boolean).join(" · ");
+}
 
 function phraseOf(cell) {
   const h = cell?.headline;

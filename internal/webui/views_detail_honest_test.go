@@ -366,12 +366,13 @@ func TestKRLinkClearsStickyHeadingDesktopAndPhone(t *testing.T) {
 	browser.AssertClean(t)
 }
 
-// TestPresentRoundMatchesCLI proves the four present-round honesty cases end-to-end through the real
+// TestPresentRoundMatchesCLI proves the present-round cases end-to-end through the real
 // kernel, HTTP API, Work tree, and item detail page at both 1280px and 390px widths:
 //  1. A queued writer with no active lease (or offline node) reads Waiting, not "Running · Build" beside "Not reached yet".
 //  2. A reopened item opens with "Reopened" and its reason, resets Build/Verify to the present round, and has no empty red Feedback.
 //  3. A rejected item opens with "Sent back" and the rejection reason, never leads with an unrelated earlier audit failure, and never shows a verdict beneath "Not reached yet".
 //  4. A confirmed item with a command check and a review check counts command checks only ("Command checks: 1/1 passed").
+//  5. A reviewer who rejected and delivered a repair in one act owns the current delivery.
 func TestPresentRoundMatchesCLI(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -418,11 +419,14 @@ func TestPresentRoundMatchesCLI(t *testing.T) {
 		{ID: "r1", Kind: domain.CheckReview, Spec: "Independent review", Required: true},
 	}
 
-	makeDossier := func(title string) domain.Dossier {
+	makeDossier := func(title string, checks ...domain.Check) domain.Dossier {
+		if len(checks) == 0 {
+			checks = cmdAndReview
+		}
 		d, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
 			KRID: kr.ID, Owner: alice.ID,
 			RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, Branch: "refs/heads/main"}},
-			Intent:      domain.IntentDraft{Title: title, Goal: title, Acceptance: cmdAndReview},
+			Intent:      domain.IntentDraft{Title: title, Goal: title, Acceptance: checks},
 		})
 		return planningValue(t, d, err)
 	}
@@ -430,6 +434,12 @@ func TestPresentRoundMatchesCLI(t *testing.T) {
 	dReopened := makeDossier("Reopened after landing")
 	dRejected := makeDossier("Rejected after audit crash")
 	dConfirmed := makeDossier("Confirmed with probe and review")
+	var checks []domain.Check
+	for i := 1; i <= 5; i++ {
+		checks = append(checks, domain.Check{ID: domain.ID(fmt.Sprintf("check-%d", i)), Kind: domain.CheckProbe, Spec: "go test ./...", Required: true})
+	}
+	repaired := makeDossier("Repaired by the reviewer", checks...)
+	repair := domain.SHA256Hex([]byte("reviewer-delivery"))
 
 	check(db.Update(ctx, func(tx store.Tx) error {
 		ev := func(kind domain.EventKind, ek domain.EntityKind, eid domain.ID, did *domain.ID, at time.Time, detail domain.EventDetail) domain.AuditRow {
@@ -441,6 +451,7 @@ func TestPresentRoundMatchesCLI(t *testing.T) {
 		}
 		for _, a := range []domain.Artifact{
 			{SHA256: sha1, Type: domain.ArtifactPatch, SchemaVer: 1, CASRef: "cas://sha1", Size: 120, RetentionClass: "standard", SecretScan: domain.ScanClean},
+			{SHA256: repair, Type: domain.ArtifactCommit, SchemaVer: 1, CASRef: "cas://repair", Size: 90, RetentionClass: "standard", SecretScan: domain.ScanClean},
 			{SHA256: evSha, Type: domain.ArtifactTestReceipt, SchemaVer: 1, CASRef: "cas://ev", Size: 42, RetentionClass: "standard", SecretScan: domain.ScanClean},
 		} {
 			if err := tx.InsertArtifact(ctx, a, ev(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(a.SHA256), nil, t0, domain.EventDetail{})); err != nil {
@@ -540,11 +551,64 @@ func TestPresentRoundMatchesCLI(t *testing.T) {
 		}, ev(domain.EventProbeRecorded, domain.EntityProbe, "probe-c1", &dConfirmed.ID, t1, domain.EventDetail{})); err != nil {
 			return err
 		}
-		return tx.InsertVerdict(ctx, domain.Verdict{
+		if err := tx.InsertVerdict(ctx, domain.Verdict{
 			ID: "ver-c1", DossierID: dConfirmed.ID, IntentRev: 1, ArtifactSHA256: sha1,
 			Decision: domain.DecisionApprove, Provenance: domain.VerdictHuman, Principal: alice,
 			Reason: "Looks good", IdempotencyKey: "k-c1", CreatedAt: t2,
-		}, ev(domain.EventVerdictRecorded, domain.EntityVerdict, "ver-c1", &dConfirmed.ID, t2, domain.EventDetail{}))
+		}, ev(domain.EventVerdictRecorded, domain.EntityVerdict, "ver-c1", &dConfirmed.ID, t2, domain.EventDetail{})); err != nil {
+			return err
+		}
+
+		reviewer := domain.ID("repair-review")
+		reviewerModel := "opus"
+		for _, r := range []domain.Run{
+			{ID: "repair-worker", Role: domain.RunWorker, Model: &model, QueuedAt: t0, EndedAt: &t1},
+			{ID: "first-check", Role: domain.RunVerifier, QueuedAt: t1, EndedAt: &t2},
+			{ID: reviewer, Role: domain.RunReviewer, Model: &reviewerModel, QueuedAt: t1, EndedAt: &t2},
+			{ID: "repair-check", Role: domain.RunVerifier, QueuedAt: t2, EndedAt: &t3},
+			{ID: "repair-merge", Role: domain.RunMerge, QueuedAt: t2, EndedAt: &t3},
+		} {
+			r.DossierID, r.IntentRev, r.Runtime, r.LeaseEpoch, r.Outcome = &repaired.ID, 1, "fake", 1, &ok
+			if err := tx.InsertRun(ctx, r, ev(domain.EventRunQueued, domain.EntityRun, r.ID, &repaired.ID, r.QueuedAt, domain.EventDetail{})); err != nil {
+				return err
+			}
+		}
+		v := domain.Verdict{ID: "repair-verdict", DossierID: repaired.ID, IntentRev: 1, ArtifactSHA256: sha1,
+			Decision: domain.DecisionReject, Provenance: domain.VerdictAgent, Principal: domain.Principal{Kind: domain.PrincipalRun, ID: reviewer},
+			CreatedAt: t2, IdempotencyKey: "repair", Reason: "Missing guard",
+			Repair: &domain.ReviewerRepair{DeliverySHA256: repair, Model: reviewerModel, Files: []domain.FileStat{{Path: "guard.go", Added: 2}}}}
+		if err := tx.InsertVerdict(ctx, v, ev(domain.EventVerdictRecorded, domain.EntityVerdict, v.ID, &repaired.ID, t2, domain.EventDetail{})); err != nil {
+			return err
+		}
+		link := domain.ArtifactLink{ID: "repair-link", ArtifactSHA256: repair, DossierID: repaired.ID, IntentRev: 1, RunID: &reviewer, LinkedAt: t2}
+		if err := tx.InsertArtifactLink(ctx, link, ev(domain.EventArtifactLinked, domain.EntityLink, link.ID, &repaired.ID, t2, domain.EventDetail{})); err != nil {
+			return err
+		}
+		pass := func(run, check domain.ID, sha domain.Hash, at time.Time) error {
+			p := domain.ProbeResult{ID: ids.NewID(), DossierID: repaired.ID, IntentRev: 1, RunID: run, CheckID: check,
+				Result: domain.VerificationPass, DeliverySHA256: sha, EvidenceSHA256: evSha, RecordedAt: at}
+			return tx.InsertProbeResult(ctx, p, ev(domain.EventProbeRecorded, domain.EntityProbe, p.ID, &repaired.ID, at, domain.EventDetail{}))
+		}
+		if err := pass("first-check", checks[0].ID, sha1, t1); err != nil {
+			return err
+		}
+		for _, c := range checks {
+			if err := pass("repair-check", c.ID, repair, t3); err != nil {
+				return err
+			}
+		}
+		target := "refs/heads/main"
+		op := domain.SideEffectOpID(repaired.ID, 1, domain.ActionMerge, target)
+		if err := tx.InsertSideEffect(ctx, domain.SideEffect{OpID: op, DossierID: repaired.ID, RunID: "repair-merge", LeaseEpoch: 1,
+			IntentRev: 1, Action: domain.ActionMerge, Target: target, State: domain.SideEffectCommitted, ResultRef: strings.Repeat("a", 40),
+			RequestedAt: t2, UpdatedAt: t3}, ev(domain.EventSideEffectCommitted, domain.EntitySideEffect, domain.ID(op), &repaired.ID, t3, domain.EventDetail{})); err != nil {
+			return err
+		}
+		probe := domain.ConfirmProbe
+		repaired.State, repaired.ConfirmedAt, repaired.ConfirmBasis = domain.DossierConfirmed, &t3, &probe
+		repaired.Delivery = &domain.Delivery{ArtifactSHA256: repair, IntentRev: 1, DeliveredAt: t2}
+		repaired.Rev++
+		return tx.UpdateDossier(ctx, repaired.Rev-1, repaired, dosEv(repaired, domain.EventDossierStateChanged, t3, domain.EventDetail{}))
 	}))
 
 	// Verify CLI DossierStatus agrees with the server model for all three live items.
@@ -588,7 +652,10 @@ func TestPresentRoundMatchesCLI(t *testing.T) {
 	} {
 		setViewport(t, browser, vp.width, vp.height, vp.mobile)
 		browser.Navigate(t, srv.URL+"/?vp="+vp.name+"#/work")
-		browser.Wait(t, `document.querySelectorAll(".w-row").length === 4`)
+		browser.Wait(t, `document.querySelectorAll(".w-row").length === 5`)
+		if got := js(`return document.querySelector(".w-row").getBoundingClientRect().bottom <= innerHeight`); got != "true" {
+			t.Errorf("%s: first Work row extends beyond the screen", vp.name)
+		}
 
 		// Tree rows: queued and reopened must NOT say Running; rejected says Sent back · Running · Build.
 		if got := js(`return document.querySelector('[data-key="w:` + string(dQueued.ID) + `"] .w-phrase').textContent`); strings.Contains(got, "Running") || !strings.Contains(got, "Waiting") {
@@ -658,6 +725,32 @@ func TestPresentRoundMatchesCLI(t *testing.T) {
 			t.Errorf("%s: confirmed goal text = %q, want Command checks: 1/1 passed", vp.name, got)
 		}
 		shoot("case4-confirmed-" + vp.name)
+
+		openItem(repaired.Handle.Handle)
+		got := js(`return ["work", "verify", "review", "audit", "merge", "confirm"].map(stage => {
+			const sec = document.querySelector('[data-item-panel] [data-stage="' + stage + '"]');
+			const body = sec.querySelector(".ip-stage-body");
+			const earlier = body.querySelectorAll("details[data-earlier-round] [data-rec]").length;
+			const current = body.querySelectorAll("[data-rec]").length - earlier;
+			return [sec.querySelector(".ip-meta").textContent, current, earlier].join(" | ");
+		}).join("\n")`)
+		want := strings.Join([]string{
+			"delivery " + string(repair[:7]) + " · rev 1 · 3 artifacts · reviewer · opus · 1 from earlier attempts | 1 | 1",
+			"5/5 probes · 1 from earlier attempts | 5 | 1",
+			"repaired by the reviewer | 2 | 0",
+			"skipped (confirmed before this stage) | 0 | 0",
+			"merge aaaaaaa | 1 | 0",
+			"confirmed | 0 | 0",
+		}, "\n")
+		if got != want {
+			t.Errorf("%s: repair stage heads and rows\n%s\nwant\n%s", vp.name, got, want)
+		}
+		shoot("case5-repaired-" + vp.name)
+		browser.Eval(t, `localStorage.setItem("teuet.lang", "zh"); localStorage.setItem("teuet.theme", "dark")`)
+		browser.Navigate(t, srv.URL+"/?zh="+vp.name+"#/work/"+repaired.Handle.Handle)
+		browser.Wait(t, `document.querySelector('[data-stage="work"] .ip-meta')?.textContent.includes("审阅者 · opus") && document.querySelector('[data-item-panel]').getAnimations().length === 0`)
+		shoot("case5-zh-" + vp.name)
+		browser.Eval(t, `localStorage.setItem("teuet.lang", "en"); localStorage.setItem("teuet.theme", "light")`)
 	}
 	browser.AssertClean(t)
 }

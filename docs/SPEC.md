@@ -2851,6 +2851,8 @@ Below 900 px wide the left column collapses into a closed one-line plan summary 
 The Board shows six stages per item: work, verify, review, audit, merge (not for an item without a repository), confirm.
 On the item page each stage lists the records of the present round ("This delivery", or "This round" while there is none) apart from those of earlier attempts, and each heading counts its own list.
 L0 names the records of the present round (`present`, `current_probes`); the page compares identifiers only, and a stage the round has not reached holds only earlier ones.
+When the verdict that opens a round names the current delivery in `repair.delivery_sha256`, the delivery, verdict and reviewer run belong to that round even at the same instant.
+Build names the reviewer from `present.repair_run_id`, Verify counts the checks of the repair and Review records the repair.
 The one-line summary of a stage, also in its preview in Work, says where the stage stands in this round and how many records it lists from earlier attempts; "nothing recorded" stands only where both lists are empty.
 The files of a stage are listed per run in rows of the same columns: what it is (for a receipt its check, then the type), size (none for a commit), short hash, scan result, and one action that opens the file in the page or downloads it.
 A clean scan shows as a mark and any other scan result, or none, as a word.

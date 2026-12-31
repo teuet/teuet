@@ -395,6 +395,7 @@ type LandedCommit struct {
 // computed by L0 with the same rules as the pipeline (K4).
 type PresentRound struct {
 	DeliveryCurrent bool   `json:"delivery_current"`
+	RepairRunID     ID     `json:"repair_run_id,omitempty"`
 	RunIDs          []ID   `json:"run_ids,omitempty"`
 	VerdictIDs      []ID   `json:"verdict_ids,omitempty"`
 	FindingIDs      []ID   `json:"finding_ids,omitempty"`
