@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -106,6 +107,52 @@ func TestCapHoldsReviewOfOpenChange(t *testing.T) {
 	completeReviewProbe(t, x.fleetFixture, *pullRole(t, x.fleetFixture, domain.RunVerifier).Run, open.SHA256)
 	x.review(open, domain.DecisionApprove)
 	equal(t, "wait after the review", x.dossier(x.d.ID).WaitingOn, domain.WaitExternal)
+}
+
+func TestHostedOwnerChangesBothCaps(t *testing.T) {
+	f := newHostL3Fixture(t)
+	f.svc.(*service).steering = steer.New(f.ids)
+	d := f.create()
+	node := f.registerNode("node-a")
+	unwrap(f.requestHostL3(node.ID, owner.ID))(t)
+	lease := f.db.tx.hostedL3Leases[owner.ID]
+	ctx := t.Context()
+	session := WithL3Session(ctx, lease.Epoch, lease.ProofHash)
+	req := steer.Request{
+		DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+		Payload: domain.SteerPayload{TokensCap: ptr(int64(100)), WallCap: ptr(time.Hour)},
+	}
+	result := unwrap(f.svc.ApplySteer(ctx, owner, req))(t)
+	equal(t, "applied", result.Outcome, steer.Applied)
+	got := f.dossier(d.ID)
+	equal(t, "tokens", *got.Budget.TokensCap, int64(100))
+	equal(t, "wall", *got.Budget.WallCap, time.Hour)
+	req.BaseRev = &got.Rev
+	for _, tc := range []struct {
+		ctx   context.Context
+		actor domain.Principal
+		want  error
+	}{
+		{session, owner, ErrForbidden},
+		{session, domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}, ErrForbidden},
+		{ctx, domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}, ErrForbidden},
+		{WithL3Session(ctx, lease.Epoch+1, lease.ProofHash), owner, ErrStaleEpoch},
+	} {
+		if _, err := f.svc.ApplySteer(tc.ctx, tc.actor, req); !errors.Is(err, tc.want) {
+			t.Errorf("caps by %v: %v, want %v", tc.actor, err, tc.want)
+		}
+	}
+	req.Payload.RequiredCapabilities = &[]string{"alpha"}
+	if _, err := f.svc.ApplySteer(ctx, owner, req); !errors.Is(err, ErrInvalid) ||
+		!strings.Contains(err.Error(), "teuet route") || !strings.Contains(err.Error(), "supervisor") {
+		t.Fatalf("mixed steer: %v", err)
+	}
+	req.Payload.TokensCap, req.Payload.WallCap = nil, nil
+	if _, err := f.svc.ApplySteer(ctx, owner, req); !errors.Is(err, errHostedL3OnDuty) {
+		t.Fatalf("planning: %v", err)
+	}
+	equal(t, "revision", f.dossier(d.ID).Rev, got.Rev)
+	equal(t, "lease", f.db.tx.hostedL3Leases[owner.ID], lease)
 }
 
 func TestOnlyThePersonOwningAnItemChangesItsCaps(t *testing.T) {

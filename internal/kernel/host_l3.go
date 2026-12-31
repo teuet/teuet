@@ -211,6 +211,23 @@ func (s *service) RenewL3(ctx context.Context, actor domain.Principal) (domain.H
 	})
 }
 
+// A reserved decision belongs to the person even while their supervisor plans.
+// For mixed commands write has already checked any supplied session.
+func (c *command) authorizePlan(personOnly bool) error {
+	if personOnly {
+		if c.actor.Kind != domain.PrincipalHuman || c.bySupervisor() {
+			return ErrForbidden
+		}
+		return nil
+	}
+	if c.planner != nil {
+		return nil
+	}
+	var err error
+	c.planner, err = c.plannerLease(true)
+	return err
+}
+
 // Node and run work use their own leases. A human acting outside a session
 // can still make human decisions such as answering an Ask.
 func (c command) plannerLease(planning bool) (*domain.HostedL3Lease, error) {

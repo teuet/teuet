@@ -69,6 +69,29 @@ func TestAskDeadlinesAndTimeoutBehavior(t *testing.T) {
 	}
 }
 
+func TestHostedPersonOpensAuthorizationAndWithdrawsAsAddressee(t *testing.T) {
+	f := newHostL3Fixture(t)
+	ctx := t.Context()
+	d := f.create()
+	node := f.registerNode("node-a")
+	unwrap(f.requestHostL3(node.ID, owner.ID))(t)
+	lease := f.db.tx.hostedL3Leases[owner.ID]
+	req := askRequest(d)
+	req.Kind = domain.AskAuthorization
+	req.RootCauseKey = domain.AboutAuthorization.Key("publish")
+	session := WithL3Session(ctx, lease.Epoch, lease.ProofHash)
+	if _, err := f.svc.OpenAsk(session, owner, req); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("supervisor opening authorization: %v", err)
+	}
+	ask := unwrap(f.svc.OpenAsk(ctx, owner, req))(t)
+	closed := unwrap(f.svc.WithdrawAsk(ctx, owner, ask.ID))(t)
+	equal(t, "withdrawn", closed.State, domain.AskWithdrawn)
+	if _, err := f.svc.OpenAsk(ctx, owner, askRequest(d)); !errors.Is(err, errHostedL3OnDuty) {
+		t.Fatalf("planning Ask: %v", err)
+	}
+	equal(t, "lease", f.db.tx.hostedL3Leases[owner.ID], lease)
+}
+
 func TestAskRootCauseGroupingAuthorityAndWithdrawal(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()

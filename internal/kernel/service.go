@@ -124,7 +124,11 @@ func mutate[T any](ctx context.Context, s *service, actor domain.Principal, plan
 	err := s.db.Update(ctx, func(tx store.Tx) error {
 		c := command{comparison: &comparison, s: s, ctx: ctx, tx: tx, actor: actor, at: utc(s.clock.Now()), retired: &retiredNodesCache{}}
 		var err error
-		c.planner, err = c.plannerLease(planning)
+		if planning {
+			err = c.authorizePlan(false)
+		} else {
+			c.planner, err = c.plannerLease(false)
+		}
 		if err != nil {
 			return err
 		}

@@ -331,8 +331,13 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 		(actor.Kind != domain.PrincipalL3 || req.OnBehalfOf == nil || !memberID(*req.OnBehalfOf) || !hasText(req.SourceMsgID)) {
 		return steer.Result{}, ErrForbidden
 	}
-	if (req.Payload.TokensCap != nil || req.Payload.WallCap != nil) && actor.Kind != domain.PrincipalHuman {
-		return steer.Result{}, fmt.Errorf("%w: only the owner, a person, changes a cap", ErrForbidden)
+	caps := req.Payload.TokensCap != nil || req.Payload.WallCap != nil
+	if caps {
+		other := req.Payload
+		other.TokensCap, other.WallCap = nil, nil
+		if req.Scope != domain.SteerGoalAcceptance || req.Now || !reflect.DeepEqual(other, domain.SteerPayload{}) {
+			return steer.Result{}, invalid("Set caps separately with teuet route <item> --tokens-cap or --wall-cap and send the planning change to your supervisor with teuet say --to <member>.")
+		}
 	}
 	token := req.ActionToken
 	req.ActionToken = ""
@@ -343,7 +348,10 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 		return steer.Result{}, err
 	}
 	req.Mark = mark
-	return plannerWrite(ctx, s, actor, func(c command) (steer.Result, error) {
+	return write(ctx, s, actor, func(c command) (steer.Result, error) {
+		if err := c.authorizePlan(caps); err != nil {
+			return steer.Result{}, err
+		}
 		if prior, err := c.priorAction(mark); prior != nil || err != nil {
 			if err != nil {
 				return steer.Result{}, err

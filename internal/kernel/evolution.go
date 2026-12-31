@@ -201,8 +201,23 @@ func (s *service) RejectProposal(ctx context.Context, actor domain.Principal, re
 	if !hasText(string(req.ProposalID)) {
 		return domain.Proposal{}, invalid("proposal rejection requires a proposal ID")
 	}
-	return plannerWrite(ctx, s, actor, func(c command) (domain.Proposal, error) {
-		p, err := s.cfg.Evolution.RejectProposal(ctx, c.tx, actor, req.ProposalID, req.Reason, c.at)
+	return write(ctx, s, actor, func(c command) (domain.Proposal, error) {
+		p, err := c.tx.Proposal(ctx, req.ProposalID)
+		if err != nil {
+			return p, err
+		}
+		var person domain.ID
+		if p.State == domain.ProposalAwaitingApproval {
+			_, pack, err := genome.ReadPolicyPack(ctx, c.tx, "")
+			if err != nil {
+				return p, err
+			}
+			person, _ = evolution.Approver(pack, p)
+		}
+		if err := c.authorizePlan(person != ""); err != nil {
+			return p, err
+		}
+		p, err = s.cfg.Evolution.RejectProposal(ctx, c.tx, actor, req.ProposalID, req.Reason, c.at)
 		if err != nil {
 			return p, notApprover(err)
 		}

@@ -451,7 +451,7 @@ teuet do --detach --kr <KR_ID> --check '{"id":"read","kind":"human","spec":"alic
 The check holds only confirmation. After the delivery lands or is published,
 read messages in Confirm or `teuet show ITEM`, then use `teuet approve <item>`
 or `teuet reject <item> --reason "..."`. A rejection leaves the delivery in place.
-While a hosted L3 is on duty, approve or reject on the web page.
+While a hosted L3 is on duty, you can record your verdict on the web page or from your own CLI without a supervisor session.
 
 `--check` replaces the default checks, so name the command check of code beside the
 `human` one. Your supervisor can settle the check after reading the delivery: with
