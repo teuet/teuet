@@ -219,6 +219,14 @@ A **bundle** is the delivery of work without a commit: the JSON list of its file
 Files are stored unredacted or the bundle is refused.
 
 An artifact is tied to items by separate links (`artifact_sha256`, `dossier_id`, `intent_rev`, `run_id?`, `observation_id?`).
+
+A `commit` artifact holds only a Git object ID, or for a delivery over several repositories the list of their commit artifacts.
+With a delivery the node names for each commit the `patch` artifact of the same run and repository and hands over the commit message, at most 16 KiB, after the secret scan a patch passes (§9.5).
+L0 refuses a receipt whose commit message fails that scan and records patch and message on the completion event of the run, in no table of their own.
+`GET /api/v1/dossiers/{id}/commits/{sha256}` serves a commit of the item as text to whoever may read its patch: the line `commit <object ID>`, the message indented by four spaces, then the diff, repeated for each commit of a delivery over several repositories.
+L0 takes patch and message from the newest run of the item that linked the commit and named them, else the patch of the newest run that linked the commit with exactly one commit and one patch.
+A message or a patch that was not recorded is named in a line of its own, so the text never holds only the object ID.
+The item page opens a commit as this text, with the diff in its diff view, and offers the same text as the download `<short object ID>.patch`.
 Invariant **A1**: artifacts are immutable, and none invalidates another automatically.
 
 ### 2.4 Verdict

@@ -327,7 +327,8 @@ Each objective forms a band, and each item has a cell for each lifecycle stage.
 ![Figure 11 shows the Work tree with Build, Verify, Review, Audit, Merge and Confirm columns. Selecting Keep empty rows opens its What it did summary in the item Detail pane.](figures/11-visualization-views-mock.png)
 *Figure 11. From Work to item Detail.
 The selected item’s “What it did” block summarizes the change, decision, evidence, risk and areas touched.
-When a patch is available, a human can select “View changes” to load the diff on demand.*
+When a patch is available, a human can select “View changes” to load the diff on demand.
+A commit among the artifacts opens with its object ID, message and diff.*
 
 | Destination | What can I see? |
 |---|---|

@@ -334,6 +334,9 @@ export async function getArtifactBytes(sha256) {
   return new Uint8Array(await res.arrayBuffer());
 }
 
+// commitPath is the text of a commit of an item: object ID, message and diff, also its download.
+export const commitPath = (dossierID, sha256) => `/api/v1/dossiers/${encodeURIComponent(dossierID)}/commits/${encodeURIComponent(sha256)}`;
+
 export async function getPatchText({ patchURL, patchRef } = {}, opts = {}) {
   if (patchURL) {
     let res;

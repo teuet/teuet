@@ -176,6 +176,15 @@ func TestWebShellHeadlessBrowser(t *testing.T) {
 		_, _ = io.WriteString(w, "run completed cleanly\nAuthorization: [REDACTED]\nexit_code=0")
 	})
 
+	// What L0 serves for a delivery of two commits: the first with message and diff, the second
+	// from before nodes handed either over.
+	mux.HandleFunc("GET /api/v1/dossiers/dos-1/commits/c0ffee", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "commit "+strings.Repeat("a", 40)+"\n\n    first: say hello\n\n    Because it is polite.\n\n"+
+			"diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,2 @@\n line\n+commit to it\n\n"+
+			"commit "+strings.Repeat("b", 40)+"\n\nThe commit message was not recorded.\n\nNo patch was recorded for this commit.\n")
+	})
+
 	// All SPEC §14.1 write endpoints for lib/api.js round-trip verification.
 	writeRoutes := []string{
 		"/api/v1/verdicts",
@@ -218,6 +227,7 @@ export async function render(root, ctx) {
     throw new api.APIError("authentication required", { status: 401, code: "unauthorized" });
   }
   const view = %q;
+  window.__webShellCtx = ctx;
   window.__webShellRenderCounts[view] = (window.__webShellRenderCounts[view] || 0) + 1;
   ctx.setFreshness("2026-12-11T09:05:00Z", 3);
 
@@ -379,6 +389,32 @@ export async function render(root, ctx) {
 	}
 	browser.Click(t, `#drawer-close`)
 	browser.Wait(t, `document.getElementById('evidence-drawer').classList.contains('hidden')`)
+
+	// A commit opens as the commit: object ID, message and diff of each, what was not recorded
+	// said in the reader's language, and a download of the same text.
+	commitShown := func(lang string) string {
+		browser.Eval(t, `window.__webShellCtx.openArtifact("c0ffee", "Commit", "dos-1")`)
+		browser.Wait(t, `document.querySelectorAll('#drawer-body [data-commit]').length === 2 && document.documentElement.lang === "`+lang+`"`)
+		return browser.EvalString(t, `JSON.stringify([...document.querySelectorAll('#drawer-body [data-commit]')].map((c) => [
+			c.querySelector('.ip-commit-oid').textContent, c.querySelector('.ip-commit-message')?.textContent || "",
+			[...c.querySelectorAll('[data-diff-file]')].map((f) => f.dataset.diffFile + " +" + f.querySelectorAll('.ip-diff-add').length).join(),
+			[...c.querySelectorAll('[data-commit-note]')].map((n) => n.textContent).join(" / ")]).concat(
+			[document.querySelector('#drawer-body [data-commit-download]').getAttribute("href")]))`)
+	}
+	oidA, oidB := "commit "+strings.Repeat("a", 40), "commit "+strings.Repeat("b", 40)
+	const commitHref = `"/api/v1/dossiers/dos-1/commits/c0ffee"`
+	if got, want := commitShown("en"), `[["`+oidA+`","first: say hello\n\nBecause it is polite.","a.go +1",""],["`+oidB+
+		`","","","The commit message was not recorded. / No patch was recorded for this commit."],`+commitHref+`]`; got != want {
+		t.Errorf("commit in the drawer = %s, want %s", got, want)
+	}
+	browser.Click(t, `#btn-lang`)
+	if got, want := commitShown("zh"), `[["`+oidA+`","first: say hello\n\nBecause it is polite.","a.go +1",""],["`+oidB+
+		`","","","未记录提交说明。 / 未记录此提交的补丁。"],`+commitHref+`]`; got != want {
+		t.Errorf("commit in the drawer (zh) = %s, want %s", got, want)
+	}
+	browser.Click(t, `#btn-lang`)
+	browser.Click(t, `#drawer-close`)
+	browser.Wait(t, `document.getElementById('evidence-drawer').classList.contains('hidden') && document.documentElement.lang === "en"`)
 
 	// 7. Verify lib/format.js pure display helpers in Chromium.
 	fmtCheck := browser.EvalString(t, `(() => {

@@ -4,6 +4,7 @@
 import * as api from "./lib/api.js";
 import { fmtTime, setSnapshotTime, isHuman, shortHash, shortID } from "./lib/format.js";
 import { el, humanToken, principal, renderEmptyState, renderStatusPill, renderTonePill, renderUnavailable } from "./lib/components.js";
+import { renderCommit } from "./lib/diff.js";
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
 import { createKeys, paletteKey } from "./lib/keys.js";
 import { frame, reduced, skeleton } from "./lib/motion.js";
@@ -635,7 +636,8 @@ function renderAuditRowBlock(row) {
   );
 }
 
-function renderArtifactBlock(sha256, { autoLoad = false } = {}) {
+// commitOf names the item whose commit this is: L0 then serves the commit, not its bare reference.
+function renderArtifactBlock(sha256, { autoLoad = false, commitOf = "" } = {}) {
   const viewer = el("div", { class: "stack-sm" });
   const btn = el("button", { type: "button", class: "btn btn-sm" }, t("shell.inspectCAS"));
   let loaded = false;
@@ -646,6 +648,14 @@ function renderArtifactBlock(sha256, { autoLoad = false } = {}) {
     btn.textContent = t("common.loading");
     viewer.textContent = "";
     try {
+      if (commitOf) {
+        const path = api.commitPath(commitOf, sha256);
+        viewer.append(renderCommit(await api.getPatchText({ patchURL: path })),
+          el("a", { class: "btn btn-ghost btn-sm", href: path, download: "", dataset: { commitDownload: "" } }, t("detail.artifacts.download")));
+        loaded = true;
+        btn.textContent = t("shell.loaded");
+        return;
+      }
       const res = await api.getArtifact(sha256);
       loaded = true;
       btn.textContent = t("shell.loaded");
@@ -690,7 +700,7 @@ function renderArtifactBlock(sha256, { autoLoad = false } = {}) {
 // summarized Evidence (count and digest, live-budget requirement 1) -- fetches the ids for one
 // view or metric on demand first (scope/window select the GET /api/v1/views/evidence read).
 async function openEvidence({
-  title = t("common.evidenceTitle"), eventIDs = [], artifactHashes = [], dossierID = "", autoLoadArtifact = "",
+  title = t("common.evidenceTitle"), eventIDs = [], artifactHashes = [], dossierID = "", autoLoadArtifact = "", commitOf = "",
   eventCount = 0, artifactCount = 0, scope = "", window: evWindow = null,
 } = {}) {
   if (!dom?.drawer || !dom?.drawerBackdrop) return;
@@ -736,7 +746,8 @@ async function openEvidence({
       return;
     }
     for (const sha of hashSet) {
-      artifactsSection.appendChild(renderArtifactBlock(sha, { autoLoad: sha === autoLoadArtifact || hashSet.size === 1 }));
+      const auto = sha === autoLoadArtifact;
+      artifactsSection.appendChild(renderArtifactBlock(sha, { autoLoad: auto || hashSet.size === 1, commitOf: auto ? commitOf : "" }));
     }
   }
 
@@ -784,11 +795,12 @@ async function openEvidence({
   }
 }
 
-function openArtifact(sha256, title) {
+function openArtifact(sha256, title, commitOf = "") {
   return openEvidence({
     title: title || t("shell.casArtifact", { hash: shortHash(sha256) }),
     artifactHashes: [sha256],
     autoLoadArtifact: sha256,
+    commitOf,
   });
 }
 

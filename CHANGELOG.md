@@ -11,6 +11,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Finished objectives stay where they are.** Work lists every objective in the order it was created, closed ones included; the Open / Archived switch is gone.
   Finished work has the same colours as the rest. A count with a word, such as “656/656 done” or “2/2 closed”, says the state.
   Readers of the Board view find closed objectives in `lanes` with status `archived`; `archived` stays in the response and is empty.
+- **A commit opens as the commit.** On the item page the commit of a delivery shows its full object ID, its message and its diff, each repository with its own.
+  Its download is the same text, named after the short object ID and ending in `.patch`.
+  Deliveries made before this version show the object ID and the diff and say that the message was not recorded.
 
 ## [0.13.0] - 2026-12-31
 

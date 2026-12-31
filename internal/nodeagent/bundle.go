@@ -403,11 +403,7 @@ func (a *agent) putCommitBundle(ctx context.Context, root, base, tip string) (do
 	if strings.TrimSpace(patchOut) == "" {
 		return domain.Artifact{}, errors.New("empty commit patch")
 	}
-	scan := a.scanContent
-	if scan == nil {
-		scan = cas.ScanContent
-	}
-	sanitized, status := scan(domain.ArtifactPatch, []byte(patchOut))
+	sanitized, status := a.scan(domain.ArtifactPatch, []byte(patchOut))
 	if status == domain.ScanBlocked {
 		return domain.Artifact{}, errors.New(domain.PatchWithheldSecretScan)
 	}

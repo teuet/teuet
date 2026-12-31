@@ -175,6 +175,7 @@ func (rt router) reads() {
 	rt.handle("GET /api/v1/events/stream", viewerReads, rt.stream)
 	query(rt, "GET /api/v1/audit", planners, rt.audit)
 	rt.handle("GET /api/v1/artifacts/{sha256}", planners, rt.artifact)
+	rt.handle("GET /api/v1/dossiers/{id}/commits/{sha256}", planners, rt.commit)
 	query(rt, "GET /api/v1/tokens", human, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.PrincipalToken, error) {
 		rows, err := svc.Tokens(r.Context(), queryID(r.URL.Query(), "owner"))
 		return list(rows), err

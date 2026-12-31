@@ -199,6 +199,26 @@ export function renderDiffViewer(files, { largeLimit = LARGE_FILE_LINES } = {}) 
   return wrap;
 }
 
+// renderCommit shows the text L0 serves for a commit (GET /api/v1/dossiers/{id}/commits/{sha256}).
+// Each "commit <object ID>" section holds the message, indented by four spaces, and the diff.
+// What L0 did not find it says in a line of its own; here the reader's language says it.
+export function renderCommit(text) {
+  const sections = String(text || "").split(/^(?=commit [0-9a-f]{40,64}$)/m).filter((s) => s.startsWith("commit "));
+  return el("div", { class: "ip-commits" }, sections.map((section) => {
+    const at = section.search(/^diff --git /m);
+    const [first, ...head] = (at < 0 ? section : section.slice(0, at)).split("\n");
+    const message = head.filter((line) => !line || line.startsWith("    ")).map((line) => line.slice(4)).join("\n").trim();
+    return el("section", { class: "ip-commit", dataset: { commit: first.slice("commit ".length) } },
+      el("p", { class: "ip-commit-oid mono" }, first),
+      message
+        ? el("pre", { class: "code-block ip-commit-message" }, message)
+        : el("p", { class: "muted small", dataset: { commitNote: "message" } }, t("detail.commit.noMessage")),
+      at < 0
+        ? el("p", { class: "muted small", dataset: { commitNote: "patch" } }, t("detail.commit.noPatch"))
+        : renderDiffViewer(parseUnifiedDiff(section.slice(at))));
+  }));
+}
+
 function safeHref(url) {
   const s = String(url || "").trim();
   if (/^(https?:|mailto:|\/|#)/i.test(s)) return s;

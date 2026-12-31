@@ -289,9 +289,12 @@ const recordLink = (text, open) => el("button", { type: "button", class: "ip-ev 
 // ---- CAS artifacts, grouped per run under their stage (view.stage_artifacts, L0-computed) ------------------------
 
 const ARTIFACT_FOLD = 5;
-// Logs, acceptance receipts, probe evidence, and patches render as text in the existing viewer;
+// Logs, acceptance receipts, probe evidence, patches and commits open in the existing viewer;
 // every other artifact type offers a download instead (goal item 1).
-const TEXT_ARTIFACT_TYPES = new Set(["log", "acceptance_receipt", "test_receipt", "patch"]);
+const TEXT_ARTIFACT_TYPES = new Set(["log", "acceptance_receipt", "test_receipt", "patch", "commit"]);
+// A commit opens as the commit L0 renders for the item, every other artifact as its content.
+const openArtifactOf = (ctx, view, sha, title) => ctx.openArtifact?.(sha, title,
+  (view.artifacts || []).some((a) => a.sha256 === sha && a.type === "commit") ? view.dossier.id : "");
 
 function fmtBytes(n) {
   if (!(n > 0)) return "0 B";
@@ -373,7 +376,7 @@ function artifactsBlock(ctx, view, stage, { currentOnly = false, earlierOnly = f
   const numbered = groups.map((g, i) => ({ ...g, n: i + 1, artifacts: g.artifacts.filter(visible) }))
     .filter((g) => g.artifacts.length);
   if (!numbered.length) return [];
-  const open = (a) => ctx.openArtifact?.(a.sha256, humanToken("artifact", a.type));
+  const open = (a) => openArtifactOf(ctx, view, a.sha256, humanToken("artifact", a.type));
   return [el("div", { class: "ip-artifacts", dataset: { artifacts: stage } }, ...numbered.map((g) => artifactGroup(g, open, g.n, view)))];
 }
 
@@ -385,7 +388,7 @@ function askLabel(ask, me) {
 
 function stageBody(ctx, item, stage, cell) {
   const view = item.view;
-  const art = (sha, title) => evidence(t("detail.evidence"), () => ctx.openArtifact?.(sha, title));
+  const art = (sha, title) => evidence(t("detail.evidence"), () => openArtifactOf(ctx, view, sha, title));
   const none = () => [el("p", { class: "muted small" }, t("detail.nothing"))];
   const stepObj = (cell?.pipeline || []).find((p) => p.stage === stage) || {};
   const { status, queued, other_vendor_than: held } = stepObj;

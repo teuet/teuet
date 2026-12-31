@@ -253,6 +253,18 @@ func (s *Server) artifact(w http.ResponseWriter, r *http.Request, _ domain.Authe
 	_, _ = w.Write(body)
 }
 
+// commit serves a commit of an item as the text a reader opens or downloads.
+func (s *Server) commit(w http.ResponseWriter, r *http.Request, _ domain.AuthenticatedPrincipal) {
+	name, text, err := s.cfg.Service.CommitText(r.Context(), domain.ID(r.PathValue("id")), domain.Hash(r.PathValue("sha256")))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	_, _ = w.Write(text)
+}
+
 func branchOrder(branch string) int {
 	if branch == "refs/heads/main" {
 		return 0

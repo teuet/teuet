@@ -177,6 +177,8 @@ export const messages = {
   "effect.delete": { en: "delete", zh: "删除" },
   "effect.message": { en: "message", zh: "发消息" },
   "detail.artifacts.download": { en: "Download", zh: "下载" },
+  "detail.commit.noMessage": { en: "The commit message was not recorded.", zh: "未记录提交说明。" },
+  "detail.commit.noPatch": { en: "No patch was recorded for this commit.", zh: "未记录此提交的补丁。" },
   "detail.artifacts.more": { en: "{n} more artifacts", zh: "{n} 个更多产物" },
   "detail.history.count": { en: "History ({n})", zh: "历史（{n}）" },
   "detail.history.loading": { en: "Loading history…", zh: "加载历史中…" },

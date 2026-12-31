@@ -90,6 +90,10 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
    mono hunks with line numbers and +/− tinting from existing tokens ("View changes" and "Read
    the design" both open this one view). */
 .ip-diff { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-1); }
+/* A commit opened from its artifact row: object ID, message, then the same diff view. */
+.ip-commits, .ip-commit { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.ip-commit > p { margin: 0; }
+.ip-commit-oid { overflow-wrap: anywhere; font-size: 12px; }
 /* The filelist and every collapsed file's own head repeat the same two columns -- path (ellipsis)
    and +/− counts (right-aligned, tabular) -- at one literal width, so a file with three-digit
    counts never pulls its own counts column left of every other row's (goal 2, detail diffstat). */
@@ -278,6 +282,7 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
   body[data-item-open] .view-root { margin-right: 0; }
   .ip-change-areas { grid-template-columns: minmax(0, 1fr) 48px 4.5em; }
   .ip-diff { margin-left: calc(var(--space-4) * -1); margin-right: calc(var(--space-4) * -1); }
+  .ip-commit .ip-diff { margin-left: 0; margin-right: 0; }
   .ip-diff-file { border-left: 0; border-right: 0; border-radius: 0; }
 }
 @media (prefers-reduced-motion: reduce) {

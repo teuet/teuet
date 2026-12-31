@@ -176,9 +176,9 @@ func stageArtifact(sha, typ string, size int64) map[string]any {
 	return map[string]any{"sha256": sha, "type": typ, "size": size, "secret_scan": "clean"}
 }
 
-// viewArtifacts is the item with many verify artifacts (goal item 1): a verify run with 7 CAS artifacts, past the
-// collapse-at-5 threshold, one of them a non-text type that must offer a download instead of
-// opening in the viewer.
+// viewArtifacts is the item with many verify artifacts (goal item 1): a verify run with 8 CAS artifacts, past the
+// collapse-at-5 threshold, one of them a commit that opens as the commit of the item and one a
+// non-text type that must offer a download instead of opening in the viewer.
 func (f *detailFixture) viewArtifacts(id string) map[string]any {
 	artifacts := []any{}
 	links := []any{}
@@ -188,8 +188,10 @@ func (f *detailFixture) viewArtifacts(id string) map[string]any {
 		artifacts = append(artifacts, stageArtifact(sha, "log", int64(100+i)))
 		links = append(links, map[string]any{"artifact_sha256": sha, "dossier_id": id, "intent_rev": 1, "run_id": "run-verify-1", "linked_at": "2026-12-15T07:10:00Z"})
 	}
-	artifacts = append(artifacts, stageArtifact("art-6", "commit", 42))
-	links = append(links, map[string]any{"artifact_sha256": "art-6", "dossier_id": id, "intent_rev": 1, "run_id": "run-verify-1", "linked_at": "2026-12-15T07:10:00Z"})
+	artifacts = append(artifacts, stageArtifact("art-6", "commit", 42), stageArtifact("art-7", "review", 9))
+	for _, sha := range []string{"art-6", "art-7"} {
+		links = append(links, map[string]any{"artifact_sha256": sha, "dossier_id": id, "intent_rev": 1, "run_id": "run-verify-1", "linked_at": "2026-12-15T07:10:00Z"})
+	}
 	stageArts = append(stageArts, map[string]any{"stage": "verify", "run_id": "run-verify-1", "artifacts": artifacts})
 	return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
 		"dossier": map[string]any{"id": id, "handle": "x", "state": "delivered", "waiting_on": "human", "rev": 1,
@@ -464,7 +466,7 @@ const modal = document.getElementById("modal-root");
 const ctx = {
   me, isHuman: isHuman(me), route: { params: {}, query: new URLSearchParams() },
   refresh: async () => { window.__refreshes++; },
-  openArtifact: (sha, title) => window.__opened.push({ sha, title }),
+  openArtifact: (sha, title, commitOf) => window.__opened.push({ sha, title, commitOf }),
   openEvidence: (r) => window.__opened.push(r),
   openModal: ({ body }) => { modal.classList.remove("hidden"); modal.replaceChildren(body); },
   closeModal: () => { modal.classList.add("hidden"); modal.replaceChildren(); },
@@ -873,8 +875,8 @@ func TestDetailListsStageArtifacts(t *testing.T) {
 
 	p.eq("one run group under verify", `String(document.querySelectorAll('[data-stage="verify"] [data-artifact-group]').length)`, "1")
 	p.eq("5 visible before the fold", `String(document.querySelectorAll('[data-stage="verify"] .ip-artifact-group > [data-artifact]').length)`, "5")
-	p.eq("2 folded behind a disclosure", `String(document.querySelectorAll('[data-stage="verify"] .ip-fold [data-artifact]').length)`, "2")
-	p.eq("fold summary names the count", `document.querySelector('[data-stage="verify"] .ip-fold summary').textContent`, "2 more artifacts")
+	p.eq("3 folded behind a disclosure", `String(document.querySelectorAll('[data-stage="verify"] .ip-fold [data-artifact]').length)`, "3")
+	p.eq("fold summary names the count", `document.querySelector('[data-stage="verify"] .ip-fold summary').textContent`, "3 more artifacts")
 	p.eq("a text artifact shows type/size/hash", `String(/log · \d+ B · art-0/.test(document.querySelector('[data-artifact="art-0"]').textContent))`, "true")
 	p.eq("secret-scan state shown", `String(document.querySelector('[data-artifact="art-0"] .pill')?.textContent)`, "clean")
 
@@ -882,10 +884,18 @@ func TestDetailListsStageArtifacts(t *testing.T) {
 	p.Click(t, `[data-artifact="art-0"] [data-evidence]`)
 	p.eq("opened the text artifact", `window.__opened.at(-1).sha`, "art-0")
 
-	// The non-text artifact (a commit) offers a download instead of an evidence button.
-	p.eq("no evidence button on the download artifact", `String(!!document.querySelector('[data-artifact="art-6"] [data-evidence]'))`, "false")
-	p.eq("download link points at the artifact route", `document.querySelector('[data-artifact="art-6"] a').getAttribute("href")`, "/api/v1/artifacts/art-6")
-	p.eq("download link carries the download attribute", `String(document.querySelector('[data-artifact="art-6"] a').hasAttribute("download"))`, "true")
+	p.eq("a log opens as its content", `String(window.__opened.at(-1).commitOf)`, "")
+
+	// A commit opens as the commit of its item: L0 renders it, the row offers no bare reference.
+	p.eq("no download of the reference", `String(!!document.querySelector('[data-artifact="art-6"] a'))`, "false")
+	p.Eval(t, `document.querySelector('[data-stage="verify"] .ip-fold').open = true`)
+	p.Click(t, `[data-artifact="art-6"] [data-evidence]`)
+	p.eq("opened the commit of the item", `window.__opened.at(-1).sha + " of " + window.__opened.at(-1).commitOf`, "art-6 of d-w12")
+
+	// A non-text artifact offers a download instead of an evidence button.
+	p.eq("no evidence button on the download artifact", `String(!!document.querySelector('[data-artifact="art-7"] [data-evidence]'))`, "false")
+	p.eq("download link points at the artifact route", `document.querySelector('[data-artifact="art-7"] a').getAttribute("href")`, "/api/v1/artifacts/art-7")
+	p.eq("download link carries the download attribute", `String(document.querySelector('[data-artifact="art-7"] a').hasAttribute("download"))`, "true")
 }
 
 // TestDetailShowsAuditTrail covers dossier goal item 2: a collapsible History section lists the

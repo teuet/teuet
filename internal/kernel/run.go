@@ -109,6 +109,7 @@ type receiptEvidence struct {
 	hashes        []domain.Hash
 	paths         []string
 	fileStats     []domain.FileStat
+	commits       []domain.DeliveryCommit
 	fingerprint   domain.Hash
 	batchFailures []batchFailureRecord
 	batchPasses   map[domain.ID][]string
@@ -313,6 +314,16 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 				return receiptEvidence{}, invalid("stopped repository commits must pin distinct commit artifacts")
 			}
 			seen[repo.RepoID] = true
+		}
+	}
+	for _, commit := range req.Commits {
+		if _, scan := cas.ScanContent(domain.ArtifactPatch, []byte(commit.Message)); scan != domain.ScanClean || len(commit.Message) > domain.MaxCommitMessageBytes {
+			return receiptEvidence{}, invalid("a commit message must pass the secret scan of a patch and stay within 16 KiB")
+		}
+		// A receipt that lost artifacts on its way keeps no word about them.
+		if evidence.artifacts[commit.CommitSHA256].Type == domain.ArtifactCommit &&
+			(commit.PatchSHA256 == "" || evidence.artifacts[commit.PatchSHA256].Type == domain.ArtifactPatch) {
+			evidence.commits = append(evidence.commits, commit)
 		}
 	}
 	req.ChangedPaths = paths
@@ -1455,6 +1466,10 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 			return domain.Run{}, err
 		}
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: dispatch.RepoDeliveriesField, After: raw})
+	}
+	if len(evidence.commits) > 0 {
+		raw, _ := json.Marshal(evidence.commits)
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.DeliveryCommitsField, After: raw})
 	}
 	if err := c.tx.UpdateRun(c.ctx, run.LeaseEpoch, run, ev); err != nil {
 		return domain.Run{}, err
