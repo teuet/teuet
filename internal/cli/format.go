@@ -312,6 +312,9 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 	}
 	if l.Return != nil {
 		prefix := pick(l.Return.Kind == "reopened", "reopened", "sent back")
+		if l.Return.By.Kind == domain.PrincipalHuman && l.Return.By.ID != "" {
+			prefix += " by " + l.Return.By.String()
+		}
 		if l.Return.Reason != "" {
 			prefix += ": " + l.Return.Reason
 		}

@@ -1823,6 +1823,7 @@ While the session is up the host keeps `teuet l3 wait` (§7.4) open for the memb
 Cursor and untold news are in one private file, written before the next wait; without it the wait starts at the brief's `cursor`.
 - Right before it sends, the host asks L0 what is still open (`teuet l3 brief`, `teuet status`) and leaves out closed words and decisions that are no longer open.
   What else happened to the item of such a decision stays, with its state of now, and so do the audit findings left in a group.
+  An untold rejection or reopening by a person stays on its item's line beside the state of now until it is told once.
   Without other news it sends nothing.
   What L0 does not answer for goes as it is.
 - On each tick with an idle session all news and reminders go as one message: what persons said first, redacted, at most 60 lines and 12 KiB, the rest counted.

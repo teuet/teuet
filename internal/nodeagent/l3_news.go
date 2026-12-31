@@ -52,30 +52,49 @@ type l3News struct {
 
 func (n *l3News) untold() bool { return len(n.Notices)+len(n.Status)+len(n.Lines) > 0 }
 
+// humanReturn reports whether r records a person sending an item back.
+func humanReturn(r *domain.RoundReturn) bool {
+	return r != nil && r.By.Kind == domain.PrincipalHuman
+}
+
 // add merges a later answer, so that each thing is there once, in its latest state. A decision
-// that is no longer open is left out, but not what else happened to its item, nor the audit
-// findings that are left when the one that named their line is settled.
+// that is no longer open is left out, but not what else happened to its item, nor a person's
+// untold return reason, nor the audit findings that are left when the one that named their
+// line is settled.
 func (n *l3News) add(result domain.WaitInboxResult) {
 	n.Notices = appendNew(n.Notices, result.Notices)
 	n.Lines = appendNew(n.Lines, result.Summary)
 	n.Events = appendNew(n.Events, result.Events)
 	var status []domain.StatusLine
+	resultStatus := slices.Clone(result.Status)
 	for _, line := range n.Status {
-		now := lineOf(result.Status, line)
+		now := lineOf(resultStatus, line)
+		fromStatus := now != nil
 		if now == nil {
-			if now = lineOf(result.Open, line); now != nil {
-				status = append(status, *now)
+			if open := lineOf(result.Open, line); open != nil {
+				cp := *open
+				now = &cp
 			}
+		}
+		if now != nil && humanReturn(line.Return) && !humanReturn(now.Return) {
+			now.Return = line.Return
+		}
+		if !fromStatus && now != nil {
+			status = append(status, *now)
 		}
 		switch {
 		case now != nil && now.DossierID == line.DossierID:
 		case now == nil && lineOf(n.Open, line) == nil:
 			status = append(status, line)
-		case slices.Contains(n.Events, line.DossierID):
-			status = append(status, domain.StatusLine{DossierID: line.DossierID, Handle: line.Handle, Title: line.Title, Why: l3QuestionSettled, Since: line.Since})
+		case slices.Contains(n.Events, line.DossierID) || humanReturn(line.Return):
+			kept := domain.StatusLine{DossierID: line.DossierID, Handle: line.Handle, Title: line.Title, Why: l3QuestionSettled, Since: line.Since}
+			if humanReturn(line.Return) {
+				kept.Return = line.Return
+			}
+			status = append(status, kept)
 		}
 	}
-	n.Status, n.Open = append(status, result.Status...), result.Open
+	n.Status, n.Open = append(status, resultStatus...), result.Open
 }
 
 // appendNew returns a new slice of old and those of more that it lacks.
@@ -319,7 +338,8 @@ func (h *hostL3Supervisor) settle(ctx context.Context, refresh bool) (l3News, []
 		}
 	}
 	var lines []domain.StatusLine
-	if refresh || len(news.Open)+len(news.Events) > 0 {
+	hasHumanReturn := slices.ContainsFunc(news.Status, func(l domain.StatusLine) bool { return humanReturn(l.Return) })
+	if refresh || len(news.Open)+len(news.Events) > 0 || hasHumanReturn {
 		var open []domain.StatusLine
 		if lines, statusErr = h.statusLines(ctx); statusErr == nil {
 			if lines == nil {
@@ -329,10 +349,14 @@ func (h *hostL3Supervisor) settle(ctx context.Context, refresh bool) (l3News, []
 			for i := range lines {
 				line := &lines[i]
 				// The wait answer selected the evidence for this batch. Refresh
-				// its state without bringing older reasons back from status.
+				// its state without bringing older reasons back from status,
+				// while keeping any untold rejection by a person.
 				pending := lineOf(news.Status, *line)
 				line.CheckAlerts = nil
-				if pending == nil || pending.Return == nil || line.Return == nil || *pending.Return != *line.Return {
+				switch {
+				case pending != nil && humanReturn(pending.Return):
+					line.Return = pending.Return
+				case pending == nil || pending.Return == nil || line.Return == nil || *pending.Return != *line.Return:
 					line.Return = nil
 				}
 				if line.Stage == domain.StageVerify && line.Evidence != "" && (pending == nil || pending.Evidence != line.Evidence) {
@@ -345,7 +369,7 @@ func (h *hostL3Supervisor) settle(ctx context.Context, refresh bool) (l3News, []
 			}
 			news.add(domain.WaitInboxResult{Open: open})
 			for i, line := range news.Status {
-				if now := lineOf(lines, line); now != nil && line.Why == l3QuestionSettled {
+				if now := lineOf(lines, line); now != nil && (line.Why == l3QuestionSettled || humanReturn(line.Return)) {
 					news.Status[i] = *now
 				}
 			}
@@ -437,7 +461,7 @@ func (h *hostL3Supervisor) tellNews(ctx context.Context) error {
 		open := lineOf(news.Open, line)
 		text := decisionText(line, now)
 		return open != nil && shownText(news.Shown[line.Key()]) == text && decisionText(*open, now) == text &&
-			!slices.Contains(news.Events, line.DossierID)
+			!slices.Contains(news.Events, line.DossierID) && !humanReturn(line.Return)
 	})
 	shown := map[domain.ID]string{}
 	if !untold || live == nil {

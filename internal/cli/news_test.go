@@ -120,8 +120,8 @@ func TestCheckNews(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := news(); !strings.Contains(got, reason) {
-				t.Fatalf("first news missing reason: %q", got)
+			if got := news(); !strings.Contains(got, reason) || !strings.Contains(got, "by alice") {
+				t.Fatalf("first news missing reason or author: %q", got)
 			}
 			if tc.reopened {
 				_, err = svc.AnswerAsk(ctx, person, kernel.AskAnswer{AskID: asked.ID, Option: "first"})

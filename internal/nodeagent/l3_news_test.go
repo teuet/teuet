@@ -50,7 +50,11 @@ func (h *newsHost) start(stateDir string) {
 		for _, line := range res.Status {
 			fmt.Fprintf(&b, "  %s: %s %s", line.Title, line.Why, line.Question)
 			if line.Return != nil {
-				fmt.Fprintf(&b, " %s", line.Return.Reason)
+				if line.Return.By.Kind == domain.PrincipalHuman && line.Return.By.ID != "" {
+					fmt.Fprintf(&b, " by %s: %s", line.Return.By, line.Return.Reason)
+				} else {
+					fmt.Fprintf(&b, " %s", line.Return.Reason)
+				}
 			}
 			if line.Ask != nil {
 				fmt.Fprintf(&b, "  teuet ask answer --ask %s --option OPTION", line.Ref)
@@ -235,6 +239,162 @@ func TestNewsRefreshKeepsOnlyUntoldReasons(t *testing.T) {
 	h.ticks(time.Minute)
 	h.woken([]string{"new question", "new rejection", "Missing guard"})
 	h.lacks("Old finding")
+}
+
+func TestHumanReturnReachesSupervisorAfterRework(t *testing.T) {
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	reviewer := domain.Principal{ID: "run-review", Kind: domain.PrincipalRun}
+	rejected := func(item domain.ID, group domain.StatusGroup, why string, by domain.Principal, reason string) domain.StatusLine {
+		return domain.StatusLine{
+			DossierID: item, Group: group, Title: "Item " + string(item), Why: why,
+			Return: &domain.RoundReturn{Kind: "sent_back", Reason: reason, By: by, At: baseTime},
+		}
+	}
+	reworked := func(item domain.ID, group domain.StatusGroup, why string) domain.StatusLine {
+		return domain.StatusLine{DossierID: item, Group: group, Title: "Item " + string(item), Why: why}
+	}
+
+	t.Run("busy_supervisor_and_host_restart", func(t *testing.T) {
+		h := newNewsHost(t)
+		h.status = "busy"
+		sentBack := rejected("a", domain.StatusNeedsYou, "decision", alice, "Missing nil guard")
+		h.events = append(h.events, domain.WaitInboxResult{
+			Count: 1, Status: []domain.StatusLine{sentBack}, Open: []domain.StatusLine{sentBack}, Events: []domain.ID{"a"},
+		})
+		h.ticks(time.Minute)
+		// Rework is delivered and verified while the supervisor is still busy, and the host restarts.
+		delivered := reworked("a", domain.StatusRunning, "running")
+		h.events = append(h.events, domain.WaitInboxResult{
+			Count: 1, Status: []domain.StatusLine{delivered}, Open: nil,
+		})
+		h.ticks(time.Minute)
+		h.start(h.cfg.StateDir)
+		ready := reworked("a", domain.StatusNeedsYou, "decision")
+		ready.Question = "Ready to approve"
+		h.statusLines = func(context.Context) ([]domain.StatusLine, error) { return []domain.StatusLine{ready}, nil }
+		h.woken()
+
+		h.status = sessionIdle
+		h.ticks(time.Minute)
+		h.woken([]string{"Item a: decision Ready to approve", "by alice: Missing nil guard"})
+		h.ticks(5 * time.Minute)
+		h.woken()
+	})
+
+	t.Run("busy_supervisor_running_item_refreshes_to_present_state", func(t *testing.T) {
+		h := newNewsHost(t)
+		h.status = "busy"
+		sentBack := rejected("a", domain.StatusRunning, "running", alice, "Handle empty input")
+		h.events = append(h.events, domain.WaitInboxResult{
+			Count: 1, Status: []domain.StatusLine{sentBack}, Events: []domain.ID{"a"},
+		})
+		h.ticks(time.Minute)
+		ready := reworked("a", domain.StatusNeedsYou, "decision")
+		ready.Question = "Rework delivered"
+		h.statusLines = func(context.Context) ([]domain.StatusLine, error) { return []domain.StatusLine{ready}, nil }
+		h.status = sessionIdle
+		h.ticks(time.Minute)
+		h.woken([]string{"Item a: decision Rework delivered", "by alice: Handle empty input"})
+		h.ticks(5 * time.Minute)
+		h.woken()
+	})
+
+	t.Run("across_compaction", func(t *testing.T) {
+		c := newCompactRuntimeHarness(t, "claude")
+		h := &newsHost{t: t, clock: c.clock, status: sessionIdle}
+		h.start(c.stateDir)
+		h.spec.ContextPolicy = HostL3ContextCompact
+		h.spec.ContextWindow = 400_000
+		h.spec.Runtime = "claude"
+		h.loadCacheRatio = c.sup.loadCacheRatio
+		h.probe = func(ctx context.Context) (*float64, bool, string) {
+			r := readClaudeTranscript(c.path)
+			r.file = sessionFile{c.path, "claude", readClaudeTranscript}
+			r.usage.Session = "claude-s1"
+			r.idle = c.claudeIdle
+			h.observeUsage(r)
+			pct, reason := r.contextLeft(400_000)
+			return pct, r.idle, reason
+		}
+		h.hostL3Supervisor.journal = func(context.Context) (domain.L3Journal, error) { return c.journal, nil }
+
+		// Trigger compaction.
+		if err := h.tick(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(h.wakes, []string{compactCommand}) {
+			t.Fatalf("expected /compact, got wakes=%q", h.wakes)
+		}
+		h.wakes = nil
+
+		// While compacting, person rejects with a reason and rework is delivered.
+		sentBack := rejected("a", domain.StatusNeedsYou, "decision", alice, "Title is truncated")
+		h.events = append(h.events, domain.WaitInboxResult{
+			Count: 1, Status: []domain.StatusLine{sentBack}, Open: []domain.StatusLine{sentBack}, Events: []domain.ID{"a"},
+		})
+		if err := h.tick(); err != nil {
+			t.Fatal(err)
+		}
+		h.woken()
+		delivered := reworked("a", domain.StatusRunning, "running")
+		h.statusLines = func(context.Context) ([]domain.StatusLine, error) { return []domain.StatusLine{delivered}, nil }
+
+		// Compaction finishes: supervisor gets the post-compaction reread and then the person's rejection beside the present state.
+		c.compact("boundary-1")
+		h.ticks(time.Minute)
+		h.woken([]string{"Reread the project guidance"}, []string{"Item a: running", "by alice: Title is truncated"})
+		h.ticks(5 * time.Minute)
+		h.woken()
+	})
+
+	t.Run("second_rejection_and_agent_rejection", func(t *testing.T) {
+		h := newNewsHost(t)
+		h.status = "busy"
+		first := rejected("a", domain.StatusRunning, "running", alice, "First human reason")
+		agent := rejected("a", domain.StatusRunning, "running", reviewer, "Agent lint reason")
+		h.events = append(h.events,
+			domain.WaitInboxResult{Count: 1, Status: []domain.StatusLine{first}, Events: []domain.ID{"a"}},
+			domain.WaitInboxResult{Count: 1, Status: []domain.StatusLine{agent}, Events: []domain.ID{"a"}},
+		)
+		h.ticks(2 * time.Minute)
+		h.statusLines = func(context.Context) ([]domain.StatusLine, error) {
+			return []domain.StatusLine{reworked("a", domain.StatusRunning, "running")}, nil
+		}
+		h.status = sessionIdle
+		h.ticks(time.Minute)
+		h.lacks("Agent lint reason")
+		h.woken([]string{"Item a: running", "by alice: First human reason"})
+
+		// A second human rejection while busy replaces the earlier untold one.
+		h.status = "busy"
+		secondA := rejected("a", domain.StatusRunning, "running", alice, "Earlier still untold")
+		secondB := rejected("a", domain.StatusRunning, "running", alice, "Latest open reason")
+		h.events = append(h.events,
+			domain.WaitInboxResult{Count: 1, Status: []domain.StatusLine{secondA}, Events: []domain.ID{"a"}},
+			domain.WaitInboxResult{Count: 1, Status: []domain.StatusLine{secondB}, Events: []domain.ID{"a"}},
+		)
+		h.ticks(2 * time.Minute)
+		h.status = sessionIdle
+		h.ticks(time.Minute)
+		h.lacks("Earlier still untold")
+		h.woken([]string{"Item a: running", "by alice: Latest open reason"})
+	})
+
+	t.Run("settled_non_human_return_is_dropped", func(t *testing.T) {
+		h := newNewsHost(t)
+		h.status = "busy"
+		agent := rejected("b", domain.StatusNeedsYou, "decision", reviewer, "Agent lint error")
+		h.events = append(h.events, domain.WaitInboxResult{
+			Count: 1, Status: []domain.StatusLine{agent}, Open: []domain.StatusLine{agent},
+		})
+		h.ticks(time.Minute)
+		h.statusLines = func(context.Context) ([]domain.StatusLine, error) {
+			return []domain.StatusLine{reworked("b", domain.StatusRunning, "running")}, nil
+		}
+		h.status = sessionIdle
+		h.ticks(2 * time.Minute)
+		h.woken()
+	})
 }
 
 func TestCollectedNewsStatesEachThingOnce(t *testing.T) {
