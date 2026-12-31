@@ -22,6 +22,7 @@ type reporter struct {
 	*committer
 	mu       sync.Mutex
 	item     domain.ID
+	stops    bool // the first worker run of item ends in a failure after its commit
 	target   gitRepo
 	earlier  []string // the report each worker run of item found
 	reviewed []string // the report each review read
@@ -82,7 +83,7 @@ func (r *reporter) Start(ctx context.Context, req plugin.StartRequest, emit func
 		body, _ := os.ReadFile(report)
 		r.earlier = append(r.earlier, string(body))
 		next := "first\n"
-		if len(r.earlier) > 1 {
+		if len(r.earlier) > 1 || r.stops {
 			next = "second\n"
 		}
 		if err := os.WriteFile(report, []byte(next), 0o600); err != nil {
@@ -103,12 +104,18 @@ func (r *reporter) Start(ctx context.Context, req plugin.StartRequest, emit func
 	if err := cmd.Run(); err != nil {
 		return err
 	}
+	if own && r.stops {
+		return emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorFailure, Message: "run_wall_exceeded"}})
+	}
 	return answer("done")
 }
 
-func TestItemDeliversFilesBesideItsCommit(t *testing.T) {
-	f := newFleet(t)
-	git := newGitRepo(t)
+// newReportFleet runs a node whose worker and reviewer are a reporter, for one item with a
+// repository. confirmed waits until an item is.
+func newReportFleet(t *testing.T, stops bool) (f *fleet, git gitRepo, runtime *reporter, draft domain.DossierDraft, d domain.Dossier, confirmed func(domain.ID) domain.DossierView) {
+	t.Helper()
+	f = newFleet(t)
+	git = newGitRepo(t)
 	git.commit("base")
 	repo := f.registerRepo(git)
 	const node = domain.ID("node-1")
@@ -116,7 +123,7 @@ func TestItemDeliversFilesBesideItsCommit(t *testing.T) {
 	f.registerNode(node, []domain.ID{repo.ID})
 	f.reportProbe(node, "pool-1", 99, true, "", nil)
 	tier := domain.ComplexityS
-	draft := domain.DossierDraft{
+	draft = domain.DossierDraft{
 		KRID: f.kr(), Owner: owner.ID, ComplexityTier: &tier, RepoTargets: []domain.RepoTarget{{RepoID: repo.ID}},
 		Intent: domain.IntentDraft{Goal: "Change the code and report", Acceptance: []domain.Check{
 			{ID: "check-1", Kind: domain.CheckProbe, Spec: "true", Required: true},
@@ -125,7 +132,7 @@ func TestItemDeliversFilesBesideItsCommit(t *testing.T) {
 	}
 	d, err := f.l0.CreateDossier(f.ctx(), owner, draft)
 	check(t, err)
-	runtime := &reporter{committer: &committer{}, item: d.ID, target: git}
+	runtime = &reporter{committer: &committer{}, item: d.ID, target: git, stops: stops}
 	casRoot := filepath.Join(filepath.Dir(f.path), "cas")
 	agent := nodeagent.New(nodeagent.Config{
 		NodeID: node, CASRoot: casRoot, HeartbeatInterval: 100 * time.Millisecond, PollInterval: 10 * time.Millisecond,
@@ -135,9 +142,9 @@ func TestItemDeliversFilesBesideItsCommit(t *testing.T) {
 	claim, drain := context.WithCancel(f.ctx())
 	done := make(chan error, 1)
 	go func() { done <- agent.Run(claim, f.ctx()) }()
-	defer func() { drain(); <-done }()
+	t.Cleanup(func() { drain(); <-done })
 
-	confirmed := func(id domain.ID) domain.DossierView {
+	confirmed = func(id domain.ID) domain.DossierView {
 		t.Helper()
 		var view domain.DossierView
 		defer func() {
@@ -155,6 +162,23 @@ func TestItemDeliversFilesBesideItsCommit(t *testing.T) {
 		})
 		return view
 	}
+	return f, git, runtime, draft, d, confirmed
+}
+
+func TestStoppedWorkerDeliversItsFiles(t *testing.T) {
+	_, git, runtime, _, d, confirmed := newReportFleet(t, true)
+	view := confirmed(d.ID)
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	equal(t, "files each review read", strings.Join(runtime.reviewed, "|"), "second\n")
+	equal(t, "files on the target branch", git.run("ls-tree", "--name-only", "main"), "fixture.txt\nwork.txt")
+	if view.DeliveryFiles == "" || view.Deliveries != 1 {
+		t.Fatalf("delivery files %q after %d deliveries", view.DeliveryFiles, view.Deliveries)
+	}
+}
+
+func TestItemDeliversFilesBesideItsCommit(t *testing.T) {
+	f, git, runtime, draft, d, confirmed := newReportFleet(t, false)
 	view := confirmed(d.ID)
 
 	runtime.mu.Lock()

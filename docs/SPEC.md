@@ -222,7 +222,7 @@ A **bundle** is the delivery of work without a commit: the JSON list of its file
 Files are stored unredacted or the bundle is refused.
 Every worker run gets an output directory outside all checkouts, named in `TEUET_OUTPUT_DIR`; on rework the files of the current delivery are unpacked there first.
 A delivery is the commits of its repositories plus, when that directory is not empty, one bundle of its files, held together by one hash (§4.9); an item without a repository delivers the bundle alone, and an item with one needs a commit before files count.
-A refused bundle fails the run with class `failure` and the reason.
+A refused bundle fails the run with class `failure` and the reason, and none of its commits is delivered.
 The files reach the reviewer and dependent items, never a branch; a design run delivers none with a commit.
 
 An artifact is tied to items by separate links (`artifact_sha256`, `dossier_id`, `intent_rev`, `run_id?`, `observation_id?`).
@@ -845,7 +845,7 @@ A scoped regression the goal does not declare offers no `rerun_check`.
 
 **Stopped worker.**
 A worker run that fails with class `failure` stopped without a delivery receipt.
-- A new commit on its branch becomes the delivery on trial: its checks run, no reviewer, and it does not land.
+- A new commit on its branch becomes the delivery on trial, with the files of its output directory (§2.3): its checks run, no reviewer, and it does not land.
   If they pass, the delivery takes the usual path.
   A first failure, also a scoped regression, sends the item back to `running`, without charge, and one more run goes on (§8.7) with the failing checks and the worker's last message.
 - Without a commit that run is queued at once, unless failed checks are repeated instead.

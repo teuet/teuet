@@ -110,6 +110,9 @@ func (c command) stoppedCommit(d domain.Dossier, evidence receiptEvidence) (doma
 	if err != nil || !ready || len(d.RepoTargets) != 1 {
 		return "", err
 	}
+	if evidence.stoppedList != "" {
+		return evidence.stoppedList, nil
+	}
 	for _, hash := range evidence.hashes {
 		if evidence.artifacts[hash].Type == domain.ArtifactCommit {
 			return hash, nil

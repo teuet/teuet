@@ -106,6 +106,7 @@ func validateArtifact(a domain.Artifact) error {
 type receiptEvidence struct {
 	delivery      *domain.Hash
 	files         dispatch.Files // of a delivery whose files go beside its commits
+	stoppedList   domain.Hash    // the list of a stopped worker's commit and files
 	artifacts     map[domain.Hash]domain.Artifact
 	hashes        []domain.Hash
 	paths         []string
@@ -1220,7 +1221,9 @@ func validateBundle(req RunReceipt, evidence *receiptEvidence) error {
 	if !bundle && len(req.BundleFiles) == 0 {
 		return nil
 	}
-	if req.DeliverySHA256 == nil {
+	// The files a stopped worker left beside its commit come without a delivery.
+	stopped := req.DeliverySHA256 == nil && req.Outcome == domain.RunFailed && len(req.RepoDeliveries) == 1
+	if req.DeliverySHA256 == nil && !stopped {
 		return invalid("bundle files require a delivery")
 	}
 	hash, err := domain.BundleHash(req.BundleFiles)
@@ -1237,6 +1240,13 @@ func validateBundle(req RunReceipt, evidence *receiptEvidence) error {
 		for _, file := range req.BundleFiles {
 			evidence.files.Paths = append(evidence.files.Paths, file.Path)
 		}
+	}
+	if stopped {
+		list := domain.SHA256Hex(plugin.DeliveryManifest(req.RepoDeliveries, hash))
+		if evidence.artifacts[list].Type != domain.ArtifactCommit {
+			return invalid("files beside a stopped commit need their list in the receipt artifacts")
+		}
+		evidence.stoppedList = list
 	}
 	for _, file := range req.BundleFiles {
 		if evidence.artifacts[file.ArtifactSHA256].Type != domain.ArtifactOther {

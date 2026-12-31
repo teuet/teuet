@@ -263,13 +263,16 @@ func (a *agent) outputDir(ctx context.Context, run domain.Run, workspace string,
 	return dir, nil
 }
 
-// deliverFiles adds the files of the output directory to the delivery of a worker on repositories.
-// Without files the delivery stays the commit, or the list of commits, it already is. When the
+// deliverFiles adds the files of the output directory to the delivery of a worker on repositories,
+// also to the commit a stopped worker leaves, which L0 may deliver (SPEC §4.5). Without files the delivery stays the commit, or the list of commits, it already is. When the
 // commits stayed and only the files changed, the delivery is new and keeps those commits.
 func (a *agent) deliverFiles(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult, receipt *kernel.RunReceipt) {
 	delivered := receipt.Outcome == domain.RunSucceeded && receipt.DeliverySHA256 != nil
 	clean := receipt.DeliverySHA256 == nil && receipt.UnchangedDelivery != ""
-	if pull.DesignRun || run.Kind == domain.KindShadow || !delivered && !clean {
+	isCommit := func(a domain.Artifact) bool { return a.Type == domain.ArtifactCommit }
+	stopped := !delivered && !clean && receipt.ErrorClass == string(plugin.ErrorFailure) && len(pull.PathClaims) == 1 &&
+		slices.ContainsFunc(receipt.Artifacts, isCommit)
+	if pull.DesignRun || run.Kind == domain.KindShadow || !delivered && !clean && !stopped {
 		return
 	}
 	dir, err := a.outputDir(ctx, run, "", pull.DeliveryFiles)
@@ -284,14 +287,20 @@ func (a *agent) deliverFiles(ctx context.Context, run domain.Run, pull kernel.Pu
 	if !dirEmpty(dir) {
 		files, stored, list, err = a.putBundle(dir)
 		if err != nil && !errors.Is(err, domain.ErrEmptyBundle) {
-			failReceipt(receipt, plugin.ErrorFailure, "%v", err)
+			reason := err.Error()
+			if stopped {
+				reason += "\n" + receipt.ErrorMessage
+			}
+			failReceipt(receipt, plugin.ErrorFailure, "%s", reason)
+			// L0 would take a commit left in the receipt for a stopped worker's and deliver it without the files.
+			receipt.Artifacts = slices.DeleteFunc(receipt.Artifacts, isCommit)
 			receipt.DeliverySHA256, receipt.UnchangedDelivery, receipt.RepoDeliveries = nil, "", nil
 			receipt.PatchIdentity, receipt.RepoPatchIdentities = "", nil
 			return
 		}
 	}
 	changed := files.SHA256 != pull.DeliveryFiles
-	if clean && !changed || delivered && files.SHA256 == "" {
+	if clean && !changed || !clean && files.SHA256 == "" {
 		return
 	}
 	repos := receipt.RepoDeliveries
@@ -305,6 +314,9 @@ func (a *agent) deliverFiles(ctx context.Context, run domain.Run, pull kernel.Pu
 		receipt.Artifacts = []domain.Artifact{kept}
 		repos = []domain.RepositoryDelivery{{RepoID: pull.PathClaims[0].RepoID, CommitSHA256: kept.SHA256}}
 		receipt.DeliverySHA256, receipt.DeliveryBases = &kept.SHA256, pull.DeliveryBases
+	} else if stopped {
+		i := slices.IndexFunc(receipt.Artifacts, isCommit)
+		repos = []domain.RepositoryDelivery{{RepoID: pull.PathClaims[0].RepoID, CommitSHA256: receipt.Artifacts[i].SHA256}}
 	} else if delivered && len(repos) == 0 {
 		repos = []domain.RepositoryDelivery{{RepoID: pull.PathClaims[0].RepoID, CommitSHA256: *receipt.DeliverySHA256}}
 	} else if delivered {
@@ -319,7 +331,10 @@ func (a *agent) deliverFiles(ctx context.Context, run domain.Run, pull kernel.Pu
 			return
 		}
 		receipt.Artifacts = append(receipt.Artifacts, delivery)
-		receipt.RepoDeliveries, receipt.DeliverySHA256 = repos, &delivery.SHA256
+		receipt.RepoDeliveries = repos
+		if !stopped { // a failed run names no delivery: L0 makes it from the list
+			receipt.DeliverySHA256 = &delivery.SHA256
+		}
 	}
 	if files.SHA256 != "" {
 		receipt.Artifacts = append(append(receipt.Artifacts, files), stored...)
