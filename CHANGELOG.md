@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### What changes for you
 
+- Hosted agy supervisors wake when idle, report context and token use, and compact after a ready journal under the same policy as Codex.
 - **Efficiency keeps cost figures in view.** The model, profile and item tables show one mark beside each partial or estimated figure. Hover, focus or tap it to see the run counts and any estimate note.
 - When a reviewer delivers a repair, Build names the reviewer and the delivery, Verify counts its checks and Review shows the repair.
 - **The Board read gives Work a map of its goals.** It includes item states and ranks, counts by state, the latest running item in each key result, current dependencies and the plan comparison for objectives with an expectation today.

@@ -1833,6 +1833,10 @@ Cursor and untold news are in one private file, written before the next wait; wi
 - *Idle*: Claude uses its registered `status`, or `teuet l3 wait` in the pane when there is no status.
   Codex uses rollout turn events for news, compaction and upgrade.
   A `task_started` turn stays busy until its `task_complete` or `turn_aborted`.
+  With agy's embedded server (`--no-server`), the host identifies the conversation by its open presence lock in the pane processes.
+  It reads that conversation's row in `conversation_summaries.db` for news, compaction and upgrade.
+  Only an idle row without active or waiting steps says idle.
+  A waiting step calls for the member's attention.
   When nothing tells the status, the host sends **2 min** after the news, the launch or the last wake, not while an approval prompt is open.
   Nothing is sent with another wake, nor for 2 min after `/compact` unless its end was seen.
 - A failed wake is repeated, a delivered one is remembered, and a host that dies before recording delivery may send it again.
@@ -1857,7 +1861,7 @@ The brief includes the live shortage line and pool estimates from §14.1.
 **Context management.**
 The host applies `context_policy` on its own clock.
 It acts only when the session is idle, has saved a ready journal (`--ready`, valid only for the idle window that follows the save; working again invalidates it), AND compacting pays: since the last compaction, the sum over model calls of cached tokens read above the post-compaction context size (or the first call's cache write before any compaction) has reached the rewrite cost times the session vendor's runtime adapter `cache_write_read_ratio`.
-Codex uses the first call's uncached input for the rewrite, and the first call after compaction for the post-compaction context size.
+Codex and agy use the first call's uncached input for the rewrite, and the first call after compaction for the post-compaction context size.
 When usage or the ratio is missing, payback is unknown (K7), the reason is reported, and only the nearly-full exception applies.
 
 | Policy | Safe point & pays | Nearly full (**12%** left, known window) |
@@ -1870,13 +1874,18 @@ When usage or the ratio is missing, payback is unknown (K7), the reason is repor
   While compacting pays and the policy is enabled, the host adds one sentence to every outgoing news message.
   News arriving during compaction is queued and delivered once, in order, afterwards.
 - With context management enabled, after each compaction regardless of who caused it, the host refreshes the brief file and reminds the session once to reread it and the project guidance.
-  For Codex the reminder waits for the turn to end.
+  For Codex and agy the reminder waits for the turn to end.
   A rotation keeps the epoch and is no crash.
 - Wakes run `wake_command` (program and arguments) with the message as the last argument, in the session's environment and `dir`, with a 60-second timeout; without one the host types into tmux.
   The message never holds the proof.
 - *Reading & usage.*
   The host reads the Claude session registered for a live pane process and its transcript; a `compact_boundary` supersedes earlier context usage.
   Codex uses the latest call's `last_token_usage` and the rollout's `model_context_window`.
+  Agy reads `transcript_full.jsonl` for the identified conversation and uses the configured window.
+  The last planner response gives context as input plus cache reads plus output.
+  A completed `CHECKPOINT` marks compaction and clears that measurement until the next planner response.
+  The host counts each step's reported tokens once by step index, including the checkpoint's own usage.
+  A gap or missing count leaves the session total unavailable.
   A configured `context_window` takes precedence.
   A `compacted` row clears the prior context measurement until a new call is recorded.
   A repeated cumulative snapshot after the boundary does not measure the new context.
@@ -1885,7 +1894,7 @@ When usage or the ratio is missing, payback is unknown (K7), the reason is repor
   L0 records the first cumulative reading as a baseline, counting it from zero only when the transcript shows the session started while hosted.
   If the order is unknown, the baseline carries `session_origin_unavailable`.
   L0 records subsequent increases as `hosted_l3.token_usage`, hourly, at session end and once a command names one item, and accepts final usage after lease loss.
-  The host takes the model from the session's Claude transcript or Codex rollout and assigns the increase to the model of the latest messages with usage.
+  The host takes the model from the session's Claude or agy transcript or Codex rollout and assigns the increase to the model of the latest messages with usage.
   The host identifies a Codex rollout from files open in the pane processes.
   When several are open, their recorded sources must identify one CLI session and the rest as subagents, or the reading is unavailable.
   A reported increase with no model or conflicting list prices for its model cannot be priced.
@@ -1896,7 +1905,7 @@ When usage or the ratio is missing, payback is unknown (K7), the reason is repor
 A permission or input prompt can stall a hosted session.
 The runtime's hook calls `teuet l3 attention --kind awaiting_approval|awaiting_input`; adapters without hooks may classify the last lines of the pane.
 The host forwards it and never answers the prompt.
-After **5 min** a notice (§7.4) tells the member, with the `teuet node attach` command.
+After **5 min** a notice (§7.4) tells the member how to attach to the hosted window with `tmux attach -t =teuet-l3-<member>` on the hosting node.
 
 ---
 

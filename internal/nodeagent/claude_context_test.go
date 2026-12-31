@@ -4,19 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func paneContextProbe(spec HostL3Spec, observe ...func(sessionReading)) hostL3ContextProbe {
-	return hostedContextProbe(spec, func(ctx context.Context) []int { return paneProcesses(ctx, spec.Member) }, observe...)
+func paneContextProbe(spec HostL3Spec) hostL3ContextProbe {
+	return (&hostL3Supervisor{spec: spec}).contextProbe()
 }
 
 func hostedContextFixture(t *testing.T, panePID int) string {
@@ -151,6 +154,37 @@ func checkHostedLauncherContext(t *testing.T, probe hostL3ContextProbe) {
 	}
 }
 
+func TestHostedClaudeContextFromStatusLine(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires process registration")
+	}
+	pid := os.Getpid()
+	root := hostedContextFixture(t, pid)
+	registerClaudeSession(t, root, "/srv/alice", "alice", pid)
+	writeContextFixture(t, filepath.Join(root, "projects", "-srv-alice", "alice.jsonl"), []byte(`{"message":{"usage":{"input_tokens":50000}}}`), 0o600)
+	h := newTestHostL3SupervisorWithClock(t, &movingClock{at: baseTime}, nil, nil, "")
+	t.Setenv("TEUET_L3_SESSION", h.sessionPath)
+	check := func(session string, want float64) {
+		t.Helper()
+		input := fmt.Sprintf(`{"session_id":%q,"context_window":{"context_window_size":200000},"cwd":"example"}`, session)
+		if err := RecordClaudeContext(strings.NewReader(input), io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		pct, _, reason := h.contextProbe()(t.Context())
+		if want == 0 {
+			if pct != nil || reason != "context_window_undeclared" {
+				t.Fatalf("unrelated session: %v (%q)", pct, reason)
+			}
+		} else if pct == nil || *pct != want || reason != "" {
+			t.Fatalf("reading = %v (%q), want %g%%", pct, reason, want)
+		}
+	}
+	check("bob", 0)
+	check("alice", 75)
+	h.spec.ContextWindow = 100_000
+	check("alice", 50)
+}
+
 func TestHostedContextNeedsDeclaredWindow(t *testing.T) {
 	pid := os.Getpid()
 	root := hostedContextFixture(t, pid)
@@ -206,7 +240,8 @@ func TestHostedUsageTracksUnavailableTranscriptBySession(t *testing.T) {
 	pid := os.Getpid()
 	root := hostedContextFixture(t, pid)
 	h := &hostL3Supervisor{hostingSince: baseTime}
-	probe := paneContextProbe(HostL3Spec{Member: "alice"}, h.observeUsage)
+	h.spec.Member = "alice"
+	probe := h.contextProbe()
 	registerClaudeSession(t, root, "", "alice", pid)
 	probe(t.Context())
 	checkMissing := func(got domain.HostedTokenUsage, session string) {
@@ -240,7 +275,7 @@ func TestHostedHeartbeatNamesRuntimeSessionBeforeUsage(t *testing.T) {
 	pid := os.Getpid()
 	root := hostedContextFixture(t, pid)
 	h := newTestHostL3Supervisor(t, nil)
-	h.probe = paneContextProbe(h.spec, h.observeUsage)
+	h.probe = h.contextProbe()
 	const session = "runtime-session"
 	registerClaudeSession(t, root, h.spec.Dir, session, pid)
 	if _, _, _, err := h.tick(t.Context()); err != nil {

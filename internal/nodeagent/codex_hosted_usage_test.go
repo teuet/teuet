@@ -46,7 +46,8 @@ func TestCodexHostedUsageFromRollout(t *testing.T) {
 		t.Fatal(err)
 	}
 	if runtime.GOOS == "linux" {
-		if got, _ := codexRolloutPath([]int{os.Getpid()}); got != path {
+		rollouts, _ := paneSessionFiles([]int{os.Getpid()})
+		if got := codexRolloutPath(rollouts); got != path {
 			t.Errorf("rollout held open by the session process = %q, want %q", got, path)
 		}
 	}
@@ -95,17 +96,16 @@ func TestCodexHostedContextFromRollout(t *testing.T) {
 	}
 	rollout := openHostedRollout(t, "example")
 	rows := hostedCodexCapture(t)
-	pids := func(context.Context) []int { return []int{os.Getpid()} }
-	spec := HostL3Spec{Runtime: "codex"}
-	probe := hostedContextProbe(spec, pids)
+	h := &hostL3Supervisor{spec: HostL3Spec{Runtime: "codex"}}
+	probe := func(context.Context) (*float64, bool, string) { return h.readContext([]int{os.Getpid()}) }
 	appendHostedRows(t, rollout, strings.Join(rows[:4], "\n"))
 
 	pct, idle, reason := probe(t.Context())
 	if pct == nil || math.Abs(*pct-100*(1-910.0/258400)) > 0.001 || idle || reason != "" {
 		t.Fatalf("running turn: context %v, idle %v, reason %q", pct, idle, reason)
 	}
-	spec.ContextWindow = 1000
-	if pct, _, _ := hostedContextProbe(spec, pids)(t.Context()); pct == nil || math.Abs(*pct-9) > 0.001 {
+	h.spec.ContextWindow = 1000
+	if pct, _, _ := probe(t.Context()); pct == nil || math.Abs(*pct-9) > 0.001 {
 		t.Fatalf("context with configured window = %v, want 9%%", pct)
 	}
 
@@ -132,7 +132,7 @@ func TestCodexHostedOwnCompaction(t *testing.T) {
 	rows := hostedCodexCapture(t)
 	h := newTestHostL3Supervisor(t, nil)
 	h.spec.ContextPolicy = HostL3ContextCompact
-	h.probe = hostedContextProbe(h.spec, func(context.Context) []int { return []int{os.Getpid()} }, h.observeUsage)
+	h.probe = func(context.Context) (*float64, bool, string) { return h.readContext([]int{os.Getpid()}) }
 	var wakes []string
 	h.wakeOverride = func(_ context.Context, message string) error {
 		wakes = append(wakes, message)
@@ -225,7 +225,7 @@ func TestCodexHostedEffortOnLaunchAndResume(t *testing.T) {
 	assertPrefix := func(args ...string) {
 		t.Helper()
 		want := "exec " + shellQuoteAll(append([]string{h.spec.Runtime}, args...)) + " "
-		if got := h.commandLine(h.briefPath(), false); !strings.Contains(got, want) {
+		if got, _ := h.commandLine(h.briefPath(), false); !strings.Contains(got, want) {
 			t.Fatalf("command = %s, want %s", got, want)
 		}
 	}

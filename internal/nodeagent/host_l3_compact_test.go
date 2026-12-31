@@ -93,7 +93,7 @@ func (h *compactRuntimeHarness) newHost(freshStart bool) *hostL3Supervisor {
 			r.file = sessionFile{h.path, "codex", readCodexRollout}
 		}
 		sup.observeUsage(r)
-		pct, reason := r.contextLeft(400_000)
+		pct, reason := r.contextLeft(sup.spec.ContextWindow)
 		return pct, r.idle, reason
 	}
 	journalFn := func(context.Context) (domain.L3Journal, error) { return h.journal, nil }
@@ -228,6 +228,26 @@ func (h *compactRuntimeHarness) recoveryCount() int {
 		}
 	}
 	return n
+}
+
+func TestHostedDefaultCompaction(t *testing.T) {
+	for _, rt := range []string{"claude", "codex"} {
+		t.Run(rt, func(t *testing.T) {
+			h := newCompactRuntimeHarness(t, rt)
+			h.sup.spec = HostL3Spec{Member: "alice", Runtime: rt}
+			h.tick()
+			report := h.sup.report(false, false, false)
+			if h.compactCount() != 1 {
+				t.Errorf("wakes = %q, want /compact", h.wakes)
+			}
+			if rt == "claude" && (report.ContextLeftPct != nil || report.ContextUnavailableReason != "context_window_undeclared") {
+				t.Errorf("want unknown window, got %+v", report)
+			}
+			if rt == "codex" && report.ContextLeftPct == nil {
+				t.Errorf("missing rollout window: %s", report.ContextUnavailableReason)
+			}
+		})
+	}
 }
 
 func TestHostedCompactionWaitsForBoundary(t *testing.T) {

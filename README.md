@@ -19,7 +19,7 @@
 | --- | --- | --- | --- | --- | --- |
 | L1 worker and reviewer | Included adapter | Included adapter | Included adapter | Included adapter | Supply an adapter |
 | L2 coordinator | Included adapter | Included adapter | Included adapter | Included adapter | Supply an adapter |
-| Hosted L3 | Direct launch | Direct launch | Direct launch | Direct launch | Compatible interactive launch |
+| Hosted L3 | Automatic setup, direct launch | Automatic setup, direct launch | Manual `host_l3`, direct launch | Manual `host_l3`, direct launch | Manual `host_l3`, compatible interactive launch |
 | Standalone L3 | Terminal | Terminal | Terminal | Terminal | Terminal |
 
 Register L1 and L2 adapters in the node's `runtimes`. L0 routes L2 to an

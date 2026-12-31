@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1262,6 +1263,71 @@ func TestHostedRestartUsesResumeArgs(t *testing.T) {
 	check(false)
 }
 
+func TestHostedDefaultLaunchAndRestart(t *testing.T) {
+	for _, tc := range []struct {
+		runtime string
+		resume  []string
+	}{
+		{"claude", []string{"--continue"}},
+		{"codex", []string{"resume", "--last"}},
+	} {
+		t.Run(tc.runtime, func(t *testing.T) {
+			cfg := Config{StateDir: t.TempDir()}
+			settings, err := ParseNodeConfig([]byte(`{"host_l3":{"member":"alice","runtime":"` + tc.runtime + `","dir":"/example"}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := *settings.HostL3
+			launch := func(want ...string) {
+				t.Helper()
+				h := newHostL3Supervisor(cfg, spec, &fakeKernelClient{}, &movingClock{at: baseTime}, nil, nil, nil)
+				h.launchOverride = func(_ context.Context, cmd string) error {
+					_, args, _ := strings.Cut(cmd, "exec "+domain.ShellQuote(tc.runtime)+" ")
+					if len(want) > 0 && !strings.HasPrefix(args, shellQuoteAll(want)+" ") ||
+						len(want) == 0 && (strings.Contains(args, "--continue") || strings.Contains(args, "resume")) {
+						t.Fatalf("launch %q, want arguments %q", args, want)
+					}
+					if runtime.GOOS == "linux" && tc.runtime == "claude" && !strings.Contains(args, ClaudeContextArg) {
+						t.Fatal("missing Claude status line")
+					}
+					return nil
+				}
+				if _, _, _, err := h.tick(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			launch()
+			launch(tc.resume...)
+			spec.ResumeArgs = []string{"--custom"}
+			launch("--custom")
+			spec.ResumeArgs = []string{}
+			launch()
+		})
+	}
+}
+
+func TestHostedDefaultResumeWithoutHistory(t *testing.T) {
+	h := newTestHostL3SupervisorWithClock(t, &movingClock{at: baseTime}, nil, nil, "")
+	h.startedAt = time.Time{} // The previous host launched Claude but left no conversation.
+	var launches []bool
+	live := false
+	h.launchOverride = func(_ context.Context, cmd string) error {
+		launches = append(launches, strings.Contains(cmd, "--continue"))
+		live = len(launches) > 1
+		return nil
+	}
+	h.aliveOverride = func() bool { return live }
+	for range 2 {
+		attempted, ok, rotated, err := h.tick(t.Context())
+		if err != nil || rotated || attempted && !ok || h.report(attempted, ok, rotated).Exited {
+			t.Fatalf("resume without history: attempted=%t ok=%t rotated=%t err=%v", attempted, ok, rotated, err)
+		}
+	}
+	if !slices.Equal(launches, []bool{true, false}) {
+		t.Fatalf("resume flags = %v, want a single fresh retry", launches)
+	}
+}
+
 func TestHostRestartResumesSession(t *testing.T) {
 	skipOnWindows(t, "the hosted supervisor runs on Linux or macOS")
 	clock := &movingClock{at: baseTime}
@@ -1951,7 +2017,7 @@ func TestEveryCompactionIsFollowedByTheWakeOnce(t *testing.T) {
 					sup.cfg.StateDir = stateDir
 				}
 				sup.spec.ContextWindow = window
-				sup.probe = paneContextProbe(sup.spec, sup.observeUsage)
+				sup.probe = sup.contextProbe()
 				sup.brief = func(context.Context) (string, error) { return `{"words":["unread at the compaction"]}`, nil }
 				sup.wakeOverride = func(_ context.Context, message string) error {
 					messages = append(messages, message)

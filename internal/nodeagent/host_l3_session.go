@@ -244,10 +244,15 @@ func (s hostedSession) end(ctx context.Context) (bool, error) {
 			ended = true
 		}
 	}
-	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return ended, err
+	return ended, removeHostedAuthority(s.path)
+}
+
+func removeHostedAuthority(path string) error {
+	_ = os.Remove(path + ".context")
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	return ended, nil
+	return nil
 }
 
 // EndHostedL3 ends sessions tied to the specified node state directory.

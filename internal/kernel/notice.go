@@ -191,14 +191,10 @@ func (c command) sweepNotices() error {
 			continue
 		}
 		stalled[string(hb.MemberID)] = true
-		session := hb.SessionID
-		if session == "" {
-			session = "teuet-l3-" + string(hb.MemberID)
-		}
 		if err := c.tell(noticeL3Attention+":"+string(hb.MemberID), hb.MemberID, fmt.Sprintf(
 			"Hosted L3 session for %s on node %s is waiting (%s). "+
-				"Inspect in Fleet (#/fleet) or attach from the hosting node with `teuet node attach %s` to respond; "+
-				"teuet never answers prompts automatically.", hb.MemberID, hb.NodeID, hb.AttentionKind, session)); err != nil {
+				"Inspect in Fleet (#/fleet) or attach from the hosting node with `tmux attach -t =teuet-l3-%s` to respond. "+
+				"teuet never answers prompts automatically.", hb.MemberID, hb.NodeID, hb.AttentionKind, hb.MemberID)); err != nil {
 			return err
 		}
 	}

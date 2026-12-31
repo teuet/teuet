@@ -16,8 +16,8 @@ func TestRotatedSessionGetsFixedFirstPrompt(t *testing.T) {
 	sup := &hostL3Supervisor{spec: HostL3Spec{Member: domain.ID("alice"), Runtime: "claude"}}
 	briefPath := filepath.Join("state", "l3-brief-alice.json")
 
-	start := sup.commandLine(briefPath, false)
-	rotated := sup.commandLine(briefPath, true)
+	start, _ := sup.commandLine(briefPath, false)
+	rotated, _ := sup.commandLine(briefPath, true)
 
 	if start == rotated {
 		t.Fatal("a rotated session's prompt must differ from a first-ever start's")
@@ -36,7 +36,7 @@ func TestRotatedSessionGetsFixedFirstPrompt(t *testing.T) {
 	// The fixed text itself never varies by member or runtime: only the file paths and
 	// runtime/model/extra-args prefix do.
 	other := &hostL3Supervisor{spec: HostL3Spec{Member: domain.ID("bob"), Runtime: "hapi"}}
-	otherRotated := other.commandLine(briefPath, true)
+	otherRotated, _ := other.commandLine(briefPath, true)
 	if !strings.Contains(otherRotated, rotatedSessionFirstPrompt) || !strings.Contains(otherRotated, "l3-guidance-bob.md") || strings.Contains(otherRotated, "l3-guidance-alice.md") {
 		t.Fatalf("rotated prompt for a different member/runtime = %q, want the same fixed instruction text", otherRotated)
 	}

@@ -30,7 +30,7 @@ type HostL3Spec struct {
 	Model         string    `json:"model,omitempty"`
 	Effort        string    `json:"effort,omitempty"`
 	ExtraArgs     []string  `json:"extra_args,omitempty"`
-	ResumeArgs    []string  `json:"resume_args,omitempty"`
+	ResumeArgs    []string  `json:"resume_args,omitzero"`
 	WakeCommand   []string  `json:"wake_command,omitempty"`
 	Dir           string    `json:"dir,omitempty"`
 	ContextPolicy string    `json:"context_policy,omitempty"`
@@ -101,7 +101,12 @@ func ClassifyPaneTailAttention(lines []string) domain.L3AttentionKind {
 		recent = append(recent, strings.ToLower(line))
 	}
 	for _, line := range recent {
+		// agy's idle input hint describes the mode, including "auto-approved".
+		if strings.HasPrefix(line, "> auto mode:") && strings.Contains(line, "auto-approved") {
+			continue
+		}
 		if strings.Contains(line, "do you want to proceed") ||
+			strings.Contains(line, "run this command?") ||
 			strings.Contains(line, "allow once") ||
 			strings.Contains(line, "allow always") ||
 			strings.Contains(line, "permission") ||
@@ -188,13 +193,14 @@ func ReadL3Attention(stateDir string, member domain.ID) domain.L3AttentionKind {
 }
 
 type hostL3Supervisor struct {
-	heartbeatMu   sync.Mutex
-	handingOff    bool
-	usageFile     sessionFile
-	deferRecovery bool
-	boundary      string // The latest compaction in the transcript of the session.
-	usage         domain.HostedTokenUsage
-	finishedUsage []domain.HostedTokenUsage
+	heartbeatMu      sync.Mutex
+	handingOff       bool
+	usageFile        sessionFile
+	deferRecovery    bool
+	boundary         string // The latest compaction in the transcript of the session.
+	sessionAttention domain.L3AttentionKind
+	usage            domain.HostedTokenUsage
+	finishedUsage    []domain.HostedTokenUsage
 
 	cfg            Config
 	spec           HostL3Spec
@@ -380,22 +386,31 @@ func (h *hostL3Supervisor) launchRecord() string {
 	return filepath.Join(h.cfg.StateDir, hostedLaunchPrefix+string(h.spec.Member))
 }
 
-// resumes reports whether the next launch uses resume_args. A resumed first launch
-// that exited before becoming stable gets one launch with extra_args instead.
-func (h *hostL3Supervisor) resumes(rotating bool) bool {
-	if rotating || h.spec.ResumeArgs == nil {
-		return false
+// A first launch, rotation or retry after an unsuccessful resume starts fresh.
+func (h *hostL3Supervisor) resumeArgs(rotating bool) []string {
+	if rotating || !h.startedAt.IsZero() && !h.stable && h.resumedFirst {
+		return nil
 	}
 	if h.startedAt.IsZero() {
-		_, err := os.ReadFile(h.launchRecord())
-		return err == nil
+		if _, err := os.Stat(h.launchRecord()); err != nil {
+			return nil
+		}
 	}
-	return h.stable || !h.resumedFirst
+	if h.spec.ResumeArgs != nil {
+		return h.spec.ResumeArgs
+	}
+	switch filepath.Base(h.spec.Runtime) {
+	case "claude":
+		return append([]string{"--continue"}, h.spec.ExtraArgs...)
+	case "codex":
+		return append([]string{"resume", "--last"}, h.spec.ExtraArgs...)
+	}
+	return nil
 }
 
 // Share the same preflight across runtimes, restarts and rotations. Only file
 // paths travel on the command line. Local guidance stays outside the ledger.
-func (h *hostL3Supervisor) commandLine(briefPath string, rotating bool) string {
+func (h *hostL3Supervisor) commandLine(briefPath string, rotating bool) (string, bool) {
 	args := []string{h.spec.Runtime}
 	if h.spec.Model != "" {
 		args = append(args, "--model", h.spec.Model)
@@ -407,11 +422,15 @@ func (h *hostL3Supervisor) commandLine(briefPath string, rotating bool) string {
 			args = append(args, "--effort", h.spec.Effort)
 		}
 	}
-	extra := h.spec.ExtraArgs
-	if h.resumes(rotating) {
-		extra = h.spec.ResumeArgs
+	resume := h.resumeArgs(rotating)
+	extra := resume
+	if extra == nil {
+		extra = h.spec.ExtraArgs
 	}
 	args = append(args, extra...)
+	if filepath.Base(h.spec.Runtime) == "claude" && h.spec.ContextWindow <= 0 {
+		args = claudeContextArgs(args)
+	}
 	guidance := filepath.Join(filepath.Dir(briefPath), "l3-guidance-"+string(h.spec.Member)+".md")
 	read := "Read the brief including its journal."
 	if rotating {
@@ -426,7 +445,7 @@ func (h *hostL3Supervisor) commandLine(briefPath string, rotating bool) string {
 		prompt += " Use " + shellQuoteAll(append([]string{"teuet"}, h.cfg.CLITarget...)) + " for this space."
 	}
 	cmd := shellQuoteAll(args)
-	return hostedEnvironment(h.spec.Member, h.sessionPath) + "exec " + cmd + " " + domain.ShellQuote(prompt)
+	return hostedEnvironment(h.spec.Member, h.sessionPath) + "exec " + cmd + " " + domain.ShellQuote(prompt), len(resume) > 0
 }
 
 // Hosted tmux commands use POSIX shell quoting, while ExecStart arguments use systemd quoting.
@@ -439,15 +458,16 @@ func shellQuoteAll(args []string) string {
 }
 
 func (h *hostL3Supervisor) contextProbe() hostL3ContextProbe {
-	return hostedContextProbe(h.spec, func(ctx context.Context) []int {
+	return func(ctx context.Context) (*float64, bool, string) {
 		if !h.useTmux && h.child.pid > 0 {
-			return processTree(h.child.pid)
+			return h.readContext(processTree(h.child.pid))
 		}
-		return paneProcesses(ctx, h.spec.Member)
-	}, h.observeUsage)
+		return h.readContext(paneProcesses(ctx, h.spec.Member))
+	}
 }
 
 func (h *hostL3Supervisor) observeUsage(r sessionReading) {
+	h.sessionAttention = r.attention
 	if r.boundary != "" && r.boundary != h.boundary {
 		h.hardAsked, h.hardWokenAt, h.compactError = false, time.Time{}, ""
 	}
@@ -535,7 +555,7 @@ func (h *hostL3Supervisor) stopSession() error {
 	}
 	h.child = hostedSession{}
 	h.finishUsage()
-	if err := os.Remove(h.sessionPath); err != nil && !os.IsNotExist(err) {
+	if err := removeHostedAuthority(h.sessionPath); err != nil {
 		return err
 	}
 	h.sessionPath = ""
@@ -652,8 +672,8 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 			baselineKnown = false
 		}
 	}
-	resumedFirst := h.startedAt.IsZero() && h.resumes(rotating)
-	cmdline := h.commandLine(briefPath, rotating)
+	cmdline, resumed := h.commandLine(briefPath, rotating)
+	resumedFirst := h.startedAt.IsZero() && adopted.path == "" && resumed
 	name := tmuxWindowName(h.spec.Member)
 	h.mu.Lock()
 	h.lastCmdline = cmdline
@@ -1491,6 +1511,9 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 			var pct *float64
 			var idle bool
 			pct, idle, reason = h.probe(ctx)
+			if att == "" {
+				att = h.sessionAttention
+			}
 			h.loadPendingCompact()
 			h.reconcilePendingCompact()
 			h.ensureCacheRatio(ctx)
@@ -1521,7 +1544,7 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 		return false, false, false, errors.Join(err, h.tendNews(ctx))
 	}
 	h.attentionKind = ""
-	if h.stable || waiting {
+	if h.stable || waiting || h.retryFresh() {
 		h.nextRestartAt = time.Time{}
 		err = h.start(ctx, false)
 		if err == nil {
@@ -1536,6 +1559,12 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 	h.restartCount++
 	h.nextRestartAt = h.now().Add(kernel.HostL3Backoff(h.restartCount))
 	return true, false, false, err
+}
+
+// A launch record can outlive the conversation. Try a fresh launch once
+// before counting a failed default resume that never registered a session.
+func (h *hostL3Supervisor) retryFresh() bool {
+	return h.resumedFirst && !h.stable && h.spec.ResumeArgs == nil && h.usage.Session == ""
 }
 
 // report builds this heartbeat's HostedL3Report for the node's ordinary Heartbeat call
@@ -1563,7 +1592,8 @@ func (h *hostL3Supervisor) report(restartAttempted, restartOK, rotated bool) dom
 	// The runtime registration identifies the session even without token counts.
 	live, err := h.alive(context.Background())
 	return domain.HostedL3Report{
-		Usage: usage, MemberID: h.spec.Member, Epoch: epoch, SessionID: h.usage.Session, Exited: recovering || err == nil && !live,
+		Usage: usage, MemberID: h.spec.Member, Epoch: epoch, SessionID: h.usage.Session,
+		Exited:           recovering || err == nil && !live && !h.retryFresh(),
 		RestartAttempted: restartAttempted, RestartOK: restartOK, Rotated: rotated && !recovering,
 		AttentionKind: attention, ContextLeftPct: pct, ContextUnavailableReason: reason,
 		Problem: h.problem(),

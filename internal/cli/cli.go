@@ -29,6 +29,12 @@ func (e helpError) Error() string { return string(e) }
 
 // Run handles one teuet invocation and returns its process exit status (SPEC §14.1).
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 1 && args[0] == nodeagent.ClaudeContextArg {
+		if err := nodeagent.RecordClaudeContext(stdin, stdout); err != nil {
+			return printError(stderr, err, 1)
+		}
+		return 0
+	}
 	if len(args) > 0 && args[0] == resourceHolderArg {
 		return resourceHolder(args[1:], stdin, stdout, stderr)
 	}

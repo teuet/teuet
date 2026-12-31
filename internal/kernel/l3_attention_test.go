@@ -36,7 +36,7 @@ func TestHostedL3PromptIsToldUntilItIsOver(t *testing.T) {
 			told := wait(5*time.Minute, domain.L3AttentionAwaitingApproval)
 			equal(t, "told after 5 minutes", len(told), 1)
 			equal(t, "addressee", told[0].Addressee, owner.ID)
-			for _, want := range []string{"#/fleet", "teuet node attach sess-1"} {
+			for _, want := range []string{"#/fleet", "tmux attach -t =teuet-l3-" + string(owner.ID)} {
 				if !strings.Contains(told[0].Message, want) {
 					t.Fatalf("message %q lacks %q", told[0].Message, want)
 				}
