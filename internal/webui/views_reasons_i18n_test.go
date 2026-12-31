@@ -99,6 +99,14 @@ func TestChineseInsights(t *testing.T) {
 	}
 	eff.DossierCosts = []domain.DossierCostRow{{Handle: "O1.KR1.W1", Title: "Example_title", State: domain.DossierConfirmed}}
 	eff.TokenWaste = []domain.TokenWasteShare{{Owner: "alice", Unavailable: "3 finished rounds, 5 needed"}}
+	run := domain.Run{DossierID: new(domain.ID("item")), Role: domain.RunWorker, Runtime: "codex",
+		Model: new("example-model"), Tokens: new(int64(100)), LeasedAt: &eff.AsOf, EndedAt: &eff.AsOf}
+	eff.Profiles = []domain.ModelProfile{{Runtime: run.Runtime, Model: *run.Model,
+		ByWorkType: []domain.ProfileWorkType{{Cost: metrics.Prices{}.RunAmount(run)}}}}
+	eff.TokenWaste = append(eff.TokenWaste, metrics.MeasureTokenWaste(
+		[]domain.Dossier{{ID: *run.DossierID, Owner: "bob"}}, []domain.Run{run}, nil, nil, eff.AsOf)...)
+	eff.TokenWaste = append(eff.TokenWaste, domain.TokenWasteShare{Owner: "carol",
+		PricingReason: "Could not price 2 runs and 1 supervisor session (conflicting prices for local/m, run did not record a model, token breakdown is unavailable for other)."})
 	mock.evolution.TrackStatus = map[domain.GenomeTrack]string{
 		domain.TrackRouterState: "Waiting for the router seed.",
 		domain.TrackPolicyPack:  "Example_title — Awaiting approval.",
@@ -142,6 +150,18 @@ func TestChineseInsights(t *testing.T) {
 	}
 	browser.Eval(t, `location.hash = "#/insights/efficiency"`)
 	browser.WaitSelector(t, `[data-table="top-items"]`)
+	waste := browser.EvalString(t, `document.querySelector('[data-section="token-waste"]').textContent`)
+	for _, want := range []string{
+		"无法计算1 次运行的费用（未声明 codex/example-model 的价格）。",
+		"无法计算2 次运行和1 次监督者会话的费用（local/m 的价格冲突，运行未记录模型，other 的令牌用量明细不可用）。",
+	} {
+		if !strings.Contains(waste, want) {
+			t.Errorf("token waste missing %q", want)
+		}
+	}
+	if !strings.Contains(browser.EvalString(t, `document.querySelector('[data-table="profiles"] .note[aria-label*="codex/example-model"]').ariaLabel`), "未声明 codex/example-model 的价格") {
+		t.Error("profile cost reason missing Chinese")
+	}
 	text := browser.EvalString(t, `document.querySelector("#view-root").textContent + [...document.querySelectorAll(".note")].map((n) => n.ariaLabel).join(" ")`)
 	for _, want := range []string{"事项", "额外开销", "运行数", "执行者", "审阅者", "不适用", "已完成 3 轮，需要 5 轮", "local_runtime", "example_model", "Example_title"} {
 		if !strings.Contains(text, want) {

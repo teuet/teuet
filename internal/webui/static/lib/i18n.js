@@ -36,7 +36,9 @@ export function registerMessages(dict) {
     }
     const pattern = en.replace(/[.*+?^$()|[\]\\]/g, "\\$&")
       .replace(/\{(\w+)\}/g, (_, name) => {
-        const value = { title: ".+", root: ".+", causes: "[^:]+", date: "[0-9-]+ [0-9:]+ UTC", tier: "[a-zA-Z]+", detection: "[^()]+" }[name] || "\\d+";
+        const value = { title: ".+", root: ".+", model: ".+", details: ".+",
+          counts: "\\d+ runs?(?: and \\d+ supervisor sessions?)?|\\d+ supervisor sessions?",
+          causes: "[^:]+", date: "[0-9-]+ [0-9:]+ UTC", tier: "[a-zA-Z]+", detection: "[^()]+" }[name] || "\\d+";
         return "(?<" + name + ">" + value + ")";
       });
     reasonTemplates.push([key, new RegExp("^" + pattern + "$")]);
@@ -88,6 +90,13 @@ function translateSingleReason(raw) {
     const match = pattern.exec(raw);
     if (!match) continue;
     const params = { ...match.groups };
+    if (params.counts && lang === "zh") {
+      params.counts = params.counts.split(" and ").map((group) => {
+        const [n, kind] = group.split(" ");
+        return t(kind === "run" || kind === "runs" ? "reason.unpriced_runs" : "reason.unpriced_sessions", { n });
+      }).join("和");
+      params.details = params.details.split(", ").map(translateReason).join(t("common.listSep"));
+    }
     if (params.tier && hasMessage("tier." + params.tier)) params.tier = t("tier." + params.tier);
     if (params.detection) {
       const detail = translateReason(params.detection);
