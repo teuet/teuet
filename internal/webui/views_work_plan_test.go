@@ -19,8 +19,9 @@ func checkWorkPlanStyles(t *testing.T, browser *cdp.Page) {
 		const style = selector => getComputedStyle(document.querySelector(selector));
 		const rate = document.querySelector('[data-key="kr:kr-1-3"] .planning').textContent;
 		if (!rate.includes("Expected today 0.999 · Difference −0.001")) errors.push(rate);
-		for (const selector of ['.map-count[data-state="running"] .rail-glyph', '.cell[data-status="running"] .glyph']) {
-			if (style(selector).animationIterationCount === "infinite") errors.push(selector + " pulses");
+		for (const selector of ['.map-summary .map-count[data-state="running"] .rail-glyph', '.map-legend .rail-glyph', '.w-row[data-landed="true"] .glyph']) {
+			const el = document.querySelector(selector);
+			if (el && getComputedStyle(el).animationIterationCount === "infinite") errors.push(selector + " pulses");
 		}
 		const hex = color => "#" + color.match(/\d+/g).map(n => Number(n).toString(16).padStart(2, "0")).join("");
 		const colors = [hex(style(".o-head").backgroundColor),
@@ -396,7 +397,7 @@ func TestWorkLeftColumnFullPlanAndEdgeCases(t *testing.T) {
 	defer cancel()
 	setViewport(t, browser, 1280, 900, false)
 	browser.Navigate(t, h.srv.URL+"/#/work")
-	browser.Wait(t, `document.querySelectorAll(".work-rail .rail-entry").length === 2`)
+	browser.Wait(t, `document.querySelectorAll(".work-rail .rail-entry").length === 2 && !document.querySelector(".plan-verdict-val[data-counting]")`)
 	got := browser.EvalString(t, fmt.Sprintf(`(() => {
 		const box = document.querySelector(".plan-box");
 		const check = (target) => {

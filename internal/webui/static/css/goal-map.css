@@ -44,21 +44,15 @@
 .map-gauge { flex: none; font-weight: 600; }
 .map-gauge small { display: block; font-size: 11px; font-weight: 400; }
 .map-pace { font-weight: 600; color: var(--ink-faint); }
-.map-dial { position: relative; width: 86px; height: 44px; overflow: hidden; text-align: center; }
-.map-dial .plan-meter {
-  display: block;
-  width: 86px;
-  height: 86px;
-  border-radius: 50%;
-  background: conic-gradient(from 270deg, var(--done) calc(var(--reach) / 2), var(--track) 0);
-  mask: radial-gradient(circle, transparent 57%, black 58%);
-}
-.map-dial .plan-meter[data-behind="true"] {
-  background: conic-gradient(from 270deg, var(--done) calc(var(--reach) / 2), var(--danger) 0 calc(var(--tick) / 2), var(--track) 0);
-}
-.map-dial :is(.plan-meter-fill, .plan-meter-deficit) { display: none; }
-.map-dial .plan-meter-tick { left: 50% !important; top: 0; bottom: auto; height: 10px; transform-origin: 50% 43px; }
-.map-dial b { position: absolute; inset: auto 0 0; font-size: 12px; }
+.map-dial { position: relative; width: 86px; height: 48px; overflow: visible; text-align: center; }
+.map-dial-svg { display: block; width: 86px; height: 48px; }
+.map-dial-track { fill: none; stroke: var(--track); stroke-width: 7; stroke-linecap: round; }
+.map-dial-deficit { fill: none; stroke: var(--danger); stroke-opacity: 0.24; stroke-width: 7; stroke-linecap: round; }
+.map-dial-arc { fill: none; stroke: var(--done); stroke-width: 7; stroke-linecap: round; }
+.map-dial-arc[data-behind="true"] { stroke: var(--danger); }
+.map-dial-arc[data-reveal="in"] { animation: map-arc-in 900ms var(--ease-out) 1 backwards; }
+.map-dial-tick { stroke: var(--ink); stroke-width: 2; stroke-linecap: round; }
+.map-dial b { position: absolute; inset: auto 0 2px; font-size: 12px; }
 .map-list { display: grid; gap: 6px; }
 .map-well { min-width: 0; padding: 9px; background: var(--well); box-shadow: var(--recess); border-radius: 14px; }
 .map-well details { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 10px; }
@@ -86,9 +80,26 @@
 .map-results { display: flex; flex-wrap: wrap; gap: 8px; align-content: start; align-items: start; min-width: 0; }
 .map-minis { flex: 1 1 260px; min-width: 0; }
 .map-mini-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(66px, 1fr)); gap: 5px; align-content: start; }
-.map-block { min-width: 0; border-radius: 10px; background: var(--sheen), var(--s1); box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1); }
+.map-block { position: relative; min-width: 0; border-radius: 10px; background: var(--sheen), var(--s1); box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1); transition: transform var(--dur-base) var(--spring), box-shadow var(--dur-base) var(--ease-out); }
+.map-block:hover { transform: translateY(-2px); z-index: 2; box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), var(--amb-3); }
+.map-block:active { transform: scale(0.985); }
 .map-block[data-large="true"] { flex: 1 1 280px; max-width: 440px; }
 .map-block[data-live="true"] { box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), 0 6px 18px -12px var(--live); }
+.map-block[data-live="true"]:hover { box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), 0 6px 18px -12px var(--live), var(--amb-3); }
+.map-block[data-live="true"][data-motion-live="on"]::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  box-shadow: var(--breath-live); opacity: 0.35; will-change: opacity;
+  animation: live-breathe 3.6s ease-in-out infinite alternate;
+  animation-delay: calc(var(--d, 0) * -0.9s);
+}
+.map-sweep { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
+.map-block[data-live="true"][data-motion-live="on"] > .map-sweep::after {
+  content: ""; position: absolute; inset: 0; width: 100%; height: 100%;
+  background: linear-gradient(104deg, transparent 38%, var(--sweep-live) 50%, transparent 62%);
+  transform: translateX(-120%); will-change: transform;
+  animation: live-sweep 7.6s var(--ease-out) infinite;
+  animation-delay: calc(var(--d, 0) * 1.1s);
+}
 .map-block[data-large="false"]:has(.map-warning) { grid-column: span 2; }
 .map-block[data-large="false"][data-empty="true"] { grid-column: span 2; }
 .map-result { display: block; padding: 9px 11px; }
@@ -98,9 +109,22 @@
 .map-block[data-large="false"] b { font-size: 10px; font-weight: 500; }
 .map-empty { font-size: 10px; font-weight: 400; color: var(--ink-faint); white-space: nowrap; }
 .map-cells { position: relative; display: flex; gap: 2px; height: 10px; margin: 9px 0 3px; }
-.map-cells i { flex-basis: 0; min-width: 0; border-radius: 3px; background: var(--track); box-shadow: var(--recess); }
+.map-cells i { position: relative; flex-basis: 0; min-width: 0; border-radius: 3px; background: var(--track); box-shadow: var(--recess); }
 .map-cells i[data-state="landed"] { background: var(--done); box-shadow: var(--fill-hi); }
 .map-cells i[data-state="running"] { background: linear-gradient(var(--live-hi), var(--live)); box-shadow: var(--fill-hi), var(--glow-live); }
+.map-block[data-live="true"] .map-cells i[data-state="running"][data-motion-live="on"]::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  box-shadow: 0 0 10px 0 var(--live); opacity: 0.25; will-change: opacity;
+  animation: live-breathe 1.7s ease-in-out infinite alternate;
+  animation-delay: calc(var(--i, 0) * -0.42s);
+}
+.map-block[data-live="true"] .map-cells i[data-state="running"][data-motion-live="on"]::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(100deg, transparent 25%, var(--rail-light) 50%, transparent 75%);
+  opacity: 0; will-change: opacity;
+  animation: live-glint 3.4s var(--ease-out) infinite;
+  animation-delay: calc(var(--i, 0) * 0.16s);
+}
 .map-cells i[data-state="person"] { background: var(--hold); box-shadow: var(--fill-hi); }
 .map-cells i[data-state="blocked"] { background: var(--danger-bg); box-shadow: inset 0 0 0 1px var(--danger); }
 .map-cells.grouped i:is([data-state="running"], [data-state="person"], [data-state="blocked"]) { min-width: 3px; }
@@ -112,7 +136,9 @@
 .map-block[data-large="false"] .map-cells i { border-radius: 1px; }
 .map-items { padding: 0 11px 6px; gap: 5px; }
 .map-items[data-state="running"] { flex-direction: column; align-items: stretch; gap: 3px; }
-.map-item { font-size: 11px; border-radius: var(--r-tag); background: var(--well); padding: 2px 6px; gap: 6px; max-width: 100%; }
+.map-item { font-size: 11px; border-radius: var(--r-tag); background: var(--well); padding: 2px 6px; gap: 6px; max-width: 100%; transition: transform var(--dur-fast) var(--spring); }
+.map-item:hover { transform: translateY(-1px) scale(1.03); }
+.map-item:active { transform: scale(0.96); }
 .map-items[data-state="running"] .map-item { flex-wrap: nowrap; white-space: nowrap; }
 .map-item[data-latest] { box-shadow: var(--edge-ring); }
 .map-item > b { flex: none; }
@@ -125,8 +151,32 @@
 .map-recent-time { margin-left: auto; color: var(--ink-faint); flex: none; }
 .map-warning { display: block; margin-top: 6px; color: var(--danger-ink); font-size: 11px; overflow-wrap: anywhere; }
 .map-dep-fallback[hidden] { display: none; }
-.map-arrow { position: absolute; transform-origin: left; border-top: 2px dashed var(--danger); pointer-events: none; }
-.map-arrow::after { content: ""; position: absolute; right: 0; top: -5px; border: 4px solid transparent; border-left: 6px solid var(--danger); border-right: 0; }
+
+/* Live dependency flow: static trace + compositor-driven marching dashes + rare spark. */
+.map-arrow { position: absolute; height: 12px; pointer-events: none; z-index: 3; transform-origin: 0 6px; }
+.map-arrow-base { position: absolute; left: 0; right: 6px; top: 5.25px; height: 1.5px; border-radius: 1px; background: var(--danger); opacity: 0.28; }
+.map-arrow-track { position: absolute; inset: 0 6px 0 0; overflow: hidden; }
+.map-arrow-dash { position: absolute; left: -20px; right: 0; top: 5.25px; height: 1.5px; background: repeating-linear-gradient(90deg, var(--danger) 0 4px, transparent 4px 10px); }
+.map-arrow[data-motion-live="on"] .map-arrow-dash { will-change: transform; animation: live-march 1.5s linear infinite; }
+.map-arrow-spark { position: absolute; left: -16px; top: 4.8px; width: 16px; height: 2.4px; border-radius: 1.2px; background: var(--danger-ink); opacity: 0; }
+.map-arrow[data-motion-live="on"] .map-arrow-spark { will-change: transform, opacity; animation: live-spark 5.6s var(--ease-out) infinite; animation-delay: calc(var(--e, 0) * 1.1s); }
+.map-arrow-origin { position: absolute; left: -2.2px; top: 3.8px; width: 4.4px; height: 4.4px; border-radius: 50%; background: var(--danger); }
+.map-arrow-head { position: absolute; right: 0; top: 2.5px; width: 0; height: 0; border-style: solid; border-width: 3.5px 0 3.5px 7px; border-color: transparent transparent transparent var(--danger); }
+
+/* Running worker dot halo in map blocks and objective headers (never legend or summary). */
+:is(.map-block[data-live="true"] .map-items, .map-block[data-live="true"] .map-recent, .map-well summary) .rail-glyph[data-state="running"][data-motion-live="on"]::before {
+  content: ""; position: absolute; inset: -1px; border-radius: 50%; pointer-events: none;
+  background: var(--live); opacity: 0; will-change: transform, opacity;
+  animation: live-halo 2.8s var(--ease-out) infinite;
+}
+
+@keyframes live-breathe { 0% { opacity: 0.30; } 100% { opacity: 1; } }
+@keyframes live-sweep { 0% { transform: translateX(-120%); } 46%, 100% { transform: translateX(120%); } }
+@keyframes live-glint { 0%, 55%, 100% { opacity: 0; } 25% { opacity: 0.55; } }
+@keyframes live-halo { 0% { transform: scale(0.9); opacity: 0.5; } 70%, 100% { transform: scale(2.9); opacity: 0; } }
+@keyframes live-march { 0% { transform: translateX(0); } 100% { transform: translateX(20px); } }
+@keyframes live-spark { 0% { transform: translateX(0); opacity: 0; } 6% { opacity: 0.95; } 34% { opacity: 0.95; } 42%, 100% { transform: translateX(var(--len, 120px)); opacity: 0; } }
+@keyframes map-arc-in { 0% { stroke-dashoffset: 100; } }
 .map-legend { gap: 8px 14px; margin: 12px 3px 0; font-size: 11px; }
 .map-key::before { content: ""; display: inline-block; height: 10px; width: 2px; background: var(--ink); margin-right: 6px; }
 
@@ -154,9 +204,8 @@
   .map-top { gap: 6px; margin-bottom: 8px; }
   .map-summary { gap: 4px 10px; }
   .map-summary a { display: inline-flex; align-items: center; }
-  .map-dial { width: 70px; height: 36px; }
-  .map-dial .plan-meter { width: 70px; height: 70px; }
-  .map-dial .plan-meter-tick { transform-origin: 50% 35px; }
+  .map-dial { width: 70px; height: 40px; }
+  .map-dial-svg { width: 70px; height: 40px; }
   .map-list { gap: 4px; }
   .map-well, .map-well[data-low="true"] { padding: 0 7px; border-radius: 10px; }
   .map-well details, .map-well[data-low="true"] details { display: block; }
@@ -175,4 +224,17 @@
   .map-block[data-large="false"] .map-result, .map-well[data-low="true"] .map-result { min-height: 44px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; }
   .map-gauge { font-size: 11px; }
   .map-gauge small { max-width: 75px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-block::before, .map-sweep::after,
+  .map-cells i::before, .map-cells i::after,
+  .map-arrow-dash, .map-arrow-spark,
+  .map-dial-arc,
+  .goal-map .rail-glyph::before {
+    animation: none !important;
+    transition: none !important;
+  }
+  .map-arrow-spark { opacity: 0 !important; }
+  .map-block:hover, .map-block:active, .map-item:hover, .map-item:active { transform: none !important; }
 }

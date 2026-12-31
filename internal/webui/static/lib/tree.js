@@ -473,6 +473,7 @@ export function patchRow(row, c, fx, settled, asOf, me, holds) {
   STAGES.forEach((s, i) => patchCell(track.children[i], c, s, fx, settled, s === headlineStage));
   const firstOpen = STAGES.findIndex((_, i) => track.children[i].dataset.status !== "passed");
   track.style.setProperty("--through", String(firstOpen < 0 ? 1 : firstOpen / (STAGES.length - 1)));
+  if (c.display_state === "running") track.style.setProperty("--r", String(Math.min((c.display_rank || 1) - 1, 12)));
   patchMarks(row.querySelector(".w-early"), c, EARLY_STAGES);
   patchMarks(row.querySelector(".w-flag"), c, LATE_STAGES);
   // One rerun figure per row (not one per cell), from the Work stage's own attempts (2.5).
@@ -707,6 +708,7 @@ export function patchKR(blk, kr, fx, settled, rows, asOf) {
     bar.hidden = false;
     setNumberPair(figure, p.landed, p.scope, fx);
     const fillEl = blk.querySelector(".kr-bar-fill");
+    fillEl.dataset.revealKey = `kr-bar:${k.id}`;
     const nextFill = Math.max(0, Math.min(1, p.landed / p.scope));
     const prevRaw = fillEl.style.getPropertyValue("--fill");
     const prevFill = prevRaw === "" ? nextFill : Number(prevRaw);
@@ -866,10 +868,10 @@ function createPlanBox() {
       el("span", { class: "plan-fig mono tabular" })),
     el("div", { class: "plan-verdict" },
       el("span", { class: "plan-verdict-label" }, t("work.plan.vsExpected")),
-      el("span", { class: "plan-verdict-val mono tabular" })),
+      el("span", { class: "plan-verdict-val mono tabular", dataset: { countUp: "true", revealKey: "plan-verdict" } })),
     el("div", { class: "plan-behind", hidden: true }),
     el("div", { class: "plan-meter", role: "img" },
-      el("span", { class: "plan-meter-fill" }),
+      el("span", { class: "plan-meter-fill", dataset: { revealKey: "plan-meter" } }),
       el("span", { class: "plan-meter-deficit", hidden: true }),
       el("span", { class: "plan-meter-tick", hidden: true })),
     el("div", { class: "plan-time" }),
@@ -1034,6 +1036,7 @@ function patchRailEntry(node, lane) {
 
   const reached = plan?.reached?.value ?? outcome.achieved ?? 0;
   const target = plan?.target?.value ?? outcome.krs ?? 0;
+  node.querySelector(".rail-meter-fill").dataset.revealKey = `rail-meter:${o.id}`;
   patchPlanMeter(node.querySelector(".rail-meter"), {
     reached, target, expectedVal: plan?.expected?.value ?? null, behind, timeShare,
   });

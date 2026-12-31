@@ -435,8 +435,8 @@ func TestWorkCalmVisualSystem(t *testing.T) {
 			if (!runBg.includes("radial-gradient")) bad.push("running-no-gradient=" + runBg);
 			if (!landedBg.includes("radial-gradient") || landedBg === runBg) bad.push("landed-gradient=" + landedBg);
 			if (cs('.w-row[data-landed="true"] .glyph').boxShadow !== "none") bad.push("landed-glows");
-			// Nothing moves for ever.
-			for (const sel of ['.cell[data-status="running"] .glyph', '.map-count[data-state="running"] .rail-glyph', '.pulse-live']) {
+			// Non-live states stay still; summary/legend dots never animate.
+			for (const sel of ['.w-row[data-landed="true"] .glyph', '.map-legend .rail-glyph', '.map-summary .map-count[data-state="running"] .rail-glyph']) {
 				if (cs(sel).animationName !== "none") bad.push("infinite-anim:" + sel + "=" + cs(sel).animationName);
 			}
 			// Glow on running dots + rail mark; glass only on topbar; solid data areas.

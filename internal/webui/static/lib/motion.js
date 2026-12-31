@@ -227,3 +227,183 @@ export async function whenSlow(promise, showSkeleton, { delay = 120 } = {}) {
     if (typeof hide === "function") hide();
   }
 }
+
+// Lasting CSS motion candidates in priority order with their animation count (so total running CSS animations stays <= 40).
+const LIVE_CANDIDATES = [
+  [".map-block[data-live='true']", 2],
+  [".map-arrow", 2],
+  [".map-block[data-live='true'] :is(.map-items, .map-recent) .rail-glyph[data-state='running']", 1],
+  [".map-well summary .map-count[data-state='running'] .rail-glyph[data-state='running']", 1],
+  [".w-row[data-hl='running'] .w-track", 1],
+  [".w-row[data-hl='running'] .cell[data-status='running'] .glyph", 1],
+  [".w-row[data-display='running'] .w-handle .rail-glyph[data-state='running']", 1],
+  [".map-block[data-live='true'] .map-cells i[data-state='running']", 2],
+];
+
+export function countUp(node) {
+  if (!node || reduced() || pageHidden()) return;
+  const finalText = node.textContent || "";
+  const m = finalText.match(/^([+\-\u2212]?)(\d+)(.*)$/);
+  if (!m) return;
+  const [, pre, digits, suf] = m;
+  const to = Number(digits);
+  if (!Number.isFinite(to) || to <= 0) return;
+  const dur = Math.min(480, 220 + Math.min(to, 20) * 12);
+  let start = 0;
+  let stopped = false;
+  const done = () => {
+    if (stopped) return;
+    stopped = true;
+    running.delete(entry);
+    node.textContent = finalText;
+    delete node.dataset.counting;
+  };
+  const entry = { node, end: done };
+  running.add(entry);
+  node.dataset.counting = "true";
+  node.textContent = `${pre}0${suf}`;
+  const stepFrame = (now) => {
+    if (stopped || !node.isConnected || reduced() || pageHidden()) return done();
+    if (!start) start = now;
+    const p = Math.min(1, (now - start) / dur);
+    const eased = 1 - Math.pow(1 - p, 3);
+    node.textContent = `${pre}${Math.round(to * eased)}${suf}`;
+    if (p < 1) frame(stepFrame);
+    else done();
+  };
+  frame(stepFrame);
+}
+
+// observeLiveMotion gates lasting CSS animations to elements currently in view, capped at MAX_ANIMATED total animations,
+// and pauses everything when the page is hidden or reduced motion is requested.
+export function observeLiveMotion(root, { max = MAX_ANIMATED } = {}) {
+  const observed = new Map(); // node -> weight
+  const visible = new Set();
+  let ordered = [];
+
+  const syncHidden = () => {
+    if (document?.documentElement) document.documentElement.dataset.pageHidden = String(pageHidden());
+  };
+
+  const apply = () => {
+    syncHidden();
+    const allow = !reduced() && !pageHidden();
+    let used = 0;
+    for (const node of ordered) {
+      if (!node.isConnected) continue;
+      const weight = observed.get(node) || 1;
+      const on = allow && visible.has(node) && used + weight <= max;
+      if (on) {
+        used += weight;
+        if (node.dataset.motionLive !== "on") node.dataset.motionLive = "on";
+      } else if (node.dataset.motionLive) {
+        delete node.dataset.motionLive;
+      }
+    }
+  };
+
+  const io = typeof IntersectionObserver === "function"
+    ? new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) visible.add(e.target);
+        else visible.delete(e.target);
+      }
+      apply();
+    }, { threshold: 0 })
+    : null;
+
+  const sync = () => {
+    if (!root?.isConnected) return;
+    const next = new Map();
+    const list = [];
+    for (const [sel, weight] of LIVE_CANDIDATES) {
+      for (const node of root.querySelectorAll(sel)) {
+        if (next.has(node)) continue;
+        next.set(node, weight);
+        list.push(node);
+      }
+    }
+    for (const node of observed.keys()) {
+      if (!next.has(node)) {
+        io?.unobserve(node);
+        visible.delete(node);
+        delete node.dataset.motionLive;
+      }
+    }
+    for (const [node, weight] of next) {
+      if (!observed.has(node)) {
+        io?.observe(node);
+        if (inView(node)) visible.add(node);
+      }
+      observed.set(node, weight);
+    }
+    for (const node of [...observed.keys()]) if (!next.has(node)) observed.delete(node);
+    ordered = list;
+    apply();
+  };
+
+  const onVis = () => apply();
+  const mq = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
+  const onMQ = () => apply();
+  document?.addEventListener("visibilitychange", onVis);
+  mq?.addEventListener?.("change", onMQ);
+  syncHidden();
+
+  return {
+    sync,
+    dispose() {
+      io?.disconnect();
+      document?.removeEventListener("visibilitychange", onVis);
+      mq?.removeEventListener?.("change", onMQ);
+      for (const node of observed.keys()) delete node.dataset.motionLive;
+      observed.clear();
+      visible.clear();
+      ordered = [];
+    },
+  };
+}
+
+// observeReveals plays one-shot meter fills and number count-ups the first time each keyed node enters view in a visit.
+export function observeReveals(root, seen = new Set()) {
+  const watched = new Set();
+  const reveal = (node) => {
+    const key = node.dataset.revealKey;
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    if (reduced() || pageHidden()) return;
+    if (node.dataset.countUp === "true") countUp(node);
+    else node.dataset.reveal = "in";
+  };
+
+  const io = typeof IntersectionObserver === "function"
+    ? new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        io.unobserve(e.target);
+        watched.delete(e.target);
+        reveal(e.target);
+      }
+    }, { threshold: 0.05 })
+    : null;
+
+  const sync = () => {
+    if (!root?.isConnected) return;
+    for (const node of root.querySelectorAll("[data-reveal-key]")) {
+      const key = node.dataset.revealKey;
+      if (!key || seen.has(key) || watched.has(node)) continue;
+      if (!io || inView(node)) reveal(node);
+      else {
+        watched.add(node);
+        io.observe(node);
+      }
+    }
+  };
+
+  return {
+    sync,
+    dispose() {
+      io?.disconnect();
+      watched.clear();
+    },
+  };
+}

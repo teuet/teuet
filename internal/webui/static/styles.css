@@ -62,11 +62,15 @@
   --edge-ring: 0 0 0 1px rgba(22, 34, 58, 0.075);
   --amb-1: 0 1px 2px rgba(22, 34, 58, 0.05);
   --amb-2: 0 10px 26px -16px rgba(40, 64, 110, 0.20);
+  --amb-3: 0 20px 34px -22px rgba(40, 64, 110, 0.38);
   --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0) 50%, rgba(40, 64, 110, 0.022));
   --recess: inset 0 1px 2px rgba(22, 34, 58, 0.16);
   --fill-hi: inset 0 1px 0 rgba(255, 255, 255, 0.38);
   --hover: rgba(22, 34, 58, 0.03);
   --glow-live: 0 0 6px -2px var(--live);
+  --breath-live: 0 0 0 1px rgba(14, 158, 110, 0.34), 0 0 20px -9px rgba(14, 158, 110, 0.40), 0 18px 32px -18px rgba(14, 158, 110, 0.50);
+  --sweep-live: rgba(14, 158, 110, 0.085);
+  --rail-light: rgba(255, 255, 255, 0.92);
 
   /* Colour temperature wash (<= 5% alpha, overview and map only) */
   --wash-warm: rgba(211, 59, 59, 0.05);
@@ -107,6 +111,8 @@
   /* Motion: ease-out for entrances, ease-in-out for on-screen movement; never ease-in on UI */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --spring: cubic-bezier(0.34, 1.5, 0.5, 1);
+  --spring-soft: cubic-bezier(0.3, 1.28, 0.42, 1);
   --dur-fast: 120ms;
   --dur-base: 200ms;
   --dur-panel: 300ms;
@@ -157,11 +163,15 @@
     --edge-ring: 0 0 0 1px rgba(255, 255, 255, 0.035);
     --amb-1: 0 1px 2px rgba(0, 0, 0, 0.40);
     --amb-2: 0 10px 28px -12px rgba(0, 0, 0, 0.55);
+    --amb-3: 0 20px 38px -20px rgba(0, 0, 0, 0.78);
     --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.024), rgba(255, 255, 255, 0) 42%);
     --recess: inset 0 1px 2px rgba(0, 0, 0, 0.45);
     --fill-hi: inset 0 1px 0 rgba(255, 255, 255, 0.22);
     --hover: rgba(255, 255, 255, 0.028);
     --glow-live: 0 0 9px -1px var(--live);
+    --breath-live: 0 0 0 1px rgba(47, 215, 155, 0.30), 0 0 24px -9px rgba(47, 215, 155, 0.55), 0 18px 38px -18px rgba(47, 215, 155, 0.70);
+    --sweep-live: rgba(190, 255, 232, 0.075);
+    --rail-light: rgba(255, 255, 255, 0.90);
 
     --wash-warm: rgba(255, 107, 107, 0.05);
     --wash-cool: rgba(91, 157, 255, 0.05);
@@ -212,11 +222,15 @@
   --edge-ring: 0 0 0 1px rgba(255, 255, 255, 0.035);
   --amb-1: 0 1px 2px rgba(0, 0, 0, 0.40);
   --amb-2: 0 10px 28px -12px rgba(0, 0, 0, 0.55);
+  --amb-3: 0 20px 38px -20px rgba(0, 0, 0, 0.78);
   --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.024), rgba(255, 255, 255, 0) 42%);
   --recess: inset 0 1px 2px rgba(0, 0, 0, 0.45);
   --fill-hi: inset 0 1px 0 rgba(255, 255, 255, 0.22);
   --hover: rgba(255, 255, 255, 0.028);
   --glow-live: 0 0 9px -1px var(--live);
+  --breath-live: 0 0 0 1px rgba(47, 215, 155, 0.30), 0 0 24px -9px rgba(47, 215, 155, 0.55), 0 18px 38px -18px rgba(47, 215, 155, 0.70);
+  --sweep-live: rgba(190, 255, 232, 0.075);
+  --rail-light: rgba(255, 255, 255, 0.90);
 
   --wash-warm: rgba(255, 107, 107, 0.05);
   --wash-cool: rgba(91, 157, 255, 0.05);

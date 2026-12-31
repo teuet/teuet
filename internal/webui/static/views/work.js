@@ -9,7 +9,7 @@ import { agoText } from "../lib/time.js";
 import { el, humanToken } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 import { isTyping } from "../lib/keys.js";
-import { skeleton, whenSlow, scrollToAndFlash, frame, beginUpdate, finishAnimations, select } from "../lib/motion.js";
+import { skeleton, whenSlow, scrollToAndFlash, frame, beginUpdate, finishAnimations, select, observeLiveMotion, observeReveals } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
   createBlock, createRail, patchBlock, patchList, patchRail, shownRows, step, stageName, statusName, outcomeText,
@@ -244,6 +244,8 @@ function toggleExpandAll() {
   if (allExpanded(W.tree)) collapseAll(W.tree);
   else expandAll(W.tree);
   syncExpandAllLabel();
+  W.liveMotion?.sync();
+  W.reveals?.sync();
 }
 
 function syncExpandAllLabel() {
@@ -396,6 +398,8 @@ function paint(view, budget, fx) {
   else markSelected();
   clearLanded();
   syncExpandAllLabel();
+  W.liveMotion?.sync();
+  W.reveals?.sync();
   frame(markHere);
   return complete;
 }
@@ -478,6 +482,8 @@ function setViewMode(mode) {
   W.map.hidden = W.expandButton.hidden = W.tree.hidden;
   W.people.hidden = next !== "people";
   W.empty.hidden = next === "people" || !W.view || boardLanes(W.view).length > 0;
+  W.liveMotion?.sync();
+  W.reveals?.sync();
 }
 
 // showProgressive paints a board: headers, figures and the map for every Objective at once (cheap
@@ -649,7 +655,12 @@ function build(root, ctx) {
     if (W?.knownStrip && !W.knownStrip.hidden) scrollToAndFlash(W.knownStrip);
   });
   W?.map.dispose();
-  const map = createMap(jumpFromMap);
+  W?.liveMotion?.dispose();
+  W?.reveals?.dispose();
+  const seenReveals = new Set();
+  const liveMotion = observeLiveMotion(root);
+  const reveals = observeReveals(root, seenReveals);
+  const map = createMap(jumpFromMap, () => { liveMotion.sync(); reveals.sync(); });
   const expandButton = el("button", { type: "button", class: "btn btn-sm work-expand", on: { click: toggleExpandAll } }, t("work.expandAll"));
   const knownList = el("ul", { class: "known-list" });
   const knownHead = el("div", { class: "known-head" },
@@ -669,7 +680,7 @@ function build(root, ctx) {
   const main = el("div", { class: "work-main" }, map, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
-  W = { root, ctx, rail, viewBar, people, map, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false };
+  W = { root, ctx, rail, viewBar, people, map, liveMotion, reveals, seenReveals, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false };
   ctx.setViewSurface?.({
     shortcuts: WORK_SHORTCUTS,
     commands: [
@@ -680,6 +691,9 @@ function build(root, ctx) {
     ],
   });
   root.addEventListener("pointerdown", () => { W.down = Date.now(); });
+  tree.addEventListener("click", (e) => {
+    if (e.target.closest(".kr-band, .kr-more")) frame(() => { W.liveMotion?.sync(); W.reveals?.sync(); });
+  });
   rail.addEventListener("click", (e) => { const b = e.target.closest("[data-target]"); if (b) jumpTo(b.dataset.target); });
   rail.addEventListener("toggle", () => { syncNavOffset(); frame(markHere); }, true);
   if (typeof ResizeObserver === "function") new ResizeObserver(() => { syncNavOffset(); frame(markHere); }).observe(rail);

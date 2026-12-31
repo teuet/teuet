@@ -12,13 +12,26 @@ const present = (counts) => active.some((s) => counts?.[s] > 0);
 const linkTo = (goal) => "#/work/" + encodeURIComponent(goal.handle || goal.id);
 const unknown = () => t("work.plan.unknown");
 
-function counter(state, n) {
+function counter(state, n, revealKey = "") {
+  const num = n != null
+    ? el("b", { class: "mono", dataset: revealKey ? { countUp: "true", revealKey } : {} }, n)
+    : null;
   return el("span", { class: "map-count", dataset: { state }, title: stateWord(state) }, stateMark(state),
-    n != null && el("b", { class: "mono" }, n), el("span", { class: "map-word" }, stateWord(state)));
+    num, el("span", { class: "map-word" }, stateWord(state)));
 }
 
-function counts(data, keys) {
-  return keys.filter((s) => data?.[s] > 0).map((s) => counter(s, data[s]));
+function counts(data, keys, prefix = "") {
+  return keys.filter((s) => data?.[s] > 0).map((s) => counter(s, data[s], prefix ? `${prefix}:${s}` : ""));
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svgEl(tag, attrs = {}, ...children) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v != null && v !== false) node.setAttribute(k, String(v));
+  }
+  for (const child of children) if (child) node.append(child);
+  return node;
 }
 
 // The plan's unit can differ from the number of items. Its scale comes from
@@ -45,17 +58,31 @@ function pace(plan, expected, bar) {
 function gauge(view, lane) {
   const goal = lane?.objective;
   const plan = goal ? goal.plan : view.plan;
+  const scopeKey = goal ? goal.id : "all";
   const bar = el("span", { class: "map-dial" });
-  const diff = pace(plan, goal ? goal.expected : view.expected_objectives, bar);
-  const meter = bar.firstChild;
+  const holder = el("span");
+  const diff = pace(plan, goal ? goal.expected : view.expected_objectives, holder);
+  const meter = holder.firstChild;
   const tick = meter.querySelector(".plan-meter-tick");
-  meter.style.setProperty("--reach", meter.firstChild.style.width);
-  meter.style.setProperty("--tick", tick.hidden ? "0%" : tick.style.left);
-  if (!tick.hidden) tick.style.transform = "rotate(" + (parseFloat(tick.style.left) * 1.8 - 90) + "deg)";
+  const reachPct = parseFloat(meter.firstChild.style.width) || 0;
+  const tickPct = tick.hidden ? 0 : (parseFloat(tick.style.left) || 0);
+  const behind = meter.dataset.behind === "true";
+  const arcPath = "M8 44 A38 38 0 0 1 84 44";
+  const arc = svgEl("path", {
+    class: "map-dial-arc", d: arcPath, pathLength: 100,
+    "stroke-dasharray": "100", "stroke-dashoffset": (100 - reachPct).toFixed(2),
+    "data-behind": String(behind), "data-reveal-key": `dial:${scopeKey}`,
+  });
+  const svg = svgEl("svg", { class: "map-dial-svg", viewBox: "0 0 92 52", "aria-hidden": "true" },
+    svgEl("path", { class: "map-dial-track", d: arcPath }),
+    behind && tickPct > reachPct ? svgEl("path", { class: "map-dial-deficit", d: arcPath, pathLength: 100, "stroke-dasharray": `${tickPct.toFixed(2)} 100` }) : null,
+    reachPct > 0 ? arc : null,
+    !tick.hidden ? svgEl("line", { class: "map-dial-tick", x1: 46, y1: 1, x2: 46, y2: 11, transform: `rotate(${(tickPct * 1.8 - 90).toFixed(1)} 46 44)` }) : null,
+  );
   const reached = plan?.reached?.value;
   const target = plan?.target?.value;
   const figure = reached != null && target != null ? reached + "/" + target : unknown();
-  bar.append(el("b", { class: "mono" }, figure));
+  bar.append(svg, el("b", { class: "mono", dataset: { countUp: "true", revealKey: `dial-fig:${scopeKey}` } }, figure));
   const coverage = !goal && view.expected_objectives > 0 && t("work.map.coverage", { n: view.expected_objectives });
   return el("div", { class: "map-gauge", title: diff.title }, bar,
     el("span", {}, t("work.plan.title"), " ", diff, coverage ? el("small", {}, coverage) : null));
@@ -82,9 +109,10 @@ function summary(view, lane, last) {
   const reached = lane ? lane.outcome?.achieved : view.overview?.all?.reached;
   const target = lane ? lane.outcome?.krs : view.overview?.all?.target;
   const figure = reached != null && target != null ? reached + "/" + target : unknown();
+  const scopeKey = lane ? lane.objective.id : "all";
   return [
-    el("span", { class: "map-total" }, el("b", { class: "mono" }, figure), t("work.krsUnit"), stateMark("landed"), stateWord("landed")),
-    ...counts(data.counts, states.slice(0, 4)),
+    el("span", { class: "map-total" }, el("b", { class: "mono", dataset: { countUp: "true", revealKey: `map-total:${scopeKey}` } }, figure), t("work.krsUnit"), stateMark("landed"), stateWord("landed")),
+    ...counts(data.counts, states.slice(0, 4), `map-sum:${scopeKey}`),
     !lane && behind ? el("span", { class: "map-behind" }, t("work.map.behind", { handle: behind.objective.handle })) : null,
     ...statusLinks(view),
     view.status?.some((l) => l.group !== "quota") ? null : el("span", { class: "map-last" }, last || t("work.map.idle")),
@@ -99,12 +127,21 @@ function cells(kr) {
   if (!data || !kr.tree?.scope) return bar;
   const grouped = kr.tree.scope > 40;
   bar.classList.toggle("grouped", grouped);
+  let runIndex = 0;
   for (const state of cellOrder) {
     const n = data[state];
     if (!n) continue;
-    const segment = el("i", { dataset: { state }, style: { flexGrow: grouped ? n : 1 }, title: n + " " + stateWord(state) });
-    if (grouped) bar.append(segment);
-    else for (let i = 0; i < n; i++) bar.append(segment.cloneNode());
+    if (grouped) {
+      const segment = el("i", { dataset: { state }, style: { flexGrow: n }, title: n + " " + stateWord(state) });
+      if (state === "running") segment.style.setProperty("--i", String(runIndex++));
+      bar.append(segment);
+    } else {
+      for (let i = 0; i < n; i++) {
+        const segment = el("i", { dataset: { state }, style: { flexGrow: 1 }, title: n + " " + stateWord(state) });
+        if (state === "running") segment.style.setProperty("--i", String(runIndex++));
+        bar.append(segment);
+      }
+    }
   }
   return bar;
 }
@@ -177,9 +214,10 @@ function renderWarning(w) {
   return el("span", { class: "map-warning", dataset: { kind: "holds" } }, "⚠ ", w.text);
 }
 
-function result(kr, asOf, me, warnings, low, multiNode) {
+function result(kr, asOf, me, warnings, low, multiNode, liveIndex = 0) {
   const k = kr.progress.key_result;
   const large = !low && present(kr.counts);
+  const live = kr.counts?.running > 0;
   const empty = kr.tree && kr.tree.scope === 0;
   const count = empty ? t("work.map.noItems") : kr.tree ? kr.tree.landed + "/" + kr.tree.scope : unknown();
   const handle = lastSeg(k.handle) || t("work.unfiled");
@@ -202,8 +240,11 @@ function result(kr, asOf, me, warnings, low, multiNode) {
       countNode),
     !empty ? bar : null,
     ...notes.map(renderWarning));
-  return el("li", { class: "map-block", dataset: { large, live: kr.counts?.running > 0, empty } },
+  const block = el("li", { class: "map-block", dataset: { large, live, empty } },
+    live ? el("i", { class: "map-sweep", "aria-hidden": "true" }) : null,
     heading, large ? items(kr, asOf, me, multiNode) : null);
+  if (live) block.style.setProperty("--d", String(liveIndex));
+  return block;
 }
 
 function objective(lane) {
@@ -213,12 +254,13 @@ function objective(lane) {
   const meter = el("span", { class: "map-meter" });
   const fallback = !o.plan && lane.outcome ? { reached: { value: lane.outcome.achieved }, target: { value: lane.outcome.krs } } : o.plan;
   const diff = pace(fallback, o.expected, meter);
+  meter.querySelector(".plan-meter-fill")?.setAttribute("data-reveal-key", `map-meter:${o.id}`);
   const title = t("work.map.goal", { handle, title: o.title, count });
   const tally = counts(lane.counts, active);
   const name = [title, diff.title, ...tally.map((n) => n.textContent)].join(" ");
   return el("summary", { title: name, "aria-label": name, dataset: { title: o.title } },
     el("span", { class: "map-title" }, renderHandle(handle), el("strong", { title: o.title }, o.title), diff),
-    meter, el("span", { class: "map-tally" }, el("b", { class: "mono" }, count), t("work.krsUnit"),
+    meter, el("span", { class: "map-tally" }, el("b", { class: "mono", dataset: { countUp: "true", revealKey: `map-tally:${o.id}` } }, count), t("work.krsUnit"),
       ...tally));
 }
 
@@ -257,7 +299,7 @@ function dependencies(view, cells) {
   return { warnings, edges };
 }
 
-export function createMap(jump) {
+export function createMap(jump, onDraw) {
   const scope = el("select", { class: "map-scope", "aria-label": t("work.rail.label") });
   const all = el("button", { class: "scope-btn", type: "button" }, t("work.map.all"));
   const line = el("div", { class: "map-summary" });
@@ -285,17 +327,37 @@ export function createMap(jump) {
       const x = a.left + a.width / 2, y = a.top + a.height / 2;
       const dx = b.left + b.width / 2 - x, dy = b.top + b.height / 2 - y;
       const distance = Math.hypot(dx, dy);
+      if (distance < 4) continue;
       const inset = (r) => distance / 2 / Math.max(Math.abs(dx) / r.width, Math.abs(dy) / r.height);
       const start = inset(a);
       const end = distance - inset(b);
-      if (!visible(x + start * dx / distance, y + start * dy / distance) ||
-          !visible(x + end * dx / distance, y + end * dy / distance)) continue;
+      const ux = dx / distance, uy = dy / distance;
+      if (!visible(x + start * ux, y + start * uy) ||
+          !visible(x + end * ux, y + end * uy)) continue;
       connected.add(pair);
-      lines.push(el("i", { class: "map-arrow", "aria-hidden": "true", dataset: { from, to }, style: {
-        left: x - box.left + start * dx / distance + "px",
-        top: y - box.top + start * dy / distance + "px",
-        width: end - start + "px", transform: "rotate(" + Math.atan2(dy, dx) + "rad)",
-      } }));
+      const len = Math.max(8, end - start);
+      const x1 = x - box.left + start * ux, y1 = y - box.top + start * uy;
+      const w = Math.ceil(len);
+      const arrow = el("span", {
+        class: "map-arrow", "aria-hidden": "true", dataset: { from, to },
+        style: {
+          left: `${x1.toFixed(1)}px`,
+          top: `${(y1 - 6).toFixed(1)}px`,
+          width: `${w}px`,
+          transform: `rotate(${Math.atan2(dy, dx).toFixed(4)}rad)`,
+        },
+      },
+        el("i", { class: "map-arrow-base" }),
+        el("span", { class: "map-arrow-track" },
+          el("i", { class: "map-arrow-dash" }),
+          el("i", { class: "map-arrow-spark" }),
+        ),
+        el("i", { class: "map-arrow-origin" }),
+        el("i", { class: "map-arrow-head" }),
+      );
+      arrow.style.setProperty("--e", String(lines.length));
+      arrow.style.setProperty("--len", `${w + 16}px`);
+      lines.push(arrow);
     }
     root.querySelectorAll(".map-arrow").forEach((n) => n.remove());
     root.append(...lines);
@@ -303,6 +365,7 @@ export function createMap(jump) {
       const w = fb.parentElement;
       fb.hidden = connected.has(w.dataset.fromKr + "/" + w.dataset.toKr);
     }
+    onDraw?.();
   };
   const schedule = () => {
     if (!pending && edges?.length) pending = frame(draw);
@@ -314,6 +377,7 @@ export function createMap(jump) {
     line.replaceChildren(...summary(view, lane, last).filter(Boolean));
     top.querySelector(".map-gauge")?.remove();
     top.append(gauge(view, lane));
+    onDraw?.();
     schedule();
   };
   all.onclick = () => { scope.value = ""; filter(); };
@@ -352,6 +416,7 @@ export function createMap(jump) {
       if (c.display_state === "running" && c.worker?.node_id) activeNodes.add(c.worker.node_id);
     }
     const multiNode = activeNodes.size > 1;
+    let liveIndex = 0;
     const selected = scope.value;
     const goals = view.lanes || [];
     scope.replaceChildren(el("option", { value: "" }, t("work.rail.objectives")),
@@ -372,7 +437,7 @@ export function createMap(jump) {
       const largeKRs = low ? [] : krs.filter((kr) => present(kr.counts));
       const smallKRs = low ? krs : krs.filter((kr) => !present(kr.counts));
       const mkBlock = (kr) => {
-        const block = result(kr, view.as_of, me, deps.warnings, low, multiNode);
+        const block = result(kr, view.as_of, me, deps.warnings, low, multiNode, kr.counts?.running > 0 ? liveIndex++ : 0);
         blocks.set(kr.progress.key_result.id, block);
         return block;
       };

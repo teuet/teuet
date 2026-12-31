@@ -42,6 +42,13 @@ html, body { overflow-anchor: none; }
 [data-pull="refreshing"]::before { animation: m-spin 800ms linear infinite; }
 @keyframes m-spin { to { transform: rotate(360deg); } }
 
+/* Pause lasting CSS motion whenever the page is hidden. */
+:root[data-page-hidden="true"] .work *,
+:root[data-page-hidden="true"] .work *::before,
+:root[data-page-hidden="true"] .work *::after {
+  animation-play-state: paused !important;
+}
+
 /* Reduced motion: every duration collapses except 120ms opacity fades; nothing slides or transforms. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; transition-delay: 0s !important; }
