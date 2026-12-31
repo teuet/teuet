@@ -368,6 +368,32 @@ function glowOnce(node) {
   return clear;
 }
 
+const MAX_JUMP_ADJUST = 4;
+const JUMP_ADJUST_EPS = 24;
+
+function targetScrollY(node) {
+  if (!node || node.isConnected === false || typeof node.getBoundingClientRect !== "function") return null;
+  const docEl = globalThis.document?.documentElement;
+  const vh = globalThis.innerHeight || docEl?.clientHeight || 0;
+  const sh = docEl?.scrollHeight || 0;
+  if (vh <= 0 || sh <= 0) return null;
+  const r = node.getBoundingClientRect();
+  const bottom = r.bottom ?? (r.top + (r.height ?? 0));
+  if (r.width === 0 && r.height === 0 && r.top === 0 && bottom === 0) return null;
+  const scrollY = globalThis.scrollY ?? 0;
+  const mid = (r.top + bottom) / 2;
+  const maxScroll = Math.max(0, sh - vh);
+  let desired = scrollY + mid - vh / 2;
+  const topInset = Math.max(0, parseFloat(globalThis.getComputedStyle?.(node)?.scrollMarginTop) || 0);
+  if (vh / 2 - (bottom - r.top) / 2 < topInset) desired = Math.min(desired, scrollY + r.top - topInset);
+  return Math.max(0, Math.min(maxScroll, desired));
+}
+
+function needsAdjust(node) {
+  const y = targetScrollY(node);
+  return y != null && Math.abs(y - (globalThis.scrollY ?? 0)) > JUMP_ADJUST_EPS;
+}
+
 export function scrollToAndFlash(node, { instant = false } = {}) {
   if (!node) return;
   activeJump?.cancel();
@@ -386,6 +412,8 @@ export function scrollToAndFlash(node, { instant = false } = {}) {
   let timer = 0;
   let done = false;
   let started = false;
+  let startY = globalThis.scrollY ?? 0;
+  let adjusts = 0;
   const win = typeof globalThis.addEventListener === "function" ? globalThis : null;
 
   const stopListeners = () => {
@@ -410,19 +438,40 @@ export function scrollToAndFlash(node, { instant = false } = {}) {
     flushGlideWaiters();
   };
 
-  const arrive = () => {
-    if (done) return;
-    finish(false);
-    clearGlow = glowOnce(markNode);
-  };
-
   const hasScrollEnd = Boolean(win && "onscrollend" in win);
   const armFallback = () => {
     clearTimeout(timer);
     timer = setTimeout(arrive, started && hasScrollEnd ? 1500 : 160);
   };
 
-  const startY = globalThis.scrollY ?? 0;
+  const scrollToTarget = (behavior) => {
+    const y = targetScrollY(scrollNode);
+    if (y != null && typeof globalThis.scrollTo === "function") {
+      globalThis.scrollTo({ top: y, left: globalThis.scrollX ?? 0, behavior });
+    } else {
+      scrollNode.scrollIntoView?.({ block: "center", behavior });
+    }
+  };
+
+  const startGlide = () => {
+    started = false;
+    startY = globalThis.scrollY ?? 0;
+    win?.removeEventListener("scrollend", arrive);
+    armFallback();
+    scrollToTarget("smooth");
+  };
+
+  const arrive = () => {
+    if (done) return;
+    if (!inPlace && !instant && !reduced() && adjusts < MAX_JUMP_ADJUST && needsAdjust(scrollNode)) {
+      adjusts++;
+      startGlide();
+      return;
+    }
+    finish(false);
+    clearGlow = glowOnce(markNode);
+  };
+
   const onScroll = () => {
     if (!started && Math.abs((globalThis.scrollY ?? 0) - startY) < 2) return;
     if (!started) {
@@ -449,7 +498,12 @@ export function scrollToAndFlash(node, { instant = false } = {}) {
   activeJump = jump;
 
   if (inPlace || instant || reduced()) {
-    if (!inPlace) scrollNode.scrollIntoView?.({ block: "center", behavior: "instant" });
+    if (!inPlace) {
+      for (let i = 0; i <= MAX_JUMP_ADJUST; i++) {
+        scrollToTarget("instant");
+        if (!needsAdjust(scrollNode)) break;
+      }
+    }
     arrive();
     return;
   }
@@ -459,8 +513,7 @@ export function scrollToAndFlash(node, { instant = false } = {}) {
   win?.addEventListener("wheel", abort, { capture: true, passive: true });
   win?.addEventListener("touchstart", abort, { capture: true, passive: true });
   win?.addEventListener("keydown", abortKey, { capture: true });
-  armFallback();
-  scrollNode.scrollIntoView?.({ block: "center", behavior: "smooth" });
+  startGlide();
 }
 
 const el = (cls) => Object.assign(document.createElement("div"), { className: cls });

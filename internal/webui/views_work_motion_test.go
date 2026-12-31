@@ -1059,3 +1059,61 @@ func TestWorkKRContainment(t *testing.T) {
 
 	page.AssertClean(t)
 }
+
+func TestWorkJumpFollowsGrowingContentAbove(t *testing.T) {
+	h := newWorkShell(t, realSizeLiveBoard())
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".map-block").length === 100 && !document.querySelector(".kr-rows-tail .skeleton")`)
+
+	page.Eval(t, `(() => {
+		window.scrollTo({ top: 0, behavior: "instant" });
+		const grower = document.createElement("div");
+		grower.id = "test-grower";
+		grower.style.height = "0px";
+		const tree = document.querySelector(".work-tree");
+		tree.parentElement.insertBefore(grower, tree);
+
+		window.__growPulses = 0;
+		window.__glowRect = null;
+		window.__growMO = new MutationObserver((list) => {
+			for (const m of list) {
+				for (const n of m.addedNodes) {
+					if (n.classList?.contains("m-jump-glow")) {
+						window.__growPulses++;
+						const r = n.parentElement.getBoundingClientRect();
+						window.__glowRect = { top: Math.round(r.top), bottom: Math.round(r.bottom) };
+					}
+				}
+			}
+		});
+		window.__growMO.observe(document.body, { childList: true, subtree: true });
+
+		// Grow content above the target by a full viewport height once the glide begins.
+		window.addEventListener("scroll", () => {
+			grower.style.height = "900px";
+		}, { once: true, passive: true });
+
+		document.querySelector('.map-result[data-kr="kr-2-1"]').click();
+	})()`)
+	page.Wait(t, `window.__growPulses >= 1 && document.querySelectorAll(".m-jump, .m-jump-glow").length === 0`)
+	if got := page.EvalString(t, `(() => {
+		window.__growMO.disconnect();
+		const band = document.querySelector('[data-key="kr:kr-2-1"] .kr-band');
+		const r = band.getBoundingClientRect();
+		const mid = (r.top + r.bottom) / 2;
+		const bad = [];
+		if (window.__growPulses !== 1) bad.push("pulses=" + window.__growPulses);
+		if (!window.__glowRect || window.__glowRect.top < 0 || window.__glowRect.bottom > window.innerHeight) {
+			bad.push("glow-offscreen=" + JSON.stringify(window.__glowRect));
+		}
+		if (r.top < 0 || r.bottom > window.innerHeight) bad.push("end-offscreen=" + Math.round(r.top) + ".." + Math.round(r.bottom));
+		if (Math.abs(mid - window.innerHeight / 2) > 120) bad.push("not-centered:mid=" + Math.round(mid));
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("jump with growing content above failed: %s", got)
+	}
+	page.AssertClean(t)
+}
