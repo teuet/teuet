@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Unavailable reasons emitted by the server on Evolution, Fleet, and other views (including `<root> is never scanned`, `no confirmed items with token usage`, and `no item is 24 hours old`) now translate to Chinese in `lib/messages/reasons.js` and `lib/i18n.js`.
 - Ask answers that take a reason now send it to L0 and record it on the answer event, retrying after a conflict reloads the item (opening it instead of sending when a delivery changed), and Decisions waits for a non-empty reason before sending.
 - Keys, menus, focus, and language switches now stay on the active layer: the account menu opens above the desktop item panel and closes after sign-out, modal layers block background item and undo keys, only the open item panel answers `a` and `r`, Escape on the reason form closes only the form and restores focus after send, cancel, or Undo, Tab stays inside phone sheets across closed `<details>`, and switching language repaints an open item panel and the signed-out page.
 - Leaving Efficiency while its data is still loading no longer lets the late answer rewrite the address bar, page, or focus of the page now shown.

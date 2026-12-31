@@ -36,7 +36,7 @@ export function registerMessages(dict) {
     }
     const pattern = en.replace(/[.*+?^$()|[\]\\]/g, "\\$&")
       .replace(/\{(\w+)\}/g, (_, name) => {
-        const value = { title: ".+", causes: "[^:]+", date: "[0-9-]+ [0-9:]+ UTC", tier: "[a-zA-Z]+", detection: "[^()]+" }[name] || "\\d+";
+        const value = { title: ".+", root: ".+", causes: "[^:]+", date: "[0-9-]+ [0-9:]+ UTC", tier: "[a-zA-Z]+", detection: "[^()]+" }[name] || "\\d+";
         return "(?<" + name + ">" + value + ")";
       });
     reasonTemplates.push([key, new RegExp("^" + pattern + "$")]);

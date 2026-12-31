@@ -4,13 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/metrics"
@@ -389,4 +394,151 @@ func TestFleetTranslatesNoConfirmedDossiersWithoutInsights(t *testing.T) {
 	})()`, webui.AssetsVersion()))
 	p.eq("en", `window.__tr("en", "no confirmed dossiers in the window")`, "no confirmed items in the window")
 	p.eq("zh", `window.__tr("zh", "no confirmed dossiers in the window")`, "此时段没有已确认的事项")
+	for reason, want := range map[string]string{
+		"no confirmed items with token usage": "没有记录令牌用量的已确认事项",
+		"no item is 24 hours old":             "还没有满 24 小时的事项",
+		"/var/repo is never scanned":          "/var/repo 从未扫描",
+		"no successful repository scan":       "尚无成功的仓库扫描",
+		"no_successful_scan":                  "尚无成功的仓库扫描",
+	} {
+		p.eq("zh "+reason, fmt.Sprintf(`window.__tr("zh", %q)`, reason), want)
+	}
+}
+
+func containsHan(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestUnavailableReasonsHaveChinese fails when any literal reason passed to domain.Unavailable
+// in packages that feed web views lacks a Chinese translation in the webui message catalogs.
+func TestUnavailableReasonsHaveChinese(t *testing.T) {
+	type tmpl struct {
+		re *regexp.Regexp
+		zh string
+	}
+	zhByCode := map[string]string{}
+	zhByEn := map[string]string{}
+	var templates []tmpl
+	anyReasonMessage := regexp.MustCompile(`(?s)"(reason\.[^"]+)":\s*\{\s*en:\s*"((?:[^"\\]|\\.)*)"\s*,\s*zh:\s*"((?:[^"\\]|\\.)*)"`)
+	for _, rel := range []string{
+		"internal/webui/static/lib/messages/reasons.js",
+		"internal/webui/static/lib/messages/efficiency.js",
+		"internal/webui/static/lib/messages/work.js",
+	} {
+		src := repoFile(t, rel)
+		for _, m := range anyReasonMessage.FindAllStringSubmatch(src, -1) {
+			code := strings.TrimPrefix(m[1], "reason.")
+			en, zh := m[2], m[3]
+			zhByCode[code] = zh
+			if !strings.Contains(en, "{") {
+				zhByEn[en] = zh
+				continue
+			}
+			quotedPlaceholder := regexp.MustCompile(`\\\{(\w+)\\\}`)
+			pat := regexp.QuoteMeta(en)
+			pat = quotedPlaceholder.ReplaceAllStringFunc(pat, func(ph string) string {
+				name := ph[2 : len(ph)-2]
+				val := map[string]string{
+					"title": ".+", "root": ".+", "causes": "[^:]+",
+					"date": "[0-9-]+ [0-9:]+ UTC", "tier": "[a-zA-Z]+", "detection": "[^()]+",
+				}[name]
+				if val == "" {
+					val = `\d+`
+				}
+				return val
+			})
+			templates = append(templates, tmpl{re: regexp.MustCompile("^" + pat + "$"), zh: zh})
+		}
+	}
+
+	lookupZh := func(reason string) (string, bool) {
+		if zh, ok := zhByCode[reason]; ok {
+			return zh, true
+		}
+		if zh, ok := zhByEn[reason]; ok {
+			return zh, true
+		}
+		for _, tp := range templates {
+			if tp.re.MatchString(reason) {
+				return tp.zh, true
+			}
+		}
+		return "", false
+	}
+
+	root := filepath.Join("..", "..")
+	fset := token.NewFileSet()
+	seen := map[string]bool{}
+	for _, pkgDir := range []string{"internal/domain", "internal/evolution", "internal/kernel", "internal/metrics", "internal/broker"} {
+		entries, err := os.ReadDir(filepath.Join(root, pkgDir))
+		if err != nil {
+			t.Fatalf("readdir %s: %v", pkgDir, err)
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+				continue
+			}
+			filePath := filepath.Join(root, pkgDir, e.Name())
+			f, err := parser.ParseFile(fset, filePath, nil, 0)
+			if err != nil {
+				t.Fatalf("parse %s: %v", filePath, err)
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) == 0 {
+					return true
+				}
+				var fnName string
+				switch fun := call.Fun.(type) {
+				case *ast.IndexExpr:
+					if id, ok := fun.X.(*ast.Ident); ok {
+						fnName = id.Name
+					} else if sel, ok := fun.X.(*ast.SelectorExpr); ok {
+						fnName = sel.Sel.Name
+					}
+				case *ast.Ident:
+					fnName = fun.Name
+				case *ast.SelectorExpr:
+					fnName = fun.Sel.Name
+				}
+				if fnName != "Unavailable" {
+					return true
+				}
+				switch arg := call.Args[0].(type) {
+				case *ast.BasicLit:
+					if arg.Kind == token.STRING {
+						if s, err := strconv.Unquote(arg.Value); err == nil && s != "" {
+							seen[s] = true
+						}
+					}
+				case *ast.BinaryExpr:
+					if lit, ok := arg.Y.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+						if s, err := strconv.Unquote(lit.Value); err == nil && s == " is never scanned" {
+							seen["/path/to/repo"+s] = true
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+
+	if len(seen) == 0 {
+		t.Fatal("found no domain.Unavailable literal reasons")
+	}
+	for reason := range seen {
+		zh, ok := lookupZh(reason)
+		if !ok {
+			t.Errorf("domain.Unavailable reason %q has no translation in reasons.js/efficiency.js/work.js", reason)
+			continue
+		}
+		if !containsHan(zh) {
+			t.Errorf("domain.Unavailable reason %q zh %q has no Chinese characters", reason, zh)
+		}
+	}
 }
