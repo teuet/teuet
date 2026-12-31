@@ -157,7 +157,13 @@ func legibilityBoard() domain.BoardView {
 //  4. One 2px accent focus ring with a 2px gap everywhere in the view, unclipped and distinct from the flat selected row.
 func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
 	t.Parallel()
-	h := newWorkShell(t, legibilityBoard())
+	view := legibilityBoard()
+	cancelled := &view.Lanes[0].KeyResults[0].Rows[3]
+	cancelled.Pipeline[0].Status = domain.PipelinePassed
+	blocked := &view.Lanes[1].KeyResults[0].Rows[0]
+	blocked.WaitingOn, blocked.Headline.WaitingOn = domain.WaitDeps, domain.WaitDeps
+	blocked.Headline.Kind, blocked.Headline.BlockedBy = "waitingOn", []string{"O1.KR2.W4"}
+	h := newWorkShell(t, view)
 	browser, cancel := workBrowser(t)
 	defer cancel()
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
@@ -169,6 +175,31 @@ func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
 	browser.Eval(t, `document.querySelector(".kr-cancel-toggle").click()`)
 	browser.Wait(t, `document.querySelectorAll(".kr-cancel-rows .w-row").length === 2`)
 	browser.AssertClean(t)
+
+	for _, width := range []int{1280, 390} {
+		setViewport(t, browser, width, 900, width == 390)
+		if got := js(`
+			const bad = [];
+			const style = (s, pseudo) => getComputedStyle(document.querySelector(s), pseudo);
+			const confirmed = style('.w-row[data-state="confirmed"] .cell[data-stage="confirm"] .glyph');
+			if (confirmed.transform === "none" || confirmed.borderRightStyle !== "solid") bad.push("missing check");
+			const cancelled = style('.kr-cancel-rows .cell[data-status="passed"] .glyph');
+			if (cancelled.backgroundImage !== "none") bad.push("green cancellation");
+			const blocked = style('.w-row[data-hl="waitingOn"] .cell[data-headline] .glyph');
+			if (blocked.borderRadius === "50%" || blocked.borderTopColor !== "rgb(211, 59, 59)") bad.push("dependency ring");
+			const track = '.w-row[data-hl="running"] .w-track';
+			const base = style(track, "::before"), fill = style(track, "::after");
+			if (base.content === "none" || !base.boxShadow.includes("inset")) bad.push("missing recess");
+			if (fill.content === "none" || !fill.backgroundImage.includes("gradient") || !fill.boxShadow.includes("inset"))
+				bad.push("missing lit fill");
+			if (new DOMMatrix(fill.transform).a !== 0.2) bad.push("expected one of five links lit");
+			if (!style(".chip-stuck").fontFamily.includes("Mono")) bad.push("failed count font");
+			return bad.join("; ");
+		`); got != "" {
+			t.Errorf("%d px: %s", width, got)
+		}
+	}
+	setViewport(t, browser, 1280, 900, false)
 
 	const contrastCheckJS = `
 		const parseRGBA = (s) => {

@@ -79,7 +79,7 @@ func TestWorkCancelledRowAgesWithSnapshot(t *testing.T) {
 	page.AssertClean(t)
 }
 
-// TestWorkShowsWhatChanged: a row changed within an hour or a day carries an edge, a ground and its age,
+// TestWorkShowsWhatChanged: a row changed within an hour or a day carries an edge and its age,
 // next to the sign of its state, and a folded Key Result and its Objective count such rows.
 func TestWorkShowsWhatChanged(t *testing.T) {
 	t.Parallel()
@@ -130,6 +130,11 @@ func TestWorkShowsWhatChanged(t *testing.T) {
 			page.Eval(t, `document.documentElement.dataset.theme = "`+theme+`"`)
 			page.Wait(t, `!document.getAnimations().some((a) => a instanceof CSSTransition)`)
 			checkRowContrast(t, page.EvalString(t, rowColors), theme)
+			if got := page.EvalString(t, `[...document.querySelectorAll('.w-row:is([data-warm="fresh"],[data-warm="recent"])')]
+				.filter(r => !r.matches(':hover, [aria-current="true"], .row-selected') && getComputedStyle(r).backgroundColor !== "rgba(0, 0, 0, 0)")
+				.map(r => r.dataset.warm).join()`); got != "" {
+				t.Errorf("%s %d px: tinted rows %s", theme, size.width, got)
+			}
 		}
 	}
 	setViewport(t, page, 1280, 900, false)

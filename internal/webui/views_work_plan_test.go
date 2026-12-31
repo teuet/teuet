@@ -249,6 +249,17 @@ func TestWorkLeftColumnNavigationAndPlanBox(t *testing.T) {
 					if (document.querySelector(".plan-overview")) errors.push("old plan-overview still present");
 					if (rail.querySelector(".w-row")) errors.push("item row inside left column");
 					const box = rail.querySelector(".plan-box");
+					for (const title of box.querySelectorAll(".plan-title, .plan-sum-title")) {
+						if (!title.checkVisibility()) continue;
+						const css = getComputedStyle(title);
+						if (css.fontWeight !== "600" || css.letterSpacing === "normal" || Math.abs(parseFloat(css.letterSpacing) + 0.012 * parseFloat(css.fontSize)) > 0.001)
+							errors.push(title.className + " tracking " + css.letterSpacing);
+					}
+					for (const figure of document.querySelectorAll(".plan-time, .plan-kv, .changed, .chip-needs, .chip-running")) {
+						if (!getComputedStyle(figure).fontFamily.includes("Mono")) errors.push(figure.className + " font");
+					}
+					const fill = getComputedStyle(rail.querySelector(".rail-meter-fill"));
+					if (fill.boxShadow === "none" || !fill.backgroundImage.includes("gradient")) errors.push("flat objective meter");
 					if (box.querySelector(".plan-fig").textContent !== "2/7") errors.push("plan fig: " + box.querySelector(".plan-fig").textContent);
 					if (box.querySelector(".plan-verdict-val").textContent !== "1 behind") errors.push("plan verdict: " + box.querySelector(".plan-verdict-val").textContent);
 					if (!box.querySelector(".plan-meter-deficit").hidden) errors.push("mixed plan should not draw red deficit");

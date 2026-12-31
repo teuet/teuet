@@ -10,6 +10,7 @@
 .fleet-area { display: flex; flex-direction: column; }
 .fleet-online, .fleet-offline-body { display: grid; grid-template-columns: minmax(80px, 1fr) max-content; }
 .fleet-node { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
+.fleet-node.blk { box-shadow: var(--edge-top), var(--edge-ring), var(--amb-2); }
 .fleet-node > .blk-band { grid-column: 1 / -1; }
 .fleet-node .blk-rows, .fleet-node .fleet-workers, .fleet-node .fleet-pools { display: contents; }
 .fleet-node .blk-band { flex-wrap: wrap; row-gap: 2px; }

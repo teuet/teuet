@@ -405,7 +405,10 @@ export function patchRow(row, c, fx, settled, asOf, me) {
   ph.hidden = text === "";
   patchPlanning(ph, { deadline: c.deadline });
   const headlineStage = landed ? "" : c.headline?.stage || "";
-  STAGES.forEach((s, i) => patchCell(row.querySelector(".w-track").children[i], c, s, fx, settled, s === headlineStage));
+  const track = row.querySelector(".w-track");
+  STAGES.forEach((s, i) => patchCell(track.children[i], c, s, fx, settled, s === headlineStage));
+  const firstOpen = STAGES.findIndex((_, i) => track.children[i].dataset.status !== "passed");
+  track.style.setProperty("--through", String(firstOpen < 0 ? 1 : firstOpen / (STAGES.length - 1)));
   patchMarks(row.querySelector(".w-early"), c, EARLY_STAGES);
   patchMarks(row.querySelector(".w-flag"), c, LATE_STAGES);
   // One rerun figure per row (not one per cell), from the Work stage's own attempts (2.5).
