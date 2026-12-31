@@ -166,8 +166,22 @@ func TestUnfoldMotionOutsideWork(t *testing.T) {
 				{"id": "id-offline-1", "owner": "bob", "healthy": false, "last_heartbeat": map[string]any{"value": now.Add(-48 * time.Hour).Format(time.RFC3339)}},
 			},
 		},
-		"pools":        map[string]any{"basis": "measured", "value": []any{}},
-		"active_runs":  map[string]any{"basis": "measured", "value": []any{}},
+		"pools": map[string]any{"basis": "measured", "value": []any{}},
+		"active_runs": map[string]any{
+			"basis": "measured",
+			"value": []map[string]any{
+				{
+					"id":         "run-cur",
+					"node_id":    "id-online-1",
+					"dossier_id": dossierID,
+					"handle":     handle,
+					"title":      "Polish unfolding motion",
+					"role":       "worker",
+					"stage":      "implement",
+					"leased_at":  now.Add(-2 * time.Minute).Format(time.RFC3339),
+				},
+			},
+		},
 		"repositories": map[string]any{"basis": "measured", "value": []any{}},
 	}
 
@@ -438,7 +452,7 @@ func TestUnfoldMotionOutsideWork(t *testing.T) {
 
 	// 4. Fleet offline machines (.fleet-offline).
 	page.Navigate(t, h.srv.URL+"/#/fleet")
-	page.Wait(t, `document.querySelector('.fleet-offline summary') !== null`)
+	page.Wait(t, `document.querySelector('.fleet-offline summary') !== null && document.querySelector('.fleet-worker') !== null`)
 	page.Eval(t, probeHelper)
 	if got := page.EvalString(t, `window.__checkFold('.fleet-offline > summary', '.fleet-offline-body', () => document.querySelector('.fleet-offline').open)`); got != "" {
 		t.Errorf("fleet offline fold: %s", got)
@@ -490,7 +504,7 @@ func TestUnfoldMotionOutsideWork(t *testing.T) {
 		"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}},
 	}, nil)
 	page.Navigate(t, h.srv.URL+"/#/fleet")
-	page.Wait(t, `document.querySelector('.fleet-offline summary') !== null`)
+	page.Wait(t, `document.querySelector('.fleet-offline summary') !== null && document.querySelector('.fleet-worker') !== null`)
 	if got := page.EvalString(t, `(() => {
 		const bad = [];
 		const checkInstant = (triggerSel, targetSel, checkFn) => {
