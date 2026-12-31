@@ -322,7 +322,7 @@ func TestResumeHintFallsBackToFreshSessionOffNode(t *testing.T) {
 			if got.SessionID != "" {
 				t.Fatalf("Start SessionID = %q, want empty (fresh session)", got.SessionID)
 			}
-			if got.Prompt != "the full original brief\n\na delta that must not be used" {
+			if !strings.HasSuffix(got.Prompt, "reach the reviewer and never the branch.\n\nthe full original brief\n\na delta that must not be used") {
 				t.Fatalf("Start prompt = %q, want the full brief and the delta", got.Prompt)
 			}
 

@@ -220,10 +220,14 @@ Invariants: **R1** a run carries no phase label.
 
 A **bundle** is the delivery of work without a commit: the JSON list of its files sorted by path, each with `path`, `size`, `sha256` of the plain content and `artifact_sha256` of the stored `other` artifact.
 Files are stored unredacted or the bundle is refused.
+Every worker run gets an output directory outside all checkouts, named in `TEUET_OUTPUT_DIR`; on rework the files of the current delivery are unpacked there first.
+A delivery is the commits of its repositories plus, when that directory is not empty, one bundle of its files, held together by one hash (§4.9); an item without a repository delivers the bundle alone, and an item with one needs a commit before files count.
+A refused bundle fails the run with class `failure` and the reason.
+The files reach the reviewer and dependent items, never a branch; a design run delivers none with a commit.
 
 An artifact is tied to items by separate links (`artifact_sha256`, `dossier_id`, `intent_rev`, `run_id?`, `observation_id?`).
 
-A `commit` artifact holds only a Git object ID, or for a delivery over several repositories the list of their commit artifacts.
+A `commit` artifact holds only a Git object ID, or for a delivery over several repositories or with files the list of its commit artifacts and, last, of its bundle.
 With a delivery the node names for each commit the `patch` artifact of the same run and repository and hands over the commit message, at most 16 KiB, after the secret scan a patch passes (§9.5).
 L0 refuses a receipt whose commit message fails that scan and records patch and message on the completion event of the run, in no table of their own.
 `GET /api/v1/dossiers/{id}/commits/{sha256}` serves a commit of the item as text to whoever may read its patch: the line `commit <object ID>`, the message indented by four spaces, then the diff, repeated for each commit of a delivery over several repositories.
@@ -470,7 +474,7 @@ An `info` payload carries a `note`.
 |---|---|---|---|---|
 | T1 | — | open | Item created | Valid KR; DAG acyclic; `policy_pack_ver` pinned. |
 | T2 | open | running | Kernel dispatch | No dependency holds the start; token and wall-time caps have headroom (§10.1); an eligible node and runtime (§4.3); KR not paused. |
-| T3 | running | delivered | A `commit` or `bundle` from a run with a valid lease epoch, an observed `commit` on a bound branch (§4.7), or changed content on an external system (§12.4) | An item with a checkout takes only commits, one without only bundles. L0 rebuilds the bundle from the receipt and refuses another hash, a missing file, and a bundle already delivered on this `intent_rev`; one that was approved, never rejected and since replaced is accepted again and reviewed anew. |
+| T3 | running | delivered | A `commit` or `bundle` from a run with a valid lease epoch, an observed `commit` on a bound branch (§4.7), or changed content on an external system (§12.4) | An item with a checkout takes commits, with a bundle of files or without (§2.3), one without only bundles. L0 rebuilds a bundle from the receipt and refuses another hash, a missing file, and a bundle already delivered on this `intent_rev`; one that was approved, never rejected and since replaced is accepted again and reviewed anew. |
 | T4 | delivered | confirmed | Acceptance satisfied | See below. |
 | T5 | delivered | running | Acceptance failed | A required `probe` or `mutation` has a final failure or a scoped regression on the delivery (§4.11); a `human`, `human-relayed` or `l3-delegated` reject; a review that rejects (§4.4). Enters rework (§4.5). An inconclusive probe stays `delivered` and retries after a backoff, on another node if available. Two consecutive inconclusive results for the same required check and delivery open a supervisor question (§4.5) when the exit code and stored output match after digits are removed. If either output is empty, the exit code decides. Otherwise after three inconclusive rounds the item waits on the node for one retry after 30 minutes or on a new node build. If that retry is inconclusive, it opens the same question. Scoped Go test time limits and scoped checks waiting for a red base to move keep their own rules (§4.11). |
 | T6 | open, running, delivered | parked | Park steer; Ask timeout with `park`; auto-park (§3.3); `environment_failure` (§4.2) | `park_reason` recorded; active leases revoked. |
@@ -751,7 +755,7 @@ A failed required check ends the queued or running review of its delivery immedi
   The reviewer repairs blocking findings of at most 50 `fix_lines` together; the node adds that as one commit on top with a trailer naming the model.
   L0 takes it as the next delivery if it changes at most 50 lines outside tests and, for a blocking `fails` or `data_or_security`, adds to a test.
   It lands and is checked like any delivery, without another review, and the item says that no second vendor saw it; else the author gets the findings.
-  No repair with several repositories, without a required command check, of what cannot be undone, or in a design, sample, rule or comment review.
+  No repair with several repositories or files, without a required command check, of what cannot be undone, or in a design, sample, rule or comment review.
 - **Brief.**
   It holds what the owner or their L3 said after the goal (the later words stand, for the worker too), never the author's closing lines or defence, nor recalled conclusions.
   For the worker and the reviewer, words of the owner or their L3 after reopening stand where they differ from the reopened finding, and the rest of the finding stands.
@@ -964,8 +968,9 @@ Sessions are not collected.
 - **Several repositories.**
   One landing never takes back another.
   - A delivery is a manifest with one entry for each repository.
+    One repository with files has such a manifest too, with the same rules (§2.3).
     The worker gets all of them, a landed one at the tip of its target.
-    A repository it leaves unchanged keeps its entry and its landing; one it changes lands again.
+    A repository it leaves unchanged keeps its entry and its landing, also when only the files changed; one it changes lands again.
   - A failed check or a rejection sends the item back also when every repository has landed.
   - Some can have landed and others not, also after a cancel.
     When each part has to stand alone, use one item for each repository, tied by dependencies.
@@ -1999,9 +2004,10 @@ A drain waits for the run wall limit (2 hours by default, or the longest wall ca
 A run uses only a repository its item names, except the batch suite (§4.11).
 For an item that names none, also an operation (§4.10):
 - The worker starts in an empty workspace.
-  Only its subdirectory `output`, named in the prompt and `TEUET_OUTPUT_DIR`, is delivered, as a `bundle` (§2.3); on rework the earlier bundle is unpacked there first.
-  An empty directory, the hash of the earlier delivery, or a refused bundle fails the run with class `failure` and the reason.
+  Its output directory (§2.3) is the subdirectory `output` of that workspace and all it delivers.
+  An empty directory or the hash of the earlier delivery fails the run with class `failure` and the reason.
 - The reviewer starts in a fresh directory with the bundle's files, without write permission, and must cite a path of the bundle.
+With a checkout, the reviewer finds the files read-only outside it, gets their list and may cite their paths.
 
 ### 8.2 Daily digest and dead-man watcher
 When a notifier is configured, the kernel sends a daily digest, also when nothing happened.

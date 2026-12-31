@@ -224,7 +224,7 @@ func TestObservedManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries[0].CommitSHA256 = "edited"
-	if !slices.Equal(out.RepoDeliveries, entries) || out.ObservedArtifact.SHA256 != domain.SHA256Hex(plugin.DeliveryManifest(entries)) ||
+	if !slices.Equal(out.RepoDeliveries, entries) || out.ObservedArtifact.SHA256 != domain.SHA256Hex(plugin.DeliveryManifest(entries, "")) ||
 		!slices.Equal(out.ObservedFiles, []domain.Artifact{commit}) {
 		t.Fatalf("report = %+v", out)
 	}

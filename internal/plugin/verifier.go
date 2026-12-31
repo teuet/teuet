@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -335,33 +336,78 @@ func PutCommit(casRoot, oid string) (domain.Artifact, error) {
 	return publishCASArtifact(casRoot, domain.ArtifactCommit, content, digest, domain.ScanClean)
 }
 
-// DeliveryManifest is the canonical content of a multi-repository delivery artifact.
-func DeliveryManifest(repos []domain.RepositoryDelivery) []byte {
-	raw, _ := json.Marshal(repos)
-	return append([]byte("commit-set\x001\x00"), raw...)
+const deliveryFrame = "commit-set\x001\x00"
+
+// DeliveryManifest is the canonical content of a delivery that is more than one commit: an entry for
+// each repository and, when files go with them, a last one naming their bundle.
+func DeliveryManifest(repos []domain.RepositoryDelivery, files domain.Hash) []byte {
+	parts := make([]any, len(repos), len(repos)+1)
+	for i, repo := range repos {
+		parts[i] = repo
+	}
+	if files != "" {
+		parts = append(parts, struct{ Files domain.Hash }{files})
+	}
+	raw, _ := json.Marshal(parts)
+	return append([]byte(deliveryFrame), raw...)
+}
+
+// ParseDelivery reads a DeliveryManifest after checking it against its hash. ok is false for other
+// content.
+func ParseDelivery(hash domain.Hash, content []byte) (repos []domain.RepositoryDelivery, files domain.Hash, ok bool) {
+	raw, framed := bytes.CutPrefix(content, []byte(deliveryFrame))
+	var parts []struct {
+		domain.RepositoryDelivery
+		Files domain.Hash
+	}
+	if !framed || domain.SHA256Hex(content) != hash || json.Unmarshal(raw, &parts) != nil {
+		return nil, "", false
+	}
+	for _, part := range parts {
+		if part.Files != "" {
+			files = part.Files
+			continue
+		}
+		repos = append(repos, part.RepositoryDelivery)
+	}
+	return repos, files, true
+}
+
+// CommitOf returns the Git object ID a delivery of one repository pins: its commit artifact, or the
+// only commit of its manifest. read returns the stored bytes of an artifact.
+func CommitOf(read func(domain.Hash) ([]byte, error), hash domain.Hash) (string, error) {
+	content, err := read(hash)
+	if err != nil {
+		return "", err
+	}
+	if repos, _, ok := ParseDelivery(hash, content); ok && len(repos) == 1 {
+		hash = repos[0].CommitSHA256
+		if content, err = read(hash); err != nil {
+			return "", err
+		}
+	}
+	return ParseCommit(hash, content)
 }
 
 // PutDelivery stores the manifest that binds every target to its commit artifact.
 func PutDelivery(casRoot string, repos []domain.RepositoryDelivery) (domain.Artifact, error) {
-	content := DeliveryManifest(repos)
+	content := DeliveryManifest(repos, "")
 	return publishCASArtifact(casRoot, domain.ArtifactCommit, content, domain.SHA256Hex(content), domain.ScanClean)
 }
 
-// ReadCommit verifies a commit envelope before returning the pinned Git object ID.
+// ReadCommit is CommitOf over a local CAS.
 func ReadCommit(casRoot string, hash domain.Hash) (string, error) {
-	if casRoot == "" || len(hash) != 64 || !domain.ValidOID(string(hash)) {
-		return "", errors.New("invalid commit artifact location")
-	}
-	file, err := os.Open(filepath.Join(casRoot, string(hash)))
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	body, err := io.ReadAll(io.LimitReader(file, 80))
-	if err != nil {
-		return "", err
-	}
-	return ParseCommit(hash, body)
+	return CommitOf(func(h domain.Hash) ([]byte, error) {
+		if casRoot == "" || len(h) != 64 || !domain.ValidOID(string(h)) {
+			return nil, errors.New("invalid commit artifact location")
+		}
+		file, err := os.Open(filepath.Join(casRoot, string(h)))
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		return io.ReadAll(io.LimitReader(file, 4096))
+	}, hash)
 }
 
 // ParseCommit verifies a framed commit envelope in memory and returns the pinned Git object ID.

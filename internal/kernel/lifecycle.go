@@ -47,6 +47,11 @@ func (c command) deliverObserved(d domain.Dossier, link domain.ArtifactLink) (do
 	if err != nil || dispatch.WasWithdrawn(rows, link.ArtifactSHA256) {
 		return d, err
 	}
+	// The commit a delivery with files already holds is no new delivery without them.
+	current, err := dispatch.RepositoryDeliveries(c.ctx, c.tx, d)
+	if err != nil || len(current) == 1 && current[0].CommitSHA256 == link.ArtifactSHA256 {
+		return d, err
+	}
 	match, err := c.observedInRepository(link, d.RepoTargets[0].RepoID)
 	if err != nil || !match {
 		return d, err
@@ -71,7 +76,7 @@ func (c command) deliverObserved(d domain.Dossier, link domain.ArtifactLink) (do
 			return domain.Dossier{}, err
 		}
 	}
-	d, err = c.deliver(d, link.ArtifactSHA256, "observed_commit", nil, link.ID, *link.ObservationID)
+	d, err = c.deliver(d, link.ArtifactSHA256, "observed_commit", nil, dispatch.Files{}, link.ID, *link.ObservationID)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
@@ -79,7 +84,7 @@ func (c command) deliverObserved(d domain.Dossier, link domain.ArtifactLink) (do
 }
 
 // deliver makes hash the delivery of d. A manifest that no receipt recorded comes as repos.
-func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, repos []domain.RepositoryDelivery, refs ...domain.ID) (domain.Dossier, error) {
+func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, repos []domain.RepositoryDelivery, files dispatch.Files, refs ...domain.ID) (domain.Dossier, error) {
 	detail := domain.EventDetail{ReasonCode: reason, RelatedIDs: refs, ArtifactHashes: []domain.Hash{hash}}
 	if len(repos) > 0 {
 		raw, err := json.Marshal(repos)
@@ -87,6 +92,13 @@ func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, repo
 			return domain.Dossier{}, err
 		}
 		detail.Changes = []domain.FieldChange{{Field: dispatch.RepoDeliveriesField, After: raw}}
+	}
+	if files.SHA256 != "" {
+		raw, err := json.Marshal(files)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		detail.Changes = append(detail.Changes, domain.FieldChange{Field: dispatch.DeliveryFilesField, After: raw})
 	}
 	return c.recordDelivery(d, hash, detail)
 }
@@ -234,7 +246,7 @@ func (c command) reconcile(d domain.Dossier, reactivated bool) (domain.Dossier, 
 			if err != nil {
 				return domain.Dossier{}, err
 			}
-			d, err = c.deliver(d, d.Delivery.ArtifactSHA256, "retained_delivery", nil)
+			d, err = c.deliver(d, d.Delivery.ArtifactSHA256, "retained_delivery", nil, dispatch.Files{})
 			if err != nil {
 				return d, err
 			}

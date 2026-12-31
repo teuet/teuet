@@ -182,8 +182,6 @@ func (a *agent) prepareRuntimeWorkspace(ctx context.Context, run domain.Run, pul
 		if resumeEligible {
 			if _, prevDir := a.earlierDir(worktreeOwner(run), candidates, "workspace"); prevDir != "" {
 				w.wt.Path, w.resumed = prevDir, true
-				w.outputDir = filepath.Join(prevDir, "output")
-				err = os.MkdirAll(w.outputDir, 0o700)
 			}
 		}
 		if w.wt.Path == "" {
@@ -203,11 +201,6 @@ func (a *agent) prepareRuntimeWorkspace(ctx context.Context, run domain.Run, pul
 						w.prompt += exposurePrompt(pull.Place, w.exposed)
 					}
 				}
-			} else {
-				w.outputDir = filepath.Join(dir, "output")
-				if err = os.Mkdir(w.outputDir, 0o700); err == nil && pull.ReviewArtifact != "" {
-					_, err = a.unpackBundle(ctx, pull.ReviewArtifact, w.outputDir)
-				}
 			}
 		}
 		if err != nil {
@@ -220,6 +213,16 @@ func (a *agent) prepareRuntimeWorkspace(ctx context.Context, run domain.Run, pul
 		}
 		w.wt = prepared
 		w.prompt += bases
+		if pull.DeliveryFiles != "" {
+			paths, note, err := a.deliveredFiles(ctx, pull.DeliveryFiles, merge.TempDir(ctx))
+			if err != nil {
+				return w, err
+			}
+			w.prompt += note
+			if len(pull.ChangedPaths) > 0 { // an empty list means the paths are unknown
+				pull.ChangedPaths = append(pull.ChangedPaths, paths...)
+			}
+		}
 	} else if a.worktrees != nil && w.repoRoot != "" {
 		dossierID, baseRef := worktreeOwner(run), pull.BaseRefs[w.repoID]
 		resumeRef := baseRef
@@ -277,7 +280,8 @@ func (a *agent) prepareRuntimeWorkspace(ctx context.Context, run domain.Run, pul
 			}
 			if landed {
 				// The delivery is on the target, maybe rebased: go on from there.
-				hash := cmp.Or(pull.DeliverySHA256s[w.repoID], pull.EarlierCommits[w.repoID])
+				// One repository that a review sent back is named by the delivery itself.
+				hash := cmp.Or(pull.DeliverySHA256s[w.repoID], pull.EarlierCommits[w.repoID], pull.ReviewArtifact)
 				if landed, err = a.moveToTip(ctx, w.repoRoot, w.wt.Path, hash, resumeRef); err != nil {
 					return w, fmt.Errorf("move the worktree to the target: %w", err)
 				}
@@ -297,6 +301,16 @@ func (a *agent) prepareRuntimeWorkspace(ctx context.Context, run domain.Run, pul
 	if _, ok := a.worktrees.(*gitWorktreeManager); ok && !run.SelfContained() && !w.bundled && !reviewsCommit {
 		if err := checkCheckout(ctx, w.wt.Path); err != nil {
 			return w, err
+		}
+	}
+	if run.Role == domain.RunWorker {
+		// An item without a checkout delivers only these files, so its earlier bundle is the delivery.
+		workspace, files := "", pull.DeliveryFiles
+		if w.bundled {
+			workspace, files = w.wt.Path, pull.ReviewArtifact
+		}
+		if w.outputDir, err = a.outputDir(ctx, run, workspace, files); err != nil {
+			return w, fmt.Errorf("prepare workspace: %v", err)
 		}
 	}
 	if !readOnly {
@@ -729,6 +743,10 @@ func (a *agent) prepareRuntimeStart(ctx context.Context, run domain.Run, pull ke
 		prompt += a.earlierBundle(ctx, hash, tmpDir)
 	}
 	sandbox := plugin.Sandbox{Worktree: w.wt.Path, Network: false, ExtraWritable: []string{tmpDir}}
+	// The run may write its workspace and temporary directory anyway.
+	if w.outputDir != "" && !w.bundled && filepath.Dir(w.outputDir) != tmpDir {
+		sandbox.ExtraWritable = append(sandbox.ExtraWritable, w.outputDir)
+	}
 	if (!readOnly || isShadow) && w.wt.externalCommonGitDir() {
 		sandbox.ExtraWritable = append(sandbox.ExtraWritable, w.wt.CommonGitDir)
 	}
@@ -803,11 +821,15 @@ func (a *agent) prepareRuntimeStart(ctx context.Context, run domain.Run, pull ke
 	if !w.resumed || run.WorktreePath != "" && w.wt.Path != run.WorktreePath {
 		sessionID = "" // a session belongs to its directory (SPEC §8.7)
 	}
+	switch {
+	case w.outputDir == "":
+	case w.bundled:
+		prompt = fmt.Sprintf(outputPrompt, w.outputDir) + prompt
+	case !pull.DesignRun && !isShadow:
+		prompt = fmt.Sprintf(filesPrompt, w.outputDir) + prompt
+	}
 	if w.replayedOID != "" {
 		prompt = replayedDeliveryPrompt + prompt
-	}
-	if w.outputDir != "" {
-		prompt = fmt.Sprintf(outputPrompt, w.outputDir) + prompt
 	}
 	reference := a.stageReference(ctx, pull.Reference, tmpDir)
 	note := ""
@@ -839,7 +861,11 @@ func (a *agent) prepareRuntimeStart(ctx context.Context, run domain.Run, pull ke
 func (a *agent) collectRuntimeOutput(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult, w runtimeWorkspace, output string, receipt *kernel.RunReceipt) {
 	switch {
 	case run.Kind == domain.KindShadow:
-		a.finishShadowRun(ctx, run, cmp.Or(w.outputDir, w.wt.Path), w.shadowChecks, receipt)
+		dir := w.wt.Path
+		if w.bundled {
+			dir = w.outputDir
+		}
+		a.finishShadowRun(ctx, run, dir, w.shadowChecks, receipt)
 	case run.Role == domain.RunCoordinator && receipt.Outcome == domain.RunSucceeded:
 		a.finishCoordinatorRun(ctx, run, pull.Brief, output, receipt)
 	case run.Role == domain.RunAuditor && receipt.Outcome == domain.RunSucceeded:

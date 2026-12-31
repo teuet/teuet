@@ -395,7 +395,7 @@ func (a *agent) observedManifest(change kernel.ExternalChange, out *kernel.Resol
 			out.RepoDeliveries[i].CommitSHA256 = out.ObservedArtifact.SHA256
 		}
 	}
-	manifest, err := a.putDelivery(out.RepoDeliveries)
+	manifest, err := a.putDelivery(out.RepoDeliveries, change.DeliveryFiles)
 	out.ObservedFiles, out.ObservedArtifact = []domain.Artifact{*out.ObservedArtifact}, &manifest
 	return err
 }

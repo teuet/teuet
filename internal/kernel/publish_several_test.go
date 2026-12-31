@@ -17,7 +17,7 @@ import (
 func manifestOf(commits ...domain.Artifact) (domain.Artifact, []domain.RepositoryDelivery) {
 	repos := []domain.RepositoryDelivery{{RepoID: "repo-1", CommitSHA256: commits[0].SHA256}, {RepoID: "repo-2", CommitSHA256: commits[1].SHA256}}
 	out := artifact(domain.ArtifactCommit, "")
-	out.SHA256 = domain.SHA256Hex(plugin.DeliveryManifest(repos))
+	out.SHA256 = domain.SHA256Hex(plugin.DeliveryManifest(repos, ""))
 	out.CASRef = "cas:sha256:" + string(out.SHA256)
 	return out, repos
 }

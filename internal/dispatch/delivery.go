@@ -13,6 +13,7 @@ import (
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -542,7 +543,7 @@ func OperationDone(ctx context.Context, tx store.Reader, d domain.Dossier) (bool
 
 // PublishesRepository reports whether se publishes repo for the current goal of d.
 func PublishesRepository(d domain.Dossier, repo domain.Repository, se domain.SideEffect) bool {
-	return se.DossierID == d.ID && se.Action == domain.ActionMerge && se.IntentRev == d.Intent.Rev && publishes(repo, se)
+	return se.DossierID == d.ID && se.Action == domain.ActionMerge && se.IntentRev == d.Intent.Rev && mayPublish(d, repo, se)
 }
 
 func publishes(repo domain.Repository, se domain.SideEffect) bool {
@@ -555,12 +556,12 @@ func mayPublish(d domain.Dossier, repo domain.Repository, se domain.SideEffect) 
 	return publishes(repo, se) || len(d.RepoTargets) == 1 && !strings.Contains(se.Target, ":refs/")
 }
 
-// Landed returns the publication that carries the current entry of each repository of an item over
-// several. A later delivery that repeats an entry keeps its publication, one that changes it lands
-// again (SPEC §4.9). An item with one repository has none, because its next delivery is a new
-// publication.
+// Landed returns the publication that carries the current entry of each repository of a delivery. A
+// later delivery that repeats an entry keeps its publication, one that changes it lands again
+// (SPEC §4.9). For an item with one repository that holds only between deliveries with files;
+// without them its next delivery is a new publication.
 func Landed(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.ID]domain.SideEffect, error) {
-	if len(d.RepoTargets) <= 1 || d.Delivery == nil {
+	if len(d.RepoTargets) == 0 || d.Delivery == nil {
 		return nil, nil
 	}
 	effects, err := tx.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID})
@@ -576,7 +577,7 @@ func Landed(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.
 	if err != nil {
 		return nil, err
 	}
-	current := manifestEntries(rows, d.Delivery.ArtifactSHA256)
+	current := manifestEntries(d, rows, d.Delivery.ArtifactSHA256)
 	out := make(map[domain.ID]domain.SideEffect)
 	for _, target := range d.RepoTargets {
 		repo, err := tx.Repository(ctx, target.RepoID)
@@ -588,7 +589,11 @@ func Landed(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.
 				continue
 			}
 			art := PublishedDelivery(se.RunID, rows)
-			if art == d.Delivery.ArtifactSHA256 || current[repo.ID] != "" && manifestEntries(rows, art)[repo.ID] == current[repo.ID] {
+			// The next delivery of one repository is a new publication, unless only its files differ.
+			if len(d.RepoTargets) == 1 && FilesFromHistory(rows, art).SHA256 == "" && FilesFromHistory(rows, d.Delivery.ArtifactSHA256).SHA256 == "" {
+				continue
+			}
+			if art == d.Delivery.ArtifactSHA256 || current[repo.ID] != "" && manifestEntries(d, rows, art)[repo.ID] == current[repo.ID] {
 				out[repo.ID] = se
 			}
 		}
@@ -607,7 +612,12 @@ func PublishedDelivery(runID domain.ID, rows []domain.AuditRow) domain.Hash {
 	return leasedDelivery(runID, rows)
 }
 
-func manifestEntries(rows []domain.AuditRow, artifact domain.Hash) map[domain.ID]domain.Hash {
+// manifestEntries maps each repository of a delivery to its commit artifact. The delivery of one
+// repository without a manifest is that artifact.
+func manifestEntries(d domain.Dossier, rows []domain.AuditRow, artifact domain.Hash) map[domain.ID]domain.Hash {
+	if len(d.RepoTargets) == 1 && FilesFromHistory(rows, artifact).SHA256 == "" {
+		return map[domain.ID]domain.Hash{d.RepoTargets[0].RepoID: artifact}
+	}
 	entries := make(map[domain.ID]domain.Hash)
 	for _, repo := range manifestFromHistory(rows, artifact) {
 		entries[repo.RepoID] = repo.CommitSHA256
@@ -745,8 +755,8 @@ func RecordedPublishTo(ctx context.Context, r store.Reader, se domain.SideEffect
 // PublishedSideEffects maps every published repository to its committed merge side effect
 // for this delivery.
 func PublishedSideEffects(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (map[domain.ID]domain.SideEffect, error) {
-	if len(d.RepoTargets) > 1 {
-		return Landed(ctx, tx, d)
+	if landed, err := Landed(ctx, tx, d); len(d.RepoTargets) > 1 || len(landed) > 0 || err != nil {
+		return landed, err
 	}
 	effects, err := tx.SideEffects(ctx, store.SideEffectFilter{DossierID: &d.ID})
 	if err != nil {
@@ -905,6 +915,43 @@ func manifestFromHistory(rows []domain.AuditRow, artifact domain.Hash) (repos []
 		}
 	}
 	return nil
+}
+
+// DeliveryFilesField names the change that records the files that go with the commits of a
+// delivery, next to the manifest under RepoDeliveriesField.
+const DeliveryFilesField = "delivery_files"
+
+// Files is what DeliveryFilesField records: the bundle and the paths in it.
+type Files struct {
+	SHA256 domain.Hash `json:"sha256"`
+	Paths  []string    `json:"paths"`
+}
+
+// DeliveredFiles returns the files of the current delivery of an item with a repository.
+func DeliveredFiles(ctx context.Context, tx store.Reader, d domain.Dossier) (Files, error) {
+	if d.Delivery == nil || d.Bundled() {
+		return Files{}, nil
+	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRunCompleted, domain.EventDossierStateChanged}})
+	return FilesFromHistory(rows, d.Delivery.ArtifactSHA256), err
+}
+
+// FilesFromHistory returns the files of the delivery artifact. A record that names it also for
+// another reason, as the run of a later delivery of the same commit does, is passed over.
+func FilesFromHistory(rows []domain.AuditRow, artifact domain.Hash) Files {
+	for _, row := range rows {
+		if !slices.Contains(row.Detail.ArtifactHashes, artifact) {
+			continue
+		}
+		var files Files
+		var repos []domain.RepositoryDelivery
+		_ = json.Unmarshal(deliveryField(row, DeliveryFilesField), &files)
+		_ = json.Unmarshal(deliveryField(row, RepoDeliveriesField), &repos)
+		if files.SHA256 != "" && domain.SHA256Hex(plugin.DeliveryManifest(repos, files.SHA256)) == artifact {
+			return files
+		}
+	}
+	return Files{}
 }
 
 // RepoPatchIdentitiesField names the run_completed change that records per-repository patch identities.
@@ -1174,8 +1221,8 @@ func WithdrawalBase(ctx context.Context, tx store.Reader, d domain.Dossier) (*do
 			}
 			if len(published) > 0 && len(published) == len(d.RepoTargets) {
 				// Only entries carried over from this landing can stay on their targets.
-				current := manifestEntries(rows, d.Delivery.ArtifactSHA256)
-				previous := manifestEntries(rows, earlier.Delivery.ArtifactSHA256)
+				current := manifestEntries(d, rows, d.Delivery.ArtifactSHA256)
+				previous := manifestEntries(d, rows, earlier.Delivery.ArtifactSHA256)
 				for _, id := range landed {
 					if current[id] == "" || current[id] != previous[id] {
 						return nil, false, nil
@@ -1329,6 +1376,10 @@ func deliveryMatchesPriorConfirmed(ctx context.Context, r store.Reader, objects 
 	}
 	if len(d.RepoTargets) == 0 {
 		return false, nil
+	}
+	history, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRunCompleted, domain.EventDossierStateChanged}})
+	if err != nil || FilesFromHistory(history, prior.ArtifactSHA256).SHA256 != FilesFromHistory(history, d.Delivery.ArtifactSHA256).SHA256 {
+		return false, err
 	}
 	completedRows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRunCompleted}})
 	if err != nil {

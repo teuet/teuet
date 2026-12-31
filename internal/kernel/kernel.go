@@ -419,7 +419,9 @@ type PullLeaseResult struct {
 	// MayRepair lets the reviewer repair a small problem itself.
 	MayRepair bool `json:",omitempty"`
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories.
-	ReviewArtifact domain.Hash               `json:",omitempty"`
+	ReviewArtifact domain.Hash `json:",omitempty"`
+	// DeliveryFiles is the bundle of the files that go with the commits of the current delivery.
+	DeliveryFiles  domain.Hash               `json:",omitempty"`
 	EarlierCommits map[domain.ID]domain.Hash `json:",omitempty"`
 	// CommitBundles lists CAS bundle artifacts carrying git objects for stopped-worker commits.
 	CommitBundles []domain.Hash `json:",omitempty"`
@@ -628,7 +630,7 @@ type ResolveSideEffectRequest struct {
 	ResultRef    string
 	Reason       string
 	// ObservedArtifact is the commit or the bundle an external change holds instead of the delivery
-	// (SPEC §12.4). For a bundle ObservedFiles are its stored files and BundleFiles is its list. For
+	// (SPEC §12.4). DeliveryFiles is the bundle that goes with its commits. For a bundle ObservedFiles are its stored files and BundleFiles is its list. For
 	// an item over several repositories it is the new manifest, ObservedFiles is the commit and
 	// RepoDeliveries are the entries.
 	ObservedArtifact *domain.Artifact            `json:"observed_artifact,omitempty"`

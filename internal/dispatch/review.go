@@ -94,6 +94,11 @@ func MayRepair(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, er
 	if len(d.RepoTargets) != 1 || !NeedsVerifier(d) {
 		return false, nil
 	}
+	// A repair delivers a commit alone, which would leave the files of the delivery behind.
+	files, err := DeliveredFiles(ctx, tx, d)
+	if err != nil || files.SHA256 != "" {
+		return false, err
+	}
 	final, _, err := irreversible(ctx, tx, d)
 	return !final && err == nil, err
 }
@@ -309,7 +314,9 @@ func approvedReviewFromHistory(d domain.Dossier, runs []domain.Run, history []do
 		run := f.deliveryRun(row)
 		if end > 0 {
 			previous := row.Detail.ArtifactHashes[0]
-			if previous == artifact || conflictOnly && !slices.Contains(cleared, previous) {
+			// A review of the patch difference alone would not see other files.
+			if previous == artifact || conflictOnly && !slices.Contains(cleared, previous) ||
+				FilesFromHistory(history, previous).SHA256 != FilesFromHistory(history, artifact).SHA256 {
 				return nil
 			}
 			prevMatches := deliveryRunMatches(history[i:end], previous, false)

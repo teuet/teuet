@@ -269,8 +269,11 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		for _, link := range links {
 			addHash(link.ArtifactSHA256)
 		}
+		var files domain.Hash
 		if d.Delivery != nil {
 			addHash(d.Delivery.ArtifactSHA256)
+			files = dispatch.FilesFromHistory(rows, d.Delivery.ArtifactSHA256).SHA256
+			addHash(files)
 		}
 		for _, p := range probes {
 			addHash(p.DeliverySHA256)
@@ -520,6 +523,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Dossier:            d,
 			NoTarget:           len(d.RepoTargets) == 0,
 			Repositories:       publications,
+			DeliveryFiles:      files,
 			Operation:          operationStatus(d, sideEffects, asks),
 			SeenByL3:           seen,
 			ReviewRetainedFrom: review.RetainedFrom,

@@ -151,12 +151,16 @@ func renderReference(ctx context.Context, tx store.Reader, items []domain.Dossie
 	}
 	for i, u := range upstream {
 		limit := min(referenceItemCap, left/(len(upstream)-i))
-		if withFiles && deliveredBundle(u) {
-			ref.Files[u.ID] = u.Delivery.ArtifactSHA256
+		given, err := upstreamFiles(ctx, tx, u)
+		if err != nil {
+			return Reference{}, err
+		}
+		if withFiles && given.SHA256 != "" {
+			ref.Files[u.ID] = given.SHA256
 			limit -= referencePathCap
 			left -= referencePathCap
 		}
-		text, err := referenceItem(ctx, tx, u, withFiles, limit)
+		text, err := referenceItem(ctx, tx, u, given, withFiles, limit)
 		if err != nil {
 			return Reference{}, err
 		}
@@ -167,24 +171,25 @@ func renderReference(ctx context.Context, tx store.Reader, items []domain.Dossie
 	return ref, nil
 }
 
-// deliveredBundle reports whether the current delivery of an item is a bundle of files.
-func deliveredBundle(d domain.Dossier) bool {
-	return d.Bundled() && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev
+// upstreamFiles returns the files of an item's delivery for its current goal: its bundle, or the
+// one beside its commits.
+func upstreamFiles(ctx context.Context, tx store.Reader, d domain.Dossier) (Files, error) {
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
+		return Files{}, nil
+	}
+	if !d.Bundled() {
+		return DeliveredFiles(ctx, tx, d)
+	}
+	paths, err := DeliveredPaths(ctx, tx, d)
+	return Files{SHA256: d.Delivery.ArtifactSHA256, Paths: paths}, err
 }
 
 // referenceItem renders one upstream item. The place of its files comes before anything long.
-func referenceItem(ctx context.Context, tx store.Reader, u domain.Dossier, withFiles bool, limit int) (string, error) {
+func referenceItem(ctx context.Context, tx store.Reader, u domain.Dossier, given Files, withFiles bool, limit int) (string, error) {
 	delivered, files := "nothing for its current goal", ""
 	switch {
-	case deliveredBundle(u):
-		paths, err := DeliveredPaths(ctx, tx, u)
-		if err != nil {
-			return "", err
-		}
-		delivered, files = "files", "  Files: "+cut(quoted(strings.Join(paths, ", ")), limit/3, " ...")+"\n"
-		if withFiles {
-			delivered += " " + FilesMark(u.ID)
-		}
+	case u.Bundled() && given.SHA256 != "":
+		delivered = "files"
 	case u.Delivery != nil && u.Delivery.IntentRev == u.Intent.Rev:
 		runs, err := DeliveryRuns(ctx, tx, u)
 		if err != nil {
@@ -197,6 +202,15 @@ func referenceItem(ctx context.Context, tx store.Reader, u domain.Dossier, withF
 		delivered = "a commit that is not published yet"
 		if marker := PublishedMarker(u, published); marker != "" {
 			delivered = "commit " + marker
+		}
+		if given.SHA256 != "" {
+			delivered += " and files"
+		}
+	}
+	if given.SHA256 != "" {
+		files = "  Files: " + cut(quoted(strings.Join(given.Paths, ", ")), limit/3, " ...") + "\n"
+		if withFiles {
+			delivered += " " + FilesMark(u.ID)
 		}
 	}
 	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &u.ID, Kinds: conclusionKinds})

@@ -1428,6 +1428,13 @@ func (s *scheduler) recordLease(ctx context.Context, tx store.Tx, q *leaseQueue,
 			return PullResult{}, err
 		}
 	}
+	if dossierPtr != nil && leased.Kind == domain.KindItem && !out.DesignReview && (leased.Role == domain.RunWorker || ReviewsDelivery(leased, *dossierPtr)) {
+		files, err := DeliveredFiles(ctx, tx, *dossierPtr)
+		if err != nil {
+			return PullResult{}, err
+		}
+		out.DeliveryFiles = files.SHA256
+	}
 	if dossierPtr != nil && leased.Kind == domain.KindItem && (leased.Role == domain.RunWorker || ReviewsDelivery(leased, *dossierPtr)) {
 		if out.DeliveryBases, err = DeliveryBases(ctx, tx, *dossierPtr); err != nil {
 			return PullResult{}, err

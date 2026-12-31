@@ -178,6 +178,7 @@ type PullResult struct {
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories
 	// on reviewer leases, and the unmerged single-repository delivery on eligible worker leases.
 	ReviewArtifact domain.Hash `json:",omitempty"`
+	DeliveryFiles  domain.Hash `json:",omitempty"`
 	// EarlierCommits names the last delivered commits when they differ from the worker’s starting material.
 	EarlierCommits map[domain.ID]domain.Hash
 	// CommitBundles lists CAS bundle artifacts (ArtifactOther) carrying git objects for
