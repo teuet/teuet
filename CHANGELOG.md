@@ -12,6 +12,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Hosted supervisors still receive a person's rejection or reopening reason (and who gave it) beside the item's present state even if rework finishes while the supervisor is busy or compacting.
 - Red-branch alerts put each failed check's name and summary start first so wakes and `teuet status` keep them even with many suspect items or long summaries, counting what did not fit and pointing to `teuet status --json`.
 - `teuet efficiency` counts explicit `--from`/`--to` bounds to the second, prints sub-day windows with time and UTC in its header, and the Efficiency page explains how shared elapsed seconds are assigned in both languages.
+- Red-branch alerts put each failed check's name and summary start first so wakes and `teuet status` keep them even with many suspect items or long summaries, counting what did not fit and pointing to `teuet status --json`.
 - Hosted agy supervisors wake when idle, report context and token use, and compact after a ready journal under the same policy as Codex.
 - **Join works with your supervisor on duty.** A repeat join follows the same trial, and you can change item caps and make decisions reserved for you from your own CLI.
 - After a delivery lands, a failed required check runs once more on the tip of the working branch before the item goes back for repair.
