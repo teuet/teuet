@@ -11,8 +11,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// TestDecisionsUseTheWordsOfTheStatus: a line that waits for a member has the same name and next step on
-// Activity > Decisions as on Work, also the question that their supervisor has and what has no item.
+// TestDecisionsUseTheWordsOfTheStatus: the summary leads to the questions and next steps on Decisions.
 func TestDecisionsUseTheWordsOfTheStatus(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2030, 1, 2, 3, 4, 0, 0, time.UTC)
@@ -35,18 +34,14 @@ func TestDecisionsUseTheWordsOfTheStatus(t *testing.T) {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			setViewport(t, page, width, 800, width == 390)
 			page.Navigate(t, h.srv.URL+"/#/work")
-			page.Wait(t, `document.querySelectorAll(".now-row").length === 5`)
-			detail := page.EvalString(t, `[...document.querySelectorAll(".now-detail")].map((n) => n.textContent).join("\n")`)
-			if !strings.Contains(detail, "close it or add work · teuet kr close kr000001 --reason REASON") {
-				t.Errorf("Board missing the Key Result close command: %s", detail)
+			page.Wait(t, `document.querySelectorAll(".map-summary a[href='#/activity/decisions']").length === 2`)
+			if got := page.EvalString(t, `[...document.querySelectorAll(".map-summary a")].map(a => a.textContent).join("|")`); got != "Needs you · 1|With the supervisor · 4" {
+				t.Errorf("Work counts = %s", got)
 			}
-			page.Eval(t, `window.__work = [...document.querySelectorAll(".now-row")].map((n) => [n.querySelector(".now-title").textContent,
-				n.querySelector(".now-phrase").textContent.split(" · ")[0], n.querySelector(".now-detail").textContent])`)
-			page.Eval(t, `location.hash = "#/activity/decisions"`)
+			page.Click(t, ".map-summary a")
 			page.Wait(t, `document.querySelectorAll('.decisions-l3-row').length === 4 && document.querySelector('[data-attention-item] [data-option="Delete"]')`)
-			missing := page.EvalString(t, `window.__work.flat().filter((text) => !document.querySelector('[data-view="decisions"]').textContent.includes(text)).join("|")`)
-			if missing != "" {
-				t.Errorf("words of the status missing on Decisions: %s", missing)
+			if got := page.EvalString(t, `document.querySelector('[data-view="decisions"]').textContent`); !strings.Contains(got, "close it or add work · teuet kr close kr000001 --reason REASON") || !strings.Contains(got, held.Title) || !strings.Contains(got, person.Title) {
+				t.Errorf("Decisions missing status details: %s", got)
 			}
 			page.Wait(t, `document.querySelector('.decisions-l3-row[href="#/now?ask=ask-held"]')?.textContent.includes("With the supervisor since") &&
 				document.documentElement.scrollWidth <= innerWidth`)
@@ -55,7 +50,7 @@ func TestDecisionsUseTheWordsOfTheStatus(t *testing.T) {
 }
 
 // TestDecisionsAndWorkNameOwnerVsSupervisorSplit pins that Work and Activity > Decisions name the same two
-// groups, that what the supervisor settles is one closed line without a badge on Work, and that the empty
+// groups, that what the supervisor settles is one link without a badge on Work, and that the empty
 // state never claims "Nothing needs you" while the supervisor has items.
 func TestDecisionsAndWorkNameOwnerVsSupervisorSplit(t *testing.T) {
 	t.Parallel()
@@ -74,10 +69,10 @@ func TestDecisionsAndWorkNameOwnerVsSupervisorSplit(t *testing.T) {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			setViewport(t, page, width, 800, width == 390)
 			page.Navigate(t, h.srv.URL+"/#/work")
-			page.Wait(t, `document.querySelectorAll(".now-row").length === 2`)
-			if got := page.EvalString(t, `[...document.querySelectorAll(".now-group")].map((g) => g.querySelector("summary").textContent + "|" + g.open).join() +
-				"|" + (document.getElementById("needs-badge") !== null)`); got != "With the supervisor · 2|false|false" {
-				t.Errorf("Work groups = %q, want one closed line and no badge", got)
+			page.WaitSelector(t, ".map-summary a")
+			if got := page.EvalString(t, `document.querySelector(".map-summary a").textContent +
+				"|" + (document.getElementById("needs-badge") !== null)`); got != "With the supervisor · 2|false" {
+				t.Errorf("Work groups = %q, want one link and no badge", got)
 			}
 			if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
 				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("work-needs-%d.png", width)), page.Screenshot(t), 0o600); err != nil {

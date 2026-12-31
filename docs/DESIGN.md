@@ -322,12 +322,19 @@ Running items of teammates is an option that the report names as off, with the c
 
 The web UI groups the kernel’s versioned read views (SPEC §14) into four destinations.
 **Work** uses the Board read to organize items by objective and key result.
-Each objective forms a band, and each item has a cell for each lifecycle stage.
+Each objective forms a band, and each item has six stage cells joined by a lit rail.
 Work and the item page share L0's round boundary, so a reviewer who rejects and delivers a repair in one act appears with the new delivery and its checks.
-The Board read also supplies the map with a single display state per item, a rank within its key result and counts at each level.
-The map can follow a dependency across key results and show the worker on the latest running item from the same read.
+The map and the rows use the same display states, marks and counts.
+L0 ranks each item within its key result and marks the first rows in that order so that a dependency wait can surface ahead of finished work.
+Work looks up each holder by item ID and displays the count from the same dependency list the map uses.
+The map leads from each key result and its active item numbers to the corresponding rows below.
+Each running number names its worker and the latest change gets a line of its own.
+The map names both ends of a dependency so it remains readable on a phone or when one end is off screen.
+Questions, findings and goals to close have counts linking to Decisions.
 The plan compares only objectives with an expected value today, since key results may measure different things.
 Dates alone show elapsed time in neutral ink.
+Lasting motion in Work belongs only to live activity — running key result blocks, their running cells, running worker dots, running row rails and active dependency lines — while landed, waiting and queued work stays still.
+Lasting animations run in CSS for elements in view up to 40 at a time, pause when the page is hidden, and stop completely under reduced motion so any frozen frame remains readable.
 
 ![Figure 11 shows the Work tree with Build, Verify, Review, Audit, Merge and Confirm columns. Selecting Keep empty rows opens its What it did summary in the item Detail pane.](figures/11-visualization-views-mock.png)
 *Figure 11. From Work to item Detail.

@@ -261,7 +261,7 @@ func TestFleetRunStageHasNoLeadingSeparatorLive(t *testing.T) {
 func liveShapedWorkBoard() domain.BoardView {
 	return workBoard([]wObj{
 		{title: "The portal reads as a polished product", krs: []wKR{
-			{title: "Every view answers one question", items: []wItem{
+			{title: "Every view answers one question and this long key result title wraps to two lines", items: []wItem{
 				{state: domain.DossierConfirmed, title: "final UI (A): phone layout Fleet/Work, title truncation, model lists"},
 			}},
 		}},
@@ -271,12 +271,12 @@ func liveShapedWorkBoard() domain.BoardView {
 // TestWorkPhoneShowsStageLabelsAndTwoLineTitles (goal 2): at 390px the stage track carries a
 // distinct compact column label per stage in both languages (never just six bare dots or
 // duplicate Chinese 审), a live row with a retry count keeps all six stages in one line with
-// the count beside the title, and long titles in both the tree and Now strip wrap to two lines.
+// the count beside the title, and long titles in both the tree and goal map wrap to two lines.
 func TestWorkPhoneShowsStageLabelsAndTwoLineTitles(t *testing.T) {
 	t.Parallel()
 	view := workBoard([]wObj{
 		{title: "The portal reads as a polished product", krs: []wKR{
-			{title: "Every view answers one question", items: []wItem{
+			{title: "Every view answers one question and this long key result title wraps to two lines", items: []wItem{
 				{state: domain.DossierConfirmed, title: "final UI (A): phone layout Fleet/Work, title truncation, model lists"},
 				{state: domain.DossierRunning, title: "Retry-heavy work item whose six stages must stay on one line on a phone"},
 			}},
@@ -287,7 +287,7 @@ func TestWorkPhoneShowsStageLabelsAndTwoLineTitles(t *testing.T) {
 		Group:     domain.StatusRunning,
 		DossierID: "d-1-1-2",
 		Handle:    "O1.KR1.W2",
-		Title:     "A long title in the Now strip that must wrap onto a second line instead of cutting short",
+		Title:     "A long title in the goal map that must wrap onto a second line instead of cutting short",
 		Why:       "running",
 		Stage:     domain.StageWork,
 		Since:     view.AsOf.Add(-3 * time.Minute),
@@ -335,11 +335,11 @@ func TestWorkPhoneShowsStageLabelsAndTwoLineTitles(t *testing.T) {
 			return [cs.whiteSpace, cs.webkitLineClamp].join("|")`); got != "normal|2" {
 			t.Errorf("%s item title wrap style = %q, want \"normal|2\"", lang, got)
 		}
-		if got := js(`const title = document.querySelector('.now-title');
+		if got := js(`const title = document.querySelector('.map-block[data-large=true] strong');
 			const cs = getComputedStyle(title);
 			const lines = Math.round(title.getBoundingClientRect().height / parseFloat(cs.lineHeight));
 			return [cs.whiteSpace, cs.webkitLineClamp, lines >= 2].join("|")`); got != "normal|2|true" {
-			t.Errorf("%s now-title wrap style|two-lines = %q, want \"normal|2|true\"", lang, got)
+			t.Errorf("%s map title wrap style|two-lines = %q, want \"normal|2|true\"", lang, got)
 		}
 		if got := js(`return document.documentElement.scrollWidth <= document.documentElement.clientWidth`); got != "true" {
 			t.Errorf("%s phone work page scrolls sideways", lang)

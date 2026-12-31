@@ -3,8 +3,6 @@ package nodeagent
 import (
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -62,38 +60,30 @@ func (r sessionReading) contextLeft(window int) (*float64, string) {
 }
 
 // Only files held open by the pane or its descendants identify a live session.
-func paneSessionFiles(pids []int) (rollouts, locks map[string]bool) {
+func paneSessionFiles(procs *hostedProcesses) (rollouts, locks map[string]bool) {
 	rollouts, locks = map[string]bool{}, map[string]bool{}
-	for _, pid := range pids {
-		dir := filepath.Join("/proc", strconv.Itoa(pid), "fd")
-		fds, _ := os.ReadDir(dir)
-		for _, fd := range fds {
-			target, err := os.Readlink(filepath.Join(dir, fd.Name()))
-			if err != nil || !filepath.IsAbs(target) {
-				continue
-			}
-			if isCodexRollout(target) {
-				rollouts[target] = true
-			} else if isAgyPresence(target) {
-				locks[target] = true
-			}
+	for _, target := range procs.files() {
+		if isCodexRollout(target) {
+			rollouts[target] = true
+		} else if isAgyPresence(target) {
+			locks[target] = true
 		}
 	}
 	return rollouts, locks
 }
 
 // Detect the session from the pane processes independently of the launcher name.
-func readHostedSession(pids []int) sessionReading {
-	if len(pids) == 0 {
+func readHostedSession(procs *hostedProcesses) sessionReading {
+	if procs.empty() {
 		return unavailableSession("", "pane_process_unavailable")
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		root := filepath.Join(home, ".claude")
-		if session, ok := claudeSession(root, pids); ok {
-			return readHostedClaude(root, session, pids)
+		if session, ok := claudeSession(root, procs); ok {
+			return readHostedClaude(root, session, procs)
 		}
 	}
-	rollouts, locks := paneSessionFiles(pids)
+	rollouts, locks := paneSessionFiles(procs)
 	if len(locks) > 0 {
 		if len(locks) != 1 || len(rollouts) != 0 {
 			return unavailableSession("", "session_registration_unavailable")
@@ -112,7 +102,7 @@ func readHostedSession(pids []int) sessionReading {
 		return r
 	}
 	r := unavailableSession("", "session_registration_unavailable")
-	if slices.ContainsFunc(pids, runsL3Wait) {
+	if procs.hasL3Wait() {
 		r.status = sessionIdle
 	}
 	return r
@@ -149,11 +139,11 @@ func (r *sessionReading) applyCall(tokens *int64, parts domain.TokenParts, first
 	}
 }
 
-func readHostedClaude(root string, session claudeSessionRegistration, pids []int) sessionReading {
+func readHostedClaude(root string, session claudeSessionRegistration, procs *hostedProcesses) sessionReading {
 	escape := strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
 	matches, err := filepath.Glob(filepath.Join(escape.Replace(root), "projects", "*", escape.Replace(session.SessionID)+".jsonl"))
 	r := unavailableSession(session.SessionID, "transcript_unavailable")
-	waiting := slices.ContainsFunc(pids, runsL3Wait)
+	waiting := procs.hasL3Wait()
 	if err == nil && len(matches) == 1 {
 		r = readClaudeTranscript(matches[0])
 		r.file = sessionFile{matches[0], "claude", readClaudeTranscript}
@@ -167,8 +157,8 @@ func readHostedClaude(root string, session claudeSessionRegistration, pids []int
 	return r
 }
 
-func (h *hostL3Supervisor) readContext(pids []int) (*float64, bool, string) {
-	r := readHostedSession(pids)
+func (h *hostL3Supervisor) readContext(procs *hostedProcesses) (*float64, bool, string) {
+	r := readHostedSession(procs)
 	h.observeUsage(r)
 	if h.spec.ContextWindow <= 0 && r.file.vendor == "claude" && h.sessionPath != "" {
 		r.window = claudeContextWindow(h.sessionPath, r.usage.Session)

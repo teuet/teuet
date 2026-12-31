@@ -172,13 +172,12 @@ func TestWorkEveryKRExpandedByDefaultAndManualCollapseRemembered(t *testing.T) {
 	browser.AssertClean(t)
 }
 
-// TestWorkQuietTrackNowStripAndRailAgreeWithTree pins SPEC §2.5, §2.6: a landed row carries no superscript, flag
-// or waiting_human glyph and the legend is gone; a live row's headline stage is the one highlighted cell; the Now
-// strip mirrors BoardView.Status with its empty line; and the rail paints every block up front even while idle
+// TestWorkQuietTrackMapAndRailAgreeWithTree pins SPEC §2.5, §2.6: a landed row carries no superscript, flag
+// or waiting_human glyph and the legend is gone; a live row's headline stage is the one highlighted cell; the map shows present work and the last confirmation; and the rail paints every block up front even while idle
 // slicing is still filling in rows (fixes W7 at the new granularity).
-func TestWorkQuietTrackNowStripAndRailAgreeWithTree(t *testing.T) {
+func TestWorkQuietTrackMapAndRailAgreeWithTree(t *testing.T) {
 	t.Parallel()
-	t.Run("quiet_rows_now_strip_and_layout", func(t *testing.T) {
+	t.Run("quiet_rows_map_and_layout", func(t *testing.T) {
 		view := portalFixture()
 		h := newWorkShell(t, view)
 		browser, cancel := workBrowser(t)
@@ -208,13 +207,8 @@ func TestWorkQuietTrackNowStripAndRailAgreeWithTree(t *testing.T) {
 			t.Errorf("headline cells on a live row = %s, want 1", got)
 		}
 
-		// The Now strip lists the status lines in L0's order.
-		var wantHandles []string
-		for _, line := range view.Status {
-			wantHandles = append(wantHandles, line.Handle)
-		}
-		if got := js(`return [...document.querySelectorAll(".now-row .now-handle")].map((n) => n.textContent).join(",")`); got != strings.Join(wantHandles, ",") {
-			t.Errorf("Now strip order = %s, want %s", got, strings.Join(wantHandles, ","))
+		if got := js(`return [...document.querySelectorAll(".map-item")].map(a => a.dataset.item).join(",")`); got != "d-O1.KR2.W8,d-O1.KR3.W4" {
+			t.Errorf("goal map items = %s", got)
 		}
 
 		// Layout: the left column is ~220px wide and the main column takes the rest at 1280px wide.
@@ -226,7 +220,7 @@ func TestWorkQuietTrackNowStripAndRailAgreeWithTree(t *testing.T) {
 	})
 
 	// The empty line prints when nothing is in flight.
-	t.Run("empty_now_strip", func(t *testing.T) {
+	t.Run("empty_map", func(t *testing.T) {
 		landedOnly := workBoard([]wObj{{title: "All landed", krs: []wKR{{title: "K", items: landed(2)}}}})
 		h2 := newWorkShell(t, landedOnly)
 		browser2, cancel2 := workBrowser(t)
@@ -234,8 +228,8 @@ func TestWorkQuietTrackNowStripAndRailAgreeWithTree(t *testing.T) {
 		setViewport(t, browser2, 1280, 900, false)
 		browser2.Navigate(t, h2.srv.URL+"/#/work")
 		browser2.Wait(t, `document.querySelectorAll(".w-row").length === 2`)
-		if got := browser2.EvalString(t, `document.querySelector(".now-empty").hidden ? "" : document.querySelector(".now-empty").textContent`); got == "" {
-			t.Error("empty Now strip prints no line")
+		if got := browser2.EvalString(t, `document.querySelector(".map-last").hidden ? "" : document.querySelector(".map-last").textContent`); got == "" {
+			t.Error("empty goal map prints no line")
 		}
 	})
 

@@ -251,6 +251,13 @@ func withRatio(p domain.TreeProgress, at time.Time) domain.TreeProgress {
 }
 
 // workBoard builds what L0 emits for the Work tree: lanes, KRs, rows in order, the one progress definition and a headline per row.
+func addBoardCounts(a, b domain.BoardCounts) domain.BoardCounts {
+	return domain.BoardCounts{
+		Running: a.Running + b.Running, Person: a.Person + b.Person, Blocked: a.Blocked + b.Blocked,
+		Queued: a.Queued + b.Queued, Landed: a.Landed + b.Landed,
+	}
+}
+
 func workBoard(objs []wObj) domain.BoardView {
 	at := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
 	view := domain.BoardView{ContractVersion: domain.ReadContractVersion, AsOf: at}
@@ -320,6 +327,27 @@ func workBoard(objs []wObj) domain.BoardView {
 					p.Failed++
 				}
 				p.Scope++
+				switch {
+				case c.State == domain.DossierConfirmed:
+					c.DisplayState = "landed"
+					kr.Counts.Landed++
+				case c.NeedsHuman:
+					c.DisplayState = "person"
+					kr.Counts.Person++
+				case wait == domain.WaitDeps:
+					c.DisplayState = "blocked"
+					kr.Counts.Blocked++
+				case c.Headline.Kind == "running":
+					c.DisplayState = "running"
+					kr.Counts.Running++
+					if c.ChangedAt != nil && kr.LatestRunning == "" {
+						kr.LatestRunning = c.DossierID
+					}
+				default:
+					c.DisplayState = "queued"
+					kr.Counts.Queued++
+				}
+				c.DisplayRank = p.Scope
 				kr.Rows = append(kr.Rows, c)
 			}
 			for i := 0; i < k.cancelled; i++ {
@@ -332,6 +360,7 @@ func workBoard(objs []wObj) domain.BoardView {
 			}
 			kr.Tree = withRatio(p, at)
 			kr.State = krState(k.closed, k.paused, kr.Tree)
+			lane.Counts = addBoardCounts(lane.Counts, kr.Counts)
 			lane.Progress = addTree(lane.Progress, kr.Tree)
 			lane.Outcome.KRs++
 			switch kr.State {
@@ -350,6 +379,7 @@ func workBoard(objs []wObj) domain.BoardView {
 		}
 		lane.Progress = withRatio(lane.Progress, at)
 		lane.Status = objectiveStatus(lane.Outcome, lane.Progress)
+		view.Counts = addBoardCounts(view.Counts, lane.Counts)
 		view.Lanes = append(view.Lanes, lane)
 	}
 	view.Status = statusOf(view.Lanes)
@@ -393,6 +423,9 @@ func fillOverview(view *domain.BoardView) {
 		}
 	}
 	for _, lane := range view.Lanes {
+		if lane.Objective.Closed {
+			continue
+		}
 		stages := make(map[domain.PipelineStage]int, len(overviewStages))
 		for _, st := range overviewStages {
 			stages[st] = 0
@@ -710,8 +743,9 @@ func TestWorkTreeLevelsAreVisuallyOrderedAndExpanded(t *testing.T) {
 	// Size, thickness and containment tell the three levels apart.
 	if got := js(`const px = (s, p) => parseFloat(getComputedStyle(document.querySelector(s))[p]);
 		return [px(".o-title", "fontSize"), px(".kr-title", "fontSize"), px(".w-title", "fontSize"), px(".o-meter-row .meter", "height"), px(".kr-bar", "height"),
-			document.querySelector(".o-meter-row .meter").getBoundingClientRect().width >= 3 * document.querySelector(".kr-bar").getBoundingClientRect().width].join()`); got != "18,13.5,13,8,4,true" {
-		t.Errorf("sizes = %s, want 18,13.5,13,8,4,true", got)
+			document.querySelector(".kr-band").getBoundingClientRect().bottom === document.querySelector(".kr-bar").getBoundingClientRect().bottom &&
+			document.querySelector(".kr-band").getBoundingClientRect().width === document.querySelector(".kr-bar").getBoundingClientRect().width].join()`); got != "18,13.5,13,8,3,true" {
+		t.Errorf("sizes = %s, want 18,13.5,13,8,3,true", got)
 	}
 	if got := js(`const bad = [];
 		for (const n of document.querySelectorAll(".kr-band, .w-row")) if (!n.closest(".o-block")) bad.push("orphan " + n.className);
@@ -891,7 +925,7 @@ func TestWorkTrackShowsEarlyMarksOnlyWhenPresent(t *testing.T) {
 	}
 }
 
-func TestNowNamesMostRecentConfirmation(t *testing.T) {
+func TestWorkMapNamesMostRecentConfirmation(t *testing.T) {
 	t.Parallel()
 	items := landed(3)
 	items[2].merge = domain.PipelinePassed
@@ -918,8 +952,8 @@ func TestNowNamesMostRecentConfirmation(t *testing.T) {
 		h := newWorkShell(t, view)
 		browser.Navigate(t, h.srv.URL+"/#/work")
 		browser.Wait(t, `document.querySelectorAll(".w-row").length === 3`)
-		if got := browser.EvalString(t, `document.querySelector(".now-empty").textContent`); !strings.Contains(got, tc.want) {
-			t.Errorf("Now strip = %q, want %q", got, tc.want)
+		if got := browser.EvalString(t, `document.querySelector(".map-last").textContent`); !strings.Contains(got, tc.want) {
+			t.Errorf("goal map = %q, want %q", got, tc.want)
 		}
 	}
 }
@@ -993,7 +1027,7 @@ func TestBoardPayloadStaysSmall(t *testing.T) {
 // way a reader can land on it ----------------------------------------------------------------------------------
 
 // entryPointFixture is a small, deliberately asymmetric board: two Objectives, a KR the reader will fold, and an
-// item that moves in and out of the Now strip, enough to exercise every entry point without a 40-row fixture's
+// item that moves in and out of the goal map, enough to exercise every entry point without a 40-row fixture's
 // noise.
 func entryPointFixture() domain.BoardView {
 	return workBoard([]wObj{
@@ -1176,8 +1210,10 @@ func TestWorkItemOpensFromEveryEntryPoint(t *testing.T) {
 	browser.Wait(t, `location.hash === "#/work/O1.KR2.W1"`)
 	assertRevealed(t, browser, "O1.KR2.W1")
 
-	// (c) the Now strip.
-	browser.Eval(t, `document.querySelector('.now-row[data-key="now:d-O1.KR1.W2"]').click()`)
+	// (c) the goal map.
+	browser.Eval(t, `document.querySelector('.map-item[data-item="d-O1.KR1.W2"]').click()`)
+	browser.Wait(t, `document.activeElement.dataset.key === "w:d-O1.KR1.W2"`)
+	browser.Eval(t, `document.activeElement.click()`)
 	browser.Wait(t, `location.hash === "#/work/O1.KR1.W2"`)
 	assertRevealed(t, browser, "O1.KR1.W2")
 

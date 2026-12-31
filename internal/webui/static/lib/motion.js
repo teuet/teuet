@@ -24,11 +24,7 @@ export function inView(node) {
   if (!node || typeof node.getBoundingClientRect !== "function") return true;
   const vh = globalThis.innerHeight || globalThis.document?.documentElement?.clientHeight || 0;
   const rect = node.getBoundingClientRect();
-  if (!rectInView(rect, vh)) return false;
-  const strip = node.closest?.(".now-groups");
-  if (!strip || strip.scrollHeight <= strip.clientHeight) return true;
-  const clip = strip.getBoundingClientRect();
-  return rect.bottom > clip.top && rect.top < clip.bottom;
+  return rectInView(rect, vh);
 }
 
 const inRoot = (root, node) => !root || !node || !node.isConnected || root === node || (typeof root.contains === "function" && root.contains(node));
@@ -117,19 +113,18 @@ export function tick(node, toNumber, { format = String, fx = null } = {}) {
 
 export function pulse(node, fx = null) {
   const force = Boolean(fx && typeof fx === "object" && fx.force === true);
-  if (!node || pageHidden() || (!force && !claim(node, fx))) return;
-  const ms = reduced() ? DUR.reduced : DUR.ring;
+  if (!node || reduced() || pageHidden() || (!force && !claim(node, fx))) return;
   clearTimeout(pulses.get(node));
   node.classList.remove("m-pulse");
   void node.offsetWidth;
   node.classList.add("m-pulse");
-  pulses.set(node, setTimeout(() => { pulses.delete(node); node.classList.remove("m-pulse"); }, ms));
+  pulses.set(node, setTimeout(() => { pulses.delete(node); node.classList.remove("m-pulse"); }, DUR.ring));
 }
 
 export function stageChange(node, fx = null) {
-  if (!node || !claim(node, fx)) return Promise.resolve();
+  if (!node || reduced() || !claim(node, fx)) return Promise.resolve();
   pulse(node, fx);
-  return run(node, [{ opacity: 0.15 }, { opacity: 1 }], { duration: reduced() ? DUR.reduced : DUR.stage, easing: cssVar("--ease-out", "ease-out") }, fx);
+  return run(node, [{ opacity: 0.15 }, { opacity: 1 }], { duration: DUR.stage, easing: cssVar("--ease-out", "ease-out") }, fx);
 }
 
 export function phraseChange(node, fx = null) {
@@ -230,4 +225,155 @@ export async function whenSlow(promise, showSkeleton, { delay = 120 } = {}) {
     clearTimeout(timer);
     if (typeof hide === "function") hide();
   }
+}
+
+// Lasting CSS motion candidates in priority order with their animation count (so total running CSS animations stays <= 40).
+const LIVE_CANDIDATES = [
+  [".map-block[data-live='true']", 2],
+  [".map-arrow", 2],
+  [".map-block[data-live='true'] .map-recent .rail-glyph[data-state='running']", 1],
+  [".w-row[data-hl='running'] .w-track", 1],
+  [".w-row[data-hl='running'] .cell[data-status='running'] .glyph", 1],
+  [".w-row[data-display='running'] .w-handle .rail-glyph[data-state='running']", 1],
+  [".map-block[data-live='true'] .map-cells i[data-state='running']", 2],
+];
+
+export function countUp(node) {
+  if (!node || reduced() || pageHidden()) return;
+  if (!/\d/.test(node.textContent)) return;
+  run(node, [{ transform: "translateY(3px)" }, { transform: "none" }], { duration: 320, easing: cssVar("--ease-out", "ease-out") });
+}
+
+// observeLiveMotion gates lasting CSS animations to elements currently in view, capped at MAX_ANIMATED total animations,
+// and pauses everything when the page is hidden or reduced motion is requested.
+export function observeLiveMotion(root, { max = MAX_ANIMATED } = {}) {
+  const observed = new Map(); // node -> weight
+  const visible = new Set();
+  let ordered = [];
+
+  const syncHidden = () => {
+    if (document?.documentElement) document.documentElement.dataset.pageHidden = String(pageHidden());
+  };
+
+  const apply = () => {
+    syncHidden();
+    const allow = !reduced();
+    let used = 0;
+    for (const node of ordered) {
+      if (!node.isConnected) continue;
+      const weight = observed.get(node) || 1;
+      const on = allow && visible.has(node) && used + weight <= max;
+      if (on) {
+        used += weight;
+        if (node.dataset.motionLive !== "on") node.dataset.motionLive = "on";
+      } else if (node.dataset.motionLive) {
+        delete node.dataset.motionLive;
+      }
+    }
+  };
+
+  const io = typeof IntersectionObserver === "function"
+    ? new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) visible.add(e.target);
+        else visible.delete(e.target);
+      }
+      apply();
+    }, { threshold: 0 })
+    : null;
+
+  const sync = () => {
+    if (!root?.isConnected) return;
+    const next = new Map();
+    const list = [];
+    for (const [sel, weight] of LIVE_CANDIDATES) {
+      for (const node of root.querySelectorAll(sel)) {
+        if (next.has(node)) continue;
+        next.set(node, weight);
+        list.push(node);
+      }
+    }
+    for (const node of observed.keys()) {
+      if (!next.has(node)) {
+        io?.unobserve(node);
+        visible.delete(node);
+        delete node.dataset.motionLive;
+      }
+    }
+    for (const [node, weight] of next) {
+      if (!observed.has(node)) {
+        io?.observe(node);
+        if (inView(node)) visible.add(node);
+      }
+      observed.set(node, weight);
+    }
+    for (const node of [...observed.keys()]) if (!next.has(node)) observed.delete(node);
+    ordered = list;
+    apply();
+  };
+
+  const onVis = () => apply();
+  const mq = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
+  const onMQ = () => apply();
+  document?.addEventListener("visibilitychange", onVis);
+  mq?.addEventListener?.("change", onMQ);
+  syncHidden();
+
+  return {
+    sync,
+    dispose() {
+      io?.disconnect();
+      document?.removeEventListener("visibilitychange", onVis);
+      mq?.removeEventListener?.("change", onMQ);
+      for (const node of observed.keys()) delete node.dataset.motionLive;
+      observed.clear();
+      visible.clear();
+      ordered = [];
+    },
+  };
+}
+
+// observeReveals plays one-shot meter fills and number count-ups the first time each keyed node enters view in a visit.
+export function observeReveals(root, seen = new Set()) {
+  const watched = new Set();
+  const reveal = (node) => {
+    const key = node.dataset.revealKey;
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    if (reduced() || pageHidden()) return;
+    if (node.dataset.countUp === "true") countUp(node);
+    else node.dataset.reveal = "in";
+  };
+
+  const io = typeof IntersectionObserver === "function"
+    ? new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        io.unobserve(e.target);
+        watched.delete(e.target);
+        reveal(e.target);
+      }
+    }, { threshold: 0.05 })
+    : null;
+
+  const sync = () => {
+    if (!root?.isConnected) return;
+    for (const node of root.querySelectorAll("[data-reveal-key]")) {
+      const key = node.dataset.revealKey;
+      if (!key || seen.has(key) || watched.has(node)) continue;
+      if (!io || inView(node)) reveal(node);
+      else {
+        watched.add(node);
+        io.observe(node);
+      }
+    }
+  };
+
+  return {
+    sync,
+    dispose() {
+      io?.disconnect();
+      watched.clear();
+    },
+  };
 }

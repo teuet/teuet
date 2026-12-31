@@ -1287,7 +1287,7 @@ func TestHostedDefaultLaunchAndRestart(t *testing.T) {
 						len(want) == 0 && (strings.Contains(args, "--continue") || strings.Contains(args, "resume")) {
 						t.Fatalf("launch %q, want arguments %q", args, want)
 					}
-					if runtime.GOOS == "linux" && tc.runtime == "claude" && !strings.Contains(args, ClaudeContextArg) {
+					if (runtime.GOOS == "linux" || runtime.GOOS == "darwin") && tc.runtime == "claude" && !strings.Contains(args, ClaudeContextArg) {
 						t.Fatal("missing Claude status line")
 					}
 					return nil

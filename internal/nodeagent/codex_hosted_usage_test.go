@@ -45,9 +45,9 @@ func TestCodexHostedUsageFromRollout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runtime.GOOS == "linux" {
-		rollouts, _ := paneSessionFiles([]int{os.Getpid()})
-		if got := codexRolloutPath(rollouts); got != path {
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		rollouts, _ := paneSessionFiles(inspectPIDs(t.Context(), []int{os.Getpid()}))
+		if got := codexRolloutPath(rollouts); realPath(got) != realPath(path) {
 			t.Errorf("rollout held open by the session process = %q, want %q", got, path)
 		}
 	}
@@ -91,13 +91,15 @@ func hostedCodexCapture(t *testing.T) []string {
 }
 
 func TestCodexHostedContextFromRollout(t *testing.T) {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("requires process file descriptors")
 	}
 	rollout := openHostedRollout(t, "example")
 	rows := hostedCodexCapture(t)
 	h := &hostL3Supervisor{spec: HostL3Spec{Runtime: "codex"}}
-	probe := func(context.Context) (*float64, bool, string) { return h.readContext([]int{os.Getpid()}) }
+	probe := func(ctx context.Context) (*float64, bool, string) {
+		return h.readContext(inspectPIDs(ctx, []int{os.Getpid()}))
+	}
 	appendHostedRows(t, rollout, strings.Join(rows[:4], "\n"))
 
 	pct, idle, reason := probe(t.Context())
@@ -125,14 +127,16 @@ func TestCodexHostedContextFromRollout(t *testing.T) {
 }
 
 func TestCodexHostedOwnCompaction(t *testing.T) {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("requires process file descriptors")
 	}
 	rollout := openHostedRollout(t, "example")
 	rows := hostedCodexCapture(t)
 	h := newTestHostL3Supervisor(t, nil)
 	h.spec.ContextPolicy = HostL3ContextCompact
-	h.probe = func(context.Context) (*float64, bool, string) { return h.readContext([]int{os.Getpid()}) }
+	h.probe = func(ctx context.Context) (*float64, bool, string) {
+		return h.readContext(inspectPIDs(ctx, []int{os.Getpid()}))
+	}
 	var wakes []string
 	h.wakeOverride = func(_ context.Context, message string) error {
 		wakes = append(wakes, message)
@@ -171,7 +175,7 @@ func TestCodexHostedOwnCompaction(t *testing.T) {
 }
 
 func TestCodexHostedSelectsCLIRollout(t *testing.T) {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("requires process file descriptors")
 	}
 	parent := openHostedRollout(t, "parent")
@@ -179,12 +183,12 @@ func TestCodexHostedSelectsCLIRollout(t *testing.T) {
 	appendHostedRows(t, parent, `{"type":"session_meta","payload":{"id":"example-parent","source":"cli"}}`)
 	appendHostedRows(t, child, `{"type":"session_meta","payload":{"id":"example-child","source":{"subagent":{"thread_spawn":{"parent_thread_id":"example-parent","depth":1}}}}}`)
 	pids := []int{os.Getpid()}
-	if r := readHostedSession(pids); r.usage.Session != "example-parent" {
+	if r := readHostedSession(inspectPIDs(t.Context(), pids)); r.usage.Session != "example-parent" {
 		t.Fatalf("selected session = %q, want the CLI session", r.usage.Session)
 	}
 	unidentified := openHostedRollout(t, "unclear")
 	appendHostedRows(t, unidentified, `{"type":"session_meta","payload":{"id":"example-unclear"}}`)
-	if r := readHostedSession(pids); r.reason != "rollout_unavailable" || r.usage.Session != "" || r.status != "" {
+	if r := readHostedSession(inspectPIDs(t.Context(), pids)); r.reason != "rollout_unavailable" || r.usage.Session != "" || r.status != "" {
 		t.Fatalf("ambiguous rollouts: %+v", r)
 	}
 }

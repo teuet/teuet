@@ -23,7 +23,7 @@ var portalStyles = sync.OnceValue(func() []byte {
 	root := StaticFS()
 	var styles strings.Builder
 	for _, name := range []string{
-		"styles.css", "css/shell.css", "css/tree.css", "css/detail.css",
+		"styles.css", "css/shell.css", "css/tree.css", "css/goal-map.css", "css/detail.css",
 		"css/attention.css", "css/activity.css", "css/fleet.css", "css/insights.css", "css/motion.css",
 	} {
 		data, err := fs.ReadFile(root, name)
@@ -58,6 +58,8 @@ type bundle struct {
 }
 
 var (
+	// Startup modules use standalone line comments for source notes.
+	sourceNote   = regexp.MustCompile(`(?m)^[ \t]*//[^\n]*`)
 	staticImport = regexp.MustCompile(`(?m)^import +(?s:(\{[^}]*\}|\* as \w+)) +from +["'](\.{1,2}/[^"']+\.js)["'];[ \t]*$`)
 	exportDecl   = regexp.MustCompile(`(?m)^export ((?:async )?function|class|const) ([A-Za-z_$][\w$]*)`)
 	moduleDecl   = regexp.MustCompile(`(?m)^(import|export)\s`)
@@ -150,7 +152,7 @@ if (globalThis.document?.getElementById("app-entry")?.src === import.meta.url) {
   else app.start();
 }
 `, AssetsVersion())
-	out.script = []byte(script.String())
+	out.script = []byte(sourceNote.ReplaceAllString(script.String(), ""))
 	return out
 }
 

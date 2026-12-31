@@ -91,7 +91,7 @@ func runLiveUpdate(t *testing.T, reduce bool) {
 	// The Objective header's sticky-compact IntersectionObserver fires after the scroll; wait for the compact header before
 	// recording the anchor baseline, or its first firing reads as a false "the page moved".
 	browser.Wait(t, `document.querySelector(".o-block.is-compact > .o-head")?.getBoundingClientRect().height === 48`)
-	// The anchor is measured from the tree's own top, not the viewport: the Now strip above it is allowed to
+	// The anchor is measured from the tree's own top, not the viewport: the goal map above it is allowed to
 	// change height as what's in flight changes (that is its whole job); the tree below it must not jump.
 	browser.Eval(t, `(() => {
 		const sel = document.querySelector('[data-key="w:d-O2.KR1.W1"]');
@@ -470,7 +470,7 @@ func TestWorkHoverPreviewAndKeys(t *testing.T) {
 	}
 }
 
-func TestWorkNowSkipsClippedRows(t *testing.T) {
+func TestWorkMapKeepsFocusOnLiveUpdate(t *testing.T) {
 	t.Parallel()
 	board := func(n int) domain.BoardView {
 		items := make([]wItem, n)
@@ -484,30 +484,19 @@ func TestWorkNowSkipsClippedRows(t *testing.T) {
 	defer cancel()
 	setViewport(t, browser, 390, 844, true)
 	browser.Navigate(t, h.srv.URL+"/#/work")
-	browser.Wait(t, `document.querySelectorAll(".now-row").length === 6 && document.querySelectorAll(".w-row").length === 6`)
-	browser.Eval(t, `(() => {
-		window.__clipped = [];
-		const animate = Element.prototype.animate;
-		Element.prototype.animate = function(...args) {
-			if (this.matches(".now-row") && this.getBoundingClientRect().top >= this.closest(".now-groups").getBoundingClientRect().bottom)
-				window.__clipped.push(this.dataset.key);
-			return animate.apply(this, args);
-		};
-	})()`)
+	browser.Wait(t, `document.querySelectorAll(".map-item").length === 6 && document.querySelectorAll(".w-row").length === 6`)
+	browser.Eval(t, `document.querySelector(".map-item").focus()`)
 	h.serve(board(7))
 	h.push()
-	browser.Wait(t, `document.querySelectorAll(".now-row").length === 7`)
-	if browser.EvalString(t, `String((() => {
-		const row = document.querySelector(".now-row:last-child").getBoundingClientRect();
-		return row.top >= document.querySelector(".now-groups").getBoundingClientRect().bottom && row.bottom < innerHeight;
-	})())`) != "true" {
-		t.Fatal("expected the new row to be inside the window but below the Now scroll area")
+	browser.Wait(t, `document.querySelectorAll(".map-item").length === 7`)
+	if got := browser.EvalString(t, `document.activeElement.dataset.item`); got != "d-O1.KR1.W1" {
+		t.Errorf("focused item = %s", got)
 	}
 	h.serve(board(6))
 	h.push()
-	browser.Wait(t, `document.querySelectorAll(".now-row").length === 6`)
-	if got := browser.EvalString(t, `window.__clipped.join(",")`); got != "" {
-		t.Errorf("clipped Now rows animated on entry or exit: %s", got)
+	browser.Wait(t, `document.querySelectorAll(".map-item").length === 6`)
+	if got := browser.EvalString(t, `document.activeElement.dataset.item`); got != "d-O1.KR1.W1" {
+		t.Errorf("focused item = %s", got)
 	}
 }
 

@@ -354,15 +354,38 @@ Cancelled items have neither a display state nor a rank.
 The five `counts` sum to the scope of the key result, objective or board, including unfiled work on the board and excluding closed objectives from board totals.
 Within a key result `display_rank` starts at one and follows running, person, blocked, queued and landed, then newest `changed_at` first within each state.
 Missing times follow known ones and ties keep the handle order of `rows`.
+Work uses display order for both the first items and the expanded list.
+Objective and key result heads keep their colours and show the count with a word, plus each positive count of running items, decisions due from people and blocked items.
+The key result meter runs along the lower edge of its head.
 The running item's headline names its stage, `worker` names the executor and model, and `running_since` gives the start of that stage's lease.
 The key result's `latest_running` names the first running item in display order with a known change time.
 Each entry in `holds` names the holding item and the items it directly holds, with both ends identified by item and key result.
 Its count covers the open dependents in the board total, excluding parked items, and `standing_seconds` measures time since the holder's last change at the Board read.
 
+**Work map.**
+Work opens with the map of objectives in lane order, with a choice of all objectives or one.
+Each key result has a link to its band and each running, person or blocked item has a link to its row, revealing it even when folded.
+The map shows every running worker and the latest running item with a known change time.
+Up to 40 items have individual cells, then the bar uses proportional state segments with a minimum width of three pixels for running, person and blocked work.
+A finished objective or one without running, person or blocked work takes one low row whose key result chips wrap rather than clip, and active key results appear before quiet ones inside an objective.
+Closed and achieved objectives omit pace text rather than printing unknown, achieved key results without items show the achieved mark, and a running non-model role such as a verifier names its role instead of unknown.
+On a phone each objective opens on press and those with running, person or blocked work start open.
+Each hold names its blocker once with the count it holds, shows the blocked count on the waiting block with up to six dashed arrows on desktop (largest holds first when both blocks are visible), and names the blocker on the waiting block in words when no arrow is drawn.
+The map and rows share the state marks, including a check for landed work and a hollow ring for queued work.
+
+**Work motion.**
+Only live work carries lasting motion in Work: key result blocks with running items (a breathing glow and slow sweep), their running cells, running worker dots, the lit stage rail of a running row, and dependency lines (moving dashes in the hold direction with an occasional spark).
+Landed, waiting and queued elements remain still.
+Meters fill and counts rise once when they first come into view during a visit, and state changes and jump targets receive a single cue.
+Lasting motion runs in CSS on `transform`, `opacity`, `stroke-dashoffset` and `background-position`, only for elements in view, capped at 40 active animations at a time, and pauses while the page is hidden.
+With `prefers-reduced-motion: reduce`, all motion stops, meters and numbers stand at their final values, and dependency lines stay static dashed arrows.
+A frozen frame at any moment still shows what is running, waiting, blocked or behind plan.
+
 **Board plan.**
 The objective and key result carry their own `plan` (§2.6.1), with `difference_unavailable` on the corresponding Board lane or key result when a comparison is missing.
 The board's `plan` sums reached, target and expected in closed key results for the `expected_objectives` open objectives with an expected value today.
 Its difference is reached minus expected, with the same missing reason rule as for one goal.
+The plan is behind when reached is less than expected and every covered objective has a current judgement.
 The time share is the mean of those objectives' elapsed shares, or of all open objectives when none has an expectation today.
 Any missing share leaves that mean unavailable with its reason.
 Only a current judgement of `behind` qualifies for `furthest_behind`, the objective with the largest shortfall in key results, first created on a tie.
@@ -1703,7 +1726,9 @@ The legacy join forms with `--no-service` retain their registration-only exit st
 
 Join and `teuet setup` ask on a terminal whether the machine is usually on (yes) and what share of each CLI's quota teuet leaves free for the member's own use (20%), and nothing else, with existing `host_l3` and `reserve` settings as defaults and `--host-l3 yes|no` and `--reserve PERCENT` available without a terminal.
 A usually-on machine starts the hosted supervisor service when supported, a hostable CLI is signed in and the member has no other host.
-A missing CLI, sign-in or tmux is named with the one command that repairs it; "unconfirmed" is only a state that could not be read.
+Automatic selection prefers Claude, then Codex, then Agy, never overwrites an explicit `host_l3` choice, and defaults Agy launches to `--no-server`, `--add-dir` for node state, `--prompt-interactive`, and `--continue` on restart with one fresh retry.
+Because Agy reports no context window, its window stays unknown and the output names `host_l3.context_window`.
+A missing CLI, sign-in or tmux is named with the one command that repairs it, `teuet node doctor` and join output name the chosen CLI or each CLI's reason when none can be used, and "unconfirmed" is only a state that could not be read.
 `--serve-team yes|no` on both commands switches running items of teammates (§9.3), on a registered machine once every answer is valid; alone, `teuet setup --serve-team` asks nothing and changes nothing else.
 
 The closing text and JSON report, in this order: the shared space the member joined; their own supervisor, where it runs and how to tell it a goal; the CLIs that run the member's items on this machine; and whether running items of teammates is on, with the command that changes it.
@@ -1886,6 +1911,7 @@ When usage or the ratio is missing, payback is unknown (K7), the reason is repor
 - Wakes run `wake_command` (program and arguments) with the message as the last argument, in the session's environment and `dir`, with a 60-second timeout; without one the host types into tmux.
   The message never holds the proof.
 - *Reading & usage.*
+  On Linux and macOS the host ties a live session only to processes in its hosted pane or child tree (via `/proc` on Linux, and time-limited `ps` and `lsof` at most once per tick on macOS); elsewhere or when no tie can be shown the reading stays unavailable with its reason.
   The host reads the Claude session registered for a live pane process and its transcript; a `compact_boundary` supersedes earlier context usage.
   Codex uses the latest call's `last_token_usage` and the rollout's `model_context_window`.
   Agy reads `transcript_full.jsonl` for the identified conversation and uses the configured window.
@@ -2861,9 +2887,12 @@ Human writes in views: verdicts, Ask answers, proposal approval and rollback, pa
 Work shows the "what holds now" entries (§1.4) read-only.
 Its left column is navigation (~220 px wide) with a compact plan summary at the top, every objective in order with its state glyph, difference and small meter, and shortcuts to matters waiting for a person and to "what holds now", with no items in the column.
 The plan summary shows only values L0 reports in `plan` and `overview`, marks missing dates or expectations as unknown, draws a red deficit only when an expectation was set and the goal is behind, and shows a neutral time tick when only start and due dates exist.
-Below 900 px wide the left column collapses into a closed one-line plan summary above the horizontal row of objective chips so the first Work row stays inside a 390×844 phone screen.
+Below 900 px wide the left column collapses into a closed one-line plan summary above the horizontal row of objective chips (fading at its scrollable edge) so the first Work row stays inside a 390×844 phone screen.
 
 **Pipeline.**
+A Work row starts with a state mark and a short handle, then shows the title, state in words, stage rail and age, with unknown time marked as such.
+Running work has a green glow, a decision due from a person has an amber dot, a dependency wait has a red outline, queued work has a hollow grey ring and confirmed work has a quiet green check.
+A blocked row names its dependencies and a holder shows the count from its entry in `holds`.
 The Board shows six stages per item: work, verify, review, audit, merge (not for an item without a repository), confirm.
 On the item page each stage lists the records of the present round ("This delivery", or "This round" while there is none) apart from those of earlier attempts, and each heading counts its own list.
 L0 names the records of the present round (`present`, `current_probes`); the page compares identifiers only, and a stage the round has not reached holds only earlier ones.
@@ -2880,7 +2909,7 @@ The Board clears `NeedsHuman` for both states.
 L0 reads it from the ledger; heartbeats, a queued run, a wait for a node or for quota, a priority and a note do not count, and an unknown time is left out.
 After an item ended only a question moves it.
 `changed` of a key result and of an objective counts the items with a `changed_at` in the last 24 hours, cancelled ones included.
-`first` marks the items a key result shows before the rest: min(scope, max(8, running)) of them, every running item and then the next in row order, no cancelled one.
+`first` marks the items a key result shows before the rest: min(scope, max(8, running)) of them, every running item and then the next in display order, no cancelled one.
 Work builds only these rows; a button below them shows the rest or hides them again, and the browser keeps the choice for each key result.
 An item among the rest that is selected, linked to or searched for shows them first.
 A key result that hides rows shows its `changed` count.
@@ -2891,7 +2920,8 @@ Only a merge reads as landed.
 An unconfirmed item whose delivery is on its target reads "landed, not yet confirmed" (`landed` in the status line, `landed_commits` in the item view); no view says that a landed item is done before it is confirmed.
 
 **Status lines** are computed by L0 for one member and their supervisor (K4), in the groups `needs_you`, `supervisor`, `running`, `waiting`, `quota`, longest standing first.
-`teuet status`, `teuet show`, Work, Activity > Decisions (`GET /api/v1/views/attention`), the L3 brief and `l3 wait` show the same lines, with the same name, reason and next step.
+`teuet status`, `teuet show`, Activity > Decisions (`GET /api/v1/views/attention`), the L3 brief and `l3 wait` use the same lines, with the same name, reason and next step.
+Work shows the item details with their rows and links the summary counts for questions, findings and goals awaiting closure to Decisions and quota to Fleet.
 Except for the board, which shows finished pipelines, they read history only for unfinished items: a finished item adds its own row and what still waits on it.
 - **What waits for a member** stands under `needs_you` or `supervisor`: requests to them, their stopped items or ones awaiting decisions, and their open KRs with confirmed items and none left to do.
   What names no person is everybody's.

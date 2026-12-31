@@ -549,7 +549,7 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 			serviceLine = "background service started"
 		}
 	}
-	checks, err := runNodeDoctor(ctx, home, nodeDoctorConfig{}, defaultNodeRunDeps())
+	checks, err := runNodeDoctor(ctx, home, nodeDoctorConfig{discovered: discovered}, defaultNodeRunDeps())
 	retry := "teuet --home " + quoteJoinHome(home) + " join"
 	foreground := "Run `teuet --home " + quoteJoinHome(home) + " node run` to start the node in the foreground"
 	badCheck := slices.IndexFunc(checks, func(c doctorCheck) bool { return !c.OK })

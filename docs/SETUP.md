@@ -128,7 +128,7 @@ registers a shared Git branch for the repository; see [Deployment](DEPLOY.md).
 
 Join sets up your own supervisor: its credentials, its configuration and, on a
 machine that is usually on, its hosted session. Hosting uses a signed-in Claude
-Code or Codex CLI and tmux. If one is missing, the report names it with the
+Code, Codex, or Agy CLI and tmux. If one is missing, the report names it with the
 command that repairs it. If the report says “First, open the session and answer
 the vendor prompt with”, use the printed command to handle the prompt yourself.
 When it says “Tell your supervisor your goal with”, use the printed
@@ -169,7 +169,7 @@ supported agent CLI such as Claude Code or Codex. Open Windows PowerShell
 
 The installer verifies the release ZIP and adds
 `%LOCALAPPDATA%\Programs\teuet` to your user PATH. To choose a release or
-directory, download the script and run `.\install.ps1 -Version v0.13.0 -Prefix 'C:\path\to\bin'`.
+directory, download the script and run `.\install.ps1 -Version v0.14.0 -Prefix 'C:\path\to\bin'`.
 
 In your own Windows checkout, run these commands and paste the whole team
 invitation when prompted.
@@ -216,7 +216,7 @@ item.
 To override policy and upgrade by hand:
 
 ```sh
-teuet node upgrade --to v0.13.0
+teuet node upgrade --to v0.14.0
 ```
 
 Restart the node after a manual upgrade. An automatic upgrade starts a
@@ -251,10 +251,10 @@ Read the [changelog](../CHANGELOG.md) for steps specific to your release.
    Before changing the SQLite schema, `teuet serve` saves a copy beside
    `ledger.sqlite`. It keeps the two newest copies.
    After the upgrade it prints the backup path and both migration counts.
-   From v0.12.0 to v0.13.0, SQLite goes from v49 (`202612301900`)
-   to v51 (`202612302300`). The copy is `ledger.sqlite.before-upgrade-v49`.
-   Postgres applies the same two migrations, taking its count from 18 to 20.
-   In general, `ledger.sqlite.before-upgrade-v<N>` uses the old count for N.
+   From v0.13.0 to v0.14.0, neither SQLite (v51, `202612302300`) nor
+   Postgres (20, `202612302300`) changes schema, so no backup copy is written.
+   When a release adds migrations, `ledger.sqlite.before-upgrade-v<N>` uses
+   the old count for N.
 5. Run `teuet status --all` and check that the expected items are there.
    Restart any standalone `teuet deadman`.
 6. Run `teuet node doctor` on each node before starting it.

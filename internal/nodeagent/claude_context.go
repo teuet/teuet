@@ -23,7 +23,7 @@ const ClaudeContextArg = "--internal-claude-context"
 // Claude reports the window in statusLine input, independently of the model
 // name. Keep only the session ID and window beside this launch's authority.
 func claudeContextArgs(args []string) []string {
-	if runtime.GOOS != "linux" || slices.ContainsFunc(args, func(arg string) bool {
+	if (runtime.GOOS != "linux" && runtime.GOOS != "darwin") || slices.ContainsFunc(args, func(arg string) bool {
 		return arg == "--settings" || strings.HasPrefix(arg, "--settings=")
 	}) {
 		return args
@@ -196,8 +196,8 @@ type claudeSessionRegistration struct {
 	Status    string `json:"status"`
 }
 
-func claudeSession(root string, pids []int) (claudeSessionRegistration, bool) {
-	for _, pid := range pids {
+func claudeSession(root string, procs *hostedProcesses) (claudeSessionRegistration, bool) {
+	for _, pid := range procs.pids {
 		data, err := os.ReadFile(filepath.Join(root, "sessions", strconv.Itoa(pid)+".json"))
 		if err != nil {
 			continue
@@ -207,8 +207,9 @@ func claudeSession(root string, pids []int) (claudeSessionRegistration, bool) {
 			!filepath.IsLocal(session.SessionID) || filepath.Base(session.SessionID) != session.SessionID {
 			continue
 		}
-		start, ok := processStartTime(pid)
-		if !ok || session.ProcStart != strconv.FormatUint(start, 10) {
+		want := normalizeStartToken(session.ProcStart)
+		start, ok := procs.startToken(pid)
+		if !ok || want == "" || normalizeStartToken(start) != want {
 			continue
 		}
 		return session, true
@@ -366,84 +367,4 @@ var tmuxSocketArgs = func() []string { return nil }
 
 func tmuxCommand(ctx context.Context, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, "tmux", append(tmuxSocketArgs(), args...)...)
-}
-
-// paneProcesses returns the exact tmux pane PID and its descendants in breadth-first
-// order. /proc provides the parent PID for each live process on the node.
-func paneProcesses(ctx context.Context, member domain.ID) []int {
-	out, err := tmuxCommand(ctx, "display-message", "-p", "-t", "="+tmuxWindowName(member)+":", "#{pane_pid}").Output()
-	if err != nil {
-		return nil
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
-	if err != nil || pid <= 0 {
-		return nil
-	}
-	return processTree(pid)
-}
-
-func processTree(pid int) []int {
-	tree := map[int][]int{}
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return nil
-	}
-	for _, e := range entries {
-		childPID, err := strconv.Atoi(e.Name())
-		if err != nil {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
-		if err != nil {
-			continue
-		}
-		// Field 4 (after the `(comm)` field, which may itself contain spaces/parens) is the
-		// parent PID.
-		closeParen := strings.LastIndexByte(string(data), ')')
-		if closeParen < 0 {
-			continue
-		}
-		fields := strings.Fields(string(data)[closeParen+1:])
-		if len(fields) < 2 {
-			continue
-		}
-		ppid, err := strconv.Atoi(fields[1])
-		if err != nil {
-			continue
-		}
-		tree[ppid] = append(tree[ppid], childPID)
-	}
-	pids := []int{pid}
-	seen := map[int]bool{pid: true}
-	for i := 0; i < len(pids); i++ {
-		for _, child := range tree[pids[i]] {
-			if !seen[child] {
-				pids = append(pids, child)
-				seen[child] = true
-			}
-		}
-	}
-	return pids
-}
-
-// runsL3Wait reports whether pid's own argv (not its descendants') is a `teuet l3 wait`
-// invocation.
-func runsL3Wait(pid int) bool {
-	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
-	if err != nil {
-		return false
-	}
-	args := strings.Split(strings.TrimRight(string(data), "\x00"), "\x00")
-	hasTeuet, hasL3, hasWait := false, false, false
-	for _, a := range args {
-		switch {
-		case a == "teuet" || strings.HasSuffix(a, "/teuet"):
-			hasTeuet = true
-		case a == "l3":
-			hasL3 = true
-		case a == "wait":
-			hasWait = true
-		}
-	}
-	return hasTeuet && hasL3 && hasWait
 }

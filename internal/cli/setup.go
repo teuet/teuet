@@ -236,6 +236,7 @@ type setupReport struct {
 	SupervisorCLI        string    `json:"supervisor_cli,omitempty"`
 	SupervisorNode       domain.ID `json:"supervisor_node,omitempty"`
 	SupervisorReason     string    `json:"supervisor_reason,omitempty"`
+	SupervisorNote       string    `json:"supervisor_note,omitempty"`
 	SupervisorNeedsInput bool      `json:"supervisor_needs_input"`
 	SupervisorCommand    string    `json:"supervisor_command,omitempty"`
 	FirstStep            string    `json:"first_step"`
@@ -267,6 +268,9 @@ func (r setupReport) text() string {
 	}
 	if r.SupervisorCommand != r.FirstCommand {
 		supervisor += command(r.SupervisorCommand)
+	}
+	if r.SupervisorNote != "" {
+		supervisor = strings.TrimRight(supervisor, ".") + ". " + r.SupervisorNote
 	}
 	workers := ": " + r.WorkerStatus
 	if len(r.WorkerCLIs) != 0 {
@@ -494,11 +498,19 @@ func applySetupHost(ctx context.Context, home string, profile remoteProfile, set
 		lease.Runtime = ""
 	}
 	if problem.reason == "" && spec == nil {
-		vendor := setupHostRuntime(ctx, settings.Runtimes, lease.Runtime, discovered, discover)
+		choice := selectHostRuntime(ctx, settings.Runtimes, lease.Runtime, discovered, discover)
 		_, tmuxErr := exec.LookPath("tmux")
 		switch {
-		case vendor == "":
-			problem = hostProblem{"No signed-in CLI that can host a supervisor was found. Repair it with", hostCLIRepair(home, lease.Runtime)}
+		case choice.runtime == "":
+			reason := "No signed-in CLI that can host a supervisor was found"
+			if len(choice.reasons) > 0 {
+				reason += " (" + strings.Join(choice.reasons, "; ") + ")"
+			}
+			if cmd := hostCLIRepair(home, lease.Runtime); cmd != "" {
+				problem = hostProblem{reason + ". Repair it with", cmd}
+			} else {
+				problem = hostProblem{reason: reason + "."}
+			}
 		case tmuxErr != nil:
 			problem = tmuxProblem(home)
 		default:
@@ -506,7 +518,7 @@ func applySetupHost(ctx context.Context, home string, profile remoteProfile, set
 			if err != nil {
 				return hostProblem{}, err
 			}
-			spec = &nodeagent.HostL3Spec{Member: profile.MemberID, Runtime: vendor, Dir: dir}
+			spec = &nodeagent.HostL3Spec{Member: profile.MemberID, Runtime: choice.runtime, Dir: dir}
 			settings.HostL3 = spec
 		}
 	}
@@ -516,11 +528,19 @@ func applySetupHost(ctx context.Context, home string, profile remoteProfile, set
 	if problem.reason == "" {
 		switch _, err := resolveExecutable(spec.Runtime); {
 		case err != nil:
-			problem = hostProblem{"The configured supervisor CLI is missing. Repair it with", hostCLIRepair(home, spec.Runtime)}
-		case existing && (spec.Runtime == "claude" || spec.Runtime == "codex") && lease.NodeID != profile.NodeID:
+			if cmd := hostCLIRepair(home, spec.Runtime); cmd != "" {
+				problem = hostProblem{"The configured supervisor CLI is missing. Repair it with", cmd}
+			} else {
+				problem = hostProblem{reason: "The configured supervisor CLI is missing."}
+			}
+		case existing && isHostCLI(spec.Runtime) && lease.NodeID != profile.NodeID:
 			specs := append(slices.Clone(settings.Runtimes), nodeagent.RuntimeSpec{Name: spec.Runtime, Command: "teuet-runtime-" + spec.Runtime})
-			if setupHostRuntime(ctx, specs, spec.Runtime, discovered, discover) == "" {
-				problem = hostProblem{"The configured supervisor CLI did not pass the sign-in and runtime checks. Repair it with", hostCLIRepair(home, spec.Runtime)}
+			if selectHostRuntime(ctx, specs, spec.Runtime, discovered, discover).runtime == "" {
+				if cmd := hostCLIRepair(home, spec.Runtime); cmd != "" {
+					problem = hostProblem{"The configured supervisor CLI did not pass the sign-in and runtime checks. Repair it with", cmd}
+				} else {
+					problem = hostProblem{reason: "The configured supervisor CLI did not pass the sign-in and runtime checks."}
+				}
 			}
 		}
 	}
@@ -533,10 +553,24 @@ func applySetupHost(ctx context.Context, home string, profile remoteProfile, set
 	return hostProblem{}, nil
 }
 
+type hostCLI struct{ name, install, login string }
+
 // hostCLIs are the CLIs that can host a supervisor, in the order setup prefers them.
-var hostCLIs = []struct{ name, install, login string }{
+var hostCLIs = []hostCLI{
 	{"claude", "curl -fsSL https://claude.ai/install.sh | bash", "claude auth login"},
 	{"codex", "npm install -g @openai/codex", "codex login"},
+	{"agy", "", "agy login"},
+}
+
+func isHostCLI(name string) bool {
+	return slices.ContainsFunc(hostCLIs, func(c hostCLI) bool { return c.name == name })
+}
+
+func supervisorContextNote(spec *nodeagent.HostL3Spec) string {
+	if spec != nil && filepath.Base(spec.Runtime) == "agy" && spec.ContextWindow <= 0 {
+		return "agy does not report its context window; set host_l3.context_window in node.json for context percentage."
+	}
+	return ""
 }
 
 // hostCLIRepair installs the CLI if none is there, signs in and joins again, which declares it.
@@ -550,7 +584,9 @@ func hostCLIRepair(home, selected string) string {
 		if _, err := exec.LookPath(cli.name); err == nil {
 			return command
 		}
-		repair = cmp.Or(repair, cli.install+" && "+command)
+		if cli.install != "" {
+			repair = cmp.Or(repair, cli.install+" && "+command)
+		}
 	}
 	return repair
 }
@@ -592,30 +628,88 @@ func setupHostingReason(profile remoteProfile, lease domain.HostedL3Lease, statu
 	return ""
 }
 
-func setupHostRuntime(ctx context.Context, specs []nodeagent.RuntimeSpec, selected string, known []nodeagent.DiscoveredRuntime, discover runtimeDiscovery) string {
-	for _, spec := range specs {
-		vendor := domain.PoolVendor(domain.PoolSnapshot{Runtime: spec.Name, Vendor: spec.Vendor})
-		if (vendor != "claude" && vendor != "codex") || (selected != "" && selected != vendor) {
-			continue
-		}
-		if _, err := exec.LookPath(vendor); err != nil {
-			continue
-		}
-		if slices.ContainsFunc(known, func(d nodeagent.DiscoveredRuntime) bool {
-			return d.Spec.Name == spec.Name && d.Qualified && reservePercent(d.Spec) != 100
-		}) {
-			return vendor
-		}
-		// A fully reserved runtime skipped the login probe. Probe a copy for the supervisor.
-		spec.Reserve = nil
-		probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		found, err := discover(probeCtx, plugin.NewHost(), []nodeagent.RuntimeSpec{spec})
-		cancel()
-		if err == nil && len(found) == 1 && found[0].Qualified {
-			return vendor
+type hostCLIChoice struct {
+	runtime string
+	reasons []string
+}
+
+func discoveredFailureReason(d nodeagent.DiscoveredRuntime) string {
+	if err := d.ProbeResult.RuntimeError; err != nil && err.Class == plugin.ErrorAuth {
+		return "not signed in"
+	}
+	if d.Spec.Command != "" {
+		if _, err := resolveExecutable(d.Spec.Command); err != nil {
+			return fmt.Sprintf("adapter %s not found on PATH", d.Spec.Command)
 		}
 	}
-	return ""
+	return cmp.Or(truncateSkipReason(cmp.Or(d.ProbeResult.FailureReason, d.Error)), "qualification failed")
+}
+
+func selectHostRuntime(ctx context.Context, specs []nodeagent.RuntimeSpec, selected string, known []nodeagent.DiscoveredRuntime, discover runtimeDiscovery) hostCLIChoice {
+	var reasons []string
+	for _, cli := range hostCLIs {
+		if selected != "" && selected != cli.name {
+			continue
+		}
+		if _, err := exec.LookPath(cli.name); err != nil {
+			reasons = append(reasons, cli.name+": not installed")
+			continue
+		}
+		var matched []nodeagent.RuntimeSpec
+		for _, spec := range specs {
+			if domain.PoolVendor(domain.PoolSnapshot{Runtime: spec.Name, Vendor: spec.Vendor}) == cli.name {
+				matched = append(matched, spec)
+			}
+		}
+		if len(matched) == 0 {
+			if i := slices.IndexFunc(known, func(d nodeagent.DiscoveredRuntime) bool {
+				return domain.PoolVendor(domain.PoolSnapshot{Runtime: d.Spec.Name, Vendor: d.Spec.Vendor}) == cli.name
+			}); i >= 0 {
+				if known[i].Qualified && reservePercent(known[i].Spec) != 100 {
+					return hostCLIChoice{runtime: cli.name}
+				}
+				reasons = append(reasons, cli.name+": "+discoveredFailureReason(known[i]))
+				continue
+			}
+			if _, err := exec.LookPath("teuet-runtime-" + cli.name); err != nil {
+				reasons = append(reasons, fmt.Sprintf("%s: adapter teuet-runtime-%s not found on PATH", cli.name, cli.name))
+			} else {
+				reasons = append(reasons, cli.name+": not declared")
+			}
+			continue
+		}
+		var reason string
+		for _, spec := range matched {
+			if i := slices.IndexFunc(known, func(d nodeagent.DiscoveredRuntime) bool { return d.Spec.Name == spec.Name }); i >= 0 {
+				if known[i].Qualified && reservePercent(known[i].Spec) != 100 {
+					return hostCLIChoice{runtime: cli.name}
+				}
+				if !known[i].Qualified {
+					reason = cmp.Or(reason, discoveredFailureReason(known[i]))
+					continue
+				}
+			}
+			if discover == nil {
+				reason = cmp.Or(reason, "not qualified")
+				continue
+			}
+			// A fully reserved runtime skipped the login probe. Probe a copy for the supervisor.
+			spec.Reserve = nil
+			probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			found, err := discover(probeCtx, plugin.NewHost(), []nodeagent.RuntimeSpec{spec})
+			cancel()
+			if err == nil && len(found) == 1 && found[0].Qualified {
+				return hostCLIChoice{runtime: cli.name}
+			}
+			if err == nil && len(found) == 1 {
+				reason = cmp.Or(reason, discoveredFailureReason(found[0]))
+			} else if err != nil {
+				reason = cmp.Or(reason, truncateSkipReason(redactedError(err).Error()))
+			}
+		}
+		reasons = append(reasons, cli.name+": "+cmp.Or(reason, "not qualified"))
+	}
+	return hostCLIChoice{reasons: reasons}
 }
 
 // finishSupervisor follows the start of the member's supervisor for at most wait and reports where it
@@ -627,6 +721,9 @@ func (r *setupReport) finishSupervisor(ctx context.Context, home string, profile
 	ctx, stop := context.WithTimeout(ctx, max(wait, setupStatusTimeout))
 	defer stop()
 	waiting := start.problem.reason == "" && start.spec != nil
+	if start.spec != nil && start.spec.Member == profile.MemberID {
+		r.SupervisorNote = supervisorContextNote(start.spec)
+	}
 	lease, readErr := start.lease, start.readErr
 	began, told := time.Now(), time.Time{}
 	for {

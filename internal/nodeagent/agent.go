@@ -242,7 +242,7 @@ func New(
 		a.hostL3.waitNews = l3.wait
 		a.hostL3.statusLines = l3.statusLines
 		a.hostL3.sessionStatus = func(ctx context.Context) string {
-			return readHostedSession(paneProcesses(ctx, cfg.HostL3.Member)).status
+			return readHostedSession(a.hostL3.hostedProcs(ctx)).status
 		}
 		a.hostL3.loadCacheRatio = func(ctx context.Context, vendor string) (*float64, *float64) {
 			return runtimeCacheWriteReadRatio(ctx, host, vendor)

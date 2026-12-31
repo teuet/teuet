@@ -19,8 +19,9 @@ func checkWorkPlanStyles(t *testing.T, browser *cdp.Page) {
 		const style = selector => getComputedStyle(document.querySelector(selector));
 		const rate = document.querySelector('[data-key="kr:kr-1-3"] .planning').textContent;
 		if (!rate.includes("Expected today 0.999 · Difference −0.001")) errors.push(rate);
-		for (const selector of ['.now-row[data-group="running"] .now-dot', '.cell[data-status="running"] .glyph']) {
-			if (style(selector).animationIterationCount === "infinite") errors.push(selector + " pulses");
+		for (const selector of ['.map-summary .map-count[data-state="running"] .rail-glyph', '.map-legend .rail-glyph', '.w-row[data-landed="true"] .glyph']) {
+			const el = document.querySelector(selector);
+			if (el && getComputedStyle(el).animationIterationCount === "infinite") errors.push(selector + " pulses");
 		}
 		const hex = color => "#" + color.match(/\d+/g).map(n => Number(n).toString(16).padStart(2, "0")).join("");
 		const colors = [hex(style(".o-head").backgroundColor),
@@ -210,7 +211,7 @@ func overviewFixture(behind bool) domain.BoardView {
 // plan.behind, neutral time tick when only dates are known), all objectives in order with state dot/diff/meter,
 // shortcuts (Needs you -> #/activity/decisions, What holds now -> .known-strip), no items in the left column,
 // no old .plan-overview table, and below 900px a closed one-line plan summary above the row of chips with the
-// first Work row still inside the 390x844 phone screen.
+// first goal map link still inside the 390x844 phone screen.
 func TestWorkLeftColumnNavigationAndPlanBox(t *testing.T) {
 	t.Parallel()
 	for _, width := range []int{1280, 390} {
@@ -237,8 +238,8 @@ func TestWorkLeftColumnNavigationAndPlanBox(t *testing.T) {
 						const box = document.querySelector(".plan-box");
 						const det = box.querySelector("details.plan-box-details");
 						const sum = box.querySelector(".plan-box-summary");
-						const firstRowTop = Math.round(document.querySelector(".w-row a.w-title").getBoundingClientRect().top);
-						return JSON.stringify([det.open, box.getBoundingClientRect().height <= 40, sum.textContent.includes("2/7"), sum.textContent.includes("1 objective behind"), firstRowTop < 844, firstRowTop]);
+						const firstLinkTop = Math.round(document.querySelector(".map-item").getBoundingClientRect().top);
+						return JSON.stringify([det.open, box.getBoundingClientRect().height <= 40, sum.textContent.includes("2/7"), sum.textContent.includes("1 objective behind"), firstLinkTop < 844, firstLinkTop]);
 					})()`)
 					if !strings.HasPrefix(closed, `[false,true,true,true,true,`) {
 						t.Fatalf("phone closed plan summary = %s, want [false,true,true,true,true,<top>]", closed)
@@ -396,7 +397,7 @@ func TestWorkLeftColumnFullPlanAndEdgeCases(t *testing.T) {
 	defer cancel()
 	setViewport(t, browser, 1280, 900, false)
 	browser.Navigate(t, h.srv.URL+"/#/work")
-	browser.Wait(t, `document.querySelectorAll(".work-rail .rail-entry").length === 2`)
+	browser.Wait(t, `document.querySelectorAll(".work-rail .rail-entry").length === 2 && !document.querySelector(".plan-verdict-val[data-counting]")`)
 	got := browser.EvalString(t, fmt.Sprintf(`(() => {
 		const box = document.querySelector(".plan-box");
 		const check = (target) => {
@@ -663,7 +664,7 @@ func TestWorkLeftColumnLargeLedger(t *testing.T) {
 			got := browser.EvalString(t, fmt.Sprintf(`(() => {
 				const rail = document.querySelector(".work-rail");
 				const overflow = document.documentElement.scrollWidth > document.documentElement.clientWidth;
-				const firstTop = Math.round(document.querySelector(".w-row a.w-title").getBoundingClientRect().top);
+				const firstTop = Math.round(document.querySelector(".map-item").getBoundingClientRect().top);
 				return JSON.stringify([rail.querySelectorAll(".rail-entry").length, rail.querySelectorAll(".w-row").length, overflow, %d === 390 ? firstTop < 844 : true, firstTop]);
 			})()`, vp.w))
 			if !strings.HasPrefix(got, `[13,0,false,true,`) {

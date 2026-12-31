@@ -659,8 +659,8 @@ func TestPresentRoundMatchesCLI(t *testing.T) {
 		setViewport(t, browser, vp.width, vp.height, vp.mobile)
 		browser.Navigate(t, srv.URL+"/?vp="+vp.name+"#/work")
 		browser.Wait(t, `document.querySelectorAll(".w-row").length === 5`)
-		if got := js(`return document.querySelector(".w-row").getBoundingClientRect().bottom <= innerHeight`); got != "true" {
-			t.Errorf("%s: first Work row extends beyond the screen", vp.name)
+		if got := js(`return document.querySelector(".map-result").getBoundingClientRect().bottom <= innerHeight`); got != "true" {
+			t.Errorf("%s: first Work link extends beyond the screen", vp.name)
 		}
 
 		// Tree rows: queued and reopened must NOT say Running; rejected says Sent back · Running · Build.

@@ -90,8 +90,8 @@ func TestOneStateVocabularyAcrossViews(t *testing.T) {
 	for _, width := range []int{1280, 390} {
 		setViewport(t, p, width, 900, width == 390)
 		p.Navigate(t, h.srv.URL+"/#/now")
-		p.WaitSelector(t, ".now-phrase")
-		if got := p.EvalString(t, `document.querySelector(".now-phrase").textContent`); got != "Failed · Verify · just now" {
+		p.WaitSelector(t, ".w-row[data-group=supervisor]")
+		if got := p.EvalString(t, `document.querySelector(".w-row[data-group=supervisor]").title`); got != "Failed · Verify · just now" {
 			t.Errorf("%d Now state = %q", width, got)
 		}
 		p.Navigate(t, h.srv.URL+"/#/work")

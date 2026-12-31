@@ -37,8 +37,8 @@ func TestHostedAgyPaneAttention(t *testing.T) {
 // Agy 1.6.7, embedded server. The capture spans a wake, /compact, another
 // turn and --continue. Only the fields used for accounting are retained.
 func TestHostedAgySession(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("pane file descriptors require /proc")
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("pane file descriptors require Linux /proc or macOS lsof")
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -75,7 +75,7 @@ func TestHostedAgySession(t *testing.T) {
 		if err := os.WriteFile(path, []byte(strings.Join(lines[:n], "")), 0600); err != nil {
 			t.Fatal(err)
 		}
-		return readHostedSession([]int{os.Getpid()})
+		return readHostedSession(inspectPIDs(t.Context(), []int{os.Getpid()}))
 	}
 	r := read(7)
 	if r.status != sessionBusy || r.idle || r.usage.Session != id || r.tokens != 12976 || r.boundary != "" {
@@ -122,4 +122,41 @@ func TestHostedAgySession(t *testing.T) {
 	if r.idle || r.attention != domain.L3AttentionAwaitingInput || r.usage.Tokens != nil || r.usage.Unavailable == "" || r.reason == "" || r.payback.known {
 		t.Fatalf("waiting with incomplete counts: %+v", r)
 	}
+}
+
+func TestAgyHostedDefaultLaunchResumeAndFreshRetry(t *testing.T) {
+	stateDir := t.TempDir()
+	h := &hostL3Supervisor{
+		cfg:  Config{StateDir: stateDir},
+		spec: HostL3Spec{Member: "alice", Runtime: "agy"},
+	}
+	assertPrefix := func(rotating, wantResumed bool, args ...string) {
+		t.Helper()
+		want := "exec " + shellQuoteAll(append([]string{h.spec.Runtime}, args...)) + " "
+		got, resumed := h.commandLine(h.briefPath(), rotating)
+		if resumed != wantResumed || !strings.Contains(got, want) {
+			t.Fatalf("commandLine(rotating=%t) = (%q, %t), want (%q, %t)", rotating, got, resumed, want, wantResumed)
+		}
+	}
+	// First launch uses agy's default flags.
+	assertPrefix(false, false, "--no-server", "--add-dir", stateDir, "--prompt-interactive")
+
+	// Restart resumes with --continue when a prior launch record exists.
+	if err := os.WriteFile(h.launchRecord(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertPrefix(false, true, "--continue", "--no-server", "--add-dir", stateDir, "--prompt-interactive")
+
+	// If that first resume exits before becoming stable and registering a session, retry fresh once.
+	h.startedAt = h.now()
+	h.resumedFirst = true
+	if !h.retryFresh() {
+		t.Fatal("expected retryFresh() after failed default agy resume")
+	}
+	assertPrefix(false, false, "--no-server", "--add-dir", stateDir, "--prompt-interactive")
+
+	// Rotation starts fresh.
+	h.startedAt = h.now()
+	h.stable = true
+	assertPrefix(true, false, "--no-server", "--add-dir", stateDir, "--prompt-interactive")
 }

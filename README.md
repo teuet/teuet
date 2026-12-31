@@ -13,13 +13,13 @@
 - **White-box:** Every goal, item, decision, piece of evidence, and code change is visible live across Work, Activity, Fleet, and Insights — plus a read-only public demo mode.
 - **Recursive self-improvement:** Audits and human corrections turn recurring failures into harness proposals. A proposed rule is compared on half of the new items before it stays, other changes wait for approval, and one command rolls back.
 
-> **Status:** Current release: v0.13.0. The CLI implements the local ledger, fleet execution, audit, evolution, and team mode. Real-use proof is still maturing, so expect rough edges and breaking changes before 1.0; see [docs/ROADMAP.md](docs/ROADMAP.md). To run a shared server for remote collaborators, see [docs/DEPLOY.md](docs/DEPLOY.md).
+> **Status:** Current release: v0.14.0. The CLI implements the local ledger, fleet execution, audit, evolution, and team mode. Real-use proof is still maturing, so expect rough edges and breaking changes before 1.0; see [docs/ROADMAP.md](docs/ROADMAP.md). To run a shared server for remote collaborators, see [docs/DEPLOY.md](docs/DEPLOY.md).
 
 | Role | claude | codex | grok | agy | Other CLI |
 | --- | --- | --- | --- | --- | --- |
 | L1 worker and reviewer | Included adapter | Included adapter | Included adapter | Included adapter | Supply an adapter |
 | L2 coordinator | Included adapter | Included adapter | Included adapter | Included adapter | Supply an adapter |
-| Hosted L3 | Automatic setup, direct launch | Automatic setup, direct launch | Manual `host_l3`, direct launch | Manual `host_l3`, direct launch | Manual `host_l3`, compatible interactive launch |
+| Hosted L3 | Automatic setup, direct launch | Automatic setup, direct launch | Manual `host_l3`, direct launch | Automatic setup, direct launch | Manual `host_l3`, compatible interactive launch |
 | Standalone L3 | Terminal | Terminal | Terminal | Terminal | Terminal |
 
 Register L1 and L2 adapters in the node's `runtimes`. L0 routes L2 to an

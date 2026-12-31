@@ -1,0 +1,316 @@
+package webui_test
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"regexp"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/webui"
+)
+
+// TestWorkMotionKeyframesOnlyUseCompositedProperties verifies that Work's CSS keyframes animate only
+// transform, opacity, stroke-dashoffset and background-position.
+func TestWorkMotionKeyframesOnlyUseCompositedProperties(t *testing.T) {
+	allowed := map[string]bool{
+		"transform":           true,
+		"opacity":             true,
+		"stroke-dashoffset":   true,
+		"background-position": true,
+	}
+	kfRe := regexp.MustCompile(`@keyframes\s+([a-z0-9-]+)\s*\{([^@]*?)\}\s*\}`)
+	propRe := regexp.MustCompile(`([a-z-]+)\s*:`)
+	for _, file := range []string{"css/goal-map.css", "css/tree.css"} {
+		raw, err := fs.ReadFile(webui.StaticFS(), file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range kfRe.FindAllStringSubmatch(string(raw), -1) {
+			name, body := m[1], m[2]
+			for _, pm := range propRe.FindAllStringSubmatch(body, -1) {
+				prop := pm[1]
+				if !allowed[prop] {
+					t.Errorf("%s @keyframes %s animates disallowed property %q", file, name, prop)
+				}
+			}
+		}
+	}
+}
+
+// realSizeLiveBoard builds a 13-objective, 100-KR board with one 665-item KR and 12 running items
+// plus waiting-for-person, blocked, queued, and landed items and active dependency holds.
+func realSizeLiveBoard() domain.BoardView {
+	var goals []wObj
+	for i := range 13 {
+		o := wObj{title: fmt.Sprintf("Release %d", i+1)}
+		for j := range 8 {
+			if i == 12 && j >= 4 {
+				break
+			}
+			o.krs = append(o.krs, wKR{title: "Ready for release", items: landed(4), closed: true})
+		}
+		goals = append(goals, o)
+	}
+	goals[0].title = "Reliable builds"
+	goals[0].krs[0] = wKR{title: "Builds run in parallel", items: append(landed(659),
+		wItem{state: domain.DossierRunning, ago: time.Minute, title: "Build package"},
+		wItem{state: domain.DossierRunning, ago: 2 * time.Minute, title: "Check release"},
+		wItem{state: domain.DossierRunning, ago: 3 * time.Minute, title: "Verify signatures"},
+		wItem{state: domain.DossierRunning, ago: 4 * time.Minute, title: "Run integration"},
+		wItem{state: domain.DossierDelivered, needs: true, title: "Approve release"},
+		wItem{state: domain.DossierOpen, wait: domain.WaitDeps, title: "Publish package"})}
+	goals[0].krs[1] = wKR{title: "Sign the release", items: []wItem{
+		{state: domain.DossierRunning, ago: 5 * time.Minute, title: "Prepare key"},
+		{state: domain.DossierRunning, ago: 6 * time.Minute, title: "Audit manifest"},
+		{state: domain.DossierDelivered, needs: true, title: "Sign package"},
+		{state: domain.DossierOpen, title: "Archive signature"},
+	}}
+	goals[1].title = "Fast verification"
+	goals[1].krs[0] = wKR{title: "Check the release notes", items: append(landed(3),
+		wItem{state: domain.DossierRunning, ago: 7 * time.Minute, title: "Lint notes"},
+		wItem{state: domain.DossierRunning, ago: 8 * time.Minute, title: "Verify links"},
+		wItem{state: domain.DossierRunning, ago: 9 * time.Minute, title: "Check links"})}
+	goals[1].krs[1] = wKR{title: "Distribute the build", items: []wItem{
+		{state: domain.DossierRunning, ago: 10 * time.Minute, title: "Stage bundle"},
+		{state: domain.DossierRunning, ago: 11 * time.Minute, title: "Warm cache"},
+		{state: domain.DossierRunning, ago: 12 * time.Minute, title: "Check mirrors"},
+		{state: domain.DossierOpen, wait: domain.WaitDeps, title: "Publish mirrors"},
+	}}
+	goals[2].title = "Clean install"
+	goals[2].krs[0] = wKR{title: "Check the installer", items: append(landed(4), wItem{state: domain.DossierOpen, title: "Test upgrade"})}
+
+	view := markFirst(workBoard(goals))
+	o := &view.Lanes[0].Objective
+	o.Expected = &domain.Expected{}
+	o.Plan = &domain.GoalPlan{
+		TimeShare:  domain.Reading[float64]{Value: new(0.75)},
+		Reached:    domain.Reading[float64]{Value: new(6.0)},
+		Target:     domain.Reading[float64]{Value: new(8.0)},
+		Expected:   domain.Reading[float64]{Value: new(7.0)},
+		Difference: new(-1.0), Behind: new(true),
+	}
+	view.Plan, view.ExpectedObjectives, view.FurthestBehind = *o.Plan, 1, o.ID
+	for i := 1; i < len(view.Lanes); i++ {
+		goal := &view.Lanes[i].Objective
+		goal.Plan = &domain.GoalPlan{TimeShare: o.Plan.TimeShare,
+			Reached: domain.Reading[float64]{Value: new(float64(view.Lanes[i].Outcome.Achieved))}, Target: o.Plan.Target}
+		if i > 2 {
+			view.Counts.Landed -= view.Lanes[i].Counts.Landed
+			goal.Closed = true
+			goal.Plan = nil
+			view.Lanes[i].Status = domain.ObjectiveArchived
+		}
+	}
+	a := &view.Lanes[0].KeyResults[0]
+	k := &a.Progress.KeyResult
+	k.Expected = o.Expected
+	k.Plan = &domain.GoalPlan{Reached: domain.Reading[float64]{Value: new(659.0)}, Target: domain.Reading[float64]{Value: new(665.0)},
+		Expected: domain.Reading[float64]{Value: new(664.0)}, Difference: new(-5.0), Behind: new(true)}
+	b := &view.Lanes[0].KeyResults[1]
+	item := func(kr *domain.BoardKR, index int) domain.BoardItem {
+		return domain.BoardItem{KRID: kr.Progress.KeyResult.ID, DossierID: kr.Rows[index].DossierID}
+	}
+	view.Holds = []domain.BoardHold{{From: item(b, 2), To: []domain.BoardItem{item(a, 664), item(&view.Lanes[1].KeyResults[1], 3)}, Count: 2}}
+	fillOverview(&view)
+	return view
+}
+
+func TestWorkLiveMotionBudgetReducedMotionAndRestPerf(t *testing.T) {
+	h := newWorkShell(t, realSizeLiveBoard())
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1440, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".map-block").length === 100 && document.querySelectorAll(".map-arrow").length === 2 && !document.querySelector(".kr-rows-tail .skeleton") && !document.querySelector("[data-counting]")`)
+	page.Wait(t, `document.querySelectorAll('.map-block[data-live="true"][data-motion-live="on"]').length > 0`)
+	// Wait for one-shot entrance animations to finish so we inspect lasting motion cleanly.
+	page.Wait(t, `document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getTiming?.().iterations === Infinity)`)
+
+	// 1. Verify lasting motion rules, 40-animation cap, non-live stillness, and hidden-page pause.
+	if got := page.EvalString(t, `(() => {
+		const bad = [];
+		const runningAnims = document.getAnimations().filter((a) => a.playState === "running");
+		if (runningAnims.length === 0) bad.push("no-running-anims");
+		if (runningAnims.length > 40) bad.push("over-cap:" + runningAnims.length + "(" + runningAnims.map((a) => a.animationName).join(",") + ")");
+
+		// Live map blocks animate via ::before and .map-sweep::after.
+		const liveBlock = document.querySelector('.map-block[data-live="true"][data-motion-live="on"]');
+		if (!liveBlock) bad.push("no-live-block");
+		else {
+			if (getComputedStyle(liveBlock, "::before").animationName === "none") bad.push("live-block-no-breathe");
+			const sweep = liveBlock.querySelector(".map-sweep");
+			if (!sweep || getComputedStyle(sweep, "::after").animationName === "none") bad.push("live-block-no-sweep");
+		}
+		// Dependency arrows animate dash and spark.
+		const arrow = document.querySelector('.map-arrow[data-motion-live="on"]');
+		if (!arrow) bad.push("no-live-arrow");
+		else {
+			if (getComputedStyle(arrow.querySelector(".map-arrow-dash")).animationName === "none") bad.push("arrow-no-march");
+			if (getComputedStyle(arrow.querySelector(".map-arrow-spark")).animationName === "none") bad.push("arrow-no-spark");
+		}
+		// Non-live blocks, non-running cells, landed/waiting/queued items, legend and summary stay still.
+		for (const sel of [
+			'.map-block[data-live="false"]',
+			'.map-cells i[data-state="landed"]',
+			'.map-cells i[data-state="person"]',
+			'.map-cells i[data-state="blocked"]',
+			'.map-cells i[data-state="queued"]',
+			'.map-legend .rail-glyph',
+			'.map-summary .map-count[data-state="running"] .rail-glyph',
+			'.w-row[data-landed="true"] .w-track',
+		]) {
+			const el = document.querySelector(sel);
+			if (!el) continue;
+			if (el.dataset.motionLive === "on") bad.push("non-live-marked:" + sel);
+			for (const pseudo of [null, "::before", "::after"]) {
+				const cs = pseudo ? getComputedStyle(el, pseudo) : getComputedStyle(el);
+				if (cs.animationIterationCount === "infinite" && cs.animationName !== "none") {
+					bad.push("non-live-moves:" + sel + (pseudo || ""));
+				}
+			}
+		}
+		for (const el of document.querySelectorAll(".map-count .rail-glyph")) {
+			if (getComputedStyle(el, "::before").animationName !== "none") bad.push("pulsing total");
+		}
+		for (const el of [liveBlock, document.querySelector(".plan-box")]) {
+			if (getComputedStyle(el).transitionProperty.includes("box-shadow")) bad.push("shadow transition: " + el.className);
+		}
+		// A tab switch must pause the same animation, preserving its phase.
+		const sweep = liveBlock.querySelector(".map-sweep").getAnimations({subtree: true})[0];
+		const visibility = state => {
+			Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
+			document.dispatchEvent(new Event("visibilitychange"));
+		};
+		visibility("hidden");
+		if (liveBlock && getComputedStyle(liveBlock, "::before").animationPlayState !== "paused") {
+			bad.push("hidden-not-paused");
+		}
+		visibility("visible");
+		delete document.visibilityState;
+		if (!liveBlock.querySelector(".map-sweep").getAnimations({subtree: true}).includes(sweep)) bad.push("sweep restarted");
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("live motion check failed: %s", got)
+	}
+
+	// 2. Scroll to running rows and confirm running row rail + dot animate while landed rows stay still.
+	page.Eval(t, `document.querySelector('.w-row[data-hl="running"]').scrollIntoView({ behavior: "instant", block: "center" })`)
+	page.Wait(t, `document.querySelector('.w-row[data-hl="running"] .w-track[data-motion-live="on"]') !== null`)
+	if got := page.EvalString(t, `(() => {
+		const bad = [];
+		const runningAnims = document.getAnimations().filter((a) => a.playState === "running");
+		if (runningAnims.length > 40) bad.push("scrolled-over-cap:" + runningAnims.length);
+		const track = document.querySelector('.w-row[data-hl="running"] .w-track[data-motion-live="on"]');
+		if (!track || getComputedStyle(track, "::after").animationName === "none") bad.push("running-rail-still");
+		const dot = document.querySelector('.w-row[data-hl="running"] .cell[data-status="running"] .glyph[data-motion-live="on"]');
+		if (!dot || getComputedStyle(dot, "::after").animationName === "none") bad.push("running-dot-still");
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("scrolled running row motion check failed: %s", got)
+	}
+
+	// 3. Measure main-thread rest cost and long tasks (>50ms) over 2 seconds at rest on the 12-running-item board (TEUET_PERF=1).
+	page.Eval(t, `window.scrollTo(0, 0)`)
+	page.Wait(t, `document.querySelectorAll('.map-block[data-live="true"][data-motion-live="on"]').length > 0`)
+	if os.Getenv("TEUET_PERF") == "1" {
+		// Let scroll + arrow redraw + IntersectionObserver settle so we measure steady state at rest.
+		page.Eval(t, `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 250))))`)
+		page.Call(t, "Performance.enable", nil, nil)
+		page.Eval(t, `(() => {
+			window.__perfT0 = performance.now();
+			window.__longTasks = [];
+			window.__po = new PerformanceObserver((list) => {
+				for (const e of list.getEntries()) window.__longTasks.push({ t: Math.round(e.startTime - window.__perfT0), d: Math.round(e.duration) });
+			});
+			window.__po.observe({ type: "longtask", buffered: false });
+		})()`)
+		readMetrics := func() map[string]float64 {
+			var res struct {
+				Metrics []struct {
+					Name  string  `json:"name"`
+					Value float64 `json:"value"`
+				} `json:"metrics"`
+			}
+			page.Call(t, "Performance.getMetrics", nil, &res)
+			m := map[string]float64{}
+			for _, x := range res.Metrics {
+				m[x.Name] = x.Value
+			}
+			return m
+		}
+		t0 := time.Now()
+		m0 := readMetrics()
+		time.Sleep(2 * time.Second)
+		m1 := readMetrics()
+		elapsed := time.Since(t0).Seconds()
+		longTasks := page.EvalString(t, `(() => { window.__po.disconnect(); return JSON.stringify(window.__longTasks); })()`)
+		sharePct := (m1["TaskDuration"] - m0["TaskDuration"]) / elapsed * 100
+		t.Logf("12-running-item board at rest (%.2fs): main-thread share=%.2f%% (task=%.4fs, script=%.4fs, style=%.4fs, layout=%.4fs), longTasks(>50ms)=%s",
+			elapsed, sharePct,
+			m1["TaskDuration"]-m0["TaskDuration"],
+			m1["ScriptDuration"]-m0["ScriptDuration"],
+			m1["RecalcStyleDuration"]-m0["RecalcStyleDuration"],
+			m1["LayoutDuration"]-m0["LayoutDuration"],
+			longTasks)
+		if longTasks != "[]" {
+			t.Errorf("unexpected long tasks > 50ms at rest: %s", longTasks)
+		}
+	}
+
+	// 4. prefers-reduced-motion: reduce stops everything; meters and numbers stand at final values; arrows stay static.
+	page.Call(t, "Emulation.setEmulatedMedia", map[string]any{
+		"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}},
+	}, nil)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".map-block").length === 100 && document.querySelectorAll(".map-arrow").length === 2 && !document.querySelector(".kr-rows-tail .skeleton")`)
+	if got := page.EvalString(t, `(() => {
+		const bad = [];
+		const runningAnims = document.getAnimations().filter((a) => a.playState === "running" && a instanceof CSSAnimation);
+		if (runningAnims.length !== 0) bad.push("reduced-running:" + runningAnims.length + "(" + runningAnims.map((a) => a.animationName).join(",") + ")");
+		const arrow = document.querySelector(".map-arrow");
+		if (!arrow) bad.push("reduced-no-arrow");
+		else {
+			if (getComputedStyle(arrow.querySelector(".map-arrow-dash")).animationName !== "none") bad.push("reduced-arrow-moves");
+			if (getComputedStyle(arrow.querySelector(".map-arrow-spark")).opacity !== "0") bad.push("reduced-spark-visible");
+		}
+		const dial = document.querySelector(".map-dial b").textContent;
+		if (dial !== "6/8") bad.push("reduced-dial=" + dial);
+		document.querySelector(".map-result").click();
+		if (document.querySelector(".m-pulse")) bad.push("reduced jump pulsed");
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("reduced motion check failed: %s", got)
+	}
+	if os.Getenv("TEUET_PERF") == "1" {
+		page.Eval(t, `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 250))))`)
+		readMetrics := func() map[string]float64 {
+			var res struct {
+				Metrics []struct {
+					Name  string  `json:"name"`
+					Value float64 `json:"value"`
+				} `json:"metrics"`
+			}
+			page.Call(t, "Performance.getMetrics", nil, &res)
+			m := map[string]float64{}
+			for _, x := range res.Metrics {
+				m[x.Name] = x.Value
+			}
+			return m
+		}
+		t0 := time.Now()
+		m0 := readMetrics()
+		time.Sleep(2 * time.Second)
+		m1 := readMetrics()
+		elapsed := time.Since(t0).Seconds()
+		t.Logf("12-running-item board at rest under reduced-motion (%.2fs): main-thread share=%.2f%% (task=%.4fs, script=%.4fs, style=%.4fs, layout=%.4fs)",
+			elapsed, (m1["TaskDuration"]-m0["TaskDuration"])/elapsed*100,
+			m1["TaskDuration"]-m0["TaskDuration"],
+			m1["ScriptDuration"]-m0["ScriptDuration"],
+			m1["RecalcStyleDuration"]-m0["RecalcStyleDuration"],
+			m1["LayoutDuration"]-m0["LayoutDuration"])
+	}
+	page.AssertClean(t)
+}

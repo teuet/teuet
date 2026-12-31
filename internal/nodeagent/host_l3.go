@@ -274,6 +274,11 @@ type hostL3Supervisor struct {
 	programTries   int
 	retryProgramAt time.Time
 
+	// Cached process snapshot for the current tick so external commands run at most once per tick.
+	inTick         bool
+	tickProcs      *hostedProcesses
+	tickProcsValid bool
+
 	// Test-only seams (nil in production): a real `start`/`alive` spawns and inspects tmux
 	// or a child process, which a unit test should not have to do to exercise tick()'s
 	// decision logic deterministically.
@@ -281,6 +286,8 @@ type hostL3Supervisor struct {
 	aliveOverride  func() bool
 	// wakeOverride replaces sending the wake into tmux.
 	wakeOverride func(ctx context.Context, message string) error
+	// inspectProcsOverride replaces process-tree inspection in tests.
+	inspectProcsOverride func(ctx context.Context) *hostedProcesses
 }
 
 func newHostL3Supervisor(cfg Config, spec HostL3Spec, client KernelClient, clock domain.Clock, brief func(context.Context) (string, error), journal func(context.Context) (domain.L3Journal, error), probe hostL3ContextProbe) *hostL3Supervisor {
@@ -386,8 +393,18 @@ func (h *hostL3Supervisor) launchRecord() string {
 	return filepath.Join(h.cfg.StateDir, hostedLaunchPrefix+string(h.spec.Member))
 }
 
+func (h *hostL3Supervisor) defaultExtraArgs(briefPath string) []string {
+	if len(h.spec.ExtraArgs) > 0 {
+		return h.spec.ExtraArgs
+	}
+	if filepath.Base(h.spec.Runtime) == "agy" {
+		return []string{"--no-server", "--add-dir", filepath.Dir(briefPath), "--prompt-interactive"}
+	}
+	return nil
+}
+
 // A first launch, rotation or retry after an unsuccessful resume starts fresh.
-func (h *hostL3Supervisor) resumeArgs(rotating bool) []string {
+func (h *hostL3Supervisor) resumeArgs(briefPath string, rotating bool) []string {
 	if rotating || !h.startedAt.IsZero() && !h.stable && h.resumedFirst {
 		return nil
 	}
@@ -399,11 +416,12 @@ func (h *hostL3Supervisor) resumeArgs(rotating bool) []string {
 	if h.spec.ResumeArgs != nil {
 		return h.spec.ResumeArgs
 	}
+	extra := h.defaultExtraArgs(briefPath)
 	switch filepath.Base(h.spec.Runtime) {
-	case "claude":
-		return append([]string{"--continue"}, h.spec.ExtraArgs...)
+	case "claude", "agy":
+		return append([]string{"--continue"}, extra...)
 	case "codex":
-		return append([]string{"resume", "--last"}, h.spec.ExtraArgs...)
+		return append([]string{"resume", "--last"}, extra...)
 	}
 	return nil
 }
@@ -422,10 +440,10 @@ func (h *hostL3Supervisor) commandLine(briefPath string, rotating bool) (string,
 			args = append(args, "--effort", h.spec.Effort)
 		}
 	}
-	resume := h.resumeArgs(rotating)
+	resume := h.resumeArgs(briefPath, rotating)
 	extra := resume
 	if extra == nil {
-		extra = h.spec.ExtraArgs
+		extra = h.defaultExtraArgs(briefPath)
 	}
 	args = append(args, extra...)
 	if filepath.Base(h.spec.Runtime) == "claude" && h.spec.ContextWindow <= 0 {
@@ -457,12 +475,28 @@ func shellQuoteAll(args []string) string {
 	return strings.Join(quoted, " ")
 }
 
+func (h *hostL3Supervisor) hostedProcs(ctx context.Context) *hostedProcesses {
+	if h.inTick && h.tickProcsValid {
+		return h.tickProcs
+	}
+	var procs *hostedProcesses
+	switch {
+	case h.inspectProcsOverride != nil:
+		procs = h.inspectProcsOverride(ctx)
+	case !h.useTmux && h.child.pid > 0:
+		procs = inspectProcessTree(ctx, h.child.pid)
+	default:
+		procs = inspectPaneProcesses(ctx, h.spec.Member)
+	}
+	if h.inTick {
+		h.tickProcs, h.tickProcsValid = procs, true
+	}
+	return procs
+}
+
 func (h *hostL3Supervisor) contextProbe() hostL3ContextProbe {
 	return func(ctx context.Context) (*float64, bool, string) {
-		if !h.useTmux && h.child.pid > 0 {
-			return h.readContext(processTree(h.child.pid))
-		}
-		return h.readContext(paneProcesses(ctx, h.spec.Member))
+		return h.readContext(h.hostedProcs(ctx))
 	}
 }
 
@@ -1449,6 +1483,10 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 // tick renews the lease, keeps the session running, and applies the context policy
 // to each live probe reading. The next heartbeat reports restarts and rotations.
 func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartOK, rotated bool, err error) {
+	h.inTick, h.tickProcs, h.tickProcsValid = true, nil, false
+	defer func() {
+		h.inTick, h.tickProcs, h.tickProcsValid = false, nil, false
+	}()
 	if h.stopErr != nil {
 		return false, false, false, nil
 	}

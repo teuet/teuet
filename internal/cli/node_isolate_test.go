@@ -86,8 +86,31 @@ func TestDoctorWarnsSharedPoolWithoutIsolation(t *testing.T) {
 	}
 }
 
-// doctorForNode runs doctor against a server whose Fleet view holds node-test with these fields.
+func TestDoctorReportsSavedSupervisor(t *testing.T) {
+	putFakeExecutables(t, "agy", "claude", "teuet-runtime-agy", "teuet-runtime-claude")
+	for _, worker := range []string{"agy", "claude"} {
+		t.Run(worker, func(t *testing.T) {
+			config := fmt.Sprintf(`{
+				"runtimes":[{"name":%q,"command":"teuet-runtime-%s","pool_id":"pool-1","models":["m1"]}],
+				"host_l3":{"member":"alice","runtime":"agy"}
+			}`, worker, worker)
+			check := findDoctorCheck(t, doctorForConfig(t, config, `"healthy":true`), "supervisor")
+			if !check.OK || check.Warning || check.Hint != "" || !strings.HasPrefix(check.Detail, "agy; ") ||
+				!strings.Contains(check.Detail, "host_l3.context_window") {
+				t.Fatalf("supervisor check = %+v", check)
+			}
+		})
+	}
+}
+
 func doctorForNode(t *testing.T, isolate bool, fields string) []doctorCheck {
+	t.Helper()
+	config := fmt.Sprintf(`{"isolate_user_config":%t,"concurrency":1,"runtimes":[{"name":"fake","command":"sh","pool_id":"pool-1","models":["m1"]}]}`, isolate)
+	return doctorForConfig(t, config, fields)
+}
+
+// doctorForConfig runs doctor against a server whose Fleet view holds node-test with these fields.
+func doctorForConfig(t *testing.T, config, fields string) []doctorCheck {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -109,8 +132,8 @@ func doctorForNode(t *testing.T, isolate bool, fields string) []doctorCheck {
 	if err := writePrivateLine(token, "test-token"); err != nil {
 		t.Fatal(err)
 	}
-	writeNodeConfig(t, home, fmt.Sprintf(`{"isolate_user_config":%t,"concurrency":1,"runtimes":[{"name":"fake","command":"sh","pool_id":"pool-1","models":["m1"]}]}`, isolate))
-	cfg := nodeDoctorConfig{nodeRunConfig{NodeID: "node-test", Target: targetOptions{server.URL, token}}, token}
+	writeNodeConfig(t, home, config)
+	cfg := nodeDoctorConfig{nodeRunConfig: nodeRunConfig{NodeID: "node-test", Target: targetOptions{server.URL, token}}, viewerTokenFile: token}
 	deps := defaultNodeRunDeps()
 	deps.newHost = func() plugin.Host { return stubPluginHost{rt: &instructionRuntime{}} }
 	checks, err := runNodeDoctor(t.Context(), home, cfg, deps)
