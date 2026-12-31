@@ -5,7 +5,7 @@ import { getNow, getTeam } from "../lib/api.js";
 import { getSnapshotTime, shortID, nodeDisplayID, fmtPct, fmtUSD, parseDate, fmtTime } from "../lib/format.js";
 import { agoText, durationText, elapsedText } from "../lib/time.js";
 import { t } from "../lib/i18n.js";
-import { el, renderErrorState, renderUnavailable, renderBarRow, renderTonePill, renderBasisPill, humanToken, block } from "../lib/components.js";
+import { el, renderErrorState, renderUnavailable, renderBarRow, renderTonePill, renderBasisPill, renderReasonNote, humanToken, block } from "../lib/components.js";
 import { tick, pulse, enter, leave, flip, reveal, skeleton, whenSlow } from "../lib/motion.js";
 import { cached } from "../lib/swr.js";
 import { pullToRefresh } from "../lib/gesture.js";
@@ -572,7 +572,7 @@ function patchCost(node, team) {
     const msg = team.cost_window_all_history ? "fleet.costPerConfirmedAllHistory" : "fleet.costPerConfirmed";
     node.replaceChildren(el("span", {}, t(msg, { days: team.cost_window_days, amount: fmtUSD(v) })),
       ...(reading.basis === "estimated" ? [" ", renderBasisPill(reading.basis, reading.note)] : []),
-      ...(reading.note ? [" ", el("span", { class: "muted small" }, humanToken("reason", reading.note))] : []));
+      ...(reading.note ? [" ", renderReasonNote(reading.note)] : []));
   }
 }
 

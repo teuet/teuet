@@ -19,6 +19,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **First-glance page faults across Activity, Decisions, Fleet, Efficiency and Evolution are repaired.** `.evidence-link` no longer draws a ring around its 44 px touch area, `.pill-estimated` inside `.kpi-block` stays as wide as its label, joined cost notes in Fleet and Efficiency translate through `translateReason` with the first two clauses inline and the rest folded behind `details.reason-more`, known L0 Ask options translate in both languages while unknown options stay verbatim, Activity Feed day labels render in Chinese when Chinese is active, and Feed titles keep their full text so CSS ellipses them only when the line runs out of room.
 - Setting `"resume_args": []` on a hosted supervisor now restarts fresh with the same arguments as a first start (including `extra_args` and `agy`'s default flags) instead of dropping them.
 
 ### Fixed

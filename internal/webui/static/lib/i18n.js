@@ -69,34 +69,66 @@ for (const [key, { en }] of Object.entries(catalog)) {
   }
   const pattern = en.replace(/[.*+?^$()|[\]\\]/g, "\\$&")
     .replace(/\{(\w+)\}/g, (_, name) => {
-      const value = { title: ".+", date: "[0-9-]+ [0-9:]+ UTC", tier: "[a-zA-Z]+", detection: "[^()]+" }[name] || "\\d+";
+      const value = { title: ".+", causes: "[^:]+", date: "[0-9-]+ [0-9:]+ UTC", tier: "[a-zA-Z]+", detection: "[^()]+" }[name] || "\\d+";
       return "(?<" + name + ">" + value + ")";
     });
   reasonTemplates.push([key, new RegExp("^" + pattern + "$")]);
 }
 
-export function translateReason(raw) {
-  if (hasMessage("reason." + raw)) return t("reason." + raw);
-  if (lang === "en") return raw;
-  if (reasonsBySentence.has(raw)) return t(reasonsBySentence.get(raw));
+function translateSingleReason(raw) {
+  if (hasMessage("reason." + raw)) return { text: t("reason." + raw), matched: true };
+  if (reasonsBySentence.has(raw)) return { text: t(reasonsBySentence.get(raw)), matched: true };
   for (const [key, pattern] of reasonTemplates) {
     const match = pattern.exec(raw);
     if (!match) continue;
-    const params = match.groups;
+    const params = { ...match.groups };
     if (params.tier && hasMessage("tier." + params.tier)) params.tier = t("tier." + params.tier);
     if (params.detection) {
       const detail = translateReason(params.detection);
-      if (detail === params.detection) return raw;
+      if (lang !== "en" && detail === params.detection) return { text: raw, matched: false };
       params.detection = detail;
     }
-    return t(key, params);
+    if (params.causes) {
+      const detail = translateReason(params.causes);
+      if (lang !== "en" && detail === params.causes) return { text: raw, matched: false };
+      params.causes = detail;
+    }
+    return { text: t(key, params), matched: true };
   }
-  // Cost failures can be an arbitrary list of counted causes. Keep the
-  // original sentence if any cause is unknown.
-  const parts = raw.split(", ");
-  if (parts.length === 1 || !parts.every(part => /\(\d+\)$/.test(part))) return raw;
-  const translated = parts.map(translateReason);
-  return translated.some((part, i) => part === parts[i]) ? raw : translated.join("，");
+  return { text: raw, matched: false };
+}
+
+// reasonParts splits a joined cost/reason note into clauses without breaking a single
+// sentence template or detaching counted causes from a "missing shared ...: " prefix.
+export function reasonParts(raw) {
+  const s = String(raw || "");
+  if (!s) return [];
+  if (translateSingleReason(s).matched) return [s];
+  const rawParts = s.split(", ");
+  if (rawParts.length === 1) return [s];
+  const merged = [];
+  for (const part of rawParts) {
+    if (merged.length && /\(\d+\)$/.test(part) && !part.includes(": ") && /^missing shared [^:]+: /.test(merged[merged.length - 1])) {
+      merged[merged.length - 1] += ", " + part;
+    } else {
+      merged.push(part);
+    }
+  }
+  if (merged.length === 1) return merged;
+  return merged.some((p) => translateSingleReason(p).matched) ? merged : [s];
+}
+
+export function translateReason(raw) {
+  const s = String(raw || "");
+  const single = translateSingleReason(s);
+  if (single.matched) return single.text;
+  const parts = reasonParts(s);
+  if (parts.length === 1) return s;
+  const allCounted = parts.every((p) => /\(\d+\)$/.test(p));
+  const results = parts.map((p) => translateSingleReason(p));
+  // Keep an arbitrary list of counted causes verbatim if any cause is unknown.
+  if (allCounted && results.some((r) => !r.matched)) return s;
+  return results.map((r) => r.text).join(t("common.listSep"));
 }
 
 // t returns the active-language message with {name} placeholders filled from params,

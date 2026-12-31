@@ -2,6 +2,8 @@
 
 export const messages = {
   "common.unavailable": { en: "Unavailable", zh: "不可用" },
+  "common.listSep": { en: ", ", zh: "，" },
+  "common.moreNotes": { en: "+{n} more", zh: "另有 {n} 项" },
   "common.missingMeasurement": { en: "missing measurement", zh: "缺少测量值" },
   "common.dataUnavailable": { en: "data unavailable", zh: "数据不可用" },
   "common.runCostRuns": { en: "run cost is unavailable for {n} runs", zh: "{n} 次运行的成本不可用" },

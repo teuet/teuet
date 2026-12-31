@@ -1,6 +1,6 @@
 // The page of one question, where a pushed item leads. What waits for the reader stands on Activity > Decisions.
 import { getAsk, getAttention } from "../lib/api.js";
-import { el, askRoutingText } from "../lib/components.js";
+import { el, askRoutingText, humanToken } from "../lib/components.js";
 import { openAskSheet } from "../lib/action-sheet.js";
 import { principalId } from "../lib/format.js";
 import { t } from "../lib/i18n.js";
@@ -28,5 +28,5 @@ export async function render(root, ctx) {
     el("h2", {}, ask.question),
     routing ? el("p", { class: "muted small" }, routing) : null,
     ctx.isHuman ? el("div", { class: "queue-actions" }, (ask.options || []).map(option =>
-      el("button", { type: "button", class: "btn btn-ghost", dataset: { option }, onclick: () => openAskSheet(ctx, ask, option) }, option))) : null));
+      el("button", { type: "button", class: "btn btn-ghost", dataset: { option }, onclick: () => openAskSheet(ctx, ask, option) }, humanToken("ask.option", option)))) : null));
 }

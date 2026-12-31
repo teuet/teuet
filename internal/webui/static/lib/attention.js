@@ -5,7 +5,7 @@
 // undo and the write.
 
 import { openAskSheet } from "./action-sheet.js";
-import { el } from "./components.js";
+import { el, humanToken } from "./components.js";
 import { drag } from "./gesture.js";
 import { principalId } from "./format.js";
 import { agoText } from "./time.js";
@@ -157,7 +157,7 @@ function fill(q, item, it, first) {
   const canAnswer = !it.ask?.addressee || it.ask.addressee === me;
   const buttons = q.ctx?.isHuman
     ? [...(it.ask
-        ? (canAnswer ? (it.ask.options || []).map((o, i) => button("answer", i === 0 ? "btn-primary" : "btn-ghost", { text: o, dataset: { option: o }, onclick: () => (it.dossier_id ? run(q, item, "answer", { ask: item._it.ask, option: o }) : openAskSheet(q.ctx, item._it.ask, o)) })) : [])
+        ? (canAnswer ? (it.ask.options || []).map((o, i) => button("answer", i === 0 ? "btn-primary" : "btn-ghost", { text: humanToken("ask.option", o), dataset: { option: o }, onclick: () => (it.dossier_id ? run(q, item, "answer", { ask: item._it.ask, option: o }) : openAskSheet(q.ctx, item._it.ask, o)) })) : [])
         : (PRIMARY[it.next] || []).map(([name, tone]) => button(name, tone))), open_]
     : [open_];
   face.querySelector(".queue-actions").replaceChildren(...buttons);
