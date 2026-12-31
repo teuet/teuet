@@ -53,7 +53,7 @@ function planParts({ starts_on, expected, plan }) {
   return [parts, [t("planning.expected", { value: planNumber.format(plan.expected.value) }), difference, basis]];
 }
 
-export function patchPlanning(anchor, { owner, deadline, current_value, current_value_status, target_value, recheck, closed, ...course } = {}) {
+export function patchPlanning(anchor, { owner, deadline, current_value, current_value_status, target_value, recheck, ...course } = {}, closedNote = "") {
   const [time, expected] = planParts(course);
   const fields = [
     owner && t("work.krOwner", { owner }),
@@ -65,7 +65,7 @@ export function patchPlanning(anchor, { owner, deadline, current_value, current_
     target_value && t("planning.target", { value: target_value }),
     ...expected,
     recheck && t("planning.recheck", { percent: recheck }),
-    closed,
+    closedNote,
   ].filter(Boolean);
   const status = deadline?.overdue ? "overdue" : deadline?.due_soon ? "soon" : "";
   let line = anchor.nextElementSibling;
@@ -775,7 +775,7 @@ function patchKR(blk, kr, fx, settled, rows, asOf) {
   outlook.hidden = !outlookOwner && !etaText;
   setText(outlook.querySelector(".kr-owner"), outlookOwner ? t("work.krOwner", { owner: outlookOwner }) : "");
   setText(outlook.querySelector(".kr-eta"), etaText ? t("work.krETA", { eta: etaText }) : "");
-  patchPlanning(outlook, { ...k, closed: closedText(kr.progress) });
+  patchPlanning(outlook, k, closedText(kr.progress));
   patchChanged(blk.querySelector(".kr-stats .changed"), p.changed);
   const figure = blk.querySelector(".kr-figure");
   const nowork = blk.querySelector(".kr-nowork");
@@ -879,7 +879,7 @@ export function patchBlock(obj, lane, fx, settled, plan, scrollToKR, asOf) {
     part.hidden = unfiled;
   }
   title.title = o.title || "";
-  patchPlanning(title.parentElement, { ...o, closed: "" }); // an Objective's closed is a flag, not a planning text
+  patchPlanning(title.parentElement, o);
   setNumberPair(obj.querySelector(".o-num"), outcome.achieved ?? 0, outcome.krs ?? 0, fx);
   setText(obj.querySelector(".o-unit"), t("work.krsUnit"));
   patchMeter(obj.querySelector(".o-meter-row .meter"), (lane.key_results || []).map((kr) => ({

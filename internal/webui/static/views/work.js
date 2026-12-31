@@ -125,17 +125,26 @@ function showPendingPanel(handle, title = "") {
     }
   }
   const nav = pendingPanel.panel.querySelector(".ip-context");
+  const intro = pendingPanel.panel.querySelector(".ip-intro");
   const ctx = W.cells.get(W.selected);
+  if (!ctx) {
+    nav.replaceChildren(el("div", { class: "skeleton skeleton-line" }), el("div", { class: "skeleton skeleton-line" }));
+    intro.hidden = true;
+    intro.querySelector("[data-item-handle]").textContent = "";
+    intro.querySelector("[data-item-title]").textContent = "";
+    return;
+  }
+  intro.hidden = false;
   nav.replaceChildren();
-  for (const [kind, item] of [["o", ctx?.objective], ["kr", ctx?.kr]]) {
+  for (const [kind, item] of [["o", ctx.objective], ["kr", ctx.kr]]) {
     const link = el("span", { class: "ip-ctx-link ip-ctx-" + kind },
       el("span", { class: "ip-ctx-pill mono" }, item?.handle?.split(".").pop()),
       el("span", { class: "ip-ctx-title" }, item?.title));
     nav.append(link);
     patchPlanning(link, item);
   }
-  pendingPanel.panel.querySelector("[data-item-handle]").textContent = handle || "";
-  pendingPanel.panel.querySelector("[data-item-title]").textContent = title || handle || "";
+  intro.querySelector("[data-item-handle]").textContent = handle || "";
+  intro.querySelector("[data-item-title]").textContent = title || handle || "";
 }
 
 let W = null; // the Work page that is shown

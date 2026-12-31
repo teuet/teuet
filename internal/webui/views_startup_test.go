@@ -279,6 +279,152 @@ func checkColdItemReplacement(t *testing.T, click bool) {
 	page.AssertClean(t)
 }
 
+func TestColdDirectWorkItemSteadyHeadAndEscape(t *testing.T) {
+	t.Parallel()
+	for _, vp := range []struct {
+		name   string
+		w, h   int
+		mobile bool
+		from   string
+	}{
+		{"390px", 390, 844, true, "translateY(100%)"},
+		{"1280px", 1280, 900, false, "translateX(24px)"},
+	} {
+		t.Run(vp.name, func(t *testing.T) {
+			t.Parallel()
+			holdBoard := make(chan struct{})
+			holdDetail := make(chan struct{})
+			var boardReleased, detailReleased atomic.Bool
+			releaseBoard := func() {
+				if boardReleased.CompareAndSwap(false, true) {
+					close(holdBoard)
+				}
+			}
+			releaseDetail := func() {
+				if detailReleased.CompareAndSwap(false, true) {
+					close(holdDetail)
+				}
+			}
+			defer releaseBoard()
+			defer releaseDetail()
+
+			view := portalFixture()
+			view.Lanes[0].Objective.StartsOn = "2026-10-01"
+			view.Lanes[0].KeyResults[0].Progress.KeyResult.StartsOn = "2026-10-01"
+			h := newWorkShellWith(t, view, false, func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/api/v1/views/board":
+						<-holdBoard
+					case "/lib/item-detail.js":
+						<-holdDetail
+					}
+					next.ServeHTTP(w, r)
+				})
+			})
+			page, cancel := workBrowser(t)
+			defer cancel()
+			setViewport(t, page, vp.w, vp.h, vp.mobile)
+			page.Call(t, "Network.setCacheDisabled", map[string]any{"cacheDisabled": true}, nil)
+			page.Call(t, "Page.enable", nil, nil)
+			page.Call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `
+				window.entrances = [];
+				const animate = Element.prototype.animate;
+				Element.prototype.animate = function(frames, options) {
+					if (this.matches(".item-panel") && frames[0].transform === "` + vp.from + `") {
+						window.entrances.push(this.hasAttribute("data-pending-panel") ? "pending" : "full");
+					}
+					return animate.call(this, frames, options);
+				};
+			`}, nil)
+
+			page.Navigate(t, h.srv.URL+"/#/work/O1.KR1.W1")
+			page.WaitSelector(t, `[data-item-panel][data-pending-panel]`)
+			page.Eval(t, `Promise.all(document.querySelector(".item-panel").getAnimations().map(a => a.finished)).then(() => true)`)
+
+			// Before the board arrives, the pending panel shows skeletons in place of head and title and no text that will move later.
+			headSkel := page.EvalInt(t, `document.querySelectorAll("[data-item-panel] .ip-head .skeleton").length`)
+			bodySkel := page.EvalInt(t, `document.querySelectorAll("[data-item-panel] .ip-body .skeleton").length`)
+			if headSkel == 0 || bodySkel == 0 {
+				t.Errorf("before board: head skeletons = %d, body skeletons = %d; want > 0 for both", headSkel, bodySkel)
+			}
+			firstTop := -1
+			if earlyText := page.EvalString(t, `document.querySelector("[data-item-panel]").textContent.trim()`); earlyText != "" {
+				firstTop = page.EvalInt(t, `Math.round(document.querySelector("[data-item-panel] [data-item-title]").getBoundingClientRect().top)`)
+				t.Errorf("before board: pending panel showed text %q at title top=%dpx", earlyText, firstTop)
+			}
+
+			releaseBoard()
+			page.Wait(t, `document.querySelector("[data-pending-panel] [data-item-title]")?.textContent === "Item W1"`)
+			afterBoardTop := page.EvalInt(t, `Math.round(document.querySelector("[data-item-panel] [data-item-title]").getBoundingClientRect().top)`)
+			if firstTop < 0 {
+				firstTop = afterBoardTop
+			} else if firstTop != afterBoardTop {
+				t.Errorf("title moved from %d to %d px when board arrived", firstTop, afterBoardTop)
+			}
+
+			releaseDetail()
+			page.Wait(t, `document.querySelector("[data-item-panel]:not([data-pending-panel]) .ip-goal-text") && !document.querySelector(".item-panel").getAnimations().length`)
+			afterDetailTop := page.EvalInt(t, `Math.round(document.querySelector("[data-item-panel] [data-item-title]").getBoundingClientRect().top)`)
+			if afterDetailTop != firstTop {
+				t.Errorf("title moved from %d to %d px when item-detail.js arrived", firstTop, afterDetailTop)
+			}
+			if got := page.EvalString(t, `window.entrances.join()`); got != "pending" {
+				t.Errorf("panel entrances = %q, want one on the pending panel", got)
+			}
+			page.AssertClean(t)
+		})
+	}
+
+	t.Run("escape-while-loading", func(t *testing.T) {
+		t.Parallel()
+		holdBoard := make(chan struct{})
+		holdDetail := make(chan struct{})
+		var boardReleased, detailReleased atomic.Bool
+		releaseBoard := func() {
+			if boardReleased.CompareAndSwap(false, true) {
+				close(holdBoard)
+			}
+		}
+		releaseDetail := func() {
+			if detailReleased.CompareAndSwap(false, true) {
+				close(holdDetail)
+			}
+		}
+		defer releaseBoard()
+		defer releaseDetail()
+
+		h := newWorkShellWith(t, portalFixture(), false, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/views/board":
+					<-holdBoard
+				case "/lib/item-detail.js":
+					<-holdDetail
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+		page, cancel := workBrowser(t)
+		defer cancel()
+		setViewport(t, page, 1280, 900, false)
+		page.Navigate(t, h.srv.URL+"/#/work/O1.KR1.W1")
+		page.WaitSelector(t, `[data-item-panel][data-pending-panel]`)
+		pressKey(t, page, "Escape", 27)
+		page.Wait(t, `!document.querySelector("[data-item-panel]")`)
+		if got := page.EvalString(t, `location.hash`); got != "#/work" {
+			t.Fatalf("hash after Escape = %q, want #/work", got)
+		}
+		releaseBoard()
+		releaseDetail()
+		page.WaitSelector(t, ".w-row a.w-title")
+		if page.EvalString(t, `document.querySelector("[data-item-panel]") ? "open" : ""`) != "" {
+			t.Fatal("item panel reopened after Escape while loading")
+		}
+		page.AssertClean(t)
+	})
+}
+
 func TestIdleWarmRearmsAfterNavigation(t *testing.T) {
 	t.Parallel()
 	var diffReqs, detailReqs atomic.Int32
