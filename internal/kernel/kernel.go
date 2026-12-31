@@ -583,6 +583,7 @@ type MergeRefUpdate struct {
 	NewOID string
 
 	NotAppliedOID string `json:",omitempty"` // preceding candidate rejected by the ref update
+	CheckedOID    string `json:",omitempty"` // candidate that passed the item's before-landing checks
 
 	PublishTo string `json:",omitempty"`
 }

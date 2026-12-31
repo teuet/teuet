@@ -1318,6 +1318,10 @@ function paintContent(entry, { quiet = false } = {}) {
     const probes = latestProbes(view);
     const passed = commandChecks.filter((c) => probes.some((p) => p.check_id === c.id && p.result === "pass")).length;
     goalContent.push(el("p", { class: "muted small" }, t("detail.acceptance", { n: commandChecks.length, p: passed })));
+    const beforeLanding = commandChecks.filter(c => c.before_landing);
+    if (beforeLanding.length) {
+      goalContent.push(el("p", { class: "muted small" }, t("detail.beforeLanding", { checks: beforeLanding.map(c => c.id).join(", ") })));
+    }
   }
   if (d.required_capabilities?.length) {
     goalContent.push(el("p", { class: "muted small", dataset: { routing: "" } }, t("detail.routing", { words: routingWords(d.required_capabilities) })));

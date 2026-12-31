@@ -53,7 +53,14 @@ type publication struct {
 	root, delivery        string
 	baseOID               string
 	notAppliedOID         string
+	checkedOID            string
 	preserveDirtyCheckout bool
+}
+
+// PublicationCheckedOID binds the node's checks to the ref update they allowed.
+func PublicationCheckedOID(ctx context.Context) string {
+	p, _ := ctx.Value(publicationKey{}).(publication)
+	return p.checkedOID
 }
 
 var (
@@ -157,6 +164,15 @@ func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceChec
 		return false, err
 	}
 
+	var checkedOID string
+	if c.Check != nil {
+		if !c.Check(ctx, base, newOID) {
+			acc.State = domain.SideEffectFenceRejected
+			acc.RejectionReason = ReasonCheckBeforeLanding
+			return false, r.recordNotApplied(ctx, repoRoot, req, c.TargetRef, acc.RejectionReason)
+		}
+		checkedOID = newOID
+	}
 	// The target query can block. Recheck the lease just before publishing.
 	state, reason, pendingOID, err := r.checkFence(ctx, req)
 	if err != nil {
@@ -188,7 +204,11 @@ func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceChec
 	}
 
 	_, repoID := Publication(ctx)
-	pushCtx := context.WithValue(ctx, publicationKey{}, publication{request: req, repoID: repoID, root: repoRoot, delivery: c.CommitOID, baseOID: base, notAppliedOID: *notAppliedOID, preserveDirtyCheckout: c.PreserveDirtyCheckout})
+	pushCtx := context.WithValue(ctx, publicationKey{}, publication{
+		request: req, repoID: repoID, root: repoRoot, delivery: c.CommitOID,
+		baseOID: base, notAppliedOID: *notAppliedOID, checkedOID: checkedOID,
+		preserveDirtyCheckout: c.PreserveDirtyCheckout,
+	})
 	published, pushErr := r.git.PushFastForward(pushCtx, repoRoot, temp, c.TargetRef, req.OpID)
 	if pushErr == nil {
 		if published == "" {

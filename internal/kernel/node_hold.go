@@ -44,28 +44,24 @@ func (c command) releaseNodeHold(d domain.Dossier, ask *domain.Ask) (domain.Doss
 		return d, err
 	}
 	var last *domain.Run
-	for i, run := range runs {
-		if run.Role != domain.RunVerifier || run.Kind == domain.KindShadow || run.IntentRev != d.Intent.Rev {
+	for _, role := range []domain.RunRole{domain.RunMerge, domain.RunVerifier} {
+		finished := finishedChecks(d, runs, role)
+		if len(finished) == 0 || checksRunning(runs, d, role) {
 			continue
 		}
-		if run.EndedAt == nil {
-			return d, nil
+		candidate := &finished[len(finished)-1]
+		if _, ok := inconclusive[candidate.ID]; !ok || ask != nil && ask.RootCauseKey != domain.AboutInconclusive.Key(string(candidate.ID)) {
+			continue
 		}
-		if last == nil || !run.QueuedAt.Before(last.QueuedAt) {
-			last = &runs[i]
+		if last == nil || !candidate.QueuedAt.Before(last.QueuedAt) {
+			last = candidate
 		}
 	}
 	if last == nil {
 		return d, nil
 	}
-	recorded, ok := inconclusive[last.ID]
-	if !ok {
-		return d, nil
-	}
+	recorded := inconclusive[last.ID]
 	if ask != nil {
-		if ask.RootCauseKey != domain.AboutInconclusive.Key(string(last.ID)) {
-			return d, nil
-		}
 		changed, err := c.nodeBuildChangedSince(recorded.at)
 		if err != nil || !changed {
 			return d, err
@@ -78,7 +74,7 @@ func (c command) releaseNodeHold(d domain.Dossier, ask *domain.Ask) (domain.Doss
 	if err != nil {
 		return d, err
 	}
-	if _, err := c.tryEnqueue(d, domain.RunVerifier, &last.ID, domain.RunFromScheduled, pools); err != nil {
+	if _, err := c.tryEnqueue(d, last.Role, &last.ID, domain.RunFromScheduled, pools); err != nil {
 		return d, err
 	}
 	return c.tx.Dossier(c.ctx, d.ID)

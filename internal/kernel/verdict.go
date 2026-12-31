@@ -674,7 +674,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			case p.Result == domain.VerificationFail:
 				result.baseCheckFailed = result.baseCheckFailed || check.ReadsBase()
 				replayFailed := priorResults[check.ID] == domain.VerificationFail
-				if _, final := domain.WakeCheckFailed.CountFailures(failures, 0); !final && !check.Final && (!repeated || restated && repeatWorker != "") && !replayFailed {
+				if _, final := domain.WakeCheckFailed.CountFailures(failures, 0); !final && !check.Final && !check.BeforeLanding && (!repeated || restated && repeatWorker != "") && !replayFailed {
 					// First failure on this delivery: a flake check, not rework. L0 owes the
 					// check one re-run before it costs a rework (SPEC §4.5).
 					result.retryChecks = append(result.retryChecks, check.ID)

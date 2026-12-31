@@ -57,6 +57,7 @@ export const messages = {
   "detail.change.rawDiff": { en: "Raw diff", zh: "原始差异" },
   "detail.change.formatted": { en: "Formatted", zh: "格式化" },
   "detail.acceptance": { en: "Command checks: {p}/{n} passed", zh: "命令检查：{p}/{n} 项通过" },
+  "detail.beforeLanding": { en: "Required before landing: {checks}", zh: "落地前必须通过：{checks}" },
   "detail.stage.work": { en: "Build", zh: "构建" },
   "detail.stage.verify": { en: "Verify", zh: "验证" },
   "detail.stage.review": { en: "Review", zh: "评审" },

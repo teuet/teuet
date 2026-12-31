@@ -1126,7 +1126,7 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 	}
 	verifiers := make(map[domain.ID][]domain.Run)
 	for _, run := range runs {
-		if run.Role == domain.RunVerifier && run.DossierID != nil {
+		if (run.Role == domain.RunVerifier || run.Role == domain.RunMerge) && run.DossierID != nil {
 			verifiers[*run.DossierID] = append(verifiers[*run.DossierID], run)
 		}
 	}
@@ -1136,12 +1136,18 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 		}
 		switch {
 		case d.State == domain.DossierDelivered && d.Delivery != nil:
-			wait, err := verifierRetryWait(ctx, r, d, verifiers[d.ID], now)
-			if err != nil {
-				return nil, nil, err
-			}
-			if wait.Until != nil {
-				out[d.ID] = wait
+			for _, role := range []domain.RunRole{domain.RunMerge, domain.RunVerifier} {
+				if role == domain.RunMerge && !slices.ContainsFunc(d.Intent.Acceptance, func(c domain.Check) bool { return c.BeforeLanding }) {
+					continue
+				}
+				wait, err := checkRetryWait(ctx, r, d, verifiers[d.ID], role, now)
+				if err != nil {
+					return nil, nil, err
+				}
+				if wait.Until != nil {
+					out[d.ID] = wait
+					break
+				}
 			}
 		case dispatch.WorkerStateReady(d) && len(d.Attempts) > 0:
 			retryAt, err := dispatch.SessionlessRetryAt(ctx, r, d)

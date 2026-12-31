@@ -81,6 +81,9 @@ const ReasonTargetChanged = "publish_target_changed"
 // ReasonForbiddenCommitMessage is the stable ledger reason for ErrForbiddenCommitMessage.
 const ReasonForbiddenCommitMessage = "forbidden_commit_message"
 
+// ReasonCheckBeforeLanding records a candidate that lacked a passing check.
+const ReasonCheckBeforeLanding = "before_landing"
+
 // ReasonRebaseConflict identifies a confirmed replay conflict.
 const ReasonRebaseConflict = "rebase_conflict"
 
@@ -110,14 +113,19 @@ type Candidate struct {
 	TargetRef             string
 	OperationTarget       string `json:",omitempty"`
 	PreserveDirtyCheckout bool   `json:",omitempty"`
+	// Check runs after replay, once for each candidate offered to the fence.
+	Check func(ctx context.Context, base, head string) bool `json:"-"`
 }
 
 // Delivery names the candidate and publication target of one repository.
 type Delivery struct {
 	Candidate
 	RepoID         domain.ID
-	DeliverySHA256 domain.Hash `json:"delivery_sha256,omitempty"`
-	PublishTo      string      `json:"publish_to,omitempty"`
+	DeliverySHA256 domain.Hash    `json:"delivery_sha256,omitempty"`
+	PublishTo      string         `json:"publish_to,omitempty"`
+	Checks         []domain.Check `json:"checks,omitempty"`
+	ItemBase       string         `json:"item_base,omitempty"`
+	ManifestSHA256 domain.Hash    `json:"manifest_sha256,omitempty"`
 }
 
 // Git abstracts local/remote Git operations performed by the node-side merge runner (SPEC §4.9–§4.10, §9.6).

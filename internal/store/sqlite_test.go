@@ -619,11 +619,12 @@ func TestDesignFirstSurvivesLedgerRoundTrip(t *testing.T) {
 		db := open()
 		d := makeDossier("design-first")
 		d.Intent.DesignFirst = true
-		d.Intent.Acceptance = []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: "check", Required: true, FailOnBase: true}}
-		d.Intent.SHA256 = domain.SHA256Hex([]byte(`{"goal":"Deliver example","acceptance":[{"id":"probe","kind":"probe","spec":"check","required":true,"fail_on_base":true}],"design_first":true}`))
+		d.Intent.Acceptance = []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: "check", Required: true, FailOnBase: true, BeforeLanding: true}}
+		d.Intent.SHA256 = domain.SHA256Hex([]byte(`{"goal":"Deliver example","acceptance":[{"id":"probe","kind":"probe","spec":"check","required":true,"fail_on_base":true,"before_landing":true}],"design_first":true}`))
 		plain := makeDossier("plain")
 		plain.Intent.SHA256 = domain.SHA256Hex([]byte(`{"goal":"Deliver example","acceptance":[]}`))
 		insertDossiers(t, db, d, plain)
+		equal(t, readDossier(t, db, d.ID).Intent.Acceptance[0].BeforeLanding, true)
 		equal(t, readDossier(t, db, d.ID).Intent.DesignFirst, true)
 
 		// A row from before the migration has only its intent hash.

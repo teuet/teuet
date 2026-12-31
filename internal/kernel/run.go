@@ -298,8 +298,8 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 	if broken > domain.MaxPackagesBrokenOnBase || (broken > 0 && run.Role != domain.RunVerifier) {
 		return receiptEvidence{}, invalid("packages broken on base need a verifier receipt of at most 20 packages")
 	}
-	if len(req.Probes) > 0 && (run.Role != domain.RunVerifier || req.Outcome != domain.RunSucceeded) {
-		return receiptEvidence{}, invalid("probe evidence requires a completed verifier")
+	if len(req.Probes) > 0 && (run.Role != domain.RunVerifier && run.Role != domain.RunMerge || req.Outcome != domain.RunSucceeded) {
+		return receiptEvidence{}, invalid("probe evidence requires a completed verifier or merge run")
 	}
 	if err := validateBatchEvidence(run, req.Probes, evidence.artifacts); err != nil {
 		return receiptEvidence{}, err
@@ -540,7 +540,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 				}
 			}
 		}
-		if err := validateProbes(d, req.Probes, evidence); err != nil {
+		if err := validateProbes(d, run, req.Probes, evidence); err != nil {
 			return domain.Run{}, err
 		}
 		if conflict := req.ScopedConflict; conflict != nil {
@@ -572,7 +572,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 	return result, blocked
 }
 
-func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEvidence) error {
+func validateProbes(d domain.Dossier, run domain.Run, probes []ProbeEvidence, evidence receiptEvidence) error {
 	seen := make(map[domain.ID]bool)
 	for _, p := range probes {
 		if (d.State != domain.DossierDelivered && d.State != domain.DossierConfirmed) || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev ||
@@ -583,8 +583,11 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 			return invalid("probe evidence is missing from the receipt")
 		}
 		declared := slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
-			return check.ID == p.CheckID && check.Kind.IsCommand()
+			return check.ID == p.CheckID && check.Kind.IsCommand() && (run.Role != domain.RunMerge || check.BeforeLanding)
 		})
+		if run.Role == domain.RunMerge && (!declared || !domain.ValidOID(p.TestedCommit) || p.ReusedFrom != "") {
+			return invalid("merge probes require a before-landing check on the candidate commit")
+		}
 		if p.ScopedTimeout != nil && (p.CheckID != domain.ScopedCheckID || p.Result != domain.VerificationInconclusive || p.ReusedFrom != "") {
 			return invalid("scoped timeout requires an inconclusive scoped Go check")
 		}
@@ -743,7 +746,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return check.ID == p.CheckID && check.Required
 		})
 	}
-	if checkFailed {
+	if checkFailed && run.Role == domain.RunVerifier {
 		if err := c.revokeRunsWhere(d.ID, "required_check_failed", func(r domain.Run) bool {
 			return !dispatch.ReviewsDelivery(r, d)
 		}); err != nil {
@@ -1857,8 +1860,8 @@ func (c command) reconcileDeliveryOn(d domain.Dossier, pools []domain.PoolSnapsh
 			continue
 		}
 		req := dispatch.EnqueueRequest{DossierID: d.ID, Role: role, Provenance: domain.RunFromScheduled, Pools: pools}
-		if role == domain.RunVerifier {
-			hold, tip, failoverFrom, err := c.environmentRetry(d, runs, inconclusive, observedTip, asks)
+		if role == domain.RunVerifier || role == domain.RunMerge && len(inconclusive) > 0 {
+			hold, tip, failoverFrom, err := c.environmentRetry(d, runs, role, inconclusive, observedTip, asks)
 			if err != nil {
 				return d, err
 			}
@@ -1892,7 +1895,7 @@ func (c command) scheduleProbeRetry(d domain.Dossier) error {
 	if err != nil {
 		return err
 	}
-	if probesRunning(runs, d) {
+	if checksRunning(runs, d, domain.RunVerifier) {
 		return nil
 	}
 	pools, err := c.currentPools()
@@ -1903,10 +1906,9 @@ func (c command) scheduleProbeRetry(d domain.Dossier) error {
 	return err
 }
 
-// probesRunning reports whether a verifier of the present goal is queued or running.
-func probesRunning(runs []domain.Run, d domain.Dossier) bool {
+func checksRunning(runs []domain.Run, d domain.Dossier, role domain.RunRole) bool {
 	return slices.ContainsFunc(runs, func(run domain.Run) bool {
-		return run.Role == domain.RunVerifier && run.IntentRev == d.Intent.Rev && run.Kind != domain.KindShadow && run.EndedAt == nil
+		return run.Role == role && run.IntentRev == d.Intent.Rev && run.Kind != domain.KindShadow && run.EndedAt == nil
 	})
 }
 
@@ -1950,10 +1952,10 @@ func inconclusiveVerifiers(ctx context.Context, r store.Reader, d domain.Dossier
 	return out, nil
 }
 
-func finishedVerifiers(d domain.Dossier, runs []domain.Run) []domain.Run {
+func finishedChecks(d domain.Dossier, runs []domain.Run, role domain.RunRole) []domain.Run {
 	var verifiers []domain.Run
 	for _, run := range runs {
-		if run.Role == domain.RunVerifier && run.Kind != domain.KindShadow && run.IntentRev == d.Intent.Rev && run.EndedAt != nil {
+		if run.Role == role && run.Kind != domain.KindShadow && run.IntentRev == d.Intent.Rev && run.EndedAt != nil {
 			verifiers = append(verifiers, run)
 		}
 	}
@@ -1968,12 +1970,12 @@ func environmentRetryAt(probe inconclusiveProbe, consecutive int, held bool) tim
 	return probe.at.Add(environmentRetryBackoff[min(consecutive, len(environmentRetryBackoff))-1])
 }
 
-// verifierRetryWait reads the timer the verifier reconciliation already uses.
-func verifierRetryWait(ctx context.Context, r store.Reader, d domain.Dossier, runs []domain.Run, at time.Time) (domain.DossierWait, error) {
-	if d.WaitingOn != domain.WaitNone && d.WaitingOn != domain.WaitNode || probesRunning(runs, d) {
+// checkRetryWait reads the timer used by reconciliation for each kind of lease.
+func checkRetryWait(ctx context.Context, r store.Reader, d domain.Dossier, runs []domain.Run, role domain.RunRole, at time.Time) (domain.DossierWait, error) {
+	if d.WaitingOn != domain.WaitNone && d.WaitingOn != domain.WaitNode || checksRunning(runs, d, role) {
 		return domain.DossierWait{}, nil
 	}
-	verifiers := finishedVerifiers(d, runs)
+	verifiers := finishedChecks(d, runs, role)
 	if len(verifiers) == 0 || !at.Before(verifiers[len(verifiers)-1].EndedAt.Add(nodeHoldRetry)) {
 		return domain.DossierWait{}, nil
 	}
@@ -1996,16 +1998,20 @@ func verifierRetryWait(ctx context.Context, r store.Reader, d domain.Dossier, ru
 	if !at.Before(until) {
 		return domain.DossierWait{}, nil
 	}
+	token := "waiting to retry the verifier"
+	if role == domain.RunMerge {
+		token = "waiting to retry the check before landing"
+	}
 	return domain.DossierWait{WaitingOn: d.WaitingOn, Since: probe.at, Until: &until,
-		Detail: &domain.WaitDetail{Token: "waiting to retry the verifier"}}, nil
+		Detail: &domain.WaitDetail{Token: token}}, nil
 }
 
 // environmentRetry decides whether a verifier may be leased now. Consecutive environment-
 // inconclusive runs are retried after a backoff on a different node when one exists (failoverFrom);
 // the third holds the dossier with waiting_on=node. Scoped timeouts keep backing off and retrying,
 // while a check blocked solely by a red base waits for the target branch to move.
-func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclusive map[domain.ID]inconclusiveProbe, observedTip string, asks []domain.Ask) (hold bool, tip string, failoverFrom *domain.ID, err error) {
-	verifiers := finishedVerifiers(d, runs)
+func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, role domain.RunRole, inconclusive map[domain.ID]inconclusiveProbe, observedTip string, asks []domain.Ask) (hold bool, tip string, failoverFrom *domain.ID, err error) {
+	verifiers := finishedChecks(d, runs, role)
 	n := 0
 	for i := len(verifiers) - 1; i >= 0; i-- {
 		probe, ok := inconclusive[verifiers[i].ID]

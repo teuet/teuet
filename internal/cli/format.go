@@ -558,7 +558,7 @@ func formatDossierBody(view domain.DossierView, now time.Time, all bool) string 
 	if len(d.Intent.Acceptance) > 0 {
 		b.WriteString("  Checks:\n")
 		for _, c := range d.Intent.Acceptance {
-			fmt.Fprintf(&b, "    - %s [%s, %s]: %s\n", c.ID, c.Kind, pick(c.Required, "required", "optional"), c.Spec)
+			fmt.Fprintf(&b, "    - %s [%s, %s%s]: %s\n", c.ID, c.Kind, pick(c.Required, "required", "optional"), pick(c.BeforeLanding, ", before landing", ""), c.Spec)
 		}
 	}
 	if d.Approach != "" {

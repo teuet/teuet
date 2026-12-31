@@ -9,6 +9,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **Three page faults from the walkthrough are repaired.** Efficiency opened without a window in its address now leaves the window switch unmarked while keeping its size until the active window is known, the root reserves classic scrollbar room from the start without a visible strip on short pages or sideways overflow at 390 px, and the six-stage track line in Work ends at the edge of each stage sign instead of crossing through checkmarks.
+### Added
+
+- **Check a commit before it lands.** Set `"before_landing":true` on a required command check in `--check` JSON or the API to guard the branch history. The node checks the exact candidate again after a rebase, returns failures and their output to the writer, and shows the retry wait when the check is inconclusive.
 
 ### Changed
 

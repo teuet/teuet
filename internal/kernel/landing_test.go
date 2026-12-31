@@ -66,6 +66,29 @@ func (ff *fleetFixture) probe(delivery domain.Artifact, result domain.Verificati
 	unwrap(ff.svc.RecordReceipt(ff.t.Context(), ff.nodeAct, deliveryProbeReceipt(verifier, delivery, log, result)))(ff.t)
 }
 
+func TestLandingPermitRequiresCheckedCandidate(t *testing.T) {
+	ff := newFleetFixture(t)
+	draft := ff.repoDraft()
+	guard := requiredProbe("words")
+	guard.BeforeLanding = true
+	draft.Intent.Acceptance = []domain.Check{guard}
+	ff.useScheduler()
+	d := unwrap(ff.svc.CreateDossier(t.Context(), owner, draft))(t)
+	check(t, ff.svc.Sweep(t.Context()))
+	ff.deliverWork("alice-work", 1)
+	lease := pullRole(t, ff, domain.RunMerge)
+	req := CheckSideEffectRequest{
+		DossierID: d.ID, RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, LeaseNonce: lease.LeaseNonce,
+		IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: "refs/heads/main",
+	}
+	permit := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t)
+	equal(t, "preliminary permit", permit.Allowed, true)
+	req.Publish = &MergeRefUpdate{RepoID: "repo-1", NewOID: landedCommit, CheckedOID: deliveredOID}
+	permit = unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t)
+	equal(t, "permit on a different commit", permit.Allowed, false)
+	equal(t, "rejected", permit.SideEffect.State, domain.SideEffectFenceRejected)
+}
+
 // What cannot be undone or is published outside still needs its checks and review first. An
 // ordinary delivery needs neither, and each is confirmed only when both are in.
 func TestWhatHoldsALanding(t *testing.T) {

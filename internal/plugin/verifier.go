@@ -136,7 +136,7 @@ func reusableGoCommand(spec string) bool {
 }
 
 func reusableCheck(check domain.Check, reuseScoped bool) bool {
-	if check.Kind == domain.CheckMutation || check.Kind == domain.CheckProbe && check.FailOnBase {
+	if check.BeforeLanding || check.Kind == domain.CheckMutation || check.Kind == domain.CheckProbe && check.FailOnBase {
 		return false
 	}
 	if check.ID == domain.ScopedCheckID {

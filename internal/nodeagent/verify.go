@@ -598,7 +598,7 @@ func decodeVerifyBrief(brief string) (verifyBriefPayload, error) {
 	if payload.Check != nil && !slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == payload.Check.ID }) {
 		checks = append([]domain.Check{*payload.Check}, checks...)
 	}
-	if len(checks) == 0 && len(payload.Deliveries) < 2 && payload.BatchHead == "" {
+	if len(checks) == 0 && payload.CommitSHA256 == "" && len(payload.Deliveries) < 2 && payload.BatchHead == "" {
 		return payload, fmt.Errorf("verifier brief contains no acceptance checks")
 	}
 	// Keep probe order within each kind and run mutation after required probes.
