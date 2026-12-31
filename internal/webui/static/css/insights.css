@@ -80,6 +80,7 @@ details.fold { display: block; width: auto; height: auto; }
 .section-subtitle { margin: 12px 0 6px; font-size: 13px; font-weight: 600; letter-spacing: -0.012em; color: var(--ink-2); }
 
 @media (max-width: 640px) {
+  .insights-windows .window-note { flex-basis: 100%; min-height: 1.4em; line-height: 1.4; }
   .insights-body .table-wrap { border: 0; overflow: visible; }
   .insights-body .metric-table, .insights-body .pred-table, .insights-body .cost-table { display: block; }
   .insights-body .metric-table thead, .insights-body .pred-table thead, .insights-body .cost-table thead { display: none; }

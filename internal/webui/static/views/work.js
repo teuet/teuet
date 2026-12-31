@@ -455,6 +455,8 @@ function paint(view, budget, fx) {
     W._cellsView = view;
   }
   W.ctx.setFreshness?.(view);
+  delete W.rail.dataset.loading;
+  delete W.map.dataset.loading;
   const place = holdPlace();
   fx.above = place.above;
   patchRail(W.rail, view, lanes.filter((lane) => lane !== view.unfiled), fx);
@@ -836,10 +838,12 @@ function build(root, ctx) {
     })),
     onChange: (m) => setViewMode(m),
   });
-  const viewBar = el("div", { class: "work-view-bar" }, viewSwitch.el, expandButton);
+  const viewBar = el("div", { class: "work-view-bar", hidden: true }, viewSwitch.el, expandButton);
   const people = el("section", { id: "work-panel-people", class: "work-people", role: "tabpanel", dataset: { section: "people" }, "aria-label": t("work.view.people"), hidden: true });
   const tree = el("div", { id: "work-panel-goal", class: "work-tree", role: "tabpanel", dataset: { section: "tree" } });
   const empty = el("p", { class: "work-empty muted", hidden: true }, t("work.empty"));
+  rail.dataset.loading = "true";
+  map.dataset.loading = "true";
   const main = el("div", { class: "work-main" }, map, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
@@ -920,9 +924,8 @@ export function followHash(root, ctx) {
       if (target.kind === "o") jumpTo(`o:${target.id}`, opts);
       else scrollToKR(target.id, opts);
     };
-    // The shell switches fonts after two frames, which can reflow the map above the target.
-    if (document.documentElement.hasAttribute("data-portal-ready")) jump();
-    else frame(() => frame(jump));
+    if (W.root.isConnected) jump();
+    else frame(jump);
   } else if (id) {
     // Neither a cell nor an Objective/KR: let the panel open and report there is no such item (goal
     // item 1), naming it as the reader actually typed it, not the lowercased id used to match above.
@@ -954,12 +957,33 @@ export async function render(root, ctx = {}) {
     return;
   }
   let showedSkeleton = false;
-  const sk = skeleton("tree");
-  sk.dataset.skeleton = "tree";
-  whenSlow(fresh, () => (showedSkeleton = true, w.tree.append(sk), () => sk.remove())).then((view) => {
+  const skRail = skeleton("rail");
+  const skMap = skeleton("map");
+  const skTree = skeleton("tree");
+  skRail.dataset.skeleton = "rail";
+  skMap.dataset.skeleton = "map";
+  skTree.dataset.skeleton = "tree";
+  const clearSkeleton = () => {
+    skRail.remove();
+    skMap.remove();
+    skTree.remove();
+  };
+  whenSlow(fresh, () => {
+    showedSkeleton = true;
+    w.rail.append(skRail);
+    w.map.append(skMap);
+    w.tree.append(skTree);
+    return clearSkeleton;
+  }).then((view) => {
     land(view);
-    if (showedSkeleton && W === w && !reduced()) animate(w.tree, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
-  }, (err) => { sk.remove(); fail(err); });
+    if (showedSkeleton && W === w && !reduced()) animate(w.main, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
+  }, (err) => {
+    clearSkeleton();
+    delete w.rail.dataset.loading;
+    delete w.map.dataset.loading;
+    if (W === w) syncVisibility();
+    fail(err);
+  });
 }
 
 export async function update(root, ctx, changed) {

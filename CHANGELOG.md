@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Pages take their shape at once and stay still while loading.** Work now reserves the full phone height of the goal bar, shows a goal-line placeholder filling the first screen of the map, hides the map legend, view switch and sidebar shortcuts until data arrives, and measures the map with portal fonts already active; Insights and Activity paint their title, switch and controls before the first read finishes, and Efficiency reserves the wrapped window note line on phones.
+
 - **Folding a key result in Work moves only what it has to move.** Key result blocks now carry `contain: layout style` so folding or unfolding one no longer forces PrePaint across every key result below it, without changing layout, tooltips, focus rings, sticky headers, or jump targets.
 - **Floating layers open, close and return focus in one way.** Dialogs, action sheets, the evidence drawer, the command palette, the shortcuts overlay, the account and action-bar menus, and toast messages now share one helper that moves focus in and returns it to the opener, closes on Escape or an outside click when nothing typed would be lost, animates action-sheet entry and mirrors every exit with `leave()` while ignoring clicks and keys on closing layers without delaying the next action, anchors the phone account menu right below its button, and finishes immediately under `prefers-reduced-motion`.
 

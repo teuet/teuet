@@ -77,7 +77,7 @@ export async function render(root, ctx = {}) {
   mark(s);
   root.replaceChildren(renderPageHeader(t('shell.view.insights')), s.nav.el, s.windowRow, s.body);
   pullToRefresh(root, () => show(root, ctx, 'live'));
-  await show(root, ctx, 'first');
+  show(root, ctx, 'first');
 }
 
 // Browser Back/Forward between Efficiency and Evolution slides the switch in place without rebuilding the page.
@@ -151,41 +151,45 @@ async function show(root, ctx, mode) {
   }
   const my = ++s.seq;
   const { section, body } = s;
-  let asOf;
-  if (section === 'efficiency') {
-    const goals = await efficiency.loadGoals();
-    if (mode === 'first') asOf = goals.as_of;
-    if (my !== s.seq) return;
-    if (boundWindows(s, { view: goals })) { mark(s); history.replaceState(null, '', hashOf(s)); }
-  }
-  const { days } = s;
-  const mod = SECTIONS[section];
-  // Evolution's data does not vary with the efficiency window, so it keeps one cache key instead
-  // of a fresh one per `days` value — switching windows on efficiency must never cause Evolution
-  // to refetch its own (multi-second) view.
-  const { stale, fresh } = cached(`insights/${section}${section === 'efficiency' ? `/${days}` : ''}`, () => mod.fetchData(days, asOf));
   const current = () => my === s.seq;
   const shown = body.firstElementChild?.dataset.view === section;
   const reselect = () => { mark(s); history.replaceState(null, '', hashOf(s)); };
 
-  try {
+  const load = async () => {
+    let asOf;
+    if (section === 'efficiency') {
+      const goals = await efficiency.loadGoals();
+      if (mode === 'first') asOf = goals.as_of;
+      if (!current()) return null;
+      if (boundWindows(s, { view: goals })) reselect();
+    }
+    const { days } = s;
+    const mod = SECTIONS[section];
+    // Evolution's data does not vary with the efficiency window, so it keeps one cache key instead
+    // of a fresh one per `days` value — switching windows on efficiency must never cause Evolution
+    // to refetch its own (multi-second) view.
+    const { stale, fresh } = cached(`insights/${section}${section === 'efficiency' ? `/${days}` : ''}`, () => mod.fetchData(days, asOf));
     if (stale && mode !== 'live') {
       if (boundWindows(s, stale)) reselect();
       paint(s, mod, stale, ctx);
-    } else if (!shown && !stale) {
-      const slow = (p) => whenSlow(p, () => {
-        const sk = el('div', { class: 'insights-skeleton', 'data-skeleton': '' }, skeleton('table'));
-        body.replaceChildren(sk);
-        return () => sk.remove();
-      });
-      await slow(fresh.catch(() => null)); // the real outcome is read below
     }
     body.setAttribute('aria-busy', 'true');
     if (shown && !stale && mode !== 'live') body.dataset.stale = ''; // previous numbers stay, dimmed
     const data = await fresh;
-    if (current()) {
-      if (boundWindows(s, data)) reselect();
-      paint(s, mod, data, ctx);
+    return { mod, data };
+  };
+
+  try {
+    const showSkeleton = () => {
+      if (!current() || body.firstElementChild?.dataset.view === section) return;
+      const sk = el('div', { class: 'insights-skeleton', 'data-skeleton': '' }, skeleton('table'));
+      body.replaceChildren(sk);
+      return () => sk.remove();
+    };
+    const res = await whenSlow(load(), showSkeleton);
+    if (res && current()) {
+      if (boundWindows(s, res.data)) reselect();
+      paint(s, res.mod, res.data, ctx);
     }
   } catch (err) {
     if (current()) fail(s, ctx, err, () => show(root, ctx, 'retry'));

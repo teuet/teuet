@@ -25,6 +25,17 @@
 .skeleton-kr { height: 24px; width: 60%; }
 .skeleton-row { height: 32px; }
 .skeleton-line { height: 14px; }
+.skeleton-goal { height: 52px; border-radius: 14px; }
+.skeleton-rail { display: flex; flex-direction: column; gap: 10px; }
+.skeleton-rail-plan { height: 112px; border-radius: var(--r-block); }
+.skeleton-rail-list { display: flex; flex-direction: column; gap: 6px; }
+.skeleton-rail-item { height: 36px; border-radius: var(--r-ctl); }
+@media (max-width: 900px) {
+  .skeleton-rail { gap: 4px; }
+  .skeleton-rail-plan { height: 24px; width: 62%; }
+  .skeleton-rail-list { flex-direction: row; gap: 8px; overflow: hidden; }
+  .skeleton-rail-item { flex: none; width: 72px; height: 36px; border-radius: 999px; }
+}
 
 /* Press: every pressable scales within 80ms and releases over 120ms. */
 button, .btn, [role="tab"], [data-press] { transition: transform var(--dur-fast) var(--ease-out), filter var(--dur-fast) var(--ease-out); }

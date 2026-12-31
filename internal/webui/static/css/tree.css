@@ -10,6 +10,7 @@
 
 /* ---- Left column: ~220px sticky navigation with compact plan summary, objectives, shortcuts. ---- */
 .work-rail { position: sticky; top: var(--stick); max-height: calc(100vh - var(--stick)); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; width: 220px; box-sizing: border-box; padding: 12px 10px 16px 0; border-right: 1px solid var(--line-soft); display: flex; flex-direction: column; gap: 10px; }
+.work-rail[data-loading="true"] :is(.plan-box, .rail-section-label, .rail-list, .rail-shortcuts) { display: none; }
 
 .plan-box { border-radius: var(--r-block); background: var(--sheen), var(--s1); border: 0; box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), var(--amb-2); min-width: 0; transition: transform var(--dur-base) var(--spring); }
 .plan-box:hover { transform: translateY(-1px); }
@@ -316,6 +317,7 @@
   .work-layout { display: block; }
   .work-main { padding-left: 0; }
   .work-rail { position: sticky; top: var(--topbar); z-index: 5; width: auto; max-height: none; padding: 2px var(--pad) 4px; border-right: 0; border-bottom: 1px solid var(--line-soft); background: var(--bg); gap: 4px; overflow: visible; }
+  .work-rail[data-loading="true"] { min-height: 71px; box-sizing: border-box; }
   .plan-box { border: 0; background: none; border-radius: 0; box-shadow: none; }
   .plan-box[data-risk="behind"], .plan-box[data-risk="ontime"] { background: none; }
   .plan-box-summary { display: flex; align-items: baseline; gap: 8px; min-height: 24px; padding: 2px 0; font-size: 12px; line-height: 20px; cursor: pointer; list-style: none; white-space: nowrap; overflow: hidden; color: var(--ink); }

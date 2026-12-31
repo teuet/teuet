@@ -708,7 +708,15 @@ async function loadDecisions(s, fade = false) {
   const seq = ++s.decisionsSeq;
   const current = () => s.section === 'decisions' && s.decisionsSeq === seq;
   try {
-    const [view, words, attention] = await Promise.all([api.getAttention(), import('../lib/tree.js'), import('../lib/attention.js')]);
+    const req = Promise.all([api.getAttention(), import('../lib/tree.js'), import('../lib/attention.js')]);
+    const showSkeleton = () => {
+      if (!current() || s.body.firstElementChild?.dataset.view === 'decisions') return;
+      const sk = skeleton('feed');
+      sk.dataset.skeleton = 'decisions';
+      s.body.replaceChildren(sk);
+      return () => sk.remove();
+    };
+    const [view, words, attention] = await whenSlow(req, showSkeleton);
     if (!current()) return;
     const next = decisionsBody(s.ctx, view, words, attention);
     s.body.replaceChildren(next);
