@@ -229,6 +229,11 @@ window.fetch = (url, opts) => opts?.method === "POST" ? Promise.reject(new Error
 				p.advance(1000, 2)
 				p.Wait(t, `!document.querySelector(".action-sheet")`)
 				p.eq("cancel sheet closed", `document.querySelector("#modal-root").textContent`, "")
+				cancel := p.waitPosts(f, 2)[1]
+				payload, _ := cancel.Body["payload"].(map[string]any)
+				if cancel.Body["scope"] != "cancel" || payload["note"] != "No longer needed" {
+					t.Fatalf("cancel request = %+v", cancel)
+				}
 			})
 		}
 	}

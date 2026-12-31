@@ -30,7 +30,7 @@ const (
 	SteerReactivate     SteerScope = "reactivate"
 )
 
-// SteerPayload is selected by scope. Cancel and reactivate take an empty payload (SPEC §2.7).
+// SteerPayload is selected by scope. Cancel can include a note and reactivate takes an empty payload (SPEC §2.7).
 type SteerPayload struct {
 	Note *string `json:"note,omitempty"`
 	// Rework asks L0 to take back a delivery and pass the note to the worker.

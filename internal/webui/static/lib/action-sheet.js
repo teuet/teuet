@@ -314,7 +314,7 @@ export function openVerdictSheet(ctx, cell, view, decision, settled) {
 }
 
 // Steers pin the dossier revision the operator saw. Priority takes a number; info is an append-only note (no revision
-// to pin); cancel shows L0's recorded state and risk, because it cannot be undone. Only park keeps its reason in the ledger.
+// to pin); cancel shows L0's recorded state and risk, because it cannot be undone.
 export function openSteerSheet(ctx, cell, view, scope, settled) {
   const d = view?.dossier;
   const risk = view?.risk?.class ? `${view.risk.class} — ${view.risk.why || ""}` : t("action.fact.riskUnavailable");
@@ -330,7 +330,7 @@ export function openSteerSheet(ctx, cell, view, scope, settled) {
     ],
     weight: steerWeight(scope),
     note: scope === "cancel" ? t("action.cancelNote") : null,
-    reasonRecorded: scope === "park" || scope === "reactivate",
+    reasonRecorded: scope !== "priority",
     reasonLabel: scope === "info" ? "action.note.required" : null,
     pill: scope === "info" ? "note" : null,
     field: scope === "priority" ? { label: t("action.priority.value") } : null,

@@ -199,6 +199,7 @@ async function run(q, item, name, extra = {}) {
   const next = item.nextElementSibling || item.previousElementSibling;
   q.update(q.last);
   next?._face?.focus();
+  if (name === "acknowledge" || name === "dismiss") extra.finding = { id: item._it.ref };
   const result = await act(q.ctx, item._it, name, extra);
   q.holding.delete(key);
   if (result === "undone" || result === "refused") { q.hidden.delete(key); q.update(q.last); }

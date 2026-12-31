@@ -38,15 +38,14 @@ export const verdictRequest = ({ dossierId, artifactSha, intentRev, decision, re
   body: { dossier_id: dossierId, intent_rev: intentRev, artifact_sha256: artifactSha, decision, provenance: "human", ...(reason ? { reason } : {}) },
 });
 
-// One steer builder for every scope: park carries its reason, priority a number, info an append-only note;
-// reactivate and cancel carry nothing (the reason a sheet asks for them stays on the device).
+// Cancel records its reason as a note on the state-changing steer.
 export const steerRequest = ({ dossierId, baseRev, scope, reason, value }) => ({
   path: ROUTES.steer(dossierId),
   field: "action_token",
   body: {
     ...(scope === "info" ? { kind: "append_only" } : { kind: "state_mutating", base_rev: baseRev }),
     scope,
-    payload: { park: { park: { kind: "steer", text: reason } }, priority: { priority: value }, info: { note: reason } }[scope] || {},
+    payload: { park: { park: { kind: "steer", text: reason } }, priority: { priority: value }, info: { note: reason }, cancel: { note: reason } }[scope] || {},
   },
 });
 

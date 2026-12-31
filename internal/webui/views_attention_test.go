@@ -116,35 +116,53 @@ func TestNeedsYouQueueActsOnlyThroughAct(t *testing.T) {
 	}
 }
 
-func TestNeedsYouEmptyReasonWaits(t *testing.T) {
+func TestNeedsYouDecisionRequests(t *testing.T) {
 	t.Parallel()
-	b := queueBrowser(t, queueServer(t), false)
-	b.Eval(t, `show([item("a")])`)
-	b.Click(t, `[data-attention-item] [data-action="reject"]`)
-	b.Wait(t, `!document.querySelector(".queue-reason").hidden && document.activeElement === document.querySelector(".queue-reason-input")`)
-	if got := b.EvalString(t, `String(document.querySelector('[data-action="reason-send"]').disabled)`); got != "true" {
-		t.Fatalf("send button disabled when empty = %s, want true", got)
-	}
-	// Enter on an empty or whitespace-only field does nothing and leaves the row in place.
-	for _, value := range []string{"", "   "} {
-		b.SetInput(t, ".queue-reason-input", value)
-		if got := b.EvalString(t, `String(document.querySelector('[data-action="reason-send"]').disabled)`); got != "true" {
-			t.Fatalf("send button disabled for %q = %s, want true", value, got)
-		}
-		b.Eval(t, `document.querySelector(".queue-reason").dispatchEvent(new Event("submit", { cancelable: true }))`)
-		if got := b.EvalString(t, `document.querySelectorAll("[data-attention-item]").length + "|" + JSON.stringify(window.__acts) + "|" + JSON.stringify(window.__opened || [])`); got != "1|[]|[]" {
-			t.Fatalf("empty submit (%q) = %s, want row kept and no act/open", value, got)
-		}
-	}
-	// Typing a reason enables Send and submits it to act().
-	b.SetInput(t, ".queue-reason-input", "missing test")
-	if got := b.EvalString(t, `String(document.querySelector('[data-action="reason-send"]').disabled)`); got != "false" {
-		t.Fatalf("send button disabled with reason = %s, want false", got)
-	}
-	b.Click(t, `[data-action="reason-send"]`)
-	b.Wait(t, `window.__acts.length === 1`)
-	if got := b.EvalString(t, `JSON.stringify(window.__acts)`); got != `[{"handle":"O1.KR1.a","name":"reject","reason":"missing test"}]` {
-		t.Fatalf("acts = %s", got)
+	for _, action := range []string{"reject", "dismiss", "acknowledge"} {
+		t.Run(action, func(t *testing.T) {
+			f := newDetailFixture()
+			b := openDetailPage(t, f, "#/work", 800)
+			next := "acknowledge"
+			if action == "reject" {
+				next = "approve"
+			}
+			b.Eval(t, fmt.Sprintf(`(async () => {
+  const { renderQueue } = await import("/lib/attention.js");
+  document.body.append(renderQueue(window.__ctx, {items: [{
+    dossier_id: "d-w8", handle: "O4.KR2.W8", title: "Review", next: %q, ref: %q
+  }]}));
+})()`, next, findingA))
+			b.Eval(t, holdClock)
+			b.Click(t, fmt.Sprintf(`[data-attention-item] [data-action=%q]`, action))
+			if action != "acknowledge" {
+				const input = ".queue-reason-input"
+				b.Wait(t, `document.activeElement === document.querySelector(".queue-reason-input")`)
+				for _, value := range []string{"", "   "} {
+					b.SetInput(t, input, value)
+					for _, event := range []string{"keyDown", "keyUp"} {
+						b.Call(t, "Input.dispatchKeyEvent", map[string]any{
+							"type": event, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r",
+						}, nil)
+					}
+					b.eq("empty reason leaves the row ready", `String(document.activeElement.matches(".queue-reason-input") &&
+  document.querySelector('[data-action="reason-send"]').disabled && !document.querySelector("[data-item-panel]"))`, "true")
+					b.advance(5000, 0)
+				}
+				b.SetInput(t, input, " missing test ")
+				b.Click(t, `[data-action="reason-send"]`)
+			}
+			post := b.endUndoWindow(f)[0]
+			if action == "reject" {
+				if post.Path != "/api/v1/verdicts" || post.Body["decision"] != action || post.Body["reason"] != "missing test" {
+					t.Fatalf("verdict request = %+v", post)
+				}
+				return
+			}
+			if post.Path != "/api/v1/findings/"+findingA+"/decide" || post.Body["finding_id"] != findingA ||
+				post.Body["action"] != map[string]string{"dismiss": "dismissed", "acknowledge": "acknowledged"}[action] || (action == "dismiss" && post.Body["reason"] != "missing test") {
+				t.Fatalf("finding request = %+v", post)
+			}
+		})
 	}
 }
 
