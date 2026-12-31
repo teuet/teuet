@@ -40,7 +40,7 @@ func processStartToken(ctx context.Context, pid int) (string, bool) {
 	cmdCtx, cancel := context.WithTimeout(ctx, hostedProcTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(cmdCtx, lookupSystemTool("ps", "/bin/ps"), "-p", strconv.Itoa(pid), "-o", "pid=,ppid=,stat=,lstart=,command=")
-	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C", "TZ=UTC")
 	out, err := cmd.Output()
 	if err != nil {
 		return "", false
@@ -56,7 +56,7 @@ func darwinPS(ctx context.Context) map[int]psProcess {
 	cmdCtx, cancel := context.WithTimeout(ctx, hostedProcTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(cmdCtx, lookupSystemTool("ps", "/bin/ps"), "-axww", "-o", "pid=,ppid=,stat=,lstart=,command=")
-	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C", "TZ=UTC")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil

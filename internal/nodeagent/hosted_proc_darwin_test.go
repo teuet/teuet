@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -17,6 +18,7 @@ import (
 func TestHostedSessionProcessInspectionDarwin(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("TZ", "UTC-8")
 
 	rolloutDir := t.TempDir()
 	rollout := filepath.Join(rolloutDir, "rollout-darwin-child.jsonl")
@@ -65,11 +67,19 @@ func TestHostedSessionProcessInspectionDarwin(t *testing.T) {
 		t.Fatalf("darwin child rollout reading = %+v", r)
 	}
 
-	// Verify Claude registration start-time token matches the live child and rejects stale tokens.
-	start, ok := processStartToken(t.Context(), child.Process.Pid)
-	if !ok || start == "" {
-		t.Fatalf("processStartToken(%d) = %q, %t; want non-empty lstart", child.Process.Pid, start, ok)
+	// Claude records the child's start time in UTC even when the host uses local time.
+	ps := exec.CommandContext(t.Context(), "/bin/ps", "-p", strconv.Itoa(child.Process.Pid), "-o", "lstart=")
+	ps.Env = append(ps.Environ(), "LC_ALL=C", "TZ=UTC")
+	out, err := ps.Output()
+	if err != nil {
+		t.Fatal(err)
 	}
+	start := strings.TrimSpace(string(out))
+	t.Run("UTC start time", func(t *testing.T) {
+		if got, ok := processStartToken(t.Context(), child.Process.Pid); !ok || got != normalizeStartToken(start) {
+			t.Errorf("processStartToken(%d) = %q, %t; want UTC %q", child.Process.Pid, got, ok, start)
+		}
+	})
 	claudeRoot := filepath.Join(home, ".claude")
 	writeClaudeRegistration(t, claudeRoot, rolloutDir, "darwin-claude", child.Process.Pid, start)
 	writeContextFixture(t, filepath.Join(claudeRoot, "projects", "darwin", "darwin-claude.jsonl"),
