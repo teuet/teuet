@@ -248,19 +248,41 @@
 .w-mark[data-stage="feedback"] .mg::before { content: ""; position: absolute; left: 1px; top: 0; width: 2px; height: 12px; background: var(--danger); }
 .w-mark[data-stage="feedback"] .mg::after { content: ""; position: absolute; left: 3px; top: 0; width: 7px; height: 6px; background: var(--danger); clip-path: polygon(0 0, 100% 0, 70% 50%, 100% 100%, 0 100%); }
 .w-track { position: relative; display: grid; grid-template-columns: repeat(6, 44px); }
-/* Join the first and last stage centres, accounting for the phone gaps. */
+/* Join the first and last stage centres, ending at the edge of each sign. */
+.w-row:not([data-state="cancelled"]) .w-track::before,
+.w-row:not([data-state="cancelled"]) .w-track::after,
+.w-row[data-hl="running"] .w-track[data-motion-live="on"] + .w-track-light {
+  --g: calc(8px / var(--t, 1));
+  --step: calc(20% / var(--t, 1));
+  --track-mask: linear-gradient(90deg,
+    transparent 0 var(--g),
+    #000 var(--g) calc(var(--step) - var(--g)),
+    transparent calc(var(--step) - var(--g)) calc(var(--step) + var(--g)),
+    #000 calc(var(--step) + var(--g)) calc(var(--step) * 2 - var(--g)),
+    transparent calc(var(--step) * 2 - var(--g)) calc(var(--step) * 2 + var(--g)),
+    #000 calc(var(--step) * 2 + var(--g)) calc(var(--step) * 3 - var(--g)),
+    transparent calc(var(--step) * 3 - var(--g)) calc(var(--step) * 3 + var(--g)),
+    #000 calc(var(--step) * 3 + var(--g)) calc(var(--step) * 4 - var(--g)),
+    transparent calc(var(--step) * 4 - var(--g)) calc(var(--step) * 4 + var(--g)),
+    #000 calc(var(--step) * 4 + var(--g)) calc(var(--step) * 5 - var(--g)),
+    transparent calc(var(--step) * 5 - var(--g)) 100%);
+  -webkit-mask-image: var(--track-mask);
+  mask-image: var(--track-mask);
+}
 .w-row:not([data-state="cancelled"]) .w-track::before, .w-row:not([data-state="cancelled"]) .w-track::after {
   content: ""; position: absolute; inset: calc(50% - 1.5px) calc((100% - 5 * var(--gap, 0px)) / 12);
   border-radius: 3px; background: var(--track); box-shadow: var(--recess);
 }
 .w-row:not([data-state="cancelled"]) .w-track::after {
+  --t: max(var(--through, 1), 0.01);
   transform-origin: left; transform: scaleX(var(--through));
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.18), transparent), var(--done); box-shadow: var(--fill-hi);
 }
-.w-row[data-state="confirmed"] .w-track::after { transform: none; }
+.w-row[data-state="confirmed"] .w-track::after { --t: 1; transform: none; }
 .w-row[data-hl="running"] .w-track::after { background: linear-gradient(90deg, var(--done), var(--live)); box-shadow: var(--fill-hi), var(--glow-live); }
 .w-track-light { display: none; }
 .w-row[data-hl="running"] .w-track[data-motion-live="on"] + .w-track-light {
+  --t: max(var(--through, 1), 0.01);
   display: block; position: absolute; inset: calc(50% - 1.5px) calc((100% - 5 * var(--gap, 0px)) / 12);
   border-radius: 3px; overflow: hidden; pointer-events: none; transform-origin: left; transform: scaleX(var(--through));
 }

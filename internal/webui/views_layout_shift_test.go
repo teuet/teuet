@@ -183,6 +183,20 @@ func TestPagesTakeShapeWithoutLayoutShift(t *testing.T) {
 						tc.name, width, tc.before, page.EvalString(t, `document.getElementById("view-root").innerHTML.slice(0, 300)`))
 				}
 
+				if tc.name == "efficiency" {
+					// Efficiency opened without ?days= must mark no window while loading and keep the switch size.
+					got := page.EvalString(t, `(() => {
+						const sw = document.querySelector(".insights-window-switch");
+						const r = sw?.getBoundingClientRect();
+						window.__effSwSize = r ? { w: r.width, h: r.height } : null;
+						const checked = sw ? sw.querySelectorAll('[aria-checked="true"]').length : -1;
+						const mark = sw?.querySelector(".switch-mark");
+						return JSON.stringify({ checked, markVis: Boolean(mark?.checkVisibility?.()), hasSize: Boolean(r && r.width > 0 && r.height > 0) });
+					})()`)
+					if got != `{"checked":0,"markVis":false,"hasSize":true}` {
+						t.Errorf("efficiency at %dpx before answer: window switch state = %s, want unmarked with fixed size", width, got)
+					}
+				}
 				if tc.checkWork {
 					page.Eval(t, `(() => {
 						const map = document.querySelector(".goal-map");
@@ -213,6 +227,35 @@ func TestPagesTakeShapeWithoutLayoutShift(t *testing.T) {
 					t.Logf("work 390px map heights after wells rendered: %s", heights)
 					if page.EvalString(t, `String(window.__mapHeights.length === 0 || Math.max(...window.__mapHeights) - Math.min(...window.__mapHeights) <= 2)`) != "true" {
 						t.Errorf("work 390px goal-map height changed after first paint: %s", heights)
+					}
+				}
+				if tc.name == "efficiency" {
+					got := page.EvalString(t, `(() => {
+						const sw = document.querySelector(".insights-window-switch");
+						const r = sw?.getBoundingClientRect();
+						const prev = window.__effSwSize;
+						const sameSize = Boolean(r && prev && Math.abs(r.width - prev.w) <= 0.5 && Math.abs(r.height - prev.h) <= 0.5);
+						const checked = [...(sw?.querySelectorAll('[aria-checked="true"]') || [])].map((n) => n.dataset.days);
+						return JSON.stringify({ sameSize, checked });
+					})()`)
+					if got != `{"sameSize":true,"checked":["7"]}` {
+						t.Errorf("efficiency at %dpx after answer: window switch = %s, want sameSize=true and checked=[\"7\"]", width, got)
+					}
+				}
+				if mobile {
+					if ov := page.EvalString(t, `String(document.documentElement.scrollWidth <= window.innerWidth)`); ov != "true" {
+						t.Errorf("%s at %dpx: horizontal overflow (scrollWidth=%s, innerWidth=%s)",
+							tc.name, width, page.EvalString(t, `String(document.documentElement.scrollWidth)`), page.EvalString(t, `String(window.innerWidth)`))
+					}
+				} else {
+					// Desktop: html keeps classic scrollbar room from the start without body hijacking overflow.
+					got := page.EvalString(t, `(() => {
+						const hs = getComputedStyle(document.documentElement);
+						const bs = getComputedStyle(document.body);
+						return JSON.stringify({ gutter: hs.scrollbarGutter, htmlY: hs.overflowY, bodyX: bs.overflowX });
+					})()`)
+					if got != `{"gutter":"stable","htmlY":"auto","bodyX":"clip"}` {
+						t.Errorf("%s at %dpx: root overflow/gutter = %s", tc.name, width, got)
 					}
 				}
 				page.AssertClean(t)

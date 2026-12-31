@@ -335,6 +335,7 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   scroll-padding-top: calc(64px + var(--sat));
+  overflow-y: auto;
   scrollbar-gutter: stable;
 }
 
@@ -351,7 +352,7 @@ html, body {
   text-rendering: optimizeLegibility;
 }
 
-body { overflow-x: hidden; -webkit-tap-highlight-color: transparent; }
+body { overflow-x: clip; -webkit-tap-highlight-color: transparent; }
 
 a { color: var(--accent-text); text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 2px; }

@@ -22,9 +22,9 @@ const shells = new WeakMap();
 const sectionOf = (ctx) => (ctx?.route?.params?.section === 'evolution' ? 'evolution' : 'efficiency');
 const daysOf = (ctx) => {
   const d = Number(ctx?.route?.query?.get('days'));
-  return WINDOWS.includes(d) ? d : DEFAULT_DAYS;
+  return WINDOWS.includes(d) ? d : null;
 };
-const hashOf = (s) => `#/insights/${s.section}${s.section === 'efficiency' && s.days !== DEFAULT_DAYS ? `?days=${s.days}` : ''}`;
+const hashOf = (s) => `#/insights/${s.section}${s.section === 'efficiency' && s.days != null && s.days !== DEFAULT_DAYS ? `?days=${s.days}` : ''}`;
 
 export async function render(root, ctx = {}) {
   const s = { section: sectionOf(ctx), days: daysOf(ctx), seq: 0 };
@@ -112,12 +112,13 @@ function mark(s) {
 
 // Disable windows that extend past recorded history and select the largest available one.
 function boundWindows(s, data) {
-  const span = historyDays(s.section === 'efficiency' ? data?.view : undefined);
+  if (s.section !== 'efficiency') return false;
+  const span = historyDays(data?.view);
   const enabled = allowedWindows(span);
   const largestEnabled = enabled.at(-1);
   const limited = largestEnabled < WINDOWS.at(-1);
   const reselected = !enabled.includes(s.days);
-  if (reselected) s.days = largestEnabled;
+  if (reselected) s.days = s.days == null && enabled.includes(DEFAULT_DAYS) ? DEFAULT_DAYS : largestEnabled;
   for (const days of WINDOWS) {
     const disabled = !enabled.includes(days);
     s.windows.setDisabled(days, disabled);
@@ -127,9 +128,7 @@ function boundWindows(s, data) {
   // The active window's own effective reach, stated once in visible text (never only a tooltip):
   // when it reaches further back than the recorded history, say so in the page itself rather than
   // leaving a reader to notice the number never changes across windows (SPEC §5.2 item 7).
-  if (s.section === 'efficiency') {
-    s.windowNote.textContent = limited && largestEnabled === s.days ? t('efficiency.windowEffective', { days: span }) : '';
-  }
+  s.windowNote.textContent = limited && largestEnabled === s.days ? t('efficiency.windowEffective', { days: span }) : '';
   return reselected;
 }
 

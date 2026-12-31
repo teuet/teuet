@@ -194,6 +194,8 @@ func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
 			if (fill.content === "none" || !fill.backgroundImage.includes("gradient") || !fill.boxShadow.includes("inset"))
 				bad.push("missing lit fill");
 			if (new DOMMatrix(fill.transform).a !== 0.2) bad.push("expected one of five links lit");
+			if (base.maskImage === "none" && base.webkitMaskImage === "none") bad.push("unmasked track base");
+			if (fill.maskImage === "none" && fill.webkitMaskImage === "none") bad.push("unmasked track fill");
 			if (!style(".chip-stuck").fontFamily.includes("Mono")) bad.push("failed count font");
 			return bad.join("; ");
 		`); got != "" {

@@ -815,27 +815,36 @@ export function renderSwitch(opts = {}) {
 
   const nodes = new Map();
   const ordered = [];
-  let current = opts.value ?? specs[0]?.value;
+  let current = "value" in opts ? opts.value : specs[0]?.value;
 
   const isDisabled = (node) => Boolean(node.disabled) || node.getAttribute("aria-disabled") === "true";
 
   function applyActive(val) {
     const hadFocus = typeof document !== "undefined" && container.contains(document.activeElement);
     current = val;
-    const idx = Math.max(0, specs.findIndex((it) => it.value === current));
-    container.dataset.active = String(idx);
-    container.style.setProperty("--switch-index", String(idx));
-    for (const { spec, node } of ordered) {
-      const on = spec.value === current;
+    const idx = specs.findIndex((it) => it.value === current);
+    const hasActive = idx >= 0;
+    mark.hidden = !hasActive;
+    if (hasActive) {
+      container.dataset.active = String(idx);
+      container.style.setProperty("--switch-index", String(idx));
+    } else {
+      delete container.dataset.active;
+      container.style.removeProperty("--switch-index");
+    }
+    const fallback = hasActive ? -1 : ordered.findIndex((o) => !isDisabled(o.node));
+    for (let i = 0; i < ordered.length; i++) {
+      const { spec, node } = ordered[i];
+      const on = hasActive && spec.value === current;
       if (isNav) {
         if (on) node.setAttribute(activeAttr, activeTrue);
         else node.removeAttribute(activeAttr);
       } else {
         node.setAttribute(activeAttr, String(on));
       }
-      node.tabIndex = on ? 0 : -1;
+      node.tabIndex = on || (!hasActive && i === (fallback >= 0 ? fallback : 0)) ? 0 : -1;
     }
-    if (hadFocus) nodes.get(current)?.focus({ preventScroll: true });
+    if (hadFocus && hasActive) nodes.get(current)?.focus({ preventScroll: true });
   }
 
   function pick(spec, viaKeyboard = false) {
