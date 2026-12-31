@@ -607,6 +607,35 @@ func TestWorkEmptyStatesAndSingleObjectivePhone(t *testing.T) {
 	})
 }
 
+func TestWorkMapDialWithoutExpectation(t *testing.T) {
+	view := workBoard([]wObj{{title: "Release", krs: []wKR{
+		{title: "Build", closed: true, items: landed(1)},
+		{title: "Ship", items: []wItem{{state: domain.DossierOpen}}},
+	}}})
+	o := &view.Lanes[0].Objective
+	o.StartsOn, o.DueOn = "2026-12-01", "2026-12-29"
+	view.Plan.TimeShare.Value = new(0.5)
+	o.Plan = &domain.GoalPlan{
+		TimeShare: view.Plan.TimeShare,
+		Reached:   domain.Reading[float64]{Value: new(1.0)},
+		Target:    domain.Reading[float64]{Value: new(2.0)},
+	}
+	h := newWorkShell(t, view)
+	page, cancel := workBrowser(t)
+	defer cancel()
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelector(".map-dial b")?.textContent === "1/2"`)
+	if got := page.EvalString(t, `(() => {
+		const gauge = document.querySelector(".map-gauge");
+		if (gauge.querySelector(".map-pace")) return gauge.textContent;
+		if (!gauge.querySelector(".map-dial-tick")) return "missing time tick";
+		if (document.querySelector(".map-well .map-pace")?.textContent !== "50%") return "missing objective pace";
+		return "";
+	})()`); got != "" {
+		t.Errorf("dated plan without expectation: %s", got)
+	}
+}
+
 func TestWorkMapRefreshDialFocusAndCheckTip(t *testing.T) {
 	view := realLedgerMapBoard()
 	kr15 := &view.Lanes[8].KeyResults[14]
@@ -646,6 +675,7 @@ func TestWorkMapRefreshDialFocusAndCheckTip(t *testing.T) {
 	// Arrow stability across a live refresh with identical dependencies: same DOM elements, never 0 arrows.
 	page.Eval(t, `(() => {
 		const map = document.querySelector(".goal-map");
+		window.__beforeBlock = map.querySelector(".map-block");
 		window.__beforeArrows = [...map.querySelectorAll(".map-arrow")];
 		window.__minArrows = window.__beforeArrows.length;
 		window.__arrowObs = new MutationObserver(() => {
@@ -654,16 +684,8 @@ func TestWorkMapRefreshDialFocusAndCheckTip(t *testing.T) {
 		});
 		window.__arrowObs.observe(map, { childList: true });
 	})()`)
-	beforeBoards := h.boards.Load()
 	h.push()
-	deadline := time.Now().Add(5 * time.Second)
-	for h.boards.Load() <= beforeBoards && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if h.boards.Load() <= beforeBoards {
-		t.Fatal("board refresh did not trigger after SSE push")
-	}
-	page.Wait(t, `!document.querySelector('.work[data-updating="true"]')`)
+	page.Wait(t, `!window.__beforeBlock.isConnected && !document.querySelector('.work[data-updating="true"]')`)
 	if got := page.EvalString(t, `(async () => {
 		await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 		window.__arrowObs.disconnect();
@@ -682,12 +704,7 @@ func TestWorkMapRefreshDialFocusAndCheckTip(t *testing.T) {
 	cleared.Holds = nil
 	cleared.Overview = nil
 	h.serve(cleared)
-	beforeBoards = h.boards.Load()
 	h.push()
-	deadline = time.Now().Add(5 * time.Second)
-	for h.boards.Load() <= beforeBoards && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
 	page.Wait(t, `!document.querySelector('.work[data-updating="true"]') && document.querySelectorAll(".map-arrow").length === 0`)
 	// With neither expectations nor overview counts from L0, the dial stays "unknown".
 	if got := page.EvalString(t, `document.querySelector(".map-dial b")?.textContent?.trim() || ""`); got != "unknown" {

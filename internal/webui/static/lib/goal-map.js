@@ -74,7 +74,8 @@ function gauge(view, lane) {
   const finished = Boolean(goal && (goal.closed || lane.status === "done" || lane.status === "archived"));
   const bar = el("span", { class: "map-dial" });
   const holder = el("span");
-  const diff = pace(dialPlan, expected, holder, finished || (!expected && hasCount));
+  const paceLabel = pace(dialPlan, expected, holder, finished);
+  const diff = !expected && hasCount ? null : paceLabel;
   const meter = holder.firstChild;
   const tick = meter.querySelector(".plan-meter-tick");
   const reachPct = parseFloat(meter.firstChild.style.width) || 0;
