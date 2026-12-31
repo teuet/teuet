@@ -183,7 +183,8 @@
 .kr-outlook[hidden] { display: none; }
 .kr-band-inner > .planning { order: 4; flex-basis: 100%; padding-bottom: 4px; }
 /* Leave room for the jump glow around the first and last rows, including the dark theme's 38px blur. */
-.kr-rows[data-sliced="true"] { content-visibility: auto; contain-intrinsic-block-size: auto calc(var(--rows-landed, 0) * var(--h-w) + var(--rows-live, 0) * var(--h-w-live)); overflow-clip-margin: 60px; }
+.kr-rows { contain-intrinsic-block-size: auto none; }
+.work-tree[data-settled="true"] .kr-rows { content-visibility: auto; overflow-clip-margin: 60px; }
 .kr-rows[hidden], .kr-rows-extra[hidden] { display: none; }
 
 /* Cancelled fold and "show more" bar */

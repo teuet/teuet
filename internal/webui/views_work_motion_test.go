@@ -1152,7 +1152,7 @@ func TestWorkRowJumpGlowOutsideList(t *testing.T) {
 		for _, theme := range []string{"light", "dark"} {
 			t.Run(fmt.Sprintf("%d-%s", vp.width, theme), func(t *testing.T) {
 				page.Navigate(t, h.srv.URL+"/#/work")
-				page.Wait(t, `document.querySelector('.kr-rows[data-sliced="true"]') && document.documentElement.hasAttribute("data-portal-ready")`)
+				page.Wait(t, `document.querySelector('.work-tree[data-settled="true"] .kr-rows') && document.documentElement.hasAttribute("data-portal-ready")`)
 				page.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q;
 					window.list = document.querySelector(".kr-rows");
 					list.scrollIntoView({block: "center", behavior: "instant"})`, theme))
@@ -1191,7 +1191,7 @@ func TestWorkLongBoardContainmentAndJumps(t *testing.T) {
 				items = append(items, wItem{state: domain.DossierRunning, title: fmt.Sprintf("Active work O%d.KR%d", oi+1, ki+1)})
 			}
 			for j := 0; j < 28; j++ {
-				items = append(items, wItem{state: domain.DossierConfirmed, title: fmt.Sprintf("Item %d of O%d.KR%d", j+1, oi+1, ki+1)})
+				items = append(items, wItem{state: domain.DossierConfirmed, title: fmt.Sprintf("Item %d of O%d.KR%d: verify long wrapped title layout on narrow screens", j+1, oi+1, ki+1)})
 			}
 			krs[ki] = wKR{title: fmt.Sprintf("Key result %d.%d", oi+1, ki+1), items: items}
 		}
@@ -1213,22 +1213,80 @@ func TestWorkLongBoardContainmentAndJumps(t *testing.T) {
 			defer cancel()
 			setViewport(t, page, vp.w, vp.h, vp.mobile)
 			page.Navigate(t, h.srv.URL+"/#/work")
-			page.Wait(t, `document.querySelectorAll(".w-row").length === 1097 && !document.querySelector(".kr-rows-tail .skeleton")`)
+			page.Wait(t, `document.querySelectorAll(".w-row").length === 1097 && !document.querySelector(".kr-rows-tail .skeleton") && document.querySelector('.work-tree[data-settled="true"]') !== null`)
 
-			// 1. Sliced .kr-rows uses content-visibility: auto with row-count intrinsic size and overflow-clip-margin
-			//    so 2px focus/selected rings stay unclipped while offscreen text remains in the DOM for Find-in-Page.
+			// 1. Off-screen .kr-rows uses content-visibility: auto once laid out, and offscreen text stays in the DOM for Find-in-Page.
 			if got := page.EvalString(t, fmt.Sprintf(`(() => {
 				const lastKR = document.querySelector('[data-key="kr:kr-13-3"]');
 				const rows = lastKR.querySelector('.kr-rows');
 				const cs = getComputedStyle(rows);
 				const bad = [];
-				if (rows.dataset.sliced !== "true") bad.push("sliced=" + rows.dataset.sliced);
 				if (cs.contentVisibility !== "auto") bad.push("cv=" + cs.contentVisibility);
 				if (Math.round(rows.getBoundingClientRect().height) < 28 * %d) bad.push("h=" + Math.round(rows.getBoundingClientRect().height));
 				if (!lastKR.textContent.includes("Item 28 of O13.KR3")) bad.push("missing-offscreen-text");
+				const firstRow = document.querySelector('.w-row[data-landed="true"]');
+				if (%t && firstRow.getBoundingClientRect().height <= %d) bad.push("phone-title-not-wrapped:h=" + Math.round(firstRow.getBoundingClientRect().height));
 				return bad.join("; ");
-			})()`, vp.wantLandH)); got != "" {
+			})()`, vp.wantLandH, vp.mobile, vp.wantLandH)); got != "" {
 				t.Errorf("%s containment check failed: %s", vp.name, got)
+			}
+
+			// 1b. Page height right after loading matches page height after showing every list,
+			//     and turning the wheel upwards by 240px from 80% moves a visible row by 240px.
+			initialH := page.EvalInt(t, `document.documentElement.scrollHeight`)
+			page.Eval(t, `(() => {
+				window.scrollTo({ top: Math.round(document.documentElement.scrollHeight * 0.8), behavior: "instant" });
+				return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+			})()`)
+			var maxDrift int
+			for turn := 0; turn < 12; turn++ {
+				key := page.EvalString(t, `(() => {
+					const row = [...document.querySelectorAll('.w-row')].find((el) => {
+						const r = el.getBoundingClientRect();
+						return r.top >= 120 && r.bottom <= window.innerHeight - 280;
+					});
+					if (!row) return "";
+					window.__trackRow = row;
+					window.__trackTop = row.getBoundingClientRect().top;
+					window.__wheelDone = false;
+					window.addEventListener("scrollend", () => { window.__wheelDone = true; }, { once: true });
+					return row.dataset.key;
+				})()`)
+				if key == "" {
+					t.Fatalf("%s turn %d: no trackable visible row", vp.name, turn)
+				}
+				page.Call(t, "Input.dispatchMouseEvent", map[string]any{
+					"type":   "mouseWheel",
+					"x":      vp.w / 2,
+					"y":      vp.h / 2,
+					"deltaX": 0,
+					"deltaY": -240,
+				}, nil)
+				page.Wait(t, `window.__wheelDone === true`)
+				drift := page.EvalInt(t, `Math.round(Math.abs((window.__trackRow.getBoundingClientRect().top - window.__trackTop) - 240))`)
+				if drift > maxDrift {
+					maxDrift = drift
+				}
+			}
+			if maxDrift > 1 {
+				t.Errorf("%s wheel upwards drifted visible row by up to %dpx (want <=1px)", vp.name, maxDrift)
+			}
+			afterShowAllH := page.EvalInt(t, `(async () => {
+				const step = Math.max(200, window.innerHeight - 100);
+				for (let y = 0; y <= document.documentElement.scrollHeight; y += step) {
+					window.scrollTo({ top: y, behavior: "instant" });
+					await new Promise((r) => requestAnimationFrame(r));
+				}
+				for (let y = document.documentElement.scrollHeight; y >= 0; y -= step) {
+					window.scrollTo({ top: y, behavior: "instant" });
+					await new Promise((r) => requestAnimationFrame(r));
+				}
+				window.scrollTo({ top: 0, behavior: "instant" });
+				await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+				return document.documentElement.scrollHeight;
+			})()`)
+			if d := afterShowAllH - initialH; d < -1 || d > 1 {
+				t.Errorf("%s page height changed after showing everything: initial=%d after=%d (delta=%d)", vp.name, initialH, afterShowAllH, d)
 			}
 
 			// 2. Smooth jump from top to O13 lands its heading in view and pulses once.

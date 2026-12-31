@@ -322,8 +322,24 @@ function toggleExpandAll() {
   if (allExpanded(W.tree)) collapseAll(W.tree);
   else expandAll(W.tree);
   syncExpandAllLabel();
+  settleOffscreen();
   W.liveMotion?.sync();
   W.reveals?.sync();
+}
+
+// settleOffscreen lets the browser lay out every .kr-rows at the current width (recording each
+// list's real height via contain-intrinsic-block-size: auto) before skipping off-screen lists.
+function settleOffscreen(ready = W?.painted) {
+  if (!W?.tree) return;
+  delete W.tree.dataset.settled;
+  const w = W;
+  const gen = (w._settleGen = (w._settleGen || 0) + 1);
+  if (!ready || w.tree.hidden) return;
+  const arm = () => frame(() => frame(() => {
+    if (W === w && w._settleGen === gen && w.painted && !w.tree.hidden) w.tree.dataset.settled = "true";
+  }));
+  if (document.fonts && document.fonts.status !== "loaded") document.fonts.ready.then(arm);
+  else arm();
 }
 
 function syncExpandAllLabel() {
@@ -480,6 +496,7 @@ function paint(view, budget, fx) {
     return { lane, rows: plan };
   });
   const selected = W.cells.get(W.selected);
+  delete W.tree.dataset.settled;
   patchList(W.tree, plans, {
     key: ({ lane }) => `o:${lane.objective.id}`,
     create: () => {
@@ -501,6 +518,7 @@ function paint(view, budget, fx) {
   syncExpandAllLabel();
   W.scheduleMotion?.();
   if (W.scrolled || (W._hereMarked && !W.rail.querySelector("[aria-current]")) || typeof ResizeObserver !== "function") scheduleHere();
+  if (complete) settleOffscreen(true);
   return complete;
 }
 
@@ -598,6 +616,7 @@ function setViewMode(mode) {
       if (!panel.hidden) animate(panel, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
     }
   }
+  if (next === "goal") settleOffscreen();
   W.liveMotion?.sync();
   W.reveals?.sync();
 }
@@ -760,6 +779,7 @@ function onKey(e) {
     paintAll();
     expandAll(W.tree);
     syncExpandAllLabel();
+    settleOffscreen();
   } else if ((e.key === approve || e.key === reject) && !document.body.dataset.itemOpen && c?.state === "delivered" && W.ctx?.isHuman) {
     if (e.key === approve) decide(c, "approve");
     else openReason(c);
@@ -855,8 +875,8 @@ function build(root, ctx) {
     commands: [
       { id: "work:goal", label: t("work.view.goal"), run: () => setViewMode("goal") },
       { id: "work:people", label: t("work.view.people"), run: () => setViewMode("people") },
-      { id: "work:expand-all", label: t("work.expandAll"), shortcut: WORK_SHORTCUTS[1][0], run: () => { paintAll(); expandAll(W.tree); syncExpandAllLabel(); } },
-      { id: "work:collapse-all", label: t("work.collapseAll"), run: () => { paintAll(); collapseAll(W.tree); syncExpandAllLabel(); } },
+      { id: "work:expand-all", label: t("work.expandAll"), shortcut: WORK_SHORTCUTS[1][0], run: () => { paintAll(); expandAll(W.tree); syncExpandAllLabel(); settleOffscreen(); } },
+      { id: "work:collapse-all", label: t("work.collapseAll"), run: () => { paintAll(); collapseAll(W.tree); syncExpandAllLabel(); settleOffscreen(); } },
     ],
   });
   root.addEventListener("pointerdown", () => { W.down = Date.now(); });
@@ -867,11 +887,21 @@ function build(root, ctx) {
   });
   rail.addEventListener("click", (e) => { const b = e.target.closest("[data-target]"); if (b) jumpTo(b.dataset.target); });
   rail.addEventListener("toggle", () => { syncNavOffset(); scheduleHere(); }, true);
-  if (typeof ResizeObserver === "function") new ResizeObserver((entries) => {
-    const e = entries[0];
-    syncNavOffset(e?.borderBoxSize?.[0]?.blockSize ?? e?.contentRect?.height);
-    markHere();
-  }).observe(rail);
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver((entries) => {
+      const e = entries[0];
+      syncNavOffset(e?.borderBoxSize?.[0]?.blockSize ?? e?.contentRect?.height);
+      markHere();
+    }).observe(rail);
+    let treeW = 0;
+    new ResizeObserver((entries) => {
+      const w = Math.round(entries[0]?.borderBoxSize?.[0]?.inlineSize ?? entries[0]?.contentRect?.width ?? 0);
+      if (w > 0 && w !== treeW) {
+        treeW = w;
+        if (W?.painted) settleOffscreen();
+      }
+    }).observe(tree);
+  }
   pullToRefresh(root, () => refresh(true).catch(fail));
 }
 

@@ -204,8 +204,6 @@ function setFold(blk, state, animated = false, fx = null, onEnd = null) {
     const firstEl = blk.querySelector(".kr-rows-first");
     const body = blk.querySelector(".kr-rows");
     const full = shownRows(kr);
-    body.dataset.sliced = "true";
-    sizeRows(body, full);
     patchRows(firstEl, first, blk._rowHooks, blk._asOf, QUIET);
     blk._lastRows = full;
     blk._lastMember = blk._rowHooks.me;
@@ -704,19 +702,6 @@ function firstRowsOf(kr) {
 }
 export const shownRows = (kr) => (foldOf(kr.progress?.key_result?.id) === "all" ? rowsOf(kr) : firstRowsOf(kr));
 
-// sizeRows gives an off-screen .kr-rows its row-count height estimate for content-visibility: auto,
-// using the responsive --h-w and --h-w-live tokens so jumps and scrollbars stay accurate before first paint.
-function sizeRows(body, rows) {
-  let landed = 0;
-  let live = 0;
-  for (const c of rows) {
-    if (isLanded(c) || c.state === "cancelled") landed++;
-    else live++;
-  }
-  body.style.setProperty("--rows-landed", String(landed));
-  body.style.setProperty("--rows-live", String(live));
-}
-
 // paintRows brings blk's rows to rows, a prefix of shownRows(kr), with placeholders for what the load budget
 // has not reached and the button that says how many more rows there are.
 function paintRows(blk, rows, fx) {
@@ -735,8 +720,6 @@ function paintRows(blk, rows, fx) {
     // (the KR was fully revealed on an earlier chunk of this same load, and nothing in it has changed
     // since), skip walking every one of its rows again — the only part of a chunked load whose cost would
     // otherwise grow with how much has already been shown, not with how much is new.
-    body.dataset.sliced = shown.length === total ? "true" : shown.length > 0 ? "partial" : "false";
-    sizeRows(body, shown);
     const firstSet = new Set(firstRowsOf(kr));
     const firstSlice = shown.filter((c) => firstSet.has(c));
     const extraSlice = shown.filter((c) => !firstSet.has(c));
