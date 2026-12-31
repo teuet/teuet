@@ -135,7 +135,7 @@ func TestWorkKeyboardKeysFocusAndFullTitles(t *testing.T) {
 	// (marked row wins over selected item), and after Esc (no marked row) o folds the selected item's KR.
 	pressSpecial("Enter", 13, "\r")
 	browser.Wait(t, `location.hash === "#/work/O1.KR2.W1"`)
-	// Move j to row 2 (O1.KR2.W2), then row 3 (O2.KR1.W1).
+	// Move j to the second row, then the third.
 	key(t, browser, "j")
 	key(t, browser, "j")
 	if got := js(`return document.querySelector(".row-selected")?.dataset.key || ""`); got != "w:d-O2.KR1.W1" {
@@ -146,7 +146,7 @@ func TestWorkKeyboardKeysFocusAndFullTitles(t *testing.T) {
 	key(t, browser, "o")
 	browser.Wait(t, `document.querySelector('.kr[data-key="kr:kr-2-1"]').getAttribute("aria-expanded") === "true"`)
 
-	// Clear the j/k mark with Esc; o now falls back to the selected item (O1.KR2.W1).
+	// Clear the j/k mark with Esc; o now falls back to the selected item.
 	pressSpecial("Escape", 27, "")
 	browser.Wait(t, `!document.querySelector(".row-selected")`)
 	key(t, browser, "o")

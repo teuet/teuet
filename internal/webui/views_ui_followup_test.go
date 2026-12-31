@@ -268,11 +268,12 @@ func liveShapedWorkBoard() domain.BoardView {
 	})
 }
 
-// TestWorkPhoneShowsStageLabelsAndTwoLineTitles (goal 2): at 390px the stage track carries a
+// TestWorkPhoneShowsStageLabelsAndWrappedTitles (goal 2): at 390px the stage track carries a
 // distinct compact column label per stage in both languages (never just six bare dots or
 // duplicate Chinese 审), a live row with a retry count keeps all six stages in one line with
-// the count beside the title, and long titles in both the tree and goal map wrap to two lines.
-func TestWorkPhoneShowsStageLabelsAndTwoLineTitles(t *testing.T) {
+// the count beside the title, tree item titles wrap to two lines, and goal map titles wrap in
+// full without clipping.
+func TestWorkPhoneShowsStageLabelsAndWrappedTitles(t *testing.T) {
 	t.Parallel()
 	view := workBoard([]wObj{
 		{title: "The portal reads as a polished product", krs: []wKR{
@@ -338,8 +339,9 @@ func TestWorkPhoneShowsStageLabelsAndTwoLineTitles(t *testing.T) {
 		if got := js(`const title = document.querySelector('.map-block[data-large=true] strong');
 			const cs = getComputedStyle(title);
 			const lines = Math.round(title.getBoundingClientRect().height / parseFloat(cs.lineHeight));
-			return [cs.whiteSpace, cs.webkitLineClamp, lines >= 2].join("|")`); got != "normal|2|true" {
-			t.Errorf("%s map title wrap style|two-lines = %q, want \"normal|2|true\"", lang, got)
+			const unclipped = title.scrollHeight <= title.clientHeight + 1 && title.scrollWidth <= title.clientWidth + 1;
+			return [cs.whiteSpace, cs.webkitLineClamp, lines > 1, unclipped].join("|")`); got != "normal|none|true|true" {
+			t.Errorf("%s map title wrap style|multiline|unclipped = %q, want \"normal|none|true|true\"", lang, got)
 		}
 		if got := js(`return document.documentElement.scrollWidth <= document.documentElement.clientWidth`); got != "true" {
 			t.Errorf("%s phone work page scrolls sideways", lang)
