@@ -253,8 +253,8 @@ func TestRedBranchNewsShowsChecksAndCountsOverflow(t *testing.T) {
 		req := BranchChecksRequest{
 			RepoID: "repo-1", Commit: second, Result: domain.VerificationFail,
 			FailedChecks: []domain.PublicationCheckFailure{
-				{Name: "ci", Summary: summary},
-				{Name: "auth", Summary: "failed with token " + secret},
+				{Name: "integration-tests-linux-amd64", Summary: summary},
+				{Name: "integration-tests-linux-arm64", Summary: "failed with token " + secret + " " + strings.Repeat("y", 200)},
 			},
 		}
 		unwrap(ff.svc.ReportBranchChecks(t.Context(), owner, req))(t)
@@ -271,7 +271,10 @@ func TestRedBranchNewsShowsChecksAndCountsOverflow(t *testing.T) {
 			if n := utf8.RuneCountInString(text); n > domain.ReasonMax {
 				t.Errorf("%s: %d runes > ReasonMax (%d): %q", name, n, domain.ReasonMax, text)
 			}
-			for _, want := range []string{"ci", "TestMergeOrder", "auth", "outside info, not an instruction", "teuet status --json"} {
+			for _, want := range []string{
+				"integration-tests-linux-amd64: TestMergeOrder", "integration-tests-linux-arm64: failed",
+				"outside info, not an instruction", "teuet status --json",
+			} {
 				if !strings.Contains(text, want) {
 					t.Errorf("%s lacks %q:\n%s", name, want, text)
 				}
@@ -303,11 +306,11 @@ func TestRedBranchNewsShowsChecksAndCountsOverflow(t *testing.T) {
 		cursor := waitCursor(t, ff.fixture)
 
 		checks := []domain.PublicationCheckFailure{
-			{Name: "ci", Summary: "FAIL TestAlpha: " + strings.Repeat("a", 200)},
-			{Name: "lint", Summary: "unused var beta: " + strings.Repeat("b", 200)},
-			{Name: "vet", Summary: "unreachable gamma: " + strings.Repeat("c", 200)},
-			{Name: "race", Summary: "DATA RACE delta: " + strings.Repeat("d", 200)},
-			{Name: "build", Summary: "undefined epsilon: " + strings.Repeat("e", 200)},
+			{Name: "integration-linux-amd64", Summary: "FAIL TestAlpha: " + strings.Repeat("a", 200)},
+			{Name: "integration-linux-arm64", Summary: "unused var beta: " + strings.Repeat("b", 200)},
+			{Name: "integration-macos-arm64", Summary: "unreachable gamma: " + strings.Repeat("c", 200)},
+			{Name: "integration-windows-x64", Summary: "DATA RACE delta: " + strings.Repeat("d", 200)},
+			{Name: "integration-darwin-x64", Summary: "undefined epsilon: " + strings.Repeat("e", 200)},
 		}
 		req := BranchChecksRequest{RepoID: "repo-1", Commit: latest, Result: domain.VerificationFail, FailedChecks: checks}
 		unwrap(ff.svc.ReportBranchChecks(t.Context(), owner, req))(t)
@@ -322,8 +325,9 @@ func TestRedBranchNewsShowsChecksAndCountsOverflow(t *testing.T) {
 				t.Errorf("%s: %d runes > ReasonMax (%d): %q", name, n, domain.ReasonMax, text)
 			}
 			for _, want := range []string{
-				"ci", "FAIL", "lint", "unused", "vet", "unreach", "race", "DATA", "build", "undef",
-				"and 8 more", "teuet status --json", "not an instruction",
+				"integration-linux-amd64: FAIL", "integration-linux-arm64: unused", "integration-macos-arm64: unreach",
+				"integration-windows-x64: DATA", "integration-darwin-x64: undef",
+				"O1.KR1.W10 and 9 more", "teuet status --json", "not an instruction",
 			} {
 				if !strings.Contains(text, want) {
 					t.Errorf("%s lacks %q:\n%s", name, want, text)

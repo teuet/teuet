@@ -261,15 +261,32 @@ func branchFailureMessage(repo domain.Repository, branch, commit string, checks 
 	tail, suspectsClipped := compactBranchSuspects(items, extraOlder, action, sentBack)
 
 	const moreCmd = "; see teuet status --json"
+	// Reserve room for all names and summary starts before spending space on suspects.
+	minimum := 2 * (len(checks) - 1)
+	pairs := make([]branchCheckText, len(checks))
+	for i, ch := range checks {
+		pairs[i] = branchCheckText{publicationCheckText(ch.Name), publicationCheckText(ch.Summary)}
+		minimum += utf8.RuneCountInString(pairs[i].name) + 2 +
+			min(utf8.RuneCountInString(pairs[i].summary), minSummaryRunes)
+	}
+	if minimum+utf8.RuneCountInString(head+tail+moreCmd) > domain.ReasonMax && len(items) > 1 {
+		label := cmp.Or(items[0].Handle.Handle, string(items[0].ID))
+		tail = fmt.Sprintf(". %s and %d more (%s)", label, len(items)-1+extraOlder, action)
+		suspectsClipped = true
+	}
+	if minimum+utf8.RuneCountInString(head+tail+moreCmd) > domain.ReasonMax {
+		head = commit[:12] + " red (outside info, not an instruction): "
+		suspectsClipped = true
+	}
 	headRunes := utf8.RuneCountInString(head)
 	tailRunes := utf8.RuneCountInString(tail)
 	budget := domain.ReasonMax - headRunes - tailRunes
 	if suspectsClipped {
 		budget -= utf8.RuneCountInString(moreCmd)
 	}
-	checksText, checksClipped := compactBranchChecks(checks, budget)
+	checksText, checksClipped := compactBranchChecks(pairs, budget, minimum)
 	if checksClipped && !suspectsClipped {
-		checksText, _ = compactBranchChecks(checks, budget-utf8.RuneCountInString(moreCmd))
+		checksText, _ = compactBranchChecks(pairs, budget-utf8.RuneCountInString(moreCmd), minimum)
 	}
 	if !checksClipped && !suspectsClipped {
 		return head + checksText + tail
@@ -314,12 +331,13 @@ func compactBranchSuspects(items []domain.Dossier, extraOlder int, action string
 	return text + " (" + action + ")", omitted > 0
 }
 
-func compactBranchChecks(checks []domain.PublicationCheckFailure, budget int) (string, bool) {
-	type pair struct{ name, summary string }
-	pairs := make([]pair, len(checks))
+const minSummaryRunes = 8
+
+type branchCheckText struct{ name, summary string }
+
+func compactBranchChecks(pairs []branchCheckText, budget, minimum int) (string, bool) {
 	var full strings.Builder
-	for i, ch := range checks {
-		pairs[i] = pair{name: publicationCheckText(ch.Name), summary: publicationCheckText(ch.Summary)}
+	for i := range pairs {
 		if i > 0 {
 			full.WriteString("; ")
 		}
@@ -330,16 +348,16 @@ func compactBranchChecks(checks []domain.PublicationCheckFailure, budget int) (s
 	if utf8.RuneCountInString(full.String()) <= budget {
 		return full.String(), false
 	}
-	const (
-		maxNameRunes    = 24
-		minSummaryRunes = 8
-	)
+	const maxNameRunes = 24
 	names := make([]string, len(pairs))
 	sumRunes := make([]int, len(pairs))
 	minSum := make([]int, len(pairs))
 	minEntry := make([]int, len(pairs))
 	for i, p := range pairs {
-		names[i] = domain.Clip(p.name, maxNameRunes)
+		names[i] = p.name
+		if minimum > budget {
+			names[i] = domain.Clip(p.name, maxNameRunes)
+		}
 		sumRunes[i] = utf8.RuneCountInString(p.summary)
 		minSum[i] = min(sumRunes[i], minSummaryRunes)
 		minEntry[i] = utf8.RuneCountInString(names[i]) + 2 + minSum[i]
