@@ -71,7 +71,7 @@ func TestReviewStageShowsWhatBlocked(t *testing.T) {
 	p.open("O4.KR2.W9", "review")
 	p.eq("a review with a grade stays readable, facts show what blocked",
 		`[...document.querySelectorAll('[data-stage="review"] .ip-row')].map((r) => [...r.children].map((c) => c.textContent).join("|")).join("\n")`,
-		"reject|P1 bob's note is lost\nordinary · fails — alice gets an error (note.go:3)|blocked\nunusual · fails — bob restarts (note.go:3)|noted\n"+
+		"reject|P1 bob's note is lost\nreject|\nordinary · fails — alice gets an error (note.go:3)|blocked\nunusual · fails — bob restarts (note.go:3)|noted\n"+
 			"bob-model wrote note.go +2 −1. No second vendor has seen these lines.|repaired by the reviewer")
 }
 

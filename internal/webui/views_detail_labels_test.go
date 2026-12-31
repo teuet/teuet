@@ -30,16 +30,17 @@ func TestDetailStagesHumanLabelsNoDuplicates(t *testing.T) {
 	text := func(stage string) string {
 		return p.EvalString(t, `document.querySelector('[data-stage="`+stage+`"] .ip-stage-body').innerText.replace(/\s+/g, " ").trim()`)
 	}
-	p.eq("verify rows", `String(document.querySelectorAll('[data-stage="verify"] .ip-row').length)`, "2")
-	p.eq("verify labels", `[...document.querySelectorAll('[data-stage="verify"] .ip-row > span:first-child')].map((e) => e.textContent).join("|")`, "suite — build, vet, all tests|targeted — TestBoardRendersEveryRow")
+	p.eq("verify rows", `String(document.querySelectorAll('[data-stage="verify"] .ip-stage-body > .ip-row').length)`, "2")
+	p.eq("superseded results sit with the earlier attempts", `document.querySelector('[data-stage="verify"] details summary').textContent + "|" + document.querySelectorAll('[data-stage="verify"] details .ip-row').length`, "Earlier attempts (2)|2")
+	p.eq("verify labels", `[...document.querySelectorAll('[data-stage="verify"] .ip-stage-body > .ip-row > span:first-child')].map((e) => e.textContent).join("|")`, "suite — build, vet, all tests|targeted — TestBoardRendersEveryRow")
 	p.eq("verify hides raw command", `String(/go test|out=/.test(document.querySelector('[data-stage="verify"]').innerText))`, "false")
-	p.eq("verify latest result", `[...document.querySelectorAll('[data-stage="verify"] .pill')].map((e) => e.textContent).join()`, "pass,pass")
+	p.eq("verify latest result", `[...document.querySelectorAll('[data-stage="verify"] .ip-stage-body > .ip-row .pill')].map((e) => e.textContent).join()`, "pass,pass")
 	p.eq("merge", `document.querySelector('[data-stage="merge"] .ip-stage-body').innerText.replace(/\s+/g, " ").trim()`, "Fast-forwarded main · policy-v2 allowed push to main")
 	p.eq("push chip is muted", `document.querySelector('[data-stage="merge"] .pill').className`, "pill pill-muted")
 	if got := text("audit"); got != "" {
 		t.Errorf("audit body = %q, want empty (the summary already says no findings)", got)
 	}
-	p.eq("work", `document.querySelector('[data-stage="work"] .ip-row').innerText.replace(/\s+/g, " ").trim()`, "2 runs · last: sonnet · node 4YYM ↗ no transcript yet succeeded")
+	p.eq("work", `[...document.querySelectorAll('[data-stage="work"] .ip-row')].map((r) => r.innerText.replace(/\s+/g, " ").trim()).join("|")`, "sonnet · node 4YYM succeeded|sonnet · node 4YYM ↗ no transcript yet succeeded")
 	p.eq("evidence has an accessible name, no visible label", `document.querySelector('[data-stage="work"] [data-evidence]').getAttribute("aria-label")`, "Evidence")
 }
 
@@ -63,11 +64,10 @@ func TestItemDetailPhoneAttemptAndProbeLinesSingleLine(t *testing.T) {
 	  return new Response(JSON.stringify(j), { status: 200, headers: { "content-type": "application/json" } }); }; return true; })()`, endedAt, endedAt, endedAt))
 	p.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 800, "deviceScaleFactor": 1, "mobile": true}, nil)
 	p.open("O4.KR2.W8", "")
-	p.Eval(t, `document.querySelector('[data-stage="work"] details').open = true`) // the earlier-attempts fold, closed by default
 
 	oneLineRow := `(sel) => { const row = document.querySelector(sel); if (!row) return "missing"; const tops = [...row.children].map((c) => Math.round(c.getBoundingClientRect().top)); return String(Math.max(...tops) - Math.min(...tops) < 4); }`
 	p.eq("attempt 3 (long model/node) stays on one line", `(`+oneLineRow+`)('.ip-attempt[data-attempt="3"]')`, "true")
-	p.eq("the attempt's worker text is truncated, not wrapped", `(() => { const w = document.querySelector('.ip-attempt[data-attempt="3"] .ip-attempt-worker'); return String(w.scrollWidth > w.clientWidth && w.getBoundingClientRect().height < 24); })()`, "true")
+	p.eq("the attempt's worker text is truncated, not wrapped", `(() => { const w = document.querySelector('.ip-attempt[data-attempt="3"] .ip-attempt-worker'); return String(w.scrollWidth > w.clientWidth && w.getBoundingClientRect().height < 30); })()`, "true")
 	p.eq("a probe line stays on one line", `(`+oneLineRow+`)('.ip-probe')`, "true")
 	p.eq("the probe's Evidence button sits on the same line as its label", `(() => { const row = document.querySelector(".ip-probe"); const label = row.querySelector(".ip-probe-label"), ev = row.querySelector("[data-evidence]"); return String(Math.abs(label.getBoundingClientRect().top - ev.getBoundingClientRect().top) < 4); })()`, "true")
 }

@@ -454,7 +454,7 @@ const detailHarnessHTML = `<!doctype html><html lang="en"><head><meta charset="u
 <script type="module" src="/harness.js"></script></body></html>`
 
 const detailHarnessJS = `
-import { openItem, closeItem, prefetchItem } from "/lib/item-detail.js?v=__V__";
+import { openItem, closeItem, prefetchItem, stageSummary } from "/lib/item-detail.js?v=__V__";
 import * as wire from "/lib/actions.js?v=__V__";
 import { act } from "/lib/optimistic.js?v=__V__";
 import { mountTray } from "/lib/action-sheet.js?v=__V__";
@@ -472,7 +472,7 @@ const ctx = {
   closeModal: () => { modal.classList.add("hidden"); modal.replaceChildren(); },
   toast: () => {},
 };
-Object.assign(window, { __ctx: ctx, __detail: { openItem, closeItem, prefetchItem }, __act: act, __wire: wire, __refreshes: 0, __opened: [],
+Object.assign(window, { __ctx: ctx, __detail: { openItem, closeItem, prefetchItem, stageSummary }, __act: act, __wire: wire, __refreshes: 0, __opened: [],
   __warm: () => boardView().fresh, __setLang: setLang });
 mountTray(ctx);
 const m = location.hash.match(/^#\/work\/([^/?]+)\?stage=(\w+)/);

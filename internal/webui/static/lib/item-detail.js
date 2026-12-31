@@ -127,16 +127,60 @@ function checkPhrase(c) {
 const agentVerdicts = (view) => (view?.verdicts || []).filter((v) => v.provenance === "agent");
 const humanVerdicts = (view) => (view?.verdicts || []).filter((v) => v.provenance !== "agent");
 
-// Present-round membership computed by L0 on view.present (K4): no timestamp arithmetic in the browser.
 const deliveryIsCurrent = (d, view) => (view?.present ? Boolean(view.present.delivery_current) : Boolean(d?.delivery));
-const runIsCurrent = (r, view) => (view?.present ? (view.present.run_ids || []).includes(r?.id) : true);
-const verdictIsCurrent = (v, view) => (view?.present ? (view.present.verdict_ids || []).includes(v?.id) : true);
-const effectIsCurrent = (e, view) => (view?.present ? (view.present.effect_op_ids || []).includes(e?.op_id) : true);
-const findingIsCurrent = (f, view) => (view?.present ? (view.present.finding_ids || []).includes(f?.id) : true);
+const stepOf = (cell, stage) => (cell?.pipeline || []).find((p) => p.stage === stage);
+// A pending stage that is not queued has not been reached in this round.
+const reached = (step) => !(step?.status === "pending" && !step.queued);
 
-// workRunCount is the single count of this round's worker runs that the Build summary, its stage body
-// and its ×N retry badge all read. The runs of folded items are in the Attempts table only.
-const workRunCount = (view) => (view?.runs || []).filter((r) => r.role === "worker" && runIsCurrent(r, view)).length;
+// ---- what a stage lists: this round and earlier attempts ----------------------------------------------------------------
+
+const PRESENT_IDS = { run: ["run_ids", "id"], verdict: ["verdict_ids", "id"], finding: ["finding_ids", "id"], effect: ["effect_op_ids", "op_id"] };
+
+// inPresent is the one place that says whether a record of a stage belongs to this round or to an earlier
+// attempt. L0 names the present round in view.present and view.current_probes (K4); here only IDs are compared.
+// An open question is always of this round; a stage this round has not reached holds nothing else of it.
+function inPresent(view, step, { kind, rec, run }) {
+  if (kind === "ask") return true;
+  if (!reached(step)) return false;
+  if (kind === "check") return (view.current_probes || []).some((p) => p.id === rec.id);
+  if (kind === "artifact") return inPresent(view, step, { kind: "run", rec: { id: run } });
+  const [ids, key] = PRESENT_IDS[kind];
+  return view.present ? (view.present[ids] || []).includes(rec[key]) : true;
+}
+
+// stageRecords lists every record a stage shows, in the order it shows them. A worker's transcript is a
+// link on its run, so it is no artifact row of Build.
+function stageRecords(view, stage, step) {
+  const recs = (kind, list) => (list || []).map((rec) => ({ kind, rec }));
+  const runs = (role) => (view.runs || []).filter((r) => r.role === role);
+  const own = {
+    work: () => recs("run", runs("worker")),
+    verify: () => {
+      const cur = latestProbes(view);
+      return recs("check", [...cur, ...(view.probe_results || []).filter((p) => !cur.some((c) => c.id === p.id))]);
+    },
+    review: () => recs("verdict", agentVerdicts(view)),
+    audit: () => [...recs("run", runs("auditor").filter((r) => r.outcome || !step?.other_vendor_than)), ...recs("finding", view.findings)],
+    merge: () => recs("effect", view.side_effects),
+    confirm: () => [
+      ...recs("verdict", humanVerdicts(view).sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0))),
+      ...recs("ask", visibleItemAsks(view)),
+    ],
+  }[stage]?.() || [];
+  const artifacts = (view.stage_artifacts || []).filter((g) => g.stage === stage)
+    .flatMap((g) => g.artifacts.filter((a) => stage !== "work" || a.type !== "log").map((rec) => ({ kind: "artifact", rec, run: g.run_id })));
+  return [...own, ...artifacts];
+}
+
+// stageParts splits what a stage lists into this round and earlier attempts. The summary in the head counts
+// these lists and the body renders them, so the two cannot disagree. A skipped stage lists nothing.
+function stageParts(view, stage, step) {
+  if (!view?.dossier || step?.status === "skipped") return { present: [], earlier: [] };
+  const all = stageRecords(view, stage, step);
+  const present = all.filter((e) => inPresent(view, step, e));
+  return { present, earlier: all.filter((e) => !present.includes(e)) };
+}
+const presentOf = (view, stage, step, kind) => stageParts(view, stage, step).present.filter((e) => e.kind === kind).map((e) => e.rec);
 
 // latestSideEffect picks the side effect the merge stage's one-line summary names: the committed one when
 // there is one (a retried merge's earlier fence_rejected attempt must never outrank the push that actually
@@ -169,7 +213,8 @@ function stageFailureReason(view, step) {
   return reason ? t("detail.failed.reason", { reason: oneLine(String(reason), 100) }) : t("detail.failed.unknown");
 }
 
-function summaryText(view, stage, cell, me) {
+// presentText says where the stage stands in this round.
+function presentText(view, stage, cell, me) {
   const d = view?.dossier;
   if (!d) return "";
   if (stage === "merge") {
@@ -177,7 +222,7 @@ function summaryText(view, stage, cell, me) {
     const wait = title != null ? mergeWaitText(title) : mergeWaitDetail(view.wait);
     if (wait) return wait;
   }
-  const step = (cell?.pipeline || []).find((p) => p.stage === stage);
+  const step = stepOf(cell, stage);
   const status = step?.status || "pending";
   if (stage === "review" && view.review_retained_from && status !== "pending") {
     return t("detail.review.retained", { sha: shortHash(view.review_retained_from) });
@@ -203,25 +248,25 @@ function summaryText(view, stage, cell, me) {
         // How often the item was delivered and its goal revised (L0-derived; replaces the old rework number).
         return view.deliveries > 1 || view.goal_revisions > 0 ? `${text} · ${t("detail.history", { d: view.deliveries, r: view.goal_revisions })}` : text;
       }
-      const n = workRunCount(view);
-      return t(n === 1 ? "detail.runs.one" : "detail.runs", { n });
+      const n = presentOf(view, stage, step, "run").length;
+      return n ? t(n === 1 ? "detail.runs.one" : "detail.runs", { n }) : t("detail.runs.none");
     }
     case "verify": { const p = latestProbes(view); return p.length ? t("detail.probes", { p: p.filter((x) => x.result === "pass").length, n: p.length }) : t("detail.probes.unavailable"); }
-    case "review": return (last(agentVerdicts(view).filter((v) => verdictIsCurrent(v, view)))?.repair ? t("detail.review.repaired") : humanToken("status", step?.review_decision) || word(status)) + why;
+    case "review": return (last(presentOf(view, stage, step, "verdict"))?.repair ? t("detail.review.repaired") : humanToken("status", step?.review_decision) || word(status)) + why;
     case "audit": {
-      const f = (view.findings || []).filter((x) => findingIsCurrent(x, view));
+      const f = presentOf(view, stage, step, "finding");
       const states = [...new Set(f.map((x) => x.state))].map((state) => humanToken("status", state));
       return f.length ? `${t(f.length === 1 ? "detail.findings.one" : "detail.findings.n", { n: f.length })}, ${states.join("/")}` : t("detail.findings.none");
     }
     case "merge": {
-      const s = latestSideEffect((view.side_effects || []).filter((e) => effectIsCurrent(e, view)));
+      const s = latestSideEffect(presentOf(view, stage, step, "effect"));
       if (s?.reason === ALREADY_PRESENT) return t("detail.merge.alreadyPresent");
       const landed = s?.state === "committed" && s.result_ref;
       if (view.merge_name) return s ? (landed ? oneLine(s.result_ref, 40) : humanToken("status", s.state)) : t("detail.merge.none");
       return s ? `${humanToken("effect", s.action)} ${landed ? shortHash(s.result_ref).slice(0, 7) : humanToken("status", s.state)}` : t("detail.merge.none");
     }
     default: {
-      const v = last(humanVerdicts(view).filter((x) => verdictIsCurrent(x, view)));
+      const [v] = presentOf(view, stage, step, "verdict");
       if (d.state === "confirmed") return outcomeText(view.outcome) || t("detail.confirmed");
       if (v) return humanToken("status", v.decision);
       if (d.state !== "delivered") return t("detail.confirm.none");
@@ -230,14 +275,22 @@ function summaryText(view, stage, cell, me) {
   }
 }
 
+// summaryText is the one line in the head of a stage: where it stands in this round, then how much it lists
+// from earlier attempts, so it never says 0 or "none" alone above a list.
+function summaryText(view, stage, cell, me) {
+  const n = stageParts(view, stage, stepOf(cell, stage)).earlier.length;
+  const text = presentText(view, stage, cell, me);
+  return n ? [text.replace(/[.。]$/, ""), t("detail.earlier", { n })].filter(Boolean).join(" · ") : text;
+}
+
 // stageSummary: the one-line summary of a stage from the item view, for the panel header and the cell preview.
 // `cell` is the board cell (its pipeline step), when the caller has one at hand (SPEC: K4 computed state).
 export const stageSummary = (view, stage, cell, me) => el("span", { class: "ip-summary", dataset: { stageSummary: stage } }, summaryText(view, stage, cell, me));
 
+// workRun is the worker run of this round the Build stage speaks of: the step's own, else the latest.
 function workRun(step, view) {
-  const byStep = step?.run_id && (view?.runs || []).find((r) => r.id === step.run_id);
-  if (byStep && runIsCurrent(byStep, view)) return byStep;
-  return [...(view?.runs || [])].reverse().find((r) => r.role === "worker" && runIsCurrent(r, view));
+  const runs = presentOf(view, "work", step, "run");
+  return runs.find((r) => r.id === step?.run_id) || runs.at(-1);
 }
 
 function runTone(r) {
@@ -246,16 +299,10 @@ function runTone(r) {
   return tone(t("detail.status.queued"), "warn");
 }
 
-function earlierFold(rows) {
-  if (!rows.length) return [];
-  return [el("details", { class: "ip-fold", dataset: { earlierRound: "" } },
-    el("summary", {}, t("detail.earlierRound")), ...rows)];
-}
-
 function workMeta(step, view) {
   const w = step?.worker;
   const run = workRun(step, view);
-  const n = workRunCount(view);
+  const n = presentOf(view, "work", step, "run").length;
   return [w?.model || run?.model, w?.effort || run?.effort, w?.node_id ? t("detail.node", { id: String(w.node_id).slice(-4) }) : null, n > 1 ? `×${n}` : null].filter(Boolean).join(" · ");
 }
 
@@ -331,7 +378,7 @@ function mergeRejection(ctx, view, reason) {
 function artifactRow(a, open, checkID) {
   const label = [humanToken("artifact", a.type), checkID, fmtBytes(a.size), shortHash(a.sha256)].filter(Boolean).join(" · ");
   const scan = a.secret_scan;
-  return el("div", { class: "ip-artifact", dataset: { artifact: a.sha256 } },
+  return el("div", { class: "ip-artifact", dataset: { artifact: a.sha256, rec: "artifact" } },
     el("span", { class: "ip-artifact-label mono", title: label }, label),
     scan ? statusTone(scan, scan === "clean" ? "ok" : "warn") : el("span", {}),
     TEXT_ARTIFACT_TYPES.has(a.type)
@@ -361,23 +408,14 @@ function canOpenTranscript(ctx, artifact) {
     Boolean(ctx.openArtifact) && canReadArtifacts(ctx);
 }
 
-// artifactsBlock lists a stage's CAS artifacts, one group per run (view.stage_artifacts is already
-// grouped and ordered by L0 — K4): the panel renders it, it does not derive it.
-function artifactsBlock(ctx, view, stage, { currentOnly = false, earlierOnly = false } = {}) {
-  const runsByID = new Map((view.runs || []).map((r) => [r.id, r]));
-  const matchRound = (g) => {
-    if (!currentOnly && !earlierOnly) return true;
-    const run = runsByID.get(g.run_id);
-    const cur = run ? runIsCurrent(run, view) : !view.return;
-    return currentOnly ? cur : !cur;
-  };
-  const groups = (view.stage_artifacts || []).filter((g) => g.stage === stage && matchRound(g));
-  const visible = (a) => stage !== "work" || a.type !== "log" || canOpenTranscript(ctx, a);
-  const numbered = groups.map((g, i) => ({ ...g, n: i + 1, artifacts: g.artifacts.filter(visible) }))
-    .filter((g) => g.artifacts.length);
-  if (!numbered.length) return [];
+// artifactsBlock lists the artifacts of one part of a stage, one group per run, in the order L0 gave
+// them in view.stage_artifacts (K4).
+function artifactsBlock(ctx, view, stage, entries) {
+  if (!entries.length) return [];
+  const runs = [...new Set(entries.map((e) => e.run))];
+  const groups = runs.map((run_id) => ({ run_id, artifacts: entries.filter((e) => e.run === run_id).map((e) => e.rec) }));
   const open = (a) => openArtifactOf(ctx, view, a.sha256, humanToken("artifact", a.type));
-  return [el("div", { class: "ip-artifacts", dataset: { artifacts: stage } }, ...numbered.map((g) => artifactGroup(g, open, g.n, view)))];
+  return [el("div", { class: "ip-artifacts", dataset: { artifacts: stage } }, ...groups.map((g, i) => artifactGroup(g, open, i + 1, view)))];
 }
 
 function askLabel(ask, me) {
@@ -386,148 +424,109 @@ function askLabel(ask, me) {
   return ask.addressee && ask.addressee !== me ? `${label} · ${ask.addressee}` : label;
 }
 
-function stageBody(ctx, item, stage, cell) {
+// partRows renders the records of one part of a stage. Each record's first row carries data-rec, so the
+// rows shown can be counted against the heading of the part.
+function partRows(ctx, item, stage, step, entries, present) {
   const view = item.view;
+  const d = view.dossier;
   const art = (sha, title) => evidence(t("detail.evidence"), () => openArtifactOf(ctx, view, sha, title));
-  const none = () => [el("p", { class: "muted small" }, t("detail.nothing"))];
-  const stepObj = (cell?.pipeline || []).find((p) => p.stage === stage) || {};
-  const { status, queued, other_vendor_than: held } = stepObj;
-  const notReached = status === "pending" && !queued;
-  let rows = [];
-  let earlierRows = [];
-  if (stage === "work") {
-    const d = view.dossier;
-    const curDel = deliveryIsCurrent(d, view);
-    const allRuns = (view.runs || []).filter((r) => r.role === "worker");
-    const runs = allRuns.filter((r) => runIsCurrent(r, view));
-    const last = workRun(stepObj, view) || runs[runs.length - 1];
-    const n = runs.length;
-    const attempts = (view.attempts || []).filter((a) => !a.folded_from);
-    const earlier = curDel || !view.return ? attempts.slice(0, -1) : attempts;
-    const runEvidence = curDel
-      ? art(d.delivery.artifact_sha256, t("detail.delivery", { sha: shortHash(d.delivery.artifact_sha256).slice(0, 7), rev: d.delivery.intent_rev, n: (view.artifacts || []).length }))
-      : n > 1 ? evidence(t("detail.evidence"), () => ctx.openEvidence?.({ title: t("detail.runs", { n }), dossierID: d.id })) : null;
-    const transcript = last?.id && (view.stage_artifacts || [])
-      .find((group) => group.stage === stage && group.run_id === last.id)?.artifacts?.find((a) => canOpenTranscript(ctx, a));
-    const transcriptLabel = t("detail.attempts.transcript");
-    rows = [
-      ...(runs.length ? [row(
-        ...(n > 1 ? [t("detail.runs.last", { n, run: runLabel(last) })] : [runLabel(last)]),
-        ...(runEvidence && canReadArtifacts(ctx) ? [runEvidence] : []),
-        transcript
-          ? recordLink(transcriptLabel, () => ctx.openArtifact?.(transcript.sha256, transcriptLabel))
-          : el("span", { class: "muted small" }, t("detail.runs.noTranscript")),
-        curDel ? statusTone("succeeded", "ok") : runTone(last))] : []),
-      ...(earlier.length ? [el("details", { class: "ip-fold", dataset: { earlierRound: "" } },
-        el("summary", {}, earlier.length === 1 ? t("detail.attempts.fold.one") : t("detail.attempts.more", { n: earlier.length })),
-        ...earlier.map((a, i) => attemptRow(ctx, a, view, i + 1)))] : []),
-    ];
-  } else if (stage === "verify") {
-    const probes = notReached ? [] : latestProbes(view);
-    const checks = view.dossier.intent?.acceptance || [];
-    rows = probes.map((p) => {
-      const c = checks.find((x) => x.id === p.check_id);
-      const id = c?.id || p.check_id;
-      const { text, mono } = checkPhrase(c);
-      return el("div", { class: "ip-row ip-probe" },
-        el("span", { class: "ip-probe-label", title: `${id} — ${text}` }, `${id} — `, mono ? el("code", { class: "ip-probe-spec" }, text) : text),
-        statusTone(p.result, p.result === "pass" ? "ok" : p.result === "fail" ? "danger" : "warn"),
-        p.evidence_sha256 ? art(p.evidence_sha256, c?.spec || "") : el("span", {}));
-    });
-  } else if (stage === "review") {
-    const renderVerdicts = (verdicts) => verdicts.flatMap((v, i) => {
-      const found = v.findings || [];
-      const reason = found.length ? "" : oneLine(v.reason || "", 100);
-      const earlier = i < verdicts.length - 1;
-      return [
-        ...(earlier ? [row(statusTone(v.decision, v.decision === "approve" ? "ok" : "warn"), reason)] : reason ? [row(reason)] : []),
-        ...found.map((f) => el("div", { class: "ip-row ip-finding", dataset: { review: f.blocks ? "blocked" : "noted" } },
-          el("span", { title: f.scenario }, `${humanToken("detail.review.reach", f.reach)} · ${humanToken("detail.review.effect", f.effect)} — ${oneLine(f.scenario, 90)} (${f.location})`),
-          tone(t(f.blocks ? "detail.review.blocked" : "detail.review.noted"), f.blocks ? "warn" : "l0"))),
-        ...(v.repair ? [el("div", { class: "ip-row ip-finding", dataset: { review: "repaired" } },
-          el("span", {}, t("detail.review.wrote", { model: v.repair.model, files: v.repair.files.map((f) => `${f.path} +${f.added} −${f.deleted}`).join(", ") }),
-            v.repair.unseen ? ` ${t("detail.review.unseen")}` : ""),
-          tone(t("detail.review.repaired"), "warn"))] : []),
-      ];
-    });
-    const all = agentVerdicts(view);
-    const cur = notReached ? [] : all.filter((v) => verdictIsCurrent(v, view));
-    const old = all.filter((v) => !cur.includes(v));
-    rows = renderVerdicts(cur);
-    earlierRows = renderVerdicts(old);
-  } else if (stage === "audit") {
-    const allAuditRuns = (view.runs || []).filter((r) => r.role === "auditor" && (r.outcome || !held));
-    const curRuns = notReached ? [] : allAuditRuns.filter((r) => runIsCurrent(r, view));
-    const oldRuns = allAuditRuns.filter((r) => !curRuns.includes(r));
-    const renderRun = (r) => el("div", { class: "ip-row ip-audit-run", dataset: { auditRun: r.id } },
-      el("span", {}, runLabel(r)), runTone(r));
-    const allFindings = view.findings || [];
-    const curFindings = notReached ? [] : allFindings.filter((f) => findingIsCurrent(f, view));
-    const oldFindings = allFindings.filter((f) => !curFindings.includes(f));
-    const renderFinding = (f) => {
-      const open = f.state === "open" && ctx.isHuman;
-      const go = (name) => act(ctx, item, name, { finding: f });
-      return el("div", { class: "ip-row ip-finding", dataset: { finding: f.state } },
-        el("span", {}, `${f.severity} ${humanToken("status", f.category)} — ${oneLine(f.recommended_action || "", 90)}`), statusTone(f.state, f.state === "open" ? "warn" : "ok"),
-        open ? el("span", { class: "ip-finding-actions" },
-          el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: "acknowledge" }, onclick: () => go("acknowledge") }, t("action.finding.acknowledged")),
-          el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: "dismiss" }, onclick: () => go("dismiss") }, t("action.finding.dismissed"))) : null);
-    };
-    rows = [...curRuns.map(renderRun), ...curFindings.map(renderFinding)];
-    earlierRows = [...oldRuns.map(renderRun), ...oldFindings.map(renderFinding)];
-  } else if (stage === "merge") {
+  const of = (kind) => entries.filter((e) => e.kind === kind).map((e) => e.rec);
+  const lastRun = present ? workRun(step, view) : null;
+  const latestEffect = latestSideEffect(of("effect"));
+  const workRunRow = (r) => {
+    const delivered = r === lastRun && deliveryIsCurrent(d, view);
+    const transcript = (view.stage_artifacts || []).find((g) => g.stage === stage && g.run_id === r.id)?.artifacts?.find((a) => canOpenTranscript(ctx, a));
+    const label = t("detail.attempts.transcript");
+    return [row(...[
+      runLabel(r),
+      delivered && canReadArtifacts(ctx) && art(d.delivery.artifact_sha256, t("detail.delivery", { sha: shortHash(d.delivery.artifact_sha256).slice(0, 7), rev: d.delivery.intent_rev, n: (view.artifacts || []).length })),
+      transcript ? recordLink(label, () => ctx.openArtifact?.(transcript.sha256, label)) : r === lastRun && el("span", { class: "muted small" }, t("detail.runs.noTranscript")),
+      delivered ? statusTone("succeeded", "ok") : runTone(r),
+    ].filter(Boolean))];
+  };
+  const auditRunRow = (r) => [el("div", { class: "ip-row ip-audit-run", dataset: { auditRun: r.id } }, el("span", {}, runLabel(r)), runTone(r))];
+  const checkRow = (p) => {
+    const c = (d.intent?.acceptance || []).find((x) => x.id === p.check_id);
+    const id = c?.id || p.check_id;
+    const { text, mono } = checkPhrase(c);
+    return [el("div", { class: "ip-row ip-probe" },
+      el("span", { class: "ip-probe-label", title: `${id} — ${text}` }, `${id} — `, mono ? el("code", { class: "ip-probe-spec" }, text) : text),
+      statusTone(p.result, p.result === "pass" ? "ok" : p.result === "fail" ? "danger" : "warn"),
+      p.evidence_sha256 ? art(p.evidence_sha256, c?.spec || "") : el("span", {}))];
+  };
+  const reviewRows = (v) => [
+    row(statusTone(v.decision, v.decision === "approve" ? "ok" : "warn"), (v.findings || []).length ? "" : oneLine(v.reason || "", 100)),
+    ...(v.findings || []).map((f) => el("div", { class: "ip-row ip-finding", dataset: { review: f.blocks ? "blocked" : "noted" } },
+      el("span", { title: f.scenario }, `${humanToken("detail.review.reach", f.reach)} · ${humanToken("detail.review.effect", f.effect)} — ${oneLine(f.scenario, 90)} (${f.location})`),
+      tone(t(f.blocks ? "detail.review.blocked" : "detail.review.noted"), f.blocks ? "warn" : "l0"))),
+    ...(v.repair ? [el("div", { class: "ip-row ip-finding", dataset: { review: "repaired" } },
+      el("span", {}, t("detail.review.wrote", { model: v.repair.model, files: v.repair.files.map((f) => `${f.path} +${f.added} −${f.deleted}`).join(", ") }),
+        v.repair.unseen ? ` ${t("detail.review.unseen")}` : ""),
+      tone(t("detail.review.repaired"), "warn"))] : []),
+  ];
+  const humanVerdictRow = (v) => [el("div", { class: "ip-row ip-verdict", dataset: { decision: v.decision } },
+    statusTone(v.decision, v.decision === "approve" ? "ok" : "warn"), el("span", { class: "muted small mono" }, v.created_at ? agoText(v.created_at, view.as_of) : ""),
+    el("span", {}, v.principal ? principal(v.principal) : ""), el("span", {}, oneLine(v.reason || "", 100)))];
+  const findingRow = (f) => {
+    const open = f.state === "open" && ctx.isHuman;
+    const go = (name) => act(ctx, item, name, { finding: f });
+    return [el("div", { class: "ip-row ip-finding", dataset: { finding: f.state } },
+      el("span", {}, `${f.severity} ${humanToken("status", f.category)} — ${oneLine(f.recommended_action || "", 90)}`), statusTone(f.state, f.state === "open" ? "warn" : "ok"),
+      open ? el("span", { class: "ip-finding-actions" },
+        el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: "acknowledge" }, onclick: () => go("acknowledge") }, t("action.finding.acknowledged")),
+        el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: "dismiss" }, onclick: () => go("dismiss") }, t("action.finding.dismissed"))) : null)];
+  };
+  const mergeTarget = (rawTarget) => {
+    const raw = String(rawTarget || "");
+    const m = raw.match(/^(.*)@([0-9a-f]{8,})$/i);
+    const base = (m ? m[1] : raw).replace(/^(?:id-[A-Z2-7]+:)?refs\/heads\//, "");
+    return oneLine(m ? `${base}@${m[2].slice(0, 7)}` : base, 60);
+  };
+  const effectRows = (s) => {
+    if (s.reason === ALREADY_PRESENT) return [row(t("detail.merge.alreadyPresent"))];
     const dec = (view.decisions || []).at(-1)?.decision;
     const allowed = dec ? t(dec.disposition?.kind === "Proceed" ? "detail.merge.allowed" : "detail.merge.decided", { policy: dec.policy_version || "policy", kind: humanToken("status", String(dec.disposition?.kind || "").toLowerCase()) }) : "";
-    const allEffects = view.side_effects || [];
-    const curEffects = notReached ? [] : allEffects.filter((e) => effectIsCurrent(e, view));
-    const oldEffects = allEffects.filter((e) => !curEffects.includes(e));
-    const mergeTarget = (rawTarget) => {
-      const raw = String(rawTarget || "");
-      const m = raw.match(/^(.*)@([0-9a-f]{8,})$/i);
-      const base = (m ? m[1] : raw).replace(/^(?:id-[A-Z2-7]+:)?refs\/heads\//, "");
-      return oneLine(m ? `${base}@${m[2].slice(0, 7)}` : base, 60);
-    };
-    const renderEffects = (effects) => {
-      const current = latestSideEffect(effects);
-      return effects.flatMap((s) => {
-        if (s.reason === ALREADY_PRESENT) return [row(t("detail.merge.alreadyPresent"))];
-        const done = s.state === "committed", bad = s.state === "fence_rejected" || s.state === "outcome_unknown";
-        const target = mergeTarget(s.target);
-        const line = view.merge_name ? (done ? t("detail.publish.done", { target, version: oneLine(s.result_ref, 40) }) : target)
-          : done && s.action === "merge" && s.result_ref ? t(s === current ? "detail.merge.target" : "detail.merge.done", { target, sha: shortHash(s.result_ref).slice(0, 7) }) : `${humanToken("effect", s.action)} ${target}`;
-        const stRow = row([line, allowed].filter(Boolean).join(" · "), done ? "" : statusTone(s.state, bad ? "danger" : "warn"), s.irreversible && !view.merge_name ? (bad ? statusTone("irreversible", "danger") : tone(t("detail.merge.push", { target }), "muted")) : "");
-        return s.state === "fence_rejected" && s.reason ? [stRow, row(mergeRejection(ctx, view, s.reason))] : [stRow];
-      });
-    };
-    rows = renderEffects(curEffects);
-    earlierRows = renderEffects(oldEffects);
-  } else {
-    const byNewest = (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0);
-    const allVerdicts = humanVerdicts(view).slice().sort(byNewest);
-    const curVerdicts = notReached ? [] : allVerdicts.filter((v) => verdictIsCurrent(v, view));
-    const oldVerdicts = allVerdicts.filter((v) => !curVerdicts.includes(v));
-    const renderVerdict = (v) => el("div", { class: "ip-row ip-verdict", dataset: { decision: v.decision } },
-      statusTone(v.decision, v.decision === "approve" ? "ok" : "warn"), el("span", { class: "muted small mono" }, v.created_at ? agoText(v.created_at, view.as_of) : ""),
-      el("span", {}, v.principal ? principal(v.principal) : ""), el("span", {}, oneLine(v.reason || "", 100)));
-    rows = [
-      ...(notReached ? [] : notesAfterDelivery(view)),
-      ...curVerdicts.map(renderVerdict),
-      ...visibleItemAsks(view).map((a) => row(tone(askLabel(a, principalId(ctx.me)), a.supervisor_since ? "muted" : "warn"),
-        el("span", { style: { overflowWrap: "anywhere" } }, oneLine(a.question, 110),
-          askRoutingText(a) && el("span", { class: "muted small" }, " · ", askRoutingText(a))))),
-    ];
-    earlierRows = oldVerdicts.map(renderVerdict);
+    const done = s.state === "committed", bad = s.state === "fence_rejected" || s.state === "outcome_unknown";
+    const target = mergeTarget(s.target);
+    const line = view.merge_name ? (done ? t("detail.publish.done", { target, version: oneLine(s.result_ref, 40) }) : target)
+      : done && s.action === "merge" && s.result_ref ? t(s === latestEffect ? "detail.merge.target" : "detail.merge.done", { target, sha: shortHash(s.result_ref).slice(0, 7) }) : `${humanToken("effect", s.action)} ${target}`;
+    const stRow = row([line, allowed].filter(Boolean).join(" · "), done ? "" : statusTone(s.state, bad ? "danger" : "warn"), s.irreversible && !view.merge_name ? (bad ? statusTone("irreversible", "danger") : tone(t("detail.merge.push", { target }), "muted")) : "");
+    return s.state === "fence_rejected" && s.reason ? [stRow, row(mergeRejection(ctx, view, s.reason))] : [stRow];
+  };
+  const askRow = (a) => [row(tone(askLabel(a, principalId(ctx.me)), a.supervisor_since ? "muted" : "warn"),
+    el("span", { style: { overflowWrap: "anywhere" } }, oneLine(a.question, 110),
+      askRoutingText(a) && el("span", { class: "muted small" }, " · ", askRoutingText(a))))];
+  const render = {
+    run: stage === "work" ? workRunRow : auditRunRow, check: checkRow, verdict: stage === "review" ? reviewRows : humanVerdictRow,
+    finding: findingRow, effect: effectRows, ask: askRow,
+  };
+  const rows = entries.filter((e) => e.kind !== "artifact").flatMap((e) => {
+    const nodes = render[e.kind](e.rec);
+    nodes[0].dataset.rec = e.kind;
+    return nodes;
+  });
+  return [...rows, ...artifactsBlock(ctx, view, stage, entries.filter((e) => e.kind === "artifact"))];
+}
+
+// stageBody shows the two parts of a stage apart: this delivery (this round while there is none) and the
+// earlier attempts. Each heading counts the records of its own part.
+function stageBody(ctx, item, stage, cell) {
+  const view = item.view;
+  const step = stepOf(cell, stage);
+  const { present, earlier } = stageParts(view, stage, step);
+  const body = stage === "confirm" && reached(step) ? notesAfterDelivery(view) : [];
+  if (present.length && earlier.length) {
+    body.push(el("p", { class: "ip-label", dataset: { part: "present" } },
+      t(deliveryIsCurrent(view.dossier, view) ? "detail.part.delivery" : "detail.part.round", { n: present.length })));
   }
-  let body;
-  if (rows.length) body = rows;
-  else if (status === "pending" || stage === "review") body = [];
-  else if (stage === "confirm" && item.state === "confirmed") body = [el("p", { class: "muted small" }, t("detail.confirm.landedNoVerdict"))];
-  else if (stage === "audit" || stage === "merge") body = rows;
-  else body = none();
-  const curArtifacts = notReached ? [] : artifactsBlock(ctx, view, stage, { currentOnly: Boolean(view.return) });
-  const oldArtifacts = view.return || notReached ? artifactsBlock(ctx, view, stage, { earlierOnly: Boolean(view.return) }) : [];
-  const folded = earlierFold([...earlierRows, ...oldArtifacts]);
-  return [...body, ...curArtifacts, ...folded];
+  body.push(...partRows(ctx, item, stage, step, present, true));
+  if (earlier.length) {
+    body.push(el("details", { class: "ip-fold", dataset: { earlierRound: "" } },
+      el("summary", {}, t("detail.part.earlier", { n: earlier.length })),
+      el("div", { class: "ip-part" }, ...partRows(ctx, item, stage, step, earlier, false))));
+  }
+  if (body.length || step?.status === "pending" || ["review", "audit", "merge"].includes(stage)) return body;
+  return [el("p", { class: "muted small" }, t(stage === "confirm" && item.state === "confirmed" ? "detail.confirm.landedNoVerdict" : "detail.nothing"))];
 }
 
 // ---- Attempts: every attempt of the item, folded retries included (SPEC §2.6, §14.1) ------------------------------
@@ -1295,7 +1294,7 @@ function paintContent(entry, { quiet = false } = {}) {
     bodyEl.hidden = skipped || sec.querySelector(".ip-stage-head").getAttribute("aria-expanded") !== "true";
     sec.querySelector(".ip-stage-head").disabled = skipped;
     if (!skipped) {
-      sec.querySelector(".ip-meta").replaceChildren(el("span", {}, [s === "work" ? workMeta(cell?.pipeline?.find((p) => p.stage === s), view) : "", summaryText(view, s, cell, me)].filter(Boolean).join(" · ")));
+      sec.querySelector(".ip-meta").replaceChildren(el("span", {}, [s === "work" ? workMeta(stepOf(cell, s), view) : "", summaryText(view, s, cell, me)].filter(Boolean).join(" · ")));
     }
     if (!quiet) animate(bodyEl, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
   }

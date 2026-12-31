@@ -234,10 +234,7 @@ func TestItemDetailStageRailDurationsAndTimedVerdicts(t *testing.T) {
 	p.eq("the bound stage shows a duration", `document.querySelector('[data-stage="work"] .ip-dur').textContent`, "working 1m 5s")
 	p.eq("confirm lists approve before reject", `[...document.querySelectorAll('[data-stage="confirm"] .ip-verdict')].map((r) => r.dataset.decision).join()`, "approve,reject")
 	p.eq("both verdict lines carry a time", `String([...document.querySelectorAll('[data-stage="confirm"] .ip-verdict')].every((r) => /\d+[smhd] ago/.test(r.textContent)))`, "true")
-	p.eq("two work attempts fold to one earlier attempt, closed by default", `(() => {
-	  const d = document.querySelector('[data-stage="work"] details');
-	  return d ? (d.open ? "open" : "closed") + "|" + d.querySelector("summary").textContent : "missing";
-	})()`, "closed|1 earlier attempt")
+	p.eq("Build lists the one run of the round", `String(document.querySelectorAll('[data-stage="work"] .ip-stage-body > [data-rec="run"]').length)`, "1")
 
 	p.Eval(t, `localStorage.setItem("teuet.lang", "zh")`)
 	p.Navigate(t, srv.URL+"/h.html#/work")
@@ -245,5 +242,5 @@ func TestItemDetailStageRailDurationsAndTimedVerdicts(t *testing.T) {
 	p.open("O3.KR2.W1", "")
 	p.eq("Chinese durations", `document.querySelector('[data-stage="verify"] .ip-dur').textContent`, "工作 0 秒 · 等待 1 秒")
 	p.eq("Chinese outcome", `document.querySelector('[data-stage="work"] .ip-row .pill').textContent`, "成功")
-	p.eq("Chinese attempt", `document.querySelector('[data-stage="work"] .ip-attempt').textContent.includes("版本 1")`, "true")
+	p.eq("Chinese attempt", `document.querySelector('.ip-attempts .ip-attempt').textContent.includes("版本 1")`, "true")
 }

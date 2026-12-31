@@ -18,6 +18,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `teuet efficiency`, its JSON and the Efficiency page show the figure from the runs that could be counted and say how many those are, for example “119 of 160 runs”.
   A run that reports only a total is estimated from the other runs of its runtime and model and counted as estimated.
   Comparisons with the prior window skip figures that are less than 80% complete.
+- **A stage says what it lists.** On the item page each stage keeps “This delivery” apart from “Earlier attempts”, and both headings count their rows.
+  The summary of a stage names both, for example “not started in this round · 3 from earlier attempts”, also in the preview in Work.
+  Build lists every run of the round, Verify keeps earlier check results, and “Nothing recorded” appears only when a stage has neither part.
 
 ## [0.13.0] - 2026-12-31
 
