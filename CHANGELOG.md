@@ -11,6 +11,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Supervisors hear when the last open item of a key result closes even if it was filed with `do --detach --kr`.
 - Hosted supervisors still receive a person's rejection or reopening reason (and who gave it) beside the item's present state even if rework finishes while the supervisor is busy or compacting.
 - Red-branch alerts put each failed check's name and summary start first so wakes and `teuet status` keep them even with many suspect items or long summaries, counting what did not fit and pointing to `teuet status --json`.
+- `teuet efficiency` counts explicit `--from`/`--to` bounds to the second, prints sub-day windows with time and UTC in its header, and the Efficiency page explains how shared elapsed seconds are assigned in both languages.
 - Hosted agy supervisors wake when idle, report context and token use, and compact after a ready journal under the same policy as Codex.
 - **Efficiency keeps cost figures in view.** The model, profile and item tables show one mark beside each partial or estimated figure. Hover, focus or tap it to see the run counts and any estimate note.
 - When a reviewer delivers a repair, Build names the reviewer and the delivery, Verify counts its checks and Review shows the repair.

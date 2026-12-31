@@ -232,10 +232,22 @@ func writeSharedSupervisorCost(b *strings.Builder, cost *domain.Reading[float64]
 	}
 }
 
+func formatEfficiencyWindow(w domain.TimeRange) string {
+	from, to := w.From.UTC(), w.To.UTC()
+	layout := "2006-01-02"
+	if !wholeDayUTC(from) || !wholeDayUTC(to) {
+		layout = "2006-01-02 15:04:05"
+	}
+	return fmt.Sprintf("%s to %s UTC", from.Format(layout), to.Format(layout))
+}
+
+func wholeDayUTC(t time.Time) bool {
+	return t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 && t.Nanosecond() == 0
+}
+
 func formatEfficiencyView(view domain.EfficiencyView) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Efficiency (def v%d, %s to %s UTC)\n\n",
-		view.MetricDefVer, view.Window.From.UTC().Format("2006-01-02"), view.Window.To.UTC().Format("2006-01-02"))
+	fmt.Fprintf(&b, "Efficiency (def v%d, %s)\n\n", view.MetricDefVer, formatEfficiencyWindow(view.Window))
 
 	if landing := view.LandingToConfirmation; landing != nil {
 		fmt.Fprintf(&b, "Landing to confirmation\n  Median %s, %d landings confirmed, %d awaiting confirmation\n\n",

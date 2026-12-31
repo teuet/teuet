@@ -24,6 +24,7 @@ export const messages = {
   "efficiency.target.none": { en: "No target is defined for this metric.", zh: "此指标未设定目标。" },
   "efficiency.elapsed.mergeMedian": { en: "Landing to confirmation stands in place of this median.", zh: "此中位数由“落地到确认”代替。" },
   "efficiency.elapsed.title": { en: "First worker start to first confirmation", zh: "从首次开工到首次确认" },
+  "efficiency.elapsed.note": { en: "Each second counts once (writing before checks before review before merge; gaps are waiting), so totals add up while medians need not.", zh: "每一秒只计一次（依次归入编写、检查、评审、合并执行，空档计入等待）；各阶段合计相加等于总时长，中位数不必相加。" },
   "efficiency.elapsed.current": { en: "Selected window", zh: "所选时段" },
   "efficiency.elapsed.prior": { en: "Prior window", zh: "上一时段" },
   "efficiency.elapsed.confirmed": { en: "First confirmations", zh: "首次确认数" },
