@@ -101,7 +101,12 @@ func ClassifyPaneTailAttention(lines []string) domain.L3AttentionKind {
 		recent = append(recent, strings.ToLower(line))
 	}
 	for _, line := range recent {
+		// agy's idle input hint describes the mode, including "auto-approved".
+		if strings.HasPrefix(line, "> auto mode:") && strings.Contains(line, "auto-approved") {
+			continue
+		}
 		if strings.Contains(line, "do you want to proceed") ||
+			strings.Contains(line, "run this command?") ||
 			strings.Contains(line, "allow once") ||
 			strings.Contains(line, "allow always") ||
 			strings.Contains(line, "permission") ||
@@ -188,13 +193,14 @@ func ReadL3Attention(stateDir string, member domain.ID) domain.L3AttentionKind {
 }
 
 type hostL3Supervisor struct {
-	heartbeatMu   sync.Mutex
-	handingOff    bool
-	usageFile     sessionFile
-	deferRecovery bool
-	boundary      string // The latest compaction in the transcript of the session.
-	usage         domain.HostedTokenUsage
-	finishedUsage []domain.HostedTokenUsage
+	heartbeatMu      sync.Mutex
+	handingOff       bool
+	usageFile        sessionFile
+	deferRecovery    bool
+	boundary         string // The latest compaction in the transcript of the session.
+	sessionAttention domain.L3AttentionKind
+	usage            domain.HostedTokenUsage
+	finishedUsage    []domain.HostedTokenUsage
 
 	cfg            Config
 	spec           HostL3Spec
@@ -448,6 +454,7 @@ func (h *hostL3Supervisor) contextProbe() hostL3ContextProbe {
 }
 
 func (h *hostL3Supervisor) observeUsage(r sessionReading) {
+	h.sessionAttention = r.attention
 	if r.boundary != "" && r.boundary != h.boundary {
 		h.hardAsked, h.hardWokenAt, h.compactError = false, time.Time{}, ""
 	}
@@ -1491,6 +1498,9 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 			var pct *float64
 			var idle bool
 			pct, idle, reason = h.probe(ctx)
+			if att == "" {
+				att = h.sessionAttention
+			}
 			h.loadPendingCompact()
 			h.reconcilePendingCompact()
 			h.ensureCacheRatio(ctx)

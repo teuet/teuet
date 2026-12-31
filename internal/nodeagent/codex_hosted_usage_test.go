@@ -46,7 +46,8 @@ func TestCodexHostedUsageFromRollout(t *testing.T) {
 		t.Fatal(err)
 	}
 	if runtime.GOOS == "linux" {
-		if got, _ := codexRolloutPath([]int{os.Getpid()}); got != path {
+		rollouts, _ := paneSessionFiles([]int{os.Getpid()})
+		if got := codexRolloutPath(rollouts); got != path {
 			t.Errorf("rollout held open by the session process = %q, want %q", got, path)
 		}
 	}

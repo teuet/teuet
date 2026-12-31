@@ -19,18 +19,7 @@ func isCodexRollout(path string) bool {
 
 // Only consider rollouts actually held open by pane processes. When several are
 // open, one must declare the CLI source and the others must declare subagent sources.
-func codexRolloutPath(pids []int) (path string, found bool) {
-	paths := map[string]bool{}
-	for _, pid := range pids {
-		dir := filepath.Join("/proc", strconv.Itoa(pid), "fd")
-		fds, _ := os.ReadDir(dir)
-		for _, fd := range fds {
-			target, err := os.Readlink(filepath.Join(dir, fd.Name()))
-			if err == nil && filepath.IsAbs(target) && isCodexRollout(target) {
-				paths[target] = true
-			}
-		}
-	}
+func codexRolloutPath(paths map[string]bool) string {
 	var root string
 	for path := range paths {
 		cli, subagent := codexRolloutSource(path)
@@ -38,12 +27,12 @@ func codexRolloutPath(pids []int) (path string, found bool) {
 		case subagent:
 			continue
 		case root != "" || (!cli && len(paths) > 1):
-			return "", true
+			return ""
 		default:
 			root = path
 		}
 	}
-	return root, len(paths) > 0
+	return root
 }
 
 func codexRolloutSource(path string) (cli, subagent bool) {
@@ -122,9 +111,7 @@ func readCodexRollout(path string) sessionReading {
 		case row.Type == "turn_context":
 			model = p.Model
 		case row.Type == "compacted":
-			r.boundary = filepath.Base(path) + ":" + strconv.Itoa(line)
-			r.tokens, r.reason = 0, "compacted_usage_unavailable"
-			r.payback.known, r.payback.base, r.payback.rewritten, r.payback.excessRead = false, 0, 0, 0
+			r.compacted(filepath.Base(path) + ":" + strconv.Itoa(line))
 			firstCall = true
 		case row.Type == "event_msg":
 			switch p.Type {
@@ -159,7 +146,7 @@ func readCodexRollout(path string) sessionReading {
 				}
 				last := p.Info.Last
 				if advanced || last.Tokens != nil && *last.Tokens > 0 {
-					r.applyCodexCall(last, firstCall)
+					r.applyCall(last.Tokens, last.parts(), firstCall)
 					firstCall = false
 				}
 			}
@@ -171,30 +158,4 @@ func readCodexRollout(path string) sessionReading {
 	r.idle = r.status == sessionIdle
 	r.deferRecovery = !r.idle
 	return r
-}
-
-// applyCodexCall only receives new calls. Repeated cumulative snapshots can
-// describe the context reset itself, before any model call used the new context.
-func (r *sessionReading) applyCodexCall(last codexRolloutUsage, firstCall bool) {
-	r.payback.calls++
-	if last.Tokens == nil || *last.Tokens <= 0 {
-		r.tokens, r.reason = 0, "context_unavailable"
-		r.payback.known = false
-		return
-	}
-	r.tokens, r.reason = int(*last.Tokens), ""
-	parts := last.parts()
-	if uncached := parts.Uncached(); firstCall && uncached != nil {
-		r.payback.rewritten = *uncached
-		r.payback.base = *uncached
-		if r.boundary != "" {
-			r.payback.base = *last.Tokens
-		}
-		r.payback.known = true
-	}
-	if parts.CacheRead == nil || *parts.CacheRead < 0 {
-		r.payback.known = false
-	} else if r.payback.known {
-		r.payback.excessRead += max(0, *parts.CacheRead-r.payback.base)
-	}
 }

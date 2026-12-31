@@ -15,10 +15,11 @@ import (
 // when you add one, so a change to parsing logic stays checked against what the vendor's
 // CLI really sends rather than against an invented shape.
 var runtimeParsers = map[string][]string{
-	"agy":    {"parseAgyLine", "parseAgyUsageText"},
-	"claude": {"applyClaudeOAuthUsage"},
-	"codex":  {"extractCodexThreadID", "extractCodexUsage", "parseCodexQuota", "codexRunUsage"},
-	"grok":   {"parseGrokLine"},
+	"../../internal/nodeagent": {"scanAgyTranscript"},
+	"agy":                      {"parseAgyLine", "parseAgyUsageText"},
+	"claude":                   {"applyClaudeOAuthUsage"},
+	"codex":                    {"extractCodexThreadID", "extractCodexUsage", "parseCodexQuota", "codexRunUsage"},
+	"grok":                     {"parseGrokLine"},
 }
 
 // realFixtureExt is the set of extensions a real CLI capture is stored under in
