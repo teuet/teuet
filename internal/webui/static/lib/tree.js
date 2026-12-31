@@ -212,7 +212,7 @@ function setFold(blk, state, animated = false, fx = null, onEnd = null) {
     while (tail.children.length > 0) tail.lastElementChild.remove();
     const more = blk.querySelector(".kr-more");
     const rest = rowsOf(kr).length - first.length;
-    more.hidden = rest === 0;
+    more.hidden = rest === 0 || wasShut;
     more.setAttribute("aria-expanded", String(isAll));
     setText(more, isAll ? t("work.showFewer") : t("work.showMore", { n: rest }));
     if (isAll) {
@@ -271,6 +271,9 @@ function paintFold(blk, animated = false, fx = null, onEnd = null) {
   blk.setAttribute("data-fold-painted", "true");
   blk.setAttribute("aria-expanded", String(!shut));
   blk.querySelector(".kr-band").setAttribute("aria-expanded", String(!shut));
+  if (blk._kr && rowsOf(blk._kr).length > firstRowsOf(blk._kr).length) {
+    reveal(blk.querySelector(".kr-more"), !shut, { animated, fx });
+  }
   reveal(tail, !shut, { animated, fx });
   reveal(body, !shut, { animated, fx, onEnd });
 }
@@ -721,6 +724,14 @@ function paintRows(blk, rows, fx) {
     const firstSet = new Set(firstRowsOf(kr));
     const firstSlice = shown.filter((c) => firstSet.has(c));
     const extraSlice = shown.filter((c) => !firstSet.has(c));
+    // A rank change can move a surviving row across the cutoff. Transfer it before either keyed patch.
+    const focus = body.contains(document.activeElement) ? document.activeElement : null;
+    if (extraSlice.length || extraEl.children.length) {
+      const firstKeys = new Set(firstSlice.map((c) => `w:${c.dossier_id}`));
+      const extraKeys = new Set(extraSlice.map((c) => `w:${c.dossier_id}`));
+      for (const row of [...firstEl.children]) if (extraKeys.has(row.dataset.key)) extraEl.prepend(row);
+      for (const row of [...extraEl.children]) if (firstKeys.has(row.dataset.key)) firstEl.append(row);
+    }
     patchRows(firstEl, firstSlice, blk._rowHooks, blk._asOf, fx);
     if (extraSlice.length) {
       patchRows(extraEl, extraSlice, blk._rowHooks, blk._asOf, fx);
@@ -728,6 +739,7 @@ function paintRows(blk, rows, fx) {
     } else {
       reveal(extraEl, false, { animated: false, onEnd: () => { if (extraEl.hidden) extraEl.replaceChildren(); } });
     }
+    if (focus?.isConnected && document.activeElement !== focus) focus.focus({ preventScroll: true });
     blk._lastRows = rows;
     blk._lastMember = me;
   }
@@ -737,7 +749,7 @@ function paintRows(blk, rows, fx) {
   const more = blk.querySelector(".kr-more");
   const rest = rowsOf(kr).length - firstRowsOf(kr).length;
   const open = total > firstRowsOf(kr).length;
-  more.hidden = rest === 0;
+  more.hidden = rest === 0 || blk.getAttribute("aria-expanded") === "false";
   more.setAttribute("aria-expanded", String(open));
   setText(more, open ? t("work.showFewer") : t("work.showMore", { n: rest }));
 }

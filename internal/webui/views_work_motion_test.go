@@ -368,6 +368,44 @@ func TestWorkLiveMotionBudgetReducedMotionAndRestPerf(t *testing.T) {
 	page.AssertClean(t)
 }
 
+func TestWorkExpandedRowCrossesFirstCutoff(t *testing.T) {
+	board := func(state domain.DossierState) domain.BoardView {
+		items := make([]wItem, 12)
+		for i := range items {
+			items[i].state = domain.DossierOpen
+		}
+		items[8].state = state
+		return markFirst(workBoard([]wObj{{title: "Goal", krs: []wKR{
+			{title: "First", items: items}, {title: "Next", items: landed(8)},
+		}}}))
+	}
+	h := newWorkShell(t, board(domain.DossierOpen))
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 600, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length === 16`)
+	page.Eval(t, `document.querySelector(".kr-more").click()`)
+	page.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length === 20 && !document.querySelector(".kr-rows-extra").getAnimations().length`)
+	page.Eval(t, `window.reader = document.querySelectorAll(".kr-rows .w-row")[7];
+		reader.focus({preventScroll:true});
+		reader.scrollIntoView({block:"start"})`)
+	page.Wait(t, `scrollY > 0 && !document.getAnimations().length`)
+	page.Eval(t, `scrollBy(0, reader.getBoundingClientRect().top - 136);
+		window.readerTop = reader.getBoundingClientRect().top`)
+	h.serve(board(domain.DossierRunning))
+	h.push()
+	page.Wait(t, `document.querySelector(".kr-rows .w-row").dataset.display === "running" && !document.querySelector("[data-leaving]")`)
+	if got := page.EvalString(t, `(() => {
+		const rows = [...document.querySelectorAll(".kr-rows .w-row")];
+		const copies = rows.filter(row => row.dataset.key === reader.dataset.key);
+		return [rows[8] === reader, document.activeElement === reader, copies.length,
+			Math.round(copies[0].getBoundingClientRect().top - readerTop)].join();
+	})()`); got != "true,true,1,0" {
+		t.Errorf("same ninth row, focused, one copy, offset 0: got %s", got)
+	}
+}
+
 // TestWorkUnfoldMotion checks that every unfolding part in Work glides in height and opacity below 250ms,
 // reaches the right end state, reverses cleanly on a quick second click, moves only in-view parts on
 // Expand all, and finishes at once under prefers-reduced-motion.
@@ -423,13 +461,23 @@ func TestWorkUnfoldMotion(t *testing.T) {
 		const wasOpen = isOpen();
 		// Measure full height if already open, else after opening.
 		let fullH = wasOpen ? target.getBoundingClientRect().height : 0;
+		const header = target.matches(".map-results") ? trigger : null;
+		const startH = header?.getBoundingClientRect().height;
 		trigger.click();
+		const firstH = header?.getBoundingClientRect().height;
 		const anim = target.getAnimations()[0];
 		if (!anim) return "no-anim:" + targetSel;
 		const dur = anim.effect.getTiming().duration;
 		if (!(dur > 0 && dur < 250)) return "bad-dur:" + dur;
 		anim.pause();
 		anim.currentTime = dur / 2;
+		const heading = header?.getAnimations()[0];
+		if (heading) {
+			heading.pause();
+			heading.currentTime = dur / 2;
+		}
+		const midHeader = header?.getBoundingClientRect().height;
+		heading?.play();
 		const midH = target.getBoundingClientRect().height;
 		const midO = parseFloat(getComputedStyle(target).opacity);
 		const ov = getComputedStyle(target).overflow;
@@ -437,6 +485,12 @@ func TestWorkUnfoldMotion(t *testing.T) {
 		await anim.finished.catch(() => {});
 		await new Promise((r) => requestAnimationFrame(r));
 		if (isOpen() === wasOpen) return "wrong-end-1:" + targetSel;
+		const endH = header?.getBoundingClientRect().height;
+		if (header) {
+			if (Math.abs(firstH - startH) > 1 || !(startH < midHeader && midHeader < endH)) {
+				return "summary heights:" + [startH, firstH, midHeader, endH].join();
+			}
+		}
 		if (!wasOpen) fullH = target.getBoundingClientRect().height;
 		if (!(midH > 0 && midH < fullH)) return "mid-height:" + midH + "/" + fullH;
 		if (!(midO > 0 && midO < 1)) return "mid-opacity:" + midO;
@@ -448,7 +502,15 @@ func TestWorkUnfoldMotion(t *testing.T) {
 			if (!a1) return "no-anim-rev1:" + targetSel;
 			a1.pause();
 			a1.currentTime = a1.effect.getTiming().duration / 2;
+			const closing = header?.getAnimations()[0];
+			if (closing) {
+				closing.pause();
+				closing.currentTime = closing.effect.getTiming().duration / 2;
+			}
+			const beforeReverse = header?.getBoundingClientRect().height;
 			trigger.click();
+			if (header && (beforeReverse <= startH || beforeReverse >= endH ||
+				Math.abs(header.getBoundingClientRect().height - beforeReverse) > 1)) return "summary reversal jumped";
 			const a2 = target.getAnimations()[0];
 			if (!a2) return "no-anim-rev2:" + targetSel;
 			await a2.finished.catch(() => {});
@@ -460,9 +522,28 @@ func TestWorkUnfoldMotion(t *testing.T) {
 
 	// 1. Desktop (1280px): KR rows fold, more/fewer rows, cancelled rows, live history line, and Expand all.
 	setViewport(t, page, 1280, 900, false)
+	// Hold the real progressive paint between slices so the tail is still present.
+	page.Call(t, "Page.enable", nil, nil)
+	page.Call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `
+		const idle = window.requestIdleCallback;
+		window.requestIdleCallback = callback => {
+			if (!document.querySelector(".kr-rows-tail .skeleton")) return idle(callback);
+			window.resumePaint = () => { window.requestIdleCallback = idle; idle(callback); };
+			return 0;
+		};
+	`}, nil)
 	page.Navigate(t, h.srv.URL+"/#/work")
-	page.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length > 0 && !document.querySelector(".kr-rows-tail .skeleton")`)
+	page.Wait(t, `document.querySelector(".kr-rows .w-row")`)
+	page.Wait(t, `typeof window.resumePaint === "function"`)
 	page.Eval(t, probeHelper)
+	for _, part := range []string{".kr-rows-tail", ".kr-more"} {
+		if got := page.EvalString(t, fmt.Sprintf(`window.__checkFold(".kr-band", %q, () => !document.querySelector(%q).hidden)`, part, part)); got != "" {
+			t.Errorf("KR fold with placeholders: %s", got)
+		}
+	}
+	page.Eval(t, `if (document.querySelector(".kr-band").getAttribute("aria-expanded") === "false") document.querySelector(".kr-band").click();
+		window.resumePaint()`)
+	page.Wait(t, `!document.querySelector(".kr-rows-tail .skeleton") && !document.querySelector(".kr-rows").getAnimations().length`)
 
 	// 1a. KR rows fold (.kr-band -> .kr-rows).
 	if got := page.EvalString(t, `window.__checkFold('[data-key="kr:kr-1-1"] .kr-band', '[data-key="kr:kr-1-1"] .kr-rows', () => !document.querySelector('[data-key="kr:kr-1-1"] .kr-rows').hidden)`); got != "" {
@@ -591,6 +672,14 @@ func TestWorkUnfoldMotion(t *testing.T) {
 		return bad.join("; ");
 	})()`); got != "" {
 		t.Errorf("reduced motion instant checks failed: %s", got)
+	}
+	for _, show := range []bool{false, true} {
+		h.serve(makeBoard(show, false))
+		h.push()
+		page.Wait(t, fmt.Sprintf(`document.querySelector(".kr-number-history").hidden !== %t && document.querySelector(".kr-cancel-toggle").hidden !== %t`, show, show))
+		if got := page.EvalString(t, `[...document.querySelectorAll(".kr-number-history,.kr-cancel-toggle")].filter(el => el.getAnimations().length).map(el => el.className).join()`); got != "" {
+			t.Errorf("animated under reduced motion (show=%t): %s", show, got)
+		}
 	}
 	page.AssertClean(t)
 }

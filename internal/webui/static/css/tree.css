@@ -184,7 +184,7 @@
 
 /* Cancelled fold and "show more" bar */
 .kr-cancel-toggle, .kr-more { display: block; width: 100%; padding: 8px var(--pad) 8px calc(var(--rail) + var(--pad)); border: none; border-top: 1px solid var(--hair-a); box-shadow: inset 0 1px 0 var(--hair-b); background: none; color: var(--ink-faint); font-size: 12px; text-align: left; cursor: pointer; box-sizing: border-box; }
-.kr-cancel-toggle[hidden], .kr-more[hidden], .kr[aria-expanded="false"] .kr-more { display: none; }
+.kr-cancel-toggle[hidden], .kr-more[hidden] { display: none; }
 .kr-cancel-rows[hidden] { display: none; }
 .kr-cancel-rows .w-title { color: var(--ink-faint); }
 .kr-number-history { margin: 0; padding: 8px var(--pad) 8px calc(var(--rail) + var(--pad)); border-top: 1px solid var(--hair-a); box-shadow: inset 0 1px 0 var(--hair-b); box-sizing: border-box; }
