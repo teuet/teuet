@@ -10,6 +10,7 @@ import {
   el,
   dossierLink,
   renderReading as renderReadingRaw,
+  renderCoverage,
   renderBasisPill as renderBasisPillRaw,
   renderStatusPill,
   renderUnavailable,
@@ -517,10 +518,14 @@ function tokenReportSection(report, ctx, handles) {
   const msg = (key, args) => t(`efficiency.tokens.${key}`, args);
   const count = (value) => value == null ? msg('unavailable') : fmtNum(value, 0);
   const stage = (key) => msg(key);
+  const withCoverage = (text, coverage) => (coverage ? [text, ' ', renderCoverage(coverage)] : text);
+  // An estimated run carries its own coverage; a group's is the "breakdown from" column.
   const parts = (row) => [
     row.tokens == null && row.name === 'supervisor' && row.unavailable
       ? msg('unavailableReason', { reason: humanToken('reason', row.unavailable) }) : count(row.tokens),
-    ...[row.input, row.cache_write, row.cache_read, row.output].map(count),
+    withCoverage(count(row.input), row.id ? row.coverage : null),
+    withCoverage(count(row.cache_write), row.cache_write_coverage),
+    count(row.cache_read), count(row.output),
   ];
   const columns = ['total', 'input', 'cacheWrite', 'cacheRead', 'output'];
   const table = (title, keys, rows) => el('div', { class: 'table-wrap model-use-wrap' },
@@ -539,11 +544,11 @@ function tokenReportSection(report, ctx, handles) {
   return section('token-report', msg('byStage'), null, el('div', {},
     el('p', { class: 'muted small' }, msg('scope')),
     el('p', {}, msg('recorded', { value: count(report.total_tokens) })),
-    table('byStage', ['stage', 'runs', ...columns, 'share'], (report.stages || []).map((g) =>
-      [stage(g.name), fmtNum(g.runs, 0), ...parts(g), g.share == null ? dash : fmtPct(g.share)])),
+    table('byStage', ['stage', 'runs', ...columns, 'partsFrom', 'share'], (report.stages || []).map((g) =>
+      [stage(g.name), fmtNum(g.runs, 0), ...parts(g), renderCoverage(g.coverage) || msg('partsAll'), g.share == null ? dash : fmtPct(g.share)])),
     el('h3', {}, msg('confirmed')),
-    el('p', {}, msg('summary', { count: confirmed.count, mean: count(confirmed.mean),
-      median: count(confirmed.median), top: count(confirmed.top_tenth_mean) })),
+    el('p', {}, withCoverage(msg('summary', { count: confirmed.count, mean: count(confirmed.mean),
+      median: count(confirmed.median), top: count(confirmed.top_tenth_mean) }), confirmed.coverage)),
     confirmed.by_task_type?.length ? table('confirmedByTaskType', ['taskType', 'items', 'mean', 'median'],
       confirmed.by_task_type.map((row) => [
         !row.task_type || row.task_type === 'no_task_type' ? msg('noTaskType') : row.task_type,

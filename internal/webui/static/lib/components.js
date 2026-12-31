@@ -284,6 +284,13 @@ export function renderStalePill() {
   return el("span", { class: "pill pill-stale", dataset: { stale: "true", status: "stale" }, title: t("common.staleTitle") }, t("common.staleShort"));
 }
 
+// How complete a partial figure is, as L0 counted it; a complete figure carries no coverage.
+export function renderCoverage(c) {
+  if (!c) return null;
+  const key = c.of === 1 ? "common.coverageRun" : c.estimated ? "common.coverageEstimated" : "common.coverage";
+  return el("span", { class: "reading-coverage muted small", dataset: { coverage: "partial" } }, t(key, c));
+}
+
 export function renderReading(reading, formatter, opts = {}) {
   if (!reading || reading.value === undefined || reading.value === null) {
     return renderUnavailable(
@@ -304,6 +311,7 @@ export function renderReading(reading, formatter, opts = {}) {
     attrs,
     el("span", { class: "reading-val tabular" }, formatted),
     stale ? renderStalePill() : showPill ? renderBasisPill(basis, reading.note) : null,
+    renderCoverage(reading.coverage),
   );
 }
 

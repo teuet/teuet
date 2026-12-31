@@ -164,8 +164,8 @@ func TestInsightsRendersModelUse(t *testing.T) {
 				Effort:             "medium",
 				Role:               domain.RunReviewer,
 				Runs:               4,
-				Tokens:             domain.Unavailable[float64]("usage reported for 3 of 4 runs (below 80%)", at),
-				RuntimeTokenShare:  domain.Unavailable[float64]("usage reported for 3 of 4 runs (below 80%)", at),
+				Tokens:             domain.Partial(30_000.0, domain.Coverage{Counted: 3, Of: 4}, "", at),
+				RuntimeTokenShare:  domain.Partial(0.25, domain.Coverage{Counted: 3, Of: 4}, "", at),
 				FirstPassRate:      domain.Unavailable[float64]("worker runs only", at),
 				TokensPerConfirmed: domain.Unavailable[float64]("no confirmed items", at),
 				CostPerConfirmed:   domain.Unavailable[float64]("no confirmed items", at),
@@ -195,7 +195,7 @@ func TestInsightsRendersModelUse(t *testing.T) {
 			t.Fatalf("at %d px, model-use rows = %d, want 2", tc.width, got)
 		}
 		text := browser.EvalString(t, `document.querySelector('[data-section="model-use"]').textContent`)
-		for _, want := range []string{"Model use", "claude", "alice-pro@high", "worker", "420,000", "75", "85", "140,000", "$2.40", "codex", "bob-lite@medium", "reviewer", "3 of 4"} {
+		for _, want := range []string{"Model use", "claude", "alice-pro@high", "worker", "420,000", "75", "85", "140,000", "$2.40", "codex", "bob-lite@medium", "reviewer", "30,000", "3 of 4 runs"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("at %d px, model-use missing %q in %q", tc.width, want, text)
 			}
@@ -237,17 +237,19 @@ func TestEfficiencyTokenReportBilingual(t *testing.T) {
 	t.Parallel()
 	browser := cdp.Start(t, t.Context(), cdp.RequireChromium(t))
 	tally := domain.TokenTally{
-		Tokens:      new(int64(2468)),
-		TokenParts:  domain.TokenParts{Input: new(int64(1000)), CacheWrite: new(int64(1268)), Output: new(int64(200)), Turns: new(int64(2))},
-		Unavailable: "token_parts_not_reported",
+		Tokens:     new(int64(2468)),
+		TokenParts: domain.TokenParts{Input: new(int64(1000)), CacheWrite: new(int64(1268)), Output: new(int64(200)), Turns: new(int64(2))},
 	}
+	partial, estimated := tally, tally
+	partial.Coverage = &domain.Coverage{Counted: 3, Estimated: 1, Of: 5}
+	estimated.Coverage = &domain.Coverage{Counted: 1, Estimated: 1, Of: 1}
 	srv := insightsServer(t, func(int) domain.EfficiencyView {
 		view := liveShapedEfficiency(newGovMockState().efficiency)
 		view.DossierCosts = []domain.DossierCostRow{{DossierID: "item-bob", CostUSD: domain.Reading[float64]{
 			Value: new(1.5), Basis: new(domain.BasisEstimated), Note: domain.NoteCacheWritesAsInput}}}
 		view.TokenReport = &domain.TokenReport{
 			Stages: []domain.TokenGroup{
-				{Name: "rework", Runs: 1, TokenTally: tally, Share: new(1.0)},
+				{Name: "rework", Runs: 5, TokenTally: partial, CacheWriteCoverage: &domain.Coverage{Counted: 1, Of: 3}, Share: new(1.0)},
 				{Name: "supervisor", Runs: 1, TokenTally: domain.TokenTally{Unavailable: "transcript_unavailable"}},
 			},
 			FurtherRounds: []domain.TokenGroup{
@@ -264,7 +266,7 @@ func TestEfficiencyTokenReportBilingual(t *testing.T) {
 				{ID: "run-alice", Item: "item-bob", Stage: "rework", Model: "example-model",
 					TokenTally: tally, BeforeFirstWrite: new(int64(1000)), AfterFirstWrite: new(int64(1468)),
 					WorkingSeconds: new(12.0), WaitingSeconds: new(3.0), InputPerTurn: new(500.0)},
-				{ID: "run-bob", Item: "item-bob", Stage: "rework", Model: "example-model", TokenTally: tally},
+				{ID: "run-bob", Item: "item-bob", Stage: "rework", Model: "example-model", TokenTally: estimated},
 			},
 		}
 		return view
@@ -274,8 +276,8 @@ func TestEfficiencyTokenReportBilingual(t *testing.T) {
 		note string
 		want []string
 	}{
-		{"en", "Estimated value: cache writes are priced as input", []string{"Cache write", "1,268", "Tokens by stage", "Rework", "Further rounds by cause", "Conflict", "Task type", "bugfix", "No task type", "Before first write", "After first write", "no data", "1,468", "Unavailable (not reported)", "Unavailable (transcript unavailable)", "Waiting", "Working", "2 turns", "2,468"}},
-		{"zh", "估算值: 缓存写入按输入价格计算", []string{"缓存写入", "1,268", "各阶段 Token 用量", "返工", "后续轮次（按原因）", "合并冲突", "任务类型", "bugfix", "无任务类型", "首次写入前", "首次写入后", "无数据", "1,468", "不可用（未报告）", "不可用（会话记录不可用）", "等待", "工作", "2 轮", "2,468"}},
+		{"en", "Estimated value: cache writes are priced as input", []string{"Breakdown from", "3 of 5 runs, 1 estimated", "1 of 3 runs", "breakdown estimated", "Cache write", "1,268", "Tokens by stage", "Rework", "Further rounds by cause", "Conflict", "Task type", "bugfix", "No task type", "Before first write", "After first write", "no data", "1,468", "Unavailable (not reported)", "Unavailable (transcript unavailable)", "Waiting", "Working", "2 turns", "2,468"}},
+		{"zh", "估算值: 缓存写入按输入价格计算", []string{"分项来自", "5 次运行中的 3 次，其中 1 次为估算", "3 次运行中的 1 次", "分项为估算", "缓存写入", "1,268", "各阶段 Token 用量", "返工", "后续轮次（按原因）", "合并冲突", "任务类型", "bugfix", "无任务类型", "首次写入前", "首次写入后", "无数据", "1,468", "不可用（未报告）", "不可用（会话记录不可用）", "等待", "工作", "2 轮", "2,468"}},
 	} {
 		browser.Navigate(t, srv.URL+"/?locale="+locale.lang+"#/insights/efficiency")
 		browser.Eval(t, fmt.Sprintf(`localStorage.setItem("teuet.lang", %q)`, locale.lang))

@@ -189,10 +189,23 @@ func formatReadingFloat(r domain.Reading[float64], verb string) string {
 	if r.Basis != nil {
 		out += fmt.Sprintf(" (%s)", formatBasis(r))
 	}
+	out += coverageText(r.Coverage)
 	if r.Stale {
 		out += " [stale]"
 	}
 	return out
+}
+
+// coverageText says how complete a partial figure is; a complete one adds nothing.
+func coverageText(c *domain.Coverage) string {
+	if c == nil {
+		return ""
+	}
+	out := fmt.Sprintf(" [%d of %d runs", c.Counted, c.Of)
+	if c.Estimated > 0 {
+		out += fmt.Sprintf(", %d with an estimated breakdown", c.Estimated)
+	}
+	return out + "]"
 }
 
 func formatReadingPercent(r domain.Reading[float64]) string {
@@ -206,6 +219,7 @@ func formatReadingPercent(r domain.Reading[float64]) string {
 	if r.Basis != nil {
 		out += fmt.Sprintf(" (%s)", formatBasis(r))
 	}
+	out += coverageText(r.Coverage)
 	if r.Stale {
 		out += " [stale]"
 	}

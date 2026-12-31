@@ -466,6 +466,8 @@ code, pre, .mono, .tabular, .brand-mark, .auth-principal, .kpi-value, .input.mon
 .reading { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .reading-val { font-weight: 500; color: var(--ink); }
 .reading-estimated .reading-val { border-bottom: 1px dashed var(--muted); }
+/* The completeness of a partial figure may wrap below its value in a narrow cell. */
+.reading-coverage { font-weight: 400; white-space: normal; }
 .reading-stale .reading-val { border-bottom: 1px dashed var(--unavail); color: var(--muted); }
 
 /* ---------- Buttons ---------- */

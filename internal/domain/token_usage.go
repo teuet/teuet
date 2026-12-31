@@ -100,6 +100,55 @@ func (p TokenParts) Add(q TokenParts) TokenParts {
 	}
 }
 
+// EstimateTokenParts gives every run that reports a total without any part the parts of the runs
+// of its runtime and model that report them, in their proportions, and marks it. Without such
+// runs it stays as it is and counts as not measured. The input is not changed.
+func EstimateTokenParts(runs []Run) []Run {
+	type profile struct{ runtime, model string }
+	mixes := make(map[profile]*[4]float64)
+	var bare []int
+	for i, r := range runs {
+		if r.Tokens == nil || *r.Tokens <= 0 || r.Model == nil {
+			continue
+		}
+		if r.Input == nil && r.CacheWrite == nil && r.CacheRead == nil && r.Output == nil {
+			bare = append(bare, i)
+		} else if r.Input != nil && r.CacheRead != nil && r.Output != nil {
+			key := profile{r.Runtime, *r.Model}
+			if mixes[key] == nil {
+				mixes[key] = new([4]float64)
+			}
+			for j, n := range []*int64{r.Input, r.CacheRead, r.Output, r.CacheWrite} {
+				if n != nil {
+					mixes[key][j] += float64(*n)
+				}
+			}
+		}
+	}
+	out := runs
+	for _, i := range bare {
+		r := runs[i]
+		mix := mixes[profile{r.Runtime, *r.Model}]
+		if mix == nil || mix[0]+mix[1]+mix[2]+mix[3] <= 0 {
+			continue
+		}
+		if &out[0] == &runs[0] {
+			out = append([]Run(nil), runs...)
+		}
+		part := func(j int) int64 {
+			return int64(float64(*r.Tokens) * mix[j] / (mix[0] + mix[1] + mix[2] + mix[3]))
+		}
+		read, output, write := part(1), part(2), part(3)
+		r.TokenParts = TokenParts{Input: new(*r.Tokens - read - output - write), CacheRead: &read, Output: &output, Turns: r.Turns}
+		if mix[3] > 0 {
+			r.CacheWrite = &write
+		}
+		r.PartsEstimated = true
+		out[i] = r
+	}
+	return out
+}
+
 // StepUsage summarizes model calls in a run. WaitingTokens counts only confirmed wait-only calls.
 type StepUsage struct {
 	MedianStepTokens *int64 `json:"median_step_tokens,omitempty"`
@@ -116,17 +165,23 @@ func (s StepUsage) Valid() bool {
 	return s.MedianStepTokens == nil || s.PeakStepTokens == nil || *s.MedianStepTokens <= *s.PeakStepTokens
 }
 
+// TokenTally carries the coverage of its parts: the total adds every reported total, the parts
+// add the runs with a breakdown, measured or estimated.
 type TokenTally struct {
 	Tokens *int64 `json:"tokens"`
 	TokenParts
-	Unavailable string `json:"unavailable,omitempty"`
+	Unavailable string    `json:"unavailable,omitempty"`
+	Coverage    *Coverage `json:"coverage,omitempty"`
 }
 
+// TokenGroup says in CacheWriteCoverage how many of the runs with a breakdown report the cache
+// writes that CacheWrite adds; the writes of the others stay inside Input.
 type TokenGroup struct {
 	Name string `json:"name"`
 	Runs int    `json:"runs"`
 	TokenTally
-	Share *float64 `json:"share,omitempty"`
+	CacheWriteCoverage *Coverage `json:"cache_write_coverage,omitempty"`
+	Share              *float64  `json:"share,omitempty"`
 }
 
 type ExpensiveRun struct {
@@ -174,6 +229,7 @@ type ConfirmedTokenCost struct {
 	Mean         *float64                  `json:"mean,omitempty"`
 	Median       *float64                  `json:"median,omitempty"`
 	TopTenthMean *float64                  `json:"top_tenth_mean,omitempty"`
+	Coverage     *Coverage                 `json:"coverage,omitempty"` // finished runs of the counted items with a total
 	ByTaskType   []ConfirmedTaskTypeTokens `json:"by_task_type,omitempty"`
 }
 

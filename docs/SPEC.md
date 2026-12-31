@@ -2388,12 +2388,19 @@ One rate covers writes of every lifetime.
 When a runtime does not report cache writes, and for earlier runs, the part is unknown and any writes remain inside the input count and its price.
 The current declarations are looked up by runtime and model across pools for every read, using the same rates for both periods of a comparison.
 Conflicting declarations, missing prices, or an incomplete token breakdown make the amount unavailable with a reason naming the model when known.
+A run that reports a total and no part is given the parts of the runs of the same runtime and model in the same read that report them, in their proportions.
+Such a run is marked as estimated from the mix; without such runs it stays not measured.
+The token-waste measure and its alert price the recorded parts only.
 Estimates are never stored on runs and have no effect on routing, budgets or dispatch.
 The existing declared `cost` is a separate relative routing weight.
 
 Amounts that include an estimate are marked estimated.
 A model run without reported cost or token usage is omitted and counted in settlement coverage.
 When only deterministic runs have an amount and model usage is missing, the total is unavailable.
+A total, share, average or median over several runs is computed from the runs that can be counted.
+When some cannot, the reading carries `coverage` with `counted`, `estimated` (counted runs estimated from the mix) and `of`; a complete figure carries none.
+It is unavailable, with the reason, only when no run can be counted.
+A figure is compared with the prior window, and may start an alert, only when at least 80% of its runs were measured themselves in both windows.
 
 Runaway protection relies only on bounds that are not dollars:
 
@@ -2889,8 +2896,14 @@ Exclude deliveries still awaiting a result and divide passes by all scored deliv
 Declared cost share uses current declared cost.
 `model_use` groups runtime, model, effort and role, excluding verifier and merge.
 It shows runs, tokens, runtime share, first-pass rate and per-confirmation tokens and cost.
-Per-confirmation tokens need 80% token coverage and per-confirmation cost needs 80% settlement coverage.
-Both the model-use cost and model profile median cost use §10 amounts and are unavailable if any contributing run has usage that cannot be priced.
+Its token figures add the runs that report usage, and its cost the runs with a §10 amount, each with its coverage (§10).
+Per-confirmation tokens and cost cover the runs of the items confirmed in the window and divide by the items that the counted runs belong to, so that a run without a figure does not lower the average.
+The model profile median cost is the median of the runs with a §10 amount, with its coverage.
+A token group adds every reported total; its parts add the runs with a breakdown, and its coverage says how many of its runs, or supervisor usage reports, those are.
+Cache writes add the runs that report them, with `cache_write_coverage` counting those among the runs with a breakdown; the writes of the other runs stay inside input.
+A group is `token_parts_not_reported` only when none of its runs has a breakdown.
+Tokens per confirmed item carry the coverage of the finished runs of the counted items.
+For `cost_per_confirmed_dossier` the coverage counts items: an item with a run that cannot be counted is left out whole.
 `actions` counts orders, runtime changes, restarts and replays by supervisors, L2 and rules.
 
 `teuet efficiency` and its JSON show every part of the current 24 h token-waste measure, including the three largest contributors per part and unmeasured counts (§5.1).

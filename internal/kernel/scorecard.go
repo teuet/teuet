@@ -260,7 +260,7 @@ func buildScorecardRow(workType string, samples []scorecardSample, asOf time.Tim
 	successes, reworks, counted, passed := 0, 0, 0, 0
 	var dispatchSecs, costs []float64
 	var reasons []string
-	estimated, note := false, ""
+	estimated, note, mixed := false, "", 0
 	for _, s := range samples {
 		if s.counted {
 			counted++
@@ -281,6 +281,9 @@ func buildScorecardRow(workType string, samples []scorecardSample, asOf time.Tim
 			costs = append(costs, *s.cost.Value)
 			estimated = estimated || *s.cost.Basis == domain.BasisEstimated
 			note = cmp.Or(note, s.cost.Note)
+			if s.cost.Coverage != nil {
+				mixed += s.cost.Coverage.Estimated
+			}
 		} else if s.cost.Unavailable != "" {
 			reasons = append(reasons, s.cost.Unavailable)
 		}
@@ -297,17 +300,11 @@ func buildScorecardRow(workType string, samples []scorecardSample, asOf time.Tim
 	} else {
 		row.MedianDispatchToConfirmed = domain.Unavailable[float64]("no_confirmed_in_sample", asOf)
 	}
-	switch {
-	case len(reasons) > 0:
-		slices.Sort(reasons)
-		row.Cost = domain.Unavailable[float64](strings.Join(slices.Compact(reasons), "; "), asOf)
-	case len(costs) > 0:
-		row.Cost = domain.Measured(median(costs), asOf)
-		if estimated {
-			row.Cost.Basis, row.Cost.Note = new(domain.BasisEstimated), note
-		}
-	default:
-		row.Cost = domain.Unavailable[float64]("no_cost_in_sample", asOf)
+	slices.Sort(reasons)
+	reason := cmp.Or(strings.Join(slices.Compact(reasons), "; "), "no_cost_in_sample")
+	row.Cost = domain.Partial(median(costs), domain.Coverage{Counted: len(costs), Estimated: mixed, Of: len(samples)}, reason, asOf)
+	if estimated {
+		row.Cost.Basis, row.Cost.Note = new(domain.BasisEstimated), note
 	}
 	return row
 }
@@ -316,6 +313,9 @@ func median(vs []float64) float64 {
 	sorted := append([]float64(nil), vs...)
 	sort.Float64s(sorted)
 	n := len(sorted)
+	if n == 0 {
+		return 0
+	}
 	if n%2 == 1 {
 		return sorted[n/2]
 	}

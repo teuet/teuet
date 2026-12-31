@@ -233,9 +233,12 @@ func testTokenReportAvailability(t *testing.T, open func() *ledgerDB) {
 	equal(t, *writing.CacheRead, *parts.CacheRead)
 	equal(t, *writing.Output, *parts.Output)
 	equal(t, writing.Unavailable, "")
+	equal(t, *writing.Coverage, domain.Coverage{Counted: 1, Of: 3})
+	// The total adds both reviews, the parts the one that has them.
 	equal(t, *review.Tokens, int64(17))
-	equal(t, review.TokenParts, domain.TokenParts{})
-	equal(t, review.Unavailable, "token_parts_not_reported")
+	equal(t, review.TokenParts, parts)
+	equal(t, review.Unavailable, "")
+	equal(t, *review.Coverage, domain.Coverage{Counted: 1, Of: 2})
 	equal(t, supervisor.Runs, 1)
 	equal(t, supervisor.Tokens, nil)
 	equal(t, supervisor.TokenParts, domain.TokenParts{})
@@ -441,9 +444,11 @@ func TestTokenReportMixesKnownAndUnknownCacheWrites(t *testing.T) {
 			switch g.Name {
 			case "audit":
 				equal(t, *g.Tokens, int64(20))
-				equal(t, *g.Input, int64(14))
-				equal(t, g.CacheWrite, nil)
-				equal(t, g.Unavailable, "token_parts_not_reported")
+				equal(t, *g.Input, int64(8))
+				equal(t, *g.CacheWrite, int64(6))
+				equal(t, *g.CacheWriteCoverage, domain.Coverage{Counted: 1, Of: 2})
+				equal(t, g.Unavailable, "")
+				equal(t, g.Coverage, nil)
 			case "supervisor":
 				equal(t, *g.Input, int64(1))
 				equal(t, *g.CacheWrite, int64(6))
@@ -458,4 +463,30 @@ func TestTokenReportMixesKnownAndUnknownCacheWrites(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A run that reports only a total is counted with the mix of its runtime and model, as estimated.
+func TestTokenReportCountsEstimatedParts(t *testing.T) {
+	run := func(id domain.ID, model string, tokens int64, parts domain.TokenParts) domain.Run {
+		return domain.Run{ID: id, Role: domain.RunAuditor, Runtime: "local", Model: &model, QueuedAt: testTime, EndedAt: &testTime, Tokens: &tokens, TokenParts: parts}
+	}
+	runs := domain.EstimateTokenParts([]domain.Run{
+		run("counted", "example-model", 4, domain.TokenParts{Input: new(int64(1)), CacheRead: new(int64(2)), Output: new(int64(1))}),
+		run("total-only", "example-model", 8, domain.TokenParts{}),
+		run("alone", "other-model", 5, domain.TokenParts{}),
+	})
+	report := TokenReport(domain.TimeRange{}, nil, runs, nil, nil)
+	for _, g := range report.Stages {
+		if g.Name != "audit" {
+			continue
+		}
+		equal(t, *g.Tokens, int64(17))
+		equal(t, g.TokenParts, domain.TokenParts{Input: new(int64(3)), CacheRead: new(int64(6)), Output: new(int64(3))})
+		equal(t, *g.Coverage, domain.Coverage{Counted: 2, Estimated: 1, Of: 3})
+		equal(t, *g.CacheWriteCoverage, domain.Coverage{Of: 2})
+		equal(t, g.Unavailable, "")
+	}
+	for _, r := range report.Expensive {
+		equal(t, r.Coverage != nil, r.ID == "total-only")
+	}
 }

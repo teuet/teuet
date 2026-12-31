@@ -832,11 +832,7 @@ func formatDossierViewMode(view dossierJSON, now time.Time, all bool) string {
 
 	fmt.Fprintf(&b, "  Tokens:     %s\n", view.Tokens)
 	if view.Cost.Value != nil {
-		fmt.Fprintf(&b, "  Cost:       $%.2f", *view.Cost.Value)
-		if view.Cost.Basis != nil {
-			fmt.Fprintf(&b, " (%s)", formatBasis(view.Cost))
-		}
-		b.WriteByte('\n')
+		fmt.Fprintf(&b, "  Cost:       %s\n", formatReadingFloat(view.Cost, "$%.2f"))
 	} else if view.Cost.Unavailable != "" {
 		fmt.Fprintf(&b, "  Cost:       unavailable (%s)\n", view.Cost.Unavailable)
 	}

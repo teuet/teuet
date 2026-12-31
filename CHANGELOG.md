@@ -14,6 +14,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A commit opens as the commit.** On the item page the commit of a delivery shows its full object ID, its message and its diff, each repository with its own.
   Its download is the same text, named after the short object ID and ending in `.patch`.
   Deliveries made before this version show the object ID and the diff and say that the message was not recorded.
+- **Cost and token figures show what was measured.** A run without a price or token breakdown no longer empties the figure of its whole group.
+  `teuet efficiency`, its JSON and the Efficiency page show the figure from the runs that could be counted and say how many those are, for example “119 of 160 runs”.
+  A run that reports only a total is estimated from the other runs of its runtime and model and counted as estimated.
+  Comparisons with the prior window skip figures that are less than 80% complete.
 
 ## [0.13.0] - 2026-12-31
 

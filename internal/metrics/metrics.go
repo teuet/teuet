@@ -198,6 +198,10 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 			return fmt.Errorf("read model prices: %w", err)
 		}
 		prices := ModelPrices(pools)
+		// The waste measure keeps the recorded runs, as its alert does; every other figure
+		// prices a total without a breakdown with the mix of its runtime and model.
+		recorded := runs
+		runs = domain.EstimateTokenParts(runs)
 		// Both windows share the same facts. Only the actions and cohorts differ.
 		repos := sync.OnceValues(func() ([]domain.Repository, error) { return rd.Repositories(ctx) })
 		observations := sync.OnceValues(func() ([]domain.Observation, error) { return rd.Observations(ctx, nil) })
@@ -300,7 +304,7 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 					hosted = append(hosted, row)
 				}
 			}
-			efficiency.TokenWaste = MeasureTokenWaste(dossiers, runs, hosted, prices, asOf)
+			efficiency.TokenWaste = MeasureTokenWaste(dossiers, recorded, hosted, prices, asOf)
 			efficiency.TokenWasteChanges, err = TokenWasteChanges(actions)
 			return err
 		}
