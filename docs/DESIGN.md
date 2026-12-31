@@ -337,6 +337,7 @@ Lasting motion in Work belongs only to live activity — running key result bloc
 In-page jumps glide smoothly to centre their target (or heading for tall goals) and pulse once with the live glow on arrival, yielding immediately to reader input and landing at once with a still mark under reduced motion.
 Lasting animations run in CSS for elements in view up to 40 at a time, pause when the page is hidden, and stop completely under reduced motion so any frozen frame remains readable.
 Parts that unfold and close in Work share one height-and-opacity helper under 250 ms that clips content, reverses on a second click and snaps to its end state under reduced motion.
+Switches between sections of a page — Work, Activity, Insights, Insights time windows and Joining — share one sliding-mark component with roving tabindex, arrow keys, matching ARIA roles, and in-place browser back and forward.
 
 ![Figure 11 shows the Work tree with Build, Verify, Review, Audit, Merge and Confirm columns. Selecting Keep empty rows opens its What it did summary in the item Detail pane.](figures/11-visualization-views-mock.png)
 *Figure 11. From Work to item Detail.

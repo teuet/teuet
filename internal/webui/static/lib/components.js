@@ -756,3 +756,128 @@ export function notesAfterDelivery(view) {
       el("span", { class: "muted small" }, principal(note.author)),
       el("p", { class: "ip-message-text" }, note.payload.note))))];
 }
+
+// One segmented switch shared by Work, Activity, Insights and Joining: recessed track, sliding
+// mark (transform only), roving tabindex, right ARIA roles (nav/tablist/radiogroup) and Arrow/Home/End keys.
+export function renderSwitch(opts = {}) {
+  const specs = opts.items || [];
+  const isNav = opts.role === "nav" || (!opts.role && specs.some((it) => it.href));
+  const role = isNav ? "nav" : (opts.role || "tablist");
+  const itemRole = isNav ? undefined : (role === "radiogroup" ? "radio" : "tab");
+  const activeAttr = isNav ? "aria-current" : (role === "radiogroup" ? "aria-checked" : "aria-selected");
+  const activeTrue = isNav ? "page" : "true";
+
+  const mark = el("span", { class: "switch-mark", "aria-hidden": "true" });
+  const cls = ["ui-switch", opts.size === "sm" ? "ui-switch-sm" : "", opts.className || ""].filter(Boolean).join(" ");
+  const container = el(isNav ? "nav" : "div", {
+    class: cls,
+    role: isNav ? undefined : role,
+    "aria-label": opts.label,
+  }, mark);
+  container.style.setProperty("--switch-count", String(Math.max(1, specs.length)));
+
+  const nodes = new Map();
+  const ordered = [];
+  let current = opts.value ?? specs[0]?.value;
+
+  const isDisabled = (node) => Boolean(node.disabled) || node.getAttribute("aria-disabled") === "true";
+
+  function applyActive(val) {
+    const hadFocus = typeof document !== "undefined" && container.contains(document.activeElement);
+    current = val;
+    const idx = Math.max(0, specs.findIndex((it) => it.value === current));
+    container.dataset.active = String(idx);
+    container.style.setProperty("--switch-index", String(idx));
+    for (const { spec, node } of ordered) {
+      const on = spec.value === current;
+      if (isNav) {
+        if (on) node.setAttribute(activeAttr, activeTrue);
+        else node.removeAttribute(activeAttr);
+      } else {
+        node.setAttribute(activeAttr, String(on));
+      }
+      node.tabIndex = on ? 0 : -1;
+    }
+    if (hadFocus) nodes.get(current)?.focus({ preventScroll: true });
+  }
+
+  function pick(spec, viaKeyboard = false) {
+    const entry = ordered.find((o) => o.spec === spec);
+    if (!entry || isDisabled(entry.node)) return;
+    if (viaKeyboard) entry.node.focus({ preventScroll: true });
+    if (spec.value === current) return;
+    applyActive(spec.value);
+    opts.onChange?.(spec.value, spec, { viaKeyboard });
+  }
+
+  function moveFrom(index, step) {
+    const n = ordered.length;
+    for (let i = 1; i <= n; i++) {
+      const cand = ordered[(index + step * i + n * n) % n];
+      if (!isDisabled(cand.node)) return void pick(cand.spec, true);
+    }
+  }
+
+  function moveEdge(fromEnd) {
+    const list = fromEnd ? [...ordered].reverse() : ordered;
+    const cand = list.find((o) => !isDisabled(o.node));
+    if (cand) pick(cand.spec, true);
+  }
+
+  specs.forEach((spec, idx) => {
+    const attrs = {
+      class: "ui-switch-item",
+      role: itemRole,
+      dataset: spec.dataset,
+      title: spec.title,
+      "aria-controls": spec.controls,
+    };
+    if (isNav) attrs.href = spec.href || "#";
+    else {
+      attrs.type = "button";
+      attrs.disabled = Boolean(spec.disabled);
+    }
+    const node = el(isNav ? "a" : "button", attrs, spec.label);
+    node.addEventListener("click", (e) => {
+      if (isNav) {
+        if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
+        e.preventDefault();
+      }
+      pick(spec, false);
+    });
+    node.addEventListener("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key === "ArrowRight") { e.preventDefault(); moveFrom(idx, 1); }
+      else if (e.key === "ArrowLeft") { e.preventDefault(); moveFrom(idx, -1); }
+      else if (e.key === "Home") { e.preventDefault(); moveEdge(false); }
+      else if (e.key === "End") { e.preventDefault(); moveEdge(true); }
+    });
+    nodes.set(spec.value, node);
+    ordered.push({ spec, node });
+    container.append(node);
+  });
+
+  applyActive(current);
+
+  return {
+    el: container,
+    mark,
+    items: nodes,
+    getValue: () => current,
+    setValue: (val) => applyActive(val),
+    setDisabled: (val, disabled) => {
+      const node = nodes.get(val);
+      if (!node) return;
+      if (isNav) {
+        if (disabled) node.setAttribute("aria-disabled", "true");
+        else node.removeAttribute("aria-disabled");
+      } else {
+        node.disabled = Boolean(disabled);
+      }
+    },
+    setTitle: (val, title) => {
+      const node = nodes.get(val);
+      if (node) node.title = title || "";
+    },
+  };
+}

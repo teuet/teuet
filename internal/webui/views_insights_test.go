@@ -176,7 +176,7 @@ func TestInsightsWindowSwitchKeepsNumbersAndTicks(t *testing.T) {
 		new MutationObserver(() => {
 			if (document.querySelector('.insights-body')?.textContent.includes('Loading')) window.__loading = true;
 		}).observe(document.querySelector('[data-view="insights"]'), { subtree: true, childList: true, characterData: true });
-		[...document.querySelectorAll('.btn-group button')].find((b) => b.textContent === '7d').click();
+		[...document.querySelectorAll('.insights-window-switch button')].find((b) => b.textContent === '7d').click();
 	})()`)
 
 	// While the 7d answer is pending the old numbers stay, dimmed.
@@ -210,7 +210,7 @@ func TestInsightsWindowSwitchKeepsNumbersAndTicks(t *testing.T) {
 	if got := js(`return window.__loading`); got != "false" {
 		t.Errorf("a Loading label appeared on section switch")
 	}
-	if got := js(`return !!document.querySelector('.btn-group').hidden`); got != "true" {
+	if got := js(`return !!document.querySelector('.insights-windows').hidden`); got != "true" {
 		t.Errorf("window buttons should hide on Evolution")
 	}
 	if !strings.HasSuffix(js(`return location.hash`), "/insights/evolution") {

@@ -3,7 +3,7 @@
 // a section or window change only swaps the body, which fades in, and numbers morph in place (the old ones stay, dimmed, until the new arrive).
 import { t } from '../lib/i18n.js';
 import { fmtPct, fmtUSD, fmtNum } from '../lib/format.js';
-import { el, renderPageHeader } from '../lib/components.js';
+import { el, renderPageHeader, renderSwitch } from '../lib/components.js';
 import { cached } from '../lib/swr.js';
 import { skeleton, whenSlow, tick } from '../lib/motion.js';
 import { pullToRefresh } from '../lib/gesture.js';
@@ -30,36 +30,69 @@ export async function render(root, ctx = {}) {
   const s = { section: sectionOf(ctx), days: daysOf(ctx), seq: 0 };
   shells.set(root, s);
 
-  s.windows = el('div', { class: 'btn-group row', role: 'group', 'aria-label': t('efficiency.windowLabel') },
-    ...WINDOWS.map((d) => el('button', {
-      class: 'btn btn-sm btn-ghost', type: 'button', 'data-days': d,
-      onclick: () => { s.days = d; mark(s); history.replaceState(null, '', hashOf(s)); show(root, ctx, 'window'); },
-    }, `${d}d`)));
+  s.nav = renderSwitch({
+    label: t('insights.switchLabel'),
+    role: 'nav',
+    className: 'insights-switch',
+    value: s.section,
+    items: NAMES.map((name) => ({
+      value: name,
+      label: t(`shell.view.${name}`),
+      href: `#/insights/${name}`,
+      dataset: { sectionLink: name },
+    })),
+    onChange: (name) => {
+      s.section = name;
+      mark(s);
+      history.pushState(null, '', hashOf(s)); // no hashchange: the chrome stays, only the body swaps
+      show(root, ctx, 'section');
+    },
+  });
+  s.windows = renderSwitch({
+    label: t('efficiency.windowLabel'),
+    role: 'radiogroup',
+    size: 'sm',
+    className: 'insights-window-switch',
+    value: s.days,
+    items: WINDOWS.map((d) => ({
+      value: d,
+      label: `${d}d`,
+      dataset: { days: d },
+    })),
+    onChange: (d) => {
+      s.days = d;
+      mark(s);
+      history.replaceState(null, '', hashOf(s));
+      show(root, ctx, 'window');
+    },
+  });
   // windowNote states, in visible text (never only a button's title tooltip, SPEC §5.2 item 7),
   // which effective window is actually shown once the chosen/default one reaches further back
   // than the recorded history -- e.g. "last 7 days (all history)" when a 28d read answers from
   // only 7 days of ledger history.
   s.windowNote = el('span', { class: 'muted small window-note', 'data-key': 'window-note' });
-  s.mark = el('span', { class: 'switch-mark', 'aria-hidden': 'true' });
-  s.nav = el('nav', { class: 'insights-switch', 'aria-label': t('insights.switchLabel') }, s.mark,
-    ...NAMES.map((name) => el('a', {
-      href: `#/insights/${name}`, 'data-section-link': name,
-      onclick: (e) => {
-        e.preventDefault();
-        if (s.section === name) return;
-        s.section = name;
-        mark(s);
-        history.pushState(null, '', hashOf(s)); // no hashchange: the chrome stays, only the body swaps
-        show(root, ctx, 'section');
-      },
-    }, t(`shell.view.${name}`))));
+  // Windows sit below the section switch so hiding them on Evolution never pulls the switch up under the finger.
+  s.windowRow = el('div', { class: 'insights-windows row wrap', 'data-key': 'windows' }, s.windows.el, s.windowNote);
   s.body = el('div', { class: 'insights-body', 'data-key': 'body', 'aria-live': 'polite' });
   mark(s);
-  // Header is title + window switch only (SPEC §4.3): every other provenance line moves to each
-  // section's own footer, so the verdict sentence sits near the page top.
-  root.replaceChildren(renderPageHeader(t('shell.view.insights'), null, [s.windows, s.windowNote]), s.nav, s.body);
+  root.replaceChildren(renderPageHeader(t('shell.view.insights')), s.nav.el, s.windowRow, s.body);
   pullToRefresh(root, () => show(root, ctx, 'live'));
   await show(root, ctx, 'first');
+}
+
+// Browser Back/Forward between Efficiency and Evolution slides the switch in place without rebuilding the page.
+export function followHash(root, ctx = {}) {
+  const s = shells.get(root);
+  if (!s) return false;
+  const nextSection = sectionOf(ctx);
+  const nextDays = nextSection === 'efficiency' ? daysOf(ctx) : s.days;
+  if (s.section === nextSection && s.days === nextDays) return true;
+  const mode = s.section !== nextSection ? 'section' : 'window';
+  s.section = nextSection;
+  s.days = nextDays;
+  mark(s);
+  show(root, ctx, mode);
+  return true;
 }
 
 // A live tick (SSE) re-reads the shown section and morphs it in place.
@@ -68,23 +101,10 @@ export async function update(root, ctx = {}) {
 }
 
 function mark(s) {
-  s.nav.dataset.active = String(NAMES.indexOf(s.section));
-  for (const a of s.nav.querySelectorAll('a')) {
-    if (a.dataset.sectionLink === s.section) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
-  }
-  s.windows.hidden = s.section !== 'efficiency';
+  s.nav.setValue(s.section);
+  s.windowRow.hidden = s.section !== 'efficiency';
   if (s.section !== 'efficiency') s.windowNote.textContent = '';
-  for (const b of s.windows.children) {
-    const active = Number(b.dataset.days) === s.days;
-    b.setAttribute('aria-pressed', String(active));
-    // Roving tabindex: only the active window sits in the default Tab order. Tabbing a native
-    // button into focus always draws its own focus ring, and every window button shares one
-    // (identical) look for "pressed" and "focused" -- so without this, Tab could land on a window
-    // that is not the active one and the page would show two buttons looking selected at once
-    // (the focused one's ring, the active one's own highlight). Keeping every other button out of
-    // sequential Tab order means Tab can only ever reach the one button that is already active.
-    b.tabIndex = active ? 0 : -1;
-  }
+  s.windows.setValue(s.days);
 }
 
 // Disable windows that extend past recorded history and select the largest available one.
@@ -95,12 +115,11 @@ function boundWindows(s, data) {
   const limited = largestEnabled < WINDOWS.at(-1);
   const reselected = !enabled.includes(s.days);
   if (reselected) s.days = largestEnabled;
-  for (const b of s.windows.children) {
-    const days = Number(b.dataset.days);
+  for (const days of WINDOWS) {
     const disabled = !enabled.includes(days);
-    b.disabled = disabled;
-    b.title = disabled ? t('efficiency.windowBeyondHistory')
-      : (days === s.days && limited && days === largestEnabled) ? t('efficiency.windowLimitedToHistory', { days: span }) : '';
+    s.windows.setDisabled(days, disabled);
+    s.windows.setTitle(days, disabled ? t('efficiency.windowBeyondHistory')
+      : (days === s.days && limited && days === largestEnabled) ? t('efficiency.windowLimitedToHistory', { days: span }) : '');
   }
   // The active window's own effective reach, stated once in visible text (never only a tooltip):
   // when it reaches further back than the recorded history, say so in the page itself rather than

@@ -3,8 +3,9 @@
 // for) lives in the URL fragment and is read here client-side only — it is never sent to any
 // server (K5; see internal/cli/tokens.go joinURL).
 
-import { el } from "../lib/components.js";
+import { el, renderSwitch } from "../lib/components.js";
 import { getLang, setLang, t } from "../lib/i18n.js";
+import { animate, reduced } from "../lib/motion.js";
 import { toggleTheme } from "../lib/palette.js";
 
 const INSTALL_CMD = "curl -fsSL https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.sh | sh";
@@ -123,38 +124,30 @@ export async function render(root, ctx) {
 
   page.append(el("p", { class: "muted" }, t("join.intro")));
 
-  const tabs = el("div", { class: "row", role: "tablist" });
-  const panelHost = el("div", { class: "stack" });
-  page.append(tabs, panelHost);
-
+  const panelHost = el("div", { id: "join-panel", class: "stack", role: "tabpanel" });
   let active = PLATFORMS[0];
-  const buttons = new Map();
 
-  function paint() {
+  function paint(fade = false) {
     panelHost.replaceChildren(buildPanel(active));
-    for (const [id, btn] of buttons) {
-      const isActive = id === active;
-      btn.className = `btn btn-sm ${isActive ? "btn-primary" : "btn-ghost"}`;
-      btn.setAttribute("aria-selected", String(isActive));
-    }
+    if (fade && !reduced()) animate(panelHost, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
   }
 
-  for (const id of PLATFORMS) {
-    const btn = el(
-      "button",
-      {
-        type: "button",
-        role: "tab",
-        dataset: { platform: id },
-        onclick: () => {
-          active = id;
-          paint();
-        },
-      },
-      t(`join.platform.${id}`),
-    );
-    buttons.set(id, btn);
-    tabs.append(btn);
-  }
-  paint();
+  const tabs = renderSwitch({
+    label: t("join.platformLabel"),
+    role: "tablist",
+    className: "join-switch",
+    value: active,
+    items: PLATFORMS.map((id) => ({
+      value: id,
+      label: t(`join.platform.${id}`),
+      dataset: { platform: id },
+      controls: "join-panel",
+    })),
+    onChange: (id) => {
+      active = id;
+      paint(true);
+    },
+  });
+  page.append(tabs.el, panelHost);
+  paint(false);
 }

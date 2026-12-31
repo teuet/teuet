@@ -6,7 +6,7 @@ import { createMap } from "../lib/goal-map.js";
 import { boardLanes, boardView, primeBoard, sameItem } from "../lib/api.js";
 import { parseDate, principalId, shortID } from "../lib/format.js";
 import { agoText } from "../lib/time.js";
-import { el, humanToken } from "../lib/components.js";
+import { el, humanToken, renderSwitch } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 import { isTyping } from "../lib/keys.js";
 import { skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
@@ -532,7 +532,7 @@ function setViewMode(mode) {
   const next = mode === "people" ? "people" : "goal";
   if (W.viewMode === next) return;
   W.viewMode = next;
-  W.viewBar.querySelectorAll("[data-view-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.viewMode === next)));
+  W.viewSwitch.setValue(next);
   W.tree.hidden = next === "people";
   W.map.hidden = W.expandButton.hidden = W.tree.hidden;
   W.people.hidden = next !== "people";
@@ -763,19 +763,28 @@ function build(root, ctx) {
     el("span", { class: "known-ver mono muted" }));
   const knownStrip = el("section", { class: "known-strip", dataset: { section: "known" }, "aria-label": t("work.known.heading"), hidden: true },
     knownHead, knownList);
-  const viewBar = el("div", { class: "work-view-bar", role: "group", "aria-label": t("work.view.label") },
-    ["goal", "people"].map((m) => el("button", {
-      type: "button", class: "scope-btn", dataset: { viewMode: m }, "aria-pressed": String(m === "goal"),
-      on: { click: () => setViewMode(m) },
-    }, t(`work.view.${m}`))));
-  viewBar.append(expandButton);
-  const people = el("section", { class: "work-people", dataset: { section: "people" }, "aria-label": t("work.view.people"), hidden: true });
-  const tree = el("div", { class: "work-tree", dataset: { section: "tree" } });
+  const viewSwitch = renderSwitch({
+    label: t("work.view.label"),
+    role: "tablist",
+    size: "sm",
+    className: "work-view-switch",
+    value: "goal",
+    items: ["goal", "people"].map((m) => ({
+      value: m,
+      label: t(`work.view.${m}`),
+      dataset: { viewMode: m },
+      controls: m === "goal" ? "work-panel-goal" : "work-panel-people",
+    })),
+    onChange: (m) => setViewMode(m),
+  });
+  const viewBar = el("div", { class: "work-view-bar" }, viewSwitch.el, expandButton);
+  const people = el("section", { id: "work-panel-people", class: "work-people", role: "tabpanel", dataset: { section: "people" }, "aria-label": t("work.view.people"), hidden: true });
+  const tree = el("div", { id: "work-panel-goal", class: "work-tree", role: "tabpanel", dataset: { section: "tree" } });
   const empty = el("p", { class: "work-empty muted", hidden: true }, t("work.empty"));
   const main = el("div", { class: "work-main" }, map, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
-  W = { root, ctx, rail, viewBar, people, map, liveMotion, reveals, scheduleMotion, seenReveals, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false, scrolled: false };
+  W = { root, ctx, rail, viewBar, viewSwitch, people, map, liveMotion, reveals, scheduleMotion, seenReveals, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false, scrolled: false };
   ctx.setViewSurface?.({
     shortcuts: WORK_SHORTCUTS,
     commands: [

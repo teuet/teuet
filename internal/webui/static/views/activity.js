@@ -6,11 +6,11 @@ import { agoText } from "../lib/time.js";
 import { sync } from '../lib/live.js';
 import { t } from '../lib/i18n.js';
 import { cached, setPrincipal } from '../lib/swr.js';
-import { enter, leave, pulse, reduced, skeleton, whenSlow } from '../lib/motion.js';
+import { animate, enter, leave, pulse, reduced, skeleton, whenSlow } from '../lib/motion.js';
 import { hoverIntent, pullToRefresh } from '../lib/gesture.js';
 import {
   el, principal, renderStatusPill, renderTonePill, renderPageHeader, renderAwaitingHuman,
-  renderWorkRow, renderEvidenceInset, renderSectionHeader, oneLine, handleChildren,
+  renderWorkRow, renderEvidenceInset, renderSectionHeader, renderSwitch, oneLine, handleChildren,
 } from '../lib/components.js';
 
 const SHOW = 40; // lines shown before "Earlier"
@@ -691,12 +691,15 @@ function decisionsBody(ctx, view, words, attention) {
   return el('div', { class: 'stack', 'data-view': 'decisions' }, needsYou, handling);
 }
 
-async function loadDecisions(s) {
+async function loadDecisions(s, fade = false) {
   const seq = ++s.decisionsSeq;
   const current = () => s.section === 'decisions' && s.decisionsSeq === seq;
   try {
     const [view, words, attention] = await Promise.all([api.getAttention(), import('../lib/tree.js'), import('../lib/attention.js')]);
-    if (current()) s.body.replaceChildren(decisionsBody(s.ctx, view, words, attention));
+    if (!current()) return;
+    const next = decisionsBody(s.ctx, view, words, attention);
+    s.body.replaceChildren(next);
+    if (fade && !reduced()) animate(s.body, [{ opacity: 0 }, { opacity: 1 }], { dur: 'fast' });
   } catch (err) {
     if (!current()) return;
     s.body.replaceChildren(el('div', { class: 'banner banner-danger', role: 'alert' },
@@ -710,49 +713,64 @@ async function loadDecisions(s) {
 const sectionOf = (ctx) => (SECTIONS.includes(ctx?.route?.params?.section) ? ctx.route.params.section : 'feed');
 const hashOf = (section) => `#/activity${section === 'decisions' ? '/decisions' : ''}`;
 
-function markNav(s) {
-  s.nav.dataset.active = String(SECTIONS.indexOf(s.section));
-  for (const a of s.nav.querySelectorAll('a')) {
-    if (a.dataset.sectionLink === s.section) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
-  }
-}
-
-function showSection(s) {
-  s.body.replaceChildren();
+function showSection(s, fade = false) {
   if (s.section === 'decisions') {
     s.fs = null;
-    s.body.append(el('div', { 'data-view': 'decisions-loading' }));
-    loadDecisions(s);
+    loadDecisions(s, fade);
     return;
   }
+  s.decisionsSeq++;
   s.fs = buildFeed(s.ctx);
-  s.body.append(s.fs.page);
   setPrincipal(s.ctx?.me?.auth?.principal?.id);
   startFeed(s.fs);
+  s.body.replaceChildren(s.fs.page);
+  if (fade && !reduced()) animate(s.body, [{ opacity: 0 }, { opacity: 1 }], { dur: 'fast' });
 }
 
 export async function render(root, ctx = {}) {
   const s = { ctx, section: sectionOf(ctx), decisionsSeq: 0 };
   shells.set(root, s);
-  s.mark = el('span', { class: 'switch-mark', 'aria-hidden': 'true' });
-  s.nav = el('nav', { class: 'insights-switch activity-switch', 'aria-label': t('activity.switchLabel') }, s.mark,
-    ...SECTIONS.map((name) => el('a', {
-      href: hashOf(name), 'data-section-link': name,
-      onclick: (e) => {
-        e.preventDefault();
-        if (s.section === name) return;
-        s.section = name;
-        markNav(s);
-        history.pushState(null, '', hashOf(name));
-        showSection(s);
-      },
-    }, t(`shell.view.${name}`))));
+  s.nav = renderSwitch({
+    label: t('activity.switchLabel'),
+    role: 'nav',
+    className: 'insights-switch activity-switch',
+    value: s.section,
+    items: SECTIONS.map((name) => ({
+      value: name,
+      label: t(`shell.view.${name}`),
+      href: hashOf(name),
+      dataset: { sectionLink: name },
+    })),
+    onChange: (name) => {
+      s.section = name;
+      history.pushState(null, '', hashOf(name));
+      showSection(s, true);
+    },
+  });
   s.body = el('div', { class: 'activity-body', 'data-key': 'body' });
-  markNav(s);
   const page = el('div', { class: 'view view-activity page', 'data-view': 'activity' },
-    renderPageHeader(t('shell.view.activity')), s.nav, s.body);
+    renderPageHeader(t('shell.view.activity')), s.nav.el, s.body);
   root.replaceChildren(page);
-  showSection(s);
+  showSection(s, false);
+}
+
+// Browser Back/Forward between Feed and Decisions slides the switch in place without rebuilding the page.
+export function followHash(root, ctx = {}) {
+  const s = shells.get(root);
+  if (!s) return false;
+  s.ctx = ctx;
+  const next = sectionOf(ctx);
+  if (s.section !== next) {
+    s.section = next;
+    s.nav.setValue(next);
+    showSection(s, true);
+    return true;
+  }
+  if (s.section === 'feed' && s.fs) {
+    const nextFilter = filterOf();
+    if (s.fs.filter !== nextFilter) setFilter(s.fs, nextFilter);
+  }
+  return true;
 }
 
 // A live refresh re-reads the shown section and patches it in place; nothing else is rebuilt.

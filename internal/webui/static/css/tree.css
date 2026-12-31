@@ -101,7 +101,7 @@
 .known-meta { font-size: 12px; overflow-wrap: anywhere; }
 
 /* ---- View switch (By goal / By person) and the one-line-per-member People view. ---- */
-.work-view-bar { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; padding: 3px; border: 0; border-radius: var(--r-ctl); background: color-mix(in srgb, var(--s2) 70%, transparent); box-shadow: var(--recess), var(--edge-ring); }
+.work-view-bar { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; flex-wrap: wrap; }
 .work-people { display: flex; flex-direction: column; background: var(--sheen), var(--s1); border: 0; border-radius: var(--r-block); box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), var(--amb-2); min-width: 0; }
 .work-people[hidden], .work-tree[hidden] { display: none; }
 .people-empty { margin: 0; padding: 12px var(--pad); font-size: 13px; }

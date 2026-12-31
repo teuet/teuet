@@ -299,13 +299,13 @@ func TestInsightsRangeHasSingleActive(t *testing.T) {
 	browser.AssertClean(t)
 
 	got := browser.EvalString(t, `(() => {
-		const buttons = [...document.querySelectorAll('.btn-group button')];
-		const active = buttons.filter((b) => b.getAttribute('aria-pressed') === 'true');
+		const buttons = [...document.querySelectorAll('.insights-window-switch button')];
+		const active = buttons.filter((b) => b.getAttribute('aria-checked') === 'true');
 		const tabbable = buttons.filter((b) => b.tabIndex === 0);
 		return String(active.length === 1 && tabbable.length === 1 && active[0] === tabbable[0]);
 	})()`)
 	if got != "true" {
-		t.Error("insights range picker: want exactly one window both aria-pressed and in the default Tab order")
+		t.Error("insights range picker: want exactly one window both aria-checked and in the default Tab order")
 	}
 }
 
@@ -372,12 +372,12 @@ func TestInsightsNeverSelectsDisabledWindow(t *testing.T) {
 
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
 
-	active := js(`return document.querySelector('.btn-group button[aria-pressed="true"]')?.dataset.days`)
+	active := js(`return document.querySelector('.insights-window-switch button[aria-checked="true"]')?.dataset.days`)
 	if active != "7" {
 		t.Errorf("active window = %sd, want the largest window the 13-day history supports (7d)", active)
 	}
-	if pressed := js(`return document.querySelector('[data-days="28"]').getAttribute("aria-pressed")`); pressed != "false" {
-		t.Errorf("the default 28d window is disabled and must not be aria-pressed, got %s", pressed)
+	if pressed := js(`return document.querySelector('[data-days="28"]').getAttribute("aria-checked")`); pressed != "false" {
+		t.Errorf("the default 28d window is disabled and must not be aria-checked, got %s", pressed)
 	}
 	if disabled := js(`return document.querySelector('[data-days="7"]').disabled`); disabled != "false" {
 		t.Error("the auto-selected 7d window must not itself be disabled")

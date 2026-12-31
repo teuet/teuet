@@ -1020,3 +1020,90 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
   .team-table td.team-nodes > div { display: inline; }
   .team-table .work-item { flex-wrap: wrap; }
 }
+
+/* Segmented switch (Work, Activity, Insights, Joining): one recessed track and a sliding mark. */
+.ui-switch {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--switch-count, 2), minmax(0, 1fr));
+  width: min(100%, 320px);
+  border: 0;
+  border-radius: var(--r-ctl);
+  padding: 2px;
+  background: color-mix(in srgb, var(--s2) 70%, transparent);
+  box-shadow: var(--recess), var(--edge-ring);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.ui-switch-sm {
+  display: inline-grid;
+  width: auto;
+}
+.ui-switch.join-switch {
+  width: min(100%, 380px);
+}
+.ui-switch-item {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 16px;
+  min-height: 36px;
+  margin: 0;
+  border: 0;
+  background: none;
+  box-sizing: border-box;
+  text-align: center;
+  color: var(--ink-2);
+  text-decoration: none;
+  font: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+.ui-switch-sm .ui-switch-item {
+  padding: 4px 12px;
+  min-height: 30px;
+  font-size: 12px;
+}
+.ui-switch-item:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: none;
+  color: var(--ink);
+}
+a.ui-switch-item:focus-visible,
+button.ui-switch-item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+  border-radius: calc(var(--r-ctl) - 2px);
+}
+.ui-switch-item[aria-current="page"],
+.ui-switch-item[aria-selected="true"],
+.ui-switch-item[aria-checked="true"] {
+  color: var(--ink);
+}
+.ui-switch-item:disabled,
+.ui-switch-item[aria-disabled="true"] {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.switch-mark {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc((100% - 4px) / var(--switch-count, 2));
+  background: var(--sheen), var(--s1);
+  box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1);
+  border-radius: calc(var(--r-ctl) - 2px);
+  transform: translateX(calc(var(--switch-index, 0) * 100%));
+  transition: transform var(--dur-base) var(--ease-in-out);
+  pointer-events: none;
+}
+@media (max-width: 640px) {
+  .ui-switch:not(.ui-switch-sm) { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .switch-mark { transition: none; }
+}
