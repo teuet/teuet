@@ -7,7 +7,8 @@ import (
 	"testing"
 )
 
-const currentRunRow = `[data-stage="work"] .ip-stage-body > .ip-row`
+// Build lists each run of the round; the current one is the second row.
+const currentRunRow = `[data-stage="work"] .ip-stage-body > .ip-row:nth-of-type(2)`
 
 const currentAttemptTranscript = `.ip-attempts [data-attempt="2"] [data-evidence]`
 

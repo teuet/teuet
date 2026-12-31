@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"iter"
 	"slices"
 	"strings"
@@ -186,11 +185,11 @@ func modelUse(dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID
 		fpPassed  int
 	}
 	type confirmedStats struct {
-		dossiers map[domain.ID]bool
-		runs     int
-		reported int
-		tokens   int64
-		cost     costTotal
+		// The items of the runs counted for tokens and for cost: the divisors of the two averages.
+		tokenItems, costItems map[domain.ID]bool
+		runs, reported        int
+		tokens                int64
+		cost                  costTotal
 	}
 
 	confirmedInWindow := make(map[domain.ID]bool)
@@ -242,16 +241,20 @@ func modelUse(dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID
 		if run.Kind != domain.KindSample && run.DossierID != nil && confirmedInWindow[*run.DossierID] {
 			cs := confByKey[key]
 			if cs == nil {
-				cs = &confirmedStats{dossiers: make(map[domain.ID]bool)}
+				cs = &confirmedStats{tokenItems: make(map[domain.ID]bool), costItems: make(map[domain.ID]bool)}
 				confByKey[key] = cs
 			}
-			cs.dossiers[*run.DossierID] = true
 			cs.runs++
 			if run.Tokens != nil && *run.Tokens >= 0 {
 				cs.reported++
 				cs.tokens += *run.Tokens
+				cs.tokenItems[*run.DossierID] = true
 			}
-			cs.cost.add(run, prices.runAmount(run))
+			a := prices.runAmount(run)
+			cs.cost.add(run, a)
+			if a.Value != nil {
+				cs.costItems[*run.DossierID] = true
+			}
 		}
 	}
 
@@ -264,17 +267,13 @@ func modelUse(dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID
 			Role:    key.role,
 			Runs:    st.runs,
 		}
-		if st.reported*5 < st.runs*4 {
-			reason := usageCoverageReason(st.reported, st.runs)
-			row.Tokens = domain.Unavailable[float64](reason, asOf)
-			row.RuntimeTokenShare = domain.Unavailable[float64](reason, asOf)
+		const noUsage = "no run reported usage"
+		reported := domain.Coverage{Counted: st.reported, Of: st.runs}
+		row.Tokens = domain.Partial(float64(st.tokens), reported, noUsage, asOf)
+		if rtTotal := runtimeTokens[key.runtime]; rtTotal <= 0 && st.reported > 0 {
+			row.RuntimeTokenShare = domain.Unavailable[float64]("runtime token total is zero", asOf)
 		} else {
-			row.Tokens = domain.Measured(float64(st.tokens), asOf)
-			if rtTotal := runtimeTokens[key.runtime]; rtTotal <= 0 {
-				row.RuntimeTokenShare = domain.Unavailable[float64]("runtime token total is zero", asOf)
-			} else {
-				row.RuntimeTokenShare = domain.Measured(float64(st.tokens)/float64(rtTotal), asOf)
-			}
+			row.RuntimeTokenShare = domain.Partial(float64(st.tokens)/float64(max(rtTotal, 1)), reported, noUsage, asOf)
 		}
 
 		if key.role == domain.RunWorker {
@@ -283,22 +282,13 @@ func modelUse(dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID
 			row.FirstPassRate = domain.Unavailable[float64]("worker runs only", asOf)
 		}
 
-		cs := confByKey[key]
-		switch {
-		case cs == nil || len(cs.dossiers) == 0:
+		if cs := confByKey[key]; cs == nil {
 			row.TokensPerConfirmed = domain.Unavailable[float64]("no confirmed items", asOf)
-		case cs.reported*5 < cs.runs*4:
-			row.TokensPerConfirmed = domain.Unavailable[float64](usageCoverageReason(cs.reported, cs.runs), asOf)
-		default:
-			row.TokensPerConfirmed = domain.Measured(float64(cs.tokens)/float64(len(cs.dossiers)), asOf)
-		}
-		if cs == nil {
-			row.CostPerConfirmed = domain.Unavailable[float64]("no confirmed items", asOf)
+			row.CostPerConfirmed = row.TokensPerConfirmed
 		} else {
-			row.CostPerConfirmed = cs.cost.reading(cs.cost.total/float64(len(cs.dossiers)), asOf)
-			if row.CostPerConfirmed.Value != nil && cs.cost.settled*5 < cs.runs*4 {
-				row.CostPerConfirmed = domain.Unavailable[float64](usageCoverageReason(cs.cost.settled, cs.runs), asOf)
-			}
+			row.TokensPerConfirmed = domain.Partial(float64(cs.tokens)/float64(max(len(cs.tokenItems), 1)),
+				domain.Coverage{Counted: cs.reported, Of: cs.runs}, noUsage, asOf)
+			row.CostPerConfirmed = cs.cost.reading(cs.cost.total/float64(max(len(cs.costItems), 1)), asOf)
 		}
 		rows = append(rows, row)
 	}
@@ -330,8 +320,4 @@ func runInWindow(run domain.Run, window domain.TimeRange) bool {
 		return InWindow(*run.EndedAt, window)
 	}
 	return InWindow(run.QueuedAt, window)
-}
-
-func usageCoverageReason(reported, total int) string {
-	return fmt.Sprintf("usage reported for %d of %d runs (below 80%%)", reported, total)
 }

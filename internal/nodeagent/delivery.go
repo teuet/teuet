@@ -117,6 +117,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 			receipt.Outcome, receipt.ErrorClass = part.Outcome, part.ErrorClass
 			receipt.ErrorMessage, receipt.RetryAt = part.ErrorMessage, part.RetryAt
 			receipt.Artifacts = append(receipt.Artifacts, part.Artifacts...)
+			receipt.Commits = append(receipt.Commits, part.Commits...)
 			for _, art := range part.Artifacts {
 				if art.Type == domain.ArtifactCommit {
 					receipt.RepoDeliveries = append(receipt.RepoDeliveries, domain.RepositoryDelivery{
@@ -146,6 +147,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 			receipt.DeliveryBases[claim.RepoID] = base
 		}
 		receipt.Artifacts = append(receipt.Artifacts, part.Artifacts...)
+		receipt.Commits = append(receipt.Commits, part.Commits...)
 		pathsKnown = pathsKnown && len(part.ChangedPaths) > 0
 		for _, p := range part.ChangedPaths {
 			receipt.ChangedPaths = append(receipt.ChangedPaths, path.Join(pull.RepoDirs[claim.RepoID], p))
@@ -465,7 +467,7 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 			receipt.Artifacts = append(receipt.Artifacts, bundle)
 		}
 	}
-	a.describeChange(ctx, root, tip, base, receipt)
+	a.describeChange(ctx, root, tip, base, art.SHA256, receipt)
 	if fork, err := gitLine(ctx, root, "merge-base", base, tip); err == nil && len(pull.PathClaims) > 0 {
 		receipt.DeliveryBases = map[domain.ID]string{pull.PathClaims[0].RepoID: fork}
 	}
@@ -552,17 +554,42 @@ func readCommitDraft(gitDir, filename string) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// describeChange adds the patch and file stats of a worker's commit to its receipt.
-func (a *agent) describeChange(ctx context.Context, root, tip, base string, receipt *kernel.RunReceipt) {
+// describeChange adds the patch, the file stats and the message of a worker's commit to its receipt.
+func (a *agent) describeChange(ctx context.Context, root, tip, base string, commit domain.Hash, receipt *kernel.RunReceipt) {
 	patch, stats, withheld, err := a.collectWorkerChange(ctx, root, tip, base)
 	receipt.FileStats = stats
 	if err != nil {
 		return
 	}
+	described := domain.DeliveryCommit{CommitSHA256: commit, Message: a.commitMessage(ctx, root, tip)}
 	if patch != nil {
 		receipt.Artifacts = append(receipt.Artifacts, *patch)
+		described.PatchSHA256 = patch.SHA256
 	}
+	receipt.Commits = []domain.DeliveryCommit{described}
 	receipt.PatchWithheld = withheld
+}
+
+// commitMessage is the message of a commit after the secret scan a patch passes, or nothing
+// when the scan blocks it or it is too long to hand over.
+func (a *agent) commitMessage(ctx context.Context, root, tip string) string {
+	out, err := merge.RunGit(ctx, root, "log", "-1", "--format=%B", tip)
+	if err != nil {
+		return ""
+	}
+	message, status := a.scan(domain.ArtifactPatch, []byte(strings.ToValidUTF8(strings.TrimSpace(out), "")))
+	if status == domain.ScanBlocked || len(message) > domain.MaxCommitMessageBytes {
+		return ""
+	}
+	return string(message)
+}
+
+// scan runs the secret scan of the agent on content of the given kind.
+func (a *agent) scan(kind domain.ArtifactType, body []byte) ([]byte, domain.SecretScan) {
+	if a.scanContent == nil {
+		return cas.ScanContent(kind, body)
+	}
+	return a.scanContent(kind, body)
 }
 
 // replayEarlierDelivery replays the item's unmerged delivery commit onto the prepared base
@@ -641,11 +668,7 @@ func (a *agent) collectWorkerChange(ctx context.Context, root, tip, base string)
 			}
 		}
 	}
-	scan := a.scanContent
-	if scan == nil {
-		scan = cas.ScanContent
-	}
-	sanitized, status := scan(domain.ArtifactPatch, capPatchBytes([]byte(diffOut), maxPatchBytes))
+	sanitized, status := a.scan(domain.ArtifactPatch, capPatchBytes([]byte(diffOut), maxPatchBytes))
 	if status == domain.ScanBlocked {
 		return nil, stats, domain.PatchWithheldSecretScan, nil
 	}
@@ -743,11 +766,7 @@ func (a *agent) attachDesignArtifact(text string, receipt *kernel.RunReceipt) {
 		failReceipt(receipt, plugin.ErrorEnvironment, "CASRoot is required to stage design artifacts")
 		return
 	}
-	scan := a.scanContent
-	if scan == nil {
-		scan = cas.ScanContent
-	}
-	sanitized, status := scan(domain.ArtifactDesign, []byte(text))
+	sanitized, status := a.scan(domain.ArtifactDesign, []byte(text))
 	if status == domain.ScanBlocked {
 		failReceipt(receipt, plugin.ErrorFailure, "design artifact blocked by secret scan")
 		return

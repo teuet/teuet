@@ -118,30 +118,6 @@ func TestObjectiveIdleWhenWorkLandedButKRsOpen(t *testing.T) {
 		t.Errorf("all KRs closed: status = %s, want %s", got, domain.ObjectiveDone)
 	}
 
-	// Lanes sort in_progress, idle, next, done.
-	mk := func(id string, priority int) domain.Objective {
-		o := domain.Objective{ID: domain.ID(id), Priority: priority}
-		o.Ordinal, o.Handle.Handle = priority, "O"+string(rune('0'+priority))
-		return o
-	}
-	objs := []domain.Objective{mk("done", 4), mk("next", 3), mk("idle", 2), mk("inprogress", 1)}
-	krFor := func(objID string, closed bool) domain.KeyResult {
-		kr := domain.KeyResult{ID: domain.ID("kr-" + objID), ObjectiveID: domain.ID(objID), Closed: closed}
-		return kr
-	}
-	allKRs := []domain.KeyResult{krFor("done", true), krFor("next", false), krFor("idle", false), krFor("inprogress", false)}
-	allDossiers := []domain.Dossier{
-		outcomeDossier("d-idle", "kr-idle", "O2.KR1.W1", domain.DossierConfirmed),
-		outcomeDossier("d-inprogress", "kr-inprogress", "O4.KR1.W1", domain.DossierRunning),
-	}
-	board := buildBoardView(goalsOf(objs, allKRs, allDossiers, nil, outcomeAsOf), nil, nil)
-	var gotOrder []domain.ID
-	for _, l := range board.Lanes {
-		gotOrder = append(gotOrder, l.Objective.ID)
-	}
-	if want := []domain.ID{"inprogress", "idle", "next", "done"}; !slices.Equal(gotOrder, want) {
-		t.Fatalf("lane order = %v, want %v", gotOrder, want)
-	}
 }
 
 // TestBoardTerminalCellsCarryNoLiveSteps: SPEC §5.2 items 4–5. A confirmed dossier

@@ -618,6 +618,16 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 			raw, _ := json.Marshal(base)
 			changes = append(changes, domain.FieldChange{Field: batchGoLandingField, After: raw})
 		}
+		if count := req.Landing; count != nil && count.Height > 0 && count.Added > 0 && req.State == domain.SideEffectCommitted && domain.ValidOID(req.ResultRef) {
+			repos, err := c.tx.Repositories(ctx)
+			if err != nil {
+				return domain.SideEffect{}, err
+			}
+			if repo, branch, ok := mergeSideEffectRepo(ctx, c.tx, repos, se); ok {
+				raw, _ := json.Marshal(domain.LandingCount{RepoID: repo.ID, Branch: branch, Height: count.Height, Added: count.Added})
+				changes = append(changes, domain.FieldChange{Field: domain.LandingCountField, After: raw})
+			}
+		}
 		return c.saveSideEffectOutcome(se, req.State, req.ResultRef, req.Reason, req.ConflictPaths, changes...)
 	})
 }
@@ -669,7 +679,7 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 		if err := c.releaseScopedWaits(d, next); err != nil {
 			return domain.SideEffect{}, err
 		}
-		if next.IntentRev > 1 || len(changes) > 0 {
+		if next.IntentRev > 1 || slices.ContainsFunc(changes, func(ch domain.FieldChange) bool { return ch.Field == batchGoLandingField }) {
 			if err := c.sweepBatchSuite(); err != nil {
 				return domain.SideEffect{}, err
 			}

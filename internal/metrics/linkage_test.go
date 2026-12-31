@@ -56,7 +56,6 @@ func TestLinkageCohort(t *testing.T) {
 func TestLinkageMissingInputs(t *testing.T) {
 	lastScan := now.Add(-time.Minute)
 	scanned := domain.Repository{ID: "r1", LastScanAt: &lastScan}
-	obs := domain.Observation{ID: "linked", RepoID: "r1", ObservedAt: now.Add(-day), AutoLinkedDossierID: new(domain.ID("d1")), ArtifactSHA256: "linked-hash"}
 	for _, tc := range []struct {
 		name      string
 		fixture   reader
@@ -64,7 +63,7 @@ func TestLinkageMissingInputs(t *testing.T) {
 		freshness time.Time
 	}{
 		{"no sources", reader{}, "no registered Git repositories", now},
-		{"unscanned source with partial coverage", reader{repos: []domain.Repository{scanned, {ID: "r2"}}, observations: []domain.Observation{obs}}, "no successful scan for registered repositories [r2]", now},
+		{"unscanned source with partial coverage", reader{repos: []domain.Repository{scanned, {ID: "r2"}}}, "no successful scan for registered repositories [r2]", lastScan},
 		{"scanned without commits", reader{repos: []domain.Repository{scanned}}, metrics.ReasonCode("no_window_observations", nil), lastScan},
 		{"only excluded fleet commits", reader{repos: []domain.Repository{scanned}, observations: []domain.Observation{
 			{ID: "worker", RepoID: "r1", Ref: "refs/heads/fleet/d1/r1", ObservedAt: now.Add(-day)},
@@ -135,6 +134,51 @@ func TestLinkageExcludesDeliveredCommits(t *testing.T) {
 		},
 	}, domain.TimeRange{})
 	assertRatio(t, get(t, report, metrics.LinkageRate), 1, 2)
+}
+
+// A landing is a commit of its item whether or not L0 can scan the repository. Without a scan
+// the counts of two successive landings say how many commits arrived outside an item.
+func TestLinkageCountsLandings(t *testing.T) {
+	scan := now.Add(-2 * day)
+	oid := func(c string) string { return strings.Repeat(c, 40) }
+	landing := func(op, dossier, result string, at time.Time, reason string, count string) (domain.SideEffect, domain.AuditRow) {
+		row := domain.AuditRow{EventID: domain.ID("committed-" + op), EntityID: domain.ID(op), Kind: domain.EventSideEffectCommitted, At: at}
+		if count != "" {
+			row.Detail.Changes = []domain.FieldChange{{Field: domain.LandingCountField, After: []byte(count)}}
+		}
+		return domain.SideEffect{OpID: domain.Hash(op), DossierID: domain.ID(dossier), State: domain.SideEffectCommitted, ResultRef: result, Reason: reason, UpdatedAt: at}, row
+	}
+	fixture := &reader{
+		repos: []domain.Repository{{ID: "unscanned"}, {ID: "scanned", LastScanAt: &scan}},
+		observations: []domain.Observation{
+			{ID: "result", RepoID: "scanned", GitOID: oid("5"), ObservedAt: now.Add(-3 * day)},
+			{ID: "bound", RepoID: "scanned", GitOID: oid("6"), ObservedAt: now.Add(-3 * day), AutoLinkedDossierID: new(domain.ID("d6"))},
+			{ID: "by-hand", RepoID: "scanned", GitOID: oid("7"), ObservedAt: now.Add(-3 * day)},
+		},
+	}
+	for _, l := range []struct {
+		op, dossier, result string
+		at                  time.Time
+		reason, count       string
+	}{
+		{"old", "d0", oid("0"), now.Add(-40 * day), "", `{"repo_id":"unscanned","branch":"refs/heads/main","height":10,"added":1}`},
+		{"first", "d1", oid("1"), now.Add(-5 * day), "", `{"repo_id":"unscanned","branch":"refs/heads/main","height":11,"added":1}`},  // follows old directly
+		{"second", "d2", oid("2"), now.Add(-4 * day), "", `{"repo_id":"unscanned","branch":"refs/heads/main","height":16,"added":2}`}, // three commits by hand before it
+		{"uncounted", "d3", oid("3"), now.Add(-3 * day), "", ""},                                                                      // an older node reported no count
+		{"present", "d4", oid("4"), now.Add(-3 * day), domain.SideEffectAlreadyPresent, ""},
+		{"seen", "d5", oid("5"), now.Add(-3 * day), "", `{"repo_id":"scanned","branch":"refs/heads/main","height":9,"added":1}`},
+		{"linked", "d6", oid("6"), now.Add(-3 * day), "", `{"repo_id":"scanned","branch":"refs/heads/main","height":12,"added":1}`}, // the scan saw the two between
+	} {
+		effect, row := landing(l.op, l.dossier, l.result, l.at, l.reason, l.count)
+		fixture.effects, fixture.events = append(fixture.effects, effect), append(fixture.events, row)
+	}
+	m := get(t, read(t, fixture, domain.TimeRange{}), metrics.LinkageRate)
+	// Linked: first, second, uncounted, seen and the bound commit. Outside: three by hand on the
+	// unscanned branch and the one the scan observed.
+	assertRatio(t, m, 5, 9)
+	if !slices.Equal(m.NamedDossiers, []domain.ID{"d1", "d2", "d3", "d5", "d6"}) {
+		t.Fatalf("named items = %v", m.NamedDossiers)
+	}
 }
 
 func TestLinkageBaselineExclusion(t *testing.T) {

@@ -219,6 +219,14 @@ A **bundle** is the delivery of work without a commit: the JSON list of its file
 Files are stored unredacted or the bundle is refused.
 
 An artifact is tied to items by separate links (`artifact_sha256`, `dossier_id`, `intent_rev`, `run_id?`, `observation_id?`).
+
+A `commit` artifact holds only a Git object ID, or for a delivery over several repositories the list of their commit artifacts.
+With a delivery the node names for each commit the `patch` artifact of the same run and repository and hands over the commit message, at most 16 KiB, after the secret scan a patch passes (§9.5).
+L0 refuses a receipt whose commit message fails that scan and records patch and message on the completion event of the run, in no table of their own.
+`GET /api/v1/dossiers/{id}/commits/{sha256}` serves a commit of the item as text to whoever may read its patch: the line `commit <object ID>`, the message indented by four spaces, then the diff, repeated for each commit of a delivery over several repositories.
+L0 takes patch and message from the newest run of the item that linked the commit and named them, else the patch of the newest run that linked the commit with exactly one commit and one patch.
+A message or a patch that was not recorded is named in a line of its own, so the text never holds only the object ID.
+The item page opens a commit as this text, with the diff in its diff view, and offers the same text as the download `<short object ID>.patch`.
 Invariant **A1**: artifacts are immutable, and none invalidates another automatically.
 
 ### 2.4 Verdict
@@ -295,7 +303,7 @@ The event records the reason, or that the date has passed, and the supervisor; A
 | Command | Event | Rule |
 |---|---|---|
 | `objective edit`, `kr edit` | `okr.edited` | `kr edit --recheck <percent>\|none` sets how often closing items are checked again (§5.6) |
-| `objective close\|reopen`, `kr close\|reopen` | `okr.closed`, `okr.reopened` | Refused with the list while an item beneath is open, running or delivered. Nothing new or moved goes under a closed goal; closed goals leave the active lists |
+| `objective close\|reopen`, `kr close\|reopen` | `okr.closed`, `okr.reopened` | Refused with the list while an item beneath is open, running or delivered. Nothing new or moved goes under a closed goal; closed goals leave the active lists and keep their place in Work (§2.6.2) |
 | `kr move <KR> --objective <O>` | `okr.moved` | Takes the next KR ordinal there; the handles of its items follow |
 | `okr prune [--apply]` | `okr.pruned` | Human or L3. Lists or removes closed goals whose items are all `cancelled` and have no open Ask, finding, alert, or surviving dependent. Refused as a whole when the ownership check (§7.1) fails for any item. Audit history stays, and the event records removed handles, titles and IDs |
 | `dossier move <D> --kr <KR> [--base-rev N]` | `dossier.moved` | In any state; takes the next W ordinal there. Leases, claims, runs and evidence stay |
@@ -334,7 +342,9 @@ First match wins.
 | Objective `in_progress` | An item is open, running or delivered |
 | Objective `idle` / `next` | Some item that is not cancelled / none |
 
-Board lanes sort `in_progress`, `idle`, `next`, `done`.
+Board lanes hold every Objective, closed ones included, in the order of their creation, whatever their state.
+A closed Objective counts in no total.
+Work shows them in this order with the same colours in every state; the confirmed count with a word (`652/656 in progress`, `2/2 closed`) says the state.
 
 ### 2.7 Steer (event schema)
 
@@ -2192,6 +2202,10 @@ Doctor warns if Linux cannot read pressure.
 
 A finished run records CPU seconds from reaped commands and their waited-for descendants, and its highest sampled process-tree memory.
 Missing samples or incomplete process accounting have a reason.
+A merge without a sample is also sampled as one of its commands starts, since they can all end between two periodic samples.
+A sample that could not be read does not take back the highest one read before.
+When L0 ended a run itself and refuses its receipt, the node reports once what the run used, for every role; a run whose node is gone has no measurement.
+macOS and Windows nodes report both readings as unavailable.
 It carries the time to lease, split by the scheduler’s observed causes, including resource waits, earlier runs of the same item and queue order.
 L0 records cause changes on maintenance passes and carries forward recorded pool or quota waits from before queueing.
 Time without an observed cause is reported as unobserved.
@@ -2378,12 +2392,19 @@ One rate covers writes of every lifetime.
 When a runtime does not report cache writes, and for earlier runs, the part is unknown and any writes remain inside the input count and its price.
 The current declarations are looked up by runtime and model across pools for every read, using the same rates for both periods of a comparison.
 Conflicting declarations, missing prices, or an incomplete token breakdown make the amount unavailable with a reason naming the model when known.
+A run that reports a total and no part is given the parts of the runs of the same runtime and model in the same read that report them, in their proportions.
+Such a run is marked as estimated from the mix; without such runs it stays not measured.
+The token-waste measure and its alert price the recorded parts only.
 Estimates are never stored on runs and have no effect on routing, budgets or dispatch.
 The existing declared `cost` is a separate relative routing weight.
 
 Amounts that include an estimate are marked estimated.
 A model run without reported cost or token usage is omitted and counted in settlement coverage.
 When only deterministic runs have an amount and model usage is missing, the total is unavailable.
+A total, share, average or median over several runs is computed from the runs that can be counted.
+When some cannot, the reading carries `coverage` with `counted`, `estimated` (counted runs estimated from the mix) and `of`; a complete figure carries none.
+It is unavailable, with the reason, only when no run can be counted.
+A figure is compared with the prior window, and may start an alert, only when at least 80% of its runs were measured themselves in both windows.
 
 Runaway protection relies only on bounds that are not dollars:
 
@@ -2739,7 +2760,7 @@ K7 applies to every reading.
 | Metric | Formula |
 |---|---|
 | **Active corrections per confirmed dossier** | `count(active corrections in W) / count(dossiers confirmed in W)`. An *active correction* is a `human` or `human-relayed` state-mutating steer outside routing-only changes (§2.7), or a `reject`/`modify` verdict on agent output, with `unsolicited=true`, i.e. not answering an Ask or a blind-sample request (§5.6), or a rule a person adds or says again (§6.5). Denied relayed entries are excluded. |
-| **Post-confirmation defect rate** | `count(mature confirmed dossiers with ≥1 defect.reported in [confirmed_at, confirmed_at+D)) / count(mature confirmed dossiers)`. D default **30 days**. Mature means `confirmed_at` is in `[W.from−D, W.to−D)` and `confirmed_at+D` is at or before `asOf`. |
+| **Post-confirmation defect rate** | `count(mature confirmed dossiers with ≥1 defect.reported in [confirmed_at, confirmed_at+D)) / count(mature confirmed dossiers)`. D default **30 days**. `confirmed_at` is the first confirmation of the item, so a reopened item stays in the cohort and its reopening counts as a defect. Mature means `confirmed_at` is in `[W.from−D, W.to−D)` and `confirmed_at+D` is at or before `asOf`. Without a mature confirmation the reading names the day the first one matures. |
 | **Cost per confirmed dossier** | Mean cost of fully priced dossiers confirmed in W. Count §10 amounts for all non-shadow runs through W.to, including earlier rounds, and hosted supervisor usage tied to the dossier through W.to. Include a dossier only if it has at least one amount and every counted run and usage has an amount. The ratio gives fully priced dossiers over all confirmations. The sample size counts all confirmations. Add the priced cost of non-item non-shadow runs overlapping W and untied hosted supervisor usage in W, divided by all confirmations. Name missing shared costs in the note. Show the priced untied supervisor cost separately as `shared_supervisor_cost`. The mean is unavailable when no dossier is fully priced. Per-dossier attributable cost (`dossier_costs`) uses §10 amounts for non-shadow runs overlapping W so spending on unconfirmed items stays visible. Execution roles are worker, reviewer, verifier, and merge. Meta roles are coordinator, auditor, and proposer. |
 
 Only `confirmed` dossiers appear in rate denominators.
@@ -2762,8 +2783,13 @@ Reports split confirmations by `confirm_basis`.
   The ratio gives priced runs over all overlapping runs, including unsettled ones.
   The sample size counts all overlapping runs.
   The share is unavailable without a positive priced total.
-- **Linkage rate** = commits linked to an item when first seen / observed Git commits on registered repositories.
-  Excluded are baseline commits from before the registration, unlinked fleet-only commits, and unlinked commits recorded as any delivery or as the landed result of a committed merge or publication.
+- **Linkage rate** = commits that belong to an item / observed Git commits on registered repositories.
+  A commit belongs to an item when the scan links it at first sight or when it is the landed result of a committed merge or publication.
+  A landed result counts once, whether or not L0 can scan the repository.
+  Excluded are baseline commits from before the registration, unlinked fleet-only commits, and the scan's own sighting of a delivery or a landed result.
+  With each landing the node reports how many commits the branch holds and how many the landing put there.
+  Where no scan has read the branch since, the difference between two successive landings counts as commits outside an item.
+  Such commits are counted from the second landing a branch has with these counts.
   Work that produces no commit is out of scope.
 - **Structure:** `active_global_rule_count` (unavailable without an active policy pack).
   Kernel lines are `make size`, not a metric.
@@ -2798,6 +2824,9 @@ Work shows the "what holds now" entries (§1.4) read-only.
 
 **Pipeline.**
 The Board shows six stages per item: work, verify, review, audit, merge (not for an item without a repository), confirm.
+On the item page each stage lists the records of the present round ("This delivery", or "This round" while there is none) apart from those of earlier attempts, and each heading counts its own list.
+L0 names the records of the present round (`present`, `current_probes`); the page compares identifiers only, and a stage the round has not reached holds only earlier ones.
+The one-line summary of a stage, also in its preview in Work, says where the stage stands in this round and how many records it lists from earlier attempts; "nothing recorded" stands only where both lists are empty.
 A **Requirement** or **Design** step stands before Work when a `plan` or `design` artifact is linked to the item or to a direct dependency (named with its status), or `--design-first` is set; a **Feedback** step after Confirm when a defect or reopening was recorded.
 In a `confirmed` or `cancelled` item no step reads `waiting_human`, `running` or `pending`: a leftover wait reads `skipped`, an audit step with findings `flagged`.
 The Board clears `NeedsHuman` for both states.
@@ -2877,15 +2906,26 @@ A final check failure or rejection is a miss as soon as it occurs.
 Acceptance is a pass only for the first delivery without an earlier failure, rejection or rework.
 Exclude deliveries still awaiting a result and divide passes by all scored deliveries.
 Declared cost share uses current declared cost.
+An effort without a declared cost of its own has the cost of its model.
+The share is unavailable for a model that no pool declares with a cost now.
 `model_use` groups runtime, model, effort and role, excluding verifier and merge.
 It shows runs, tokens, runtime share, first-pass rate and per-confirmation tokens and cost.
-Per-confirmation tokens need 80% token coverage and per-confirmation cost needs 80% settlement coverage.
-Both the model-use cost and model profile median cost use §10 amounts and are unavailable if any contributing run has usage that cannot be priced.
+Its token figures add the runs that report usage, and its cost the runs with a §10 amount, each with its coverage (§10).
+Per-confirmation tokens and cost cover the runs of the items confirmed in the window and divide by the items that the counted runs belong to, so that a run without a figure does not lower the average.
+The model profile median cost is the median of the runs with a §10 amount, with its coverage.
+A token group adds every reported total; its parts add the runs with a breakdown, and its coverage says how many of its runs, or supervisor usage reports, those are.
+Cache writes add the runs that report them, with `cache_write_coverage` counting those among the runs with a breakdown; the writes of the other runs stay inside input.
+A group is `token_parts_not_reported` only when none of its runs has a breakdown.
+Tokens per confirmed item carry the coverage of the finished runs of the counted items.
+For `cost_per_confirmed_dossier` the coverage counts items: an item with a run that cannot be counted is left out whole.
 `actions` counts orders, runtime changes, restarts and replays by supervisors, L2 and rules.
 
 `teuet efficiency` and its JSON show every part of the current 24 h token-waste measure, including the three largest contributors per part and unmeasured counts (§5.1).
 Status alerts, the daily digest and the Efficiency web view show the share's unit, its token counts, and the reason when pricing is unavailable.
 JSON token fields continue to report token counts.
+The Efficiency web view always shows every section, row and column of its design, on the desktop and on the phone.
+A figure without a value reads "Not available" and gives its reason in plain words on hover, key press and tap.
+An incomplete figure carries the mark "partial" with its counts, and a figure that can never stand reads "does not apply".
 
 ### 14.2 White-box rules
 - K4 and K7 apply: missing data renders as "unavailable" with a reason.

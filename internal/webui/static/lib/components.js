@@ -217,7 +217,7 @@ export function dossierLink(ctx, id, label, cls = "link mono") {
 
 // A reason that enumerates many ids ("... unavailable for a, b, c, d") collapses to a count; the full list stays in the tooltip.
 const ID_LIST = /^(.*?\bunavailable for )(.+)$/s;
-function reasonText(reason) {
+export function reasonText(reason) {
   const m = ID_LIST.exec(String(reason));
   const ids = m ? m[2].split(/,\s*/) : [];
   if (ids.length <= 3) return { text: humanToken("reason", reason) };
@@ -284,6 +284,13 @@ export function renderStalePill() {
   return el("span", { class: "pill pill-stale", dataset: { stale: "true", status: "stale" }, title: t("common.staleTitle") }, t("common.staleShort"));
 }
 
+// How complete a partial figure is, as L0 counted it; a complete figure carries no coverage.
+export function renderCoverage(c) {
+  if (!c) return null;
+  const key = c.of === 1 && c.estimated === 1 ? "common.coverageRun" : c.estimated ? "common.coverageEstimated" : "common.coverage";
+  return el("span", { class: "reading-coverage muted small", dataset: { coverage: "partial" } }, t(key, c));
+}
+
 export function renderReading(reading, formatter, opts = {}) {
   if (!reading || reading.value === undefined || reading.value === null) {
     return renderUnavailable(
@@ -304,6 +311,7 @@ export function renderReading(reading, formatter, opts = {}) {
     attrs,
     el("span", { class: "reading-val tabular" }, formatted),
     stale ? renderStalePill() : showPill ? renderBasisPill(basis, reading.note) : null,
+    renderCoverage(reading.coverage),
   );
 }
 
@@ -602,11 +610,8 @@ export function meter(segments) {
 
 // The Objective/KR state chip tones of SPEC 2.4 (achieved ok-text, landed-open ink-2, in-progress/idle plain
 // ink, no-work/paused/next muted); "done" reuses the achieved tone.
-const CHIP_TONE = { achieved: "ok", done: "ok", landed_open: "ink2", in_progress: "ink", idle: "ink" };
-
 export function stateChip(kind, text) {
-  const tone = CHIP_TONE[kind] || "muted";
-  return el("span", { class: "chip-state", dataset: { kind, tone } }, text);
+  return el("span", { class: "chip-state", dataset: { kind } }, text);
 }
 
 // ---- What a dossier produced -------------------------------------------------------------------------------------------

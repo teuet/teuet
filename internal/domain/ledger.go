@@ -336,6 +336,20 @@ func (o Observation) IsUnlinkedFleetCommit() bool {
 	return o.AutoLinkedDossierID == nil && IsFleetBranch(o.Ref)
 }
 
+// LandingCountField names the change of a committed merge that holds its LandingCount.
+const LandingCountField = "landing_count"
+
+// LandingCount is what the node counted when it landed a delivery: the commits the branch holds
+// with the landing (Height) and those the landing put there (Added). L0 adds the repository and
+// the branch. Two successive counts of a branch give the commits that arrived outside an item
+// where L0 has no checkout (SPEC §13.3).
+type LandingCount struct {
+	RepoID ID     `json:"repo_id,omitempty"`
+	Branch string `json:"branch,omitempty"`
+	Height int    `json:"height"`
+	Added  int    `json:"added"`
+}
+
 // EntityKind identifies a ledger record in an audit or evidence reference (SPEC §1.3 K3, §14.2).
 type EntityKind string
 

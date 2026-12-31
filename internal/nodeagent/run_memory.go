@@ -64,6 +64,18 @@ func (a *agent) sampleRunMemory(context.Context) error {
 	return nil
 }
 
+// sampleShortMerge reads the memory of a merge without a sample as one of its commands starts:
+// they can all end between two periodic samples.
+func (a *agent) sampleShortMerge(id domain.ID) {
+	a.mu.Lock()
+	run := a.mergeMemory[id]
+	sampled := run == nil || run.peak > 0
+	a.mu.Unlock()
+	if read := a.readMachine().runMemory; !sampled && read != nil {
+		a.sampleMemory(read, true)
+	}
+}
+
 func (a *agent) readRunMemory(read func([]string) (map[string]uint64, error)) {
 	if read == nil {
 		return
@@ -218,12 +230,13 @@ func (a *agent) processUsage(id domain.ID, cpu *runCPU) *domain.ProcessUsage {
 	switch {
 	case !supported:
 		u.PeakUnavailable = "process tree memory is unavailable on this system"
+	case run != nil && run.peak > 0:
+		// One failed read does not take back what the other samples measured.
+		u.PeakBytes = new(run.peak)
 	case run != nil && run.sampleFailed:
 		u.PeakUnavailable = "process tree memory sampling failed"
-	case run == nil || run.peak == 0:
-		u.PeakUnavailable = "no process tree memory sample"
 	default:
-		u.PeakBytes = new(run.peak)
+		u.PeakUnavailable = "no process tree memory sample"
 	}
 	return u
 }

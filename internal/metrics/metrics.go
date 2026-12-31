@@ -16,7 +16,7 @@ import (
 
 // Metric definitions and reporting thresholds are fixed by SPEC §13 and Appendix A.
 const (
-	DefinitionVersion = 7 // 7: cost and overhead report priced coverage
+	DefinitionVersion = 8 // 8: landings count in the linkage rate; defects follow the first confirmation
 	Window            = 28 * 24 * time.Hour
 	DefectMaturity    = 30 * 24 * time.Hour
 	HitWindow         = 24 * time.Hour
@@ -110,7 +110,7 @@ type reporter struct {
 // Earlier openings, scans and run events can supply evidence for a window.
 var historicalEvidence = []domain.EventKind{
 	domain.EventDossierStateChanged, domain.EventDefectReported, domain.EventDossierReopened,
-	domain.EventAskOpened, domain.EventRepoScanned,
+	domain.EventAskOpened, domain.EventRepoScanned, domain.EventSideEffectCommitted,
 	domain.EventRunCompleted, domain.EventRunReceipt, domain.EventHostedTokenUsage,
 }
 
@@ -198,6 +198,10 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 			return fmt.Errorf("read model prices: %w", err)
 		}
 		prices := ModelPrices(pools)
+		// The waste measure keeps the recorded runs, as its alert does; every other figure
+		// prices a total without a breakdown with the mix of its runtime and model.
+		recorded := runs
+		runs = domain.EstimateTokenParts(runs)
 		// Both windows share the same facts. Only the actions and cohorts differ.
 		repos := sync.OnceValues(func() ([]domain.Repository, error) { return rd.Repositories(ctx) })
 		observations := sync.OnceValues(func() ([]domain.Observation, error) { return rd.Observations(ctx, nil) })
@@ -239,7 +243,7 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 				}
 			}
 
-			confirmed, mature, defects := confirmationCohorts(dossiers, evidence, report)
+			confirmed, mature, defects, immature := confirmationCohorts(dossiers, evidence, report)
 			var corrections, interventions cohort
 			var active []Correction
 			for _, event := range actions {
@@ -268,7 +272,7 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 			report.Measurements = []Measurement{
 				rate(ActiveCorrections, corrections, confirmed, asOf, "no confirmed dossiers in the window"),
 				rate(HumanInterventions, interventions, confirmed, asOf, "no confirmed dossiers in the window"),
-				rate(ReportedDefectRate, defects, mature, asOf, "no mature confirmations for ledger-reported defects"),
+				rate(ReportedDefectRate, defects, mature, asOf, immature),
 				median, p95, linkage, costPer, metaShare,
 			}
 			if efficiency == nil {
@@ -300,7 +304,7 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 					hosted = append(hosted, row)
 				}
 			}
-			efficiency.TokenWaste = MeasureTokenWaste(dossiers, runs, hosted, prices, asOf)
+			efficiency.TokenWaste = MeasureTokenWaste(dossiers, recorded, hosted, prices, asOf)
 			efficiency.TokenWasteChanges, err = TokenWasteChanges(actions)
 			return err
 		}

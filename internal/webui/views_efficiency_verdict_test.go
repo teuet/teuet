@@ -8,10 +8,12 @@ import (
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/testutil/cdp"
 )
 
-const observationReason = "no Git observations in this window"
+// observationReason is the sentence the page shows for the code L0 gives.
+const observationReason = "There are no Git observations in this window."
 
 // liveShapedEfficiency mirrors a live payload: a healthy autonomy number, an over-cap
 // meta-overhead share, an unavailable defect rate and an unavailable linkage rate.
@@ -19,7 +21,7 @@ func liveShapedEfficiency(base domain.EfficiencyView) domain.EfficiencyView {
 	now := base.AsOf
 	measured, estimated := domain.BasisMeasured, domain.BasisEstimated
 	noObservations := func(name string) domain.MetricReading {
-		return domain.MetricReading{Name: name, Category: "weight", Reading: domain.Unavailable[float64](observationReason, now), Evidence: domain.EmptyEvidence()}
+		return domain.MetricReading{Name: name, Category: "weight", Reading: domain.Unavailable[float64](metrics.ReasonCode("no_window_observations", nil), now), Evidence: domain.EmptyEvidence()}
 	}
 	base.Primary = []domain.MetricReading{
 		{Name: "post_confirmation_defect_rate", Category: "primary", Reading: domain.Unavailable[float64]("no mature confirmations for ledger-reported defects", now), Evidence: domain.EmptyEvidence()},
@@ -35,9 +37,9 @@ func liveShapedEfficiency(base domain.EfficiencyView) domain.EfficiencyView {
 	return base
 }
 
-// TestEfficiencyVerdictStripAndCollapse: the first screen answers "saving effort without hurting
-// quality, and what is off target"; headlines are not repeated and shared unavailable reasons collapse.
-func TestEfficiencyVerdictStripAndCollapse(t *testing.T) {
+// TestEfficiencyVerdictStripAndFullTables: the first screen answers "saving effort without hurting
+// quality, and what is off target"; headlines are not repeated and a theme without values keeps its table.
+func TestEfficiencyVerdictStripAndFullTables(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
@@ -80,7 +82,7 @@ func TestEfficiencyVerdictStripAndCollapse(t *testing.T) {
 		t.Errorf("cost headline basis = %q, want est.", got)
 	}
 
-	if got := js(`return document.querySelector('[data-verdict="post_confirmation_defect_rate"]').innerText`); !strings.Contains(got, "no mature confirmations") {
+	if got := js(`return document.querySelector('[data-verdict="post_confirmation_defect_rate"]').textContent`); !strings.Contains(got, "no mature confirmations") {
 		t.Errorf("unavailable defect block must carry its reason: %s", got)
 	}
 
@@ -98,19 +100,16 @@ func TestEfficiencyVerdictStripAndCollapse(t *testing.T) {
 		t.Errorf("shared supervisor cost line = %q, want $2.00 and est.", got)
 	}
 
-	// A section whose metrics are all unavailable for the same reason collapses to one muted line
-	// naming them all and stating the reason once (SPEC §4.3), not a dashed box or a per-row group.
-	if got := js(`return document.querySelectorAll('[data-section="theme-throughput"] [data-key="unavailable"]').length`); got != "1" {
-		t.Fatalf("collapsed unavailable line = %s, want 1", got)
+	// A theme whose metrics are all unavailable keeps its table: the row is there with all five
+	// cells and its reason, nothing is folded into a line.
+	if got := js(`return document.querySelectorAll('[data-section="theme-throughput"] tr[data-metric="linkage_rate"] > td').length`); got != "5" {
+		t.Fatalf("linkage row cells = %s, want 5", got)
 	}
-	group := js(`return document.querySelector('[data-section="theme-throughput"] [data-key="unavailable"]').innerText`)
-	for _, want := range []string{"Auto-linkage rate", observationReason} {
+	group := js(`return document.querySelector('[data-section="theme-throughput"]').textContent`)
+	for _, want := range []string{"Auto-linkage rate", "Not available", observationReason} {
 		if !strings.Contains(group, want) {
-			t.Errorf("collapsed line missing %q: %s", want, group)
+			t.Errorf("throughput table missing %q: %s", want, group)
 		}
-	}
-	if n := strings.Count(js(`return document.querySelector('[data-section="theme-throughput"]').innerText`), observationReason); n != 1 {
-		t.Errorf("shared reason rendered %d times in its group, want 1", n)
 	}
 
 	// Per-tier predictability is a table: samples, expected wall and tokens, p95 ratios.
@@ -118,4 +117,43 @@ func TestEfficiencyVerdictStripAndCollapse(t *testing.T) {
 		t.Errorf("predictability table has no tier rows")
 	}
 	browser.AssertClean(t)
+}
+
+// TestEfficiencyReasonsSayWhen: a figure without data says why and from when, in both languages.
+func TestEfficiencyReasonsSayWhen(t *testing.T) {
+	t.Parallel()
+	chrome := cdp.RequireChromium(t)
+	srv := insightsServer(t, func(int) domain.EfficiencyView {
+		view := liveShapedEfficiency(newGovMockState().efficiency)
+		at := view.AsOf
+		view.Primary[0].Reading = domain.Unavailable[float64](`{"code":"no_mature_confirmations","days":30,"from":"2027-01-09"}`, at)
+		row := domain.ProfileWorkType{WorkType: "all", Worker: true, Complexity: domain.ComplexityS, Runs: 5, SuccessRate: domain.Measured(.5, at), ReworkRate: domain.Measured(.5, at), MedianDispatchToConfirmed: domain.Measured(840.0, at), Cost: domain.Measured(1.5, at)}
+		view.Profiles = []domain.ModelProfile{{Runtime: "codex", Model: "alice", Effort: "high", Runs: 5, DeclaredCostShare: domain.Unavailable[float64]("no declared cost", at), ByWorkType: []domain.ProfileWorkType{row}}}
+		view.ProfilesTotal = domain.ListCount{Total: 1}
+		return view
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	browser := cdp.Start(t, ctx, chrome)
+	for _, tc := range []struct {
+		lang string
+		want []string
+	}{
+		{"en", []string{"no confirmation is 30 days old yet; the first one is on 2027-01-09", "no pool declares a cost for this model now"}},
+		{"zh", []string{"还没有满 30 天的确认记录，最早的一条将于 2027-01-09 期满", "目前没有运行池为该模型声明成本"}},
+	} {
+		browser.Navigate(t, srv.URL+"/#/insights/efficiency")
+		browser.Eval(t, `localStorage.setItem("teuet.lang", "`+tc.lang+`")`)
+		browser.Navigate(t, srv.URL+"/?"+tc.lang+"#/insights/efficiency")
+		browser.WaitSelector(t, `.profile-table tbody tr`)
+		text := browser.EvalString(t, `document.querySelector('[data-view="efficiency"]').textContent`)
+		for _, want := range tc.want {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s page misses %q", tc.lang, want)
+			}
+		}
+		if strings.Contains(text, "no_mature_confirmations") {
+			t.Errorf("%s page shows the code of the reason", tc.lang)
+		}
+	}
 }

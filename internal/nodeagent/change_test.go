@@ -500,7 +500,7 @@ func TestBlockedPatchWithholdsPatchButDelivers(t *testing.T) {
 			if _, err := merge.RunGit(ctx, req.CWD, "add", "."); err != nil {
 				return err
 			}
-			if _, err := merge.RunGit(ctx, req.CWD, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "add token"); err != nil {
+			if _, err := merge.RunGit(ctx, req.CWD, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "add token", "-m", "It reads "+secret); err != nil {
 				return err
 			}
 			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
@@ -542,6 +542,13 @@ func TestBlockedPatchWithholdsPatchButDelivers(t *testing.T) {
 		}
 		if bytes.Contains(raw, []byte(secret)) || !bytes.Contains(raw, []byte("[REDACTED")) {
 			t.Fatalf("staged redacted patch unexpected content: %s", raw)
+		}
+		// The commit names its patch and hands its message over after the same scan.
+		if len(receipt.Commits) != 1 || receipt.Commits[0].CommitSHA256 != *receipt.DeliverySHA256 || receipt.Commits[0].PatchSHA256 != patchArt.SHA256 {
+			t.Fatalf("receipt.Commits = %+v, want the delivery with patch %s", receipt.Commits, patchArt.SHA256)
+		}
+		if message := receipt.Commits[0].Message; !strings.HasPrefix(message, "add token\n\nIt reads [REDACTED") || strings.Contains(message, secret) {
+			t.Fatalf("commit message = %q", message)
 		}
 	})
 }

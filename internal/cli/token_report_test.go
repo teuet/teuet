@@ -42,4 +42,8 @@ func TestCacheWritesInCLIReadings(t *testing.T) {
 	if got := formatReadingFloat(cost, "$%.2f"); got != "$1.50 (estimated, cache writes priced as input)" {
 		t.Errorf("cost = %q", got)
 	}
+	cost.Coverage = &domain.Coverage{Counted: 119, Estimated: 3, Of: 160}
+	if got := formatReadingFloat(cost, "$%.2f"); !strings.HasSuffix(got, " [119 of 160 runs, 3 with an estimated breakdown]") {
+		t.Errorf("partial cost = %q, want its coverage", got)
+	}
 }

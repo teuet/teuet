@@ -10,14 +10,14 @@ import {
   el,
   dossierLink,
   renderReading as renderReadingRaw,
+  renderCoverage,
   renderBasisPill as renderBasisPillRaw,
   renderStatusPill,
-  renderUnavailable,
+  reasonText,
   renderTonePill,
   renderChip,
   renderEvidenceButton,
   renderSectionHeader,
-  renderEmptyState,
   renderKpi,
   renderFactStrip,
   renderEvidenceInset,
@@ -27,7 +27,25 @@ import {
 } from '../lib/components.js';
 
 // Every value on this page is measured unless marked: only estimated/unavailable bases get a pill.
-const renderReading = (reading, fmt, opts) => renderReadingRaw(reading, fmt, { ...opts, showBasis: false });
+// A figure without a value never leaves its cell blank (K7): "Not available" in quiet text, its
+// reason one hover (title), Enter or tap (<details>) away.
+function notAvailable(reason) {
+  const { text } = reasonText(reason || t('efficiency.noMeasurement'));
+  return el('details', { class: 'reading-unavail', 'data-unavailable': 'true' },
+    el('summary', { class: 'reading-unavail-tag', title: text }, t('efficiency.notAvailable')),
+    el('span', { class: 'reading-unavail-reason' }, text));
+}
+// Where nothing can ever stand, which is not the same as missing. L0 says so with these reasons.
+const NOT_APPLICABLE = new Set(['worker runs only']);
+const notApplicable = (why) => el('span', { class: 'muted', 'data-not-applicable': 'true', title: why }, t('efficiency.notApplicable'));
+// A value L0 reports as incomplete carries the counts it rests on.
+const partialMark = (counts, note) => el('span', { class: 'partial-mark small', 'data-partial': 'true', title: note ? humanToken('reason', note) : undefined },
+  el('span', { class: 'pill pill-muted' }, t('efficiency.partial')), ` ${counts}`);
+const renderReading = (reading, fmt) => (reading?.value != null ? renderReadingRaw(reading, fmt, { showBasis: false })
+  : NOT_APPLICABLE.has(reading?.unavailable) ? notApplicable(humanToken('reason', reading.unavailable)) : notAvailable(reading?.unavailable));
+const orNotAvailable = (value, reason, fmt = String) => (value == null || value === '' ? notAvailable(reason) : fmt(value));
+// A table keeps its columns when it has no rows: one quiet line stands under the header.
+const rowsOr = (rows, cols, text) => (rows.length ? rows : [el('tr', { class: 'empty-row' }, el('td', { colspan: cols, class: 'muted' }, text))]);
 const renderBasisPill = (basis, reason) => (String(basis).toLowerCase() === 'measured' ? null : renderBasisPillRaw(basis, reason));
 
 const METRIC_META = {
@@ -79,8 +97,7 @@ function metricTone(meta, reading) {
 const TONE_LABEL = { ok: 'efficiency.status.ok', warn: 'efficiency.status.warn', danger: 'efficiency.status.over' };
 
 const arr = (v) => (Array.isArray(v) ? v : []);
-const missing = (name) => ({ name, reading: { unavailable: t('efficiency.audit.missing') } });
-const dash = '—';
+const missing = (name) => ({ name, reading: { unavailable: t('efficiency.notReported') } });
 
 const dossierChips = (ids, ctx, handles) =>
   el('span', { class: 'row wrap', 'data-named-dossiers': 'true' },
@@ -88,9 +105,8 @@ const dossierChips = (ids, ctx, handles) =>
 
 // The delta of a metric against its prior-window reading (SPEC §5.2 item 7, §4.3): an arrow, the
 // absolute change formatted to the metric's own precision, "vs prior Nd", coloured by whether the
-// move is in the metric's good direction. A metric with no prior-window reading shows no delta node
-// at all — tiles and rows alike — rather than repeating "no prior data" everywhere; the page states
-// that once, under the verdict tiles (SPEC §4.3).
+// move is in the metric's good direction. Without a prior-window reading there is no delta: a tile
+// leaves it out and a table row says "Not available" in its Delta cell.
 function metricDelta(m, meta, days) {
   const cur = m.reading || {};
   if (cur.unavailable || cur.value == null) return null;
@@ -117,15 +133,18 @@ function metricValue(m, meta) {
   const ratio = m.ratio || null;
   const n = m.sample_size ?? 0;
   const coverage = ratio && meta.ratioLabel ? t(`efficiency.ratio.${meta.ratioLabel}`, { n: ratio.numerator, of: ratio.denominator }) : null;
-  if (reading.unavailable) return { node: renderUnavailable(reading.unavailable), ratio: coverage };
+  const partial = Boolean(coverage) && ratio.numerator < ratio.denominator;
+  if (reading.unavailable) return { node: notAvailable(reading.unavailable), ratio: coverage, partial };
   if (ratio && ratio.denominator > 0 && n > 0 && n < 10 && !meta.ratioLabel) return { text: `${ratio.numerator}/${ratio.denominator}`, small: true };
-  if (reading.value == null) return { node: renderUnavailable(t('efficiency.noMeasurement')) };
+  if (reading.value == null) return { node: notAvailable() };
   const f = formatMetricScalar(reading.value, meta.kind);
   const ratioText = ratio && ratio.denominator > 0
     ? (coverage || `(${ratio.numerator}/${ratio.denominator})`)
     : null;
-  return { text: meta.capCount ? `${f} / ${meta.capCount}` : f, ratio: ratioText };
+  return { text: meta.capCount ? `${f} / ${meta.capCount}` : f, ratio: ratioText, partial };
 }
+// The counts beside a value: marked "partial" when L0 counted fewer than all.
+const coverageNode = (v, note) => (!v.ratio ? null : v.partial ? partialMark(v.ratio, note) : el('span', { class: 'muted mono small num' }, v.ratio));
 
 // A view/metric's own Evidence carries a count and digest, never the id list (live-budget
 // requirement 1); evidenceCount/artifactCountOf fall back to array length for a caller (a test
@@ -186,12 +205,10 @@ const categoryTitle = (m) => (m.category ? t(`efficiency.category.${m.category}`
 const labelOf = (m) => (METRIC_META[m.name] ? t(`efficiency.metric.${m.name}`) : m.name.replaceAll('_', ' '));
 const capText = (meta) => (meta.cap != null ? fmtPct(meta.cap) : meta.capCount != null ? String(meta.capCount) : null);
 
-// One MetricReading as a table row: metric | value | (delta) | (target) | n, evidence an icon at
-// the row's end. On the phone each row is a stacked block of label/value pairs. hasDelta/
-// hasTarget are decided once per table (never per row) by whether ANY row in it actually has that
-// data: a column every row would leave empty is dropped from the table entirely, not printed as
-// dead width (SPEC §4.3) — see hasDeltaFor/hasTargetFor and metricsTable below.
-function metricRow(m, asOf, ctx, handles, days, hasDelta, hasTarget) {
+// One MetricReading as a table row: metric | value | delta | target | n, evidence an icon at the
+// row's end. Every row has all five cells, whatever data it has. On the phone each row is a
+// stacked block of label/value pairs.
+function metricRow(m, asOf, ctx, handles, days) {
   const meta = METRIC_META[m.name] || { kind: 'num' };
   const reading = m.reading || {};
   const tone = metricTone(meta, reading);
@@ -209,56 +226,22 @@ function metricRow(m, asOf, ctx, handles, days, hasDelta, hasTarget) {
   const old = reading.freshness && !reading.unavailable && Date.parse(asOf) - Date.parse(reading.freshness) > STALE_AFTER_MS;
   const valueCell = el('td', { class: 'metric-value', title: reading.freshness ? fmtTime(reading.freshness) : undefined },
     v.node || el('span', { class: 'num', 'data-small-sample': v.small ? 'true' : null }, v.text),
-    v.ratio ? el('span', { class: 'muted mono small num' }, v.ratio) : null,
+    coverageNode(v, reading.note),
     !reading.unavailable && reading.basis ? renderBasisPill(reading.basis, reading.note) : null,
     old ? el('span', { class: 'muted small' }, ` ${agoText(reading.freshness, asOf)}`) : null,
     v.small ? renderTonePill(t('efficiency.smallSampleN', { n: m.sample_size ?? 0 }), 'warn') : null,
     TONE_LABEL[tone] ? renderTonePill(t(TONE_LABEL[tone]), tone) : null);
-  const deltaCell = hasDelta ? el('td', { class: 'metric-delta-cell' }, metricDelta(m, meta, days)) : null;
-  // Target only prints a real numeric cap; the old "lower/higher is better" text is gone — the delta's colour carries direction.
-  const targetCell = hasTarget ? el('td', { class: 'muted small metric-target' }, cap != null ? t('efficiency.target.cap', { cap }) : null) : null;
+  const deltaCell = el('td', { class: 'metric-delta-cell', 'data-label': t('efficiency.col.delta') },
+    metricDelta(m, meta, days) || notAvailable(reading.unavailable || m.prior?.unavailable || t('efficiency.noPriorWindow')));
+  // Target prints a real numeric cap; a metric without a defined one has none to miss.
+  const targetCell = el('td', { class: 'muted small metric-target', 'data-label': t('efficiency.col.target') },
+    cap != null ? t('efficiency.target.cap', { cap }) : notApplicable(t('efficiency.target.none')));
   const nCell = el('td', { class: 'mono num small metric-n' }, String(m.sample_size ?? 0),
     evidenceIcon(m.evidence, ctx, t('efficiency.metricEvidence', { label: labelOf(m) }), { observation_ids: m.observation_ids },
       `efficiency:${m.name}`, windowOf(asOf, days)));
   const tr = el('tr', { 'data-key': m.name, 'data-metric': m.name, 'data-category': m.category || '', 'data-tone': tone || 'neutral' },
     nameCell, valueCell, deltaCell, targetCell, nCell);
   return tr;
-}
-
-// Consecutive unavailable readings that share one reason collapse into a single line naming them all (K7 keeps the reason).
-function unavailableRun(run, hasDelta, hasTarget) {
-  const reason = run[0].reading.unavailable;
-  const colspan = 3 + (hasDelta ? 1 : 0) + (hasTarget ? 1 : 0);
-  return el('tr', { 'data-key': `unavail:${run[0].name}`, 'data-unavail-group': run.map((m) => m.name).join(' '), 'data-tone': 'unavail' },
-    el('td', { colspan }, el('span', { class: 'unavail-names' }, `${run.map(labelOf).join(', ')}: `), renderUnavailable(reason)));
-}
-
-function metricRows(list, asOf, ctx, handles, days, hasDelta, hasTarget) {
-  const rows = [];
-  for (let i = 0; i < list.length;) {
-    const reason = list[i].reading?.unavailable;
-    let j = i + 1;
-    while (reason && !list[i].ratio && j < list.length && !list[j].ratio && list[j].reading?.unavailable === reason) j++;
-    rows.push(j - i > 1 ? unavailableRun(list.slice(i, j), hasDelta, hasTarget) : metricRow(list[i], asOf, ctx, handles, days, hasDelta, hasTarget));
-    i = j;
-  }
-  return rows;
-}
-
-// hasDeltaFor/hasTargetFor decide, once per table from every row it is about to show (list may
-// include a quality table's paired audit rows, appended by the caller), whether the Delta/Target
-// column has anything in it at all. A metric with no prior-window reading or no numeric cap still
-// renders — K7, it is never hidden — but a whole column no row in the table can fill is dropped
-// instead of printed empty (SPEC §4.3, requirement: empty metric columns are hidden).
-const hasDeltaFor = (list, days, anyPrior) => anyPrior && list.some((m) => metricDelta(m, METRIC_META[m.name] || { kind: 'num' }, days) != null);
-const hasTargetFor = (list) => list.some((m) => capText(METRIC_META[m.name] || {}) != null);
-
-function metricsTable(list, asOf, ctx, handles, days, hasDelta, hasTarget, ...extraBodies) {
-  const cols = ['metric', 'value', hasDelta && 'delta', hasTarget && 'target', 'n'].filter(Boolean);
-  const head = cols.map((k) => el('th', { scope: 'col', class: `metric-th-${k}` }, t(`efficiency.col.${k}`)));
-  return el('div', { class: 'table-wrap', 'data-key': 'rows' },
-    el('table', { class: 'table metric-table', 'data-cols': cols.join(' ') }, el('thead', {}, el('tr', {}, ...head)),
-      el('tbody', {}, ...metricRows(list, asOf, ctx, handles, days, hasDelta, hasTarget)), ...extraBodies));
 }
 
 // The verdict: the four numbers that answer "saving effort without hurting quality?", anything over its cap named first.
@@ -276,7 +259,7 @@ function verdictSection(all, days, anyPrior) {
         const over = metricTone(meta, m.reading) === 'danger';
         return t(over ? 'efficiency.off.over' : 'efficiency.off.near', { label: labelOf(m), value: formatMetricScalar(m.reading.value, meta.kind), cap: capText(meta) });
       }).join(' '));
-  const blocks = VERDICT.map((name) => all.find((m) => m.name === name)).filter(Boolean).map((m) => {
+  const blocks = VERDICT.map((name) => all.find((m) => m.name === name)).map((m) => {
     const meta = METRIC_META[m.name];
     const v = metricValue(m, meta);
     const tone = metricTone(meta, m.reading);
@@ -287,12 +270,10 @@ function verdictSection(all, days, anyPrior) {
       hint: cap != null ? t('efficiency.target.cap', { cap }) : null,
     });
     block.dataset.verdict = m.name;
-    // The per-tile delta/"no prior data" line only exists when some metric in the window has
-    // prior data; when none does, the page says so once in the footer instead (SPEC §4.3).
     const delta = anyPrior ? metricDelta(m, meta, days) : null;
     if (delta) block.appendChild(delta);
     const value = block.querySelector('.kpi-value');
-    if (meta.ratioLabel && v.ratio) value.after(el('span', { class: 'muted small' }, v.ratio));
+    if (meta.ratioLabel && v.ratio) value.after(coverageNode(v, m.reading?.note));
     if (meta.ratioLabel && m.reading?.note) block.appendChild(el('span', { class: 'muted small' }, humanToken('reason', m.reading.note)));
     if (m.reading?.basis === 'estimated') value.after(renderBasisPill('estimated', m.reading.note));
     if (!v.node && !v.small && TICK_KINDS.has(meta.kind)) Object.assign(value.dataset, { tick: String(meta.kind === 'pct' ? m.reading.value * 100 : m.reading.value), tickKind: meta.kind, tickKey: m.name });
@@ -303,10 +284,8 @@ function verdictSection(all, days, anyPrior) {
     el('div', { class: 'verdict-strip', 'data-key': 'blocks' }, ...blocks), noPriorNote(all, anyPrior));
 }
 
-// Once some metric in the window does have prior data, the per-metric "no prior data" line
-// disappears (metricDelta already returns an empty cell for it); this single line under the tiles
-// says, once, which metrics still have none — or the generic fallback when most of them don't
-// (SPEC §4.3).
+// Once some metric in the window has prior data, this single line under the tiles says which
+// metrics still have none, or the generic fallback when most of them don't.
 function noPriorNote(all, anyPrior) {
   if (!anyPrior) return null; // the whole-system case already has its own once-only footer line
   const hasPrior = (m) => m?.prior && m.prior.value != null;
@@ -318,24 +297,14 @@ function noPriorNote(all, anyPrior) {
   return el('p', { class: 'muted small', 'data-key': 'no-prior-note' }, text);
 }
 
-// A section whose metrics are all unavailable (and carries no extra body) collapses to one muted line (SPEC §4.3).
-function themeSection(th, list, asOf, ctx, handles, days, anyPrior, extraMetrics = [], note = null) {
-  const allUnavailable = list.length > 0 && extraMetrics.length === 0 && list.every((m) => m.reading?.unavailable && !m.ratio);
-  let body;
-  if (list.length === 0 && extraMetrics.length === 0) {
-    body = el('p', { class: 'small muted', 'data-key': 'unavailable' }, t('efficiency.primary.empty'));
-  } else if (allUnavailable) {
-    body = el('p', { class: 'small muted', 'data-key': 'unavailable' },
-      t('efficiency.section.unavailable', { names: list.map(labelOf).join(', '), reason: humanToken('reason', list[0].reading.unavailable) }));
-  } else {
-    const combined = [...list, ...extraMetrics];
-    const hasDelta = hasDeltaFor(combined, days, anyPrior);
-    const hasTarget = hasTargetFor(combined);
-    const extra = extraMetrics.length > 0
-      ? el('tbody', { 'data-key': 'audit-pair', 'data-audit-pair': 'precision-catch' }, ...extraMetrics.map((m) => metricRow(m, asOf, ctx, handles, days, hasDelta, hasTarget)))
-      : null;
-    body = metricsTable(list, asOf, ctx, handles, days, hasDelta, hasTarget, extra);
-  }
+// One theme: its metrics as a table of always the same five columns; the quality theme appends the audit pair as its own tbody.
+function themeSection(th, list, asOf, ctx, handles, days, extraMetrics, note) {
+  const row = (m) => metricRow(m, asOf, ctx, handles, days);
+  const head = ['metric', 'value', 'delta', 'target', 'n'].map((k) => el('th', { scope: 'col' }, t(`efficiency.col.${k}`)));
+  const body = el('div', { class: 'table-wrap', 'data-key': 'rows' },
+    el('table', { class: 'table metric-table' }, el('thead', {}, el('tr', {}, ...head)),
+      el('tbody', {}, ...list.map(row)),
+      extraMetrics.length > 0 ? el('tbody', { 'data-key': 'audit-pair', 'data-audit-pair': 'precision-catch' }, ...extraMetrics.map(row)) : null));
   return section(`theme-${th.key}`, t(`efficiency.theme.${th.key}`), t(`efficiency.theme.${th.key}.sub`), body, note);
 }
 
@@ -376,11 +345,11 @@ export function build({ view, handles: handleMap }, ctx, firstPaint = false) {
   const win = view.window ?? {};
   const days = win.from && win.to ? Math.round((Date.parse(win.to) - Date.parse(win.from)) / 86400000) : DEFAULT_DAYS;
   const ah = view.audit_health;
-  const all = [...arr(view.primary), ...arr(view.diagnostic), ...arr(view.weight)];
-  const auditPair = ah ? [ah.precision || missing('audit_precision'), ah.catch_rate || missing('audit_catch_rate')] : [];
-  // The Delta column/tile line only exists at all once some metric in the window has prior-window
-  // data; when the whole system is younger than one window, say that once in the footer instead
-  // of repeating "no prior data" on every tile and row (SPEC §4.3).
+  // Every metric of the design has its row and tile; one L0 did not report stands as not available.
+  const reported = [...arr(view.primary), ...arr(view.diagnostic), ...arr(view.weight)];
+  const all = [...reported, ...THEMES.flatMap((th) => th.metrics).filter((name) => !reported.some((m) => m.name === name)).map(missing)];
+  const auditPair = [ah?.precision || missing('audit_precision'), ah?.catch_rate || missing('audit_catch_rate')];
+  // When the whole system is younger than one window, the footer says so once.
   const hasPrior = (m) => m?.prior && m.prior.value != null;
   const anyPrior = [...all, ...auditPair].some(hasPrior);
 
@@ -389,32 +358,29 @@ export function build({ view, handles: handleMap }, ctx, firstPaint = false) {
   // Verdict first — it sits right under the chrome; every provenance line moves to the footer (SPEC §4.3).
   page.appendChild(verdictSection(all, days, anyPrior));
   const fill = () => {
-    if (view.landing_to_confirmation) page.appendChild(landingToConfirmationSection(view.landing_to_confirmation));
-    if (view.item_elapsed) page.appendChild(itemElapsedSection(view.item_elapsed));
+    page.appendChild(landingToConfirmationSection(view.landing_to_confirmation || {}));
+    page.appendChild(itemElapsedSection(view.item_elapsed || { current: {} }));
     const byName = (name) => all.find((m) => m.name === name);
     const groups = THEMES.map((th) => th.metrics.map(byName).filter(Boolean));
     const placed = new Set(groups.flat());
     groups[groups.length - 1].push(...all.filter((m) => !placed.has(m)));
     THEMES.forEach((th, i) => {
-      // Audit precision and catch rate are always reported together, inside the quality group; the
-      // pair shares that table's own Delta/Target columns, so it is passed as data here, not a
-      // pre-built tbody -- themeSection decides those columns from the whole table's rows, pair included.
-      const extraMetrics = th.key === 'quality' && ah ? auditPair : [];
+      // Audit precision and catch rate are always reported together, inside the quality group.
+      const extraMetrics = th.key === 'quality' ? auditPair : [];
       const note = th.key === 'cost' && view.shared_supervisor_cost
         ? el('p', { class: 'small', 'data-key': 'shared-supervisor-cost' },
           t('efficiency.cost.sharedSupervisor'), ' ', renderReading(view.shared_supervisor_cost, fmtUSD))
         : null;
-      page.appendChild(themeSection(th, groups[i], asOf, ctx, handles, days, anyPrior, extraMetrics, note));
+      page.appendChild(themeSection(th, groups[i], asOf, ctx, handles, days, extraMetrics, note));
     });
     page.appendChild(el('p', { class: 'muted small', 'data-key': 'scope' }, t('efficiency.weight.scope')));
-    if (!ah) page.appendChild(renderUnavailable(t('efficiency.audit.unavailable')));
 
-    if (view.token_waste?.length) page.appendChild(tokenWasteSection(view.token_waste));
-    if (view.token_report) page.appendChild(tokenReportSection(view.token_report, ctx, handles));
-    if (view.model_use) page.appendChild(modelUseSection(view.model_use));
-    if (view.profiles) page.appendChild(profilesSection(view.profiles, view.profiles_total));
+    page.appendChild(tokenWasteSection(arr(view.token_waste)));
+    page.appendChild(tokenReportSection(view.token_report || {}, ctx, handles));
+    page.appendChild(modelUseSection(arr(view.model_use)));
+    page.appendChild(profilesSection(arr(view.profiles), view.profiles_total));
     page.appendChild(el('h2', { class: 'section-title', 'data-key': 'drill' }, t('efficiency.drill.title')));
-    page.appendChild(auditDetails(ah, asOf, ctx, handles, days, anyPrior));
+    page.appendChild(auditDetails(ah || {}, ctx, handles));
     page.appendChild(predictabilitySection(arr(view.predictability), ctx, handles));
     page.appendChild(costsSection(arr(view.dossier_costs), handles, days));
 
@@ -424,7 +390,7 @@ export function build({ view, handles: handleMap }, ctx, firstPaint = false) {
     // explains that instead of leaving the windows looking stuck (SPEC §5.2 item 7).
     const basisEntries = Object.entries(view.confirmed_by_basis || {}).sort(([a], [b]) => a.localeCompare(b));
     page.appendChild(el('footer', { class: 'insights-footer row wrap small', 'data-key': 'footer' },
-      el('span', { class: 'mono muted' }, t('efficiency.window', { from: win.from ? fmtTime(win.from) : dash, to: win.to ? fmtTime(win.to) : dash })),
+      el('span', { class: 'mono muted' }, t('efficiency.window', { from: win.from ? fmtTime(win.from) : t('efficiency.notAvailable'), to: win.to ? fmtTime(win.to) : t('efficiency.notAvailable') })),
       view.history_since ? el('span', { class: 'muted', 'data-key': 'history-since' }, t('efficiency.historySince', { date: fmtTime(view.history_since) })) : null,
       el('span', { class: 'row wrap' },
         ...(basisEntries.length > 0
@@ -446,55 +412,56 @@ export function build({ view, handles: handleMap }, ctx, firstPaint = false) {
 
 const workTypeLabel = (wt) => (wt === 'all' ? t('efficiency.profiles.allTypes') : wt === 'other' ? t('efficiency.profiles.other') : wt);
 
+const count = (value, reason) => orNotAvailable(value, reason, (v) => fmtNum(v, 0));
+
 function landingToConfirmationSection(landing) {
   return section('landing-to-confirmation', t('efficiency.landing.title'), null, renderFactStrip([
     { label: t('efficiency.elapsed.median'), value: renderReading(landing.median_seconds, elapsedText) },
-    { label: t('efficiency.landing.confirmed'), value: fmtNum(landing.confirmed, 0) },
-    { label: t('efficiency.landing.pending'), value: fmtNum(landing.pending, 0) },
+    { label: t('efficiency.landing.confirmed'), value: count(landing.confirmed) },
+    { label: t('efficiency.landing.pending'), value: count(landing.pending) },
   ]));
 }
+
+// The parts of an item's elapsed time, in the order L0 assigns them (SPEC §14.1).
+const ELAPSED_PARTS = ['waiting', 'writing', 'checks', 'review', 'merge'];
 
 function itemElapsedSection(elapsed) {
   const msg = (key, args) => t(`efficiency.elapsed.${key}`, args);
   const header = (key) => el('th', { scope: 'col' }, msg(key));
-  const reading = (value) => renderReading(value, elapsedText);
+  const windows = [elapsed.current, elapsed.prior];
   const summaryRow = (key, value) => el('tr', {},
     el('th', { scope: 'row' }, msg(key)),
-    el('td', {}, value(elapsed.current)),
-    elapsed.prior ? el('td', {}, value(elapsed.prior)) : null);
+    ...windows.map((w) => el('td', {}, w ? value(w) : notAvailable(elapsed.prior_unavailable))));
   const summary = el('table', { class: 'table elapsed-table', 'aria-label': msg('title') },
     el('thead', {}, el('tr', {}, el('td'), header('current'), header('prior'))),
     el('tbody', {},
-      el('tr', {},
-        el('th', { scope: 'row' }, msg('confirmed')),
-        el('td', {}, fmtNum(elapsed.current.confirmed, 0)),
-        elapsed.prior ? el('td', {}, fmtNum(elapsed.prior.confirmed, 0))
-          : el('td', { rowspan: 3 }, renderUnavailable(elapsed.prior_unavailable))),
-      summaryRow('median', (w) => reading(w.median_seconds)),
-      summaryRow('p90', (w) => reading(w.p90_seconds))));
-  const breakdown = (key, w) => {
-    const parts = arr(w.parts);
-    const missing = w.confirmed - w.measured;
-    if (!parts.length && !missing) return null;
+      summaryRow('confirmed', (w) => count(w.confirmed)),
+      summaryRow('median', (w) => renderReading(w.median_seconds, elapsedText)),
+      summaryRow('p90', (w) => renderReading(w.p90_seconds, elapsedText))));
+  const breakdown = (key, w, why) => {
+    const parts = new Map(arr(w?.parts).map((p) => [p.name, p]));
+    const reason = why || w?.median_seconds?.unavailable;
+    const missing = (w?.confirmed ?? 0) - (w?.measured ?? 0);
     return el('div', { class: 'stack-sm' },
       el('h3', {}, msg(key)),
       missing ? el('p', { class: 'small muted' }, msg('missing', { count: fmtNum(missing, 0) })) : null,
-      parts.length ? el('table', { class: 'table elapsed-table', 'aria-label': msg(key) },
+      el('table', { class: 'table elapsed-table', 'aria-label': msg(key) },
         el('thead', {}, el('tr', {}, header('part'), header('median'), header('total'))),
-        el('tbody', {}, ...parts.map((p) => el('tr', {},
-          el('th', { scope: 'row' }, msg(p.name)),
-          el('td', {}, p.name === 'merge' ? dash : elapsedText(p.median_seconds)),
-          el('td', {}, elapsedText(p.total_seconds)))))) : null);
+        el('tbody', {}, ...[...new Set([...ELAPSED_PARTS, ...parts.keys()])].map((name) => el('tr', {},
+          el('th', { scope: 'row' }, msg(name)),
+          // Merge execution has no median of its own: landing to confirmation above stands in its place.
+          el('td', {}, name === 'merge' ? notApplicable(msg('mergeMedian')) : orNotAvailable(parts.get(name)?.median_seconds, reason, elapsedText)),
+          el('td', {}, orNotAvailable(parts.get(name)?.total_seconds, reason, elapsedText)))))));
   };
   return section('item-elapsed', msg('title'), null,
-    el('div', { class: 'stack-sm' }, summary, breakdown('current', elapsed.current),
-      elapsed.prior ? breakdown('prior', elapsed.prior) : null));
+    el('div', { class: 'stack-sm' }, summary, breakdown('current', elapsed.current), breakdown('prior', elapsed.prior, elapsed.prior_unavailable)));
 }
 
 function tokenWasteSection(readings) {
   const msg = (key, args) => t(`efficiency.tokenWaste.${key}`, args);
   const number = (n) => fmtNum(n, 0);
   const pct = (n) => fmtPct(n / 100);
+  if (!readings.length) return section('token-waste', msg('title'), null, el('p', {}, notAvailable(t('efficiency.notReported'))));
   return section('token-waste', msg('title'), null, el('div', {}, ...readings.map((reading) => {
     const priced = reading.unit === 'usd';
     const tokens = msg('tokens', { waste: number(reading.waste_tokens), total: number(reading.total_tokens) });
@@ -503,7 +470,7 @@ function tokenWasteSection(readings) {
       : pct(reading.share_percent);
     return el('div', {},
       el('h3', {}, reading.owner),
-      el('p', {}, humanToken('reason', reading.unavailable) || `${amount} · ${tokens}`),
+      el('p', {}, reading.unavailable ? notAvailable(reading.unavailable) : `${amount} · ${tokens}`),
       reading.pricing_reason ? el('p', { class: 'muted small' }, humanToken('reason', reading.pricing_reason)) : null,
       reading.parts?.length ? el('ul', {}, ...reading.parts.map((part) => {
         const tokens = msg('partTokens', { tokens: number(part.tokens) });
@@ -515,58 +482,56 @@ function tokenWasteSection(readings) {
 
 function tokenReportSection(report, ctx, handles) {
   const msg = (key, args) => t(`efficiency.tokens.${key}`, args);
-  const count = (value) => value == null ? msg('unavailable') : fmtNum(value, 0);
+  const text = (value) => (value == null ? t('efficiency.notAvailable') : fmtNum(value, 0)); // inside a sentence
   const stage = (key) => msg(key);
-  const parts = (row) => [
-    row.tokens == null && row.name === 'supervisor' && row.unavailable
-      ? msg('unavailableReason', { reason: humanToken('reason', row.unavailable) }) : count(row.tokens),
-    ...[row.input, row.cache_write, row.cache_read, row.output].map(count),
-  ];
+  const withCoverage = (value, coverage) => (coverage ? [value, ' ', renderCoverage(coverage)] : value);
+  // An estimated run carries its own coverage; a group's is the "breakdown from" column.
+  const parts = (row) => {
+    const [tokens, input, cacheWrite, cacheRead, output] = [row.tokens, row.input, row.cache_write, row.cache_read, row.output].map((v) => count(v, row.unavailable));
+    return [tokens, withCoverage(input, row.id ? row.coverage : null), withCoverage(cacheWrite, row.cache_write_coverage), cacheRead, output];
+  };
+  const share = (row) => orNotAvailable(row.share, row.unavailable, fmtPct);
   const columns = ['total', 'input', 'cacheWrite', 'cacheRead', 'output'];
   const table = (title, keys, rows) => el('div', { class: 'table-wrap model-use-wrap' },
     el('table', { class: 'table stacked-table model-use-table', 'aria-label': msg(title) },
       el('thead', {}, el('tr', {}, ...keys.map((key) => el('th', { scope: 'col' }, msg(key))))),
-      el('tbody', {}, ...rows.map((row) => el('tr', {}, ...row.map((v, i) => cell(msg(keys[i]), v)))))));
-  const confirmed = report.confirmed;
+      el('tbody', {}, ...rowsOr(rows.map((row) => el('tr', {}, ...row.map((v, i) => cell(msg(keys[i]), v)))), keys.length, msg('noRuns')))));
+  const confirmed = report.confirmed || {};
   const explanation = (run) => [
-    ['turns', run.turns, count],
+    ['turns', run.turns, text],
     ['working', run.working_seconds, elapsedText],
     ['waiting', run.waiting_seconds, elapsedText],
-    ['perTurn', run.input_per_turn, count],
+    ['perTurn', run.input_per_turn, text],
   ].filter(([, value]) => value != null)
     .map(([key, value, format]) => msg(key, { value: format(value) })).join(' · ');
-  const writeCount = (value) => value == null ? msg('noData') : fmtNum(value, 0);
   return section('token-report', msg('byStage'), null, el('div', {},
     el('p', { class: 'muted small' }, msg('scope')),
-    el('p', {}, msg('recorded', { value: count(report.total_tokens) })),
-    table('byStage', ['stage', 'runs', ...columns, 'share'], (report.stages || []).map((g) =>
-      [stage(g.name), fmtNum(g.runs, 0), ...parts(g), g.share == null ? dash : fmtPct(g.share)])),
+    el('p', {}, msg('recorded', { value: text(report.total_tokens) })),
+    table('byStage', ['stage', 'runs', ...columns, 'partsFrom', 'share'], arr(report.stages).map((g) =>
+      [stage(g.name), fmtNum(g.runs, 0), ...parts(g), renderCoverage(g.coverage) || msg('partsAll'), share(g)])),
     el('h3', {}, msg('confirmed')),
-    el('p', {}, msg('summary', { count: confirmed.count, mean: count(confirmed.mean),
-      median: count(confirmed.median), top: count(confirmed.top_tenth_mean) })),
-    confirmed.by_task_type?.length ? table('confirmedByTaskType', ['taskType', 'items', 'mean', 'median'],
-      confirmed.by_task_type.map((row) => [
+    el('p', {}, withCoverage(msg('summary', { count: text(confirmed.count), mean: text(confirmed.mean),
+      median: text(confirmed.median), top: text(confirmed.top_tenth_mean) }), confirmed.coverage)),
+    table('confirmedByTaskType', ['taskType', 'items', 'mean', 'median'],
+      arr(confirmed.by_task_type).map((row) => [
         !row.task_type || row.task_type === 'no_task_type' ? msg('noTaskType') : row.task_type,
         fmtNum(row.count, 0), count(row.mean), count(row.median),
-      ])) : null,
-    report.further_rounds?.length ? el('h3', {}, msg('furtherRounds')) : null,
-    report.further_rounds?.length ? table('furtherRounds', ['cause', 'runs', 'total', 'share'],
-      report.further_rounds.map((g) => [stage(g.name), fmtNum(g.runs, 0), count(g.tokens), g.share == null ? dash : fmtPct(g.share)])) : null,
+      ])),
+    el('h3', {}, msg('furtherRounds')),
+    table('furtherRounds', ['cause', 'runs', 'total', 'share'],
+      arr(report.further_rounds).map((g) => [stage(g.name), fmtNum(g.runs, 0), count(g.tokens, g.unavailable), share(g)])),
     el('h3', {}, msg('waste')),
-    table('waste', ['outcome', 'total'], (report.waste || []).map((g) => [stage(g.name), count(g.tokens)])),
+    table('waste', ['outcome', 'total'], arr(report.waste).map((g) => [stage(g.name), count(g.tokens, g.unavailable)])),
     el('h3', {}, msg('expensive')),
-    report.expensive?.length ? table('expensive', ['run', 'item', 'stage', 'model', ...columns, 'beforeFirstWrite', 'afterFirstWrite', 'explanation'],
-      report.expensive.map((run) => [shortID(run.id),
-        run.item ? dossierLink(ctx, run.item, handles.get(run.item)?.handle || shortID(run.item)) : dash,
-        stage(run.stage), run.model || dash, ...parts(run),
-        writeCount(run.before_first_write), writeCount(run.after_first_write), explanation(run)]))
-      : renderEmptyState(msg('noRuns'))));
+    table('expensive', ['run', 'item', 'stage', 'model', ...columns, 'beforeFirstWrite', 'afterFirstWrite', 'explanation'],
+      arr(report.expensive).map((run) => [shortID(run.id),
+        run.item ? dossierLink(ctx, run.item, handles.get(run.item)?.handle || shortID(run.item)) : notAvailable(),
+        stage(run.stage), orNotAvailable(run.model), ...parts(run),
+        count(run.before_first_write), count(run.after_first_write), orNotAvailable(explanation(run))]))));
 }
 
 function modelUseSection(rows) {
   const title = t('efficiency.modelUse.title');
-  if (!rows.length) return section('model-use', title, null, renderEmptyState(t('efficiency.modelUse.empty')));
-
   const cols = [
     ['runtime', (r) => r.runtime, 'mono'],
     ['model', (r) => [r.model, r.effort].filter(Boolean).join('@'), 'mono model-name'],
@@ -584,13 +549,11 @@ function modelUseSection(rows) {
     ...cols.map(([label, value, cls]) => el('td', { class: cls, 'data-label': label }, value(row)))));
   return section('model-use', title, null,
     el('div', { class: 'table-wrap model-use-wrap', 'data-key': 'rows' },
-      el('table', { class: 'table stacked-table model-use-table', 'aria-label': title }, head, el('tbody', {}, ...trs))));
+      el('table', { class: 'table stacked-table model-use-table', 'aria-label': title }, head, el('tbody', {}, ...rowsOr(trs, cols.length, t('efficiency.modelUse.empty'))))));
 }
 
 function profilesSection(profiles, total) {
   const title = t('efficiency.profiles.title');
-  if (!profiles.length) return section('model-profiles', title, null, renderEmptyState(t('efficiency.profiles.empty')));
-
   const columns = [
     ['firstPassOrSuccess', 'success_rate', fmtPct],
     ['rework', 'rework_rate', fmtPct],
@@ -617,7 +580,7 @@ function profilesSection(profiles, total) {
   return section('model-profiles', title, null,
     el('div', { class: 'table-wrap', 'data-key': 'rows' },
       el('table', { class: 'table stacked-table profile-table', 'aria-label': title }, head,
-        el('tbody', { class: 'rowgrid-contents' }, ...rows))),
+        el('tbody', { class: 'rowgrid-contents' }, ...rowsOr(rows, labels.length, t('efficiency.profiles.empty'))))),
     total?.has_more ? el('p', { class: 'small muted', 'data-key': 'total' },
       t('efficiency.profiles.count', { shown: profiles.length, total: total.total })) : null);
 }
@@ -627,7 +590,7 @@ function profilesSection(profiles, total) {
 function wrongShareBlock(w, ctx, handles) {
   const share = w?.reviewed
     ? t('efficiency.wrong.share', { share: fmtPct(w.share?.value, 0), low: fmtPct(w.low, 0), high: fmtPct(w.high, 0) })
-    : renderUnavailable(w?.share?.unavailable || t('efficiency.audit.missing'));
+    : notAvailable(w?.share?.unavailable || t('efficiency.notReported'));
   const line = el('p', { class: 'wrong-share-line', 'data-key': 'line' },
     t('efficiency.wrong.line', { n: w?.reviewed ?? 0, k: w?.wrong ?? 0, m: w?.dismissed ?? 0 }), ' ', share);
   return el('div', { class: 'stack-sm', 'data-metric': 'wrong_share' },
@@ -638,16 +601,14 @@ function wrongShareBlock(w, ctx, handles) {
 }
 
 // Secondary audit health behind the quality group: finding density, blind-sample misses, dismissals.
-function auditDetails(ah, asOf, ctx, handles, days, anyPrior) {
-  if (!ah) return section('audit-health', t('efficiency.audit.detail'), t('efficiency.audit.sub'), renderUnavailable(t('efficiency.audit.unavailable')));
-  const f100 = ah.findings_per_100_dossiers;
-  const f100Value = f100 && f100.value != null ? fmtNum(f100.value, 1) : renderUnavailable(f100?.unavailable);
+function auditDetails(ah, ctx, handles) {
+  const n = (value) => orNotAvailable(value, t('efficiency.audit.unavailable'));
   const kids = [
-    renderKpi(t('efficiency.audit.findings100'), f100Value, { key: 'findings100' }),
+    renderKpi(t('efficiency.audit.findings100'), renderReading(ah.findings_per_100_dossiers, (v) => fmtNum(v, 1)), { key: 'findings100' }),
     renderFactStrip([
-      { label: t('efficiency.audit.l3Provisional'), value: String(ah.l3_provisional_dismissals ?? 0) },
-      { label: t('efficiency.audit.humanVerbatim'), value: String(ah.human_verbatim_dismissals ?? 0) },
-      { label: t('efficiency.audit.undecided'), value: String(ah.undecided_findings ?? 0) },
+      { label: t('efficiency.audit.l3Provisional'), value: n(ah.l3_provisional_dismissals) },
+      { label: t('efficiency.audit.humanVerbatim'), value: n(ah.human_verbatim_dismissals) },
+      { label: t('efficiency.audit.undecided'), value: n(ah.undecided_findings) },
     ]),
     wrongShareBlock(ah.wrong_share, ctx, handles),
   ];
@@ -672,9 +633,9 @@ function predictabilitySection(rows, ctx, handles) {
       el('td', { class: 'mono num', 'data-label': t('efficiency.pred.samples') }, String(tp.sample_size ?? 0)),
       ...cols.map(([k, f, fmt]) => el('td', { 'data-label': t(`efficiency.pred.${k}`) }, renderReading(tp[f], fmt))));
   });
-  return section('predictability', t('efficiency.pred.title'), t('efficiency.pred.sub'), trs.length === 0
-    ? renderEmptyState(t('efficiency.pred.empty'))
-    : el('div', { class: 'table-wrap', 'data-key': 'rows' }, el('table', { class: 'table pred-table' }, el('thead', {}, el('tr', {}, ...head)), el('tbody', {}, ...trs))));
+  return section('predictability', t('efficiency.pred.title'), t('efficiency.pred.sub'),
+    el('div', { class: 'table-wrap', 'data-key': 'rows' }, el('table', { class: 'table pred-table' }, el('thead', {}, el('tr', {}, ...head)),
+      el('tbody', {}, ...rowsOr(trs, head.length, t('efficiency.pred.empty'))))));
 }
 
 const TOP_ITEMS = 10;
@@ -684,7 +645,7 @@ function table(name, cols, rows) {
   return el('div', { class: 'table-wrap', 'data-key': name },
     el('table', { class: 'table cost-table', 'data-table': name },
       el('thead', {}, el('tr', {}, ...cols.map((c) => el('th', { scope: 'col', class: c.num ? 'num' : null }, c.label)))),
-      el('tbody', {}, ...rows)));
+      el('tbody', {}, ...rowsOr(rows, cols.length, t('efficiency.cost.empty')))));
 }
 
 const cell = (label, node, num) => el('td', { 'data-label': label, class: num ? 'num mono' : null }, node);
@@ -693,15 +654,13 @@ function costsSection(rows, handles, days) {
   const L = { total: t('efficiency.cost.totalShort'), meta: t('efficiency.cost.metaShort'),
     item: t('efficiency.cost.dossier'), title: t('efficiency.cost.titleCol'), state: t('efficiency.cost.state'), runs: t('efficiency.cost.runs') };
   const sub = t('efficiency.cost.sub', { days });
-  if (!rows.length) return section('dossier-costs', t('efficiency.cost.title'), sub, renderEmptyState(t('efficiency.cost.empty')));
-
   const cost = (r) => readingValue(r.cost_usd) ?? -1;
   const top = [...rows].sort((a, b) => cost(b) - cost(a)).slice(0, TOP_ITEMS).map((r) => {
     const node = handles.get(r.dossier_id);
     const handle = r.handle || node?.handle || shortID(r.dossier_id);
     return el('tr', { 'data-key': r.dossier_id, 'data-dossier-id': r.dossier_id },
       cell(L.item, el('a', { class: 'mono', href: `#/work/${handle}` }, handle)),
-      cell(L.title, el('span', { class: 'cost-title' }, r.title || dash)),
+      cell(L.title, r.title ? el('span', { class: 'cost-title' }, r.title) : notAvailable()),
       cell(L.state, renderStatusPill(r.state)),
       cell(L.total, renderReading(r.cost_usd, fmtUSD), true), cell(L.meta, renderReading(r.meta_usd, fmtUSD), true),
       cell(L.runs, String(r.run_count ?? 0), true));

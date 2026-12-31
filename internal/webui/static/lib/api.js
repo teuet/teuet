@@ -203,9 +203,8 @@ export function getDossier(id, opts) {
 // cursors pages one TeamView history list ("steers", "decisions", "dissents", "relayed_verdicts",
 // "conflicts", SPEC §14.1) past its first page: a client echoes back the TeamPage.next_cursor
 // (next_cursor on the field itself) a prior read gave it, e.g. { decisions: page.decisions.next_cursor }.
-// Board lanes as Work displays them: open lanes plus the unfiled lane, and all lanes including archived.
-export const openBoardLanes = (view) => [...(view?.lanes || []), ...(view?.unfiled ? [view.unfiled] : [])];
-export const allBoardLanes = (view) => [...openBoardLanes(view), ...(view?.archived || [])];
+// Board lanes as Work displays them: every objective, closed ones included, in L0's order, then the unfiled lane.
+export const boardLanes = (view) => [...(view?.lanes || []), ...(view?.unfiled ? [view.unfiled] : [])];
 
 export function sameItem(cell, ref) {
   const key = ref.toLowerCase();
@@ -334,6 +333,9 @@ export async function getArtifactBytes(sha256) {
   if (!res.ok) throw new APIError(`HTTP ${res.status}`, { status: res.status });
   return new Uint8Array(await res.arrayBuffer());
 }
+
+// commitPath is the text of a commit of an item: object ID, message and diff, also its download.
+export const commitPath = (dossierID, sha256) => `/api/v1/dossiers/${encodeURIComponent(dossierID)}/commits/${encodeURIComponent(sha256)}`;
 
 export async function getPatchText({ patchURL, patchRef } = {}, opts = {}) {
   if (patchURL) {

@@ -132,6 +132,14 @@ func modelProfiles(samples map[ScorecardKey]map[string][]scorecardSample, costs 
 		key  ScorecardKey
 		runs int
 	}
+	// An effort without a declaration of its own has the cost of its model.
+	declared := func(key ScorecardKey) (*float64, bool) {
+		cost, ok := costs[key]
+		if !ok {
+			cost, ok = costs[ScorecardKey{Runtime: key.Runtime, Model: key.Model}]
+		}
+		return cost, ok
+	}
 	ranked := make([]rankedProfile, 0, len(samples))
 	weights := make(map[ScorecardKey]float64)
 	for key, byWorkType := range samples {
@@ -140,7 +148,7 @@ func modelProfiles(samples map[ScorecardKey]map[string][]scorecardSample, costs 
 			runs += len(work)
 		}
 		ranked = append(ranked, rankedProfile{key, runs})
-		if cost := costs[key]; cost != nil {
+		if cost, _ := declared(key); cost != nil {
 			weights[key] = float64(runs) * *cost
 		}
 	}
@@ -164,8 +172,8 @@ func modelProfiles(samples map[ScorecardKey]map[string][]scorecardSample, costs 
 			Runtime: key.Runtime, Model: key.Model, Effort: key.Effort, Runs: rank.runs,
 			ByWorkType: efficiencyProfileRows(samples[key], asOf),
 		}
-		switch cost, declared := costs[key]; {
-		case !declared:
+		switch cost, ok := declared(key); {
+		case !ok:
 			profile.DeclaredCostShare = domain.Unavailable[float64]("no declared cost", asOf)
 		case cost == nil:
 			profile.DeclaredCostShare = domain.Unavailable[float64]("conflicting declared costs", asOf)
@@ -207,11 +215,8 @@ func profileDeclaredCosts(pools []domain.PoolSnapshot) map[ScorecardKey]*float64
 			continue
 		}
 		for _, model := range pool.ModelCapabilities {
-			efforts := model.Efforts
-			if len(efforts) == 0 {
-				efforts = []domain.EffortProfile{{}}
-			}
-			for _, effort := range efforts {
+			// The entry without an effort is the cost of the model itself.
+			for _, effort := range append([]domain.EffortProfile{{}}, model.Efforts...) {
 				key := ScorecardKey{Runtime: pool.Runtime, Model: model.Name, Effort: effort.Name}
 				_, cost := model.EffortTierCost(effort)
 				if cost == nil || *cost < 0 || math.IsNaN(*cost) || math.IsInf(*cost, 0) {
@@ -260,7 +265,7 @@ func buildScorecardRow(workType string, samples []scorecardSample, asOf time.Tim
 	successes, reworks, counted, passed := 0, 0, 0, 0
 	var dispatchSecs, costs []float64
 	var reasons []string
-	estimated, note := false, ""
+	estimated, note, mixed := false, "", 0
 	for _, s := range samples {
 		if s.counted {
 			counted++
@@ -281,6 +286,9 @@ func buildScorecardRow(workType string, samples []scorecardSample, asOf time.Tim
 			costs = append(costs, *s.cost.Value)
 			estimated = estimated || *s.cost.Basis == domain.BasisEstimated
 			note = cmp.Or(note, s.cost.Note)
+			if s.cost.Coverage != nil {
+				mixed += s.cost.Coverage.Estimated
+			}
 		} else if s.cost.Unavailable != "" {
 			reasons = append(reasons, s.cost.Unavailable)
 		}
@@ -297,17 +305,11 @@ func buildScorecardRow(workType string, samples []scorecardSample, asOf time.Tim
 	} else {
 		row.MedianDispatchToConfirmed = domain.Unavailable[float64]("no_confirmed_in_sample", asOf)
 	}
-	switch {
-	case len(reasons) > 0:
-		slices.Sort(reasons)
-		row.Cost = domain.Unavailable[float64](strings.Join(slices.Compact(reasons), "; "), asOf)
-	case len(costs) > 0:
-		row.Cost = domain.Measured(median(costs), asOf)
-		if estimated {
-			row.Cost.Basis, row.Cost.Note = new(domain.BasisEstimated), note
-		}
-	default:
-		row.Cost = domain.Unavailable[float64]("no_cost_in_sample", asOf)
+	slices.Sort(reasons)
+	reason := cmp.Or(strings.Join(slices.Compact(reasons), "; "), "no_cost_in_sample")
+	row.Cost = domain.Partial(median(costs), domain.Coverage{Counted: len(costs), Estimated: mixed, Of: len(samples)}, reason, asOf)
+	if estimated {
+		row.Cost.Basis, row.Cost.Note = new(domain.BasisEstimated), note
 	}
 	return row
 }
@@ -316,6 +318,9 @@ func median(vs []float64) float64 {
 	sorted := append([]float64(nil), vs...)
 	sort.Float64s(sorted)
 	n := len(sorted)
+	if n == 0 {
+		return 0
+	}
 	if n%2 == 1 {
 		return sorted[n/2]
 	}

@@ -357,6 +357,20 @@ type RepositoryDelivery struct {
 	CommitSHA256 Hash
 }
 
+// DeliveryCommitsField names the change of a completed run that records its DeliveryCommits.
+const DeliveryCommitsField = "delivery_commits"
+
+// MaxCommitMessageBytes bounds the commit message a node hands over with a delivery.
+const MaxCommitMessageBytes = 16 << 10
+
+// DeliveryCommit is what a node says about one commit it delivers: the patch of the same
+// repository that shows its diff, and its message after the secret scan of the patch.
+type DeliveryCommit struct {
+	CommitSHA256 Hash   `json:"commit_sha256"`
+	PatchSHA256  Hash   `json:"patch_sha256,omitempty"`
+	Message      string `json:"message,omitempty"`
+}
+
 // Budget holds optional dossier caps. Cost caps are in USD (SPEC §2.1, §10.1).
 type Budget struct {
 	TokensCap *int64         `json:"tokens_cap"`

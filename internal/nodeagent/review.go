@@ -387,7 +387,7 @@ func (a *agent) takeRepair(ctx context.Context, run domain.Run, clone string, r 
 	if base, err := gitLine(ctx, clone, "merge-base", tip, r.targetOID); err == nil {
 		receipt.DeliveryBases = map[domain.ID]string{r.repoID: base}
 		receipt.PatchIdentity = merge.PatchIdentity(ctx, clone, base, tip)
-		a.describeChange(ctx, clone, tip, base, receipt)
+		a.describeChange(ctx, clone, tip, base, commit.SHA256, receipt)
 		for _, f := range receipt.FileStats {
 			receipt.ChangedPaths = append(receipt.ChangedPaths, f.Path)
 		}

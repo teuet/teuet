@@ -8,20 +8,20 @@
 
 .btn-group[hidden] { display: none; }
 
-/* Unavailable readings on this page (tiles, rows, the blind-sample row) are one muted reason line,
-   never a dashed box (SPEC §4.3) — styles.css's shared dashed-box pill is reset here.
-   Keep inline-flex (not plain inline) so the tag/reason gap still prints a space between them:
-   without it, "Unavailableno mature confirmations…" collapses to one run of text. */
-/* white-space:normal overrides a numeric cell's own nowrap rule below: that rule is for the
-   figure itself, never for this prose reason line when a .num/.tabular cell's value is
-   unavailable instead of a number (a td keeps its num/right-align styling either way). */
-.insights-body .reading-unavail { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px; border: 0; padding: 0; background: none; border-radius: 0; color: var(--muted); white-space: normal; }
-.insights-body .reading-unavail-tag { font-weight: 500; color: var(--muted); }
+/* A figure without a value says "Not available" in quiet text; its reason opens under it on
+   Enter or tap and shows as a tooltip on hover. Never a dashed box: styles.css's shared pill is
+   reset here. white-space:normal keeps the reason a prose line inside a nowrap numeric cell. */
+.insights-body .reading-unavail { display: inline-block; vertical-align: baseline; border: 0; padding: 0; background: none; border-radius: 0; color: var(--muted); font-family: var(--font-sans); font-size: 13px; font-weight: 400; text-align: left; white-space: normal; }
+.insights-body .reading-unavail-tag { display: inline-block; list-style: none; cursor: pointer; font-weight: 400; color: var(--muted); white-space: nowrap; text-decoration: underline dotted; text-underline-offset: 3px; }
+.insights-body .reading-unavail-tag::-webkit-details-marker { display: none; }
+.insights-body .reading-unavail-reason { display: block; font-size: 12px; }
+.partial-mark { color: var(--muted); font-family: var(--font-sans); font-weight: 400; white-space: normal; }
+.insights-body [data-not-applicable] { font-family: var(--font-sans); font-weight: 400; }
 .elapsed-table th { white-space: normal; overflow-wrap: normal; }
 .elapsed-table :is(th, td):last-child { padding-right: 0; }
 /* A verdict tile's value can itself be an unavailable node; reset it off .kpi-value's large bold
    mono so it reads as one muted body-size line, not four lines of 28px tabular text. */
-.insights-body .kpi-value .reading-unavail { display: inline-flex; flex-wrap: wrap; font-family: var(--font-sans); font-size: 13px; font-weight: 400; letter-spacing: normal; line-height: 1.4; }
+.insights-body .kpi-value .reading-unavail { letter-spacing: normal; line-height: 1.4; }
 
 /* Body: cross-fades in on a section change; dims while the next window's numbers load. */
 @keyframes insights-in { from { opacity: 0; } to { opacity: 1; } }
@@ -45,36 +45,14 @@
 .evidence-link.evidence-icon:hover:not(:disabled) { background: var(--panel-2); }
 .kpi-value[data-tick] { white-space: nowrap; }
 
-/* Every metric table (one per theme section, plus the audit pair's own tbody and the blind-sample
-   table) is a row-list grid with named column tracks, not a <table> relying on table-layout to
-   keep cells even: a name cell that wraps to two lines no longer rides its own border-bottom
-   lower than its row's shorter cells (a display:flex metric-name cell broke a plain table's own
-   row-height equalization), and every table on the page uses the identical literal track widths,
-   so the Value column sits at the same x whichever section is on screen (goal 1; L3 screenshot
-   review #1). Desktop only: the phone layout below turns every row into a flex-wrapped block,
-   where this grid would fight that layout's own sizing and push the page wider than the viewport. */
+/* Every metric table is a row-list grid with the same five literal column tracks, so each column
+   sits at the same x and has the same width in every section, whatever data its rows have.
+   Desktop only: the phone layout below turns every row into a flex-wrapped block. */
 @media (min-width: 641px) {
-  /* Metric and Value are literal percentages, never content-fit (a per-table max-content n
-     column, tried first, let each table's own widest sample count or evidence icon nudge every
-     table's columns by a different amount -- the same drift class as a per-row flex box, just
-     one level up): identical literal Metric/Value widths on every .metric-table is what keeps
-     the Value column at the same x whichever section is on screen (goal 1; L3 screenshot review
-     #1), whatever that table's own Delta/Target columns turn out to be.
-     A table's Delta and Target columns exist only when some row in it actually has that data
-     (data-cols, set once by efficiency.js from the rows it is about to render, never per-row) --
-     a column every row leaves empty is dropped, not printed as dead width (SPEC §4.3). Dropping
-     it must never nudge Metric or Value, the two columns every table shares, so what follows
-     Value divides the table's remaining width in fr units instead of a fixed percentage per
-     combination: n is always present (1fr); delta (3fr) and target (2fr) only enter the ratio
-     when that table's own data-cols has them, so the table's Delta/Target/N widths shift with
-     which of them exist, while Metric and Value never do. */
-  .metric-table { display: grid; column-gap: var(--space-3); grid-template-columns: minmax(0, 36%) 26% 1fr; }
-  .metric-table[data-cols~="delta"] { grid-template-columns: minmax(0, 36%) 26% 3fr 1fr; }
-  .metric-table[data-cols~="target"] { grid-template-columns: minmax(0, 36%) 26% 2fr 1fr; }
-  .metric-table[data-cols~="delta"][data-cols~="target"] { grid-template-columns: minmax(0, 36%) 26% 3fr 2fr 1fr; }
+  .metric-table { display: grid; column-gap: var(--space-3); grid-template-columns: minmax(0, 36%) 26% 3fr 2fr 1fr; }
   .metric-table thead, .metric-table tbody { display: contents; }
   .metric-table tr { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
-  .metric-table tr[data-unavail-group] > td { grid-column: 1 / -1; }
+  .empty-row > td { grid-column: 1 / -1; }
 }
 
 /* The delta against the prior window: an arrow, the change, "vs prior Nd", coloured by direction (SPEC §4.3). Tokens only. */
@@ -153,15 +131,10 @@ details.fold { display: block; width: auto; height: auto; }
   .insights-body .metric-table td.metric-value { order: 2; display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: baseline; gap: 0 6px; min-width: 0; max-width: 60%; }
   .insights-body .metric-table .metric-name > :not(.metric-label) { order: 7; font-size: 12px; color: var(--muted); }
   .insights-body .metric-table td.metric-delta-cell { order: 4; }
-  .insights-body .metric-table td.metric-delta-cell:empty { display: none; }
   .insights-body .metric-table td.metric-target { order: 5; }
-  .insights-body .metric-table td.metric-target:empty { display: none; }
   .insights-body .metric-table td.metric-n { order: 6; }
-  .insights-body .metric-table td.metric-n::before { content: "· n "; }
-  /* When delta and target are both empty (hidden), n is the row's first visible field: drop the
-     leading "·" instead of printing it with nothing before it (SPEC §4.3). */
-  .insights-body .metric-table tr:not(:has(.metric-delta-cell:not(:empty), .metric-target:not(:empty))) td.metric-n::before { content: "n "; }
-  .insights-body .metric-table tr[data-unavail-group] td { flex: 1 1 100%; }
+  .insights-body .metric-table td[data-label]::before { display: inline; margin-right: 4px; }
+  .insights-body .metric-table td.metric-n::before { content: "n "; }
   .insights-body .evidence-link { padding: 8px 0; }
   .insights-body .verdict-strip { grid-template-columns: 1fr 1fr; gap: 8px 16px; }
   .insights-body .verdict-strip .kpi-value { font-size: 22px; }

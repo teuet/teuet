@@ -91,9 +91,6 @@ func TestWorkObjectiveShowsKRsAchievedNotItemPercent(t *testing.T) {
 	if got := js(`return document.querySelector('.work-tree [data-key="o:o1"]').textContent.includes("100%")`); got != "false" {
 		t.Error("the block prints 100% somewhere")
 	}
-	if got := js(`return document.querySelector('[data-key="o:o1"] .o-status').textContent`); got != "○ Idle · 2 KRs open" {
-		t.Errorf("status chip = %q, want Idle · 2 KRs open", got)
-	}
 	if got := js(`const segs = [...document.querySelectorAll('[data-key="o:o1"] .o-meter-row .meter-seg')];
 		const achieved = segs.filter((s) => s.dataset.state === "achieved");
 		const open = segs.filter((s) => s.dataset.state === "landed_open");
@@ -101,8 +98,8 @@ func TestWorkObjectiveShowsKRsAchievedNotItemPercent(t *testing.T) {
 		return [segs.length, achieved.length, open.length, open.length === 2 && colour(open[0]) !== colour(achieved[0])].join()`); got != "3,1,2,true" {
 		t.Errorf("meter = %s, want 3,1,2,true", got)
 	}
-	if got := js(`return document.querySelector('[data-key="o:o1"] .o-items').textContent`); got != "24/24 items confirmed" {
-		t.Errorf("items figure = %q, want 24/24 items confirmed", got)
+	if got := js(`return document.querySelector('[data-key="o:o1"] .o-items').textContent`); got != "24/24 idle" {
+		t.Errorf("items figure = %q, want 24/24 idle", got)
 	}
 	for _, name := range []string{"lib/tree.js"} {
 		src := staticSource(t, name)
@@ -364,29 +361,27 @@ func TestWorkPhoneKRBandChevronTopRight(t *testing.T) {
 	}
 }
 
-// TestWorkPhoneStripChipsAndFiltersNeverIntersect: with six Objectives and both Open and
-// Archived present, the chip strip and the scope switch never paint on top of one another; the chip strip alone
-// scrolls horizontally in the space left over.
-func TestWorkPhoneStripChipsAndFiltersNeverIntersect(t *testing.T) {
+// TestWorkPhoneStripChipsNeverIntersect: with seven Objectives, a closed one among them, the chips never paint
+// on top of one another and the strip scrolls horizontally.
+func TestWorkPhoneStripChipsNeverIntersect(t *testing.T) {
 	t.Parallel()
-	objs := make([]wObj, 6)
+	objs := make([]wObj, 7)
 	for i := range objs {
 		objs[i] = wObj{title: fmt.Sprintf("Objective %d", i+1), krs: []wKR{{title: "A", items: landed(2)}}}
 	}
-	view := workBoard(objs)
-	view.Archived = workBoard([]wObj{{title: "Archived one", krs: []wKR{{title: "A", items: landed(1)}}}}).Lanes
+	view := closeObjective(workBoard(objs), 3)
 	h := newWorkShell(t, view)
 	browser, cancel := workBrowser(t)
 	defer cancel()
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
 	setViewport(t, browser, 390, 844, true)
 	browser.Navigate(t, h.srv.URL+"/#/work")
-	browser.Wait(t, `document.querySelectorAll(".w-row").length === 12`)
+	browser.Wait(t, `document.querySelectorAll(".w-row").length === 14`)
 	browser.AssertClean(t)
 
 	got := js(`const rail = document.querySelector(".work-rail");
 		const list = document.querySelector(".rail-list");
-		const nodes = [...document.querySelectorAll(".work-rail .rail-entry, .work-rail .scope-btn")];
+		const nodes = [...document.querySelectorAll(".work-rail .rail-entry")];
 		// Clip each node's rect only by ancestors (up to and including .work-rail) that actually clip
 		// (overflow-x !== "visible"); an ancestor with overflow-x: visible never hides anything of it.
 		const clipped = (n) => {

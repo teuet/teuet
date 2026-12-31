@@ -188,14 +188,14 @@ func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceChec
 	}
 
 	_, repoID := Publication(ctx)
-	pushCtx := context.WithValue(ctx, publicationKey{}, publication{request: req, repoID: repoID, baseOID: base, notAppliedOID: *notAppliedOID, preserveDirtyCheckout: c.PreserveDirtyCheckout})
+	pushCtx := context.WithValue(ctx, publicationKey{}, publication{request: req, repoID: repoID, root: repoRoot, delivery: c.CommitOID, baseOID: base, notAppliedOID: *notAppliedOID, preserveDirtyCheckout: c.PreserveDirtyCheckout})
 	published, pushErr := r.git.PushFastForward(pushCtx, repoRoot, temp, c.TargetRef, req.OpID)
 	if pushErr == nil {
 		if published == "" {
 			return false, errEmptyPush
 		}
 		acc.State, acc.PublishedOID = domain.SideEffectCommitted, published
-		return false, r.record(ctx, req, domain.SideEffectCommitted, published, "fast-forward published")
+		return false, r.record(pushCtx, req, domain.SideEffectCommitted, published, "fast-forward published")
 	}
 
 	if errors.Is(pushErr, ErrStaleBase) {

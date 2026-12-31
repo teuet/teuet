@@ -36,22 +36,47 @@ func laneIDs(b domain.BoardView) []domain.ID {
 	return out
 }
 
-// Lanes order by status, then priority, then handle number; activity never moves them.
-func TestBoardLanesOrderByStatusPriorityThenHandleNumber(t *testing.T) {
+// Objectives keep the order in which they were created: closing one, finishing it or starting
+// work never moves it, and open and closed ones share the one list.
+func TestBoardOrderIsCreationOrderInEveryState(t *testing.T) {
 	id := func(s string) *domain.ID { v := domain.ID(s); return &v }
-	// Same status: only the lower-priority objective has the running item, yet it stays second.
-	// An in_progress lane precedes a next lane even when the next lane has the better priority.
-	objs := []domain.Objective{laneObjective("next", 3, 0), laneObjective("low", 2, 2), laneObjective("high", 1, 1)}
-	ds := []domain.Dossier{laneDossier("high", "O1.KR1.W1", domain.DossierOpen), laneDossier("low", "O2.KR1.W1", domain.DossierRunning)}
-	runs := []domain.Run{{ID: "r1", DossierID: id("d-O2.KR1.W1"), Role: domain.RunWorker, NodeID: "n", LeaseEpoch: 1}}
-	if got, want := laneIDs(laneBoard(objs, ds, runs)), []domain.ID{"high", "low", "next"}; !slices.Equal(got, want) {
+	day := func(n int) time.Time { return time.Date(2025, 1, n, 0, 0, 0, 0, time.UTC) }
+	// Created first to last: closed, idle, running, closed, not started. Priority and handle
+	// number run the other way, and goalsOf hands them over newest first.
+	objs := []domain.Objective{laneObjective("fresh", 1, 1), laneObjective("shut", 2, 2), laneObjective("busy", 3, 3), laneObjective("idle", 4, 4), laneObjective("old", 5, 5)}
+	for i := range objs {
+		objs[i].CreatedAt = day(len(objs) - i)
+	}
+	objs[1].Closed, objs[4].Closed = true, true
+	ds := []domain.Dossier{
+		laneDossier("old", "A2.KR1.W1", domain.DossierConfirmed), laneDossier("idle", "O4.KR1.W1", domain.DossierConfirmed),
+		laneDossier("busy", "O3.KR1.W1", domain.DossierRunning), laneDossier("shut", "A1.KR1.W1", domain.DossierConfirmed),
+	}
+	runs := []domain.Run{{ID: "r1", DossierID: id("d-O3.KR1.W1"), Role: domain.RunWorker, NodeID: "n", LeaseEpoch: 1}}
+	b := laneBoard(objs, ds, runs)
+	if got, want := laneIDs(b), []domain.ID{"old", "idle", "busy", "shut", "fresh"}; !slices.Equal(got, want) {
 		t.Fatalf("lanes = %v, want %v", got, want)
 	}
+	if got := []domain.ObjectiveStatus{b.Lanes[0].Status, b.Lanes[3].Status}; got[0] != domain.ObjectiveArchived || got[1] != domain.ObjectiveArchived {
+		t.Fatalf("closed lanes say %v, want archived", got)
+	}
+	if len(b.Archived) != 0 {
+		t.Fatalf("a separate closed list of %d lanes, want none", len(b.Archived))
+	}
+	// Closed objectives stay out of every total at the top.
+	for _, st := range b.Stages {
+		if st.State == domain.DossierConfirmed && st.Count != 1 {
+			t.Fatalf("confirmed total = %d, want 1 (the open objective's item only)", st.Count)
+		}
+	}
+	if len(b.Overview.Objectives) != 3 {
+		t.Fatalf("overview rows = %d, want the 3 open objectives", len(b.Overview.Objectives))
+	}
 
-	// Equal status and priority: handle number, numerically (O2 before O10).
+	// Created at the same instant: handle number, numerically (O2 before O10).
 	objs = []domain.Objective{laneObjective("o10", 10, 5), laneObjective("o2", 2, 5)}
 	if got, want := laneIDs(laneBoard(objs, nil, nil)), []domain.ID{"o2", "o10"}; !slices.Equal(got, want) {
-		t.Fatalf("tie lanes = %v, want %v", got, want)
+		t.Fatalf("tie order = %v, want %v", got, want)
 	}
 }
 

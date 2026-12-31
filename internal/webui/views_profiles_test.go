@@ -55,7 +55,7 @@ func TestInsightsRendersModelProfiles(t *testing.T) {
 			t.Errorf("at %d px, \"build\" appears in %d rows, want exactly 1 (no longer repeated per metric cell)", tc.width, got)
 		}
 		got := browser.EvalString(t, `document.querySelector('[data-section="model-profiles"]').textContent`)
-		for _, want := range []string{"Model profiles", "claude", "sonnet@medium", "All types", "92", "8", "14m", "$1.50", "build", "review", "no measured cost", "21"} {
+		for _, want := range []string{"Model profiles", "claude", "sonnet@medium", "All types", "92", "8", "14m", "$1.50", "build", "review", "No run in the sample has a measured cost.", "21"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("at %d px, missing %q in %q", tc.width, want, got)
 			}

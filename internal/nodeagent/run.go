@@ -85,22 +85,26 @@ func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult
 	if receipt.ProcessUsage == nil {
 		receipt.ProcessUsage = &domain.ProcessUsage{CPUUnavailable: "process did not start", PeakUnavailable: "process did not start"}
 	}
+	// L0 ended the run itself and refuses its receipt. One usage-only receipt keeps the model
+	// use and what the node measured of its processes.
+	reportUsage := func() {
+		usage := interruptedRunReceipt(run, receipt)
+		usage.Artifacts = nil
+		usage.RunID, usage.LeaseEpoch = run.ID, run.LeaseEpoch
+		lateCtx, cancel := context.WithTimeout(ctx, interruptedReceiptTimeout)
+		defer cancel()
+		_, _ = a.client.RecordReceipt(lateCtx, usage)
+	}
 	if context.Cause(runCtx) == errRunEnded {
-		// A revoked lease can account for model use through a usage-only late receipt.
-		if run.Role != domain.RunVerifier && run.Role != domain.RunMerge &&
-			(receipt.SessionID != "" || receipt.Tokens != nil || receipt.TokenParts != (domain.TokenParts{}) || receipt.Cost != nil) {
-			receipt.RunID, receipt.LeaseEpoch = run.ID, run.LeaseEpoch
-			receipt.Outcome = domain.RunCancelled
-			receipt.Artifacts, receipt.Probes = nil, nil
-			receipt.DeliverySHA256, receipt.RepoDeliveries, receipt.RetryAt = nil, nil, nil
-			lateCtx, cancel := context.WithTimeout(ctx, interruptedReceiptTimeout)
-			defer cancel()
-			_, _ = a.client.RecordReceipt(lateCtx, receipt)
-		}
+		reportUsage()
 		return nil
 	}
 	err := a.deliverRunReceipt(runCtx, run, receipt)
-	if context.Cause(runCtx) == errRunEnded || errors.Is(err, kernel.ErrStaleEpoch) {
+	if errors.Is(err, kernel.ErrStaleEpoch) {
+		reportUsage()
+		return nil
+	}
+	if context.Cause(runCtx) == errRunEnded {
 		return nil
 	}
 	_, _ = a.reportReserved(ctx, run.Runtime)
@@ -213,6 +217,9 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 	a.markRunMemory(run.ID, mark)
 	var cpu runCPU
 	ctx = merge.WithProcessUsage(ctx, cpu.observe)
+	if run.Role == domain.RunMerge {
+		ctx = merge.WithProcessStart(ctx, func() { a.sampleShortMerge(run.ID) })
+	}
 	defer func() { receipt.ProcessUsage = a.processUsage(run.ID, &cpu) }()
 	defer a.recordActiveRun(run, dir, mark)()
 	defer func() { receipt.WorktreePath = filepath.ToSlash(receipt.WorktreePath) }()

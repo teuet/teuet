@@ -6,6 +6,29 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### What changes for you
+
+- **Finished objectives stay where they are.** Work lists every objective in the order it was created, closed ones included; the Open / Archived switch is gone.
+  Finished work has the same colours as the rest. A count with a word, such as “656/656 done” or “2/2 closed”, says the state.
+  Readers of the Board view find closed objectives in `lanes` with status `archived`; `archived` stays in the response and is empty.
+- **A commit opens as the commit.** On the item page the commit of a delivery shows its full object ID, its message and its diff, each repository with its own.
+  Its download is the same text, named after the short object ID and ending in `.patch`.
+  Deliveries made before this version show the object ID and the diff and say that the message was not recorded.
+- **Cost and token figures show what was measured.** A run without a price or token breakdown no longer empties the figure of its whole group.
+  `teuet efficiency`, its JSON and the Efficiency page show the figure from the runs that could be counted and say how many those are, for example “119 of 160 runs”.
+  A run that reports only a total is estimated from the other runs of its runtime and model and counted as estimated.
+  Comparisons with the prior window skip figures that are less than 80% complete.
+- **A stage says what it lists.** On the item page each stage keeps “This delivery” apart from “Earlier attempts”, and both headings count their rows.
+  The summary of a stage names both, for example “not started in this round · 3 from earlier attempts”, also in the preview in Work.
+  Build lists every run of the round, Verify keeps earlier check results, and “Nothing recorded” appears only when a stage has neither part.
+- **Efficiency figures that stayed empty get their data.** The linkage rate counts every landing as a commit of its item, also where the server has no checkout of the repository; nodes report what else arrived on the branch.
+  Short merges leave a memory sample, and a run the server ended itself still reports its CPU time and memory.
+  A reopened item counts as an escaped defect of its first confirmation, and the figure names the day the first confirmation is 30 days old.
+  A model profile whose effort has no cost of its own uses the cost of its model for the declared cost share.
+  `metric_def_ver` goes from 7 to 8.
+- **Efficiency shows every figure.** No section, row or column disappears when it has no data.
+  A missing figure reads "Not available" and opens its reason on hover, key press or tap. An incomplete one is marked "partial" with its counts, and one that can never stand reads "does not apply".
+
 ## [0.13.0] - 2026-12-31
 
 ### What changes for you

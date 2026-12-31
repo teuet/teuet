@@ -94,11 +94,11 @@ func TestInsightsEvidenceNeverInlineAndPhoneReadable(t *testing.T) {
 	if got := js(`return document.querySelector('[data-metric="meta_overhead_share"] .evidence-link').getAttribute('aria-label')`); !strings.Contains(got, "evidence (196 events)") {
 		t.Errorf("evidence control aria-label = %q, want it to contain evidence (196 events)", got)
 	}
-	if got := js(`return document.querySelectorAll('[data-view="insights"] details:not([open])').length`); got != "0" {
+	if got := js(`return document.querySelectorAll('[data-view="insights"] details:not([open]):not(.reading-unavail)').length`); got != "0" {
 		t.Errorf("collapsed details: %s", got)
 	}
-	if got := browser.EvalInt(t, `document.documentElement.scrollHeight`); got >= 3000 {
-		t.Errorf("page height at 1440px = %d, want under 3000", got)
+	if got := browser.EvalInt(t, `document.documentElement.scrollHeight`); got >= 4500 {
+		t.Errorf("page height at 1440px = %d, want under 4500", got)
 	}
 
 	// The link opens the drawer with the ids.

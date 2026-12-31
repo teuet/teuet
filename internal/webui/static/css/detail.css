@@ -90,6 +90,10 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
    mono hunks with line numbers and +/− tinting from existing tokens ("View changes" and "Read
    the design" both open this one view). */
 .ip-diff { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-1); }
+/* A commit opened from its artifact row: object ID, message, then the same diff view. */
+.ip-commits, .ip-commit { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.ip-commit > p { margin: 0; }
+.ip-commit-oid { overflow-wrap: anywhere; font-size: 12px; }
 /* The filelist and every collapsed file's own head repeat the same two columns -- path (ellipsis)
    and +/− counts (right-aligned, tabular) -- at one literal width, so a file with three-digit
    counts never pulls its own counts column left of every other row's (goal 2, detail diffstat). */
@@ -186,8 +190,8 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 /* The verify stage's probe rows are a row-list grid: the check phrase (ellipsis) in one shared
    track, then its pass/fail pill and its evidence link each in their own reserved track, so a
    longer phrase on one check never pulls another's pill left of where every other row's sits. */
-.ip-stage[data-stage="verify"] .ip-stage-body { display: grid; grid-template-columns: minmax(0, 1fr) max-content max-content; column-gap: var(--space-2); row-gap: var(--space-2); }
-.ip-stage[data-stage="verify"] .ip-stage-body > :not(.ip-row) { grid-column: 1 / -1; }
+.ip-stage[data-stage="verify"] :is(.ip-stage-body, .ip-part) { display: grid; grid-template-columns: minmax(0, 1fr) max-content max-content; column-gap: var(--space-2); row-gap: var(--space-2); }
+.ip-stage[data-stage="verify"] :is(.ip-stage-body, .ip-part) > :not(.ip-row) { grid-column: 1 / -1; }
 .ip-row.ip-probe { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
 .ip-probe-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A custom shell check's own spec, shown in place of a name it has none of. */
@@ -197,6 +201,8 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 .ip-attempt-approach { margin: 0; overflow-wrap: anywhere; }
 .ip-finding-actions { display: inline-flex; gap: var(--space-2); }
 .ip-fold { font-size: 13px; }
+/* The earlier attempts of a stage, below their own heading. */
+.ip-part { display: flex; flex-direction: column; gap: var(--space-2); padding-top: var(--space-2); }
 .ip-fold summary { color: var(--muted); cursor: pointer; }
 .ip-ev { min-height: 24px; padding: 0; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 13px; text-decoration: underline; cursor: pointer; }
 /* Evidence: a 24px icon button (no visible label — its accessible name carries "Evidence"). */
@@ -278,6 +284,7 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
   body[data-item-open] .view-root { margin-right: 0; }
   .ip-change-areas { grid-template-columns: minmax(0, 1fr) 48px 4.5em; }
   .ip-diff { margin-left: calc(var(--space-4) * -1); margin-right: calc(var(--space-4) * -1); }
+  .ip-commit .ip-diff { margin-left: 0; margin-right: 0; }
   .ip-diff-file { border-left: 0; border-right: 0; border-radius: 0; }
 }
 @media (prefers-reduced-motion: reduce) {

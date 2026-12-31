@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -103,6 +104,7 @@ func (f *clientFence) record(ctx context.Context, req kernel.RecordSideEffectReq
 		defer cancel()
 		if req.Reason != domain.SideEffectAlreadyPresent {
 			req.GoLandingBase = goLandingBase(ctx, req.ResultRef)
+			req.Landing = landingCount(ctx, req.ResultRef)
 		}
 	}
 	// Recording a known outcome is idempotent, so a dropped connection is resubmitted.
@@ -110,6 +112,31 @@ func (f *clientFence) record(ctx context.Context, req kernel.RecordSideEffectReq
 		_, err := f.client.RecordSideEffect(ctx, req)
 		return err
 	})
+}
+
+// landingCount counts the commits of the branch at the landing and those the landing added, so
+// that L0 knows what else arrived on a branch it has no checkout of (SPEC §13.3).
+func landingCount(ctx context.Context, head string) *domain.LandingCount {
+	root, _ := merge.PublicationCheckout(ctx)
+	base := merge.PublicationBase(ctx)
+	if root == "" || base == "" {
+		return nil
+	}
+	height, err := gitLine(ctx, root, "rev-list", "--count", head)
+	if err != nil {
+		return nil
+	}
+	added, err := gitLine(ctx, root, "rev-list", "--count", base+".."+head)
+	if err != nil {
+		return nil
+	}
+	count := domain.LandingCount{}
+	count.Height, _ = strconv.Atoi(height)
+	count.Added, _ = strconv.Atoi(added)
+	if count.Height <= 0 || count.Added <= 0 {
+		return nil
+	}
+	return &count
 }
 
 type localMergeGit struct{ client KernelClient }

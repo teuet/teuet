@@ -89,8 +89,8 @@ func TestInsightsPhoneCompactAndNoRawIDs(t *testing.T) {
 	}).map((r) => r.dataset.metric); return bad.join(',')`); got != "" {
 		t.Errorf("metric rows not laid out as two lines: %s", got)
 	}
-	if h, _ := strconv.Atoi(js(`return document.documentElement.scrollHeight`)); h >= 3500 {
-		t.Errorf("efficiency page is %dpx tall at 390px, budget 3500", h)
+	if h, _ := strconv.Atoi(js(`return document.documentElement.scrollHeight`)); h >= 5500 {
+		t.Errorf("efficiency page is %dpx tall at 390px, budget 5500", h)
 	}
 }
 

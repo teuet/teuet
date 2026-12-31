@@ -170,20 +170,10 @@ func boardStage(state domain.DossierState, cells []domain.BoardCell) domain.Boar
 	return stage
 }
 
-// statusRank orders Board lanes the same way Goals groups them: in progress, idle, next, done
-// (SPEC §5.2 item 3). Archived objectives never reach a lane (goals.Objectives excludes them);
-// they go to BoardView.Archived.
-func statusRank(s domain.ObjectiveStatus) int {
-	switch s {
-	case domain.ObjectiveInProgress:
-		return 0
-	case domain.ObjectiveIdle:
-		return 1
-	case domain.ObjectiveNext:
-		return 2
-	default:
-		return 3
-	}
+// byCreation is the one order of objectives on the board: as created, whatever their state,
+// so no objective moves when work starts, lands or is closed.
+func byCreation(a, b domain.BoardLane) int {
+	return cmp.Or(a.Objective.CreatedAt.Compare(b.Objective.CreatedAt), cmp.Compare(a.Objective.Ordinal, b.Objective.Ordinal), cmp.Compare(a.Objective.ID, b.Objective.ID))
 }
 
 // laneHasDossiers reports whether any Key Result in lane has ever held a dossier, cancelled
@@ -335,30 +325,24 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 	for i, st := range boardStages {
 		fleet[i].State = st
 	}
-	lanes := make([]domain.BoardLane, 0, len(goals.Objectives))
-	for _, obj := range goals.Objectives {
+	// Lanes hold every Objective, closed ones included, which count in no total. A closed Objective
+	// with no dossier under any Key Result is an empty planning shell (SPEC §2.6): `teuet okr prune`
+	// is the real fix, and the board leaves it out meanwhile.
+	lanes := make([]domain.BoardLane, 0, len(goals.Objectives)+len(goals.Closed))
+	for _, obj := range slices.Concat(goals.Objectives, goals.Closed) {
 		lane := buildLane(obj)
-		for i := range fleet {
-			fleet[i].Count += lane.Stages[i].Count
+		if !obj.Objective.Closed {
+			for i := range fleet {
+				fleet[i].Count += lane.Stages[i].Count
+			}
+		} else if !laneHasDossiers(lane) {
+			continue
 		}
 		lanes = append(lanes, lane)
 	}
-	// A closed Objective with no dossier under any of its Key Results is an empty planning shell
-	// (SPEC §2.6): `teuet okr prune` is the real fix, but the Archived scope never shows one
-	// either way, defensively, so a forgotten shell never clutters it while it waits to be pruned.
-	archived := make([]domain.BoardLane, 0, len(goals.Closed))
-	for _, obj := range goals.Closed {
-		lane := buildLane(obj)
-		if laneHasDossiers(lane) {
-			archived = append(archived, lane)
-		}
-	}
-	// Lanes keep a stable order — status, then priority, then handle number — however work moves.
-	slices.SortStableFunc(lanes, func(a, b domain.BoardLane) int {
-		return cmp.Or(cmp.Compare(statusRank(a.Status), statusRank(b.Status)), cmp.Compare(a.Objective.Priority, b.Objective.Priority), cmp.Compare(a.Objective.Ordinal, b.Objective.Ordinal))
-	})
+	slices.SortFunc(lanes, byCreation)
 	board := domain.BoardView{
-		ContractVersion: domain.ReadContractVersion, AsOf: goals.AsOf, Stages: fleet, Lanes: lanes, Archived: archived,
+		ContractVersion: domain.ReadContractVersion, AsOf: goals.AsOf, Stages: fleet, Lanes: lanes, Archived: []domain.BoardLane{},
 	}
 	if rows := rowsKR[domain.UnfiledKR]; len(rows) > 0 {
 		board.Unfiled = new(buildLane(domain.ObjectiveProgress{
@@ -407,6 +391,9 @@ func buildBoardOverview(lanes []domain.BoardLane, unfiled *domain.BoardLane) *do
 		}
 	}
 	for _, lane := range lanes {
+		if lane.Objective.Closed {
+			continue
+		}
 		stages := make(map[domain.PipelineStage]int, len(overviewStages))
 		for _, st := range overviewStages {
 			stages[st] = 0
@@ -512,15 +499,13 @@ func accountForItemNumbers(board *domain.BoardView, dossiers []domain.Dossier) {
 			n.folded = append(n.folded, "W"+strconv.Itoa(d.Ordinal))
 		}
 	}
-	for _, lanes := range [][]domain.BoardLane{board.Lanes, board.Archived} {
-		for _, lane := range lanes {
-			for i := range lane.KeyResults {
-				kr := &lane.KeyResults[i]
-				if n := byKR[kr.Progress.KeyResult.ID]; n != nil {
-					slices.SortFunc(n.folded, naturalCompare)
-					kr.FoldedHandles = n.folded
-					kr.MissingNumbers = n.highest - len(n.used)
-				}
+	for _, lane := range board.Lanes {
+		for i := range lane.KeyResults {
+			kr := &lane.KeyResults[i]
+			if n := byKR[kr.Progress.KeyResult.ID]; n != nil {
+				slices.SortFunc(n.folded, naturalCompare)
+				kr.FoldedHandles = n.folded
+				kr.MissingNumbers = n.highest - len(n.used)
 			}
 		}
 	}

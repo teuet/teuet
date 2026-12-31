@@ -164,6 +164,8 @@ type RunReceipt struct {
 	Artifacts          []domain.Artifact
 	DeliverySHA256     *domain.Hash
 	RepoDeliveries     []domain.RepositoryDelivery `json:",omitempty"`
+	// Commits names the patch and the message of each commit artifact the worker delivers.
+	Commits []domain.DeliveryCommit `json:"commits,omitempty"`
 	// UnchangedDelivery pins the delivery a clean worker kept, or whose patch it replayed
 	// unchanged on a newer base. A worker that took the delivery off its branch reports success
 	// with domain.NoCommitMessage and neither hash.
@@ -607,6 +609,8 @@ type RecordSideEffectRequest struct {
 	Reason         string
 	// GoLandingBase is the common ancestor of a replayed Go delivery and the published head.
 	GoLandingBase string `json:",omitempty"`
+	// Landing is what the node counted on the branch at a published landing.
+	Landing *domain.LandingCount `json:",omitempty"`
 	// ConflictPaths are the files Git reported as conflicting, untrusted text from the repository.
 	ConflictPaths []string `json:",omitempty"`
 }
@@ -961,6 +965,9 @@ type Queries interface {
 	WaitInbox(ctx context.Context, actor domain.Principal, req WaitInboxRequest) (domain.WaitInboxResult, error)
 	AttentionView(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.AttentionView, error)
 	ArtifactContent(ctx context.Context, sha256 domain.Hash) (domain.Artifact, []byte, error)
+	// CommitText renders a commit artifact of the item as text: object ID, message and diff.
+	// name is the file name of its download.
+	CommitText(ctx context.Context, dossierID domain.ID, sha256 domain.Hash) (name string, text []byte, err error)
 	// NodeArtifact returns the stored bytes of an artifact linked to an item the node holds a live lease on.
 	NodeArtifact(ctx context.Context, actor domain.Principal, sha256 domain.Hash) ([]byte, error)
 	Findings(ctx context.Context, dossierID *domain.ID) ([]domain.AuditFinding, error)

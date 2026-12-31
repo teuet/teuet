@@ -24,6 +24,41 @@ type Reading[T any] struct {
 	Basis       *Basis     `json:"basis,omitempty"`
 	Stale       bool       `json:"stale,omitempty"`
 	Note        string     `json:"note,omitempty"` // code for how an estimate was made
+	Coverage    *Coverage  `json:"coverage,omitempty"`
+}
+
+// Coverage says how many of the runs behind a figure were counted (items for
+// cost_per_confirmed_dossier). The estimated runs are among the counted ones: their token
+// breakdown follows the mix of their runtime and model (EstimateTokenParts).
+type Coverage struct {
+	Counted   int `json:"counted"`
+	Estimated int `json:"estimated,omitempty"`
+	Of        int `json:"of"`
+}
+
+// Mark is nil for a complete figure, so that it reads as it did before coverage existed.
+func (c Coverage) Mark() *Coverage {
+	if c.Counted >= c.Of && c.Estimated == 0 {
+		return nil
+	}
+	return &c
+}
+
+// Comparable reports whether a figure may be compared with another window or start an alert:
+// at least 80% of its runs were measured themselves.
+func (c *Coverage) Comparable() bool {
+	return c == nil || (c.Counted-c.Estimated)*5 >= c.Of*4
+}
+
+// Partial is the one rule for a figure computed from the runs that can be counted: unavailable
+// with the reason when there is none, else the value with how complete it is.
+func Partial[T any](value T, c Coverage, reason string, at time.Time) Reading[T] {
+	if c.Counted == 0 {
+		return Unavailable[T](reason, at)
+	}
+	r := Measured(value, at)
+	r.Coverage = c.Mark()
+	return r
 }
 
 // NoteCacheWritesAsInput marks an estimate whose model price names no rate for cache writes.
@@ -782,9 +817,10 @@ type BoardView struct {
 	AsOf            time.Time         `json:"as_of"`
 	Stages          []BoardStageCount `json:"stages"`
 	Overview        *BoardOverview    `json:"overview,omitempty"`
-	Lanes           []BoardLane       `json:"lanes"`
-	Unfiled         *BoardLane        `json:"unfiled,omitempty"`
-	// Archived is the closed objectives in the same shape, items included; they count in no stage total.
+	// Lanes is every objective as created, whatever its state; closed ones count in no total (SPEC §14.1).
+	Lanes   []BoardLane `json:"lanes"`
+	Unfiled *BoardLane  `json:"unfiled,omitempty"`
+	// Archived is always empty: closed objectives sit in Lanes. The field stays for readers of contract 9.
 	Archived []BoardLane    `json:"archived"`
 	Status   []StatusLine   `json:"status"`
 	People   []PersonStatus `json:"people,omitempty"`

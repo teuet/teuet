@@ -489,6 +489,13 @@ func objectiveStatus(outcome domain.TreeOutcome, progress domain.TreeProgress) d
 	}
 }
 
+// closeObjective closes the lane at index i where it stands, as L0 does: same place, status archived.
+func closeObjective(view domain.BoardView, i int) domain.BoardView {
+	view.Lanes[i].Objective.Closed = true
+	view.Lanes[i].Status = domain.ObjectiveArchived
+	return view
+}
+
 // statusOf gives each live cell a status line, by group and then in tree order.
 func statusOf(lanes []domain.BoardLane) []domain.StatusLine {
 	var lines []domain.StatusLine

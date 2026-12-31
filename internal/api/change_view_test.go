@@ -18,6 +18,7 @@ import (
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/testutil"
@@ -37,7 +38,25 @@ func TestS3PatchReadsThroughArtifactAPI(t *testing.T) {
 	testDetailChangeFieldAndViewerWithholdsPatch(t, true)
 }
 
-func testDetailChangeFieldAndViewerWithholdsPatch(t *testing.T, useS3 bool) {
+// changeFixture is a ledger with a CAS, a key result, and the tokens of a human and a viewer.
+type changeFixture struct {
+	svc                 kernel.Service
+	db                  store.Database
+	blob                cas.Store
+	clock               domain.Clock
+	signingSecret       []byte
+	dir                 string
+	kr                  domain.KeyResult
+	ownerRaw, viewerRaw string
+}
+
+var changeOwner = domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+
+func (f changeFixture) handler(t *testing.T) http.Handler {
+	return newTestServer(t, Config{Service: f.svc, CAS: f.blob, SigningSecret: f.signingSecret, Clock: f.clock}).Handler(TransportHTTP)
+}
+
+func newChangeFixture(t *testing.T, useS3 bool) changeFixture {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -96,7 +115,7 @@ func testDetailChangeFieldAndViewerWithholdsPatch(t *testing.T, useS3 bool) {
 	cfg.CAS = blob
 	svc := kernel.New(db, clock, ids, cfg, steer.New(ids), work.New(ids))
 
-	owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	owner := changeOwner
 	ownerRaw, ownerHash, err := GenerateToken()
 	if err != nil {
 		t.Fatal(err)
@@ -121,6 +140,14 @@ func testDetailChangeFieldAndViewerWithholdsPatch(t *testing.T, useS3 bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return changeFixture{svc, db, blob, clock, signingSecret, dir, kr, ownerRaw, viewerRaw}
+}
+
+func testDetailChangeFieldAndViewerWithholdsPatch(t *testing.T, useS3 bool) {
+	t.Helper()
+	ctx := context.Background()
+	f := newChangeFixture(t, useS3)
+	svc, db, blob, clock, dir, kr, owner, ownerRaw, viewerRaw := f.svc, f.db, f.blob, f.clock, f.dir, f.kr, changeOwner, f.ownerRaw, f.viewerRaw
 	repo, err := svc.RegisterRepository(ctx, owner, filepath.Join(dir, "checkout"))
 	if err != nil {
 		t.Fatal(err)
@@ -169,14 +196,7 @@ func testDetailChangeFieldAndViewerWithholdsPatch(t *testing.T, useS3 bool) {
 		t.Fatalf("RecordReceipt: %v", err)
 	}
 
-	// Construct HTTP server backed by the same CAS and signing secret.
-	srv := newTestServer(t, Config{
-		Service:       svc,
-		CAS:           blob,
-		SigningSecret: signingSecret,
-		Clock:         clock,
-	})
-	handler := srv.Handler(TransportHTTP)
+	handler := f.handler(t)
 
 	// 1. Human reads GET /api/v1/views/dossiers/{id}: gets full change summary + patch_ref + signed patch_url.
 	humanRes := hit(handler, "GET", "/api/v1/views/dossiers/"+string(d.ID), ownerRaw, "")
@@ -237,6 +257,18 @@ func testDetailChangeFieldAndViewerWithholdsPatch(t *testing.T, useS3 bool) {
 		t.Fatalf("human GET design artifact = %d: %s", artDocRes.Code, artDocRes.Body)
 	}
 
+	// A delivery from before nodes handed the message over still opens as the commit with its diff.
+	commitPath := "/api/v1/dossiers/" + string(d.ID) + "/commits/" + string(commitArt.SHA256)
+	commitRes := hit(handler, "GET", commitPath, ownerRaw, "")
+	wantCommit := "commit 0123456789abcdef0123456789abcdef01234567\n\nThe commit message was not recorded.\n\n" + patchContent
+	if commitRes.Code != http.StatusOK || commitRes.Body.String() != wantCommit ||
+		commitRes.Header().Get("Content-Disposition") != `attachment; filename="0123456.patch"` {
+		t.Fatalf("human GET commit = %d %q: %q", commitRes.Code, commitRes.Header().Get("Content-Disposition"), commitRes.Body)
+	}
+	if res := hit(handler, "GET", "/api/v1/dossiers/"+string(d.ID)+"/commits/"+string(patchArt.SHA256), ownerRaw, ""); res.Code != http.StatusNotFound {
+		t.Fatalf("a patch read as a commit = %d, want 404", res.Code)
+	}
+
 	// 2. Viewer reads GET /api/v1/views/dossiers/{id}: areas/counts/closeout remain, patch_ref/patch_url withheld.
 	viewerRes := hit(handler, "GET", "/api/v1/views/dossiers/"+string(d.ID), viewerRaw, "")
 	if viewerRes.Code != http.StatusOK {
@@ -266,15 +298,117 @@ func testDetailChangeFieldAndViewerWithholdsPatch(t *testing.T, useS3 bool) {
 		t.Fatalf("viewer Change.Areas lost areas: %+v", viewerView.Change.Areas)
 	}
 
-	// Viewer cannot fetch patch or doc contents from /api/v1/artifacts/{sha256} or unsigned /api/v1/cas/objects/{sha256}.
+	// Viewer cannot fetch the commit, patch or doc contents from /api/v1/artifacts/{sha256} or unsigned /api/v1/cas/objects/{sha256}.
 	for _, path := range []string{
 		"/api/v1/artifacts/" + string(patchArt.SHA256),
 		"/api/v1/artifacts/" + string(designArt.SHA256),
 		"/api/v1/cas/objects/" + string(patchArt.SHA256),
+		commitPath,
 	} {
 		res := hit(handler, "GET", path, viewerRaw, "")
 		if res.Code != http.StatusForbidden {
 			t.Fatalf("viewer GET %s = %d, want 403 Forbidden", path, res.Code)
 		}
+	}
+}
+
+// TestCommitOpensWithItsMessageAndOwnDiff: each commit of a delivery over two repositories opens
+// with the message and the patch the node named for it, the delivery opens as both, a commit
+// without a patch says so, and a message that fails the scan of a patch is not recorded.
+func TestCommitOpensWithItsMessageAndOwnDiff(t *testing.T) {
+	ctx := t.Context()
+	f := newChangeFixture(t, false)
+	put := func(kind domain.ArtifactType, body string) domain.Artifact {
+		t.Helper()
+		art, err := f.blob.Put(ctx, kind, 1, "evidence", []byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return art
+	}
+	item := func(repos ...string) (domain.Dossier, []domain.ID) {
+		t.Helper()
+		draft := domain.DossierDraft{KRID: f.kr.ID, Owner: changeOwner.ID, Intent: domain.IntentDraft{Goal: "Open a commit " + repos[0]}}
+		var ids []domain.ID
+		for _, name := range repos {
+			repo, err := f.svc.RegisterRepository(ctx, changeOwner, filepath.Join(f.dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, repo.ID)
+			draft.RepoTargets = append(draft.RepoTargets, domain.RepoTarget{RepoID: repo.ID})
+		}
+		d, err := f.svc.CreateDossier(ctx, changeOwner, draft)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d, ids
+	}
+	record := func(d domain.Dossier, receipt kernel.RunReceipt) error {
+		run := testutil.SeedRun(t, f.db, d, domain.RunWorker, "chg-node", f.clock.Now())
+		receipt.RunID, receipt.LeaseEpoch, receipt.Outcome = run.ID, run.LeaseEpoch, domain.RunSucceeded
+		receipt.Cost, receipt.CostBasis = ptr(0.0), ptr(domain.BasisMeasured)
+		_, err := f.svc.RecordReceipt(ctx, domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}, receipt)
+		return err
+	}
+	const oidA, oidB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const diffA = "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,2 @@\n+in the first\n"
+	const diffB = "diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1,1 +1,2 @@\n+in the second\n"
+	commitA, commitB := put(domain.ArtifactCommit, oidA+"\n"), put(domain.ArtifactCommit, oidB+"\n")
+	patchA, patchB := put(domain.ArtifactPatch, diffA), put(domain.ArtifactPatch, diffB)
+
+	d, repos := item("first", "second")
+	deliveries := []domain.RepositoryDelivery{{RepoID: repos[0], CommitSHA256: commitA.SHA256}, {RepoID: repos[1], CommitSHA256: commitB.SHA256}}
+	content := plugin.DeliveryManifest(deliveries)
+	manifest := domain.Artifact{
+		SHA256: domain.SHA256Hex(content), Type: domain.ArtifactCommit, SchemaVer: 1, Size: int64(len(content)),
+		RetentionClass: "evidence", SecretScan: domain.ScanClean,
+	}
+	manifest.CASRef = "cas:sha256:" + string(manifest.SHA256)
+	if err := f.blob.PutRaw(ctx, manifest.SHA256, content); err != nil {
+		t.Fatal(err)
+	}
+	receipt := kernel.RunReceipt{
+		Artifacts: []domain.Artifact{commitA, commitB, patchA, patchB, manifest}, DeliverySHA256: &manifest.SHA256, RepoDeliveries: deliveries,
+		Commits: []domain.DeliveryCommit{
+			{CommitSHA256: commitA.SHA256, PatchSHA256: patchA.SHA256, Message: "first: say hello\n\nBecause it is polite."},
+			{CommitSHA256: commitB.SHA256, PatchSHA256: patchB.SHA256, Message: "-----BEGIN PRIVATE KEY-----"},
+		},
+	}
+	if err := record(d, receipt); err == nil || !strings.Contains(err.Error(), "secret scan") {
+		t.Fatalf("a message that fails the secret scan was recorded: %v", err)
+	}
+	receipt.Commits[1].Message = "second: answer"
+	if err := record(d, receipt); err != nil {
+		t.Fatalf("RecordReceipt: %v", err)
+	}
+	bare, _ := item("third")
+	commitC := put(domain.ArtifactCommit, "cccccccccccccccccccccccccccccccccccccccc\n")
+	if err := record(bare, kernel.RunReceipt{Artifacts: []domain.Artifact{commitC}, DeliverySHA256: &commitC.SHA256}); err != nil {
+		t.Fatalf("RecordReceipt without a patch: %v", err)
+	}
+
+	handler := f.handler(t)
+	textA := "commit " + oidA + "\n\n    first: say hello\n\n    Because it is polite.\n\n" + diffA
+	textB := "commit " + oidB + "\n\n    second: answer\n\n" + diffB
+	for _, tc := range []struct {
+		name       string
+		item       domain.ID
+		sha        domain.Hash
+		file, want string
+	}{
+		{"first repository", d.ID, commitA.SHA256, "aaaaaaa.patch", textA},
+		{"second repository", d.ID, commitB.SHA256, "bbbbbbb.patch", textB},
+		{"whole delivery", d.ID, manifest.SHA256, "aaaaaaa.patch", textA + "\n" + textB},
+		{"no patch", bare.ID, commitC.SHA256, "ccccccc.patch",
+			"commit cccccccccccccccccccccccccccccccccccccccc\n\nThe commit message was not recorded.\n\nNo patch was recorded for this commit.\n"},
+	} {
+		res := hit(handler, "GET", "/api/v1/dossiers/"+string(tc.item)+"/commits/"+string(tc.sha), f.ownerRaw, "")
+		if res.Code != http.StatusOK || res.Body.String() != tc.want || res.Header().Get("Content-Disposition") != `attachment; filename="`+tc.file+`"` {
+			t.Errorf("%s = %d %q: %q", tc.name, res.Code, res.Header().Get("Content-Disposition"), res.Body)
+		}
+	}
+	if res := hit(handler, "GET", "/api/v1/dossiers/"+string(bare.ID)+"/commits/"+string(commitA.SHA256), f.ownerRaw, ""); res.Code != http.StatusNotFound {
+		t.Fatalf("a commit of another item = %d, want 404", res.Code)
 	}
 }

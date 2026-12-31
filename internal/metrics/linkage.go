@@ -84,9 +84,9 @@ func deliveredCommits(effects []domain.SideEffect, rows []domain.AuditRow) func(
 }
 
 // linkageRate is the share of the commits observed in the window that belong to an item, and puts
-// the repositories it covers into report. Work without an observed commit is outside its scope.
-// Pre-registration baseline commits and unlinked fleet-only or delivered commits are excluded
-// (SPEC §13.3 and K7).
+// the repositories it covers into report. A landing counts once, by its result, with or without a
+// scan. Work without an observed commit is outside its scope. Pre-registration baseline commits
+// and unlinked fleet-only or delivered commits are excluded (SPEC §13.3 and K7).
 func linkageRate(repositories func() ([]domain.Repository, error), readObservations func() ([]domain.Observation, error), sideEffects func() ([]domain.SideEffect, error), evidence evidenceIndex, events []domain.AuditRow, window domain.TimeRange, asOf time.Time, scanInterval time.Duration, report *Report) (Measurement, error) {
 	repos, err := repositories()
 	if err != nil {
@@ -97,7 +97,8 @@ func linkageRate(repositories func() ([]domain.Repository, error), readObservati
 	report.RepoIDs = make([]domain.ID, 0, len(orderedRepos))
 	report.Repositories = make([]domain.RepositoryStatus, 0, len(orderedRepos))
 	var unscanned []domain.ID
-	var oldestScan time.Time
+	scans := make(map[domain.ID]time.Time, len(orderedRepos))
+	oldestScan := asOf
 	var observed, linked cohort
 	for _, repo := range orderedRepos {
 		report.RepoIDs = append(report.RepoIDs, repo.ID)
@@ -106,17 +107,11 @@ func linkageRate(repositories func() ([]domain.Repository, error), readObservati
 			unscanned = append(unscanned, repo.ID)
 			continue
 		}
-		scanned := repo.LastScanAt.UTC()
-		if oldestScan.IsZero() || scanned.Before(oldestScan) {
-			oldestScan = scanned
+		scans[repo.ID] = repo.LastScanAt.UTC()
+		if scans[repo.ID].Before(oldestScan) {
+			oldestScan = scans[repo.ID]
 		}
 		evidence.at(domain.EventRepoScanned, repo.ID, *repo.LastScanAt, &observed)
-	}
-	if len(orderedRepos) == 0 {
-		return rate(LinkageRate, linked, observed, asOf, "no registered Git repositories"), nil
-	}
-	if len(unscanned) != 0 {
-		return rate(LinkageRate, linked, observed, asOf, fmt.Sprintf("no successful scan for registered repositories %v", unscanned)), nil
 	}
 
 	observations, err := readObservations()
@@ -129,6 +124,7 @@ func linkageRate(repositories func() ([]domain.Repository, error), readObservati
 	}
 	delivered := deliveredCommits(effects, events)
 	var fleetExcluded bool
+	linkedOIDs := make(map[string]bool)
 	for _, observation := range observations {
 		if !InWindow(observation.ObservedAt, window) {
 			continue
@@ -149,14 +145,65 @@ func linkageRate(repositories func() ([]domain.Repository, error), readObservati
 		if observation.AutoLinkedDossierID != nil {
 			observed.dossiers = append(observed.dossiers, *observation.AutoLinkedDossierID)
 			linked.count++
+			linkedOIDs[observation.GitOID] = true
 		}
 	}
+	countLandings(effects, evidence, scans, linkedOIDs, window, &observed, &linked)
+
 	empty := ReasonCode("no_window_observations", nil)
-	if report.BaselineExcluded > 0 {
-		report.BaselineExclusionReason = baselineExclusionReason
+	if len(orderedRepos) == 0 {
+		empty = "no registered Git repositories"
+	} else if len(unscanned) != 0 {
+		empty = fmt.Sprintf("no successful scan for registered repositories %v", unscanned)
+	} else if report.BaselineExcluded > 0 {
 		empty = ReasonCode("no_window_observations_baseline_excluded", map[string]any{"excluded": report.BaselineExcluded})
 	} else if fleetExcluded {
 		empty = ReasonCode("no_window_observations_fleet_excluded", nil)
 	}
+	if report.BaselineExcluded > 0 {
+		report.BaselineExclusionReason = baselineExclusionReason
+	}
 	return rate(LinkageRate, linked, observed, oldestScan, empty), nil
+}
+
+// countLandings adds each landed result of the window as one commit of its item, unless the scan
+// linked that commit already. Where no scan has read the branch since, it also adds what else
+// arrived between two landings, from the counts their nodes reported.
+func countLandings(effects []domain.SideEffect, evidence evidenceIndex, scans map[domain.ID]time.Time, linkedOIDs map[string]bool, window domain.TimeRange, observed, linked *cohort) {
+	landings := slices.DeleteFunc(slices.Clone(effects), func(se domain.SideEffect) bool {
+		return se.State != domain.SideEffectCommitted || se.Reason == domain.SideEffectAlreadyPresent || !domain.ValidOID(se.ResultRef)
+	})
+	slices.SortStableFunc(landings, func(a, b domain.SideEffect) int { return a.UpdatedAt.Compare(b.UpdatedAt) })
+	heights := make(map[domain.LandingCount]int)
+	for _, se := range landings {
+		var count domain.LandingCount
+		committed := evidence[evidenceKey{domain.EventSideEffectCommitted, domain.ID(se.OpID)}]
+		for _, event := range committed {
+			for _, change := range event.Detail.Changes {
+				if change.Field == domain.LandingCountField {
+					_ = json.Unmarshal(change.After, &count)
+				}
+			}
+		}
+		branch := domain.LandingCount{RepoID: count.RepoID, Branch: count.Branch}
+		before, known := heights[branch]
+		if count.Height > 0 {
+			heights[branch] = count.Height
+		}
+		if !InWindow(se.UpdatedAt, window) {
+			continue
+		}
+		if !linkedOIDs[se.ResultRef] {
+			observed.count++
+			linked.count++
+			observed.dossiers = append(observed.dossiers, se.DossierID)
+			for _, event := range committed {
+				observed.addEvent(*event)
+			}
+		}
+		scanned, ok := scans[count.RepoID]
+		if outside := count.Height - before - count.Added; known && outside > 0 && !(ok && !scanned.Before(se.UpdatedAt)) {
+			observed.count += outside
+		}
+	}
 }

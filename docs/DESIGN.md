@@ -327,11 +327,12 @@ Each objective forms a band, and each item has a cell for each lifecycle stage.
 ![Figure 11 shows the Work tree with Build, Verify, Review, Audit, Merge and Confirm columns. Selecting Keep empty rows opens its What it did summary in the item Detail pane.](figures/11-visualization-views-mock.png)
 *Figure 11. From Work to item Detail.
 The selected item’s “What it did” block summarizes the change, decision, evidence, risk and areas touched.
-When a patch is available, a human can select “View changes” to load the diff on demand.*
+When a patch is available, a human can select “View changes” to load the diff on demand.
+A commit among the artifacts opens with its object ID, message and diff.*
 
 | Destination | What can I see? |
 |---|---|
-| **Work** | Expand an objective and key result to see each item’s progress. What changed within an hour or a day is marked, with its age. Select an item or stage to inspect its evidence. |
+| **Work** | Expand an objective and key result to see each item’s progress. Finished and closed objectives keep their place and look; a count with a word says the state. What changed within an hour or a day is marked, with its age. Select an item or stage to inspect its evidence. |
 | **Activity** | Follow deliveries and human decisions in a plain-sentence feed grouped by day. |
 | **Fleet** | Inspect machines, pools, open circuits, model tiers and supported effort levels. |
 | **Insights** | Compare effort and quality in Efficiency and trace routing and policy changes in Evolution. |

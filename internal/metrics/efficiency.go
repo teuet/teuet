@@ -17,7 +17,6 @@ import (
 
 var m2EvidenceKinds = slices.Concat(findingEvidenceKinds, []domain.EventKind{
 	domain.EventRunLeased, domain.EventIntentRevised,
-	domain.EventSideEffectCommitted,
 	domain.EventBlindSampleSelected, domain.EventBlindSampleReviewed,
 	domain.EventSteerApplied, domain.EventVerdictRecorded,
 	domain.EventPolicyPromoted, domain.EventPolicyRolledBack,
@@ -53,6 +52,7 @@ func metricGroups(view *domain.EfficiencyView) [][]domain.MetricReading {
 }
 
 // applyPrior copies each metric's prior-window reading from priorView onto view, by name.
+// A reading that is too partial in either window is not compared (SPEC §14.1).
 func applyPrior(view *domain.EfficiencyView, priorView domain.EfficiencyView) {
 	byName := make(map[string]domain.Reading[float64])
 	for _, group := range metricGroups(&priorView) {
@@ -62,10 +62,12 @@ func applyPrior(view *domain.EfficiencyView, priorView domain.EfficiencyView) {
 	}
 	for _, group := range metricGroups(view) {
 		for i := range group {
-			if reading, ok := byName[group[i].Name]; ok {
-				group[i].Prior = reading
-			} else {
+			if reading, ok := byName[group[i].Name]; !ok {
 				group[i].Prior = domain.Unavailable[float64]("no prior-window measurement", view.AsOf)
+			} else if !reading.Coverage.Comparable() || !group[i].Reading.Coverage.Comparable() {
+				group[i].Prior = domain.Unavailable[float64]("below 80% complete in one of the windows", view.AsOf)
+			} else {
+				group[i].Prior = reading
 			}
 		}
 	}

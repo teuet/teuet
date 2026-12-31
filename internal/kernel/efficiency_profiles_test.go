@@ -288,6 +288,28 @@ func TestProfileCostShareUsesDeclaredCost(t *testing.T) {
 	}
 }
 
+// A run whose effort the pool declares no cost for has the cost of its model.
+func TestProfileCostShareFallsBackToModelCost(t *testing.T) {
+	f := newFixture(t)
+	pool := domain.PoolSnapshot{ID: "pool", Runtime: "fake", ModelCapabilities: []domain.ModelCapability{
+		{Name: "alice", Cost: ptr(3.0), Efforts: []domain.EffortProfile{{Name: "high", Cost: ptr(8.0)}}},
+		{Name: "bob", Efforts: []domain.EffortProfile{{Name: "medium", Cost: ptr(1.0)}}},
+	}}
+	put(&f.db.tx.pools, pool.ID, pool)
+	for _, model := range []string{"alice", "bob"} {
+		addProfileRun(f, domain.Dossier{ID: "build"}, model, -5*time.Minute)
+	}
+	view := unwrap(f.svc.EfficiencyView(t.Context(), domain.TimeRange{}))(t)
+	if len(view.Profiles) != 2 {
+		t.Fatalf("profiles = %+v, want 2", view.Profiles)
+	}
+	for i, want := range []float64{.75, .25} {
+		if got := view.Profiles[i].DeclaredCostShare; !sameOptional(got.Value, &want) {
+			t.Errorf("%s declared cost share = %+v, want %v", view.Profiles[i].Model, got, want)
+		}
+	}
+}
+
 func TestAttentionSuggestsCheaperProfile(t *testing.T) {
 	const m = 1_000_000
 	type batch struct {

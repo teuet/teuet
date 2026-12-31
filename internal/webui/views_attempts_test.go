@@ -136,13 +136,13 @@ func TestBuildKeepsOwnEarlierAttempt(t *testing.T) {
 	defer cancel()
 	b := cdp.Start(t, ctx, chromeBin)
 	b.Navigate(t, srv.URL+"/h.html#/work/O6.KR1.W4?stage=work")
-	b.Wait(t, `document.querySelector('[data-stage="work"] .ip-stage-body details')`)
+	b.Wait(t, `document.querySelector('[data-stage="work"] .ip-stage-body [data-rec]')`)
 	head := b.EvalString(t, `document.querySelector('[data-stage="work"] .ip-meta').textContent`)
 	if !strings.Contains(head, "×2") || !strings.Contains(head, "2 runs") {
 		t.Errorf("Build head = %q, want the item's own 2 runs", head)
 	}
-	if got := b.EvalString(t, `document.querySelector('[data-stage="work"] .ip-stage-body').textContent`); !strings.Contains(got, "1 earlier attempt") {
-		t.Errorf("Build body = %q, want the item's own earlier attempt", got)
+	if got := b.EvalString(t, `String(document.querySelectorAll('[data-stage="work"] .ip-stage-body [data-rec="run"]').length)`); got != "2" {
+		t.Errorf("runs listed in Build = %s, want the item's own 2", got)
 	}
 	if got := b.EvalString(t, `String(document.querySelectorAll('[data-section="attempts"] [data-attempt]').length)`); got != "4" {
 		t.Errorf("rows in Attempts = %s, want all 4", got)

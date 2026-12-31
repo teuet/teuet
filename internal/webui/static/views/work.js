@@ -2,7 +2,7 @@
 // selected item opens in the detail panel (lib/item-detail.js) and the tree never navigates away. render() paints
 // cache or skeleton and returns; the board hydrates in place, and every later update patches by data-key so nodes,
 // scroll and focus survive (R1, R5).
-import { allBoardLanes, boardView, openBoardLanes, primeBoard, sameItem } from "../lib/api.js";
+import { boardLanes, boardView, primeBoard, sameItem } from "../lib/api.js";
 import { parseDate, principalId, shortID } from "../lib/format.js";
 import { agoText } from "../lib/time.js";
 import { el, humanToken } from "../lib/components.js";
@@ -245,8 +245,6 @@ function syncExpandAllLabel() {
   if (W.nowExpand.textContent !== label) W.nowExpand.textContent = label;
 }
 
-const lanesOf = (view) => W.scope === "archived" ? (view.archived || []) : openBoardLanes(view);
-
 // paintAll finishes a sliced load at once, so no later slice moves what the reader is taken to.
 function paintAll() {
   settle();
@@ -275,8 +273,8 @@ function jumpTo(target, opts) {
 // lastConfirmedText names the most recently confirmed row, for the Now strip's empty line.
 function lastConfirmedText(view) {
   let best = null;
-  for (const lane of openBoardLanes(view)) {
-    for (const kr of lane.key_results || []) {
+  for (const lane of boardLanes(view)) {
+    for (const kr of lane.objective.closed ? [] : lane.key_results || []) {
       for (const c of kr.rows || []) {
         if (c.state !== "confirmed") continue;
         const ended = parseDate(step(c, "confirm").ended_at);
@@ -309,24 +307,19 @@ const rowsComplete = ({ kr, rows }) => rows !== undefined && rows.length === row
 
 // paint patches the rail, the Now strip and the tree to view. budget limits the rows of every Objective
 // (first-paint slices); Infinity shows all. cells and the Now strip's empty-line text are each O(total rows)
-// to compute, so both are cached per (view, scope): a chunked load calls paint() many times for the same
+// to compute, so both are cached per view: a chunked load calls paint() many times for the same
 // view, and recomputing either on every call would make each slice's cost grow with the whole board instead
 // of with what is newly shown.
 function paint(view, budget, fx) {
-  const lanes = lanesOf(view);
+  const lanes = boardLanes(view);
   W.view = view;
-  if (W._cellsView !== view || W._cellsScope !== W.scope) {
+  if (W._cellsView !== view) {
     W.cells = new Map(lanes.flatMap((l) => l.key_results || []).flatMap((kr) => (kr.rows || []).map((c) => [c.dossier_id, { ...c, kr_id: kr.progress?.key_result?.id }])));
     W._cellsView = view;
-    W._cellsScope = W.scope;
   }
   W.ctx.setFreshness?.(view);
   patchOverview(W.overview, view, fx);
   patchRail(W.rail.querySelector(".rail-list"), lanes.filter((lane) => lane !== view.unfiled), fx, scrollToKR);
-  const [open, archived] = [(view.lanes || []).length, (view.archived || []).length];
-  W.scopeBar.querySelector('[data-scope="open"]').textContent = t("work.scope.open", { n: open });
-  W.scopeBar.querySelector('[data-scope="archived"]').textContent = t("work.scope.archived", { n: archived });
-  W.scopeBar.hidden = archived === 0 && W.scope === "open";
   W.empty.hidden = W.viewMode === "people" || lanes.length > 0;
   if (W._lastConfirmedView !== view) {
     W._lastConfirmedView = view;
@@ -444,7 +437,7 @@ function setViewMode(mode) {
   W.viewBar.querySelectorAll("[data-view-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.viewMode === next)));
   W.tree.hidden = next === "people";
   W.people.hidden = next !== "people";
-  W.empty.hidden = next === "people" || !W.view || lanesOf(W.view).length > 0;
+  W.empty.hidden = next === "people" || !W.view || boardLanes(W.view).length > 0;
 }
 
 // showProgressive paints a board: headers, figures and the Now strip for every Objective at once (cheap
@@ -520,18 +513,6 @@ async function refresh(force = false, changed = null) {
   } finally {
     delete w.root.dataset.updating;
   }
-}
-
-// ---- scope ----------------------------------------------------------------------------------------------
-
-function setScope(scope) {
-  if (W.scope === scope) return;
-  W.scope = scope;
-  W.scopeBar.querySelectorAll("[data-scope]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.scope === scope)));
-  W.painted = false;
-  settle();
-  W.tree.replaceChildren();
-  if (W.view) showProgressive(W.view);
 }
 
 // ---- keys: o, e, n, [, ], a, r (the shell owns j, k, Enter, Esc, /, ⌘K/Ctrl-K and ?) ---------------------
@@ -639,9 +620,6 @@ window.addEventListener("resize", fitNow);
 function build(root, ctx) {
   const rail = el("nav", { class: "work-rail", "aria-label": t("work.rail.label") },
     el("div", { class: "rail-list" }, el("i", { class: "rail-mark", hidden: true })));
-  const scopeBar = el("div", { class: "work-scope", role: "group", "aria-label": t("work.scope.label"), hidden: true },
-    ["open", "archived"].map((s) => el("button", { type: "button", class: "scope-btn", dataset: { scope: s }, "aria-pressed": String(s === "open"), on: { click: () => setScope(s) } })));
-  rail.append(scopeBar);
   const now = el("div", { class: "now-groups" });
   now.addEventListener("toggle", fitNow, true);
   const nowEmpty = el("p", { class: "now-empty muted" });
@@ -667,7 +645,7 @@ function build(root, ctx) {
   const main = el("div", { class: "work-main" }, overview, nowStrip, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
-  W = { root, ctx, rail, overview, scopeBar, viewBar, people, now, nowEmpty, nowExpand, knownStrip, knownHead, knownList, tree, empty, main, scope: "open", viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false };
+  W = { root, ctx, rail, overview, viewBar, people, now, nowEmpty, nowExpand, knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false };
   ctx.setViewSurface?.({
     shortcuts: WORK_SHORTCUTS,
     commands: [
@@ -686,11 +664,11 @@ function build(root, ctx) {
 // no item cell, so cellOf finds nothing) to the id the tree itself keys nodes by ("o:<id>" / "kr:<id>",
 // lib/tree.js), case-insensitively like cellOf.
 function treeTarget(view, id) {
-  for (const lane of allBoardLanes(view)) {
-    if (lane.objective?.handle?.toLowerCase() === id || lane.objective?.id?.toLowerCase() === id) return { lane, kind: "o", id: lane.objective.id };
+  for (const lane of boardLanes(view)) {
+    if (lane.objective?.handle?.toLowerCase() === id || lane.objective?.id?.toLowerCase() === id) return { kind: "o", id: lane.objective.id };
     for (const kr of lane.key_results || []) {
       const k = kr.progress?.key_result;
-      if (k?.handle?.toLowerCase() === id || k?.id?.toLowerCase() === id) return { lane, kind: "kr", id: k.id };
+      if (k?.handle?.toLowerCase() === id || k?.id?.toLowerCase() === id) return { kind: "kr", id: k.id };
     }
   }
   return null;
@@ -719,7 +697,6 @@ export function followHash(root, ctx) {
   markSelected();
   const target = id && W.view && treeTarget(W.view, id);
   if (target) {
-    setScope(W.view.archived?.includes(target.lane) ? "archived" : "open");
     // Close whatever panel module is already loaded, but never load it just to find out there is
     // nothing to close -- item-detail.js is lazy, for when a panel actually opens (W70 requirement 2).
     if (loaded) modules().then((m) => m.closeItem?.());

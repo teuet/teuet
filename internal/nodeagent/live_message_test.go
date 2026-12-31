@@ -134,8 +134,10 @@ func TestCancelledRunStopsRuntime(t *testing.T) {
 	if err := <-bobDone; err != nil {
 		t.Fatal(err)
 	}
-	if len(client.receipts) != 1 || client.receipts[0].RunID != bob.ID || client.receipts[0].Outcome != domain.RunSucceeded {
-		t.Fatalf("receipts = %+v, want only bob's success", client.receipts)
+	// The revoked run reports only what it used.
+	if len(client.receipts) != 2 || client.receipts[0].RunID != alice.ID || client.receipts[0].Outcome != domain.RunCancelled || client.receipts[0].ProcessUsage == nil ||
+		client.receipts[1].RunID != bob.ID || client.receipts[1].Outcome != domain.RunSucceeded {
+		t.Fatalf("receipts = %+v, want alice's usage and bob's success", client.receipts)
 	}
 	if len(aliceRuntime.loginReqs) != 0 || len(client.loginChallenges) != 0 {
 		t.Fatalf("unexpected login challenges: %+v", client.loginChallenges)

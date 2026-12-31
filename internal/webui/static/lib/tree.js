@@ -425,9 +425,6 @@ export function patchRow(row, c, fx, settled, asOf, me) {
 
 // ---- Key Result band (2.1, 2.4): a band + a 3px state rail + its rows, inside the Objective block -------
 
-// The KR's rail colour by state (2.4); the band keeps the --band token at every state except achieved.
-const KR_RAIL = { achieved: "ok", landed_open: "ok-quiet", in_progress: "l0", no_work: "idle", paused: "idle" };
-
 function krBarFig() {
   return numberPair("kr-figure mono");
 }
@@ -456,7 +453,7 @@ function krChip(kr, p) {
       chip = stateChip("paused", t("work.paused"));
       break;
     default:
-      chip = stateChip("in_progress", t("work.status.in_progress").replace(/^●\s*/, ""));
+      chip = stateChip("in_progress", t("work.chip.inProgress"));
   }
   const wrap = el("span", { class: "kr-chips" }, chip);
   if (kr.state === "in_progress") {
@@ -586,7 +583,6 @@ export function patchKR(blk, kr, fx, settled, rows, asOf) {
       meter(fillEl, prevFill, nextFill, fx);
     }
   }
-  blk.dataset.rail = KR_RAIL[kr.state] || "idle";
   blk.toggleAttribute("data-running", p.running > 0);
   if (kr.state === "no_work") blk.dataset.dashed = "true";
   else delete blk.dataset.dashed;
@@ -641,7 +637,7 @@ export function createBlock(rowHooks) {
     el("div", { class: "o-line" }, el("span", { class: "o-pill mono" }), el("h2", { class: "o-title" }),
       el("span", { class: "o-figures" }, numberPair("o-num tabular mono"), el("span", { class: "o-unit muted" }))),
     el("div", { class: "o-meter-row" }, el("div", { class: "meter", role: "img" })),
-    el("div", { class: "o-meta" }, el("span", { class: "o-status" }), el("span", { class: "o-items mono" }), el("span", { class: "counts o-counts" }), el("span", { class: "changed", hidden: true }), el("span", { class: "o-suffix muted" }),
+    el("div", { class: "o-meta" }, el("span", { class: "o-items mono" }), el("span", { class: "counts o-counts" }), el("span", { class: "changed", hidden: true }), el("span", { class: "o-suffix muted" }),
       // The leading and trailing spacers keep these six heads lined up with the row track below (2.5): each
       // sits in its own 44px column, with a real space between them so the rendered line reads as six words,
       // never one run-together string.
@@ -666,6 +662,10 @@ function objMeterTitle(kr) {
   return t("work.meter.seg", { handle: lastSeg(k.handle), landed: p.landed ?? 0, scope: p.scope ?? 0, state: suffix });
 }
 
+// laneCount says an Objective's state in words beside L0's two numbers ("652/656 in progress"): the state is
+// never told by colour, so a finished Objective looks like any other.
+const laneCount = (lane) => t(`work.count.${lane.status}`, { landed: lane.progress?.landed ?? 0, scope: lane.progress?.scope ?? 0 });
+
 // patchBlock brings a block to lane. plan is the ordered [{ kr, rows }] the caller sliced; rows undefined means
 // "not yet sliced in" for that KR (skeleton rows).
 export function patchBlock(obj, lane, fx, settled, plan, scrollToKR, asOf) {
@@ -676,21 +676,18 @@ export function patchBlock(obj, lane, fx, settled, plan, scrollToKR, asOf) {
   const title = obj.querySelector(".o-title");
   const unfiled = o.id === "unfiled-objective";
   setText(title, unfiled ? t("work.unfiled") : o.title || lastSeg(o.handle));
-  for (const part of obj.querySelectorAll(".o-pill, .o-figures, .o-meter-row, .o-status, .o-items, .o-counts")) {
+  for (const part of obj.querySelectorAll(".o-pill, .o-figures, .o-meter-row, .o-items, .o-counts")) {
     part.hidden = unfiled;
   }
   title.title = o.title || "";
-  patchPlanning(title.parentElement, o);
+  patchPlanning(title.parentElement, { ...o, closed: "" }); // an Objective's closed is a flag, not a planning text
   setNumberPair(obj.querySelector(".o-num"), outcome.achieved ?? 0, outcome.krs ?? 0, fx);
   setText(obj.querySelector(".o-unit"), t("work.krsUnit"));
   patchMeter(obj.querySelector(".o-meter-row .meter"), (lane.key_results || []).map((kr) => ({
     state: kr.state, landed: kr.tree?.landed, scope: kr.tree?.scope, title: objMeterTitle(kr),
     onClick: () => scrollToKR(kr.progress?.key_result?.id),
   })), fx);
-  const open = Math.max(0, (outcome.krs ?? 0) - (outcome.achieved ?? 0));
-  const statusKind = lane.status || "in_progress";
-  obj.querySelector(".o-status").replaceChildren(stateChip(statusKind, t(`work.status.${statusKind}`, { n: open })));
-  setText(obj.querySelector(".o-items"), t("work.itemsLanded", { landed: p.landed ?? 0, scope: p.scope ?? 0 }));
+  setText(obj.querySelector(".o-items"), laneCount(lane));
   const counts = obj.querySelector(".o-counts");
   counts.replaceChildren(
     ...(p.needs_human > 0 ? [el("span", { class: "chip chip-needs" }, t("work.chip.needs", { n: p.needs_human }))] : []),
@@ -728,12 +725,11 @@ function patchRailEntry(node, lane, fx, scrollToKR) {
   const o = lane.objective || {};
   const outcome = lane.outcome || {};
   node.dataset.target = `o:${o.id}`;
-  node.title = o.title || lastSeg(o.handle);
+  node.title = `${o.title || lastSeg(o.handle)} · ${laneCount(lane)}`;
   // An Objective's own handle ("O3") keeps the leading O in the page's sans font -- see .handle-o -- so it
   // never reads like "03" in the rail's mono face (SPEC review).
   node.querySelector(".rail-handle").replaceChildren(...handleChildren(lastSeg(o.handle)));
   const glyph = node.querySelector(".rail-glyph");
-  glyph.dataset.status = lane.status || "in_progress";
   glyph.toggleAttribute("data-running", lane.progress?.running > 0);
   patchMeter(node.querySelector(".rail-meter .meter"), (lane.key_results || []).map((kr) => ({
     state: kr.state, landed: kr.tree?.landed, scope: kr.tree?.scope, title: objMeterTitle(kr),

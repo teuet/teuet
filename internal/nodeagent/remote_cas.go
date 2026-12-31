@@ -69,6 +69,11 @@ func (a *agent) uploadReceiptArtifacts(ctx context.Context, receipt *kernel.RunR
 			receipt.Probes[i].EvidenceSHA256 = hash
 		}
 	}
+	for i := range receipt.Commits {
+		if hash, ok := readdressed[receipt.Commits[i].PatchSHA256]; ok {
+			receipt.Commits[i].PatchSHA256 = hash
+		}
+	}
 	if receipt.DeliverySHA256 != nil {
 		if hash, ok := readdressed[*receipt.DeliverySHA256]; ok {
 			receipt.DeliverySHA256 = &hash

@@ -131,7 +131,7 @@ func TestRunCountsAgreeAndPluralize(t *testing.T) {
 	p := openDetailPage(t, f, "#/work", 900)
 	p.open("O3.KR9.W63", "work")
 	p.Wait(t, `document.querySelector('[data-stage="work"] .ip-stage-body')?.textContent.length > 0`)
-	p.eq("the retry badge and the run count agree", `(() => { const meta = document.querySelector('[data-stage="work"] .ip-meta').textContent; const body = document.querySelector('[data-stage="work"] .ip-stage-body').textContent; return String(meta.includes("×2") && body.includes("2 runs")); })()`, "true")
+	p.eq("the retry badge and the run count agree", `(() => { const meta = document.querySelector('[data-stage="work"] .ip-meta').textContent; const body = document.querySelector('[data-stage="work"] .ip-stage-body').textContent; return String(meta.includes("×2") && meta.includes("2 runs") && document.querySelectorAll('[data-stage="work"] .ip-stage-body > [data-rec="run"]').length === 2); })()`, "true")
 }
 
 // TestMergeHeaderNamesCommittedSideEffect and TestAcceptanceReceiptNamesItsCheck pin the two L3-flagged
@@ -642,8 +642,8 @@ func TestPresentRoundMatchesCLI(t *testing.T) {
 		if got := js(`return document.querySelector('[data-item-panel] [data-stage="audit"]').dataset.status`); got != "pending" {
 			t.Errorf("%s: rejected Audit status = %q, want pending (old audit failure cleared)", vp.name, got)
 		}
-		if got := js(`return document.querySelector('[data-item-panel] [data-stage="confirm"] .ip-meta').textContent`); got != "Not reached yet." {
-			t.Errorf("%s: rejected Confirm meta = %q, want Not reached yet.", vp.name, got)
+		if got := js(`return document.querySelector('[data-item-panel] [data-stage="confirm"] .ip-meta').textContent`); got != "Not reached yet · 1 from earlier attempts" {
+			t.Errorf("%s: rejected Confirm meta = %q, want Not reached yet and the earlier verdict counted", vp.name, got)
 		}
 		// Any earlier-round verdict under Confirm must be folded inside <details>, never visible directly beside Not reached yet.
 		if got := js(`return String(document.querySelectorAll('[data-item-panel] [data-stage="confirm"] .ip-stage-body > .ip-verdict').length)`); got != "0" {
