@@ -119,3 +119,22 @@ func TestBoardPlanUsesOnlyExpectedObjectives(t *testing.T) {
 	equal(t, "before first date", board.Lanes[1].DifferenceUnavailable, "expected_not_started")
 	equal(t, "KR without value", board.Lanes[0].KeyResults[0].DifferenceUnavailable, "current_value_missing")
 }
+
+func TestBoardViewReportsClosedObjectivesCount(t *testing.T) {
+	at := time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC)
+	closedEmpty := domain.Objective{ID: "o-closed-1", Handle: domain.Handle{Ordinal: 1, Handle: "O1"}, Title: "Empty closed", Closed: true, CreatedAt: at}
+	closedWithWork := domain.Objective{ID: "o-closed-2", Handle: domain.Handle{Ordinal: 2, Handle: "O2"}, Title: "Done closed", Closed: true, CreatedAt: at.Add(time.Minute)}
+	kr := domain.KeyResult{ID: "kr-2", ObjectiveID: closedWithWork.ID, Handle: domain.Handle{Ordinal: 1, Handle: "O2.KR1"}, Title: "Shipped", Closed: true}
+	dos := domain.Dossier{ID: "d-2", KRID: kr.ID, Handle: domain.Handle{Ordinal: 1, Handle: "O2.KR1.W1"}, State: domain.DossierConfirmed}
+
+	// Only empty closed objectives: pruned from Lanes, but ClosedObjectives still reports 1.
+	onlyEmpty := buildBoardView(goalsOf([]domain.Objective{closedEmpty}, nil, nil, nil, at), nil, nil)
+	equal(t, "empty closed lanes", len(onlyEmpty.Lanes), 0)
+	equal(t, "empty closed count", onlyEmpty.ClosedObjectives, 1)
+	equal(t, "contract version", onlyEmpty.ContractVersion, domain.ReadContractVersion)
+
+	// Mix of empty closed and closed with dossiers: ClosedObjectives counts both.
+	both := buildBoardView(goalsOf([]domain.Objective{closedEmpty, closedWithWork}, []domain.KeyResult{kr}, []domain.Dossier{dos}, nil, at), nil, nil)
+	equal(t, "visible closed lanes", len(both.Lanes), 1)
+	equal(t, "total closed count", both.ClosedObjectives, 2)
+}

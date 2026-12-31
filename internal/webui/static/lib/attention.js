@@ -10,7 +10,7 @@ import { drag } from "./gesture.js";
 import { principalId } from "./format.js";
 import { agoText } from "./time.js";
 import { t } from "./i18n.js";
-import { enter, flip, leave, tick } from "./motion.js";
+import { enter, flip, leave, reveal, tick } from "./motion.js";
 import { openItem } from "./item-detail.js";
 import { act } from "./optimistic.js";
 import { detailText, whyText } from "./tree.js";
@@ -163,12 +163,18 @@ function fill(q, item, it, first) {
   face.querySelector(".queue-actions").replaceChildren(...buttons);
 }
 
+function setReasonOpen(item, open, { animated = true } = {}) {
+  item._reasonOpen = open;
+  reveal(item._reason, open, { animated });
+}
+
 function reasonForm(q, item) {
   const input = el("input", { type: "text", class: "queue-reason-input", "aria-label": t("attention.reason"), placeholder: t("attention.reason") });
-  const form = el("form", { class: "queue-reason", hidden: true, onsubmit: (e) => { e.preventDefault(); form.hidden = true; run(q, item, item._it.next === "acknowledge" ? "dismiss" : "reject", { reason: input.value.trim() }); } },
+  const form = el("form", { class: "queue-reason", hidden: true, onsubmit: (e) => { e.preventDefault(); setReasonOpen(item, false, { animated: false }); run(q, item, item._it.next === "acknowledge" ? "dismiss" : "reject", { reason: input.value.trim() }); } },
     input, el("button", { type: "submit", class: "btn btn-danger", dataset: { action: "reason-send" } }, t("attention.send")));
-  form.addEventListener("keydown", (e) => { if (e.key === "Escape") { form.hidden = true; e.stopPropagation(); } });
+  form.addEventListener("keydown", (e) => { if (e.key === "Escape") { setReasonOpen(item, false); e.stopPropagation(); } });
   item._reason = form;
+  item._reasonOpen = false;
   return form;
 }
 
@@ -176,8 +182,8 @@ const open = (q, item) => item._it.handle && openItem(q.ctx, item._it.handle, un
 
 // run hides the item at once and hands the decision to act(). Undo, a refusal or a rollback brings it back in place.
 async function run(q, item, name, extra = {}) {
-  if (REASON.has(name) && extra.reason === undefined && item._reason.hidden) {
-    item._reason.hidden = false;
+  if (REASON.has(name) && extra.reason === undefined && !item._reasonOpen) {
+    setReasonOpen(item, true);
     return void item._reason.querySelector("input").focus();
   }
   const key = keyOf(item._it);
@@ -222,7 +228,7 @@ function swipe(q, item) {
       }
       close(face);
       if (armed && dx < 0 && PRIMARY[next]) {
-        item._reason.hidden = false;
+        setReasonOpen(item, true);
         item._reason.querySelector("input").focus();
       }
     },

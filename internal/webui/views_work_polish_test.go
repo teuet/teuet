@@ -2,6 +2,7 @@ package webui_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -60,9 +61,8 @@ func TestWorkKeyboardSelectionDistinguishesFocus(t *testing.T) {
 	browser.Navigate(t, h.srv.URL+"/#/work")
 	browser.Wait(t, `document.querySelectorAll(".w-row").length === 2`)
 
-	// The rail entry precedes the two items in the shell's keyboard order.
+	// j/k move through item rows only; step to the second row and back to the first.
 	browser.Eval(t, `document.querySelector(".w-row").focus()`)
-	key(t, browser, "j")
 	key(t, browser, "j")
 	key(t, browser, "j")
 	key(t, browser, "k")
@@ -81,7 +81,7 @@ func TestWorkKeyboardSelectionDistinguishesFocus(t *testing.T) {
 	}
 }
 
-// The j/k mark must outlive a live update, which clears aria-current, and show on a key result without items.
+// The j/k mark moves through item rows only and keeps both its visual mark and aria-current across a live update.
 func TestWorkKeyboardSelectionStaysVisible(t *testing.T) {
 	t.Parallel()
 	board := func(title string) domain.BoardView {
@@ -104,14 +104,14 @@ func TestWorkKeyboardSelectionStaysVisible(t *testing.T) {
 			t.Errorf("%s = %q, want a flat mark without a ring", selector, got)
 		}
 	}
-	key(t, browser, "j") // the rail entry
-	key(t, browser, "j")
-	marked(".kr")
 	key(t, browser, "j")
 	marked(".w-row")
 	h.serve(board("Renamed"))
 	h.push()
-	browser.Wait(t, `document.querySelector(".kr-title").textContent.includes("Renamed") && !document.querySelector(".w-row").hasAttribute("aria-current")`)
+	browser.Wait(t, `document.querySelector(".kr-title").textContent.includes("Renamed")`)
+	if got := browser.EvalString(t, `document.querySelector(".w-row").getAttribute("aria-current") || ""`); got != "true" {
+		t.Errorf("aria-current after live update = %q, want true", got)
+	}
 	marked(".w-row")
 }
 
@@ -564,4 +564,188 @@ func TestWorkRailAndStatusTones(t *testing.T) {
 	})()`); got != "false" {
 		t.Error("critical path label uses the interaction accent")
 	}
+}
+
+func TestWorkPhoneRailFollowsReader(t *testing.T) {
+	t.Parallel()
+
+	t.Run("follows-current-goal-and-yields-to-hold", func(t *testing.T) {
+		var objs []wObj
+		for i := range 13 {
+			items := landed(4)
+			if i == 12 {
+				items = landed(30)
+			}
+			objs = append(objs, wObj{title: fmt.Sprintf("Release %d", i+1), krs: []wKR{{title: "Ready", items: items}}})
+		}
+		h := newWorkShell(t, workBoard(objs))
+		page, cancel := workBrowser(t)
+		defer cancel()
+		setViewport(t, page, 390, 844, true)
+		page.Navigate(t, h.srv.URL+"/#/work")
+		page.Wait(t, `document.querySelectorAll(".rail-entry").length === 13 && !document.querySelector(".kr-rows-tail .skeleton") && document.querySelector('.rail-entry[data-target="o:o1"]')?.getAttribute("aria-current") === "location"`)
+
+		// Verify O13 starts off-screen to the right of the horizontal rail.
+		if got := page.EvalString(t, `(() => {
+			const box = document.querySelector(".rail-list").getBoundingClientRect();
+			const last = document.querySelector('.rail-entry[data-target="o:o13"]').getBoundingClientRect();
+			return String(last.right > box.right + 100);
+		})()`); got != "true" {
+			t.Fatalf("expected O13 chip to start off-screen right, got %s", got)
+		}
+
+		// Record scrollTo calls on .rail-list so we can verify smooth vs instant behavior.
+		page.Eval(t, `(() => {
+			const list = document.querySelector(".rail-list");
+			window.__railScrolls = [];
+			const orig = list.scrollTo.bind(list);
+			list.scrollTo = (opts) => {
+				window.__railScrolls.push(opts && typeof opts === "object" ? opts.behavior || "" : "");
+				return orig(opts);
+			};
+		})()`)
+
+		// Jump to O13: the rail scrolls sideways smoothly to bring O13 into view, never scrolling the page sideways.
+		page.Eval(t, `document.querySelector('.o-block[data-key="o:o13"]').scrollIntoView({ behavior: "instant", block: "start" })`)
+		page.Wait(t, `(() => {
+			const cur = document.querySelector('.rail-entry[data-target="o:o13"]');
+			if (cur?.getAttribute("aria-current") !== "location") return false;
+			const box = document.querySelector(".rail-list").getBoundingClientRect();
+			const r = cur.getBoundingClientRect();
+			return r.left >= box.left - 1 && r.right <= box.right + 1;
+		})()`)
+		if got := page.EvalString(t, `JSON.stringify([window.scrollX, window.__railScrolls])`); !strings.HasPrefix(got, `[0,[`) || !strings.Contains(got, `"smooth"`) {
+			t.Errorf("narrow rail scroll to O13 = %s, want scrollX=0 and smooth behavior", got)
+		}
+
+		waitRailRest := func() {
+			t.Helper()
+			page.Eval(t, `(() => {
+				const list = document.querySelector(".rail-list");
+				window.__railRest = false;
+				let last = list.scrollLeft, stable = 0;
+				const tick = () => {
+					const now = list.scrollLeft;
+					stable = now === last ? stable + 1 : 0;
+					last = now;
+					if (stable >= 4) { window.__railRest = true; return; }
+					requestAnimationFrame(tick);
+				};
+				requestAnimationFrame(tick);
+			})()`)
+			page.Wait(t, `window.__railRest === true`)
+		}
+
+		// While a pointer or finger is held on the bar (even after pointercancel during a touch drag),
+		// changing the current goal updates aria-current without scrolling the bar.
+		waitRailRest()
+		page.Eval(t, `(() => {
+			const list = document.querySelector(".rail-list");
+			window.__railScrolls = [];
+			window.__heldLeft = list.scrollLeft;
+			list.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+			document.querySelector('.o-block[data-key="o:o1"]').scrollIntoView({ behavior: "instant", block: "start" });
+		})()`)
+		page.Wait(t, `document.querySelector('.rail-entry[data-target="o:o1"]')?.getAttribute("aria-current") === "location"`)
+		if got := page.EvalString(t, `JSON.stringify([Math.round(document.querySelector(".rail-list").scrollLeft - window.__heldLeft), window.__railScrolls.length])`); got != `[0,0]` {
+			t.Errorf("rail moved while pointer held: [delta, calls] = %s, want [0,0]", got)
+		}
+		page.Eval(t, `window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }))`)
+		waitRailRest()
+		page.Eval(t, `(() => {
+			const list = document.querySelector(".rail-list");
+			window.__railScrolls = [];
+			window.__heldLeft = list.scrollLeft;
+			list.dispatchEvent(new Event("touchstart", { bubbles: true }));
+			window.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerType: "touch" }));
+			document.querySelector('.o-block[data-key="o:o13"]').scrollIntoView({ behavior: "instant", block: "start" });
+		})()`)
+		page.Wait(t, `document.querySelector('.rail-entry[data-target="o:o13"]')?.getAttribute("aria-current") === "location"`)
+		if got := page.EvalString(t, `JSON.stringify([Math.round(document.querySelector(".rail-list").scrollLeft - window.__heldLeft), window.__railScrolls.length])`); got != `[0,0]` {
+			t.Errorf("rail moved while touch held after pointercancel: [delta, calls] = %s, want [0,0]", got)
+		}
+		page.Eval(t, `window.dispatchEvent(new Event("touchend", { bubbles: true }))`)
+
+		// Under reduced motion, jumping to another off-screen goal moves the bar at once.
+		page.Call(t, "Emulation.setEmulatedMedia", map[string]any{
+			"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}},
+		}, nil)
+		page.Eval(t, `(() => {
+			const list = document.querySelector(".rail-list");
+			list.scrollTo({ left: list.scrollWidth, behavior: "instant" });
+			window.__railScrolls = [];
+			document.querySelector('.o-block[data-key="o:o13"]').scrollIntoView({ behavior: "instant", block: "start" });
+		})()`)
+		page.Wait(t, `document.querySelector('.rail-entry[data-target="o:o13"]')?.getAttribute("aria-current") === "location"`)
+		page.Eval(t, `(() => {
+			window.__railScrolls = [];
+			document.querySelector('.o-block[data-key="o:o1"]').scrollIntoView({ behavior: "instant", block: "start" });
+		})()`)
+		page.Wait(t, `(() => {
+			const cur = document.querySelector('.rail-entry[data-target="o:o1"]');
+			if (cur?.getAttribute("aria-current") !== "location") return false;
+			const box = document.querySelector(".rail-list").getBoundingClientRect();
+			const r = cur.getBoundingClientRect();
+			return r.left >= box.left - 1 && r.right <= box.right + 1;
+		})()`)
+		if got := page.EvalString(t, `JSON.stringify([window.scrollX, window.__railScrolls])`); !strings.HasPrefix(got, `[0,[`) || !strings.Contains(got, `"instant"`) {
+			t.Errorf("reduced-motion rail scroll to O1 = %s, want scrollX=0 and instant behavior", got)
+		}
+		page.AssertClean(t)
+	})
+
+	t.Run("fade-updates-when-count-widens", func(t *testing.T) {
+		mk := func(achieved, krs int) domain.BoardView {
+			var objs []wObj
+			for i := range 4 {
+				objs = append(objs, wObj{title: fmt.Sprintf("Goal %d", i+1), krs: []wKR{{title: "KR", items: landed(1)}}})
+			}
+			v := workBoard(objs)
+			for i := range v.Lanes {
+				v.Lanes[i].Outcome.Achieved = achieved
+				v.Lanes[i].Outcome.KRs = krs
+			}
+			return v
+		}
+		h := newWorkShell(t, mk(0, 1))
+		page, cancel := workBrowser(t)
+		defer cancel()
+		setViewport(t, page, 390, 844, true)
+		page.Navigate(t, h.srv.URL+"/#/work")
+		page.Wait(t, `document.querySelectorAll(".rail-entry").length === 4 && document.querySelector(".rail-list").scrollWidth <= document.querySelector(".rail-list").clientWidth + 2`)
+		if got := page.EvalString(t, `document.querySelector(".rail-list").dataset.fade || ""`); got != "" {
+			t.Fatalf("initial non-overflowing rail fade = %q, want empty", got)
+		}
+
+		// Widen counts on the same 4 goals so the bar overflows and needs a right fade.
+		h.serve(mk(1200, 2400))
+		h.push()
+		page.Wait(t, `document.querySelector(".rail-entry .rail-num")?.textContent === "1200/2400"`)
+		page.Wait(t, `document.querySelector(".rail-list").scrollWidth > document.querySelector(".rail-list").clientWidth + 2`)
+		page.Wait(t, `document.querySelector(".rail-list").dataset.fade === "right"`)
+		page.AssertClean(t)
+	})
+
+	t.Run("first-goal-leaves-marks-next", func(t *testing.T) {
+		var objs []wObj
+		for i := range 4 {
+			objs = append(objs, wObj{title: fmt.Sprintf("Goal %d", i+1), krs: []wKR{{title: "KR", items: landed(2)}}})
+		}
+		before := workBoard(objs)
+		after := before
+		after.Lanes = append([]domain.BoardLane(nil), before.Lanes[1:]...)
+
+		h := newWorkShell(t, before)
+		page, cancel := workBrowser(t)
+		defer cancel()
+		setViewport(t, page, 390, 844, true)
+		page.Navigate(t, h.srv.URL+"/#/work")
+		page.Wait(t, `document.querySelector('.rail-entry[data-target="o:o1"]')?.getAttribute("aria-current") === "location"`)
+
+		h.serve(after)
+		h.push()
+		page.Wait(t, `document.querySelectorAll(".rail-entry").length === 3`)
+		page.Wait(t, `document.querySelector('.rail-entry[data-target="o:o2"]')?.getAttribute("aria-current") === "location"`)
+		page.AssertClean(t)
+	})
 }

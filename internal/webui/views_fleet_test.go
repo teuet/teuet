@@ -299,13 +299,13 @@ func TestInsightsRangeHasSingleActive(t *testing.T) {
 	browser.AssertClean(t)
 
 	got := browser.EvalString(t, `(() => {
-		const buttons = [...document.querySelectorAll('.btn-group button')];
-		const active = buttons.filter((b) => b.getAttribute('aria-pressed') === 'true');
+		const buttons = [...document.querySelectorAll('.insights-window-switch button')];
+		const active = buttons.filter((b) => b.getAttribute('aria-checked') === 'true');
 		const tabbable = buttons.filter((b) => b.tabIndex === 0);
 		return String(active.length === 1 && tabbable.length === 1 && active[0] === tabbable[0]);
 	})()`)
 	if got != "true" {
-		t.Error("insights range picker: want exactly one window both aria-pressed and in the default Tab order")
+		t.Error("insights range picker: want exactly one window both aria-checked and in the default Tab order")
 	}
 }
 
@@ -372,12 +372,12 @@ func TestInsightsNeverSelectsDisabledWindow(t *testing.T) {
 
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
 
-	active := js(`return document.querySelector('.btn-group button[aria-pressed="true"]')?.dataset.days`)
+	active := js(`return document.querySelector('.insights-window-switch button[aria-checked="true"]')?.dataset.days`)
 	if active != "7" {
 		t.Errorf("active window = %sd, want the largest window the 13-day history supports (7d)", active)
 	}
-	if pressed := js(`return document.querySelector('[data-days="28"]').getAttribute("aria-pressed")`); pressed != "false" {
-		t.Errorf("the default 28d window is disabled and must not be aria-pressed, got %s", pressed)
+	if pressed := js(`return document.querySelector('[data-days="28"]').getAttribute("aria-checked")`); pressed != "false" {
+		t.Errorf("the default 28d window is disabled and must not be aria-checked, got %s", pressed)
 	}
 	if disabled := js(`return document.querySelector('[data-days="7"]').disabled`); disabled != "false" {
 		t.Error("the auto-selected 7d window must not itself be disabled")
@@ -391,6 +391,26 @@ func TestInsightsNeverSelectsDisabledWindow(t *testing.T) {
 // TestFleetRunStageHasNoOrphanSeparator: a run item with no title must never render its stage with
 // a leading "·" and nothing of its own before it (L3 screenshot review: "· Build") -- the stage
 // reads as a plain word, separated from the title only when there actually is one.
+func TestFleetKeyboardOpensRunningItem(t *testing.T) {
+	t.Parallel()
+	view := compactFixture()
+	var served atomic.Pointer[domain.NowView]
+	served.Store(&view)
+	srv := fleetShell(t, &served)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	browser.Navigate(t, srv.URL+"/#/fleet")
+	browser.Wait(t, `document.querySelectorAll(".fleet-worker a").length === 2`)
+	for _, move := range []string{"j", "j", "k"} {
+		key(t, browser, move)
+	}
+	if got := browser.EvalString(t, `document.querySelector(".fleet-worker.row-selected a")?.hash || ""`); got != "#/work/O4.KR2.W11" {
+		t.Fatalf("j,j,k marked %q, want first worker's item", got)
+	}
+	browser.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "rawKeyDown", "key": "Enter", "windowsVirtualKeyCode": 13}, nil)
+	browser.Wait(t, `location.hash === "#/work/O4.KR2.W11"`)
+}
+
 func TestFleetRunStageHasNoOrphanSeparator(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)

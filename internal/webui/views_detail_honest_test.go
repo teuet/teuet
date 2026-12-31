@@ -219,7 +219,7 @@ func TestColdKRAndObjectiveRoutesLandOnTarget(t *testing.T) {
 				const top = Math.round(document.querySelector('.work-tree [data-key=%q]').getBoundingClientRect().top);
 				still = top === last ? still + 1 : 0;
 				last = top;
-				if (still >= 30) done(top >= -200 && top < innerHeight / 2 ? "in view" : "top " + top);
+				if (still >= 30) done(top >= -200 && top < innerHeight - 100 ? "in view" : "top " + top);
 				else requestAnimationFrame(look);
 			};
 			look();

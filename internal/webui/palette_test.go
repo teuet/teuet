@@ -70,9 +70,7 @@ export async function render(root) {
 			t.Fatalf("%s+K did not open the palette", mod)
 		}
 		key("Escape", "")
-		if browser.EvalString(t, `String(Boolean(document.querySelector("#palette")))`) != "false" {
-			t.Fatalf("Esc did not close the palette after %s+K", mod)
-		}
+		browser.Wait(t, `!document.querySelector("#palette")`)
 	}
 
 	key("k", "ctrlKey: true")
@@ -87,10 +85,7 @@ export async function render(root) {
 		t.Fatalf("query did not filter the list (%d of %d): %s", n, all, items)
 	}
 	key("Enter", "")
-	browser.Wait(t, `window.location.hash === "#/insights/efficiency"`)
-	if browser.EvalString(t, `String(Boolean(document.querySelector("#palette")))`) != "false" {
-		t.Fatal("palette stayed open after running a command")
-	}
+	browser.Wait(t, `window.location.hash === "#/insights/efficiency" && !document.querySelector("#palette")`)
 
 	// j/k select rows with a visible focus ring; Esc clears the selection.
 	browser.Navigate(t, srv.URL+"/#/work")

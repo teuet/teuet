@@ -335,6 +335,16 @@ func NodeUpgradeTarget(running, target string) string {
 	return target
 }
 
+// NodeUpgradeCommand returns the manual upgrade command when both builds have known,
+// different versions, or empty otherwise.
+func NodeUpgradeCommand(running, target string) string {
+	target = NodeUpgradeTarget(running, target)
+	if target == "" {
+		return ""
+	}
+	return "teuet node upgrade --to " + target
+}
+
 // NodeUpgradeReport carries one heartbeat's self-upgrade facts for a node (SPEC requirement
 // 1-4): its own running version and policy, and, at most once per event, that an upgrade is
 // available under a notify policy or that an attempted auto-upgrade failed.

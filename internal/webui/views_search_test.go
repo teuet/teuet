@@ -285,10 +285,11 @@ func TestWorkPaletteNavigationAndKeys(t *testing.T) {
 	command := func(t *testing.T, query, label string) {
 		t.Helper()
 		open(t, query)
-		if !b.Eval(t, fmt.Sprintf(`[...document.querySelectorAll(".palette-item")].find(n => n.firstElementChild.textContent === %q)?.click() === undefined && !document.querySelector("#palette")`, label)).(bool) {
+		if !b.Eval(t, fmt.Sprintf(`(() => { const el = [...document.querySelectorAll(".palette-item")].find(n => n.firstElementChild.textContent === %q); if (!el) return false; el.click(); return true; })()`, label)).(bool) {
 			press(t, "Escape", 0)
 			t.Fatalf("missing command %q", label)
 		}
+		b.Wait(t, `!document.querySelector("#palette")`)
 	}
 	t.Run("closed in place", func(t *testing.T) {
 		for _, jump := range []struct{ query, label, handle, key string }{
@@ -299,10 +300,7 @@ func TestWorkPaletteNavigationAndKeys(t *testing.T) {
 		} {
 			command(t, jump.query, jump.label)
 			b.Wait(t, fmt.Sprintf(`location.hash === "#/work/%s"`, jump.handle))
-			b.Eval(t, `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`)
-			if !b.Eval(t, fmt.Sprintf(`(() => { const r = document.querySelector('[data-key="%s"]')?.getBoundingClientRect(); return !!r && r.bottom > 0 && r.top < innerHeight; })()`, jump.key)).(bool) {
-				t.Errorf("%s did not bring %s into view", jump.query, jump.key)
-			}
+			b.Wait(t, fmt.Sprintf(`(() => { const r = document.querySelector('[data-key="%s"]')?.getBoundingClientRect(); return !!r && r.bottom > 0 && r.top < innerHeight; })()`, jump.key))
 		}
 	})
 	t.Run("view", func(t *testing.T) {
@@ -329,10 +327,10 @@ func TestWorkPaletteNavigationAndKeys(t *testing.T) {
 		press(t, "Enter", 0)
 		b.Wait(t, `document.querySelector(".palette-input").value === ""`)
 		press(t, "Escape", 0)
-		if !b.Eval(t, `!document.querySelector("#palette") && document.activeElement.id === "btn-search"`).(bool) {
-			t.Error("Escape did not close the nested palette and restore focus")
-			press(t, "Escape", 0)
+		if !b.Eval(t, `document.activeElement.id === "btn-search"`).(bool) {
+			t.Error("Escape did not restore focus after closing the nested palette")
 		}
+		b.Wait(t, `!document.querySelector("#palette")`)
 	})
 	t.Run("sheet", func(t *testing.T) {
 		command(t, "Collapse all", "Collapse all")

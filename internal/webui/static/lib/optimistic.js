@@ -7,8 +7,9 @@
 // While pending the row carries data-pending and the optimistic phrase; a refusal rolls it back with L0's reason;
 // an unknown result rolls nothing back and the item stays in the action tray until L0 answers.
 
-import { el, trayLabel } from "./components.js";
+import { el, toastTone, trayLabel } from "./components.js";
 import { getDossier } from "./api.js";
+import { dismissMessage, openLayer } from "./layer.js";
 import { animate } from "./motion.js";
 import { t } from "./i18n.js";
 import * as wire from "./actions.js";
@@ -99,28 +100,45 @@ function shake(job) {
 
 function trim() {
   const host = stack();
-  while (host && host.children.length > MAX_TOASTS) {
-    const oldest = host.firstElementChild;
+  if (!host) return;
+  const live = [...host.children].filter((c) => c.dataset.leaving !== "true");
+  while (live.length > MAX_TOASTS) {
+    const oldest = live.shift();
     if (oldest._job) start(oldest._job); // a toast that goes sends its write: the window ends with it
-    oldest.remove();
+    dismissMessage(oldest);
   }
 }
 
-function toast(tone, text, buttons, job) {
-  const node = el("div", { class: `toast toast-${tone}`, role: tone === "danger" ? "alert" : "status", dataset: { toast: tone } },
+function toast(tone, text, buttons, { job = null, opener = null } = {}) {
+  const kind = toastTone(tone);
+  const back = opener?.isConnected ? opener
+    : (job?.opener?.isConnected ? job.opener
+      : (job ? document.querySelector(`[data-action-bar="${esc(job.item.dossier_id)}"] [data-action="${esc(job.name)}"]`) : null))
+    || (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null);
+  const node = el("div", { class: `toast toast-${kind}`, role: kind === "danger" ? "alert" : "status", dataset: { toast: kind } },
     el("span", { class: "toast-text" }, text), buttons,
-    el("button", { type: "button", class: "toast-x", "aria-label": t("opt.dismiss"), onclick: () => (job ? start(job) : node.remove()) }, "×"));
+    el("button", { type: "button", class: "toast-x", "aria-label": t("opt.dismiss"), onclick: () => (job ? start(job) : dismissMessage(node)) }, "×"));
   node._job = job;
   stack()?.append(node);
-  fade(node);
   trim();
+  openLayer({
+    node,
+    modal: false,
+    opener: back,
+    trigger: back,
+    exit: () => (node.closest?.(".item-panel")
+      ? [{ opacity: 1 }, { opacity: 0 }]
+      : [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(24px)" }]),
+    onClose: () => { if (job && job.state === "queued") start(job); },
+    onClosed: () => node.remove(),
+  });
   return node;
 }
 
 function undoToast(job) {
   const line = el("span", { class: "toast-line" });
   const node = toast("ok", t(`opt.did.${job.name}`, { handle: job.item.handle }),
-    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { undo: "" }, onclick: () => undo(job) }, t("opt.undo")), job);
+    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { undo: "" }, onclick: () => undo(job) }, t("opt.undo")), { job });
   node.dataset.undoToast = job.name;
   node.append(line);
   let anim = null;
@@ -162,7 +180,7 @@ function undo(job) {
   clearTimeout(job.timer);
   job.state = "undone";
   jobs.delete(job.item.dossier_id);
-  job.toast?.remove();
+  dismissMessage(job.toast);
   unmark(job, { restore: true });
   job.resolve("undone");
 }
@@ -171,7 +189,7 @@ async function start(job, { keepalive = false } = {}) {
   if (job.state !== "queued") return job.done;
   job.state = "sending";
   clearTimeout(job.timer);
-  job.toast?.remove();
+  dismissMessage(job.toast);
   const res = await wire.send(wire.begin(job.key, job.label), job.request, undefined, { keepalive });
   finish(job, res);
   return job.done;
@@ -182,9 +200,9 @@ function refuse(job, res) {
   shake(job);
   const reason = res.message || t(res.phase === "changed" ? "action.phase.changed" : res.phase === "auth" ? "action.phase.auth" : "action.phase.refused", { reason: "" });
   toast("danger", t("opt.refused", { label: job.label, reason }), [
-    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { retry: "" }, onclick: (e) => { e.target.closest(".toast").remove(); act(job.ctx, job.item, job.name, job.opts); } }, t("opt.retry")),
+    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { retry: "" }, onclick: (e) => { dismissMessage(e.target.closest(".toast")); act(job.ctx, job.item, job.name, job.opts); } }, t("opt.retry")),
     el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { open: "" }, onclick: () => import("./item-detail.js").then((m) => m.openItem(job.ctx, job.item.handle)) }, t("opt.open")),
-  ]);
+  ], { opener: job.opener });
   if (res.phase === "auth") job.ctx.openLogin?.();
   return "refused";
 }
@@ -192,7 +210,7 @@ function refuse(job, res) {
 async function finish(job, res) {
   jobs.delete(job.item.dossier_id);
   if (res.phase === "done") {
-    import("./item-detail.js").then((m) => m.forgetItem(job.item.handle));
+    import("./item-detail.js").then((m) => m.forgetItem(job.item.handle)).catch(() => {});
     job.resolve("sent");
     await job.ctx.refresh?.();
     unmark(job, { restore: true }); // a fresh view has repainted the row by now; only an untouched phrase goes back
@@ -201,7 +219,7 @@ async function finish(job, res) {
     job.unknownLabel = trayLabel(wire.unresolved().find((r) => r.key === job.key));
     const panel = job.saved.find(({ row }) => row.matches("[data-item-panel]"));
     if (panel?.row.dataset.handle === job.item.handle) panel.phrase.textContent = job.unknownLabel;
-    job.toast = toast("warn", t("opt.unknown", { label: job.label }));
+    job.toast = toast("warn", t("opt.unknown", { label: job.label }), null, { opener: job.opener });
     job.resolve("unknown");
   } else {
     job.resolve(refuse(job, res));
@@ -213,7 +231,7 @@ wire.subscribe((list) => {
   for (const [key, job] of unknown) {
     if (list.some((r) => r.key === key)) continue;
     unknown.delete(key);
-    job.toast.remove();
+    dismissMessage(job.toast);
     unmark(job, { restore: false });
     job.ctx.refresh?.();
   }
@@ -259,11 +277,12 @@ export async function act(ctx, item, name, opts = {}) {
   // The one choke point every write passes through (SPEC §9.2): a non-human principal — a read-only viewer
   // included — never reaches the request builder, even if a caller forgot its own isHuman check.
   if (!ctx?.isHuman) return "refused";
+  const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
   const pending = jobs.get(item.dossier_id);
   if (pending && sameAction(pending, name, opts)) return pending.done;
   if (pending) await start(pending);
   const sheet = await import("./action-sheet.js");
-  const job = { ctx, item, name, opts, label: t(`opt.did.${name}`, { handle: item.handle }) };
+  const job = { ctx, item, name, opts, opener, label: t(`opt.did.${name}`, { handle: item.handle }) };
   let view;
   try {
     view = name === "approve" ? await getDossier(item.dossier_id) :

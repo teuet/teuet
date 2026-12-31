@@ -57,7 +57,7 @@ const ev = (node, type, props = {}) => { const e = new Event(type); for (const [
 
 if (process.argv[3] === "motion") {
   const m = await load("lib/motion.js", "?v=abc123");
-  check("signatures", [["reduced", 0], ["tick", 2], ["pulse", 1], ["stageChange", 1], ["meter", 3], ["select", 1], ["enter", 1], ["leave", 1], ["flip", 2], ["slide", 2], ["scrollToAndFlash", 1], ["skeleton", 1], ["whenSlow", 2], ["beginUpdate", 1], ["finishAnimations", 0]].every(([n, len]) => typeof m[n] === "function" && m[n].length === len), JSON.stringify(Object.keys(m)));
+  check("signatures", [["reduced", 0], ["tick", 2], ["pulse", 1], ["stageChange", 1], ["meter", 3], ["select", 1], ["enter", 1], ["leave", 1], ["reveal", 2], ["flip", 2], ["slide", 2], ["scrollToAndFlash", 1], ["skeleton", 1], ["whenSlow", 2], ["beginUpdate", 1], ["finishAnimations", 0]].every(([n, len]) => typeof m[n] === "function" && m[n].length === len), JSON.stringify(Object.keys(m)));
   check("vocabulary durations", m.DUR.stage === 160 && m.DUR.ring === 480 && m.DUR.meter === 280 && m.DUR.enter === 200 && m.DUR.leave === 160 && m.DUR.move === 240 && m.DUR.select === 120 && m.DUR.count === 160 && m.DUR.reduced === 120, JSON.stringify(m.DUR));
   check("importing motion.js attaches no stylesheet (index.html links it)", links.length === 0, JSON.stringify(links));
   const n = new El(); n.textContent = "45";
@@ -95,6 +95,35 @@ if (process.argv[3] === "motion") {
   globalThis.matchMedia = () => ({ matches: reducedMotion });
   const l = new El(); const t2 = now; const lp = m.leave(l); await advance(160); await lp;
   check("leave 160ms and detaches", l.removed && now - t2 === 160);
+  // reveal: height + fade below 250ms, sets hidden on close, reverses on second click, supports <details>.
+  const rv = new El(); rv.hidden = true;
+  const rp1 = m.reveal(rv, true);
+  check("reveal opens with height+fade <250ms", !rv.hidden && rv.anims.length === 1 && rv.anims[0].opts.duration === 200 && rv.anims[0].frames[0].height === "0px" && rv.anims[0].frames[0].opacity === 0 && rv.anims[0].frames[1].opacity === 1 && rv.anims[0].frames[0].overflow === "hidden");
+  await advance(80);
+  const rp2 = m.reveal(rv, false);
+  check("reveal second click cancels open and starts close", rv.anims[0].cancelled && rv.anims.length === 2 && !rv.hidden && rv.anims[1].opts.duration === 160);
+  await advance(160); await Promise.all([rp1, rp2]);
+  check("reveal sets hidden after close finishes", rv.hidden === true);
+  const det = new El("DETAILS"); det.tagName = "DETAILS"; det.open = false;
+  const sum = new El("SUMMARY"); sum.tagName = "SUMMARY";
+  const body = new El("DIV"); body.tagName = "DIV";
+  det.append(sum, body);
+  const dp = m.reveal(det, true);
+  check("reveal opens native details via body", det.open === true && body.anims.length === 1);
+  await advance(200); await dp;
+  const dp2 = m.reveal(det, false);
+  check("reveal keeps details open while closing", det.open === true && body.anims.length === 2);
+  await advance(160); await dp2;
+  check("reveal closes details when done", det.open === false);
+  // Large parts fade opacity only (no height keyframes, avoiding per-frame layout).
+  const big = new El(); big.hidden = true;
+  const bp = m.reveal(big, true, { large: true });
+  check("reveal large fades opacity only", !big.hidden && big.anims.length === 1 && big.anims[0].frames[0].opacity === 0 && big.anims[0].frames[1].opacity === 1 && big.anims[0].frames[0].height === undefined);
+  await advance(200); await bp;
+  const tall = new El(); tall.hidden = true; tall.getBoundingClientRect = () => ({ top: 0, left: 0, width: 400, height: m.LARGE_REVEAL_HEIGHT + 200, bottom: m.LARGE_REVEAL_HEIGHT + 200 });
+  const tp = m.reveal(tall, true);
+  check("reveal over LARGE_REVEAL_HEIGHT fades opacity only", !tall.hidden && tall.anims.length === 1 && tall.anims[0].frames[0].opacity === 0 && tall.anims[0].frames[0].height === undefined);
+  await advance(200); await tp;
   const fl = [new El(), new El()]; let moved = false;
   m.flip(fl, () => { fl[0].top = 80; moved = true; }); await advance(300);
   check("flip 240ms", moved && fl[0].anims[0].opts.duration === 240 && fl[0].anims[0].frames[0].transform.includes("-80") && fl[0].anims[0].frames[1].transform === "none" && fl[1].anims.length === 0);
@@ -155,16 +184,48 @@ if (process.argv[3] === "motion") {
   const stage = new El();
   m.stageChange(stage);
   check("reduced stage stays still", !stage.anims.length && !stage.classList.contains("m-pulse"));
+  const jumpCalls = [];
   const jump = new El();
+  jump.top = 5000;
+  jump.scrollIntoView = (o) => jumpCalls.push(o);
   m.scrollToAndFlash(jump);
-  check("reduced jump stays still", !jump.classList.contains("m-pulse"));
+  check("reduced jump is instant with a still mark that goes away", jumpCalls[0]?.behavior === "instant" && jumpCalls[0]?.block === "center" && jump.classList.contains("m-jump") && !jump.classList.contains("m-pulse"));
+  await advance(480);
+  check("reduced jump mark clears", !jump.classList.contains("m-jump") && jump.children.every((c) => c.removed));
   const r = new El(); r.textContent = "45"; m.tick(r, 48);
   check("tick synchronous with no animation under reduced motion", r.textContent === "48" && r.anims.length === 0);
   const rm = new El(); m.meter(rm, 0, 1);
   check("meter instant under reduced motion", rm.anims.length === 0);
   const q = new El(); const qp = m.enter(q); await advance(120); await qp;
   check("reduced enter is immediate and opaque", q.anims.length === 0);
+  const rq = new El(); rq.hidden = true;
+  await m.reveal(rq, true);
+  check("reduced reveal opens immediately without animation", rq.hidden === false && rq.anims.length === 0);
+  await m.reveal(rq, false);
+  check("reduced reveal closes immediately without animation", rq.hidden === true && rq.anims.length === 0);
   reducedMotion = false;
+  // Normal jump: smooth center even past 4000px, pulses on arrival (fallback when scrollend does not fire), clears cleanly.
+  globalThis.innerHeight = 900;
+  const farCalls = [];
+  const far = new El();
+  far.top = 6000;
+  far.scrollIntoView = (o) => farCalls.push(o);
+  m.scrollToAndFlash(far);
+  check("far jump glides smoothly to center", farCalls[0]?.behavior === "smooth" && farCalls[0]?.block === "center" && m.isGliding() && !far.classList.contains("m-jump"));
+  await advance(160);
+  check("far jump pulses on arrival", !m.isGliding() && far.classList.contains("m-jump") && far.children.some((c) => c.className === "m-jump-glow" && !c.removed));
+  await advance(480);
+  check("far jump pulse leaves nothing behind", !far.classList.contains("m-jump") && far.children.every((c) => c.removed));
+  // Already fully in view: no scroll, only pulse.
+  const seenCalls = [];
+  const seen = new El();
+  seen.matches = (selector) => selector === ".w-row";
+  seen.top = 200;
+  seen.scrollIntoView = (o) => seenCalls.push(o);
+  m.scrollToAndFlash(seen);
+  check("in-view target is not scrolled, only pulsed", seenCalls.length === 0 && seen.classList.contains("m-jump"));
+  await advance(480);
+  delete globalThis.innerHeight;
   for (const s of ["tree", "detail", "feed", "table"]) check("skeleton " + s, m.skeleton(s).children.length > 0);
 }
 

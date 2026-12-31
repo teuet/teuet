@@ -4,7 +4,8 @@
 // Selection is the URL: opening pushes one history entry, moving to another item replaces it, so Back closes.
 
 import { boardLanes, sameItem, boardView, boardSnapshot, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
-import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
+import { slide, skeleton, whenSlow, reduced, frame, animate, resize, reveal, scrollToAndFlash, finishAnimations } from "./motion.js";
+import { openLayer } from "./layer.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
 import { el, humanToken, notesAfterDelivery, oneLine, principal, renderInlineCode, renderReading, visibleItemAsks, askRoutingText, mergeWaitText, mergeWaitDetail, waitDetailText, waitingLabel } from "./components.js";
@@ -408,6 +409,13 @@ function artifactRow(a, open, checkID) {
     action);
 }
 
+function foldDetails(attrs, label, children) {
+  const sum = el("summary", {}, label);
+  const det = el("details", attrs, sum, el("div", { class: "ip-part" }, ...children));
+  sum.addEventListener("click", (e) => { e.preventDefault(); reveal(det); });
+  return det;
+}
+
 // artifactGroup renders one run's artifacts under a heading that names the run as L0 gave it (role,
 // attempt, time), collapsing past ARTIFACT_FOLD behind a disclosure.
 function artifactGroup(g, open, view) {
@@ -419,7 +427,7 @@ function artifactGroup(g, open, view) {
   ].filter(Boolean).flatMap((part, i) => (i ? [" · ", part] : [part])));
   const rest = rows.splice(ARTIFACT_FOLD);
   return el("div", { class: "ip-artifact-group", dataset: { artifactGroup: g.run_id } }, head, ...rows,
-    rest.length ? el("details", { class: "ip-fold" }, el("summary", {}, t("detail.artifacts.more", { n: rest.length })), ...rest) : null);
+    rest.length ? foldDetails({ class: "ip-fold" }, t("detail.artifacts.more", { n: rest.length }), rest) : null);
 }
 
 function canReadArtifacts(ctx) {
@@ -547,9 +555,9 @@ function stageBody(ctx, item, stage, cell) {
   }
   body.push(...partRows(ctx, item, stage, step, present, true));
   if (earlier.length) {
-    body.push(el("details", { class: "ip-fold", dataset: { earlierRound: "" } },
-      el("summary", {}, t("detail.part.earlier", { n: earlier.length })),
-      el("div", { class: "ip-part" }, ...partRows(ctx, item, stage, step, earlier, false))));
+    body.push(foldDetails({ class: "ip-fold", dataset: { earlierRound: "" } },
+      t("detail.part.earlier", { n: earlier.length }),
+      partRows(ctx, item, stage, step, earlier, false)));
   }
   if (body.length || step?.status === "pending" || ["review", "audit", "merge"].includes(stage)) return body;
   return [el("p", { class: "muted small" }, t(stage === "confirm" && item.state === "confirmed" ? "detail.confirm.landedNoVerdict" : "detail.nothing"))];
@@ -623,7 +631,7 @@ function attemptsBlock(ctx, view) {
   const earlier = rows.slice(0, -ATTEMPTS_COLLAPSED);
   return [
     el("h3", { class: "ip-label" }, t("detail.attempts.title")),
-    ...(earlier.length ? [el("details", { class: "ip-attempts-earlier" }, el("summary", {}, t("detail.attempts.more", { n: earlier.length })), ...earlier)] : []),
+    ...(earlier.length ? [foldDetails({ class: "ip-attempts-earlier" }, t("detail.attempts.more", { n: earlier.length }), earlier)] : []),
     ...latest,
   ];
 }
@@ -759,7 +767,7 @@ function renderHistoryRows(rows, steers) {
   const items = rows.map(e => historyRow(e, texts));
   if (items.length <= HISTORY_PAGE) return items;
   const earlier = items.slice(0, -HISTORY_PAGE), latest = items.slice(-HISTORY_PAGE);
-  return [el("details", { class: "ip-fold" }, el("summary", {}, t("detail.history.more", { n: earlier.length })), ...earlier), ...latest];
+  return [foldDetails({ class: "ip-fold" }, t("detail.history.more", { n: earlier.length }), earlier), ...latest];
 }
 
 // historySection builds the collapsible History block; its audit rows are fetched only once it is
@@ -769,8 +777,8 @@ function historySection(view) {
   const body = el("div", { class: "ip-history-body" });
   const details = el("details", { class: "ip-history", dataset: { history: "" } }, summary, body);
   let loaded = false;
-  details.addEventListener("toggle", () => {
-    if (!details.open || loaded) return;
+  const load = () => {
+    if (loaded) return;
     loaded = true;
     body.replaceChildren(el("p", { class: "muted small" }, t("detail.history.loading")));
     getAudit({ dossier_id: view.dossier.id }).then((rows) => {
@@ -778,13 +786,19 @@ function historySection(view) {
       summary.textContent = t("detail.history.count", { n: rows.length });
       body.replaceChildren(...(rows.length ? renderHistoryRows(rows, view.steer_texts || []) : [el("p", { class: "muted small" }, t("detail.history.empty"))]));
     }).catch(() => { if (details.isConnected) body.replaceChildren(el("p", { class: "muted small" }, t("detail.history.unavailable"))); });
+  };
+  summary.addEventListener("click", (e) => {
+    e.preventDefault();
+    if (!details.open) load();
+    reveal(details);
   });
+  details.addEventListener("toggle", () => { if (details.open) load(); });
   return details;
 }
 
 // ---- the panel -----------------------------------------------------------------------------------------------------------
 
-const S = { ctx: null, handle: "", stage: "", panel: null, scrim: null, bar: null, seq: 0, pushed: false, closing: false, full: false, opener: null, entry: null, sig: "", off: [], order: [] };
+const S = { ctx: null, handle: "", stage: "", panel: null, scrim: null, bar: null, layer: null, syncRoute: true, dragOffset: 0, seq: 0, pushed: false, closing: false, full: false, opener: null, entry: null, sig: "", off: [], order: [] };
 const phone = () => !!globalThis.matchMedia?.("(max-width: 640px)").matches;
 
 // Three segments identify an item handle even before the board arrives. IDs
@@ -853,7 +867,7 @@ function build() {
     el("section", { class: "ip-attempts", dataset: { section: "attempts" } }),
     el("section", { class: "ip-records", dataset: { section: "records" } }));
   const panel = el("aside", { class: "item-panel", role: "dialog", tabindex: "-1", "aria-modal": phoneMode ? "true" : "false", "aria-labelledby": "ip-title", dataset: { itemPanel: "", mode: phoneMode ? "sheet" : "panel" } }, head, body);
-  const scrim = phoneMode ? el("div", { class: "ip-scrim", dataset: { itemScrim: "" }, onclick: () => closeItem() }) : null;
+  const scrim = phoneMode ? el("div", { class: "ip-scrim", dataset: { itemScrim: "" } }) : null;
   return { panel, scrim, head, body };
 }
 
@@ -889,7 +903,7 @@ const shownStages = () => STAGES.filter((s) => !$(`[data-stage="${s}"]`)?.hidden
 function toggleStage(btn) {
   const open = btn.getAttribute("aria-expanded") !== "true";
   btn.setAttribute("aria-expanded", String(open));
-  btn.nextElementSibling.hidden = !open;
+  reveal(btn.nextElementSibling, open, { onEnd: () => paintRail(S.entry?.cell) });
   // Expanding/collapsing a stage's body moves every icon below it, so the rail's measured segments need redrawing.
   paintRail(S.entry?.cell);
 }
@@ -1059,26 +1073,31 @@ function saveFile(path, body) {
 // fileRow: the path opens the file in the page, or saves it when the page cannot show it.
 function fileRow(file) {
   const view = el("div", { class: "ip-file-view", hidden: true });
+  let expanded = false;
   const load = async (use) => {
     try {
       use(await artifactBody(file.artifact_sha256, "other"));
     } catch {
+      expanded = true;
       view.replaceChildren(el("p", { class: "muted small" }, t("detail.files.unavailable")));
-      view.hidden = false;
+      name.setAttribute("aria-expanded", "true");
+      reveal(view, true);
     }
   };
   const open = () => {
-    if (!view.hidden) {
-      view.hidden = true;
+    if (expanded) {
+      expanded = false;
       name.setAttribute("aria-expanded", "false");
+      reveal(view, false);
       return;
     }
     load((body) => {
       const shown = filePreview(file.path, body);
       if (!shown) return saveFile(file.path, body);
+      expanded = true;
       view.replaceChildren(shown);
-      view.hidden = false;
       name.setAttribute("aria-expanded", "true");
+      reveal(view, true);
     });
   };
   const name = el("button", { type: "button", class: "ip-ev ip-file-path mono", "aria-expanded": "false", onclick: open }, file.path);
@@ -1202,17 +1221,24 @@ function renderChangeSection(ctx, view) {
         btn.setAttribute("aria-expanded", String(open));
         btn.textContent = t(open ? hideKey(btn) : labelKey(btn));
       }
-      diffSlot.hidden = !open;
-      if (!open || diffLoaded) return;
-      diffSlot.replaceChildren(el("p", { class: "muted small" }, t("detail.change.loading")));
-      try {
-        const patchText = await loadPatch(ch);
-        if (!diffSlot.isConnected) return;
-        diffSlot.replaceChildren(renderDiffViewer(parseUnifiedDiff(patchText)));
-        diffLoaded = true;
-      } catch {
-        if (diffSlot.isConnected) diffSlot.replaceChildren(el("p", { class: "muted small" }, t("detail.change.unavailable")));
+      if (!open) {
+        reveal(diffSlot, false);
+        return;
       }
+      if (!diffLoaded) {
+        diffSlot.replaceChildren(el("p", { class: "muted small" }, t("detail.change.loading")));
+        reveal(diffSlot, true);
+        try {
+          const patchText = await loadPatch(ch);
+          if (!diffSlot.isConnected) return;
+          diffSlot.replaceChildren(renderDiffViewer(parseUnifiedDiff(patchText)));
+          diffLoaded = true;
+        } catch {
+          if (diffSlot.isConnected) diffSlot.replaceChildren(el("p", { class: "muted small" }, t("detail.change.unavailable")));
+        }
+        return;
+      }
+      reveal(diffSlot, true);
     };
 
     const diffBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm ip-change-btn", dataset: { changeAction: "diff" }, "aria-expanded": "false", onclick: toggle }, t("detail.change.viewDiff"));
@@ -1317,7 +1343,7 @@ function paintContent(entry, { quiet = false } = {}) {
     const skipped = sec.dataset.status === "skipped";
     delete bodyEl.dataset.skeleton;
     bodyEl.replaceChildren(...(skipped ? [] : stageBody(ctx, item, s, cell)));
-    bodyEl.hidden = skipped || sec.querySelector(".ip-stage-head").getAttribute("aria-expanded") !== "true";
+    reveal(bodyEl, !(skipped || sec.querySelector(".ip-stage-head").getAttribute("aria-expanded") !== "true"), { animated: false });
     sec.querySelector(".ip-stage-head").disabled = skipped;
     if (!skipped) {
       sec.querySelector(".ip-meta").replaceChildren(el("span", {}, [s === "work" ? workMeta(stepOf(cell, s), view) : "", summaryText(view, s, cell, me)].filter(Boolean).join(" · ")));
@@ -1369,11 +1395,25 @@ function goalBlocks(src) {
     const open = toggle.getAttribute("aria-expanded") !== "true";
     toggle.setAttribute("aria-expanded", String(open));
     toggle.textContent = t(open ? "detail.goal.less" : "detail.goal.more");
-    if (open) delete text.dataset.clamped; else text.dataset.clamped = "";
-    more.hidden = !open;
+    const fromH = text.getBoundingClientRect().height;
+    if (open) {
+      delete text.dataset.clamped;
+      const toH = text.getBoundingClientRect().height;
+      if (Math.abs(toH - fromH) > 1) resize(text, fromH, toH);
+    } else {
+      text.dataset.clamped = "";
+      const toH = text.getBoundingClientRect().height;
+      if (Math.abs(toH - fromH) > 1 && !reduced()) {
+        delete text.dataset.clamped;
+        resize(text, fromH, toH).then(() => {
+          if (toggle.getAttribute("aria-expanded") !== "true") text.dataset.clamped = "";
+        });
+      }
+    }
+    if (rest.length) reveal(more, open);
   } }, t("detail.goal.more"));
   toggle.hidden = !rest.length;
-  if (!rest.length) frame(() => { toggle.hidden = text.scrollHeight <= text.clientHeight + 1; });
+  if (!rest.length) frame(() => { reveal(toggle, text.scrollHeight > text.clientHeight + 1); });
   return [text, more, toggle];
 }
 
@@ -1470,6 +1510,8 @@ function mount() {
   S.panel = panel;
   S.scrim = scrim;
   S.bar = null;
+  S.syncRoute = true;
+  S.dragOffset = 0;
   panel.dataset.full = S.full ? "1" : "";
   document.body.dataset.itemFull = S.full ? "1" : "";
   if (scrim) document.body.append(scrim);
@@ -1478,16 +1520,58 @@ function mount() {
   if (toasts) body.before(toasts);
   document.body.dataset.itemOpen = "1";
   const sheet = panel.dataset.mode === "sheet";
-  slide(panel, { from: sheet ? "bottom" : "right", open: true }).then(() => panel.getAnimations?.().forEach((a) => a.cancel()));
-  if (scrim) animate(scrim, [{ opacity: 0 }, { opacity: 1 }], { dur: "panel" });
   const onKey = (e) => keydown(e);
-  document.addEventListener("keydown", onKey);
+  const keyHost = sheet ? panel : document;
+  keyHost.addEventListener("keydown", onKey);
   // A width change (rotation, the side panel's own breakpoint) moves the glyph column; redraw the rail's
   // measured segments rather than leave them at the previous layout's positions.
   const onResize = () => paintRail(S.entry?.cell);
   addEventListener("resize", onResize);
-  S.off = [() => document.removeEventListener("keydown", onKey), () => removeEventListener("resize", onResize)];
+  S.off = [() => keyHost.removeEventListener("keydown", onKey), () => removeEventListener("resize", onResize)];
   if (sheet) S.off.push(...sheetGestures(panel, head, body));
+  S.layer = openLayer({
+    node: panel,
+    backdrop: scrim,
+    modal: sheet,
+    outside: sheet,
+    opener: S.opener,
+    focus: panel,
+    escape: (ev) => !ev.target.closest?.("input,textarea,select,[contenteditable]"),
+    exit: () => {
+      const off = S.dragOffset;
+      S.dragOffset = 0;
+      if (off) return [{ transform: `translateY(${off}px)` }, { transform: "translateY(100%)" }];
+      return sheet
+        ? [{ transform: "translateY(0)" }, { transform: "translateY(100%)" }]
+        : [{ transform: "translateX(0)" }, { transform: "translateX(100%)" }];
+    },
+    onClose: () => {
+      S.closing = true;
+      S.seq++;
+      S.handle = "";
+      S.off.forEach((f) => f());
+      S.off = [];
+      delete document.body.dataset.itemOpen;
+      if (!S.opener?.isConnected) {
+        const fallback = document.querySelector(`[data-key="${CSS.escape(panel.dataset.handle || "")}"]`);
+        fallback?.focus?.({ preventScroll: true });
+      }
+      if (S.syncRoute) {
+        S.syncRoute = false;
+        const pushed = S.pushed;
+        S.pushed = false;
+        if (pushed) history.back();
+        else if (itemRoute()) location.replace("#/work");
+      }
+    },
+    onClosed: () => {
+      if (S.closing && S.panel === panel) teardown();
+    },
+  });
+  if (!reduced()) {
+    slide(panel, { from: sheet ? "bottom" : "right", open: true }).then(() => panel.getAnimations?.().forEach((a) => a.cancel()));
+    if (scrim) animate(scrim, [{ opacity: 0 }, { opacity: 1 }], { dur: "panel" });
+  }
 }
 
 function teardown() {
@@ -1495,41 +1579,29 @@ function teardown() {
   S.off = [];
   const toasts = $("#toast-stack");
   if (toasts) document.body.append(toasts);
+  finishAnimations(S.panel);
+  finishAnimations(S.scrim);
   S.panel?.remove();
   S.scrim?.remove();
-  Object.assign(S, { panel: null, scrim: null, bar: null, closing: false, handle: "" });
+  Object.assign(S, { panel: null, scrim: null, bar: null, layer: null, syncRoute: true, dragOffset: 0, closing: false, handle: "" });
   delete document.body.dataset.itemOpen;
   delete document.body.dataset.itemFull;
 }
 
-// closeVisual runs the close transition (from `offset` px when a drag released it) and removes the panel.
-async function closeVisual(offset = 0) {
+// closeVisual runs the shared layer close transition without mutating history (used on hashchange).
+function closeVisual(offset = 0) {
   if (!S.panel || S.closing) return;
-  const { panel, scrim } = S;
-  S.closing = true;
-  S.seq++;
-  S.handle = "";
-  S.off.forEach((f) => f());
-  S.off = [];
-  delete document.body.dataset.itemOpen;
-  const back = S.opener?.isConnected ? S.opener : document.querySelector(`[data-key="${CSS.escape(panel.dataset.handle || "")}"]`);
-  back?.focus?.({ preventScroll: true });
-  panel.getAnimations?.().forEach((a) => a.cancel());
-  const sheet = panel.dataset.mode === "sheet";
-  if (scrim) animate(scrim, [{ opacity: Number(scrim.style.opacity || 1) }, { opacity: 0 }], { fill: "both" });
-  if (offset && !reduced()) await animate(panel, [{ transform: `translateY(${offset}px)` }, { transform: "translateY(100%)" }], { fill: "both" })?.finished.catch(() => {});
-  else await slide(panel, { from: sheet ? "bottom" : "right", open: false });
-  if (S.closing && S.panel === panel) teardown();
+  S.syncRoute = false;
+  S.dragOffset = offset;
+  S.layer?.close();
 }
 
 // closeItem closes the panel and restores #/work: one history step back when opening pushed one, else a replace.
 export function closeItem(offset = 0) {
   if (!S.panel || S.closing) return;
-  const pushed = S.pushed;
-  S.pushed = false;
-  closeVisual(offset);
-  if (pushed) history.back();
-  else if (itemRoute()) location.replace("#/work");
+  S.syncRoute = true;
+  S.dragOffset = offset;
+  S.layer?.close();
 }
 
 // Invalidate prefetches too. A poll, manual refresh or event without a dossier ID
@@ -1571,13 +1643,9 @@ addEventListener("hashchange", () => {
 function keydown(e) {
   if (!S.panel || S.closing) return;
   const typing = e.target.closest?.("input,textarea,select,[contenteditable]");
-  if (e.key === "Tab" && phone()) return trap(e);
   if (e.metaKey || e.ctrlKey || e.altKey || typing) return;
-  if (e.key === "Escape") {
-    const layer = (id) => { const n = document.getElementById(id); return n && !n.classList.contains("hidden"); };
-    if (layer("evidence-drawer") || layer("modal-root")) return;
-    return void closeItem();
-  }
+  const layer = (id) => { const n = document.getElementById(id); return n && !n.classList.contains("hidden"); };
+  if (layer("evidence-drawer") || layer("modal-root")) return;
   if (e.key === "j" || e.key === "k") {
     // The shell also binds j/k to the background row list (lib/keys.js, on window); stop it here so stepping
     // within the KR never also moves the hidden list behind the panel.
@@ -1597,15 +1665,6 @@ function keydown(e) {
     const item = { dossier_id: S.entry.view.dossier.id, handle: S.handle, state: "delivered", view: S.entry.view };
     act(S.ctx, item, e.key === "a" ? "approve" : "reject");
   }
-}
-
-function trap(e) {
-  const nodes = [...S.panel.querySelectorAll("button:not([disabled]),a[href],input,summary,[tabindex]:not([tabindex='-1'])")].filter((n) => n.getClientRects().length);
-  if (!nodes.length) return;
-  const [firstNode, lastNode] = [nodes[0], nodes[nodes.length - 1]];
-  if (!S.panel.contains(document.activeElement)) { e.preventDefault(); firstNode.focus(); }
-  else if (e.shiftKey && document.activeElement === firstNode) { e.preventDefault(); lastNode.focus(); }
-  else if (!e.shiftKey && document.activeElement === lastNode) { e.preventDefault(); firstNode.focus(); }
 }
 
 // ---- the phone sheet: dragging down from the header, or from a body scrolled to its top -------------------------------

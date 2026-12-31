@@ -252,14 +252,6 @@ func mergeRetryNotice(d domain.Dossier) string {
 	return fmt.Sprintf("%s:%s:%d", noticeMergeDelayed, d.ID, d.Intent.Rev)
 }
 
-func nodeUpgradeCommand(running, target string) string {
-	target = domain.NodeUpgradeTarget(running, target)
-	if target == "" {
-		return ""
-	}
-	return "teuet node upgrade --to " + target
-}
-
 // nodeNotices returns what a heartbeat changes in the notices about its node, by root cause key:
 // the new message, or none when the cause is over. Another service on the machine reports no
 // configuration. A stored notice that says something else keeps its key among the changes.
@@ -283,7 +275,7 @@ func nodeNotices(req HeartbeatRequest, observer, sharesWorker bool, target strin
 			}
 		}
 		message := ""
-		cmd := nodeUpgradeCommand(up.Version, target)
+		cmd := domain.NodeUpgradeCommand(up.Version, target)
 		if up.Available != target {
 			cmd = ""
 		}

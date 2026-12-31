@@ -81,7 +81,7 @@ func TestInsightsFetchesEfficiencyOnce(t *testing.T) {
 	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
 	browser.WaitSelector(t, `[data-view="efficiency"] [data-metric]`)
 	// Only the 7d window stays enabled; the page settled on it without a second request for it.
-	browser.Wait(t, `document.querySelector('[data-days="7"]').getAttribute('aria-pressed') === 'true'`)
+	browser.Wait(t, `document.querySelector('[data-days="7"]').getAttribute('aria-checked') === 'true'`)
 	if got := js(`return document.querySelector('[data-days="28"]').disabled`); got != "true" {
 		t.Errorf("28d window disabled = %s, want true (history is only 5 days)", got)
 	}

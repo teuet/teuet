@@ -3,8 +3,10 @@
 // for) lives in the URL fragment and is read here client-side only — it is never sent to any
 // server (K5; see internal/cli/tokens.go joinURL).
 
-import { el } from "../lib/components.js";
-import { t } from "../lib/i18n.js";
+import { el, renderSwitch } from "../lib/components.js";
+import { getLang, setLang, t } from "../lib/i18n.js";
+import { animate, reduced } from "../lib/motion.js";
+import { toggleTheme } from "../lib/palette.js";
 
 const INSTALL_CMD = "curl -fsSL https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.sh | sh";
 const PLATFORMS = ["macos", "linux", "wsl"];
@@ -82,54 +84,70 @@ function buildPanel(platform) {
 export async function render(root, ctx) {
   const params = new URLSearchParams(ctx.token);
   const page = el("div", { class: "page stack", dataset: { view: "join" } });
+  const restoreLanguageFocus = document.activeElement?.id === "btn-lang";
   root.replaceChildren(page);
   page.append(
-    el("h1", {}, t("join.heading")),
+    el(
+      "div",
+      { class: "row-between wrap" },
+      el("h1", {}, t("join.heading")),
+      el(
+        "div",
+        { class: "row" },
+        el("button", {
+          type: "button",
+          id: "btn-lang",
+          class: "btn btn-ghost btn-sm",
+          title: t("shell.langTitle"),
+          "aria-label": t("shell.langTitle"),
+          onclick: () => setLang(getLang() === "en" ? "zh" : "en"),
+        }, t("shell.lang")),
+        el("button", {
+          type: "button",
+          id: "btn-theme",
+          class: "btn btn-ghost btn-sm",
+          onclick: () => toggleTheme(),
+        }, t("palette.theme")),
+      ),
+    ),
     el("a", { class: "link", href: "https://github.com/teuet/teuet/blob/main/docs/SETUP.md#join-a-team", rel: "noopener" }, t("join.guide")),
   );
+  if (restoreLanguageFocus) page.querySelector("#btn-lang").focus();
 
   if (!params.get("member") || !params.get("token")) {
     page.append(
       el("p", { class: "banner banner-danger" }, ...renderInlineText(t("join.missingToken"))),
-      el("p", {}, el("a", { class: "link", href: "#/work" }, t("join.goHome"))),
+      el("p", {}, el("a", { class: "link", href: "/" }, t("join.goHome"))),
     );
     return;
   }
 
   page.append(el("p", { class: "muted" }, t("join.intro")));
 
-  const tabs = el("div", { class: "row", role: "tablist" });
-  const panelHost = el("div", { class: "stack" });
-  page.append(tabs, panelHost);
-
+  const panelHost = el("div", { id: "join-panel", class: "stack", role: "tabpanel" });
   let active = PLATFORMS[0];
-  const buttons = new Map();
 
-  function paint() {
+  function paint(fade = false) {
     panelHost.replaceChildren(buildPanel(active));
-    for (const [id, btn] of buttons) {
-      const isActive = id === active;
-      btn.className = `btn btn-sm ${isActive ? "btn-primary" : "btn-ghost"}`;
-      btn.setAttribute("aria-selected", String(isActive));
-    }
+    if (fade && !reduced()) animate(panelHost, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
   }
 
-  for (const id of PLATFORMS) {
-    const btn = el(
-      "button",
-      {
-        type: "button",
-        role: "tab",
-        dataset: { platform: id },
-        onclick: () => {
-          active = id;
-          paint();
-        },
-      },
-      t(`join.platform.${id}`),
-    );
-    buttons.set(id, btn);
-    tabs.append(btn);
-  }
-  paint();
+  const tabs = renderSwitch({
+    label: t("join.platformLabel"),
+    role: "tablist",
+    className: "join-switch",
+    value: active,
+    items: PLATFORMS.map((id) => ({
+      value: id,
+      label: t(`join.platform.${id}`),
+      dataset: { platform: id },
+      controls: "join-panel",
+    })),
+    onChange: (id) => {
+      active = id;
+      paint(true);
+    },
+  });
+  page.append(tabs.el, panelHost);
+  paint(false);
 }

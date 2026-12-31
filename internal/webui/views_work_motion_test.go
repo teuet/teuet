@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"testing"
 	"time"
@@ -13,13 +14,11 @@ import (
 )
 
 // TestWorkMotionKeyframesOnlyUseCompositedProperties verifies that Work's CSS keyframes animate only
-// transform, opacity, stroke-dashoffset and background-position.
+// transform and opacity, plus stroke-dashoffset once for the dial entrance.
 func TestWorkMotionKeyframesOnlyUseCompositedProperties(t *testing.T) {
 	allowed := map[string]bool{
-		"transform":           true,
-		"opacity":             true,
-		"stroke-dashoffset":   true,
-		"background-position": true,
+		"transform": true,
+		"opacity":   true,
 	}
 	kfRe := regexp.MustCompile(`@keyframes\s+([a-z0-9-]+)\s*\{([^@]*?)\}\s*\}`)
 	propRe := regexp.MustCompile(`([a-z-]+)\s*:`)
@@ -32,12 +31,65 @@ func TestWorkMotionKeyframesOnlyUseCompositedProperties(t *testing.T) {
 			name, body := m[1], m[2]
 			for _, pm := range propRe.FindAllStringSubmatch(body, -1) {
 				prop := pm[1]
-				if !allowed[prop] {
-					t.Errorf("%s @keyframes %s animates disallowed property %q", file, name, prop)
+				if allowed[prop] || (name == "map-arc-in" && prop == "stroke-dashoffset") {
+					continue
 				}
+				t.Errorf("%s @keyframes %s animates disallowed property %q", file, name, prop)
 			}
 		}
 	}
+}
+
+// TestWorkLastingAnimationsOnlyUseTransformAndOpacity loads Work in a real browser, inspects
+// every infinite animation at the top (map + arrows) and scrolled to running rows, and fails if
+// any lasting animation animates a property other than transform or opacity.
+func TestWorkLastingAnimationsOnlyUseTransformAndOpacity(t *testing.T) {
+	h := newWorkShell(t, realSizeLiveBoard())
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".map-block").length === 100 && document.querySelectorAll(".map-arrow").length === 2 && !document.querySelector(".kr-rows-tail .skeleton")`)
+	page.Wait(t, `document.querySelectorAll('.map-block[data-live="true"][data-motion-live="on"]').length > 0`)
+
+	const checkJS = `(() => {
+		const meta = new Set(["offset", "computedOffset", "easing", "composite"]);
+		const allowed = new Set(["transform", "opacity"]);
+		const bad = [];
+		let count = 0;
+		for (const anim of document.getAnimations()) {
+			const timing = anim.effect?.getTiming?.();
+			if (timing?.iterations !== Infinity) continue;
+			count++;
+			const frames = anim.effect.getKeyframes?.() || [];
+			const props = new Set();
+			for (const f of frames) {
+				for (const k of Object.keys(f)) {
+					if (!meta.has(k)) props.add(k);
+				}
+			}
+			for (const p of props) {
+				if (!allowed.has(p)) {
+					const target = anim.effect.target;
+					const who = (target?.className || target?.tagName || "unknown") + (anim.effect.pseudoElement || "");
+					bad.push((anim.animationName || "unnamed") + "@" + who + ":" + p);
+				}
+			}
+		}
+		if (count === 0) bad.push("no-lasting-animations");
+		return bad.join("; ");
+	})()`
+
+	if got := page.EvalString(t, checkJS); got != "" {
+		t.Errorf("top-of-page lasting animations: %s", got)
+	}
+
+	page.Eval(t, `document.querySelector('.w-row[data-hl="running"]').scrollIntoView({ behavior: "instant", block: "center" })`)
+	page.Wait(t, `document.querySelector('.w-row[data-hl="running"] .w-track[data-motion-live="on"]') !== null`)
+	if got := page.EvalString(t, checkJS); got != "" {
+		t.Errorf("running-row lasting animations: %s", got)
+	}
+	page.AssertClean(t)
 }
 
 // realSizeLiveBoard builds a 13-objective, 100-KR board with one 665-item KR and 12 running items
@@ -204,7 +256,8 @@ func TestWorkLiveMotionBudgetReducedMotionAndRestPerf(t *testing.T) {
 		const runningAnims = document.getAnimations().filter((a) => a.playState === "running");
 		if (runningAnims.length > 40) bad.push("scrolled-over-cap:" + runningAnims.length);
 		const track = document.querySelector('.w-row[data-hl="running"] .w-track[data-motion-live="on"]');
-		if (!track || getComputedStyle(track, "::after").animationName === "none") bad.push("running-rail-still");
+		const light = track?.nextElementSibling;
+		if (!track || !light?.classList.contains("w-track-light") || getComputedStyle(light, "::after").animationName === "none") bad.push("running-rail-still");
 		const dot = document.querySelector('.w-row[data-hl="running"] .cell[data-status="running"] .glyph[data-motion-live="on"]');
 		if (!dot || getComputedStyle(dot, "::after").animationName === "none") bad.push("running-dot-still");
 		return bad.join("; ");
@@ -277,13 +330,17 @@ func TestWorkLiveMotionBudgetReducedMotionAndRestPerf(t *testing.T) {
 			if (getComputedStyle(arrow.querySelector(".map-arrow-spark")).opacity !== "0") bad.push("reduced-spark-visible");
 		}
 		const dial = document.querySelector(".map-dial b").textContent;
-		if (dial !== "6/8") bad.push("reduced-dial=" + dial);
+		if (dial !== "19/24") bad.push("reduced-dial=" + dial);
 		document.querySelector(".map-result").click();
-		if (document.querySelector(".m-pulse")) bad.push("reduced jump pulsed");
+		if (document.querySelector(".m-pulse")) bad.push("reduced jump used old ring");
+		const mark = document.querySelector(".m-jump-glow");
+		if (!mark) bad.push("reduced jump missing still mark");
+		else if (getComputedStyle(mark).animationName !== "none") bad.push("reduced jump mark animated");
 		return bad.join("; ");
 	})()`); got != "" {
 		t.Errorf("reduced motion check failed: %s", got)
 	}
+	page.Wait(t, `document.querySelectorAll(".m-jump, .m-jump-glow").length === 0`)
 	if os.Getenv("TEUET_PERF") == "1" {
 		page.Eval(t, `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 250))))`)
 		readMetrics := func() map[string]float64 {
@@ -311,6 +368,763 @@ func TestWorkLiveMotionBudgetReducedMotionAndRestPerf(t *testing.T) {
 			m1["ScriptDuration"]-m0["ScriptDuration"],
 			m1["RecalcStyleDuration"]-m0["RecalcStyleDuration"],
 			m1["LayoutDuration"]-m0["LayoutDuration"])
+	}
+	page.AssertClean(t)
+}
+
+func TestWorkExpandedRowCrossesFirstCutoff(t *testing.T) {
+	board := func(state domain.DossierState) domain.BoardView {
+		items := make([]wItem, 12)
+		for i := range items {
+			items[i].state = domain.DossierOpen
+		}
+		items[8].state = state
+		return markFirst(workBoard([]wObj{{title: "Goal", krs: []wKR{
+			{title: "First", items: items}, {title: "Next", items: landed(8)},
+		}}}))
+	}
+	h := newWorkShell(t, board(domain.DossierOpen))
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 600, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length === 16`)
+	page.Eval(t, `document.querySelector(".kr-more").click()`)
+	page.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length === 20 && !document.querySelector(".kr-rows-extra").getAnimations().length`)
+	page.Eval(t, `window.reader = document.querySelectorAll(".kr-rows .w-row")[7];
+		reader.focus({preventScroll:true});
+		reader.scrollIntoView({block:"start"})`)
+	page.Wait(t, `scrollY > 0 && !document.getAnimations().length`)
+	page.Eval(t, `scrollBy(0, reader.getBoundingClientRect().top - 136);
+		window.readerTop = reader.getBoundingClientRect().top`)
+	h.serve(board(domain.DossierRunning))
+	h.push()
+	page.Wait(t, `document.querySelector(".kr-rows .w-row").dataset.display === "running" && !document.querySelector("[data-leaving]")`)
+	if got := page.EvalString(t, `(() => {
+		const rows = [...document.querySelectorAll(".kr-rows .w-row")];
+		const copies = rows.filter(row => row.dataset.key === reader.dataset.key);
+		return [rows[8] === reader, document.activeElement === reader, copies.length,
+			Math.round(copies[0].getBoundingClientRect().top - readerTop)].join();
+	})()`); got != "true,true,1,0" {
+		t.Errorf("same ninth row, focused, one copy, offset 0: got %s", got)
+	}
+}
+
+// TestWorkUnfoldMotion checks that every unfolding part in Work glides in height and opacity below 250ms,
+// reaches the right end state, reverses cleanly on a quick second click, moves only in-view parts on
+// Expand all, and finishes at once under prefers-reduced-motion.
+func TestWorkUnfoldMotion(t *testing.T) {
+	t.Parallel()
+	makeBoard := func(withHistory bool, withKnown bool) domain.BoardView {
+		items := append(landed(14), wItem{state: domain.DossierRunning, ago: time.Minute, title: "Active item"})
+		v := markFirst(workBoard([]wObj{
+			{title: "First goal", krs: []wKR{
+				{title: "Main result", items: items, cancelled: 2},
+				{title: "Second result", items: landed(12)},
+			}},
+			{title: "Quiet goal", krs: []wKR{
+				{title: "Done result", items: landed(12), closed: true},
+				{title: "Done two", items: landed(12), closed: true},
+				{title: "Done three", items: landed(12), closed: true},
+			}},
+		}))
+		if withHistory {
+			v.Lanes[0].KeyResults[0].FoldedHandles = []string{"W3"}
+		} else {
+			v.Lanes[0].KeyResults[0].Tree.Cancelled = 0
+			// Remove cancelled rows when withHistory is false.
+			kept := v.Lanes[0].KeyResults[0].Rows[:0]
+			for _, r := range v.Lanes[0].KeyResults[0].Rows {
+				if r.State != domain.DossierCancelled {
+					kept = append(kept, r)
+				}
+			}
+			v.Lanes[0].KeyResults[0].Rows = kept
+		}
+		if withKnown {
+			v.Known = &domain.KnownPage{
+				Version: 1,
+				Entries: []domain.KnownEntry{{ID: "K1", Source: domain.KnownSourcePerson, Whose: "alice", Date: "2026-12-31", Text: "Hold releases until green"}},
+			}
+		}
+		fillOverview(&v)
+		return v
+	}
+
+	h := newWorkShell(t, makeBoard(true, false))
+	page, cancel := workBrowser(t)
+	defer cancel()
+
+	// Helper injected in page to check one toggleable fold:
+	// opens/closes via trigger, verifies midpoint height & opacity & duration < 250ms,
+	// verifies end state, and verifies two quick clicks reverse mid-flight to the original state.
+	const probeHelper = `window.__checkFold = async (triggerSel, targetSel, isOpen, clickTwice = true) => {
+		const trigger = document.querySelector(triggerSel);
+		const target = document.querySelector(targetSel);
+		if (!trigger || !target) return "missing:" + triggerSel + "|" + targetSel;
+		const wasOpen = isOpen();
+		// Measure full height if already open, else after opening.
+		let fullH = wasOpen ? target.getBoundingClientRect().height : 0;
+		const header = target.matches(".map-results") ? trigger : null;
+		const startH = header?.getBoundingClientRect().height;
+		trigger.click();
+		const firstH = header?.getBoundingClientRect().height;
+		const anim = target.getAnimations()[0];
+		if (!anim) return "no-anim:" + targetSel;
+		const dur = anim.effect.getTiming().duration;
+		if (!(dur > 0 && dur < 250)) return "bad-dur:" + dur;
+		anim.pause();
+		anim.currentTime = dur / 2;
+		const heading = header?.getAnimations()[0];
+		if (heading) {
+			heading.pause();
+			heading.currentTime = dur / 2;
+		}
+		const midHeader = header?.getBoundingClientRect().height;
+		heading?.play();
+		const midH = target.getBoundingClientRect().height;
+		const midO = parseFloat(getComputedStyle(target).opacity);
+		const ov = getComputedStyle(target).overflow;
+		anim.play();
+		await anim.finished.catch(() => {});
+		await new Promise((r) => requestAnimationFrame(r));
+		if (isOpen() === wasOpen) return "wrong-end-1:" + targetSel;
+		const endH = header?.getBoundingClientRect().height;
+		if (header) {
+			if (Math.abs(firstH - startH) > 1 || !(startH < midHeader && midHeader < endH)) {
+				return "summary heights:" + [startH, firstH, midHeader, endH].join();
+			}
+		}
+		if (!wasOpen) fullH = target.getBoundingClientRect().height;
+		if (!(midH > 0 && midH < fullH)) return "mid-height:" + midH + "/" + fullH;
+		if (!(midO > 0 && midO < 1)) return "mid-opacity:" + midO;
+		if (ov !== "hidden") return "not-clipped:" + ov;
+		if (clickTwice) {
+			const beforeTwo = isOpen();
+			trigger.click();
+			const a1 = target.getAnimations()[0];
+			if (!a1) return "no-anim-rev1:" + targetSel;
+			a1.pause();
+			a1.currentTime = a1.effect.getTiming().duration / 2;
+			const closing = header?.getAnimations()[0];
+			if (closing) {
+				closing.pause();
+				closing.currentTime = closing.effect.getTiming().duration / 2;
+			}
+			const beforeReverse = header?.getBoundingClientRect().height;
+			trigger.click();
+			if (header && (beforeReverse <= startH || beforeReverse >= endH ||
+				Math.abs(header.getBoundingClientRect().height - beforeReverse) > 1)) return "summary reversal jumped";
+			const a2 = target.getAnimations()[0];
+			if (!a2) return "no-anim-rev2:" + targetSel;
+			await a2.finished.catch(() => {});
+			await new Promise((r) => requestAnimationFrame(r));
+			if (isOpen() !== beforeTwo) return "wrong-end-after-two-clicks:" + targetSel;
+		}
+		return "";
+	};`
+
+	// 1. Desktop (1280px): KR rows fold, more/fewer rows, cancelled rows, live history line, and Expand all.
+	setViewport(t, page, 1280, 900, false)
+	// Hold the real progressive paint between slices so the tail is still present.
+	page.Call(t, "Page.enable", nil, nil)
+	page.Call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `
+		const idle = window.requestIdleCallback;
+		window.requestIdleCallback = callback => {
+			if (!document.querySelector(".kr-rows-tail .skeleton")) return idle(callback);
+			window.resumePaint = () => { window.requestIdleCallback = idle; idle(callback); };
+			return 0;
+		};
+	`}, nil)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelector(".kr-rows .w-row")`)
+	page.Wait(t, `typeof window.resumePaint === "function"`)
+	page.Eval(t, probeHelper)
+	for _, part := range []string{".kr-rows-tail", ".kr-more"} {
+		if got := page.EvalString(t, fmt.Sprintf(`window.__checkFold(".kr-band", %q, () => !document.querySelector(%q).hidden)`, part, part)); got != "" {
+			t.Errorf("KR fold with placeholders: %s", got)
+		}
+	}
+	page.Eval(t, `if (document.querySelector(".kr-band").getAttribute("aria-expanded") === "false") document.querySelector(".kr-band").click();
+		window.resumePaint()`)
+	page.Wait(t, `!document.querySelector(".kr-rows-tail .skeleton") && !document.querySelector(".kr-rows").getAnimations().length`)
+
+	// 1a. KR rows fold (.kr-band -> .kr-rows).
+	if got := page.EvalString(t, `window.__checkFold('[data-key="kr:kr-1-1"] .kr-band', '[data-key="kr:kr-1-1"] .kr-rows', () => !document.querySelector('[data-key="kr:kr-1-1"] .kr-rows').hidden)`); got != "" {
+		t.Errorf("kr-rows fold: %s", got)
+	}
+	// Re-open KR-1-1 so its children are visible for subsequent checks.
+	page.Eval(t, `document.querySelector('[data-key="kr:kr-1-1"] .kr-band').click()`)
+	page.Wait(t, `!document.querySelector('[data-key="kr:kr-1-1"] .kr-rows').hidden && document.querySelector('[data-key="kr:kr-1-1"] .kr-rows').getAnimations().length === 0`)
+
+	// 1b. More/fewer rows (.kr-more -> .kr-rows-extra).
+	if got := page.EvalString(t, `window.__checkFold('[data-key="kr:kr-1-1"] .kr-more', '[data-key="kr:kr-1-1"] .kr-rows-extra', () => !document.querySelector('[data-key="kr:kr-1-1"] .kr-rows-extra').hidden)`); got != "" {
+		t.Errorf("kr-more fold: %s", got)
+	}
+
+	// 1c. Cancelled rows (.kr-cancel-toggle -> .kr-cancel-rows).
+	page.Eval(t, `document.querySelector('[data-key="kr:kr-1-1"] .kr-cancel-toggle').scrollIntoView({ behavior: "instant", block: "center" })`)
+	if got := page.EvalString(t, `window.__checkFold('[data-key="kr:kr-1-1"] .kr-cancel-toggle', '[data-key="kr:kr-1-1"] .kr-cancel-rows', () => !document.querySelector('[data-key="kr:kr-1-1"] .kr-cancel-rows').hidden)`); got != "" {
+		t.Errorf("kr-cancel-rows fold: %s", got)
+	}
+	if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+		for _, theme := range []string{"light", "dark"} {
+			page.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q`, theme))
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("work-unfold-1280-%s.png", theme)), page.Screenshot(t), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		page.Eval(t, `document.documentElement.dataset.theme = "light"`)
+	}
+
+	// 1d. Numbers below them (.kr-number-history and .kr-cancel-toggle) when they come/go on a live update.
+	page.Eval(t, `document.querySelector('[data-key="kr:kr-1-1"] .kr-number-history').scrollIntoView({ behavior: "instant", block: "center" })`)
+	h.serve(makeBoard(false, false))
+	h.push()
+	if got := page.EvalString(t, `(async () => {
+		const hist = document.querySelector('[data-key="kr:kr-1-1"] .kr-number-history');
+		const start = Date.now();
+		while (!hist.getAnimations().length && !hist.hidden && Date.now() - start < 4000) await new Promise((r) => setTimeout(r, 10));
+		const anim = hist.getAnimations()[0];
+		if (!anim) return "no-anim-hide hidden=" + hist.hidden + " text=" + JSON.stringify(hist.textContent);
+		const fullH = anim.effect.getKeyframes()[0].height;
+		anim.pause();
+		anim.currentTime = anim.effect.getTiming().duration / 2;
+		const midH = hist.getBoundingClientRect().height;
+		anim.play();
+		await anim.finished.catch(() => {});
+		await new Promise((r) => requestAnimationFrame(r));
+		if (!hist.hidden) return "not-hidden-after-remove";
+		if (!(midH > 0 && midH < parseFloat(fullH))) return "mid-height:" + midH + "/" + fullH;
+		return "";
+	})()`); got != "" {
+		t.Errorf("kr-number-history live hide (boards=%d): %s", h.boards.Load(), got)
+	}
+	// Restore history + known strip on live update while scrolled into the tree:
+	// content added above the reader must not push what the reader is looking at.
+	page.Eval(t, `document.querySelector('[data-key="kr:kr-2-1"] .kr-band').scrollIntoView({ behavior: "instant", block: "start" })`)
+	page.Eval(t, `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`)
+	anchorTop := page.EvalInt(t, `Math.round(document.querySelector('[data-key="kr:kr-2-1"] .kr-band').getBoundingClientRect().top)`)
+	h.serve(makeBoard(true, true))
+	h.push()
+	page.Wait(t, `!document.querySelector('[data-key="kr:kr-1-1"] .kr-number-history').hidden && !document.querySelector(".known-strip").hidden`)
+	afterTop := page.EvalInt(t, `Math.round(document.querySelector('[data-key="kr:kr-2-1"] .kr-band').getBoundingClientRect().top)`)
+	if d := afterTop - anchorTop; d < -2 || d > 2 {
+		t.Errorf("refresh above reader moved anchor from %d to %d", anchorTop, afterTop)
+	}
+
+	// 1e. Expand all moves only in-view KRs (off-screen KRs get 0 animations).
+	page.Eval(t, `window.scrollTo(0, 0)`)
+	if got := page.EvalString(t, `(() => {
+		document.querySelector(".work-expand").click();
+		const offscreenAnimated = [...document.querySelectorAll(".kr .kr-rows-extra")].filter((el) => {
+			const r = el.closest(".kr").getBoundingClientRect();
+			return r.top >= innerHeight && el.getAnimations().length > 0;
+		});
+		return offscreenAnimated.length ? "offscreen-animated:" + offscreenAnimated.length : "";
+	})()`); got != "" {
+		t.Errorf("expandAll viewport gating: %s", got)
+	}
+	page.Wait(t, `document.querySelectorAll(".kr-rows-extra").length > 0 && [...document.querySelectorAll(".kr-rows-extra")].every((el) => el.getAnimations().length === 0)`)
+
+	// 2. Phone (390px): native <details> for goal map objective and plan box.
+	setViewport(t, page, 390, 844, true)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".map-well details").length === 2 && !document.querySelector(".kr-rows-tail .skeleton")`)
+	page.Eval(t, probeHelper)
+
+	// 2a. Goal map objective <details> (the second objective starts closed on phone).
+	if got := page.EvalString(t, `window.__checkFold('.map-well[data-objective="o2"] summary', '.map-well[data-objective="o2"] .map-results', () => document.querySelector('.map-well[data-objective="o2"] details').open)`); got != "" {
+		t.Errorf("map objective details fold: %s", got)
+	}
+
+	// 2b. Plan box <details> (starts closed below 900px).
+	if got := page.EvalString(t, `window.__checkFold('.plan-box-summary', '.plan-box-body', () => document.querySelector('.plan-box-details').open)`); got != "" {
+		t.Errorf("plan box details fold: %s", got)
+	}
+	if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+		for _, theme := range []string{"light", "dark"} {
+			page.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q`, theme))
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("work-unfold-390-%s.png", theme)), page.Screenshot(t), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		page.Eval(t, `document.documentElement.dataset.theme = "light"`)
+	}
+
+	// 3. Reduced motion: every kind finishes at once with zero animations.
+	page.Eval(t, `localStorage.clear()`)
+	page.Call(t, "Emulation.setEmulatedMedia", map[string]any{
+		"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}},
+	}, nil)
+	page.Navigate(t, h.srv.URL+"/#/work?rm=1")
+	page.Wait(t, `document.querySelectorAll(".map-well details").length === 2 && !document.querySelector(".kr-rows-tail .skeleton")`)
+	if got := page.EvalString(t, `(() => {
+		const bad = [];
+		const checkInstant = (triggerSel, targetSel, checkFn) => {
+			document.querySelector(triggerSel).click();
+			const target = document.querySelector(targetSel);
+			const active = target.getAnimations().filter((a) => (a.effect?.getTiming?.().duration || 0) > 1);
+			if (active.length !== 0) bad.push("animated:" + targetSel);
+			if (!checkFn()) bad.push("wrong-state:" + targetSel);
+		};
+		checkInstant('.plan-box-summary', '.plan-box-body', () => document.querySelector('.plan-box-details').open === true);
+		checkInstant('.map-well[data-objective="o2"] summary', '.map-well[data-objective="o2"] .map-results', () => document.querySelector('.map-well[data-objective="o2"] details').open === true);
+		checkInstant('[data-key="kr:kr-1-1"] .kr-more', '[data-key="kr:kr-1-1"] .kr-rows-extra', () => !document.querySelector('[data-key="kr:kr-1-1"] .kr-rows-extra').hidden);
+		checkInstant('[data-key="kr:kr-1-1"] .kr-cancel-toggle', '[data-key="kr:kr-1-1"] .kr-cancel-rows', () => !document.querySelector('[data-key="kr:kr-1-1"] .kr-cancel-rows').hidden);
+		checkInstant('[data-key="kr:kr-1-1"] .kr-band', '[data-key="kr:kr-1-1"] .kr-rows', () => document.querySelector('[data-key="kr:kr-1-1"] .kr-rows').hidden === true);
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("reduced motion instant checks failed: %s", got)
+	}
+	for _, show := range []bool{false, true} {
+		h.serve(makeBoard(show, false))
+		h.push()
+		page.Wait(t, fmt.Sprintf(`document.querySelector(".kr-number-history").hidden !== %t && document.querySelector(".kr-cancel-toggle").hidden !== %t`, show, show))
+		if got := page.EvalString(t, `[...document.querySelectorAll(".kr-number-history,.kr-cancel-toggle")].filter(el => el.getAnimations().length).map(el => el.className).join()`); got != "" {
+			t.Errorf("animated under reduced motion (show=%t): %s", show, got)
+		}
+	}
+	page.AssertClean(t)
+}
+
+func TestWorkJumpGlidePulseInterruptionAndPalette(t *testing.T) {
+	h := newWorkShell(t, realSizeLiveBoard())
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".map-block").length === 100 && !document.querySelector(".kr-rows-tail .skeleton")`)
+
+	// 1. Map jump glides through intermediate scroll positions, centers the target, pulses once with live-breathe, and leaves nothing behind.
+	page.Eval(t, `(() => {
+		window.scrollTo({ top: 0, behavior: "instant" });
+		window.__ys = [];
+		window.__pulses = 0;
+		window.__pulseAnim = "";
+		window.__onScroll = () => window.__ys.push(Math.round(window.scrollY));
+		window.addEventListener("scroll", window.__onScroll, { passive: true });
+		window.__mo = new MutationObserver((list) => {
+			for (const m of list) {
+				for (const n of m.addedNodes) {
+					if (n.classList?.contains("m-jump-glow")) {
+						window.__pulses++;
+						window.__pulseAnim = getComputedStyle(n).animationName;
+					}
+				}
+			}
+		});
+		window.__mo.observe(document.body, { childList: true, subtree: true });
+		// Click a running item in O2 (well down the page) from the map.
+		document.querySelector('.map-item[data-item="d-O2.KR1.W4"]').click();
+	})()`)
+	page.Wait(t, `window.__pulses === 1 && document.querySelectorAll(".m-jump, .m-jump-glow").length === 0`)
+	if got := page.EvalString(t, `(() => {
+		window.removeEventListener("scroll", window.__onScroll);
+		window.__mo.disconnect();
+		const bad = [];
+		const endY = Math.round(window.scrollY);
+		const between = window.__ys.filter((y) => y > 0 && y < endY);
+		if (between.length === 0) bad.push("no-intermediate-scroll:" + JSON.stringify(window.__ys.slice(0, 10)) + " end=" + endY);
+		const row = document.querySelector('.w-row[data-key="w:d-O2.KR1.W4"]');
+		const r = row.getBoundingClientRect();
+		const mid = (r.top + r.bottom) / 2;
+		if (Math.abs(mid - window.innerHeight / 2) > 120) bad.push("not-centered:mid=" + Math.round(mid) + ",vh=" + window.innerHeight);
+		if (window.__pulses !== 1) bad.push("pulses=" + window.__pulses);
+		if (window.__pulseAnim !== "live-breathe") bad.push("pulseAnim=" + window.__pulseAnim);
+		if (document.querySelectorAll(".m-jump, .m-jump-glow, .m-pulse").length !== 0) bad.push("leftover-mark");
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("map jump glide failed: %s", got)
+	}
+
+	// 2. A row already fully in view is not scrolled, only pulsed once.
+	page.Eval(t, `(() => {
+		window.__beforeY = Math.round(window.scrollY);
+		window.__pulses2 = 0;
+		window.__mo2 = new MutationObserver((list) => {
+			for (const m of list) for (const n of m.addedNodes) if (n.classList?.contains("m-jump-glow")) window.__pulses2++;
+		});
+		window.__mo2.observe(document.body, { childList: true, subtree: true });
+		document.querySelector('.map-item[data-item="d-O2.KR1.W4"]').click();
+	})()`)
+	page.Wait(t, `window.__pulses2 === 1 && document.querySelectorAll(".m-jump, .m-jump-glow").length === 0`)
+	if got := page.EvalString(t, `(() => {
+		window.__mo2.disconnect();
+		const dy = Math.abs(Math.round(window.scrollY) - window.__beforeY);
+		return dy > 1 ? "scrolled-in-view:dy=" + dy : "";
+	})()`); got != "" {
+		t.Errorf("in-view row check failed: %s", got)
+	}
+
+	// 3. Tall target (whole goal via rail) centers by its heading, visible below the bar.
+	page.Eval(t, `window.scrollTo({ top: 0, behavior: "instant" })`)
+	page.Click(t, `.work-rail [data-target="o:o2"]`)
+	page.Wait(t, `document.querySelector('.o-block[data-key="o:o2"] > .o-head.m-jump') !== null`)
+	if got := page.EvalString(t, `(() => {
+		const head = document.querySelector('.o-block[data-key="o:o2"] > .o-head');
+		const r = head.getBoundingClientRect();
+		const topbar = document.querySelector(".topbar").getBoundingClientRect().bottom;
+		if (r.top < topbar) return "heading-under-bar:top=" + Math.round(r.top) + ",bar=" + Math.round(topbar);
+		if (r.bottom > window.innerHeight) return "heading-below-fold:bottom=" + Math.round(r.bottom);
+		return "";
+	})()`); got != "" {
+		t.Errorf("tall goal heading check failed: %s", got)
+	}
+	page.Wait(t, `document.querySelectorAll(".m-jump, .m-jump-glow").length === 0`)
+
+	// 4. Wheel or key during a glide ends it without pulsing the abandoned target.
+	page.Eval(t, `(() => {
+		window.scrollTo({ top: 0, behavior: "instant" });
+		window.__abortedPulse = 0;
+		window.__mo3 = new MutationObserver((list) => {
+			for (const m of list) for (const n of m.addedNodes) if (n.classList?.contains("m-jump-glow")) window.__abortedPulse++;
+		});
+		window.__mo3.observe(document.body, { childList: true, subtree: true });
+		document.querySelector('.map-item[data-item="d-O2.KR1.W4"]').click();
+		window.dispatchEvent(new WheelEvent("wheel", { deltaY: 10 }));
+		// Stop the synthetic smooth scroll so it does not keep coasting into later steps.
+		window.scrollTo({ top: window.scrollY, behavior: "instant" });
+	})()`)
+	page.Eval(t, `new Promise((r) => setTimeout(r, 250))`)
+	if got := page.EvalString(t, `(() => {
+		window.__mo3.disconnect();
+		return window.__abortedPulse === 0 ? "" : "pulsed-after-wheel:" + window.__abortedPulse;
+	})()`); got != "" {
+		t.Errorf("wheel abort check failed: %s", got)
+	}
+
+	// 5. Command palette follows active entry smoothly on single key press and at once on held key.
+	page.Eval(t, `(() => {
+		window.__palCalls = [];
+		const orig = Element.prototype.scrollIntoView;
+		window.__origSIV = orig;
+		Element.prototype.scrollIntoView = function(opts) {
+			if (this.classList?.contains("palette-item")) window.__palCalls.push(opts);
+			return orig.apply(this, arguments);
+		};
+	})()`)
+	page.Click(t, "#btn-search")
+	page.Wait(t, `document.querySelector("#palette") !== null`)
+	page.Eval(t, `(() => {
+		const inp = document.querySelector(".palette-input");
+		window.__palCalls.length = 0;
+		inp.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", repeat: false, bubbles: true }));
+		inp.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", repeat: true, bubbles: true }));
+		inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		Element.prototype.scrollIntoView = window.__origSIV;
+	})()`)
+	if got := page.EvalString(t, `(() => {
+		const [single, held] = window.__palCalls;
+		const bad = [];
+		if (!single || single.block !== "nearest" || single.behavior !== "smooth") bad.push("single=" + JSON.stringify(single));
+		if (!held || held.block !== "nearest" || held.behavior !== "auto") bad.push("held=" + JSON.stringify(held));
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("palette scroll check failed: %s", got)
+	}
+
+	// 6. Reduced motion: map jump lands at once with no intermediate scroll, still mark, then clears.
+	page.Call(t, "Emulation.setEmulatedMedia", map[string]any{
+		"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}},
+	}, nil)
+	if got := page.EvalString(t, `(() => {
+		window.scrollTo({ top: 0, behavior: "instant" });
+		document.querySelector('.map-item[data-item="d-O2.KR1.W4"]').click();
+		const bad = [];
+		const row = document.querySelector('.w-row[data-key="w:d-O2.KR1.W4"]');
+		const r = row.getBoundingClientRect();
+		const mid = (r.top + r.bottom) / 2;
+		if (Math.abs(mid - window.innerHeight / 2) > 150) bad.push("reduced-not-centered:mid=" + Math.round(mid) + ",scrollY=" + Math.round(window.scrollY) + ",top=" + Math.round(r.top));
+		const glow = row.querySelector(".m-jump-glow");
+		if (!glow) bad.push("reduced-no-still-mark");
+		else if (getComputedStyle(glow).animationName !== "none") bad.push("reduced-mark-animated");
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("reduced motion map jump failed: %s", got)
+	}
+	page.Wait(t, `document.querySelectorAll(".m-jump, .m-jump-glow").length === 0`)
+
+	// 7. Cold URL load stands at the target at once and still pulses once.
+	page.Call(t, "Emulation.setEmulatedMedia", map[string]any{
+		"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "no-preference"}},
+	}, nil)
+	page.Navigate(t, h.srv.URL+"/#/work/O2.KR1.W4")
+	page.Wait(t, `(() => {
+		const row = document.querySelector('.w-row[data-key="w:d-O2.KR1.W4"]');
+		if (!row) return false;
+		const r = row.getBoundingClientRect();
+		return r.top >= 0 && r.bottom <= window.innerHeight && row.classList.contains("m-jump");
+	})()`)
+	page.Wait(t, `document.querySelectorAll(".m-jump, .m-jump-glow").length === 0`)
+	if dir := os.Getenv("TEUET_SHOTS_DIR"); dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, vp := range []struct {
+			w, h  int
+			touch bool
+		}{{1280, 900, false}, {390, 844, true}} {
+			setViewport(t, page, vp.w, vp.h, vp.touch)
+			for _, theme := range []string{"light", "dark"} {
+				page.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q; window.scrollTo({ top: 0, behavior: "instant" });`, theme))
+				page.Eval(t, `document.querySelector('.map-item[data-item="d-O2.KR1.W4"]').click()`)
+				page.Wait(t, `document.querySelector('.w-row[data-key="w:d-O2.KR1.W4"].m-jump .m-jump-glow') !== null`)
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("jump-%d-%s.png", vp.w, theme)), page.Screenshot(t), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				page.Wait(t, `document.querySelectorAll(".m-jump, .m-jump-glow").length === 0`)
+			}
+		}
+	}
+	page.AssertClean(t)
+}
+
+func TestWorkJumpTargets(t *testing.T) {
+	items := append(landed(34), wItem{state: domain.DossierRunning, title: "Running check"})
+	h := newWorkShell(t, workBoard([]wObj{
+		{title: "First", krs: []wKR{{items: items}}},
+		{title: "Second", krs: []wKR{{items: landed(5)}}},
+		{title: "Third", krs: []wKR{{items: landed(35)}}},
+	}))
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".w-row").length === 75 && document.documentElement.hasAttribute("data-portal-ready") && !document.querySelector("[data-updating]")`)
+	page.Eval(t, `window.place = (node, top) => window.scrollBy({top: node.getBoundingClientRect().top - top, behavior: "instant"})`)
+	setViewport(t, page, 1280, 600, false)
+	for _, tc := range []struct{ name, target, button string }{
+		{"heading", ".o-block:last-child .o-head", ".rail-entry[data-target='o:o3']"},
+		{"meter", ".o-block:last-child .kr-band", ".o-block:last-child .o-meter-row .meter-seg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page.Eval(t, fmt.Sprintf(`place(document.querySelector(%q), 530)`, tc.target))
+			page.Wait(t, fmt.Sprintf(`!document.querySelector(%q).closest(".o-block").classList.contains("is-compact")`, tc.target))
+			page.Eval(t, fmt.Sprintf(`document.querySelector(%q).click()`, tc.button))
+			page.Wait(t, fmt.Sprintf(`document.querySelector(%q).classList.contains("m-jump")`, tc.target))
+			if got := page.EvalString(t, fmt.Sprintf(`(() => {
+				const r = document.querySelector(%q).getBoundingClientRect();
+				return r.bottom <= innerHeight && Math.abs((r.top + r.bottom - innerHeight) / 2) <= 120 ? "" : String(r.top);
+			})()`, tc.target)); got != "" {
+				t.Errorf("jump left %s at %s instead of centering it", tc.name, got)
+			}
+		})
+	}
+	t.Run("next goal", func(t *testing.T) {
+		setViewport(t, page, 1280, 900, false)
+		page.Eval(t, `place(document.querySelector('.o-block[data-key="o:o2"]'), 400)`)
+		page.Wait(t, `document.querySelector(".o-block").classList.contains("is-compact")`)
+		key(t, page, "]")
+		page.Wait(t, `document.querySelector(".o-block.m-jump, .o-head.m-jump")`)
+		if got := page.EvalString(t, `document.querySelector(".o-block.m-jump, .o-head.m-jump").closest(".o-block").dataset.key`); got != "o:o2" {
+			t.Errorf("next goal = %s, want o:o2", got)
+		}
+	})
+	t.Run("compact header", func(t *testing.T) {
+		page.Eval(t, `place(document.querySelector('.w-row[data-display="running"]'), 110)`)
+		page.Wait(t, `document.querySelector(".o-block").classList.contains("is-compact")`)
+		if got := page.EvalString(t, `(() => {
+			const row = document.querySelector('.w-row[data-display="running"]');
+			const head = row.closest(".o-block").querySelector(".o-head");
+			if (row.getBoundingClientRect().top < head.getBoundingClientRect().bottom) return "covered";
+			document.querySelector(".map-item").click();
+			return row.classList.contains("m-jump") ? "marked" : "scrolled";
+		})()`); got != "marked" {
+			t.Errorf("visible row below compact header = %s, want immediate mark", got)
+		}
+	})
+	t.Run("keyboard", func(t *testing.T) {
+		if got := page.EvalString(t, `(() => {
+			window.scrollTo(0, 0);
+			document.body.dispatchEvent(new KeyboardEvent("keydown", {key: "k", bubbles: true}));
+			return String(scrollY);
+		})()`); got != "0" {
+			t.Errorf("keyboard jumped immediately to %s", got)
+			return
+		}
+		page.Wait(t, `document.querySelector(".w-row.row-selected.m-jump")`)
+	})
+	t.Run("palette", func(t *testing.T) {
+		page.Wait(t, `!document.querySelector(".m-jump")`)
+		page.Eval(t, `place(document.querySelector('.w-row[data-display="running"]'), 400)`)
+		page.Eval(t, `document.querySelector("#btn-search").click()`)
+		page.SetInput(t, ".palette-input", "Running check")
+		page.Eval(t, `document.querySelector(".palette-item").click()`)
+		page.Wait(t, `document.querySelector('.w-row[data-display="running"][aria-current="true"]')`)
+		if !page.Eval(t, `!!document.querySelector('.w-row[data-display="running"].m-jump')`).(bool) {
+			t.Error("palette selection missed the visible row's glow")
+		}
+	})
+	t.Run("cached address", func(t *testing.T) {
+		release := h.holdBoard()
+		page.Navigate(t, h.srv.URL+"/?cached#/work/O1.KR1")
+		page.Wait(t, `document.querySelector(".kr-band.m-jump")`)
+		page.Eval(t, `window.marks = 0;
+			new MutationObserver(records => {
+				for (const record of records) for (const node of record.addedNodes)
+					if (node.classList?.contains("m-jump-glow")) window.marks++;
+			}).observe(document.body, {childList: true, subtree: true})`)
+		release()
+		page.Wait(t, `!document.querySelector("[data-updating]")`)
+		if got := page.EvalString(t, `String(window.marks)`); got != "0" {
+			t.Errorf("fresh board added %s more marks", got)
+		}
+	})
+}
+
+func TestWorkKRContainment(t *testing.T) {
+	h := newWorkShell(t, realSizeLiveBoard())
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".map-block").length === 100 && !document.querySelector(".kr-rows-tail .skeleton")`)
+
+	// 1. Key result blocks carry layout + style containment without paint clipping or content-visibility.
+	if got := page.EvalString(t, `(() => {
+		const krs = [...document.querySelectorAll(".kr")];
+		if (!krs.length) return "no-krs";
+		const bad = [];
+		for (const kr of krs.slice(0, 5)) {
+			const cs = getComputedStyle(kr);
+			if (cs.contain !== "layout style") bad.push("contain=" + cs.contain);
+			if (cs.contentVisibility !== "visible") bad.push("cv=" + cs.contentVisibility);
+			if (cs.overflow !== "visible") bad.push("overflow=" + cs.overflow);
+			if (cs.marginTop !== "0px" || cs.marginBottom !== "0px") bad.push("margin=" + cs.marginTop + "/" + cs.marginBottom);
+		}
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("key result containment style check failed: %s", got)
+	}
+
+	// 2. Folding a key result above still lets a jump to a row below land cleanly and pulse once.
+	page.Eval(t, `document.querySelector('[data-key="kr:kr-1-1"] .kr-band').click()`)
+	page.Wait(t, `document.querySelector('[data-key="kr:kr-1-1"] .kr-rows').hidden === true && document.querySelector('[data-key="kr:kr-1-1"]').getAnimations({ subtree: true }).length === 0`)
+
+	page.Eval(t, `(() => {
+		window.scrollTo({ top: 0, behavior: "instant" });
+		window.__containPulses = 0;
+		window.__containMO = new MutationObserver((list) => {
+			for (const m of list) for (const n of m.addedNodes) if (n.classList?.contains("m-jump-glow")) window.__containPulses++;
+		});
+		window.__containMO.observe(document.body, { childList: true, subtree: true });
+		document.querySelector('.map-item[data-item="d-O2.KR1.W4"]').click();
+	})()`)
+	page.Wait(t, `window.__containPulses === 1 && document.querySelectorAll(".m-jump, .m-jump-glow").length === 0`)
+	if got := page.EvalString(t, `(() => {
+		window.__containMO.disconnect();
+		const row = document.querySelector('.w-row[data-key="w:d-O2.KR1.W4"]');
+		const head = row.closest(".o-block").querySelector(".o-head");
+		const r = row.getBoundingClientRect();
+		const hr = head.getBoundingClientRect();
+		const mid = (r.top + r.bottom) / 2;
+		const bad = [];
+		if (r.top < hr.bottom) bad.push("covered-by-head:top=" + Math.round(r.top) + ",head=" + Math.round(hr.bottom));
+		if (r.bottom > window.innerHeight) bad.push("below-fold:bottom=" + Math.round(r.bottom));
+		if (Math.abs(mid - window.innerHeight / 2) > 120) bad.push("not-centered:mid=" + Math.round(mid) + ",vh=" + window.innerHeight);
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("jump below folded key result failed: %s", got)
+	}
+
+	// 3. Stage tooltip opened from inside a contained key result mounts on body and stays in viewport.
+	page.Eval(t, `document.querySelector('.w-row[data-key="w:d-O2.KR1.W4"] .cell').focus()`)
+	page.Wait(t, `document.querySelector(".w-tip") !== null`)
+	if got := page.EvalString(t, `(() => {
+		const tip = document.querySelector(".w-tip");
+		const r = tip.getBoundingClientRect();
+		const bad = [];
+		if (tip.parentElement !== document.body) bad.push("parent=" + tip.parentElement?.className);
+		if (r.width <= 0 || r.height <= 0) bad.push("empty");
+		if (r.left < 0 || r.top < 0 || r.right > window.innerWidth || r.bottom > window.innerHeight) bad.push("offscreen");
+		document.querySelector('.w-row[data-key="w:d-O2.KR1.W4"] .cell').blur();
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("tooltip containment check failed: %s", got)
+	}
+
+	// 4. Sticky goal head still stacks above scrolled key results.
+	if got := page.EvalString(t, `(() => {
+		const block = document.querySelector('.o-block[data-key="o:o2"]');
+		const head = block.querySelector(":scope > .o-head");
+		const kr = block.querySelector(".kr");
+		window.scrollBy({ top: kr.getBoundingClientRect().top - head.getBoundingClientRect().top + 10, behavior: "instant" });
+		const hr = head.getBoundingClientRect();
+		const hit = document.elementFromPoint(Math.round(hr.left + hr.width / 2), Math.round(hr.top + hr.height / 2));
+		return hit && head.contains(hit) ? "" : "head-covered-by:" + (hit ? hit.className : "null");
+	})()`); got != "" {
+		t.Errorf("sticky goal head stacking check failed: %s", got)
+	}
+
+	page.AssertClean(t)
+}
+
+func TestWorkJumpFollowsGrowingContentAbove(t *testing.T) {
+	h := newWorkShell(t, realSizeLiveBoard())
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".map-block").length === 100 && !document.querySelector(".kr-rows-tail .skeleton")`)
+
+	page.Eval(t, `(() => {
+		window.scrollTo({ top: 0, behavior: "instant" });
+		const grower = document.createElement("div");
+		grower.id = "test-grower";
+		grower.style.height = "0px";
+		const tree = document.querySelector(".work-tree");
+		tree.parentElement.insertBefore(grower, tree);
+
+		const band = tree.querySelector('[data-key="kr:kr-2-1"] .kr-band');
+		const scrollIntoView = band.scrollIntoView;
+		window.__glides = [];
+		band.scrollIntoView = function(opts) {
+			window.__glides.push(opts);
+			return scrollIntoView.call(this, opts);
+		};
+
+		window.__growPulses = 0;
+		window.__glowRect = null;
+		window.__growMO = new MutationObserver((list) => {
+			for (const m of list) {
+				for (const n of m.addedNodes) {
+					if (n.classList?.contains("m-jump-glow")) {
+						window.__growPulses++;
+						const r = n.parentElement.getBoundingClientRect();
+						window.__glowRect = { top: Math.round(r.top), bottom: Math.round(r.bottom) };
+					}
+				}
+			}
+		});
+		window.__growMO.observe(document.body, { childList: true, subtree: true });
+
+		// Grow content above the target by a full viewport height once the glide begins.
+		window.addEventListener("scroll", () => {
+			grower.style.height = "900px";
+		}, { once: true, passive: true });
+
+		document.querySelector('.map-result[data-kr="kr-2-1"]').click();
+	})()`)
+	page.Wait(t, `window.__growPulses >= 1 && document.querySelectorAll(".m-jump, .m-jump-glow").length === 0`)
+	if got := page.EvalString(t, `(() => {
+		window.__growMO.disconnect();
+		const band = document.querySelector('[data-key="kr:kr-2-1"] .kr-band');
+		const r = band.getBoundingClientRect();
+		const mid = (r.top + r.bottom) / 2;
+		const bad = [];
+		if (window.__glides.length < 2 || window.__glides.some(o => o.block !== "center" || o.behavior !== "smooth")) {
+			bad.push("expected native centered glides before and after growth, got " + JSON.stringify(window.__glides));
+		}
+		if (window.__growPulses !== 1) bad.push("pulses=" + window.__growPulses);
+		if (!window.__glowRect || window.__glowRect.top < 0 || window.__glowRect.bottom > window.innerHeight) {
+			bad.push("glow-offscreen=" + JSON.stringify(window.__glowRect));
+		}
+		if (r.top < 0 || r.bottom > window.innerHeight) bad.push("end-offscreen=" + Math.round(r.top) + ".." + Math.round(r.bottom));
+		if (Math.abs(mid - window.innerHeight / 2) > 120) bad.push("not-centered:mid=" + Math.round(mid));
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("jump with growing content above failed: %s", got)
 	}
 	page.AssertClean(t)
 }

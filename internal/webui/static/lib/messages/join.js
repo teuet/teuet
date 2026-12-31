@@ -17,6 +17,7 @@ export const messages = {
   // dead end (SPEC review): the command above renders, never with its backticks left in, and this
   // always gives somewhere else to go.
   "join.goHome": { en: "Go to the app", zh: "前往应用" },
+  "join.platformLabel": { en: "Platform", zh: "平台" },
   "join.platform.macos": { en: "macOS", zh: "macOS" },
   "join.platform.linux": { en: "Linux", zh: "Linux" },
   // The Windows installation flow currently uses WSL.

@@ -3,11 +3,12 @@
 
 import * as api from "./lib/api.js";
 import { fmtTime, setSnapshotTime, isHuman, shortHash, shortID } from "./lib/format.js";
-import { el, humanToken, principal, renderEmptyState, renderStatusPill, renderTonePill, renderUnavailable } from "./lib/components.js";
+import { el, humanToken, principal, renderEmptyState, renderErrorState, renderStatusPill, renderTonePill, renderUnavailable, toastTone } from "./lib/components.js";
 import { renderCommit } from "./lib/diff.js";
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
 import { createKeys, paletteKey } from "./lib/keys.js";
-import { frame, reduced, skeleton } from "./lib/motion.js";
+import { bindMenu, dismissMessage, hasOpenLayer, openLayer } from "./lib/layer.js";
+import { frame, reduced, reveal, skeleton, watchPageVisibility } from "./lib/motion.js";
 import { createPalette, initTheme, toggleTheme } from "./lib/palette.js";
 
 const VIEWS = {
@@ -508,8 +509,7 @@ function openLoginModal(notice = "") {
 
   // The form's own "Cancel" button is this dialog's one dismiss action; suppress the header's
   // redundant "Close" button so the dialog offers a single way to back out (W67 requirement 3).
-  openModal({ title: t("shell.authTitle"), body: form, logo: true, dismiss: false });
-  setTimeout(() => input.focus(), 0);
+  openModal({ title: t("shell.authTitle"), body: form, logo: true, dismiss: false, focus: input });
 }
 
 async function handleLogout() {
@@ -533,10 +533,12 @@ async function handleLogout() {
 
 // --- Modal & Toast Helpers ---
 
+let modalLayer = null;
+
 // dismiss defaults to true (a header "Close" button); pass false when the body already
 // supplies its own single dismiss action (e.g. the sign-in dialog's "Cancel"), so the dialog
 // never offers two controls that do the same thing.
-function openModal({ title = t("shell.dialog"), body = null, actions = null, sheet = false, logo = false, dismiss = true } = {}) {
+function openModal({ title = t("shell.dialog"), body = null, actions = null, sheet = false, logo = false, dismiss = true, focus = null } = {}) {
   if (!dom?.modalRoot || !dom?.modalBackdrop) return;
   dom.modalRoot.textContent = "";
   dom.modalRoot.classList.toggle("sheet", sheet);
@@ -555,35 +557,48 @@ function openModal({ title = t("shell.dialog"), body = null, actions = null, she
   );
   dom.modalBackdrop.classList.remove("hidden");
   dom.modalRoot.classList.remove("hidden");
+  modalLayer = openLayer({
+    node: dom.modalRoot,
+    backdrop: dom.modalBackdrop,
+    focus,
+    exit: () => (dom.modalRoot.classList.contains("sheet") && matchMedia("(max-width: 640px)").matches
+      ? [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(24px)" }]
+      : [{ opacity: 1, transform: "translate(-50%, -50%)" }, { opacity: 0, transform: "translate(-50%, calc(-50% + 8px))" }]),
+    onClosed: () => {
+      dom.modalBackdrop.classList.add("hidden");
+      dom.modalRoot.classList.add("hidden");
+      dom.modalRoot.textContent = "";
+    },
+  });
 }
 
 function closeModal() {
   if (!dom?.modalRoot || !dom?.modalBackdrop) return;
+  if (modalLayer?.isOpen()) return void modalLayer.close();
   dom.modalBackdrop.classList.add("hidden");
   dom.modalRoot.classList.add("hidden");
   dom.modalRoot.textContent = "";
 }
 
 function toast(message, tone = "info", durationMs = 4200) {
+  const kind = toastTone(tone);
   if (!dom?.toastStack) return;
-  const node = el("div", { class: `toast toast-${tone}` }, String(message));
+  const node = el("div", { class: `toast toast-${kind}`, role: kind === "danger" ? "alert" : "status" }, String(message));
   dom.toastStack.appendChild(node);
   setTimeout(() => {
-    node.remove();
+    dismissMessage(node);
   }, durationMs);
 }
 
 // --- Slide-over EvidenceDrawer (SPEC §14.2: drill-down to audit events & CAS artifacts) ---
 
-let drawerOpener = null;
+let drawerLayer = null;
 
 function closeDrawer() {
   if (!dom?.drawer || !dom?.drawerBackdrop) return;
+  if (drawerLayer?.isOpen()) return void drawerLayer.close();
   dom.drawer.classList.add("hidden");
   dom.drawerBackdrop.classList.add("hidden");
-  const back = drawerOpener;
-  drawerOpener = null;
-  if (back?.isConnected) back.focus({ preventScroll: true });
 }
 
 function renderAuditRowBlock(row) {
@@ -611,12 +626,14 @@ function renderAuditRowBlock(row) {
   }
 
   const changes = Array.isArray(detail.changes) ? detail.changes : [];
+  const detailsSummary = el("summary", { class: "muted" }, changes.length > 0 ? t("shell.inspectChanges", { n: changes.length }) : t("shell.inspectRaw"));
   const detailsNode = el(
     "details",
     { class: "small" },
-    el("summary", { class: "muted" }, changes.length > 0 ? t("shell.inspectChanges", { n: changes.length }) : t("shell.inspectRaw")),
+    detailsSummary,
     el("pre", { class: "code-block" }, JSON.stringify(row, null, 2)),
   );
+  detailsSummary.addEventListener("click", (ev) => { ev.preventDefault(); reveal(detailsNode); });
 
   return el(
     "div",
@@ -704,9 +721,6 @@ async function openEvidence({
   eventCount = 0, artifactCount = 0, scope = "", window: evWindow = null,
 } = {}) {
   if (!dom?.drawer || !dom?.drawerBackdrop) return;
-  if (dom.drawer.classList.contains("hidden")) {
-    drawerOpener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
-  }
   let evList = Array.from(new Set((eventIDs || []).filter(Boolean)));
   const hashSet = new Set((artifactHashes || []).filter(Boolean));
   if (autoLoadArtifact) hashSet.add(autoLoadArtifact);
@@ -716,7 +730,16 @@ async function openEvidence({
   dom.drawerBody.textContent = "";
   dom.drawerBackdrop.classList.remove("hidden");
   dom.drawer.classList.remove("hidden");
-  dom.drawerClose?.focus({ preventScroll: true });
+  drawerLayer = openLayer({
+    node: dom.drawer,
+    backdrop: dom.drawerBackdrop,
+    focus: dom.drawerClose,
+    exit: [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateX(24px)" }],
+    onClosed: () => {
+      dom.drawer.classList.add("hidden");
+      dom.drawerBackdrop.classList.add("hidden");
+    },
+  });
 
   if (evList.length === 0 && hashSet.size === 0 && scope && (eventCount > 0 || artifactCount > 0)) {
     dom.drawerBody.appendChild(el("div", { class: "loading-state small" }, t("shell.loadingEvents")));
@@ -866,7 +889,7 @@ function connectSSE() {
         state.lastCursor = Math.max(state.lastCursor, ev.cursor);
       }
       scheduleRefresh(ev.data?.event?.dossier_id || undefined);
-      import("./lib/actions.js").then((m) => m.witness());
+      import("./lib/actions.js").then((m) => m.witness()).catch(() => {});
     },
   });
 }
@@ -1127,13 +1150,9 @@ async function renderActiveRoute({ silent = false, changed = null, navigation = 
     }
 
     dom.viewRoot.appendChild(
-      el(
-        "div",
-        { class: "error-state stack" },
-        el("strong", {}, t("shell.renderFailed", { view: title })),
-        el("span", { class: "small mono" }, err?.message || String(err)),
-        el("div", {}, el("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => renderActiveRoute() }, t("common.retry"))),
-      ),
+      renderErrorState(t("shell.renderFailed", { view: title }), () => renderActiveRoute(), {
+        detail: err?.message || String(err),
+      }),
     );
   }
 }
@@ -1156,21 +1175,26 @@ function applyLanguage() {
 // The public /join page (SPEC §14: one invite link, no sign-in) never fetches health, auth,
 // or views: it only reads the invite token from location.hash, which stays client-side (K5).
 async function startJoinPage() {
-  applyLanguage();
   document.querySelector(".topbar")?.remove();
   dom.healthBanner?.remove();
   document.getElementById("action-tray")?.remove();
-  document.title = `${t("join.title")} - teuet`;
   const mod = await import("./views/join.js");
-  await mod.render(dom.viewRoot, {
-    token: window.location.hash.slice(1),
-  });
+  const paint = async () => {
+    document.documentElement.lang = getLang();
+    document.title = `${t("join.title")} - teuet`;
+    await mod.render(dom.viewRoot, {
+      token: window.location.hash.slice(1),
+    });
+  };
+  onLangChange(paint);
+  await paint();
 }
 
 export async function start() {
   if (state.started) return;
   state.started = true;
   bindDOM();
+  watchPageVisibility();
   if (window.location.pathname === "/join") {
     enablePortalFonts();
     return startJoinPage();
@@ -1187,13 +1211,13 @@ export async function start() {
   dom.btnTheme?.addEventListener("click", () => keys.announce(toggleTheme()));
   dom.btnRefresh?.addEventListener("click", () => {
     refreshHealth();
-    renderActiveRoute();
+    const route = parseHash(window.location.hash);
+    const same = state.route?.hash === route.hash || (route.view === "work" && dom.viewRoot.firstElementChild?.dataset.view === "work");
+    renderActiveRoute({ silent: same });
   });
+  bindMenu(dom.accountMenu);
   dom.drawerClose?.addEventListener("click", closeDrawer);
-  dom.drawerBackdrop?.addEventListener("click", closeDrawer);
-  dom.modalBackdrop?.addEventListener("click", closeModal);
 
-  const layerOpen = (node) => node && !node.classList.contains("hidden");
   const palette = createPalette({
     views: Object.keys(VIEWS),
     go: navigate,
@@ -1201,19 +1225,13 @@ export async function start() {
     announce: (msg) => keys.announce(msg),
     viewCommands: () => viewCommands,
   });
-  const keys = createKeys({ viewRoot: dom.viewRoot, go: navigate, palette, blocked: () => layerOpen(dom.modalRoot) || layerOpen(dom.drawer) });
+  const keys = createKeys({ viewRoot: dom.viewRoot, go: navigate, palette, blocked: hasOpenLayer });
   setViewShortcuts = keys.setViewShortcuts;
   state.announce = keys.announce;
   dom.btnSearch?.addEventListener("click", () => (palette.isOpen() ? palette.close() : palette.open()));
   window.addEventListener("keydown", (ev) => {
     if (keys.onKeydown(ev) || ev.key !== "Escape") return;
-    if (layerOpen(dom.modalRoot)) {
-      closeModal();
-    } else if (layerOpen(dom.drawer)) {
-      closeDrawer();
-    } else {
-      keys.collapse();
-    }
+    keys.collapse();
   });
 
   window.addEventListener("hashchange", () => {

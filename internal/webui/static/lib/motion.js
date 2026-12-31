@@ -4,9 +4,19 @@ export const DUR = { stage: 160, ring: 480, meter: 280, enter: 200, leave: 160, 
 
 const running = new Set();
 const pulses = new Map();
+const folds = new WeakMap();
 
 export const reduced = () => !!globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 const pageHidden = () => globalThis.document?.visibilityState === "hidden";
+const syncPageHidden = () => {
+  if (globalThis.document?.documentElement) globalThis.document.documentElement.dataset.pageHidden = String(pageHidden());
+};
+
+export function watchPageVisibility() {
+  syncPageHidden();
+  globalThis.document?.addEventListener("visibilitychange", syncPageHidden);
+  return () => globalThis.document?.removeEventListener("visibilitychange", syncPageHidden);
+}
 const cssVar = (name, fallback) => (globalThis.getComputedStyle?.(document.documentElement).getPropertyValue(name).trim() || fallback);
 const num = (s) => parseFloat(String(s).replace(/[^\d.\-]/g, ""));
 const isBudget = (fx) => Boolean(fx && typeof fx === "object" && typeof fx.take === "function");
@@ -30,6 +40,7 @@ export function inView(node) {
 const inRoot = (root, node) => !root || !node || !node.isConnected || root === node || (typeof root.contains === "function" && root.contains(node));
 
 export function finishAnimations(root = null) {
+  if (activeJump && pageHidden()) activeJump.cancel();
   for (const entry of [...running]) if (inRoot(root, entry.node)) entry.end();
   for (const [node, timer] of [...pulses]) {
     if (!inRoot(root, node)) continue;
@@ -73,7 +84,7 @@ export function animate(node, frames, { dur = "base", easing, ...rest } = {}) {
   return node.animate(frames, { duration, easing: easing ?? cssVar("--ease-out", "ease-out"), ...rest });
 }
 
-function run(node, frames, options, fx = null, onEnd = null) {
+function run(node, frames, options, fx = null, onEnd = null, clearFill = false) {
   if (typeof node?.animate !== "function" || !claim(node, fx)) {
     onEnd?.();
     return Promise.resolve();
@@ -88,6 +99,7 @@ function run(node, frames, options, fx = null, onEnd = null) {
       running.delete(entry);
       if (cancel) try { a.cancel?.(); } catch { /* ignore */ }
       onEnd?.();
+      if (!cancel && clearFill) try { a.cancel?.(); } catch { /* ignore */ }
       resolve();
     };
     const entry = { node, end: () => finish(true) };
@@ -151,6 +163,123 @@ export function resize(node, from, to, fx = null) {
   return run(node, [{ height: `${from}px`, overflow: "hidden" }, { height: `${to}px`, overflow: "hidden" }], { duration: DUR.leave, easing: cssVar("--ease-in-out", "ease-in-out") }, fx);
 }
 
+// Parts taller than LARGE_REVEAL_HEIGHT (or explicitly marked large) fade opacity only, avoiding per-frame layout.
+export const LARGE_REVEAL_HEIGHT = 1200;
+
+// reveal opens or closes a part (or native <details>) with height and fade below 250ms, clipped, setting
+// hidden (or details.open = false) when closed, and reversing cleanly from mid-flight on a second click.
+export function reveal(node, open, { animated = true, fx = null, onEnd = null, large = false } = {}) {
+  if (!node) {
+    onEnd?.();
+    return Promise.resolve();
+  }
+  const isDetails = node.tagName === "DETAILS";
+  const target = isDetails ? [...(node.children || [])].find((c) => c.tagName !== "SUMMARY") : node;
+  const prev = folds.get(node);
+  const want = open === undefined ? (prev ? !prev.open : isDetails ? !node.open : Boolean(node.hidden)) : Boolean(open);
+  const setOpen = (v) => {
+    if (isDetails) node.open = v;
+    else node.hidden = !v;
+  };
+  if (!target) {
+    setOpen(want);
+    onEnd?.();
+    return Promise.resolve();
+  }
+  if (!prev && (isDetails ? node.open : !node.hidden) === want) {
+    onEnd?.();
+    return Promise.resolve();
+  }
+  const instant = !animated || reduced() || pageHidden() || still(node, fx) || typeof target.animate !== "function" || node.isConnected === false;
+  if (instant) {
+    prev?.supersede();
+    setOpen(want);
+    onEnd?.();
+    return Promise.resolve();
+  }
+  const cs = globalThis.getComputedStyle?.(target) || {};
+  const summary = isDetails ? node.querySelector?.("summary") : null;
+  const fromSummary = summary?.getBoundingClientRect().height;
+  const fromO = prev && Number.isFinite(parseFloat(cs.opacity)) ? parseFloat(cs.opacity) : (want ? 0 : 1);
+  let fromH = 0, fromPT = "0px", fromPB = "0px";
+  if (!large) {
+    fromH = prev ? (target.getBoundingClientRect?.().height ?? 0) : (want ? 0 : (target.getBoundingClientRect?.().height ?? 0));
+    fromPT = prev ? (cs.paddingTop || "0px") : (want ? "0px" : (cs.paddingTop || "0px"));
+    fromPB = prev ? (cs.paddingBottom || "0px") : (want ? "0px" : (cs.paddingBottom || "0px"));
+  }
+  prev?.supersede();
+
+  if (want) setOpen(true);
+  if (!claim(target, fx)) {
+    setOpen(want);
+    onEnd?.();
+    return Promise.resolve();
+  }
+  const toO = want ? 1 : 0;
+  let fadeOnly = Boolean(large);
+  let toH = 0, toPT = "0px", toPB = "0px";
+  if (!fadeOnly) {
+    const toCS = globalThis.getComputedStyle?.(target) || {};
+    toH = want ? (target.getBoundingClientRect?.().height ?? 0) : 0;
+    toPT = want ? (toCS.paddingTop || "0px") : "0px";
+    toPB = want ? (toCS.paddingBottom || "0px") : "0px";
+    if (Math.max(fromH, toH) > LARGE_REVEAL_HEIGHT) fadeOnly = true;
+  }
+  if ((fadeOnly || Math.abs(toH - fromH) <= 1) && Math.abs(toO - fromO) <= 0.01) {
+    setOpen(want);
+    onEnd?.();
+    return Promise.resolve();
+  }
+
+  const duration = want ? DUR.enter : DUR.leave;
+  const easing = want ? cssVar("--ease-out", "ease-out") : cssVar("--ease-in-out", "ease-in-out");
+  // Phone goals change the summary's height as well as the results when open changes.
+  let heading;
+  if (fromSummary) {
+    if (!want) node.open = false;
+    const toSummary = summary.getBoundingClientRect().height;
+    if (!want) node.open = true;
+    if (fromSummary !== toSummary) {
+      heading = summary.animate([fromSummary, toSummary].map((h) => ({
+        height: `${h}px`, minHeight: "0px", boxSizing: "border-box", overflow: "hidden",
+      })), { duration, easing });
+    }
+  }
+  const frames = fadeOnly
+    ? [{ opacity: fromO }, { opacity: toO }]
+    : [
+        { height: `${fromH}px`, paddingTop: fromPT, paddingBottom: fromPB, opacity: fromO, overflow: "hidden", boxSizing: "border-box" },
+        { height: `${toH}px`, paddingTop: toPT, paddingBottom: toPB, opacity: toO, overflow: "hidden", boxSizing: "border-box" },
+      ];
+
+  return new Promise((resolve) => {
+    let done = false;
+    let timer = 0;
+    const finish = (cancel = false, superseded = false) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      running.delete(entry);
+      if (folds.get(node) === foldState) folds.delete(node);
+      heading?.cancel();
+      if (cancel) try { a.cancel?.(); } catch { /* ignore */ }
+      if (!superseded) {
+        if (!want) setOpen(false);
+        onEnd?.();
+      }
+      resolve();
+    };
+    const entry = { node: target, end: () => finish(true, false) };
+    const foldState = { open: want, supersede: () => finish(true, true) };
+    running.add(entry);
+    folds.set(node, foldState);
+    const a = target.animate(frames, { duration, easing });
+    a.onfinish = () => finish(false, false);
+    a.oncancel = () => finish(false, false);
+    timer = setTimeout(() => finish(false, false), duration + 50);
+  });
+}
+
 export function enter(node, fx = null) {
   if (reduced() || still(node, fx)) return Promise.resolve();
   const opts = { duration: DUR.enter, easing: cssVar("--ease-out", "ease-out") };
@@ -158,12 +287,23 @@ export function enter(node, fx = null) {
   return run(node, [{ height: "0px", overflow: "hidden" }, { height: `${h}px`, overflow: "hidden" }], opts, fx);
 }
 
-export function leave(node, fx = null) {
-  if (still(node, fx)) return Promise.resolve(node.remove());
+export function leave(node, opt = null) {
+  const custom = Boolean(opt && typeof opt === "object" && !isBudget(opt) && ("frames" in opt || "onEnd" in opt || "remove" in opt || "dur" in opt));
+  const fx = custom ? (opt.fx ?? null) : opt;
+  const finish = () => {
+    if (custom && opt.onEnd) opt.onEnd();
+    else if (!custom || opt.remove !== false) node.remove();
+  };
+  if (!node || still(node, fx) || (custom && reduced())) return Promise.resolve(finish());
+  if (custom) {
+    const frames = opt.frames || [{ opacity: 1 }, { opacity: 0 }];
+    const opts = { duration: opt.dur ?? DUR.leave, easing: opt.easing ?? cssVar("--ease-out", "ease-out"), fill: "forwards" };
+    return run(node, frames, opts, fx, finish, true);
+  }
   const opts = { duration: reduced() ? DUR.reduced : DUR.leave, easing: cssVar("--ease-in-out", "ease-in-out") };
   const h = node.getBoundingClientRect?.().height ?? 0;
   const frames = reduced() ? [{ opacity: 1 }, { opacity: 0 }] : [{ height: `${h}px`, opacity: 1, overflow: "hidden" }, { height: "0px", opacity: 0, overflow: "hidden" }];
-  return run(node, frames, opts, fx, () => node.remove());
+  return run(node, frames, opts, fx, finish);
 }
 
 export function flip(nodes, mutate, fx = null) {
@@ -192,10 +332,192 @@ export function slide(node, { from, open }) {
   return run(node, [{ transform: a[0], opacity: o[0] }, { transform: a[1], opacity: o[1] }], { duration: dur, easing, fill: "both" });
 }
 
+let activeJump = null;
+const glideWaiters = new Set();
+
+export const isGliding = () => Boolean(activeJump?.gliding);
+export function whenGlideEnds(fn) {
+  if (!isGliding()) return void fn();
+  glideWaiters.add(fn);
+}
+function flushGlideWaiters() {
+  if (isGliding() || !glideWaiters.size) return;
+  const fns = [...glideWaiters];
+  glideWaiters.clear();
+  for (const fn of fns) fn();
+}
+
+function fullyInView(node, r, vh) {
+  if (!node.matches?.(".w-row") || !r || vh <= 0) return false;
+  const head = node.closest?.(".o-block")?.querySelector(".o-head");
+  const rail = node.closest?.(".work")?.querySelector(".work-rail")?.getBoundingClientRect();
+  let topInset = globalThis.document?.querySelector?.(".topbar")?.getBoundingClientRect().bottom ?? 0;
+  if (head && getComputedStyle(head).position === "sticky") topInset = Math.max(topInset, head.getBoundingClientRect().bottom);
+  if (rail && rail.right > r.left) topInset = Math.max(topInset, rail.bottom);
+  const bottom = r.bottom ?? (r.top + (r.height ?? 0));
+  if (r.width === 0 && r.height === 0 && r.top === 0 && bottom === 0) return false;
+  return r.top >= topInset && bottom <= vh;
+}
+
+function glowOnce(node) {
+  if (!node || pageHidden()) return () => {};
+  const glow = globalThis.document?.createElement?.("span");
+  if (glow) {
+    glow.className = "m-jump-glow";
+    glow.setAttribute?.("aria-hidden", "true");
+    node.appendChild?.(glow);
+  }
+  node.classList?.add("m-jump");
+  let cleaned = false;
+  const clear = () => {
+    if (cleaned) return;
+    cleaned = true;
+    clearTimeout(timer);
+    glow?.remove?.();
+    node.classList?.remove("m-jump");
+  };
+  const timer = setTimeout(clear, DUR.ring);
+  return clear;
+}
+
+const MAX_JUMP_ADJUST = 4;
+const JUMP_ADJUST_EPS = 24;
+
+function targetScrollY(node) {
+  if (!node || node.isConnected === false || typeof node.getBoundingClientRect !== "function") return null;
+  const docEl = globalThis.document?.documentElement;
+  const vh = globalThis.innerHeight || docEl?.clientHeight || 0;
+  const sh = docEl?.scrollHeight || 0;
+  if (vh <= 0 || sh <= 0) return null;
+  const r = node.getBoundingClientRect();
+  const bottom = r.bottom ?? (r.top + (r.height ?? 0));
+  if (r.width === 0 && r.height === 0 && r.top === 0 && bottom === 0) return null;
+  const scrollY = globalThis.scrollY ?? 0;
+  const viewport = getComputedStyle(docEl);
+  const target = getComputedStyle(node);
+  const top = (parseFloat(viewport.scrollPaddingTop) || 0) + (parseFloat(target.scrollMarginTop) || 0);
+  const end = (parseFloat(viewport.scrollPaddingBottom) || 0) + (parseFloat(target.scrollMarginBottom) || 0);
+  const maxScroll = Math.max(0, sh - vh);
+  const desired = scrollY + (r.top + bottom - vh - top + end) / 2;
+  return Math.max(0, Math.min(maxScroll, desired));
+}
+
+function needsAdjust(node) {
+  const y = targetScrollY(node);
+  return y != null && Math.abs(y - (globalThis.scrollY ?? 0)) > JUMP_ADJUST_EPS;
+}
+
 export function scrollToAndFlash(node, { instant = false } = {}) {
-  const far = Math.abs(node.getBoundingClientRect().top) > 4000;
-  node.scrollIntoView?.({ block: "start", behavior: instant || far || reduced() ? "auto" : "smooth" });
-  pulse(node, { force: true });
+  if (!node) return;
+  activeJump?.cancel();
+  const vh = globalThis.innerHeight || globalThis.document?.documentElement?.clientHeight || 0;
+  const rect = node.getBoundingClientRect?.();
+  const head = node.querySelector?.(":scope > .o-head, :scope > .known-head");
+  const stickyHead = Boolean(head && globalThis.getComputedStyle?.(head).position === "sticky");
+  const sentinel = stickyHead && node.querySelector?.(":scope > .o-sentinel");
+  const stickyTop = Math.max(0, parseFloat(globalThis.getComputedStyle?.(node).scrollMarginTop) || 0);
+  const tall = Boolean(rect && vh > 0 && (rect.height > vh || (head && rect.height > vh - 2 * stickyTop)));
+  const markNode = tall && head ? head : node;
+  const scrollNode = tall && (sentinel || head) ? (sentinel || head) : node;
+  const inPlace = fullyInView(node, rect, vh);
+
+  let clearGlow = null;
+  let timer = 0;
+  let done = false;
+  let started = false;
+  let startY = globalThis.scrollY ?? 0;
+  let adjusts = 0;
+  const win = typeof globalThis.addEventListener === "function" ? globalThis : null;
+
+  const stopListeners = () => {
+    clearTimeout(timer);
+    win?.removeEventListener("scrollend", arrive);
+    win?.removeEventListener("scroll", onScroll);
+    win?.removeEventListener("wheel", abort, true);
+    win?.removeEventListener("touchstart", abort, true);
+    win?.removeEventListener("keydown", abortKey, true);
+  };
+
+  const finish = (cancelled) => {
+    if (done) return;
+    done = true;
+    stopListeners();
+    if (activeJump === jump) jump.gliding = false;
+    if (cancelled) {
+      clearGlow?.();
+      clearGlow = null;
+      if (activeJump === jump) activeJump = null;
+    }
+    flushGlideWaiters();
+  };
+
+  const hasScrollEnd = Boolean(win && "onscrollend" in win);
+  const armFallback = () => {
+    clearTimeout(timer);
+    timer = setTimeout(arrive, started && hasScrollEnd ? 1500 : 160);
+  };
+
+  const startGlide = () => {
+    started = false;
+    startY = globalThis.scrollY ?? 0;
+    win?.removeEventListener("scrollend", arrive);
+    armFallback();
+    scrollNode.scrollIntoView?.({ block: "center", behavior: "smooth" });
+  };
+
+  const arrive = () => {
+    if (done) return;
+    if (!inPlace && !instant && !reduced() && adjusts < MAX_JUMP_ADJUST && needsAdjust(scrollNode)) {
+      adjusts++;
+      startGlide();
+      return;
+    }
+    finish(false);
+    clearGlow = glowOnce(markNode);
+  };
+
+  const onScroll = () => {
+    if (!started && Math.abs((globalThis.scrollY ?? 0) - startY) < 2) return;
+    if (!started) {
+      started = true;
+      win?.addEventListener("scrollend", arrive, { once: true });
+    }
+    armFallback();
+  };
+  const abort = () => finish(true);
+  const abortKey = () => {
+    finish(true);
+    globalThis.scrollTo?.({ top: globalThis.scrollY ?? 0, left: globalThis.scrollX ?? 0, behavior: "instant" });
+  };
+
+  const jump = {
+    gliding: false,
+    cancel() {
+      finish(true);
+      clearGlow?.();
+      clearGlow = null;
+      if (activeJump === jump) activeJump = null;
+    },
+  };
+  activeJump = jump;
+
+  if (inPlace || instant || reduced()) {
+    if (!inPlace) {
+      for (let i = 0; i <= MAX_JUMP_ADJUST; i++) {
+        scrollNode.scrollIntoView?.({ block: "center", behavior: "instant" });
+        if (!needsAdjust(scrollNode)) break;
+      }
+    }
+    arrive();
+    return;
+  }
+
+  jump.gliding = true;
+  win?.addEventListener("scroll", onScroll, { passive: true });
+  win?.addEventListener("wheel", abort, { capture: true, passive: true });
+  win?.addEventListener("touchstart", abort, { capture: true, passive: true });
+  win?.addEventListener("keydown", abortKey, { capture: true });
+  startGlide();
 }
 
 const el = (cls) => Object.assign(document.createElement("div"), { className: cls });
@@ -238,10 +560,10 @@ const LIVE_CANDIDATES = [
   [".map-block[data-live='true'] .map-cells i[data-state='running']", 2],
 ];
 
-export function countUp(node) {
+export function countUp(node, fx = null) {
   if (!node || reduced() || pageHidden()) return;
   if (!/\d/.test(node.textContent)) return;
-  run(node, [{ transform: "translateY(3px)" }, { transform: "none" }], { duration: 320, easing: cssVar("--ease-out", "ease-out") });
+  run(node, [{ transform: "translateY(3px)" }, { transform: "none" }], { duration: 320, easing: cssVar("--ease-out", "ease-out") }, fx);
 }
 
 // observeLiveMotion gates lasting CSS animations to elements currently in view, capped at MAX_ANIMATED total animations,
@@ -251,12 +573,8 @@ export function observeLiveMotion(root, { max = MAX_ANIMATED } = {}) {
   const visible = new Set();
   let ordered = [];
 
-  const syncHidden = () => {
-    if (document?.documentElement) document.documentElement.dataset.pageHidden = String(pageHidden());
-  };
-
   const apply = () => {
-    syncHidden();
+    syncPageHidden();
     const allow = !reduced();
     let used = 0;
     for (const node of ordered) {
@@ -303,7 +621,7 @@ export function observeLiveMotion(root, { max = MAX_ANIMATED } = {}) {
     for (const [node, weight] of next) {
       if (!observed.has(node)) {
         io?.observe(node);
-        if (inView(node)) visible.add(node);
+        if (!io && inView(node)) visible.add(node);
       }
       observed.set(node, weight);
     }
@@ -317,7 +635,7 @@ export function observeLiveMotion(root, { max = MAX_ANIMATED } = {}) {
   const onMQ = () => apply();
   document?.addEventListener("visibilitychange", onVis);
   mq?.addEventListener?.("change", onMQ);
-  syncHidden();
+  syncPageHidden();
 
   return {
     sync,
@@ -341,7 +659,7 @@ export function observeReveals(root, seen = new Set()) {
     if (!key || seen.has(key)) return;
     seen.add(key);
     if (reduced() || pageHidden()) return;
-    if (node.dataset.countUp === "true") countUp(node);
+    if (node.dataset.countUp === "true") countUp(node, { on: true, take: () => true });
     else node.dataset.reveal = "in";
   };
 
@@ -361,7 +679,7 @@ export function observeReveals(root, seen = new Set()) {
     for (const node of root.querySelectorAll("[data-reveal-key]")) {
       const key = node.dataset.revealKey;
       if (!key || seen.has(key) || watched.has(node)) continue;
-      if (!io || inView(node)) reveal(node);
+      if (!io) reveal(node);
       else {
         watched.add(node);
         io.observe(node);

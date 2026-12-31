@@ -6,11 +6,11 @@ import { agoText } from "../lib/time.js";
 import { sync } from '../lib/live.js';
 import { t } from '../lib/i18n.js';
 import { cached, setPrincipal } from '../lib/swr.js';
-import { enter, leave, pulse, reduced, skeleton, whenSlow } from '../lib/motion.js';
+import { animate, enter, leave, pulse, reduced, reveal, skeleton, whenSlow } from '../lib/motion.js';
 import { hoverIntent, pullToRefresh } from '../lib/gesture.js';
 import {
-  el, principal, renderStatusPill, renderTonePill, renderPageHeader, renderAwaitingHuman,
-  renderWorkRow, renderEvidenceInset, renderSectionHeader, oneLine, handleChildren,
+  el, principal, renderErrorState, renderStatusPill, renderTonePill, renderPageHeader, renderAwaitingHuman,
+  renderWorkRow, renderEvidenceInset, renderSectionHeader, renderSwitch, oneLine, handleChildren,
 } from '../lib/components.js';
 
 const SHOW = 40; // lines shown before "Earlier"
@@ -176,10 +176,20 @@ const glyphSpacer = () => el('span', { class: 'feed-glyph', 'aria-hidden': 'true
 function toggleExpand(node, ctx, items, isKnown = false) {
   const main = node.querySelector('.feed-entry-main');
   const more = node.querySelector('.feed-more');
-  const open = main.querySelector('.feed-expand');
-  if (open) { open.remove(); more?.removeAttribute('hidden'); return; }
-  main.appendChild(el('div', { class: 'feed-expand stack-xs' }, ...items.map((it) => itemLine(ctx, it, glyphSpacer(), isKnown))));
+  const existing = main.querySelector('.feed-expand');
+  if (existing && existing.dataset.closing !== '1') {
+    existing.dataset.closing = '1';
+    node.setAttribute('aria-expanded', 'false');
+    more?.removeAttribute('hidden');
+    reveal(existing, false, { onEnd: () => { if (existing.dataset.closing === '1') existing.remove(); } });
+    return;
+  }
+  const box = existing || el('div', { class: 'feed-expand stack-xs', hidden: true }, ...items.map((it) => itemLine(ctx, it, glyphSpacer(), isKnown)));
+  delete box.dataset.closing;
+  if (!existing) main.appendChild(box);
+  node.setAttribute('aria-expanded', 'true');
   more?.setAttribute('hidden', '');
+  reveal(box, true);
 }
 
 // categoriesOf is every filter bucket a burst's raw decisions touch -- never just the newest member's bucket, so
@@ -427,12 +437,12 @@ function patchFeed(st, animate) {
   }
   if (!animate) return void showPill(st);
   if (hold) born.forEach((n) => n.classList.add('feed-hold'));
-  else reveal(feed, born);
-  if (!hold) reveal(feed, [...feed.querySelectorAll('.feed-hold')]);
+  else showEntries(feed, born);
+  if (!hold) showEntries(feed, [...feed.querySelectorAll('.feed-hold')]);
   showPill(st);
 }
 
-function reveal(feed, nodes) {
+function showEntries(feed, nodes) {
   for (const n of nodes) {
     n.classList.remove('feed-hold');
     enter(n);
@@ -447,7 +457,7 @@ function showPill(st) {
 }
 
 function revealHeld(st) {
-  reveal(st.feed, [...st.feed.querySelectorAll('.feed-hold')]);
+  showEntries(st.feed, [...st.feed.querySelectorAll('.feed-hold')]);
   showPill(st);
   window.scrollTo({ top: 0, behavior: reduced() ? 'auto' : 'smooth' });
   const scroller = document.getElementById('view-root');
@@ -478,15 +488,17 @@ function applyFeed(fs, team) {
   patchFeed(fs, animate);
   sync(fs.extras, extras(fs));
   fs.painted = true;
+  if (fs.restoreY != null && fs.page.isConnected) {
+    window.scrollTo(0, fs.restoreY);
+    fs.restoreY = null;
+  }
 }
 
 function failFeed(fs, err, retry) {
   if (fs.painted) return; // keep what is shown; the next live update retries
   fs.page.querySelector('[data-skeleton]')?.remove();
   fs.page.querySelector('[data-region="error"]')?.remove();
-  fs.feed.before(el('div', { class: 'banner banner-danger', role: 'alert', 'data-region': 'error' },
-    el('div', {}, t('activity.loadFailed', { error: err?.message || err })),
-    el('button', { class: 'btn btn-sm', type: 'button', onclick: retry }, t('common.retry'))));
+  fs.feed.before(renderErrorState(t('activity.loadFailed', { error: err?.message || err }), retry, { dataset: { region: 'error' } }));
 }
 
 // filterOf reads the `kind` hash-query param; setFilterHash writes it back without touching the path, so the
@@ -568,12 +580,17 @@ function relayedGoalsSection(fs, goals, asOf) {
         ev.stopPropagation();
         const b = ev.currentTarget;
         b.disabled = true;
-        const { begin, send, revertRelayedGoalRequest } = await import('../lib/actions.js');
-        const res = await send(begin(`rg:${g.event_id}`, t('team.relayedGoals.takeBack')), revertRelayedGoalRequest({ eventId: g.event_id }));
-        const done = res.phase === 'done';
-        if (!done) b.disabled = false;
-        fs.ctx?.toast?.(t(done ? 'team.relayedGoals.done' : 'team.relayedGoals.failed', { error: res.message || res.phase }));
-        await updateFeed(fs, fs.ctx);
+        try {
+          const { begin, send, revertRelayedGoalRequest } = await import('../lib/actions.js');
+          const res = await send(begin(`rg:${g.event_id}`, t('team.relayedGoals.takeBack')), revertRelayedGoalRequest({ eventId: g.event_id }));
+          const done = res.phase === 'done';
+          if (!done) b.disabled = false;
+          fs.ctx?.toast?.(t(done ? 'team.relayedGoals.done' : 'team.relayedGoals.failed', { error: res.message || res.phase }));
+          await updateFeed(fs, fs.ctx);
+        } catch (err) {
+          b.disabled = false;
+          fs.ctx?.toast?.(t('team.relayedGoals.failed', { error: err?.message || err }));
+        }
       },
     }, t('team.relayedGoals.takeBack')) : null;
     const pill = rev || sup ? renderTonePill(t(rev ? 'team.relayedGoals.takenBack' : 'team.relayedGoals.superseded'), 'muted') : null;
@@ -665,21 +682,19 @@ function l3Row(ctx, it, { detailText, whyText }) {
   row.addEventListener('click', (e) => {
     if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
     e.preventDefault();
-    import('../lib/item-detail.js').then((m) => m.openItem(ctx, handle), () => {});
+    import('../lib/item-detail.js').then((m) => m.openItem(ctx, handle), () => ctx?.navigate?.(row.getAttribute('href')));
   });
   return row;
 }
 
-function decisionsBody(ctx, view, words) {
+function decisionsBody(ctx, view, words, attention) {
   const owner = list(view.owner);
   const l3 = list(view.l3);
   const needsYou = el('section', { class: 'section stack', 'data-section': 'needs-you' },
     renderSectionHeader(t('activity.decisions.needsYou'), { subtitle: t('activity.decisions.needsYouSub') }));
   const host = el('div', { 'data-key': 'needs-you-host' });
+  host.replaceChildren(attention.renderQueue(ctx, { items: owner, idle: owner.length ? null : { l3: l3.length } }));
   needsYou.append(host);
-  import('../lib/attention.js').then((m) => {
-    host.replaceChildren(m.renderQueue(ctx, { items: owner, idle: owner.length ? null : { l3: l3.length } }));
-  });
   const handling = el('section', { class: 'section stack', 'data-section': 'l3-handling' },
     renderSectionHeader(t('activity.decisions.l3Handling'), { count: l3.length }),
     l3.length
@@ -688,17 +703,18 @@ function decisionsBody(ctx, view, words) {
   return el('div', { class: 'stack', 'data-view': 'decisions' }, needsYou, handling);
 }
 
-async function loadDecisions(s) {
+async function loadDecisions(s, fade = false) {
   const seq = ++s.decisionsSeq;
   const current = () => s.section === 'decisions' && s.decisionsSeq === seq;
   try {
-    const [view, words] = await Promise.all([api.getAttention(), import('../lib/tree.js')]);
-    if (current()) s.body.replaceChildren(decisionsBody(s.ctx, view, words));
+    const [view, words, attention] = await Promise.all([api.getAttention(), import('../lib/tree.js'), import('../lib/attention.js')]);
+    if (!current()) return;
+    const next = decisionsBody(s.ctx, view, words, attention);
+    s.body.replaceChildren(next);
+    if (fade && !reduced()) animate(s.body, [{ opacity: 0 }, { opacity: 1 }], { dur: 'fast' });
   } catch (err) {
     if (!current()) return;
-    s.body.replaceChildren(el('div', { class: 'banner banner-danger', role: 'alert' },
-      el('div', {}, t('activity.loadFailed', { error: err?.message || err })),
-      el('button', { class: 'btn btn-sm', type: 'button', onclick: () => loadDecisions(s) }, t('common.retry'))));
+    s.body.replaceChildren(renderErrorState(t('activity.loadFailed', { error: err?.message || err }), () => loadDecisions(s)));
   }
 }
 
@@ -707,49 +723,70 @@ async function loadDecisions(s) {
 const sectionOf = (ctx) => (SECTIONS.includes(ctx?.route?.params?.section) ? ctx.route.params.section : 'feed');
 const hashOf = (section) => `#/activity${section === 'decisions' ? '/decisions' : ''}`;
 
-function markNav(s) {
-  s.nav.dataset.active = String(SECTIONS.indexOf(s.section));
-  for (const a of s.nav.querySelectorAll('a')) {
-    if (a.dataset.sectionLink === s.section) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
-  }
-}
-
-function showSection(s) {
-  s.body.replaceChildren();
+function showSection(s, fade = false) {
   if (s.section === 'decisions') {
     s.fs = null;
-    s.body.append(el('div', { 'data-view': 'decisions-loading' }));
-    loadDecisions(s);
+    loadDecisions(s, fade);
     return;
   }
+  s.decisionsSeq++;
   s.fs = buildFeed(s.ctx);
-  s.body.append(s.fs.page);
   setPrincipal(s.ctx?.me?.auth?.principal?.id);
   startFeed(s.fs);
+  s.body.replaceChildren(s.fs.page);
+  if (fade && !reduced()) animate(s.body, [{ opacity: 0 }, { opacity: 1 }], { dur: 'fast' });
 }
 
 export async function render(root, ctx = {}) {
   const s = { ctx, section: sectionOf(ctx), decisionsSeq: 0 };
   shells.set(root, s);
-  s.mark = el('span', { class: 'switch-mark', 'aria-hidden': 'true' });
-  s.nav = el('nav', { class: 'insights-switch activity-switch', 'aria-label': t('activity.switchLabel') }, s.mark,
-    ...SECTIONS.map((name) => el('a', {
-      href: hashOf(name), 'data-section-link': name,
-      onclick: (e) => {
-        e.preventDefault();
-        if (s.section === name) return;
-        s.section = name;
-        markNav(s);
-        history.pushState(null, '', hashOf(name));
-        showSection(s);
-      },
-    }, t(`shell.view.${name}`))));
+  s.nav = renderSwitch({
+    label: t('activity.switchLabel'),
+    role: 'nav',
+    className: 'insights-switch activity-switch',
+    value: s.section,
+    items: SECTIONS.map((name) => ({
+      value: name,
+      label: t(`shell.view.${name}`),
+      href: hashOf(name),
+      dataset: { sectionLink: name },
+    })),
+    onChange: (name) => {
+      if (s.section === 'feed') history.replaceState({ feedY: window.scrollY }, '');
+      s.section = name;
+      history.pushState(null, '', hashOf(name));
+      showSection(s, true);
+    },
+  });
   s.body = el('div', { class: 'activity-body', 'data-key': 'body' });
-  markNav(s);
   const page = el('div', { class: 'view view-activity page', 'data-view': 'activity' },
-    renderPageHeader(t('shell.view.activity')), s.nav, s.body);
+    renderPageHeader(t('shell.view.activity')), s.nav.el, s.body);
   root.replaceChildren(page);
-  showSection(s);
+  showSection(s, false);
+}
+
+// Browser Back/Forward between Feed and Decisions slides the switch in place without rebuilding the page.
+export function followHash(root, ctx = {}) {
+  const s = shells.get(root);
+  if (!s) return false;
+  s.ctx = ctx;
+  const next = sectionOf(ctx);
+  if (s.section !== next) {
+    s.section = next;
+    s.nav.setValue(next);
+    showSection(s, true);
+    // A short Decisions page can clamp native scroll restoration before the Feed exists.
+    if (next === 'feed' && history.state?.feedY != null) {
+      if (s.fs.painted) window.scrollTo(0, history.state.feedY);
+      else s.fs.restoreY = history.state.feedY;
+    }
+    return true;
+  }
+  if (s.section === 'feed' && s.fs) {
+    const nextFilter = filterOf();
+    if (s.fs.filter !== nextFilter) setFilter(s.fs, nextFilter);
+  }
+  return true;
 }
 
 // A live refresh re-reads the shown section and patches it in place; nothing else is rebuilt.

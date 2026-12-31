@@ -550,3 +550,68 @@ func TestNodeDoctorNotesUnconfiguredNotifier(t *testing.T) {
 		})
 	})
 }
+
+func TestNodeDoctorWarnsOnVersionMismatch(t *testing.T) {
+	setDoctorTestTools(t)
+	savedVersion := Version
+	t.Cleanup(func() { Version = savedVersion })
+
+	for _, tc := range []struct {
+		name          string
+		clientVersion string
+		serverVersion string
+		wantWarn      string
+	}{
+		{name: "same version", clientVersion: "v0.14.0", serverVersion: "v0.14.0"},
+		{name: "ahead", clientVersion: "v0.14.0", serverVersion: "v0.13.0", wantWarn: "v0.14.0 · teuet node upgrade --to v0.13.0"},
+		{name: "behind", clientVersion: "v0.13.0", serverVersion: "v0.14.0", wantWarn: "v0.13.0 · teuet node upgrade --to v0.14.0"},
+		{name: "unknown dev build", clientVersion: "dev", serverVersion: "v0.14.0"},
+		{name: "unknown server version", clientVersion: "v0.14.0", serverVersion: ""},
+		{name: "unknown dev server", clientVersion: "v0.14.0", serverVersion: "dev"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			Version = tc.clientVersion
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/health":
+					testCompatibleHealth(w, r)
+				case "/node/repositories":
+					fmt.Fprint(w, `{"result":[]}`)
+				case "/deadman/notifier-status":
+					fmt.Fprint(w, `{"result":{"configured":true}}`)
+				case "/api/v1/views/now":
+					fmt.Fprintf(w, `{"contract_version":%d,"target_version":%q,"nodes":{"value":[]}}`, domain.ReadContractVersion, tc.serverVersion)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			home, cfg := nodeConfigFixture(t, `{"isolate_user_config":true}`)
+			args := []string{"--home", home, "--server", server.URL, "--token-file", cfg.Target.tokenFile,
+				"node", "doctor", "--node", "alice-node", "--viewer-token-file", cfg.Target.tokenFile, "--text"}
+			var out bytes.Buffer
+			if code := Run(t.Context(), args, nil, &out, &out); code != 0 {
+				t.Fatalf("doctor exited %d, want 0:\n%s", code, out.String())
+			}
+			var versionLine string
+			for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+				if strings.HasPrefix(line, "version ") {
+					versionLine = line
+				}
+			}
+			if tc.wantWarn == "" {
+				if versionLine != "" {
+					t.Fatalf("unexpected version warning %q:\n%s", versionLine, out.String())
+				}
+				return
+			}
+			if versionLine == "" {
+				t.Fatalf("expected version warning %q, got:\n%s", tc.wantWarn, out.String())
+			}
+			if !strings.Contains(versionLine, " warn ") || !strings.Contains(versionLine, tc.wantWarn) {
+				t.Fatalf("version line = %q, want warn with %q", versionLine, tc.wantWarn)
+			}
+		})
+	}
+}

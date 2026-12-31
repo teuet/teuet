@@ -108,7 +108,7 @@ func TestJoinWithoutInviteHasGuidance(t *testing.T) {
 	if n := browser.EvalInt(t, `document.querySelectorAll('[data-view="join"] code').length`); n == 0 {
 		t.Fatal("the quoted command does not render as code")
 	}
-	href := browser.EvalString(t, `document.querySelector('[data-view="join"] a[href^="#/"]')?.getAttribute('href') || ""`)
+	href := browser.EvalString(t, `document.querySelector('[data-view="join"] a[href="/"]')?.getAttribute('href') || ""`)
 	if href == "" {
 		t.Fatal("no link home from the missing-token page")
 	}

@@ -6,6 +6,34 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Folding a key result in Work moves only what it has to move.** Key result blocks now carry `contain: layout style` so folding or unfolding one no longer forces PrePaint across every key result below it, without changing layout, tooltips, focus rings, sticky headers, or jump targets.
+- **Floating layers open, close and return focus in one way.** Dialogs, action sheets, the evidence drawer, the command palette, the shortcuts overlay, the account and action-bar menus, and toast messages now share one helper that moves focus in and returns it to the opener, closes on Escape or an outside click when nothing typed would be lost, animates action-sheet entry and mirrors every exit with `leave()` while ignoring clicks and keys on closing layers without delaying the next action, anchors the phone account menu right below its button, and finishes immediately under `prefers-reduced-motion`.
+
+- **Page switches look and work the same everywhere.** Work (By goal / By person), Activity (Feed / Decisions), Insights (Efficiency / Evolution and its time windows) and Joining (macOS / Linux / WSL) now share one sliding-mark switch with arrow, Home and End keys and matching ARIA roles; the Insights time windows sit below the switch so it no longer jumps on a phone, and browser Back and Forward slide in place without rebuilding the page.
+- **Work stays idle at rest and avoids forced layouts while opening.** The moving light on a running row's stage track now animates `transform` on its own clipped layer instead of `background-position`, and Work defers rail fade and active-objective measurements until after layout.
+- **Work unfolds and closes softly.** Key result rows and placeholders, more/fewer rows, cancelled rows, number history lines, map filters, the what-holds banner, phone map goals and the plan box glide in height and opacity under 250 ms, reverse cleanly on a second click, animate only in-view parts on Expand all, and jump straight to their end state under reduced motion.
+- **Unfolding parts outside Work open and close softly too.** Item detail stages, long goals, earlier rounds and attempts, history, diffs (fading opacity only past 100 diff lines or 1200 px height), Decisions and action-bar reason fields, action-bar and account menus, action-sheet details, expanded Activity entries, offline Fleet machines and unavailable-figure details in Efficiency share the same motion helper, and keyboard row navigation scrolls smoothly on single presses and immediately while held or under reduced motion.
+- **Errors, folds and touch targets use the shared parts on every page.** Read failures across Work, Fleet, Activity, Insights and the shell now share one `.error-state` alert and Retry button, Insights refresh failures raise a red `danger` toast while `toast()` refuses unknown tones, offline machines in Fleet use the shared `.fold` disclosure, and interactive controls below 640 px or on coarse pointers reach 44 px (`--tap`) without pulling dense lists apart.
+
+### Fixed
+
+- Setting `"resume_args": []` on a hosted supervisor now restarts fresh with the same arguments as a first start (including `extra_args` and `agy`'s default flags) instead of dropping them.
+
+### Fixed
+
+- `teuet node doctor` now compares its release version with the server's advertised version and warns with the `teuet node upgrade --to <version>` command when they differ.
+
+### Fixed
+
+- **The phone goal bar in Work follows the reader.** Scrolling or jumping to another goal in the narrow layout now scrolls the horizontal goal bar smoothly (or at once under `prefers-reduced-motion`) to keep the current goal visible while yielding to a finger or pointer on the bar, updates the edge fade when a goal count widens, and moves the current mark to the next goal when the first goal leaves the page.
+- **Work opens items again after a brief server outage.** Failed lazy module imports are no longer cached, report an error with Retry right away, and retry with a fresh URL so browsers ask the server again once it returns.
+- **Six page-level web UI faults repaired.** The missing-link button on `/join` now navigates to `/` instead of staying on `/join`, `/join` now offers language and theme controls, opening an item panel no longer sets or transitions `margin-right` on `.view-root`, `html` reserves a stable scrollbar gutter so the top bar does not shift between short and long pages, hiding the tab pauses CSS animations across every page (not only Work), and deep-linked questions show their focus ring only while focused.
+- Every in-page jump in Work glides smoothly to centre its target (or its heading for tall goals) and marks it once with a live glow on arrival, yielding to wheel, touch or key input, landing at once with a still mark under `prefers-reduced-motion`, and following the active entry smoothly in the command palette.
+- **Work is usable without a mouse.** `j`/`k` now move through item rows only, `o` folds the key result of the marked row before falling back to the selected item, clicking Refresh updates the open view in place without losing focus when the address has not changed, live updates keep focus on map summary links and `aria-current` on the marked row, long goal and key result titles wrap at 640 px and below, and truncated titles on wide screens open via keyboard focus and touch.
+- **Work map and sidebar stay truthful with few or no goals.** Unfiled items name Unfiled once without a key-result count and clicking their map block scrolls to the block; empty spaces and all-closed spaces without items hide the map and view bar and report when closed objectives exist (`closed_objectives` added to `BoardView`, contract 9); spaces where all goals are closed show `0/0` instead of `unknown`; partial expectations share one board-plan rule between the sidebar and the map dial; idle future-dated key results no longer drop bare handle links into the summary or hide "Nothing in flight"; and dated goals without expectations keep their time tick without showing elapsed time as a progress percentage.
+
 ## [0.14.0] - 2026-12-31
 
 ### What changes for you
@@ -63,8 +91,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `GET /api/v1/views/board` adds `display_state`, `display_rank`, `running_since`, `worker_unavailable`, `model_unavailable` and `first` on item rows.
   `display_rank` starts at one within each key result. Cancelled rows have no rank.
   The view adds `counts` on the board, lanes and key results, and `difference_unavailable` on lanes and key results.
-  Key results add `latest_running` and `latest_running_unavailable`. The board adds `holds`.
-  The `overview` adds `plan`, `expected_objectives`, `difference_unavailable` and `furthest_behind`.
+  Key results add `latest_running` and `latest_running_unavailable`.
+  The board adds `holds`, `plan`, `expected_objectives`, `difference_unavailable` and `furthest_behind`.
   HTTP views keep `contract_version: 9`.
 - **Item view and commits.** `stage_artifacts` entries add `role`, `attempt` and `at`, and `present` adds `repair_run_id`.
   `GET /api/v1/dossiers/{id}/commits/{sha256}` serves a delivery's commit ID, message and diff as `text/plain`.
@@ -87,6 +115,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Upgrade the server, command line, nodes and adapters together. Follow [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) to upgrade or roll back.
 
 The database schema does not change for SQLite (v51, `202612302300`) or Postgres (20, `202612302300`); no migrations are added and `teuet serve` writes no pre-upgrade SQLite backup.
+
+Going back from v0.14.0 to v0.13.0 needs no backup, because the schema did not change, and loses no items.
+After reinstalling v0.13.0, the new endpoints are absent, efficiency figures revert to v0.13.0 definitions, hosted supervisors no longer resume by default, and v0.13.0 drops an empty `host_l3.resume_args` list when it saves its settings.
 
 A v0.13.0 hosted supervisor running with `upgrade_policy: auto` upgrades and hands over its lease and session without a manual restart. After a manual install, restart the host service as in [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) so it runs v0.14.0, because `contract_version` stays at `9` and the running host will not switch on its own.
 

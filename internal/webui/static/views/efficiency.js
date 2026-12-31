@@ -3,7 +3,7 @@
 import { DEFAULT_DAYS, efficiencyRange } from '../lib/efficiency-window.js';
 import * as api from '../lib/api.js';
 import { t } from '../lib/i18n.js';
-import { frame } from '../lib/motion.js';
+import { frame, reveal } from '../lib/motion.js';
 import { getSnapshotTime, shortID, fmtTime, fmtUSD, fmtPct, fmtNum } from '../lib/format.js';
 import { agoText, elapsedText } from "../lib/time.js";
 import {
@@ -32,9 +32,12 @@ import {
 // reason one hover (title), Enter or tap (<details>) away.
 function notAvailable(reason) {
   const { text } = reasonText(reason || t('efficiency.noMeasurement'));
-  return el('details', { class: 'reading-unavail', 'data-unavailable': 'true' },
-    el('summary', { class: 'reading-unavail-tag', title: text }, t('efficiency.notAvailable')),
+  const sum = el('summary', { class: 'reading-unavail-tag', title: text }, t('efficiency.notAvailable'));
+  const det = el('details', { class: 'reading-unavail', 'data-unavailable': 'true' },
+    sum,
     el('span', { class: 'reading-unavail-reason' }, text));
+  sum.addEventListener('click', (e) => { e.preventDefault(); reveal(det); });
+  return det;
 }
 // Where nothing can ever stand, which is not the same as missing. L0 says so with these reasons.
 const NOT_APPLICABLE = new Set(['worker runs only']);

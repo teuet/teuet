@@ -6,6 +6,8 @@ import { el, handleChildren } from "./components.js";
 import { getLang, setLang, t } from "./i18n.js";
 import { boardLanes, boardSnapshot, boardView } from "./api.js";
 import { commandShortcut } from "./keys.js";
+import { openLayer } from "./layer.js";
+import { reduced } from "./motion.js";
 
 const RECENT_KEY = "teuet.palette.recent";
 const THEME_KEY = "teuet.theme";
@@ -151,15 +153,15 @@ function rootCommands(env) {
 
 export function createPalette(env) {
   let box = null;
+  let layer = null;
   let input = null;
   let list = null;
   let levels = []; // stack of { title, items }
   let shown = [];
   let active = 0;
-  let returnFocus = null;
   let targets = []; // the Work board flattened, for resolving a typed handle/id into an "Open" command
 
-  const isOpen = () => box !== null;
+  const isOpen = () => Boolean(layer?.isOpen());
 
   // matches scores the current level's commands by fuzzy(label + hint); at the root level, with a query typed,
   // it also searches the board itself — every Objective, Key Result and work item, by title and by handle alike
@@ -220,7 +222,21 @@ export function createPalette(env) {
     });
     if (shown.length === 0) list.append(el("li", { class: "palette-empty" }, t("palette.empty")));
     input.setAttribute("aria-activedescendant", shown.length ? `palette-opt-${active}` : "");
-    list.children[active]?.scrollIntoView?.({ block: "nearest" });
+    list.children[active]?.scrollIntoView?.({ block: "nearest", behavior: "auto" });
+  }
+
+  function stepActive(delta, repeat) {
+    if (!shown.length) return;
+    const prev = active;
+    active = (active + delta + shown.length) % shown.length;
+    if (list.children.length !== shown.length) return render();
+    list.children[prev]?.classList.remove("is-active");
+    list.children[prev]?.setAttribute("aria-selected", "false");
+    const cur = list.children[active];
+    cur?.classList.add("is-active");
+    cur?.setAttribute("aria-selected", "true");
+    input.setAttribute("aria-activedescendant", `palette-opt-${active}`);
+    cur?.scrollIntoView?.({ block: "nearest", behavior: repeat || reduced() ? "auto" : "smooth" });
   }
 
   function run(item) {
@@ -239,14 +255,9 @@ export function createPalette(env) {
   function onKey(ev) {
     const move = { ArrowDown: 1, ArrowUp: -1 }[ev.key];
     if (move) {
-      active = (active + move + shown.length) % Math.max(1, shown.length);
-      render();
+      stepActive(move, ev.repeat);
     } else if (ev.key === "Enter") {
       if (shown[active]) run(shown[active]);
-    } else if (ev.key === "Escape") {
-      close();
-    } else if (ev.key === "Tab") {
-      // The input is the only stop in the layer.
     } else {
       return;
     }
@@ -255,8 +266,8 @@ export function createPalette(env) {
   }
 
   function open() {
-    if (box) return;
-    returnFocus = document.activeElement;
+    if (isOpen()) return;
+    document.getElementById("palette")?.remove();
     levels = [{ items: rootCommands(env) }];
     active = 0;
     const snap = boardSnapshot();
@@ -287,23 +298,26 @@ export function createPalette(env) {
       },
     });
     list = el("ul", { id: "palette-list", class: "palette-list", role: "listbox", "aria-label": t("palette.title") });
-    box = el(
-      "div",
-      { id: "palette", class: "palette-scrim", onmousedown: (ev) => ev.target === box && close() },
-      el("div", { class: "float-layer palette-box", role: "dialog", "aria-modal": "true", "aria-label": t("palette.title") }, input, list),
-    );
-    document.body.append(box);
+    const dialog = el("div", { class: "float-layer palette-box", role: "dialog", "aria-modal": "true", "aria-label": t("palette.title") }, input, list);
+    const scrim = el("div", { id: "palette", class: "palette-scrim" }, dialog);
+    box = scrim;
+    document.body.append(scrim);
     render();
-    input.focus();
+    layer = openLayer({
+      node: dialog,
+      backdrop: scrim,
+      focus: input,
+      exit: [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(8px)" }],
+      onClose: () => {
+        if (box === scrim) box = null;
+        layer = null;
+      },
+      onClosed: () => scrim.remove(),
+    });
   }
 
   function close() {
-    if (!box) return;
-    box.remove();
-    box = null;
-    const prev = returnFocus;
-    returnFocus = null;
-    if (prev?.isConnected) prev.focus({ preventScroll: true });
+    layer?.close();
   }
 
   return { open, close, isOpen };

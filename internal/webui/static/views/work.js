@@ -6,10 +6,10 @@ import { createMap } from "../lib/goal-map.js";
 import { boardLanes, boardView, primeBoard, sameItem } from "../lib/api.js";
 import { parseDate, principalId, shortID } from "../lib/format.js";
 import { agoText } from "../lib/time.js";
-import { el, humanToken } from "../lib/components.js";
+import { el, humanToken, renderErrorState, renderSwitch } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 import { isTyping } from "../lib/keys.js";
-import { skeleton, whenSlow, scrollToAndFlash, frame, beginUpdate, finishAnimations, select, observeLiveMotion, observeReveals } from "../lib/motion.js";
+import { skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
   createBlock, createRail, patchBlock, patchList, patchRail, shownRows, step, stageName, statusName, outcomeText,
@@ -28,13 +28,13 @@ primeBoard();
 const FIRST_SLICE = 4;
 const SLICE = 20; // rows revealed per idle slice, split across KRs as needed (R2: no slice's own task exceeds ~200ms even under CPU throttling)
 
-// The panel and the optimistic action path belong to sibling modules; a missing one only removes its feature,
-// never the tree.
-let loaded;
-const modules = () => (loaded ??= Promise.all([
-  import("../lib/item-detail.js").catch(() => ({})),
-  import("../lib/optimistic.js").catch(() => ({})),
-]).then(([detail, optimistic]) => ({ ...detail, ...optimistic })));
+// The panel and the optimistic action path belong to sibling modules; keep only a successful load so a
+// brief outage never leaves clicks silent until a full reload.
+let loaded = null;
+const modules = () => (loaded ? Promise.resolve(loaded) : Promise.all([
+  import("../lib/item-detail.js"),
+  import("../lib/optimistic.js"),
+]).then(([detail, optimistic]) => (loaded = { ...detail, ...optimistic })));
 
 let W = null; // the Work page that is shown
 
@@ -55,7 +55,7 @@ const rowOf = (c) => c && W.tree.querySelector(`.w-row[data-key="w:${CSS.escape(
 
 function markSelected(animateSelection = false) {
   const prev = W.root.querySelector('.w-row[aria-current="true"]');
-  W.root.querySelectorAll('[aria-current="true"]').forEach((n) => n.removeAttribute("aria-current"));
+  W.root.querySelectorAll('[aria-current="true"]:not(.row-selected)').forEach((n) => n.removeAttribute("aria-current"));
   const row = rowOf(W.cells.get(W.selected));
   row?.setAttribute("aria-current", "true");
   if (animateSelection && row && row !== prev) select(row);
@@ -68,24 +68,23 @@ function unfoldTo(c) {
   if (blk) unfoldKR(blk, c);
 }
 
-// selectCell reveals cell c's row: unfold its KR, mark it current, and scroll instantly if off-screen.
-function selectCell(c, resame) {
+// selectCell reveals cell c's row: unfold its KR, mark it current, and glide if off-screen.
+function selectCell(c, resame, opts) {
   unfoldTo(c);
-  const row = rowOf(c);
+  let row = rowOf(c);
+  if (!W.painted) {
+    paintAll();
+    unfoldTo(c);
+    row = rowOf(c);
+  }
   W.sought = row ? "" : c.dossier_id; // a later slice may still bring its Key Result
   markSelected(!resame);
   if (!row || resame) return;
   const reveal = () => {
-    if (row.isConnected && !onScreen(row)) scrollToAndFlash(row, { instant: true });
+    if (row.isConnected) scrollToAndFlash(row, opts);
   };
   if (row.isConnected) reveal();
   else frame(reveal);
-}
-
-// onScreen is true once node's own box sits fully inside the viewport: a row already on screen needs no scroll.
-function onScreen(node) {
-  const r = node.getBoundingClientRect();
-  return r.top >= 0 && r.bottom <= (window.innerHeight || document.documentElement.clientHeight);
 }
 
 // pick selects an item: one history entry for the first selection, a replace for every move after it, so Back closes the panel.
@@ -99,8 +98,11 @@ function pick(c, stage = "") {
   W.selected = c.dossier_id;
   selectCell(c, resame);
   modules().then((m) => {
+    clearFailed();
     // A later click can leave this item while the detail module is loading; another stage of it still opens.
     if (window.location.hash.split("?")[0] === item) m.openItem?.(W.ctx, c.handle, stage, false, m.locate?.(W.view, c.handle));
+  }, (err) => {
+    if (window.location.hash.split("?")[0] === item) fail(err, () => pick(c, stage));
   });
 }
 
@@ -108,15 +110,24 @@ function pick(c, stage = "") {
 
 const asked = new Map();
 async function fallbackWarm(c) {
-  if (!asked.has(c.dossier_id)) asked.set(c.dossier_id, import("../lib/api.js").then((a) => a.getDossier(c.dossier_id)));
+  if (!asked.has(c.dossier_id)) {
+    const p = import("../lib/api.js").then((a) => a.getDossier(c.dossier_id)).catch((err) => {
+      asked.delete(c.dossier_id);
+      throw err;
+    });
+    asked.set(c.dossier_id, p);
+  }
   return asked.get(c.dossier_id);
 }
 const warm = (c) => modules().then((m) => (m.prefetchItem ? m.prefetchItem(W.ctx, c.handle, m.locate?.(W.view, c.handle)) : fallbackWarm(c))).catch(() => null);
 
 let tip = null;
-function hideTip() {
+let tipAnchor = null;
+function hideTip(anchor) {
+  if (anchor && anchor !== tipAnchor) return;
   tip?.remove();
   tip = null;
+  tipAnchor = null;
 }
 
 function tipLines(c, stage, asOf) {
@@ -134,25 +145,41 @@ function tipLines(c, stage, asOf) {
   ];
 }
 
+function placeTip(anchor, mine) {
+  tip = mine;
+  tipAnchor = anchor;
+  document.body.append(mine);
+  const r = anchor.getBoundingClientRect();
+  const w = mine.offsetWidth;
+  mine.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2))}px`;
+  mine.style.top = `${r.bottom + 6 + mine.offsetHeight > window.innerHeight ? Math.max(8, r.top - mine.offsetHeight - 6) : r.bottom + 6}px`;
+}
+
 function showTip(cell, row) {
   hideTip();
   const [c, stage] = [row._cell, cell.dataset.stage];
   const mine = el("div", { class: "w-tip", role: "tooltip" }, tipLines(c, stage, W.view?.as_of));
-  tip = mine;
-  document.body.append(mine);
-  const r = cell.getBoundingClientRect();
-  const w = mine.offsetWidth;
-  mine.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2))}px`;
-  mine.style.top = `${r.bottom + 6 + mine.offsetHeight > window.innerHeight ? Math.max(8, r.top - mine.offsetHeight - 6) : r.bottom + 6}px`;
+  placeTip(cell, mine);
   Promise.all([modules(), warm(c)]).then(([m, view]) => {
     if (tip === mine && view && m.stageSummary) mine.append(el("div", { class: "tip-line tip-summary" }, m.stageSummary(view, stage, c, rowHooks.me)));
-  });
+  }).catch(() => {});
+}
+
+function showTitleTip(anchor, titleEl) {
+  const text = titleEl?.title || titleEl?.textContent?.trim();
+  if (!text) return;
+  if (titleEl.scrollWidth <= titleEl.clientWidth + 1 && titleEl.scrollHeight <= titleEl.clientHeight + 1) return;
+  hideTip();
+  placeTip(anchor, el("div", { class: "w-tip", role: "tooltip" }, el("div", { class: "tip-head" }, text)));
 }
 
 // Every row is bound once at creation: click selects, hover or focus prefetches, a cell shows its preview.
 const rowHooks = {
   get me() { return principalId(W.ctx.me); },
   get status() { return W.status; },
+  bindTitle(anchor, titleEl) {
+    hoverIntent(anchor, { onOpen: () => showTitleTip(anchor, titleEl), onClose: () => hideTip(anchor) });
+  },
   bind(row) {
     row.addEventListener("click", (e) => {
       if (e.target.closest("a")) e.preventDefault();
@@ -167,7 +194,7 @@ const rowHooks = {
     row.addEventListener("pointerdown", () => warm(row._cell));
     hoverIntent(row, { open: 150, close: 0, longPress: 1e9, onOpen: () => warm(row._cell) });
     for (const cell of row.querySelectorAll(".cell, .w-mark")) {
-      hoverIntent(cell, { open: 150, close: 100, longPress: 400, onOpen: () => showTip(cell, row), onClose: hideTip });
+      hoverIntent(cell, { onOpen: () => showTip(cell, row), onClose: () => hideTip(cell) });
     }
   },
 };
@@ -187,56 +214,104 @@ function watchBlock(obj) {
   compactor.observe(obj.querySelector(".o-sentinel"));
 }
 
+const isNarrowLayout = () => Boolean(window.matchMedia?.("(max-width: 900px)").matches);
+
 // The rail's accent mark follows the Objective currently in view.
 let here;
+function scheduleHere() {
+  if (!W?.root.isConnected || W._hereQueued) return;
+  W._hereQueued = true;
+  frame(() => {
+    if (!W) return;
+    W._hereQueued = false;
+    markHere();
+  });
+}
 function watchKR(blk) {
   if (typeof IntersectionObserver !== "function") return;
-  here ??= new IntersectionObserver(() => frame(markHere), { rootMargin: "-120px 0px 0px 0px", threshold: [0, 1] });
+  here ??= new IntersectionObserver(() => scheduleHere(), { rootMargin: "-120px 0px 0px 0px", threshold: [0, 1] });
   here.observe(blk.querySelector(".kr-band"));
 }
-function syncNavOffset() {
-  if (!W?.rail?.isConnected) return;
-  W.root.style.setProperty("--rail-h", `${Math.ceil(W.rail.getBoundingClientRect().height)}px`);
+function syncNavOffset(height) {
+  if (!W?.rail?.isConnected || !isNarrowLayout()) return;
+  const h = height ?? W.rail.getBoundingClientRect().height;
+  const next = `${Math.ceil(h)}px`;
+  if (W._railH !== next) {
+    W._railH = next;
+    W.root.style.setProperty("--rail-h", next);
+  }
 }
 function activeCutoff() {
-  if (W?.rail && W.main && W.rail.getBoundingClientRect().right > W.main.getBoundingClientRect().left) {
-    return Math.ceil(W.rail.getBoundingClientRect().bottom) + 24;
-  }
-  return 140;
+  return (W?.rail && isNarrowLayout())
+    ? Math.ceil(W.rail.getBoundingClientRect().bottom) + 24
+    : 140;
 }
 function currentObjective(blocks) {
+  if (W?.jumpedObj) {
+    if (W.jumpedAt != null && Math.abs(Math.round(window.scrollY) - W.jumpedAt) <= 2) {
+      const idx = blocks.findIndex((b) => b.dataset.key === W.jumpedObj);
+      if (idx >= 0) return idx;
+    }
+    W.jumpedObj = "";
+    W.jumpedAt = null;
+  }
+  if (!W?.scrolled) return 0;
   const cut = activeCutoff();
   return blocks.filter((b) => b.getBoundingClientRect().top <= cut).length - 1;
 }
 function markHere() {
   if (!W?.root.isConnected) return;
-  const blocks = [...W.tree.querySelectorAll(".o-block")];
+  W._hereMarked = true;
+  const blocks = [...W.tree.querySelectorAll(".o-block:not([data-leaving])")];
   const obj = blocks[Math.max(0, currentObjective(blocks))];
   const previous = W.rail.querySelector("[aria-current]");
   const entry = obj && W.rail.querySelector(`[data-target="${CSS.escape(obj.dataset.key)}"]`);
+  const narrow = isNarrowLayout();
+  const list = narrow ? W.rail.querySelector(".rail-list") : null;
+  // Read all geometry before writing aria-current or mark styles so no read follows a write.
+  let scrollDelta = 0;
+  let scrollLeft = null;
+  if (previous !== entry && entry) {
+    if (!narrow && W.rail.scrollHeight > W.rail.clientHeight) {
+      const rail = W.rail.getBoundingClientRect();
+      const active = entry.getBoundingClientRect();
+      if (active.top < rail.top) scrollDelta = active.top - rail.top;
+      else if (active.bottom > rail.bottom) scrollDelta = active.bottom - rail.bottom;
+    } else if (narrow && !W.railPointer && !W.railTouch && list && list.scrollWidth > list.clientWidth) {
+      const box = list.getBoundingClientRect();
+      const active = entry.getBoundingClientRect();
+      const pad = Math.min(32, Math.max(0, (box.width - active.width) / 2));
+      let delta = 0;
+      if (active.left < box.left + pad) delta = active.left - (box.left + pad);
+      else if (active.right > box.right - pad) delta = active.right - (box.right - pad);
+      if (delta) {
+        const target = Math.max(0, Math.min(list.scrollWidth - list.clientWidth, list.scrollLeft + delta));
+        if (Math.abs(target - list.scrollLeft) >= 1) scrollLeft = target;
+      }
+    }
+  }
+  const top = entry && !narrow ? entry.offsetTop : 0;
+  const height = entry && !narrow ? entry.offsetHeight : 0;
   if (previous !== entry) {
     previous?.removeAttribute("aria-current");
     entry?.setAttribute("aria-current", "location");
-    if (entry && W.rail.scrollHeight > W.rail.clientHeight) {
-      const rail = W.rail.getBoundingClientRect();
-      const active = entry.getBoundingClientRect();
-      if (active.top < rail.top) W.rail.scrollTop += active.top - rail.top;
-      else if (active.bottom > rail.bottom) W.rail.scrollTop += active.bottom - rail.bottom;
-    }
+    if (scrollDelta) W.rail.scrollTop += scrollDelta;
+    if (scrollLeft !== null) list.scrollTo?.({ left: scrollLeft, behavior: reduced() ? "instant" : "smooth" });
   }
   const mark = W.rail.querySelector(".rail-mark");
-  mark.hidden = !entry;
-  if (entry) {
-    mark.style.transform = `translateY(${entry.offsetTop}px)`;
-    mark.style.height = `${entry.offsetHeight}px`;
+  const hide = !entry;
+  if (mark.hidden !== hide) mark.hidden = hide;
+  if (entry && !narrow) {
+    const transform = `translateY(${top}px)`;
+    const hPx = `${height}px`;
+    if (mark.style.transform !== transform) mark.style.transform = transform;
+    if (mark.style.height !== hPx) mark.style.height = hPx;
   }
 }
-let scrollPending = false;
 window.addEventListener("scroll", () => {
-  if (!scrollPending && W?.root.isConnected) {
-    scrollPending = true;
-    frame(() => { scrollPending = false; markHere(); });
-  }
+  if (!W?.root.isConnected) return;
+  W.scrolled = true;
+  scheduleHere();
 }, { passive: true });
 
 // toggleExpandAll flips every Key Result between all its rows and its first ones; syncExpandAllLabel
@@ -268,23 +343,39 @@ function paintAll() {
 function scrollToKR(id, opts) {
   if (W.viewMode === "people") setViewMode("goal");
   paintAll();
+  finishAnimations(W.rail);
   syncNavOffset();
   const blk = W.tree.querySelector(`.kr[data-kr-id="${CSS.escape(String(id))}"]`);
   if (!blk) return;
   unfoldKR(blk);
-  scrollToAndFlash(blk.querySelector(".kr-band"), opts);
+  const band = blk.querySelector(".kr-band");
+  scrollToAndFlash(band && !band.hidden ? band : blk.closest(".o-block") || blk, opts);
 }
 
 function jumpTo(target, opts) {
   if (W.viewMode === "people") setViewMode("goal");
   paintAll();
+  finishAnimations(W.rail);
   syncNavOffset();
   const obj = W.tree.querySelector(`[data-key="${CSS.escape(target)}"]`);
-  if (obj) scrollToAndFlash(obj, opts);
+  if (!obj) return;
+  const gen = (W._jumpGen = (W._jumpGen || 0) + 1);
+  W.jumpedObj = "";
+  W.jumpedAt = null;
+  scrollToAndFlash(obj, opts);
+  whenGlideEnds(() => {
+    if (!W?.root.isConnected || !obj.isConnected || W._jumpGen !== gen) return;
+    const r = obj.getBoundingClientRect();
+    if (r.top < window.innerHeight && r.bottom > 0) {
+      W.jumpedObj = target;
+      W.jumpedAt = Math.round(window.scrollY);
+      scheduleHere();
+    }
+  });
 }
 
 function jumpFromMap({ kr, item }) {
-  if (kr) return scrollToKR(kr, { instant: true });
+  if (kr) return scrollToKR(kr);
   const c = W.cells.get(item);
   if (!c) return;
   if (W.viewMode === "people") setViewMode("goal");
@@ -292,7 +383,7 @@ function jumpFromMap({ kr, item }) {
   unfoldTo(c);
   const row = rowOf(c);
   row?.focus({ preventScroll: true });
-  if (row) scrollToAndFlash(row, { instant: true });
+  if (row) scrollToAndFlash(row);
 }
 
 // lastConfirmedText names the most recently confirmed row when nothing is in flight.
@@ -334,6 +425,7 @@ const rowsComplete = ({ kr, rows }) => rows !== undefined && rows.length === sho
 // out of sight. back() puts that one where it stood, whatever came or went above it since; above(node) says
 // that node stands before it.
 function holdPlace() {
+  if (!W.scrolled) return { above: () => false, back() {} };
   const seen = (n) => n.getBoundingClientRect().bottom > 140;
   const blk = W.tree.getBoundingClientRect().top < 0 ? [...W.tree.querySelectorAll(".kr")].find(seen) : null;
   const anchor = blk && [...blk.querySelectorAll(".kr-band, .w-row")].find(seen);
@@ -341,7 +433,9 @@ function holdPlace() {
   return {
     above: (node) => Boolean(anchor && anchor.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING),
     back() {
-      if (anchor?.isConnected && !anchor.dataset.leaving) window.scrollBy({ top: Math.round(anchor.getBoundingClientRect().top) - top, behavior: "instant" });
+      if (!anchor?.isConnected || anchor.dataset.leaving || isGliding()) return;
+      const dy = Math.round(anchor.getBoundingClientRect().top) - top;
+      if (dy) window.scrollBy({ top: dy, behavior: "instant" });
     },
   };
 }
@@ -364,13 +458,16 @@ function paint(view, budget, fx) {
   const place = holdPlace();
   fx.above = place.above;
   patchRail(W.rail, view, lanes.filter((lane) => lane !== view.unfiled), fx);
-  W.empty.hidden = W.viewMode === "people" || lanes.length > 0;
+  W.empty.textContent = view.closed_objectives > 0
+    ? t(view.closed_objectives === 1 ? "work.allClosedOne" : "work.allClosed", { n: view.closed_objectives })
+    : t("work.empty");
+  syncVisibility();
   if (W._mapView !== view) {
     W._mapView = view;
     W.map.update(view, lanes, W.cells, rowHooks.me, lastConfirmedText(view));
     W.ctx.boardLines?.(view.status);
   }
-  paintKnown(view.known);
+  paintKnown(view.known, fx);
   paintPeople(view.people);
   const left = { n: budget };
   let complete = true;
@@ -400,7 +497,7 @@ function paint(view, budget, fx) {
   clearLanded();
   syncExpandAllLabel();
   W.scheduleMotion?.();
-  frame(() => { syncNavOffset(); markHere(); });
+  if (W.scrolled || (W._hereMarked && !W.rail.querySelector("[aria-current]")) || typeof ResizeObserver !== "function") scheduleHere();
   return complete;
 }
 
@@ -409,24 +506,27 @@ function clearLanded() {
   for (const mark of W.tree.querySelectorAll(".w-pending")) if (mark.closest(".w-row")._cell?.state !== "delivered") mark.remove();
 }
 
-function paintKnown(known) {
+function paintKnown(known, fx) {
   const entries = known?.entries || [];
-  W.knownStrip.hidden = !entries.length;
-  if (!entries.length) return;
-  const sig = JSON.stringify(known);
-  if (W._knownSig === sig) return;
-  W._knownSig = sig;
-  W.knownHead.querySelector(".known-ver").textContent = `v${known.version}`;
-  W.knownList.replaceChildren(...entries.map((e) => {
-    const parts = [t(e.source === "person" ? "work.known.saidBy" : "work.known.concludedBy", { who: e.whose }), e.date];
-    if (e.dossier_id) parts.push(t("work.known.item", { id: shortID(e.dossier_id) }));
-    if (e.source_msg_id) parts.push(t(e.quote ? "work.known.msgQuote" : "work.known.msg", { id: e.source_msg_id, quote: e.quote }));
-    return el("li", { class: "known-item", dataset: { entryId: e.id } },
-      el("span", { class: "known-id mono" }, e.id),
-      el("div", { class: "known-body" },
-        el("div", { class: "known-text" }, e.text),
-        el("div", { class: "known-meta muted small" }, parts.filter(Boolean).join(" · "))));
-  }));
+  const show = entries.length > 0;
+  if (show) {
+    const sig = JSON.stringify(known);
+    if (W._knownSig !== sig) {
+      W._knownSig = sig;
+      W.knownHead.querySelector(".known-ver").textContent = `v${known.version}`;
+      W.knownList.replaceChildren(...entries.map((e) => {
+        const parts = [t(e.source === "person" ? "work.known.saidBy" : "work.known.concludedBy", { who: e.whose }), e.date];
+        if (e.dossier_id) parts.push(t("work.known.item", { id: shortID(e.dossier_id) }));
+        if (e.source_msg_id) parts.push(t(e.quote ? "work.known.msgQuote" : "work.known.msg", { id: e.source_msg_id, quote: e.quote }));
+        return el("li", { class: "known-item", dataset: { entryId: e.id } },
+          el("span", { class: "known-id mono" }, e.id),
+          el("div", { class: "known-body" },
+            el("div", { class: "known-text" }, e.text),
+            el("div", { class: "known-meta muted small" }, parts.filter(Boolean).join(" · "))));
+      }));
+    }
+  }
+  reveal(W.knownStrip, show, { animated: Boolean(fx?.on && W.painted), fx });
 }
 
 function paintPeople(people) {
@@ -473,15 +573,28 @@ function paintPeople(people) {
   }));
 }
 
+function syncVisibility() {
+  const hasLanes = Boolean(W.view && boardLanes(W.view).length > 0);
+  const people = W.viewMode === "people";
+  W.viewBar.hidden = !hasLanes;
+  W.map.hidden = people || !hasLanes;
+  W.expandButton.hidden = people || !hasLanes;
+  W.tree.hidden = people;
+  W.people.hidden = !people;
+  W.empty.hidden = people || !W.view || hasLanes;
+}
+
 function setViewMode(mode) {
   const next = mode === "people" ? "people" : "goal";
   if (W.viewMode === next) return;
   W.viewMode = next;
-  W.viewBar.querySelectorAll("[data-view-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.viewMode === next)));
-  W.tree.hidden = next === "people";
-  W.map.hidden = W.expandButton.hidden = W.tree.hidden;
-  W.people.hidden = next !== "people";
-  W.empty.hidden = next === "people" || !W.view || boardLanes(W.view).length > 0;
+  W.viewSwitch.setValue(next);
+  syncVisibility();
+  if (!reduced()) {
+    for (const panel of next === "people" ? [W.people] : [W.map, W.tree]) {
+      if (!panel.hidden) animate(panel, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
+    }
+  }
   W.liveMotion?.sync();
   W.reveals?.sync();
 }
@@ -519,8 +632,12 @@ function settle() {
   W.slice = 0;
 }
 
-function paintBoard(view) {
+function clearFailed() {
   W.root.querySelector(".work-failed")?.remove();
+}
+
+function paintBoard(view) {
+  clearFailed();
   settle();
   const hidden = document.visibilityState === "hidden" || W.wasHidden;
   if (document.visibilityState !== "hidden") W.wasHidden = false;
@@ -536,17 +653,23 @@ function apply(view, force, changed) {
     W.pending = { view, changed };
     return;
   }
+  if (!force && isGliding()) {
+    W.pending = { view, changed };
+    whenGlideEnds(() => {
+      if (W?.pending && !isGliding()) apply(W.pending.view, false, W.pending.changed);
+    });
+    return;
+  }
   W.pending = null;
   paintBoard(view);
   if (loaded) modules().then((m) => m.refreshItem?.(W.ctx, view, changed));
 }
 
-function fail(err) {
+function fail(err, retry = () => refresh(true).catch(fail)) {
   const w = W;
   w.ctx.setFreshness?.();
-  w.root.querySelector(".work-failed")?.remove();
-  w.main.prepend(el("div", { class: "work-failed", role: "alert" }, el("span", {}, t("work.failed", { reason: err?.message || "unavailable" })),
-    el("button", { type: "button", class: "btn", on: { click: () => refresh(true).catch(fail) } }, t("common.retry"))));
+  clearFailed();
+  w.main.prepend(renderErrorState(t("work.failed", { reason: err?.message || "unavailable" }), retry, { class: "work-failed" }));
   if (err?.status === 401) w.ctx.openLogin?.();
 }
 
@@ -591,7 +714,14 @@ function openReason(c) {
 
 // decide runs an action through act(); the row carries a pending mark until L0 says otherwise.
 async function decide(c, name, opts) {
-  const m = await modules();
+  let m;
+  try {
+    m = await modules();
+  } catch (err) {
+    fail(err, () => decide(c, name, opts));
+    return;
+  }
+  clearFailed();
   if (!m.act) return;
   const row = rowOf(c);
   const mark = el("span", { class: "w-pending" }, el("i", { class: "m-pending-dot", "aria-hidden": "true" }), t(`work.pending.${name}`));
@@ -602,6 +732,7 @@ async function decide(c, name, opts) {
 
 function onKey(e) {
   if (!W?.root.isConnected || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target)) return;
+  if (e.key === "Escape" && tip) { hideTip(); return; }
   const c = W.cells.get(W.selected);
   const blocks = [...W.tree.querySelectorAll(".o-block")];
   if (e.key === flight) {
@@ -614,11 +745,12 @@ function onKey(e) {
       rowOf(cell)?.focus({ preventScroll: true });
     }
   } else if (e.key === previous || e.key === nextObjective) {
+    paintAll();
     const now = currentObjective(blocks);
     const to = blocks[Math.max(0, Math.min(blocks.length - 1, now + (e.key === nextObjective ? 1 : -1)))];
-    if (to) scrollToAndFlash(to);
+    if (to) jumpTo(to.dataset.key);
   } else if (e.key === fold) {
-    const blk = rowOf(c)?.closest(".kr");
+    const blk = (W.tree.querySelector(".w-row.row-selected") || rowOf(c))?.closest(".kr");
     if (blk) blk.querySelector(".kr-band").click();
   } else if (e.key === expand) {
     paintAll();
@@ -643,16 +775,27 @@ document.addEventListener("visibilitychange", () => {
 const release = () => {
   if (!W) return;
   W.down = 0;
+  W.railPointer = false;
   if (W.pending) apply(W.pending.view, false, W.pending.changed);
 };
 window.addEventListener("pointerup", release);
 window.addEventListener("pointercancel", release);
 
+const releaseTouch = (e) => {
+  if (!W || e.touches?.length) return;
+  W.railTouch = false;
+};
+window.addEventListener("touchend", releaseTouch, { passive: true });
+window.addEventListener("touchcancel", releaseTouch, { passive: true });
+
 // ---- page ----------------------------------------------------------------------------------------------
 
 function build(root, ctx) {
   const rail = createRail(() => {
-    if (W?.knownStrip && !W.knownStrip.hidden) scrollToAndFlash(W.knownStrip);
+    if (W?.knownStrip && !W.knownStrip.hidden) {
+      paintAll();
+      scrollToAndFlash(W.knownStrip);
+    }
   });
   W?.map.dispose();
   W?.liveMotion?.dispose();
@@ -679,19 +822,28 @@ function build(root, ctx) {
     el("span", { class: "known-ver mono muted" }));
   const knownStrip = el("section", { class: "known-strip", dataset: { section: "known" }, "aria-label": t("work.known.heading"), hidden: true },
     knownHead, knownList);
-  const viewBar = el("div", { class: "work-view-bar", role: "group", "aria-label": t("work.view.label") },
-    ["goal", "people"].map((m) => el("button", {
-      type: "button", class: "scope-btn", dataset: { viewMode: m }, "aria-pressed": String(m === "goal"),
-      on: { click: () => setViewMode(m) },
-    }, t(`work.view.${m}`))));
-  viewBar.append(expandButton);
-  const people = el("section", { class: "work-people", dataset: { section: "people" }, "aria-label": t("work.view.people"), hidden: true });
-  const tree = el("div", { class: "work-tree", dataset: { section: "tree" } });
+  const viewSwitch = renderSwitch({
+    label: t("work.view.label"),
+    role: "tablist",
+    size: "sm",
+    className: "work-view-switch",
+    value: "goal",
+    items: ["goal", "people"].map((m) => ({
+      value: m,
+      label: t(`work.view.${m}`),
+      dataset: { viewMode: m },
+      controls: m === "goal" ? "work-panel-goal" : "work-panel-people",
+    })),
+    onChange: (m) => setViewMode(m),
+  });
+  const viewBar = el("div", { class: "work-view-bar" }, viewSwitch.el, expandButton);
+  const people = el("section", { id: "work-panel-people", class: "work-people", role: "tabpanel", dataset: { section: "people" }, "aria-label": t("work.view.people"), hidden: true });
+  const tree = el("div", { id: "work-panel-goal", class: "work-tree", role: "tabpanel", dataset: { section: "tree" } });
   const empty = el("p", { class: "work-empty muted", hidden: true }, t("work.empty"));
   const main = el("div", { class: "work-main" }, map, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
-  W = { root, ctx, rail, viewBar, people, map, liveMotion, reveals, scheduleMotion, seenReveals, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false };
+  W = { root, ctx, rail, viewBar, viewSwitch, people, map, liveMotion, reveals, scheduleMotion, seenReveals, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false, scrolled: false, railPointer: false, railTouch: false };
   ctx.setViewSurface?.({
     shortcuts: WORK_SHORTCUTS,
     commands: [
@@ -702,12 +854,18 @@ function build(root, ctx) {
     ],
   });
   root.addEventListener("pointerdown", () => { W.down = Date.now(); });
+  rail.addEventListener("pointerdown", () => { W.railPointer = true; });
+  rail.addEventListener("touchstart", () => { W.railTouch = true; }, { passive: true });
   tree.addEventListener("click", (e) => {
     if (e.target.closest(".kr-band, .kr-more")) frame(() => { W.liveMotion?.sync(); W.reveals?.sync(); });
   });
   rail.addEventListener("click", (e) => { const b = e.target.closest("[data-target]"); if (b) jumpTo(b.dataset.target); });
-  rail.addEventListener("toggle", () => { syncNavOffset(); frame(markHere); }, true);
-  if (typeof ResizeObserver === "function") new ResizeObserver(() => { syncNavOffset(); frame(markHere); }).observe(rail);
+  rail.addEventListener("toggle", () => { syncNavOffset(); scheduleHere(); }, true);
+  if (typeof ResizeObserver === "function") new ResizeObserver((entries) => {
+    const e = entries[0];
+    syncNavOffset(e?.borderBoxSize?.[0]?.blockSize ?? e?.contentRect?.height);
+    markHere();
+  }).observe(rail);
   pullToRefresh(root, () => refresh(true).catch(fail));
 }
 
@@ -729,6 +887,8 @@ function treeTarget(view, id) {
 // panel without a second navigation; an Objective or Key Result address instead scrolls to and highlights that
 // node, closing any open item panel (goal item 2: a real route for each, not just items).
 export function followHash(root, ctx) {
+  const cold = !root;
+  const opts = cold ? { instant: true } : undefined;
   const { id, rawId, stage, mode } = hashParts();
   if (root) {
     if (W?.root !== root || !W.view || (!id && !W.selected)) return false;
@@ -739,8 +899,12 @@ export function followHash(root, ctx) {
   if (c) {
     if (W.selected !== c.dossier_id) {
       W.selected = c.dossier_id;
-      selectCell(c);
-      modules().then((m) => m.openItem?.(W.ctx, c.handle, KNOWN_STAGES.includes(stage) ? stage : "", false, m.locate?.(W.view, c.handle)));
+      selectCell(c, false, opts);
+      const targetStage = KNOWN_STAGES.includes(stage) ? stage : "";
+      modules().then((m) => {
+        clearFailed();
+        m.openItem?.(W.ctx, c.handle, targetStage, false, m.locate?.(W.view, c.handle));
+      }, (err) => fail(err, () => pick(c, targetStage)));
     }
     return true;
   }
@@ -753,8 +917,8 @@ export function followHash(root, ctx) {
     if (loaded) modules().then((m) => m.closeItem?.());
     const jump = () => {
       if (hashParts().id !== id || !W.root.isConnected) return;
-      if (target.kind === "o") jumpTo(`o:${target.id}`, { instant: true });
-      else scrollToKR(target.id, { instant: true });
+      if (target.kind === "o") jumpTo(`o:${target.id}`, opts);
+      else scrollToKR(target.id, opts);
     };
     // The shell switches fonts after two frames, which can reflow the map above the target.
     if (document.documentElement.hasAttribute("data-portal-ready")) jump();
@@ -762,7 +926,11 @@ export function followHash(root, ctx) {
   } else if (id) {
     // Neither a cell nor an Objective/KR: let the panel open and report there is no such item (goal
     // item 1), naming it as the reader actually typed it, not the lowercased id used to match above.
-    modules().then((m) => m.openItem?.(W.ctx, rawId, KNOWN_STAGES.includes(stage) ? stage : ""));
+    const targetStage = KNOWN_STAGES.includes(stage) ? stage : "";
+    modules().then((m) => {
+      clearFailed();
+      m.openItem?.(W.ctx, rawId, targetStage);
+    }, (err) => fail(err, () => followHash()));
   } else if (loaded) {
     modules().then((m) => m.closeItem?.());
   }
@@ -776,7 +944,7 @@ export async function render(root, ctx = {}) {
   const land = (view) => {
     if (W !== w) return;
     paintBoard(view);
-    followHash();
+    if (!stale || !treeTarget(stale, hashParts().id)) followHash();
   };
   if (stale) {
     root.dataset.updating = "true";
@@ -785,9 +953,13 @@ export async function render(root, ctx = {}) {
     fresh.then(land, fail).finally(() => delete root.dataset.updating);
     return;
   }
+  let showedSkeleton = false;
   const sk = skeleton("tree");
   sk.dataset.skeleton = "tree";
-  whenSlow(fresh, () => (w.tree.append(sk), () => sk.remove())).then(land, (err) => { sk.remove(); fail(err); });
+  whenSlow(fresh, () => (showedSkeleton = true, w.tree.append(sk), () => sk.remove())).then((view) => {
+    land(view);
+    if (showedSkeleton && W === w && !reduced()) animate(w.tree, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
+  }, (err) => { sk.remove(); fail(err); });
 }
 
 export async function update(root, ctx, changed) {

@@ -1265,43 +1265,104 @@ func TestHostedRestartUsesResumeArgs(t *testing.T) {
 
 func TestHostedDefaultLaunchAndRestart(t *testing.T) {
 	for _, tc := range []struct {
-		runtime string
-		resume  []string
+		runtime   string
+		extraArgs []string
+		resume    []string
 	}{
-		{"claude", []string{"--continue"}},
-		{"codex", []string{"resume", "--last"}},
+		{runtime: "claude", extraArgs: []string{"--extra"}, resume: []string{"--continue", "--extra"}},
+		{runtime: "codex", extraArgs: []string{"-c", "trust"}, resume: []string{"resume", "--last", "-c", "trust"}},
+		{runtime: "agy", resume: []string{"--continue"}},
+		{runtime: "grok", extraArgs: []string{"--extra"}},
 	} {
 		t.Run(tc.runtime, func(t *testing.T) {
 			cfg := Config{StateDir: t.TempDir()}
-			settings, err := ParseNodeConfig([]byte(`{"host_l3":{"member":"alice","runtime":"` + tc.runtime + `","dir":"/example"}}`))
-			if err != nil {
-				t.Fatal(err)
+			rawSpec := map[string]any{
+				"member":  "alice",
+				"runtime": tc.runtime,
+				"dir":     "/example",
 			}
-			spec := *settings.HostL3
-			launch := func(want ...string) {
+			if len(tc.extraArgs) > 0 {
+				rawSpec["extra_args"] = tc.extraArgs
+			}
+			parseSpec := func(resume any) HostL3Spec {
 				t.Helper()
+				m := make(map[string]any, len(rawSpec)+1)
+				for k, v := range rawSpec {
+					m[k] = v
+				}
+				if resume != nil {
+					m["resume_args"] = resume
+				}
+				data, err := json.Marshal(map[string]any{"host_l3": m})
+				if err != nil {
+					t.Fatal(err)
+				}
+				settings, err := ParseNodeConfig(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return *settings.HostL3
+			}
+			launch := func(spec HostL3Spec) string {
+				t.Helper()
+				var execLine string
 				h := newHostL3Supervisor(cfg, spec, &fakeKernelClient{}, &movingClock{at: baseTime}, nil, nil, nil)
 				h.launchOverride = func(_ context.Context, cmd string) error {
-					_, args, _ := strings.Cut(cmd, "exec "+domain.ShellQuote(tc.runtime)+" ")
-					if len(want) > 0 && !strings.HasPrefix(args, shellQuoteAll(want)+" ") ||
-						len(want) == 0 && (strings.Contains(args, "--continue") || strings.Contains(args, "resume")) {
-						t.Fatalf("launch %q, want arguments %q", args, want)
+					_, after, ok := strings.Cut(cmd, "exec ")
+					if !ok {
+						t.Fatalf("missing exec in %q", cmd)
 					}
-					if (runtime.GOOS == "linux" || runtime.GOOS == "darwin") && tc.runtime == "claude" && !strings.Contains(args, ClaudeContextArg) {
-						t.Fatal("missing Claude status line")
-					}
+					execLine = after
 					return nil
 				}
 				if _, _, _, err := h.tick(t.Context()); err != nil {
 					t.Fatal(err)
 				}
+				return execLine
 			}
-			launch()
-			launch(tc.resume...)
-			spec.ResumeArgs = []string{"--custom"}
-			launch("--custom")
-			spec.ResumeArgs = []string{}
-			launch()
+			wantFirst := tc.extraArgs
+			wantResume := tc.resume
+			if tc.runtime == "agy" {
+				wantFirst = []string{"--no-server", "--add-dir", cfg.StateDir, "--prompt-interactive"}
+				wantResume = append(append([]string{}, tc.resume...), wantFirst...)
+			}
+			checkPrefix := func(label, execLine string, want ...string) {
+				t.Helper()
+				prefix := shellQuoteAll(append([]string{tc.runtime}, want...)) + " "
+				if !strings.HasPrefix(execLine, prefix) {
+					t.Fatalf("%s: exec %q, want prefix %q", label, execLine, prefix)
+				}
+				if (runtime.GOOS == "linux" || runtime.GOOS == "darwin") && tc.runtime == "claude" && !strings.Contains(execLine, ClaudeContextArg) {
+					t.Fatalf("%s: missing Claude status line in %q", label, execLine)
+				}
+			}
+
+			// First start.
+			first := launch(parseSpec(nil))
+			checkPrefix("first start", first, wantFirst...)
+
+			// Restart by default.
+			defaultRestart := launch(parseSpec(nil))
+			if len(wantResume) > 0 {
+				checkPrefix("default restart", defaultRestart, wantResume...)
+			} else if defaultRestart != first {
+				t.Fatalf("default restart = %q, want %q", defaultRestart, first)
+			}
+
+			// Restart with filled resume_args keeps its meaning (replaces default and extra_args).
+			customRestart := launch(parseSpec([]string{"--custom"}))
+			checkPrefix("custom restart", customRestart, "--custom")
+			for _, arg := range wantFirst {
+				if strings.Contains(customRestart, domain.ShellQuote(arg)) {
+					t.Fatalf("custom restart unexpectedly kept first-start arg %q: %q", arg, customRestart)
+				}
+			}
+
+			// Restart with an empty resume_args uses exactly the command line of a first start.
+			emptyRestart := launch(parseSpec([]string{}))
+			if emptyRestart != first {
+				t.Fatalf("empty resume_args restart = %q, want first start %q", emptyRestart, first)
+			}
 		})
 	}
 }

@@ -274,15 +274,13 @@ func TestWorkGoalMapReviewRepairs(t *testing.T) {
 			const o9 = document.querySelector('.map-well[data-objective="o9"]');
 			const o1 = document.querySelector('.map-well[data-objective="o1"]');
 			const o10 = document.querySelector('.map-well[data-objective="o10"]');
-			// 1. O9 inside first screen at 1280x900 and 390x844; finished & quiet objectives are low rows; phone stays at scrollY=0.
+			// 1. Desktop keeps quiet rows compact. Phone starts at the top and allows room for full titles.
 			if (innerWidth >= 1280) {
 				if (o9.getBoundingClientRect().top >= 900) bad.push("o9-below-fold:" + Math.round(o9.getBoundingClientRect().top));
 				if (o1.getBoundingClientRect().height > 44) bad.push("o1-too-tall:" + Math.round(o1.getBoundingClientRect().height));
 				if (o10.getBoundingClientRect().height > 44) bad.push("o10-too-tall:" + Math.round(o10.getBoundingClientRect().height));
 			} else {
 				if (window.scrollY !== 0) bad.push("phone-scrolled:" + Math.round(window.scrollY));
-				if (o9.getBoundingClientRect().top >= 844) bad.push("phone-o9-below-fold:" + Math.round(o9.getBoundingClientRect().top));
-				if (o1.getBoundingClientRect().height > 36) bad.push("phone-o1-too-tall:" + Math.round(o1.getBoundingClientRect().height));
 			}
 			// 2. Active KRs come before quiet KRs in O9.
 			const blocks = [...o9.querySelectorAll(".map-block")];
@@ -297,15 +295,19 @@ func TestWorkGoalMapReviewRepairs(t *testing.T) {
 			if (innerWidth >= 1280 && waits.length > 0) bad.push("duplicate-waits:" + waits.length);
 			if (innerWidth >= 1280 && document.querySelectorAll(".map-arrow").length !== 2) bad.push("arrows:" + document.querySelectorAll(".map-arrow").length);
 			if (innerWidth < 640 && waits.length !== 2) bad.push("phone-waits:" + waits.length);
-			// 4. Titles: <= 2 lines for big cards, 1 line for low rows, full title in aria-label/title.
-			for (const s of o9.querySelectorAll('.map-block[data-large="true"] .map-title strong')) {
-				const lh = parseFloat(getComputedStyle(s).lineHeight);
-				if (s.getBoundingClientRect().height > lh * 2.3) bad.push("big-title-lines:" + Math.round(s.getBoundingClientRect().height / lh));
-			}
+			// 4. Desktop limits big cards to two lines and low rows to one. Phone wraps every title.
 			if (innerWidth >= 1280) {
+				for (const s of o9.querySelectorAll('.map-block[data-large="true"] .map-title strong')) {
+					const lh = parseFloat(getComputedStyle(s).lineHeight);
+					if (s.getBoundingClientRect().height > lh * 2.3) bad.push("big-title-lines:" + Math.round(s.getBoundingClientRect().height / lh));
+				}
 				const s1 = o1.querySelector("summary .map-title strong");
 				const lh1 = parseFloat(getComputedStyle(s1).lineHeight);
 				if (s1.getBoundingClientRect().height > lh1 * 1.4) bad.push("low-title-lines:" + Math.round(s1.getBoundingClientRect().height / lh1));
+			} else {
+				for (const s of document.querySelectorAll(".map-title strong")) {
+					if (s.scrollWidth > s.clientWidth || s.scrollHeight > s.clientHeight) bad.push("clipped-title:" + s.textContent);
+				}
 			}
 			// 5. No zero counts in summary or objective tallies; 0/0 reads "no items yet".
 			for (const c of document.querySelectorAll(".map-summary .map-count b, .map-tally .map-count b")) {
@@ -629,7 +631,9 @@ func TestWorkMapDialWithoutExpectation(t *testing.T) {
 		const gauge = document.querySelector(".map-gauge");
 		if (gauge.querySelector(".map-pace")) return gauge.textContent;
 		if (!gauge.querySelector(".map-dial-tick")) return "missing time tick";
-		if (document.querySelector(".map-well .map-pace")?.textContent !== "50%") return "missing objective pace";
+		if (document.querySelector(".map-well .map-pace")) return "unexpected objective pace";
+		const tick = document.querySelector('.map-well .plan-meter-tick[data-kind="time"]');
+		if (!tick || tick.hidden) return "missing objective time tick";
 		return "";
 	})()`); got != "" {
 		t.Errorf("dated plan without expectation: %s", got)
@@ -751,4 +755,310 @@ func TestWorkMapRefreshDialFocusAndCheckTip(t *testing.T) {
 		t.Errorf("phone rail focus fade: %s", got)
 	}
 	page.AssertClean(t)
+}
+
+func TestWorkFewOrNoGoalsTruthfulness(t *testing.T) {
+	reading := func(v float64) domain.Reading[float64] { return domain.Reading[float64]{Value: &v} }
+	asOf := time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC)
+	viewports := []struct {
+		name   string
+		w, h   int
+		mobile bool
+	}{
+		{"1280", 1280, 900, false},
+		{"390", 390, 844, true},
+	}
+	saveShot := func(t *testing.T, page interface{ Screenshot(testing.TB) []byte }, name string) {
+		t.Helper()
+		dir := os.Getenv("TEUET_SCREENSHOT_DIR")
+		if dir == "" {
+			return
+		}
+		if err := os.WriteFile(filepath.Join(dir, name+".png"), page.Screenshot(t), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Items without a goal: "Unfiled" once, no "0/1 KRs", clicking its map block scrolls to the Unfiled block.
+	t.Run("unfiled", func(t *testing.T) {
+		v := workBoard([]wObj{
+			{title: "First objective", krs: []wKR{
+				{title: "KR 1.1", items: landed(6)},
+				{title: "KR 1.2", items: landed(6)},
+			}},
+		})
+		unfiled := workBoard([]wObj{{title: "Unfiled", krs: []wKR{{title: "Unfiled", items: []wItem{
+			{state: domain.DossierRunning, title: "Loose running item"},
+			{state: domain.DossierOpen, title: "Loose queued item"},
+		}}}}}).Lanes[0]
+		unfiled.Objective.ID = "unfiled-objective"
+		unfiled.Objective.Handle.Handle = ""
+		unfiled.KeyResults[0].Progress.KeyResult.ID = domain.UnfiledKR
+		unfiled.KeyResults[0].Progress.KeyResult.Handle.Handle = ""
+		unfiled.KeyResults[0].Counts = domain.BoardCounts{Running: 1, Queued: 1}
+		unfiled.Counts = domain.BoardCounts{Running: 1, Queued: 1}
+		v.Unfiled = &unfiled
+		v.Counts.Running++
+		v.Counts.Queued++
+		fillOverview(&v)
+		h := newWorkShell(t, v)
+		for _, vp := range viewports {
+			t.Run(vp.name, func(t *testing.T) {
+				page, cancel := workBrowser(t)
+				defer cancel()
+				setViewport(t, page, vp.w, vp.h, vp.mobile)
+				page.Navigate(t, h.srv.URL+"/#/work")
+				page.Wait(t, `document.querySelector('.map-well[data-objective="unfiled-objective"]') !== null && document.querySelector('.o-block[data-key="o:unfiled-objective"]') !== null`)
+				saveShot(t, page, "unfiled-"+vp.name)
+				if got := page.EvalString(t, `(() => {
+					const bad = [];
+					if (document.documentElement.scrollWidth > innerWidth) bad.push("overflow");
+					const well = document.querySelector('.map-well[data-objective="unfiled-objective"]');
+					const sumText = well.querySelector("summary").textContent.replace(/\s+/g, " ").trim();
+					if (well.innerText.match(/unfiled/gi)?.length !== 1) bad.push("well:" + well.innerText);
+					if (/\d+\/\d+\s*krs/i.test(sumText)) bad.push("summary-krs:" + sumText);
+					if (/unknown/i.test(sumText)) bad.push("summary-unknown:" + sumText);
+					const block = well.querySelector('.map-result[data-kr="unfiled-kr"]');
+					if (!block?.getAttribute("aria-label").includes("Unfiled") || !block.innerText.includes("0/2")) bad.push("block label or count");
+					return bad.join("; ");
+				})()`); got != "" {
+					t.Errorf("unfiled map text: %s", got)
+				}
+				page.Eval(t, `window.scrollTo({ top: 0, behavior: "instant" })`)
+				page.Click(t, `.map-result[data-kr="unfiled-kr"]`)
+				page.Wait(t, `(() => {
+					const blk = document.querySelector('.o-block[data-key="o:unfiled-objective"]');
+					if (!blk) return false;
+					const r = blk.getBoundingClientRect();
+					return r.top < innerHeight && r.bottom > 0 && (blk.classList.contains("m-jump") || blk.querySelector(".m-jump") !== null || window.scrollY > 0);
+				})()`)
+				page.AssertClean(t)
+			})
+		}
+	})
+
+	// 2a. Empty space: no map, no view bar, "No objectives recorded yet."
+	t.Run("empty-space", func(t *testing.T) {
+		h := newWorkShell(t, domain.BoardView{ContractVersion: domain.ReadContractVersion, AsOf: asOf})
+		for _, vp := range viewports {
+			t.Run(vp.name, func(t *testing.T) {
+				page, cancel := workBrowser(t)
+				defer cancel()
+				setViewport(t, page, vp.w, vp.h, vp.mobile)
+				page.Navigate(t, h.srv.URL+"/#/work")
+				page.Wait(t, `document.querySelector(".work-empty:not([hidden])") !== null`)
+				saveShot(t, page, "empty-space-"+vp.name)
+				if got := page.EvalString(t, `(() => {
+					const bad = [];
+					if (document.documentElement.scrollWidth > innerWidth) bad.push("overflow");
+					if (!document.querySelector(".goal-map").hidden) bad.push("map-visible");
+					if (!document.querySelector(".work-view-bar").hidden) bad.push("viewbar-visible");
+					const txt = document.querySelector(".work-empty").textContent.trim();
+					if (txt !== "No objectives recorded yet.") bad.push("empty-text:" + txt);
+					return bad.join("; ");
+				})()`); got != "" {
+					t.Errorf("empty space: %s", got)
+				}
+				page.AssertClean(t)
+			})
+		}
+	})
+
+	// 2b. All goals closed without dossiers: no map, no view bar, says all are finished (never "No objectives recorded yet.").
+	t.Run("all-closed-no-dossiers", func(t *testing.T) {
+		h := newWorkShell(t, domain.BoardView{ContractVersion: domain.ReadContractVersion, AsOf: asOf, ClosedObjectives: 2})
+		for _, vp := range viewports {
+			t.Run(vp.name, func(t *testing.T) {
+				page, cancel := workBrowser(t)
+				defer cancel()
+				setViewport(t, page, vp.w, vp.h, vp.mobile)
+				page.Navigate(t, h.srv.URL+"/#/work")
+				page.Wait(t, `document.querySelector(".work-empty:not([hidden])") !== null`)
+				saveShot(t, page, "all-closed-empty-"+vp.name)
+				if got := page.EvalString(t, `(() => {
+					const bad = [];
+					if (document.documentElement.scrollWidth > innerWidth) bad.push("overflow");
+					if (!document.querySelector(".goal-map").hidden) bad.push("map-visible");
+					if (!document.querySelector(".work-view-bar").hidden) bad.push("viewbar-visible");
+					const txt = document.querySelector(".work-empty").textContent.trim();
+					if (/no objectives recorded/i.test(txt)) bad.push("false-empty-text:" + txt);
+					if (!/2/.test(txt) || !/finished|closed/i.test(txt)) bad.push("unexpected-text:" + txt);
+					return bad.join("; ");
+				})()`); got != "" {
+					t.Errorf("all closed no dossiers: %s", got)
+				}
+				page.AssertClean(t)
+			})
+		}
+	})
+
+	// 2c. All goals closed with dossiers: map shows 0/0 (never "unknown" twice).
+	t.Run("all-closed-with-dossiers", func(t *testing.T) {
+		v := workBoard([]wObj{{title: "Finished goal", krs: []wKR{{title: "Done KR", closed: true, items: landed(1)}}}})
+		v.Lanes[0].Objective.Closed = true
+		v.Lanes[0].Status = domain.ObjectiveArchived
+		v.ClosedObjectives = 1
+		v.Overview = nil
+		h := newWorkShell(t, v)
+		for _, vp := range viewports {
+			t.Run(vp.name, func(t *testing.T) {
+				page, cancel := workBrowser(t)
+				defer cancel()
+				setViewport(t, page, vp.w, vp.h, vp.mobile)
+				page.Navigate(t, h.srv.URL+"/#/work")
+				page.Wait(t, `document.querySelector(".map-well") !== null`)
+				saveShot(t, page, "all-closed-dossiers-"+vp.name)
+				if got := page.EvalString(t, `(() => {
+					const bad = [];
+					if (document.documentElement.scrollWidth > innerWidth) bad.push("overflow");
+					const total = document.querySelector(".map-total b")?.textContent.trim();
+					const dial = document.querySelector(".map-dial b")?.textContent.trim();
+					if (total !== "0/0") bad.push("summary-total:" + total);
+					if (dial !== "0/0") bad.push("dial-fig:" + dial);
+					if (/unknown/i.test(document.querySelector(".map-top")?.textContent || "")) bad.push("top-unknown:" + document.querySelector(".map-top").textContent);
+					return bad.join("; ");
+				})()`); got != "" {
+					t.Errorf("all closed with dossiers: %s", got)
+				}
+				page.AssertClean(t)
+			})
+		}
+	})
+
+	// 3. Only some goals have expectations: dial matches sidebar total (0/3) and shows no pace.
+	t.Run("partial-expectations", func(t *testing.T) {
+		behind := true
+		exp := &domain.Expected{
+			Points:  []domain.ExpectedPoint{{On: "2026-04-01", Value: 0}, {On: "2026-05-01", Value: 1}},
+			Setting: domain.Setting{By: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}, At: asOf},
+		}
+		v := workBoard([]wObj{
+			{title: "Expected one", krs: []wKR{{title: "K1", items: []wItem{{state: domain.DossierOpen}}}}},
+			{title: "Expected two", krs: []wKR{{title: "K2", items: []wItem{{state: domain.DossierOpen}}}}},
+			{title: "Unplanned three", krs: []wKR{{title: "K3", items: []wItem{{state: domain.DossierOpen}}}}},
+		})
+		for i := 0; i < 2; i++ {
+			v.Lanes[i].Objective.Expected = exp
+			v.Lanes[i].Objective.Plan = &domain.GoalPlan{
+				TimeShare: reading(0.5), Reached: reading(0), Target: reading(1),
+				Expected: reading(1), Difference: new(-1.0), Behind: &behind,
+			}
+		}
+		v.ExpectedObjectives = 2
+		v.Plan = domain.GoalPlan{
+			TimeShare: reading(0.5), Reached: reading(0), Target: reading(2),
+			Expected: reading(2), Difference: new(-2.0), Behind: &behind,
+		}
+		fillOverview(&v)
+		h := newWorkShell(t, v)
+		for _, vp := range viewports {
+			t.Run(vp.name, func(t *testing.T) {
+				page, cancel := workBrowser(t)
+				defer cancel()
+				setViewport(t, page, vp.w, vp.h, vp.mobile)
+				page.Navigate(t, h.srv.URL+"/#/work")
+				page.Wait(t, `document.querySelectorAll(".map-well").length === 3`)
+				saveShot(t, page, "partial-expectations-"+vp.name)
+				if got := page.EvalString(t, `(() => {
+					const bad = [];
+					if (document.documentElement.scrollWidth > innerWidth) bad.push("overflow");
+					const dial = document.querySelector(".map-dial b")?.textContent.trim();
+					const total = document.querySelector(".map-total b")?.textContent.trim();
+					const planFig = document.querySelector(".plan-fig")?.textContent.trim();
+					if (dial !== "0/3") bad.push("dial:" + dial);
+					if (total !== "0/3") bad.push("total:" + total);
+					if (planFig !== "0/3") bad.push("planFig:" + planFig);
+					const gauge = document.querySelector(".map-gauge");
+					if (gauge.querySelector(".map-pace")) bad.push("dial-pace:" + gauge.querySelector(".map-pace").textContent);
+					if (gauge.querySelector(".map-dial-tick")) bad.push("dial-has-tick");
+					if (gauge.querySelector(".map-dial-deficit")) bad.push("dial-has-deficit");
+					return bad.join("; ");
+				})()`); got != "" {
+					t.Errorf("partial expectations: %s", got)
+				}
+				page.AssertClean(t)
+			})
+		}
+	})
+
+	// 4. Key result without work until a date: no bare handle link in summary, "Nothing in flight" stays.
+	t.Run("waiting-kr-idle", func(t *testing.T) {
+		v := workBoard([]wObj{{title: "Roadmap", krs: []wKR{
+			{title: "Queued KR", items: []wItem{{state: domain.DossierOpen, title: "Ready work"}}},
+			{title: "Future KR"},
+		}}})
+		v.Status = []domain.StatusLine{
+			{Group: "waiting", Ref: v.Lanes[0].KeyResults[1].Progress.KeyResult.ID, Handle: "O1.KR2", Why: "kr_idle", Since: asOf},
+		}
+		fillOverview(&v)
+		h := newWorkShell(t, v)
+		for _, vp := range viewports {
+			t.Run(vp.name, func(t *testing.T) {
+				page, cancel := workBrowser(t)
+				defer cancel()
+				setViewport(t, page, vp.w, vp.h, vp.mobile)
+				page.Navigate(t, h.srv.URL+"/#/work")
+				page.Wait(t, `document.querySelector(".map-summary") !== null`)
+				saveShot(t, page, "waiting-kr-"+vp.name)
+				if got := page.EvalString(t, `(() => {
+					const bad = [];
+					if (document.documentElement.scrollWidth > innerWidth) bad.push("overflow");
+					const sum = document.querySelector(".map-summary");
+					const links = [...sum.querySelectorAll("a")].map((a) => a.textContent.trim());
+					if (links.includes("O1.KR2")) bad.push("bare-kr-link:" + links.join(","));
+					if (!/nothing in flight/i.test(sum.textContent)) bad.push("missing-nothing-in-flight:" + sum.textContent);
+					return bad.join("; ");
+				})()`); got != "" {
+					t.Errorf("waiting kr idle: %s", got)
+				}
+				page.AssertClean(t)
+			})
+		}
+	})
+
+	// 5. Goal with dates and no expectation: no "49%" in rail or map block, time tick stays on both meters.
+	t.Run("dated-no-expectation", func(t *testing.T) {
+		v := workBoard([]wObj{{title: "Release", krs: []wKR{
+			{title: "Build", items: []wItem{{state: domain.DossierOpen}}},
+			{title: "Ship", items: []wItem{{state: domain.DossierOpen}}},
+		}}})
+		o := &v.Lanes[0].Objective
+		o.StartsOn, o.DueOn = "2026-04-01", "2026-05-01"
+		v.Plan.TimeShare = reading(0.49)
+		o.Plan = &domain.GoalPlan{
+			TimeShare: reading(0.49),
+			Reached:   reading(0),
+			Target:    reading(2),
+		}
+		fillOverview(&v)
+		h := newWorkShell(t, v)
+		for _, vp := range viewports {
+			t.Run(vp.name, func(t *testing.T) {
+				page, cancel := workBrowser(t)
+				defer cancel()
+				setViewport(t, page, vp.w, vp.h, vp.mobile)
+				page.Navigate(t, h.srv.URL+"/#/work")
+				page.Wait(t, `document.querySelector(".rail-entry") !== null && document.querySelector(".map-well") !== null`)
+				saveShot(t, page, "dated-no-exp-"+vp.name)
+				if got := page.EvalString(t, `(() => {
+					const bad = [];
+					if (document.documentElement.scrollWidth > innerWidth) bad.push("overflow");
+					const railDiff = document.querySelector(".rail-entry .rail-diff")?.textContent.trim() || "";
+					if (railDiff.includes("49%")) bad.push("rail-diff-has-pct:" + railDiff);
+					const railTick = document.querySelector('.rail-entry .rail-meter-tick[data-kind="time"]');
+					if (!railTick || railTick.hidden) bad.push("rail-tick-missing");
+					const mapPace = document.querySelector(".map-well summary .map-pace");
+					if (mapPace) bad.push("map-pace-present:" + mapPace.textContent);
+					const mapTick = document.querySelector('.map-well summary .plan-meter-tick[data-kind="time"]');
+					if (!mapTick || mapTick.hidden) bad.push("map-tick-missing");
+					const sumState = document.querySelector(".plan-sum-state")?.textContent.trim() || "";
+					if (sumState.includes("49%")) bad.push("plan-sum-state-has-pct:" + sumState);
+					return bad.join("; ");
+				})()`); got != "" {
+					t.Errorf("dated no expectation: %s", got)
+				}
+				page.AssertClean(t)
+			})
+		}
+	})
 }

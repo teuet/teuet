@@ -453,7 +453,8 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 	}
 	slices.SortFunc(lanes, byCreation)
 	board := domain.BoardView{
-		ContractVersion: domain.ReadContractVersion, AsOf: goals.AsOf, Stages: fleet, Lanes: lanes, Archived: []domain.BoardLane{},
+		ContractVersion: domain.ReadContractVersion, AsOf: goals.AsOf, Stages: fleet, Lanes: lanes,
+		ClosedObjectives: len(goals.Closed), Archived: []domain.BoardLane{},
 	}
 	if rows := rowsKR[domain.UnfiledKR]; len(rows) > 0 {
 		board.Unfiled = new(buildLane(domain.ObjectiveProgress{

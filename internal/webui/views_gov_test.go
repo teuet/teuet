@@ -193,10 +193,10 @@ func TestWebGovBrowserViews(t *testing.T) {
 
 		// Exercise window preset (7d) query propagation.
 		browser.Eval(t, `(() => {
-			const btn = Array.from(document.querySelectorAll('.btn-group button')).find((b) => b.textContent === '7d');
+			const btn = Array.from(document.querySelectorAll('.insights-window-switch button')).find((b) => b.textContent === '7d');
 			btn.click();
 		})()`)
-		browser.Wait(t, `Array.from(document.querySelectorAll('.btn-group button')).find((b) => b.textContent === '7d')?.getAttribute('aria-pressed') === 'true'`)
+		browser.Wait(t, `Array.from(document.querySelectorAll('.insights-window-switch button')).find((b) => b.textContent === '7d')?.getAttribute('aria-checked') === 'true'`)
 		if !mock.sawEfficiencyWindowQuery() {
 			t.Errorf("expected from/to query params on 7d efficiency fetch")
 		}

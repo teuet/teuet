@@ -264,7 +264,9 @@ Read the [changelog](../CHANGELOG.md) for steps specific to your release.
    Run `teuet team` to check that the nodes are healthy.
 
 To go back, stop everything as in step 1. Reinstall the previous release
-everywhere as in step 3. If the schema changed, restore the backup.
+everywhere as in step 3. When the schema did not change, leave the ledger
+in place and skip the backup restore and rejoin steps below. If the schema
+changed, restore the backup.
 
 - **SQLite.** Move `ledger.sqlite` and any `ledger.sqlite-wal` and
   `ledger.sqlite-shm` files aside first. Copy the backup named at startup

@@ -132,3 +132,77 @@ func TestWorkStartupAcrossAssetVersions(t *testing.T) {
 			documents.Load(), streams.Load(), lookups.Load(), writes.Load(), staleDetails.Load())
 	}
 }
+
+func TestWorkItemOpensAfterServerReturns(t *testing.T) {
+	t.Parallel()
+	var detailReqs, retryReqs atomic.Int32
+	h := newWorkShellWith(t, portalFixture(), false, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/lib/item-detail.js" {
+				detailReqs.Add(1)
+				if r.URL.Query().Get("try") == "1" {
+					retryReqs.Add(1)
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	page, cancel := workBrowser(t)
+	defer cancel()
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.WaitSelector(t, ".w-row a.w-title")
+	if n := detailReqs.Load(); n != 0 {
+		t.Fatalf("detail module loaded before click: %d requests", n)
+	}
+
+	// Server goes away: clicking an item reports the failure with Retry and opens no panel.
+	page.Call(t, "Network.setBlockedURLs", map[string]any{"urls": []string{h.srv.URL + "/*"}}, nil)
+	page.Eval(t, `document.querySelector(".w-row a.w-title").click()`)
+	page.WaitSelector(t, `.work-failed[role="alert"] button`)
+	if page.EvalString(t, `document.querySelector("[data-item-panel]") ? "open" : ""`) != "" {
+		t.Fatal("item panel opened while server was away")
+	}
+
+	// Server returns: clicking an item asks the server again (with a fresh retry URL) and opens the panel.
+	page.Call(t, "Network.setBlockedURLs", map[string]any{"urls": []string{}}, nil)
+	page.Eval(t, `document.querySelector(".w-row a.w-title").click()`)
+	page.Wait(t, `Boolean(document.querySelector("[data-item-panel]")) &&
+		!document.querySelector("[data-item-panel] [data-skeleton]") &&
+		!document.querySelector(".work-failed")`)
+	if detailReqs.Load() != 1 || retryReqs.Load() != 1 {
+		t.Fatalf("got %d served detail requests (%d with try=1), want 1 and 1", detailReqs.Load(), retryReqs.Load())
+	}
+}
+
+func TestDeferredViewOpensAfterServerReturns(t *testing.T) {
+	t.Parallel()
+	var activityReqs, retryReqs atomic.Int32
+	h := newWorkShellWith(t, portalFixture(), false, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/views/activity.js" {
+				activityReqs.Add(1)
+				if r.URL.Query().Get("try") == "1" {
+					retryReqs.Add(1)
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	page, cancel := workBrowser(t)
+	defer cancel()
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.WaitSelector(t, ".w-row a.w-title")
+
+	// Server goes away: switching to Activity shows the error state with Retry.
+	page.Call(t, "Network.setBlockedURLs", map[string]any{"urls": []string{h.srv.URL + "/*"}}, nil)
+	page.Eval(t, `document.querySelector('.nav-tab[data-view="activity"]').click()`)
+	page.WaitSelector(t, `.error-state button`)
+
+	// Server returns: clicking Retry asks the server again (with a fresh retry URL) and renders Activity.
+	page.Call(t, "Network.setBlockedURLs", map[string]any{"urls": []string{}}, nil)
+	page.Eval(t, `document.querySelector(".error-state button").click()`)
+	page.Wait(t, `!document.querySelector(".error-state") && Boolean(document.querySelector('#view-root [data-view="activity"]'))`)
+	if activityReqs.Load() != 1 || retryReqs.Load() != 1 {
+		t.Fatalf("got %d served activity requests (%d with try=1), want 1 and 1", activityReqs.Load(), retryReqs.Load())
+	}
+}

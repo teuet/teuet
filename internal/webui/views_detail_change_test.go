@@ -359,7 +359,7 @@ func TestDetailDiffOnDemandAndHiddenForViewer(t *testing.T) {
 		// Closing and reopening the same view through "Read the design" instead of "View changes"
 		// shows the cached content again with no extra fetch (one view, two entry points).
 		p.Click(t, `[data-change-action="diff"]`)
-		p.eq("view hidden after closing", `document.querySelector('[data-diff-slot]').hidden`, "true")
+		p.Wait(t, `document.querySelector('[data-diff-slot]').hidden === true`)
 		p.Click(t, `[data-change-action="design"]`)
 		p.WaitSelector(t, `[data-diff-viewer] [data-diff-file="internal/dispatch/scheduler.go"]`)
 		if got := f.patchCount(); got != 1 {

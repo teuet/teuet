@@ -283,7 +283,7 @@ carol|空闲||`,
 			page.Eval(t, fmt.Sprintf(`localStorage.setItem("teuet.lang", %q)`, lang))
 			page.Navigate(t, "about:blank")
 			page.Navigate(t, h.srv.URL+"/#/work")
-			page.Wait(t, `document.querySelector('[data-view-mode="goal"][aria-pressed="true"]') !== null`)
+			page.Wait(t, `document.querySelector('[data-view-mode="goal"][aria-selected="true"]') !== null`)
 			// Default is order by goal; People view is hidden until chosen.
 			if hidden := page.EvalString(t, `String(document.querySelector(".work-people").hidden)`); hidden != "true" {
 				t.Errorf("%s: default people hidden = %s, want true", name, hidden)
@@ -313,7 +313,7 @@ carol|空闲||`,
 	page.Eval(t, `document.querySelector('[data-view-mode="people"]').click()`)
 	page.Wait(t, `!document.querySelector(".work-people").hidden && document.querySelector(".work-tree").hidden`)
 	page.Eval(t, `document.querySelector('.work-rail [data-target]').click()`)
-	page.Wait(t, `!document.querySelector(".work-tree").hidden && document.querySelector(".work-people").hidden && document.querySelector('[data-view-mode="goal"][aria-pressed="true"]') !== null`)
+	page.Wait(t, `!document.querySelector(".work-tree").hidden && document.querySelector(".work-people").hidden && document.querySelector('[data-view-mode="goal"][aria-selected="true"]') !== null`)
 	page.AssertClean(t)
 }
 

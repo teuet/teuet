@@ -9,6 +9,7 @@ import { fmtTime, principalId } from "./format.js";
 import { t } from "./i18n.js";
 import * as act from "./actions.js";
 import { recentReasons as recent, rememberReason as remember } from "./action-bar.js";
+import { reveal } from "./motion.js";
 
 export const HOLD_MS = 1000;
 
@@ -113,9 +114,11 @@ export function openActionSheet(ctx, spec) {
     status.replaceChildren(renderTonePill(text, PHASE_TONE[phase] || "muted"));
     if (!SETTLED.has(phase)) status.append(el("span", { class: "small muted", dataset: { clientMarker: "" } }, t("action.clientMarker")));
   }
+  let initialized = false;
   function refresh() {
     const pending = rec.state !== "draft";
     const settled = SETTLED.has(status.dataset.phase);
+    const anim = initialized;
     confirmBtn.disabled = hold.disabled = !ready() || settled;
     confirmBtn.hidden = spec.weight === "hold" || pending;
     hold.hidden = spec.weight !== "hold" || pending;
@@ -123,10 +126,11 @@ export function openActionSheet(ctx, spec) {
     typedBtn.disabled = !ready() || typed.value.trim().toLowerCase() !== holdWord.toLowerCase() || settled;
     checkBtn.hidden = !pending || busy;
     againBtn.hidden = rec.state !== "empty" || busy;
-    if (fieldWrap) fieldWrap.hidden = pending;
+    if (fieldWrap) reveal(fieldWrap, !pending, { animated: anim });
     value.disabled = busy || settled || pending || (isSelect && value.options.length <= 1);
-    reasonField.hidden = pending || settled || Boolean(spec.hideReason);
+    reveal(reasonField, !(pending || settled || Boolean(spec.hideReason)), { animated: anim });
     reason.disabled = busy || settled;
+    initialized = true;
   }
 
   async function send(request) {
@@ -170,10 +174,13 @@ export function openActionSheet(ctx, spec) {
   }
 
   const hold = holdButton(t("action.hold"), ready, run);
+  const holdAltSummary = el("summary", {}, t("action.holdAlt"));
   const holdAlt = el("details", { class: "hold-alt" },
-    el("summary", {}, t("action.holdAlt")),
-    el("label", { class: "field", for: "action-typed" }, el("span", { class: "field-label" }, t("action.holdWord", { word: holdWord })), typed),
-    typedBtn);
+    holdAltSummary,
+    el("div", { class: "hold-alt-body" },
+      el("label", { class: "field", for: "action-typed" }, el("span", { class: "field-label" }, t("action.holdWord", { word: holdWord })), typed),
+      typedBtn));
+  holdAltSummary.addEventListener("click", (e) => { e.preventDefault(); reveal(holdAlt); });
   const chips = recent().map((text) => el("button", { type: "button", class: "chip reason-chip", onclick: () => { reason.value = text; reason.dispatchEvent(new Event("input")); reason.focus(); } }, text));
   const reasonField = el("div", { class: "field" },
     el("label", { class: "field-label", for: "action-reason" }, t(spec.reasonLabel || (needsReason ? "action.reason.required" : "action.reason.optional"))),
@@ -202,6 +209,8 @@ export function openActionSheet(ctx, spec) {
     status,
     el("div", { class: "sheet-actions" }, closeBtn, el("span", { class: "sheet-gap", "aria-hidden": "true" }), checkBtn, againBtn, confirmBtn, hold),
     holdAlt);
+  if (rec.state !== "draft") setPhase(rec.state === "empty" ? "empty" : "unknown", { time: fmtTime(rec.attemptAt) });
+  refresh();
   ctx.openModal({ title: spec.title, body, sheet: true });
 
   if (isSelect && spec.field.load) {
@@ -216,7 +225,6 @@ export function openActionSheet(ctx, spec) {
     });
   }
 
-  if (rec.state !== "draft") setPhase(rec.state === "empty" ? "empty" : "unknown", { time: fmtTime(rec.attemptAt) });
   const off = act.subscribe((list) => {
     if (!body.isConnected) return off();
     if (busy || rec.state === "draft") return;
@@ -227,7 +235,6 @@ export function openActionSheet(ctx, spec) {
     if (rec.state === "empty") setPhase("empty");
     refresh();
   });
-  refresh();
   return { body, reason, status };
 }
 

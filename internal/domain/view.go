@@ -870,8 +870,9 @@ type BoardView struct {
 	Stages                []BoardStageCount `json:"stages"`
 	Overview              *BoardOverview    `json:"overview,omitempty"`
 	// Lanes is every objective as created, whatever its state; closed ones count in no total (SPEC §14.1).
-	Lanes   []BoardLane `json:"lanes"`
-	Unfiled *BoardLane  `json:"unfiled,omitempty"`
+	Lanes            []BoardLane `json:"lanes"`
+	ClosedObjectives int         `json:"closed_objectives,omitempty"`
+	Unfiled          *BoardLane  `json:"unfiled,omitempty"`
 	// Archived is always empty: closed objectives sit in Lanes. The field stays for readers of contract 9.
 	Archived []BoardLane    `json:"archived"`
 	Status   []StatusLine   `json:"status"`

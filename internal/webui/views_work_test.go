@@ -955,6 +955,9 @@ func TestWorkMapNamesMostRecentConfirmation(t *testing.T) {
 		if got := browser.EvalString(t, `document.querySelector(".map-last").textContent`); !strings.Contains(got, tc.want) {
 			t.Errorf("goal map = %q, want %q", got, tc.want)
 		}
+		if got := browser.EvalString(t, `document.querySelector(".map-summary").innerText`); !strings.Contains(got, "Nothing in flight") {
+			t.Errorf("idle summary after confirmation = %q, want Nothing in flight", got)
+		}
 	}
 }
 

@@ -5,8 +5,8 @@ import { getNow, getTeam } from "../lib/api.js";
 import { getSnapshotTime, shortID, nodeDisplayID, fmtPct, fmtUSD, parseDate, fmtTime } from "../lib/format.js";
 import { agoText, durationText, elapsedText } from "../lib/time.js";
 import { t } from "../lib/i18n.js";
-import { el, renderUnavailable, renderBarRow, renderTonePill, renderBasisPill, humanToken, block } from "../lib/components.js";
-import { tick, pulse, enter, leave, flip, skeleton, whenSlow } from "../lib/motion.js";
+import { el, renderErrorState, renderUnavailable, renderBarRow, renderTonePill, renderBasisPill, humanToken, block } from "../lib/components.js";
+import { tick, pulse, enter, leave, flip, reveal, skeleton, whenSlow } from "../lib/motion.js";
 import { cached } from "../lib/swr.js";
 import { pullToRefresh } from "../lib/gesture.js";
 
@@ -396,18 +396,21 @@ function patchFleetArea(area, view, members, retry, now) {
   if (area.dataset.mode !== mode) {
     area.dataset.mode = mode;
     if (mode === "failed") {
-      area.replaceChildren(el("div", { class: "fleet-failed", role: "alert" }, el("span", {}, ""), el("button", { class: "btn", type: "button", on: { click: retry } }, t("common.retry"))));
+      area.replaceChildren(renderErrorState("", retry));
     } else if (mode === "empty") {
       area.replaceChildren(el("p", { class: "muted" }, t("fleet.nodes.empty")));
     } else {
+      const offlineSum = el("summary", {}, el("span", { class: "fleet-offline-label" }));
+      const offlineDet = el("details", { class: "fold fleet-offline" }, offlineSum, el("div", { class: "fold-body fleet-offline-body" }));
+      offlineSum.addEventListener("click", (e) => { e.preventDefault(); reveal(offlineDet); });
       area.replaceChildren(
         el("div", { class: "fleet-online" }),
-        el("details", { class: "fleet-offline" }, el("summary", {}, el("span", { class: "fleet-offline-label" })), el("div", { class: "fleet-offline-body" })),
+        offlineDet,
       );
     }
   }
   if (mode === "failed") {
-    setText(area.querySelector(".fleet-failed span"), t("fleet.sectionFailed", { reason: humanToken("reason", nodesReading?.unavailable || "unavailable") }));
+    setText(area.querySelector(".error-state-msg"), t("fleet.sectionFailed", { reason: humanToken("reason", nodesReading?.unavailable || "unavailable") }));
     return;
   }
   if (mode === "empty") return;
@@ -416,10 +419,10 @@ function patchFleetArea(area, view, members, retry, now) {
   let note = area.querySelector(".fleet-pools-note");
   if (!poolsOK) {
     if (!note) {
-      note = el("div", { class: "fleet-failed fleet-pools-note", role: "alert" }, el("span", {}, ""), el("button", { class: "btn", type: "button", on: { click: retry } }, t("common.retry")));
+      note = renderErrorState("", retry, { class: "fleet-pools-note" });
       area.prepend(note);
     }
-    setText(note.querySelector("span"), t("fleet.pools.failed", { reason: humanToken("reason", view.pools?.unavailable || "unavailable") }));
+    setText(note.querySelector(".error-state-msg"), t("fleet.pools.failed", { reason: humanToken("reason", view.pools?.unavailable || "unavailable") }));
   } else if (note) {
     note.remove();
   }
@@ -474,12 +477,12 @@ function patchRepositories(sec, reading, retry) {
   const mode = rows == null ? "failed" : rows.length === 0 ? "empty" : "list";
   if (body.dataset.mode !== mode) {
     body.dataset.mode = mode;
-    if (mode === "failed") body.replaceChildren(el("div", { class: "fleet-failed", role: "alert" }, el("span", {}, ""), el("button", { class: "btn", type: "button", on: { click: retry } }, t("common.retry"))));
+    if (mode === "failed") body.replaceChildren(renderErrorState("", retry));
     else if (mode === "empty") body.replaceChildren(el("p", { class: "muted" }, t("fleet.repos.empty")));
     else body.replaceChildren();
   }
   if (mode === "failed") {
-    setText(body.querySelector(".fleet-failed span"), t("fleet.sectionFailed", { reason: humanToken("reason", reading?.unavailable || "unavailable") }));
+    setText(body.querySelector(".error-state-msg"), t("fleet.sectionFailed", { reason: humanToken("reason", reading?.unavailable || "unavailable") }));
     return;
   }
   if (mode === "empty") return;
@@ -724,7 +727,7 @@ export async function render(root, ctx = {}) {
   pullToRefresh(root, () => refresh(root));
   const fail = (err) => {
     root.querySelector(".fleet-error")?.remove();
-    root.prepend(el("div", { class: "fleet-error fleet-failed", role: "alert" }, el("span", {}, t("fleet.failed", { reason: err?.message || "unavailable" })), el("button", { class: "btn", type: "button", on: { click: () => refresh(root).catch(fail) } }, t("common.retry"))));
+    root.prepend(renderErrorState(t("fleet.failed", { reason: err?.message || "unavailable" }), () => refresh(root).catch(fail), { class: "fleet-error" }));
   };
   if (stale) {
     patch(root, stale);
