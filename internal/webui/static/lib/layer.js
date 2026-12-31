@@ -222,7 +222,9 @@ const messageExit = (node) => (node.closest?.(".item-panel")
 // dismissMessage runs a short mirrored exit via leave() on a toast message and makes it inert at once.
 export function dismissMessage(node) {
   if (!node || !node.isConnected || node.dataset.leaving === "true") return Promise.resolve();
+  const restore = node.contains(document.activeElement);
   node.inert = true;
   node.dataset.leaving = "true";
+  if (restore && node._opener?.isConnected) node._opener.focus({ preventScroll: true });
   return leave(node, { frames: messageExit(node), dur: DUR.leave });
 }
