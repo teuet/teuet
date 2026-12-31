@@ -21,14 +21,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Running blocks, worker dots, row rails and active dependency lines carry subtle motion while in view and pause when the tab is hidden; settled and waiting items stay still, and `prefers-reduced-motion: reduce` stops all motion.
   Across the web UI, panels use light edges and ambient depth instead of heavy outlines.
 - **Hosted supervisors resume, track context and compact across Claude, Codex and agy, including on macOS.** `teuet join` and `teuet setup` configure a signed-in `agy` CLI as hosted supervisor when Claude and Codex are unavailable, and `teuet node doctor` and join output name the chosen CLI or why each could not be used.
-  All three hosted supervisors resume their conversation on restart, wake when idle, report context remaining and token use, and compact after a ready journal.
+  All three hosted supervisors resume their conversation on restart, wake when idle and report context remaining and token use.
+  With a ready journal, the idle host compacts when cache savings cover the rewrite.
+  With missing usage or pricing, it can still compact when the context is nearly full.
   Claude reads its context window from the running session, and hosted supervisors on macOS now report the same session state.
 - **Item pages show full commits, aligned files and current-round stages.** Opening a commit shows its full object ID, message and diff per repository, with a `<short object ID>.patch` download.
   Stage files read as aligned rows headed by their run (such as “verifier · attempt 2 · 3h ago”) with quiet clean-scan marks.
   Each stage keeps “This delivery” apart from “Earlier attempts” with matching counts, and reviewer repairs appear in Build, Verify and Review with their repair transcript.
 - **Efficiency shows every figure, with coverage and exact time windows.** Missing figures read “Not available” with a reason on hover, focus or tap, and non-applicable ones read “does not apply”.
-  Runs without prices or token breakdowns no longer empty their group: totals and averages count measured runs, estimate total-only runs from the same runtime and model, mark partial or estimated figures on single-line cost rows, and skip prior-window comparisons below 80% coverage.
-  Linkage rate counts every landing (nodes report branch commits where the server has no checkout), reopened items count as escaped defects of their first confirmation, effort profiles fall back to model prices, and short or server-ended runs keep their CPU and memory readings.
+  Groups keep measured totals. For runs with only a token total, the breakdown can be estimated from other runs of the same runtime and model.
+  Single-line cost rows mark partial or estimated figures. Comparisons need at least 80% measured coverage in both windows.
+  Linkage rate counts every landing (nodes report branch commits where the server has no checkout), reopened items count as escaped defects of their first confirmation, and effort profiles fall back to model prices.
+  On Linux, short merges can now leave a memory sample. When the server ends a run, the node sends any CPU and memory readings it collected.
   `teuet efficiency` counts explicit `--from`/`--to` bounds to the second with UTC times in sub-day headers, and the page explains shared elapsed seconds in both languages.
 - **Supervisor news and branch alerts stay clear under load.** Red-branch alerts put each failed check's name and summary start first, count what did not fit and point to `teuet status --json`.
   Hosted supervisors still receive a person's rejection or reopening reason beside an item's current state even if rework finishes while they are busy or compacting, hear when the last open item of a key result closes even when filed with `teuet do --detach --kr`, and can withdraw Asks they opened.
@@ -45,6 +49,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - For several repositories, the automatic scoped Go check lists failing packages on the bases. Use required command checks to test the repositories together.
   A merge lands one target at a time. If a later target fails, earlier ones stay landed.
 - The server and hosted supervisor run on Linux, macOS or WSL. Native Windows workers require Windows 11.
+  Process CPU and memory readings require Linux. macOS and Windows workers report both as unavailable.
 - `agy` does not report its context window size, so a hosted `agy` supervisor leaves its context window unknown until `host_l3.context_window` is set in `node.json`.
 - Deliveries made before v0.14.0 do not have recorded commit messages; opening them shows the object ID and diff and notes that the message was not recorded.
 - Estimates use today's declared prices. Runs before v0.11.0 lack separate prompt cache write counts.
@@ -55,16 +60,26 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Breaking
 
 - **Board view.** Closed objectives now appear in `lanes` with status `archived` in creation order; `archived` stays in the response and is empty.
-  `GET /api/v1/views/board` adds `display_state`, `display_rank`, `running_since`, `worker_unavailable`, `model_unavailable` and `first` on item rows, `counts` on board, lanes and key results, `latest_running`, `latest_running_unavailable` and `difference_unavailable` on key results, `holds` on the board, and `plan`, `expected_objectives`, `difference_unavailable` and `furthest_behind` on `overview`.
+  `GET /api/v1/views/board` adds `display_state`, `display_rank`, `running_since`, `worker_unavailable`, `model_unavailable` and `first` on item rows.
+  `display_rank` starts at one within each key result. Cancelled rows have no rank.
+  The view adds `counts` on the board, lanes and key results, and `difference_unavailable` on lanes and key results.
+  Key results add `latest_running` and `latest_running_unavailable`. The board adds `holds`.
+  The `overview` adds `plan`, `expected_objectives`, `difference_unavailable` and `furthest_behind`.
   HTTP views keep `contract_version: 9`.
 - **Item view and commits.** `stage_artifacts` entries add `role`, `attempt` and `at`, and `present` adds `repair_run_id`.
   `GET /api/v1/dossiers/{id}/commits/{sha256}` serves a delivery's commit ID, message and diff as `text/plain`.
-  Run completion receipts accept `commits` and `landing_counts`; L0 refuses a receipt whose commit message fails the secret scan.
+  `POST /node/receipt` accepts `commits`. L0 records them as `delivery_commits` on `run.completed` and refuses a receipt whose commit message fails the secret scan.
+  `POST /node/record-side-effect` accepts `Landing` with `height` and `added`. L0 records the counts as `landing_count` on `side_effect.committed`.
 - **Efficiency.** `metric_def_ver` goes from `7` to `8`. Cost, token and cache-write readings add `coverage` and `cache_write_coverage`, and unavailable cost reasons group by cause with counts instead of listing run IDs.
+  The headline cost per confirmed item excludes an item if any run lacks a cost. Its `coverage` counts items.
+  Model averages divide the totals from measured runs by the number of items those runs belong to.
+  The token table in `teuet efficiency` adds `PARTS FROM` before `SHARE OF WINDOW TOKENS`.
   Explicit `--from`/`--to` bounds count to the second, and sub-day CLI headers include time and `UTC`.
 - **Join trial and human decisions.** `POST /api/v1/join/trial` runs or reuses a machine's join trial with a human credential and no supervisor session.
   Cap-only steers must be sent without planning changes; cap-only steers, human verdicts, side-effect authorization Asks, human addressee Ask withdrawals and proposal rejections work with a human credential while a hosted supervisor holds the lease.
   `teuet setup` JSON adds `supervisor_note`.
+- **Hosted restarts.** With `host_l3.resume_args` omitted, Claude and agy now use `--continue` and Codex uses `resume --last`.
+  Set an empty list to start a fresh session on restart. The host preserves that list when saving the configuration.
 - **Extension pins.** Pin unmarked contracts and runtime adapters to `v0.14.0`. The runtime handshake stays at `1.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
 
 ### Upgrade from v0.13.0
