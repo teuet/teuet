@@ -122,9 +122,12 @@ async function fallbackWarm(c) {
 const warm = (c) => modules().then((m) => (m.prefetchItem ? m.prefetchItem(W.ctx, c.handle, m.locate?.(W.view, c.handle)) : fallbackWarm(c))).catch(() => null);
 
 let tip = null;
-function hideTip() {
+let tipAnchor = null;
+function hideTip(anchor) {
+  if (anchor && anchor !== tipAnchor) return;
   tip?.remove();
   tip = null;
+  tipAnchor = null;
 }
 
 function tipLines(c, stage, asOf) {
@@ -144,6 +147,7 @@ function tipLines(c, stage, asOf) {
 
 function placeTip(anchor, mine) {
   tip = mine;
+  tipAnchor = anchor;
   document.body.append(mine);
   const r = anchor.getBoundingClientRect();
   const w = mine.offsetWidth;
@@ -174,7 +178,7 @@ const rowHooks = {
   get me() { return principalId(W.ctx.me); },
   get status() { return W.status; },
   bindTitle(anchor, titleEl) {
-    hoverIntent(anchor, { open: 150, close: 100, longPress: 400, onOpen: () => showTitleTip(anchor, titleEl), onClose: hideTip });
+    hoverIntent(anchor, { onOpen: () => showTitleTip(anchor, titleEl), onClose: () => hideTip(anchor) });
   },
   bind(row) {
     row.addEventListener("click", (e) => {
@@ -190,7 +194,7 @@ const rowHooks = {
     row.addEventListener("pointerdown", () => warm(row._cell));
     hoverIntent(row, { open: 150, close: 0, longPress: 1e9, onOpen: () => warm(row._cell) });
     for (const cell of row.querySelectorAll(".cell, .w-mark")) {
-      hoverIntent(cell, { open: 150, close: 100, longPress: 400, onOpen: () => showTip(cell, row), onClose: hideTip });
+      hoverIntent(cell, { onOpen: () => showTip(cell, row), onClose: () => hideTip(cell) });
     }
   },
 };

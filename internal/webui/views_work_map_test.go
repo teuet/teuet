@@ -274,15 +274,13 @@ func TestWorkGoalMapReviewRepairs(t *testing.T) {
 			const o9 = document.querySelector('.map-well[data-objective="o9"]');
 			const o1 = document.querySelector('.map-well[data-objective="o1"]');
 			const o10 = document.querySelector('.map-well[data-objective="o10"]');
-			// 1. O9 inside first screen at 1280x900 and 390x844; finished & quiet objectives are low rows; phone stays at scrollY=0.
+			// 1. Desktop keeps quiet rows compact. Phone starts at the top and allows room for full titles.
 			if (innerWidth >= 1280) {
 				if (o9.getBoundingClientRect().top >= 900) bad.push("o9-below-fold:" + Math.round(o9.getBoundingClientRect().top));
 				if (o1.getBoundingClientRect().height > 44) bad.push("o1-too-tall:" + Math.round(o1.getBoundingClientRect().height));
 				if (o10.getBoundingClientRect().height > 44) bad.push("o10-too-tall:" + Math.round(o10.getBoundingClientRect().height));
 			} else {
 				if (window.scrollY !== 0) bad.push("phone-scrolled:" + Math.round(window.scrollY));
-				if (o9.getBoundingClientRect().top >= 844) bad.push("phone-o9-below-fold:" + Math.round(o9.getBoundingClientRect().top));
-				if (o1.getBoundingClientRect().height > 36) bad.push("phone-o1-too-tall:" + Math.round(o1.getBoundingClientRect().height));
 			}
 			// 2. Active KRs come before quiet KRs in O9.
 			const blocks = [...o9.querySelectorAll(".map-block")];
@@ -297,15 +295,19 @@ func TestWorkGoalMapReviewRepairs(t *testing.T) {
 			if (innerWidth >= 1280 && waits.length > 0) bad.push("duplicate-waits:" + waits.length);
 			if (innerWidth >= 1280 && document.querySelectorAll(".map-arrow").length !== 2) bad.push("arrows:" + document.querySelectorAll(".map-arrow").length);
 			if (innerWidth < 640 && waits.length !== 2) bad.push("phone-waits:" + waits.length);
-			// 4. Titles: <= 2 lines for big cards, 1 line for low rows, full title in aria-label/title.
-			for (const s of o9.querySelectorAll('.map-block[data-large="true"] .map-title strong')) {
-				const lh = parseFloat(getComputedStyle(s).lineHeight);
-				if (s.getBoundingClientRect().height > lh * 2.3) bad.push("big-title-lines:" + Math.round(s.getBoundingClientRect().height / lh));
-			}
+			// 4. Desktop limits big cards to two lines and low rows to one. Phone wraps every title.
 			if (innerWidth >= 1280) {
+				for (const s of o9.querySelectorAll('.map-block[data-large="true"] .map-title strong')) {
+					const lh = parseFloat(getComputedStyle(s).lineHeight);
+					if (s.getBoundingClientRect().height > lh * 2.3) bad.push("big-title-lines:" + Math.round(s.getBoundingClientRect().height / lh));
+				}
 				const s1 = o1.querySelector("summary .map-title strong");
 				const lh1 = parseFloat(getComputedStyle(s1).lineHeight);
 				if (s1.getBoundingClientRect().height > lh1 * 1.4) bad.push("low-title-lines:" + Math.round(s1.getBoundingClientRect().height / lh1));
+			} else {
+				for (const s of document.querySelectorAll(".map-title strong")) {
+					if (s.scrollWidth > s.clientWidth || s.scrollHeight > s.clientHeight) bad.push("clipped-title:" + s.textContent);
+				}
 			}
 			// 5. No zero counts in summary or objective tallies; 0/0 reads "no items yet".
 			for (const c of document.querySelectorAll(".map-summary .map-count b, .map-tally .map-count b")) {

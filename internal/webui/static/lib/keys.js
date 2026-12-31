@@ -5,7 +5,7 @@ import { el } from "./components.js";
 import { t } from "./i18n.js";
 import { scrollToAndFlash } from "./motion.js";
 
-const ROWS = ".w-row, .item-row, tbody > tr, .feed-entry, .decisions-l3-row";
+const ROWS = ".w-row, .item-row, tbody > tr, .feed-entry, .decisions-l3-row, .fleet-worker";
 export const VIEW_JUMPS = [
   { key: "w", view: "work" },
   { key: "a", view: "activity" },

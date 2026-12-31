@@ -1,11 +1,63 @@
 package webui_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
 )
+
+func TestWorkTitleVisibility(t *testing.T) {
+	t.Parallel()
+	goal := strings.Repeat("Release readiness ", 10)
+	result := "Verify " + strings.Repeat("abcdef", 24)
+	h := newWorkShell(t, workBoard([]wObj{
+		{title: goal, krs: []wKR{{title: result, items: []wItem{{state: domain.DossierRunning}}}}},
+		{title: goal, krs: []wKR{{title: "Done", items: landed(8)}}},
+	}))
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, browser, 390, 844, true)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".map-title strong").length === 3 && document.querySelectorAll(".w-row").length === 9`)
+	if got := browser.EvalString(t, `[...document.querySelectorAll(".map-title strong")]
+		.filter(n => n.scrollWidth > n.clientWidth || n.scrollHeight > n.clientHeight)
+		.map(n => n.closest("a, summary").dataset.kr || n.closest(".map-well").dataset.objective).join(",")`); got != "" {
+		t.Errorf("clipped phone map titles: %s", got)
+	}
+
+	setViewport(t, browser, 920, 900, false)
+	browser.Eval(t, holdClock)
+	browser.Eval(t, `document.querySelector(".o-title").focus()`)
+	browser.WaitSelector(t, ".w-tip")
+	// Tab through the meter to the band before the previous tooltip's close timer runs.
+	for range 2 {
+		browser.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "rawKeyDown", "key": "Tab", "windowsVirtualKeyCode": 9}, nil)
+		browser.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": "Tab", "windowsVirtualKeyCode": 9}, nil)
+		if browser.Eval(t, `document.activeElement === document.querySelector(".kr-band")`) == true {
+			break
+		}
+	}
+	if got := browser.EvalString(t, `document.activeElement.className`); got != "kr-band" {
+		t.Fatalf("Tab reached %q, want the first key result band", got)
+	}
+	browser.Eval(t, `window.__clock.advance(100)`)
+	if got := browser.EvalString(t, `document.querySelector(".w-tip")?.textContent || ""`); got != result {
+		t.Errorf("after Tab and the previous title's close timer, got %q, want the full key result", got)
+	}
+	browser.Eval(t, `document.activeElement.blur()`)
+	browser.Eval(t, `window.__clock.advance(100)`)
+	browser.Eval(t, `document.querySelector(".kr-band").dispatchEvent(new PointerEvent("pointerdown", {bubbles: true, pointerType: "touch"}))`)
+	browser.Eval(t, `window.__clock.advance(400)`)
+	if got := browser.EvalString(t, `(() => {
+		const tip = document.querySelector(".w-tip");
+		if (!tip || tip.textContent !== `+strconv.Quote(result)+`) return "missing full title";
+		return String(tip.scrollWidth - tip.clientWidth);
+	})()`); got != "0" {
+		t.Errorf("touch tooltip horizontal overflow in pixels: %s", got)
+	}
+}
 
 // TestWorkKeyboardKeysFocusAndFullTitles verifies Work can be used without a mouse:
 //  1. j/k move through item rows only (skipping rail entries and empty KRs), Enter opens the marked row,

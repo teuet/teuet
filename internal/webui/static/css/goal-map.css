@@ -214,7 +214,14 @@
   .map-well details[open] summary::before { content: "▾"; }
   .map-well details:not([open]) :is(.map-meter, .map-tally) { display: none; }
   .map-well[data-low="true"] .map-meter { width: auto; }
-  .map-well details:not([open]) .map-title strong { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; -webkit-line-clamp: unset; }
+  .map-well[data-low="true"] summary .map-title strong,
+  .map-well summary .map-title strong,
+  .map-block[data-large="true"] .map-title strong {
+    display: block;
+    white-space: normal;
+    overflow: visible;
+    -webkit-line-clamp: unset;
+  }
   .map-results, .map-well[data-low="true"] .map-results { padding: 6px 0; flex-wrap: wrap; }
   .map-minis { flex-basis: 100%; }
   .map-block[data-large="true"] { max-width: 100%; }

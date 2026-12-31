@@ -391,6 +391,26 @@ func TestInsightsNeverSelectsDisabledWindow(t *testing.T) {
 // TestFleetRunStageHasNoOrphanSeparator: a run item with no title must never render its stage with
 // a leading "·" and nothing of its own before it (L3 screenshot review: "· Build") -- the stage
 // reads as a plain word, separated from the title only when there actually is one.
+func TestFleetKeyboardOpensRunningItem(t *testing.T) {
+	t.Parallel()
+	view := compactFixture()
+	var served atomic.Pointer[domain.NowView]
+	served.Store(&view)
+	srv := fleetShell(t, &served)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	browser.Navigate(t, srv.URL+"/#/fleet")
+	browser.Wait(t, `document.querySelectorAll(".fleet-worker a").length === 2`)
+	for _, move := range []string{"j", "j", "k"} {
+		key(t, browser, move)
+	}
+	if got := browser.EvalString(t, `document.querySelector(".fleet-worker.row-selected a")?.hash || ""`); got != "#/work/O4.KR2.W11" {
+		t.Fatalf("j,j,k marked %q, want first worker's item", got)
+	}
+	browser.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "rawKeyDown", "key": "Enter", "windowsVirtualKeyCode": 13}, nil)
+	browser.Wait(t, `location.hash === "#/work/O4.KR2.W11"`)
+}
+
 func TestFleetRunStageHasNoOrphanSeparator(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
