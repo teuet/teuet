@@ -523,7 +523,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			}
 			detached := slices.Contains(d.Tags, domain.TagDetached)
 			mine := d.Owner == owner || wc.awaited[d.ID] || ((!filed(d) || detached) && wc.isCreator(d))
-			krClosed := !detached && filed(d) && wc.krOpen[d.KRID] == 0 && wc.krMine[d.KRID]
+			krClosed := filed(d) && wc.krOpen[d.KRID] == 0 && wc.krMine[d.KRID]
 			afterState, hasState := changeString(ev, "state")
 			closed := hasState && domain.TerminalState(domain.DossierState(afterState))
 			ended = ended || closed && d.Owner == owner

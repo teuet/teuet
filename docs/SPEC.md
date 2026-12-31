@@ -1589,7 +1589,7 @@ Irreversible actions are **never** auto-approved.
 | When | What |
 |---|---|
 | At once | A new rejection, failed check or question; an L2 transfer; an item stopped or refused twice per goal revision; an item marked with `teuet await` that needs a person; a person's word; a pressing Ask, alert or P0 finding for the caller; a remark or transfer on their item; words to the supervisor (§7.8); the answer or expiry of their work request; any other event of a goal with L2 off; any state change of `--dossier <D>` |
-| 60 s after the first, or with the above | Closed awaited items, KRs with all items confirmed, `upstream_changed` alerts, other pressing findings |
+| 60 s after the first, or with the above | Closed awaited items, the last open item of a named key result closing even with `--detach`, `upstream_changed` alerts, other pressing findings |
 | With the next wake, after 30 minutes, or with the row above at once when the caller's last unfinished item closes | At most 40 lines: what changed below a closed item, also when its alert is settled, ordinary closings, settlements by L2 or a rule, runtime changes |
 
 - The reason for a return stays in the history of its round.

@@ -436,8 +436,8 @@ type DossierDraft struct {
 	RequiredCapabilities []string     `json:"required_capabilities,omitempty"`
 }
 
-// TagDetached marks an item created with `teuet do --detach` so its closing goes to the
-// supervisor summary rather than waking the supervisor on its own (SPEC §7.4).
+// TagDetached marks an item created with `teuet do --detach` for the creator's
+// supervisor summary. The last item of a named key result still wakes L3 (SPEC §7.4).
 const TagDetached = "detached"
 
 // Setting says who set an order, a first place or a limit, when and why (SPEC §7.3).
