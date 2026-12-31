@@ -17,7 +17,6 @@ import (
 
 var m2EvidenceKinds = slices.Concat(findingEvidenceKinds, []domain.EventKind{
 	domain.EventRunLeased, domain.EventIntentRevised,
-	domain.EventSideEffectCommitted,
 	domain.EventBlindSampleSelected, domain.EventBlindSampleReviewed,
 	domain.EventSteerApplied, domain.EventVerdictRecorded,
 	domain.EventPolicyPromoted, domain.EventPolicyRolledBack,

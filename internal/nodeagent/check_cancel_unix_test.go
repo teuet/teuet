@@ -80,6 +80,9 @@ type checkReceiptClient struct {
 
 func (c *checkReceiptClient) RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error) {
 	run, err := c.fakeKernelClient.RecordReceipt(ctx, req)
+	if req.Outcome == domain.RunCancelled {
+		return run, err // what a run ended by L0 used
+	}
 	c.done <- req.RunID
 	return run, err
 }

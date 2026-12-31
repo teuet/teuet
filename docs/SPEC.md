@@ -2202,6 +2202,10 @@ Doctor warns if Linux cannot read pressure.
 
 A finished run records CPU seconds from reaped commands and their waited-for descendants, and its highest sampled process-tree memory.
 Missing samples or incomplete process accounting have a reason.
+A merge without a sample is also sampled as one of its commands starts, since they can all end between two periodic samples.
+A sample that could not be read does not take back the highest one read before.
+When L0 ended a run itself and refuses its receipt, the node reports once what the run used, for every role; a run whose node is gone has no measurement.
+macOS and Windows nodes report both readings as unavailable.
 It carries the time to lease, split by the scheduler’s observed causes, including resource waits, earlier runs of the same item and queue order.
 L0 records cause changes on maintenance passes and carries forward recorded pool or quota waits from before queueing.
 Time without an observed cause is reported as unobserved.
@@ -2756,7 +2760,7 @@ K7 applies to every reading.
 | Metric | Formula |
 |---|---|
 | **Active corrections per confirmed dossier** | `count(active corrections in W) / count(dossiers confirmed in W)`. An *active correction* is a `human` or `human-relayed` state-mutating steer outside routing-only changes (§2.7), or a `reject`/`modify` verdict on agent output, with `unsolicited=true`, i.e. not answering an Ask or a blind-sample request (§5.6), or a rule a person adds or says again (§6.5). Denied relayed entries are excluded. |
-| **Post-confirmation defect rate** | `count(mature confirmed dossiers with ≥1 defect.reported in [confirmed_at, confirmed_at+D)) / count(mature confirmed dossiers)`. D default **30 days**. Mature means `confirmed_at` is in `[W.from−D, W.to−D)` and `confirmed_at+D` is at or before `asOf`. |
+| **Post-confirmation defect rate** | `count(mature confirmed dossiers with ≥1 defect.reported in [confirmed_at, confirmed_at+D)) / count(mature confirmed dossiers)`. D default **30 days**. `confirmed_at` is the first confirmation of the item, so a reopened item stays in the cohort and its reopening counts as a defect. Mature means `confirmed_at` is in `[W.from−D, W.to−D)` and `confirmed_at+D` is at or before `asOf`. Without a mature confirmation the reading names the day the first one matures. |
 | **Cost per confirmed dossier** | Mean cost of fully priced dossiers confirmed in W. Count §10 amounts for all non-shadow runs through W.to, including earlier rounds, and hosted supervisor usage tied to the dossier through W.to. Include a dossier only if it has at least one amount and every counted run and usage has an amount. The ratio gives fully priced dossiers over all confirmations. The sample size counts all confirmations. Add the priced cost of non-item non-shadow runs overlapping W and untied hosted supervisor usage in W, divided by all confirmations. Name missing shared costs in the note. Show the priced untied supervisor cost separately as `shared_supervisor_cost`. The mean is unavailable when no dossier is fully priced. Per-dossier attributable cost (`dossier_costs`) uses §10 amounts for non-shadow runs overlapping W so spending on unconfirmed items stays visible. Execution roles are worker, reviewer, verifier, and merge. Meta roles are coordinator, auditor, and proposer. |
 
 Only `confirmed` dossiers appear in rate denominators.
@@ -2779,8 +2783,13 @@ Reports split confirmations by `confirm_basis`.
   The ratio gives priced runs over all overlapping runs, including unsettled ones.
   The sample size counts all overlapping runs.
   The share is unavailable without a positive priced total.
-- **Linkage rate** = commits linked to an item when first seen / observed Git commits on registered repositories.
-  Excluded are baseline commits from before the registration, unlinked fleet-only commits, and unlinked commits recorded as any delivery or as the landed result of a committed merge or publication.
+- **Linkage rate** = commits that belong to an item / observed Git commits on registered repositories.
+  A commit belongs to an item when the scan links it at first sight or when it is the landed result of a committed merge or publication.
+  A landed result counts once, whether or not L0 can scan the repository.
+  Excluded are baseline commits from before the registration, unlinked fleet-only commits, and the scan's own sighting of a delivery or a landed result.
+  With each landing the node reports how many commits the branch holds and how many the landing put there.
+  Where no scan has read the branch since, the difference between two successive landings counts as commits outside an item.
+  Such commits are counted from the second landing a branch has with these counts.
   Work that produces no commit is out of scope.
 - **Structure:** `active_global_rule_count` (unavailable without an active policy pack).
   Kernel lines are `make size`, not a metric.
@@ -2897,6 +2906,8 @@ A final check failure or rejection is a miss as soon as it occurs.
 Acceptance is a pass only for the first delivery without an earlier failure, rejection or rework.
 Exclude deliveries still awaiting a result and divide passes by all scored deliveries.
 Declared cost share uses current declared cost.
+An effort without a declared cost of its own has the cost of its model.
+The share is unavailable for a model that no pool declares with a cost now.
 `model_use` groups runtime, model, effort and role, excluding verifier and merge.
 It shows runs, tokens, runtime share, first-pass rate and per-confirmation tokens and cost.
 Its token figures add the runs that report usage, and its cost the runs with a §10 amount, each with its coverage (§10).

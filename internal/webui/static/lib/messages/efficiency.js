@@ -220,6 +220,13 @@ export const messages = {
   "efficiency.cost.top": { en: "Most expensive items (top {n})", zh: "成本最高的条目（前 {n}）" },
   // L0 sentences from metrics and evolution. Keep the English wording exact.
   "reason.no mature confirmations for ledger-reported defects": { en: "no mature confirmations for ledger-reported defects", zh: "没有已满缺陷观察期的确认记录" },
+  "reason.no_mature_confirmations": {
+    en: "no confirmation is {days} days old yet; the first one is on {from}",
+    zh: "还没有满 {days} 天的确认记录，最早的一条将于 {from} 期满",
+  },
+  "reason.no declared cost": { en: "no pool declares a cost for this model now", zh: "目前没有运行池为该模型声明成本" },
+  "reason.conflicting declared costs": { en: "pools declare different costs for this model", zh: "各运行池为该模型声明的成本不一致" },
+  "reason.no positive finite declared cost total": { en: "the declared costs add up to nothing", zh: "已声明成本的合计为零" },
   "reason.no reviewed blind samples in the window": { en: "no reviewed blind samples in the window", zh: "此时段没有已审阅的盲抽样本" },
   "reason.no decided findings in the window": { en: "no decided findings in the window", zh: "此时段没有已裁定的发现" },
   "reason.no human active corrections in the window": { en: "no human active corrections in the window", zh: "此时段没有人工主动修正" },

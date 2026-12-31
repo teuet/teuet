@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/testutil/testcmd"
@@ -92,5 +93,24 @@ func TestRunReceiptMeasuresChildResources(t *testing.T) {
 	got := receipt.ProcessUsage
 	if got == nil || got.PeakBytes == nil || *got.PeakBytes < 32<<20 || got.CPUSeconds == nil || *got.CPUSeconds < 0.02 {
 		t.Fatalf("receipt usage = %+v, want peak memory and CPU from the child", got)
+	}
+}
+
+// TestShortMergeLeavesMemorySample: the commands of a merge end between two periodic samples, so
+// the node reads the memory as one of them starts.
+func TestShortMergeLeavesMemorySample(t *testing.T) {
+	x := newExternalDrill(t, "fake")
+	x.bind("")
+	machine := x.node.readMachine()
+	machine.runMemory = plugin.RunMemory
+	x.node.cfg.Machine = func() Machine { return machine }
+	x.create("Land on the local branch")
+	x.deliver(x.commit(x.main(), "a.txt=1"))
+	lease := x.pull(domain.RunMerge)
+	defer x.node.countRun(*lease.Run)()
+	receipt := x.node.executeRun(x.ctx, *lease.Run, lease)
+	x.equal("merge "+receipt.ErrorMessage, receipt.Outcome, domain.RunSucceeded)
+	if usage := receipt.ProcessUsage; usage == nil || usage.PeakBytes == nil || *usage.PeakBytes == 0 {
+		t.Fatalf("memory of the merge = %+v, want one sample", usage)
 	}
 }

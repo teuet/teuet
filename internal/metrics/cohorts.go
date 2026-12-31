@@ -66,7 +66,9 @@ func confirmations(dossiers []domain.Dossier, evidence evidenceIndex, window dom
 	return confirmed
 }
 
-func confirmationCohorts(dossiers []domain.Dossier, evidence evidenceIndex, report *Report) (confirmed, mature, defects cohort) {
+// confirmationCohorts also returns why the mature cohort is empty. An item is followed from its
+// first confirmation, so a reopened one stays in the cohort it escaped from.
+func confirmationCohorts(dossiers []domain.Dossier, evidence evidenceIndex, report *Report) (confirmed, mature, defects cohort, immature string) {
 	report.ConfirmedByBasis = map[domain.ConfirmBasis]int{
 		domain.ConfirmProbe: 0,
 		domain.ConfirmHuman: 0,
@@ -79,16 +81,31 @@ func confirmationCohorts(dossiers []domain.Dossier, evidence evidenceIndex, repo
 	if !matureWindow.To.IsZero() {
 		matureWindow.To = matureWindow.To.Add(-DefectMaturity)
 	}
+	var firstMature time.Time
 	for _, dossier := range dossiers {
-		if dossier.State != domain.DossierConfirmed || dossier.ConfirmedAt == nil {
+		at, confirmation := firstConfirmation(dossier, evidence)
+		if at.IsZero() {
 			continue
 		}
-		at := *dossier.ConfirmedAt
 		end := at.Add(DefectMaturity)
-		if end.After(report.AsOf) || !InWindow(at, matureWindow) {
+		if end.After(report.AsOf) {
+			if firstMature.IsZero() || end.Before(firstMature) {
+				firstMature = end
+			}
 			continue
 		}
-		mature.addConfirmation(dossier, evidence)
+		if !InWindow(at, matureWindow) {
+			continue
+		}
+		if dossier.ConfirmedAt != nil && dossier.ConfirmedAt.Equal(at) {
+			mature.addConfirmation(dossier, evidence)
+		} else {
+			mature.count++
+			mature.dossiers = append(mature.dossiers, dossier.ID)
+			if confirmation != nil {
+				mature.addEvent(*confirmation)
+			}
+		}
 		reported := false
 		for _, kind := range []domain.EventKind{domain.EventDefectReported, domain.EventDossierReopened} {
 			for _, event := range evidence[evidenceKey{kind, dossier.ID}] {
@@ -102,7 +119,11 @@ func confirmationCohorts(dossiers []domain.Dossier, evidence evidenceIndex, repo
 			defects.count++
 		}
 	}
-	return confirmed, mature, defects
+	immature = "no mature confirmations for ledger-reported defects"
+	if !firstMature.IsZero() {
+		immature = ReasonCode("no_mature_confirmations", map[string]any{"days": int(DefectMaturity.Hours() / 24), "from": firstMature.Format(time.DateOnly)})
+	}
+	return confirmed, mature, defects, immature
 }
 
 func (c *cohort) addConfirmation(dossier domain.Dossier, evidence evidenceIndex) {

@@ -160,3 +160,31 @@ func ascendingSeconds(n int) []time.Duration {
 	}
 	return durations
 }
+
+// A reopened item escaped from the cohort of its first confirmation and stays there. Without a
+// mature confirmation the reading says when the first one matures.
+func TestDefectCohortFollowsFirstConfirmation(t *testing.T) {
+	first := now.Add(-40 * day)
+	reopened := domain.AuditRow{EventID: "reopened", EntityKind: domain.EntityDossier, EntityID: "back", DossierID: new(domain.ID("back")), Kind: domain.EventDossierReopened, At: first.Add(5 * day)}
+	report := read(t, &reader{
+		dossiers: []domain.Dossier{{ID: "back", State: domain.DossierRunning}, confirmed("again", now.Add(-day), domain.ConfirmProbe)},
+		events: []domain.AuditRow{
+			transition("confirmed-back", "back", domain.DossierConfirmed, first), reopened,
+			transition("confirmed-again-first", "again", domain.DossierConfirmed, now.Add(-45*day)),
+			transition("confirmed-again", "again", domain.DossierConfirmed, now.Add(-day)),
+		},
+	}, domain.TimeRange{})
+	m := get(t, report, metrics.ReportedDefectRate)
+	assertRatio(t, m, 1, 2)
+	if !slices.Equal(m.NamedDossiers, []domain.ID{"again", "back"}) {
+		t.Fatalf("mature cohort = %v", m.NamedDossiers)
+	}
+
+	young := now.Add(-20 * day)
+	report = read(t, &reader{
+		dossiers: []domain.Dossier{confirmed("young", young, domain.ConfirmProbe)},
+		events:   []domain.AuditRow{transition("confirmed-young", "young", domain.DossierConfirmed, young)},
+	}, domain.TimeRange{})
+	assertUnavailable(t, get(t, report, metrics.ReportedDefectRate),
+		metrics.ReasonCode("no_mature_confirmations", map[string]any{"days": 30, "from": young.Add(30 * day).Format(time.DateOnly)}))
+}

@@ -609,6 +609,8 @@ type RecordSideEffectRequest struct {
 	Reason         string
 	// GoLandingBase is the common ancestor of a replayed Go delivery and the published head.
 	GoLandingBase string `json:",omitempty"`
+	// Landing is what the node counted on the branch at a published landing.
+	Landing *domain.LandingCount `json:",omitempty"`
 	// ConflictPaths are the files Git reported as conflicting, untrusted text from the repository.
 	ConflictPaths []string `json:",omitempty"`
 }

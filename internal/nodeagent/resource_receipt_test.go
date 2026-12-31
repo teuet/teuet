@@ -2,14 +2,17 @@ package nodeagent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/plugin"
-
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/store"
 )
 
 func TestRunReceiptReportsMissingResources(t *testing.T) {
@@ -58,5 +61,51 @@ func TestRunReceiptCollectsNamedResourceUsage(t *testing.T) {
 		got["compile"] != (domain.NamedResourceUsage{WaitSeconds: 5, HeldSeconds: 9}) ||
 		got["lint"].HeldSeconds != 1 {
 		t.Fatalf("named resource usage = %+v", got)
+	}
+}
+
+// TestEndedRunKeepsProcessMeasurement: L0 ended a run that was still at work and refuses its
+// receipt. The node then reports once what it measured, for a merge and a check too.
+func TestEndedRunKeepsProcessMeasurement(t *testing.T) {
+	x := newExternalDrill(t, "fake")
+	x.bind("")
+	x.create("Land on the local branch")
+	x.deliver(x.commit(x.main(), "a.txt=1"))
+	lease := x.pull(domain.RunMerge)
+	x.clock.at = x.clock.at.Add(dispatch.LeaseTTL + time.Second)
+	x.ok(x.l0.Sweep(x.ctx))
+	x.equal("run still live", x.live(*lease.Run), false)
+
+	x.ok(x.node.runClaimedLease(x.ctx, lease))
+	x.ok(x.db.View(x.ctx, func(r store.Reader) error {
+		run, err := r.Run(x.ctx, lease.Run.ID)
+		if err == nil && (run.Resources == nil || run.Resources.Process == nil) {
+			t.Fatalf("resources of the ended run = %+v, want what the node measured", run.Resources)
+		}
+		return err
+	}))
+}
+
+// TestFailedMemoryReadKeepsEarlierPeak: one read that fails does not take back the samples
+// before it.
+func TestFailedMemoryReadKeepsEarlierPeak(t *testing.T) {
+	machine := roomForOne()
+	reads := 0
+	machine.runMemory = func([]string) (map[string]uint64, error) {
+		if reads++; reads > 1 {
+			return nil, errors.New("cannot read process PSS")
+		}
+		return map[string]uint64{"mark": 5 << 20}, nil
+	}
+	ag := aliceNode(t, Config{Machine: func() Machine { return machine }}, &fakeKernelClient{}, &fakeRuntime{})
+	defer ag.countRun(domain.Run{ID: "run", Role: domain.RunWorker})()
+	ag.markRunMemory("run", "mark")
+	for range 2 {
+		if err := ag.sampleRunMemory(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if usage := ag.processUsage("run", &runCPU{}); usage.PeakBytes == nil || *usage.PeakBytes != 5<<20 {
+		t.Fatalf("process usage = %+v, want the peak of the first sample", usage)
 	}
 }

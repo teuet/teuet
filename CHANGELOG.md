@@ -21,6 +21,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A stage says what it lists.** On the item page each stage keeps “This delivery” apart from “Earlier attempts”, and both headings count their rows.
   The summary of a stage names both, for example “not started in this round · 3 from earlier attempts”, also in the preview in Work.
   Build lists every run of the round, Verify keeps earlier check results, and “Nothing recorded” appears only when a stage has neither part.
+- **Efficiency figures that stayed empty get their data.** The linkage rate counts every landing as a commit of its item, also where the server has no checkout of the repository; nodes report what else arrived on the branch.
+  Short merges leave a memory sample, and a run the server ended itself still reports its CPU time and memory.
+  A reopened item counts as an escaped defect of its first confirmation, and the figure names the day the first confirmation is 30 days old.
+  A model profile whose effort has no cost of its own uses the cost of its model for the declared cost share.
+  `metric_def_ver` goes from 7 to 8.
 
 ## [0.13.0] - 2026-12-31
 

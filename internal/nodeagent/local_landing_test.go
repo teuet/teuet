@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -70,4 +71,38 @@ func TestLocalLandingIsReadBack(t *testing.T) {
 		x.pass(x.node, time.Second)
 		x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectOutcomeUnknown)
 	})
+}
+
+// TestLandingReportsBranchCount: with each landing the node tells L0 how many commits the branch
+// holds and how many the landing put there, so that L0 can count what arrived outside an item
+// without a checkout.
+func TestLandingReportsBranchCount(t *testing.T) {
+	x := newExternalDrill(t, "fake")
+	x.bind("")
+	land := func(goal, file string) domain.LandingCount {
+		t.Helper()
+		d := x.create(goal)
+		x.deliver(x.commit(x.main(), file))
+		_, receipt := x.merge()
+		x.equal("merge "+receipt.ErrorMessage, receipt.Outcome, domain.RunSucceeded)
+		rows, err := x.l0.Audit(x.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventSideEffectCommitted}, EntityIDs: []domain.ID{domain.ID(x.effect(d).OpID)}})
+		x.ok(err)
+		var count domain.LandingCount
+		for _, row := range rows {
+			for _, change := range row.Detail.Changes {
+				if change.Field == domain.LandingCountField {
+					x.ok(json.Unmarshal(change.After, &count))
+				}
+			}
+		}
+		return count
+	}
+	first := land("First", "a.txt=1")
+	byHand := x.commit(x.main(), "hand-1.txt=1", "hand-2.txt=1")
+	testGit(t, x.root, "update-ref", "refs/heads/main", byHand)
+	second := land("Second", "b.txt=1")
+	x.equal("repository", second.RepoID, x.repo.ID)
+	x.equal("branch", second.Branch, "refs/heads/main")
+	x.equal("commits of the first landing", first.Added, 1)
+	x.equal("commits outside an item", second.Height-first.Height-second.Added, 2)
 }

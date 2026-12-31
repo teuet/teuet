@@ -16,7 +16,7 @@ import (
 
 // Metric definitions and reporting thresholds are fixed by SPEC §13 and Appendix A.
 const (
-	DefinitionVersion = 7 // 7: cost and overhead report priced coverage
+	DefinitionVersion = 8 // 8: landings count in the linkage rate; defects follow the first confirmation
 	Window            = 28 * 24 * time.Hour
 	DefectMaturity    = 30 * 24 * time.Hour
 	HitWindow         = 24 * time.Hour
@@ -110,7 +110,7 @@ type reporter struct {
 // Earlier openings, scans and run events can supply evidence for a window.
 var historicalEvidence = []domain.EventKind{
 	domain.EventDossierStateChanged, domain.EventDefectReported, domain.EventDossierReopened,
-	domain.EventAskOpened, domain.EventRepoScanned,
+	domain.EventAskOpened, domain.EventRepoScanned, domain.EventSideEffectCommitted,
 	domain.EventRunCompleted, domain.EventRunReceipt, domain.EventHostedTokenUsage,
 }
 
@@ -243,7 +243,7 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 				}
 			}
 
-			confirmed, mature, defects := confirmationCohorts(dossiers, evidence, report)
+			confirmed, mature, defects, immature := confirmationCohorts(dossiers, evidence, report)
 			var corrections, interventions cohort
 			var active []Correction
 			for _, event := range actions {
@@ -272,7 +272,7 @@ func (r *reporter) measure(ctx context.Context, window, resources domain.TimeRan
 			report.Measurements = []Measurement{
 				rate(ActiveCorrections, corrections, confirmed, asOf, "no confirmed dossiers in the window"),
 				rate(HumanInterventions, interventions, confirmed, asOf, "no confirmed dossiers in the window"),
-				rate(ReportedDefectRate, defects, mature, asOf, "no mature confirmations for ledger-reported defects"),
+				rate(ReportedDefectRate, defects, mature, asOf, immature),
 				median, p95, linkage, costPer, metaShare,
 			}
 			if efficiency == nil {

@@ -19,3 +19,10 @@ func ObserveProcess(ctx context.Context, state *os.ProcessState, incomplete bool
 		observe(state, incomplete)
 	}
 }
+
+type processStartKey struct{}
+
+// WithProcessStart is told when a command of a run has started and is still running.
+func WithProcessStart(ctx context.Context, started func()) context.Context {
+	return context.WithValue(ctx, processStartKey{}, started)
+}

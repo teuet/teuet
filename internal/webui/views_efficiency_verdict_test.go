@@ -119,3 +119,42 @@ func TestEfficiencyVerdictStripAndCollapse(t *testing.T) {
 	}
 	browser.AssertClean(t)
 }
+
+// TestEfficiencyReasonsSayWhen: a figure without data says why and from when, in both languages.
+func TestEfficiencyReasonsSayWhen(t *testing.T) {
+	t.Parallel()
+	chrome := cdp.RequireChromium(t)
+	srv := insightsServer(t, func(int) domain.EfficiencyView {
+		view := liveShapedEfficiency(newGovMockState().efficiency)
+		at := view.AsOf
+		view.Primary[0].Reading = domain.Unavailable[float64](`{"code":"no_mature_confirmations","days":30,"from":"2027-01-09"}`, at)
+		row := domain.ProfileWorkType{WorkType: "all", Worker: true, Complexity: domain.ComplexityS, Runs: 5, SuccessRate: domain.Measured(.5, at), ReworkRate: domain.Measured(.5, at), MedianDispatchToConfirmed: domain.Measured(840.0, at), Cost: domain.Measured(1.5, at)}
+		view.Profiles = []domain.ModelProfile{{Runtime: "codex", Model: "alice", Effort: "high", Runs: 5, DeclaredCostShare: domain.Unavailable[float64]("no declared cost", at), ByWorkType: []domain.ProfileWorkType{row}}}
+		view.ProfilesTotal = domain.ListCount{Total: 1}
+		return view
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	browser := cdp.Start(t, ctx, chrome)
+	for _, tc := range []struct {
+		lang string
+		want []string
+	}{
+		{"en", []string{"no confirmation is 30 days old yet; the first one is on 2027-01-09", "no pool declares a cost for this model now"}},
+		{"zh", []string{"还没有满 30 天的确认记录，最早的一条将于 2027-01-09 期满", "目前没有运行池为该模型声明成本"}},
+	} {
+		browser.Navigate(t, srv.URL+"/#/insights/efficiency")
+		browser.Eval(t, `localStorage.setItem("teuet.lang", "`+tc.lang+`")`)
+		browser.Navigate(t, srv.URL+"/?"+tc.lang+"#/insights/efficiency")
+		browser.WaitSelector(t, `.profile-table tbody tr`)
+		text := browser.EvalString(t, `document.querySelector('[data-view="efficiency"]').textContent`)
+		for _, want := range tc.want {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s page misses %q", tc.lang, want)
+			}
+		}
+		if strings.Contains(text, "no_mature_confirmations") {
+			t.Errorf("%s page shows the code of the reason", tc.lang)
+		}
+	}
+}

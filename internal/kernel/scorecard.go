@@ -132,6 +132,14 @@ func modelProfiles(samples map[ScorecardKey]map[string][]scorecardSample, costs 
 		key  ScorecardKey
 		runs int
 	}
+	// An effort without a declaration of its own has the cost of its model.
+	declared := func(key ScorecardKey) (*float64, bool) {
+		cost, ok := costs[key]
+		if !ok {
+			cost, ok = costs[ScorecardKey{Runtime: key.Runtime, Model: key.Model}]
+		}
+		return cost, ok
+	}
 	ranked := make([]rankedProfile, 0, len(samples))
 	weights := make(map[ScorecardKey]float64)
 	for key, byWorkType := range samples {
@@ -140,7 +148,7 @@ func modelProfiles(samples map[ScorecardKey]map[string][]scorecardSample, costs 
 			runs += len(work)
 		}
 		ranked = append(ranked, rankedProfile{key, runs})
-		if cost := costs[key]; cost != nil {
+		if cost, _ := declared(key); cost != nil {
 			weights[key] = float64(runs) * *cost
 		}
 	}
@@ -164,8 +172,8 @@ func modelProfiles(samples map[ScorecardKey]map[string][]scorecardSample, costs 
 			Runtime: key.Runtime, Model: key.Model, Effort: key.Effort, Runs: rank.runs,
 			ByWorkType: efficiencyProfileRows(samples[key], asOf),
 		}
-		switch cost, declared := costs[key]; {
-		case !declared:
+		switch cost, ok := declared(key); {
+		case !ok:
 			profile.DeclaredCostShare = domain.Unavailable[float64]("no declared cost", asOf)
 		case cost == nil:
 			profile.DeclaredCostShare = domain.Unavailable[float64]("conflicting declared costs", asOf)
@@ -207,11 +215,8 @@ func profileDeclaredCosts(pools []domain.PoolSnapshot) map[ScorecardKey]*float64
 			continue
 		}
 		for _, model := range pool.ModelCapabilities {
-			efforts := model.Efforts
-			if len(efforts) == 0 {
-				efforts = []domain.EffortProfile{{}}
-			}
-			for _, effort := range efforts {
+			// The entry without an effort is the cost of the model itself.
+			for _, effort := range append([]domain.EffortProfile{{}}, model.Efforts...) {
 				key := ScorecardKey{Runtime: pool.Runtime, Model: model.Name, Effort: effort.Name}
 				_, cost := model.EffortTierCost(effort)
 				if cost == nil || *cost < 0 || math.IsNaN(*cost) || math.IsInf(*cost, 0) {
