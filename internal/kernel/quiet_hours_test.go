@@ -125,7 +125,7 @@ func TestDailyDigestKeyedOnMemberTimezone(t *testing.T) {
 
 	unwrap(ff.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: owner.ID, Timezone: "Asia/Tokyo"}))(t)
 	unwrap(ff.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: "owner-west", Timezone: "America/Los_Angeles"}))(t)
-	unwrap(ff.svc.CreateDossier(ctx, owner, domain.DossierDraft{
+	unwrap(ff.svc.CreateDossier(ctx, domain.Principal{ID: "owner-west", Kind: domain.PrincipalHuman}, domain.DossierDraft{
 		KRID: ff.kr.ID, Owner: "owner-west", Intent: domain.IntentDraft{Goal: "West coast work"},
 	}))(t)
 
@@ -206,7 +206,7 @@ func TestNotifierGatedDigestsAndPushes(t *testing.T) {
 		unwrap(svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: "alice", Timezone: "UTC"}))(t)
 		o := unwrap(svc.CreateObjective(ctx, owner, "Objective", 1))(t)
 		kr := unwrap(svc.CreateKeyResult(ctx, owner, o.ID, "Result"))(t)
-		d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+		d := unwrap(svc.CreateDossier(ctx, domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}, domain.DossierDraft{
 			KRID: kr.ID, Owner: "alice", Intent: domain.IntentDraft{Goal: "Alice work"},
 		}))(t)
 		ask := unwrap(svc.OpenAsk(ctx, owner, AskRequest{
@@ -281,7 +281,7 @@ func TestNotifierGatedDigestsAndPushes(t *testing.T) {
 			return true, "", nil
 		}
 		unwrap(ff.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: "alice", Timezone: "UTC"}))(t)
-		d := unwrap(ff.svc.CreateDossier(ctx, owner, domain.DossierDraft{
+		d := unwrap(ff.svc.CreateDossier(ctx, domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}, domain.DossierDraft{
 			KRID: ff.kr.ID, Owner: "alice", Intent: domain.IntentDraft{Goal: "Alice work"},
 		}))(t)
 		unwrap(ff.svc.OpenAsk(ctx, owner, AskRequest{
@@ -303,7 +303,7 @@ func TestNotifierGatedDigestsAndPushes(t *testing.T) {
 		ff := newFleetFixture(t)
 		ctx := t.Context()
 		unwrap(ff.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: "alice", Timezone: "UTC"}))(t)
-		d := unwrap(ff.svc.CreateDossier(ctx, owner, domain.DossierDraft{
+		d := unwrap(ff.svc.CreateDossier(ctx, domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}, domain.DossierDraft{
 			KRID: ff.kr.ID, Owner: "alice", Intent: domain.IntentDraft{Goal: "Alice work"},
 		}))(t)
 		ff.clock.at = time.Date(2030, 6, 1, 9, 0, 0, 0, time.UTC)
@@ -350,7 +350,7 @@ func TestNotifierGatedDigestsAndPushes(t *testing.T) {
 		unwrap(svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: "alice", Timezone: "UTC"}))(t)
 		obj := unwrap(svc.CreateObjective(ctx, owner, "Obj", 1))(t)
 		kr := unwrap(svc.CreateKeyResult(ctx, owner, obj.ID, "KR"))(t)
-		d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+		d := unwrap(svc.CreateDossier(ctx, domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}, domain.DossierDraft{
 			KRID: kr.ID, Owner: "alice", Intent: domain.IntentDraft{Goal: "Alice work"},
 		}))(t)
 		unwrap(svc.ApplySteer(ctx, domain.Principal{ID: d.Owner, Kind: domain.PrincipalHuman}, steer.Request{

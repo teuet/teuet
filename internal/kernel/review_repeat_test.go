@@ -99,7 +99,7 @@ func countRunsByRole(t *testing.T, r store.Reader, id domain.ID, role domain.Run
 
 func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 	alice := owner
-	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
+	sup := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 
 	failReviewRound := func(t *testing.T, wait domain.WaitingOn, humanCheck bool) (*fleetFixture, domain.Dossier, domain.Artifact) {
 		t.Helper()
@@ -155,13 +155,13 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 			req.OnBehalfOf = &alice.ID
 			req.SourceMsgID = "msg-alice-1"
 			req.Quote = "Re-run review for this delivery."
-			return ff.svc.RecordVerdict(ctx, bob, req)
+			return ff.svc.RecordVerdict(ctx, sup, req)
 		case domain.VerdictL3Delegated:
 			grant := unwrap(ff.svc.CreateGrant(ctx, alice, CreateGrantRequest{
-				GranteeID: bob.ID, Scope: "verdict:approve",
+				GranteeID: sup.ID, Scope: "verdict:approve",
 			}))(t)
 			req.GrantRef = string(grant.ID)
-			return ff.svc.RecordVerdict(ctx, bob, req)
+			return ff.svc.RecordVerdict(ctx, sup, req)
 		default:
 			t.Fatalf("unexpected provenance %q", kind)
 			return domain.Verdict{}, nil
@@ -394,7 +394,7 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 func TestRelayedApprovalIsBoundToDelivery(t *testing.T) {
 	ctx := t.Context()
 	alice := owner
-	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
+	sup := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 
 	newBoundFixture := func(t *testing.T) (*fleetFixture, domain.Dossier, domain.Artifact) {
 		t.Helper()
@@ -408,7 +408,7 @@ func TestRelayedApprovalIsBoundToDelivery(t *testing.T) {
 	}
 
 	relayApprove := func(ff *fleetFixture, d domain.Dossier, intentRev domain.Revision, sha domain.Hash, msgID, key string) (domain.Verdict, error) {
-		return ff.svc.RecordVerdict(ctx, bob, VerdictRequest{
+		return ff.svc.RecordVerdict(ctx, sup, VerdictRequest{
 			DossierID: d.ID, IntentRev: intentRev, ArtifactSHA256: sha,
 			Decision: domain.DecisionApprove, Provenance: domain.VerdictHumanRelayed,
 			OnBehalfOf: &alice.ID, SourceMsgID: msgID, Quote: "Approve this delivery.",

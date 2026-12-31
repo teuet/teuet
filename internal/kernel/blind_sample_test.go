@@ -247,7 +247,7 @@ func TestBlindSampleIsReviewed(t *testing.T) {
 			rows = f.sampleRows()
 			equal(t, "both weekly draws retained", len(rows), 2)
 			sample := rows[slices.IndexFunc(rows, func(s domain.BlindSample) bool { return s.DossierID == d.ID })]
-			l3 := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
+			l3 := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
 			_, err := f.svc.ReviewBlindSample(ctx, l3, ReviewBlindSampleRequest{SampleID: sample.ID, Result: domain.BlindSampleReviewedClean})
 			if !errors.Is(err, ErrForbidden) {
 				t.Fatalf("L3 wrote a sample result: %v", err)
@@ -476,6 +476,27 @@ func (f sampleFixture) finding(c command, d domain.Dossier, run domain.Run, note
 		RecommendedAction: note, CreatedAt: c.at,
 	}
 	check(f.t, c.tx.InsertAuditFinding(c.ctx, v, c.event(domain.EventFindingOpened, domain.EntityFinding, v.ID, &d.ID)))
+}
+
+// A recheck that reopens an item decides on it, so only who may decide records one (SPEC §7.1).
+func TestRecheckThatReopensNeedsTheOwner(t *testing.T) {
+	f := newSampleFixture(t)
+	d := f.confirmed("owned-item", sampleWeek, domain.RepoTarget{RepoID: "repo-1"})
+	f.write(func(c command) {
+		s := domain.BlindSample{ID: "sample", WeekKey: "2030-W01", DossierID: d.ID, State: domain.BlindSampleOpen, SelectedAt: c.at}
+		check(t, c.tx.InsertBlindSample(c.ctx, s, c.event(domain.EventBlindSampleSelected, domain.EntityBlindSample, s.ID, &d.ID)))
+	})
+	req := ReviewBlindSampleRequest{
+		SampleID: "sample", Result: domain.BlindSampleMissedDrift, MissedCategory: ptr(domain.AuditIntentDeviation),
+		Notes: "Wrong", EvidenceRefs: []string{"x"}, StillOnTarget: true,
+	}
+	_, err := f.svc.ReviewBlindSample(t.Context(), domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}, req)
+	if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "teuet ask request --back") {
+		t.Fatalf("stranger recheck: %v", err)
+	}
+	equal(t, "sample untouched", f.sampleRows()[0].State, domain.BlindSampleOpen)
+	unwrap(f.svc.ReviewBlindSample(t.Context(), owner, req))(t)
+	equal(t, "reopened", unwrap(f.svc.Dossier(t.Context(), d.ID))(t).State, domain.DossierRunning)
 }
 
 func TestBlindSampleBriefHidesHistory(t *testing.T) {

@@ -166,10 +166,14 @@ func TestUnknownModelTellsCreatorAndMovesToLaterEditor(t *testing.T) {
 	kr := unwrap(f.svc.CreateKeyResult(f.ctx, owner, o.ID, "Meet acceptance"))(t)
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
 	d := unwrap(f.svc.CreateDossier(f.ctx, bob, domain.DossierDraft{
-		KRID: kr.ID, Owner: owner.ID,
+		KRID: kr.ID, Owner: bob.ID,
 		Intent:               domain.IntentDraft{Title: "Created by bob", Goal: "Run bob's named model"},
 		RequiredCapabilities: []string{"test/gpt-99"},
 	}))(t)
+	for _, id := range []domain.ID{owner.ID, bob.ID} {
+		unwrap(f.svc.UpsertMember(f.ctx, owner, UpsertMemberRequest{MemberID: id, Timezone: "UTC"}))(t)
+	}
+	unwrap(f.svc.TransferDossier(f.ctx, bob, d.ID, owner.ID, "owner continues it"))(t)
 	check(t, f.svc.Sweep(f.ctx))
 
 	lease := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)

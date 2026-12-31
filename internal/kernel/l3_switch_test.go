@@ -368,6 +368,7 @@ func TestStalePlannerCannotWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	require(f.svc.AnswerAsk(ctx, alice, kernel.AskAnswer{AskID: ask.ID, Option: "yes"}))(t)
+	draft.Owner = "bob"
 	f.call("bob", "", "dossiers", draft, "")
 }
 

@@ -133,8 +133,8 @@ func TestHostedOwnerChangesBothCaps(t *testing.T) {
 		actor domain.Principal
 		want  error
 	}{
-		{session, owner, ErrForbidden},
-		{session, domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}, ErrForbidden},
+		// Their supervisor passes the gate and only finds nothing left to change.
+		{session, domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}, ErrInvalid},
 		{ctx, domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}, ErrForbidden},
 		{WithL3Session(ctx, lease.Epoch+1, lease.ProofHash), owner, ErrStaleEpoch},
 	} {
@@ -155,14 +155,14 @@ func TestHostedOwnerChangesBothCaps(t *testing.T) {
 	equal(t, "lease", f.db.tx.hostedL3Leases[owner.ID], lease)
 }
 
-func TestOnlyThePersonOwningAnItemChangesItsCaps(t *testing.T) {
+func TestOnlyTheOwningMemberChangesItsCaps(t *testing.T) {
 	ff := newFleetFixture(t)
 	d := ff.create()
 	sup := domain.Principal{ID: "owner", Kind: domain.PrincipalL3}
 	unwrap(ff.svc.IssueToken(t.Context(), owner, IssueTokenRequest{Owner: owner.ID, Principal: sup, TokenHash: domain.SHA256Hex([]byte("owner-l3"))}))(t)
 	raise := domain.SteerPayload{TokensCap: ptr(int64(10)), WallCap: ptr(time.Hour)}
 	for _, actor := range []domain.Principal{
-		sup, l0, ff.nodeAct, {ID: "run-1", Kind: domain.PrincipalRun}, {ID: "bob", Kind: domain.PrincipalHuman},
+		l0, ff.nodeAct, {ID: "run-1", Kind: domain.PrincipalRun}, {ID: "bob", Kind: domain.PrincipalHuman}, {ID: "bob", Kind: domain.PrincipalL3},
 	} {
 		if err := ff.setCaps(actor, d.ID, raise); !errors.Is(err, ErrForbidden) {
 			t.Errorf("caps by %v: %v, want forbidden", actor, err)
@@ -183,4 +183,6 @@ func TestOnlyThePersonOwningAnItemChangesItsCaps(t *testing.T) {
 	if len(last.Detail.Changes) != 1 || last.Detail.Changes[0].Field != "budget" || last.Actor != owner {
 		t.Fatalf("recorded change = %+v", last)
 	}
+	check(t, ff.setCaps(sup, d.ID, domain.SteerPayload{TokensCap: ptr(int64(20))}))
+	equal(t, "cap set by the owner's supervisor", *ff.dossier(d.ID).Budget.TokensCap, int64(20))
 }

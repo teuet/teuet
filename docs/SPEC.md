@@ -424,7 +424,7 @@ A `goal_acceptance` payload names what changes: `intent` (`goal`, `title`, `acce
 - L0 keeps what is omitted.
   An empty list, `none` for the tier or 0 for a cap clears.
   A repository that stays keeps its `paths_hint` unless a new one is given.
-  Whoever may change the item (§7.1) changes a cap, its owner's supervisor included.
+  Only the member who owns the item changes its cap, in person or through their supervisor (§6.10, §7.1); the space owner and a deputy do not, and another member gets there only by a transfer or a work request.
   Set one or both caps in a separate steer without planning changes.
   Checks of active rules stay (§6.5): the result lists the checks added, removed and kept by a rule, and a clear that would change nothing is refused.
 - A title, routing or cap alone keeps the intent revision, delivery and evidence.
@@ -1541,6 +1541,8 @@ Every proposal MUST try rungs in order and justify skipping any; for a repeated 
 
 ### 6.10 Forbidden zone (human-only)
 Automated processes (proposer, auditor, router, L2, L3) MUST NOT modify: **metric definitions** (including failure taxonomy and hit definition), **acceptance**, **permissions** (autonomy envelope and taxonomy, §9.10), **evaluation sets**, **what people are asked** (Ask and alert thresholds, inbox tier rules), **audit trigger conditions**, and **budget caps**.
+The one exception: L3 may change the token and wall cap of an item its own member owns (§7.1), never of another member's item.
+Proposer, auditor, router and L2 change no cap, and the budget thresholds stay human-only.
 
 ### 6.11 Cold start
 Observations record from ledger seeding, from which the **2-week** shadow window counts.
@@ -1562,11 +1564,10 @@ One kernel check compares that member with the `owner` of the item or node, what
 - On a machine it gates `limit node/<ID>`; `limit` on a runtime needs it for every machine that offers the runtime.
   Leases follow §9.3.
   A run is stopped or steered only through its item.
-- The space owner (`teuet init --owner`) passes it in person, never through their supervisor, for an existing item without a run leased on another member's machine, and for no machine (§8.3 has the one exception).
+- The space owner (`teuet init --owner`) passes it in person, never through their supervisor, for an existing item without a run leased on another member's machine, and for no machine or cap (§8.3 has the one exception for a machine).
 - Another member acts only through what the owner gave before: a grant (§2.4), a transfer, a deputy (§3.2), a machine that serves the team (§9.3), or an accepted work request.
 
 L0 refuses anyone else with `forbidden`, writes nothing but the audit row of a refused relayed or delegated verdict, and names the owner and `teuet ask request`, or `teuet say --to <owner>` for a machine.
-Not enforced yet: a supervisor's right to change a cap (L0 still wants the person), and the check on filing for another member, direct and relayed verdicts of persons, findings, rechecks, `l2 on|off` and `limit` on a node or runtime, and the pass of the space owner.
 Goals, KRs, dependencies and merge points are open to every member, several may work on one KR, and an item may depend on another person's.
 
 **Work requests.**

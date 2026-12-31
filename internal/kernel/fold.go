@@ -26,7 +26,7 @@ func (s *service) FoldDossier(ctx context.Context, actor domain.Principal, child
 		if err != nil {
 			return domain.Dossier{}, err
 		}
-		if err := c.requireMayChangeItem(child.Owner); err != nil {
+		if err := c.requireMayChangeItem(child.Owner, child.ID); err != nil {
 			return domain.Dossier{}, err
 		}
 		if child.Rev != base {
@@ -45,7 +45,7 @@ func (s *service) FoldDossier(ctx context.Context, actor domain.Principal, child
 		if err != nil {
 			return domain.Dossier{}, err
 		}
-		if err := c.requireMayChangeItem(parent.Owner); err != nil {
+		if err := c.requireMayChangeItem(parent.Owner, parent.ID); err != nil {
 			return domain.Dossier{}, err
 		}
 		if parent.FoldedInto != nil {

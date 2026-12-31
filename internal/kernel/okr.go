@@ -231,7 +231,7 @@ func (s *service) MoveDossier(ctx context.Context, actor domain.Principal, id do
 		if err != nil {
 			return domain.Dossier{}, err
 		}
-		if err := c.requireMayChangeItem(d.Owner); err != nil {
+		if err := c.requireMayChangeItem(d.Owner, d.ID); err != nil {
 			return domain.Dossier{}, err
 		}
 		if d.Rev != base {
@@ -434,8 +434,10 @@ func (c command) revertRelayedGoal(orig domain.AuditRow, later []domain.AuditRow
 			if !slices.ContainsFunc(krs, func(kr domain.KeyResult) bool { return kr.ID == d.KRID }) {
 				continue
 			}
-			// Another person's item stays as it is: only its person and their supervisor change it.
-			if c.requireMayChangeItem(d.Owner) != nil {
+			// Another person's item stays as it is, also for the space owner: this command does not name it.
+			if ok, err := c.mayChangeItem(d.Owner, ""); err != nil {
+				return err
+			} else if !ok {
 				continue
 			}
 			reason := domain.ParkReason{Kind: domain.ParkSteer, Text: fmt.Sprintf("goal %s taken back by %s", handle, c.actor.ID)}

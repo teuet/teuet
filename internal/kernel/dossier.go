@@ -255,6 +255,11 @@ func (s *service) CreateDossier(ctx context.Context, actor domain.Principal, dra
 		if prior != nil {
 			return c.tx.Dossier(ctx, prior.EntityID)
 		}
+		if actor.Kind == domain.PrincipalHuman && draft.Owner != "" {
+			if err := c.requireMayChangeItem(draft.Owner, ""); err != nil {
+				return domain.Dossier{}, err
+			}
+		}
 		return c.createDossierMarked(draft, mark)
 	})
 }
@@ -498,7 +503,7 @@ func (c command) setDependencies(id domain.ID, base domain.Revision, order domai
 	if err != nil {
 		return domain.OrderResult{}, err
 	}
-	if err := c.requireMayChangeItem(d.Owner); err != nil {
+	if err := c.requireMayChangeItem(d.Owner, d.ID); err != nil {
 		return domain.OrderResult{}, err
 	}
 	if d.Rev != base {
@@ -587,7 +592,7 @@ func (s *service) SetFirst(ctx context.Context, actor domain.Principal, id domai
 		if err != nil {
 			return domain.Dossier{}, err
 		}
-		if err := c.requireMayChangeItem(d.Owner); err != nil {
+		if err := c.requireMayChangeItem(d.Owner, d.ID); err != nil {
 			return domain.Dossier{}, err
 		}
 		next := d
@@ -609,7 +614,11 @@ func (c command) setRunLimit(scope domain.ID, most *int, set domain.Setting) err
 	}
 	kr := scope
 	if id, ok := strings.CutPrefix(string(scope), "node/"); ok {
-		if _, err := c.tx.Node(c.ctx, domain.ID(id)); err != nil {
+		node, err := c.tx.Node(c.ctx, domain.ID(id))
+		if err != nil {
+			return err
+		}
+		if err := c.requireMayChangeMachine(node); err != nil {
 			return err
 		}
 		kr = ""
@@ -621,26 +630,26 @@ func (c command) setRunLimit(scope domain.ID, most *int, set domain.Setting) err
 		if !slices.ContainsFunc(pools, func(p domain.PoolSnapshot) bool { return p.Runtime == string(scope) }) {
 			return invalid(fmt.Sprintf("%q is neither a key result nor a runtime with a pool", scope))
 		}
-		kr = ""
-	} else if err != nil {
-		return err
-	} else {
-		if krObj.Owner != "" {
-			if err := c.requireMayChangeItem(krObj.Owner); err != nil {
-				return err
-			}
-		}
-		dossiers, err := c.tx.Dossiers(c.ctx)
+		nodes, err := c.tx.Nodes(c.ctx)
 		if err != nil {
 			return err
 		}
-		for _, d := range dossiers {
-			if d.KRID == kr && !domain.TerminalState(d.State) {
-				if err := c.requireMayChangeItem(d.Owner); err != nil {
+		retired, err := c.retiredNodes()
+		if err != nil {
+			return err
+		}
+		for _, node := range nodes {
+			if retired[node.ID] == nil && slices.Contains(node.Runtimes, string(scope)) {
+				if err := c.requireMayChangeMachine(node); err != nil {
 					return err
 				}
 			}
 		}
+		kr = ""
+	} else if err != nil {
+		return err
+	} else if err := c.requireMayChangeGoal(krObj.Owner, krObj.ID); err != nil {
+		return err
 	}
 	limits, err := c.tx.RunLimits(c.ctx)
 	if err != nil {

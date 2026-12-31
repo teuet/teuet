@@ -164,7 +164,7 @@ func TestEndedItemWithdrawsItsAsks(t *testing.T) {
 	create := func(f *fixture) domain.Dossier {
 		draft := f.draft()
 		draft.Owner = alice.ID
-		return f.deliver(unwrap(f.svc.CreateDossier(f.t.Context(), owner, draft))(f.t))
+		return f.deliver(unwrap(f.svc.CreateDossier(f.t.Context(), alice, draft))(f.t))
 	}
 	// ask stores a question as L0 does, whatever the state of its items.
 	ask := func(f *fixture, key string, state domain.AskState, items ...domain.Dossier) domain.ID {

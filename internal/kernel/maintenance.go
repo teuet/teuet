@@ -25,7 +25,7 @@ func (s *service) ReportDefect(ctx context.Context, actor domain.Principal, req 
 			return err
 		}
 		if actor.Kind == domain.PrincipalL3 {
-			if err := c.requireMayChangeItem(d.Owner); err != nil {
+			if err := c.requireMayChangeItem(d.Owner, d.ID); err != nil {
 				return err
 			}
 		}

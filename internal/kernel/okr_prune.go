@@ -50,7 +50,7 @@ func (s *service) OKRPrune(ctx context.Context, actor domain.Principal, apply bo
 		}
 		for _, kr := range plan.krs {
 			for _, d := range plan.removedDossiers[kr.ID] {
-				if err := c.requireMayChangeItem(d.Owner); err != nil {
+				if err := c.requireMayChangeItem(d.Owner, d.ID); err != nil {
 					return err
 				}
 			}

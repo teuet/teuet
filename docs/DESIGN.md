@@ -257,11 +257,12 @@ A rule unused for 30 days is proposed for deletion, unless a person gave it.
 ## 9. Keeping the Loops Honest
 
 ![Figure 8: Three-loop coupling diagram, human-only zone, and five anti-gaming guardrails](figures/08-loops-guardrails-matrix.png)
-*Figure 8: The execution, audit, and evolution loops exchange data freely, but evaluation criteria, visibility thresholds, and budget caps remain permanently human-only.*
+*Figure 8: The execution, audit, and evolution loops exchange data freely, but evaluation criteria, visibility thresholds, and budget thresholds remain permanently human-only, and no loop changes a budget cap.*
 
 Running three adaptive loops concurrently invites reward hacking and oscillation unless structural rules separate what adapts from what evaluates:
 
 - **Human-only zone:** Metric definitions, offline evaluation sets, visibility thresholds (Ask and alert triggers), audit triggers, and budget caps sit outside RSI's write boundary.
+  An item's token and wall caps are its owner's, changed in person or by the owner's own L3 (SPEC §7.1); budget thresholds stay human-only.
   Evolution can never reduce measured active corrections by hiding problems from humans.
 - **Few comparisons at once:** At most two changes (rules, anti-patterns, or lenses) are compared at the same time, each with its own halves, and their reports name each other.
 - **No AI self-scores:** A comparison is judged by first-delivery acceptance and problems within the first 24 hours, never by a model's opinion of itself.

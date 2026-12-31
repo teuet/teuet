@@ -37,7 +37,7 @@ func (s *service) RetitleDossier(ctx context.Context, actor domain.Principal, id
 		if err != nil {
 			return domain.Dossier{}, err
 		}
-		if err := c.requireMayChangeItem(d.Owner); err != nil {
+		if err := c.requireMayChangeItem(d.Owner, d.ID); err != nil {
 			return domain.Dossier{}, err
 		}
 		next := d

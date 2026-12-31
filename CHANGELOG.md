@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Breaking: a command on another member's item or machine is now refused unless the owner gave the authority (a grant, transfer, deputy, serving machine or accepted work request). This covers filing for a member, a person's or relayed verdict, a finding decision, a recheck that reopens, `l2 on|off` and `limit` on a node or runtime; the space owner passes in person on items. An owner's supervisor may now change the caps of the owner's items.
+
 ### Fixed
 
 - Decisions lists only what somebody can choose now. Notices and alerts without an answer (all but `token_waste`) are notes on their item or wait in status, a quota failover alert resolves once the failover is done, and a key result with a due date ahead has no status line (`kr_idle` and the line's `deadline` are gone; `notes` and a deadline's `ahead` are new).
