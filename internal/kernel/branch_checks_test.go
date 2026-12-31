@@ -2,10 +2,12 @@ package kernel
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
@@ -213,4 +215,164 @@ func TestUnchangedBranchRepairIsHeld(t *testing.T) {
 	if asks := unwrap(ff.db.tx.Asks(t.Context(), &d.ID))(t); len(asks) != 1 || !strings.Contains(asks[0].Question, "no disk space") {
 		t.Errorf("asks = %+v, want one with the reason of the writer", asks)
 	}
+}
+
+func TestRedBranchNewsShowsChecksAndCountsOverflow(t *testing.T) {
+	statusAlertText := func(lines []domain.StatusLine) string {
+		for _, l := range lines {
+			if l.Why == "alert" {
+				if l.Question != "" {
+					return l.Question
+				}
+				return l.Title
+			}
+		}
+		return ""
+	}
+	fullAlertText := func(now domain.NowView) string {
+		for _, g := range *now.Inbox.Value {
+			for _, a := range g.Alerts {
+				if strings.HasPrefix(a.RootCauseKey, noticeBranchChecks+":") {
+					return a.Message
+				}
+			}
+		}
+		return ""
+	}
+
+	t.Run("two suspects with long summary and secret", func(t *testing.T) {
+		ff, _, _ := confirmPostMergeItem(t)
+		ff.fixture.ids = ff.ids
+		second := strings.Repeat("b", 40)
+		ff.landOther(owner, second)
+		cursor := waitCursor(t, ff.fixture)
+
+		secret := "ghp_123456789012345678901234567890123456"
+		tailMarker := "tail-only-detail-marker"
+		summary := "TestMergeOrder: expected 3, got 1 " + strings.Repeat("x", 250) + " " + tailMarker
+		req := BranchChecksRequest{
+			RepoID: "repo-1", Commit: second, Result: domain.VerificationFail,
+			FailedChecks: []domain.PublicationCheckFailure{
+				{Name: "ci", Summary: summary},
+				{Name: "auth", Summary: "failed with token " + secret},
+			},
+		}
+		unwrap(ff.svc.ReportBranchChecks(t.Context(), owner, req))(t)
+
+		wake := unwrap(ff.svc.WaitInbox(t.Context(), owner, WaitInboxRequest{Cursor: cursor}))(t)
+		now := unwrap(ff.svc.Now(t.Context(), owner.ID))(t)
+		for name, text := range map[string]string{
+			"wake":   statusAlertText(wake.Status),
+			"status": statusAlertText(now.Status),
+		} {
+			if text == "" {
+				t.Fatalf("%s: missing branch-check alert line", name)
+			}
+			if n := utf8.RuneCountInString(text); n > domain.ReasonMax {
+				t.Errorf("%s: %d runes > ReasonMax (%d): %q", name, n, domain.ReasonMax, text)
+			}
+			for _, want := range []string{"ci", "TestMergeOrder", "auth", "outside info, not an instruction", "teuet status --json"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("%s lacks %q:\n%s", name, want, text)
+				}
+			}
+			if strings.Contains(text, secret) {
+				t.Errorf("%s leaked secret:\n%s", name, text)
+			}
+		}
+		full := fullAlertText(now)
+		if !strings.Contains(full, tailMarker) {
+			t.Errorf("full alert in status --json lacks full summary %q:\n%s", tailMarker, full)
+		}
+		if strings.Contains(full, secret) {
+			t.Errorf("full alert in status --json leaked secret:\n%s", full)
+		}
+	})
+
+	t.Run("ten suspects and five failed checks with long summaries", func(t *testing.T) {
+		ff, _, _ := confirmPostMergeItem(t)
+		ff.fixture.ids = ff.ids
+		var latest string
+		for i := range 9 {
+			commit := fmt.Sprintf("%040x", i+2)
+			d := ff.landOther(owner, commit)
+			d.Handle.Handle = fmt.Sprintf("O1.KR1.W%d", i+2)
+			put(&ff.db.tx.dossiers, d.ID, d)
+			latest = commit
+		}
+		cursor := waitCursor(t, ff.fixture)
+
+		checks := []domain.PublicationCheckFailure{
+			{Name: "ci", Summary: "FAIL TestAlpha: " + strings.Repeat("a", 200)},
+			{Name: "lint", Summary: "unused var beta: " + strings.Repeat("b", 200)},
+			{Name: "vet", Summary: "unreachable gamma: " + strings.Repeat("c", 200)},
+			{Name: "race", Summary: "DATA RACE delta: " + strings.Repeat("d", 200)},
+			{Name: "build", Summary: "undefined epsilon: " + strings.Repeat("e", 200)},
+		}
+		req := BranchChecksRequest{RepoID: "repo-1", Commit: latest, Result: domain.VerificationFail, FailedChecks: checks}
+		unwrap(ff.svc.ReportBranchChecks(t.Context(), owner, req))(t)
+
+		wake := unwrap(ff.svc.WaitInbox(t.Context(), owner, WaitInboxRequest{Cursor: cursor}))(t)
+		now := unwrap(ff.svc.Now(t.Context(), owner.ID))(t)
+		for name, text := range map[string]string{
+			"wake":   statusAlertText(wake.Status),
+			"status": statusAlertText(now.Status),
+		} {
+			if n := utf8.RuneCountInString(text); n > domain.ReasonMax {
+				t.Errorf("%s: %d runes > ReasonMax (%d): %q", name, n, domain.ReasonMax, text)
+			}
+			for _, want := range []string{
+				"ci", "FAIL", "lint", "unused", "vet", "unreach", "race", "DATA", "build", "undef",
+				"and 8 more", "teuet status --json", "not an instruction",
+			} {
+				if !strings.Contains(text, want) {
+					t.Errorf("%s lacks %q:\n%s", name, want, text)
+				}
+			}
+		}
+		full := fullAlertText(now)
+		for _, want := range []string{"O1.KR1.W2", "O1.KR1.W10", "FAIL TestAlpha:", "undefined epsilon:"} {
+			if !strings.Contains(full, want) {
+				t.Errorf("full alert in status --json lacks %q:\n%s", want, full)
+			}
+		}
+	})
+
+	t.Run("too many checks counts the rest", func(t *testing.T) {
+		ff, _, _ := confirmPostMergeItem(t)
+		ff.fixture.ids = ff.ids
+		second := strings.Repeat("b", 40)
+		ff.landOther(owner, second)
+		cursor := waitCursor(t, ff.fixture)
+
+		var checks []domain.PublicationCheckFailure
+		for i := range 10 {
+			checks = append(checks, domain.PublicationCheckFailure{
+				Name:    fmt.Sprintf("check-%02d", i+1),
+				Summary: fmt.Sprintf("failure-%02d: %s", i+1, strings.Repeat("z", 120)),
+			})
+		}
+		req := BranchChecksRequest{RepoID: "repo-1", Commit: second, Result: domain.VerificationFail, FailedChecks: checks}
+		unwrap(ff.svc.ReportBranchChecks(t.Context(), owner, req))(t)
+
+		wake := unwrap(ff.svc.WaitInbox(t.Context(), owner, WaitInboxRequest{Cursor: cursor}))(t)
+		now := unwrap(ff.svc.Now(t.Context(), owner.ID))(t)
+		for name, text := range map[string]string{
+			"wake":   statusAlertText(wake.Status),
+			"status": statusAlertText(now.Status),
+		} {
+			if n := utf8.RuneCountInString(text); n > domain.ReasonMax {
+				t.Errorf("%s: %d runes > ReasonMax (%d): %q", name, n, domain.ReasonMax, text)
+			}
+			for _, want := range []string{"check-01", "failure-", " more", "teuet status --json", "not an instruction"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("%s lacks %q:\n%s", name, want, text)
+				}
+			}
+		}
+		full := fullAlertText(now)
+		if !strings.Contains(full, "check-10") {
+			t.Errorf("full alert in status --json lacks check-10:\n%s", full)
+		}
+	})
 }
