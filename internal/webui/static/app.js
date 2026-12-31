@@ -4,7 +4,6 @@
 import * as api from "./lib/api.js";
 import { fmtTime, setSnapshotTime, isHuman, shortHash, shortID } from "./lib/format.js";
 import { el, humanToken, principal, renderEmptyState, renderErrorState, renderStatusPill, renderTonePill, renderUnavailable, toastTone } from "./lib/components.js";
-import { renderCommit } from "./lib/diff.js";
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
 import { createKeys, paletteKey } from "./lib/keys.js";
 import { bindMenu, closeLayers, dismissMessage, hasOpenLayer, openLayer } from "./lib/layer.js";
@@ -665,7 +664,8 @@ function renderArtifactBlock(sha256, { autoLoad = false, commitOf = "" } = {}) {
     try {
       if (commitOf) {
         const path = api.commitPath(commitOf, sha256);
-        viewer.append(renderCommit(await api.getPatchText({ patchURL: path })),
+        const [{ renderCommit }, patch] = await Promise.all([import("./lib/diff.js"), api.getPatchText({ patchURL: path })]);
+        viewer.append(renderCommit(patch),
           el("a", { class: "btn btn-ghost btn-sm", href: path, download: "", dataset: { commitDownload: "" } }, t("detail.artifacts.download")));
         loaded = true;
         btn.textContent = t("shell.loaded");
