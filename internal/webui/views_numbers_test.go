@@ -250,3 +250,61 @@ func TestModelProfilesTableOneRowPerProfileAndType(t *testing.T) {
 		browser.AssertClean(t)
 	}
 }
+
+func TestInsightsWindowNoteMatchesChosenWindow(t *testing.T) {
+	t.Parallel()
+	chromeBin := cdp.RequireChromium(t)
+	mock := newGovMockState()
+	asOf := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+
+	t.Run("20d_history_14d_chosen", func(t *testing.T) {
+		since := asOf.Add(-20 * 24 * time.Hour)
+		srv := insightsServer(t, func(int) domain.EfficiencyView {
+			eff := liveShapedEfficiency(mock.efficiency)
+			eff.AsOf = asOf
+			eff.HistorySince = &since
+			return eff
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		browser := cdp.Start(t, ctx, chromeBin)
+		browser.Navigate(t, srv.URL+"/#/insights/efficiency")
+		browser.WaitSelector(t, `[data-view="efficiency"]`)
+		browser.Wait(t, `document.querySelector('[data-days="14"][aria-checked="true"]') !== null`)
+		note := browser.EvalString(t, `document.querySelector('[data-key="window-note"]').textContent.trim()`)
+		if note != "" {
+			t.Errorf("window note with 20d history and 14d chosen = %q, want empty", note)
+		}
+		title := browser.EvalString(t, `document.querySelector('[data-days="14"]').getAttribute('title') || ''`)
+		if title != "" {
+			t.Errorf("14d button title with 20d history = %q, want empty", title)
+		}
+		browser.AssertClean(t)
+	})
+
+	t.Run("5d_history_7d_chosen", func(t *testing.T) {
+		since := asOf.Add(-5 * 24 * time.Hour)
+		srv := insightsServer(t, func(int) domain.EfficiencyView {
+			eff := liveShapedEfficiency(mock.efficiency)
+			eff.AsOf = asOf
+			eff.HistorySince = &since
+			return eff
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		browser := cdp.Start(t, ctx, chromeBin)
+		browser.Navigate(t, srv.URL+"/#/insights/efficiency")
+		browser.WaitSelector(t, `[data-view="efficiency"]`)
+		browser.Wait(t, `document.querySelector('[data-days="7"][aria-checked="true"]') !== null`)
+		browser.Wait(t, `document.querySelector('[data-key="window-note"]').textContent.trim() !== ''`)
+		note := browser.EvalString(t, `document.querySelector('[data-key="window-note"]').textContent`)
+		if !strings.Contains(note, "5") || !strings.Contains(note, "all history") {
+			t.Errorf("window note with 5d history and 7d chosen = %q, want 5 days and \"all history\"", note)
+		}
+		title := browser.EvalString(t, `document.querySelector('[data-days="7"]').getAttribute('title') || ''`)
+		if !strings.Contains(title, "5") {
+			t.Errorf("7d button title with 5d history = %q, want 5d", title)
+		}
+		browser.AssertClean(t)
+	})
+}

@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Fleet repositories no longer show "scanned" when `last_success` is unavailable, and Efficiency shows the "all history" window note and button title only when recorded history is no longer than the chosen window.
+
 - Opening an item panel now keeps its stages hidden under the detail skeleton until the item view arrives so the summary and unfolded stages fill in one step without layout shift, and on phones each stage's summary line uses the full content width below the stage name and durations.
 - Unavailable reasons emitted by the server on Evolution, Fleet, and other views (including `<root> is never scanned`, `no confirmed items with token usage`, and `no item is 24 hours old`) now translate to Chinese in `lib/messages/reasons.js` and `lib/i18n.js`.
 - Opening an item panel for a closed objective or key result no longer prints `true` under its heading, and opening Work directly at an item address keeps a skeleton in place of the panel head and title until the board arrives so the title never jumps down.

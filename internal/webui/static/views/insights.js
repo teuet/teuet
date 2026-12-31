@@ -117,19 +117,19 @@ function boundWindows(s, data) {
   const span = historyDays(data?.view);
   const enabled = allowedWindows(span);
   const largestEnabled = enabled.at(-1);
-  const limited = largestEnabled < WINDOWS.at(-1);
   const reselected = !enabled.includes(s.days);
   if (reselected) s.days = s.days == null && enabled.includes(DEFAULT_DAYS) ? DEFAULT_DAYS : largestEnabled;
+  const allHistory = span != null && span <= s.days;
   for (const days of WINDOWS) {
     const disabled = !enabled.includes(days);
     s.windows.setDisabled(days, disabled);
     s.windows.setTitle(days, disabled ? t('efficiency.windowBeyondHistory')
-      : (days === s.days && limited && days === largestEnabled) ? t('efficiency.windowLimitedToHistory', { days: span }) : '');
+      : (days === s.days && allHistory) ? t('efficiency.windowLimitedToHistory', { days: span }) : '');
   }
   // The active window's own effective reach, stated once in visible text (never only a tooltip):
   // when it reaches further back than the recorded history, say so in the page itself rather than
   // leaving a reader to notice the number never changes across windows (SPEC §5.2 item 7).
-  s.windowNote.textContent = limited && largestEnabled === s.days ? t('efficiency.windowEffective', { days: span }) : '';
+  s.windowNote.textContent = allHistory ? t('efficiency.windowEffective', { days: span }) : '';
   return reselected;
 }
 

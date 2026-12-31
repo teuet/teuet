@@ -462,12 +462,15 @@ function section(name, title) {
 
 const repoRow = () => el("div", { class: "fleet-row fleet-repo" },
   el("span", { class: "fleet-repo-name mono" }),
-  el("span", { class: "muted" }, t("fleet.repos.scanned")),
+  el("span", { class: "muted" }),
   el("span", { class: "fleet-repo-scan muted" }),
   el("span", { class: "fleet-repo-suspended" }));
 function repoUpdate(row, r) {
-  const [name, , scan, suspended] = row.children;
+  const [name, scanned, scan, suspended] = row.children;
+  const hasScan = val(r.last_success) != null;
   setText(name, r.name || nodeDisplayID(r.repo_id));
+  setText(scanned, hasScan ? t("fleet.repos.scanned") : "");
+  scanned.hidden = !hasScan;
   setRel(scan, r.last_success, "no_successful_scan");
   const n = (r.suspended_bindings || []).length;
   setText(suspended, n > 0 ? t(n === 1 ? "fleet.repos.suspended" : "fleet.repos.suspended.other", { n }) : "");
