@@ -73,7 +73,7 @@ func checkEvolutionBadgeContrast(t *testing.T, browser *cdp.Page) {
 						.map(n => n.toString(16).padStart(2, "0")).join("");
 				};
 				const dot = getComputedStyle(node.closest(".evo-dot"));
-				paint(dot.getPropertyValue("--surface"));
+				paint(dot.getPropertyValue("--s1"));
 				const base = paint(dot.backgroundColor);
 				const style = getComputedStyle(node);
 				const bg = node.matches(".evo-dot") ? base : paint(style.backgroundColor);

@@ -1,29 +1,23 @@
 /* Insights: the two-item switch, the body that fades and dims, evidence links, and phone-stacked metrics. Tokens only. */
 
-.insights-switch { position: relative; display: grid; grid-template-columns: 1fr 1fr; width: min(100%, 320px); border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); overflow: hidden; }
-.insights-switch a { position: relative; z-index: 1; padding: 8px 16px; min-height: 36px; box-sizing: border-box; text-align: center; color: var(--muted); text-decoration: none; font-weight: 500; transition: color var(--dur-fast) var(--ease-out); }
+.insights-switch { position: relative; display: grid; grid-template-columns: 1fr 1fr; width: min(100%, 320px); border: 0; border-radius: var(--r-ctl); padding: 2px; background: color-mix(in srgb, var(--s2) 70%, transparent); box-shadow: var(--recess), var(--edge-ring); overflow: hidden; }
+.insights-switch a { position: relative; z-index: 1; padding: 8px 16px; min-height: 36px; box-sizing: border-box; text-align: center; color: var(--ink-2); text-decoration: none; font-weight: 500; transition: color var(--dur-fast) var(--ease-out); }
 .insights-switch a[aria-current="page"] { color: var(--ink); }
-.switch-mark { position: absolute; top: 0; bottom: 0; left: 0; width: 50%; background: var(--surface); box-shadow: 0 0 0 1px var(--line); border-radius: 7px; transition: transform var(--dur-base) var(--ease-in-out); }
+.switch-mark { position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc(50% - 2px); background: var(--sheen), var(--s1); box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1); border-radius: calc(var(--r-ctl) - 2px); transition: transform var(--dur-base) var(--ease-in-out); }
 .insights-switch[data-active="1"] .switch-mark { transform: translateX(100%); }
 
 .btn-group[hidden] { display: none; }
 
-/* A figure without a value says "Not available" in quiet text; its reason opens under it on
-   Enter or tap and shows as a tooltip on hover. Never a dashed box: styles.css's shared pill is
-   reset here. white-space:normal keeps the reason a prose line inside a nowrap numeric cell. */
-.insights-body .reading-unavail { display: inline-block; vertical-align: baseline; border: 0; padding: 0; background: none; border-radius: 0; color: var(--muted); font-family: var(--font-sans); font-size: 13px; font-weight: 400; text-align: left; white-space: normal; }
-.insights-body .reading-unavail-tag { display: inline-block; list-style: none; cursor: pointer; font-weight: 400; color: var(--muted); white-space: nowrap; text-decoration: underline dotted; text-underline-offset: 3px; }
+.insights-body .reading-unavail { display: inline-block; vertical-align: baseline; border: 0; padding: 0; background: none; border-radius: 0; color: var(--ink-faint); font-family: var(--font-sans); font-size: 13px; font-weight: 400; text-align: left; white-space: normal; }
+.insights-body .reading-unavail-tag { display: inline-block; list-style: none; cursor: pointer; font-weight: 400; color: var(--ink-faint); white-space: nowrap; text-decoration: underline dotted; text-underline-offset: 3px; }
 .insights-body .reading-unavail-tag::-webkit-details-marker { display: none; }
 .insights-body .reading-unavail-reason { display: block; font-size: 12px; }
-.partial-mark { color: var(--muted); font-family: var(--font-sans); font-weight: 400; white-space: normal; }
+.partial-mark { color: var(--ink-faint); font-family: var(--font-sans); font-weight: 400; white-space: normal; }
 .insights-body [data-not-applicable] { font-family: var(--font-sans); font-weight: 400; }
 .elapsed-table th { white-space: normal; overflow-wrap: normal; }
 .elapsed-table :is(th, td):last-child { padding-right: 0; }
-/* A verdict tile's value can itself be an unavailable node; reset it off .kpi-value's large bold
-   mono so it reads as one muted body-size line, not four lines of 28px tabular text. */
 .insights-body .kpi-value .reading-unavail { letter-spacing: normal; line-height: 1.4; }
 
-/* Body: cross-fades in on a section change; dims while the next window's numbers load. */
 @keyframes insights-in { from { opacity: 0; } to { opacity: 1; } }
 .insights-body { display: flex; flex-direction: column; gap: var(--space-5); transition: opacity var(--dur-fast) var(--ease-out); }
 .insights-body.insights-fade { animation: insights-in var(--dur-fast) var(--ease-out) backwards; }
@@ -34,20 +28,12 @@
 .metric-table td.metric-name { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 .evidence-link { background: none; border: 0; padding: 0; min-height: 0; color: var(--accent-text); font-size: 12px; font-weight: 400; text-decoration: underline; }
 .evidence-link:hover:not(:disabled) { background: none; color: var(--ink); }
-/* A metric row's evidence: a small "↗" icon button inline at the end of the row, not an underlined
-   text line (SPEC §4.3). The accessible name carries the count; the glyph is decorative.
-   The cell itself stays a plain table-cell (display: inline-flex here used to drop it out of the
-   table box, sitting below the row's baseline and breaking the row's bottom divider); the icon
-   carries its own inline-flex and a left margin for the gap instead. */
 .metric-table td.metric-n { white-space: nowrap; }
 .evidence-link.evidence-icon { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; font-size: 12px; text-decoration: none; border-radius: var(--r-tag); vertical-align: middle; }
 .metric-table td.metric-n .evidence-link.evidence-icon { margin-left: 4px; }
-.evidence-link.evidence-icon:hover:not(:disabled) { background: var(--panel-2); }
+.evidence-link.evidence-icon:hover:not(:disabled) { background: var(--hover); }
 .kpi-value[data-tick] { white-space: nowrap; }
 
-/* Every metric table is a row-list grid with the same five literal column tracks, so each column
-   sits at the same x and has the same width in every section, whatever data its rows have.
-   Desktop only: the phone layout below turns every row into a flex-wrapped block. */
 @media (min-width: 641px) {
   .metric-table { display: grid; column-gap: var(--space-3); grid-template-columns: minmax(0, 36%) 26% 3fr 2fr 1fr; }
   .metric-table thead, .metric-table tbody { display: contents; }
@@ -55,40 +41,35 @@
   .empty-row > td { grid-column: 1 / -1; }
 }
 
-/* The delta against the prior window: an arrow, the change, "vs prior Nd", coloured by direction (SPEC §4.3). Tokens only. */
 .metric-delta { font-size: 12px; white-space: nowrap; }
-.metric-delta[data-delta="good"] { color: var(--ok); }
-.metric-delta[data-delta="bad"] { color: var(--danger); }
-.metric-delta[data-delta="flat"], .metric-delta[data-delta="unavailable"] { color: var(--muted); }
+.metric-delta[data-delta="good"] { color: var(--live-ink); }
+.metric-delta[data-delta="bad"] { color: var(--danger-ink); }
+.metric-delta[data-delta="flat"], .metric-delta[data-delta="unavailable"] { color: var(--ink-faint); }
 .kpi-block .metric-delta { display: block; margin-top: 2px; }
 
-/* Attributable cost: a fixed 64px meta-share bar per Objective row. */
 .share-bar { display: inline-block; width: 64px; vertical-align: middle; }
 
-/* The page's provenance, in one line: window range, basis chips, metric_def version, evidence (SPEC §4.3). */
-.insights-footer { color: var(--muted); padding-top: var(--space-3); border-top: 1px solid var(--line-soft); }
+.insights-footer { color: var(--ink-faint); padding-top: var(--space-3); border-top: 1px solid var(--line-soft); }
 
-/* One version track per layer: dots left-to-right, oldest to newest, each with who/when/why under it (SPEC §4.3). */
 .evo-track { display: flex; flex-direction: column; gap: 4px; max-width: 640px; }
-.evo-track-label { font-size: 12px; color: var(--muted); }
+.evo-track-label { font-size: 12px; color: var(--ink-faint); }
 .evo-track-dots { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
 .evo-dot-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 120px; }
-.evo-dot { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; border: 2px solid var(--accent); font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--ink); background: var(--surface); }
-.evo-dot-wrap.is-live .evo-dot { background: var(--accent-bg); color: var(--accent-text); }
+.evo-dot { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; border: 2px solid var(--accent); font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--ink); background: var(--s1); }
+.evo-dot-wrap.is-live .evo-dot { background: var(--accent-quiet); color: var(--accent-text); }
 .evo-dot.is-rollback { border-color: var(--danger); border-style: dashed; }
-.evo-live-tag { font-size: 10px; padding: 0 6px; background: var(--surface); }
-.evo-dot-caption { color: var(--muted); overflow-wrap: anywhere; }
-/* The fold block is a <details>; tree.css's .fold is the 28px outline button, so reset it here. */
+.evo-live-tag { font-size: 10px; padding: 0 6px; background: var(--s1); }
+.evo-dot-caption { color: var(--ink-faint); overflow-wrap: anywhere; }
 details.fold { display: block; width: auto; height: auto; }
-/* A flat list of names as wrapping mono chips. */
 .chip-list { display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; }
-.chip-list code { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel-2); white-space: nowrap; }
+.chip-list code { padding: 1px 8px; border: 1px solid transparent; box-shadow: var(--edge-ring); border-radius: 999px; background: var(--s2); white-space: nowrap; }
 /* Cost tables (model use, profiles, items): one line per row, figures right-aligned in mono under
    their headings. A reason or note is one short word (.note) whose text opens in .note-pop. */
 .cost-table :is(td, th) { padding: 4px 5px; line-height: 20px; white-space: nowrap; }
 .cost-table :is(td, th).num { text-align: right; }
+.cost-table td.num { font-size: 0.93em; }
 .cost-table .cost-title { display: block; max-width: 36ch; overflow: hidden; text-overflow: ellipsis; }
-.note { min-height: 0; padding: 0; border: 0; border-bottom: 1px dashed var(--muted); border-radius: 0; background: none; color: var(--muted); font: 12px/16px var(--font-sans); cursor: help; }
+.note { min-height: 0; padding: 0; border: 0; border-bottom: 1px dashed var(--ink-faint); border-radius: 0; background: none; color: var(--ink-faint); font: 12px/16px var(--font-sans); cursor: help; }
 .note:hover:not(:disabled) { background: none; color: var(--ink); }
 .note-pop { position: absolute; z-index: 40; max-width: min(320px, calc(100vw - 16px)); padding: 6px 10px; font-size: 13px; pointer-events: none; }
 /* Numbers never wrap mid-figure (never "$6" on one line, "47.23" on the next): the phone layout's
@@ -101,9 +82,8 @@ details.fold { display: block; width: auto; height: auto; }
 .num:not(:has(.reading-unavail)), .tabular:not(:has(.reading-unavail)) { white-space: nowrap; }
 /* Record insets flow into columns on a wide page instead of one line per field. */
 .insights-body .evidence-inset dl { grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 3px 24px; }
-.section-subtitle { margin: 12px 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.section-subtitle { margin: 12px 0 6px; font-size: 13px; font-weight: 600; letter-spacing: -0.012em; color: var(--ink-2); }
 
-/* Phone: each metric is a stacked block of label/value pairs, never a five-column table. */
 @media (max-width: 640px) {
   .insights-body .table-wrap { border: 0; overflow: visible; }
   .insights-body .metric-table, .insights-body .pred-table, .insights-body .cost-table { display: block; }
@@ -111,13 +91,9 @@ details.fold { display: block; width: auto; height: auto; }
   .insights-body .metric-table tbody, .insights-body .pred-table tbody, .insights-body .cost-table tbody { display: block; }
   .insights-body .metric-table tr, .insights-body .pred-table tr, .insights-body .cost-table tr { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
   .insights-body .metric-table td, .insights-body .pred-table td, .insights-body .cost-table td { display: block; min-width: 0; padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
-  /* Numbers never wrap mid-figure on the phone either: the blanket rule above is for prose cells
-     -- a .num/.tabular cell holding an unavailable reading's reason sentence instead of a figure
-     keeps that rule, via :not(:has(.reading-unavail)). */
   .insights-body .metric-table td.num:not(:has(.reading-unavail)), .insights-body .pred-table td.num:not(:has(.reading-unavail)), .insights-body .cost-table td.num:not(:has(.reading-unavail)),
   .insights-body .metric-table td.tabular:not(:has(.reading-unavail)), .insights-body .pred-table td.tabular:not(:has(.reading-unavail)), .insights-body .cost-table td.tabular:not(:has(.reading-unavail)) { white-space: nowrap; overflow-wrap: normal; }
-  .insights-body .metric-table td[data-label]::before, .insights-body .pred-table td[data-label]::before, .insights-body .cost-table td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--muted); }
-  /* Cost tables: one or two lines per row (identity first, then inline label/value pairs), never a tall block. */
+  .insights-body .metric-table td[data-label]::before, .insights-body .pred-table td[data-label]::before, .insights-body .cost-table td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--ink-faint); }
   .insights-body .cost-table tr, .insights-body .pred-table tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; padding: 3px 0; line-height: 1.35; }
   .insights-body .cost-table td[data-label]::before, .insights-body .pred-table td[data-label]::before { display: inline; margin-right: 4px; font-family: var(--font-sans); }
   /* Names first on one line without labels, then the figures as label and value pairs. */
@@ -130,14 +106,13 @@ details.fold { display: block; width: auto; height: auto; }
   .insights-body .cost-table td:not(.num)::before { display: none; }
   .insights-body .cost-table td:has(.cost-title) { flex: 1 1 60px; }
   .insights-body .cost-table .cost-title { max-width: 100%; }
-  /* Metric rows are two lines: name + value (+ pills), then a muted "delta · target · n · evidence" line. */
   .insights-body .metric-table thead { display: none; }
   .insights-body .metric-table tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 8px 0; }
   .insights-body .metric-table tr::after { content: ""; order: 3; flex-basis: 100%; height: 0; }
   .insights-body .metric-table td.metric-name { display: contents; }
   .insights-body .metric-table .metric-label { order: 1; flex: 1 1 9em; min-width: 0; }
   .insights-body .metric-table td.metric-value { order: 2; display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: baseline; gap: 0 6px; min-width: 0; max-width: 60%; }
-  .insights-body .metric-table .metric-name > :not(.metric-label) { order: 7; font-size: 12px; color: var(--muted); }
+  .insights-body .metric-table .metric-name > :not(.metric-label) { order: 7; font-size: 12px; color: var(--ink-faint); }
   .insights-body .metric-table td.metric-delta-cell { order: 4; }
   .insights-body .metric-table td.metric-target { order: 5; }
   .insights-body .metric-table td.metric-n { order: 6; }
@@ -170,5 +145,5 @@ details.fold { display: block; width: auto; height: auto; }
   .stacked-table thead { display: none; }
   .stacked-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .stacked-table td { padding: 0; border: 0; }
-  .stacked-table td[data-label]::before { content: attr(data-label); display: block; font: 600 12px var(--font-sans); white-space: normal; color: var(--muted); }
+  .stacked-table td[data-label]::before { content: attr(data-label); display: block; font: 600 12px var(--font-sans); white-space: normal; color: var(--ink-faint); }
 }

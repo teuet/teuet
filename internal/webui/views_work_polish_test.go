@@ -388,23 +388,26 @@ func TestWorkCalmVisualSystem(t *testing.T) {
 			if (cs(".w-title").fontSize !== "13px") bad.push("w-title=" + cs(".w-title").fontSize);
 			if (cs(".o-num").fontSize !== "20px") bad.push("o-num=" + cs(".o-num").fontSize);
 			if (!cs(".o-num").fontVariantNumeric.includes("tabular-nums")) bad.push("o-num-tabular=" + cs(".o-num").fontVariantNumeric);
-			// Radii: 10px block, 8px control, 6px tag.
-			if (cs(".kr.blk").borderTopLeftRadius !== "10px") bad.push("r-block=" + cs(".kr.blk").borderTopLeftRadius);
-			if (cs(".rail-entry").borderTopLeftRadius !== "8px") bad.push("r-ctl=" + cs(".rail-entry").borderTopLeftRadius);
+			// Concentric radii: 14px block, 9px control, 6px tag.
+			if (cs(".kr.blk").borderTopLeftRadius !== "14px") bad.push("r-block=" + cs(".kr.blk").borderTopLeftRadius);
+			if (cs(".rail-entry").borderTopLeftRadius !== "9px") bad.push("r-ctl=" + cs(".rail-entry").borderTopLeftRadius);
 			if (cs(".o-pill").borderTopLeftRadius !== "6px") bad.push("r-tag=" + cs(".o-pill").borderTopLeftRadius);
-			// Containment once: Objective has no box border/background; KR is the single bordered surface.
+			// Containment once: Objective sits on ground; KR is a nested panel with light top edge, faint ring and ambient shadow instead of a border outline.
 			if (cs(".o-block").borderTopWidth !== "0px") bad.push("o-block-border=" + cs(".o-block").borderTopWidth);
 			if (cs(".o-block").backgroundColor !== "rgba(0, 0, 0, 0)") bad.push("o-block-bg=" + cs(".o-block").backgroundColor);
-			if (cs(".kr.blk").borderTopWidth !== "1px") bad.push("kr-border=" + cs(".kr.blk").borderTopWidth);
-			// Green only for running; finished work goes quiet (no green on passed/landed/achieved).
-			const okColor = cs('.cell[data-status="running"] .glyph').backgroundColor;
-			if (cs('.w-row[data-landed="true"] .glyph').backgroundColor === okColor) bad.push("landed-uses-green");
-			if (cs('.cell[data-status="passed"] .glyph').borderRightColor === okColor) bad.push("passed-uses-green");
+			if (cs(".kr.blk").borderTopWidth !== "0px") bad.push("kr-border=" + cs(".kr.blk").borderTopWidth);
+			if (cs(".kr.blk").boxShadow === "none") bad.push("kr-no-shadow");
+			// Running is bright green with glow; landed/passed are quiet green (--done), distinct from running and never grey.
+			const runBg = cs('.cell[data-status="running"] .glyph').backgroundImage;
+			const landedBg = cs('.w-row[data-landed="true"] .glyph').backgroundImage;
+			if (!runBg.includes("radial-gradient")) bad.push("running-no-gradient=" + runBg);
+			if (!landedBg.includes("radial-gradient") || landedBg === runBg) bad.push("landed-gradient=" + landedBg);
+			if (cs('.w-row[data-landed="true"] .glyph').boxShadow !== "none") bad.push("landed-glows");
 			// Nothing moves for ever.
 			for (const sel of ['.cell[data-status="running"] .glyph', '.now-row[data-group="running"] .now-dot', '.pulse-live']) {
 				if (cs(sel).animationName !== "none") bad.push("infinite-anim:" + sel + "=" + cs(sel).animationName);
 			}
-			// One glow only (running dot + rail mark); translucent blurred topbar; solid data areas.
+			// Glow on running dots + rail mark; glass only on topbar; solid data areas.
 			for (const sel of ['.cell[data-status="running"] .glyph', '.now-row[data-group="running"] .now-dot', '.rail-mark']) {
 				if (cs(sel).boxShadow === "none") bad.push("missing-glow:" + sel);
 			}

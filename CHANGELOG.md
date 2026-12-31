@@ -11,6 +11,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Efficiency keeps cost figures in view.** The model, profile and item tables show one mark beside each partial or estimated figure. Hover, focus or tap it to see the run counts and any estimate note.
 - When a reviewer delivers a repair, Build names the reviewer and the delivery, Verify counts its checks and Review shows the repair.
 - **The Board read gives Work a map of its goals.** It includes item states and ranks, counts by state, the latest running item in each key result, current dependencies and the plan comparison for objectives with an expectation today.
+- **Surfaces and controls use light and depth instead of outlines.** Across the web UI, panels use a light top edge, a faint ring and ambient shadow (smaller on nested panels), meters sit in recessed tracks with lit fills, and frosted glass with a light inner edge is used only on the top bar and command palette (falling back to solid surfaces when reduced transparency is requested or backdrop blur is unavailable).
+  Headings use tight tracking at semibold weight, uppercase section labels are removed, figures and handles render in monospace, and landed work renders in quiet green rather than grey while keeping at least 4.5:1 text contrast in both light and dark themes.
 - **Finished objectives stay where they are.** Work lists every objective in the order it was created, closed ones included; the Open / Archived switch is gone.
   Finished work has the same colours as the rest. A count with a word, such as “656/656 done” or “2/2 closed”, says the state.
   Readers of the Board view find closed objectives in `lanes` with status `archived`; `archived` stays in the response and is empty.

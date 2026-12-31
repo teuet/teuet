@@ -17,9 +17,9 @@ import (
 	"github.com/teuet/teuet/internal/webui"
 )
 
-// TestSystemTokensDefineBandRailAndElevation pins the WP-0A token vocabulary (SPEC 2.2) that the containment
-// rule, the KR meter and the shell's Activity count all build on: the band/rail/elevation tokens exist in both
-// themes, --band reads as its own surface, and --ink-2 clears AA-plus contrast on it.
+// TestSystemTokensDefineBandRailAndElevation pins the token vocabulary that the containment
+// rule, the KR meter and the shell's Activity count all build on: the surface/rail/elevation tokens exist in both
+// themes, --s2 reads as its own surface, and --ink-2 clears AA-plus contrast on it.
 func TestSystemTokensDefineBandRailAndElevation(t *testing.T) {
 	b, err := fs.ReadFile(webui.StaticFS(), "styles.css")
 	if err != nil {
@@ -27,7 +27,7 @@ func TestSystemTokensDefineBandRailAndElevation(t *testing.T) {
 	}
 	css := string(b)
 	for _, want := range []string{
-		"--band:", "--ink-2:", "--rail-idle:",
+		"--s1:", "--s2:", "--s3:", "--ink-2:", "--ink-faint:",
 		"--r-block:", "--r-ctl:", "--r-tag:", "--rail:",
 		"--h-o:", "--h-kr:", "--h-w:", "--h-w-live:", "--col-state:",
 	} {
@@ -50,14 +50,14 @@ func TestSystemTokensDefineBandRailAndElevation(t *testing.T) {
 	}
 	// nth 0 is the light definition, nth 1 the first dark one (prefers-color-scheme); each token appears again
 	// in the explicit [data-theme="dark"] block with the same value.
-	if band, surface, bg := tok("--band", 0), tok("--surface", 0), tok("--bg", 0); band == surface || band == bg {
-		t.Errorf("--band (%s) must differ from --surface (%s) and --bg (%s)", band, surface, bg)
+	if s2, s1, bg := tok("--s2", 0), tok("--s1", 0), tok("--bg", 0); s2 == s1 || s2 == bg {
+		t.Errorf("--s2 (%s) must differ from --s1 (%s) and --bg (%s)", s2, s1, bg)
 	}
-	if r := contrast(tok("--ink-2", 0), tok("--band", 0)); r < 7 {
-		t.Errorf("light --ink-2 on --band contrast %.2f < 7", r)
+	if r := contrast(tok("--ink-2", 0), tok("--s2", 0)); r < 7 {
+		t.Errorf("light --ink-2 on --s2 contrast %.2f < 7", r)
 	}
-	if r := contrast(tok("--ink-2", 1), tok("--band", 1)); r < 7 {
-		t.Errorf("dark --ink-2 on --band contrast %.2f < 7", r)
+	if r := contrast(tok("--ink-2", 1), tok("--s2", 1)); r < 7 {
+		t.Errorf("dark --ink-2 on --s2 contrast %.2f < 7", r)
 	}
 }
 
@@ -121,9 +121,9 @@ func TestSharedBlockMeterAndStateChipPrimitives(t *testing.T) {
 			const c = getComputedStyle(p).backgroundColor; p.remove(); return c`)
 	}
 
-	// block(): the band's computed background equals --band; the rail is 3px wide and spans the full height.
-	if got, want := js(`return getComputedStyle(document.querySelector("#blk1 .blk-band")).backgroundColor`), varBackground("var(--band)"); got != want {
-		t.Errorf("block() band background = %q, want %q (--band)", got, want)
+	// block(): the band's computed background equals --s2; the rail is 3px wide and spans the full height.
+	if got, want := js(`return getComputedStyle(document.querySelector("#blk1 .blk-band")).backgroundColor`), varBackground("var(--s2)"); got != want {
+		t.Errorf("block() band background = %q, want %q (--s2)", got, want)
 	}
 	if got := js(`const blk = document.querySelector("#blk1"), rail = blk.querySelector(".blk-rail");
 		const bR = blk.getBoundingClientRect(), rR = rail.getBoundingClientRect();
@@ -147,9 +147,9 @@ func TestSharedBlockMeterAndStateChipPrimitives(t *testing.T) {
 		t.Errorf("meter() --fill segment = %s, want 0.5,true", got)
 	}
 
-	// stateChip("achieved", ...) goes quiet (--muted); green is only for running.
-	if got, want := js(`return getComputedStyle(document.getElementById("chip1")).color`), varColor("var(--muted)"); got != want {
-		t.Errorf("stateChip('achieved', ...) color = %q, want %q (--muted)", got, want)
+	// stateChip("achieved", ...) uses quiet secondary ink (--ink-2).
+	if got, want := js(`return getComputedStyle(document.getElementById("chip1")).color`), varColor("var(--ink-2)"); got != want {
+		t.Errorf("stateChip('achieved', ...) color = %q, want %q (--ink-2)", got, want)
 	}
 	browser.AssertClean(t)
 }

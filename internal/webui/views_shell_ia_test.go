@@ -71,8 +71,8 @@ func TestShellFourDestinationsRedirectsAndBadge(t *testing.T) {
 	if got := browser.EvalString(t, `Array.from(document.querySelectorAll(".nav-tab")).map((a) => a.textContent.trim() + "=" + a.getAttribute("href")).join(" ")`); got != "Work=#/work Activity 2=#/activity Fleet=#/fleet Insights=#/insights" {
 		t.Errorf("nav = %q", got)
 	}
-	if got := browser.EvalString(t, `getComputedStyle(document.querySelector('.nav-tab[data-view="activity"] .nav-tab-count')).color`); got != browser.EvalString(t, `(() => { const p = document.createElement("span"); p.style.color = "var(--hold-text)"; document.body.appendChild(p); const c = getComputedStyle(p).color; p.remove(); return c; })()`) {
-		t.Errorf("Activity tab count is not amber (--hold-text) while something needs the owner")
+	if got := browser.EvalString(t, `getComputedStyle(document.querySelector('.nav-tab[data-view="activity"] .nav-tab-count')).color`); got != browser.EvalString(t, `(() => { const p = document.createElement("span"); p.style.color = "var(--hold-ink)"; document.body.appendChild(p); const c = getComputedStyle(p).color; p.remove(); return c; })()`) {
+		t.Errorf("Activity tab count is not amber (--hold-ink) while something needs the owner")
 	}
 
 	// Every legacy hash ends on its new route without a reload.

@@ -45,7 +45,7 @@ func TestWebShellControlSystem(t *testing.T) {
 
 	// Every account-menu action is one control: same classes, same height.
 	const shape = `JSON.stringify(Array.from(document.querySelectorAll(".topbar button")).map((b) => [b.className, getComputedStyle(b).height, getComputedStyle(b).borderRadius]).filter((v, i, a) => a.findIndex((w) => w.join() === v.join()) === i))`
-	if got, want := browser.EvalString(t, shape), `[["btn btn-ghost btn-sm","32px","8px"]]`; got != want {
+	if got, want := browser.EvalString(t, shape), `[["btn btn-ghost btn-sm","32px","9px"]]`; got != want {
 		t.Errorf("top-bar controls are not one kit: got %s want %s", got, want)
 	}
 
