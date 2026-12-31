@@ -232,7 +232,7 @@ func TestWorkLeftColumnNavigationAndPlanBox(t *testing.T) {
 						const det = box.querySelector("details.plan-box-details");
 						const sum = box.querySelector(".plan-box-summary");
 						const firstRowTop = Math.round(document.querySelector(".w-row a.w-title").getBoundingClientRect().top);
-						return JSON.stringify([det.open, box.getBoundingClientRect().height <= 40, sum.textContent.includes("2/7"), sum.textContent.includes("1 behind"), firstRowTop < 844, firstRowTop]);
+						return JSON.stringify([det.open, box.getBoundingClientRect().height <= 40, sum.textContent.includes("2/7"), sum.textContent.includes("1 objective behind"), firstRowTop < 844, firstRowTop]);
 					})()`)
 					if !strings.HasPrefix(closed, `[false,true,true,true,true,`) {
 						t.Fatalf("phone closed plan summary = %s, want [false,true,true,true,true,<top>]", closed)
@@ -261,11 +261,14 @@ func TestWorkLeftColumnNavigationAndPlanBox(t *testing.T) {
 					const fill = getComputedStyle(rail.querySelector(".rail-meter-fill"));
 					if (fill.boxShadow === "none" || !fill.backgroundImage.includes("gradient")) errors.push("flat objective meter");
 					if (box.querySelector(".plan-fig").textContent !== "2/7") errors.push("plan fig: " + box.querySelector(".plan-fig").textContent);
-					if (box.querySelector(".plan-verdict-val").textContent !== "1 behind") errors.push("plan verdict: " + box.querySelector(".plan-verdict-val").textContent);
+					if (box.querySelector(".plan-verdict-val").textContent !== "unknown") errors.push("plan verdict: " + box.querySelector(".plan-verdict-val").textContent);
+					if (box.querySelector(".plan-behind").textContent !== "1 objective behind") errors.push("plan behind: " + box.querySelector(".plan-behind").textContent);
 					if (!box.querySelector(".plan-meter-deficit").hidden) errors.push("mixed plan should not draw red deficit");
 					if (!box.querySelector(".plan-meter-tick").hidden) errors.push("mixed plan should not invent tick");
 					if (!box.querySelector(".plan-time").textContent.includes("unknown")) errors.push("plan time: " + box.querySelector(".plan-time").textContent);
 					if (!box.querySelector(".plan-expected").textContent.includes("unknown")) errors.push("plan expected: " + box.querySelector(".plan-expected").textContent);
+					const blocker = box.querySelector(".plan-blocker");
+					if (blocker.hidden || !blocker.textContent.includes("O1.KR1.W1")) errors.push("plan blocker: " + blocker.textContent);
 
 					const o1 = rail.querySelector('[data-target="o:%s"]');
 					const o2 = rail.querySelector('[data-target="o:%s"]');
@@ -278,15 +281,17 @@ func TestWorkLeftColumnNavigationAndPlanBox(t *testing.T) {
 					if (o2.querySelector(".rail-diff").textContent !== "unknown") errors.push("o2 diff: " + o2.querySelector(".rail-diff").textContent);
 					if (!o2.querySelector(".rail-meter-tick").hidden) errors.push("o2 tick shown");
 					if (!o2.querySelector(".rail-meter-deficit").hidden) errors.push("o2 deficit shown");
-					// O3: expired expectation (Behind == nil) with dates -> neutral time tick, no deficit.
-					if (o3.querySelector(".rail-diff").textContent !== "100%%") errors.push("o3 diff: " + o3.querySelector(".rail-diff").textContent);
-					if (o3.querySelector(".rail-meter-tick").hidden) errors.push("o3 time tick hidden");
+					// O3: expired expectation (Behind == nil) -> preserves measured difference in neutral ink, expected tick, no red deficit.
+					if (o3.querySelector(".rail-diff").textContent !== "−1") errors.push("o3 diff: " + o3.querySelector(".rail-diff").textContent);
+					if (o3.querySelector(".rail-diff").dataset.tone !== "neutral") errors.push("o3 tone: " + o3.querySelector(".rail-diff").dataset.tone);
+					if (o3.querySelector(".rail-meter-tick").hidden) errors.push("o3 expected tick hidden");
 					if (!o3.querySelector(".rail-meter-deficit").hidden) errors.push("o3 expired deficit shown");
 
-					// Shortcuts: Needs you links to #/activity/decisions, What holds now shows count 1.
+					// Shortcuts: Waiting for a person links to #/activity/decisions, What holds now shows count 1.
 					const needs = rail.querySelector('[data-shortcut="needs"]');
 					const known = rail.querySelector('[data-shortcut="known"]');
 					if (!needs || !needs.getAttribute("href").endsWith("#/activity/decisions")) errors.push("needs shortcut href");
+					if (needs.querySelector(".rail-shortcut-label").textContent !== "Waiting for a person") errors.push("needs label: " + needs.querySelector(".rail-shortcut-label").textContent);
 					if (!known || known.hidden || known.querySelector(".rail-shortcut-count").textContent !== "1") errors.push("known shortcut");
 
 					if (%d === 1280) {
@@ -302,7 +307,7 @@ func TestWorkLeftColumnNavigationAndPlanBox(t *testing.T) {
 					const hex = color => "#" + color.match(/\d+/g).slice(0, 3).map(n => Number(n).toString(16).padStart(2, "0")).join("");
 					const surfaceNode = %d === 390 ? box.querySelector(".plan-box-body") : box;
 					const bg = hex(getComputedStyle(surfaceNode).backgroundColor);
-					const inks = [".plan-title", ".plan-fig", ".plan-verdict-val", ".plan-time"].map((s) => hex(getComputedStyle(box.querySelector(s)).color));
+					const inks = [".plan-title", ".plan-fig", ".plan-verdict-val", ".plan-time", ".plan-behind", ".plan-blocker"].map((s) => hex(getComputedStyle(box.querySelector(s)).color));
 					return JSON.stringify({ bg, inks, errors });
 				})()`, before.Lanes[0].Objective.ID, before.Lanes[1].Objective.ID, before.Lanes[2].Objective.ID, width, width))
 				if strings.Contains(got, `"errors":["`) {
@@ -370,6 +375,14 @@ func TestWorkLeftColumnFullPlanAndEdgeCases(t *testing.T) {
 		Expected: reading(2), Difference: new(-1.0), Behind: &behind,
 	}
 	board.Lanes[1].Outcome = domain.TreeOutcome{KRs: 1, Achieved: 1}
+	board.ExpectedObjectives = 2
+	board.Plan = domain.GoalPlan{
+		TimeShare:  reading(0.5),
+		Reached:    reading(1),
+		Target:     reading(1),
+		Expected:   reading(3),
+		Difference: new(-2.0),
+	}
 	fillOverview(&board)
 
 	h := newWorkShell(t, board)
@@ -388,16 +401,150 @@ func TestWorkLeftColumnFullPlanAndEdgeCases(t *testing.T) {
 		};
 		return JSON.stringify([
 			box.querySelector(".plan-verdict-val").textContent,
+			box.querySelector(".plan-verdict-val").dataset.tone,
+			box.querySelector(".plan-behind").textContent,
 			box.querySelector(".plan-time").textContent,
-			!box.querySelector(".plan-meter-deficit").hidden,
+			box.querySelector(".plan-meter-deficit").hidden,
 			check("o:%s"),
 			check("o:%s"),
 		]);
 	})()`, board.Lanes[0].Objective.ID, board.Lanes[1].Objective.ID))
-	if got != `["−2","Time passed 50%",true,[true,"100%",true,"0%","100%"],[true,"100%",true,"50%","50%"]]` {
+	if got != `["−2","neutral","2 objectives behind","Time passed 50%",true,[true,"100%",true,"0%","100%"],[true,"100%",true,"50%","50%"]]` {
 		t.Errorf("full plan + edge meter marks = %s", got)
 	}
 	browser.AssertClean(t)
+}
+
+// TestWorkLeftColumnReviewFindings covers dependency-blocked vs overdue-done glyphs, non-colour
+// running vs waiting-for-a-person distinction, K4 plan-wide difference/timeShare without browser
+// synthesis, waiting-for-a-person shortcut scope, and phone jump + active marker below sticky nav.
+func TestWorkLeftColumnReviewFindings(t *testing.T) {
+	t.Parallel()
+	reading := func(v float64) domain.Reading[float64] { return domain.Reading[float64]{Value: &v} }
+	behindTrue, behindFalse := true, false
+
+	// Part 1: desktop glyphs, K4 plan summary (+1 and -1 => ±0 neutral + 1 objective behind, no invented timeShare),
+	// and waiting-for-a-person shortcut counting supervisor + other-member items via L0 counts.person.
+	board := workBoard([]wObj{
+		{title: "Running objective", krs: []wKR{{title: "KR1", items: []wItem{{state: domain.DossierRunning, verify: domain.PipelineRunning, title: "Active run"}}}}},
+		{title: "Person objective", krs: []wKR{{title: "KR2", items: []wItem{{state: domain.DossierDelivered, needs: true, title: "Needs approval"}}}}},
+		{title: "Blocked objective", krs: []wKR{{title: "KR3", items: []wItem{{state: domain.DossierOpen, title: "Waits on dep"}}}}},
+		{title: "Done overdue objective", krs: []wKR{{title: "KR4", closed: true, items: landed(1)}}},
+	})
+	board.Lanes[0].Counts = domain.BoardCounts{Running: 1}
+	board.Lanes[1].Counts = domain.BoardCounts{Person: 1}
+	board.Lanes[2].Counts = domain.BoardCounts{Blocked: 1}
+	board.Lanes[2].KeyResults[0].Rows[0].Headline = domain.CellHeadline{Kind: "waitingOn", WaitingOn: domain.WaitDeps, BlockedBy: []string{"O1.KR1.W1"}}
+	board.Lanes[3].Status = domain.ObjectiveDone
+	board.Lanes[3].Counts = domain.BoardCounts{Landed: 1}
+	board.Counts = domain.BoardCounts{Running: 1, Person: 2, Blocked: 1, Landed: 1}
+	board.Status = []domain.StatusLine{
+		{Group: "supervisor", DossierID: "d-sup", Handle: "O2.KR2.W1", Title: "With supervisor", Why: "decision", Since: board.AsOf},
+	}
+
+	// Give all 4 open objectives expectations: O1 is +1 (behind=false), O2 is -1 (behind=true), O3 is ±0, O4 is done+overdue.
+	// Leave board.Plan.TimeShare unavailable even though individual objectives have 0.500 and 0.504.
+	expectedBy := domain.Setting{By: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}, At: board.AsOf}
+	exp := &domain.Expected{Points: []domain.ExpectedPoint{{On: "2026-01-01", Value: 0}, {On: "2026-12-31", Value: 2}}, Setting: expectedBy}
+	board.Lanes[0].Objective.Expected = exp
+	board.Lanes[0].Objective.Plan = &domain.GoalPlan{TimeShare: reading(0.500), Reached: reading(2), Target: reading(2), Expected: reading(1), Difference: new(1.0), Behind: &behindFalse}
+	board.Lanes[1].Objective.Expected = exp
+	board.Lanes[1].Objective.Plan = &domain.GoalPlan{TimeShare: reading(0.504), Reached: reading(0), Target: reading(2), Expected: reading(1), Difference: new(-1.0), Behind: &behindTrue}
+	board.Lanes[2].Objective.Expected = exp
+	board.Lanes[2].Objective.Plan = &domain.GoalPlan{TimeShare: reading(0.500), Reached: reading(1), Target: reading(2), Expected: reading(1), Difference: new(0.0), Behind: &behindFalse}
+	board.Lanes[3].Objective.Expected = exp
+	board.Lanes[3].Objective.Plan = &domain.GoalPlan{TimeShare: reading(0.500), Reached: reading(1), Target: reading(1), Expected: reading(2), Difference: new(-1.0), Behind: &behindTrue}
+	board.ExpectedObjectives = 4
+	board.Plan = domain.GoalPlan{
+		TimeShare:  domain.Reading[float64]{Unavailable: "starts_on_missing"},
+		Reached:    reading(4),
+		Target:     reading(7),
+		Expected:   reading(4),
+		Difference: new(0.0),
+	}
+	fillOverview(&board)
+	board.Overview.BehindCount = 1
+
+	h := newWorkShell(t, board)
+	t.Run("desktop", func(t *testing.T) {
+		browser, cancel := workBrowser(t)
+		defer cancel()
+		setViewport(t, browser, 1280, 900, false)
+		browser.Navigate(t, h.srv.URL+"/#/work")
+		browser.Wait(t, `document.querySelectorAll(".work-rail .rail-entry").length === 4`)
+
+		got := browser.EvalString(t, fmt.Sprintf(`(() => {
+		const rail = document.querySelector(".work-rail");
+		const entry = (id) => rail.querySelector('[data-target="o:' + id + '"]');
+		const e1 = entry(%q), e2 = entry(%q), e3 = entry(%q), e4 = entry(%q);
+		const bg1 = getComputedStyle(e1.querySelector(".rail-glyph")).backgroundImage;
+		const bg2 = getComputedStyle(e2.querySelector(".rail-glyph")).backgroundImage;
+		const box = rail.querySelector(".plan-box");
+		const needs = rail.querySelector('[data-shortcut="needs"]');
+		return JSON.stringify({
+			states: [e1, e2, e3, e4].map((e) => e.querySelector(".rail-glyph").dataset.state),
+			labels: [e1.querySelector(".rail-state").textContent, e2.querySelector(".rail-state").textContent],
+			titlesDistinct: e1.title.includes("running") && e2.title.includes("waiting for a person"),
+			shapesDistinct: bg1 !== bg2 && bg2.includes("gradient"),
+			verdict: box.querySelector(".plan-verdict-val").textContent,
+			verdictTone: box.querySelector(".plan-verdict-val").dataset.tone,
+			behind: box.querySelector(".plan-behind").textContent,
+			timeText: box.querySelector(".plan-time").textContent,
+			needsCount: needs.querySelector(".rail-shortcut-count").textContent,
+		});
+	})()`, board.Lanes[0].Objective.ID, board.Lanes[1].Objective.ID, board.Lanes[2].Objective.ID, board.Lanes[3].Objective.ID))
+		want := `{"states":["running","needs","blocked","done"],"labels":["running","waiting for a person"],"titlesDistinct":true,"shapesDistinct":true,"verdict":"±0","verdictTone":"neutral","behind":"1 objective behind","timeText":"Time passed: unknown","needsCount":"2"}`
+		if got != want {
+			t.Errorf("desktop review checks =\n %s\nwant\n %s", got, want)
+		}
+
+		browser.AssertClean(t)
+	})
+
+	// Part 2: phone 390x844 — tapping O2 highlights O2 (closed plan), and opening plan + tapping O2
+	// still places O2's heading below the sticky navigation and highlights O2.
+	t.Run("phone-jump", func(t *testing.T) {
+		phoneBoard := workBoard([]wObj{
+			{title: "Objective One", krs: []wKR{{title: "KR 1.1", items: landed(6)}, {title: "KR 1.2", items: landed(6)}}},
+			{title: "Objective Two", krs: []wKR{{title: "KR 2.1", items: landed(6)}, {title: "KR 2.2", items: landed(6)}}},
+			{title: "Objective Three", krs: []wKR{{title: "KR 3.1", items: landed(6)}, {title: "KR 3.2", items: landed(6)}}},
+		})
+		fillOverview(&phoneBoard)
+		h.serve(phoneBoard)
+		phoneBrowser, cancelPhone := workBrowser(t)
+		defer cancelPhone()
+		setViewport(t, phoneBrowser, 390, 844, true)
+		phoneBrowser.Navigate(t, h.srv.URL+"/#/work")
+		phoneBrowser.Wait(t, `document.querySelectorAll(".work-rail .rail-entry").length === 3`)
+
+		o2Target := "o:" + string(phoneBoard.Lanes[1].Objective.ID)
+		phoneBrowser.Click(t, fmt.Sprintf(`.work-rail [data-target="%s"]`, o2Target))
+		phoneBrowser.Wait(t, fmt.Sprintf(`document.querySelector('.work-rail [data-target="%s"]')?.getAttribute("aria-current") === "location"`, o2Target))
+		closedCheck := phoneBrowser.EvalString(t, fmt.Sprintf(`(() => {
+			const rail = document.querySelector(".work-rail").getBoundingClientRect();
+			const head = document.querySelector('.o-block[data-key="%s"] > .o-head').getBoundingClientRect();
+			return JSON.stringify([head.top >= rail.bottom - 1, Math.round(head.top), Math.round(rail.bottom)]);
+		})()`, o2Target))
+		if !strings.HasPrefix(closedCheck, `[true,`) {
+			t.Errorf("phone closed tap O2 clearance = %s", closedCheck)
+		}
+
+		// Open the plan summary, scroll back to top, then tap O2 again.
+		phoneBrowser.Eval(t, `window.scrollTo({ top: 0, behavior: "instant" })`)
+		phoneBrowser.Click(t, ".plan-box .plan-box-summary")
+		phoneBrowser.Wait(t, `document.querySelector(".plan-box details.plan-box-details").open === true`)
+		phoneBrowser.Click(t, fmt.Sprintf(`.work-rail [data-target="%s"]`, o2Target))
+		phoneBrowser.Wait(t, fmt.Sprintf(`document.querySelector('.work-rail [data-target="%s"]')?.getAttribute("aria-current") === "location"`, o2Target))
+		openCheck := phoneBrowser.EvalString(t, fmt.Sprintf(`(() => {
+			const rail = document.querySelector(".work-rail").getBoundingClientRect();
+			const head = document.querySelector('.o-block[data-key="%s"] > .o-head').getBoundingClientRect();
+			return JSON.stringify([head.top >= rail.bottom - 1, Math.round(head.top), Math.round(rail.bottom)]);
+		})()`, o2Target))
+		if !strings.HasPrefix(openCheck, `[true,`) {
+			t.Errorf("phone open tap O2 clearance = %s", openCheck)
+		}
+		phoneBrowser.AssertClean(t)
+	})
 }
 
 // TestWorkLeftColumnLargeLedger exercises the left column with real-scale data (13 objectives,

@@ -198,8 +198,19 @@ function watchKR(blk) {
   here ??= new IntersectionObserver(() => frame(markHere), { rootMargin: "-120px 0px 0px 0px", threshold: [0, 1] });
   here.observe(blk.querySelector(".kr-band"));
 }
+function syncNavOffset() {
+  if (!W?.rail?.isConnected) return;
+  W.root.style.setProperty("--rail-h", `${Math.ceil(W.rail.getBoundingClientRect().height)}px`);
+}
+function activeCutoff() {
+  if (W?.rail && W.main && W.rail.getBoundingClientRect().right > W.main.getBoundingClientRect().left) {
+    return Math.ceil(W.rail.getBoundingClientRect().bottom) + 24;
+  }
+  return 140;
+}
 function currentObjective(blocks) {
-  return blocks.filter((b) => b.getBoundingClientRect().top <= 140).length - 1;
+  const cut = activeCutoff();
+  return blocks.filter((b) => b.getBoundingClientRect().top <= cut).length - 1;
 }
 function markHere() {
   if (!W?.root.isConnected) return;
@@ -259,6 +270,7 @@ function paintAll() {
 function scrollToKR(id, opts) {
   if (W.viewMode === "people") setViewMode("goal");
   paintAll();
+  syncNavOffset();
   const blk = W.tree.querySelector(`.kr[data-kr-id="${CSS.escape(String(id))}"]`);
   if (!blk) return;
   unfoldKR(blk);
@@ -268,6 +280,7 @@ function scrollToKR(id, opts) {
 function jumpTo(target, opts) {
   if (W.viewMode === "people") setViewMode("goal");
   paintAll();
+  syncNavOffset();
   const obj = W.tree.querySelector(`[data-key="${CSS.escape(target)}"]`);
   if (obj) scrollToAndFlash(obj, opts);
 }
@@ -339,6 +352,7 @@ function paint(view, budget, fx) {
   const place = holdPlace();
   fx.above = place.above;
   patchRail(W.rail, view, lanes.filter((lane) => lane !== view.unfiled), fx);
+  syncNavOffset();
   W.empty.hidden = W.viewMode === "people" || lanes.length > 0;
   if (W._lastConfirmedView !== view) {
     W._lastConfirmedView = view;
@@ -680,6 +694,8 @@ function build(root, ctx) {
   });
   root.addEventListener("pointerdown", () => { W.down = Date.now(); });
   rail.addEventListener("click", (e) => { const b = e.target.closest("[data-target]"); if (b) jumpTo(b.dataset.target); });
+  rail.addEventListener("toggle", () => { syncNavOffset(); frame(markHere); }, true);
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => { syncNavOffset(); frame(markHere); }).observe(rail);
   pullToRefresh(root, () => refresh(true).catch(fail));
 }
 

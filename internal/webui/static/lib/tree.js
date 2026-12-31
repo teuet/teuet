@@ -750,7 +750,8 @@ export function patchBlock(obj, lane, fx, settled, plan, scrollToKR, asOf) {
 
 // ---- left column: compact plan summary, all objectives in order, shortcuts ---------------------------------
 
-const isJudgedPlan = (o) => Boolean(o?.expected && o?.plan && o.plan.behind != null && o.plan.expected?.value != null && o.plan.difference != null);
+const hasExpectedDiff = (plan) => Boolean(plan && plan.expected?.value != null && plan.difference != null);
+const hasBoardCounts = (c) => Boolean(c && (c.running || c.person || c.blocked || c.queued || c.landed));
 
 function patchPlanMeter(meter, { reached, target, expectedVal, behind, timeShare }) {
   const scale = Math.max(target, reached, expectedVal ?? 0);
@@ -793,6 +794,7 @@ function createPlanBox() {
     el("div", { class: "plan-verdict" },
       el("span", { class: "plan-verdict-label" }, t("work.plan.vsExpected")),
       el("span", { class: "plan-verdict-val mono tabular" })),
+    el("div", { class: "plan-behind", hidden: true }),
     el("div", { class: "plan-meter", role: "img" },
       el("span", { class: "plan-meter-fill" }),
       el("span", { class: "plan-meter-deficit", hidden: true }),
@@ -800,7 +802,10 @@ function createPlanBox() {
     el("div", { class: "plan-time" }),
     el("div", { class: "plan-kv" },
       el("span", { class: "plan-reached" }),
-      el("span", { class: "plan-expected" })));
+      el("span", { class: "plan-expected" })),
+    el("a", { class: "plan-blocker", hidden: true },
+      el("span", { class: "rail-glyph", dataset: { state: "blocked" }, "aria-hidden": "true" }),
+      el("span", { class: "plan-blocker-text" })));
   const details = el("details", { class: "plan-box-details" }, summary, body);
   const narrowMQ = window.matchMedia?.("(max-width: 900px)");
   details.open = !narrowMQ?.matches;
@@ -811,7 +816,7 @@ function createPlanBox() {
 function patchPlanBox(box, view, lanes) {
   const ov = view.overview;
   const openLanes = lanes.filter((l) => !l.objective?.closed);
-  const hasPlan = Boolean(ov && (ov.objectives?.length || ov.all?.target > 0 || ov.all?.reached > 0)) || openLanes.length > 0;
+  const hasPlan = Boolean(ov && (ov.objectives?.length || ov.all?.target > 0 || ov.all?.reached > 0 || ov.top_blocker)) || openLanes.length > 0;
   box.hidden = !hasPlan;
   if (!hasPlan) return;
 
@@ -821,56 +826,43 @@ function patchPlanBox(box, view, lanes) {
   setText(box.querySelector(".plan-fig"), figText);
   setText(box.querySelector(".plan-sum-fig"), figText);
 
-  const judgedLanes = openLanes.filter((l) => isJudgedPlan(l.objective));
-  const allJudged = openLanes.length > 0 && judgedLanes.length === openLanes.length;
-  let expectedSum = null;
-  let diffSum = null;
-  if (allJudged) {
-    expectedSum = 0;
-    diffSum = 0;
-    for (const l of judgedLanes) {
-      expectedSum += l.objective.plan.expected.value;
-      diffSum += l.objective.plan.difference;
-    }
-  }
-  const behindCount = ov?.behind_count ?? judgedLanes.filter((l) => l.objective.plan.behind === true).length;
-  const planBehind = allJudged && diffSum < 0;
-
-  const timeVals = openLanes.map((l) => l.objective?.plan?.time_share?.value);
-  const sameTime = openLanes.length > 0 && timeVals.every((v) => v != null) && timeVals.every((v) => Math.abs(v - timeVals[0]) <= 0.005);
-  const timeShare = sameTime ? timeVals[0] : null;
+  const plan = view.plan;
+  const allCovered = openLanes.length > 0 && view.expected_objectives === openLanes.length && hasExpectedDiff(plan);
+  const expectedVal = allCovered ? plan.expected.value : null;
+  const planBehind = allCovered && plan.behind === true;
+  const planOnPace = allCovered && plan.behind === false;
+  const behindCount = ov?.behind_count ?? 0;
+  const behindText = behindCount > 0 ? t(behindCount === 1 ? "work.plan.behindOne" : "work.plan.behindMany", { n: behindCount }) : "";
+  const timeShare = plan?.time_share?.value ?? null;
 
   const verdict = box.querySelector(".plan-verdict-val");
   const sumState = box.querySelector(".plan-sum-state");
-  if (allJudged) {
-    const tone = planBehind ? "behind" : "ok";
-    const text = signed(diffSum);
+  if (allCovered) {
+    const tone = planBehind ? "behind" : planOnPace ? "ok" : "neutral";
+    const text = signed(plan.difference);
     setText(verdict, text);
     verdict.dataset.tone = tone;
-    setText(sumState, text);
-    sumState.dataset.tone = tone;
-    sumState.hidden = false;
-  } else if (behindCount > 0) {
-    const text = t("work.plan.behindCount", { n: behindCount });
-    setText(verdict, text);
-    verdict.dataset.tone = "behind";
-    setText(sumState, text);
-    sumState.dataset.tone = "behind";
+    setText(sumState, behindText ? `${text} · ${behindText}` : text);
+    sumState.dataset.tone = behindCount > 0 ? "behind" : tone;
     sumState.hidden = false;
   } else {
     setText(verdict, t("work.plan.unknown"));
     verdict.dataset.tone = "unknown";
-    setText(sumState, timeShare != null ? `${Math.round(timeShare * 100)}%` : t("work.plan.unknown"));
-    sumState.dataset.tone = "unknown";
+    setText(sumState, behindText || (timeShare != null ? `${Math.round(timeShare * 100)}%` : t("work.plan.unknown")));
+    sumState.dataset.tone = behindText ? "behind" : "unknown";
     sumState.hidden = false;
   }
 
-  box.dataset.risk = (planBehind || behindCount > 0) ? "behind" : allJudged ? "ontime" : "neutral";
+  const behindNode = box.querySelector(".plan-behind");
+  behindNode.hidden = !behindText;
+  setText(behindNode, behindText);
+
+  box.dataset.risk = (planBehind || behindCount > 0) ? "behind" : planOnPace ? "ontime" : "neutral";
   const meter = box.querySelector(".plan-meter");
-  patchPlanMeter(meter, { reached, target, expectedVal: expectedSum, behind: planBehind, timeShare });
-  const scale = Math.max(target, reached, expectedSum ?? 0);
-  meter.setAttribute("aria-label", allJudged
-    ? `${figText} · ${t("planning.expected", { value: planNumber.format(expectedSum) })}${planBehind ? ` · ${t("work.plan.behind")}` : ""}`
+  patchPlanMeter(meter, { reached, target, expectedVal, behind: planBehind, timeShare });
+  const scale = Math.max(target, reached, expectedVal ?? 0);
+  meter.setAttribute("aria-label", allCovered
+    ? `${figText} · ${t("planning.expected", { value: planNumber.format(expectedVal) })}${planBehind ? ` · ${t("work.plan.behind")}` : ""}`
     : figText);
 
   setText(box.querySelector(".plan-time"), timeShare != null
@@ -879,17 +871,37 @@ function patchPlanBox(box, view, lanes) {
   setText(box.querySelector(".plan-reached"), target > 0
     ? t("work.plan.reached", { percent: Math.round((reached / target) * 100) })
     : t("work.plan.reachedNone"));
-  setText(box.querySelector(".plan-expected"), allJudged && scale > 0
-    ? t("work.plan.expectedPct", { percent: Math.round((expectedSum / scale) * 100) })
+  setText(box.querySelector(".plan-expected"), allCovered && scale > 0
+    ? t("work.plan.expectedPct", { percent: Math.round((expectedVal / scale) * 100) })
     : t("work.plan.expectedUnknown"));
+
+  const blocker = box.querySelector(".plan-blocker");
+  const tb = ov?.top_blocker;
+  blocker.hidden = !(tb && tb.handle && tb.count > 0);
+  if (!blocker.hidden) {
+    blocker.href = `#/work/${encodeURIComponent(tb.handle)}`;
+    setText(blocker.querySelector(".plan-blocker-text"), t("work.plan.topBlocker", { handle: tb.handle, n: tb.count }));
+  }
 }
 
-function railGlyphState(lane, behind) {
+function hasDependencyWait(lane) {
+  return (lane.key_results || []).some((kr) => (kr.rows || []).some((c) =>
+    c.state !== "confirmed" && c.state !== "cancelled" && (c.headline?.kind === "waitingOn" || (c.headline?.blocked_by?.length || 0) > 0)));
+}
+
+function railGlyphState(lane) {
+  if (lane.objective?.closed || lane.status === "done" || lane.status === "archived") return "done";
+  const c = lane.counts;
+  if (hasBoardCounts(c)) {
+    if (c.running > 0) return "running";
+    if (c.person > 0) return "needs";
+    if (c.blocked > 0) return "blocked";
+    return "queued";
+  }
   const p = lane.progress || {};
   if (p.running > 0) return "running";
   if (p.needs_human > 0) return "needs";
-  if (p.failed > 0 || behind) return "blocked";
-  if (lane.status === "done" || lane.status === "archived") return "done";
+  if (hasDependencyWait(lane)) return "blocked";
   return "queued";
 }
 
@@ -898,6 +910,7 @@ function railEntry() {
     el("span", { class: "rail-glyph", "aria-hidden": "true" }),
     el("span", { class: "rail-handle mono" }),
     el("span", { class: "rail-title" }),
+    el("span", { class: "sr-only rail-state" }),
     el("span", { class: "rail-diff mono tabular" }),
     el("span", { class: "rail-meter", "aria-hidden": "true" },
       el("span", { class: "rail-meter-fill" }),
@@ -910,26 +923,29 @@ function patchRailEntry(node, lane) {
   const o = lane.objective || {};
   const outcome = lane.outcome || {};
   const plan = o.plan;
-  const judged = isJudgedPlan(o);
-  const behind = judged && plan.behind === true;
+  const hasDiff = hasExpectedDiff(plan);
+  const behind = plan?.behind === true;
+  const onPace = plan?.behind === false;
   const timeShare = plan?.time_share?.value ?? null;
   node.dataset.target = `o:${o.id}`;
   const titleText = o.title || lastSeg(o.handle);
-  node.title = `${titleText} · ${laneCount(lane)}`;
+  const state = railGlyphState(lane);
+  const stateText = t(`work.rail.state.${state}`);
+  node.title = `${titleText} · ${stateText} · ${laneCount(lane)}`;
   // An Objective's own handle ("O3") keeps the leading O in the page's sans font -- see .handle-o -- so it
   // never reads like "03" in the rail's mono face (SPEC review).
   node.querySelector(".rail-handle").replaceChildren(...handleChildren(lastSeg(o.handle)));
   setText(node.querySelector(".rail-title"), titleText);
+  setText(node.querySelector(".rail-state"), stateText);
 
   const glyph = node.querySelector(".rail-glyph");
-  const state = railGlyphState(lane, behind);
   glyph.dataset.state = state;
   glyph.toggleAttribute("data-running", state === "running");
 
   const diff = node.querySelector(".rail-diff");
-  if (judged) {
+  if (hasDiff) {
     setText(diff, signed(plan.difference));
-    diff.dataset.tone = behind ? "behind" : "ok";
+    diff.dataset.tone = behind ? "behind" : onPace ? "ok" : "neutral";
   } else if (timeShare != null) {
     setText(diff, `${Math.round(timeShare * 100)}%`);
     diff.dataset.tone = "neutral";
@@ -944,7 +960,7 @@ function patchRailEntry(node, lane) {
   const reached = plan?.reached?.value ?? outcome.achieved ?? 0;
   const target = plan?.target?.value ?? outcome.krs ?? 0;
   patchPlanMeter(node.querySelector(".rail-meter"), {
-    reached, target, expectedVal: judged ? plan.expected.value : null, behind, timeShare,
+    reached, target, expectedVal: plan?.expected?.value ?? null, behind, timeShare,
   });
   setText(node.querySelector(".rail-num"), `${outcome.achieved ?? 0}/${outcome.krs ?? 0}`);
 }
@@ -957,7 +973,7 @@ export function createRail(onKnown) {
   const list = el("div", { class: "rail-list" }, el("i", { class: "rail-mark", hidden: true }));
   const needsLink = el("a", { class: "rail-shortcut", href: "#/activity/decisions", dataset: { shortcut: "needs" } },
     el("span", { class: "rail-glyph", dataset: { state: "queued" }, "aria-hidden": "true" }),
-    el("span", { class: "rail-shortcut-label" }, t("attention.title")),
+    el("span", { class: "rail-shortcut-label" }, t("work.rail.waitingPerson")),
     el("span", { class: "rail-shortcut-count mono tabular" }, "0"));
   const knownBtn = el("button", { type: "button", class: "rail-shortcut", dataset: { shortcut: "known" }, hidden: true, on: { click: () => onKnown?.() } },
     el("span", { class: "rail-glyph", dataset: { state: "queued" }, "aria-hidden": "true" }),
@@ -978,7 +994,10 @@ export function patchRail(rail, view, lanes, fx) {
     update: (node, lane) => patchRailEntry(node, lane),
     fx: { ...fx, on: false },
   });
-  const needsN = (view.status || []).filter((l) => l.group === "needs_you").length;
+  const decisionLines = (view.status || []).filter((l) => l.group === "needs_you" || l.group === "supervisor");
+  const needsN = hasBoardCounts(view.counts)
+    ? view.counts.person + decisionLines.filter((l) => !l.dossier_id).length
+    : decisionLines.length;
   const needs = rail.querySelector('[data-shortcut="needs"]');
   needs.dataset.active = String(needsN > 0);
   needs.querySelector(".rail-glyph").dataset.state = needsN > 0 ? "needs" : "queued";

@@ -30,6 +30,8 @@
 .plan-verdict-val[data-tone="behind"] { color: var(--danger-ink); }
 .plan-verdict-val[data-tone="ok"] { color: var(--live-ink); }
 .plan-verdict-val[data-tone="unknown"] { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--ink-faint); }
+.plan-behind { font-size: 11.5px; line-height: 16px; font-weight: 500; color: var(--danger-ink); }
+.plan-behind[hidden] { display: none; }
 .plan-meter { position: relative; height: 8px; border-radius: 5px; background: var(--track); box-shadow: var(--recess); }
 .plan-meter-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 5px; background-color: var(--done); background-image: linear-gradient(180deg, color-mix(in srgb, var(--done) 82%, #fff), var(--done)); box-shadow: var(--fill-hi); }
 .plan-meter[data-behind="true"] .plan-meter-fill { background-color: var(--danger); background-image: linear-gradient(180deg, color-mix(in srgb, var(--danger) 82%, #fff), var(--danger)); }
@@ -38,16 +40,20 @@
 .plan-meter-tick { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--ink); box-shadow: 0 0 0 1px var(--s1); }
 .plan-time { font-size: 11.5px; line-height: 16px; color: var(--ink-2); }
 .plan-kv { display: flex; justify-content: space-between; gap: 6px; font-size: 10.5px; line-height: 15px; color: var(--ink-faint); white-space: nowrap; }
+.plan-blocker { display: grid; grid-template-columns: 9px minmax(0, 1fr); column-gap: 6px; align-items: center; padding-top: 6px; border-top: 1px solid var(--line-soft); font-size: 11.5px; line-height: 16px; font-weight: 500; color: var(--danger-ink); text-decoration: none; }
+.plan-blocker:hover { text-decoration: underline; text-underline-offset: 2px; }
+.plan-blocker[hidden] { display: none; }
+.plan-blocker-text { min-width: 0; overflow-wrap: anywhere; }
 
 .rail-section-label { display: flex; justify-content: space-between; align-items: baseline; padding: 0 8px; font-size: 11px; font-weight: 500; color: var(--ink-faint); }
 .rail-list { position: relative; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .rail-mark { position: absolute; left: 0; top: 0; width: 3px; border-radius: 2px; background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 70%, #fff), var(--accent)); box-shadow: 0 0 8px -1px var(--accent); transition: transform 160ms var(--ease-in-out); pointer-events: none; }
-.rail-entry { display: grid; grid-template-columns: 9px auto minmax(0, 1fr) auto; column-gap: 6px; row-gap: 4px; align-items: center; width: 100%; box-sizing: border-box; padding: 6px 8px 6px 10px; border: 0; border-radius: var(--r-ctl); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.rail-entry { position: relative; display: grid; grid-template-columns: 9px auto minmax(0, 1fr) auto; column-gap: 6px; row-gap: 4px; align-items: center; width: 100%; box-sizing: border-box; padding: 6px 8px 6px 10px; border: 0; border-radius: var(--r-ctl); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
 .rail-entry:hover { background: var(--hover); }
 .rail-entry[aria-current] { background: var(--sheen), var(--s2); box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1); }
 .rail-glyph { position: relative; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink-faint) 65%, transparent); }
 .rail-glyph[data-state="running"] { background-color: var(--live); background-image: radial-gradient(60% 60% at 50% 32%, var(--live-hi), var(--live) 72%); box-shadow: var(--glow-live); }
-.rail-glyph[data-state="needs"] { background: var(--hold); box-shadow: none; }
+.rail-glyph[data-state="needs"] { background: linear-gradient(90deg, var(--hold) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--hold); }
 .rail-glyph[data-state="blocked"] { border-radius: 2px; background: color-mix(in srgb, var(--danger) 20%, transparent); box-shadow: inset 0 0 0 1.5px var(--danger); }
 .rail-glyph[data-state="done"] { width: 9px; height: 8px; border-radius: 0; background: none; box-shadow: none; }
 .rail-glyph[data-state="done"]::before { content: ""; position: absolute; left: 2.5px; top: -1px; width: 3px; height: 6.5px; border: solid var(--done); border-width: 0 1.7px 1.7px 0; transform: rotate(45deg); }
@@ -317,8 +323,8 @@
   .rail-list::-webkit-scrollbar { display: none; }
   .rail-entry { flex: none; display: inline-flex; flex-direction: row; align-items: center; width: auto; gap: 6px; height: 36px; padding: 0 12px; border: 0; box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1); background: var(--s1); border-radius: 999px; white-space: nowrap; }
   .rail-handle { padding: 0 4px; border-radius: var(--r-tag); background: var(--s2); color: var(--ink); }
-  .o-block { scroll-margin-top: calc(var(--stick) + 84px); }
-  .kr, .kr-band, .w-row { scroll-margin-top: calc(var(--stick) + 88px); }
+  .o-block { scroll-margin-top: max(0px, calc(var(--topbar) + var(--rail-h, 72px) - 64px - var(--sat) + 8px)); }
+  .kr, .kr-band, .w-row { scroll-margin-top: max(0px, calc(var(--topbar) + var(--rail-h, 72px) - 64px - var(--sat) + 32px)); }
 }
 
 /* Phone: 44px targets, a landed row is one 44px line with six dots, a live row carries 44px tiles under its title. */
