@@ -249,8 +249,8 @@
 .w-mark[data-stage="feedback"] .mg::after { content: ""; position: absolute; left: 3px; top: 0; width: 7px; height: 6px; background: var(--danger); clip-path: polygon(0 0, 100% 0, 70% 50%, 100% 100%, 0 100%); }
 .w-track { position: relative; display: grid; grid-template-columns: repeat(6, 44px); }
 /* Join the first and last stage centres, ending at the edge of each sign. */
-.w-row:not([data-state="cancelled"]) .w-track::before,
-.w-row:not([data-state="cancelled"]) .w-track::after,
+.w-row[data-landed="false"] .w-track::before,
+.w-row[data-landed="false"] .w-track::after,
 .w-row[data-hl="running"] .w-track[data-motion-live="on"] + .w-track-light {
   --g: calc(8px / var(--t, 1));
   --step: calc(20% / var(--t, 1));

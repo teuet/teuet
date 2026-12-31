@@ -1,7 +1,9 @@
 package webui_test
 
 import (
+	"bytes"
 	"fmt"
+	"image/png"
 	"strings"
 	"testing"
 
@@ -356,6 +358,26 @@ func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
 	// At 390px, segment labels still stand directly over the six stage columns.
 	setViewport(t, browser, 390, 844, true)
 	browser.Wait(t, `getComputedStyle(document.querySelector(".work-rail")).display === "flex"`)
+	// The compact dots are only 10px apart. Sample the painted link between the first two.
+	for _, theme := range []string{"light", "dark"} {
+		point := browser.Eval(t, fmt.Sprintf(`(() => {
+			document.documentElement.dataset.theme = %q;
+			const track = document.querySelector('.w-row[data-state="confirmed"] .w-track');
+			track.scrollIntoView({block: "center", behavior: "instant"});
+			const a = track.children[0].getBoundingClientRect();
+			const b = track.children[1].getBoundingClientRect();
+			return [Math.floor((a.right + b.left) / 2), Math.floor((a.top + a.bottom) / 2)];
+		})()`, theme)).([]any)
+		shot, err := png.Decode(bytes.NewReader(browser.Screenshot(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		x, y := int(point[0].(float64)), int(point[1].(float64))
+		red, green, _, _ := shot.At(x, y).RGBA()
+		if green <= red+32*257 {
+			t.Errorf("390px %s: missing green link between the first two confirmed stages at (%d, %d)", theme, x, y)
+		}
+	}
 	if got := js(`
 		const obj = document.querySelector('.work-tree [data-key="o:o1"]');
 		const heads = [...obj.querySelectorAll(".o-stages .w-head")];
