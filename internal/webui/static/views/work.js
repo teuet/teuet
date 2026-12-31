@@ -323,7 +323,8 @@ function scrollToKR(id, opts) {
   const blk = W.tree.querySelector(`.kr[data-kr-id="${CSS.escape(String(id))}"]`);
   if (!blk) return;
   unfoldKR(blk);
-  scrollToAndFlash(blk.querySelector(".kr-band"), opts);
+  const band = blk.querySelector(".kr-band");
+  scrollToAndFlash(band && !band.hidden ? band : blk.closest(".o-block") || blk, opts);
 }
 
 function jumpTo(target, opts) {
@@ -419,7 +420,10 @@ function paint(view, budget, fx) {
   const place = holdPlace();
   fx.above = place.above;
   patchRail(W.rail, view, lanes.filter((lane) => lane !== view.unfiled), fx);
-  W.empty.hidden = W.viewMode === "people" || lanes.length > 0;
+  W.empty.textContent = view.closed_objectives > 0
+    ? t(view.closed_objectives === 1 ? "work.allClosedOne" : "work.allClosed", { n: view.closed_objectives })
+    : t("work.empty");
+  syncVisibility();
   if (W._mapView !== view) {
     W._mapView = view;
     W.map.update(view, lanes, W.cells, rowHooks.me, lastConfirmedText(view));
@@ -531,15 +535,23 @@ function paintPeople(people) {
   }));
 }
 
+function syncVisibility() {
+  const hasLanes = Boolean(W.view && boardLanes(W.view).length > 0);
+  const people = W.viewMode === "people";
+  W.viewBar.hidden = !hasLanes;
+  W.map.hidden = people || !hasLanes;
+  W.expandButton.hidden = people || !hasLanes;
+  W.tree.hidden = people;
+  W.people.hidden = !people;
+  W.empty.hidden = people || !W.view || hasLanes;
+}
+
 function setViewMode(mode) {
   const next = mode === "people" ? "people" : "goal";
   if (W.viewMode === next) return;
   W.viewMode = next;
   W.viewSwitch.setValue(next);
-  W.tree.hidden = next === "people";
-  W.map.hidden = W.expandButton.hidden = W.tree.hidden;
-  W.people.hidden = next !== "people";
-  W.empty.hidden = next === "people" || !W.view || boardLanes(W.view).length > 0;
+  syncVisibility();
   if (!reduced()) {
     for (const panel of next === "people" ? [W.people] : [W.map, W.tree]) {
       if (!panel.hidden) animate(panel, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });

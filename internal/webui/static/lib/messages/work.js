@@ -54,6 +54,8 @@ export const messages = {
   "board.st.flagged": { en: "flagged", zh: "有发现" },
   "work.unfiled": { en: "Unfiled", zh: "未归类" },
   "work.empty": { en: "No objectives recorded yet.", zh: "暂无已记录的目标。" },
+  "work.allClosedOne": { en: "1 objective is finished.", zh: "1 个目标已完成。" },
+  "work.allClosed": { en: "All {n} objectives are finished.", zh: "全部 {n} 个目标已完成。" },
   "work.count.in_progress": { en: "{landed}/{scope} in progress", zh: "{landed}/{scope} 进行中" },
   "work.count.idle": { en: "{landed}/{scope} idle", zh: "{landed}/{scope} 空闲" },
   "work.count.next": { en: "{landed}/{scope} not started", zh: "{landed}/{scope} 尚未开始" },

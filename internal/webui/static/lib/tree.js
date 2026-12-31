@@ -980,35 +980,49 @@ function createPlanBox() {
   return el("section", { class: "plan-box", dataset: { section: "plan" }, "aria-label": t("work.plan.title"), hidden: true }, details);
 }
 
+// boardPlanState computes the board-wide plan reading shared by the sidebar plan box and the map dial:
+// totals come from L0's overview (or 0/0 when no open objectives exist), and pace / expected values
+// appear only when every open objective carries an expectation with a measured difference.
+export function boardPlanState(view, lanes = view?.lanes || []) {
+  const ov = view?.overview;
+  const openLanes = lanes.filter((l) => !l.objective?.closed);
+  const plan = view?.plan;
+  const allExpected = openLanes.length > 0 && view?.expected_objectives === openLanes.length;
+  const allCovered = allExpected && hasExpectedDiff(plan);
+  const hasCount = ov?.all != null || openLanes.length === 0;
+  const reached = ov?.all?.reached ?? (openLanes.length === 0 ? 0 : null);
+  const target = ov?.all?.target ?? (openLanes.length === 0 ? 0 : null);
+  const expectedVal = allCovered ? plan.expected.value : null;
+  const difference = allCovered ? plan.difference : null;
+  const behind = allCovered && plan.behind === true;
+  const onPace = allCovered && plan.behind === false;
+  // With no expectations L0 averages all open objectives, otherwise only those with expectations.
+  const timeShare = allExpected || view?.expected_objectives === 0 ? plan?.time_share?.value ?? null : null;
+  return { openLanes, hasCount, reached, target, allExpected, allCovered, expectedVal, difference, behind, onPace, timeShare };
+}
+
 function patchPlanBox(box, view, lanes) {
   const ov = view.overview;
-  const openLanes = lanes.filter((l) => !l.objective?.closed);
-  const hasPlan = Boolean(ov && (ov.objectives?.length || ov.all?.target > 0 || ov.all?.reached > 0 || ov.top_blocker)) || openLanes.length > 0;
+  const state = boardPlanState(view, lanes);
+  const hasPlan = Boolean(ov && (ov.objectives?.length || ov.all?.target > 0 || ov.all?.reached > 0 || ov.top_blocker)) || state.openLanes.length > 0;
   box.hidden = !hasPlan;
   if (!hasPlan) return;
 
-  const reached = ov?.all?.reached ?? 0;
-  const target = ov?.all?.target ?? 0;
+  const reached = state.reached ?? 0;
+  const target = state.target ?? 0;
   const figText = `${planNumber.format(reached)}/${planNumber.format(target)}`;
   setText(box.querySelector(".plan-fig"), figText);
   setText(box.querySelector(".plan-sum-fig"), figText);
 
-  const plan = view.plan;
-  const allExpected = openLanes.length > 0 && view.expected_objectives === openLanes.length;
-  const allCovered = allExpected && hasExpectedDiff(plan);
-  const expectedVal = allCovered ? plan.expected.value : null;
-  const planBehind = allCovered && plan.behind === true;
-  const planOnPace = allCovered && plan.behind === false;
+  const { allCovered, expectedVal, difference, behind: planBehind, onPace: planOnPace, timeShare } = state;
   const behindCount = ov?.behind_count ?? 0;
   const behindText = behindCount > 0 ? t(behindCount === 1 ? "work.plan.behindOne" : "work.plan.behindMany", { n: behindCount }) : "";
-  // With no expectations L0 averages all open objectives, otherwise only those with expectations.
-  const timeShare = allExpected || view.expected_objectives === 0 ? plan?.time_share?.value ?? null : null;
 
   const verdict = box.querySelector(".plan-verdict-val");
   const sumState = box.querySelector(".plan-sum-state");
   if (allCovered) {
     const tone = planBehind ? "behind" : planOnPace ? "ok" : "neutral";
-    const text = signed(plan.difference);
+    const text = signed(difference);
     setText(verdict, text);
     verdict.dataset.tone = tone;
     setText(sumState, behindText ? `${text} · ${behindText}` : text);
@@ -1017,7 +1031,7 @@ function patchPlanBox(box, view, lanes) {
   } else {
     setText(verdict, t("work.plan.unknown"));
     verdict.dataset.tone = "unknown";
-    setText(sumState, behindText || (timeShare != null ? `${Math.round(timeShare * 100)}%` : t("work.plan.unknown")));
+    setText(sumState, behindText || t("work.plan.unknown"));
     sumState.dataset.tone = behindText ? "behind" : "unknown";
     sumState.hidden = false;
   }
@@ -1114,13 +1128,10 @@ function patchRailEntry(node, lane) {
   if (hasDiff) {
     setText(diff, signed(plan.difference));
     diff.dataset.tone = behind ? "behind" : onPace ? "ok" : "neutral";
-  } else if (timeShare != null) {
-    setText(diff, `${Math.round(timeShare * 100)}%`);
-    diff.dataset.tone = "neutral";
   } else if (o.closed) {
     setText(diff, t("work.rail.closed"));
     diff.dataset.tone = "neutral";
-  } else if (lane.status === "done") {
+  } else if (lane.status === "done" || timeShare != null) {
     setText(diff, "");
     diff.dataset.tone = "neutral";
   } else {

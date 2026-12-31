@@ -330,7 +330,7 @@ func TestWorkLiveMotionBudgetReducedMotionAndRestPerf(t *testing.T) {
 			if (getComputedStyle(arrow.querySelector(".map-arrow-spark")).opacity !== "0") bad.push("reduced-spark-visible");
 		}
 		const dial = document.querySelector(".map-dial b").textContent;
-		if (dial !== "6/8") bad.push("reduced-dial=" + dial);
+		if (dial !== "19/24") bad.push("reduced-dial=" + dial);
 		document.querySelector(".map-result").click();
 		if (document.querySelector(".m-pulse")) bad.push("reduced jump used old ring");
 		const mark = document.querySelector(".m-jump-glow");
