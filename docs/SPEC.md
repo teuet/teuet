@@ -1540,8 +1540,8 @@ Every proposal MUST try rungs in order and justify skipping any; for a repeated 
 4. Global rule — **one-in-one-out** at the cap (§6.5); one of no person unmatched for **30 days** is proposed for deletion.
 
 ### 6.10 Forbidden zone (human-only)
-Automated processes (proposer, auditor, router, L2, L3) MUST NOT modify: **metric definitions** (including failure taxonomy and hit definition), **acceptance**, **permissions** (autonomy envelope and taxonomy, §9.10), **evaluation sets**, **what people are asked** (Ask and alert thresholds, inbox tier rules), **audit trigger conditions**, **budget thresholds**, and **budget caps**.
-The one exception to the caps: the owner's own L3 may change an item's token and wall cap (§7.1).
+Automated processes (proposer, auditor, router, L2, L3) MUST NOT modify: **metric definitions** (including failure taxonomy and hit definition), **acceptance**, **permissions** (autonomy envelope and taxonomy, §9.10), **evaluation sets**, **what people are asked** (Ask and alert thresholds, inbox tier rules), **audit trigger conditions**, **space-wide budget thresholds**, and **space-wide budget caps**.
+An item's own token and wall cap is not space-wide: its owner's own L3 may change it (§7.1).
 It changes no cap of another member's item, and proposer, auditor, router and L2 change none.
 
 ### 6.11 Cold start
