@@ -8,9 +8,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### What changes for you
 
+- **Efficiency keeps cost figures in view.** The model, profile and item tables show one mark beside each partial or estimated figure. Hover, focus or tap it to see the run counts and any estimate note.
+- When a reviewer delivers a repair, Build names the reviewer and the delivery, Verify counts its checks and Review shows the repair.
+- **The Board read gives Work a map of its goals.** It includes item states and ranks, counts by state, the latest running item in each key result, current dependencies and the plan comparison for objectives with an expectation today.
+- **Surfaces and controls use light and depth instead of outlines.** Across the web UI, panels use a light top edge, a faint ring and ambient shadow (smaller on nested panels), meters sit in recessed tracks with lit fills, and frosted glass with a light inner edge is used only on the top bar and command palette (falling back to solid surfaces when reduced transparency is requested or backdrop blur is unavailable).
+  Headings use tight tracking at semibold weight, uppercase section labels are removed, figures and handles render in monospace, and landed work renders in quiet green rather than grey while keeping at least 4.5:1 text contrast in both light and dark themes.
 - **Finished objectives stay where they are.** Work lists every objective in the order it was created, closed ones included; the Open / Archived switch is gone.
   Finished work has the same colours as the rest. A count with a word, such as “656/656 done” or “2/2 closed”, says the state.
   Readers of the Board view find closed objectives in `lanes` with status `archived`; `archived` stays in the response and is empty.
+- **The files of a stage read as aligned rows.** On the item page every log, commit, patch and receipt is one row with the same columns: what it is, size, short hash, scan result, action.
+  A clean scan is a small mark; “redacted” or “unscanned” is written out.
+  Each list is headed by its run, such as “verifier · attempt 2 · 3h ago”, instead of “run 2”.
+  Readers of an item find `role`, `attempt` and `at` on each entry of `stage_artifacts`.
 - **A commit opens as the commit.** On the item page the commit of a delivery shows its full object ID, its message and its diff, each repository with its own.
   Its download is the same text, named after the short object ID and ending in `.patch`.
   Deliveries made before this version show the object ID and the diff and say that the message was not recorded.
@@ -28,6 +37,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `metric_def_ver` goes from 7 to 8.
 - **Efficiency shows every figure.** No section, row or column disappears when it has no data.
   A missing figure reads "Not available" and opens its reason on hover, key press or tap. An incomplete one is marked "partial" with its counts, and one that can never stand reads "does not apply".
+- **Long key results stay short in Work.** Each key result shows its running items and the first of the others, at least eight in all.
+  A button below shows the rest and hides them again; the browser remembers the choice.
+  "Expand all" shows every row; "Collapse all" returns to the first ones.
+- **Cost tables on Efficiency take one line per row.** Figures line up under their headings.
+  A reason or an estimate note is one word that opens on hover, focus or tap, and states the number of runs instead of listing them.
+- **Work's left column is navigation with a compact plan summary.** A ~220 px left column replaces the narrow objective rail and the Plan overview table above the tree.
+  It shows a compact plan summary at the top (reached and target, difference to expected when set, share of time passed, or unknown when missing), every objective in order with state dot, difference and small meter, and shortcuts to matters waiting for a person and to "what holds now".
+  Below 900 px it becomes one closed plan line above the horizontal row of objective chips so the first Work row stays on the first phone screen.
 
 ## [0.13.0] - 2026-12-31
 
@@ -285,7 +302,7 @@ Before migrating a SQLite ledger, the v0.11.0 server keeps a copy beside it (`le
 5. **Start the upgraded nodes and hosted supervisors.** Restart foreground processes. Reinstall services with `teuet node service install` for workers and `teuet node service install --host-l3` for hosted supervisors.
    Run `teuet version`, `teuet node doctor`, `teuet status --all` and `teuet team` to verify health. To price prompt cache writes separately, add `"cache_write"` to a model's `price` object in `node.json`.
 
-**To go back to v0.10.0:** stop the nodes and hosted supervisors, then stop every server that uses the ledger, and reinstall v0.10.0 everywhere. The v0.10.0 server refuses the migrated schema. For SQLite, move `ledger.sqlite` and any `ledger.sqlite-wal` and `ledger.sqlite-shm` files aside, then copy the `ledger.sqlite.before-upgrade-v<N>` file named at startup into place as `ledger.sqlite` with mode `0600`. For Postgres, restore your manual dump into a new empty database, never into the migrated one, and start the v0.10.0 server with its address and the same home and artifacts. Start the v0.10.0 server first. Restoring a backup discards ledger changes recorded after it, and does not take back Git commits or anything published outside that landed after the backup. Compare target branch tips with the ones noted at backup and settle later landings before starting the old workers. Then restart foreground nodes and supervisors. Reinstall services with `teuet node service install` and `teuet node service install --host-l3` as applicable.
+**To go back to v0.10.0:** stop the nodes and hosted supervisors, then stop every server that uses the ledger, and reinstall v0.10.0 everywhere. The v0.10.0 server refuses the migrated schema. For SQLite, move `ledger.sqlite` and any `ledger.sqlite-wal` and `ledger.sqlite-shm` files aside, then copy the `ledger.sqlite.before-upgrade-v<N>` file named at startup into place as `ledger.sqlite` with mode `0600`. For Postgres, restore your manual dump into a new empty database, never into the migrated one, and start the v0.10.0 server with its address and the same home and artifacts. Start the v0.10.0 server first. Restoring a backup disboxs ledger changes recorded after it, and does not take back Git commits or anything published outside that landed after the backup. Compare target branch tips with the ones noted at backup and settle later landings before starting the old workers. Then restart foreground nodes and supervisors. Reinstall services with `teuet node service install` and `teuet node service install --host-l3` as applicable.
 
 ## [0.10.0] - 2026-12-29
 
@@ -451,7 +468,7 @@ There are no new database migrations. SQLite and Postgres stay at schema `202612
 4. **Start the server, then the workers and supervisors.** For services, use `teuet node service install` and `teuet node service install --host-l3`, respectively. Follow [Windows setup](docs/SETUP.md#windows-11-worker) to add a native worker.
 5. **Check the upgrade.** `teuet version` prints `v0.8.0` and the server's `GET /healthz` reports `"contract_version":6`. Run `teuet node doctor` on workers and check node and pool health with `teuet status --all --json`. Use `teuet l3 status` to check the supervisor.
 
-**The way back.** Stop the services and server as above, reinstall v0.7.0 and restart the server, then the workers and supervisors on their supported platforms. The older server can open the current ledger. To discard writes since the upgrade, restore the backup with the server stopped. Move the current SQLite file and any `-wal` and `-shm` files aside before restoring `ledger.sqlite` with mode `0600`, or restore the Postgres dump. Keep native Windows workers stopped and update any pending item's routing that requires `windows` before resuming it on another platform.
+**The way back.** Stop the services and server as above, reinstall v0.7.0 and restart the server, then the workers and supervisors on their supported platforms. The older server can open the current ledger. To disbox writes since the upgrade, restore the backup with the server stopped. Move the current SQLite file and any `-wal` and `-shm` files aside before restoring `ledger.sqlite` with mode `0600`, or restore the Postgres dump. Keep native Windows workers stopped and update any pending item's routing that requires `windows` before resuming it on another platform.
 
 ### Fixed
 
@@ -513,7 +530,7 @@ Works for both SQLite and Postgres ledgers; 0.7.0 adds no database migrations.
 6. **Start the nodes, then the hosts**: `teuet node service install`, and with `--host-l3`, or the command you use.
 7. **See that it worked.** `teuet version` prints `v0.7.0` on every machine, and `GET /healthz` of the server answers `"contract_version":6`. Run `teuet status --all --json` and check `status` for open items, `nodes` for health and `pools` for registered runtime pools. `teuet node doctor` checks a node, and `teuet l3 status` shows the supervisor's lease, runtime, host, and any reported problem.
 
-**The way back.** Stop everything as in step 2 and install 0.6.0 everywhere (`--version v0.6.0`). Because 0.7.0 adds no migrations, 0.6.0 can open the ledger as it is. To discard changes made after the upgrade, in the home of the server move `ledger.sqlite` (and, if they exist, `ledger.sqlite-wal` and `ledger.sqlite-shm`) away and copy the backed-up `.sqlite` file there as `ledger.sqlite` with mode `0600` (or restore the Postgres dump), leaving `cas` as it is. Restore the backed-up `node.json` if you want `context_remind_tokens` back. Start the server, then the nodes and hosts.
+**The way back.** Stop everything as in step 2 and install 0.6.0 everywhere (`--version v0.6.0`). Because 0.7.0 adds no migrations, 0.6.0 can open the ledger as it is. To disbox changes made after the upgrade, in the home of the server move `ledger.sqlite` (and, if they exist, `ledger.sqlite-wal` and `ledger.sqlite-shm`) away and copy the backed-up `.sqlite` file there as `ledger.sqlite` with mode `0600` (or restore the Postgres dump), leaving `cas` as it is. Restore the backed-up `node.json` if you want `context_remind_tokens` back. Start the server, then the nodes and hosts.
 
 ### Fixed
 
@@ -569,7 +586,7 @@ Works for both SQLite and Postgres ledgers; 0.6.0 adds no database migrations.
    If v0.5.0 filled in a runtime's model settings at join, remove the saved `models` and `model_capabilities` from that runtime in `node.json` before starting the node to use the new defaults. Keep any model settings you chose.
 6. **See that it worked.** `teuet version` prints `v0.6.0` on every machine, and `GET /healthz` of the server answers `"contract_version":6`. Run `teuet status --all --json` and check `status` for open items, `nodes` for health and `pools` for registered runtime pools. The node has a `run_limit` when available. `teuet node doctor` checks a node, and `teuet l3 status` shows the session of a supervisor.
 
-**The way back.** Stop everything as in step 2 and install 0.5.0 everywhere (`--version v0.5.0`). Because 0.6.0 adds no migrations, 0.5.0 can open the ledger as it is. To discard changes made after the upgrade, in the home of the server move `ledger.sqlite` (and, if they exist, `ledger.sqlite-wal` and `ledger.sqlite-shm`) away and copy the backed-up `.sqlite` file there as `ledger.sqlite` with mode `0600` (or restore the Postgres dump), leaving `cas` as it is. Start the server, then the nodes and hosts.
+**The way back.** Stop everything as in step 2 and install 0.5.0 everywhere (`--version v0.5.0`). Because 0.6.0 adds no migrations, 0.5.0 can open the ledger as it is. To disbox changes made after the upgrade, in the home of the server move `ledger.sqlite` (and, if they exist, `ledger.sqlite-wal` and `ledger.sqlite-shm`) away and copy the backed-up `.sqlite` file there as `ledger.sqlite` with mode `0600` (or restore the Postgres dump), leaving `cas` as it is. Start the server, then the nodes and hosts.
 
 In an empty home on Linux, the published v0.5.0 binaries and a build of main were used to rehearse the SQLite upgrade.
 Both live and stopped-server backups passed verification (schema v32). After restart, health reported contract version 6, no new migrations ran (`schema_migrations` stayed at 32 entries, max `202612241907`), and the restarted foreground worker node qualified its runtime and reported its pool.

@@ -11,7 +11,7 @@ import (
 	"github.com/teuet/teuet/internal/webui"
 )
 
-// TestStyleTokenContract pins the design-token vocabulary later UI work consumes.
+// TestStyleTokenContract pins the Lit Graphite design-token vocabulary, material rules, and hygiene.
 func TestStyleTokenContract(t *testing.T) {
 	b, err := fs.ReadFile(webui.StaticFS(), "styles.css")
 	if err != nil {
@@ -29,19 +29,36 @@ func TestStyleTokenContract(t *testing.T) {
 			t.Errorf("styles.css lacks %s", want)
 		}
 	}
-	// One spacing scale in steps of 4px, exact type/radius tokens, and shared page classes.
+	// Lit Graphite material, type, radius, and spacing tokens.
 	for _, want := range []string{
 		"--t-o: 18px;", "--t-kr: 13.5px;", "--t-w: 13px;", "--gutter:",
-		"--r-block: 10px;", "--r-ctl: 8px;", "--r-tag: 6px;",
+		"--r-block: 14px;", "--r-ctl: 9px;", "--r-tag: 6px;",
 		"--space-1: 4px;", "--space-2: 8px;", "--space-3: 12px;", "--space-4: 16px;", "--space-5: 24px;",
+		"--edge-top:", "--edge-ring:", "--amb-1:", "--amb-2:", "--sheen:", "--recess:", "--fill-hi:", "--glow-live:",
+		"--glass:", "--glass-shadow:", "--wash-warm:", "--wash-cool:",
+		"--live:", "--live-hi:", "--live-ink:", "--live-bg:", "--done:", "--hold:", "--hold-ink:", "--danger:", "--danger-ink:",
+		"letter-spacing: -0.012em;",
 		".page-header {", ".page-title {", ".page-sub {", ".subsection-title {", ".chip,",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("styles.css lacks %s", want)
 		}
 	}
+	// No second legacy token set beside the Lit Graphite tokens.
+	for _, legacy := range []string{
+		"--surface:", "--panel-2:", "--band:", "--float:", "--muted:", "--unavail:",
+		"--code-bg:", "--accent-bg:", "--accent-line:", "--accent-fill:",
+		"--ok:", "--ok-text:", "--ok-bg:", "--ok-line:",
+		"--hold-text:", "--hold-line:", "--danger-text:", "--danger-line:",
+		"--rail-idle:", "--shadow-float:", "--r-float:",
+	} {
+		if strings.Contains(css, legacy) {
+			t.Errorf("styles.css still defines legacy token %s", legacy)
+		}
+	}
 	// Every custom property declared in styles.css must be referenced somewhere in static assets.
 	var allStatic strings.Builder
+	var allCSS strings.Builder
 	_ = fs.WalkDir(webui.StaticFS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
@@ -50,6 +67,10 @@ func TestStyleTokenContract(t *testing.T) {
 			if raw, rerr := fs.ReadFile(webui.StaticFS(), p); rerr == nil {
 				allStatic.Write(raw)
 				allStatic.WriteByte('\n')
+				if strings.HasSuffix(p, ".css") {
+					allCSS.Write(raw)
+					allCSS.WriteByte('\n')
+				}
 			}
 		}
 		return nil
@@ -76,10 +97,41 @@ func TestStyleTokenContract(t *testing.T) {
 	if strings.Contains(string(treeCSS), "font-weight: 700") {
 		t.Error("css/tree.css asks for font-weight 700, which Plex Sans does not ship")
 	}
-	// Elevation ladder: base bg plus at least three surface levels, defined in both themes.
-	for _, tok := range []string{"--surface", "--panel-2", "--float"} {
+	// Elevation ladder: base bg plus three surface levels (--s1, --s2, --s3) and recessed --well in all three theme blocks.
+	for _, tok := range []string{"--s1", "--s2", "--s3", "--well"} {
 		if n := len(regexp.MustCompile(`(?m)^\s*`+tok+`:`).FindAllString(css, -1)); n < 3 {
 			t.Errorf("%s defined %d times; want light + system-dark + forced-dark", tok, n)
+		}
+	}
+	// Colour wash alpha stays at or below 5% (0.05) and is used only on the overview/map.
+	for _, m := range regexp.MustCompile(`--wash-(?:warm|cool):\s*rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\)`).FindAllStringSubmatch(css, -1) {
+		a, _ := strconv.ParseFloat(m[1], 64)
+		if a > 0.05 {
+			t.Errorf("wash alpha %.3f exceeds 0.05: %s", a, m[0])
+		}
+	}
+	// Glass (backdrop-filter) is restricted to the top bar (shell.css) and command palette (styles.css) with @supports fallback.
+	shellCSS, err := fs.ReadFile(webui.StaticFS(), "css/shell.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(css, "@supports ((backdrop-filter:") || !strings.Contains(string(shellCSS), "@supports ((backdrop-filter:") {
+		t.Error("glass surfaces must gate backdrop-filter behind @supports for solid fallback")
+	}
+	_ = fs.WalkDir(webui.StaticFS(), "css", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || p == "css/shell.css" {
+			return nil
+		}
+		raw, _ := fs.ReadFile(webui.StaticFS(), p)
+		if strings.Contains(string(raw), "backdrop-filter") || strings.Contains(string(raw), "var(--glass") {
+			t.Errorf("%s uses glass/backdrop-filter outside top bar and command palette", p)
+		}
+		return nil
+	})
+	// No all-caps labels anywhere in stylesheets except the single-letter account avatar disc.
+	for _, m := range regexp.MustCompile(`([^\n{}]*\{[^}]*text-transform:\s*uppercase[^}]*\})`).FindAllStringSubmatch(allCSS.String(), -1) {
+		if !strings.Contains(m[1], ".account-disc") {
+			t.Errorf("unexpected uppercase label rule: %s", strings.TrimSpace(m[1]))
 		}
 	}
 }
@@ -159,20 +211,20 @@ func TestAccentContrast(t *testing.T) {
 		surfaces []string
 		want     map[string]string
 	}{
-		{"light", 0, []string{"--bg", "--surface", "--panel-2", "--band", "--float"}, map[string]string{
-			"--bg": "#F4F6FA", "--surface": "#FFFFFF", "--panel-2": "#F1F4F9", "--float": "#FFFFFF",
-			"--line": "#DCE1EA", "--line-soft": "#EAEEF4", "--ink": "#0F1620", "--muted": "#434E5C",
-			"--accent": "#2F6FE0",
+		{"light", 0, []string{"--bg", "--s1", "--s2", "--s3", "--well"}, map[string]string{
+			"--bg": "#F4F6FA", "--s1": "#FFFFFF", "--s2": "#F1F4F9", "--s3": "#FFFFFF", "--well": "#EDF0F6",
+			"--line": "#DCE1EA", "--line-soft": "#EAEEF4", "--ink": "#0F1620", "--ink-2": "#434E5C", "--ink-faint": "#5A6573",
+			"--accent": "#2F6FE0", "--live": "#0E9E6E", "--done": "#3E9E79", "--hold": "#B9770E", "--danger": "#D33B3B",
 		}},
-		{"system-dark", 1, []string{"--bg", "--surface", "--panel-2", "--band", "--float"}, map[string]string{
-			"--bg": "#0A0B0E", "--surface": "#111317", "--panel-2": "#171A20", "--float": "#1E222A",
-			"--line": "#242932", "--line-soft": "#1B1F27", "--ink": "#EEF1F6", "--muted": "#AEB7C4",
-			"--accent": "#5B9DFF",
+		{"system-dark", 1, []string{"--bg", "--s1", "--s2", "--s3", "--well"}, map[string]string{
+			"--bg": "#0A0B0E", "--s1": "#111317", "--s2": "#171A20", "--s3": "#1E222A", "--well": "#0C0D11",
+			"--line": "#242932", "--line-soft": "#1B1F27", "--ink": "#EEF1F6", "--ink-2": "#AEB7C4", "--ink-faint": "#8A94A3",
+			"--accent": "#5B9DFF", "--live": "#2FD79B", "--done": "#5FB49A", "--hold": "#F2B43A", "--danger": "#FF6B6B",
 		}},
-		{"forced-dark", 2, []string{"--bg", "--surface", "--panel-2", "--band", "--float"}, map[string]string{
-			"--bg": "#0A0B0E", "--surface": "#111317", "--panel-2": "#171A20", "--float": "#1E222A",
-			"--line": "#242932", "--line-soft": "#1B1F27", "--ink": "#EEF1F6", "--muted": "#AEB7C4",
-			"--accent": "#5B9DFF",
+		{"forced-dark", 2, []string{"--bg", "--s1", "--s2", "--s3", "--well"}, map[string]string{
+			"--bg": "#0A0B0E", "--s1": "#111317", "--s2": "#171A20", "--s3": "#1E222A", "--well": "#0C0D11",
+			"--line": "#242932", "--line-soft": "#1B1F27", "--ink": "#EEF1F6", "--ink-2": "#AEB7C4", "--ink-faint": "#8A94A3",
+			"--accent": "#5B9DFF", "--live": "#2FD79B", "--done": "#5FB49A", "--hold": "#F2B43A", "--danger": "#FF6B6B",
 		}},
 	}
 
@@ -182,18 +234,14 @@ func TestAccentContrast(t *testing.T) {
 				t.Errorf("%s %s = %s, want %s", th.name, k, got, wantHex)
 			}
 		}
-		accent := tok("--accent", th.idx)
 		focus := tok("--focus", th.idx)
-		if !strings.EqualFold(focus, accent) {
-			t.Errorf("%s: --focus (%s) != --accent (%s)", th.name, focus, accent)
-		}
 		for _, surf := range th.surfaces {
 			bgHex := tok(surf, th.idx)
 			bg := parseHex(bgHex)
 			if r := contrastRGB(parseHex(focus), bg); r < 3.0 {
 				t.Errorf("%s --focus (%s) on %s (%s) = %.2f < 3.0", th.name, focus, surf, bgHex, r)
 			}
-			for _, fgTok := range []string{"--ink", "--ink-2", "--muted", "--accent-text", "--ok-text", "--hold-text", "--danger-text"} {
+			for _, fgTok := range []string{"--ink", "--ink-2", "--ink-faint", "--accent-text", "--live-ink", "--hold-ink", "--danger-ink"} {
 				fgHex := tok(fgTok, th.idx)
 				if r := contrastRGB(parseHex(fgHex), bg); r < 4.5 {
 					t.Errorf("%s %s (%s) on %s (%s) = %.2f < 4.5", th.name, fgTok, fgHex, surf, bgHex, r)
@@ -201,14 +249,14 @@ func TestAccentContrast(t *testing.T) {
 			}
 		}
 		for _, pair := range [][2]string{
-			{"--accent-text", "--accent-bg"},
-			{"--danger-text", "--danger-bg"},
-			{"--hold-text", "--hold-bg"},
-			{"--ok-text", "--ok-bg"},
+			{"--accent-text", "--accent-quiet"},
+			{"--danger-ink", "--danger-bg"},
+			{"--hold-ink", "--hold-bg"},
+			{"--live-ink", "--live-bg"},
 		} {
 			fg := parseHex(tok(pair[0], th.idx))
 			tint := tok(pair[1], th.idx)
-			for _, surf := range []string{"--bg", "--surface", "--band", "--panel-2"} {
+			for _, surf := range []string{"--bg", "--s1", "--s2", "--s3", "--well"} {
 				bg := blendOver(tint, parseHex(tok(surf, th.idx)))
 				if r := contrastRGB(fg, bg); r < 4.5 {
 					t.Errorf("%s %s on %s over %s = %.2f < 4.5", th.name, pair[0], pair[1], surf, r)

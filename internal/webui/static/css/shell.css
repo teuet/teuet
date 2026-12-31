@@ -1,19 +1,26 @@
 /* Shell: one 48px top bar on desktop; on phones a two-row 50+44px header (bar, then the four
    destinations as a segmented control) and nothing else pinned. */
 :root { --topbar: calc(48px + var(--sat)); }
+/* Top bar: glass (1 of 2 glass surfaces), solid when backdrop-filter is absent or reduced transparency is requested. */
 .topbar {
   position: sticky; top: 0; z-index: 30;
   display: flex; align-items: center; justify-content: space-between; gap: 16px;
   height: var(--topbar); box-sizing: border-box;
   padding: var(--sat) max(20px, var(--sar)) 0 max(20px, var(--sal));
-  background: color-mix(in srgb, var(--surface) 82%, transparent);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--line);
+  background: var(--s1);
+  border-bottom: 0;
+  box-shadow: var(--glass-shadow);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .topbar {
+    background: var(--glass);
+    -webkit-backdrop-filter: blur(20px) saturate(135%);
+    backdrop-filter: blur(20px) saturate(135%);
+  }
 }
 @media (prefers-reduced-transparency: reduce) {
   .topbar {
-    background: var(--surface);
+    background: var(--s1);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -22,36 +29,34 @@
 .topbar-right { gap: 12px; }
 .brand { display: inline-flex; align-items: center; color: var(--ink); flex-shrink: 0; min-height: 44px; }
 .brand:hover { text-decoration: none; }
-.brand-mark { font-family: var(--font-mono); font-size: 17px; font-weight: 600; letter-spacing: -0.02em; }
+.brand-mark { font-family: var(--font-mono); font-size: 17px; font-weight: 600; letter-spacing: -0.012em; }
 
 .nav-tabs { display: flex; align-items: stretch; gap: 2px; min-width: 0; height: 100%; }
 .nav-tab {
   display: inline-flex; align-items: center; justify-content: center; padding: 0 14px;
-  color: var(--muted); font-size: 14px; font-weight: 600; white-space: nowrap;
+  color: var(--ink-2); font-size: 14px; font-weight: 600; white-space: nowrap;
   border-bottom: 2px solid transparent; margin-bottom: -1px;
 }
 .nav-tab:hover { color: var(--ink); text-decoration: none; }
 .nav-tab.active, .nav-tab[aria-current="page"] { color: var(--ink); border-bottom-color: var(--accent); }
 
-/* The Activity tab's own count: amber while something needs the owner, muted while L3 is still holding items,
-   nothing once both are zero (2.4, 3.7). */
+/* The Activity tab's own count: amber while something needs the owner, quiet while L3 is still holding items. */
 .nav-tab-count { margin-left: 4px; font-family: var(--font-mono); font-variant-numeric: var(--numeric); }
-.nav-tab-count[data-tone="needs"] { color: var(--hold-text); }
-.nav-tab-count[data-tone="muted"] { color: var(--muted); }
+.nav-tab-count[data-tone="needs"] { color: var(--hold-ink); }
+.nav-tab-count[data-tone="muted"] { color: var(--ink-faint); }
 
 .sse-status { display: inline-flex; align-items: center; min-width: 16px; min-height: 16px; }
 
 /* Needs you: amber, on every page, only while something waits. */
 .needs-badge {
   display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0 8px;
-  font-family: var(--font-mono); font-size: 13px; font-weight: 600; color: var(--hold-text);
+  font-family: var(--font-mono); font-size: 13px; font-weight: 600; color: var(--hold-ink);
 }
-.needs-badge span { display: inline-flex; align-items: center; min-width: 24px; height: 24px; justify-content: center; padding: 0 6px; border-radius: 12px; background: var(--hold-bg); border: 1px solid var(--hold-line); }
+.needs-badge span { display: inline-flex; align-items: center; min-width: 24px; height: 24px; justify-content: center; padding: 0 6px; border-radius: 12px; background: var(--hold-bg); border: 1px solid color-mix(in srgb, var(--hold) 46%, transparent); }
 .needs-badge:hover { text-decoration: none; }
 
-/* Search: a quiet top-bar button that opens the command palette (shares the account menu's button shape).
-   The icon glyph only shows on phone, where the label and "/" hint below swap it for a bare icon button. */
-#btn-search kbd { padding: 1px 5px; border: 1px solid var(--line); border-radius: var(--r-tag); }
+/* Search: a quiet top-bar button that opens the command palette. */
+#btn-search kbd { font-family: var(--font-mono); padding: 1px 5px; border: 0; border-radius: 4px; background: var(--s2); box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1); }
 .btn-search-icon { display: none; font-size: 16px; line-height: 1; }
 
 .account-menu { position: relative; }
@@ -59,12 +64,13 @@
 .account-summary::-webkit-details-marker { display: none; }
 .account-disc {
   display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%;
-  background: var(--accent-fill); color: var(--on-fill); font-family: var(--font-sans); font-size: 12px; font-weight: 600; text-transform: uppercase;
+  background: var(--accent); color: var(--on-fill); font-family: var(--font-sans); font-size: 12px; font-weight: 600; text-transform: uppercase;
 }
 .account-panel {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; min-width: 220px; max-width: calc(100vw - 24px);
   display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 10px;
-  background: var(--float); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  background: var(--sheen), var(--s3); border: 0; border-radius: var(--r-block);
+  box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), var(--amb-2);
 }
 .account-panel .btn { justify-content: flex-start; }
 .account-panel .auth-bar { flex-wrap: wrap; justify-content: space-between; }
@@ -82,7 +88,7 @@
   .topbar-right { order: 2; flex: 0 0 auto; height: var(--bar-height); gap: 4px; padding-right: max(14px, var(--sar)); }
   .nav-tabs {
     order: 3; flex: 1 1 100%; width: 100%; height: var(--tap); gap: 0; box-sizing: border-box;
-    padding: 0 max(14px, var(--sar)) 0 max(14px, var(--sal)); border-top: 1px solid var(--line);
+    padding: 0 max(14px, var(--sar)) 0 max(14px, var(--sal)); border-top: 1px solid var(--hair-a);
   }
   .nav-tab { flex: 1 1 0; min-width: 44px; height: 44px; min-height: 44px; padding: 0; font-size: 13px; border-bottom: 2px solid transparent; margin: 0; }
   .nav-tab.active, .nav-tab[aria-current="page"] { border-bottom-color: var(--accent); }

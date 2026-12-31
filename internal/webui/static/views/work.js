@@ -11,7 +11,7 @@ import { isTyping } from "../lib/keys.js";
 import { skeleton, whenSlow, scrollToAndFlash, frame, beginUpdate, finishAnimations, select } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
-  createBlock, createOverview, patchBlock, patchList, patchOverview, patchRail, patchNow, rowsOf, step, stageName, statusName, outcomeText,
+  createBlock, createRail, patchBlock, patchList, patchRail, patchNow, shownRows, step, stageName, statusName, outcomeText,
   unfoldKR, expandAll, collapseAll, allExpanded, STAGES, EARLY_STAGES, LATE_STAGES,
 } from "../lib/tree.js";
 
@@ -61,16 +61,18 @@ function markSelected(animateSelection = false) {
   if (animateSelection && row && row !== prev) select(row);
 }
 
-// unfoldTo opens the KR that owns cell c, if its block has rendered, so a selected item is never hidden behind a collapse.
+// unfoldTo opens the KR that owns cell c, if its block has rendered, so a selected item is never hidden behind a
+// collapse or among the rows its KR does not show yet.
 function unfoldTo(c) {
   const blk = c && W.tree.querySelector(`.kr[data-kr-id="${CSS.escape(String(c.kr_id ?? ""))}"]`);
-  if (blk) unfoldKR(blk);
+  if (blk) unfoldKR(blk, c);
 }
 
 // selectCell reveals cell c's row: unfold its KR, mark it current, and scroll instantly if off-screen.
 function selectCell(c, resame) {
+  unfoldTo(c);
   const row = rowOf(c);
-  if (row) unfoldTo(c);
+  W.sought = row ? "" : c.dossier_id; // a later slice may still bring its Key Result
   markSelected(!resame);
   if (!row || resame) return;
   const reveal = () => {
@@ -196,8 +198,19 @@ function watchKR(blk) {
   here ??= new IntersectionObserver(() => frame(markHere), { rootMargin: "-120px 0px 0px 0px", threshold: [0, 1] });
   here.observe(blk.querySelector(".kr-band"));
 }
+function syncNavOffset() {
+  if (!W?.rail?.isConnected) return;
+  W.root.style.setProperty("--rail-h", `${Math.ceil(W.rail.getBoundingClientRect().height)}px`);
+}
+function activeCutoff() {
+  if (W?.rail && W.main && W.rail.getBoundingClientRect().right > W.main.getBoundingClientRect().left) {
+    return Math.ceil(W.rail.getBoundingClientRect().bottom) + 24;
+  }
+  return 140;
+}
 function currentObjective(blocks) {
-  return blocks.filter((b) => b.getBoundingClientRect().top <= 140).length - 1;
+  const cut = activeCutoff();
+  return blocks.filter((b) => b.getBoundingClientRect().top <= cut).length - 1;
 }
 function markHere() {
   if (!W?.root.isConnected) return;
@@ -230,9 +243,9 @@ window.addEventListener("scroll", () => {
   }
 }, { passive: true });
 
-// toggleExpandAll flips every Key Result between fully open and fully shut; syncExpandAllLabel
+// toggleExpandAll flips every Key Result between all its rows and its first ones; syncExpandAllLabel
 // keeps its button's own wording ("Expand all" / "Collapse all") matching the tree's real fold
-// state, including after a reader manually collapses the last open KR by hand.
+// state, including after a reader opens or closes a KR by hand.
 function toggleExpandAll() {
   if (allExpanded(W.tree)) collapseAll(W.tree);
   else expandAll(W.tree);
@@ -257,6 +270,7 @@ function paintAll() {
 function scrollToKR(id, opts) {
   if (W.viewMode === "people") setViewMode("goal");
   paintAll();
+  syncNavOffset();
   const blk = W.tree.querySelector(`.kr[data-kr-id="${CSS.escape(String(id))}"]`);
   if (!blk) return;
   unfoldKR(blk);
@@ -266,6 +280,7 @@ function scrollToKR(id, opts) {
 function jumpTo(target, opts) {
   if (W.viewMode === "people") setViewMode("goal");
   paintAll();
+  syncNavOffset();
   const obj = W.tree.querySelector(`[data-key="${CSS.escape(target)}"]`);
   if (obj) scrollToAndFlash(obj, opts);
 }
@@ -290,7 +305,7 @@ function lastConfirmedText(view) {
 // rowsPlan budgets how many rows of each KR this paint reveals (chunked per KR).
 function rowsPlan(lane, left) {
   return (lane.key_results || []).map((kr) => {
-    const own = rowsOf(kr);
+    const own = shownRows(kr);
     if (left.n === Infinity || own.length <= left.n) {
       left.n -= own.length;
       return { kr, rows: own };
@@ -303,7 +318,23 @@ function rowsPlan(lane, left) {
 
 // rowsComplete says whether plan's rows already cover every one of kr's own rows (R2's definition of "this
 // Key Result needs no further chunk").
-const rowsComplete = ({ kr, rows }) => rows !== undefined && rows.length === rowsOf(kr).length;
+const rowsComplete = ({ kr, rows }) => rows !== undefined && rows.length === shownRows(kr).length;
+
+// holdPlace notes the first band or row the reader sees below the Objective head, once all above the tree is
+// out of sight. back() puts that one where it stood, whatever came or went above it since; above(node) says
+// that node stands before it.
+function holdPlace() {
+  const seen = (n) => n.getBoundingClientRect().bottom > 140;
+  const blk = W.tree.getBoundingClientRect().top < 0 ? [...W.tree.querySelectorAll(".kr")].find(seen) : null;
+  const anchor = blk && [...blk.querySelectorAll(".kr-band, .w-row")].find(seen);
+  const top = anchor?.getBoundingClientRect().top;
+  return {
+    above: (node) => Boolean(anchor && anchor.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING),
+    back() {
+      if (anchor?.isConnected && !anchor.dataset.leaving) window.scrollBy({ top: anchor.getBoundingClientRect().top - top, behavior: "instant" });
+    },
+  };
+}
 
 // paint patches the rail, the Now strip and the tree to view. budget limits the rows of every Objective
 // (first-paint slices); Infinity shows all. cells and the Now strip's empty-line text are each O(total rows)
@@ -318,8 +349,10 @@ function paint(view, budget, fx) {
     W._cellsView = view;
   }
   W.ctx.setFreshness?.(view);
-  patchOverview(W.overview, view, fx);
-  patchRail(W.rail.querySelector(".rail-list"), lanes.filter((lane) => lane !== view.unfiled), fx, scrollToKR);
+  const place = holdPlace();
+  fx.above = place.above;
+  patchRail(W.rail, view, lanes.filter((lane) => lane !== view.unfiled), fx);
+  syncNavOffset();
   W.empty.hidden = W.viewMode === "people" || lanes.length > 0;
   if (W._lastConfirmedView !== view) {
     W._lastConfirmedView = view;
@@ -338,7 +371,6 @@ function paint(view, budget, fx) {
     return { lane, rows: plan };
   });
   const selected = W.cells.get(W.selected);
-  const existingRow = rowOf(selected);
   patchList(W.tree, plans, {
     key: ({ lane }) => `o:${lane.objective.id}`,
     create: () => {
@@ -352,8 +384,9 @@ function paint(view, budget, fx) {
     },
     fx,
   });
+  place.back();
   // The panel can open before a later slice adds the selected row.
-  if (!existingRow && rowOf(selected)) selectCell(selected);
+  if (selected && W.sought === W.selected) selectCell(selected);
   else markSelected();
   clearLanded();
   syncExpandAllLabel();
@@ -602,8 +635,12 @@ window.addEventListener("pointercancel", release);
 
 // Snap points align rows after scrolling. At the top, shorten the box to the last complete row.
 function fitNow() {
-  const strip = W?.now;
-  if (!strip?.isConnected) return;
+  if (!W?.now.isConnected) return;
+  const place = holdPlace();
+  trimNow(W.now);
+  place.back();
+}
+function trimNow(strip) {
   strip.style.blockSize = "";
   if (strip.scrollHeight <= strip.clientHeight) return;
   const top = strip.getBoundingClientRect().top - strip.scrollTop;
@@ -618,8 +655,9 @@ function fitNow() {
 window.addEventListener("resize", fitNow);
 
 function build(root, ctx) {
-  const rail = el("nav", { class: "work-rail", "aria-label": t("work.rail.label") },
-    el("div", { class: "rail-list" }, el("i", { class: "rail-mark", hidden: true })));
+  const rail = createRail(() => {
+    if (W?.knownStrip && !W.knownStrip.hidden) scrollToAndFlash(W.knownStrip);
+  });
   const now = el("div", { class: "now-groups" });
   now.addEventListener("toggle", fitNow, true);
   const nowEmpty = el("p", { class: "now-empty muted" });
@@ -639,13 +677,12 @@ function build(root, ctx) {
       on: { click: () => setViewMode(m) },
     }, t(`work.view.${m}`))));
   const people = el("section", { class: "work-people", dataset: { section: "people" }, "aria-label": t("work.view.people"), hidden: true });
-  const overview = createOverview(jumpTo);
   const tree = el("div", { class: "work-tree", dataset: { section: "tree" } });
   const empty = el("p", { class: "work-empty muted", hidden: true }, t("work.empty"));
-  const main = el("div", { class: "work-main" }, overview, nowStrip, knownStrip, viewBar, people, tree, empty);
+  const main = el("div", { class: "work-main" }, nowStrip, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
-  W = { root, ctx, rail, overview, viewBar, people, now, nowEmpty, nowExpand, knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false };
+  W = { root, ctx, rail, viewBar, people, now, nowEmpty, nowExpand, knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false };
   ctx.setViewSurface?.({
     shortcuts: WORK_SHORTCUTS,
     commands: [
@@ -657,6 +694,8 @@ function build(root, ctx) {
   });
   root.addEventListener("pointerdown", () => { W.down = Date.now(); });
   rail.addEventListener("click", (e) => { const b = e.target.closest("[data-target]"); if (b) jumpTo(b.dataset.target); });
+  rail.addEventListener("toggle", () => { syncNavOffset(); frame(markHere); }, true);
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => { syncNavOffset(); frame(markHere); }).observe(rail);
   pullToRefresh(root, () => refresh(true).catch(fail));
 }
 

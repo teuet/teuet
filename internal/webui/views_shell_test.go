@@ -45,7 +45,7 @@ func TestWebShellControlSystem(t *testing.T) {
 
 	// Every account-menu action is one control: same classes, same height.
 	const shape = `JSON.stringify(Array.from(document.querySelectorAll(".topbar button")).map((b) => [b.className, getComputedStyle(b).height, getComputedStyle(b).borderRadius]).filter((v, i, a) => a.findIndex((w) => w.join() === v.join()) === i))`
-	if got, want := browser.EvalString(t, shape), `[["btn btn-ghost btn-sm","32px","8px"]]`; got != want {
+	if got, want := browser.EvalString(t, shape), `[["btn btn-ghost btn-sm","32px","9px"]]`; got != want {
 		t.Errorf("top-bar controls are not one kit: got %s want %s", got, want)
 	}
 
@@ -121,48 +121,6 @@ func TestSignedOutPageOffersSignIn(t *testing.T) {
 
 	if n := f.early.Load(); n != 0 {
 		t.Errorf("%d protected read(s) served before sign-in", n)
-	}
-}
-
-// TestExpandAllToggles covers the Work view's "Expand all" button (SPEC §2.1): with every Key
-// Result already open (nothing folds by default), the button must already read "Collapse all";
-// clicking it shuts every Key Result and flips the label to "Expand all"; clicking again reopens
-// every one of them and flips the label back — a toggle, not a one-shot action that keeps saying
-// "Expand all" forever.
-func TestExpandAllToggles(t *testing.T) {
-	t.Parallel()
-	view := workBoard([]wObj{{title: "Objective", krs: []wKR{
-		{title: "KR one", items: landed(1)},
-		{title: "KR two", items: landed(1)},
-	}}})
-	h := newWorkShell(t, view)
-	browser, cancel := workBrowser(t)
-	defer cancel()
-	setViewport(t, browser, 1280, 900, false)
-	browser.Navigate(t, h.srv.URL+"/#/work")
-	browser.Wait(t, `document.querySelectorAll(".w-row").length === 2`)
-	browser.AssertClean(t)
-
-	label := func() string { return browser.EvalString(t, `document.querySelector(".now-expand").textContent`) }
-	openKRs := func() int { return browser.EvalInt(t, `document.querySelectorAll('.kr[aria-expanded="true"]').length`) }
-
-	if got := label(); got != "Collapse all" {
-		t.Fatalf("label with every KR already open = %q, want %q", got, "Collapse all")
-	}
-	if got := openKRs(); got != 2 {
-		t.Fatalf("open KRs before any click = %d, want 2", got)
-	}
-
-	browser.Click(t, ".now-expand")
-	browser.Wait(t, `document.querySelectorAll('.kr[aria-expanded="true"]').length === 0`)
-	if got := label(); got != "Expand all" {
-		t.Errorf("label after collapsing every KR = %q, want %q", got, "Expand all")
-	}
-
-	browser.Click(t, ".now-expand")
-	browser.Wait(t, `document.querySelectorAll('.kr[aria-expanded="true"]').length === 2`)
-	if got := label(); got != "Collapse all" {
-		t.Errorf("label after expanding every KR again = %q, want %q", got, "Collapse all")
 	}
 }
 

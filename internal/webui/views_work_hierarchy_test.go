@@ -217,10 +217,10 @@ func TestWorkQuietTrackNowStripAndRailAgreeWithTree(t *testing.T) {
 			t.Errorf("Now strip order = %s, want %s", got, strings.Join(wantHandles, ","))
 		}
 
-		// Layout: the rail stays at 72px and the main column reaches at least 1150px at 1280px wide.
+		// Layout: the left column is ~220px wide and the main column takes the rest at 1280px wide.
 		if got := js(`const rail = document.querySelector(".work-rail").getBoundingClientRect().width;
 			const main = document.querySelector(".work-main").getBoundingClientRect().width;
-			return [rail <= 80, main >= 1150].join()`); got != "true,true" {
+			return [rail >= 200 && rail <= 240, main >= 1000].join()`); got != "true,true" {
 			t.Errorf("layout widths: %s", got)
 		}
 	})

@@ -44,17 +44,17 @@ func TestInsightsRendersModelProfiles(t *testing.T) {
 		browser.Navigate(t, srv.URL+"/#/insights/efficiency")
 		browser.WaitSelector(t, `[data-section="model-profiles"]`)
 		// One row per (profile, task type): the all-types summary, build, and review.
-		if got := browser.EvalInt(t, `document.querySelectorAll('.profile-table tbody tr').length`); got != 3 {
+		if got := browser.EvalInt(t, `document.querySelectorAll('[data-table="profiles"] tbody tr').length`); got != 3 {
 			t.Fatalf("at %d px, profile rows = %d, want 3 (all, build, review)", tc.width, got)
 		}
 		// The task type prints once per row, in its own cell, never repeated under every metric.
-		if got := browser.EvalString(t, `document.querySelector('.profile-table tbody tr:nth-child(2) .profile-type').textContent`); got != "build" {
+		if got := browser.EvalString(t, `document.querySelector('[data-table="profiles"] tbody tr:nth-child(2) td:nth-child(2)').textContent`); got != "build" {
 			t.Errorf("at %d px, second row's task type = %q, want build", tc.width, got)
 		}
-		if got := browser.EvalInt(t, `[...document.querySelectorAll('.profile-table tbody tr')].filter((tr) => tr.textContent.includes('build')).length`); got != 1 {
+		if got := browser.EvalInt(t, `[...document.querySelectorAll('[data-table="profiles"] tbody tr')].filter((tr) => tr.textContent.includes('build')).length`); got != 1 {
 			t.Errorf("at %d px, \"build\" appears in %d rows, want exactly 1 (no longer repeated per metric cell)", tc.width, got)
 		}
-		got := browser.EvalString(t, `document.querySelector('[data-section="model-profiles"]').textContent`)
+		got := browser.EvalString(t, `document.querySelector('[data-section="model-profiles"]').textContent + [...document.querySelectorAll('.note')].map((n) => n.ariaLabel).join(' ')`)
 		for _, want := range []string{"Model profiles", "claude", "sonnet@medium", "All types", "92", "8", "14m", "$1.50", "build", "review", "No run in the sample has a measured cost.", "21"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("at %d px, missing %q in %q", tc.width, want, got)
@@ -64,9 +64,9 @@ func TestInsightsRendersModelProfiles(t *testing.T) {
 			if width := browser.EvalInt(t, `document.documentElement.scrollWidth`); width > tc.width {
 				t.Errorf("page overflows at %d px: width %d", tc.width, width)
 			}
-			browser.Wait(t, `getComputedStyle(document.querySelector('.profile-table tbody td[data-label="Success"]'), '::before').content.includes('Success')`)
+			browser.Wait(t, `getComputedStyle(document.querySelector('[data-table="profiles"] tbody td[data-label="Success"]'), '::before').content.includes('Success')`)
 		} else {
-			browser.Wait(t, `[...document.querySelectorAll('.profile-table th')].every((th, i) => Math.abs(th.getBoundingClientRect().left - document.querySelectorAll('.profile-table tbody tr')[0].children[i].getBoundingClientRect().left) < 1)`)
+			browser.Wait(t, `[...document.querySelectorAll('[data-table="profiles"] th')].every((th, i) => Math.abs(th.getBoundingClientRect().left - document.querySelectorAll('[data-table="profiles"] tbody tr')[0].children[i].getBoundingClientRect().left) < 1)`)
 		}
 		browser.AssertClean(t)
 	}

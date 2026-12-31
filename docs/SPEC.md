@@ -346,6 +346,28 @@ Board lanes hold every Objective, closed ones included, in the order of their cr
 A closed Objective counts in no total.
 Work shows them in this order with the same colours in every state; the confirmed count with a word (`652/656 in progress`, `2/2 closed`) says the state.
 
+**Board display.**
+L0 gives each item in scope one `display_state` from its headline.
+A running stage reads `running`, a decision due from a person reads `person`, a dependency wait reads `blocked`, and a confirmed item reads `landed`.
+Other open work reads `queued`, including a parked item whose headline still says parked.
+Cancelled items have neither a display state nor a rank.
+The five `counts` sum to the scope of the key result, objective or board, including unfiled work on the board and excluding closed objectives from board totals.
+Within a key result `display_rank` starts at one and follows running, person, blocked, queued and landed, then newest `changed_at` first within each state.
+Missing times follow known ones and ties keep the handle order of `rows`.
+The running item's headline names its stage, `worker` names the executor and model, and `running_since` gives the start of that stage's lease.
+The key result's `latest_running` names the first running item in display order with a known change time.
+Each entry in `holds` names the holding item and the items it directly holds, with both ends identified by item and key result.
+Its count covers the open dependents in the board total, excluding parked items, and `standing_seconds` measures time since the holder's last change at the Board read.
+
+**Board plan.**
+The objective and key result carry their own `plan` (§2.6.1), with `difference_unavailable` on the corresponding Board lane or key result when a comparison is missing.
+The board's `plan` sums reached, target and expected in closed key results for the `expected_objectives` open objectives with an expected value today.
+Its difference is reached minus expected, with the same missing reason rule as for one goal.
+The time share is the mean of those objectives' elapsed shares, or of all open objectives when none has an expectation today.
+Any missing share leaves that mean unavailable with its reason.
+Only a current judgement of `behind` qualifies for `furthest_behind`, the objective with the largest shortfall in key results, first created on a tie.
+Dates alone give a neutral time mark, with no deficit or judgement.
+
 ### 2.7 Steer (event schema)
 
 | Field | Type | Notes |
@@ -1651,7 +1673,7 @@ In order, join
    When an adapter supplies a login command for a signed-out CLI, join shows it and asks the member to repeat the same join command.
 2. stages locally generated human, L3 and machine credentials, registers the machine and activates those credentials.
    Join saves the checkout assignment and node configuration only after registration.
-   A refusal discards the staged files, and an unconfirmed request keeps the credentials needed to recover the same registration.
+   A refusal disboxs the staged files, and an unconfirmed request keeps the credentials needed to recover the same registration.
    A corrected link can start a new registration if the previous server never answered.
    Repeating the command after interruption uses the same credentials and node if the invitation was already redeemed here.
    When another machine redeemed it or it expired, ask for a new invitation;
@@ -2821,12 +2843,20 @@ Reports split confirmations by `confirm_basis`.
 
 Human writes in views: verdicts, Ask answers, proposal approval and rollback, park and reactivate, deny, veto of rules, O-priority.
 Work shows the "what holds now" entries (§1.4) read-only.
+Its left column is navigation (~220 px wide) with a compact plan summary at the top, every objective in order with its state glyph, difference and small meter, and shortcuts to matters waiting for a person and to "what holds now", with no items in the column.
+The plan summary shows only values L0 reports in `plan` and `overview`, marks missing dates or expectations as unknown, draws a red deficit only when an expectation was set and the goal is behind, and shows a neutral time tick when only start and due dates exist.
+Below 900 px wide the left column collapses into a closed one-line plan summary above the horizontal row of objective chips so the first Work row stays inside a 390×844 phone screen.
 
 **Pipeline.**
 The Board shows six stages per item: work, verify, review, audit, merge (not for an item without a repository), confirm.
 On the item page each stage lists the records of the present round ("This delivery", or "This round" while there is none) apart from those of earlier attempts, and each heading counts its own list.
 L0 names the records of the present round (`present`, `current_probes`); the page compares identifiers only, and a stage the round has not reached holds only earlier ones.
+When the verdict that opens a round names the current delivery in `repair.delivery_sha256`, the delivery, verdict and reviewer run belong to that round even at the same instant.
+Build names the reviewer from `present.repair_run_id`, Verify counts the checks of the repair and Review records the repair.
 The one-line summary of a stage, also in its preview in Work, says where the stage stands in this round and how many records it lists from earlier attempts; "nothing recorded" stands only where both lists are empty.
+The files of a stage are listed per run in rows of the same columns: what it is (for a receipt its check, then the type), size (none for a commit), short hash, scan result, and one action that opens the file in the page or downloads it.
+A clean scan shows as a mark and any other scan result, or none, as a word.
+L0 names the run of each list in `stage_artifacts` by `role`, `attempt` (its round among the runs of that role, left out for a shadow run) and `at` (when it ended, or else started or was queued).
 A **Requirement** or **Design** step stands before Work when a `plan` or `design` artifact is linked to the item or to a direct dependency (named with its status), or `--design-first` is set; a **Feedback** step after Confirm when a defect or reopening was recorded.
 In a `confirmed` or `cancelled` item no step reads `waiting_human`, `running` or `pending`: a leftover wait reads `skipped`, an audit step with findings `flagged`.
 The Board clears `NeedsHuman` for both states.
@@ -2834,6 +2864,11 @@ The Board clears `NeedsHuman` for both states.
 L0 reads it from the ledger; heartbeats, a queued run, a wait for a node or for quota, a priority and a note do not count, and an unknown time is left out.
 After an item ended only a question moves it.
 `changed` of a key result and of an objective counts the items with a `changed_at` in the last 24 hours, cancelled ones included.
+`first` marks the items a key result shows before the rest: min(scope, max(8, running)) of them, every running item and then the next in row order, no cancelled one.
+Work builds only these rows; a button below them shows the rest or hides them again, and the browser keeps the choice for each key result.
+An item among the rest that is selected, linked to or searched for shows them first.
+A key result that hides rows shows its `changed` count.
+"Expand all" shows every row of every key result; "Collapse all" returns each to its first items.
 
 **Outcome** of a confirmed item, named by L0: `reviewed` (no outside target), `published` (files at an external place, with `version` when known), `operated` (an operation) or `merged`.
 Only a merge reads as landed.
@@ -2918,6 +2953,10 @@ Cache writes add the runs that report them, with `cache_write_coverage` counting
 A group is `token_parts_not_reported` only when none of its runs has a breakdown.
 Tokens per confirmed item carry the coverage of the finished runs of the counted items.
 For `cost_per_confirmed_dossier` the coverage counts items: an item with a run that cannot be counted is left out whole.
+The web view shows one line per row in the model, profile and item cost tables on a wide screen and groups labels with their figures on a phone.
+An unavailable figure has a short label, and a partial or estimated figure has one mark beside its value.
+Hover, keyboard focus and tap open the reason, estimate note and coverage counts for that cell.
+A reason that lists runs states their number.
 `actions` counts orders, runtime changes, restarts and replays by supervisors, L2 and rules.
 
 `teuet efficiency` and its JSON show every part of the current 24 h token-waste measure, including the three largest contributors per part and unmeasured counts (§5.1).

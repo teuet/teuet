@@ -154,7 +154,7 @@ function stageRecords(view, stage, step) {
   const recs = (kind, list) => (list || []).map((rec) => ({ kind, rec }));
   const runs = (role) => (view.runs || []).filter((r) => r.role === role);
   const own = {
-    work: () => recs("run", runs("worker")),
+    work: () => recs("run", (view.runs || []).filter((r) => r.role === "worker" || r.id === view.present?.repair_run_id)),
     verify: () => {
       const cur = latestProbes(view);
       return recs("check", [...cur, ...(view.probe_results || []).filter((p) => !cur.some((c) => c.id === p.id))]);
@@ -244,7 +244,9 @@ function presentText(view, stage, cell, me) {
   switch (stage) {
     case "work": {
       if (deliveryIsCurrent(d, view)) {
-        const text = t("detail.delivery", { sha: shortHash(d.delivery.artifact_sha256).slice(0, 7), rev: d.delivery.intent_rev, n: (view.artifacts || []).length });
+        let text = t("detail.delivery", { sha: shortHash(d.delivery.artifact_sha256).slice(0, 7), rev: d.delivery.intent_rev, n: (view.artifacts || []).length });
+        const run = workRun(step, view);
+        if (run?.role === "reviewer") text += ` · ${runLabel(run)}`;
         // How often the item was delivered and its goal revised (L0-derived; replaces the old rework number).
         return view.deliveries > 1 || view.goal_revisions > 0 ? `${text} · ${t("detail.history", { d: view.deliveries, r: view.goal_revisions })}` : text;
       }
@@ -287,10 +289,11 @@ function summaryText(view, stage, cell, me) {
 // `cell` is the board cell (its pipeline step), when the caller has one at hand (SPEC: K4 computed state).
 export const stageSummary = (view, stage, cell, me) => el("span", { class: "ip-summary", dataset: { stageSummary: stage } }, summaryText(view, stage, cell, me));
 
-// workRun is the worker run of this round the Build stage speaks of: the step's own, else the latest.
+// Build names the run that delivered the repair, or the step's worker, else the latest.
 function workRun(step, view) {
   const runs = presentOf(view, "work", step, "run");
-  return runs.find((r) => r.id === step?.run_id) || runs.at(-1);
+  const id = view.present?.repair_run_id || step?.run_id;
+  return runs.find((r) => r.id === id) || runs.at(-1);
 }
 
 function runTone(r) {
@@ -302,11 +305,18 @@ function runTone(r) {
 function workMeta(step, view) {
   const w = step?.worker;
   const run = workRun(step, view);
+  if (run?.role === "reviewer") return "";
   const n = presentOf(view, "work", step, "run").length;
   return [w?.model || run?.model, w?.effort || run?.effort, w?.node_id ? t("detail.node", { id: String(w.node_id).slice(-4) }) : null, n > 1 ? `×${n}` : null].filter(Boolean).join(" · ");
 }
 
-const runLabel = (r) => (r ? [r.model, r.effort, r.node_id ? t("detail.node", { id: String(r.node_id).slice(-4) }) : null].filter(Boolean).join(" · ") : "");
+function runLabel(r) {
+  if (!r) return "";
+  const reviewer = r.role === "reviewer";
+  const model = reviewer ? r.model || r.runtime : r.model;
+  const node = r.node_id ? t("detail.node", { id: String(r.node_id).slice(-4) }) : null;
+  return [reviewer && humanToken("run.role", r.role), model, r.effort, node].filter(Boolean).join(" · ");
+}
 
 function phraseOf(cell) {
   const h = cell?.headline;
@@ -375,26 +385,41 @@ function mergeRejection(ctx, view, reason) {
   }));
 }
 
+// scanWord is the word a row shows for its secret scan; a clean artifact shows a quiet mark instead.
+const scanWord = (a) => (a.secret_scan ? humanToken("status", a.secret_scan) : t("detail.artifacts.unscanned"));
+
+// artifactRow is one row of fixed columns: what it is, size, short hash, scan result, action. Every row
+// has the same columns, so the rows of all groups of a stage line up (detail.css, .ip-artifact). A receipt
+// leads with its check, which tells the receipts of a stage apart where the column is cut.
 function artifactRow(a, open, checkID) {
-  const label = [humanToken("artifact", a.type), checkID, fmtBytes(a.size), shortHash(a.sha256)].filter(Boolean).join(" · ");
-  const scan = a.secret_scan;
+  const what = [checkID, humanToken("artifact", a.type)].filter(Boolean).join(" · ");
+  const clean = a.secret_scan === "clean";
+  const action = TEXT_ARTIFACT_TYPES.has(a.type)
+    ? evidence(t("detail.evidence"), () => open(a))
+    : el("a", { class: "ip-artifact-dl", href: `/api/v1/artifacts/${encodeURIComponent(a.sha256)}`, download: "", "aria-label": t("detail.artifacts.download") }, "↓");
+  action.title = action.getAttribute("aria-label");
+  action.classList.add("ip-artifact-act");
   return el("div", { class: "ip-artifact", dataset: { artifact: a.sha256, rec: "artifact" } },
-    el("span", { class: "ip-artifact-label mono", title: label }, label),
-    scan ? statusTone(scan, scan === "clean" ? "ok" : "warn") : el("span", {}),
-    TEXT_ARTIFACT_TYPES.has(a.type)
-      ? evidence(t("detail.evidence"), () => open(a))
-      : el("a", { class: "btn btn-ghost btn-sm ip-artifact-dl", href: `/api/v1/artifacts/${encodeURIComponent(a.sha256)}`, download: "" }, t("detail.artifacts.download")));
+    el("span", { class: "ip-artifact-what", title: what }, what),
+    el("span", { class: "ip-artifact-size mono" }, a.type === "commit" ? "" : fmtBytes(a.size)),
+    el("span", { class: "ip-artifact-hash mono" }, shortHash(a.sha256)),
+    el("span", { class: "ip-artifact-scan", dataset: { scan: a.secret_scan || "none" }, title: scanWord(a) },
+      ...(clean ? [el("span", { "aria-hidden": "true" }, "✓"), el("span", { class: "sr-only" }, scanWord(a))] : [tone(scanWord(a), "warn")])),
+    action);
 }
 
-// artifactGroup renders one run's artifacts, collapsing past ARTIFACT_FOLD behind a disclosure
-// (goal item 1: "collapse when more than 5").
-function artifactGroup(g, open, n, view) {
+// artifactGroup renders one run's artifacts under a heading that names the run as L0 gave it (role,
+// attempt, time), collapsing past ARTIFACT_FOLD behind a disclosure.
+function artifactGroup(g, open, view) {
   const rows = g.artifacts.map((a) => artifactRow(a, open, checkIDFor(view, a.sha256)));
-  const head = el("p", { class: "muted small ip-artifact-run" }, t("detail.artifacts.run", { n }));
-  if (rows.length <= ARTIFACT_FOLD) return el("div", { class: "ip-artifact-group", dataset: { artifactGroup: g.run_id } }, head, ...rows);
-  const visible = rows.slice(0, ARTIFACT_FOLD), rest = rows.slice(ARTIFACT_FOLD);
-  return el("div", { class: "ip-artifact-group", dataset: { artifactGroup: g.run_id } }, head, ...visible,
-    el("details", { class: "ip-fold" }, el("summary", {}, t("detail.artifacts.more", { n: rest.length })), ...rest));
+  const head = el("p", { class: "muted small ip-artifact-run" }, [
+    g.role && humanToken("run.role", g.role),
+    g.attempt && t("detail.artifacts.attempt", { n: g.attempt }),
+    g.at && el("time", { datetime: g.at, title: fmtTime(g.at) }, agoText(g.at, view.as_of)),
+  ].filter(Boolean).flatMap((part, i) => (i ? [" · ", part] : [part])));
+  const rest = rows.splice(ARTIFACT_FOLD);
+  return el("div", { class: "ip-artifact-group", dataset: { artifactGroup: g.run_id } }, head, ...rows,
+    rest.length ? el("details", { class: "ip-fold" }, el("summary", {}, t("detail.artifacts.more", { n: rest.length })), ...rest) : null);
 }
 
 function canReadArtifacts(ctx) {
@@ -409,13 +434,14 @@ function canOpenTranscript(ctx, artifact) {
 }
 
 // artifactsBlock lists the artifacts of one part of a stage, one group per run, in the order L0 gave
-// them in view.stage_artifacts (K4).
+// them in view.stage_artifacts (K4). The scan column is wide only in a stage where a row needs a word.
 function artifactsBlock(ctx, view, stage, entries) {
   if (!entries.length) return [];
-  const runs = [...new Set(entries.map((e) => e.run))];
-  const groups = runs.map((run_id) => ({ run_id, artifacts: entries.filter((e) => e.run === run_id).map((e) => e.rec) }));
+  const ofStage = (view.stage_artifacts || []).filter((g) => g.stage === stage);
+  const groups = ofStage.map((g) => ({ ...g, artifacts: entries.filter((e) => e.run === g.run_id).map((e) => e.rec) })).filter((g) => g.artifacts.length);
   const open = (a) => openArtifactOf(ctx, view, a.sha256, humanToken("artifact", a.type));
-  return [el("div", { class: "ip-artifacts", dataset: { artifacts: stage } }, ...groups.map((g, i) => artifactGroup(g, open, i + 1, view)))];
+  const words = ofStage.some((g) => g.artifacts.some((a) => a.secret_scan !== "clean"));
+  return [el("div", { class: "ip-artifacts", dataset: { artifacts: stage, scanWords: String(words) } }, ...groups.map((g) => artifactGroup(g, open, view)))];
 }
 
 function askLabel(ask, me) {
@@ -435,7 +461,7 @@ function partRows(ctx, item, stage, step, entries, present) {
   const latestEffect = latestSideEffect(of("effect"));
   const workRunRow = (r) => {
     const delivered = r === lastRun && deliveryIsCurrent(d, view);
-    const transcript = (view.stage_artifacts || []).find((g) => g.stage === stage && g.run_id === r.id)?.artifacts?.find((a) => canOpenTranscript(ctx, a));
+    const transcript = (view.stage_artifacts || []).find((g) => g.run_id === r.id)?.artifacts?.find((a) => canOpenTranscript(ctx, a));
     const label = t("detail.attempts.transcript");
     return [row(...[
       runLabel(r),
@@ -1057,8 +1083,8 @@ function fileRow(file) {
   };
   const name = el("button", { type: "button", class: "ip-ev ip-file-path mono", "aria-expanded": "false", onclick: open }, file.path);
   return el("li", { dataset: { file: file.path } },
-    el("div", { class: "ip-artifact" }, name, el("span", { class: "muted small tabular ip-file-size" }, fmtBytes(file.size)),
-      el("button", { type: "button", class: "btn btn-ghost btn-sm ip-artifact-dl", onclick: () => load((body) => saveFile(file.path, body)) }, t("detail.artifacts.download"))),
+    el("div", { class: "ip-file-row" }, name, el("span", { class: "muted small tabular ip-file-size" }, fmtBytes(file.size)),
+      el("button", { type: "button", class: "btn btn-ghost btn-sm ip-file-dl", onclick: () => load((body) => saveFile(file.path, body)) }, t("detail.artifacts.download"))),
     view);
 }
 

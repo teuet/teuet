@@ -79,6 +79,9 @@ func TestBoardPipelineStageStatuses(t *testing.T) {
 	if len(board.Lanes[0].KeyResults[0].Rows) != 4 {
 		t.Errorf("rows must list every dossier, cancelled included")
 	}
+	equal(t, "missing lease", rows["run"].RunningSince.Unavailable, "lease_time_missing")
+	equal(t, "missing model", rows["run"].ModelUnavailable, "model_missing")
+	equal(t, "missing change", board.Lanes[0].KeyResults[0].LatestRunningUnavailable, "changed_at_missing")
 	if got := rows["run"].Worker.Effort; got != "medium" {
 		t.Errorf("active worker effort = %q, want medium", got)
 	}
@@ -222,6 +225,39 @@ func TestTreeProgressLandedItemIsNeverStuck(t *testing.T) {
 	}
 	if p.Landed != 1 || p.Parked != 1 || p.Cancelled != 1 || p.Running != 1 {
 		t.Fatalf("counts = %+v, want one landed, one parked, one cancelled, one running", p)
+	}
+}
+
+// TestMarkFirstKeepsRunningItemsAndFillsToEight: a Key Result shows min(scope, max(8, running)) items
+// first, every running one among them, the free places going to the next in order.
+func TestMarkFirstKeepsRunningItemsAndFillsToEight(t *testing.T) {
+	build := func(states string) []domain.BoardCell {
+		cells := make([]domain.BoardCell, len(states))
+		for i, s := range states {
+			cells[i].State = map[rune]domain.DossierState{'r': domain.DossierRunning, 'l': domain.DossierConfirmed, 'c': domain.DossierCancelled}[s]
+		}
+		return cells
+	}
+	for _, tc := range []struct{ states, want string }{
+		{"lll", "111"},
+		{"lcllllllllllr", "1011111100001"},
+		{"rrrrrlrrrrlc", "111110111100"},
+	} {
+		cells := build(tc.states)
+		p := treeProgress(cells, time.Now())
+		markFirst(cells, p.Running)
+		got, shown := "", 0
+		for _, c := range cells {
+			if c.First {
+				got += "1"
+				shown++
+			} else {
+				got += "0"
+			}
+		}
+		if got != tc.want || shown != min(p.Scope, max(8, p.Running)) {
+			t.Errorf("%s: first = %s (%d shown), want %s; progress %+v", tc.states, got, shown, tc.want, p)
+		}
 	}
 }
 
@@ -408,7 +444,7 @@ func TestPresentRoundConfirmedSeparationAndConcurrentStage(t *testing.T) {
 		{ID: "c-w2", DossierID: idPtr(confRej.ID), Role: domain.RunWorker, IntentRev: 1, QueuedAt: t2, EndedAt: &t3, Outcome: &ok},
 		{ID: "p-w1", DossierID: idPtr(concurrent.ID), Role: domain.RunWorker, IntentRev: 1, QueuedAt: t0, EndedAt: &t0, Outcome: &ok},
 		{ID: "p-rev", DossierID: idPtr(concurrent.ID), Role: domain.RunReviewer, IntentRev: 1, QueuedAt: t1, LeasedAt: &t1, LeaseEpoch: 1},
-		{ID: "p-ver", DossierID: idPtr(concurrent.ID), Role: domain.RunVerifier, IntentRev: 1, QueuedAt: t2, LeasedAt: &t2, LeaseEpoch: 1},
+		{ID: "p-ver", DossierID: idPtr(concurrent.ID), Role: domain.RunVerifier, IntentRev: 1, QueuedAt: t0, LeasedAt: &t2, LeaseEpoch: 1},
 	}
 	dossiers := []domain.Dossier{confRej, concurrent}
 	tx := &testTx{
@@ -446,6 +482,8 @@ func TestPresentRoundConfirmedSeparationAndConcurrentStage(t *testing.T) {
 
 	// Concurrent reviewer (t1) + verifier (t2): headline and place both pick Review.
 	pCell := rows[concurrent.ID]
+	equal(t, "worker for the headline", pCell.Worker.Role, domain.RunReviewer)
+	equal(t, "review lease", *pCell.RunningSince.Value, t1)
 	var line domain.StatusLine
 	place(&line, concurrent, domain.DossierWait{}, facts[concurrent.ID], nil, false)
 	if pCell.Headline.Stage != domain.StageReview || line.Stage != domain.StageReview {

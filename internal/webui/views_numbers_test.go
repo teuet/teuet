@@ -33,10 +33,10 @@ func TestProfilesGroupByTaskTypeOnly(t *testing.T) {
 	defer cancel()
 	browser := cdp.Start(t, ctx, chrome)
 	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
-	browser.WaitSelector(t, `.profile-table tbody tr`)
+	browser.WaitSelector(t, `[data-table="profiles"] tbody tr`)
 	browser.AssertClean(t)
 
-	types := browser.EvalString(t, `[...document.querySelectorAll('.profile-table tbody tr .profile-type')].map((td) => td.textContent.trim()).join(',')`)
+	types := browser.EvalString(t, `[...document.querySelectorAll('[data-table="profiles"] tbody tr td:nth-child(2)')].map((td) => td.textContent.trim()).join(',')`)
 	gotParts := strings.Split(types, ",")
 	if len(gotParts) != 3 || gotParts[0] != "All types" || gotParts[1] != "frontend" || gotParts[2] != "Other" {
 		t.Errorf("profile-type column = %q, want [All types, frontend, Other] in that order (other last, never \"Unspecified\")", types)
@@ -223,25 +223,25 @@ func TestModelProfilesTableOneRowPerProfileAndType(t *testing.T) {
 	}{{1280, false}, {390, true}} {
 		setViewport(t, browser, tc.width, 900, tc.mobile)
 		browser.Navigate(t, srv.URL+"/#/insights/efficiency")
-		browser.WaitSelector(t, `.profile-table tbody tr`)
+		browser.WaitSelector(t, `[data-table="profiles"] tbody tr`)
 
-		if got := browser.EvalInt(t, `document.querySelectorAll('.profile-table tbody tr').length`); got != 3 {
+		if got := browser.EvalInt(t, `document.querySelectorAll('[data-table="profiles"] tbody tr').length`); got != 3 {
 			t.Fatalf("at %dpx, profile rows = %d, want 3 (all, bugfix, docs)", tc.width, got)
 		}
 		// "bugfix" prints exactly once per its row (its own task-type cell), never once per metric column.
-		if got := browser.EvalInt(t, `[...document.querySelectorAll('.profile-table tbody tr')].reduce((n, tr) => n + (tr.textContent.match(/bugfix/g) || []).length, 0)`); got != 1 {
+		if got := browser.EvalInt(t, `[...document.querySelectorAll('[data-table="profiles"] tbody tr')].reduce((n, tr) => n + (tr.textContent.match(/bugfix/g) || []).length, 0)`); got != 1 {
 			t.Errorf("at %dpx, \"bugfix\" occurrences across the table = %d, want exactly 1", tc.width, got)
 		}
-		if got := browser.EvalString(t, `document.querySelector('.profile-table tbody tr:first-child').textContent`); !strings.Contains(got, "All types") {
+		if got := browser.EvalString(t, `document.querySelector('[data-table="profiles"] tbody tr:first-child').textContent`); !strings.Contains(got, "All types") {
 			t.Errorf("at %dpx, first row = %q, want it labelled \"All types\"", tc.width, got)
 		}
-		if got := browser.EvalString(t, `document.querySelector('.profile-table tbody tr:nth-child(2) .profile-type').textContent`); got != "bugfix · S" {
+		if got := browser.EvalString(t, `document.querySelector('[data-table="profiles"] tbody tr:nth-child(2) td:nth-child(2)').textContent`); got != "bugfix · S" {
 			t.Errorf("at %dpx, worker task label = %q, want bugfix · S", tc.width, got)
 		}
-		if got := browser.EvalString(t, `document.querySelector('.profile-table td[data-label="Declared cost share"]').textContent`); got != "25.0%" {
+		if got := browser.EvalString(t, `document.querySelector('[data-table="profiles"] td[data-label="Declared cost share"]').textContent`); got != "25.0%" {
 			t.Errorf("at %dpx, declared cost share = %q, want 25.0%%", tc.width, got)
 		}
-		browser.WaitSelector(t, `.profile-table td[data-label="First pass"]`)
+		browser.WaitSelector(t, `[data-table="profiles"] td[data-label="First pass"]`)
 		if tc.mobile {
 			if width := browser.EvalInt(t, `document.documentElement.scrollWidth`); width > tc.width {
 				t.Errorf("page overflows at %dpx: %d", tc.width, width)

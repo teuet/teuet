@@ -98,6 +98,11 @@ type ReviewerRepair struct {
 	Unseen bool `json:"unseen,omitempty"`
 }
 
+// Repairs reports whether this verdict delivered the given repair.
+func (v Verdict) Repairs(delivery Hash) bool {
+	return delivery != "" && v.DeniedAt == nil && v.Repair != nil && v.Repair.DeliverySHA256 == delivery
+}
+
 // Text names the lines the reviewer wrote.
 func (r ReviewerRepair) Text() string {
 	var files []string

@@ -170,65 +170,65 @@ export function patchList(parent, items, { key, create, update, fx }) {
   for (const n of fresh) enter(n, fx);
 }
 
-// ---- fold (per browser): nothing folds by default; a manual collapse of a KR is remembered -------------
+// ---- fold (per browser): a Key Result shows its first items; "all" of them or a "shut" block is remembered ----
 
 const FOLD_KEY = "teuet.work.fold";
 const loadFold = () => { try { return JSON.parse(localStorage.getItem(FOLD_KEY) || "{}"); } catch { return {}; } };
 let foldMap = loadFold();
 const saveFold = () => { try { localStorage.setItem(FOLD_KEY, JSON.stringify(foldMap)); } catch { /* best effort */ } };
+const QUIET = { on: false, take: () => false };
 
-const isShut = (krID) => foldMap[`kr:${krID}`] === "shut";
+const foldOf = (krID) => foldMap[`kr:${krID}`] || "";
 
-function setShut(krID, shut) {
-  const key = `kr:${krID}`;
-  if (shut) foldMap[key] = "shut";
+// setFold brings blk to "all", "shut" or "" (its first items) and builds or drops the rows that follow from it.
+function setFold(blk, state, animated = false) {
+  const key = `kr:${blk.dataset.krId}`;
+  if (state) foldMap[key] = state;
   else delete foldMap[key];
+  if (blk._kr) paintRows(blk, shownRows(blk._kr), QUIET);
+  paintFold(blk, animated);
+}
+
+// expandAll shows every row of every Key Result rendered in tree; collapseAll returns each to its first items.
+export function expandAll(tree, state = "all") {
+  for (const blk of tree.querySelectorAll(".kr[data-kr-id]")) setFold(blk, state);
   saveFold();
 }
+export const collapseAll = (tree) => expandAll(tree, "");
 
-// expandAll clears every manual collapse; e re-expands whatever the reader shut.
-export function expandAll(tree) {
-  foldMap = {};
-  saveFold();
-  for (const blk of tree.querySelectorAll(".kr[aria-expanded]")) paintFold(blk);
-}
-
-// collapseAll shuts every Key Result rendered in tree right now, the "Expand all" button's other
-// half once everything is already open (SPEC §2.1: a toggle, not a one-way action).
-export function collapseAll(tree) {
-  for (const blk of tree.querySelectorAll(".kr[data-kr-id]")) setShut(blk.dataset.krId, true);
-  for (const blk of tree.querySelectorAll(".kr[aria-expanded]")) paintFold(blk);
-}
-
-// allExpanded reports whether every Key Result currently rendered in tree is open, so a caller can
+// allExpanded reports whether every Key Result rendered in tree shows all its rows, so a caller can
 // label its toggle button by the tree's real fold state rather than its own guess at it.
 export function allExpanded(tree) {
-  const blocks = [...tree.querySelectorAll(".kr[aria-expanded]")];
-  return blocks.length > 0 && blocks.every((b) => b.getAttribute("aria-expanded") === "true");
+  const blocks = [...tree.querySelectorAll(".kr[data-kr-id]")];
+  return blocks.length > 0 && blocks.every((b) => foldOf(b.dataset.krId) === "all");
 }
 
 function toggleFold(blk) {
-  setShut(blk.dataset.krId, blk.getAttribute("aria-expanded") === "true");
-  paintFold(blk, true);
+  setFold(blk, foldOf(blk.dataset.krId) === "shut" ? "" : "shut", true);
+  saveFold();
 }
 
-// unfoldKR opens one Key Result (selecting an item in it, or navigating to #/work/<handle>) without touching any other.
-export function unfoldKR(blk) {
-  if (blk.getAttribute("aria-expanded") === "true") return;
-  setShut(blk.dataset.krId, false);
-  paintFold(blk, true);
+// unfoldKR opens one Key Result (navigating to #/work/<handle>) without touching any other, and shows all
+// its rows when item c (selected, linked to or searched for) is not among the first.
+export function unfoldKR(blk, c) {
+  const hides = c && c.state !== "cancelled" && blk._kr && !shownRows(blk._kr).some((r) => r.dossier_id === c.dossier_id);
+  if (!hides && foldOf(blk.dataset.krId) !== "shut") return;
+  setFold(blk, hides ? "all" : "", true);
+  saveFold();
 }
 
 function paintFold(blk, animated = false) {
-  const shut = isShut(blk.dataset.krId);
+  const shut = foldOf(blk.dataset.krId) === "shut";
   const body = blk.querySelector(".kr-rows");
+  if (shut === (blk.getAttribute("aria-expanded") === "false") && blk.hasAttribute("data-fold-painted")) return;
+  blk.setAttribute("data-fold-painted", "true");
   blk.querySelector(".kr-rows-tail").hidden = shut;
   blk.setAttribute("aria-expanded", String(!shut));
   blk.querySelector(".kr-band").setAttribute("aria-expanded", String(!shut));
   if (!animated || reduced() || typeof body.animate !== "function") return void (body.hidden = shut);
   const h = body.getBoundingClientRect().height;
   if (shut) {
-    animate(body, [{ height: `${h}px` }, { height: "0px" }]).onfinish = () => { body.hidden = true; };
+    animate(body, [{ height: `${h}px` }, { height: "0px" }]).onfinish = () => { body.hidden = blk.getAttribute("aria-expanded") === "false"; };
   } else {
     body.hidden = false;
     const full = body.getBoundingClientRect().height;
@@ -405,7 +405,10 @@ export function patchRow(row, c, fx, settled, asOf, me) {
   ph.hidden = text === "";
   patchPlanning(ph, { deadline: c.deadline });
   const headlineStage = landed ? "" : c.headline?.stage || "";
-  STAGES.forEach((s, i) => patchCell(row.querySelector(".w-track").children[i], c, s, fx, settled, s === headlineStage));
+  const track = row.querySelector(".w-track");
+  STAGES.forEach((s, i) => patchCell(track.children[i], c, s, fx, settled, s === headlineStage));
+  const firstOpen = STAGES.findIndex((_, i) => track.children[i].dataset.status !== "passed");
+  track.style.setProperty("--through", String(firstOpen < 0 ? 1 : firstOpen / (STAGES.length - 1)));
   patchMarks(row.querySelector(".w-early"), c, EARLY_STAGES);
   patchMarks(row.querySelector(".w-flag"), c, LATE_STAGES);
   // One rerun figure per row (not one per cell), from the Work stage's own attempts (2.5).
@@ -500,7 +503,17 @@ export function createKR(rowHooks) {
   cancelToggle.addEventListener("click", onCancelToggle);
   cancelToggle.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onCancelToggle(); } });
   const numberHistory = el("p", { class: "kr-number-history muted small", hidden: true });
-  const wrap = el("div", { class: "kr-rows-wrap" }, body, tail, cancelToggle, cancelRows, numberHistory);
+  // The rows after the first ones L0 marked are built only once this button, or an item among them, asks.
+  const more = el("button", { type: "button", class: "kr-more", "aria-expanded": "false", hidden: true });
+  more.addEventListener("click", () => {
+    const top = more.getBoundingClientRect().top;
+    const closing = more.getAttribute("aria-expanded") === "true";
+    setFold(blk, closing ? "" : "all");
+    saveFold();
+    // Closing takes away the rows above the button: the page follows it, so the reader stays where they were.
+    if (closing) window.scrollBy({ top: more.getBoundingClientRect().top - top, behavior: "instant" });
+  });
+  const wrap = el("div", { class: "kr-rows-wrap" }, body, tail, more, cancelToggle, cancelRows, numberHistory);
   const blk = block({ rail: "idle", band, body: wrap });
   blk.classList.add("kr");
   blk.setAttribute("aria-expanded", "true");
@@ -524,8 +537,7 @@ function patchRows(container, cells, hooks, asOf, fx) {
 
 // Cancelled rows age with each snapshot after their first expansion, without animation.
 function patchCancelRows(container, blk) {
-  const fx = { on: false, take: () => false };
-  patchRows(container, blk._cancelled, blk._rowHooks, blk._asOf, fx);
+  patchRows(container, blk._cancelled, blk._rowHooks, blk._asOf, QUIET);
 }
 
 // rowsOf's result is cached per kr object: the same board payload keeps the same kr (and cell) references
@@ -540,10 +552,55 @@ export function rowsOf(kr) {
 }
 export const cancelledRowsOf = (kr) => (kr.rows || []).filter((c) => c.state === "cancelled");
 
-// patchKR brings blk to kr. rows, when given, is the prefix of rowsOf(kr) the current load budget has
-// reached so far (R2): fewer than rowsOf(kr).length means the rest trail behind a few skeleton placeholders
+// shownRows is what a Key Result shows now: all its rows once the reader asked for them, else the first ones
+// L0 marked (K4). A board read before L0 marked any shows all.
+const firstRowsCache = new WeakMap();
+function firstRowsOf(kr) {
+  let rows = firstRowsCache.get(kr);
+  if (!rows) {
+    rows = rowsOf(kr).filter((c) => c.first);
+    firstRowsCache.set(kr, rows.length ? rows : (rows = rowsOf(kr)));
+  }
+  return rows;
+}
+export const shownRows = (kr) => (foldOf(kr.progress?.key_result?.id) === "all" ? rowsOf(kr) : firstRowsOf(kr));
+
+// paintRows brings blk's rows to rows, a prefix of shownRows(kr), with placeholders for what the load budget
+// has not reached and the button that says how many more rows there are.
+function paintRows(blk, rows, fx) {
+  const kr = blk._kr;
+  const body = blk.querySelector(".kr-rows");
+  const tail = blk.querySelector(".kr-rows-tail");
+  const full = shownRows(kr);
+  if (blk._lastRows === full) rows = full; // a load budget takes back no row the reader already has
+  const total = full.length;
+  const shown = rows === undefined ? [] : rows;
+  const me = blk._rowHooks.me;
+  if (blk._lastRows !== rows || blk._lastMember !== me) {
+    // rows is a prefix of a cached array: once this exact reference has already been painted
+    // (the KR was fully revealed on an earlier chunk of this same load, and nothing in it has changed
+    // since), skip walking every one of its rows again — the only part of a chunked load whose cost would
+    // otherwise grow with how much has already been shown, not with how much is new.
+    body.dataset.sliced = shown.length === total ? "true" : shown.length > 0 ? "partial" : "false";
+    patchRows(body, shown, blk._rowHooks, blk._asOf, fx);
+    blk._lastRows = rows;
+    blk._lastMember = me;
+  }
+  const want = Math.min(3, total - shown.length);
+  while (tail.children.length < want) tail.append(el("div", { class: "skeleton skeleton-row" }));
+  while (tail.children.length > want) tail.lastElementChild.remove();
+  const more = blk.querySelector(".kr-more");
+  const rest = rowsOf(kr).length - firstRowsOf(kr).length;
+  const open = total > firstRowsOf(kr).length;
+  more.hidden = rest === 0;
+  more.setAttribute("aria-expanded", String(open));
+  setText(more, open ? t("work.showFewer") : t("work.showMore", { n: rest }));
+}
+
+// patchKR brings blk to kr. rows, when given, is the prefix of shownRows(kr) the current load budget has
+// reached so far (R2): fewer than shownRows(kr).length means the rest trail behind a few skeleton placeholders
 // (kr-rows-tail) rather than all landing in one task sized by however many rows this one KR happens to
-// have; undefined means the budget has not reached this KR at all yet, so every one of its rows is still a
+// show; undefined means the budget has not reached this KR at all yet, so every one of its rows is still a
 // placeholder.
 export function patchKR(blk, kr, fx, settled, rows, asOf) {
   const k = kr.progress?.key_result || {};
@@ -587,30 +644,10 @@ export function patchKR(blk, kr, fx, settled, rows, asOf) {
   if (kr.state === "no_work") blk.dataset.dashed = "true";
   else delete blk.dataset.dashed;
   blk.querySelector(".kr-state").replaceChildren(krChip(kr, p));
-  if (!blk.hasAttribute("data-fold-painted")) {
-    blk.setAttribute("data-fold-painted", "true");
-    paintFold(blk);
-  }
-  const body = blk.querySelector(".kr-rows");
-  const tail = blk.querySelector(".kr-rows-tail");
-  const total = rowsOf(kr).length;
-  const shown = rows === undefined ? [] : rows;
-  const me = blk._rowHooks.me;
-  if (blk._lastRows !== rows || blk._lastMember !== me) {
-    // rows is a prefix of rowsOf(kr)'s cached array: once this exact reference has already been painted
-    // (the KR was fully revealed on an earlier chunk of this same load, and nothing in it has changed
-    // since), skip walking every one of its rows again — the only part of a chunked load whose cost would
-    // otherwise grow with how much has already been shown, not with how much is new.
-    body.dataset.sliced = shown.length === total ? "true" : shown.length > 0 ? "partial" : "false";
-    patchRows(body, shown, blk._rowHooks, asOf, fx);
-    blk._lastRows = rows;
-    blk._lastMember = me;
-  }
-  const remaining = total - shown.length;
-  const want = Math.min(3, remaining);
-  while (tail.children.length < want) tail.append(el("div", { class: "skeleton skeleton-row" }));
-  while (tail.children.length > want) tail.lastElementChild.remove();
+  paintFold(blk);
+  blk._kr = kr;
   blk._asOf = asOf;
+  paintRows(blk, rows, fx);
   blk._cancelled = cancelledRowsOf(kr);
   const cancelRows = blk.querySelector(".kr-cancel-rows");
   if (cancelRows.dataset.built === "true") patchCancelRows(cancelRows, blk);
@@ -711,257 +748,263 @@ export function patchBlock(obj, lane, fx, settled, plan, scrollToKR, asOf) {
   obj.dataset.empty = String((lane.key_results || []).length === 0);
 }
 
-// ---- outline: the 72px Objective rail (2.6) -------------------------------------------------------------
+// ---- left column: compact plan summary, all objectives in order, shortcuts ---------------------------------
+
+const hasExpectedDiff = (plan) => Boolean(plan && plan.expected?.value != null && plan.difference != null);
+const hasBoardCounts = (c) => Boolean(c && (c.running || c.person || c.blocked || c.queued || c.landed));
+
+function patchPlanMeter(meter, { reached, target, expectedVal, behind, timeShare }) {
+  const scale = Math.max(target, reached, expectedVal ?? 0);
+  const pct = (v) => (scale > 0 ? Math.max(0, Math.min(100, (v / scale) * 100)) : 0);
+  const reachedPct = pct(reached);
+  meter.dataset.behind = String(Boolean(behind));
+  meter.querySelector(".plan-meter-fill, .rail-meter-fill").style.width = `${reachedPct}%`;
+  const deficit = meter.querySelector(".plan-meter-deficit, .rail-meter-deficit");
+  const tick = meter.querySelector(".plan-meter-tick, .rail-meter-tick");
+  const hasExpected = expectedVal != null && scale > 0;
+  deficit.hidden = !(behind && hasExpected);
+  if (hasExpected) {
+    const expPct = pct(expectedVal);
+    tick.hidden = false;
+    tick.dataset.kind = "expected";
+    tick.style.left = `${expPct}%`;
+    if (behind) {
+      deficit.style.left = `${Math.min(reachedPct, expPct)}%`;
+      deficit.style.width = `${Math.abs(expPct - reachedPct)}%`;
+    }
+  } else if (timeShare != null) {
+    tick.hidden = false;
+    tick.dataset.kind = "time";
+    tick.style.left = `${Math.max(0, Math.min(100, timeShare * 100))}%`;
+  } else {
+    tick.hidden = true;
+    delete tick.dataset.kind;
+  }
+}
+
+function createPlanBox() {
+  const summary = el("summary", { class: "plan-box-summary" },
+    el("span", { class: "plan-sum-title" }, t("work.plan.title")),
+    el("span", { class: "plan-sum-fig mono tabular" }),
+    el("span", { class: "plan-sum-state mono tabular", hidden: true }));
+  const body = el("div", { class: "plan-box-body" },
+    el("div", { class: "plan-top" },
+      el("span", { class: "plan-title" }, t("work.plan.title")),
+      el("span", { class: "plan-fig mono tabular" })),
+    el("div", { class: "plan-verdict" },
+      el("span", { class: "plan-verdict-label" }, t("work.plan.vsExpected")),
+      el("span", { class: "plan-verdict-val mono tabular" })),
+    el("div", { class: "plan-behind", hidden: true }),
+    el("div", { class: "plan-meter", role: "img" },
+      el("span", { class: "plan-meter-fill" }),
+      el("span", { class: "plan-meter-deficit", hidden: true }),
+      el("span", { class: "plan-meter-tick", hidden: true })),
+    el("div", { class: "plan-time" }),
+    el("div", { class: "plan-kv" },
+      el("span", { class: "plan-reached" }),
+      el("span", { class: "plan-expected" })),
+    el("a", { class: "plan-blocker", hidden: true },
+      el("span", { class: "rail-glyph", dataset: { state: "blocked" }, "aria-hidden": "true" }),
+      el("span", { class: "plan-blocker-text" })));
+  const details = el("details", { class: "plan-box-details" }, summary, body);
+  const narrowMQ = window.matchMedia?.("(max-width: 900px)");
+  details.open = !narrowMQ?.matches;
+  narrowMQ?.addEventListener?.("change", (e) => { details.open = !e.matches; });
+  return el("section", { class: "plan-box", dataset: { section: "plan" }, "aria-label": t("work.plan.title"), hidden: true }, details);
+}
+
+function patchPlanBox(box, view, lanes) {
+  const ov = view.overview;
+  const openLanes = lanes.filter((l) => !l.objective?.closed);
+  const hasPlan = Boolean(ov && (ov.objectives?.length || ov.all?.target > 0 || ov.all?.reached > 0 || ov.top_blocker)) || openLanes.length > 0;
+  box.hidden = !hasPlan;
+  if (!hasPlan) return;
+
+  const reached = ov?.all?.reached ?? 0;
+  const target = ov?.all?.target ?? 0;
+  const figText = `${planNumber.format(reached)}/${planNumber.format(target)}`;
+  setText(box.querySelector(".plan-fig"), figText);
+  setText(box.querySelector(".plan-sum-fig"), figText);
+
+  const plan = view.plan;
+  const allExpected = openLanes.length > 0 && view.expected_objectives === openLanes.length;
+  const allCovered = allExpected && hasExpectedDiff(plan);
+  const expectedVal = allCovered ? plan.expected.value : null;
+  const planBehind = allCovered && plan.behind === true;
+  const planOnPace = allCovered && plan.behind === false;
+  const behindCount = ov?.behind_count ?? 0;
+  const behindText = behindCount > 0 ? t(behindCount === 1 ? "work.plan.behindOne" : "work.plan.behindMany", { n: behindCount }) : "";
+  // With no expectations L0 averages all open objectives, otherwise only those with expectations.
+  const timeShare = allExpected || view.expected_objectives === 0 ? plan?.time_share?.value ?? null : null;
+
+  const verdict = box.querySelector(".plan-verdict-val");
+  const sumState = box.querySelector(".plan-sum-state");
+  if (allCovered) {
+    const tone = planBehind ? "behind" : planOnPace ? "ok" : "neutral";
+    const text = signed(plan.difference);
+    setText(verdict, text);
+    verdict.dataset.tone = tone;
+    setText(sumState, behindText ? `${text} · ${behindText}` : text);
+    sumState.dataset.tone = behindCount > 0 ? "behind" : tone;
+    sumState.hidden = false;
+  } else {
+    setText(verdict, t("work.plan.unknown"));
+    verdict.dataset.tone = "unknown";
+    setText(sumState, behindText || (timeShare != null ? `${Math.round(timeShare * 100)}%` : t("work.plan.unknown")));
+    sumState.dataset.tone = behindText ? "behind" : "unknown";
+    sumState.hidden = false;
+  }
+
+  const behindNode = box.querySelector(".plan-behind");
+  behindNode.hidden = !behindText;
+  setText(behindNode, behindText);
+
+  box.dataset.risk = (planBehind || behindCount > 0) ? "behind" : planOnPace ? "ontime" : "neutral";
+  const meter = box.querySelector(".plan-meter");
+  patchPlanMeter(meter, { reached, target, expectedVal, behind: planBehind, timeShare });
+  const scale = Math.max(target, reached, expectedVal ?? 0);
+  meter.setAttribute("aria-label", allCovered
+    ? `${figText} · ${t("planning.expected", { value: planNumber.format(expectedVal) })}${planBehind ? ` · ${t("work.plan.behind")}` : ""}`
+    : figText);
+
+  setText(box.querySelector(".plan-time"), timeShare != null
+    ? t("work.plan.timePassed", { percent: Math.round(timeShare * 100) })
+    : t("work.plan.timeUnknown"));
+  setText(box.querySelector(".plan-reached"), target > 0
+    ? t("work.plan.reached", { percent: Math.round((reached / target) * 100) })
+    : t("work.plan.reachedNone"));
+  setText(box.querySelector(".plan-expected"), allCovered && scale > 0
+    ? t("work.plan.expectedPct", { percent: Math.round((expectedVal / scale) * 100) })
+    : t("work.plan.expectedUnknown"));
+
+  const blocker = box.querySelector(".plan-blocker");
+  const tb = ov?.top_blocker;
+  blocker.hidden = !(tb && tb.handle && tb.count > 0);
+  if (!blocker.hidden) {
+    blocker.href = `#/work/${encodeURIComponent(tb.handle)}`;
+    setText(blocker.querySelector(".plan-blocker-text"), t("work.plan.topBlocker", { handle: tb.handle, n: tb.count }));
+  }
+}
+
+function hasDependencyWait(lane) {
+  return (lane.key_results || []).some((kr) => (kr.rows || []).some((c) =>
+    c.state !== "confirmed" && c.state !== "cancelled" && (c.headline?.kind === "waitingOn" || (c.headline?.blocked_by?.length || 0) > 0)));
+}
+
+function railGlyphState(lane) {
+  if (lane.objective?.closed || lane.status === "done" || lane.status === "archived") return "done";
+  const c = lane.counts;
+  if (hasBoardCounts(c)) {
+    if (c.running > 0) return "running";
+    if (c.person > 0) return "needs";
+    if (c.blocked > 0) return "blocked";
+    return "queued";
+  }
+  const p = lane.progress || {};
+  if (p.running > 0) return "running";
+  if (p.needs_human > 0) return "needs";
+  if (hasDependencyWait(lane)) return "blocked";
+  return "queued";
+}
 
 function railEntry() {
   return el("button", { type: "button", class: "rail-entry" },
-    el("span", { class: "rail-handle mono" }),
     el("span", { class: "rail-glyph", "aria-hidden": "true" }),
-    el("span", { class: "rail-meter" }, el("div", { class: "meter", role: "img" })),
-    el("span", { class: "rail-num mono" }));
+    el("span", { class: "rail-handle mono" }),
+    el("span", { class: "rail-title" }),
+    el("span", { class: "sr-only rail-state" }),
+    el("span", { class: "rail-diff mono tabular" }),
+    el("span", { class: "rail-meter", "aria-hidden": "true" },
+      el("span", { class: "rail-meter-fill" }),
+      el("span", { class: "rail-meter-deficit", hidden: true }),
+      el("span", { class: "rail-meter-tick", hidden: true })),
+    el("span", { class: "rail-num mono tabular" }));
 }
 
-function patchRailEntry(node, lane, fx, scrollToKR) {
+function patchRailEntry(node, lane) {
   const o = lane.objective || {};
   const outcome = lane.outcome || {};
+  const plan = o.plan;
+  const hasDiff = hasExpectedDiff(plan);
+  const behind = plan?.behind === true;
+  const onPace = plan?.behind === false;
+  const timeShare = plan?.time_share?.value ?? null;
   node.dataset.target = `o:${o.id}`;
-  node.title = `${o.title || lastSeg(o.handle)} · ${laneCount(lane)}`;
+  const titleText = o.title || lastSeg(o.handle);
+  const state = railGlyphState(lane);
+  const stateText = t(`work.rail.state.${state}`);
+  node.title = `${titleText} · ${stateText} · ${laneCount(lane)}`;
   // An Objective's own handle ("O3") keeps the leading O in the page's sans font -- see .handle-o -- so it
   // never reads like "03" in the rail's mono face (SPEC review).
   node.querySelector(".rail-handle").replaceChildren(...handleChildren(lastSeg(o.handle)));
+  setText(node.querySelector(".rail-title"), titleText);
+  setText(node.querySelector(".rail-state"), stateText);
+
   const glyph = node.querySelector(".rail-glyph");
-  glyph.toggleAttribute("data-running", lane.progress?.running > 0);
-  patchMeter(node.querySelector(".rail-meter .meter"), (lane.key_results || []).map((kr) => ({
-    state: kr.state, landed: kr.tree?.landed, scope: kr.tree?.scope, title: objMeterTitle(kr),
-    onClick: () => scrollToKR(kr.progress?.key_result?.id),
-  })), fx);
+  glyph.dataset.state = state;
+  glyph.toggleAttribute("data-running", state === "running");
+
+  const diff = node.querySelector(".rail-diff");
+  if (hasDiff) {
+    setText(diff, signed(plan.difference));
+    diff.dataset.tone = behind ? "behind" : onPace ? "ok" : "neutral";
+  } else if (timeShare != null) {
+    setText(diff, `${Math.round(timeShare * 100)}%`);
+    diff.dataset.tone = "neutral";
+  } else if (o.closed) {
+    setText(diff, t("work.rail.closed"));
+    diff.dataset.tone = "neutral";
+  } else {
+    setText(diff, t("work.plan.unknown"));
+    diff.dataset.tone = "unknown";
+  }
+
+  const reached = plan?.reached?.value ?? outcome.achieved ?? 0;
+  const target = plan?.target?.value ?? outcome.krs ?? 0;
+  patchPlanMeter(node.querySelector(".rail-meter"), {
+    reached, target, expectedVal: plan?.expected?.value ?? null, behind, timeShare,
+  });
   setText(node.querySelector(".rail-num"), `${outcome.achieved ?? 0}/${outcome.krs ?? 0}`);
 }
 
-// patchRail lists every Objective, in L0's order, with the same KRs-achieved figure as its block header.
-export function patchRail(list, lanes, fx, scrollToKR) {
-  patchList(list, lanes, {
+export function createRail(onKnown) {
+  const box = createPlanBox();
+  const objLabel = el("div", { class: "rail-section-label" },
+    el("span", {}, t("work.rail.objectives")),
+    el("span", { class: "mono" }, t("work.krsUnit")));
+  const list = el("div", { class: "rail-list" }, el("i", { class: "rail-mark", hidden: true }));
+  const needsLink = el("a", { class: "rail-shortcut", href: "#/activity/decisions", dataset: { shortcut: "needs" } },
+    el("span", { class: "rail-glyph", dataset: { state: "queued" }, "aria-hidden": "true" }),
+    el("span", { class: "rail-shortcut-label" }, t("work.rail.waitingPerson")),
+    el("span", { class: "rail-shortcut-count mono tabular" }, "0"));
+  const knownBtn = el("button", { type: "button", class: "rail-shortcut", dataset: { shortcut: "known" }, hidden: true, on: { click: () => onKnown?.() } },
+    el("span", { class: "rail-glyph", dataset: { state: "queued" }, "aria-hidden": "true" }),
+    el("span", { class: "rail-shortcut-label" }, t("work.known.heading")),
+    el("span", { class: "rail-shortcut-count mono tabular" }, "0"));
+  const shortcuts = el("div", { class: "rail-shortcuts" },
+    el("div", { class: "rail-section-label" }, el("span", {}, t("work.rail.shortcuts"))),
+    needsLink, knownBtn);
+  return el("nav", { class: "work-rail", "aria-label": t("work.rail.label") }, box, objLabel, list, shortcuts);
+}
+
+// patchRail updates the compact plan summary, the list of all objectives in L0's order, and the shortcuts.
+export function patchRail(rail, view, lanes, fx) {
+  patchPlanBox(rail.querySelector(".plan-box"), view, lanes);
+  patchList(rail.querySelector(".rail-list"), lanes, {
     key: (lane) => `o:${lane.objective.id}`,
     create: railEntry,
-    update: (node, lane) => patchRailEntry(node, lane, fx, scrollToKR),
+    update: (node, lane) => patchRailEntry(node, lane),
     fx: { ...fx, on: false },
   });
-}
-
-// ---- plan overview: neutral progress, optional expectation mark, six stage totals, top blocker ----------
-
-function topBlockerText(ov) {
-  const top = ov?.top_blocker;
-  const people = ov?.at_risk || [];
-  const list = people.join(t("work.people.sep"));
-  if (top && people.length) {
-    return t(top.count === 1 ? "work.overview.blocksOneWithRisk" : "work.overview.blocksWithRisk", { handle: top.handle, n: top.count, people: list });
-  }
-  if (top) return t(top.count === 1 ? "work.overview.blocksOne" : "work.overview.blocksMany", { handle: top.handle, n: top.count });
-  if (people.length) return t("work.overview.atRiskOnly", { people: list });
-  return "";
-}
-
-function overviewRow(onJump) {
-  const link = el("button", { type: "button", class: "ov-link", on: { click: () => link.dataset.target && onJump(link.dataset.target) } },
-    el("span", { class: "ov-pill mono" }),
-    el("span", { class: "ov-title" }));
-  const name = el("span", { class: "ov-name" });
-  const figure = el("span", { class: "ov-figure" },
-    el("span", { class: "ov-num mono tabular" }),
-    el("span", { class: "ov-diff mono tabular", hidden: true }));
-  const meter = el("div", { class: "ov-meter", role: "img" },
-    el("span", { class: "ov-meter-fill" }),
-    el("span", { class: "ov-meter-hatch", hidden: true }),
-    el("span", { class: "ov-meter-expected", hidden: true }));
-  const pace = el("div", { class: "ov-pace" });
-  const stages = el("div", { class: "ov-stages" },
-    STAGES.map((stage) => el("span", { class: "ov-stage", dataset: { stage } },
-      el("span", { class: "ov-stage-short", "aria-hidden": "true" }, t(`board.stage.short.${stage}`)),
-      el("span", { class: "ov-stage-val mono tabular" }))));
-  return el("div", { class: "ov-row" },
-    el("div", { class: "ov-info" },
-      el("div", { class: "ov-top" }, name, link, figure),
-      meter,
-      pace),
-    stages);
-}
-
-function patchOverviewRow(row, item) {
-  row.dataset.kind = item.all ? "all" : "objective";
-  const name = row.querySelector(".ov-name");
-  const link = row.querySelector(".ov-link");
-  if (item.all) {
-    name.hidden = false;
-    link.hidden = true;
-    setText(name, t("work.overview.all"));
-  } else {
-    const o = item.lane?.objective || {};
-    name.hidden = true;
-    link.hidden = false;
-    link.dataset.target = `o:${o.id}`;
-    link.querySelector(".ov-pill").replaceChildren(...handleChildren(lastSeg(o.handle)));
-    const title = link.querySelector(".ov-title");
-    setText(title, o.title || lastSeg(o.handle));
-    title.title = o.title || "";
-  }
-  const o = item.lane?.objective;
-  const plan = o?.plan;
-  const expected = o?.expected;
-  const judged = Boolean(!item.all && expected && plan && plan.behind != null && plan.expected?.value != null && plan.difference != null);
-  const behind = judged && plan.behind === true;
-  const metText = t("work.overview.met", { reached: planNumber.format(item.reached), target: planNumber.format(item.target) });
-  setText(row.querySelector(".ov-num"), metText);
-  const diff = row.querySelector(".ov-diff");
-  diff.hidden = !judged;
-  diff.dataset.behind = String(behind);
-  setText(diff, judged ? signed(plan.difference) : "");
-
-  const scale = Math.max(item.target, item.reached, judged ? plan.expected.value : 0);
-  const pct = (v) => (scale > 0 ? Math.max(0, Math.min(100, (v / scale) * 100)) : 0);
-  const reachedPct = pct(item.reached);
-  const meter = row.querySelector(".ov-meter");
-  meter.querySelector(".ov-meter-fill").style.width = `${reachedPct}%`;
-  const expectedMark = meter.querySelector(".ov-meter-expected");
-  const hatch = meter.querySelector(".ov-meter-hatch");
-  expectedMark.hidden = !judged;
-  hatch.hidden = !(behind && scale > 0);
-  if (judged) {
-    const expPct = pct(plan.expected.value);
-    expectedMark.style.left = `${expPct}%`;
-    if (behind && scale > 0) {
-      hatch.style.left = `${Math.min(reachedPct, expPct)}%`;
-      hatch.style.width = `${Math.abs(expPct - reachedPct)}%`;
-    }
-  }
-  meter.setAttribute("aria-label", judged
-    ? `${metText} · ${t("planning.expected", { value: planNumber.format(plan.expected.value) })}${behind ? ` · ${t("work.overview.behind")}` : ""}`
-    : metText);
-
-  const pace = row.querySelector(".ov-pace");
-  const parts = [];
-  if (!item.all) {
-    if (plan?.time_share?.value != null) {
-      parts.push(t("work.overview.time", { percent: Math.round(plan.time_share.value * 100) }));
-    } else if (plan?.time_share?.unavailable === "starts_on_missing" || !o?.starts_on) {
-      parts.push(t("work.overview.startUnknown"));
-    } else if (plan?.time_share?.unavailable === "due_on_missing") {
-      parts.push(t("work.overview.dueUnknown"));
-    }
-    if (judged) {
-      parts.push(t("work.overview.estimate"));
-      if (behind) parts.push(t("work.overview.behind"));
-      parts.push(t("planning.expected", { value: planNumber.format(plan.expected.value) }));
-      parts.push(t("work.overview.expectedBy", { who: principal(expected.by), date: String(expected.at).slice(0, 10) }));
-    } else if (expected && plan?.expected?.unavailable === "expected_not_started") {
-      parts.push(t("planning.expectedFrom", { date: expected.points?.[0]?.on }));
-      parts.push(t("work.overview.expectedBy", { who: principal(expected.by), date: String(expected.at).slice(0, 10) }));
-    } else if (expected && plan?.expected?.value != null && plan?.behind == null && expected.points?.length) {
-      parts.push(t("work.overview.expectedEnded", { date: expected.points[expected.points.length - 1].on }));
-    }
-  }
-  pace.hidden = parts.length === 0;
-  setText(pace, parts.join(" · "));
-
-  for (const stage of STAGES) {
-    const cell = row.querySelector(`.ov-stage[data-stage="${stage}"]`);
-    const count = item.counts?.[stage] || 0;
-    cell.dataset.zero = String(count === 0);
-    cell.dataset.peak = String(item.peak?.stage === stage);
-    cell.title = `${stageName(stage)}: ${count}`;
-    setText(cell.querySelector(".ov-stage-val"), String(count));
-  }
-}
-
-export function createOverview(onJump) {
-  const summary = el("summary", { class: "ov-summary" },
-    el("span", { class: "ov-summary-fig mono tabular" }),
-    el("span", { class: "ov-summary-behind", hidden: true }),
-    el("span", { class: "ov-summary-peak", hidden: true }));
-  const head = el("div", { class: "ov-head" },
-    el("div", { class: "ov-head-left" },
-      el("span", { class: "ov-heading" }, t("work.overview.label")),
-      el("span", { class: "ov-peak" })),
-    el("div", { class: "ov-head-stages", "aria-hidden": "true" },
-      STAGES.map((stage) => el("span", { class: "ov-stage-head", dataset: { stage } }, stageName(stage)))));
-  const rows = el("div", { class: "ov-rows" });
-  const blocker = el("p", { class: "ov-blocker", hidden: true });
-  const body = el("div", { class: "ov-body" }, head, rows, blocker);
-  const details = el("details", { class: "ov-details" }, summary, body);
-  const phoneMQ = window.matchMedia?.("(max-width: 640px)");
-  details.open = !phoneMQ?.matches;
-  phoneMQ?.addEventListener?.("change", (e) => { details.open = !e.matches; });
-  const section = el("section", { class: "plan-overview", dataset: { section: "overview" }, "aria-label": t("work.overview.label"), hidden: true },
-    details);
-  section._onJump = onJump;
-  return section;
-}
-
-export function patchOverview(section, view, fx) {
-  const ov = view.overview;
-  const objRows = ov?.objectives || [];
-  const sentence = topBlockerText(ov);
-  const hasObjectives = objRows.length > 0;
-  section.hidden = !ov || (!hasObjectives && !sentence);
-  if (section.hidden) return;
-  const head = section.querySelector(".ov-head");
-  const rows = section.querySelector(".ov-rows");
-  const sumFig = section.querySelector(".ov-summary-fig");
-  const sumBehind = section.querySelector(".ov-summary-behind");
-  const sumPeak = section.querySelector(".ov-summary-peak");
-  head.hidden = !hasObjectives;
-  rows.hidden = !hasObjectives;
-  if (hasObjectives) {
-    const laneByID = new Map((view.lanes || []).map((l) => [l.objective.id, l]));
-    const allPeak = ov.all?.peak || null;
-    const allMet = t("work.overview.met", { reached: planNumber.format(ov.all?.reached ?? 0), target: planNumber.format(ov.all?.target ?? 0) });
-    setText(sumFig, allMet);
-    const behindCount = ov.behind_count || 0;
-    sumBehind.hidden = behindCount === 0;
-    setText(sumBehind, behindCount > 0 ? t("work.overview.behindCount", { n: behindCount }) : "");
-    sumPeak.hidden = !allPeak;
-    setText(sumPeak, allPeak ? t("work.overview.peak", { stage: stageName(allPeak.stage), n: allPeak.count }) : "");
-    const peakNode = section.querySelector(".ov-peak");
-    peakNode.hidden = !allPeak;
-    setText(peakNode, allPeak ? t("work.overview.peak", { stage: stageName(allPeak.stage), n: allPeak.count }) : "");
-    for (const stage of STAGES) {
-      section.querySelector(`.ov-stage-head[data-stage="${stage}"]`).dataset.peak = String(allPeak?.stage === stage);
-    }
-    const items = [
-      { key: "ov:all", all: true, reached: ov.all?.reached ?? 0, target: ov.all?.target ?? 0, counts: ov.all?.stages, peak: allPeak },
-      ...objRows.map((r) => ({
-        key: `ov:${r.objective_id}`, all: false, lane: laneByID.get(r.objective_id),
-        reached: r.reached ?? 0, target: r.target ?? 0, counts: r.stages, peak: r.peak || null,
-      })),
-    ];
-    // Key overview rows with data-ov-key rather than data-key so j/k tree navigation (keys.js) stays on the tree.
-    const focused = rows.contains(document.activeElement) ? document.activeElement : null;
-    const have = new Map([...rows.children].map((n) => [n.dataset.ovKey, n]));
-    const next = items.map((item) => {
-      let node = have.get(item.key);
-      if (node) have.delete(item.key);
-      else {
-        node = overviewRow(section._onJump);
-        node.dataset.ovKey = item.key;
-      }
-      patchOverviewRow(node, item);
-      return node;
-    });
-    let ref = rows.firstChild;
-    for (const node of next) {
-      if (node === ref) ref = ref.nextSibling;
-      else rows.insertBefore(node, ref);
-    }
-    for (const gone of have.values()) gone.remove();
-    if (focused && focused.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
-  } else {
-    setText(sumFig, sentence);
-    sumBehind.hidden = true;
-    sumPeak.hidden = true;
-  }
-  const blocker = section.querySelector(".ov-blocker");
-  blocker.hidden = !sentence;
-  setText(blocker, sentence);
+  const needsN = (view.status || []).filter((l) => l.group === "needs_you" || l.group === "supervisor").length;
+  const needs = rail.querySelector('[data-shortcut="needs"]');
+  needs.dataset.active = String(needsN > 0);
+  needs.querySelector(".rail-glyph").dataset.state = needsN > 0 ? "needs" : "queued";
+  setText(needs.querySelector(".rail-shortcut-count"), String(needsN));
+  const knownN = (view.known?.entries || []).length;
+  const known = rail.querySelector('[data-shortcut="known"]');
+  known.hidden = knownN === 0;
+  setText(known.querySelector(".rail-shortcut-count"), String(knownN));
 }
 
 // ---- the Now strip (2.6): BoardView.status, the lines `teuet status` prints, in L0's groups and order -----

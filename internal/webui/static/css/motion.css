@@ -13,9 +13,9 @@
 .m-shake { animation: m-shake 240ms var(--ease-in-out); }
 
 /* Skeleton blocks carry the page's real geometry, completely still. */
-.skeleton { display: block; background: var(--panel-2); border-radius: 6px; min-height: 12px; }
+.skeleton { display: block; background: var(--s2); border-radius: var(--r-tag); min-height: 12px; }
 .skeleton-stack { display: flex; flex-direction: column; gap: 8px; }
-.skeleton-block { display: flex; flex-direction: column; gap: 8px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; }
+.skeleton-block { display: flex; flex-direction: column; gap: 8px; padding: 16px; border: 0; border-radius: var(--r-block); background: var(--sheen), var(--s1); box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1); }
 .skeleton-head { height: 48px; }
 .skeleton-kr { height: 24px; width: 60%; }
 .skeleton-row { height: 32px; }
@@ -31,9 +31,7 @@ button:active, .btn:active, [role="tab"]:active, [data-press]:active { transform
 /* The page scroller owns overscroll so the browser's own pull-to-reload stays off. */
 html, body, [data-scroller] { overscroll-behavior-y: contain; }
 
-/* A live patch's own node (data-key patching) keeps scroll stable on purpose (R1, R5); the browser's own scroll
-   anchoring would second-guess it when an unrelated node (e.g. a sticky header compressing) changes height nearby,
-   leaving a stray sub-pixel offset once its compensation settles. Turn it off everywhere the page scrolls. */
+/* A live patch's own node (data-key patching) keeps scroll stable on purpose. */
 html, body { overflow-anchor: none; }
 
 /* Pull to refresh: the page follows the finger (--pull); the indicator arms past the threshold. */

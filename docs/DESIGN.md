@@ -323,6 +323,11 @@ Running items of teammates is an option that the report names as off, with the c
 The web UI groups the kernel’s versioned read views (SPEC §14) into four destinations.
 **Work** uses the Board read to organize items by objective and key result.
 Each objective forms a band, and each item has a cell for each lifecycle stage.
+Work and the item page share L0's round boundary, so a reviewer who rejects and delivers a repair in one act appears with the new delivery and its checks.
+The Board read also supplies the map with a single display state per item, a rank within its key result and counts at each level.
+The map can follow a dependency across key results and show the worker on the latest running item from the same read.
+The plan compares only objectives with an expected value today, since key results may measure different things.
+Dates alone show elapsed time in neutral ink.
 
 ![Figure 11 shows the Work tree with Build, Verify, Review, Audit, Merge and Confirm columns. Selecting Keep empty rows opens its What it did summary in the item Detail pane.](figures/11-visualization-views-mock.png)
 *Figure 11. From Work to item Detail.
@@ -332,7 +337,7 @@ A commit among the artifacts opens with its object ID, message and diff.*
 
 | Destination | What can I see? |
 |---|---|
-| **Work** | Expand an objective and key result to see each item’s progress. Finished and closed objectives keep their place and look; a count with a word says the state. What changed within an hour or a day is marked, with its age. Select an item or stage to inspect its evidence. |
+| **Work** | Each key result shows its running items and the first of the others, with a button for the rest. Finished and closed objectives keep their place and look; a count with a word says the state. What changed within an hour or a day is marked, with its age. Select an item or stage to inspect its evidence. |
 | **Activity** | Follow deliveries and human decisions in a plain-sentence feed grouped by day. |
 | **Fleet** | Inspect machines, pools, open circuits, model tiers and supported effort levels. |
 | **Insights** | Compare effort and quality in Efficiency and trace routing and policy changes in Evolution. |
@@ -343,6 +348,7 @@ A view by person shows who waits for whom and which dates are at risk.
 Acceptance relies on verifier evidence and human verdicts over worker self-report.
 L0 computes business state for the UI and CLI.
 Missing readings carry a reason, and clients show freshness.
+Efficiency keeps cost figures aligned and shows the counted, estimated and total runs behind a marked figure on demand.
 Viewer sessions and demo mode provide read-only access to redacted views, with no access to artifact contents (SPEC §14.4).
 
 ## 12. Operational Properties

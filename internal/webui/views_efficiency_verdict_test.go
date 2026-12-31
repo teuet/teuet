@@ -145,8 +145,8 @@ func TestEfficiencyReasonsSayWhen(t *testing.T) {
 		browser.Navigate(t, srv.URL+"/#/insights/efficiency")
 		browser.Eval(t, `localStorage.setItem("teuet.lang", "`+tc.lang+`")`)
 		browser.Navigate(t, srv.URL+"/?"+tc.lang+"#/insights/efficiency")
-		browser.WaitSelector(t, `.profile-table tbody tr`)
-		text := browser.EvalString(t, `document.querySelector('[data-view="efficiency"]').textContent`)
+		browser.WaitSelector(t, `[data-table="profiles"] tbody tr`)
+		text := browser.EvalString(t, `document.querySelector('[data-view="efficiency"]').textContent + [...document.querySelectorAll('.note')].map((n) => n.ariaLabel).join(' ')`)
 		for _, want := range tc.want {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s page misses %q", tc.lang, want)

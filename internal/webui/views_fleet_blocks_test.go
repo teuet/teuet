@@ -49,6 +49,17 @@ func TestFleetNodeBlockContainsItsWorkersAndPools(t *testing.T) {
 	if got != "true|true|true|true|0|true" {
 		t.Errorf("node block containment = %q, want each node's own worker and pool inside its block, no table anywhere, and version/target rendered", got)
 	}
+	if got := browser.EvalString(t, `(() => {
+		const nodes = document.querySelectorAll(".fleet-online > .blk");
+		const probe = document.createElement("span");
+		probe.style.boxShadow = "var(--amb-2)";
+		document.body.append(probe);
+		const ambient = getComputedStyle(probe).boxShadow;
+		probe.remove();
+		return [...nodes].filter(n => !getComputedStyle(n).boxShadow.includes(ambient)).map(n => n.dataset.key).join();
+	})()`); got != "" {
+		t.Errorf("missing top-level shadow on %s", got)
+	}
 }
 
 // fourPoolGapsFixture: one online node with four pools whose quota is unavailable; one of the four has an

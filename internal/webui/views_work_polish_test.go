@@ -157,7 +157,13 @@ func legibilityBoard() domain.BoardView {
 //  4. One 2px accent focus ring with a 2px gap everywhere in the view, unclipped and distinct from the flat selected row.
 func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
 	t.Parallel()
-	h := newWorkShell(t, legibilityBoard())
+	view := legibilityBoard()
+	cancelled := &view.Lanes[0].KeyResults[0].Rows[3]
+	cancelled.Pipeline[0].Status = domain.PipelinePassed
+	blocked := &view.Lanes[1].KeyResults[0].Rows[0]
+	blocked.WaitingOn, blocked.Headline.WaitingOn = domain.WaitDeps, domain.WaitDeps
+	blocked.Headline.Kind, blocked.Headline.BlockedBy = "waitingOn", []string{"O1.KR2.W4"}
+	h := newWorkShell(t, view)
 	browser, cancel := workBrowser(t)
 	defer cancel()
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
@@ -169,6 +175,31 @@ func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
 	browser.Eval(t, `document.querySelector(".kr-cancel-toggle").click()`)
 	browser.Wait(t, `document.querySelectorAll(".kr-cancel-rows .w-row").length === 2`)
 	browser.AssertClean(t)
+
+	for _, width := range []int{1280, 390} {
+		setViewport(t, browser, width, 900, width == 390)
+		if got := js(`
+			const bad = [];
+			const style = (s, pseudo) => getComputedStyle(document.querySelector(s), pseudo);
+			const confirmed = style('.w-row[data-state="confirmed"] .cell[data-stage="confirm"] .glyph');
+			if (confirmed.transform === "none" || confirmed.borderRightStyle !== "solid") bad.push("missing check");
+			const cancelled = style('.kr-cancel-rows .cell[data-status="passed"] .glyph');
+			if (cancelled.backgroundImage !== "none") bad.push("green cancellation");
+			const blocked = style('.w-row[data-hl="waitingOn"] .cell[data-headline] .glyph');
+			if (blocked.borderRadius === "50%" || blocked.borderTopColor !== "rgb(211, 59, 59)") bad.push("dependency ring");
+			const track = '.w-row[data-hl="running"] .w-track';
+			const base = style(track, "::before"), fill = style(track, "::after");
+			if (base.content === "none" || !base.boxShadow.includes("inset")) bad.push("missing recess");
+			if (fill.content === "none" || !fill.backgroundImage.includes("gradient") || !fill.boxShadow.includes("inset"))
+				bad.push("missing lit fill");
+			if (new DOMMatrix(fill.transform).a !== 0.2) bad.push("expected one of five links lit");
+			if (!style(".chip-stuck").fontFamily.includes("Mono")) bad.push("failed count font");
+			return bad.join("; ");
+		`); got != "" {
+			t.Errorf("%d px: %s", width, got)
+		}
+	}
+	setViewport(t, browser, 1280, 900, false)
 
 	const contrastCheckJS = `
 		const parseRGBA = (s) => {
@@ -388,23 +419,26 @@ func TestWorkCalmVisualSystem(t *testing.T) {
 			if (cs(".w-title").fontSize !== "13px") bad.push("w-title=" + cs(".w-title").fontSize);
 			if (cs(".o-num").fontSize !== "20px") bad.push("o-num=" + cs(".o-num").fontSize);
 			if (!cs(".o-num").fontVariantNumeric.includes("tabular-nums")) bad.push("o-num-tabular=" + cs(".o-num").fontVariantNumeric);
-			// Radii: 10px block, 8px control, 6px tag.
-			if (cs(".kr.blk").borderTopLeftRadius !== "10px") bad.push("r-block=" + cs(".kr.blk").borderTopLeftRadius);
-			if (cs(".rail-entry").borderTopLeftRadius !== "8px") bad.push("r-ctl=" + cs(".rail-entry").borderTopLeftRadius);
+			// Concentric radii: 14px block, 9px control, 6px tag.
+			if (cs(".kr.blk").borderTopLeftRadius !== "14px") bad.push("r-block=" + cs(".kr.blk").borderTopLeftRadius);
+			if (cs(".rail-entry").borderTopLeftRadius !== "9px") bad.push("r-ctl=" + cs(".rail-entry").borderTopLeftRadius);
 			if (cs(".o-pill").borderTopLeftRadius !== "6px") bad.push("r-tag=" + cs(".o-pill").borderTopLeftRadius);
-			// Containment once: Objective has no box border/background; KR is the single bordered surface.
+			// Containment once: Objective sits on ground; KR is a nested panel with light top edge, faint ring and ambient shadow instead of a border outline.
 			if (cs(".o-block").borderTopWidth !== "0px") bad.push("o-block-border=" + cs(".o-block").borderTopWidth);
 			if (cs(".o-block").backgroundColor !== "rgba(0, 0, 0, 0)") bad.push("o-block-bg=" + cs(".o-block").backgroundColor);
-			if (cs(".kr.blk").borderTopWidth !== "1px") bad.push("kr-border=" + cs(".kr.blk").borderTopWidth);
-			// Green only for running; finished work goes quiet (no green on passed/landed/achieved).
-			const okColor = cs('.cell[data-status="running"] .glyph').backgroundColor;
-			if (cs('.w-row[data-landed="true"] .glyph').backgroundColor === okColor) bad.push("landed-uses-green");
-			if (cs('.cell[data-status="passed"] .glyph').borderRightColor === okColor) bad.push("passed-uses-green");
+			if (cs(".kr.blk").borderTopWidth !== "0px") bad.push("kr-border=" + cs(".kr.blk").borderTopWidth);
+			if (cs(".kr.blk").boxShadow === "none") bad.push("kr-no-shadow");
+			// Running is bright green with glow; landed/passed are quiet green (--done), distinct from running and never grey.
+			const runBg = cs('.cell[data-status="running"] .glyph').backgroundImage;
+			const landedBg = cs('.w-row[data-landed="true"] .glyph').backgroundImage;
+			if (!runBg.includes("radial-gradient")) bad.push("running-no-gradient=" + runBg);
+			if (!landedBg.includes("radial-gradient") || landedBg === runBg) bad.push("landed-gradient=" + landedBg);
+			if (cs('.w-row[data-landed="true"] .glyph').boxShadow !== "none") bad.push("landed-glows");
 			// Nothing moves for ever.
 			for (const sel of ['.cell[data-status="running"] .glyph', '.now-row[data-group="running"] .now-dot', '.pulse-live']) {
 				if (cs(sel).animationName !== "none") bad.push("infinite-anim:" + sel + "=" + cs(sel).animationName);
 			}
-			// One glow only (running dot + rail mark); translucent blurred topbar; solid data areas.
+			// Glow on running dots + rail mark; glass only on topbar; solid data areas.
 			for (const sel of ['.cell[data-status="running"] .glyph', '.now-row[data-group="running"] .now-dot', '.rail-mark']) {
 				if (cs(sel).boxShadow === "none") bad.push("missing-glow:" + sel);
 			}
@@ -448,11 +482,11 @@ func TestWorkCalmVisualSystem(t *testing.T) {
 	}
 	browser.Call(t, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{}}, nil)
 
-	// Phone: rail becomes horizontal bar.
+	// Phone: left column becomes a closed plan line above the horizontal chip bar.
 	setViewport(t, browser, 390, 844, true)
-	browser.Wait(t, `getComputedStyle(document.querySelector(".work-rail")).flexDirection === "row"`)
-	if got := js(`return [getComputedStyle(document.querySelector(".rail-mark")).display, getComputedStyle(document.querySelector(".rail-list")).flexDirection].join()`); got != "none,row" {
-		t.Errorf("phone rail = %s, want none,row", got)
+	browser.Wait(t, `getComputedStyle(document.querySelector(".rail-list")).flexDirection === "row"`)
+	if got := js(`return [getComputedStyle(document.querySelector(".rail-mark")).display, getComputedStyle(document.querySelector(".rail-list")).flexDirection, document.querySelector(".plan-box-details").open].join()`); got != "none,row,false" {
+		t.Errorf("phone rail = %s, want none,row,false", got)
 	}
 }
 

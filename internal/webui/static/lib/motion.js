@@ -148,19 +148,23 @@ export function select(node, fx = null) {
   }, fx);
 }
 
+// A height that changes above the reader's place (fx.above) would move the page under them: it changes at once.
+const still = (node, fx) => Boolean(fx?.above?.(node));
+
 export function resize(node, from, to, fx = null) {
-  if (!node || reduced() || Math.abs(to - from) <= 1) return Promise.resolve();
+  if (!node || reduced() || still(node, fx) || Math.abs(to - from) <= 1) return Promise.resolve();
   return run(node, [{ height: `${from}px`, overflow: "hidden" }, { height: `${to}px`, overflow: "hidden" }], { duration: DUR.leave, easing: cssVar("--ease-in-out", "ease-in-out") }, fx);
 }
 
 export function enter(node, fx = null) {
-  if (reduced()) return Promise.resolve();
+  if (reduced() || still(node, fx)) return Promise.resolve();
   const opts = { duration: DUR.enter, easing: cssVar("--ease-out", "ease-out") };
   const h = node.getBoundingClientRect?.().height ?? 0;
   return run(node, [{ height: "0px", overflow: "hidden" }, { height: `${h}px`, overflow: "hidden" }], opts, fx);
 }
 
 export function leave(node, fx = null) {
+  if (still(node, fx)) return Promise.resolve(node.remove());
   const opts = { duration: reduced() ? DUR.reduced : DUR.leave, easing: cssVar("--ease-in-out", "ease-in-out") };
   const h = node.getBoundingClientRect?.().height ?? 0;
   const frames = reduced() ? [{ opacity: 1 }, { opacity: 0 }] : [{ height: `${h}px`, opacity: 1, overflow: "hidden" }, { height: "0px", opacity: 0, overflow: "hidden" }];

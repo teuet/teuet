@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
@@ -26,9 +27,11 @@ func repairReceipt(t *testing.T, run domain.Run, judged, repair domain.Artifact,
 }
 
 func TestReviewerRepairLandsWithoutAnotherReview(t *testing.T) {
-	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
-	passReviewProbe(t, ff, commit.SHA256)
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250,
+		requiredProbe("probe-2"), requiredProbe("probe-3"), requiredProbe("probe-4"), requiredProbe("probe-5"))
+	ff.answerChecks(commit, "", domain.VerificationPass)
 	review := pullRole(t, ff, domain.RunReviewer)
+	ff.clock.at = ff.clock.at.Add(time.Second)
 	equal(t, "the lease allows a repair", review.MayRepair, true)
 	repair := artifact(domain.ArtifactCommit, "repair")
 	files := []domain.FileStat{changed("pkg/example.go", domain.RepairMaxLines), changed("pkg/example_test.go", 80)}
@@ -48,13 +51,34 @@ func TestReviewerRepairLandsWithoutAnotherReview(t *testing.T) {
 	d = ff.dossier(d.ID)
 	equal(t, "state", d.State, domain.DossierDelivered)
 	equal(t, "delivery", d.Delivery.ArtifactSHA256, repair.SHA256)
-	completeReviewProbe(t, ff, *pullRole(t, ff, domain.RunVerifier).Run, repair.SHA256)
+	ff.answerChecks(repair, "", domain.VerificationPass)
 	merge := pullRole(t, ff, domain.RunMerge)
 	if !strings.Contains(merge.Brief, string(repair.SHA256)) || !strings.Contains(merge.Brief, "/"+domain.FleetPathSegment(string(review.Run.ID))) {
 		t.Errorf("the merge does not name the repair and its branch:\n%s", merge.Brief)
 	}
 
 	view := unwrap(ff.svc.DossierView(t.Context(), d.ID))(t)
+	if view.Return != nil {
+		t.Error("repair still shows as sent back before landing")
+	}
+	landLease(t, ff.svc, ff.nodeAct, merge, "refs/heads/main", landedCommit)
+	view = unwrap(ff.svc.DossierView(t.Context(), d.ID))(t)
+	equal(t, "confirmed", view.Dossier.State, domain.DossierConfirmed)
+	equal(t, "same instant", view.Dossier.Delivery.DeliveredAt, view.Verdicts[0].CreatedAt)
+	if !view.Present.DeliveryCurrent || len(view.CurrentProbes) != 5 {
+		t.Errorf("confirmed repair: delivery_current=%t, current checks=%d of %d", view.Present.DeliveryCurrent, len(view.CurrentProbes), len(view.ProbeResults))
+	}
+	equal(t, "current verdict", slices.Equal(view.Present.VerdictIDs, []domain.ID{view.Verdicts[0].ID}), true)
+	equal(t, "repair author", view.Present.RepairRunID, review.Run.ID)
+	equal(t, "reviewer's files are current", slices.Contains(view.Present.RunIDs, review.Run.ID), true)
+	equal(t, "all checks", len(view.ProbeResults), 10)
+	for _, p := range view.CurrentProbes {
+		equal(t, "checked repair", p.DeliverySHA256, repair.SHA256)
+		equal(t, "pass", p.Result, domain.VerificationPass)
+	}
+	for _, stage := range []domain.PipelineStage{domain.StageWork, domain.StageVerify, domain.StageReview, domain.StageMerge, domain.StageConfirm} {
+		equal(t, string(stage), stageOnBoard(t, ff.svc, d.ID, stage).Status, domain.PipelinePassed)
+	}
 	got := view.Verdicts[0].Repair
 	if got == nil {
 		t.Fatal("the item does not say that the reviewer repaired it")

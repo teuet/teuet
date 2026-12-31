@@ -718,7 +718,8 @@ func TestWorkTreeLevelsAreVisuallyOrderedAndExpanded(t *testing.T) {
 		const obj = document.querySelector(".o-block");
 		if (getComputedStyle(obj).borderTopWidth !== "0px") bad.push("objective border " + getComputedStyle(obj).borderTopWidth);
 		const kr = document.querySelector(".kr.blk");
-		if (getComputedStyle(kr).borderTopWidth !== "1px") bad.push("KR border " + getComputedStyle(kr).borderTopWidth);
+		if (getComputedStyle(kr).borderTopWidth !== "0px") bad.push("KR border " + getComputedStyle(kr).borderTopWidth);
+		if (getComputedStyle(kr).boxShadow === "none") bad.push("KR missing ambient shadow");
 		const left = (s) => document.querySelector(s).getBoundingClientRect().left;
 		if (!(left(".o-title") < left(".kr-title"))) bad.push("objective title not left of KR title");
 		if (!(left(".w-title") >= left(".kr-title"))) bad.push("item title left of KR title");

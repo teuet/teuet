@@ -55,14 +55,18 @@ func TestWorkFlagGlyphLegendAndKRProgress(t *testing.T) {
 		t.Errorf("header stage labels = %q", got)
 	}
 
-	// Phone: the rail is one sticky horizontal strip of Objective chips above the Now strip and the tree.
+	// Phone: the left column becomes a sticky top bar with the closed plan summary above the row of Objective chips.
 	setViewport(t, browser, 390, 844, true)
-	browser.Wait(t, `getComputedStyle(document.querySelector(".work-rail")).display === "flex"`)
+	browser.Wait(t, `getComputedStyle(document.querySelector(".rail-list")).flexDirection === "row"`)
 	if got := js(`const r = document.querySelector(".work-rail").getBoundingClientRect();
+		const list = document.querySelector(".rail-list").getBoundingClientRect();
 		const chips = [...document.querySelectorAll(".work-rail .rail-entry")].map((c) => c.getBoundingClientRect());
-		return [r.height <= 56, chips.length, chips.every((c) => c.top >= r.top && c.bottom <= r.bottom),
-			document.querySelector(".work-rail .rail-entry").textContent.replace(/\s/g, ""), getComputedStyle(document.querySelector(".work-rail")).position].join()`); got != "true,2,true,O11/3,sticky" {
-		t.Errorf("phone rail = %s, want a sticky one-row strip of 2 chips", got)
+		const det = document.querySelector(".plan-box-details");
+		const first = document.querySelector(".work-rail .rail-entry");
+		const chipText = first.querySelector(".rail-handle").textContent + first.querySelector(".rail-num").textContent;
+		return [r.height <= 96, det.open, chips.length, chips.every((c) => c.top >= list.top - 1 && c.bottom <= list.bottom + 1),
+			chipText.replace(/\s/g, ""), getComputedStyle(document.querySelector(".work-rail")).position].join()`); got != "true,false,2,true,O11/3,sticky" {
+		t.Errorf("phone rail = %s, want a sticky closed plan line above 2 chips", got)
 	}
 	if got := js(`const band = document.querySelector('[data-key="kr:kr-1-1"] .kr-band'), c = band.querySelector(".chev").getBoundingClientRect(), tt = band.querySelector(".kr-title").getBoundingClientRect();
 		return [band.getBoundingClientRect().height <= 70, c.top < tt.bottom, c.left > tt.left].join()`); got != "true,true,true" {

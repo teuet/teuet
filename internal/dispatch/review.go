@@ -234,7 +234,7 @@ func (f reviewFacts) review(artifact domain.Hash, matches, roundMatches map[doma
 func (f reviewFacts) repair(artifact domain.Hash) *domain.Verdict {
 	for _, verdicts := range f.verdicts {
 		for _, v := range verdicts {
-			if v.Repair != nil && v.Repair.DeliverySHA256 == artifact && v.DeniedAt == nil {
+			if v.Repairs(artifact) {
 				return &v
 			}
 		}

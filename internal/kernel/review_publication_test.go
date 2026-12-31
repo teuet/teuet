@@ -17,7 +17,7 @@ import (
 
 const reviewDeliveryOID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-func reviewFixture(t *testing.T, tier domain.ComplexityTier, lines int) (*fleetFixture, domain.Dossier, domain.Artifact) {
+func reviewFixture(t *testing.T, tier domain.ComplexityTier, lines int, extra ...domain.Check) (*fleetFixture, domain.Dossier, domain.Artifact) {
 	ff := newFleetFixture(t)
 	ff.db.tx.repositories = append(ff.db.tx.repositories, domain.Repository{ID: "repo-1"})
 	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
@@ -29,6 +29,7 @@ func reviewFixture(t *testing.T, tier domain.ComplexityTier, lines int) (*fleetF
 	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
 	draft.ComplexityTier = &tier
 	draft.Intent.Acceptance = []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true, FailOnBase: tier == domain.ComplexityS}}
+	draft.Intent.Acceptance = append(draft.Intent.Acceptance, extra...)
 	d := unwrap(ff.svc.CreateDossier(t.Context(), owner, draft))(t)
 	check(t, ff.svc.Sweep(t.Context()))
 	worker := pullRole(t, ff, domain.RunWorker)
@@ -118,6 +119,12 @@ func TestReviewRejectionReasonReachesRework(t *testing.T) {
 	req.Review.Findings = findings("Alice's input is dropped", "The log shows bob@example.invalid")
 	req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "synthetic review transcript")}
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+	view := unwrap(ff.svc.DossierView(ctx, d.ID))(t)
+	equal(t, "same instant", view.Dossier.Delivery.DeliveredAt, view.Verdicts[0].CreatedAt)
+	equal(t, "ordinary rejection leaves the delivery earlier", view.Present.DeliveryCurrent, false)
+	equal(t, "earlier verdict", len(view.Present.VerdictIDs), 0)
+	equal(t, "earlier checks", len(view.CurrentProbes), 0)
+	equal(t, "still sent back", view.Return != nil, true)
 	d = ff.dossier(d.ID)
 	equal(t, "the first rejection charges one rework", domain.ReworkAttempts(d), 1)
 	equal(t, "the first rejection skips the coordinator", len(unwrap(ff.db.tx.WakeTriggers(ctx, "", true))(t)), 0)

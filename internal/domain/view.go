@@ -395,6 +395,7 @@ type LandedCommit struct {
 // computed by L0 with the same rules as the pipeline (K4).
 type PresentRound struct {
 	DeliveryCurrent bool   `json:"delivery_current"`
+	RepairRunID     ID     `json:"repair_run_id,omitempty"`
 	RunIDs          []ID   `json:"run_ids,omitempty"`
 	VerdictIDs      []ID   `json:"verdict_ids,omitempty"`
 	FindingIDs      []ID   `json:"finding_ids,omitempty"`
@@ -438,10 +439,15 @@ type Outcome struct {
 }
 
 // StageArtifactGroup is one run's CAS artifacts under one pipeline stage, computed by L0 from the
-// dossier's runs, artifact links, and artifact rows (SPEC §1.3 K4, §14.1).
+// dossier's runs, artifact links, and artifact rows (SPEC §1.3 K4, §14.1). Role, Attempt and At
+// name the run for a reader: Attempt is the run's round among the item's runs of its role
+// (RunRounds; left out for a shadow run), At when it ended, or else started or was queued.
 type StageArtifactGroup struct {
 	Stage     PipelineStage `json:"stage"`
 	RunID     ID            `json:"run_id"`
+	Role      RunRole       `json:"role"`
+	Attempt   int           `json:"attempt,omitempty"`
+	At        time.Time     `json:"at"`
 	Artifacts []Artifact    `json:"artifacts"`
 }
 
@@ -590,6 +596,15 @@ type BoardCell struct {
 	Title      string       `json:"title"`
 	Headline   CellHeadline `json:"headline"`
 	NeedsHuman bool         `json:"needs_human"`
+	// DisplayRank is one-based within the KR. Cancelled items have neither a display state nor a rank.
+	DisplayState      string              `json:"display_state,omitempty"`
+	DisplayRank       int                 `json:"display_rank,omitempty"`
+	RunningSince      *Reading[time.Time] `json:"running_since,omitempty"`
+	WorkerUnavailable string              `json:"worker_unavailable,omitempty"`
+	ModelUnavailable  string              `json:"model_unavailable,omitempty"`
+	// First marks the min(scope, max(8, running)) items a Key Result shows before the rest: every
+	// running one, then the next in row order.
+	First bool `json:"first,omitempty"`
 	// ChangedAt is when the item's state or stage last changed for a reader (SPEC §14.1), nil when the ledger does not say.
 	ChangedAt *time.Time `json:"changed_at,omitempty"`
 	// Outcome is set once the item is confirmed.
@@ -754,13 +769,41 @@ type BoardStageCount struct {
 	Count int          `json:"count"`
 }
 
+// BoardCounts partitions the display scope, including parked items in Queued.
+type BoardCounts struct {
+	Running int `json:"running"`
+	Person  int `json:"person"`
+	Blocked int `json:"blocked"`
+	Queued  int `json:"queued"`
+	Landed  int `json:"landed"`
+}
+
+// BoardItem identifies one end of a dependency, even across key results.
+type BoardItem struct {
+	DossierID     ID     `json:"dossier_id"`
+	KRID          ID     `json:"kr_id,omitempty"`
+	KRUnavailable string `json:"kr_unavailable,omitempty"`
+}
+
+// BoardHold groups the direct dependents of one holding item.
+type BoardHold struct {
+	From            BoardItem        `json:"from"`
+	To              []BoardItem      `json:"to"`
+	Count           int              `json:"count"`
+	StandingSeconds Reading[float64] `json:"standing_seconds"`
+}
+
 // BoardKR is one Key Result row: its Goals progress header and its cells by stage, in axis order.
 // Cancelled dossiers are counted in Progress and listed in Rows, but sit in no stage.
 type BoardKR struct {
-	FoldedHandles  []string     `json:"folded_handles,omitempty"`
-	MissingNumbers int          `json:"missing_numbers,omitempty"`
-	Progress       KRProgress   `json:"progress"`
-	Tree           TreeProgress `json:"tree"`
+	Counts                   BoardCounts  `json:"counts"`
+	LatestRunning            ID           `json:"latest_running,omitempty"`
+	LatestRunningUnavailable string       `json:"latest_running_unavailable,omitempty"`
+	DifferenceUnavailable    string       `json:"difference_unavailable,omitempty"`
+	FoldedHandles            []string     `json:"folded_handles,omitempty"`
+	MissingNumbers           int          `json:"missing_numbers,omitempty"`
+	Progress                 KRProgress   `json:"progress"`
+	Tree                     TreeProgress `json:"tree"`
 	// State is the KR's L0-computed display state (SPEC §2.6, §5.2 item 1).
 	State  KRState      `json:"state"`
 	Stages []BoardStage `json:"stages"`
@@ -770,9 +813,11 @@ type BoardKR struct {
 
 // BoardLane is one Objective band with its L0 stage rollup and Key Results. Status is L0-computed (K4).
 type BoardLane struct {
-	Objective Objective       `json:"objective"`
-	Status    ObjectiveStatus `json:"status"`
-	Progress  TreeProgress    `json:"progress"`
+	Counts                BoardCounts     `json:"counts"`
+	DifferenceUnavailable string          `json:"difference_unavailable,omitempty"`
+	Objective             Objective       `json:"objective"`
+	Status                ObjectiveStatus `json:"status"`
+	Progress              TreeProgress    `json:"progress"`
 	// Outcome tallies the lane's Key Results by state (SPEC §5.2 item 2).
 	Outcome    TreeOutcome       `json:"outcome"`
 	Stages     []BoardStageCount `json:"stages"`
@@ -813,10 +858,17 @@ type BoardOverview struct {
 // BoardView is the L0-computed Board read contract: the ordered stage axis with fleet totals, then objective -> KR
 // -> cells by real lifecycle state (SPEC §1.3 K4). The axis is the lifecycle states that hold cells, never a kind of work.
 type BoardView struct {
-	ContractVersion int               `json:"contract_version"`
-	AsOf            time.Time         `json:"as_of"`
-	Stages          []BoardStageCount `json:"stages"`
-	Overview        *BoardOverview    `json:"overview,omitempty"`
+	Counts BoardCounts `json:"counts"`
+	Holds  []BoardHold `json:"holds"`
+	// Plan sums the open objectives with a known expectation today.
+	Plan                  GoalPlan          `json:"plan"`
+	ExpectedObjectives    int               `json:"expected_objectives"`
+	DifferenceUnavailable string            `json:"difference_unavailable,omitempty"`
+	FurthestBehind        ID                `json:"furthest_behind,omitempty"`
+	ContractVersion       int               `json:"contract_version"`
+	AsOf                  time.Time         `json:"as_of"`
+	Stages                []BoardStageCount `json:"stages"`
+	Overview              *BoardOverview    `json:"overview,omitempty"`
 	// Lanes is every objective as created, whatever its state; closed ones count in no total (SPEC §14.1).
 	Lanes   []BoardLane `json:"lanes"`
 	Unfiled *BoardLane  `json:"unfiled,omitempty"`

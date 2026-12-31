@@ -189,12 +189,12 @@ func TestInsightsRendersModelUse(t *testing.T) {
 	} {
 		setViewport(t, browser, tc.width, 900, tc.mobile)
 		browser.Navigate(t, srv.URL+"/#/insights/efficiency")
-		browser.WaitSelector(t, `[data-section="model-use"] .model-use-table`)
+		browser.WaitSelector(t, `[data-table="model-use"]`)
 
 		if got := browser.EvalInt(t, `document.querySelectorAll('[data-section="model-use"] tbody tr').length`); got != 2 {
 			t.Fatalf("at %d px, model-use rows = %d, want 2", tc.width, got)
 		}
-		text := browser.EvalString(t, `document.querySelector('[data-section="model-use"]').textContent`)
+		text := browser.EvalString(t, `document.querySelector('[data-section="model-use"]').textContent + [...document.querySelectorAll('.note')].map((n) => n.ariaLabel).join(' ')`)
 		for _, want := range []string{"Model use", "claude", "alice-pro@high", "worker", "420,000", "75", "85", "140,000", "$2.40", "codex", "bob-lite@medium", "reviewer", "30,000", "3 of 4 runs", "does not apply"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("at %d px, model-use missing %q in %q", tc.width, want, text)
@@ -205,7 +205,7 @@ func TestInsightsRendersModelUse(t *testing.T) {
 		}
 		if tc.mobile {
 			if got := browser.Eval(t, `(() => {
-				const wrap = document.querySelector('[data-section="model-use"] .model-use-wrap');
+				const wrap = document.querySelector('[data-key="model-use"]');
 				const tokens = wrap.querySelector('td[data-label="Tokens"]');
 				return wrap.scrollWidth <= wrap.clientWidth && tokens?.innerText.includes('420,000')
 					&& getComputedStyle(tokens, '::before').content.includes('Tokens');
@@ -277,8 +277,8 @@ func TestEfficiencyTokenReportBilingual(t *testing.T) {
 		note string
 		want []string
 	}{
-		{"en", "Estimated value: cache writes are priced as input", []string{"Breakdown from", "3 of 5 runs, 1 estimated", "1 of 3 runs", "0 of 1 runs", "breakdown estimated", "Cache write", "1,268", "Tokens by stage", "Rework", "Further rounds by cause", "Conflict", "Task type", "bugfix", "No task type", "Before first write", "After first write", "Not available", "1,468", "transcript unavailable", "Waiting", "Working", "2 turns", "2,468"}},
-		{"zh", "估算值: 缓存写入按输入价格计算", []string{"分项来自", "5 次运行中的 3 次，其中 1 次为估算", "3 次运行中的 1 次", "1 次运行中的 0 次", "分项为估算", "缓存写入", "1,268", "各阶段 Token 用量", "返工", "后续轮次（按原因）", "合并冲突", "任务类型", "bugfix", "无任务类型", "首次写入前", "首次写入后", "暂无", "1,468", "会话记录不可用", "等待", "工作", "2 轮", "2,468"}},
+		{"en", "est.: cache writes are priced as input", []string{"Breakdown from", "3 of 5 runs, 1 estimated", "1 of 3 runs", "0 of 1 runs", "breakdown estimated", "Cache write", "1,268", "Tokens by stage", "Rework", "Further rounds by cause", "Conflict", "Task type", "bugfix", "No task type", "Before first write", "After first write", "Not available", "1,468", "transcript unavailable", "Waiting", "Working", "2 turns", "2,468"}},
+		{"zh", "估算: 缓存写入按输入价格计算", []string{"分项来自", "5 次运行中的 3 次，其中 1 次为估算", "3 次运行中的 1 次", "1 次运行中的 0 次", "分项为估算", "缓存写入", "1,268", "各阶段 Token 用量", "返工", "后续轮次（按原因）", "合并冲突", "任务类型", "bugfix", "无任务类型", "首次写入前", "首次写入后", "暂无", "1,468", "会话记录不可用", "等待", "工作", "2 轮", "2,468"}},
 	} {
 		browser.Navigate(t, srv.URL+"/?locale="+locale.lang+"#/insights/efficiency")
 		browser.Eval(t, fmt.Sprintf(`localStorage.setItem("teuet.lang", %q)`, locale.lang))
@@ -292,7 +292,7 @@ func TestEfficiencyTokenReportBilingual(t *testing.T) {
 					t.Errorf("%s %d px missing %q in %q", locale.lang, width, want, got)
 				}
 			}
-			if got := browser.EvalString(t, `document.querySelector('[data-section="dossier-costs"] [data-dossier-id="item-bob"] .pill-estimated').title`); got != locale.note {
+			if got := browser.EvalString(t, `document.querySelector('[data-section="dossier-costs"] [data-dossier-id="item-bob"] td.num .note').ariaLabel`); got != locale.note {
 				t.Errorf("%s estimate title = %q, want %q", locale.lang, got, locale.note)
 			}
 			if got := browser.EvalInt(t, `document.documentElement.scrollWidth`); got > width {

@@ -75,8 +75,10 @@ func TestChineseLedgerLabels(t *testing.T) {
 		p.eq(reason, fmt.Sprintf(`label("reason", %q)`, reason), want)
 	}
 	p.open("O4.KR2.W12", "verify")
-	p.eq("artifact", `document.querySelector('[data-artifact="art-6"] .ip-artifact-label').textContent`, "提交 · 42 B · art-6")
-	p.eq("scan", `document.querySelector('[data-artifact="art-6"] .pill').textContent`, "未发现敏感信息")
+	p.eq("artifact", `[...document.querySelector('[data-artifact="art-6"]').children].slice(0, 3).map((c) => c.textContent).join("|")`, "提交||art-6")
+	p.eq("scan", `document.querySelector('[data-artifact="art-6"] .sr-only').textContent`, "未发现敏感信息")
+	p.eq("scan words", `[...document.querySelectorAll('[data-stage="verify"] [data-artifact] .pill')].map((c) => c.textContent).join()`, "已脱敏,未扫描")
+	p.eq("run heading", `document.querySelector('[data-artifact-group="run-verify-2"] .ip-artifact-run').textContent.replace(/ · [^·]*$/, "")`, "验证者 · 第 2 次尝试")
 }
 
 func TestChineseInsights(t *testing.T) {
@@ -131,7 +133,7 @@ func TestChineseInsights(t *testing.T) {
 	}
 	browser.Eval(t, `location.hash = "#/insights/efficiency"`)
 	browser.WaitSelector(t, `[data-table="top-items"]`)
-	text := browser.EvalString(t, `document.querySelector("#view-root").textContent`)
+	text := browser.EvalString(t, `document.querySelector("#view-root").textContent + [...document.querySelectorAll(".note")].map((n) => n.ariaLabel).join(" ")`)
 	for _, want := range []string{"事项", "额外开销", "运行数", "执行者", "审阅者", "不适用", "已完成 3 轮，需要 5 轮", "local_runtime", "example_model", "Example_title"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("Efficiency missing %q in %q", want, text)

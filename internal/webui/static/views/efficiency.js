@@ -11,6 +11,7 @@ import {
   dossierLink,
   renderReading as renderReadingRaw,
   renderCoverage,
+  isPartialCoverage,
   renderBasisPill as renderBasisPillRaw,
   renderStatusPill,
   reasonText,
@@ -133,7 +134,7 @@ function metricValue(m, meta) {
   const ratio = m.ratio || null;
   const n = m.sample_size ?? 0;
   const coverage = ratio && meta.ratioLabel ? t(`efficiency.ratio.${meta.ratioLabel}`, { n: ratio.numerator, of: ratio.denominator }) : null;
-  const partial = Boolean(coverage) && ratio.numerator < ratio.denominator;
+  const partial = !reading.unavailable && reading.value != null && Boolean(coverage) && ratio.numerator > 0 && ratio.numerator < ratio.denominator;
   if (reading.unavailable) return { node: notAvailable(reading.unavailable), ratio: coverage, partial };
   if (ratio && ratio.denominator > 0 && n > 0 && n < 10 && !meta.ratioLabel) return { text: `${ratio.numerator}/${ratio.denominator}`, small: true };
   if (reading.value == null) return { node: notAvailable() };
@@ -532,55 +533,41 @@ function tokenReportSection(report, ctx, handles) {
 
 function modelUseSection(rows) {
   const title = t('efficiency.modelUse.title');
+  const count = (v) => fmtNum(v, 0);
   const cols = [
     ['runtime', (r) => r.runtime, 'mono'],
-    ['model', (r) => [r.model, r.effort].filter(Boolean).join('@'), 'mono model-name'],
+    ['model', (r) => [r.model, r.effort].filter(Boolean).join('@'), 'mono'],
     ['role', (r) => humanToken('run.role', r.role)],
-    ['runs', (r) => String(r.runs ?? 0), 'mono num'],
-    ['tokens', (r) => renderReading(r.tokens, (v) => fmtNum(v, 0)), 'mono num'],
-    ['share', (r) => renderReading(r.runtime_token_share, fmtPct), 'mono num'],
-    ['firstPass', (r) => renderReading(r.first_pass_rate, fmtPct), 'mono num'],
-    ['tokensPerConfirmed', (r) => renderReading(r.tokens_per_confirmed, (v) => fmtNum(v, 0)), 'mono num'],
-    ['costPerConfirmed', (r) => renderReading(r.cost_per_confirmed, fmtUSD), 'mono num'],
+    ['runs', (r) => count(r.runs ?? 0), NUM],
+    ['tokens', (r) => figure(r.tokens, count), NUM],
+    ['share', (r) => figure(r.runtime_token_share, fmtPct), NUM],
+    ['firstPass', (r) => figure(r.first_pass_rate, fmtPct), NUM],
+    ['tokensPerConfirmed', (r) => figure(r.tokens_per_confirmed, count), NUM],
+    ['costPerConfirmed', (r) => figure(r.cost_per_confirmed, fmtUSD), NUM],
   ].map(([key, value, cls]) => [t(`efficiency.modelUse.${key}`), value, cls]);
-  const head = el('thead', {}, el('tr', {},
-    ...cols.map(([label]) => el('th', { scope: 'col' }, label))));
-  const trs = rows.map((row) => el('tr', { 'data-key': JSON.stringify([row.runtime, row.model, row.effort || '', row.role]) },
-    ...cols.map(([label, value, cls]) => el('td', { class: cls, 'data-label': label }, value(row)))));
-  return section('model-use', title, null,
-    el('div', { class: 'table-wrap model-use-wrap', 'data-key': 'rows' },
-      el('table', { class: 'table stacked-table model-use-table', 'aria-label': title }, head, el('tbody', {}, ...rowsOr(trs, cols.length, t('efficiency.modelUse.empty'))))));
+  return section('model-use', title, null, table('model-use', cols, rows.map((row) =>
+    el('tr', { 'data-key': JSON.stringify([row.runtime, row.model, row.effort || '', row.role]) },
+      ...cols.map(([label, value, cls]) => cell(label, value(row), cls)))), t('efficiency.modelUse.empty')));
 }
 
 function profilesSection(profiles, total) {
   const title = t('efficiency.profiles.title');
-  const columns = [
-    ['firstPassOrSuccess', 'success_rate', fmtPct],
-    ['rework', 'rework_rate', fmtPct],
-    ['time', 'median_dispatch_to_confirmed_seconds', elapsedText],
-    ['cost', 'cost_usd', fmtUSD],
-    ['costShare', 'declared_cost_share', fmtPct],
-  ].map(([label, key, format]) => [t(`efficiency.profiles.${label}`), key, format]);
-  const labels = [t('efficiency.profiles.profile'), t('efficiency.profiles.taskType'), ...columns.map(([label]) => label)];
-  const head = el('thead', { class: 'rowgrid-contents' }, el('tr', { class: 'rowgrid-row' },
-    ...labels.map((label) => el('th', { scope: 'col' }, label))));
-  const rows = profiles.flatMap((profile) => {
-    const name = [profile.model, profile.effort].filter(Boolean).join('@');
-    const identity = () => el('td', { class: 'profile-identity', 'data-label': labels[0] },
-      el('span', { class: 'mono' }, name), ' ', el('span', { class: 'muted small' }, profile.runtime));
-    return arr(profile.by_work_type).map((work) => el('tr', {
-      class: 'rowgrid-row', 'data-key': JSON.stringify([profile.runtime, profile.model, profile.effort, work.worker, work.complexity, work.work_type]),
-    },
-      identity(), el('td', { class: 'profile-type', 'data-label': labels[1] }, [workTypeLabel(work.work_type), work.complexity].filter(Boolean).join(' · ')),
-      ...columns.map(([label, key, format]) => {
-        const cellLabel = key === 'success_rate' ? t(work.worker ? 'efficiency.profiles.firstPass' : 'efficiency.profiles.success') : label;
-        return el('td', { 'data-label': cellLabel }, renderReading(key === 'declared_cost_share' ? profile[key] : work[key], format));
-      })));
-  });
-  return section('model-profiles', title, null,
-    el('div', { class: 'table-wrap', 'data-key': 'rows' },
-      el('table', { class: 'table stacked-table profile-table', 'aria-label': title }, head,
-        el('tbody', { class: 'rowgrid-contents' }, ...rowsOr(rows, labels.length, t('efficiency.profiles.empty'))))),
+  const cols = [
+    ['profile', (p) => [el('span', { class: 'mono' }, [p.model, p.effort].filter(Boolean).join('@')), ' ', el('span', { class: 'muted small' }, p.runtime)]],
+    ['taskType', (p, w) => [workTypeLabel(w.work_type), w.complexity].filter(Boolean).join(' · ')],
+    ['firstPassOrSuccess', (p, w) => figure(w.success_rate, fmtPct), NUM],
+    ['rework', (p, w) => figure(w.rework_rate, fmtPct), NUM],
+    ['time', (p, w) => figure(w.median_dispatch_to_confirmed_seconds, elapsedText), NUM],
+    ['cost', (p, w) => figure(w.cost_usd, fmtUSD), NUM],
+    ['costShare', (p) => figure(p.declared_cost_share, fmtPct), NUM],
+  ].map(([key, value, cls]) => [t(`efficiency.profiles.${key}`), value, cls, key]);
+  const rows = profiles.flatMap((profile) => arr(profile.by_work_type).map((work) => el('tr', {
+    'data-key': JSON.stringify([profile.runtime, profile.model, profile.effort, work.worker, work.complexity, work.work_type]),
+  },
+    ...cols.map(([label, value, cls, key]) => cell(
+      key === 'firstPassOrSuccess' ? t(work.worker ? 'efficiency.profiles.firstPass' : 'efficiency.profiles.success') : label,
+      value(profile, work), cls)))));
+  return section('model-profiles', title, null, table('profiles', cols, rows, t('efficiency.profiles.empty')),
     total?.has_more ? el('p', { class: 'small muted', 'data-key': 'total' },
       t('efficiency.profiles.count', { shown: profiles.length, total: total.total })) : null);
 }
@@ -641,14 +628,52 @@ function predictabilitySection(rows, ctx, handles) {
 const TOP_ITEMS = 10;
 const readingValue = (r) => (r && r.value != null ? r.value : null);
 
-function table(name, cols, rows) {
+// A cost table (model use, profiles, items): a column is [label, value, class], and a class with `num` right-aligns it and its heading.
+function table(name, cols, rows, empty) {
   return el('div', { class: 'table-wrap', 'data-key': name },
     el('table', { class: 'table cost-table', 'data-table': name },
-      el('thead', {}, el('tr', {}, ...cols.map((c) => el('th', { scope: 'col', class: c.num ? 'num' : null }, c.label)))),
-      el('tbody', {}, ...rowsOr(rows, cols.length, t('efficiency.cost.empty')))));
+      el('thead', {}, el('tr', {}, ...cols.map(([label, , cls]) => el('th', { scope: 'col', class: cls?.includes('num') ? 'num' : null }, label)))),
+      el('tbody', {}, ...rowsOr(rows, cols.length, empty))));
 }
 
-const cell = (label, node, num) => el('td', { 'data-label': label, class: num ? 'num mono' : null }, node);
+const NUM = 'num mono';
+const cell = (label, node, cls) => el('td', { 'data-label': label, class: cls }, node);
+
+// A reason, coverage or estimate note never makes a row taller: the cell holds one short word, and its
+// full text opens beside it on hover, keyboard focus and tap. The listeners sit on the document
+// because a live update keeps the nodes it finds.
+const note = (word, full, partial = false) => el('button', {
+  type: 'button', class: 'note', 'aria-label': `${word}: ${full}`, 'data-partial': partial ? 'true' : null,
+}, word);
+let notePop;
+function showNote(event) {
+  notePop?.remove();
+  const word = event.target.closest?.('.note');
+  if (!word) return;
+  notePop = el('div', { class: 'float-layer note-pop', role: 'tooltip' }, word.getAttribute('aria-label'));
+  document.body.appendChild(notePop);
+  const at = word.getBoundingClientRect();
+  const left = Math.min(at.left, document.documentElement.clientWidth - notePop.offsetWidth - 8);
+  Object.assign(notePop.style, { left: `${Math.max(8, left) + window.scrollX}px`, top: `${at.bottom + 4 + window.scrollY}px` });
+}
+for (const type of ['pointerover', 'focusin', 'click']) document.addEventListener(type, showNote);
+
+// A partial estimate shares one mark with its coverage.
+function figure(reading, fmt) {
+  if (reading?.value == null) {
+    const { text } = reasonText(reading?.unavailable || t('efficiency.noMeasurement'));
+    return note(t(NOT_APPLICABLE.has(reading?.unavailable) ? 'efficiency.notApplicable' : 'efficiency.notAvailable'), text);
+  }
+  const estimated = String(reading.basis).toLowerCase() === 'estimated';
+  const coverage = reading.coverage;
+  const value = fmt(reading.value);
+  if (!coverage && !estimated) return value;
+  const partial = coverage && isPartialCoverage(coverage);
+  const detail = [];
+  if (coverage) detail.push(t('common.coverageEstimated', { estimated: 0, ...coverage }));
+  if (estimated) detail.push(reading.note ? humanToken('reason', reading.note) : t('common.estimatedTitle'));
+  return [note(t(partial ? 'efficiency.partial' : 'common.estimatedShort'), detail.join(' · '), partial), ' ', value];
+}
 
 function costsSection(rows, handles, days) {
   const L = { total: t('efficiency.cost.totalShort'), meta: t('efficiency.cost.metaShort'),
@@ -660,13 +685,13 @@ function costsSection(rows, handles, days) {
     const handle = r.handle || node?.handle || shortID(r.dossier_id);
     return el('tr', { 'data-key': r.dossier_id, 'data-dossier-id': r.dossier_id },
       cell(L.item, el('a', { class: 'mono', href: `#/work/${handle}` }, handle)),
-      cell(L.title, r.title ? el('span', { class: 'cost-title' }, r.title) : notAvailable()),
+      cell(L.title, r.title ? el('span', { class: 'cost-title' }, r.title) : note(t('efficiency.notAvailable'), t('efficiency.noMeasurement'))),
       cell(L.state, renderStatusPill(r.state)),
-      cell(L.total, renderReading(r.cost_usd, fmtUSD), true), cell(L.meta, renderReading(r.meta_usd, fmtUSD), true),
-      cell(L.runs, String(r.run_count ?? 0), true));
+      cell(L.total, figure(r.cost_usd, fmtUSD), NUM), cell(L.meta, figure(r.meta_usd, fmtUSD), NUM),
+      cell(L.runs, fmtNum(r.run_count ?? 0, 0), NUM));
   });
 
   return section('dossier-costs', t('efficiency.cost.title'), sub,
     el('h3', { class: 'section-subtitle' }, t('efficiency.cost.top', { n: top.length })),
-    table('top-items', [{ label: L.item }, { label: L.title }, { label: L.state }, { label: L.total, num: true }, { label: L.meta, num: true }, { label: L.runs, num: true }], top));
+    table('top-items', [[L.item], [L.title], [L.state], [L.total, , NUM], [L.meta, , NUM], [L.runs, , NUM]], top, t('efficiency.cost.empty')));
 }

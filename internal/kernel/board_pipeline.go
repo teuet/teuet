@@ -70,6 +70,7 @@ func (f *dossierFacts) splitRound(d domain.Dossier, rows []domain.AuditRow, desi
 		return
 	}
 	var best *domain.RoundReturn
+	var opener *domain.Verdict
 	for _, row := range rows {
 		if row.Kind != domain.EventDossierReopened {
 			continue
@@ -105,6 +106,7 @@ func (f *dossierFacts) splitRound(d domain.Dossier, rows []domain.AuditRow, desi
 		}
 		if best == nil || v.CreatedAt.After(best.At) {
 			f.returnID = v.ID
+			opener = &v
 			best = &domain.RoundReturn{
 				Kind:   "sent_back",
 				Reason: reasonText(cmp.Or(findingTitle(v.Reason), v.Reason)),
@@ -114,7 +116,7 @@ func (f *dossierFacts) splitRound(d domain.Dossier, rows []domain.AuditRow, desi
 		}
 	}
 	f.roundReturn = best
-	f.cur = presentRoundFacts(d, f)
+	f.cur = presentRoundFacts(d, f, opener)
 }
 
 // openReturn reports only an outstanding reason. Approval settles the previous
@@ -134,8 +136,7 @@ func (f *dossierFacts) openReturn() *domain.RoundReturn {
 		if v.DeniedAt != nil || v.CreatedAt.Before(f.roundReturn.At) {
 			continue
 		}
-		if v.Decision == domain.DecisionApprove && v.ArtifactSHA256 == cur.delivery ||
-			v.Repair != nil && v.Repair.DeliverySHA256 == cur.delivery {
+		if v.Decision == domain.DecisionApprove && v.ArtifactSHA256 == cur.delivery || v.Repairs(cur.delivery) {
 			return nil
 		}
 	}
@@ -143,21 +144,27 @@ func (f *dossierFacts) openReturn() *domain.RoundReturn {
 }
 
 // presentRoundFacts narrows f to evidence from the present round when f.roundReturn is set.
-func presentRoundFacts(d domain.Dossier, f *dossierFacts) *dossierFacts {
+func presentRoundFacts(d domain.Dossier, f *dossierFacts, opener *domain.Verdict) *dossierFacts {
 	if f == nil || f.roundReturn == nil {
 		return nil
 	}
 	since := f.roundReturn.At
 	cur := *f
 	cur.cur = nil
+	// A reviewer can open the round and deliver its repair in the same act.
+	// Its run started earlier, but its files and verdict belong to the repair.
+	repaired := opener != nil && opener.IntentRev == d.Intent.Rev && opener.Repairs(f.delivery)
 	cur.runs = slices.DeleteFunc(slices.Clone(f.runs), func(r domain.Run) bool {
 		if r.IntentRev != d.Intent.Rev {
 			return true
 		}
+		if repaired && r.ID == opener.Principal.ID {
+			return false
+		}
 		return r.EndedAt != nil && r.QueuedAt.Before(since)
 	})
 	deliveryCurrent := d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev &&
-		(f.roundReturn.Kind == "reopened" && !d.Delivery.DeliveredAt.Before(since) || d.Delivery.DeliveredAt.After(since))
+		(repaired || f.roundReturn.Kind == "reopened" && !d.Delivery.DeliveredAt.Before(since) || d.Delivery.DeliveredAt.After(since))
 	if !deliveryCurrent {
 		cur.delivery = ""
 		cur.currentProbes = nil
@@ -168,7 +175,7 @@ func presentRoundFacts(d domain.Dossier, f *dossierFacts) *dossierFacts {
 		return !deliveryCurrent || p.IntentRev != d.Intent.Rev || p.DeliverySHA256 != cur.delivery || p.RecordedAt.Before(since)
 	})
 	cur.verdicts = slices.DeleteFunc(slices.Clone(f.verdicts), func(v domain.Verdict) bool {
-		return v.IntentRev != d.Intent.Rev || !v.CreatedAt.After(since)
+		return v.IntentRev != d.Intent.Rev || !v.CreatedAt.After(since) && !(repaired && v.ID == opener.ID)
 	})
 	cur.findings = slices.DeleteFunc(slices.Clone(f.findings), func(af domain.AuditFinding) bool {
 		return !af.CreatedAt.After(since)
@@ -191,6 +198,9 @@ func presentRoundView(f *dossierFacts) *domain.PresentRound {
 	}
 	for _, v := range cur.verdicts {
 		p.VerdictIDs = append(p.VerdictIDs, v.ID)
+		if v.Repairs(cur.delivery) {
+			p.RepairRunID = v.Principal.ID
+		}
 	}
 	for _, af := range cur.findings {
 		p.FindingIDs = append(p.FindingIDs, af.ID)
@@ -497,11 +507,6 @@ func (w *workFacts) collectPipelineHistory(ctx context.Context, r store.Reader, 
 		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 			facts[d.ID].delivery = d.Delivery.ArtifactSHA256
 		}
-		// The present round distinguishes a landed delivery with no receipts
-		// from a delivery that still has to be checked.
-		if d.State == domain.DossierConfirmed && d.Delivery != nil {
-			facts[d.ID].currentProbes = []domain.ProbeResult{}
-		}
 	}
 	approvals := make(map[domain.ID][]domain.AuditRow) // those that replaced a review
 	for _, row := range rows {
@@ -540,12 +545,12 @@ func (w *workFacts) collectPipelineHistory(ctx context.Context, r store.Reader, 
 			f.cur.seen = f.seen && f.cur.delivery != ""
 		}
 		f.outcome = itemOutcome(d, f.effects, f.seen)
-		if d.State == domain.DossierConfirmed && d.Delivery != nil {
+		if d.State == domain.DossierConfirmed && f.present().delivery != "" {
 			receipts, err := currentProbes(ctx, r, d, f.probes, domain.NonNilSlice(history[d.ID]))
 			if err != nil {
 				return err
 			}
-			f.currentProbes = domain.NonNilSlice(receipts)
+			f.present().currentProbes = domain.NonNilSlice(receipts)
 		}
 	}
 	return nil
@@ -961,7 +966,7 @@ func reviewStep(f *dossierFacts) domain.PipelineStep {
 	queued := last != nil && last.EndedAt == nil && f.confirmedAt == nil
 	// A rejection speaks for the delivery it judged only, an approval also for one that retains it.
 	vs = slices.DeleteFunc(vs, func(v domain.Verdict) bool {
-		return f.delivery != "" && v.ArtifactSHA256 != f.delivery && v.Decision != domain.DecisionApprove && v.Repair == nil
+		return f.delivery != "" && v.ArtifactSHA256 != f.delivery && v.Decision != domain.DecisionApprove && !v.Repairs(f.delivery)
 	})
 	if f.reviewReason != dispatch.ReasonSmallDeliverySkipsReviewer {
 		st.ReviewReason = f.reviewReason
@@ -981,7 +986,7 @@ func reviewStep(f *dossierFacts) domain.PipelineStep {
 		st.ReviewDecision = v.Decision
 		st.EndedAt = &v.CreatedAt
 		st.Status = domain.PipelineFailed
-		if v.Decision == domain.DecisionApprove || v.Repair != nil {
+		if v.Decision == domain.DecisionApprove || v.Repairs(f.delivery) {
 			st.Status = domain.PipelinePassed
 		}
 	case runFailed(lastRun(runs)):
@@ -1195,6 +1200,35 @@ func headline(state domain.DossierState, steps []domain.PipelineStep, wait domai
 	return h
 }
 
+// cellRuns says whether the tree counts an item as running: live, with nobody and nothing to wait for.
+func cellRuns(c domain.BoardCell) bool {
+	switch c.State {
+	case domain.DossierCancelled, domain.DossierConfirmed, domain.DossierParked, domain.DossierOpen:
+		return false
+	}
+	return !c.NeedsHuman && c.Headline.MergeWait == nil && !strings.HasPrefix(c.Headline.Kind, "waiting")
+}
+
+// firstRows is how many items a Key Result shows before a reader asks for the rest.
+const firstRows = 8
+
+// markFirst marks the items a Key Result shows first: every running one, then the next in order
+// up to firstRows. Cancelled items stand outside the list.
+func markFirst(cells []domain.BoardCell, running int) {
+	free := firstRows - running
+	for i := range cells {
+		c := &cells[i]
+		switch {
+		case c.State == domain.DossierCancelled:
+		case cellRuns(*c):
+			c.First = true
+		case free > 0:
+			c.First = true
+			free--
+		}
+	}
+}
+
 // treeProgress counts a KR's items into the one progress definition; cancelled items sit outside Scope.
 func treeProgress(cells []domain.BoardCell, asOf time.Time) domain.TreeProgress {
 	var p domain.TreeProgress
@@ -1212,10 +1246,10 @@ func treeProgress(cells []domain.BoardCell, asOf time.Time) domain.TreeProgress 
 			p.Parked++
 		case c.NeedsHuman:
 			p.NeedsHuman++
-		case c.State == domain.DossierOpen || c.Headline.MergeWait != nil || strings.HasPrefix(c.Headline.Kind, "waiting"):
-			p.Waiting++
-		default:
+		case cellRuns(c):
 			p.Running++
+		default:
+			p.Waiting++
 		}
 		// A landed item is never stuck (SPEC §5.2 item 2): once it is confirmed or parked, a failed
 		// headline is history, not an open problem, so only an item still live counts toward Failed.
