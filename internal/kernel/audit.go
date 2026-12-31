@@ -86,6 +86,17 @@ func (s *service) DecideFinding(ctx context.Context, actor domain.Principal, req
 			}
 			return c.tx.AuditFinding(ctx, prior.EntityID)
 		}
+		current, err := c.tx.AuditFinding(ctx, req.FindingID)
+		if err != nil {
+			return domain.AuditFinding{}, err
+		}
+		if d, err := c.tx.Dossier(ctx, current.DossierID); err == nil {
+			if err := c.requireMayDecide(d); err != nil {
+				return domain.AuditFinding{}, err
+			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return domain.AuditFinding{}, err
+		}
 		finding, err := s.cfg.Audit.DecideFinding(ctx, c.tx, actor, audit.FindingDecision{
 			FindingID:   req.FindingID,
 			Action:      req.Action,
@@ -123,9 +134,6 @@ func (c command) scheduleAuditRework(finding domain.AuditFinding) error {
 		return err
 	}
 	if domain.TerminalState(d.State) {
-		if err := c.requireCanReopen(d); err != nil {
-			return err
-		}
 		return c.repairClosed(d, finding.RecommendedAction, finding)
 	}
 	if d.State == domain.DossierParked {
@@ -184,6 +192,22 @@ func (s *service) ReviewBlindSample(ctx context.Context, actor domain.Principal,
 		return domain.BlindSample{}, invalid("blind sample review result must be reviewed_clean or missed_drift")
 	}
 	return write(ctx, s, actor, func(c command) (domain.BlindSample, error) {
+		// A recheck that reopens an item decides on it.
+		if req.Result == domain.BlindSampleMissedDrift && req.StillOnTarget {
+			current, err := c.tx.BlindSample(ctx, req.SampleID)
+			if err != nil {
+				return domain.BlindSample{}, err
+			}
+			d, err := c.tx.Dossier(ctx, current.DossierID)
+			if err != nil {
+				return domain.BlindSample{}, err
+			}
+			if d.State == domain.DossierConfirmed {
+				if err := c.requireMayDecide(d); err != nil {
+					return domain.BlindSample{}, err
+				}
+			}
+		}
 		sample, err := s.cfg.Audit.ReviewBlindSample(ctx, c.tx, actor, audit.BlindSampleReview{
 			SampleID:       req.SampleID,
 			Result:         req.Result,

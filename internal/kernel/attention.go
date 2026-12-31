@@ -115,9 +115,9 @@ func terminal(s domain.DossierState) bool {
 }
 
 // krLandedLines gives one line to each open, unpaused Key Result of member with confirmed items and
-// none left to do (SPEC §2.6): it is to be closed or gets more work, or has none until its due date.
-// A KR without confirmed items shows only the wait for a future date, and the line
-// disappears on its own once the KR is closed or paused, or a new item starts.
+// none left to do (SPEC §2.6): it is to be closed or gets more work. One with a due date ahead has
+// none before that date. The line disappears on its own once the KR is closed or paused, or a new
+// item starts.
 func krLandedLines(facts workFacts, member domain.ID) []*domain.StatusLine {
 	landed := maps.Clone(facts.landed)
 	if landed == nil {
@@ -134,8 +134,8 @@ func krLandedLines(facts workFacts, member domain.ID) []*domain.StatusLine {
 	var out []*domain.StatusLine
 	for _, kr := range facts.krs {
 		since, ok := landed[kr.ID]
-		idle := kr.Deadline != nil && !kr.Deadline.Overdue
-		if kr.ID == domain.UnfiledKR || kr.Closed || kr.Paused || open[kr.ID] || !ok && !idle {
+		ahead := kr.Deadline != nil && kr.Deadline.Ahead
+		if kr.ID == domain.UnfiledKR || kr.Closed || kr.Paused || open[kr.ID] || !ok || ahead {
 			continue
 		}
 		line := &domain.StatusLine{Group: domain.StatusNeedsYou, Ref: kr.ID, Handle: kr.Handle.Handle, Title: kr.Title,
@@ -145,9 +145,6 @@ func krLandedLines(facts workFacts, member domain.ID) []*domain.StatusLine {
 			if line.Member != member {
 				continue
 			}
-		}
-		if idle {
-			line.Group, line.Member, line.Why, line.Next, line.Deadline = domain.StatusWaiting, "", "kr_idle", "", kr.Deadline
 		}
 		out = append(out, line)
 	}

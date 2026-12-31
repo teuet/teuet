@@ -42,6 +42,7 @@ func (f GoalFields) Empty() bool {
 type Deadline struct {
 	DueOn   string `json:"due_on"`
 	Own     *bool  `json:"own,omitempty"`
+	Ahead   bool   `json:"ahead,omitempty"` // the date is still to come
 	DueSoon bool   `json:"due_soon,omitempty"`
 	Overdue bool   `json:"overdue,omitempty"`
 }

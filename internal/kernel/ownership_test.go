@@ -227,17 +227,136 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 		}
 	})
 
-	t.Run("stranger verdict still counts and cross-owner dependency still works", func(t *testing.T) {
+	t.Run("cross-owner dependency works", func(t *testing.T) {
 		f, d, _, _ := setup(t)
-		d = f.deliver(d)
-		unwrap(f.svc.RecordVerdict(ctx, bob, verdict(d, "bob-review", domain.DecisionApprove)))(t)
-		equal(t, "stranger verdict confirmed item", f.dossier(d.ID).State, domain.DossierConfirmed)
-
 		bobDraft := f.draft()
 		bobDraft.Owner = bob.ID
 		bobItem := unwrap(f.svc.CreateDossier(ctx, bob, bobDraft))(t)
 		ordered := unwrap(f.svc.SetDependencies(ctx, bob, bobItem.ID, bobItem.Rev, domain.Order{After: []domain.ID{d.ID}}))(t)
 		equal(t, "bob item depends on alice item", ordered.DependsOn[0], d.ID)
+	})
+
+	insert := func(t *testing.T, f *fixture, fn func(command) error) {
+		t.Helper()
+		check(t, fn(command{s: f.svc.(*service), ctx: ctx, tx: &f.db.tx, actor: l0, at: f.clock.at}))
+	}
+	// Each gate returns the call of one actor on fresh state of alice's.
+	humans := []domain.Principal{bob}
+	everyone := []domain.Principal{bob, bobSup, unregisteredSup}
+	mine := []domain.Principal{alice, aliceSup}
+	machine := func(t *testing.T, f *fixture, id, member domain.ID) domain.Principal {
+		t.Helper()
+		unwrap(f.svc.RegisterNode(ctx, domain.Principal{ID: member, Kind: domain.PrincipalHuman}, RegisterNodeRequest{
+			ID: id, Owner: member, TokenHash: domain.SHA256Hex([]byte(id)), Runtimes: []string{"fake"},
+		}))(t)
+		return domain.Principal{ID: id, Kind: domain.PrincipalNode}
+	}
+	limit := func(scope domain.ID) func(*testing.T, *fixture, domain.Dossier) func(domain.Principal) error {
+		return func(t *testing.T, f *fixture, _ domain.Dossier) func(domain.Principal) error {
+			node := machine(t, f, "alice-node", alice.ID)
+			unwrap(f.svc.ReportProbe(ctx, node, ReportProbeRequest{PoolID: "pool-a", NodeID: node.ID, Runtime: "fake", OK: true}))(t)
+			return func(actor domain.Principal) error {
+				return f.svc.SetRunLimit(ctx, actor, scope, ptr(1), domain.Setting{Reason: "busy"})
+			}
+		}
+	}
+	for _, gate := range []struct {
+		name              string
+		strangers, allows []domain.Principal
+		prepare           func(*testing.T, *fixture, domain.Dossier) func(domain.Principal) error
+	}{
+		{"filing for a member", humans, mine, func(t *testing.T, f *fixture, _ domain.Dossier) func(domain.Principal) error {
+			draft := f.draft()
+			draft.Owner = alice.ID
+			return func(actor domain.Principal) error {
+				_, err := f.svc.CreateDossier(ctx, actor, draft)
+				return err
+			}
+		}},
+		{"a verdict, in person or relayed", everyone, mine, func(t *testing.T, f *fixture, d domain.Dossier) func(domain.Principal) error {
+			f.svc.(*service).cfg.VerifyMessage = func(context.Context, domain.ID, string, string, time.Time) (bool, error) { return true, nil }
+			d = f.deliver(d)
+			return func(actor domain.Principal) error {
+				req := verdict(d, "reject-"+string(actor.ID), domain.DecisionReject)
+				if actor.Kind == domain.PrincipalL3 {
+					req.Provenance, req.OnBehalfOf = domain.VerdictHumanRelayed, &actor.ID
+					req.SourceMsgID, req.Quote = "message", "Send it back"
+				}
+				_, err := f.svc.RecordVerdict(ctx, actor, req)
+				if errors.Is(err, ErrForbidden) {
+					equal(t, "work stays delivered", f.dossier(d.ID).State, domain.DossierDelivered)
+				}
+				return err
+			}
+		}},
+		{"a decision on an audit finding", everyone, mine, func(t *testing.T, f *fixture, d domain.Dossier) func(domain.Principal) error {
+			run := f.start(d, domain.RunAuditor)
+			finding := domain.AuditFinding{
+				ID: "finding", DossierID: d.ID, AuditorRunID: run.ID, Category: domain.AuditOverBuilding, Severity: domain.SeverityP1,
+				EvidenceRefs: []string{"x"}, EvidenceHash: domain.SHA256Hex([]byte("x")), DedupeKey: "k", RecommendedAction: "Trim scope",
+				Scope: "s", ShardKey: "s", PolicyPackVer: "p", State: domain.FindingOpen, Addressee: alice.ID, CreatedAt: f.clock.at,
+			}
+			insert(t, f, func(c command) error {
+				return c.tx.InsertAuditFinding(ctx, finding, c.event(domain.EventFindingOpened, domain.EntityFinding, finding.ID, &d.ID))
+			})
+			return func(actor domain.Principal) error {
+				_, err := f.svc.DecideFinding(ctx, actor, DecideFindingRequest{FindingID: finding.ID, Action: domain.FindingActed, ScheduleRework: true})
+				return err
+			}
+		}},
+		{"l2 off", everyone, mine, func(_ *testing.T, f *fixture, d domain.Dossier) func(domain.Principal) error {
+			return func(actor domain.Principal) error {
+				return f.svc.SwitchL2(ctx, actor, d.ID, false, domain.Setting{Reason: "mine"})
+			}
+		}},
+		{"limit on a machine", everyone, mine, limit("node/alice-node")},
+		{"limit on a runtime", everyone, mine, limit("fake")},
+	} {
+		t.Run(gate.name, func(t *testing.T) {
+			for _, allowed := range gate.allows {
+				f, d, _, _ := setup(t)
+				call := gate.prepare(t, f, d)
+				before := len(f.db.tx.events)
+				for _, stranger := range gate.strangers {
+					err := call(stranger)
+					if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "owned by alice; ask them with `teuet ") {
+						t.Fatalf("%s %s: err = %v, want a refusal naming alice", stranger.Kind, stranger.ID, err)
+					}
+				}
+				// A refused relayed verdict keeps the audit row of the refusal.
+				for _, ev := range f.db.tx.events[before:] {
+					equal(t, "written by a refusal", ev.Kind, domain.EventVerdictRejectedProvenance)
+				}
+				if err := call(allowed); err != nil {
+					t.Fatalf("%s %s: %v", allowed.Kind, allowed.ID, err)
+				}
+			}
+		})
+	}
+
+	t.Run("a grant or a transfer lets another member through", func(t *testing.T) {
+		f, d, _, _ := setup(t)
+		delivered := f.deliver(d)
+		grant := unwrap(f.svc.CreateGrant(ctx, alice, CreateGrantRequest{GranteeID: bob.ID, Scope: "verdict:reject"}))(t)
+		req := verdict(delivered, "granted", domain.DecisionReject)
+		req.Provenance, req.GrantRef = domain.VerdictL3Delegated, string(grant.ID)
+		unwrap(f.svc.RecordVerdict(ctx, bobSup, req))(t)
+
+		unwrap(f.svc.TransferDossier(ctx, alice, d.ID, bob.ID, "bob continues"))(t)
+		unwrap(f.svc.SetFirst(ctx, bob, d.ID, domain.Setting{Reason: "mine now"}))(t)
+	})
+
+	t.Run("the space owner passes in person while no other member's machine runs the item", func(t *testing.T) {
+		f, d, _, _ := setup(t)
+		if _, err := f.svc.SetFirst(ctx, domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}, d.ID, domain.Setting{Reason: "x"}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("space owner's supervisor: err = %v, want forbidden", err)
+		}
+		unwrap(f.svc.SetFirst(ctx, owner, d.ID, domain.Setting{Reason: "urgent"}))(t)
+		machine(t, f, "alice-node", alice.ID)
+		testutil.SeedRun(t, f.backingStore(), f.dossier(d.ID), domain.RunWorker, "alice-node", f.clock.at)
+		if _, err := f.svc.SetFirst(ctx, owner, d.ID, domain.Setting{Reason: "urgent"}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("space owner over a run on alice's machine: err = %v, want forbidden", err)
+		}
 	})
 
 	t.Run("person and their supervisor from the same base revision", func(t *testing.T) {
@@ -379,7 +498,7 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 		for _, tc := range []struct {
 			actor domain.Principal
 			want  domain.ID
-		}{{alice, bob.ID}, {bob, alice.ID}} {
+		}{{bob, alice.ID}} {
 			_, err := svc.OKRPrune(ctx, tc.actor, true)
 			if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), string(tc.want)) || !strings.Contains(err.Error(), "teuet ask request") {
 				t.Fatalf("mixed-owner prune by %s: err = %v, want ErrForbidden naming %s", tc.actor.ID, err, tc.want)
@@ -679,7 +798,7 @@ func TestTransferDossier(t *testing.T) {
 	// 3. Owner who left the team (not in team_members): any human member can transfer their item.
 	leftDraft := f.draft()
 	leftDraft.Owner = "charlie" // never registered / no longer in team_members
-	leftItem := unwrap(f.svc.CreateDossier(ctx, alice, leftDraft))(t)
+	leftItem := unwrap(f.svc.CreateDossier(ctx, domain.Principal{ID: "charlie", Kind: domain.PrincipalHuman}, leftDraft))(t)
 	// Supervisor still refused even when owner left.
 	if _, err := f.svc.TransferDossier(ctx, bobSup, leftItem.ID, bob.ID, "take over"); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("supervisor transfer of departed owner err = %v, want ErrForbidden", err)

@@ -2759,9 +2759,9 @@ func TestQuotaReportResolvesCredentialAlert(t *testing.T) {
 				req.ResetsAt = ptr(ff.clock.at.Add(time.Hour))
 			}
 			snap := unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, req))(t)
-			check(t, ff.svc.Sweep(ctx))
 			alerts = unwrap(ff.db.tx.Alerts(ctx, ptr(domain.AlertOpen)))(t)
 			if req.OK {
+				check(t, ff.svc.Sweep(ctx))
 				equal(t, "open alerts after recovery", len(alerts), 0)
 				return
 			}

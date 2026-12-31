@@ -214,7 +214,7 @@ func TestGoalSteerReplacesDependencies(t *testing.T) {
 	o := unwrap(svc.CreateObjective(ctx, alice, "Deliver a report", 1))(t)
 	kr := unwrap(svc.CreateKeyResult(ctx, alice, o.ID, "Summarize results"))(t)
 	create := func(goal string, deps ...domain.ID) domain.Dossier {
-		return unwrap(svc.CreateDossier(ctx, alice, domain.DossierDraft{
+		return unwrap(svc.CreateDossier(ctx, bob, domain.DossierDraft{
 			KRID: kr.ID, Owner: bob.ID, Intent: domain.IntentDraft{Goal: goal}, DependsOn: deps,
 		}))(t)
 	}

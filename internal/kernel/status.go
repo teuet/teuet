@@ -219,7 +219,8 @@ func (s *service) loadStatusWaits(ctx context.Context, r store.Reader, w *workFa
 // statusLines is the one place that decides what waits for a member and what for their supervisor,
 // and why (SPEC §14.1); waitsForMember picks those lines out. Every live item has one line, and so has
 // each pressing inbox entry of the member without an item of its own. An item's line carries the
-// first entry about it: what only the person can settle, then questions, alerts and findings.
+// first decision about it: what only the person can settle, then questions and findings. Only what
+// offers a choice now is a decision.
 // Groups come in their order, the longest standing line first. explain completes the reasons of
 // failed checks.
 func statusLines(w workFacts, member domain.ID) []domain.StatusLine {
@@ -319,26 +320,16 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 		}
 		for _, g := range groups {
 			for _, a := range g.Alerts {
-				if a.NeedsPerson() != person || dispatch.RoutingRuleBlock(a.Message) { // the item's line carries the block as a note
+				// The token waste alert is the one alert with an answer to choose.
+				if a.Kind != domain.AlertTokenWaste || a.NeedsPerson() != person || item != "" {
 					continue
 				}
-				if a.Kind == domain.AlertTokenWaste {
-					if item != "" {
-						continue
-					}
-					message := redact(a.Message)
-					if a.Answer != nil {
-						message += fmt.Sprintf(" — earlier answer (%s by %s): %q", a.Answer.Option, a.Answer.By, a.Answer.Reason)
-					}
-					lines = append(lines, &domain.StatusLine{Group: group, Ref: a.ID,
-						Why: "alert", Title: "Token waste", Question: message, Next: "answer_alert", Since: a.OpenedAt, Member: member})
-					continue
+				message := redact(a.Message)
+				if a.Answer != nil {
+					message += fmt.Sprintf(" — earlier answer (%s by %s): %q", a.Answer.Option, a.Answer.By, a.Answer.Reason)
 				}
-				summary, _, _ := strings.Cut(cmp.Or(a.Message, string(a.Kind)), "\n\n")
-				line := entry(group, a.ID, "alert", "look", summary, a.OpenedAt, a.DossierIDs...)
-				if line != nil && person {
-					line.OwnerReason = "It concerns your machine, session or credentials."
-				}
+				lines = append(lines, &domain.StatusLine{Group: group, Ref: a.ID,
+					Why: "alert", Title: "Token waste", Question: message, Next: "answer_alert", Since: a.OpenedAt, Member: member})
 			}
 			if person {
 				continue // findings go to the supervisor first
@@ -353,6 +344,27 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 			}
 			for _, f := range g.Findings {
 				entry(group, f.ID, "finding", "acknowledge", cmp.Or(f.RecommendedAction, string(f.Category)), f.CreatedAt, f.DossierID)
+			}
+		}
+	}
+	// Any other alert offers nothing to choose, so it is no decision: it is a note on the line of its
+	// item, and one without such a line waits in its own.
+	for _, g := range groups {
+		for _, a := range g.Alerts {
+			if a.Kind == domain.AlertTokenWaste || dispatch.RoutingRuleBlock(a.Message) { // the item's line carries the block
+				continue
+			}
+			summary, _, _ := strings.Cut(cmp.Or(a.Message, string(a.Kind)), "\n\n")
+			if len(a.DossierIDs) == 1 {
+				if line := items[a.DossierIDs[0]]; line != nil {
+					if text := reasonText(summary); !slices.Contains(line.CheckAlerts, text) {
+						line.Notes = append(line.Notes, text)
+					}
+					continue
+				}
+			}
+			if line := entry(domain.StatusWaiting, a.ID, "alert", "", summary, a.OpenedAt, a.DossierIDs...); line != nil {
+				line.Member = ""
 			}
 		}
 	}

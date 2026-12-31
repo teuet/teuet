@@ -15,7 +15,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-var teamL3 = domain.Principal{ID: "l3-session", Kind: domain.PrincipalL3}
+var teamL3 = domain.Principal{ID: "owner", Kind: domain.PrincipalL3}
 
 func wantTeamError(t *testing.T, got, want error) {
 	t.Helper()

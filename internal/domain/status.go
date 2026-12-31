@@ -36,7 +36,7 @@ type StatusLine struct {
 	// Member is whose move it is, in the groups needs you and supervisor and where another member
 	// holds the item up; empty means everybody's.
 	Member ID `json:"member,omitempty"`
-	// Why is ask, alert, finding, decision, kr_landed, kr_idle, failed, parked, running, waiting, or
+	// Why is ask, alert, finding, decision, kr_landed, failed, parked, running, waiting, or
 	// quota_left, quota_units, quota_reserved, quota_paused, quota_unknown.
 	Why           string        `json:"why"`
 	Stage         PipelineStage `json:"stage,omitempty"`
@@ -47,6 +47,7 @@ type StatusLine struct {
 	Landed        bool          `json:"landed,omitempty"`       // on its target, but not confirmed
 	Return        *RoundReturn  `json:"return,omitempty"`       // the open reason for the present round (reopened / sent_back)
 	CheckAlerts   []string      `json:"check_alerts,omitempty"` // informational check waits
+	Notes         []string      `json:"notes,omitempty"`        // alerts on the item that offer nothing to choose
 	Question      string        `json:"question,omitempty"`     // what the inbox entry asks
 	More          int           `json:"more,omitempty"`         // further inbox entries on the same item
 	Ask           *Ask          `json:"ask,omitempty"`          // the Ask that Ref names
@@ -70,7 +71,6 @@ type StatusLine struct {
 	Next             string     `json:"next,omitempty"`
 	Until            *time.Time `json:"until,omitempty"`
 	UntilUnavailable string     `json:"until_unavailable,omitempty"`
-	Deadline         *Deadline  `json:"deadline,omitempty"` // of a Key Result without work
 }
 
 // Key names what the line is about: its item, or what stands there without one.

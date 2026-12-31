@@ -573,9 +573,13 @@ func TestQuotaProbeErrorIsFailoverNotCredential(t *testing.T) {
 	node := f.registerNode("node-quota")
 	_, err := f.svc.ReportProbe(t.Context(), domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}, ReportProbeRequest{PoolID: "pool-quota", NodeID: node.ID, Runtime: "fake", ErrorClass: "quota"})
 	check(t, err)
-	check(t, f.svc.Sweep(t.Context()))
 	if _, ok := f.openAlert(domain.AlertFailover, "quota_exhausted:pool-quota"); !ok {
 		t.Fatal("missing quota failover")
+	}
+	// No item waits for a run, so the failover is done at the next sweep.
+	check(t, f.svc.Sweep(t.Context()))
+	if _, ok := f.openAlert(domain.AlertFailover, "quota_exhausted:pool-quota"); ok {
+		t.Fatal("finished failover stays open")
 	}
 	if _, ok := f.openAlert(domain.AlertCredentialInvalid, "credential_invalid:pool-quota"); ok {
 		t.Fatal("quota raised credential alert")
@@ -593,9 +597,9 @@ func TestCompleteReserveRaisesNoAlert(t *testing.T) {
 			QuotaWindow: domain.QuotaWindow{ReservePercent: &reserve},
 		}))(t)
 		equal(t, "circuit", pool.Circuit, circuit)
-		check(t, f.svc.Sweep(t.Context()))
 		_, open := f.openAlert(domain.AlertFailover, "quota_exhausted:pool-bob")
 		equal(t, "failover alert", open, alerted)
+		check(t, f.svc.Sweep(t.Context()))
 		// The sweep must still see a quota closure, not a dead credential.
 		_, open = f.openAlert(domain.AlertCredentialInvalid, "credential_invalid:pool-bob")
 		equal(t, "credential alert", open, false)

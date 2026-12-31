@@ -6,35 +6,85 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Fixed
+## [0.15.0] - 2027-01-01
 
-- Retrying `teuet ask request` with the same `--action-token` and request returns the original Ask, even after an answer or timeout.
-- Fleet repositories no longer show "scanned" when `last_success` is unavailable, and Efficiency shows the "all history" window note and button title only when recorded history is no longer than the chosen window.
+### What changes for you
 
-- Opening an item panel now keeps its stages hidden under the detail skeleton until the item view arrives so the summary and unfolded stages fill in one step without layout shift, and on phones each stage's summary line uses the full content width below the stage name and durations.
-- Unavailable reasons emitted by the server on Evolution, Fleet, and other views (including `<root> is never scanned`, `no confirmed items with token usage`, and `no item is 24 hours old`) now translate to Chinese in `lib/messages/reasons.js` and `lib/i18n.js`.
-- Opening an item panel for a closed objective or key result no longer prints `true` under its heading, and opening Work directly at an item address keeps a skeleton in place of the panel head and title until the board arrives so the title never jumps down.
-- Ask answers that take a reason now send it to L0 and record it on the answer event, retrying after a conflict reloads the item (opening it instead of sending when a delivery changed), and Decisions waits for a non-empty reason before sending.
-- Keys, menus, focus, and language switches now stay on the active layer: the account menu opens above the desktop item panel and closes after sign-out, modal layers block background item and undo keys, only the open item panel answers `a` and `r`, Escape on the reason form closes only the form and restores focus after send, cancel, or Undo, Tab stays inside phone sheets across closed `<details>`, and switching language repaints an open item panel and the signed-out page.
-- Leaving Efficiency while its data is still loading no longer lets the late answer rewrite the address bar, page, or focus of the page now shown.
-- **Three page faults from the walkthrough are repaired.** Efficiency opened without a window in its address now leaves the window switch unmarked while keeping its size until the active window is known, the root reserves classic scrollbar room from the start without a visible strip on short pages or sideways overflow at 390 px, and the six-stage track line in Work ends at the edge of each stage sign instead of crossing through checkmarks.
+- **Authority follows the owner.** A command on another member's item or machine is refused unless the owner gave that authority before, through a grant, a transfer, a deputy, a machine that serves the team or an accepted work request.
+  Your own supervisor can now change the token and wall caps of your items.
+  Goals, key results, dependencies and merge points stay open to every member.
+- **A check can guard the branch.** With `"before_landing":true` on a required command check, the commit that is about to land must pass it first, also after a rebase.
+  A failure goes back to the writer with the output.
+- **Files travel with commits.** Every worker run has an output directory named in `TEUET_OUTPUT_DIR`.
+  Files left there reach the reviewer and dependent items, never a branch, so a report no longer has to be committed to be read.
+- **Decisions lists only what you can decide now.** Notices and alerts without an answer are notes on their item or wait in status, and a quota failover alert resolves once the failover is done.
+- **Work is steadier and works without a mouse.** Parts unfold and close softly, in-page jumps glide to their target, and keys and focus stay on the layer you are using.
+  Dialogs, sheets and menus open, close and return focus in one way.
+  On phones the goal bar follows as you scroll.
+- **Pages load lighter.** The first opening transfers clearly less, pages keep their shape while loading, long Work pages scroll with less effort, and an opened item fills in one step.
+- **A node that is ahead of its server says so.** `teuet node doctor` warns and names the `teuet node upgrade --to <version>` command.
+
+### Known limits
+
+- Every member can still read all items, and decision lists are not yet limited to their member. The limits above apply to changes.
+- A `before_landing` check needs an item with a repository and has to be a required command check other than `scoped-go-test`.
+- Existing credentials stay valid, including those issued for another member before v0.12.0.
+- The supervisor judges the intent of an invitation. A verified quote that names the member can pass even if it says to refuse the invitation.
+- The board still reads finished items' pipelines. Opening it can take longer as history grows.
+- Without `before_landing`, Git deliveries can land before checks and review finish. A failed commit can stay on the branch after a repair is parked or cancelled.
+  Teuet relies on outside CI to report results. Checks can miss a failure fixed between tested commits.
+  If the failed commit is unknown or several items could be responsible, the supervisor gets a notice only.
+  The notice names at most the newest 20 landings.
+- For several repositories, the automatic scoped Go check lists failing packages on the bases. Use required command checks to test the repositories together.
+  A merge lands one target at a time. If a later target fails, earlier ones stay landed.
+- The server and hosted supervisor run on Linux, macOS or WSL. Native Windows workers require Windows 11.
+  Process CPU and memory readings require Linux. macOS and Windows workers report both as unavailable.
+- `agy` does not report its context window size, so a hosted `agy` supervisor leaves its context window unknown until `host_l3.context_window` is set in `node.json`.
+- Deliveries made before v0.14.0 do not have recorded commit messages.
+- Estimates use today's declared prices. Runs before v0.11.0 lack separate prompt cache write counts.
+  Without a `cache_write` rate, estimates price writes as input.
+- The first automatic upgrade of a hosted supervisor from v0.10.0 or earlier still changes its lease.
+- Closing a reopened item as right requires proof that the delivery matches the earlier one. A truncated diff alone cannot prove a match.
+
+### Breaking
+
+- **Authority.** L0 refuses with `forbidden` a command on another member's item or machine without authority the owner gave.
+  On items this covers filing for a member, every steer except a plain remark (so also caps, park, cancel and `--now`), `order`, `first`, title, due date, `move`, `fold`, `okr prune --apply`, claiming work, a person's direct or relayed verdict, a decision on an audit finding and a recheck that reopens.
+  `limit` on a key result and `l2 on|off` need authority over the goal's owner and every unfinished item beneath.
+  `limit` on a node needs its owner, and `limit` on a runtime needs the owner of every node that offers it.
+  The space owner still passes in person on items that do not run on another member's node, but not for caps or machines.
+- **Caps.** An owner's supervisor may change the token and wall cap of the owner's items. Other automated roles still change no cap.
+- **Status.** `teuet status --json` no longer has `kr_idle` lines or their `deadline`: a key result with a due date ahead has no line.
+  Lines add `notes`, and a deadline adds `ahead`. Of the alerts, only `token_waste` stands in the decisions list.
+- **Output directory.** `TEUET_OUTPUT_DIR` is now set for every worker run, so it no longer means an item without a repository.
+  A delivery with files lists the commit artifacts and, last, the bundle.
+- **Work requests.** `teuet ask request` with the same `--action-token` and request returns the first Ask; a different request under that token conflicts.
+  Opening any other Ask with an action token is refused.
+
+### Upgrade from v0.14.0
+
+Upgrade the server, command line, nodes and adapters together. Follow [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) to upgrade or roll back.
+
+The database schema does not change for SQLite (v51, `202612302300`) or Postgres (20, `202612302300`); no migrations are added and `teuet serve` writes no pre-upgrade SQLite backup.
+
+A v0.14.0 hosted supervisor running with `upgrade_policy: auto` upgrades and hands over its lease and session without a manual restart. After a manual install, restart the host service as in [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) so it runs v0.15.0, because `contract_version` stays at `9` and the running host will not switch on its own.
+
+Pin unmarked contracts and runtime adapters to `v0.15.0`. The runtime handshake stays at `1.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
+
 ### Added
 
 - **Check a commit before it lands.** Set `"before_landing":true` on a required command check in `--check` JSON or the API to guard the branch history. The node checks the exact candidate again after a rebase, returns failures and their output to the writer, and shows the retry wait when the check is inconclusive.
 
 ### Changed
 
+- Breaking: a command on another member's item or machine is now refused unless the owner gave the authority (a grant, transfer, deputy, serving machine or accepted work request). This covers filing for a member, a person's or relayed verdict, a finding decision, a recheck that reopens, `l2 on|off` and `limit` on a node or runtime; the space owner passes in person on items. An owner's supervisor may now change the caps of the owner's items.
 - SPEC §4.11 now documents which exit codes pass, fail or leave a plain acceptance command inconclusive.
-
 - **An item with a repository can deliver files beside its commit.** Every worker now has `TEUET_OUTPUT_DIR`; files left there reach the reviewer and dependent items, never the branch, so a report no longer has to be committed to be read. A script that took that variable to mean an item without a repository has to look for the checkout instead. Upgrade the server and its nodes together.
 - **The first opening of Work and other views transfers clearly less.** The shell no longer fetches action-sheet modules at startup unless unresolved actions exist in session storage, defers commit diff rendering and the Evolution view until needed, registers per-area message dictionaries with their owning views or deferred modules, trims blank lines and CSS indentation in the generated bundles, and warms deferred modules once the page is idle.
 - **Scrolling through a long Work page costs the browser clearly less.** Key result row lists (`.kr-rows`) now let the browser lay them out once at the current width and keep their real heights via `contain-intrinsic-block-size: auto none` before turning on `content-visibility: auto` (with room for the jump glow), so off-screen key results skip hit testing and painting without jerking or shifting wrapped rows on phones while keeping jumps, glow, find in page, sticky headers, folding, tooltips, and focus rings working as before.
-
 - **Pages take their shape at once and stay still while loading.** Work now reserves the full phone height of the goal bar, shows a goal-line placeholder filling the first screen of the map, hides the map legend, view switch and sidebar shortcuts until data arrives, and measures the map with portal fonts already active; Insights and Activity paint their title, switch and controls before the first read finishes, and Efficiency reserves the wrapped window note line on phones.
-
 - **Folding a key result in Work moves only what it has to move.** Key result blocks now carry `contain: layout style` so folding or unfolding one no longer forces PrePaint across every key result below it, without changing layout, tooltips, focus rings, sticky headers, or jump targets.
 - **Floating layers open, close and return focus in one way.** Dialogs, action sheets, the item sheet, the evidence drawer, the command palette, the shortcuts overlay, and the account and action-bar menus now share one helper that moves focus in and returns it to the opener, closes on Escape or an outside click when nothing typed would be lost, opens the command palette and shortcuts overlay at once while animating action-sheet entry and mirroring every exit with `leave()` (which toast messages also share without taking focus or closing on Escape or an outside click) while ignoring clicks and keys on closing layers without delaying the next action, anchors the phone account menu right below its button, and finishes immediately under `prefers-reduced-motion`.
-
 - **Page switches look and work the same everywhere.** Work (By goal / By person), Activity (Feed / Decisions), Insights (Efficiency / Evolution and its time windows) and Joining (macOS / Linux / WSL) now share one sliding-mark switch with arrow, Home and End keys and matching ARIA roles; the Insights time windows sit below the switch so it no longer jumps on a phone, and browser Back and Forward slide in place without rebuilding the page.
 - **Work stays idle at rest and avoids forced layouts while opening.** The moving light on a running row's stage track now animates `transform` on its own clipped layer instead of `background-position`, and Work defers rail fade and active-objective measurements until after layout.
 - **Work unfolds and closes softly.** Key result rows and placeholders, more/fewer rows, cancelled rows, number history lines, map filters, the what-holds banner, phone map goals and the plan box glide in height and opacity under 250 ms, reverse cleanly on a second click, animate only in-view parts on Expand all, and jump straight to their end state under reduced motion.
@@ -43,21 +93,28 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Decisions lists only what somebody can choose now. Notices and alerts without an answer (all but `token_waste`) are notes on their item or wait in status, a quota failover alert resolves once the failover is done, and a key result with a due date ahead has no status line (`kr_idle` and the line's `deadline` are gone; `notes` and a deadline's `ahead` are new).
+- Retrying `teuet ask request` with the same `--action-token` and request returns the original Ask, even after an answer or timeout.
+- Fleet repositories no longer show "scanned" when `last_success` is unavailable, and Efficiency shows the "all history" window note and button title only when recorded history is no longer than the chosen window.
+- Opening an item panel now keeps its stages hidden under the detail skeleton until the item view arrives so the summary and unfolded stages fill in one step without layout shift, and on phones each stage's summary line uses the full content width below the stage name and durations.
+- Unavailable reasons emitted by the server on Evolution, Fleet, and other views (including `<root> is never scanned`, `no confirmed items with token usage`, and `no item is 24 hours old`) now translate to Chinese in `lib/messages/reasons.js` and `lib/i18n.js`.
+- Opening an item panel for a closed objective or key result no longer prints `true` under its heading, and opening Work directly at an item address keeps a skeleton in place of the panel head and title until the board arrives so the title never jumps down.
+- Ask answers that take a reason now send it to L0 and record it on the answer event, retrying after a conflict reloads the item (opening it instead of sending when a delivery changed), and Decisions waits for a non-empty reason before sending.
+- Keys, menus, focus, and language switches now stay on the active layer: the account menu opens above the desktop item panel and closes after sign-out, modal layers block background item and undo keys, only the open item panel answers `a` and `r`, Escape on the reason form closes only the form and restores focus after send, cancel, or Undo, Tab stays inside phone sheets across closed `<details>`, and switching language repaints an open item panel and the signed-out page.
+- Leaving Efficiency while its data is still loading no longer lets the late answer rewrite the address bar, page, or focus of the page now shown.
+- **Three page faults from the walkthrough are repaired.** Efficiency opened without a window in its address now leaves the window switch unmarked while keeping its size until the active window is known, the root reserves classic scrollbar room from the start without a visible strip on short pages or sideways overflow at 390 px, and the six-stage track line in Work ends at the edge of each stage sign instead of crossing through checkmarks.
 - **First-glance page faults across Activity, Decisions, Fleet, Efficiency and Evolution are repaired.** `.evidence-link` no longer draws a ring around its 44 px touch area, `.pill-estimated` inside `.kpi-block` stays as wide as its label, joined cost notes in Fleet and Efficiency translate through `translateReason` with the first two clauses inline and the rest folded behind `details.reason-more`, known L0 Ask options translate in both languages while unknown options stay verbatim, Activity Feed day labels render in Chinese when Chinese is active, and Feed titles keep their full text so CSS ellipses them only when the line runs out of room.
 - Setting `"resume_args": []` on a hosted supervisor now restarts fresh with the same arguments as a first start (including `extra_args` and `agy`'s default flags) instead of dropping them.
-
-### Fixed
-
 - `teuet node doctor` now compares its release version with the server's advertised version and warns with the `teuet node upgrade --to <version>` command when they differ.
-
-### Fixed
-
 - **The phone goal bar in Work follows the reader.** Scrolling or jumping to another goal in the narrow layout now scrolls the horizontal goal bar smoothly (or at once under `prefers-reduced-motion`) to keep the current goal visible while yielding to a finger or pointer on the bar, updates the edge fade when a goal count widens, and moves the current mark to the next goal when the first goal leaves the page.
 - **Work opens items again after a brief server outage.** Failed lazy module imports are no longer cached, report an error with Retry right away, and retry with a fresh URL so browsers ask the server again once it returns.
 - **Six page-level web UI faults repaired.** The missing-link button on `/join` now navigates to `/` instead of staying on `/join`, `/join` now offers language and theme controls, opening an item panel no longer sets or transitions `margin-right` on `.view-root`, `html` reserves a stable scrollbar gutter so the top bar does not shift between short and long pages, hiding the tab pauses CSS animations across every page (not only Work), and deep-linked questions show their focus ring only while focused.
 - Every in-page jump in Work glides smoothly to centre its target (or its heading for tall goals) and marks it once with a live glow on arrival, yielding to wheel, touch or key input, landing at once with a still mark under `prefers-reduced-motion`, and following the active entry smoothly in the command palette.
 - **Work is usable without a mouse.** `j`/`k` now move through item rows only, `o` folds the key result of the marked row before falling back to the selected item, clicking Refresh updates the open view in place without losing focus when the address has not changed, live updates keep focus on map summary links and `aria-current` on the marked row, long goal and key result titles wrap at 640 px and below, and truncated titles on wide screens open via keyboard focus and touch.
 - **Work map and sidebar stay truthful with few or no goals.** Unfiled items name Unfiled once without a key-result count and clicking their map block scrolls to the block; empty spaces and all-closed spaces without items hide the map and view bar and report when closed objectives exist (`closed_objectives` added to `BoardView`, contract 9); spaces where all goals are closed show `0/0` instead of `unknown`; partial expectations share one board-plan rule between the sidebar and the map dial; idle future-dated key results no longer drop bare handle links into the summary or hide "Nothing in flight"; and dated goals without expectations keep their time tick without showing elapsed time as a progress percentage.
+- A node that lost its receipt after moving a branch gets the missing required checks run on the landed commit.
+- After a withdrawn delivery the next worker starts in a fresh directory, so a dropped change cannot be delivered again.
+- A reason given for cancelling an item in the web pages is kept, and finding decisions send the finding they answer.
 
 ## [0.14.0] - 2026-12-31
 

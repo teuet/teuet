@@ -562,7 +562,7 @@ function krChip(kr, p) {
     case "landed_open":
     case "no_work":
       const label = kr.state === "landed_open" ? "work.chip.landedOpen" : "work.noWork";
-      chip = stateChip(kr.state, k.deadline && !k.deadline.overdue ? t("work.why.kr_idle", { date: k.deadline.due_on }) : t(label));
+      chip = stateChip(kr.state, k.deadline?.ahead ? t("work.why.kr_idle", { date: k.deadline.due_on }) : t(label));
       break;
     case "paused":
       chip = stateChip("paused", t("work.paused"));
@@ -1220,7 +1220,7 @@ export function whyText(l) {
   if (l.why === "running" || l.why === "failed") why = t(`work.phrase.${l.why}`, { stage: stageName(l.stage || "work") });
   else if (l.why === "waiting") why = t("work.phrase.waiting");
   else if (l.group === "waiting" && l.member) why = t("work.why.member", { why: t(`work.why.${l.why}`), member: l.member });
-  else why = t(`work.why.${l.why}`, { left: l.left || "", date: l.deadline?.due_on || "" });
+  else why = t(`work.why.${l.why}`, { left: l.left || "" });
   return l.return?.kind ? `${t(`work.phrase.${l.return.kind}`)} · ${why}` : why;
 }
 
@@ -1245,7 +1245,7 @@ function nextText(l, asOf) {
 export function detailText(l, asOf) {
   const wait = waitText(l);
   return [
-    l.question && l.question + (l.more ? ` (+${l.more})` : ""), askRoutingText(l),
+    l.question && l.question + (l.more ? ` (+${l.more})` : ""), askRoutingText(l), ...(l.notes || []),
     l.return?.reason && l.return.reason !== l.reason && l.return.reason,
     l.why === "decision" && l.stage && t("work.phrase.failed", { stage: stageName(l.stage) }),
     l.landed && t("work.phrase.landed"),

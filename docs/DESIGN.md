@@ -257,11 +257,12 @@ A rule unused for 30 days is proposed for deletion, unless a person gave it.
 ## 9. Keeping the Loops Honest
 
 ![Figure 8: Three-loop coupling diagram, human-only zone, and five anti-gaming guardrails](figures/08-loops-guardrails-matrix.png)
-*Figure 8: The execution, audit, and evolution loops exchange data freely, but evaluation criteria, visibility thresholds, and budget caps remain permanently human-only.*
+*Figure 8: The execution, audit, and evolution loops exchange data freely, but evaluation criteria, visibility thresholds, and budget thresholds remain permanently human-only, and no loop changes a budget cap.*
 
 Running three adaptive loops concurrently invites reward hacking and oscillation unless structural rules separate what adapts from what evaluates:
 
 - **Human-only zone:** Metric definitions, offline evaluation sets, visibility thresholds (Ask and alert triggers), audit triggers, and budget caps sit outside RSI's write boundary.
+  An item's token and wall caps are its owner's, changed in person or by the owner's own L3 (SPEC §7.1); budget thresholds stay human-only.
   Evolution can never reduce measured active corrections by hiding problems from humans.
 - **Few comparisons at once:** At most two changes (rules, anti-patterns, or lenses) are compared at the same time, each with its own halves, and their reports name each other.
 - **No AI self-scores:** A comparison is judged by first-delivery acceptance and problems within the first 24 hours, never by a model's opinion of itself.
@@ -271,7 +272,7 @@ Running three adaptive loops concurrently invites reward hacking and oscillation
 
 ## 10. Working as a Team
 
-Each member's L3 works on that member's machine and quota.
+Each member's L3 works on that member's machine and quota, and never leases, steers or stops work on another's.
 Sharing quota or running a teammate's dossiers is an option, off until its owner turns it on.
 Goals, evidence, decisions, and the harness genome are common to all.
 (See SPEC §7.)
@@ -284,7 +285,8 @@ Goals, evidence, decisions, and the harness genome are common to all.
 - **Upstream changes:** When an upstream dossier gets a new goal or date, is parked or cancelled, or goes back to rework, L2 checks which dependents are affected and tells the L3s that need to know.
   Their work is not stopped automatically.
 
-Only an item's owner, their own supervisor, L2, and L0 rules may change an item.
+Only an item's owner, their own supervisor, L2, L0 rules, and the space owner in person may change an item.
+Anybody else needs the owner's consent first, by request, grant or transfer.
 State-mutating steers use optimistic concurrency (`base_rev` compare-and-swap); stale writes are rejected with the intervening diff.
 Remarks from others stay on the item without entering run briefs or reaching running workers, and notify the owner's supervisor (or the owner when there is none).
 

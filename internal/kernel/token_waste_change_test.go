@@ -22,7 +22,7 @@ func tokenWasteChangeFixture(t *testing.T, option string) (*fleetFixture, domain
 		for i := range 5 {
 			draft := f.draft()
 			draft.Owner = member.ID
-			d := unwrap(f.svc.CreateDossier(ctx, owner, draft))(t)
+			d := unwrap(f.svc.CreateDossier(ctx, domain.Principal{ID: member.ID, Kind: domain.PrincipalHuman}, draft))(t)
 			cause, tokens := domain.RunCauseFirst, int64(100)
 			if i < repeated {
 				cause, tokens = domain.RunCauseRejected, repeatTokens

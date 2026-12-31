@@ -122,6 +122,13 @@ and animates only live work. Item pages show full commits and aligned stage
 files, and Efficiency keeps every figure visible with partial coverage marks and
 second-accurate windows. See [CHANGELOG](../CHANGELOG.md).
 
+## Shipped in v0.15.0
+
+Changes on another member's items and machines need authority the owner gave.
+A required check can hold a commit until it passes, items deliver files beside
+their commit, and the decisions list holds only choices somebody can make. Work
+is steadier, lighter and usable from the keyboard. See [CHANGELOG](../CHANGELOG.md).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel

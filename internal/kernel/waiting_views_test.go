@@ -103,11 +103,10 @@ func TestEveryViewSaysTheSameWaits(t *testing.T) {
 		{alice, aliceL3, map[domain.ID]string{
 			"approve": "person decision approve", "granted": "L3 decision approve", "refused": "person ask answer", "conflict": "L3 ask answer", "escalated": "L3 decision decide",
 			"failed": "L3 failed decide", "orphan": "L3 waiting decide", "audited": "L3 finding acknowledge",
-			"late": "L3 alert look", alone: "L3 alert look", sharedAlert: "L3 alert look",
 			"risky": "person ask answer", kr.ID: "L3 kr_landed close",
 		}},
 		{bob, bobL3, map[domain.ID]string{
-			"shared": "person ask answer", "bobs": "person decision approve", sharedAlert: "L3 alert look",
+			"shared": "person ask answer", "bobs": "person decision approve",
 		}},
 	} {
 		t.Run(string(tc.person.ID), func(t *testing.T) {
@@ -152,7 +151,7 @@ func TestEveryViewSaysTheSameWaits(t *testing.T) {
 			}
 			if member == alice.ID {
 				l := lineOf(status, idle.ID)
-				if l == nil || l.Group != domain.StatusWaiting || l.Why != "kr_idle" || l.Next != "" || l.Deadline.DueOn != idle.DueOn {
+				if l != nil {
 					t.Errorf("goal without work before its due date = %+v", l)
 				}
 			}
@@ -178,8 +177,8 @@ func TestEveryViewSaysTheSameWaits(t *testing.T) {
 					}
 				}
 			}
-			if l, ok := byKey["risky"]; member == alice.ID && (!ok || l.Ask == nil || l.Ref != risky.ID || l.More != 1) {
-				t.Errorf("risky = %+v, want its question and one more", l)
+			if l, ok := byKey["risky"]; member == alice.ID && (!ok || l.Ask == nil || l.Ref != risky.ID || len(l.Notes) != 1) {
+				t.Errorf("risky = %+v, want its question and one note", l)
 			}
 			same("attention", append(attention.Owner, attention.L3...), len(got))
 			brief := unwrap(f.svc.L3Brief(ctx, tc.supervisor, member))(t)
@@ -194,12 +193,22 @@ func TestEveryViewSaysTheSameWaits(t *testing.T) {
 				}
 			}
 			for _, l := range wake.Status {
-				if !reflect.DeepEqual(l, byKey[l.Key()]) {
-					t.Errorf("woke for %+v\nstatus has %+v", l, byKey[l.Key()])
+				if shown := lineOf(status, l.Key()); shown == nil || !reflect.DeepEqual(l, *shown) {
+					t.Errorf("woke for %+v\nstatus has %+v", l, shown)
+				}
+			}
+			// An alert without an item offers nothing to choose: it waits, and still wakes.
+			notices := []domain.ID{sharedAlert}
+			if member == alice.ID {
+				notices = append(notices, alone)
+			}
+			for _, id := range notices {
+				if l := lineOf(wake.Status, id); l == nil || l.Group != domain.StatusWaiting {
+					t.Errorf("alert %s = %+v, want it to wake as a waiting line", id, l)
 				}
 			}
 			for _, l := range waiting {
-				if (l.Why == "ask" || l.Why == "alert" || l.Why == "finding") && lineOf(wake.Status, l.Key()) == nil {
+				if (l.Why == "ask" || l.Why == "finding") && lineOf(wake.Status, l.Key()) == nil {
 					t.Errorf("%s woke nobody", l.Key())
 				}
 			}
@@ -213,7 +222,7 @@ func TestEveryViewSaysTheSameWaits(t *testing.T) {
 	for _, l := range attention.Owner {
 		equal(t, string(l.Key())+" group", l.Group, domain.StatusNeedsYou)
 	}
-	equal(t, "nothing lost", len(attention.Owner), 13)
+	equal(t, "nothing lost", len(attention.Owner), 10)
 
 	// Alice sees whom her item waits for, and Bob's question does not stand with hers.
 	for _, l := range unwrap(f.svc.Now(ctx, alice.ID))(t).Status {

@@ -119,8 +119,8 @@ func TestFutureKRWithoutWork(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			now := unwrap(f.svc.Now(t.Context(), owner.ID))(t)
 			line := lineOf(now.Status, f.kr.ID)
-			if line == nil || line.Group != domain.StatusWaiting || line.Why != "kr_idle" || line.Next != "" || line.Deadline == nil || line.Deadline.DueOn != due {
-				t.Fatalf("idle goal: %+v", line)
+			if line != nil {
+				t.Fatalf("goal before its due date %s: %+v", due, line)
 			}
 		})
 	}

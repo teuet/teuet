@@ -126,6 +126,10 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) (bool,
 			req.GrantRef = string(grant)
 		}
 		onBehalfOf, err := c.verifyVerdict(req, d, verify)
+		// A grant carries a delegated verdict; relayed words only reach the supervisor's own items.
+		if err == nil && req.Provenance == domain.VerdictHumanRelayed {
+			err = c.requireMayDecide(d)
+		}
 		if errors.Is(err, ErrForbidden) {
 			*refused = err
 			ev := c.event(domain.EventVerdictRejectedProvenance, domain.EntityDossier, d.ID, &d.ID)
@@ -136,6 +140,10 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) (bool,
 			return domain.Verdict{}, err
 		}
 		req.OnBehalfOf = onBehalfOf
+	} else if req.Provenance == domain.VerdictHuman {
+		if err := c.requireMayDecide(d); err != nil {
+			return domain.Verdict{}, err
+		}
 	}
 	if req.IntentRev != d.Intent.Rev {
 		if req.Provenance == domain.VerdictHumanRelayed && req.Decision == domain.DecisionApprove {

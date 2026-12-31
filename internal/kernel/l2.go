@@ -262,6 +262,9 @@ func (s *service) SwitchL2(ctx context.Context, actor domain.Principal, scope do
 		if err != nil {
 			return err
 		}
+		if err := c.requireMayChangeL2(kind, scope); err != nil {
+			return err
+		}
 		ev := c.event(domain.EventL2Switched, kind, scope, nil)
 		if kind == domain.EntityDossier {
 			ev.DossierID = &scope
@@ -372,6 +375,38 @@ func (c command) unresolvedUpstreamDetails(d domain.Dossier, triggers []domain.W
 }
 
 const l2OffHeadline = "L2 is off, so its event comes to you,"
+
+func (c command) requireMayChangeL2(kind domain.EntityKind, id domain.ID) error {
+	switch kind {
+	case domain.EntityDossier:
+		d, err := c.tx.Dossier(c.ctx, id)
+		if err != nil {
+			return err
+		}
+		return c.requireMayChangeItem(d.Owner, d.ID)
+	case domain.EntityKeyResult:
+		kr, err := c.tx.KeyResult(c.ctx, id)
+		if err != nil {
+			return err
+		}
+		return c.requireMayChangeGoal(kr.Owner, kr.ID)
+	}
+	o, err := c.tx.Objective(c.ctx, id)
+	if err != nil {
+		return err
+	}
+	all, err := c.tx.KeyResults(c.ctx)
+	if err != nil {
+		return err
+	}
+	var krs []domain.ID
+	for _, kr := range all {
+		if kr.ObjectiveID == o.ID {
+			krs = append(krs, kr.ID)
+		}
+	}
+	return c.requireMayChangeGoal(o.Owner, krs...)
+}
 
 func (c command) l2Scope(id domain.ID) (domain.EntityKind, error) {
 	_, err := c.openDossier(id)

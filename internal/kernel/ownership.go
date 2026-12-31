@@ -12,18 +12,111 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// mayChangeItem reports whether c.actor may change an item owned by owner (SPEC §7.1).
-// Allowed: the owner and their supervisor, which has the same ID;
-// L2 (a coordinator run, within its existing shard/lease limits) and L0.
-func (c command) mayChangeItem(owner domain.ID) bool {
-	return c.actor == l0 || c.actor.Kind == domain.PrincipalRun || canPlan(c.actor) && c.actor.ID == owner
+// mayChangeItem reports whether c.actor may change what the member owner has (SPEC §7.1).
+// item is the existing item concerned; it is "" for a new item, a goal, a machine or a cap,
+// which the space owner does not pass.
+func (c command) mayChangeItem(owner, item domain.ID) (bool, error) {
+	if c.actor == l0 {
+		return true, nil
+	}
+	member := c.actor.ID
+	switch c.actor.Kind {
+	case domain.PrincipalL3:
+		if member != owner {
+			// A supervisor under another name still acts for the member of its credential.
+			byMember, err := store.ByMember(c.ctx, c.tx)
+			if err != nil {
+				return false, err
+			}
+			member = byMember(c.actor).ID
+		}
+	case domain.PrincipalNode:
+		node, err := c.tx.Node(c.ctx, c.actor.ID)
+		if err != nil {
+			return false, err
+		}
+		member = node.Owner
+	case domain.PrincipalRun:
+		run, err := c.tx.Run(c.ctx, c.actor.ID)
+		if err != nil {
+			return false, err
+		}
+		// L2 and runs of no item act within the limits of their lease.
+		if run.Role == domain.RunCoordinator || run.DossierID == nil {
+			return true, nil
+		}
+		d, err := c.tx.Dossier(c.ctx, *run.DossierID)
+		if err != nil {
+			return false, err
+		}
+		member = d.Owner
+	}
+	if member == owner {
+		return true, nil
+	}
+	if item == "" || c.actor.Kind != domain.PrincipalHuman || c.bySupervisor() {
+		return false, nil
+	}
+	// The space owner passes in person, unless the item runs on another member's machine.
+	spaceOwner, err := c.teamOwnerID()
+	if err != nil || c.actor.ID != spaceOwner {
+		return false, err
+	}
+	runs, err := c.tx.Runs(c.ctx, &item)
+	if err != nil {
+		return false, err
+	}
+	for _, run := range runs {
+		if run.EndedAt != nil || run.LeaseEpoch == 0 {
+			continue
+		}
+		node, err := c.tx.Node(c.ctx, run.NodeID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return false, err
+		}
+		if err == nil && node.Owner != c.actor.ID {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
-func (c command) requireMayChangeItem(owner domain.ID) error {
-	if !c.mayChangeItem(owner) {
+func (c command) requireMayChangeItem(owner, item domain.ID) error {
+	ok, err := c.mayChangeItem(owner, item)
+	if err == nil && !ok {
 		return ownedBy(owner, fmt.Sprintf("--to %s --goal \"...\"", owner))
 	}
+	return err
+}
+
+// requireMayChangeGoal is for a command on whole key results: it needs the goal's owner, if set,
+// and every unfinished item beneath.
+func (c command) requireMayChangeGoal(owner domain.ID, krs ...domain.ID) error {
+	if owner != "" {
+		if err := c.requireMayChangeItem(owner, ""); err != nil {
+			return err
+		}
+	}
+	dossiers, err := c.tx.Dossiers(c.ctx)
+	if err != nil {
+		return err
+	}
+	for _, d := range dossiers {
+		if slices.Contains(krs, d.KRID) && !domain.TerminalState(d.State) {
+			if err := c.requireMayChangeItem(d.Owner, d.ID); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
+}
+
+func (c command) requireMayChangeMachine(node domain.Node) error {
+	ok, err := c.mayChangeItem(node.Owner, "")
+	if err == nil && !ok {
+		return fmt.Errorf("%w: machine %s is owned by %s; ask them with `teuet say --to %s`", ErrForbidden, node.ID, node.Owner, node.Owner)
+	}
+	return err
 }
 
 func ownedBy(owner domain.ID, request string) error {

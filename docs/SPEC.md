@@ -116,7 +116,7 @@ The core objects are Dossier, Run, Artifact, Verdict and Ask.
 | Field | Type | Notes |
 |---|---|---|
 | `id`, `kr_id` | id, ref<KR> | Exactly one KR. |
-| `owner` | principal (human) | Sole human with change authority (§7.1). For an item an L3 creates, L0 sets the L3's member whatever owner was requested. |
+| `owner` | principal (human) | The member whose item it is (§7.1). For an item an L3 creates, L0 sets the L3's member whatever owner was requested. |
 | `rev` | int | Incremented by every state-mutating change; target of `base_rev` CAS. |
 | `intent` | object | `{intent_rev, goal, acceptance:[]Check, design_first?, sha256}`. A change makes a new `intent_rev` and hash and needs no approval. `design_first` resets to `false` on each new goal revision unless given again. |
 | `acceptance[]` | Check | `{id, kind:enum{probe,mutation,human,review}, spec, required, fail_on_base, final?, before_landing?, rule_id?}`; see below. |
@@ -253,8 +253,8 @@ Invariant **A1**: artifacts are immutable, and none invalidates another automati
 
 | Provenance | Written by | Requirements |
 |---|---|---|
-| `human` | Human token, in the dashboard or the CLI | — |
-| `human-relayed` | L3 token | Verbatim `quote`, and a `source_msg_id` that the message verifier accepted before the write (§7.5, §12.1) |
+| `human` | Human token, in the dashboard or the CLI | The person may change the item (§7.1) |
+| `human-relayed` | L3 token | The supervisor's own member may change the item (§7.1); verbatim `quote`, and a `source_msg_id` that the message verifier accepted before the write (§7.5, §12.1) |
 | `l3-delegated` | L3 token | A human's authorization grant that covers the decision, repository and item |
 | `agent` | Run token | Reviewer, auditor or verifier output |
 
@@ -424,7 +424,7 @@ A `goal_acceptance` payload names what changes: `intent` (`goal`, `title`, `acce
 - L0 keeps what is omitted.
   An empty list, `none` for the tier or 0 for a cap clears.
   A repository that stays keeps its `paths_hint` unless a new one is given.
-  Only the owner in person changes a cap.
+  Only the member who owns the item changes its cap, in person or through their supervisor (§6.10, §7.1); the space owner and a deputy do not, and another member gets there only by a transfer or a work request.
   Set one or both caps in a separate steer without planning changes.
   Checks of active rules stay (§6.5): the result lists the checks added, removed and kept by a rule, and a clear that would change nothing is refused.
 - A title, routing or cap alone keeps the intent revision, delivery and evidence.
@@ -1541,6 +1541,8 @@ Every proposal MUST try rungs in order and justify skipping any; for a repeated 
 
 ### 6.10 Forbidden zone (human-only)
 Automated processes (proposer, auditor, router, L2, L3) MUST NOT modify: **metric definitions** (including failure taxonomy and hit definition), **acceptance**, **permissions** (autonomy envelope and taxonomy, §9.10), **evaluation sets**, **what people are asked** (Ask and alert thresholds, inbox tier rules), **audit trigger conditions**, and **budget caps**.
+The one exception: L3 may change the token and wall cap of an item its own member owns (§7.1), never of another member's item.
+Proposer, auditor, router and L2 change no cap, and the budget thresholds stay human-only.
 
 ### 6.11 Cold start
 Observations record from ledger seeding, from which the **2-week** shadow window counts.
@@ -1555,10 +1557,18 @@ With insufficient samples, proposals argue from named cases.
 
 **Who may change an item.**
 Its owner; the owner's supervisor; L2 and the rules of L0 within their limits.
-One kernel check decides this for every command that changes or removes an item: every steer scope but a plain remark, `order`, `limit` on its KR, `first`, title, due date, `move`, `fold`, `okr prune --apply`, and claiming work for it.
-L0 refuses anyone else, writes nothing, and names the owner and `teuet ask request`.
-Verdicts, reviews, audit findings, rechecks and grants judge an item without changing it.
-An item may depend on another person's.
+Every principal acts for one member: a person and their supervisor for the member whose ID they carry (§7.6), a node for its owner, a run for the owner of its item.
+One kernel check compares that member with the `owner` of the item or node, whatever the kind of the principal; what is reserved to the person (§7.8) stays so.
+- On an item it gates filing it for a member, every steer scope but a plain remark (so also caps, park, cancel and `--now`), `order`, `first`, title, due date, `move`, `fold`, `okr prune --apply`, claiming work for it, a person's verdict, direct or relayed, a decision on its audit finding, and a recheck that reopens it.
+  `limit` on a KR and `l2 on|off` need it for the goal's owner, if set, and for every unfinished item beneath.
+- On a machine it gates `limit node/<ID>`; `limit` on a runtime needs it for every machine that offers the runtime.
+  Leases follow §9.3.
+  A run is stopped or steered only through its item.
+- The space owner (`teuet init --owner`) passes it in person, never through their supervisor, for an existing item without a run leased on another member's machine, and for no machine or cap (§8.3 has the one exception for a machine).
+- Another member acts only through what the owner gave before: a grant (§2.4), a transfer, a deputy (§3.2), a machine that serves the team (§9.3), or an accepted work request.
+
+L0 refuses anyone else with `forbidden`, writes nothing but the audit row of a refused relayed or delegated verdict, and names the owner and `teuet ask request`, or `teuet say --to <owner>` for a machine.
+Goals, KRs, dependencies and merge points are open to every member, several may work on one KR, and an item may depend on another person's.
 
 **Work requests.**
 `teuet ask request --to <member> [--for <item>] --goal "…" [--check "…"]` opens a supervisor-first Ask with a draft item, at most one open per item and member; `--for` holds the requester's item on the answer.
@@ -1608,7 +1618,7 @@ Dependencies given when an item is filed belong to nobody.
 
 ### 7.4 Inbox
 **Notices.**
-What a member only has to know is an alert of kind `notice`, which ends with its cause.
+What a member only has to know is an alert of kind `notice`, which ends with its cause and is never a decision (§14.1).
 One without an item is about the member's machine, session or credentials and stands with the person, as do `credential_invalid`, `l3_absent` and `hosted_l3_failed` alerts.
 A stored question about a sign-in, session or node that can only be acknowledged ends the same way, as `condition_cleared`.
 
@@ -1802,7 +1812,7 @@ L0 checks epoch, digest, expiry and for hosted writers the live instance in the 
 | Write, once a member's L3 is managed | Proof |
 |---|---|
 | Dispatch, planning steers, supervisor verdicts, work items, journal; bearer or local socket | Required |
-| Decisions reserved for the person, including cap-only steers, human verdicts, opening a side-effect authorization Ask, withdrawing an Ask as its human addressee and rejecting a proposal awaiting that person's decision | Human credential without a session |
+| A person's own cap-only steer, and decisions reserved for the person, including human verdicts, opening a side-effect authorization Ask, withdrawing an Ask as its human addressee and rejecting a proposal awaiting that person's decision | Human credential without a session |
 | Join trial for the person's registered machine | Human credential without a session |
 | Goals (Objectives, KRs, renumber, prune) | Required from an L3 credential, not from the person |
 | Human writes with the portal's browser session | Not required |
@@ -2127,7 +2137,9 @@ The old run is stopped (§8.3) and its side effects are fenced (§4.10).
   Without one it is retried after a random delay of at most 4 s, drawn once per incident.
 - **Failover.**
   Queued work goes to qualified pools up to each pool's remaining quota.
-  A pool closed for quota makes one aggregated inbox item.
+  A pool closed for quota makes one aggregated inbox item, which is no decision (§14.1).
+  It resolves at the first sweep at which none of the items it names waits for a run, since dispatch leaves the pool out by itself; the pool stays visible with the quota.
+  A later reading of the closed pool does not open it again.
 - **Reserve.**
   The node subtracts the runtime's `reserve` percentage from the governing window's measured remaining quota, clamped at zero, and shows the actual reading beside it.
   Zero is exhausted for new work; running work continues.
@@ -2226,6 +2238,7 @@ A node declares `{accept_from: [principals|team], repos: [...], runtimes: [...],
 The node reports `runtimes` and, as `repos`, the keys of `repo_roots`; an unregistered repository is refused.
 A human sets `accept_from`, `quota_sharing` and the capabilities at registration.
 By default a node serves only its owner: it leases no run of another member's item in any role.
+A teammate's item that it accepts stays under the authority of the item's owner (§7.1) while it runs there.
 For a coordinator run every item in its input counts.
 Runs without an item, such as batch suites and audits of a random sample, belong to the space and go to any eligible node.
 `--serve-team yes` (`POST /api/v1/nodes/serve-team`) sets `accept_from` to `team` and `quota_sharing` to `team_pool`, and `no` sets the owner and `own_only`.
@@ -2958,20 +2971,23 @@ An unconfirmed item whose delivery is on its target reads "landed, not yet confi
 Work shows the item details with their rows and links the summary counts for questions, findings and goals awaiting closure to Decisions and quota to Fleet.
 Except for the board, which shows finished pipelines, they read history only for unfinished items: a finished item adds its own row and what still waits on it.
 - **What waits for a member** stands under `needs_you` or `supervisor`: requests to them, their stopped items or ones awaiting decisions, and their open KRs with confirmed items and none left to do.
+  These two groups are the decisions list: a line stands there only when it offers a choice somebody can make now.
+  Of the alerts only `token_waste` does (answered `changed` or `accepted`); any other alert is a note on the line of its item, and one for none or several items has its own line under `waiting`.
   What names no person is everybody's.
   An item that needs another member stands under "waiting" with that name.
+  Second priority, not built yet: a decision that names no person is the space owner's, only a member and their supervisor read their decisions list, and item lists show the caller's own items unless asked for all.
 - **Who settles it.**
-  `supervisor` holds what the member's supervisor may settle by the rules that accept its commands: an Ask that is with it (§7.4) or offers an answer it may give with its own token (§4.5), a delivery that an `acceptance` grant lets it approve (§2.4), an audit finding, any alert that is not the person's (§7.4), stopped work, and a KR to close (§2.6.1).
+  `supervisor` holds what the member's supervisor may settle by the rules that accept its commands: an Ask that is with it (§7.4) or offers an answer it may give with its own token (§4.5), a delivery that an `acceptance` grant lets it approve (§2.4), an audit finding, a `token_waste` alert that is not the person's (§7.4), stopped work, and a KR to close (§2.6.1).
   `needs_you` holds the rest, such as an authorization, an approval without a grant, or a question after a platform refusal.
   Without an active supervisor (none assigned, or absent, §5.1) everything stands under `needs_you`.
   Work and the phone show `supervisor` as one closed line with its count; only `needs_you` counts for the badge.
-- An open, unpaused KR with no work left and its due date ahead stands under `waiting` and says that it has no work until then.
+- An open, unpaused KR with no work left and its due date ahead has no line before that date.
   A stopped item that L2 has stands under `waiting` too.
 - Each live item has one line: title, ID, why, since when, what comes next.
   Running and waiting lines also carry role, round, model, and merge queue position when present.
   A waiting one names what it waits for and its state; an Ask with the supervisor (§7.4) says so.
-- An Ask or P0/P1 alert or finding moves its one item to the group that settles it, or has its own line for none or several.
-  The line of an item with several names what only the person can settle first, then any other question, then an alert or finding, and counts the rest.
+- An Ask, P0/P1 finding or `token_waste` alert moves its one item to the group that settles it, or has its own line for none or several.
+  The line of an item with several names what only the person can settle first, then any other question, then a finding, and counts the rest.
 - The reason of a stop comes from evidence of the current goal revision (failed tests with the first error lines, the first P0/P1 finding, or what the run said last), redacted and at most 300 characters; unreadable evidence is named (K7).
 - Without `--all` at most 60 lines are printed and the rest counted: running and waiting items claim room before less important groups, and goals without remaining work collapse into one line with a count; `--since` keeps changes.
   `teuet status` also counts failed reviewer repairs and continued sessions of 24 hours, and warns of a hosted supervisor without a session or brief.

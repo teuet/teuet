@@ -81,7 +81,7 @@ func (c command) prepareWorkRequest(req AskRequest) (domain.Ask, domain.WorkRequ
 			if err != nil {
 				return domain.Ask{}, domain.WorkRequest{}, err
 			}
-			if err := c.requireMayChangeItem(d.Owner); err != nil {
+			if err := c.requireMayChangeItem(d.Owner, d.ID); err != nil {
 				return domain.Ask{}, domain.WorkRequest{}, err
 			}
 			if domain.TerminalState(d.State) {

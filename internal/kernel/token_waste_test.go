@@ -40,7 +40,7 @@ func TestTokenWasteAlertLifecycle(t *testing.T) {
 	}
 	for _, member := range []domain.ID{"alice", "bob"} {
 		unwrap(svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: member, Timezone: "UTC"}))(t)
-		items[member] = unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: kr.ID, Owner: member, Intent: domain.IntentDraft{Goal: "Work"}}))(t)
+		items[member] = unwrap(svc.CreateDossier(ctx, domain.Principal{ID: member, Kind: domain.PrincipalHuman}, domain.DossierDraft{KRID: kr.ID, Owner: member, Intent: domain.IntentDraft{Goal: "Work"}}))(t)
 		for range 4 {
 			run(member, domain.RunCauseFirst)
 		}
@@ -194,7 +194,7 @@ func TestTokenWasteAlertLifecycle(t *testing.T) {
 	open = sweep(domain.AlertOpen)
 	accepted.AlertID = open[alice.ID].ID
 	unwrap(svc.AnswerAlert(ctx, alice, accepted))(t)
-	items[alice.ID] = unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+	items[alice.ID] = unwrap(svc.CreateDossier(ctx, domain.Principal{ID: alice.ID, Kind: domain.PrincipalHuman}, domain.DossierDraft{
 		KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "More work"},
 	}))(t)
 	clock.at = clock.at.Add(time.Hour)

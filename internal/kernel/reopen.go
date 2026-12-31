@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -29,7 +30,7 @@ func (s *service) ReopenDossier(ctx context.Context, actor domain.Principal, req
 		if err != nil {
 			return domain.Dossier{}, err
 		}
-		if err := c.requireCanReopen(d); err != nil {
+		if err := c.requireMayDecide(d); err != nil {
 			return domain.Dossier{}, err
 		}
 		return c.reopen(d, reason, evidence, nil)
@@ -52,7 +53,7 @@ func (s *service) CloseAsRight(ctx context.Context, actor domain.Principal, req 
 		if err != nil {
 			return domain.Dossier{}, err
 		}
-		if err := c.requireCanReopen(d); err != nil {
+		if err := c.requireMayDecide(d); err != nil {
 			return domain.Dossier{}, err
 		}
 		return c.closeAsRight(d, reason, evidence, "")
@@ -76,11 +77,11 @@ func validateReopenInputs(rawReason string, rawEvidence []string) (string, []str
 	return reason, evidence, nil
 }
 
-// requireCanReopen allows a person who may decide on the item (its owner or their deputy),
-// the supervisor (L3) of its owner, and L0. Never L2 or a worker (SPEC §3.2).
-func (c command) requireCanReopen(d domain.Dossier) error {
-	if c.actor == l0 || canPlan(c.actor) && c.actor.ID == d.Owner {
-		return nil
+// requireMayDecide allows deciding on an item (a person's verdict, its audit findings, reopening
+// it) to whoever may change it and to the owner's deputy in person (SPEC §3.2).
+func (c command) requireMayDecide(d domain.Dossier) error {
+	if ok, err := c.mayChangeItem(d.Owner, d.ID); err != nil || ok {
+		return err
 	}
 	if c.actor.Kind == domain.PrincipalHuman {
 		member, err := c.tx.TeamMember(c.ctx, d.Owner)
@@ -91,8 +92,15 @@ func (c command) requireCanReopen(d domain.Dossier) error {
 			return nil
 		}
 	}
-	item := cmp.Or(d.Handle.Handle, string(d.ID))
-	return ownedBy(d.Owner, "--back "+item+" --reason \"Please reopen this item\"")
+	reason := "Please reopen this item"
+	switch d.State {
+	case domain.DossierConfirmed:
+	case domain.DossierDelivered:
+		reason = "Please look at this item"
+	default:
+		return ownedBy(d.Owner, fmt.Sprintf("--to %s --goal \"...\"", d.Owner))
+	}
+	return ownedBy(d.Owner, fmt.Sprintf("--back %s --reason %q", cmp.Or(d.Handle.Handle, string(d.ID)), reason))
 }
 
 // reopen moves a confirmed item back to running on a new intent revision with the same goal and

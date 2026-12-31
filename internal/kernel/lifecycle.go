@@ -361,7 +361,7 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 	}
 	req.Mark = mark
 	return write(ctx, s, actor, func(c command) (steer.Result, error) {
-		if err := c.authorizePlan(caps); err != nil {
+		if err := c.authorizePlan(caps && actor.Kind == domain.PrincipalHuman && !c.bySupervisor()); err != nil {
 			return steer.Result{}, err
 		}
 		if prior, err := c.priorAction(mark); prior != nil || err != nil {
@@ -377,9 +377,19 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 		if err != nil {
 			return steer.Result{}, err
 		}
+		// A cap is its owner's alone: in person or through their supervisor.
+		if caps {
+			if err := c.requireMayChangeItem(d.Owner, ""); err != nil {
+				return steer.Result{}, err
+			}
+		}
 		strangerRemark := false
 		if req.Scope == domain.SteerInfo && !req.Payload.Decision && req.Payload.Replaces == nil {
-			if !c.mayChangeItem(d.Owner) {
+			ok, err := c.mayChangeItem(d.Owner, d.ID)
+			if err != nil {
+				return steer.Result{}, err
+			}
+			if !ok {
 				strangerRemark = true
 				req.Live = false
 				req.TargetRunID = nil
@@ -387,7 +397,7 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 				req.Payload.Rework = false
 			}
 		} else {
-			if err := c.requireMayChangeItem(d.Owner); err != nil {
+			if err := c.requireMayChangeItem(d.Owner, d.ID); err != nil {
 				return steer.Result{}, err
 			}
 		}
