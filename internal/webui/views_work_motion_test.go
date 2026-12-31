@@ -1,7 +1,10 @@
 package webui_test
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	"image/png"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -1129,6 +1132,54 @@ func TestWorkJumpFollowsGrowingContentAbove(t *testing.T) {
 	page.AssertClean(t)
 }
 
+func TestWorkRowJumpGlowOutsideList(t *testing.T) {
+	h := newWorkShell(t, workBoard([]wObj{{krs: []wKR{{items: landed(8)}}}}))
+	page, cancel := workBrowser(t)
+	defer cancel()
+	page.Call(t, "Emulation.setEmulatedMedia", map[string]any{
+		"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}},
+	}, nil)
+	shot := func(t *testing.T) image.Image {
+		t.Helper()
+		img, err := png.Decode(bytes.NewReader(page.Screenshot(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return img
+	}
+	for _, vp := range []struct{ width, height int }{{1280, 900}, {390, 844}} {
+		setViewport(t, page, vp.width, vp.height, vp.width == 390)
+		for _, theme := range []string{"light", "dark"} {
+			t.Run(fmt.Sprintf("%d-%s", vp.width, theme), func(t *testing.T) {
+				page.Navigate(t, h.srv.URL+"/#/work")
+				page.Wait(t, `document.querySelector('.kr-rows[data-sliced="true"]') && document.documentElement.hasAttribute("data-portal-ready")`)
+				page.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q;
+					window.list = document.querySelector(".kr-rows");
+					list.scrollIntoView({block: "center", behavior: "instant"})`, theme))
+				before := shot(t)
+				key(t, page, "k")
+				page.Wait(t, `list.querySelector(".w-row:last-child .m-jump-glow") !== null`)
+				after := shot(t)
+				r := "list.getBoundingClientRect()."
+				left := page.EvalInt(t, r+"left")
+				right := page.EvalInt(t, r+"right")
+				bottom := page.EvalInt(t, r+"bottom")
+				// Sample the shadow outside the old 6px clip, away from the selected row itself.
+				for edge, p := range map[string]image.Point{
+					"left":   image.Pt(left-9, bottom-16),
+					"right":  image.Pt(right+9, bottom-16),
+					"bottom": image.Pt((left+right)/2, bottom+12),
+				} {
+					if !p.In(after.Bounds()) || before.At(p.X, p.Y) == after.At(p.X, p.Y) {
+						t.Errorf("no glow beyond %s edge at %v", edge, p)
+					}
+				}
+			})
+		}
+	}
+	page.AssertClean(t)
+}
+
 func TestWorkLongBoardContainmentAndJumps(t *testing.T) {
 	objs := make([]wObj, 13)
 	runningTargets := map[int]bool{0: true, 3: true, 6: true, 9: true, 12: true}
@@ -1173,7 +1224,6 @@ func TestWorkLongBoardContainmentAndJumps(t *testing.T) {
 				const bad = [];
 				if (rows.dataset.sliced !== "true") bad.push("sliced=" + rows.dataset.sliced);
 				if (cs.contentVisibility !== "auto") bad.push("cv=" + cs.contentVisibility);
-				if (cs.overflowClipMargin !== "6px") bad.push("clip-margin=" + cs.overflowClipMargin);
 				if (Math.round(rows.getBoundingClientRect().height) < 28 * %d) bad.push("h=" + Math.round(rows.getBoundingClientRect().height));
 				if (!lastKR.textContent.includes("Item 28 of O13.KR3")) bad.push("missing-offscreen-text");
 				return bad.join("; ");
