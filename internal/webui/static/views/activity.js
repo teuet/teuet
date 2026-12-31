@@ -6,7 +6,7 @@ import { agoText } from "../lib/time.js";
 import { sync } from '../lib/live.js';
 import { t } from '../lib/i18n.js';
 import { cached, setPrincipal } from '../lib/swr.js';
-import { animate, enter, leave, pulse, reduced, skeleton, whenSlow } from '../lib/motion.js';
+import { animate, enter, leave, pulse, reduced, reveal, skeleton, whenSlow } from '../lib/motion.js';
 import { hoverIntent, pullToRefresh } from '../lib/gesture.js';
 import {
   el, principal, renderStatusPill, renderTonePill, renderPageHeader, renderAwaitingHuman,
@@ -176,10 +176,20 @@ const glyphSpacer = () => el('span', { class: 'feed-glyph', 'aria-hidden': 'true
 function toggleExpand(node, ctx, items, isKnown = false) {
   const main = node.querySelector('.feed-entry-main');
   const more = node.querySelector('.feed-more');
-  const open = main.querySelector('.feed-expand');
-  if (open) { open.remove(); more?.removeAttribute('hidden'); return; }
-  main.appendChild(el('div', { class: 'feed-expand stack-xs' }, ...items.map((it) => itemLine(ctx, it, glyphSpacer(), isKnown))));
+  const existing = main.querySelector('.feed-expand');
+  if (existing && existing.dataset.closing !== '1') {
+    existing.dataset.closing = '1';
+    node.setAttribute('aria-expanded', 'false');
+    more?.removeAttribute('hidden');
+    reveal(existing, false, { onEnd: () => { if (existing.dataset.closing === '1') existing.remove(); } });
+    return;
+  }
+  const box = existing || el('div', { class: 'feed-expand stack-xs', hidden: true }, ...items.map((it) => itemLine(ctx, it, glyphSpacer(), isKnown)));
+  delete box.dataset.closing;
+  if (!existing) main.appendChild(box);
+  node.setAttribute('aria-expanded', 'true');
   more?.setAttribute('hidden', '');
+  reveal(box, true);
 }
 
 // categoriesOf is every filter bucket a burst's raw decisions touch -- never just the newest member's bucket, so
@@ -427,12 +437,12 @@ function patchFeed(st, animate) {
   }
   if (!animate) return void showPill(st);
   if (hold) born.forEach((n) => n.classList.add('feed-hold'));
-  else reveal(feed, born);
-  if (!hold) reveal(feed, [...feed.querySelectorAll('.feed-hold')]);
+  else showEntries(feed, born);
+  if (!hold) showEntries(feed, [...feed.querySelectorAll('.feed-hold')]);
   showPill(st);
 }
 
-function reveal(feed, nodes) {
+function showEntries(feed, nodes) {
   for (const n of nodes) {
     n.classList.remove('feed-hold');
     enter(n);
@@ -447,7 +457,7 @@ function showPill(st) {
 }
 
 function revealHeld(st) {
-  reveal(st.feed, [...st.feed.querySelectorAll('.feed-hold')]);
+  showEntries(st.feed, [...st.feed.querySelectorAll('.feed-hold')]);
   showPill(st);
   window.scrollTo({ top: 0, behavior: reduced() ? 'auto' : 'smooth' });
   const scroller = document.getElementById('view-root');

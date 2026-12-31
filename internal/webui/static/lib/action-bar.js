@@ -6,6 +6,7 @@
 import { el, visibleItemAsks } from "./components.js";
 import { principalId } from "./format.js";
 import { t } from "./i18n.js";
+import { reveal } from "./motion.js";
 import { act } from "./optimistic.js";
 
 const TERMINAL = new Set(["confirmed", "cancelled"]);
@@ -51,16 +52,21 @@ export function actionBar(ctx, cell, view) {
   const [primary, more] = barActions(cell.state, isOwner);
   const button = (name) => el("button", { type: "button", class: `btn ${TONE[name]}`, dataset: { action: name }, onclick: (e) => {
     const menu = e.currentTarget.closest("details");
-    if (menu) menu.open = false;
+    if (menu) reveal(menu, false, { animated: false });
     act(ctx, item, name);
   } }, t(`action.${name}`));
   const asks = visibleItemAsks(view)
     .filter((ask) => Boolean(me && ask.addressee === me))
     .flatMap((ask) =>
       (ask.options || []).map((option) => el("button", { type: "button", class: "btn btn-primary", dataset: { option, ask: ask.id }, onclick: () => act(ctx, item, "answer", { ask, option }) }, option)));
-  const menu = more.length === 1
-    ? button(more[0])
-    : el("details", { class: "more-menu", dataset: { more: "" } }, el("summary", { class: "btn btn-ghost", "aria-label": t("action.more") }, "…"), el("div", { class: "more-items" }, more.map(button)));
+  let menu;
+  if (more.length === 1) {
+    menu = button(more[0]);
+  } else {
+    const sum = el("summary", { class: "btn btn-ghost", "aria-label": t("action.more") }, "…");
+    menu = el("details", { class: "more-menu", dataset: { more: "" } }, sum, el("div", { class: "more-items" }, more.map(button)));
+    sum.addEventListener("click", (e) => { e.preventDefault(); reveal(menu); });
+  }
   return el("div", { class: "action-bar", role: "group", "aria-label": t("action.bar"), dataset: { actionBar: cell.dossier_id } },
     el("div", { class: "ab-main" }, asks, primary.map(button), el("span", { class: "ab-gap" }), menu));
 }
@@ -86,10 +92,27 @@ export function askInput(ctx, item, name) {
     const input = el("input", { class: "input", type: spec.number ? "number" : "text", min: spec.number ? "0" : null, step: spec.number ? "1" : null, inputmode: spec.number ? "numeric" : null,
       autocomplete: "off", "aria-label": t(spec.label), placeholder: t(spec.label), dataset: { reasonInput: "" } });
     const send = el("button", { type: "submit", class: `btn ${TONE[name] || "btn-primary"}`, dataset: { reasonSend: "" } }, t("opt.send"));
-    const done = (value) => { form.remove(); main.hidden = false; resolve(value); };
+    let closed = false;
+    const done = (value) => {
+      if (closed) return;
+      closed = true;
+      resolve(value);
+      if (value != null) {
+        reveal(form, false, { animated: false });
+        form.remove();
+        reveal(main, true, { animated: false });
+      } else {
+        reveal(form, false, {
+          onEnd: () => {
+            form.remove();
+            if (!bar.querySelector("[data-reason-form]")) reveal(main, true);
+          },
+        });
+      }
+    };
     const ready = () => (spec.number ? /^\d+$/.test(input.value.trim()) : !spec.required || input.value.trim() !== "");
     const chips = spec.number ? [] : recentReasons().map((text) => el("button", { type: "button", class: "chip reason-chip", onclick: () => { input.value = text; input.dispatchEvent(new Event("input")); input.focus(); } }, text));
-    const form = el("form", { class: "ab-input", dataset: { reasonForm: name }, onsubmit: (e) => {
+    const form = el("form", { class: "ab-input", hidden: true, dataset: { reasonForm: name }, onsubmit: (e) => {
       e.preventDefault();
       if (!ready()) return;
       const text = input.value.trim();
@@ -102,8 +125,9 @@ export function askInput(ctx, item, name) {
     input.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); done(null); } });
     send.disabled = true;
     const main = bar.querySelector(".ab-main");
-    main.hidden = true;
+    reveal(main, false, { animated: false });
     bar.append(form);
+    reveal(form, true);
     input.focus();
   });
 }

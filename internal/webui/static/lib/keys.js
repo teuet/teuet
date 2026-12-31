@@ -3,7 +3,7 @@
 
 import { el } from "./components.js";
 import { t } from "./i18n.js";
-import { scrollToAndFlash } from "./motion.js";
+import { reduced, reveal, scrollToAndFlash } from "./motion.js";
 
 const ROWS = ".w-row, .item-row, tbody > tr, .feed-entry, .decisions-l3-row, .fleet-worker";
 export const VIEW_JUMPS = [
@@ -57,36 +57,36 @@ export function createKeys({ viewRoot, go, palette, blocked }) {
   // Innermost visible rows only: a row that contains other rows is a group, not a row.
   const rows = () => Array.from(viewRoot.querySelectorAll(ROWS)).filter((r) => !r.querySelector(ROWS) && visible(r));
 
-  function select(row) {
+  function select(row, { instant = false } = {}) {
     current?.classList.remove(SELECTED);
     current?.removeAttribute("aria-current");
     current = row;
     if (!row) return;
     row.classList.add(SELECTED);
     row.setAttribute("aria-current", "true");
-    if (row.closest(".work-tree")) scrollToAndFlash(row.querySelector(".kr-band") || row);
-    else row.scrollIntoView({ block: "nearest" });
+    if (row.closest(".work-tree")) scrollToAndFlash(row.querySelector(".kr-band") || row, { instant });
+    else row.scrollIntoView({ block: "nearest", behavior: instant || reduced() ? "auto" : "smooth" });
     announce((row.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120));
   }
 
-  function step(delta) {
+  function step(delta, instant = false) {
     const list = rows();
     if (list.length === 0) return;
     const at = current ? list.indexOf(current) : -1;
-    select(list[Math.min(list.length - 1, Math.max(0, at < 0 ? (delta > 0 ? 0 : list.length - 1) : at + delta))]);
+    select(list[Math.min(list.length - 1, Math.max(0, at < 0 ? (delta > 0 ? 0 : list.length - 1) : at + delta))], { instant });
   }
 
   const detailsOf = (row) => (row.matches("details") ? row : row.querySelector("details"));
 
   function expand() {
     const d = current && detailsOf(current);
-    if (d) d.open = true;
+    if (d) reveal(d, true);
     else current?.querySelector('a[href^="#/work/"]')?.click();
   }
 
   function collapse() {
     const d = current && detailsOf(current);
-    if (d?.open) d.open = false;
+    if (d?.open) reveal(d, false);
     else select(null);
   }
 
@@ -161,8 +161,8 @@ export function createKeys({ viewRoot, go, palette, blocked }) {
         ev.preventDefault();
         palette.isOpen() ? palette.close() : palette.open();
         return true;
-      case "j": step(1); return true;
-      case "k": step(-1); return true;
+      case "j": step(1, ev.repeat); return true;
+      case "k": step(-1, ev.repeat); return true;
       case "?": toggleHelp(); return true;
       case "Enter":
       case "ArrowRight":

@@ -162,9 +162,12 @@ export function resize(node, from, to, fx = null) {
   return run(node, [{ height: `${from}px`, overflow: "hidden" }, { height: `${to}px`, overflow: "hidden" }], { duration: DUR.leave, easing: cssVar("--ease-in-out", "ease-in-out") }, fx);
 }
 
+// Parts taller than LARGE_REVEAL_HEIGHT (or explicitly marked large) fade opacity only, avoiding per-frame layout.
+export const LARGE_REVEAL_HEIGHT = 1200;
+
 // reveal opens or closes a part (or native <details>) with height and fade below 250ms, clipped, setting
 // hidden (or details.open = false) when closed, and reversing cleanly from mid-flight on a second click.
-export function reveal(node, open, { animated = true, fx = null, onEnd = null } = {}) {
+export function reveal(node, open, { animated = true, fx = null, onEnd = null, large = false } = {}) {
   if (!node) {
     onEnd?.();
     return Promise.resolve();
@@ -196,10 +199,13 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null } 
   const cs = globalThis.getComputedStyle?.(target) || {};
   const summary = isDetails ? node.querySelector?.("summary") : null;
   const fromSummary = summary?.getBoundingClientRect().height;
-  const fromH = prev ? (target.getBoundingClientRect?.().height ?? 0) : (want ? 0 : (target.getBoundingClientRect?.().height ?? 0));
   const fromO = prev && Number.isFinite(parseFloat(cs.opacity)) ? parseFloat(cs.opacity) : (want ? 0 : 1);
-  const fromPT = prev ? (cs.paddingTop || "0px") : (want ? "0px" : (cs.paddingTop || "0px"));
-  const fromPB = prev ? (cs.paddingBottom || "0px") : (want ? "0px" : (cs.paddingBottom || "0px"));
+  let fromH = 0, fromPT = "0px", fromPB = "0px";
+  if (!large) {
+    fromH = prev ? (target.getBoundingClientRect?.().height ?? 0) : (want ? 0 : (target.getBoundingClientRect?.().height ?? 0));
+    fromPT = prev ? (cs.paddingTop || "0px") : (want ? "0px" : (cs.paddingTop || "0px"));
+    fromPB = prev ? (cs.paddingBottom || "0px") : (want ? "0px" : (cs.paddingBottom || "0px"));
+  }
   prev?.supersede();
 
   if (want) setOpen(true);
@@ -208,12 +214,17 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null } 
     onEnd?.();
     return Promise.resolve();
   }
-  const toCS = globalThis.getComputedStyle?.(target) || {};
-  const toH = want ? (target.getBoundingClientRect?.().height ?? 0) : 0;
   const toO = want ? 1 : 0;
-  const toPT = want ? (toCS.paddingTop || "0px") : "0px";
-  const toPB = want ? (toCS.paddingBottom || "0px") : "0px";
-  if (Math.abs(toH - fromH) <= 1 && Math.abs(toO - fromO) <= 0.01) {
+  let fadeOnly = Boolean(large);
+  let toH = 0, toPT = "0px", toPB = "0px";
+  if (!fadeOnly) {
+    const toCS = globalThis.getComputedStyle?.(target) || {};
+    toH = want ? (target.getBoundingClientRect?.().height ?? 0) : 0;
+    toPT = want ? (toCS.paddingTop || "0px") : "0px";
+    toPB = want ? (toCS.paddingBottom || "0px") : "0px";
+    if (Math.max(fromH, toH) > LARGE_REVEAL_HEIGHT) fadeOnly = true;
+  }
+  if ((fadeOnly || Math.abs(toH - fromH) <= 1) && Math.abs(toO - fromO) <= 0.01) {
     setOpen(want);
     onEnd?.();
     return Promise.resolve();
@@ -233,10 +244,12 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null } 
       })), { duration, easing });
     }
   }
-  const frames = [
-    { height: `${fromH}px`, paddingTop: fromPT, paddingBottom: fromPB, opacity: fromO, overflow: "hidden", boxSizing: "border-box" },
-    { height: `${toH}px`, paddingTop: toPT, paddingBottom: toPB, opacity: toO, overflow: "hidden", boxSizing: "border-box" },
-  ];
+  const frames = fadeOnly
+    ? [{ opacity: fromO }, { opacity: toO }]
+    : [
+        { height: `${fromH}px`, paddingTop: fromPT, paddingBottom: fromPB, opacity: fromO, overflow: "hidden", boxSizing: "border-box" },
+        { height: `${toH}px`, paddingTop: toPT, paddingBottom: toPB, opacity: toO, overflow: "hidden", boxSizing: "border-box" },
+      ];
 
   return new Promise((resolve) => {
     let done = false;

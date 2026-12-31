@@ -4,7 +4,7 @@
 // Selection is the URL: opening pushes one history entry, moving to another item replaces it, so Back closes.
 
 import { boardLanes, sameItem, boardView, boardSnapshot, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
-import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
+import { slide, skeleton, whenSlow, reduced, frame, animate, resize, reveal, scrollToAndFlash } from "./motion.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
 import { el, humanToken, notesAfterDelivery, oneLine, principal, renderInlineCode, renderReading, visibleItemAsks, askRoutingText, mergeWaitText, mergeWaitDetail, waitDetailText, waitingLabel } from "./components.js";
@@ -408,6 +408,13 @@ function artifactRow(a, open, checkID) {
     action);
 }
 
+function foldDetails(attrs, label, children) {
+  const sum = el("summary", {}, label);
+  const det = el("details", attrs, sum, el("div", { class: "ip-part" }, ...children));
+  sum.addEventListener("click", (e) => { e.preventDefault(); reveal(det); });
+  return det;
+}
+
 // artifactGroup renders one run's artifacts under a heading that names the run as L0 gave it (role,
 // attempt, time), collapsing past ARTIFACT_FOLD behind a disclosure.
 function artifactGroup(g, open, view) {
@@ -419,7 +426,7 @@ function artifactGroup(g, open, view) {
   ].filter(Boolean).flatMap((part, i) => (i ? [" · ", part] : [part])));
   const rest = rows.splice(ARTIFACT_FOLD);
   return el("div", { class: "ip-artifact-group", dataset: { artifactGroup: g.run_id } }, head, ...rows,
-    rest.length ? el("details", { class: "ip-fold" }, el("summary", {}, t("detail.artifacts.more", { n: rest.length })), ...rest) : null);
+    rest.length ? foldDetails({ class: "ip-fold" }, t("detail.artifacts.more", { n: rest.length }), rest) : null);
 }
 
 function canReadArtifacts(ctx) {
@@ -547,9 +554,9 @@ function stageBody(ctx, item, stage, cell) {
   }
   body.push(...partRows(ctx, item, stage, step, present, true));
   if (earlier.length) {
-    body.push(el("details", { class: "ip-fold", dataset: { earlierRound: "" } },
-      el("summary", {}, t("detail.part.earlier", { n: earlier.length })),
-      el("div", { class: "ip-part" }, ...partRows(ctx, item, stage, step, earlier, false))));
+    body.push(foldDetails({ class: "ip-fold", dataset: { earlierRound: "" } },
+      t("detail.part.earlier", { n: earlier.length }),
+      partRows(ctx, item, stage, step, earlier, false)));
   }
   if (body.length || step?.status === "pending" || ["review", "audit", "merge"].includes(stage)) return body;
   return [el("p", { class: "muted small" }, t(stage === "confirm" && item.state === "confirmed" ? "detail.confirm.landedNoVerdict" : "detail.nothing"))];
@@ -623,7 +630,7 @@ function attemptsBlock(ctx, view) {
   const earlier = rows.slice(0, -ATTEMPTS_COLLAPSED);
   return [
     el("h3", { class: "ip-label" }, t("detail.attempts.title")),
-    ...(earlier.length ? [el("details", { class: "ip-attempts-earlier" }, el("summary", {}, t("detail.attempts.more", { n: earlier.length })), ...earlier)] : []),
+    ...(earlier.length ? [foldDetails({ class: "ip-attempts-earlier" }, t("detail.attempts.more", { n: earlier.length }), earlier)] : []),
     ...latest,
   ];
 }
@@ -759,7 +766,7 @@ function renderHistoryRows(rows, steers) {
   const items = rows.map(e => historyRow(e, texts));
   if (items.length <= HISTORY_PAGE) return items;
   const earlier = items.slice(0, -HISTORY_PAGE), latest = items.slice(-HISTORY_PAGE);
-  return [el("details", { class: "ip-fold" }, el("summary", {}, t("detail.history.more", { n: earlier.length })), ...earlier), ...latest];
+  return [foldDetails({ class: "ip-fold" }, t("detail.history.more", { n: earlier.length }), earlier), ...latest];
 }
 
 // historySection builds the collapsible History block; its audit rows are fetched only once it is
@@ -769,8 +776,8 @@ function historySection(view) {
   const body = el("div", { class: "ip-history-body" });
   const details = el("details", { class: "ip-history", dataset: { history: "" } }, summary, body);
   let loaded = false;
-  details.addEventListener("toggle", () => {
-    if (!details.open || loaded) return;
+  const load = () => {
+    if (loaded) return;
     loaded = true;
     body.replaceChildren(el("p", { class: "muted small" }, t("detail.history.loading")));
     getAudit({ dossier_id: view.dossier.id }).then((rows) => {
@@ -778,7 +785,13 @@ function historySection(view) {
       summary.textContent = t("detail.history.count", { n: rows.length });
       body.replaceChildren(...(rows.length ? renderHistoryRows(rows, view.steer_texts || []) : [el("p", { class: "muted small" }, t("detail.history.empty"))]));
     }).catch(() => { if (details.isConnected) body.replaceChildren(el("p", { class: "muted small" }, t("detail.history.unavailable"))); });
+  };
+  summary.addEventListener("click", (e) => {
+    e.preventDefault();
+    if (!details.open) load();
+    reveal(details);
   });
+  details.addEventListener("toggle", () => { if (details.open) load(); });
   return details;
 }
 
@@ -889,7 +902,7 @@ const shownStages = () => STAGES.filter((s) => !$(`[data-stage="${s}"]`)?.hidden
 function toggleStage(btn) {
   const open = btn.getAttribute("aria-expanded") !== "true";
   btn.setAttribute("aria-expanded", String(open));
-  btn.nextElementSibling.hidden = !open;
+  reveal(btn.nextElementSibling, open, { onEnd: () => paintRail(S.entry?.cell) });
   // Expanding/collapsing a stage's body moves every icon below it, so the rail's measured segments need redrawing.
   paintRail(S.entry?.cell);
 }
@@ -1059,26 +1072,31 @@ function saveFile(path, body) {
 // fileRow: the path opens the file in the page, or saves it when the page cannot show it.
 function fileRow(file) {
   const view = el("div", { class: "ip-file-view", hidden: true });
+  let expanded = false;
   const load = async (use) => {
     try {
       use(await artifactBody(file.artifact_sha256, "other"));
     } catch {
+      expanded = true;
       view.replaceChildren(el("p", { class: "muted small" }, t("detail.files.unavailable")));
-      view.hidden = false;
+      name.setAttribute("aria-expanded", "true");
+      reveal(view, true);
     }
   };
   const open = () => {
-    if (!view.hidden) {
-      view.hidden = true;
+    if (expanded) {
+      expanded = false;
       name.setAttribute("aria-expanded", "false");
+      reveal(view, false);
       return;
     }
     load((body) => {
       const shown = filePreview(file.path, body);
       if (!shown) return saveFile(file.path, body);
+      expanded = true;
       view.replaceChildren(shown);
-      view.hidden = false;
       name.setAttribute("aria-expanded", "true");
+      reveal(view, true);
     });
   };
   const name = el("button", { type: "button", class: "ip-ev ip-file-path mono", "aria-expanded": "false", onclick: open }, file.path);
@@ -1202,17 +1220,24 @@ function renderChangeSection(ctx, view) {
         btn.setAttribute("aria-expanded", String(open));
         btn.textContent = t(open ? hideKey(btn) : labelKey(btn));
       }
-      diffSlot.hidden = !open;
-      if (!open || diffLoaded) return;
-      diffSlot.replaceChildren(el("p", { class: "muted small" }, t("detail.change.loading")));
-      try {
-        const patchText = await loadPatch(ch);
-        if (!diffSlot.isConnected) return;
-        diffSlot.replaceChildren(renderDiffViewer(parseUnifiedDiff(patchText)));
-        diffLoaded = true;
-      } catch {
-        if (diffSlot.isConnected) diffSlot.replaceChildren(el("p", { class: "muted small" }, t("detail.change.unavailable")));
+      if (!open) {
+        reveal(diffSlot, false);
+        return;
       }
+      if (!diffLoaded) {
+        diffSlot.replaceChildren(el("p", { class: "muted small" }, t("detail.change.loading")));
+        reveal(diffSlot, true);
+        try {
+          const patchText = await loadPatch(ch);
+          if (!diffSlot.isConnected) return;
+          diffSlot.replaceChildren(renderDiffViewer(parseUnifiedDiff(patchText)));
+          diffLoaded = true;
+        } catch {
+          if (diffSlot.isConnected) diffSlot.replaceChildren(el("p", { class: "muted small" }, t("detail.change.unavailable")));
+        }
+        return;
+      }
+      reveal(diffSlot, true);
     };
 
     const diffBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm ip-change-btn", dataset: { changeAction: "diff" }, "aria-expanded": "false", onclick: toggle }, t("detail.change.viewDiff"));
@@ -1317,7 +1342,7 @@ function paintContent(entry, { quiet = false } = {}) {
     const skipped = sec.dataset.status === "skipped";
     delete bodyEl.dataset.skeleton;
     bodyEl.replaceChildren(...(skipped ? [] : stageBody(ctx, item, s, cell)));
-    bodyEl.hidden = skipped || sec.querySelector(".ip-stage-head").getAttribute("aria-expanded") !== "true";
+    reveal(bodyEl, !(skipped || sec.querySelector(".ip-stage-head").getAttribute("aria-expanded") !== "true"), { animated: false });
     sec.querySelector(".ip-stage-head").disabled = skipped;
     if (!skipped) {
       sec.querySelector(".ip-meta").replaceChildren(el("span", {}, [s === "work" ? workMeta(stepOf(cell, s), view) : "", summaryText(view, s, cell, me)].filter(Boolean).join(" · ")));
@@ -1369,11 +1394,25 @@ function goalBlocks(src) {
     const open = toggle.getAttribute("aria-expanded") !== "true";
     toggle.setAttribute("aria-expanded", String(open));
     toggle.textContent = t(open ? "detail.goal.less" : "detail.goal.more");
-    if (open) delete text.dataset.clamped; else text.dataset.clamped = "";
-    more.hidden = !open;
+    const fromH = text.getBoundingClientRect().height;
+    if (open) {
+      delete text.dataset.clamped;
+      const toH = text.getBoundingClientRect().height;
+      if (Math.abs(toH - fromH) > 1) resize(text, fromH, toH);
+    } else {
+      text.dataset.clamped = "";
+      const toH = text.getBoundingClientRect().height;
+      if (Math.abs(toH - fromH) > 1 && !reduced()) {
+        delete text.dataset.clamped;
+        resize(text, fromH, toH).then(() => {
+          if (toggle.getAttribute("aria-expanded") !== "true") text.dataset.clamped = "";
+        });
+      }
+    }
+    if (rest.length) reveal(more, open);
   } }, t("detail.goal.more"));
   toggle.hidden = !rest.length;
-  if (!rest.length) frame(() => { toggle.hidden = text.scrollHeight <= text.clientHeight + 1; });
+  if (!rest.length) frame(() => { reveal(toggle, text.scrollHeight > text.clientHeight + 1); });
   return [text, more, toggle];
 }
 

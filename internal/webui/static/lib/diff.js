@@ -3,6 +3,7 @@
 
 import { el } from "./components.js";
 import { t } from "./i18n.js";
+import { reveal } from "./motion.js";
 
 export const LARGE_FILE_LINES = 100;
 
@@ -171,6 +172,10 @@ export function renderDiffViewer(files, { largeLimit = LARGE_FILE_LINES } = {}) 
         file.deleted > 0 ? el("span", { class: "ip-count-del" }, `−${file.deleted}`) : null));
     const det = el("details", { class: "ip-diff-file", dataset: { diffFile: file.path, large: large ? "1" : "" } }, summary);
     det.open = !large;
+    summary.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      reveal(det, undefined, { large });
+    });
 
     if (file.binary) {
       det.append(el("p", { class: "muted small ip-diff-binary" }, t("detail.change.binary")));
@@ -178,19 +183,20 @@ export function renderDiffViewer(files, { largeLimit = LARGE_FILE_LINES } = {}) 
       const docView = el("article", { class: "ip-doc", dataset: { docPath: file.path } }, renderMarkdown(addedFileText(file)));
       const table = buildDiffTable(file);
       table.hidden = true;
+      let showingRaw = false;
       const toggle = el("button", {
         type: "button",
         class: "btn btn-ghost btn-sm ip-diff-toggle",
         dataset: { diffToggle: file.path },
         onclick: (ev) => {
           ev.preventDefault();
-          const showRaw = table.hidden;
-          table.hidden = !showRaw;
-          docView.hidden = showRaw;
-          toggle.textContent = t(showRaw ? "detail.change.formatted" : "detail.change.rawDiff");
+          showingRaw = !showingRaw;
+          reveal(showingRaw ? docView : table, false, { animated: false });
+          reveal(showingRaw ? table : docView, true, { large });
+          toggle.textContent = t(showingRaw ? "detail.change.formatted" : "detail.change.rawDiff");
         },
       }, t("detail.change.rawDiff"));
-      det.append(toggle, docView, table);
+      det.append(el("div", { class: "ip-diff-file-body" }, toggle, docView, table));
     } else {
       det.append(buildDiffTable(file));
     }

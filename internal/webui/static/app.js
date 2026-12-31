@@ -7,7 +7,7 @@ import { el, humanToken, principal, renderEmptyState, renderStatusPill, renderTo
 import { renderCommit } from "./lib/diff.js";
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
 import { createKeys, paletteKey } from "./lib/keys.js";
-import { frame, reduced, skeleton, watchPageVisibility } from "./lib/motion.js";
+import { frame, reduced, reveal, skeleton, watchPageVisibility } from "./lib/motion.js";
 import { createPalette, initTheme, toggleTheme } from "./lib/palette.js";
 
 const VIEWS = {
@@ -611,12 +611,14 @@ function renderAuditRowBlock(row) {
   }
 
   const changes = Array.isArray(detail.changes) ? detail.changes : [];
+  const detailsSummary = el("summary", { class: "muted" }, changes.length > 0 ? t("shell.inspectChanges", { n: changes.length }) : t("shell.inspectRaw"));
   const detailsNode = el(
     "details",
     { class: "small" },
-    el("summary", { class: "muted" }, changes.length > 0 ? t("shell.inspectChanges", { n: changes.length }) : t("shell.inspectRaw")),
+    detailsSummary,
     el("pre", { class: "code-block" }, JSON.stringify(row, null, 2)),
   );
+  detailsSummary.addEventListener("click", (ev) => { ev.preventDefault(); reveal(detailsNode); });
 
   return el(
     "div",
@@ -1195,6 +1197,10 @@ export async function start() {
     const route = parseHash(window.location.hash);
     const same = state.route?.hash === route.hash || (route.view === "work" && dom.viewRoot.firstElementChild?.dataset.view === "work");
     renderActiveRoute({ silent: same });
+  });
+  dom.accountMenu?.querySelector("summary")?.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    reveal(dom.accountMenu);
   });
   dom.drawerClose?.addEventListener("click", closeDrawer);
   dom.drawerBackdrop?.addEventListener("click", closeDrawer);

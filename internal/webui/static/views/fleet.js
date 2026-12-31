@@ -6,7 +6,7 @@ import { getSnapshotTime, shortID, nodeDisplayID, fmtPct, fmtUSD, parseDate, fmt
 import { agoText, durationText, elapsedText } from "../lib/time.js";
 import { t } from "../lib/i18n.js";
 import { el, renderUnavailable, renderBarRow, renderTonePill, renderBasisPill, humanToken, block } from "../lib/components.js";
-import { tick, pulse, enter, leave, flip, skeleton, whenSlow } from "../lib/motion.js";
+import { tick, pulse, enter, leave, flip, reveal, skeleton, whenSlow } from "../lib/motion.js";
 import { cached } from "../lib/swr.js";
 import { pullToRefresh } from "../lib/gesture.js";
 
@@ -400,9 +400,12 @@ function patchFleetArea(area, view, members, retry, now) {
     } else if (mode === "empty") {
       area.replaceChildren(el("p", { class: "muted" }, t("fleet.nodes.empty")));
     } else {
+      const offlineSum = el("summary", {}, el("span", { class: "fleet-offline-label" }));
+      const offlineDet = el("details", { class: "fleet-offline" }, offlineSum, el("div", { class: "fleet-offline-body" }));
+      offlineSum.addEventListener("click", (e) => { e.preventDefault(); reveal(offlineDet); });
       area.replaceChildren(
         el("div", { class: "fleet-online" }),
-        el("details", { class: "fleet-offline" }, el("summary", {}, el("span", { class: "fleet-offline-label" })), el("div", { class: "fleet-offline-body" })),
+        offlineDet,
       );
     }
   }

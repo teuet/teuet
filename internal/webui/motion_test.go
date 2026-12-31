@@ -115,6 +115,15 @@ if (process.argv[3] === "motion") {
   check("reveal keeps details open while closing", det.open === true && body.anims.length === 2);
   await advance(160); await dp2;
   check("reveal closes details when done", det.open === false);
+  // Large parts fade opacity only (no height keyframes, avoiding per-frame layout).
+  const big = new El(); big.hidden = true;
+  const bp = m.reveal(big, true, { large: true });
+  check("reveal large fades opacity only", !big.hidden && big.anims.length === 1 && big.anims[0].frames[0].opacity === 0 && big.anims[0].frames[1].opacity === 1 && big.anims[0].frames[0].height === undefined);
+  await advance(200); await bp;
+  const tall = new El(); tall.hidden = true; tall.getBoundingClientRect = () => ({ top: 0, left: 0, width: 400, height: m.LARGE_REVEAL_HEIGHT + 200, bottom: m.LARGE_REVEAL_HEIGHT + 200 });
+  const tp = m.reveal(tall, true);
+  check("reveal over LARGE_REVEAL_HEIGHT fades opacity only", !tall.hidden && tall.anims.length === 1 && tall.anims[0].frames[0].opacity === 0 && tall.anims[0].frames[0].height === undefined);
+  await advance(200); await tp;
   const fl = [new El(), new El()]; let moved = false;
   m.flip(fl, () => { fl[0].top = 80; moved = true; }); await advance(300);
   check("flip 240ms", moved && fl[0].anims[0].opts.duration === 240 && fl[0].anims[0].frames[0].transform.includes("-80") && fl[0].anims[0].frames[1].transform === "none" && fl[1].anims.length === 0);
