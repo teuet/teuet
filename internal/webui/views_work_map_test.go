@@ -238,7 +238,15 @@ func realLedgerMapBoard() domain.BoardView {
 }
 
 func TestWorkGoalMapReviewRepairs(t *testing.T) {
-	h := newWorkShell(t, realLedgerMapBoard())
+	view := realLedgerMapBoard()
+	kr := &view.Lanes[8].KeyResults[14]
+	kr.Rows[663].Headline.BlockedBy = []string{kr.Rows[662].Handle}
+	view.Holds = append(view.Holds, domain.BoardHold{
+		From:  domain.BoardItem{KRID: kr.Progress.KeyResult.ID, DossierID: kr.Rows[662].DossierID},
+		To:    []domain.BoardItem{{KRID: kr.Progress.KeyResult.ID, DossierID: kr.Rows[663].DossierID}},
+		Count: 1,
+	})
+	h := newWorkShell(t, view)
 	page, cancel := workBrowser(t)
 	defer cancel()
 	for _, width := range []int{1280, 390} {
@@ -309,6 +317,10 @@ func TestWorkGoalMapReviewRepairs(t *testing.T) {
 			}
 			// 6. All 13 running items across 3 KRs (5 in KR15) show number, stage, model, time on one line each; no opaque node id in visible text.
 			if (/\bid-[A-Z0-9]{10,}\b/.test(document.body.innerText)) bad.push("opaque-node-id-visible");
+			for (const node of o9.querySelectorAll(".map-item, .map-recent")) {
+				if (node.title.includes("id-YDJM")) bad.push("opaque-node-id-tooltip:" + node.className);
+			}
+			if (!warns.some(w => w.includes("O9.KR15.W663") && w.includes("O9.KR15.W664"))) bad.push("same-kr-target");
 			const runLinks = [...o9.querySelectorAll('.map-items[data-state="running"] .map-item')];
 			if (runLinks.length !== 13) bad.push("run-links:" + runLinks.length);
 			for (const a of runLinks) {
@@ -340,6 +352,35 @@ func TestWorkGoalMapReviewRepairs(t *testing.T) {
 			return bad.join("; ");
 		})()`)
 		if got != "" {
+			t.Errorf("width=%d: %s", width, got)
+		}
+		if got := page.EvalString(t, `(async () => {
+			const bad = [];
+			const low = document.querySelector('.map-well[data-objective="o10"] details');
+			low.open = true;
+			for (const block of low.querySelectorAll('.map-block[data-empty="false"]')) {
+				if (!block.querySelector(".map-cells i")?.getBoundingClientRect().width) bad.push("low-bar");
+			}
+			const o1 = document.querySelector('.map-well[data-objective="o1"] summary');
+			const result = document.querySelector('.map-result[data-kr="kr-9-15"]');
+			for (const target of [o1, result]) {
+				target.focus();
+				const title = target.querySelector("strong").textContent;
+				const content = getComputedStyle(target, "::after").content;
+				if (!target.matches(":focus-visible") || !content.includes(title)) bad.push("focus:" + target.tagName);
+			}
+			result.blur();
+			if (innerWidth > 640) {
+				const blocker = document.querySelector('.map-result[data-kr="kr-9-16"]').parentElement;
+				const waiting = document.querySelector('.map-result[data-kr="kr-9-15"] .map-dep-fallback');
+				window.scrollBy(0, blocker.getBoundingClientRect().bottom - 20);
+				await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+				const rect = blocker.getBoundingClientRect();
+				if (rect.bottom <= 0 || rect.top + rect.height / 2 >= 0) bad.push("scroll setup");
+				if (waiting.hidden || !waiting.innerText.includes("O9.KR16.W7")) bad.push("clipped-blocker");
+			}
+			return bad.join("; ");
+		})()`); got != "" {
 			t.Errorf("width=%d: %s", width, got)
 		}
 		page.AssertClean(t)

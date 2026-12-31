@@ -332,10 +332,10 @@ export function workerLabel(w, multiNode = false) {
   return [model, node].filter(Boolean).join(" · ");
 }
 
-export function workerTitle(w) {
+export function workerTitle(w, multiNode) {
   if (!w) return "";
-  const node = w.node_owner ? t("fleet.node.label", { owner: w.node_owner }) : w.node_id;
-  return [w.runtime, w.model || w.model_tier, node].filter(Boolean).join(" · ");
+  const label = workerLabel(w, multiNode);
+  return [w.model || w.model_tier ? w.runtime : "", label].filter(Boolean).join(" · ");
 }
 
 function rowPhrase(c, me) {

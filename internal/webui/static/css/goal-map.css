@@ -10,6 +10,18 @@
 .goal-map ul { margin: 0; padding: 0; list-style: none; }
 .goal-map a { color: inherit; text-decoration: none; }
 .goal-map :is(a, button, select, summary):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-tag); }
+.goal-map :is(summary, .map-result):focus-visible::after {
+  content: attr(data-title);
+  position: fixed;
+  inset: auto 12px 12px;
+  z-index: 6;
+  padding: 10px;
+  background: var(--s1);
+  color: var(--ink);
+  box-shadow: var(--amb-2);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
 .goal-map b { font-weight: 600; color: var(--ink); }
 .map-top, .map-summary, .map-choice, .map-gauge, .map-legend, .map-tally, .map-total, .map-count, .map-items, .map-item, .map-recent, .map-title {
   display: flex;
@@ -128,7 +140,8 @@
 .map-well[data-low="true"] .map-tally { flex: none; white-space: nowrap; }
 .map-well[data-low="true"] .map-results { flex-wrap: nowrap; overflow-x: auto; gap: 4px; padding: 1px; align-items: center; }
 .map-well[data-low="true"] .map-block { flex: 0 0 auto; border-radius: 7px; }
-.map-well[data-low="true"] .map-result { padding: 2px 6px; }
+.map-well[data-low="true"] .map-result { padding: 2px 6px; display: flex; align-items: center; gap: 5px; }
+.map-well[data-low="true"] .map-cells { margin: 0; width: 40px; height: 4px; }
 .map-well[data-low="true"] .map-block .map-title { font-size: 11px; gap: 4px; }
 
 @media (max-width: 900px) {

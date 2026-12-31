@@ -131,7 +131,7 @@ function itemLink(c, latest, asOf, me, multiNode) {
   const running = state === "running";
   const stage = running ? runStage(c) : "";
   const who = running ? worker(c, multiNode) : "";
-  const fullWho = running ? workerTitle(c.worker) || who : "";
+  const fullWho = running ? workerTitle(c.worker, multiNode) || who : "";
   const dur = running ? runTime(c, asOf) : "";
   const title = [name, phrase(c, me), fullWho, dur].filter(Boolean).join(" · ");
   const aria = [name, phrase(c, me), who, dur].filter(Boolean).join(" · ");
@@ -156,7 +156,7 @@ function items(kr, asOf, me, multiNode) {
     const c = rows.find((r) => r.dossier_id === kr.latest_running) || rows.find((r) => r.display_state === "running");
     const stage = c ? runStage(c) : "";
     const who = c ? worker(c, multiNode) : "";
-    const fullWho = c ? workerTitle(c.worker) || who : "";
+    const fullWho = c ? workerTitle(c.worker, multiNode) || who : "";
     const dur = c ? runTime(c, asOf) : "";
     groups.push(el("div", { class: "map-recent", title: c ? [c.label, c.title, stage || phrase(c, me), fullWho, dur].filter(Boolean).join(" · ") : "" }, c ? [
       stateMark("running"),
@@ -195,12 +195,12 @@ function result(kr, asOf, me, warnings, low, multiNode) {
   const countNode = empty
     ? el("span", { class: "map-empty" }, count)
     : !large && kr.state === "achieved" ? stateMark("landed") : el("b", { class: "mono" }, count);
-  const heading = el("a", { class: "map-result", href: linkTo(k), title: label, "aria-label": label, dataset: { kr: k.id } },
+  const heading = el("a", { class: "map-result", href: linkTo(k), title: label, "aria-label": label, dataset: { kr: k.id, title: k.title } },
     el("span", { class: "map-title" }, renderHandle(handle),
       large ? el("strong", { title: k.title }, k.title) : null,
       large ? diff : null,
       countNode),
-    !empty && !low ? bar : null,
+    !empty ? bar : null,
     ...notes.map(renderWarning));
   return el("li", { class: "map-block", dataset: { large, live: kr.counts?.running > 0, empty } },
     heading, large ? items(kr, asOf, me, multiNode) : null);
@@ -216,7 +216,7 @@ function objective(lane) {
   const title = t("work.map.goal", { handle, title: o.title, count });
   const tally = counts(lane.counts, active);
   const name = [title, diff.title, ...tally.map((n) => n.textContent)].join(" ");
-  return el("summary", { title: name, "aria-label": name },
+  return el("summary", { title: name, "aria-label": name, dataset: { title: o.title } },
     el("span", { class: "map-title" }, renderHandle(handle), el("strong", { title: o.title }, o.title), diff),
     meter, el("span", { class: "map-tally" }, el("b", { class: "mono" }, count), t("work.krsUnit"),
       ...tally));
@@ -233,12 +233,16 @@ function dependencies(view, cells) {
     const from = cells.get(hold.from.dossier_id)?.handle || hold.from.dossier_id;
     const count = hold.count || hold.to?.length || 0;
     if (!count) continue;
-    warn(hold.from.kr_id, { kind: "holds", text: t("work.map.holdsCount", { from, n: count }) });
+    const held = [t("work.map.holdsCount", { from, n: count })];
     const byKR = new Map();
     for (const target of hold.to || []) {
-      if (target.kr_id === hold.from.kr_id) continue;
+      if (target.kr_id === hold.from.kr_id) {
+        held.push(cells.get(target.dossier_id)?.handle || target.dossier_id);
+        continue;
+      }
       byKR.set(target.kr_id, (byKR.get(target.kr_id) || 0) + 1);
     }
+    warn(hold.from.kr_id, { kind: "holds", text: held.join(" · ") });
     for (const [toKR, n] of byKR) {
       warn(toKR, {
         kind: "waits",
@@ -268,7 +272,7 @@ export function createMap(jump) {
     pending = false;
     if (!root.isConnected) return;
     const box = root.getBoundingClientRect();
-    const visible = (r) => r.bottom > 0 && r.top < innerHeight && r.width > 0 && r.right > 0 && r.left < innerWidth;
+    const visible = (x, y) => x >= 0 && y >= 0 && x <= innerWidth && y <= innerHeight;
     const connected = new Set();
     const lines = [];
     for (const [from, to] of edges) {
@@ -277,17 +281,20 @@ export function createMap(jump) {
       if (connected.has(pair)) continue;
       const a = blocks.get(from)?.getBoundingClientRect();
       const b = blocks.get(to)?.getBoundingClientRect();
-      if (!a || !b || !visible(a) || !visible(b) || from === to) continue;
-      connected.add(pair);
+      if (!a?.width || !b?.width || from === to) continue;
       const x = a.left + a.width / 2, y = a.top + a.height / 2;
       const dx = b.left + b.width / 2 - x, dy = b.top + b.height / 2 - y;
       const distance = Math.hypot(dx, dy);
       const inset = (r) => distance / 2 / Math.max(Math.abs(dx) / r.width, Math.abs(dy) / r.height);
       const start = inset(a);
+      const end = distance - inset(b);
+      if (!visible(x + start * dx / distance, y + start * dy / distance) ||
+          !visible(x + end * dx / distance, y + end * dy / distance)) continue;
+      connected.add(pair);
       lines.push(el("i", { class: "map-arrow", "aria-hidden": "true", dataset: { from, to }, style: {
         left: x - box.left + start * dx / distance + "px",
         top: y - box.top + start * dy / distance + "px",
-        width: distance - start - inset(b) + "px", transform: "rotate(" + Math.atan2(dy, dx) + "rad)",
+        width: end - start + "px", transform: "rotate(" + Math.atan2(dy, dx) + "rad)",
       } }));
     }
     root.querySelectorAll(".map-arrow").forEach((n) => n.remove());
