@@ -393,11 +393,12 @@ function targetScrollY(node) {
   const bottom = r.bottom ?? (r.top + (r.height ?? 0));
   if (r.width === 0 && r.height === 0 && r.top === 0 && bottom === 0) return null;
   const scrollY = globalThis.scrollY ?? 0;
-  const mid = (r.top + bottom) / 2;
+  const viewport = getComputedStyle(docEl);
+  const target = getComputedStyle(node);
+  const top = (parseFloat(viewport.scrollPaddingTop) || 0) + (parseFloat(target.scrollMarginTop) || 0);
+  const end = (parseFloat(viewport.scrollPaddingBottom) || 0) + (parseFloat(target.scrollMarginBottom) || 0);
   const maxScroll = Math.max(0, sh - vh);
-  let desired = scrollY + mid - vh / 2;
-  const topInset = Math.max(0, parseFloat(globalThis.getComputedStyle?.(node)?.scrollMarginTop) || 0);
-  if (vh / 2 - (bottom - r.top) / 2 < topInset) desired = Math.min(desired, scrollY + r.top - topInset);
+  const desired = scrollY + (r.top + bottom - vh - top + end) / 2;
   return Math.max(0, Math.min(maxScroll, desired));
 }
 
@@ -456,21 +457,12 @@ export function scrollToAndFlash(node, { instant = false } = {}) {
     timer = setTimeout(arrive, started && hasScrollEnd ? 1500 : 160);
   };
 
-  const scrollToTarget = (behavior) => {
-    const y = targetScrollY(scrollNode);
-    if (y != null && typeof globalThis.scrollTo === "function") {
-      globalThis.scrollTo({ top: y, left: globalThis.scrollX ?? 0, behavior });
-    } else {
-      scrollNode.scrollIntoView?.({ block: "center", behavior });
-    }
-  };
-
   const startGlide = () => {
     started = false;
     startY = globalThis.scrollY ?? 0;
     win?.removeEventListener("scrollend", arrive);
     armFallback();
-    scrollToTarget("smooth");
+    scrollNode.scrollIntoView?.({ block: "center", behavior: "smooth" });
   };
 
   const arrive = () => {
@@ -512,7 +504,7 @@ export function scrollToAndFlash(node, { instant = false } = {}) {
   if (inPlace || instant || reduced()) {
     if (!inPlace) {
       for (let i = 0; i <= MAX_JUMP_ADJUST; i++) {
-        scrollToTarget("instant");
+        scrollNode.scrollIntoView?.({ block: "center", behavior: "instant" });
         if (!needsAdjust(scrollNode)) break;
       }
     }

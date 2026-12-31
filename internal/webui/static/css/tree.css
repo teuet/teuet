@@ -151,11 +151,11 @@
   .is-compact .o-meter-row, .is-compact .o-meta { display: none; }
 }
 .o-block > .o-head:has(> .planning) { height: auto; }
-.o-block:has(> .o-head > .planning) :is(.kr, .kr-band, .w-row) { scroll-margin-top: calc(var(--stick) + var(--h-o) + 38px); }
+.o-block:has(> .o-head > .planning) :is(.kr, .kr-band, .w-row) { scroll-margin-top: calc(var(--stick) + var(--h-o) + 38px - 64px - var(--sat)); }
 
 /* ---- Key Result block: nested panel; inside it only lit hairlines and indentation. ---- */
 .kr { contain: layout style; }
-.kr, .kr-band, .w-row { scroll-margin-top: calc(var(--stick) + var(--h-o) + 12px); }
+.kr, .kr-band, .w-row { scroll-margin-top: calc(var(--stick) + var(--h-o) + 12px - 64px - var(--sat)); }
 .kr.blk { margin: 0; overflow: visible; }
 .kr.blk > .blk-rail { border-radius: var(--r-block) 0 0 var(--r-block); }
 .kr.blk > .blk-band { border-radius: var(--r-block) var(--r-block) 0 0; }

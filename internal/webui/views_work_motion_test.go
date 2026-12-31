@@ -1076,6 +1076,14 @@ func TestWorkJumpFollowsGrowingContentAbove(t *testing.T) {
 		const tree = document.querySelector(".work-tree");
 		tree.parentElement.insertBefore(grower, tree);
 
+		const band = tree.querySelector('[data-key="kr:kr-2-1"] .kr-band');
+		const scrollIntoView = band.scrollIntoView;
+		window.__glides = [];
+		band.scrollIntoView = function(opts) {
+			window.__glides.push(opts);
+			return scrollIntoView.call(this, opts);
+		};
+
 		window.__growPulses = 0;
 		window.__glowRect = null;
 		window.__growMO = new MutationObserver((list) => {
@@ -1105,6 +1113,9 @@ func TestWorkJumpFollowsGrowingContentAbove(t *testing.T) {
 		const r = band.getBoundingClientRect();
 		const mid = (r.top + r.bottom) / 2;
 		const bad = [];
+		if (window.__glides.length < 2 || window.__glides.some(o => o.block !== "center" || o.behavior !== "smooth")) {
+			bad.push("expected native centered glides before and after growth, got " + JSON.stringify(window.__glides));
+		}
 		if (window.__growPulses !== 1) bad.push("pulses=" + window.__growPulses);
 		if (!window.__glowRect || window.__glowRect.top < 0 || window.__glowRect.bottom > window.innerHeight) {
 			bad.push("glow-offscreen=" + JSON.stringify(window.__glowRect));
