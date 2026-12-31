@@ -83,6 +83,7 @@ function buildPanel(platform) {
 export async function render(root, ctx) {
   const params = new URLSearchParams(ctx.token);
   const page = el("div", { class: "page stack", dataset: { view: "join" } });
+  const restoreLanguageFocus = document.activeElement?.id === "btn-lang";
   root.replaceChildren(page);
   page.append(
     el(
@@ -110,6 +111,7 @@ export async function render(root, ctx) {
     ),
     el("a", { class: "link", href: "https://github.com/teuet/teuet/blob/main/docs/SETUP.md#join-a-team", rel: "noopener" }, t("join.guide")),
   );
+  if (restoreLanguageFocus) page.querySelector("#btn-lang").focus();
 
   if (!params.get("member") || !params.get("token")) {
     page.append(

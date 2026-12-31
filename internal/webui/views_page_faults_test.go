@@ -70,14 +70,21 @@ func TestPageFaultJoinLanguageAndThemeControls(t *testing.T) {
 			t.Fatalf("%s: join page missing #btn-lang or #btn-theme controls", url)
 		}
 
-		// Toggle language to Chinese and back to English.
-		browser.Click(t, "#btn-lang")
-		browser.Wait(t, `document.documentElement.lang === "zh"`)
-		if heading := browser.EvalString(t, `document.querySelector('[data-view="join"] h1')?.textContent || ""`); !strings.Contains(heading, "加入") {
-			t.Fatalf("%s: language toggle did not translate join heading: %q", url, heading)
+		// Both presses must work from a single focus on the language button.
+		browser.Eval(t, `document.getElementById("btn-lang").focus()`)
+		for _, lang := range []string{"zh", "en"} {
+			browser.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r"}, nil)
+			browser.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}, nil)
+			browser.Wait(t, `document.documentElement.lang === "`+lang+`"`)
+			if lang == "zh" {
+				if heading := browser.EvalString(t, `document.querySelector('[data-view="join"] h1')?.textContent || ""`); !strings.Contains(heading, "加入") {
+					t.Fatalf("%s: language toggle did not translate join heading: %q", url, heading)
+				}
+			}
+			if focus := browser.EvalString(t, `document.activeElement.id || document.activeElement.tagName`); focus != "btn-lang" {
+				t.Fatalf("%s: focus after switching to %s = %q, want btn-lang", url, lang, focus)
+			}
 		}
-		browser.Click(t, "#btn-lang")
-		browser.Wait(t, `document.documentElement.lang === "en"`)
 
 		// Toggle theme and verify persistence.
 		before := browser.EvalString(t, `document.documentElement.dataset.theme || ""`)
