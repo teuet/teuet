@@ -261,8 +261,8 @@ func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 			}
 		}
 		for _, tc := range side.excluded {
-			if line := lineFor(side.lines, tc.item.ID); line == nil || line.WaitsForMember(member) {
-				t.Fatalf("%s status includes another member's wait: %+v", member, line)
+			if line := lineFor(side.lines, tc.item.ID); line != nil {
+				t.Fatalf("%s status includes another member's item: %+v", member, line)
 			}
 		}
 		profileBytes, err := os.ReadFile(filepath.Join(side.cli.home, "remote.json"))

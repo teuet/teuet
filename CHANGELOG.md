@@ -9,6 +9,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [0.15.0] - 2027-01-01
 
 ### What changes for you
+- A decision that names no person is now only the space owner's, and `teuet status` shows the item lines of your own items and what waits for you; `--all` shows every member's.
+- Breaking: a command on another member's item or machine is now refused unless the owner gave the authority (a grant, transfer, deputy, serving machine or accepted work request). This covers filing for a member, a person's or relayed verdict, a finding decision, a recheck that reopens, `l2 on|off` and `limit` on a node or runtime; the space owner passes in person on items. An owner's supervisor may now change the caps of the owner's items.
 
 - **Authority follows the owner.** A command on another member's item or machine is refused unless the owner gave that authority before, through a grant, a transfer, a deputy, a machine that serves the team or an accepted work request.
   Your own supervisor can now change the token and wall caps of your items.

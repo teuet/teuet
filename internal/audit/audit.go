@@ -258,7 +258,8 @@ func (e *engine) event(kind domain.EventKind, entity domain.EntityKind, id domai
 	}
 }
 
-// Unowned reports whether id names no person, so that what is addressed to it is everybody's.
+// Unowned reports whether id names no person: a decision addressed to it is the space owner's, a
+// notice everybody's.
 func Unowned(id domain.ID) bool {
 	return id == "" || id == domain.L0ActorID || id == fallbackAddressee
 }

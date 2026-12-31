@@ -126,7 +126,7 @@ func TestEveryViewSaysTheSameWaits(t *testing.T) {
 				t.Errorf("waits = %v\nwant %v", got, tc.want)
 			}
 
-			status := unwrap(f.svc.Now(ctx, member))(t).Status
+			status := unwrap(f.svc.NowAll(ctx, member))(t).Status
 			board := unwrap(f.svc.BoardView(ctx, member))(t)
 			if !reflect.DeepEqual(status, board.Status) {
 				t.Errorf("status = %+v\nboard = %+v", status, board.Status)

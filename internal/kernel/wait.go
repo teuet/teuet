@@ -398,7 +398,11 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			}
 			pressingLoaded = true
 			pressingIDs = map[domain.ID]bool{}
-			pressingGroups = pressing(groups, wc.owner)
+			first, err := spaceOwner(ctx, r)
+			if err != nil {
+				return err
+			}
+			pressingGroups = pressing(groups, wc.owner, first)
 			for _, g := range pressingGroups {
 				for _, a := range g.Asks {
 					pressingIDs[a.ID] = true

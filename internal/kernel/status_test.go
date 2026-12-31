@@ -413,7 +413,7 @@ func TestParkedItemWaitsForItsOwner(t *testing.T) {
 	}))(t)
 
 	for _, member := range []domain.ID{owner.ID, "bob"} {
-		status := unwrap(f.svc.Now(ctx, member))(t).Status
+		status := unwrap(f.svc.NowAll(ctx, member))(t).Status
 		board := unwrap(f.svc.BoardView(ctx, member))(t).Status
 		for _, lines := range [][]domain.StatusLine{status, board} {
 			line := lineOf(lines, d.ID)

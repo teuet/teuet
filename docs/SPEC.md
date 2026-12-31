@@ -1540,9 +1540,9 @@ Every proposal MUST try rungs in order and justify skipping any; for a repeated 
 4. Global rule — **one-in-one-out** at the cap (§6.5); one of no person unmatched for **30 days** is proposed for deletion.
 
 ### 6.10 Forbidden zone (human-only)
-Automated processes (proposer, auditor, router, L2, L3) MUST NOT modify: **metric definitions** (including failure taxonomy and hit definition), **acceptance**, **permissions** (autonomy envelope and taxonomy, §9.10), **evaluation sets**, **what people are asked** (Ask and alert thresholds, inbox tier rules), **audit trigger conditions**, and **budget caps**.
-The one exception: L3 may change the token and wall cap of an item its own member owns (§7.1), never of another member's item.
-Proposer, auditor, router and L2 change no cap, and the budget thresholds stay human-only.
+Automated processes (proposer, auditor, router, L2, L3) MUST NOT modify: **metric definitions** (including failure taxonomy and hit definition), **acceptance**, **permissions** (autonomy envelope and taxonomy, §9.10), **evaluation sets**, **what people are asked** (Ask and alert thresholds, inbox tier rules), **audit trigger conditions**, **budget thresholds**, and **budget caps**.
+The one exception to the caps: the owner's own L3 may change an item's token and wall cap (§7.1).
+It changes no cap of another member's item, and proposer, auditor, router and L2 change none.
 
 ### 6.11 Cold start
 Observations record from ledger seeding, from which the **2-week** shadow window counts.
@@ -2973,9 +2973,10 @@ Except for the board, which shows finished pipelines, they read history only for
 - **What waits for a member** stands under `needs_you` or `supervisor`: requests to them, their stopped items or ones awaiting decisions, and their open KRs with confirmed items and none left to do.
   These two groups are the decisions list: a line stands there only when it offers a choice somebody can make now.
   Of the alerts only `token_waste` does (answered `changed` or `accepted`); any other alert is a note on the line of its item, and one for none or several items has its own line under `waiting`.
-  What names no person is everybody's.
+  A decision that names no person is the space owner's; a notice that names none is everybody's.
+  Only a member and their supervisor read that member's decisions list.
   An item that needs another member stands under "waiting" with that name.
-  Second priority, not built yet: a decision that names no person is the space owner's, only a member and their supervisor read their decisions list, and item lists show the caller's own items unless asked for all.
+  The item lines of `teuet status` are those of the caller's own items and those that wait for the caller; `--all` shows every member's.
 - **Who settles it.**
   `supervisor` holds what the member's supervisor may settle by the rules that accept its commands: an Ask that is with it (§7.4) or offers an answer it may give with its own token (§4.5), a delivery that an `acceptance` grant lets it approve (§2.4), an audit finding, a `token_waste` alert that is not the person's (§7.4), stopped work, and a KR to close (§2.6.1).
   `needs_you` holds the rest, such as an authorization, an approval without a grant, or a question after a platform refusal.

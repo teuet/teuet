@@ -38,6 +38,7 @@ type workFacts struct {
 	runWaits    map[domain.ID]domain.DossierWait
 	groups      []domain.InboxGroup
 	members     []domain.TeamMember
+	spaceOwner  domain.ID // whose the decisions are that name no person
 	supervisors supervisors
 	delegated   map[domain.ID]bool // deliveries that a grant lets the owner's supervisor approve
 	titles      map[domain.ID]string
@@ -104,6 +105,9 @@ func (s *service) readLiveWork(ctx context.Context, r store.Reader, at time.Time
 		return w, err
 	}
 	if w.members, err = r.TeamMembers(ctx); err != nil {
+		return w, err
+	}
+	if w.spaceOwner, err = spaceOwner(ctx, r); err != nil {
 		return w, err
 	}
 	deadlines := deadlineReader{ctx, r, at, map[domain.ID]*time.Location{}}
@@ -252,7 +256,7 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 		if line.Group == domain.StatusNeedsYou || line.Group == domain.StatusSupervisor {
 			line.Member = cmp.Or(waits[d.ID].For, d.Owner)
 			if audit.Unowned(line.Member) {
-				line.Member = ""
+				line.Member = w.spaceOwner
 			}
 		}
 		for _, id := range blockers(*line, d) {
@@ -305,7 +309,7 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 			}
 		}
 	}
-	groups := pressing(w.groups, member)
+	groups := pressing(w.groups, member, w.spaceOwner)
 	for _, group := range []domain.StatusGroup{domain.StatusNeedsYou, domain.StatusSupervisor} {
 		person := group == domain.StatusNeedsYou
 		for _, g := range groups {
@@ -398,9 +402,17 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 }
 
 // pressing picks the inbox groups that are for member now: every Ask, and alerts and findings of
-// tier P0 or P1 (SPEC §7.4). One that names nobody is for everybody.
-func pressing(groups []domain.InboxGroup, member domain.ID) []domain.InboxGroup {
-	return slices.DeleteFunc(slices.Clone(groups), func(g domain.InboxGroup) bool {
+// tier P0 or P1 (SPEC §7.4). A group that names nobody is for everybody, its decisions excepted.
+func pressing(groups []domain.InboxGroup, member, spaceOwner domain.ID) []domain.InboxGroup {
+	groups = slices.Clone(groups)
+	for i := range groups {
+		// A decision that names no person is the space owner's; a notice stays everybody's.
+		if g := &groups[i]; audit.Unowned(g.Addressee) && spaceOwner != "" && member != spaceOwner {
+			g.Asks, g.Findings = nil, nil
+			g.Alerts = slices.DeleteFunc(slices.Clone(g.Alerts), func(a domain.Alert) bool { return a.Kind == domain.AlertTokenWaste })
+		}
+	}
+	return slices.DeleteFunc(groups, func(g domain.InboxGroup) bool {
 		return !audit.Unowned(g.Addressee) && g.Addressee != member ||
 			len(g.Asks) == 0 && g.Tier != domain.InboxP0 && g.Tier != domain.InboxP1
 	})

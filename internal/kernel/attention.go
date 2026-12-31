@@ -139,12 +139,12 @@ func krLandedLines(facts workFacts, member domain.ID) []*domain.StatusLine {
 			continue
 		}
 		line := &domain.StatusLine{Group: domain.StatusNeedsYou, Ref: kr.ID, Handle: kr.Handle.Handle, Title: kr.Title,
-			Member: goalPerson(kr, facts.members), Why: "kr_landed", Next: "close", Since: cmp.Or(since, kr.CreatedAt)}
-		if line.Member != "" {
+			Member: cmp.Or(goalPerson(kr, facts.members), facts.spaceOwner), Why: "kr_landed", Next: "close", Since: cmp.Or(since, kr.CreatedAt)}
+		if goalPerson(kr, facts.members) != "" {
 			line.Group = domain.StatusSupervisor
-			if line.Member != member {
-				continue
-			}
+		}
+		if line.Member != "" && line.Member != member {
+			continue
 		}
 		out = append(out, line)
 	}

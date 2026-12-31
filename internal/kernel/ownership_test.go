@@ -806,3 +806,52 @@ func TestTransferDossier(t *testing.T) {
 	taken := unwrap(f.svc.TransferDossier(ctx, bob, leftItem.ID, alice.ID, "charlie left the team"))(t)
 	equal(t, "departed owner item transferred", taken.Owner, alice.ID)
 }
+
+// TestMemberScopedViews checks what each member reads (SPEC §14.1): their own decisions, the unnamed
+// ones only as the space owner, and their own item lines unless they ask for all.
+func TestMemberScopedViews(t *testing.T) {
+	ctx := t.Context()
+	f := newFixture(t)
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	items := map[domain.ID]domain.ID{}
+	for _, m := range []domain.Principal{alice, bob} {
+		unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: m.ID, Timezone: "UTC"}))(t)
+		draft := f.draft()
+		draft.Owner = m.ID
+		items[m.ID] = unwrap(f.svc.CreateDossier(ctx, m, draft))(t).ID
+	}
+	ask := unwrap(f.svc.OpenAsk(ctx, alice, AskRequest{Kind: domain.AskProductTradeoff, Addressee: alice.ID,
+		DossierIDs: []domain.ID{items[alice.ID]}, RootCauseKey: "k1", Question: "Ship?", Options: []string{"yes", "no"}}))(t)
+	unnamed := domain.Ask{ID: "ask-unnamed", Kind: domain.AskProductTradeoff, Question: "Budget?", Options: []string{"raise", "hold"},
+		Deadline: f.clock.at.Add(time.Hour), State: domain.AskOpen, OpenedAt: f.clock.at}
+	put(&f.db.tx.asks, unnamed.ID, unnamed)
+
+	decisions := func(member domain.ID) []domain.ID {
+		view := unwrap(f.svc.AttentionView(ctx, domain.Principal{ID: member, Kind: domain.PrincipalL3}, member))(t)
+		var refs []domain.ID
+		for _, line := range append(view.Owner, view.L3...) {
+			refs = append(refs, line.Ref)
+		}
+		return refs
+	}
+	equal(t, "a member's supervisor sees their decision", slices.Contains(decisions(alice.ID), ask.ID), true)
+	equal(t, "another member's supervisor does not", slices.Contains(decisions(bob.ID), ask.ID), false)
+	equal(t, "an unnamed decision is the space owner's", slices.Contains(decisions(owner.ID), unnamed.ID), true)
+	equal(t, "and nobody else's", slices.Contains(decisions(bob.ID), unnamed.ID), false)
+
+	listed := func(view domain.NowView) []domain.ID {
+		var ids []domain.ID
+		for _, line := range view.Status {
+			if line.DossierID != "" {
+				ids = append(ids, line.DossierID)
+			}
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	every := []domain.ID{items[alice.ID], items[bob.ID]}
+	slices.Sort(every)
+	equal(t, "own items by default", slices.Equal(listed(unwrap(f.svc.Now(ctx, bob.ID))(t)), []domain.ID{items[bob.ID]}), true)
+	equal(t, "all shows everything", slices.Equal(listed(unwrap(f.svc.NowAll(ctx, bob.ID))(t)), every), true)
+}
