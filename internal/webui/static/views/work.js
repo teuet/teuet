@@ -187,24 +187,41 @@ function watchBlock(obj) {
   compactor.observe(obj.querySelector(".o-sentinel"));
 }
 
+const isNarrowLayout = () => Boolean(window.matchMedia?.("(max-width: 900px)").matches);
+
 // The rail's accent mark follows the Objective currently in view.
 let here;
+function scheduleHere() {
+  if (!W?.root.isConnected || W._hereQueued) return;
+  W._hereQueued = true;
+  frame(() => {
+    if (!W) return;
+    W._hereQueued = false;
+    markHere();
+  });
+}
 function watchKR(blk) {
   if (typeof IntersectionObserver !== "function") return;
-  here ??= new IntersectionObserver(() => frame(markHere), { rootMargin: "-120px 0px 0px 0px", threshold: [0, 1] });
+  here ??= new IntersectionObserver(() => scheduleHere(), { rootMargin: "-120px 0px 0px 0px", threshold: [0, 1] });
   here.observe(blk.querySelector(".kr-band"));
 }
-function syncNavOffset() {
-  if (!W?.rail?.isConnected) return;
-  W.root.style.setProperty("--rail-h", `${Math.ceil(W.rail.getBoundingClientRect().height)}px`);
+function syncNavOffset(height) {
+  if (!W?.rail?.isConnected || !isNarrowLayout()) return;
+  const h = height ?? W.rail.getBoundingClientRect().height;
+  const next = `${Math.ceil(h)}px`;
+  if (W._railH !== next) {
+    W._railH = next;
+    W.root.style.setProperty("--rail-h", next);
+  }
 }
 function activeCutoff() {
-  if (W?.rail && W.main && W.rail.getBoundingClientRect().right > W.main.getBoundingClientRect().left) {
+  if (W?.rail && isNarrowLayout()) {
     return Math.ceil(W.rail.getBoundingClientRect().bottom) + 24;
   }
   return 140;
 }
 function currentObjective(blocks) {
+  if (!W?.scrolled) return 0;
   const cut = activeCutoff();
   return blocks.filter((b) => b.getBoundingClientRect().top <= cut).length - 1;
 }
@@ -214,29 +231,36 @@ function markHere() {
   const obj = blocks[Math.max(0, currentObjective(blocks))];
   const previous = W.rail.querySelector("[aria-current]");
   const entry = obj && W.rail.querySelector(`[data-target="${CSS.escape(obj.dataset.key)}"]`);
+  const narrow = isNarrowLayout();
+  // Read all geometry before writing aria-current or mark styles so no read follows a write.
+  let scrollDelta = 0;
+  if (previous !== entry && entry && !narrow && W.rail.scrollHeight > W.rail.clientHeight) {
+    const rail = W.rail.getBoundingClientRect();
+    const active = entry.getBoundingClientRect();
+    if (active.top < rail.top) scrollDelta = active.top - rail.top;
+    else if (active.bottom > rail.bottom) scrollDelta = active.bottom - rail.bottom;
+  }
+  const top = entry && !narrow ? entry.offsetTop : 0;
+  const height = entry && !narrow ? entry.offsetHeight : 0;
   if (previous !== entry) {
     previous?.removeAttribute("aria-current");
     entry?.setAttribute("aria-current", "location");
-    if (entry && W.rail.scrollHeight > W.rail.clientHeight) {
-      const rail = W.rail.getBoundingClientRect();
-      const active = entry.getBoundingClientRect();
-      if (active.top < rail.top) W.rail.scrollTop += active.top - rail.top;
-      else if (active.bottom > rail.bottom) W.rail.scrollTop += active.bottom - rail.bottom;
-    }
+    if (scrollDelta) W.rail.scrollTop += scrollDelta;
   }
   const mark = W.rail.querySelector(".rail-mark");
-  mark.hidden = !entry;
-  if (entry) {
-    mark.style.transform = `translateY(${entry.offsetTop}px)`;
-    mark.style.height = `${entry.offsetHeight}px`;
+  const hide = !entry;
+  if (mark.hidden !== hide) mark.hidden = hide;
+  if (entry && !narrow) {
+    const transform = `translateY(${top}px)`;
+    const hPx = `${height}px`;
+    if (mark.style.transform !== transform) mark.style.transform = transform;
+    if (mark.style.height !== hPx) mark.style.height = hPx;
   }
 }
-let scrollPending = false;
 window.addEventListener("scroll", () => {
-  if (!scrollPending && W?.root.isConnected) {
-    scrollPending = true;
-    frame(() => { scrollPending = false; markHere(); });
-  }
+  if (!W?.root.isConnected) return;
+  W.scrolled = true;
+  scheduleHere();
 }, { passive: true });
 
 // toggleExpandAll flips every Key Result between all its rows and its first ones; syncExpandAllLabel
@@ -334,6 +358,7 @@ const rowsComplete = ({ kr, rows }) => rows !== undefined && rows.length === sho
 // out of sight. back() puts that one where it stood, whatever came or went above it since; above(node) says
 // that node stands before it.
 function holdPlace() {
+  if (!W.scrolled) return { above: () => false, back() {} };
   const seen = (n) => n.getBoundingClientRect().bottom > 140;
   const blk = W.tree.getBoundingClientRect().top < 0 ? [...W.tree.querySelectorAll(".kr")].find(seen) : null;
   const anchor = blk && [...blk.querySelectorAll(".kr-band, .w-row")].find(seen);
@@ -400,7 +425,7 @@ function paint(view, budget, fx) {
   clearLanded();
   syncExpandAllLabel();
   W.scheduleMotion?.();
-  frame(() => { syncNavOffset(); markHere(); });
+  if (W.scrolled || typeof ResizeObserver !== "function") scheduleHere();
   return complete;
 }
 
@@ -691,7 +716,7 @@ function build(root, ctx) {
   const main = el("div", { class: "work-main" }, map, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
-  W = { root, ctx, rail, viewBar, people, map, liveMotion, reveals, scheduleMotion, seenReveals, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false };
+  W = { root, ctx, rail, viewBar, people, map, liveMotion, reveals, scheduleMotion, seenReveals, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false, scrolled: false };
   ctx.setViewSurface?.({
     shortcuts: WORK_SHORTCUTS,
     commands: [
@@ -706,8 +731,12 @@ function build(root, ctx) {
     if (e.target.closest(".kr-band, .kr-more")) frame(() => { W.liveMotion?.sync(); W.reveals?.sync(); });
   });
   rail.addEventListener("click", (e) => { const b = e.target.closest("[data-target]"); if (b) jumpTo(b.dataset.target); });
-  rail.addEventListener("toggle", () => { syncNavOffset(); frame(markHere); }, true);
-  if (typeof ResizeObserver === "function") new ResizeObserver(() => { syncNavOffset(); frame(markHere); }).observe(rail);
+  rail.addEventListener("toggle", () => { syncNavOffset(); scheduleHere(); }, true);
+  if (typeof ResizeObserver === "function") new ResizeObserver((entries) => {
+    const e = entries[0];
+    syncNavOffset(e?.borderBoxSize?.[0]?.blockSize ?? e?.contentRect?.height);
+    markHere();
+  }).observe(rail);
   pullToRefresh(root, () => refresh(true).catch(fail));
 }
 

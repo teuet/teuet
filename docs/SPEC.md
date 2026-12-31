@@ -377,7 +377,7 @@ The map and rows share the state marks, including a check for landed work and a 
 Only live work carries lasting motion in Work: key result blocks with running items (a breathing glow and slow sweep), their running cells, running worker dots, the lit stage rail of a running row, and dependency lines (moving dashes in the hold direction with an occasional spark).
 Landed, waiting and queued elements remain still.
 Meters fill and counts rise once when they first come into view during a visit, and state changes and jump targets receive a single cue.
-Lasting motion runs in CSS on `transform`, `opacity`, `stroke-dashoffset` and `background-position`, only for elements in view, capped at 40 active animations at a time, and pauses while the page is hidden.
+Lasting motion runs in CSS on `transform` and `opacity` only (`stroke-dashoffset` once, for the dial), only for elements in view, capped at 40 active animations at a time, and pauses while the page is hidden.
 With `prefers-reduced-motion: reduce`, all motion stops, meters and numbers stand at their final values, and dependency lines stay static dashed arrows.
 A frozen frame at any moment still shows what is running, waiting, blocked or behind plan.
 

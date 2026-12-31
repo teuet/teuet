@@ -418,7 +418,7 @@ function createRow(hooks) {
     el("div", { class: "w-stages" },
       el("div", { class: "w-early" }),
       el("span", { class: "w-reruns mono", hidden: true }),
-      el("div", { class: "w-track" }, STAGES.map(stageCell)),
+      el("div", { class: "w-track-wrap" }, el("div", { class: "w-track" }, STAGES.map(stageCell))),
       el("div", { class: "w-flag" })),
     el("span", { class: "w-age mono" }));
   hooks.bind(row);
@@ -473,8 +473,13 @@ function patchRow(row, c, fx, settled, asOf, me, holds) {
   const track = row.querySelector(".w-track");
   STAGES.forEach((s, i) => patchCell(track.children[i], c, s, fx, settled, s === headlineStage));
   const firstOpen = STAGES.findIndex((_, i) => track.children[i].dataset.status !== "passed");
-  track.style.setProperty("--through", String(firstOpen < 0 ? 1 : firstOpen / (STAGES.length - 1)));
-  if (c.display_state === "running") track.style.setProperty("--r", String(Math.min((c.display_rank || 1) - 1, 12)));
+  const wrap = track.parentElement;
+  wrap.style.setProperty("--through", String(firstOpen < 0 ? 1 : firstOpen / (STAGES.length - 1)));
+  if (c.display_state === "running") wrap.style.setProperty("--r", String(Math.min((c.display_rank || 1) - 1, 12)));
+  const light = wrap.querySelector(".w-track-light");
+  if (row.dataset.hl === "running") {
+    if (!light) wrap.append(el("i", { class: "w-track-light", "aria-hidden": "true" }));
+  } else light?.remove();
   patchMarks(row.querySelector(".w-early"), c, EARLY_STAGES);
   patchMarks(row.querySelector(".w-flag"), c, LATE_STAGES);
   // One rerun figure per row (not one per cell), from the Work stage's own attempts (2.5).
@@ -1046,11 +1051,21 @@ function patchRailEntry(node, lane) {
   setText(node.querySelector(".rail-num"), `${outcome.achieved ?? 0}/${outcome.krs ?? 0}`);
 }
 
+const isNarrowRail = () => Boolean(window.matchMedia?.("(max-width: 900px)").matches);
+
 function syncRailFade(list) {
+  if (!isNarrowRail()) {
+    if (list.dataset.fade) delete list.dataset.fade;
+    return;
+  }
   const overflow = list.scrollWidth > list.clientWidth + 2;
   const left = overflow && list.scrollLeft > 2;
   const right = overflow && list.scrollLeft + list.clientWidth < list.scrollWidth - 2;
-  list.dataset.fade = left && right ? "both" : right ? "right" : left ? "left" : "";
+  const fade = left && right ? "both" : right ? "right" : left ? "left" : "";
+  if ((list.dataset.fade || "") !== fade) {
+    if (fade) list.dataset.fade = fade;
+    else delete list.dataset.fade;
+  }
 }
 
 export function createRail(onKnown) {
@@ -1085,7 +1100,13 @@ export function patchRail(rail, view, lanes, fx) {
     update: (node, lane) => patchRailEntry(node, lane),
     fx: { ...fx, on: false },
   });
-  frame(() => syncRailFade(list));
+  const prevKeys = list._laneKeys;
+  const nextKeys = lanes.map((lane) => lane.objective.id).join(",");
+  list._laneKeys = nextKeys;
+  if (prevKeys !== undefined && prevKeys !== nextKeys && isNarrowRail() && !list._fadeQueued) {
+    list._fadeQueued = true;
+    frame(() => { list._fadeQueued = false; syncRailFade(list); });
+  }
   const needsN = (view.status || []).filter((l) => l.group === "needs_you" || l.group === "supervisor").length;
   const needs = rail.querySelector('[data-shortcut="needs"]');
   needs.dataset.active = String(needsN > 0);

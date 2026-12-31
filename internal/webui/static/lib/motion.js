@@ -238,10 +238,10 @@ const LIVE_CANDIDATES = [
   [".map-block[data-live='true'] .map-cells i[data-state='running']", 2],
 ];
 
-export function countUp(node) {
+export function countUp(node, fx = null) {
   if (!node || reduced() || pageHidden()) return;
   if (!/\d/.test(node.textContent)) return;
-  run(node, [{ transform: "translateY(3px)" }, { transform: "none" }], { duration: 320, easing: cssVar("--ease-out", "ease-out") });
+  run(node, [{ transform: "translateY(3px)" }, { transform: "none" }], { duration: 320, easing: cssVar("--ease-out", "ease-out") }, fx);
 }
 
 // observeLiveMotion gates lasting CSS animations to elements currently in view, capped at MAX_ANIMATED total animations,
@@ -303,7 +303,7 @@ export function observeLiveMotion(root, { max = MAX_ANIMATED } = {}) {
     for (const [node, weight] of next) {
       if (!observed.has(node)) {
         io?.observe(node);
-        if (inView(node)) visible.add(node);
+        if (!io && inView(node)) visible.add(node);
       }
       observed.set(node, weight);
     }
@@ -341,7 +341,7 @@ export function observeReveals(root, seen = new Set()) {
     if (!key || seen.has(key)) return;
     seen.add(key);
     if (reduced() || pageHidden()) return;
-    if (node.dataset.countUp === "true") countUp(node);
+    if (node.dataset.countUp === "true") countUp(node, { on: true, take: () => true });
     else node.dataset.reveal = "in";
   };
 
@@ -361,7 +361,7 @@ export function observeReveals(root, seen = new Set()) {
     for (const node of root.querySelectorAll("[data-reveal-key]")) {
       const key = node.dataset.revealKey;
       if (!key || seen.has(key) || watched.has(node)) continue;
-      if (!io || inView(node)) reveal(node);
+      if (!io) reveal(node);
       else {
         watched.add(node);
         io.observe(node);

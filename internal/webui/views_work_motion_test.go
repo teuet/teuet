@@ -13,13 +13,11 @@ import (
 )
 
 // TestWorkMotionKeyframesOnlyUseCompositedProperties verifies that Work's CSS keyframes animate only
-// transform, opacity, stroke-dashoffset and background-position.
+// transform and opacity, plus stroke-dashoffset once for the dial entrance.
 func TestWorkMotionKeyframesOnlyUseCompositedProperties(t *testing.T) {
 	allowed := map[string]bool{
-		"transform":           true,
-		"opacity":             true,
-		"stroke-dashoffset":   true,
-		"background-position": true,
+		"transform": true,
+		"opacity":   true,
 	}
 	kfRe := regexp.MustCompile(`@keyframes\s+([a-z0-9-]+)\s*\{([^@]*?)\}\s*\}`)
 	propRe := regexp.MustCompile(`([a-z-]+)\s*:`)
@@ -32,12 +30,65 @@ func TestWorkMotionKeyframesOnlyUseCompositedProperties(t *testing.T) {
 			name, body := m[1], m[2]
 			for _, pm := range propRe.FindAllStringSubmatch(body, -1) {
 				prop := pm[1]
-				if !allowed[prop] {
-					t.Errorf("%s @keyframes %s animates disallowed property %q", file, name, prop)
+				if allowed[prop] || (name == "map-arc-in" && prop == "stroke-dashoffset") {
+					continue
 				}
+				t.Errorf("%s @keyframes %s animates disallowed property %q", file, name, prop)
 			}
 		}
 	}
+}
+
+// TestWorkLastingAnimationsOnlyUseTransformAndOpacity loads Work in a real browser, inspects
+// every infinite animation at the top (map + arrows) and scrolled to running rows, and fails if
+// any lasting animation animates a property other than transform or opacity.
+func TestWorkLastingAnimationsOnlyUseTransformAndOpacity(t *testing.T) {
+	h := newWorkShell(t, realSizeLiveBoard())
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".map-block").length === 100 && document.querySelectorAll(".map-arrow").length === 2 && !document.querySelector(".kr-rows-tail .skeleton")`)
+	page.Wait(t, `document.querySelectorAll('.map-block[data-live="true"][data-motion-live="on"]').length > 0`)
+
+	const checkJS = `(() => {
+		const meta = new Set(["offset", "computedOffset", "easing", "composite"]);
+		const allowed = new Set(["transform", "opacity"]);
+		const bad = [];
+		let count = 0;
+		for (const anim of document.getAnimations()) {
+			const timing = anim.effect?.getTiming?.();
+			if (timing?.iterations !== Infinity) continue;
+			count++;
+			const frames = anim.effect.getKeyframes?.() || [];
+			const props = new Set();
+			for (const f of frames) {
+				for (const k of Object.keys(f)) {
+					if (!meta.has(k)) props.add(k);
+				}
+			}
+			for (const p of props) {
+				if (!allowed.has(p)) {
+					const target = anim.effect.target;
+					const who = (target?.className || target?.tagName || "unknown") + (anim.effect.pseudoElement || "");
+					bad.push((anim.animationName || "unnamed") + "@" + who + ":" + p);
+				}
+			}
+		}
+		if (count === 0) bad.push("no-lasting-animations");
+		return bad.join("; ");
+	})()`
+
+	if got := page.EvalString(t, checkJS); got != "" {
+		t.Errorf("top-of-page lasting animations: %s", got)
+	}
+
+	page.Eval(t, `document.querySelector('.w-row[data-hl="running"]').scrollIntoView({ behavior: "instant", block: "center" })`)
+	page.Wait(t, `document.querySelector('.w-row[data-hl="running"] .w-track[data-motion-live="on"]') !== null`)
+	if got := page.EvalString(t, checkJS); got != "" {
+		t.Errorf("running-row lasting animations: %s", got)
+	}
+	page.AssertClean(t)
 }
 
 // realSizeLiveBoard builds a 13-objective, 100-KR board with one 665-item KR and 12 running items
@@ -204,7 +255,8 @@ func TestWorkLiveMotionBudgetReducedMotionAndRestPerf(t *testing.T) {
 		const runningAnims = document.getAnimations().filter((a) => a.playState === "running");
 		if (runningAnims.length > 40) bad.push("scrolled-over-cap:" + runningAnims.length);
 		const track = document.querySelector('.w-row[data-hl="running"] .w-track[data-motion-live="on"]');
-		if (!track || getComputedStyle(track, "::after").animationName === "none") bad.push("running-rail-still");
+		const light = track?.nextElementSibling;
+		if (!track || !light?.classList.contains("w-track-light") || getComputedStyle(light, "::after").animationName === "none") bad.push("running-rail-still");
 		const dot = document.querySelector('.w-row[data-hl="running"] .cell[data-status="running"] .glyph[data-motion-live="on"]');
 		if (!dot || getComputedStyle(dot, "::after").animationName === "none") bad.push("running-dot-still");
 		return bad.join("; ");
