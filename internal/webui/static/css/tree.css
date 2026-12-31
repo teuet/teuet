@@ -326,10 +326,11 @@
   .plan-sum-state[hidden] { display: none; }
   .plan-box-details[open] > .plan-box-body { margin-top: 4px; border: 0; border-radius: var(--r-block); background: var(--sheen), var(--s1); box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), var(--amb-2); }
   .rail-section-label, .rail-shortcuts, .rail-mark, .work-rail .rail-glyph, .rail-title, .rail-diff, .rail-meter { display: none; }
-  .rail-list { flex-direction: row; gap: 8px; overflow-x: auto; overflow-y: hidden; white-space: nowrap; scrollbar-width: none; }
+  .rail-list { flex-direction: row; gap: 8px; overflow-x: auto; overflow-y: hidden; scroll-padding-inline: 32px; white-space: nowrap; scrollbar-width: none; }
   .rail-list[data-fade="right"] { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
   .rail-list[data-fade="left"] { -webkit-mask-image: linear-gradient(90deg, transparent, #000 28px); mask-image: linear-gradient(90deg, transparent, #000 28px); }
   .rail-list[data-fade="both"] { -webkit-mask-image: linear-gradient(90deg, transparent, #000 28px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
+  .rail-list:focus-within { -webkit-mask-image: none; mask-image: none; }
   .rail-list::-webkit-scrollbar { display: none; }
   .rail-entry { flex: none; display: inline-flex; flex-direction: row; align-items: center; width: auto; gap: 6px; height: 36px; padding: 0 12px; border: 0; box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1); background: var(--s1); border-radius: 999px; white-space: nowrap; }
   .rail-handle { padding: 0 4px; border-radius: var(--r-tag); background: var(--s2); color: var(--ink); }

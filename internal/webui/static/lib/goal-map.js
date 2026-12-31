@@ -60,11 +60,21 @@ function pace(plan, expected, bar, finished = false, overlayOnly = false) {
 function gauge(view, lane) {
   const goal = lane?.objective;
   const plan = goal ? goal.plan : view.plan;
+  const expected = goal ? goal.expected : view.expected_objectives;
+  const fallback = goal
+    ? (lane.outcome && { reached: { value: lane.outcome.achieved }, target: { value: lane.outcome.krs } })
+    : (view.overview?.all && { reached: { value: view.overview.all.reached }, target: { value: view.overview.all.target } });
+  const dialPlan = plan?.reached?.value != null && plan?.target?.value != null
+    ? plan
+    : fallback ? { ...plan, ...fallback } : plan;
+  const reached = dialPlan?.reached?.value;
+  const target = dialPlan?.target?.value;
+  const hasCount = reached != null && target != null;
   const scopeKey = goal ? goal.id : "all";
   const finished = Boolean(goal && (goal.closed || lane.status === "done" || lane.status === "archived"));
   const bar = el("span", { class: "map-dial" });
   const holder = el("span");
-  const diff = pace(plan, goal ? goal.expected : view.expected_objectives, holder, finished);
+  const diff = pace(dialPlan, expected, holder, finished || (!expected && hasCount));
   const meter = holder.firstChild;
   const tick = meter.querySelector(".plan-meter-tick");
   const reachPct = parseFloat(meter.firstChild.style.width) || 0;
@@ -82,9 +92,7 @@ function gauge(view, lane) {
     reachPct > 0 ? arc : null,
     !tick.hidden ? svgEl("line", { class: "map-dial-tick", x1: 46, y1: 1, x2: 46, y2: 11, transform: `rotate(${(tickPct * 1.8 - 90).toFixed(1)} 46 44)` }) : null,
   );
-  const reached = plan?.reached?.value;
-  const target = plan?.target?.value;
-  const figure = reached != null && target != null ? reached + "/" + target : unknown();
+  const figure = hasCount ? reached + "/" + target : unknown();
   bar.append(svg, el("b", { class: "mono", dataset: { countUp: "true", revealKey: `dial-fig:${scopeKey}` } }, figure));
   const coverage = !goal && view.expected_objectives > 0 && t("work.map.coverage", { n: view.expected_objectives });
   return el("div", { class: "map-gauge", title: diff?.title || "" }, bar,
@@ -323,9 +331,14 @@ export function createMap(jump, onDraw) {
     const box = root.getBoundingClientRect();
     const visible = (x, y) => x >= 0 && y >= 0 && x <= innerWidth && y <= innerHeight;
     const connected = new Set();
-    const lines = [];
-    for (const [from, to] of edges) {
-      if (phone.matches || lines.length === 6) break;
+    const existing = new Map();
+    for (const n of root.querySelectorAll(".map-arrow")) {
+      existing.set(n.dataset.from + "/" + n.dataset.to, n);
+    }
+    const toAdd = [];
+    let count = 0;
+    for (const [from, to] of edges || []) {
+      if (phone.matches || count === 6) break;
       const pair = from + "/" + to;
       if (connected.has(pair)) continue;
       const a = blocks.get(from)?.getBoundingClientRect();
@@ -345,14 +358,21 @@ export function createMap(jump, onDraw) {
       const len = Math.max(8, end - start);
       const x1 = x - box.left + start * ux, y1 = y - box.top + start * uy;
       const w = Math.ceil(len);
+      const left = `${x1.toFixed(1)}px`;
+      const top = `${(y1 - 6).toFixed(1)}px`;
+      const width = `${w}px`;
+      const transform = `rotate(${Math.atan2(dy, dx).toFixed(4)}rad)`;
+      const place = `${left}|${top}|${width}|${transform}`;
+      const e = String(count++);
+      const prev = existing.get(pair);
+      if (prev && prev.dataset.place === place) {
+        existing.delete(pair);
+        if (prev.style.getPropertyValue("--e") !== e) prev.style.setProperty("--e", e);
+        continue;
+      }
       const arrow = el("span", {
-        class: "map-arrow", "aria-hidden": "true", dataset: { from, to },
-        style: {
-          left: `${x1.toFixed(1)}px`,
-          top: `${(y1 - 6).toFixed(1)}px`,
-          width: `${w}px`,
-          transform: `rotate(${Math.atan2(dy, dx).toFixed(4)}rad)`,
-        },
+        class: "map-arrow", "aria-hidden": "true", dataset: { from, to, place },
+        style: { left, top, width, transform },
       },
         el("i", { class: "map-arrow-base" }),
         el("span", { class: "map-arrow-track" },
@@ -362,20 +382,26 @@ export function createMap(jump, onDraw) {
         el("i", { class: "map-arrow-origin" }),
         el("i", { class: "map-arrow-head" }),
       );
-      arrow.style.setProperty("--e", String(lines.length));
+      arrow.style.setProperty("--e", e);
       arrow.style.setProperty("--len", `${w + 16}px`);
-      lines.push(arrow);
+      toAdd.push(arrow);
     }
-    root.querySelectorAll(".map-arrow").forEach((n) => n.remove());
-    root.append(...lines);
+    for (const n of existing.values()) n.remove();
+    if (toAdd.length) root.append(...toAdd);
+    let fallbackChanged = false;
     for (const fb of root.querySelectorAll('.map-warning[data-kind="waits"] .map-dep-fallback')) {
       const w = fb.parentElement;
-      fb.hidden = connected.has(w.dataset.fromKr + "/" + w.dataset.toKr);
+      const hide = connected.has(w.dataset.fromKr + "/" + w.dataset.toKr);
+      if (fb.hidden !== hide) {
+        fb.hidden = hide;
+        fallbackChanged = true;
+      }
     }
     onDraw?.();
+    if (fallbackChanged) schedule();
   };
   const schedule = () => {
-    if (!pending && edges?.length) pending = frame(draw);
+    if (!pending && (edges?.length || root.querySelector(".map-arrow"))) pending = frame(draw);
   };
   const filter = () => {
     const lane = view.lanes?.find((l) => l.objective.id === scope.value);
@@ -402,11 +428,13 @@ export function createMap(jump, onDraw) {
   };
   phone.addEventListener("change", resize);
   observer.observe(root);
+  document.fonts?.addEventListener?.("loadingdone", schedule);
   window.addEventListener("scroll", schedule, { passive: true });
   window.addEventListener("resize", schedule);
   list.addEventListener("scroll", schedule, true);
   root.dispose = () => {
     observer.disconnect();
+    document.fonts?.removeEventListener?.("loadingdone", schedule);
     phone.removeEventListener("change", resize);
     window.removeEventListener("scroll", schedule);
     window.removeEventListener("resize", schedule);
@@ -414,7 +442,6 @@ export function createMap(jump, onDraw) {
   root.update = (board, lanes, cells, me, confirmed) => {
     view = board;
     last = confirmed;
-    root.querySelectorAll(".map-arrow").forEach((n) => n.remove());
     const deps = dependencies(view, cells);
     blocks.clear();
     edges = deps.edges;
@@ -432,6 +459,7 @@ export function createMap(jump, onDraw) {
     scope.disabled = !goals.length;
     const focus = list.contains(document.activeElement) && document.activeElement.closest("li.map-well")?.dataset.objective;
     const href = focus && document.activeElement.getAttribute("href");
+    const connected = new Set([...root.querySelectorAll(".map-arrow")].map((n) => n.dataset.from + "/" + n.dataset.to));
     const previous = new Map([...list.children].map((n) => [n.dataset.objective, n]));
     list.replaceChildren(...lanes.map((lane) => {
       const id = lane.objective.id;
@@ -459,6 +487,10 @@ export function createMap(jump, onDraw) {
       node._busy = busy;
       return node;
     }));
+    for (const fb of root.querySelectorAll('.map-warning[data-kind="waits"] .map-dep-fallback')) {
+      const w = fb.parentElement;
+      fb.hidden = connected.has(w.dataset.fromKr + "/" + w.dataset.toKr);
+    }
     filter();
     if (focus) {
       const target = href ? list.querySelector('a[href="' + CSS.escape(href) + '"]') : list.querySelector('[data-objective="' + CSS.escape(focus) + '"] summary');

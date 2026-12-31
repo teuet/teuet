@@ -606,3 +606,132 @@ func TestWorkEmptyStatesAndSingleObjectivePhone(t *testing.T) {
 		page.AssertClean(t)
 	})
 }
+
+func TestWorkMapRefreshDialFocusAndCheckTip(t *testing.T) {
+	view := realLedgerMapBoard()
+	kr15 := &view.Lanes[8].KeyResults[14]
+	kr15.Rows[660].Worker = &domain.BoardWorker{Role: domain.RunVerifier, NodeID: "id-YDJMUTVWWM6ZH6GYYS4PMQ4Y03"}
+	kr15.Rows[660].ModelUnavailable = "model_missing"
+	checkID := string(kr15.Rows[660].DossierID)
+
+	h := newWorkShell(t, view)
+	page, cancel := workBrowser(t)
+	defer cancel()
+
+	// 1. Desktop (1280x900): dial fallback without expectation, arrow identity across refresh, arrow removal when holds clear, and check tooltip.
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".map-block").length === 73 && document.querySelectorAll(".map-arrow").length === 2 && !document.querySelector(".kr-rows-tail .skeleton") && document.querySelector(".w-row") !== null`)
+	page.Eval(t, `document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))`)
+
+	// Dial without expectations shows L0's plan-box KR count (62/73) as a neutral arc with no pace word and no red.
+	if got := page.EvalString(t, `(() => {
+		const bad = [];
+		const planFig = document.querySelector(".plan-fig")?.textContent?.trim();
+		const dialFig = document.querySelector(".map-dial b")?.textContent?.trim();
+		if (dialFig !== planFig || dialFig !== "14/21") bad.push("dial-fig:" + dialFig + "!=plan:" + planFig);
+		const gauge = document.querySelector(".map-gauge");
+		if (/unknown/i.test(gauge.textContent)) bad.push("dial-unknown:" + gauge.textContent.trim());
+		if (gauge.querySelector(".map-pace")) bad.push("dial-has-pace:" + gauge.querySelector(".map-pace").textContent);
+		const arc = gauge.querySelector(".map-dial-arc");
+		if (!arc || arc.dataset.behind === "true") bad.push("dial-arc-behind");
+		if (parseFloat(arc?.getAttribute("stroke-dashoffset") || "100") >= 100) bad.push("dial-arc-empty");
+		if (gauge.querySelector(".map-dial-deficit")) bad.push("dial-has-deficit");
+		if (gauge.querySelector(".map-dial-tick")) bad.push("dial-has-tick");
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("dial without expectation: %s", got)
+	}
+
+	// Arrow stability across a live refresh with identical dependencies: same DOM elements, never 0 arrows.
+	page.Eval(t, `(() => {
+		const map = document.querySelector(".goal-map");
+		window.__beforeArrows = [...map.querySelectorAll(".map-arrow")];
+		window.__minArrows = window.__beforeArrows.length;
+		window.__arrowObs = new MutationObserver(() => {
+			const n = map.querySelectorAll(".map-arrow").length;
+			if (n < window.__minArrows) window.__minArrows = n;
+		});
+		window.__arrowObs.observe(map, { childList: true });
+	})()`)
+	beforeBoards := h.boards.Load()
+	h.push()
+	deadline := time.Now().Add(5 * time.Second)
+	for h.boards.Load() <= beforeBoards && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if h.boards.Load() <= beforeBoards {
+		t.Fatal("board refresh did not trigger after SSE push")
+	}
+	page.Wait(t, `!document.querySelector('.work[data-updating="true"]')`)
+	if got := page.EvalString(t, `(async () => {
+		await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+		window.__arrowObs.disconnect();
+		const bad = [];
+		const after = [...document.querySelectorAll(".map-arrow")];
+		if (window.__minArrows < 2) bad.push("dropped-to:" + window.__minArrows);
+		if (after.length !== 2) bad.push("after-count:" + after.length);
+		else if (after[0] !== window.__beforeArrows[0] || after[1] !== window.__beforeArrows[1]) bad.push("arrow-replaced");
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("arrow refresh stability: %s", got)
+	}
+
+	// Clearing all dependencies removes old arrows even though edges is now empty.
+	cleared := view
+	cleared.Holds = nil
+	cleared.Overview = nil
+	h.serve(cleared)
+	beforeBoards = h.boards.Load()
+	h.push()
+	deadline = time.Now().Add(5 * time.Second)
+	for h.boards.Load() <= beforeBoards && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	page.Wait(t, `!document.querySelector('.work[data-updating="true"]') && document.querySelectorAll(".map-arrow").length === 0`)
+	// With neither expectations nor overview counts from L0, the dial stays "unknown".
+	if got := page.EvalString(t, `document.querySelector(".map-dial b")?.textContent?.trim() || ""`); got != "unknown" {
+		t.Errorf("dial without L0 overview figure = %q, want unknown", got)
+	}
+
+	// Running check tooltip says "verifier" once, never "verifier · verifier".
+	page.Eval(t, `document.querySelector('.map-result[data-kr="kr-9-15"]').click()`)
+	page.Wait(t, fmt.Sprintf(`document.querySelector('.w-row[data-key="w:%s"] .cell[data-status="running"]') !== null`, checkID))
+	page.Eval(t, fmt.Sprintf(`(() => {
+		const cell = document.querySelector('.w-row[data-key="w:%s"] .cell[data-status="running"]');
+		cell.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false, pointerType: "mouse" }));
+	})()`, checkID))
+	page.Wait(t, `document.querySelector(".w-tip") !== null`)
+	if got := page.EvalString(t, `(() => {
+		const text = document.querySelector(".w-tip")?.textContent || "";
+		if (/verifier\s*·\s*verifier/i.test(text)) return "duplicate-role:" + text;
+		if (!/verifier/i.test(text)) return "missing-role:" + text;
+		return "";
+	})()`); got != "" {
+		t.Errorf("running check tooltip: %s", got)
+	}
+
+	// 2. Phone (390x844): focusing an objective chip inside .rail-list clears the 28px fade so contrast stays >= 4.5:1.
+	h.serve(view)
+	setViewport(t, page, 390, 844, true)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".rail-entry").length === 13 && document.querySelector(".rail-list").dataset.fade === "right"`)
+	if got := page.EvalString(t, `(() => {
+		const bad = [];
+		const rl = document.querySelector(".rail-list");
+		const maskOf = () => {
+			const cs = getComputedStyle(rl);
+			return cs.maskImage !== "none" ? cs.maskImage : cs.webkitMaskImage;
+		};
+		if (maskOf() === "none") bad.push("no-initial-fade");
+		const chip = rl.querySelector(".rail-entry");
+		chip.focus();
+		if (maskOf() !== "none") bad.push("fade-active-while-focused:" + maskOf());
+		chip.blur();
+		if (maskOf() === "none") bad.push("fade-did-not-return");
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("phone rail focus fade: %s", got)
+	}
+	page.AssertClean(t)
+}
