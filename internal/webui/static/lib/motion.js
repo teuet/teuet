@@ -525,6 +525,14 @@ const stack = (...kids) => { const s = el("skeleton-stack"); s.append(...kids); 
 const lines = (n, cls) => Array.from({ length: n }, () => el(`skeleton ${cls}`));
 
 export function skeleton(shape) {
+  if (shape === "map") return stack(el("skeleton skeleton-head"), ...lines(10, "skeleton-goal"));
+  if (shape === "rail") {
+    const list = el("skeleton-rail-list");
+    list.append(...lines(6, "skeleton-rail-item"));
+    const rail = el("skeleton-rail");
+    rail.append(el("skeleton skeleton-rail-plan"), list);
+    return rail;
+  }
   if (shape === "tree") {
     const block = () => {
       const c = el("skeleton-block");

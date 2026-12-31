@@ -22,9 +22,9 @@ const shells = new WeakMap();
 const sectionOf = (ctx) => (ctx?.route?.params?.section === 'evolution' ? 'evolution' : 'efficiency');
 const daysOf = (ctx) => {
   const d = Number(ctx?.route?.query?.get('days'));
-  return WINDOWS.includes(d) ? d : DEFAULT_DAYS;
+  return WINDOWS.includes(d) ? d : null;
 };
-const hashOf = (s) => `#/insights/${s.section}${s.section === 'efficiency' && s.days !== DEFAULT_DAYS ? `?days=${s.days}` : ''}`;
+const hashOf = (s) => `#/insights/${s.section}${s.section === 'efficiency' && s.days != null && s.days !== DEFAULT_DAYS ? `?days=${s.days}` : ''}`;
 
 export async function render(root, ctx = {}) {
   const s = { section: sectionOf(ctx), days: daysOf(ctx), seq: 0 };
@@ -77,7 +77,7 @@ export async function render(root, ctx = {}) {
   mark(s);
   root.replaceChildren(renderPageHeader(t('shell.view.insights')), s.nav.el, s.windowRow, s.body);
   pullToRefresh(root, () => show(root, ctx, 'live'));
-  await show(root, ctx, 'first');
+  show(root, ctx, 'first');
 }
 
 // Browser Back/Forward between Efficiency and Evolution slides the switch in place without rebuilding the page.
@@ -112,12 +112,13 @@ function mark(s) {
 
 // Disable windows that extend past recorded history and select the largest available one.
 function boundWindows(s, data) {
-  const span = historyDays(s.section === 'efficiency' ? data?.view : undefined);
+  if (s.section !== 'efficiency') return false;
+  const span = historyDays(data?.view);
   const enabled = allowedWindows(span);
   const largestEnabled = enabled.at(-1);
   const limited = largestEnabled < WINDOWS.at(-1);
   const reselected = !enabled.includes(s.days);
-  if (reselected) s.days = largestEnabled;
+  if (reselected) s.days = s.days == null && enabled.includes(DEFAULT_DAYS) ? DEFAULT_DAYS : largestEnabled;
   for (const days of WINDOWS) {
     const disabled = !enabled.includes(days);
     s.windows.setDisabled(days, disabled);
@@ -127,9 +128,7 @@ function boundWindows(s, data) {
   // The active window's own effective reach, stated once in visible text (never only a tooltip):
   // when it reaches further back than the recorded history, say so in the page itself rather than
   // leaving a reader to notice the number never changes across windows (SPEC §5.2 item 7).
-  if (s.section === 'efficiency') {
-    s.windowNote.textContent = limited && largestEnabled === s.days ? t('efficiency.windowEffective', { days: span }) : '';
-  }
+  s.windowNote.textContent = limited && largestEnabled === s.days ? t('efficiency.windowEffective', { days: span }) : '';
   return reselected;
 }
 
@@ -151,41 +150,45 @@ async function show(root, ctx, mode) {
   }
   const my = ++s.seq;
   const { section, body } = s;
-  let asOf;
-  if (section === 'efficiency') {
-    const goals = await efficiency.loadGoals();
-    if (mode === 'first') asOf = goals.as_of;
-    if (my !== s.seq) return;
-    if (boundWindows(s, { view: goals })) { mark(s); history.replaceState(null, '', hashOf(s)); }
-  }
-  const { days } = s;
-  const mod = SECTIONS[section];
-  // Evolution's data does not vary with the efficiency window, so it keeps one cache key instead
-  // of a fresh one per `days` value — switching windows on efficiency must never cause Evolution
-  // to refetch its own (multi-second) view.
-  const { stale, fresh } = cached(`insights/${section}${section === 'efficiency' ? `/${days}` : ''}`, () => mod.fetchData(days, asOf));
-  const current = () => my === s.seq;
+  const current = () => my === s.seq && (ctx?.isCurrent ? ctx.isCurrent(root) : true);
   const shown = body.firstElementChild?.dataset.view === section;
   const reselect = () => { mark(s); history.replaceState(null, '', hashOf(s)); };
 
-  try {
+  const load = async () => {
+    let asOf;
+    if (section === 'efficiency') {
+      const goals = await efficiency.loadGoals();
+      if (mode === 'first') asOf = goals.as_of;
+      if (!current()) return null;
+      if (boundWindows(s, { view: goals })) reselect();
+    }
+    const { days } = s;
+    const mod = SECTIONS[section];
+    // Evolution's data does not vary with the efficiency window, so it keeps one cache key instead
+    // of a fresh one per `days` value — switching windows on efficiency must never cause Evolution
+    // to refetch its own (multi-second) view.
+    const { stale, fresh } = cached(`insights/${section}${section === 'efficiency' ? `/${days}` : ''}`, () => mod.fetchData(days, asOf));
     if (stale && mode !== 'live') {
       if (boundWindows(s, stale)) reselect();
       paint(s, mod, stale, ctx);
-    } else if (!shown && !stale) {
-      const slow = (p) => whenSlow(p, () => {
-        const sk = el('div', { class: 'insights-skeleton', 'data-skeleton': '' }, skeleton('table'));
-        body.replaceChildren(sk);
-        return () => sk.remove();
-      });
-      await slow(fresh.catch(() => null)); // the real outcome is read below
     }
     body.setAttribute('aria-busy', 'true');
     if (shown && !stale && mode !== 'live') body.dataset.stale = ''; // previous numbers stay, dimmed
     const data = await fresh;
-    if (current()) {
-      if (boundWindows(s, data)) reselect();
-      paint(s, mod, data, ctx);
+    return { mod, data };
+  };
+
+  try {
+    const showSkeleton = () => {
+      if (!current() || body.firstElementChild?.dataset.view === section) return;
+      const sk = el('div', { class: 'insights-skeleton', 'data-skeleton': '' }, skeleton('table'));
+      body.replaceChildren(sk);
+      return () => sk.remove();
+    };
+    const res = await whenSlow(load(), showSkeleton);
+    if (res && current()) {
+      if (boundWindows(s, res.data)) reselect();
+      paint(s, res.mod, res.data, ctx);
     }
   } catch (err) {
     if (current()) fail(s, ctx, err, () => show(root, ctx, 'retry'));

@@ -33,6 +33,11 @@ func (c command) authorizePublish(d domain.Dossier, run domain.Run, req CheckSid
 	if req.Publish.PublishTo != entry.PublishTo {
 		return merge.ErrTargetChanged
 	}
+	if req.Publish.CheckedOID != req.Publish.NewOID && slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
+		return check.BeforeLanding
+	}) {
+		return fmt.Errorf("%w: missing before-landing checks for candidate", merge.ErrPushRejected)
+	}
 	return nil
 }
 

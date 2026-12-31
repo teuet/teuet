@@ -339,7 +339,7 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 			probesToRun = append(probesToRun, req)
 		}
 	}
-	if len(checks) <= 1 {
+	if len(checks) <= 1 && run.Role != domain.RunMerge {
 		prepare = nil
 	}
 	type checkWave struct {
@@ -365,7 +365,14 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 			if retry != nil && retry.BaseOID != "" && req.Check.ID == domain.ScopedCheckID && req.Unavailable == "" {
 				return a.verifyOnMovedBase(ctx, run, req, baseOID)
 			}
-			return a.verifyInCheckWorkspace(ctx, run, req, prepare)
+			result, err := a.verifyInCheckWorkspace(ctx, run, req, prepare)
+			if err != nil && run.Role == domain.RunMerge && ctx.Err() == nil {
+				// A checkout or command that could not start still owes an
+				// inconclusive receipt, with the same retry policy as a verifier.
+				req.Unavailable = err.Error()
+				return a.verifyCheck(ctx, run, req)
+			}
+			return result, err
 		}, func(done checkCompletion) bool { return !batchSuite && done.err != nil })
 		if err != nil {
 			return receipt, fmt.Errorf("verify delivery: %v", err)

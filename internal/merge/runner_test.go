@@ -418,6 +418,11 @@ func TestMergeAutoRebasesOntoMovedMainAndPublishes(t *testing.T) {
 	h := newHarness()
 	h.git.staleBasePushes = 1
 	c := cand("d1", 2)
+	var checked []string
+	c.Check = func(_ context.Context, _, head string) bool {
+		checked = append(checked, head)
+		return true
+	}
 
 	res, err := h.run(t.Context(), c)
 	if err != nil {
@@ -428,6 +433,9 @@ func TestMergeAutoRebasesOntoMovedMainAndPublishes(t *testing.T) {
 	}
 	if res.PublishedOID == "" || res.PublishedOID != h.git.tip {
 		t.Fatalf("published %q tip %q", res.PublishedOID, h.git.tip)
+	}
+	if len(checked) != 2 || checked[0] != oidN(21) || checked[1] != oidN(22) {
+		t.Fatalf("checked candidates = %v", checked)
 	}
 	// Two full build-and-push cycles: the first one losing the race, the second landing
 	// on the tip the runner rebuilt against after the loss.

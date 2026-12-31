@@ -3,7 +3,7 @@
 // field that reject, dismiss, park, note and priority ask for. Every button calls act() (lib/optimistic.js); nothing
 // here writes.
 
-import { el, visibleItemAsks } from "./components.js";
+import { el, humanToken, visibleItemAsks } from "./components.js";
 import { principalId } from "./format.js";
 import { t } from "./i18n.js";
 import { bindMenu } from "./layer.js";
@@ -59,7 +59,7 @@ export function actionBar(ctx, cell, view) {
   const asks = visibleItemAsks(view)
     .filter((ask) => Boolean(me && ask.addressee === me))
     .flatMap((ask) =>
-      (ask.options || []).map((option) => el("button", { type: "button", class: "btn btn-primary", dataset: { option, ask: ask.id }, onclick: () => act(ctx, item, "answer", { ask, option }) }, option)));
+      (ask.options || []).map((option) => el("button", { type: "button", class: "btn btn-primary", dataset: { option, ask: ask.id }, onclick: () => act(ctx, item, "answer", { ask, option }) }, humanToken("ask.option", option))));
   let menu;
   if (more.length === 1) {
     menu = button(more[0]);

@@ -1,6 +1,7 @@
-// Shared floating-layer helper: one way for dialogs, sheets, drawers, menus and messages to
-// move focus in and back, close on Escape or outside click when nothing typed gets lost, run a
-// mirrored exit via leave() / reveal(), and ignore input while leaving without delaying the user.
+// Shared floating-layer helper: one way for dialogs, sheets, drawers and menus to move focus in
+// and back, close on Escape or outside click when nothing typed gets lost, run a mirrored exit via
+// leave() / reveal(), and ignore input while leaving without delaying the user. Toast messages are
+// not layers; they share only the mirrored exit via dismissMessage().
 
 import { DUR, finishAnimations, leave, reveal } from "./motion.js";
 
@@ -65,6 +66,7 @@ function onDocClick(ev) {
   const t = ev.target;
   if (top.panel.contains(t) || top.trigger?.contains(t)) return;
   if (top.backdrop && t !== top.backdrop) return;
+  if (typeof top.outside === "function" && !top.outside(t)) return;
   if (top.modal) ev.stopPropagation();
   if (top.dismissible()) top.close({ reason: "outside" });
 }
@@ -218,15 +220,11 @@ const messageExit = (node) => (node.closest?.(".item-panel")
   : [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(24px)" }]);
 
 // dismissMessage runs a short mirrored exit via leave() on a toast message and makes it inert at once.
-export function dismissMessage(node, opts = {}) {
+export function dismissMessage(node) {
   if (!node || !node.isConnected || node.dataset.leaving === "true") return Promise.resolve();
-  const entry = byNode.get(node)?.entry;
-  if (entry) {
-    const restoreFocus = opts.restoreFocus ?? node.contains(document.activeElement);
-    entry.close({ ...opts, restoreFocus });
-    return Promise.resolve();
-  }
+  const restore = node.contains(document.activeElement);
   node.inert = true;
   node.dataset.leaving = "true";
+  if (restore && node._opener?.isConnected) node._opener.focus({ preventScroll: true });
   return leave(node, { frames: messageExit(node), dur: DUR.leave });
 }

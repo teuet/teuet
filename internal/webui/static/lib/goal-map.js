@@ -443,8 +443,11 @@ export function createMap(jump, onDraw) {
     }
     top.querySelector(".map-gauge")?.remove();
     top.append(gauge(view, lane));
-    onDraw?.();
-    schedule();
+    if (!animated && root.isConnected) draw();
+    else {
+      onDraw?.();
+      schedule();
+    }
   };
   all.onclick = () => { scope.value = ""; filter(true); };
   scope.onchange = () => filter(true);

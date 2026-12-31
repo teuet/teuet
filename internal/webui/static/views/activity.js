@@ -4,18 +4,17 @@ import { getTeam } from '../lib/api.js';
 import { isHuman, shortID, fmtTime, zoneAbbr } from '../lib/format.js';
 import { agoText } from "../lib/time.js";
 import { sync } from '../lib/live.js';
-import { t } from '../lib/i18n.js';
+import { t, getLang } from '../lib/i18n.js';
 import { cached, setPrincipal } from '../lib/swr.js';
 import { animate, enter, leave, pulse, reduced, reveal, skeleton, whenSlow } from '../lib/motion.js';
 import { hoverIntent, pullToRefresh } from '../lib/gesture.js';
 import {
   el, principal, renderErrorState, renderStatusPill, renderTonePill, renderPageHeader, renderAwaitingHuman,
-  renderWorkRow, renderEvidenceInset, renderSectionHeader, renderSwitch, oneLine, handleChildren,
+  renderWorkRow, renderEvidenceInset, renderSectionHeader, renderSwitch, handleChildren,
 } from '../lib/components.js';
 
 const SHOW = 40; // lines shown before "Earlier"
 const HANDLES_SHOWN = 3;
-const TEXT_MAX = 120;
 const SCROLLED = 200; // px; below this a new line may push content down
 const SECTIONS = ['feed', 'decisions'];
 const MERGE_WINDOW_MS = 60 * 60 * 1000; // a burst folds same-item lines within this window, same day
@@ -25,6 +24,7 @@ const GOAL_KINDS = new Set(['goal_acceptance']);
 const VERB_ALIAS = { approve_landed: 'landed' };
 const FILTERS = ['all', 'landed', 'decisions', 'goals'];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const ZH_WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 // categoryOfKind sorts a recorded kind into one of the four filter buckets.
@@ -159,10 +159,10 @@ function itemLine(ctx, it, glyphChild, isKnown = false) {
     const titleSpan = text ? el('span', { class: 'feed-title-wrap muted' }, ' ' + text) : null;
     return el('div', { class: 'feed-item-line' }, ...[glyphChild, titleSpan].filter(Boolean));
   }
-  const title = it.title || it.text || '';
+  const title = (it.title || it.text || '').replace(/\s+/g, ' ').trim();
   const handle = handleLink(ctx, it);
   if (handle) handle.prepend(' ');
-  const titleSpan = title ? el('span', { class: 'feed-title muted' }, ' ' + oneLine(title, TEXT_MAX)) : null;
+  const titleSpan = title ? el('span', { class: 'feed-title muted' }, ' ' + title) : null;
   return el('div', { class: 'feed-item-line' }, ...[glyphChild, handle, titleSpan].filter(Boolean));
 }
 
@@ -275,7 +275,7 @@ function buildEntry(st, burst) {
     // own lookup and over item.text, the steer's rationale (SPEC review: mixed titles).
     const reason = newest.kind === 'close' && item?.text;
     const soloTitle = reason ? el('span', { class: 'feed-title-wrap muted' }, ' ' + reason)
-      : item?.title ? el('span', { class: 'feed-title muted' }, ' ' + oneLine(item.title, TEXT_MAX)) : null;
+      : item?.title ? el('span', { class: 'feed-title muted' }, ' ' + item.title.replace(/\s+/g, ' ').trim()) : null;
     row1 = el('div', { class: 'feed-entry-line1' }, ...[
       el('span', { class: 'feed-glyph', 'aria-hidden': 'true' }, glyph),
       soloHandle,
@@ -312,7 +312,8 @@ function buildEntry(st, burst) {
 // dayLabel is "Today · Wed 16 Dec" / "Yesterday · …" / a plain date, in the viewer's local zone (SPEC §4.1).
 function dayLabel(day, asOf) {
   const [y, m, dd] = day.split('-').map(Number);
-  const plain = `${WEEKDAYS[new Date(y, m - 1, dd).getDay()]} ${dd} ${MONTHS[m - 1]}`;
+  const dow = new Date(y, m - 1, dd).getDay();
+  const plain = getLang() === 'zh' ? `${m}月${dd}日 ${ZH_WEEKDAYS[dow]}` : `${WEEKDAYS[dow]} ${dd} ${MONTHS[m - 1]}`;
   if (day === dayOf(asOf)) return `${t('activity.today')} · ${plain}`;
   const yesterday = new Date(asOf);
   yesterday.setDate(yesterday.getDate() - 1);
@@ -707,7 +708,15 @@ async function loadDecisions(s, fade = false) {
   const seq = ++s.decisionsSeq;
   const current = () => s.section === 'decisions' && s.decisionsSeq === seq;
   try {
-    const [view, words, attention] = await Promise.all([api.getAttention(), import('../lib/tree.js'), import('../lib/attention.js')]);
+    const req = Promise.all([api.getAttention(), import('../lib/tree.js'), import('../lib/attention.js')]);
+    const showSkeleton = () => {
+      if (!current() || s.body.firstElementChild?.dataset.view === 'decisions') return;
+      const sk = skeleton('feed');
+      sk.dataset.skeleton = 'decisions';
+      s.body.replaceChildren(sk);
+      return () => sk.remove();
+    };
+    const [view, words, attention] = await whenSlow(req, showSkeleton);
     if (!current()) return;
     const next = decisionsBody(s.ctx, view, words, attention);
     s.body.replaceChildren(next);

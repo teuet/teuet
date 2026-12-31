@@ -2,8 +2,8 @@
 
 import { fmtTime, shortID, shortHash, fmtNum, fmtUSD } from "./format.js";
 import { elapsedText } from "./time.js";
-import { t, hasMessage, translateReason } from "./i18n.js";
-import { meter as animateMeter } from "./motion.js";
+import { t, hasMessage, translateReason, reasonParts } from "./i18n.js";
+import { meter as animateMeter, reveal } from "./motion.js";
 
 // humanToken turns a ledger code into its plain phrase. A JSON-coded reason ({"code":...,
 // ...params}, K7) is decoded and its code+params looked up and filled in first (SPEC §1.3 K7:
@@ -21,6 +21,7 @@ export function humanToken(prefix, token) {
     }
   }
   if (prefix === "reason") return translateReason(raw);
+  if (prefix === "ask.option") return hasMessage(`ask.option.${raw}`) ? t(`ask.option.${raw}`) : raw;
   if (hasMessage(`${prefix}.${raw}`)) return t(`${prefix}.${raw}`);
   return /^[a-z0-9]+(_[a-z0-9]+)+$/.test(raw) ? raw.replace(/_/g, " ") : raw;
 }
@@ -239,6 +240,21 @@ export function reasonText(reason) {
     return { text: other.join("; "), full: reason };
   }
   return { text: humanToken("reason", raw) };
+}
+
+// One shared renderer for cost/reason notes: translates each clause via translateReason, shows the
+// first two inline, and puts any remaining clauses behind a <details> fold animated with reveal().
+export function renderReasonNote(note) {
+  const parts = reasonParts(note).map((p) => translateReason(p));
+  if (parts.length === 0) return null;
+  const sep = t("common.listSep");
+  if (parts.length <= 2) return el("span", { class: "muted small" }, parts.join(sep));
+  const head = parts.slice(0, 2).join(sep);
+  const rest = parts.slice(2);
+  const sum = el("summary", { class: "reason-more-toggle" }, t("common.moreNotes", { n: rest.length }));
+  const det = el("details", { class: "reason-more" }, sum, el("span", { class: "reason-more-rest" }, rest.join(sep)));
+  sum.addEventListener("click", (e) => { e.preventDefault(); reveal(det, undefined, { large: true }); });
+  return el("span", { class: "muted small" }, head, " ", det);
 }
 
 // One line of prose: the first sentence, hard-truncated with an ellipsis.
@@ -799,27 +815,36 @@ export function renderSwitch(opts = {}) {
 
   const nodes = new Map();
   const ordered = [];
-  let current = opts.value ?? specs[0]?.value;
+  let current = "value" in opts ? opts.value : specs[0]?.value;
 
   const isDisabled = (node) => Boolean(node.disabled) || node.getAttribute("aria-disabled") === "true";
 
   function applyActive(val) {
     const hadFocus = typeof document !== "undefined" && container.contains(document.activeElement);
     current = val;
-    const idx = Math.max(0, specs.findIndex((it) => it.value === current));
-    container.dataset.active = String(idx);
-    container.style.setProperty("--switch-index", String(idx));
-    for (const { spec, node } of ordered) {
-      const on = spec.value === current;
+    const idx = specs.findIndex((it) => it.value === current);
+    const hasActive = idx >= 0;
+    mark.hidden = !hasActive;
+    if (hasActive) {
+      container.dataset.active = String(idx);
+      container.style.setProperty("--switch-index", String(idx));
+    } else {
+      delete container.dataset.active;
+      container.style.removeProperty("--switch-index");
+    }
+    const fallback = hasActive ? -1 : ordered.findIndex((o) => !isDisabled(o.node));
+    for (let i = 0; i < ordered.length; i++) {
+      const { spec, node } = ordered[i];
+      const on = hasActive && spec.value === current;
       if (isNav) {
         if (on) node.setAttribute(activeAttr, activeTrue);
         else node.removeAttribute(activeAttr);
       } else {
         node.setAttribute(activeAttr, String(on));
       }
-      node.tabIndex = on ? 0 : -1;
+      node.tabIndex = on || (!hasActive && i === (fallback >= 0 ? fallback : 0)) ? 0 : -1;
     }
-    if (hadFocus) nodes.get(current)?.focus({ preventScroll: true });
+    if (hadFocus && hasActive) nodes.get(current)?.focus({ preventScroll: true });
   }
 
   function pick(spec, viaKeyboard = false) {

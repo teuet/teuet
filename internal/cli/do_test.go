@@ -207,10 +207,10 @@ func TestCheckFlagRejectsRemovedReads(t *testing.T) {
 	}
 	opts = newOptions("do")
 	specs := checks(opts)
-	if err := opts.Parse([]string{"--check", `{"id":"compare","kind":"probe","spec":"cmp a b","required":true,"final":true}`, "--check", "true"}); err != nil {
+	if err := opts.Parse([]string{"--check", `{"id":"compare","kind":"probe","spec":"cmp a b","required":true,"final":true,"before_landing":true}`, "--check", "true"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := *specs; len(got) != 2 || !got[0].Final || got[1].Final {
-		t.Fatalf("checks = %+v, want a final comparison and a plain command", got)
+	if got := *specs; len(got) != 2 || !got[0].Final || !got[0].BeforeLanding || got[1].Final || got[1].BeforeLanding {
+		t.Fatalf("checks = %+v, want a final comparison before landing and a plain command", got)
 	}
 }

@@ -183,6 +183,8 @@ type Check struct {
 	FailOnBase bool `json:"fail_on_base,omitempty"`
 	// Final skips the automatic retry after a command check reports a failure.
 	Final bool `json:"final,omitempty"`
+	// BeforeLanding requires a pass on the candidate commit before the branch moves.
+	BeforeLanding bool `json:"before_landing,omitempty"`
 	// RuleID names the rule L0 added the check for; it is empty on a check of the item's own.
 	RuleID ID `json:"rule_id,omitempty"`
 }
@@ -197,6 +199,9 @@ func (c Check) Validate() error {
 	}
 	if c.Final && !c.Kind.IsCommand() {
 		return fmt.Errorf("final is only valid for command checks")
+	}
+	if c.BeforeLanding && (!c.Required || !c.Kind.IsCommand() || c.ID == ScopedCheckID) {
+		return fmt.Errorf("before_landing requires a required command check other than scoped-go-test")
 	}
 	return nil
 }

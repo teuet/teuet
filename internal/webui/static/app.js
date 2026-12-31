@@ -229,11 +229,8 @@ function enablePortalFonts() {
   document.documentElement.dataset.portalReady = "";
 }
 
-// Leave the first rows or readings a frame before the font swap changes their layout.
 function setFreshness() {
-  if (!document.documentElement.hasAttribute("data-portal-ready")) {
-    requestAnimationFrame(() => requestAnimationFrame(enablePortalFonts));
-  }
+  enablePortalFonts();
 }
 
 // --- Auth Bar & Session Login Modal (SPEC §9.2, K5) ---
@@ -989,9 +986,10 @@ function mountActions() {
   });
 }
 
-function buildContext(route) {
+function buildContext(route, seq = state.renderSeq) {
   return {
     route,
+    isCurrent: (root) => state.route?.view === route.view && (!root || root.isConnected || seq === state.renderSeq),
     me: state.me,
     health: state.health,
     isHuman: isHuman(state.me),
@@ -1074,7 +1072,7 @@ async function renderActiveRoute({ silent = false, changed = null, navigation = 
   if (!state.loaded) return;
   const seq = ++state.renderSeq;
   const route = parseHash(window.location.hash);
-  if (route.view !== "work" && route.view !== "insights") enablePortalFonts();
+  enablePortalFonts();
   if (route.hash !== window.location.hash) history.replaceState(null, "", route.hash); // legacy hash: land on the new route, no reload
   // A route change (not a refresh of the one shown) remembers where the reader leaves it and restores where it
   // lands; a refresh of the same route leaves the scroll position exactly where the reader had it.
@@ -1093,7 +1091,7 @@ async function renderActiveRoute({ silent = false, changed = null, navigation = 
     dom.viewRoot.replaceChildren(sk);
   }
 
-  const ctx = buildContext(route);
+  const ctx = buildContext(route, seq);
 
   try {
     const mod = await load();
@@ -1194,6 +1192,7 @@ export async function start() {
   if (state.started) return;
   state.started = true;
   bindDOM();
+  enablePortalFonts();
   watchPageVisibility();
   if (window.location.pathname === "/join") {
     enablePortalFonts();

@@ -1318,6 +1318,10 @@ function paintContent(entry, { quiet = false } = {}) {
     const probes = latestProbes(view);
     const passed = commandChecks.filter((c) => probes.some((p) => p.check_id === c.id && p.result === "pass")).length;
     goalContent.push(el("p", { class: "muted small" }, t("detail.acceptance", { n: commandChecks.length, p: passed })));
+    const beforeLanding = commandChecks.filter(c => c.before_landing);
+    if (beforeLanding.length) {
+      goalContent.push(el("p", { class: "muted small" }, t("detail.beforeLanding", { checks: beforeLanding.map(c => c.id).join(", ") })));
+    }
   }
   if (d.required_capabilities?.length) {
     goalContent.push(el("p", { class: "muted small", dataset: { routing: "" } }, t("detail.routing", { words: routingWords(d.required_capabilities) })));
@@ -1533,17 +1537,18 @@ function mount() {
     node: panel,
     backdrop: scrim,
     modal: sheet,
-    outside: sheet,
+    // The desktop panel stays open while the reader uses the tree or another control.
+    outside: sheet || ((target) => !target.closest("a, button, summary, input, select, textarea, [role=button], [tabindex='0']")),
     opener: S.opener,
     focus: panel,
     escape: (ev) => !ev.target.closest?.("input,textarea,select,[contenteditable]"),
     exit: () => {
       const off = S.dragOffset;
       S.dragOffset = 0;
-      if (off) return [{ transform: `translateY(${off}px)` }, { transform: "translateY(100%)" }];
-      return sheet
-        ? [{ transform: "translateY(0)" }, { transform: "translateY(100%)" }]
-        : [{ transform: "translateX(0)" }, { transform: "translateX(100%)" }];
+      return [
+        { transform: off ? `translateY(${off}px)` : "none", opacity: 1 },
+        { transform: sheet ? "translateY(100%)" : "translateX(24px)", opacity: 0 },
+      ];
     },
     onClose: () => {
       S.closing = true;

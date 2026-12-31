@@ -362,6 +362,7 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 	}
 	req := kernelFenceRequest(ctx, token)
 	req.Publish = &kernel.MergeRefUpdate{RepoID: repoID, Root: repoRoot, NewOID: newOID,
+		CheckedOID:    merge.PublicationCheckedOID(ctx),
 		NotAppliedOID: merge.PublicationNotApplied(ctx), PublishTo: publishTo}
 	// L0 only authorizes the publish from ledger state and performs no Git work, so a
 	// dropped connection (e.g. a watcher restart) is idempotent to resubmit before

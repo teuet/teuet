@@ -38,6 +38,9 @@ func makeIntent(draft domain.IntentDraft, rev domain.Revision, targets []domain.
 		if err := item.Validate(); err != nil {
 			return domain.Intent{}, invalid(err.Error())
 		}
+		if item.BeforeLanding && len(targets) == 0 {
+			return domain.Intent{}, invalid("before_landing requires a repository target")
+		}
 		switch item.Kind {
 		case domain.CheckProbe:
 			if !item.Required {

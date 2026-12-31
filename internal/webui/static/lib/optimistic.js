@@ -9,7 +9,7 @@
 
 import { el, toastTone, trayLabel } from "./components.js";
 import { getDossier } from "./api.js";
-import { dismissMessage, openLayer } from "./layer.js";
+import { dismissMessage } from "./layer.js";
 import { animate } from "./motion.js";
 import { t } from "./i18n.js";
 import * as wire from "./actions.js";
@@ -109,29 +109,15 @@ function trim() {
   }
 }
 
-function toast(tone, text, buttons, { job = null, opener = null } = {}) {
+function toast(tone, text, buttons, { job, opener = job?.opener } = {}) {
   const kind = toastTone(tone);
-  const back = opener?.isConnected ? opener
-    : (job?.opener?.isConnected ? job.opener
-      : (job ? document.querySelector(`[data-action-bar="${esc(job.item.dossier_id)}"] [data-action="${esc(job.name)}"]`) : null))
-    || (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null);
   const node = el("div", { class: `toast toast-${kind}`, role: kind === "danger" ? "alert" : "status", dataset: { toast: kind } },
     el("span", { class: "toast-text" }, text), buttons,
     el("button", { type: "button", class: "toast-x", "aria-label": t("opt.dismiss"), onclick: () => (job ? start(job) : dismissMessage(node)) }, "×"));
   node._job = job;
+  node._opener = opener;
   stack()?.append(node);
   trim();
-  openLayer({
-    node,
-    modal: false,
-    opener: back,
-    trigger: back,
-    exit: () => (node.closest?.(".item-panel")
-      ? [{ opacity: 1 }, { opacity: 0 }]
-      : [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(24px)" }]),
-    onClose: () => { if (job && job.state === "queued") start(job); },
-    onClosed: () => node.remove(),
-  });
   return node;
 }
 
@@ -277,7 +263,7 @@ export async function act(ctx, item, name, opts = {}) {
   // The one choke point every write passes through (SPEC §9.2): a non-human principal — a read-only viewer
   // included — never reaches the request builder, even if a caller forgot its own isHuman check.
   if (!ctx?.isHuman) return "refused";
-  const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+  const opener = document.activeElement;
   const pending = jobs.get(item.dossier_id);
   if (pending && sameAction(pending, name, opts)) return pending.done;
   if (pending) await start(pending);

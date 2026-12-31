@@ -142,7 +142,7 @@ func redactChecks(checks []domain.Check) []domain.Check {
 
 func sameChecks(a, b []domain.Check) bool {
 	return slices.EqualFunc(a, b, func(x, y domain.Check) bool {
-		return x.Kind == y.Kind && x.Spec == y.Spec && x.Required == y.Required && x.FailOnBase == y.FailOnBase && x.Final == y.Final
+		return x.Kind == y.Kind && x.Spec == y.Spec && x.Required == y.Required && x.FailOnBase == y.FailOnBase && x.Final == y.Final && x.BeforeLanding == y.BeforeLanding
 	})
 }
 
@@ -164,6 +164,9 @@ func formatChecks(checks []domain.Check) string {
 		}
 		if ch.Final {
 			meta += ", final"
+		}
+		if ch.BeforeLanding {
+			meta += ", before landing"
 		}
 		if ch.Spec != "" {
 			parts[i] = fmt.Sprintf("%s (%s)", ch.Spec, meta)

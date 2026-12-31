@@ -4,7 +4,7 @@
 // own pending marker, labelled as this device's, never fleet state (K4).
 
 import { boardView } from "./api.js";
-import { el, notesAfterDelivery, renderTonePill, trayLabel } from "./components.js";
+import { el, humanToken, notesAfterDelivery, renderTonePill, trayLabel } from "./components.js";
 import { fmtTime, principalId } from "./format.js";
 import { t } from "./i18n.js";
 import * as act from "./actions.js";
@@ -260,10 +260,11 @@ export function openAskSheet(ctx, ask, option, settled) {
   const acceptKR = isWorkRequestAccept(ask, option);
   const recordReason = isCommentContinuation(ask, option) || isWorkRequestReason(ask, option);
   const addressee = ask.addressee || principalId(ctx?.me);
+  const optionLabel = humanToken("ask.option", option);
   return openActionSheet(ctx, {
     key: `ask:${ask.id}:${option}`,
-    label: t("action.answerAs", { option }),
-    title: t("action.sheet.askTitle", { option }),
+    label: t("action.answerAs", { option: optionLabel }),
+    title: t("action.sheet.askTitle", { option: optionLabel }),
     facts: [[t("action.fact.question"), ask.question || ask.id], [t("action.fact.kind"), ask.kind || t("common.unavailable")]],
     weight,
     pill: acceptKR ? "kr" : null,
@@ -279,7 +280,7 @@ export function openAskSheet(ctx, ask, option, settled) {
       },
     } : null,
     reasonRecorded: recordReason,
-    confirm: t("action.answerAs", { option }),
+    confirm: t("action.answerAs", { option: optionLabel }),
     tone: weight === "hold" ? "btn-danger" : "btn-primary",
     build: (reason, krId) => act.askAnswerRequest({
       askId: ask.id,

@@ -6,10 +6,20 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Leaving Efficiency while its data is still loading no longer lets the late answer rewrite the address bar, page, or focus of the page now shown.
+- **Three page faults from the walkthrough are repaired.** Efficiency opened without a window in its address now leaves the window switch unmarked while keeping its size until the active window is known, the root reserves classic scrollbar room from the start without a visible strip on short pages or sideways overflow at 390 px, and the six-stage track line in Work ends at the edge of each stage sign instead of crossing through checkmarks.
+### Added
+
+- **Check a commit before it lands.** Set `"before_landing":true` on a required command check in `--check` JSON or the API to guard the branch history. The node checks the exact candidate again after a rebase, returns failures and their output to the writer, and shows the retry wait when the check is inconclusive.
+
 ### Changed
 
+- **Pages take their shape at once and stay still while loading.** Work now reserves the full phone height of the goal bar, shows a goal-line placeholder filling the first screen of the map, hides the map legend, view switch and sidebar shortcuts until data arrives, and measures the map with portal fonts already active; Insights and Activity paint their title, switch and controls before the first read finishes, and Efficiency reserves the wrapped window note line on phones.
+
 - **Folding a key result in Work moves only what it has to move.** Key result blocks now carry `contain: layout style` so folding or unfolding one no longer forces PrePaint across every key result below it, without changing layout, tooltips, focus rings, sticky headers, or jump targets.
-- **Floating layers open, close and return focus in one way.** Dialogs, action sheets, the evidence drawer, the command palette, the shortcuts overlay, the account and action-bar menus, and toast messages now share one helper that moves focus in and returns it to the opener, closes on Escape or an outside click when nothing typed would be lost, animates action-sheet entry and mirrors every exit with `leave()` while ignoring clicks and keys on closing layers without delaying the next action, anchors the phone account menu right below its button, and finishes immediately under `prefers-reduced-motion`.
+- **Floating layers open, close and return focus in one way.** Dialogs, action sheets, the item sheet, the evidence drawer, the command palette, the shortcuts overlay, and the account and action-bar menus now share one helper that moves focus in and returns it to the opener, closes on Escape or an outside click when nothing typed would be lost, opens the command palette and shortcuts overlay at once while animating action-sheet entry and mirroring every exit with `leave()` (which toast messages also share without taking focus or closing on Escape or an outside click) while ignoring clicks and keys on closing layers without delaying the next action, anchors the phone account menu right below its button, and finishes immediately under `prefers-reduced-motion`.
 
 - **Page switches look and work the same everywhere.** Work (By goal / By person), Activity (Feed / Decisions), Insights (Efficiency / Evolution and its time windows) and Joining (macOS / Linux / WSL) now share one sliding-mark switch with arrow, Home and End keys and matching ARIA roles; the Insights time windows sit below the switch so it no longer jumps on a phone, and browser Back and Forward slide in place without rebuilding the page.
 - **Work stays idle at rest and avoids forced layouts while opening.** The moving light on a running row's stage track now animates `transform` on its own clipped layer instead of `background-position`, and Work defers rail fade and active-objective measurements until after layout.
@@ -19,6 +29,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **First-glance page faults across Activity, Decisions, Fleet, Efficiency and Evolution are repaired.** `.evidence-link` no longer draws a ring around its 44 px touch area, `.pill-estimated` inside `.kpi-block` stays as wide as its label, joined cost notes in Fleet and Efficiency translate through `translateReason` with the first two clauses inline and the rest folded behind `details.reason-more`, known L0 Ask options translate in both languages while unknown options stay verbatim, Activity Feed day labels render in Chinese when Chinese is active, and Feed titles keep their full text so CSS ellipses them only when the line runs out of room.
 - Setting `"resume_args": []` on a hosted supervisor now restarts fresh with the same arguments as a first start (including `extra_args` and `agy`'s default flags) instead of dropping them.
 
 ### Fixed

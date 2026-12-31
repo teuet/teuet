@@ -15,6 +15,7 @@ import {
   renderBasisPill as renderBasisPillRaw,
   renderStatusPill,
   reasonText,
+  renderReasonNote,
   renderTonePill,
   renderChip,
   renderEvidenceButton,
@@ -278,7 +279,7 @@ function verdictSection(all, days, anyPrior) {
     if (delta) block.appendChild(delta);
     const value = block.querySelector('.kpi-value');
     if (meta.ratioLabel && v.ratio) value.after(coverageNode(v, m.reading?.note));
-    if (meta.ratioLabel && m.reading?.note) block.appendChild(el('span', { class: 'muted small' }, humanToken('reason', m.reading.note)));
+    if (meta.ratioLabel && m.reading?.note) block.appendChild(renderReasonNote(m.reading.note));
     if (m.reading?.basis === 'estimated') value.after(renderBasisPill('estimated', m.reading.note));
     if (!v.node && !v.small && TICK_KINDS.has(meta.kind)) Object.assign(value.dataset, { tick: String(meta.kind === 'pct' ? m.reading.value * 100 : m.reading.value), tickKind: meta.kind, tickKey: m.name });
     return block;

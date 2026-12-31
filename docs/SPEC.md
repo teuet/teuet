@@ -119,7 +119,7 @@ The core objects are Dossier, Run, Artifact, Verdict and Ask.
 | `owner` | principal (human) | Sole human with change authority (§7.1). For an item an L3 creates, L0 sets the L3's member whatever owner was requested. |
 | `rev` | int | Incremented by every state-mutating change; target of `base_rev` CAS. |
 | `intent` | object | `{intent_rev, goal, acceptance:[]Check, design_first?, sha256}`. A change makes a new `intent_rev` and hash and needs no approval. `design_first` resets to `false` on each new goal revision unless given again. |
-| `acceptance[]` | Check | `{id, kind:enum{probe,mutation,human,review}, spec, required, fail_on_base, final?, rule_id?}`; see below. |
+| `acceptance[]` | Check | `{id, kind:enum{probe,mutation,human,review}, spec, required, fail_on_base, final?, before_landing?, rule_id?}`; see below. |
 | `complexity_tier` | enum{S, M, L}? | The creator's, or derived once at creation (Appendix A); `dossier.created` records `complexity_basis` as `declared` or `derived`. |
 | `task_type`, `tags` | string?, []string | Routing context (§4.3). `requirement` and `design` mark an item filed so that another can depend on its note (§14.1). |
 | `depends_on` | []ref<Dossier> | DAG; MAY cross KRs, Os and repositories; see below. |
@@ -143,6 +143,9 @@ Use `probe` for all that a command can check and `human` only when the owner ask
 `mutation` is opt-in, needs exactly one repository and a parseable spec, and passes like a probe.
 `fail_on_base` (default `false`) needs a `probe` and exactly one repository: the verifier requires the check to fail on the commit the delivery was written on and to pass on the delivery.
 An unobtainable base commit is inconclusive.
+`before_landing` (default `false`) requires a repository target and a required command check other than `scoped-go-test`.
+Use it for content that must stay out of the branch history, such as a forbidden word in a commit message.
+The item shows which checks must pass before landing.
 Only L0 sets `rule_id`, on checks it adds for a rule (§6.5).
 
 **Dependencies.**
@@ -380,12 +383,14 @@ Meters fill and counts rise once when they first come into view during a visit, 
 Parts that unfold and close in Work — key result rows and their placeholders, extra rows, cancelled rows, number history lines, the what-holds banner, map filter changes, map goals on phones and the plan box — glide in height and opacity in under 250 ms while clipped, reverse cleanly on a second click, move only in-view parts on expand all, and reach their end state immediately under reduced motion.
 Parts that unfold and close outside Work — item detail stages, long goals, earlier rounds and attempts, history, diff slots and files, raw and formatted diff toggles, Decisions and action-bar reason fields, action-bar and top-bar account menus, action-sheet details, expanded Activity entries, offline Fleet machines (using the shared `.fold` disclosure) and unavailable-figure details in Efficiency — share the same helper, fading opacity alone past 100 diff lines or 1200 px height to avoid slow layout, while keyboard row navigation scrolls smoothly on single presses and immediately while held or under reduced motion.
 Read failures across Work, Fleet, Activity, Insights and the shell share one `.error-state` alert with a Retry button, toasts accept only the four defined tones (`info`, `ok`, `warn`, `danger`), and interactive controls below 640 px or with a coarse pointer reach `--tap` (44 px) without pulling dense lists apart.
-Floating layers — dialogs, action sheets, the item sheet, the evidence drawer, the command palette, the shortcuts overlay, popover menus and actionable messages — share one helper that moves focus in and returns it to the opener, closes on Escape or an outside click when no typed input would be lost, opens the command palette and shortcuts overlay at once while running a short mirrored exit on every close that ignores clicks and keys without delaying the next action, anchors the phone account menu directly below its button, and finishes at once under reduced motion.
+Floating layers — dialogs, action sheets, the item sheet, the evidence drawer, the command palette, the shortcuts overlay and popover menus — share one helper that moves focus in and returns it to the opener, closes on Escape or an outside click when no typed input would be lost, opens the command palette and shortcuts overlay at once while running a short mirrored exit on every close that ignores clicks and keys without delaying the next action, anchors the phone account menu directly below its button, and finishes at once under reduced motion.
+Toast messages are not layers: they share only the short mirrored exit, never take focus, and never close on Escape or an outside click.
 Every in-page jump in Work glides smoothly to centre its target (or its heading when the target is taller than the window, without scrolling a row already fully in view) and pulses it once with the live glow on arrival, while opening a URL jumps at once and still pulses once.
 Wheel, touch or keyboard input ends an active glide immediately, and the command palette follows its active entry smoothly except while a key is held down.
 Lasting motion runs in CSS on `transform` and `opacity` only (`stroke-dashoffset` once, for the dial), only for elements in view, capped at 40 active animations at a time, and pauses while the page is hidden.
 With `prefers-reduced-motion: reduce`, all motion stops, jumps land at once with a still mark that clears, meters and numbers stand at their final values, and dependency lines stay static dashed arrows.
 A frozen frame at any moment still shows what is running, waiting, blocked or behind plan.
+While a page waits on its first answer, parts known without data — titles, switches, filters and time windows — stand at their final place from the first paint, Efficiency's window switch leaves no button marked until the active window is known without changing size, the root keeps classic scrollbar room from the start without showing a track on short pages, placeholders from `skeleton()` and `whenSlow()` reserve the shape of the phone goal bar and goal map (hiding non-final map chrome, view switch and sidebar shortcuts until data arrives), fonts enable at startup so the map is measured once before it is shown, and cached pages still paint immediately.
 
 **Board plan.**
 The objective and key result carry their own `plan` (§2.6.1), with `difference_unavailable` on the corresponding Board lane or key result when a comparison is missing.
@@ -940,6 +945,7 @@ Sessions are not collected.
   L0 applies one rule when it queues, leases and permits the merge.
   What still comes before a landing:
   - a clean rebase and the secret scan (§9.5);
+  - a fresh pass of every `before_landing` check on the candidate commit (§4.11);
   - a hold by a person or supervisor: an order at the merge, a pause or a park;
   - its dependencies and the earlier repositories of the same item;
   - a result that already says no to this very delivery: a failed required check, a scoped regression, or a rejection;
@@ -969,6 +975,12 @@ Sessions are not collected.
   Only the registered branch may move, using one refspec, `--no-follow-tags`, `--recurse-submodules=no`, and no force.
   Preserve authors and full messages and omit merge commits, empty commits and patches already on the target.
   Check the messages of the commits that would be added to the target.
+  The node runs each `before_landing` check in a private checkout of the candidate for each Git target, after replay and before requesting the final permit.
+  L0 requires the checked commit to match the proposed update.
+  A moved target requires a fresh check of the rebuilt candidate, even when its tree is identical.
+  A failure returns the delivery and the check output to the writer through the ordinary rework path without the automatic repeat.
+  An inconclusive result holds the landing and uses the same retry schedule and visible wait as other checks.
+  A publisher still requires checks on the delivery before submission and on the published result as applicable.
   When replay adds no commits, record that the change was already on the branch and continue with the same checks and confirmation.
   If the target moved, repeat the rebase and guarded update immediately in the same lease.
   A conflict reported by Git ends the merge and returns the item once with the target and conflicting files.
@@ -1062,7 +1074,8 @@ Only a human may set or change them.
 
 ### 4.11 Verification that scales
 1. **Delivery verification.**
-   Required command checks run on the delivered commit, beside its landing and its review (§4.9).
+   Ordinary required command checks run on the delivered commit, beside its landing and its review (§4.9).
+   For Git, the merge lease records the `before_landing` results as probe evidence on the actual candidate commit.
    An item with several repositories checks its delivered commits together.
    For a single repository, each command check gets `TEUET_ITEM_BASE` as the full commit ID of the first delivery's recorded base, available in its checkout across rebases, landings, later rounds and reopening, or the variable is absent if that base is unknown.
    The scope and `fail_on_base` compare with the commit the delivery was written on, which the run that delivered it reports, because the target may hold the delivery by then.
@@ -1142,6 +1155,7 @@ Only a human may set or change them.
      Such an item is therefore confirmed only after a verifier run completed on its delivery, also without a command check.
      A repository without a base, or where the check cannot run, is left out, and packages without a repository are dropped.
    - A command check can declare `"final":true` in the API or the JSON form of `--check`.
+     A check with `before_landing` also has this effect.
      Its first conclusive failure goes straight to the existing failure handling.
      By default L0 retries a required check once before treating its failure as final, after a landing on the branch tip (§4.5).
      A person or supervisor can still use `rerun_check`.
@@ -1149,7 +1163,7 @@ Only a human may set or change them.
 2. **Probe result reuse.**
    Reuse requires the same `TEUET_ITEM_BASE` in both runs, including when it is absent in both.
    A `pass` is reused on the node that ran it only when the command's inputs are confined to the tested Git tree: a plain `go test`, `go vet`, or `go build` command with no shell syntax, environment overrides, or external paths reuses a `pass` for the same tree and command text, and a declared `scoped-go-test` reuses a `pass` on the same tree that tested every package it would test now and excused no failures on the base; the receipt sets `reused_from`.
-   Any other command (including outside scripts, shell commands, `mutation`, `fail_on_base`, an undeclared scoped probe, a bundle, or an item with several repositories) runs again.
+   Any other command (including outside scripts, shell commands, `mutation`, `fail_on_base`, `before_landing`, an undeclared scoped probe, a bundle, or an item with several repositories) runs again.
 3. **Batch suite.**
    The full suite runs the policy pack's `verifier_scripts` (§6.1) on the branch head.
    It is due when something landed beyond the tested head and the last full suite of the branch was queued at least **24 h** ago, whatever its result.
@@ -1665,6 +1679,7 @@ Irreversible actions are **never** auto-approved.
 ### 7.7 Ledger selection and onboarding
 
 **`teuet do "work"`** creates one item per goal, with repeatable `--check` commands or JSON checks.
+For example, `--check '{"id":"words","kind":"probe","spec":"./check-words","required":true,"before_landing":true}'` requires the command to pass before landing.
 In a Go module without one, the default check covers the packages the delivery affects; without an executable check, review is the required evidence.
 Without `--kr` it uses the space's standing Unfiled KR, outside objective progress; `dossier move ITEM --kr none` moves an item there.
 

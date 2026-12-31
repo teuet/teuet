@@ -278,8 +278,8 @@ func TestUnfoldMotionOutsideWork(t *testing.T) {
 
 	// 1. Desktop (1280px): top-bar account menu + item detail + diff + action-bar + action-sheet.
 	setViewport(t, page, 1280, 900, false)
-	page.Navigate(t, h.srv.URL+"/#/work/"+handle)
-	page.Wait(t, `document.querySelector(".item-panel [data-section='change']") !== null && document.querySelector(".action-bar") !== null`)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.WaitSelector(t, "#btn-sign-out")
 	page.Eval(t, probeHelper)
 
 	// 1a. Top bar account menu.
@@ -290,6 +290,10 @@ func TestUnfoldMotionOutsideWork(t *testing.T) {
 	page.Wait(t, `!document.querySelector('#account-menu').open`)
 
 	// 1b. Pipeline stage fold (.ip-stage-head -> .ip-stage-body).
+	page.Navigate(t, h.srv.URL+"/#/work/"+handle)
+	page.Wait(t, `document.querySelector(".item-panel [data-section='change']") !== null && document.querySelector(".action-bar") !== null`)
+	page.Wait(t, `document.querySelector('[data-stage="work"] .ip-stage-body').getAnimations().length === 0`)
+	page.Eval(t, probeHelper)
 	if got := page.EvalString(t, `window.__checkFold('[data-stage="work"] .ip-stage-head', '[data-stage="work"] .ip-stage-body', () => !document.querySelector('[data-stage="work"] .ip-stage-body').hidden)`); got != "" {
 		t.Errorf("item-detail stage fold: %s", got)
 	}

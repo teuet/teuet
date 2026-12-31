@@ -2706,6 +2706,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			if chk.Required {
 				reqLabel = "required"
 			}
+			if chk.BeforeLanding {
+				reqLabel += ", before landing"
+			}
 			fmt.Fprintf(&b, "- [%s] %s (%s): %s\n", reqLabel, chk.ID, chk.Kind, chk.Spec)
 		}
 		if scoped {
@@ -2872,7 +2875,10 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 				return "", err
 			}
 		}
-		checks := d.Intent.Acceptance
+		checks, landings, err := verifierChecks(ctx, tx, *d)
+		if err != nil {
+			return "", err
+		}
 		checkPublished := len(published) > 0 && !d.Bundled()
 		if checkPublished {
 			checks = publishedChecks(checks)
@@ -2897,6 +2903,12 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 		verifier.Checks = slices.DeleteFunc(verifier.Checks, func(check domain.Check) bool {
 			return results[check.ID].Result == domain.VerificationPass
 		})
+		if len(landings) > 0 && slices.ContainsFunc(verifier.Checks, beforeLanding) {
+			verifier.Published = publishedTargets(ctx, tx, *d, landings)
+			verifier.Checks = slices.DeleteFunc(verifier.Checks, func(c domain.Check) bool { return !c.BeforeLanding })
+			raw, err := json.Marshal(verifier)
+			return string(raw), err
+		}
 		// A failed check of a landed delivery runs again on the branch tip, apart from what else is owed.
 		failed := slices.DeleteFunc(slices.Clone(verifier.Checks), func(check domain.Check) bool {
 			return !check.Required || check.ReadsBase() || results[check.ID].Result != domain.VerificationFail
@@ -3813,6 +3825,20 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 	if err != nil {
 		return nil, err
 	}
+	var checks []domain.Check
+	for _, check := range d.Intent.Acceptance {
+		if check.BeforeLanding {
+			checks = append(checks, check)
+		}
+	}
+	var itemBase string
+	if len(checks) > 0 && d.SingleRepo() != "" {
+		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID})
+		if err != nil {
+			return nil, err
+		}
+		itemBase = firstDeliveryBase(rows, d.SingleRepo())
+	}
 	build := func(repoID domain.ID, delivery domain.Hash) (merge.Delivery, error) {
 		ref := "refs/heads/main"
 		var repo domain.Repository
@@ -3845,10 +3871,17 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 		}
 		// An unlisted branch is refused at the fence. An error here would stop every lease of the node.
 		entry, _ := repo.Target(ref)
-		return merge.Delivery{
+		batch := merge.Delivery{
 			Candidate: candidate, RepoID: repoID,
 			DeliverySHA256: delivery, PublishTo: entry.PublishTo,
-		}, nil
+		}
+		if len(checks) > 0 && entry.External() == "" {
+			batch.Checks, batch.ItemBase = checks, itemBase
+			if d.Delivery != nil && d.Delivery.ArtifactSHA256 != delivery {
+				batch.ManifestSHA256 = d.Delivery.ArtifactSHA256
+			}
+		}
+		return batch, nil
 	}
 	if len(d.RepoTargets) <= 1 {
 		var repoID domain.ID

@@ -89,6 +89,29 @@ func (p *detailPage) endUndoWindow(f *detailFixture) []detailPost {
 	return p.waitPosts(f, 1)
 }
 
+func TestToastReturnsFocusToApprove(t *testing.T) {
+	t.Parallel()
+	f := newDetailFixture()
+	p := openDetailPage(t, f, "#/work", 800)
+	p.open("O4.KR2.W8", "confirm")
+	const approve = ".action-bar [data-action=approve]"
+	for _, button := range []string{"[data-undo]", ".toast-x"} {
+		p.Eval(t, `document.querySelector(".action-bar [data-action=approve]").focus()`)
+		p.Click(t, approve)
+		p.WaitSelector(t, button)
+		p.Eval(t, fmt.Sprintf("document.querySelector(%q).focus()", button))
+		p.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r"}, nil)
+		p.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}, nil)
+		p.eq("dismissed "+button, `document.querySelector(".toast")?.dataset.leaving || "gone"`, "true")
+		p.Wait(t, toastCount+` === "0"`)
+		p.eq("focus after "+button, `document.activeElement.dataset.action || document.activeElement.tagName`, "approve")
+		if button == "[data-undo]" && len(f.postsNow()) != 0 {
+			t.Error("Undo sent the approval")
+		}
+	}
+	p.waitPosts(f, 1)
+}
+
 func TestOptimisticRepeatPress(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, handle, button string }{
@@ -104,6 +127,7 @@ func TestOptimisticRepeatPress(t *testing.T) {
 			p := openDetailPage(t, f, "#/work", 800)
 			p.open(tc.handle, "confirm")
 			p.WaitSelector(t, tc.button)
+			p.Eval(t, fmt.Sprintf("document.querySelector(%q).focus()", tc.button))
 			p.Eval(t, holdClock)
 			p.Click(t, tc.button)
 			p.Wait(t, undoToasts+` === "1"`)
