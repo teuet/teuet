@@ -113,19 +113,18 @@ export function tick(node, toNumber, { format = String, fx = null } = {}) {
 
 export function pulse(node, fx = null) {
   const force = Boolean(fx && typeof fx === "object" && fx.force === true);
-  if (!node || pageHidden() || (!force && !claim(node, fx))) return;
-  const ms = reduced() ? DUR.reduced : DUR.ring;
+  if (!node || reduced() || pageHidden() || (!force && !claim(node, fx))) return;
   clearTimeout(pulses.get(node));
   node.classList.remove("m-pulse");
   void node.offsetWidth;
   node.classList.add("m-pulse");
-  pulses.set(node, setTimeout(() => { pulses.delete(node); node.classList.remove("m-pulse"); }, ms));
+  pulses.set(node, setTimeout(() => { pulses.delete(node); node.classList.remove("m-pulse"); }, DUR.ring));
 }
 
 export function stageChange(node, fx = null) {
-  if (!node || !claim(node, fx)) return Promise.resolve();
+  if (!node || reduced() || !claim(node, fx)) return Promise.resolve();
   pulse(node, fx);
-  return run(node, [{ opacity: 0.15 }, { opacity: 1 }], { duration: reduced() ? DUR.reduced : DUR.stage, easing: cssVar("--ease-out", "ease-out") }, fx);
+  return run(node, [{ opacity: 0.15 }, { opacity: 1 }], { duration: DUR.stage, easing: cssVar("--ease-out", "ease-out") }, fx);
 }
 
 export function phraseChange(node, fx = null) {
@@ -232,8 +231,7 @@ export async function whenSlow(promise, showSkeleton, { delay = 120 } = {}) {
 const LIVE_CANDIDATES = [
   [".map-block[data-live='true']", 2],
   [".map-arrow", 2],
-  [".map-block[data-live='true'] :is(.map-items, .map-recent) .rail-glyph[data-state='running']", 1],
-  [".map-well summary .map-count[data-state='running'] .rail-glyph[data-state='running']", 1],
+  [".map-block[data-live='true'] .map-recent .rail-glyph[data-state='running']", 1],
   [".w-row[data-hl='running'] .w-track", 1],
   [".w-row[data-hl='running'] .cell[data-status='running'] .glyph", 1],
   [".w-row[data-display='running'] .w-handle .rail-glyph[data-state='running']", 1],
@@ -242,36 +240,8 @@ const LIVE_CANDIDATES = [
 
 export function countUp(node) {
   if (!node || reduced() || pageHidden()) return;
-  const finalText = node.textContent || "";
-  const m = finalText.match(/^([+\-\u2212]?)(\d+)(.*)$/);
-  if (!m) return;
-  const [, pre, digits, suf] = m;
-  const to = Number(digits);
-  if (!Number.isFinite(to) || to <= 0) return;
-  const dur = Math.min(480, 220 + Math.min(to, 20) * 12);
-  let start = 0;
-  let stopped = false;
-  const done = () => {
-    if (stopped) return;
-    stopped = true;
-    running.delete(entry);
-    node.textContent = finalText;
-    delete node.dataset.counting;
-  };
-  const entry = { node, end: done };
-  running.add(entry);
-  node.dataset.counting = "true";
-  node.textContent = `${pre}0${suf}`;
-  const stepFrame = (now) => {
-    if (stopped || !node.isConnected || reduced() || pageHidden()) return done();
-    if (!start) start = now;
-    const p = Math.min(1, (now - start) / dur);
-    const eased = 1 - Math.pow(1 - p, 3);
-    node.textContent = `${pre}${Math.round(to * eased)}${suf}`;
-    if (p < 1) frame(stepFrame);
-    else done();
-  };
-  frame(stepFrame);
+  if (!/\d/.test(node.textContent)) return;
+  run(node, [{ transform: "translateY(3px)" }, { transform: "none" }], { duration: 320, easing: cssVar("--ease-out", "ease-out") });
 }
 
 // observeLiveMotion gates lasting CSS animations to elements currently in view, capped at MAX_ANIMATED total animations,
@@ -287,7 +257,7 @@ export function observeLiveMotion(root, { max = MAX_ANIMATED } = {}) {
 
   const apply = () => {
     syncHidden();
-    const allow = !reduced() && !pageHidden();
+    const allow = !reduced();
     let used = 0;
     for (const node of ordered) {
       if (!node.isConnected) continue;

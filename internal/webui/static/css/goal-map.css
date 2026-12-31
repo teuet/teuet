@@ -80,7 +80,7 @@
 .map-results { display: flex; flex-wrap: wrap; gap: 8px; align-content: start; align-items: start; min-width: 0; }
 .map-minis { flex: 1 1 260px; min-width: 0; }
 .map-mini-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(66px, 1fr)); gap: 5px; align-content: start; }
-.map-block { position: relative; min-width: 0; border-radius: 10px; background: var(--sheen), var(--s1); box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1); transition: transform var(--dur-base) var(--spring), box-shadow var(--dur-base) var(--ease-out); }
+.map-block { position: relative; min-width: 0; border-radius: 10px; background: var(--sheen), var(--s1); box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1); transition: transform var(--dur-base) var(--spring); }
 .map-block:hover { transform: translateY(-2px); z-index: 2; box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), var(--amb-3); }
 .map-block:active { transform: scale(0.985); }
 .map-block[data-large="true"] { flex: 1 1 280px; max-width: 440px; }

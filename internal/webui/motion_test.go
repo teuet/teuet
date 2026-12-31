@@ -141,7 +141,23 @@ if (process.argv[3] === "motion") {
   await advance(120);
   const v = await vp;
   check("whenSlow removes the skeleton when the data arrives", shown === 1 && hidden === 1 && v === "ready");
+  for (const text of ["2", "−3", "−3.75", "−1,234"]) {
+    const label = new El();
+    label.isConnected = true;
+    label.textContent = text;
+    m.countUp(label);
+    check("first frame keeps " + text, label.textContent === text, label.textContent);
+    await advance(80);
+    check("entrance keeps " + text, label.textContent === text, label.textContent);
+    m.finishAnimations();
+  }
   reducedMotion = true;
+  const stage = new El();
+  m.stageChange(stage);
+  check("reduced stage stays still", !stage.anims.length && !stage.classList.contains("m-pulse"));
+  const jump = new El();
+  m.scrollToAndFlash(jump);
+  check("reduced jump stays still", !jump.classList.contains("m-pulse"));
   const r = new El(); r.textContent = "45"; m.tick(r, 48);
   check("tick synchronous with no animation under reduced motion", r.textContent === "48" && r.anims.length === 0);
   const rm = new El(); m.meter(rm, 0, 1);

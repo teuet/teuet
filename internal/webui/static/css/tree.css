@@ -12,7 +12,7 @@
 /* ---- Left column: ~220px sticky navigation with compact plan summary, objectives, shortcuts. ---- */
 .work-rail { position: sticky; top: var(--stick); max-height: calc(100vh - var(--stick)); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; width: 220px; box-sizing: border-box; padding: 12px 10px 16px 0; border-right: 1px solid var(--line-soft); display: flex; flex-direction: column; gap: 10px; }
 
-.plan-box { border-radius: var(--r-block); background: var(--sheen), var(--s1); border: 0; box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), var(--amb-2); min-width: 0; transition: transform var(--dur-base) var(--spring), box-shadow var(--dur-base) var(--ease-out); }
+.plan-box { border-radius: var(--r-block); background: var(--sheen), var(--s1); border: 0; box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), var(--amb-2); min-width: 0; transition: transform var(--dur-base) var(--spring); }
 .plan-box:hover { transform: translateY(-1px); }
 .plan-box[data-risk="behind"] { background: radial-gradient(140% 80% at 100% 0%, var(--wash-warm), transparent 58%), var(--sheen), var(--s1); }
 .plan-box[data-risk="ontime"] { background: radial-gradient(140% 80% at 100% 0%, var(--wash-cool), transparent 58%), var(--sheen), var(--s1); }

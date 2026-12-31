@@ -172,12 +172,25 @@ func TestWorkLiveMotionBudgetReducedMotionAndRestPerf(t *testing.T) {
 				}
 			}
 		}
-		// Hidden page pauses lasting animations.
-		document.documentElement.dataset.pageHidden = "true";
+		for (const el of document.querySelectorAll(".map-count .rail-glyph")) {
+			if (getComputedStyle(el, "::before").animationName !== "none") bad.push("pulsing total");
+		}
+		for (const el of [liveBlock, document.querySelector(".plan-box")]) {
+			if (getComputedStyle(el).transitionProperty.includes("box-shadow")) bad.push("shadow transition: " + el.className);
+		}
+		// A tab switch must pause the same animation, preserving its phase.
+		const sweep = liveBlock.querySelector(".map-sweep").getAnimations({subtree: true})[0];
+		const visibility = state => {
+			Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
+			document.dispatchEvent(new Event("visibilitychange"));
+		};
+		visibility("hidden");
 		if (liveBlock && getComputedStyle(liveBlock, "::before").animationPlayState !== "paused") {
 			bad.push("hidden-not-paused");
 		}
-		delete document.documentElement.dataset.pageHidden;
+		visibility("visible");
+		delete document.visibilityState;
+		if (!liveBlock.querySelector(".map-sweep").getAnimations({subtree: true}).includes(sweep)) bad.push("sweep restarted");
 		return bad.join("; ");
 	})()`); got != "" {
 		t.Errorf("live motion check failed: %s", got)
@@ -265,6 +278,8 @@ func TestWorkLiveMotionBudgetReducedMotionAndRestPerf(t *testing.T) {
 		}
 		const dial = document.querySelector(".map-dial b").textContent;
 		if (dial !== "6/8") bad.push("reduced-dial=" + dial);
+		document.querySelector(".map-result").click();
+		if (document.querySelector(".m-pulse")) bad.push("reduced jump pulsed");
 		return bad.join("; ");
 	})()`); got != "" {
 		t.Errorf("reduced motion check failed: %s", got)
