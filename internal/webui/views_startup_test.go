@@ -209,6 +209,15 @@ func TestDeferredViewOpensAfterServerReturns(t *testing.T) {
 
 func TestColdWorkItemMountsPendingPanelWhileDetailLoads(t *testing.T) {
 	t.Parallel()
+	for _, entry := range []string{"link", "click"} {
+		t.Run(entry, func(t *testing.T) {
+			checkColdItemReplacement(t, entry == "click")
+		})
+	}
+}
+
+func checkColdItemReplacement(t *testing.T, click bool) {
+	t.Helper()
 	hold := make(chan struct{})
 	var released atomic.Bool
 	release := func() {
@@ -229,16 +238,44 @@ func TestColdWorkItemMountsPendingPanelWhileDetailLoads(t *testing.T) {
 	})
 	page, cancel := workBrowser(t)
 	defer cancel()
-	page.Navigate(t, h.srv.URL+"/#/work/O1.KR1.W1")
-	page.WaitSelector(t, `[data-item-panel][data-pending-panel] [data-item-title]`)
-	if !detailStarted.Load() {
-		t.Fatal("expected cold Work item link to start loading item-detail.js immediately")
+	setViewport(t, page, 390, 844, true)
+	page.Call(t, "Page.enable", nil, nil)
+	page.Call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `
+		window.entrances = [];
+		const animate = Element.prototype.animate;
+		Element.prototype.animate = function(frames, options) {
+			if (this.matches(".item-panel") && frames[0].transform === "translateY(100%)") {
+				window.entrances.push(this.hasAttribute("data-pending-panel") ? "pending" : "full");
+			}
+			return animate.call(this, frames, options);
+		};
+	`}, nil)
+	if click {
+		page.Navigate(t, h.srv.URL+"/#/work")
+		page.WaitSelector(t, ".w-row a.w-title")
+		page.Eval(t, `document.querySelector(".w-row a.w-title").click()`)
+	} else {
+		page.Navigate(t, h.srv.URL+"/#/work/O1.KR1.W1")
 	}
+	page.WaitSelector(t, `[data-item-panel][data-pending-panel] [data-item-title]`)
+	page.Wait(t, `document.querySelector("[data-pending-panel] [data-item-title]")?.textContent === "Item W1"`)
 	if got := page.EvalString(t, `document.querySelector("[data-item-panel][data-pending-panel] [data-item-handle]").textContent`); got != "O1.KR1.W1" {
 		t.Fatalf("pending panel handle = %q, want O1.KR1.W1", got)
 	}
+	const titleTop = `Math.round(document.querySelector(".ip-title").getBoundingClientRect().top)`
+	page.Eval(t, `Promise.all(document.querySelector(".item-panel").getAnimations().map(a => a.finished)).then(() => true)`)
+	before := page.EvalInt(t, titleTop)
+	if !detailStarted.Load() {
+		t.Fatal("expected item-detail.js to load while the pending sheet is visible")
+	}
 	release()
-	page.Wait(t, `Boolean(document.querySelector("[data-item-panel]:not([data-pending-panel])")) && !document.querySelector("[data-item-panel] [data-skeleton]")`)
+	page.Wait(t, `document.querySelector("[data-item-panel] .ip-goal-text") && !document.querySelector(".item-panel").getAnimations().length`)
+	if after := page.EvalInt(t, titleTop); before != after {
+		t.Errorf("title moved from %d to %d px during replacement", before, after)
+	}
+	if got := page.EvalString(t, `window.entrances.join()`); got != "pending" {
+		t.Errorf("sheet entrances = %q, want one on the pending sheet", got)
+	}
 	page.AssertClean(t)
 }
 

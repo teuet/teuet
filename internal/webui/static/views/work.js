@@ -10,10 +10,10 @@ import { el, humanToken, renderErrorState, renderSwitch } from "../lib/component
 import { t } from "../lib/i18n.js";
 import { isTyping } from "../lib/keys.js";
 import { hasOpenLayer, openLayer } from "../lib/layer.js";
-import { skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
+import { slide, skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
-  createBlock, createRail, patchBlock, patchList, patchRail, shownRows, step, stageName, statusName, outcomeText,
+  createBlock, createRail, patchBlock, patchList, patchPlanning, patchRail, shownRows, step, stageName, statusName, outcomeText,
   unfoldKR, expandAll, collapseAll, allExpanded, workerLabel, STAGES, EARLY_STAGES, LATE_STAGES,
 } from "../lib/tree.js";
 
@@ -77,7 +77,8 @@ function showPendingPanel(handle, title = "") {
       "aria-labelledby": "ip-title",
       dataset: { itemPanel: "", pendingPanel: "", mode: phoneMode ? "sheet" : "panel" },
     },
-      el("header", { class: "ip-head" }, el("span", { class: "ip-grabber", "aria-hidden": "true" })),
+      el("header", { class: "ip-head" }, el("span", { class: "ip-grabber", "aria-hidden": "true" }),
+        el("div", { class: "ip-navrow" }), el("nav", { class: "ip-context" })),
       el("div", { class: "ip-body" },
         el("div", { class: "ip-intro" },
           el("p", { class: "ip-handle mono muted small", dataset: { itemHandle: "" } }),
@@ -108,13 +109,30 @@ function showPendingPanel(handle, title = "") {
         if (hashParts().id) window.history.replaceState(null, "", "#/work");
       },
       onClosed: () => {
-        panel.remove();
-        scrim?.remove();
+        queueMicrotask(() => {
+          if (panel.hasAttribute("data-pending-panel")) panel.remove();
+          if (scrim?.hasAttribute("data-pending-panel")) scrim.remove();
+          if (!document.querySelector("[data-item-panel]")) delete document.body.dataset.itemOpen;
+        });
         if (pendingPanel === entry) pendingPanel = null;
-        if (!document.querySelector("[data-item-panel]")) delete document.body.dataset.itemOpen;
       },
     });
     pendingPanel = entry;
+    if (!reduced()) {
+      const entrance = slide(panel, { from: phoneMode ? "bottom" : "right", open: true });
+      const [animation] = panel.getAnimations();
+      entrance.then(() => animation?.cancel());
+    }
+  }
+  const nav = pendingPanel.panel.querySelector(".ip-context");
+  const ctx = W.cells.get(W.selected);
+  nav.replaceChildren();
+  for (const [kind, item] of [["o", ctx?.objective], ["kr", ctx?.kr]]) {
+    const link = el("span", { class: "ip-ctx-link ip-ctx-" + kind },
+      el("span", { class: "ip-ctx-pill mono" }, item?.handle?.split(".").pop()),
+      el("span", { class: "ip-ctx-title" }, item?.title));
+    nav.append(link);
+    patchPlanning(link, item);
   }
   pendingPanel.panel.querySelector("[data-item-handle]").textContent = handle || "";
   pendingPanel.panel.querySelector("[data-item-title]").textContent = title || handle || "";
@@ -541,7 +559,8 @@ function paint(view, budget, fx) {
   const lanes = boardLanes(view);
   W.view = view;
   if (W._cellsView !== view) {
-    W.cells = new Map(lanes.flatMap((l) => l.key_results || []).flatMap((kr) => (kr.rows || []).map((c) => [c.dossier_id, { ...c, kr_id: kr.progress?.key_result?.id }])));
+    W.cells = new Map(lanes.flatMap(({ objective, key_results }) => (key_results || []).flatMap(({ progress, rows }) =>
+      (rows || []).map((c) => [c.dossier_id, { ...c, objective, kr: progress?.key_result, kr_id: progress?.key_result?.id }]))));
     W.status = new Map((view.status || []).filter((l) => l.dossier_id).map((l) => [l.dossier_id, l]));
     rowHooks.holds = new Map((view.holds || []).map((h) => [h.from.dossier_id, h.count]));
     W._cellsView = view;

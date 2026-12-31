@@ -1523,7 +1523,13 @@ export async function openItem(ctx, handle, stage = "", force = false, known = n
 }
 
 function mount() {
-  const { panel, scrim, head, body } = build();
+  const pending = document.querySelector("[data-item-panel][data-pending-panel]:not([data-leaving])");
+  const { head, body, ...fresh } = build();
+  const panel = pending || fresh.panel;
+  const scrim = pending ? document.querySelector("[data-item-scrim][data-pending-panel]:not([data-leaving])") : fresh.scrim;
+  if (pending) panel.replaceChildren(head, body);
+  delete panel.dataset.pendingPanel;
+  if (scrim) delete scrim.dataset.pendingPanel;
   S.panel = panel;
   S.scrim = scrim;
   S.bar = null;
@@ -1548,6 +1554,7 @@ function mount() {
   if (sheet) S.off.push(...sheetGestures(panel, head, body));
   S.layer = openLayer({
     node: panel,
+    continuing: Boolean(pending),
     backdrop: scrim,
     modal: sheet,
     // The desktop panel stays open while the reader uses the tree or another control.
@@ -1586,7 +1593,7 @@ function mount() {
       if (S.closing && S.panel === panel) teardown();
     },
   });
-  if (!reduced()) {
+  if (!pending && !reduced()) {
     slide(panel, { from: sheet ? "bottom" : "right", open: true }).then(() => panel.getAnimations?.().forEach((a) => a.cancel()));
     if (scrim) animate(scrim, [{ opacity: 0 }, { opacity: 1 }], { dur: "panel" });
   }

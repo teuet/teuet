@@ -108,7 +108,7 @@ export function openLayer(opts) {
     state.entry.cleanup?.();
     state.entry = null;
   }
-  if (!isDetails) {
+  if (!isDetails && !opts.continuing) {
     finishAnimations(panel);
     if (backdrop) finishAnimations(backdrop);
   }
