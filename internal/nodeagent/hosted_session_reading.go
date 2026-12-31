@@ -1,7 +1,6 @@
 package nodeagent
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -168,13 +167,12 @@ func readHostedClaude(root string, session claudeSessionRegistration, pids []int
 	return r
 }
 
-func hostedContextProbe(spec HostL3Spec, processes func(context.Context) []int, observe ...func(sessionReading)) hostL3ContextProbe {
-	return func(ctx context.Context) (*float64, bool, string) {
-		r := readHostedSession(processes(ctx))
-		for _, report := range observe {
-			report(r)
-		}
-		pct, reason := r.contextLeft(spec.ContextWindow)
-		return pct, r.idle, reason
+func (h *hostL3Supervisor) readContext(pids []int) (*float64, bool, string) {
+	r := readHostedSession(pids)
+	h.observeUsage(r)
+	if h.spec.ContextWindow <= 0 && r.file.vendor == "claude" && h.sessionPath != "" {
+		r.window = claudeContextWindow(h.sessionPath, r.usage.Session)
 	}
+	pct, reason := r.contextLeft(h.spec.ContextWindow)
+	return pct, r.idle, reason
 }

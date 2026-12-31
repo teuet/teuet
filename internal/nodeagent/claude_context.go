@@ -4,15 +4,81 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
+
+const ClaudeContextArg = "--internal-claude-context"
+
+// Claude reports the window in statusLine input, independently of the model
+// name. Keep only the session ID and window beside this launch's authority.
+func claudeContextArgs(args []string) []string {
+	if runtime.GOOS != "linux" || slices.ContainsFunc(args, func(arg string) bool {
+		return arg == "--settings" || strings.HasPrefix(arg, "--settings=")
+	}) {
+		return args
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return args
+	}
+	command, _ := json.Marshal(shellQuoteAll([]string{exe, ClaudeContextArg}))
+	return append(args, "--settings", `{"statusLine":{"type":"command","command":`+string(command)+`}}`)
+}
+
+type claudeWindow struct {
+	Session string `json:"session_id"`
+	Size    int    `json:"context_window_size"`
+}
+
+// RecordClaudeContext handles the hosted status line without saving its full input.
+func RecordClaudeContext(input io.Reader, output io.Writer) error {
+	path := os.Getenv("TEUET_L3_SESSION")
+	if !filepath.IsAbs(path) || !hostedAuthorityName.MatchString(filepath.Base(path)) {
+		return nil
+	}
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+	var status struct {
+		Session string       `json:"session_id"`
+		Window  claudeWindow `json:"context_window"`
+	}
+	if err := json.NewDecoder(input).Decode(&status); err != nil {
+		return err
+	}
+	status.Window.Session = status.Session
+	data, err := json.Marshal(status.Window)
+	if err != nil {
+		return err
+	}
+	if err := writePrivateFile(path+".context", data); err != nil {
+		return err
+	}
+	if status.Window.Size > 0 {
+		_, err = fmt.Fprintf(output, "Context window: %d tokens\n", status.Window.Size)
+	}
+	return err
+}
+
+func claudeContextWindow(path, session string) int {
+	var window claudeWindow
+	data, err := os.ReadFile(path + ".context")
+	if err != nil || json.Unmarshal(data, &window) != nil || window.Session != session {
+		return 0
+	}
+	return window.Size
+}
 
 type claudeCacheCreation struct {
 	Ephemeral5m *int64 `json:"ephemeral_5m_input_tokens"`

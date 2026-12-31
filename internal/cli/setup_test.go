@@ -109,7 +109,7 @@ func followSetup(t *testing.T, home string, profile remoteProfile, settings node
 }
 
 func TestSetupKeepsHandMadeSettingsAndReportsOtherHost(t *testing.T) {
-	const config = `{"runtimes":[{"name":"claude","command":"teuet-runtime-claude","reserve":37}], "host_l3":{"runtime":"codex","member":"alice","context_policy":"off"}}`
+	const config = `{"runtimes":[{"name":"claude","command":"teuet-runtime-claude","reserve":37}], "host_l3":{"runtime":"codex","member":"alice","resume_args":[],"context_policy":"off"}}`
 	home := setupTestHome(t, func() domain.HostedL3Lease {
 		return domain.HostedL3Lease{Mode: domain.L3Hosted, NodeID: "other", Runtime: "codex", ExpiresAt: time.Now().Add(time.Hour)}
 	}, config)
