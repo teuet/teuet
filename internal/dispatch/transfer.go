@@ -46,6 +46,9 @@ func predecessor(ctx context.Context, tx store.Reader, d domain.Dossier, role do
 	if err != nil || prev.IntentRev < round.rev {
 		return nil, err
 	}
+	if role == domain.RunWorker && withdrawnSince(rows, prev.ID) {
+		return nil, nil // the directory of a repository it left alone still holds the withdrawn commit
+	}
 	if hasRuleForRun(rows, string(domain.WakeWorkerStopped)+":restarted", prev.ID) ||
 		worktreeEnvFailures(*prev, runs, rows, priorEnd) >= worktreeEnvFailureLimit {
 		return nil, nil

@@ -175,7 +175,7 @@ func TestRemoteWorkerUploadsDeliveryBeforeReceipt(t *testing.T) {
 		}
 	}
 	uploadMu.Unlock()
-	if manifest := fmt.Sprintf("%x", sha256.Sum256(plugin.DeliveryManifest(receipt.RepoDeliveries))); string(*receipt.DeliverySHA256) != manifest {
+	if manifest := fmt.Sprintf("%x", sha256.Sum256(plugin.DeliveryManifest(receipt.RepoDeliveries, ""))); string(*receipt.DeliverySHA256) != manifest {
 		t.Fatalf("delivery manifest hash = %s, want %s", *receipt.DeliverySHA256, manifest)
 	}
 }

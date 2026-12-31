@@ -3,6 +3,7 @@ package kernel
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,10 +15,11 @@ import (
 // actionFleet runs the real kernel on a real SQLite ledger: the replay key lives in the audit
 // rows, so the in-memory test store cannot exercise it.
 type actionFleet struct {
-	t   *testing.T
-	db  store.Database
-	svc Service
-	d   domain.Dossier
+	t     *testing.T
+	db    store.Database
+	svc   Service
+	d     domain.Dossier
+	clock *manualClock
 }
 
 func newActionFleet(t *testing.T) *actionFleet {
@@ -31,13 +33,13 @@ func newActionFleet(t *testing.T) *actionFleet {
 	o := unwrap(svc.CreateObjective(ctx, owner, "Objective", 1))(t)
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, o.ID, "Result"))(t)
 	d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Deliver"}}))(t)
-	return &actionFleet{t, db, svc, d}
+	return &actionFleet{t, db, svc, d, clock}
 }
 
-func (f *actionFleet) events(kind domain.EventKind) int {
+func (f *actionFleet) events(kinds ...domain.EventKind) int {
 	var n int
 	check(f.t, f.db.View(f.t.Context(), func(r store.Reader) error {
-		rows, err := r.Audit(f.t.Context(), store.AuditFilter{Kinds: []domain.EventKind{kind}})
+		rows, err := r.Audit(f.t.Context(), store.AuditFilter{Kinds: kinds})
 		n = len(rows)
 		return err
 	}))
@@ -113,6 +115,72 @@ func TestActionTokenStaleSteerIsRefusedNotApplied(t *testing.T) {
 	got, err := f.svc.ActionResult(t.Context(), owner, "portal:b")
 	check(t, err)
 	equal(t, "a refused attempt leaves no action entry", got.Found, false)
+}
+
+func TestActionTokenWorkRequest(t *testing.T) {
+	ctx := t.Context()
+	f := newActionFleet(t)
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	req := AskRequest{Addressee: bob.ID, Work: &domain.WorkRequest{Goal: "Export CSV"}, ActionToken: "export"}
+	first := unwrap(f.svc.OpenAsk(ctx, owner, req))(t)
+	before := f.events()
+	replay := unwrap(f.svc.OpenAsk(ctx, owner, req))(t)
+	equal(t, "same Ask", replay.ID, first.ID)
+	equal(t, "no new events", f.events(), before)
+	equal(t, "one opening", f.events(domain.EventAskOpened), 1)
+	got := unwrap(f.svc.ActionResult(ctx, owner, req.ActionToken))(t)
+	equal(t, "lookup finds opening", got.Kind, string(domain.EventAskOpened))
+	equal(t, "lookup finds Ask", got.EntityID, first.ID)
+
+	answered := unwrap(f.svc.AnswerAsk(ctx, bob, AskAnswer{AskID: first.ID, Option: "refuse", Reason: "Already done"}))(t)
+	replay = unwrap(f.svc.OpenAsk(ctx, owner, req))(t)
+	equal(t, "answered Ask", replay.ID, first.ID)
+	equal(t, "answer retained", replay.State, domain.AskAnswered)
+	equal(t, "summary retained", replay.AnswerSummary, answered.AnswerSummary)
+	req.Work.Goal = "Export JSON"
+	_, err := f.svc.OpenAsk(ctx, owner, req)
+	equal(t, "changed request conflicts", errors.Is(err, store.ErrConflict), true)
+	equal(t, "still one opening", f.events(domain.EventAskOpened), 1)
+
+	req.ActionToken = ""
+	one := unwrap(f.svc.OpenAsk(ctx, owner, req))(t)
+	two := unwrap(f.svc.OpenAsk(ctx, owner, req))(t)
+	equal(t, "without token", one.ID != two.ID, true)
+}
+
+func TestActionTokenWorkRequestForAndBack(t *testing.T) {
+	ctx := t.Context()
+	f := newActionFleet(t)
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	deadline := f.clock.Now().Add(time.Hour)
+	req := AskRequest{Addressee: bob.ID, Deadline: &deadline, ActionToken: "export",
+		Work: &domain.WorkRequest{ForDossierID: f.d.ID, Goal: "Export CSV"}}
+	first := unwrap(f.svc.OpenAsk(ctx, owner, req))(t)
+	equal(t, "repeat --for", unwrap(f.svc.OpenAsk(ctx, owner, req))(t).ID, first.ID)
+	f.clock.at = deadline.Add(time.Hour)
+	check(t, f.svc.Sweep(ctx))
+	replay := unwrap(f.svc.OpenAsk(ctx, owner, req))(t)
+	equal(t, "expired Ask", replay.ID, first.ID)
+	equal(t, "timeout retained", replay.State, domain.AskTimedOut)
+
+	d := unwrap(f.svc.Dossier(ctx, f.d.ID))(t)
+	DeliverForTest(t, f.db, f.svc, d, f.clock.at)
+	back := AskRequest{ActionToken: "export", Work: &domain.WorkRequest{BackDossierID: f.d.ID, Reason: "Missing header"}}
+	report := unwrap(f.svc.OpenAsk(ctx, bob, back))(t)
+	equal(t, "repeat --back", unwrap(f.svc.OpenAsk(ctx, bob, back))(t).ID, report.ID)
+	equal(t, "one opening per member", f.events(domain.EventAskOpened), 2)
+}
+
+func TestActionTokenOrdinaryAskRejected(t *testing.T) {
+	f := newActionFleet(t)
+	_, err := f.svc.OpenAsk(t.Context(), owner, AskRequest{
+		Kind: domain.AskFieldAcceptance, Addressee: owner.ID, DossierIDs: []domain.ID{f.d.ID},
+		Question: "Accept?", Options: []string{"yes", "no"}, ActionToken: "portal:ask",
+	})
+	if err == nil || !strings.Contains(err.Error(), "work request") {
+		t.Fatalf("expected a work request error, got %v", err)
+	}
+	equal(t, "no opening", f.events(domain.EventAskOpened), 0)
 }
 
 func TestActionTokenAnswerAskReplay(t *testing.T) {

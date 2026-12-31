@@ -111,7 +111,9 @@ func (r *referenceRuntime) Start(_ context.Context, req plugin.StartRequest, emi
 	case domain.RunWorker:
 		r.work++
 		check(r.t, emit(plugin.Event{SessionID: fmt.Sprintf("session-%d", r.work)}))
-		if out := req.Env["TEUET_OUTPUT_DIR"]; out != "" {
+		// Without a checkout the item delivers files only.
+		if _, err := os.Stat(filepath.Join(req.CWD, ".git")); err != nil {
+			out := req.Env["TEUET_OUTPUT_DIR"]
 			check(r.t, os.MkdirAll(filepath.Join(out, "spec"), 0o700))
 			check(r.t, os.WriteFile(filepath.Join(out, "spec", "api.md"), []byte("pages of fifty\n"), 0o600))
 			check(r.t, emit(plugin.Event{Output: "done", Approach: upstreamConclusion + "\nRisk: " + upstreamOrder +

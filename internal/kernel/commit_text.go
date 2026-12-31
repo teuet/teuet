@@ -1,7 +1,6 @@
 package kernel
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -45,11 +44,7 @@ func (s *service) CommitText(ctx context.Context, dossierID domain.ID, sha256 do
 		return "", nil, err
 	}
 	commits := []domain.Hash{sha256}
-	if manifest, ok := bytes.CutPrefix(content, []byte("commit-set\x001\x00")); ok {
-		var repos []domain.RepositoryDelivery
-		if domain.SHA256Hex(content) != sha256 || json.Unmarshal(manifest, &repos) != nil {
-			return "", nil, cas.ErrDigestMismatch
-		}
+	if repos, _, ok := plugin.ParseDelivery(sha256, content); ok {
 		commits = commits[:0]
 		for _, repo := range repos {
 			commits = append(commits, repo.CommitSHA256)

@@ -31,17 +31,21 @@ func (s *service) Dossier(ctx context.Context, id domain.ID) (domain.Dossier, er
 
 func (s *service) Ask(ctx context.Context, id domain.ID) (domain.Ask, error) {
 	return read(ctx, s.db, func(r store.Reader) (domain.Ask, error) {
-		a, err := r.Ask(ctx, id)
-		if err != nil {
-			return domain.Ask{}, err
-		}
-		asks := []domain.Ask{a}
-		if err = routeAsks(ctx, r, asks, utc(s.clock.Now())); err != nil {
-			return domain.Ask{}, err
-		}
-		err = attachWorkSummaries(ctx, r, asks)
-		return asks[0], err
+		return readAsk(ctx, r, id, utc(s.clock.Now()))
 	})
+}
+
+func readAsk(ctx context.Context, r store.Reader, id domain.ID, at time.Time) (domain.Ask, error) {
+	a, err := r.Ask(ctx, id)
+	if err != nil {
+		return domain.Ask{}, err
+	}
+	asks := []domain.Ask{a}
+	if err = routeAsks(ctx, r, asks, at); err != nil {
+		return domain.Ask{}, err
+	}
+	err = attachWorkSummaries(ctx, r, asks)
+	return asks[0], err
 }
 
 func (s *service) Repositories(ctx context.Context) ([]domain.Repository, error) {
@@ -265,8 +269,11 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		for _, link := range links {
 			addHash(link.ArtifactSHA256)
 		}
+		var files domain.Hash
 		if d.Delivery != nil {
 			addHash(d.Delivery.ArtifactSHA256)
+			files = dispatch.FilesFromHistory(rows, d.Delivery.ArtifactSHA256).SHA256
+			addHash(files)
 		}
 		for _, p := range probes {
 			addHash(p.DeliverySHA256)
@@ -516,6 +523,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Dossier:            d,
 			NoTarget:           len(d.RepoTargets) == 0,
 			Repositories:       publications,
+			DeliveryFiles:      files,
 			Operation:          operationStatus(d, sideEffects, asks),
 			SeenByL3:           seen,
 			ReviewRetainedFrom: review.RetainedFrom,

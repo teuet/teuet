@@ -105,6 +105,8 @@ func validateArtifact(a domain.Artifact) error {
 
 type receiptEvidence struct {
 	delivery      *domain.Hash
+	files         dispatch.Files // of a delivery whose files go beside its commits
+	stoppedList   domain.Hash    // the list of a stopped worker's commit and files
 	artifacts     map[domain.Hash]domain.Artifact
 	hashes        []domain.Hash
 	paths         []string
@@ -274,7 +276,7 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 			return receiptEvidence{}, err
 		}
 	}
-	if err := validateBundle(req, evidence); err != nil {
+	if err := validateBundle(req, &evidence); err != nil {
 		return receiptEvidence{}, err
 	}
 	if req.PatchIdentity != "" && (req.DeliverySHA256 == nil || run.Kind == domain.KindShadow ||
@@ -1212,22 +1214,39 @@ func (c command) withdrawDelivery(d domain.Dossier, run domain.Run, message stri
 	return c.continueMessageRework(d)
 }
 
-// validateBundle rebuilds the manifest of a bundle delivery from its files. The delivery hash
-// therefore pins the files, so the receipt fingerprint needs no field for them.
-func validateBundle(req RunReceipt, evidence receiptEvidence) error {
+// validateBundle rebuilds the manifest of a bundle from its files. The delivery hash pins it, alone
+// or in the list beside the commits, so the receipt fingerprint needs no field for the files.
+func validateBundle(req RunReceipt, evidence *receiptEvidence) error {
 	bundle := req.DeliverySHA256 != nil && evidence.artifacts[*req.DeliverySHA256].Type == domain.ArtifactBundle
-	if !bundle {
-		if len(req.BundleFiles) > 0 {
-			return invalid("bundle files require a bundle delivery")
-		}
+	if !bundle && len(req.BundleFiles) == 0 {
 		return nil
+	}
+	// The files a stopped worker left beside its commit come without a delivery.
+	stopped := req.DeliverySHA256 == nil && req.Outcome == domain.RunFailed && len(req.RepoDeliveries) == 1
+	if req.DeliverySHA256 == nil && !stopped {
+		return invalid("bundle files require a delivery")
 	}
 	hash, err := domain.BundleHash(req.BundleFiles)
 	if err != nil {
 		return invalid(err.Error())
 	}
-	if hash != *req.DeliverySHA256 {
+	switch {
+	case bundle && hash != *req.DeliverySHA256:
 		return invalid("bundle files do not match the delivered manifest")
+	case !bundle && evidence.artifacts[hash].Type != domain.ArtifactBundle:
+		return invalid("files beside a commit need their bundle in the receipt artifacts")
+	case !bundle:
+		evidence.files.SHA256 = hash
+		for _, file := range req.BundleFiles {
+			evidence.files.Paths = append(evidence.files.Paths, file.Path)
+		}
+	}
+	if stopped {
+		list := domain.SHA256Hex(plugin.DeliveryManifest(req.RepoDeliveries, hash))
+		if evidence.artifacts[list].Type != domain.ArtifactCommit {
+			return invalid("files beside a stopped commit need their list in the receipt artifacts")
+		}
+		evidence.stoppedList = list
 	}
 	for _, file := range req.BundleFiles {
 		if evidence.artifacts[file.ArtifactSHA256].Type != domain.ArtifactOther {
@@ -1305,10 +1324,10 @@ func validateRepositoryDelivery(d domain.Dossier, repos []domain.RepositoryDeliv
 	case !d.Bundled() && bundle:
 		return invalid("an item with a repository delivers a commit, not a bundle")
 	}
-	if len(d.RepoTargets) <= 1 && len(repos) == 0 {
+	if len(d.RepoTargets) <= 1 && len(repos) == 0 && evidence.files.SHA256 == "" {
 		return nil
 	}
-	if len(repos) != len(d.RepoTargets) || *evidence.delivery != domain.SHA256Hex(plugin.DeliveryManifest(repos)) {
+	if len(repos) != len(d.RepoTargets) || *evidence.delivery != domain.SHA256Hex(plugin.DeliveryManifest(repos, evidence.files.SHA256)) {
 		return invalid("delivery requires a manifest covering every repository target")
 	}
 	for i, repo := range repos {
@@ -1469,6 +1488,13 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 			return domain.Run{}, err
 		}
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: dispatch.RepoDeliveriesField, After: raw})
+	}
+	if evidence.files.SHA256 != "" {
+		raw, err := json.Marshal(evidence.files)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: dispatch.DeliveryFilesField, After: raw})
 	}
 	if len(evidence.commits) > 0 {
 		raw, _ := json.Marshal(evidence.commits)

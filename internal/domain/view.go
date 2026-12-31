@@ -326,6 +326,8 @@ type DossierView struct {
 	Operation *OperationStatus `json:"operation,omitempty"`
 	// Repositories has one entry for each repository of an item over several, in publication order.
 	Repositories []RepositoryPublication `json:"repositories,omitempty"`
+	// DeliveryFiles is the bundle of the files that go with the commits of the current delivery.
+	DeliveryFiles Hash `json:"delivery_files,omitempty"`
 	// SeenByL3 reports that a supervisor's approval replaced the review of the current delivery (SPEC §4.4).
 	SeenByL3 bool `json:"seen_by_l3,omitempty"`
 	// ReviewRetainedFrom is the earlier approved delivery whose approval counts for the current

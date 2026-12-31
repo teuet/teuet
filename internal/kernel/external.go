@@ -28,7 +28,8 @@ type ExternalChange struct {
 	PublishTo      string
 	LocalRef       string
 	DeliverySHA256 domain.Hash // the content the change holds as far as L0 knows
-	Manifest       string      `json:",omitempty"` // of several repositories, all entries of that delivery as JSON
+	Manifest       string      `json:",omitempty"` // of a delivery with a manifest, all its entries as JSON
+	DeliveryFiles  domain.Hash `json:",omitempty"` // the bundle that goes with those commits
 	ExternalRef    string      `json:",omitempty"`
 	Withdraw       bool        `json:",omitempty"`
 	AskNow         bool        `json:",omitempty"` // a person says it landed, so the publisher is asked at once
@@ -122,6 +123,11 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 		if err != nil {
 			return nil, err
 		}
+		files, err := dispatch.DeliveredFiles(ctx, r, published)
+		if err != nil {
+			return nil, err
+		}
+		change.DeliveryFiles = files.SHA256
 		if len(manifest) > 0 {
 			raw, _ := json.Marshal(manifest)
 			change.DeliverySHA256, change.Manifest = own.CommitSHA256, string(raw)
@@ -441,6 +447,10 @@ func (c command) deliverExternal(d domain.Dossier, se domain.SideEffect, req Res
 	if err != nil {
 		return false, false, err
 	}
+	// Content changed outside is about commits: the files of the delivery stay with it.
+	if evidence.files, err = dispatch.DeliveredFiles(c.ctx, c.tx, d); err != nil {
+		return false, false, err
+	}
 	fixed, err := c.fixedEntries(d, func(id domain.ID) bool { return id != own.RepoID })
 	if err == nil {
 		err = validateRepositoryDelivery(d, req.RepoDeliveries, evidence, fixed)
@@ -479,7 +489,7 @@ func (c command) deliverExternal(d domain.Dossier, se domain.SideEffect, req Res
 	if d, err = c.returnToDelivered(d, "external_change", nil); err != nil {
 		return false, false, err
 	}
-	d, err = c.deliver(d, content.SHA256, dispatch.ExternalCommitCode, req.RepoDeliveries, se.RunID, domain.ID(se.OpID))
+	d, err = c.deliver(d, content.SHA256, dispatch.ExternalCommitCode, req.RepoDeliveries, evidence.files, se.RunID, domain.ID(se.OpID))
 	if err == nil {
 		_, err = c.settle(d, "", nil, false)
 	}

@@ -359,7 +359,7 @@ func TestCommitOpensWithItsMessageAndOwnDiff(t *testing.T) {
 
 	d, repos := item("first", "second")
 	deliveries := []domain.RepositoryDelivery{{RepoID: repos[0], CommitSHA256: commitA.SHA256}, {RepoID: repos[1], CommitSHA256: commitB.SHA256}}
-	content := plugin.DeliveryManifest(deliveries)
+	content := plugin.DeliveryManifest(deliveries, "")
 	manifest := domain.Artifact{
 		SHA256: domain.SHA256Hex(content), Type: domain.ArtifactCommit, SchemaVer: 1, Size: int64(len(content)),
 		RetentionClass: "evidence", SecretScan: domain.ScanClean,

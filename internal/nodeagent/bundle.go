@@ -32,6 +32,7 @@ type ArtifactFetcher interface {
 
 const (
 	outputPrompt    = "Write every result of this item as a file below %s. Only that directory is delivered. No commit is needed.\n\n"
+	filesPrompt     = "Files you write below %s reach the reviewer and never the branch.\n\n"
 	noResultMessage = "worker run produced no new result"
 )
 
@@ -198,11 +199,9 @@ func (a *agent) putArtifact(artType domain.ArtifactType, framed []byte, digest d
 }
 
 func (a *agent) readCommit(ctx context.Context, hash domain.Hash) (string, error) {
-	content, err := a.store.get(ctx, a.cfg.CASRoot, a.client, hash)
-	if err != nil {
-		return "", err
-	}
-	return plugin.ParseCommit(hash, content)
+	return plugin.CommitOf(func(h domain.Hash) ([]byte, error) {
+		return a.store.get(ctx, a.cfg.CASRoot, a.client, h)
+	}, hash)
 }
 
 func (a *agent) putCommit(oid string) (domain.Artifact, error) {
@@ -213,8 +212,8 @@ func (a *agent) putCommit(oid string) (domain.Artifact, error) {
 	return a.putArtifact(domain.ArtifactCommit, content, digest, "evidence", domain.ScanClean)
 }
 
-func (a *agent) putDelivery(repos []domain.RepositoryDelivery) (domain.Artifact, error) {
-	content := plugin.DeliveryManifest(repos)
+func (a *agent) putDelivery(repos []domain.RepositoryDelivery, files domain.Hash) (domain.Artifact, error) {
+	content := plugin.DeliveryManifest(repos, files)
 	return a.putArtifact(domain.ArtifactCommit, content, domain.SHA256Hex(content), "evidence", domain.ScanClean)
 }
 
@@ -230,6 +229,138 @@ func (a *agent) unpackBundle(ctx context.Context, hash domain.Hash, dir string) 
 	return plugin.UnpackBundleFrom(func(h domain.Hash) ([]byte, error) {
 		return a.store.get(ctx, a.cfg.CASRoot, a.client, h)
 	}, hash, dir)
+}
+
+// outputDir is where a worker run leaves the files of its delivery, outside every checkout, so no
+// snapshot takes them in: below the empty workspace of an item without one, else beside the
+// worktrees of the run. A run that goes on in an earlier one finds that run's directory, and a new
+// directory starts with the files of the current delivery.
+func (a *agent) outputDir(ctx context.Context, run domain.Run, workspace string, files domain.Hash) (string, error) {
+	dir := filepath.Join(workspace, "output")
+	if workspace == "" {
+		own, err := a.workspacePath(worktreeOwner(run), run.ID)
+		if err != nil {
+			own = filepath.Join(merge.TempDir(ctx), "workspace") // the node has no place for worktrees
+		}
+		dir = filepath.Join(filepath.Dir(own), "output")
+		if _, err := os.Stat(dir); err != nil && run.ResumeRunID != "" && run.ResumeNodeID == a.cfg.NodeID {
+			if _, earlier := a.earlierDir(worktreeOwner(run), []domain.ID{run.ResumeRunID}, "output"); earlier != "" {
+				dir = earlier
+			}
+		}
+	}
+	if _, err := os.Stat(dir); err == nil {
+		return dir, nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	if files != "" {
+		if _, err := a.unpackBundle(ctx, files, dir); err != nil {
+			return "", errors.Join(err, removeTree(dir))
+		}
+	}
+	return dir, nil
+}
+
+// deliverFiles adds the files of the output directory to the delivery of a worker on repositories,
+// also to the commit a stopped worker leaves, which L0 may deliver (SPEC §4.5). Without files the delivery stays the commit, or the list of commits, it already is. When the
+// commits stayed and only the files changed, the delivery is new and keeps those commits.
+func (a *agent) deliverFiles(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult, receipt *kernel.RunReceipt) {
+	delivered := receipt.Outcome == domain.RunSucceeded && receipt.DeliverySHA256 != nil
+	clean := receipt.DeliverySHA256 == nil && receipt.UnchangedDelivery != ""
+	isCommit := func(a domain.Artifact) bool { return a.Type == domain.ArtifactCommit }
+	stopped := !delivered && !clean && receipt.ErrorClass == string(plugin.ErrorFailure) && len(pull.PathClaims) == 1 &&
+		slices.ContainsFunc(receipt.Artifacts, isCommit)
+	if pull.DesignRun || run.Kind == domain.KindShadow || !delivered && !clean && !stopped {
+		return
+	}
+	dir, err := a.outputDir(ctx, run, "", pull.DeliveryFiles)
+	if err != nil {
+		failReceipt(receipt, plugin.ErrorEnvironment, "read the output directory: %v", err)
+		receipt.DeliverySHA256, receipt.UnchangedDelivery = nil, ""
+		return
+	}
+	var files domain.Artifact
+	var stored []domain.Artifact
+	var list []domain.BundleFile
+	if !dirEmpty(dir) {
+		files, stored, list, err = a.putBundle(dir)
+		if err != nil && !errors.Is(err, domain.ErrEmptyBundle) {
+			reason := err.Error()
+			if stopped {
+				reason += "\n" + receipt.ErrorMessage
+			}
+			failReceipt(receipt, plugin.ErrorFailure, "%s", reason)
+			// L0 would take a commit left in the receipt for a stopped worker's and deliver it without the files.
+			receipt.Artifacts = slices.DeleteFunc(receipt.Artifacts, isCommit)
+			receipt.DeliverySHA256, receipt.UnchangedDelivery, receipt.RepoDeliveries = nil, "", nil
+			receipt.PatchIdentity, receipt.RepoPatchIdentities = "", nil
+			return
+		}
+	}
+	changed := files.SHA256 != pull.DeliveryFiles
+	if clean && !changed || !clean && files.SHA256 == "" {
+		return
+	}
+	repos := receipt.RepoDeliveries
+	if clean && len(repos) == 0 {
+		kept, err := a.keptCommit(ctx, receipt.UnchangedDelivery)
+		if err != nil {
+			failReceipt(receipt, plugin.ErrorEnvironment, "read earlier delivery: %v", err)
+			receipt.UnchangedDelivery = ""
+			return
+		}
+		receipt.Artifacts = []domain.Artifact{kept}
+		repos = []domain.RepositoryDelivery{{RepoID: pull.PathClaims[0].RepoID, CommitSHA256: kept.SHA256}}
+		receipt.DeliverySHA256, receipt.DeliveryBases = &kept.SHA256, pull.DeliveryBases
+	} else if stopped {
+		i := slices.IndexFunc(receipt.Artifacts, isCommit)
+		repos = []domain.RepositoryDelivery{{RepoID: pull.PathClaims[0].RepoID, CommitSHA256: receipt.Artifacts[i].SHA256}}
+	} else if delivered && len(repos) == 0 {
+		repos = []domain.RepositoryDelivery{{RepoID: pull.PathClaims[0].RepoID, CommitSHA256: *receipt.DeliverySHA256}}
+	} else if delivered {
+		list := *receipt.DeliverySHA256 // the list without the files
+		receipt.Artifacts = slices.DeleteFunc(receipt.Artifacts, func(a domain.Artifact) bool { return a.SHA256 == list })
+	}
+	delivery := domain.Artifact{}
+	if files.SHA256 != "" || len(repos) > 1 {
+		if delivery, err = a.putDelivery(repos, files.SHA256); err != nil {
+			failReceipt(receipt, plugin.ErrorEnvironment, "store delivery manifest: %v", err)
+			receipt.DeliverySHA256, receipt.UnchangedDelivery, receipt.RepoDeliveries = nil, "", nil
+			return
+		}
+		receipt.Artifacts = append(receipt.Artifacts, delivery)
+		receipt.RepoDeliveries = repos
+		if !stopped { // a failed run names no delivery: L0 makes it from the list
+			receipt.DeliverySHA256 = &delivery.SHA256
+		}
+	}
+	if files.SHA256 != "" {
+		receipt.Artifacts = append(append(receipt.Artifacts, files), stored...)
+		receipt.BundleFiles = list
+	}
+	if clean {
+		receipt.Outcome, receipt.ErrorClass, receipt.ErrorMessage = domain.RunSucceeded, "", ""
+	}
+	if changed {
+		receipt.UnchangedDelivery = "" // other files are another delivery, also of a replayed patch
+	}
+}
+
+// deliveredFiles unpacks the files of the delivery under review read-only below dir, and returns
+// their paths and what to tell the reviewer.
+func (a *agent) deliveredFiles(ctx context.Context, hash domain.Hash, dir string) ([]string, string, error) {
+	dst := filepath.Join(dir, "delivered")
+	paths, err := a.unpackBundle(ctx, hash, dst)
+	if err == nil {
+		err = makeReadOnly(dst)
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("files of the delivery: %w", err)
+	}
+	return paths, "\nThe delivery also holds files, which are not in the branch. They are read-only in " + dst +
+		": " + strings.Join(paths, ", ") + ". Judge them with the commit; you may cite their paths.\n", nil
 }
 
 // deliverBundle packs the output directory of a successful worker run into its receipt.

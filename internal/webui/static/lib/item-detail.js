@@ -1131,7 +1131,7 @@ function fileRow(file) {
 
 // syncFiles keeps the section of the current delivery across repaints, so a live update closes no open file.
 function syncFiles(ctx, view) {
-  const sha = deliveryIsCurrent(view.dossier, view) ? view.dossier.delivery?.artifact_sha256 : null;
+  const sha = deliveryIsCurrent(view.dossier, view) ? view.delivery_files || view.dossier.delivery?.artifact_sha256 : null;
   const bundle = canReadArtifacts(ctx) && (view.artifacts || []).some((a) => a.sha256 === sha && a.type === "bundle");
   const existing = $(".ip-files");
   if (bundle && existing?.dataset.bundle === sha) return;

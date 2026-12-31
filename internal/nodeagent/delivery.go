@@ -21,6 +21,14 @@ import (
 )
 
 func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) kernel.RunReceipt {
+	receipt := a.executeWorkerCommits(ctx, run, pull)
+	if len(pull.PathClaims) > 0 && pull.Place == "" {
+		a.deliverFiles(ctx, run, pull, &receipt)
+	}
+	return receipt
+}
+
+func (a *agent) executeWorkerCommits(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) kernel.RunReceipt {
 	claims, roots := pull.PathClaims, a.repoRoots()
 	for _, claim := range claims {
 		if roots[claim.RepoID] == "" {
@@ -165,7 +173,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	withdrawn = withdrawn && receipt.Outcome == domain.RunSucceeded
 	if (withdrawn || !changed) && receipt.Outcome == domain.RunSucceeded {
 		if allMatching && len(receipt.RepoDeliveries) == len(pull.RepoIDs) {
-			receipt.UnchangedDelivery = domain.SHA256Hex(plugin.DeliveryManifest(receipt.RepoDeliveries))
+			receipt.UnchangedDelivery = domain.SHA256Hex(plugin.DeliveryManifest(receipt.RepoDeliveries, pull.DeliveryFiles))
 		}
 		message := withAnswer(domain.NoCommitMessage, strings.Join(answers, "\n"))
 		failReceipt(&receipt, plugin.ErrorFailure, "%s\nCompared tip %s", message, strings.Join(comparisons, "\nCompared tip "))
@@ -201,7 +209,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		})
 		return receipt
 	}
-	artifact, err := a.putDelivery(receipt.RepoDeliveries)
+	artifact, err := a.putDelivery(receipt.RepoDeliveries, "")
 	if err != nil {
 		failReceipt(&receipt, plugin.ErrorEnvironment, "store delivery manifest: %v", err)
 		receipt.RepoDeliveries = nil
@@ -217,7 +225,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 			for _, id := range pull.RepoIDs {
 				previous = append(previous, domain.RepositoryDelivery{RepoID: id, CommitSHA256: pull.DeliverySHA256s[id]})
 			}
-			receipt.UnchangedDelivery = domain.SHA256Hex(plugin.DeliveryManifest(previous))
+			receipt.UnchangedDelivery = domain.SHA256Hex(plugin.DeliveryManifest(previous, pull.DeliveryFiles))
 			receipt.ErrorMessage = withAnswer(replayAnswer, strings.Join(answers, "\n"))
 		}
 	}

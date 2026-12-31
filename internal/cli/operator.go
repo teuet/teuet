@@ -967,6 +967,7 @@ func openAskOperation(p *options, args []string) (parsedOp, error) {
 }
 
 func requestAskOperation(p *options, args []string) (parsedOp, error) {
+	token := p.actionToken()
 	to := p.String("to", "", "member to request work from")
 	forItem := optional(p, "for", "your item that waits for the requested work", nonempty[domain.ID])
 	goal := p.String("goal", "", "goal of the requested item")
@@ -989,8 +990,9 @@ func requestAskOperation(p *options, args []string) (parsedOp, error) {
 			}
 		}
 		a, err := s.l0.OpenAsk(ctx, s.actor, kernel.AskRequest{
-			Addressee: domain.ID(strings.TrimSpace(*to)),
-			Deadline:  *deadline,
+			Addressee:   domain.ID(strings.TrimSpace(*to)),
+			Deadline:    *deadline,
+			ActionToken: *token,
 			Work: &domain.WorkRequest{
 				ForDossierID:  forID,
 				BackDossierID: backID,

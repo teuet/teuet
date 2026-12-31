@@ -23,6 +23,8 @@ type committer struct {
 	mu   sync.Mutex
 	runs []string  // the prompt of each worker run
 	keep domain.ID // a repository whose content is right already: its runs change nothing
+	// report makes each worker run leave a file beside its commit.
+	report bool
 }
 
 func (c *committer) StartRuntime(context.Context, string, ...string) (plugin.Runtime, error) {
@@ -50,6 +52,11 @@ func (c *committer) Start(ctx context.Context, req plugin.StartRequest, emit fun
 			return err
 		}
 		return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
+	}
+	if c.report {
+		if err := os.WriteFile(filepath.Join(req.Env["TEUET_OUTPUT_DIR"], "report.md"), []byte("both changed\n"), 0o600); err != nil {
+			return err
+		}
 	}
 	c.mu.Lock()
 	c.runs = append(c.runs, req.Prompt)

@@ -39,7 +39,20 @@ func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRe
 		if req.RootCauseKey != "" {
 			return domain.Ask{}, invalid("work request sets its own root cause")
 		}
+		token := req.ActionToken
+		req.ActionToken = ""
+		mark, err := actionMark(token, req)
+		if err != nil {
+			return domain.Ask{}, err
+		}
 		return plannerWrite(ctx, s, actor, func(c command) (domain.Ask, error) {
+			prior, err := c.priorAction(mark)
+			if err != nil {
+				return domain.Ask{}, err
+			}
+			if prior != nil {
+				return readAsk(ctx, c.tx, prior.EntityID, c.at)
+			}
 			ask, w, err := c.prepareWorkRequest(req)
 			if err != nil {
 				return domain.Ask{}, err
@@ -48,8 +61,12 @@ func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRe
 			if err != nil {
 				return domain.Ask{}, err
 			}
+			c.mark = mark
 			return c.insertAskWithDetails(ask, changes)
 		})
+	}
+	if req.ActionToken != "" {
+		return domain.Ask{}, invalid("only work requests take an action token when opening an Ask")
 	}
 	if !canPlan(actor) && actor.Kind != domain.PrincipalRun && actor != l0 {
 		return domain.Ask{}, ErrForbidden
@@ -232,6 +249,7 @@ func (c command) insertAsk(ask domain.Ask) (domain.Ask, error) {
 func (c command) insertAskWithDetails(ask domain.Ask, changes []domain.FieldChange, related ...domain.ID) (domain.Ask, error) {
 	ask.ID = c.s.ids.NewID()
 	ev := c.askEvent(ask, domain.EventAskOpened, "")
+	ev.Detail.Action = c.mark
 	ev.Detail.Changes = changes
 	ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, related...)
 	if err := c.tx.InsertAsk(c.ctx, ask, ev); err != nil {

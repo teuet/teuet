@@ -23,11 +23,13 @@ case $TEUET_RUN_ROLE in
 worker)
 	case $brief in *"never ends"*) exec sleep 600 ;; esac
 	case $brief in *"Write a one-page design for this goal before writing code"*) printf 'Approach: write one file.\nDesign-Review: request\n'; exit 0 ;; esac
-	file=${TEUET_OUTPUT_DIR:-.}/$TEUET_DOSSIER_ID.md
+	out=.
+	[ -e .git ] || out=$TEUET_OUTPUT_DIR
+	file=$out/$TEUET_DOSSIER_ID.md
 	if [ -e "$file" ]; then text=corrected
 	else case $brief in *"the text is wrong"*) text=corrected ;; *"starts wrong"*) text=wrong ;; *) text=right ;; esac; fi
 	echo $text >"$file"
-	[ -n "$TEUET_OUTPUT_DIR" ] || { git add . && git commit --quiet -m "Write a file"; }
+	[ ! -e .git ] || { git add . && git commit --quiet -m "Write a file"; }
 	;;
 reviewer)
 	find . -name '*.md' | sed 's,^\./,,; s,$,:1 was read,'

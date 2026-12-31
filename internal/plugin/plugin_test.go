@@ -716,17 +716,31 @@ func TestCommandVerifier(t *testing.T) {
 		}
 	})
 
-	t.Run("missing binary returns inconclusive", func(t *testing.T) {
-		req := baseReq
-		req.Check = domain.Check{ID: "chk-inc", Kind: domain.CheckProbe, Spec: "nonexistent_teuet_binary_xyz_12345", Required: true}
-		res, err := verifier.Verify(context.Background(), req)
-		if err != nil {
-			t.Fatalf("Verify inconclusive error: %v", err)
-		}
-		if res.Result != domain.VerificationInconclusive || len(res.Evidence) != 1 {
-			t.Fatalf("unexpected inconclusive result: %+v", res)
-		}
-	})
+	for _, tc := range []struct {
+		name     string
+		spec     string
+		exitCode int
+	}{
+		{"cannot execute", "exit 126", 126},
+		{"missing binary", "nonexistent_teuet_binary_xyz_12345", 127},
+		{"terminated by signal", "kill -TERM $$", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.exitCode < 0 && runtime.GOOS == "windows" {
+				t.Skip("signal termination yields a negative exit code on Unix")
+			}
+			req := baseReq
+			req.Check = domain.Check{ID: "chk-inc", Kind: domain.CheckProbe, Spec: tc.spec, Required: true}
+			res, err := verifier.Verify(t.Context(), req)
+			if err != nil || res.Result != domain.VerificationInconclusive || len(res.Evidence) != 1 {
+				t.Fatalf("verify result %+v, error %v", res, err)
+			}
+			receipt := readFlatCommandReceipt(t, casRoot, res.Evidence[0].SHA256)
+			if receipt.ExitCode != tc.exitCode || receipt.FailureClass != domain.FailureEnvironment {
+				t.Fatalf("unexpected receipt %+v, want exit %d and environment failure", receipt, tc.exitCode)
+			}
+		})
+	}
 
 	t.Run("secret in probe output is redacted before CAS storage", func(t *testing.T) {
 		secret := "sk-fakeSecretToken1234567890abcd"
