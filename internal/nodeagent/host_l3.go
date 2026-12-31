@@ -442,7 +442,7 @@ func (h *hostL3Supervisor) commandLine(briefPath string, rotating bool) (string,
 	}
 	resume := h.resumeArgs(briefPath, rotating)
 	extra := resume
-	if extra == nil {
+	if len(extra) == 0 {
 		extra = h.defaultExtraArgs(briefPath)
 	}
 	args = append(args, extra...)
