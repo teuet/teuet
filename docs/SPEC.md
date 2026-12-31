@@ -424,7 +424,7 @@ A `goal_acceptance` payload names what changes: `intent` (`goal`, `title`, `acce
 - L0 keeps what is omitted.
   An empty list, `none` for the tier or 0 for a cap clears.
   A repository that stays keeps its `paths_hint` unless a new one is given.
-  Only a person who may change the item (§7.1) changes a cap.
+  Whoever may change the item (§7.1) changes a cap, its owner's supervisor included.
   Set one or both caps in a separate steer without planning changes.
   Checks of active rules stay (§6.5): the result lists the checks added, removed and kept by a rule, and a clear that would change nothing is refused.
 - A title, routing or cap alone keeps the intent revision, delivery and evidence.
@@ -1556,8 +1556,8 @@ With insufficient samples, proposals argue from named cases.
 **Who may change an item.**
 Its owner; the owner's supervisor; L2 and the rules of L0 within their limits.
 Every principal acts for one member: a person and their supervisor for the member whose ID they carry (§7.6), a node for its owner, a run for the owner of its item.
-One kernel check compares that member with the `owner` of the item or node, whatever the kind of the principal; what is reserved to the person (§2.7, §7.8) stays so.
-- On an item it gates filing it for a member, every steer scope but a plain remark (so also caps, park, cancel and `--now`), `order`, `first`, title, due date, `move`, `fold`, `okr prune --apply`, claiming work for it, a person's verdict, a decision on its audit finding, and a recheck that reopens it.
+One kernel check compares that member with the `owner` of the item or node, whatever the kind of the principal; what is reserved to the person (§7.8) stays so.
+- On an item it gates filing it for a member, every steer scope but a plain remark (so also caps, park, cancel and `--now`), `order`, `first`, title, due date, `move`, `fold`, `okr prune --apply`, claiming work for it, a person's verdict, direct or relayed, a decision on its audit finding, and a recheck that reopens it.
   `limit` on a KR and `l2 on|off` need it for the goal's owner, if set, and for every unfinished item beneath.
 - On a machine it gates `limit node/<ID>`; `limit` on a runtime needs it for every machine that offers the runtime.
   Leases follow §9.3.
@@ -1566,7 +1566,7 @@ One kernel check compares that member with the `owner` of the item or node, what
 - Another member acts only through what the owner gave before: a grant (§2.4), a transfer, a deputy (§3.2), a machine that serves the team (§9.3), or an accepted work request.
 
 L0 refuses anyone else with `forbidden`, writes nothing but the audit row of a refused relayed or delegated verdict, and names the owner and `teuet ask request`, or `teuet say --to <owner>` for a machine.
-Not enforced yet: the check on filing for another member, verdicts of persons, findings, rechecks, `l2 on|off` and `limit` on a node or runtime, and the pass of the space owner.
+Not enforced yet: a supervisor's right to change a cap (L0 still wants the person), and the check on filing for another member, direct and relayed verdicts of persons, findings, rechecks, `l2 on|off` and `limit` on a node or runtime, and the pass of the space owner.
 Goals, KRs, dependencies and merge points are open to every member, several may work on one KR, and an item may depend on another person's.
 
 **Work requests.**
@@ -1811,7 +1811,7 @@ L0 checks epoch, digest, expiry and for hosted writers the live instance in the 
 | Write, once a member's L3 is managed | Proof |
 |---|---|
 | Dispatch, planning steers, supervisor verdicts, work items, journal; bearer or local socket | Required |
-| Decisions reserved for the person, including cap-only steers, human verdicts, opening a side-effect authorization Ask, withdrawing an Ask as its human addressee and rejecting a proposal awaiting that person's decision | Human credential without a session |
+| A person's own cap-only steer, and decisions reserved for the person, including human verdicts, opening a side-effect authorization Ask, withdrawing an Ask as its human addressee and rejecting a proposal awaiting that person's decision | Human credential without a session |
 | Join trial for the person's registered machine | Human credential without a session |
 | Goals (Objectives, KRs, renumber, prune) | Required from an L3 credential, not from the person |
 | Human writes with the portal's browser session | Not required |
