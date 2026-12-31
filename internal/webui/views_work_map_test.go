@@ -815,11 +815,11 @@ func TestWorkFewOrNoGoalsTruthfulness(t *testing.T) {
 					if (document.documentElement.scrollWidth > innerWidth) bad.push("overflow");
 					const well = document.querySelector('.map-well[data-objective="unfiled-objective"]');
 					const sumText = well.querySelector("summary").textContent.replace(/\s+/g, " ").trim();
-					if (/unfiled\s*unfiled/i.test(sumText)) bad.push("summary-dup:" + sumText);
+					if (well.innerText.match(/unfiled/gi)?.length !== 1) bad.push("well:" + well.innerText);
 					if (/\d+\/\d+\s*krs/i.test(sumText)) bad.push("summary-krs:" + sumText);
 					if (/unknown/i.test(sumText)) bad.push("summary-unknown:" + sumText);
-					const blkTitle = well.querySelector('.map-result[data-kr="unfiled-kr"] .map-title')?.textContent.replace(/\s+/g, " ").trim() || "";
-					if (/unfiled\s*unfiled/i.test(blkTitle)) bad.push("block-dup:" + blkTitle);
+					const block = well.querySelector('.map-result[data-kr="unfiled-kr"]');
+					if (!block?.getAttribute("aria-label").includes("Unfiled") || !block.innerText.includes("0/2")) bad.push("block label or count");
 					return bad.join("; ");
 				})()`); got != "" {
 					t.Errorf("unfiled map text: %s", got)

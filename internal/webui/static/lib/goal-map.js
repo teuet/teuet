@@ -136,7 +136,7 @@ function summary(view, lane, last) {
     ...counts(data.counts, states.slice(0, 4), `map-sum:${scopeKey}`),
     !lane && behind ? el("span", { class: "map-behind" }, t("work.map.behind", { handle: behind.objective.handle })) : null,
     ...statusLinks(view),
-    present(data.counts) ? null : el("span", { class: "map-last" }, last || t("work.map.idle")),
+    present(data.counts) ? null : el("span", { class: "map-last" }, t("work.map.idle"), last ? " · " + last : ""),
   ];
 }
 
@@ -260,7 +260,7 @@ function result(kr, asOf, me, warnings, low, multiNode, liveIndex = 0, unfiled =
       ? el("span", { class: "map-empty" }, count)
       : el("b", { class: "mono" }, count);
   const heading = el("a", { class: "map-result", href: linkTo(k), title: label, "aria-label": label, dataset: { kr: k.id, title: titleText || handle } },
-    el("span", { class: "map-title" }, renderHandle(handle),
+    el("span", { class: "map-title" }, isUnfiled ? null : renderHandle(handle),
       large && titleText ? el("strong", { title: titleText }, titleText) : null,
       large ? diff : null,
       countNode),
