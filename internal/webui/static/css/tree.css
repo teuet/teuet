@@ -155,6 +155,7 @@
 .o-block:has(> .o-head > .planning) :is(.kr, .kr-band, .w-row) { scroll-margin-top: calc(var(--stick) + var(--h-o) + 38px); }
 
 /* ---- Key Result block: nested panel; inside it only lit hairlines and indentation. ---- */
+.kr { contain: layout style; }
 .kr, .kr-band, .w-row { scroll-margin-top: calc(var(--stick) + var(--h-o) + 12px); }
 .kr.blk { margin: 0; overflow: visible; }
 .kr.blk > .blk-rail { border-radius: var(--r-block) 0 0 var(--r-block); }

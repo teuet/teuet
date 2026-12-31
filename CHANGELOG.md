@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Folding a key result in Work moves only what it has to move.** Key result blocks now carry `contain: layout style` so folding or unfolding one no longer forces PrePaint across every key result below it, without changing layout, tooltips, focus rings, sticky headers, or jump targets.
+
 - **Page switches look and work the same everywhere.** Work (By goal / By person), Activity (Feed / Decisions), Insights (Efficiency / Evolution and its time windows) and Joining (macOS / Linux / WSL) now share one sliding-mark switch with arrow, Home and End keys and matching ARIA roles; the Insights time windows sit below the switch so it no longer jumps on a phone, and browser Back and Forward slide in place without rebuilding the page.
 - **Work stays idle at rest and avoids forced layouts while opening.** The moving light on a running row's stage track now animates `transform` on its own clipped layer instead of `background-position`, and Work defers rail fade and active-objective measurements until after layout.
 - **Work unfolds and closes softly.** Key result rows and placeholders, more/fewer rows, cancelled rows, number history lines, map filters, the what-holds banner, phone map goals and the plan box glide in height and opacity under 250 ms, reverse cleanly on a second click, animate only in-view parts on Expand all, and jump straight to their end state under reduced motion.

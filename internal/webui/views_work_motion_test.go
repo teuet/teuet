@@ -972,3 +972,90 @@ func TestWorkJumpTargets(t *testing.T) {
 		}
 	})
 }
+
+func TestWorkKRContainment(t *testing.T) {
+	h := newWorkShell(t, realSizeLiveBoard())
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".map-block").length === 100 && !document.querySelector(".kr-rows-tail .skeleton")`)
+
+	// 1. Key result blocks carry layout + style containment without paint clipping or content-visibility.
+	if got := page.EvalString(t, `(() => {
+		const krs = [...document.querySelectorAll(".kr")];
+		if (!krs.length) return "no-krs";
+		const bad = [];
+		for (const kr of krs.slice(0, 5)) {
+			const cs = getComputedStyle(kr);
+			if (cs.contain !== "layout style") bad.push("contain=" + cs.contain);
+			if (cs.contentVisibility !== "visible") bad.push("cv=" + cs.contentVisibility);
+			if (cs.overflow !== "visible") bad.push("overflow=" + cs.overflow);
+			if (cs.marginTop !== "0px" || cs.marginBottom !== "0px") bad.push("margin=" + cs.marginTop + "/" + cs.marginBottom);
+		}
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("key result containment style check failed: %s", got)
+	}
+
+	// 2. Folding a key result above still lets a jump to a row below land cleanly and pulse once.
+	page.Eval(t, `document.querySelector('[data-key="kr:kr-1-1"] .kr-band').click()`)
+	page.Wait(t, `document.querySelector('[data-key="kr:kr-1-1"] .kr-rows').hidden === true && document.querySelector('[data-key="kr:kr-1-1"]').getAnimations({ subtree: true }).length === 0`)
+
+	page.Eval(t, `(() => {
+		window.scrollTo({ top: 0, behavior: "instant" });
+		window.__containPulses = 0;
+		window.__containMO = new MutationObserver((list) => {
+			for (const m of list) for (const n of m.addedNodes) if (n.classList?.contains("m-jump-glow")) window.__containPulses++;
+		});
+		window.__containMO.observe(document.body, { childList: true, subtree: true });
+		document.querySelector('.map-item[data-item="d-O2.KR1.W4"]').click();
+	})()`)
+	page.Wait(t, `window.__containPulses === 1 && document.querySelectorAll(".m-jump, .m-jump-glow").length === 0`)
+	if got := page.EvalString(t, `(() => {
+		window.__containMO.disconnect();
+		const row = document.querySelector('.w-row[data-key="w:d-O2.KR1.W4"]');
+		const head = row.closest(".o-block").querySelector(".o-head");
+		const r = row.getBoundingClientRect();
+		const hr = head.getBoundingClientRect();
+		const mid = (r.top + r.bottom) / 2;
+		const bad = [];
+		if (r.top < hr.bottom) bad.push("covered-by-head:top=" + Math.round(r.top) + ",head=" + Math.round(hr.bottom));
+		if (r.bottom > window.innerHeight) bad.push("below-fold:bottom=" + Math.round(r.bottom));
+		if (Math.abs(mid - window.innerHeight / 2) > 120) bad.push("not-centered:mid=" + Math.round(mid) + ",vh=" + window.innerHeight);
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("jump below folded key result failed: %s", got)
+	}
+
+	// 3. Stage tooltip opened from inside a contained key result mounts on body and stays in viewport.
+	page.Eval(t, `document.querySelector('.w-row[data-key="w:d-O2.KR1.W4"] .cell').focus()`)
+	page.Wait(t, `document.querySelector(".w-tip") !== null`)
+	if got := page.EvalString(t, `(() => {
+		const tip = document.querySelector(".w-tip");
+		const r = tip.getBoundingClientRect();
+		const bad = [];
+		if (tip.parentElement !== document.body) bad.push("parent=" + tip.parentElement?.className);
+		if (r.width <= 0 || r.height <= 0) bad.push("empty");
+		if (r.left < 0 || r.top < 0 || r.right > window.innerWidth || r.bottom > window.innerHeight) bad.push("offscreen");
+		document.querySelector('.w-row[data-key="w:d-O2.KR1.W4"] .cell').blur();
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("tooltip containment check failed: %s", got)
+	}
+
+	// 4. Sticky goal head still stacks above scrolled key results.
+	if got := page.EvalString(t, `(() => {
+		const block = document.querySelector('.o-block[data-key="o:o2"]');
+		const head = block.querySelector(":scope > .o-head");
+		const kr = block.querySelector(".kr");
+		window.scrollBy({ top: kr.getBoundingClientRect().top - head.getBoundingClientRect().top + 10, behavior: "instant" });
+		const hr = head.getBoundingClientRect();
+		const hit = document.elementFromPoint(Math.round(hr.left + hr.width / 2), Math.round(hr.top + hr.height / 2));
+		return hit && head.contains(hit) ? "" : "head-covered-by:" + (hit ? hit.className : "null");
+	})()`); got != "" {
+		t.Errorf("sticky goal head stacking check failed: %s", got)
+	}
+
+	page.AssertClean(t)
+}
