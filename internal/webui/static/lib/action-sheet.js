@@ -6,7 +6,9 @@
 import { boardView } from "./api.js";
 import { el, humanToken, notesAfterDelivery, renderTonePill, trayLabel } from "./components.js";
 import { fmtTime, principalId } from "./format.js";
-import { t } from "./i18n.js";
+import { registerMessages, t } from "./i18n.js";
+import { messages as actionsMessages } from "./messages/actions.js";
+registerMessages(actionsMessages);
 import * as act from "./actions.js";
 import { recentReasons as recent, rememberReason as remember } from "./action-bar.js";
 import { reveal } from "./motion.js";
@@ -88,6 +90,7 @@ function holdButton(label, ready, onComplete) {
 // spec: { key, label, title, facts: [[label, value]], weight, note, confirm, tone, reasonRecorded, reasonLabel, pill, field, build(reason, value) -> request, settled() }
 // `field` ({ label }) adds one required non-negative whole number (the priority); `reasonLabel` renames the text box (the info note).
 export function openActionSheet(ctx, spec) {
+  mountTray(ctx);
   let rec = act.begin(spec.key, spec.label);
   const status = el("div", { class: "sheet-status", role: "status", "aria-live": "polite", dataset: { sheetStatus: "" } });
   const reason = el("textarea", { class: "textarea", rows: "3", id: "action-reason", dataset: { actionReason: "" } });
@@ -258,7 +261,6 @@ function openKeyResults(board, addressee) {
 export function openAskSheet(ctx, ask, option, settled) {
   const weight = askWeight(ask, option);
   const acceptKR = isWorkRequestAccept(ask, option);
-  const recordReason = isCommentContinuation(ask, option) || isWorkRequestReason(ask, option);
   const addressee = ask.addressee || principalId(ctx?.me);
   const optionLabel = humanToken("ask.option", option);
   return openActionSheet(ctx, {
@@ -279,13 +281,12 @@ export function openAskSheet(ctx, ask, option, settled) {
         fresh.then((b) => onOptions(openKeyResults(b, addressee)), () => { if (!stale) onOptions([]); });
       },
     } : null,
-    reasonRecorded: recordReason,
     confirm: t("action.answerAs", { option: optionLabel }),
     tone: weight === "hold" ? "btn-danger" : "btn-primary",
     build: (reason, krId) => act.askAnswerRequest({
       askId: ask.id,
       option,
-      reason: recordReason ? reason : undefined,
+      reason: acceptKR ? undefined : reason,
       krId: acceptKR ? krId : undefined,
     }),
     settled,
@@ -316,7 +317,7 @@ export function openVerdictSheet(ctx, cell, view, decision, settled) {
 }
 
 // Steers pin the dossier revision the operator saw. Priority takes a number; info is an append-only note (no revision
-// to pin); cancel shows L0's recorded state and risk, because it cannot be undone. Only park keeps its reason in the ledger.
+// to pin); cancel shows L0's recorded state and risk, because it cannot be undone.
 export function openSteerSheet(ctx, cell, view, scope, settled) {
   const d = view?.dossier;
   const risk = view?.risk?.class ? `${view.risk.class} — ${view.risk.why || ""}` : t("action.fact.riskUnavailable");
@@ -332,7 +333,7 @@ export function openSteerSheet(ctx, cell, view, scope, settled) {
     ],
     weight: steerWeight(scope),
     note: scope === "cancel" ? t("action.cancelNote") : null,
-    reasonRecorded: scope === "park" || scope === "reactivate",
+    reasonRecorded: scope !== "priority",
     reasonLabel: scope === "info" ? "action.note.required" : null,
     pill: scope === "info" ? "note" : null,
     field: scope === "priority" ? { label: t("action.priority.value") } : null,
@@ -349,9 +350,11 @@ export function openBarAction(ctx, cell, view, name, settled) {
 
 // ---- the pending tray: intents whose result the client does not know --------------------------------------------------
 
+let mountedTrayHost = null;
 export function mountTray(ctx) {
   const host = document.getElementById("action-tray");
-  if (!host) return;
+  if (!host || mountedTrayHost === host) return;
+  mountedTrayHost = host;
   const paint = () => {
     const rows = act.unresolved();
     host.hidden = rows.length === 0;

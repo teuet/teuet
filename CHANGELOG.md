@@ -8,6 +8,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Fleet repositories no longer show "scanned" when `last_success` is unavailable, and Efficiency shows the "all history" window note and button title only when recorded history is no longer than the chosen window.
+
+- Opening an item panel now keeps its stages hidden under the detail skeleton until the item view arrives so the summary and unfolded stages fill in one step without layout shift, and on phones each stage's summary line uses the full content width below the stage name and durations.
+- Unavailable reasons emitted by the server on Evolution, Fleet, and other views (including `<root> is never scanned`, `no confirmed items with token usage`, and `no item is 24 hours old`) now translate to Chinese in `lib/messages/reasons.js` and `lib/i18n.js`.
+- Opening an item panel for a closed objective or key result no longer prints `true` under its heading, and opening Work directly at an item address keeps a skeleton in place of the panel head and title until the board arrives so the title never jumps down.
+- Ask answers that take a reason now send it to L0 and record it on the answer event, retrying after a conflict reloads the item (opening it instead of sending when a delivery changed), and Decisions waits for a non-empty reason before sending.
+- Keys, menus, focus, and language switches now stay on the active layer: the account menu opens above the desktop item panel and closes after sign-out, modal layers block background item and undo keys, only the open item panel answers `a` and `r`, Escape on the reason form closes only the form and restores focus after send, cancel, or Undo, Tab stays inside phone sheets across closed `<details>`, and switching language repaints an open item panel and the signed-out page.
 - Leaving Efficiency while its data is still loading no longer lets the late answer rewrite the address bar, page, or focus of the page now shown.
 - **Three page faults from the walkthrough are repaired.** Efficiency opened without a window in its address now leaves the window switch unmarked while keeping its size until the active window is known, the root reserves classic scrollbar room from the start without a visible strip on short pages or sideways overflow at 390 px, and the six-stage track line in Work ends at the edge of each stage sign instead of crossing through checkmarks.
 ### Added
@@ -15,6 +22,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Check a commit before it lands.** Set `"before_landing":true` on a required command check in `--check` JSON or the API to guard the branch history. The node checks the exact candidate again after a rebase, returns failures and their output to the writer, and shows the retry wait when the check is inconclusive.
 
 ### Changed
+
+- **The first opening of Work and other views transfers clearly less.** The shell no longer fetches action-sheet modules at startup unless unresolved actions exist in session storage, defers commit diff rendering and the Evolution view until needed, registers per-area message dictionaries with their owning views or deferred modules, trims blank lines and CSS indentation in the generated bundles, and warms deferred modules once the page is idle.
+- **Scrolling through a long Work page costs the browser clearly less.** Key result row lists (`.kr-rows`) now let the browser lay them out once at the current width and keep their real heights via `contain-intrinsic-block-size: auto none` before turning on `content-visibility: auto` (with room for the jump glow), so off-screen key results skip hit testing and painting without jerking or shifting wrapped rows on phones while keeping jumps, glow, find in page, sticky headers, folding, tooltips, and focus rings working as before.
 
 - **Pages take their shape at once and stay still while loading.** Work now reserves the full phone height of the goal bar, shows a goal-line placeholder filling the first screen of the map, hides the map legend, view switch and sidebar shortcuts until data arrives, and measures the map with portal fonts already active; Insights and Activity paint their title, switch and controls before the first read finishes, and Efficiency reserves the wrapped window note line on phones.
 

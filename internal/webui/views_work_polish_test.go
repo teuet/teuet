@@ -263,6 +263,7 @@ func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
 		return bad.join("; ");
 	`
 
+	browser.Eval(t, `Promise.all(document.querySelector(".kr-cancel-rows").getAnimations({ subtree: true }).map((a) => a.finished)).then(() => true)`)
 	for _, theme := range []string{"light", "dark"} {
 		browser.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q`, theme))
 		if got := js(contrastCheckJS); got != "" {

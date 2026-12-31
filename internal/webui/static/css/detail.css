@@ -2,7 +2,7 @@
 :root { --ip-w: min(480px, 44vw); }
 
 .item-panel {
-  position: fixed; top: calc(48px + var(--sat)); right: 0; bottom: 0; z-index: 40; width: var(--ip-w); box-sizing: border-box;
+  position: fixed; top: calc(48px + var(--sat)); right: 0; bottom: 0; z-index: 25; width: var(--ip-w); box-sizing: border-box;
   display: flex; flex-direction: column; min-height: 0; background: var(--sheen), var(--s1); border-left: 0;
   box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), var(--amb-2);
 }
@@ -243,7 +243,7 @@
 /* Scrim and phone sheet. */
 .ip-scrim { position: fixed; inset: 0; z-index: 35; background: var(--scrim); }
 @media (max-width: 640px) {
-  .item-panel { top: 0; left: 0; right: 0; bottom: 0; width: auto; border-left: 0; box-shadow: none; padding-top: var(--sat); }
+  .item-panel { top: 0; left: 0; right: 0; bottom: 0; z-index: 40; width: auto; border-left: 0; box-shadow: none; padding-top: var(--sat); }
   .ip-head { padding-left: max(var(--space-4), var(--sal)); padding-right: max(var(--space-2), var(--sar)); }
   .ip-grabber { display: block; }
   .ip-head [data-expand] { display: none; }
@@ -253,6 +253,14 @@
   .ip-diff { margin-left: calc(var(--space-4) * -1); margin-right: calc(var(--space-4) * -1); }
   .ip-commit .ip-diff { margin-left: 0; margin-right: 0; }
   .ip-diff-file { border-radius: 0; }
+  /* On a phone the stage summary uses the full content width below the stage name and durations. */
+  .ip-stage-head { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; column-gap: var(--space-3); row-gap: var(--space-1); align-items: baseline; }
+  .ip-head-main { display: contents; }
+  .ip-glyph { grid-column: 1; grid-row: 1; align-self: center; }
+  .ip-word { grid-column: 2; grid-row: 1; }
+  .ip-dur { grid-column: 3; grid-row: 1; justify-self: end; align-self: baseline; }
+  .ip-meta { grid-column: 2 / -1; grid-row: 2; }
+  .ip-meta:empty { display: none; }
   /* An artifact row takes two lines: what it is, then size, hash and scan; the action is a 44px target beside both. */
   .ip-artifact { grid-template-columns: 5.25em 7em minmax(0, 1fr) var(--tap); grid-template-areas: "what what what act" "size hash scan act"; height: var(--tap); }
   .ip-artifact-what { grid-area: what; }

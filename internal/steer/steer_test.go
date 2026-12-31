@@ -131,6 +131,21 @@ func TestScopePayloadAndAuthority(t *testing.T) {
 	}
 }
 
+func TestCancelRecordsReason(t *testing.T) {
+	f := newFixture(t, domain.DossierOpen)
+	const reason = "The project ended"
+	req := mutation(domain.SteerCancel, 1, domain.SteerPayload{Note: ptr(reason)})
+	result, err := f.apply(t.Context(), owner, req, testEpoch.Add(time.Minute))
+	if err != nil || result.Outcome != Applied {
+		t.Fatalf("cancel result=%+v err=%v", result, err)
+	}
+	after := f.read(t)
+	if after.dossier.State != domain.DossierCancelled || len(after.steers) != 1 ||
+		after.steers[0].Payload.Note == nil || *after.steers[0].Payload.Note != reason {
+		t.Fatalf("state=%s steers=%+v", after.dossier.State, after.steers)
+	}
+}
+
 func TestLifecycleScopeGuards(t *testing.T) {
 	tests := []struct {
 		state domain.DossierState

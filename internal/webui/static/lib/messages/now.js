@@ -1,16 +1,7 @@
-// Fleet page (infrastructure only) plus the three state words the work outline shares.
+// Fleet page (infrastructure only).
 // Domain tokens (runtimes, circuit states, ids) stay canonical English in both languages.
 
 export const messages = {
-  "inbox.withSupervisor": { en: "With the supervisor", zh: "主管处理中" },
-  "inbox.supervisorSince": { en: "With the supervisor since {time}", zh: "自 {time} 起由主管处理" },
-  "inbox.noSupervisor": { en: "No supervisor is assigned.", zh: "尚未指定主管。" },
-  "inbox.supervisorAbsent": { en: "The supervisor is absent.", zh: "主管当前不在线。" },
-  "inbox.supervisorExpired": { en: "The question has been open for four hours.", zh: "此提问已等待四小时。" },
-  "inbox.conflict": { en: "Open steer conflict", zh: "待解决的指令冲突" },
-  "inbox.closedAsk": { en: "This question was already answered", zh: "此问题已回答" },
-  "inbox.missingAsk": { en: "This question was not found", zh: "未找到此问题" },
-  "inbox.otherAsk": { en: "This question is addressed to someone else", zh: "此问题由其他人处理" },
   "fleet.nodesOnline": { en: "{n} node online", zh: "{n} 个节点在线" },
   "fleet.nodesOnline.other": { en: "{n} nodes online", zh: "{n} 个节点在线" },
   "fleet.nodesUnavailable": { en: "node feed unavailable", zh: "节点数据源不可用" },
@@ -47,7 +38,6 @@ export const messages = {
   "fleet.node.supervisor": { en: "Supervisor of {member}: {cli}", zh: "{member} 的主管：{cli}" },
   "fleet.node.supervisorOnly": { en: "No worker running", zh: "工作进程未运行" },
   "fleet.node.idle": { en: "idle", zh: "空闲" },
-  "fleet.node.label": { en: "{owner} node", zh: "{owner} 的节点" },
   "fleet.offline.summary": { en: "{n} offline: {list}", zh: "{n} 个离线：{list}" },
   "fleet.offline.summary.other": { en: "{n} offline: {list}", zh: "{n} 个离线：{list}" },
   "fleet.offline.neverSeen": { en: "never seen", zh: "从未上线" },

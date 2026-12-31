@@ -20,14 +20,14 @@ func TestItemDetailOpensInstantlyAndDragsToDismiss(t *testing.T) {
 		p := openDetailPage(t, f, "#/work", 800)
 		p.Eval(t, `window.__warm().then(() => true)`)
 		var got struct {
-			Ms       float64
-			Title    string
-			Phrase   string
-			Stages   int
-			CtxO     string
-			CtxKr    string
-			Skeleton int
-			Loading  bool
+			Ms             float64
+			Title          string
+			Phrase         string
+			PipelineHidden bool
+			CtxO           string
+			CtxKr          string
+			Skeleton       int
+			Loading        bool
 		}
 		p.Eval(t, holdClock)
 		raw := p.EvalString(t, `(async () => {
@@ -36,17 +36,17 @@ func TestItemDetailOpensInstantlyAndDragsToDismiss(t *testing.T) {
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   return String(performance.now() - t0);
 })()`)
-		// Drive the production whenSlow timer (80ms) on the controlled clock: no skeleton before 80ms, all 5 by 100ms.
+		// Drive the production whenSlow timer (80ms) on the controlled clock: no skeleton before 80ms, one detail skeleton by 100ms while stages wait.
 		p.Eval(t, `window.__clock.advance(79)`)
-		if got := p.EvalString(t, `String(document.querySelectorAll(".ip-stage-body[data-skeleton]").length)`); got != "0" {
+		if got := p.EvalString(t, `String(document.querySelectorAll("[data-item-panel] [data-skeleton]").length)`); got != "0" {
 			t.Errorf("skeletons before 80ms whenSlow delay = %s, want 0", got)
 		}
 		p.Eval(t, `window.__clock.advance(21)`)
 		stateRaw := p.EvalString(t, `(() => {
   const q = (s) => document.querySelector(s);
-  return JSON.stringify({ ms: `+raw+`, title: q("[data-item-title]").textContent, phrase: q(".ip-phrase").textContent, stages: document.querySelectorAll(".ip-stage .ip-word").length,
+  return JSON.stringify({ ms: `+raw+`, title: q("[data-item-title]").textContent, phrase: q(".ip-phrase").textContent, pipelineHidden: Boolean(q('[data-section="pipeline"]')?.hidden),
     ctxO: q('[data-ctx="o"] .ip-ctx-title').textContent, ctxKr: q('[data-ctx="kr"] .ip-ctx-title').textContent,
-    skeleton: document.querySelectorAll(".ip-stage-body[data-skeleton]").length, loading: /loading/i.test(q("[data-item-panel]").innerText) });
+    skeleton: document.querySelectorAll("[data-item-panel] [data-skeleton]").length, loading: /loading/i.test(q("[data-item-panel]").innerText) });
 })()`)
 		if err := json.Unmarshal([]byte(stateRaw), &got); err != nil {
 			t.Fatal(err)
@@ -54,14 +54,14 @@ func TestItemDetailOpensInstantlyAndDragsToDismiss(t *testing.T) {
 		if os.Getenv("TEUET_PERF") == "1" && got.Ms > 100 {
 			t.Errorf("instant paint took %.1fms, want <= 100ms", got.Ms)
 		}
-		if got.Title != "Board: everything expanded by default" || got.Phrase == "" || got.Stages != 6 || got.CtxO != "O4" || got.CtxKr != "KR2" {
+		if got.Title != "Board: everything expanded by default" || got.Phrase == "" || !got.PipelineHidden || got.CtxO != "O4" || got.CtxKr != "KR2" {
 			t.Errorf("instant paint = %+v", got)
 		}
-		if got.Skeleton != 5 || got.Loading { // five stages with bodies; the skipped one is a line
-			t.Errorf("held view: %d skeleton bodies, loading text %v", got.Skeleton, got.Loading)
+		if got.Skeleton != 1 || got.Loading {
+			t.Errorf("held view: %d skeleton blocks, loading text %v", got.Skeleton, got.Loading)
 		}
 		close(hold)
-		p.Wait(t, `document.querySelector(".ip-goal-text") && !document.querySelector("[data-skeleton]")`)
+		p.Wait(t, `document.querySelector(".ip-goal-text") && !document.querySelector("[data-skeleton]") && !document.querySelector('[data-section="pipeline"]').hidden`)
 	})
 
 	t.Run("PrefetchedItemOpensHydrated", func(t *testing.T) {

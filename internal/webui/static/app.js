@@ -4,10 +4,9 @@
 import * as api from "./lib/api.js";
 import { fmtTime, setSnapshotTime, isHuman, shortHash, shortID } from "./lib/format.js";
 import { el, humanToken, principal, renderEmptyState, renderErrorState, renderStatusPill, renderTonePill, renderUnavailable, toastTone } from "./lib/components.js";
-import { renderCommit } from "./lib/diff.js";
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
 import { createKeys, paletteKey } from "./lib/keys.js";
-import { bindMenu, dismissMessage, hasOpenLayer, openLayer } from "./lib/layer.js";
+import { bindMenu, closeLayers, dismissMessage, hasOpenLayer, openLayer } from "./lib/layer.js";
 import { frame, reduced, reveal, skeleton, watchPageVisibility } from "./lib/motion.js";
 import { createPalette, initTheme, toggleTheme } from "./lib/palette.js";
 
@@ -510,6 +509,7 @@ function openLoginModal(notice = "") {
 }
 
 async function handleLogout() {
+  closeLayers();
   try {
     await api.logoutSession();
   } catch {
@@ -664,7 +664,8 @@ function renderArtifactBlock(sha256, { autoLoad = false, commitOf = "" } = {}) {
     try {
       if (commitOf) {
         const path = api.commitPath(commitOf, sha256);
-        viewer.append(renderCommit(await api.getPatchText({ patchURL: path })),
+        const [{ renderCommit }, patch] = await Promise.all([import("./lib/diff.js"), api.getPatchText({ patchURL: path })]);
+        viewer.append(renderCommit(patch),
           el("a", { class: "btn btn-ghost btn-sm", href: path, download: "", dataset: { commitDownload: "" } }, t("detail.artifacts.download")));
         loaded = true;
         btn.textContent = t("shell.loaded");
@@ -886,7 +887,7 @@ function connectSSE() {
         state.lastCursor = Math.max(state.lastCursor, ev.cursor);
       }
       scheduleRefresh(ev.data?.event?.dossier_id || undefined);
-      import("./lib/actions.js").then((m) => m.witness()).catch(() => {});
+      if (hasUnresolvedActions()) import("./lib/actions.js").then((m) => m.witness()).catch(() => {});
     },
   });
 }
@@ -969,9 +970,21 @@ async function startSession() {
   // two concurrently needs nothing new.
   await Promise.all([
     refreshHealth(),
-    renderActiveRoute().then(mountActions),
+    renderActiveRoute().then(() => {
+      if (hasUnresolvedActions()) mountActions();
+    }),
   ]);
   return state.loaded;
+}
+
+function hasUnresolvedActions() {
+  try {
+    const raw = sessionStorage.getItem("teuet.actions");
+    if (!raw || raw === "{}") return false;
+    return Object.values(JSON.parse(raw)).some((r) => r && r.state !== "draft");
+  } catch {
+    return false;
+  }
 }
 
 // A signed-in human may act: show the intents whose result is unknown and check each once. Viewers get nothing.
@@ -984,6 +997,44 @@ function mountActions() {
   }).catch((err) => {
     if (!state.reloading) console.error(err);
   });
+}
+
+// Warm deferred modules once the page is idle so the first click does not wait on a cold network fetch.
+let warmTimer = null;
+const warmedViews = new Set();
+let warmedShared = false;
+function scheduleWarm() {
+  if (!state.loaded) return;
+  const view = state.route?.view;
+  if (warmedShared && (!view || warmedViews.has(view))) return;
+  if (warmTimer) clearTimeout(warmTimer);
+  const run = () => {
+    warmTimer = null;
+    if (!state.loaded || document.hidden) return;
+    const cur = state.route?.view;
+    if (!warmedShared) {
+      warmedShared = true;
+      import("./lib/diff.js").catch(() => {});
+      if (isHuman(state.me)) {
+        import("./lib/action-sheet.js").then((sheet) => {
+          if (state.loaded && isHuman(state.me)) sheet.mountTray(buildContext(state.route || parseHash(window.location.hash)));
+        }).catch(() => {});
+      }
+    }
+    if (cur && !warmedViews.has(cur)) {
+      warmedViews.add(cur);
+      if (cur === "work") {
+        import("./lib/item-detail.js").catch(() => {});
+        import("./lib/optimistic.js").catch(() => {});
+      } else if (cur === "insights") {
+        import("./views/evolution.js").catch(() => {});
+      }
+    }
+  };
+  warmTimer = setTimeout(() => {
+    if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 2000 });
+    else run();
+  }, 1500);
 }
 
 function buildContext(route, seq = state.renderSeq) {
@@ -1125,6 +1176,7 @@ async function renderActiveRoute({ silent = false, changed = null, navigation = 
       ask?.focus({ preventScroll: true });
       ask?.scrollIntoView({ block: "center" });
     }
+    if (!silent) scheduleWarm();
   } catch (err) {
     if (seq !== state.renderSeq) return;
     enablePortalFonts();
@@ -1162,12 +1214,13 @@ function applyLanguage() {
   for (const node of document.querySelectorAll("[data-i18n-title]")) node.title = t(node.dataset.i18nTitle);
   for (const node of document.querySelectorAll("[data-i18n-aria-label]")) {
     node.setAttribute("aria-label", t(node.dataset.i18nAriaLabel));
+    if (node.matches("[data-reason-input]")) node.placeholder = node.getAttribute("aria-label");
   }
   renderSSEStatus();
-  if (state.loaded) {
-    renderHealthBar();
-    renderAuthBar();
-  }
+  if (state.loaded) renderHealthBar();
+  else if (dom.viewRoot?.firstElementChild?.id === "signed-out-page") renderSignedOutPage();
+  else return;
+  renderAuthBar();
 }
 
 // The public /join page (SPEC §14: one invite link, no sign-in) never fetches health, auth,

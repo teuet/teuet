@@ -82,7 +82,10 @@ func validateRequest(actor domain.Principal, req Request, canVerifyRelay bool) e
 		}
 	}
 	switch req.Scope {
-	case domain.SteerInfo:
+	case domain.SteerInfo, domain.SteerCancel:
+		if req.Scope == domain.SteerCancel && fields == 0 {
+			return nil
+		}
 		if fields == 1 && payload.Note != nil && strings.TrimSpace(*payload.Note) != "" {
 			return nil
 		}
@@ -110,7 +113,7 @@ func validateRequest(actor domain.Principal, req Request, canVerifyRelay bool) e
 			(payload.Park.Kind == "" || payload.Park.Kind == domain.ParkSteer || payload.Park.Kind == domain.ParkExternal) {
 			return nil
 		}
-	case domain.SteerCancel, domain.SteerReactivate:
+	case domain.SteerReactivate:
 		if fields == 0 {
 			return nil
 		}

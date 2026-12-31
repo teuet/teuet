@@ -5,8 +5,12 @@
 
 import { el, humanToken, visibleItemAsks } from "./components.js";
 import { principalId } from "./format.js";
-import { t } from "./i18n.js";
-import { bindMenu } from "./layer.js";
+import { registerMessages, t } from "./i18n.js";
+import { messages as actionsMessages } from "./messages/actions.js";
+import { messages as detailMessages } from "./messages/detail.js";
+registerMessages(actionsMessages);
+registerMessages(detailMessages);
+import { bindMenu, openLayer } from "./layer.js";
 import { reveal } from "./motion.js";
 import { act } from "./optimistic.js";
 
@@ -52,8 +56,9 @@ export function actionBar(ctx, cell, view) {
   const isOwner = Boolean(me && view.dossier?.owner === me);
   const [primary, more] = barActions(cell.state, isOwner);
   let menuCtrl = null;
-  const button = (name) => el("button", { type: "button", class: `btn ${TONE[name]}`, dataset: { action: name }, onclick: () => {
-    menuCtrl?.close({ animated: false });
+  const button = (name) => el("button", { type: "button", class: `btn ${TONE[name]}`, dataset: { action: name, i18n: `action.${name}` }, onclick: (e) => {
+    if (menuCtrl?.isOpen()) menuCtrl.close({ animated: false });
+    else e.currentTarget.focus({ preventScroll: true });
     act(ctx, item, name);
   } }, t(`action.${name}`));
   const asks = visibleItemAsks(view)
@@ -64,11 +69,11 @@ export function actionBar(ctx, cell, view) {
   if (more.length === 1) {
     menu = button(more[0]);
   } else {
-    const sum = el("summary", { class: "btn btn-ghost", "aria-label": t("action.more") }, "…");
+    const sum = el("summary", { class: "btn btn-ghost", dataset: { i18nAriaLabel: "action.more" }, "aria-label": t("action.more") }, "…");
     menu = el("details", { class: "more-menu", dataset: { more: "" } }, sum, el("div", { class: "more-items" }, more.map(button)));
     menuCtrl = bindMenu(menu);
   }
-  return el("div", { class: "action-bar", role: "group", "aria-label": t("action.bar"), dataset: { actionBar: cell.dossier_id } },
+  return el("div", { class: "action-bar", role: "group", "aria-label": t("action.bar"), dataset: { actionBar: cell.dossier_id, i18nAriaLabel: "action.bar" } },
     el("div", { class: "ab-main" }, asks, primary.map(button), el("span", { class: "ab-gap" }), menu));
 }
 
@@ -88,25 +93,38 @@ export function askInput(ctx, item, name) {
   const bar = document.querySelector(`[data-action-bar="${CSS.escape(item.dossier_id)}"]`);
   const spec = FIELD[name];
   if (!bar || !spec) return Promise.resolve(null);
-  bar.querySelector("[data-reason-form]")?.remove();
+  if (bar.querySelector("[data-reason-form]")) return Promise.resolve(null);
+  const active = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+  const opener = (active && (bar.contains(active) || active.matches?.(".item-panel")))
+    ? active
+    : bar.querySelector(`[data-action="${CSS.escape(name)}"]`) || bar.querySelector("[data-more] > summary") || bar.closest(".item-panel");
   return new Promise((resolve) => {
     const input = el("input", { class: "input", type: spec.number ? "number" : "text", min: spec.number ? "0" : null, step: spec.number ? "1" : null, inputmode: spec.number ? "numeric" : null,
       autocomplete: "off", "aria-label": t(spec.label), placeholder: t(spec.label), dataset: { reasonInput: "" } });
-    const send = el("button", { type: "submit", class: `btn ${TONE[name] || "btn-primary"}`, dataset: { reasonSend: "" } }, t("opt.send"));
+    const send = el("button", { type: "submit", class: `btn ${TONE[name] || "btn-primary"}`, dataset: { reasonSend: "", i18n: "opt.send" } }, t("opt.send"));
+    input.dataset.i18nAriaLabel = spec.label;
+    const main = bar.querySelector(".ab-main");
     let closed = false;
-    const done = (value) => {
+    let layer = null;
+    const done = (value, fromLayer = false) => {
       if (closed) return;
       closed = true;
       resolve(value);
+      if (!fromLayer && layer?.isOpen()) layer.close({ animated: false, restoreFocus: false });
+      const restore = () => (opener?.isConnected ? opener : bar.closest(".item-panel"))?.focus({ preventScroll: true });
       if (value != null) {
         reveal(form, false, { animated: false });
         form.remove();
         reveal(main, true, { animated: false });
+        restore();
       } else {
         reveal(form, false, {
           onEnd: () => {
             form.remove();
-            if (!bar.querySelector("[data-reason-form]")) reveal(main, true);
+            if (!bar.querySelector("[data-reason-form]")) {
+              reveal(main, true);
+              restore();
+            }
           },
         });
       }
@@ -120,14 +138,21 @@ export function askInput(ctx, item, name) {
       if (!spec.number) rememberReason(text);
       done(spec.number ? { value: Number(text) } : { reason: text });
     } },
-      el("div", { class: "ab-fieldrow" }, input, send, el("button", { type: "button", class: "btn btn-ghost", onclick: () => done(null) }, t("opt.cancel"))),
-      chips.length ? el("div", { class: "reason-chips", role: "group", "aria-label": t("action.reason.recent") }, chips) : null);
+      el("div", { class: "ab-fieldrow" }, input, send, el("button", { type: "button", class: "btn btn-ghost", dataset: { i18n: "opt.cancel" }, onclick: () => done(null) }, t("opt.cancel"))),
+      chips.length ? el("div", { class: "reason-chips", role: "group", dataset: { i18nAriaLabel: "action.reason.recent" }, "aria-label": t("action.reason.recent") }, chips) : null);
     input.addEventListener("input", () => { send.disabled = !ready(); });
-    input.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); done(null); } });
     send.disabled = true;
-    const main = bar.querySelector(".ab-main");
     reveal(main, false, { animated: false });
     bar.append(form);
+    layer = openLayer({
+      node: form,
+      modal: false,
+      outside: false,
+      opener,
+      focus: input,
+      escape: (ev) => { ev.preventDefault(); ev.stopPropagation(); done(null); return false; },
+      onClose: () => done(null, true),
+    });
     reveal(form, true);
     input.focus();
   });

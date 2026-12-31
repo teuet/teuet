@@ -1,7 +1,10 @@
 package webui_test
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	"image/png"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -1125,6 +1128,256 @@ func TestWorkJumpFollowsGrowingContentAbove(t *testing.T) {
 		return bad.join("; ");
 	})()`); got != "" {
 		t.Errorf("jump with growing content above failed: %s", got)
+	}
+	page.AssertClean(t)
+}
+
+func TestWorkRowJumpGlowOutsideList(t *testing.T) {
+	h := newWorkShell(t, workBoard([]wObj{{krs: []wKR{{items: landed(8)}}}}))
+	page, cancel := workBrowser(t)
+	defer cancel()
+	page.Call(t, "Emulation.setEmulatedMedia", map[string]any{
+		"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}},
+	}, nil)
+	shot := func(t *testing.T) image.Image {
+		t.Helper()
+		img, err := png.Decode(bytes.NewReader(page.Screenshot(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return img
+	}
+	for _, vp := range []struct{ width, height int }{{1280, 900}, {390, 844}} {
+		setViewport(t, page, vp.width, vp.height, vp.width == 390)
+		for _, theme := range []string{"light", "dark"} {
+			t.Run(fmt.Sprintf("%d-%s", vp.width, theme), func(t *testing.T) {
+				page.Navigate(t, h.srv.URL+"/#/work")
+				page.Wait(t, `document.querySelector('.work-tree[data-settled="true"] .kr-rows') && document.documentElement.hasAttribute("data-portal-ready")`)
+				page.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q;
+					window.list = document.querySelector(".kr-rows");
+					list.scrollIntoView({block: "center", behavior: "instant"})`, theme))
+				before := shot(t)
+				key(t, page, "k")
+				page.Wait(t, `list.querySelector(".w-row:last-child .m-jump-glow") !== null`)
+				after := shot(t)
+				r := "list.getBoundingClientRect()."
+				left := page.EvalInt(t, r+"left")
+				right := page.EvalInt(t, r+"right")
+				bottom := page.EvalInt(t, r+"bottom")
+				// Sample the shadow outside the old 6px clip, away from the selected row itself.
+				for edge, p := range map[string]image.Point{
+					"left":   image.Pt(left-9, bottom-16),
+					"right":  image.Pt(right+9, bottom-16),
+					"bottom": image.Pt((left+right)/2, bottom+12),
+				} {
+					if !p.In(after.Bounds()) || before.At(p.X, p.Y) == after.At(p.X, p.Y) {
+						t.Errorf("no glow beyond %s edge at %v", edge, p)
+					}
+				}
+			})
+		}
+	}
+	page.AssertClean(t)
+}
+
+func TestWorkLongBoardContainmentAndJumps(t *testing.T) {
+	objs := make([]wObj, 13)
+	runningTargets := map[int]bool{0: true, 3: true, 6: true, 9: true, 12: true}
+	for oi := range objs {
+		krs := make([]wKR, 3)
+		for ki := range krs {
+			items := make([]wItem, 0, 29)
+			if ki == 0 && runningTargets[oi] {
+				items = append(items, wItem{state: domain.DossierRunning, title: fmt.Sprintf("Active work O%d.KR%d", oi+1, ki+1)})
+			}
+			for j := 0; j < 28; j++ {
+				items = append(items, wItem{state: domain.DossierConfirmed, title: fmt.Sprintf("Item %d of O%d.KR%d: verify long wrapped title layout on narrow screens", j+1, oi+1, ki+1)})
+			}
+			krs[ki] = wKR{title: fmt.Sprintf("Key result %d.%d", oi+1, ki+1), items: items}
+		}
+		objs[oi] = wObj{title: fmt.Sprintf("Objective %d", oi+1), krs: krs}
+	}
+	h := newWorkShell(t, workBoard(objs))
+
+	for _, vp := range []struct {
+		name      string
+		w, h      int
+		mobile    bool
+		wantLandH int
+	}{
+		{"desktop", 1280, 900, false, 32},
+		{"phone", 390, 844, true, 44},
+	} {
+		t.Run(vp.name, func(t *testing.T) {
+			page, cancel := workBrowser(t)
+			defer cancel()
+			setViewport(t, page, vp.w, vp.h, vp.mobile)
+			page.Navigate(t, h.srv.URL+"/#/work")
+			page.Wait(t, `document.querySelectorAll(".w-row").length === 1097 && !document.querySelector(".kr-rows-tail .skeleton") && document.querySelector('.work-tree[data-settled="true"]') !== null`)
+
+			// 1. Off-screen .kr-rows uses content-visibility: auto once laid out, and offscreen text stays in the DOM for Find-in-Page.
+			if got := page.EvalString(t, fmt.Sprintf(`(() => {
+				const lastKR = document.querySelector('[data-key="kr:kr-13-3"]');
+				const rows = lastKR.querySelector('.kr-rows');
+				const cs = getComputedStyle(rows);
+				const bad = [];
+				if (cs.contentVisibility !== "auto") bad.push("cv=" + cs.contentVisibility);
+				if (Math.round(rows.getBoundingClientRect().height) < 28 * %d) bad.push("h=" + Math.round(rows.getBoundingClientRect().height));
+				if (!lastKR.textContent.includes("Item 28 of O13.KR3")) bad.push("missing-offscreen-text");
+				const firstRow = document.querySelector('.w-row[data-landed="true"]');
+				if (%t && firstRow.getBoundingClientRect().height <= %d) bad.push("phone-title-not-wrapped:h=" + Math.round(firstRow.getBoundingClientRect().height));
+				return bad.join("; ");
+			})()`, vp.wantLandH, vp.mobile, vp.wantLandH)); got != "" {
+				t.Errorf("%s containment check failed: %s", vp.name, got)
+			}
+
+			// 1b. Page height right after loading matches page height after showing every list,
+			//     and turning the wheel upwards by 240px from 80% moves a visible row by 240px.
+			initialH := page.EvalInt(t, `document.documentElement.scrollHeight`)
+			page.Eval(t, `(() => {
+				window.scrollTo({ top: Math.round(document.documentElement.scrollHeight * 0.8), behavior: "instant" });
+				return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+			})()`)
+			var maxDrift int
+			for turn := 0; turn < 12; turn++ {
+				key := page.EvalString(t, `(() => {
+					const row = [...document.querySelectorAll('.w-row')].find((el) => {
+						const r = el.getBoundingClientRect();
+						return r.top >= 120 && r.bottom <= window.innerHeight - 280;
+					});
+					if (!row) return "";
+					window.__trackRow = row;
+					window.__trackTop = row.getBoundingClientRect().top;
+					window.__wheelDone = false;
+					window.addEventListener("scrollend", () => { window.__wheelDone = true; }, { once: true });
+					return row.dataset.key;
+				})()`)
+				if key == "" {
+					t.Fatalf("%s turn %d: no trackable visible row", vp.name, turn)
+				}
+				page.Call(t, "Input.dispatchMouseEvent", map[string]any{
+					"type":   "mouseWheel",
+					"x":      vp.w / 2,
+					"y":      vp.h / 2,
+					"deltaX": 0,
+					"deltaY": -240,
+				}, nil)
+				page.Wait(t, `window.__wheelDone === true`)
+				drift := page.EvalInt(t, `Math.round(Math.abs((window.__trackRow.getBoundingClientRect().top - window.__trackTop) - 240))`)
+				if drift > maxDrift {
+					maxDrift = drift
+				}
+			}
+			if maxDrift > 1 {
+				t.Errorf("%s wheel upwards drifted visible row by up to %dpx (want <=1px)", vp.name, maxDrift)
+			}
+			afterShowAllH := page.EvalInt(t, `(async () => {
+				const step = Math.max(200, window.innerHeight - 100);
+				for (let y = 0; y <= document.documentElement.scrollHeight; y += step) {
+					window.scrollTo({ top: y, behavior: "instant" });
+					await new Promise((r) => requestAnimationFrame(r));
+				}
+				for (let y = document.documentElement.scrollHeight; y >= 0; y -= step) {
+					window.scrollTo({ top: y, behavior: "instant" });
+					await new Promise((r) => requestAnimationFrame(r));
+				}
+				window.scrollTo({ top: 0, behavior: "instant" });
+				await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+				return document.documentElement.scrollHeight;
+			})()`)
+			if d := afterShowAllH - initialH; d < -1 || d > 1 {
+				t.Errorf("%s page height changed after showing everything: initial=%d after=%d (delta=%d)", vp.name, initialH, afterShowAllH, d)
+			}
+
+			// 2. Smooth jump from top to O13 lands its heading in view and pulses once.
+			page.Eval(t, `(() => {
+				window.scrollTo({ top: 0, behavior: "instant" });
+				window.__deepPulses = 0;
+				window.__deepMO = new MutationObserver((list) => {
+					for (const m of list) for (const n of m.addedNodes) if (n.classList?.contains("m-jump-glow")) window.__deepPulses++;
+				});
+				window.__deepMO.observe(document.body, { childList: true, subtree: true });
+				document.querySelector('.rail-entry[data-target="o:o13"]').click();
+			})()`)
+			page.Wait(t, `window.__deepPulses === 1 && document.querySelectorAll(".m-jump, .m-jump-glow").length === 0`)
+			if got := page.EvalString(t, `(() => {
+				window.__deepMO.disconnect();
+				const head = document.querySelector('[data-key="o:o13"] > .o-head');
+				const r = head.getBoundingClientRect();
+				return r.top >= 0 && r.bottom <= window.innerHeight ? "" : "head=" + Math.round(r.top) + ".." + Math.round(r.bottom);
+			})()`); got != "" {
+				t.Errorf("%s jump to O13 failed: %s", vp.name, got)
+			}
+
+			// 3. Cold deep-link URL jump to a row inside O3.KR2 lands centered across skipped blocks above.
+			page.Navigate(t, "about:blank")
+			page.Navigate(t, h.srv.URL+"/#/work/O3.KR2.W10")
+			page.Wait(t, `document.querySelector('.w-row[data-key="w:d-O3.KR2.W10"][aria-current="true"]') !== null && document.querySelectorAll(".w-row").length === 1097 && !document.querySelector(".m-jump")`)
+			if got := page.EvalString(t, `(() => {
+				const row = document.querySelector('.w-row[data-key="w:d-O3.KR2.W10"]');
+				const r = row.getBoundingClientRect();
+				const mid = (r.top + r.bottom) / 2;
+				return r.top >= 0 && r.bottom <= window.innerHeight && Math.abs(mid - window.innerHeight / 2) <= 120
+					? "" : "row=" + Math.round(r.top) + ".." + Math.round(r.bottom) + ",vh=" + window.innerHeight;
+			})()`); got != "" {
+				t.Errorf("%s deep-link jump to O3.KR2.W10 failed: %s", vp.name, got)
+			}
+			page.AssertClean(t)
+		})
+	}
+}
+
+func TestWorkJumpYieldsToScrollTo(t *testing.T) {
+	h := newWorkShell(t, realSizeLiveBoard())
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".map-block").length === 100 && !document.querySelector(".kr-rows-tail .skeleton")`)
+
+	page.Eval(t, `(() => {
+		window.scrollTo({ top: 0, behavior: "instant" });
+		const row = document.querySelector('.w-row[data-key="w:d-O2.KR1.W4"]');
+		const scrollIntoView = row.scrollIntoView;
+		window.__glides = [];
+		row.scrollIntoView = function(opts) {
+			window.__glides.push(opts);
+			return scrollIntoView.call(this, opts);
+		};
+
+		window.__pulses = 0;
+		window.__mo = new MutationObserver((list) => {
+			for (const m of list) {
+				for (const n of m.addedNodes) {
+					if (n.classList?.contains("m-jump-glow")) window.__pulses++;
+				}
+			}
+		});
+		window.__mo.observe(document.body, { childList: true, subtree: true });
+
+		window.__readerScrollY = -1;
+		window.__scrollEnded = false;
+		document.querySelector('.map-item[data-item="d-O2.KR1.W4"]').click();
+		window.addEventListener("scroll", () => {
+			window.scrollTo(0, document.documentElement.scrollHeight);
+			window.__readerScrollY = Math.round(window.scrollY);
+			window.addEventListener("scrollend", () => { window.__scrollEnded = true; }, { once: true });
+		}, { once: true, passive: true });
+	})()`)
+	page.Wait(t, `window.__scrollEnded === true`)
+	page.Eval(t, `new Promise((r) => setTimeout(r, 250))`)
+	if got := page.EvalString(t, `(() => {
+		window.__mo.disconnect();
+		const bad = [];
+		const curY = Math.round(window.scrollY);
+		if (window.__readerScrollY <= 0) bad.push("reader-did-not-scroll:" + window.__readerScrollY);
+		if (Math.abs(curY - window.__readerScrollY) > 2) bad.push("pulled-away:cur=" + curY + ",want=" + window.__readerScrollY);
+		if (window.__glides.length !== 1) bad.push("glides=" + window.__glides.length);
+		if (window.__pulses !== 0) bad.push("pulses=" + window.__pulses);
+		if (document.querySelectorAll(".m-jump, .m-jump-glow").length !== 0) bad.push("leftover-mark");
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("jump did not yield to window.scrollTo: %s", got)
 	}
 	page.AssertClean(t)
 }

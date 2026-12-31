@@ -116,6 +116,56 @@ func TestNeedsYouQueueActsOnlyThroughAct(t *testing.T) {
 	}
 }
 
+func TestNeedsYouDecisionRequests(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"reject", "dismiss", "acknowledge"} {
+		t.Run(action, func(t *testing.T) {
+			f := newDetailFixture()
+			b := openDetailPage(t, f, "#/work", 800)
+			next := "acknowledge"
+			if action == "reject" {
+				next = "approve"
+			}
+			b.Eval(t, fmt.Sprintf(`(async () => {
+  const { renderQueue } = await import("/lib/attention.js");
+  document.body.append(renderQueue(window.__ctx, {items: [{
+    dossier_id: "d-w8", handle: "O4.KR2.W8", title: "Review", next: %q, ref: %q
+  }]}));
+})()`, next, findingA))
+			b.Eval(t, holdClock)
+			b.Click(t, fmt.Sprintf(`[data-attention-item] [data-action=%q]`, action))
+			if action != "acknowledge" {
+				const input = ".queue-reason-input"
+				b.Wait(t, `document.activeElement === document.querySelector(".queue-reason-input")`)
+				for _, value := range []string{"", "   "} {
+					b.SetInput(t, input, value)
+					for _, event := range []string{"keyDown", "keyUp"} {
+						b.Call(t, "Input.dispatchKeyEvent", map[string]any{
+							"type": event, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r",
+						}, nil)
+					}
+					b.eq("empty reason leaves the row ready", `String(document.activeElement.matches(".queue-reason-input") &&
+  document.querySelector('[data-action="reason-send"]').disabled && !document.querySelector("[data-item-panel]"))`, "true")
+					b.advance(5000, 0)
+				}
+				b.SetInput(t, input, " missing test ")
+				b.Click(t, `[data-action="reason-send"]`)
+			}
+			post := b.endUndoWindow(f)[0]
+			if action == "reject" {
+				if post.Path != "/api/v1/verdicts" || post.Body["decision"] != action || post.Body["reason"] != "missing test" {
+					t.Fatalf("verdict request = %+v", post)
+				}
+				return
+			}
+			if post.Path != "/api/v1/findings/"+findingA+"/decide" || post.Body["finding_id"] != findingA ||
+				post.Body["action"] != map[string]string{"dismiss": "dismissed", "acknowledge": "acknowledged"}[action] || (action == "dismiss" && post.Body["reason"] != "missing test") {
+				t.Fatalf("finding request = %+v", post)
+			}
+		})
+	}
+}
+
 // touch sends one finger down at (x, y), moves it by (dx, dy) in steps and lifts it.
 func touch(t *testing.T, b *cdp.Page, x, y, dx, dy float64) {
 	t.Helper()

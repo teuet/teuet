@@ -170,8 +170,15 @@ function setReasonOpen(item, open, { animated = true } = {}) {
 
 function reasonForm(q, item) {
   const input = el("input", { type: "text", class: "queue-reason-input", "aria-label": t("attention.reason"), placeholder: t("attention.reason") });
-  const form = el("form", { class: "queue-reason", hidden: true, onsubmit: (e) => { e.preventDefault(); setReasonOpen(item, false, { animated: false }); run(q, item, item._it.next === "acknowledge" ? "dismiss" : "reject", { reason: input.value.trim() }); } },
-    input, el("button", { type: "submit", class: "btn btn-danger", dataset: { action: "reason-send" } }, t("attention.send")));
+  const send = el("button", { type: "submit", class: "btn btn-danger", disabled: true, dataset: { action: "reason-send" } }, t("attention.send"));
+  const form = el("form", { class: "queue-reason", hidden: true, onsubmit: (e) => {
+    e.preventDefault();
+    const reason = input.value.trim();
+    if (!reason) return;
+    setReasonOpen(item, false, { animated: false });
+    run(q, item, item._it.next === "acknowledge" ? "dismiss" : "reject", { reason });
+  } }, input, send);
+  input.addEventListener("input", () => { send.disabled = input.value.trim() === ""; });
   form.addEventListener("keydown", (e) => { if (e.key === "Escape") { setReasonOpen(item, false); e.stopPropagation(); } });
   item._reason = form;
   item._reasonOpen = false;
@@ -192,6 +199,7 @@ async function run(q, item, name, extra = {}) {
   const next = item.nextElementSibling || item.previousElementSibling;
   q.update(q.last);
   next?._face?.focus();
+  if (name === "acknowledge" || name === "dismiss") extra.finding = { id: item._it.ref };
   const result = await act(q.ctx, item._it, name, extra);
   q.holding.delete(key);
   if (result === "undone" || result === "refused") { q.hidden.delete(key); q.update(q.last); }

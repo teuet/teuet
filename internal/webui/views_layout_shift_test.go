@@ -263,3 +263,294 @@ func TestPagesTakeShapeWithoutLayoutShift(t *testing.T) {
 		}
 	}
 }
+
+func richItemBoardAndView() (domain.BoardView, map[string]any) {
+	view := portalFixture()
+	cell := &view.Lanes[0].KeyResults[0].Rows[0]
+	cell.Title = "Item W1 with delivery summary and long goal"
+	cell.State = "delivered"
+	model := "gpt-5.4-codex"
+	cell.Pipeline = []domain.PipelineStep{
+		{Stage: "work", Status: "passed", WorkingSeconds: ptrFloat64(145), WaitingSeconds: ptrFloat64(72), Worker: &domain.BoardWorker{Role: "worker", Model: &model, Effort: "medium", NodeID: "node-abcd1234"}},
+		{Stage: "verify", Status: "passed", WorkingSeconds: ptrFloat64(38), WaitingSeconds: ptrFloat64(12)},
+		{Stage: "review", Status: "passed", WorkingSeconds: ptrFloat64(54), WaitingSeconds: ptrFloat64(18), ReviewDecision: "approve"},
+		{Stage: "audit", Status: "passed", WorkingSeconds: ptrFloat64(19), WaitingSeconds: ptrFloat64(4)},
+		{Stage: "merge", Status: "passed", WorkingSeconds: ptrFloat64(8), WaitingSeconds: ptrFloat64(3)},
+		{Stage: "confirm", Status: "waiting_human"},
+	}
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	sha := "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+	dossier := map[string]any{
+		"contract_version": domain.ReadContractVersion,
+		"as_of":            now.Format(time.RFC3339),
+		"deliveries":       2,
+		"goal_revisions":   1,
+		"present": map[string]any{
+			"delivery_current": true,
+			"run_ids":          []string{"r2"},
+			"verdict_ids":      []string{"v1"},
+			"finding_ids":      []string{},
+			"effect_op_ids":    []string{"op1"},
+		},
+		"dossier": map[string]any{
+			"id": cell.DossierID, "handle": cell.Handle, "title": cell.Title, "state": "delivered",
+			"intent": map[string]any{
+				"goal": "First paragraph explaining a multi-part goal that spans several lines in the item panel so clamping and expansion are exercised.\n\nSecond paragraph with additional requirements and acceptance criteria for the delivery.",
+				"acceptance": []any{
+					map[string]any{"id": "c1", "kind": "probe", "spec": "go test ./internal/webui -run TestItemPanel"},
+					map[string]any{"id": "c2", "kind": "probe", "spec": "go vet ./..."},
+				},
+			},
+			"delivery": map[string]any{"artifact_sha256": sha, "intent_rev": 2},
+		},
+		"change": map[string]any{
+			"closeout": map[string]any{
+				"changed":  "Kept the item panel steady while loading and widened stage lines on narrow viewports so summaries no longer wrap into a tiny column.",
+				"decision": "Hide the pipeline under the detail skeleton until the dossier arrives rather than guessing heights from the board cell.",
+			},
+			"areas": []any{
+				map[string]any{"component": "internal/webui/static/lib/item-detail.js", "added": 28, "deleted": 14},
+				map[string]any{"component": "internal/webui/static/css/detail.css", "added": 12, "deleted": 2},
+			},
+			"docs_changed": []string{"CHANGELOG.md"},
+			"patch_ref":    sha,
+		},
+		"runs": []any{
+			map[string]any{"id": "r1", "role": "worker", "model": "gpt-5.4-codex", "effort": "medium", "node_id": "node-abcd1234", "outcome": "failed", "ended_at": now.Add(-20 * time.Minute).Format(time.RFC3339)},
+			map[string]any{"id": "r2", "role": "worker", "model": "gpt-5.4-codex", "effort": "medium", "node_id": "node-abcd1234", "outcome": "succeeded", "ended_at": now.Add(-5 * time.Minute).Format(time.RFC3339)},
+		},
+		"probe_results": []any{
+			map[string]any{"id": "p1", "check_id": "c1", "result": "pass", "evidence_sha256": sha},
+			map[string]any{"id": "p2", "check_id": "c2", "result": "pass"},
+		},
+		"current_probes": []any{
+			map[string]any{"id": "p1", "check_id": "c1", "result": "pass", "evidence_sha256": sha},
+			map[string]any{"id": "p2", "check_id": "c2", "result": "pass"},
+		},
+		"verdicts": []any{
+			map[string]any{"id": "v1", "decision": "approve", "provenance": "agent", "reason": "Looks solid and matches the goal.", "created_at": now.Add(-4 * time.Minute).Format(time.RFC3339)},
+		},
+		"side_effects": []any{
+			map[string]any{"op_id": "op1", "action": "merge", "target": "refs/heads/main", "state": "committed", "result_ref": "1234567890abcdef", "updated_at": now.Add(-2 * time.Minute).Format(time.RFC3339)},
+		},
+		"attempts": []any{
+			map[string]any{"run_ids": []string{"r1"}, "intent_rev": 1, "failure_class": "verify_failed", "approach": "First attempt before fixing layout shift."},
+			map[string]any{"run_ids": []string{"r2"}, "intent_rev": 2, "verification": map[string]any{"result": "pass"}, "approach": "Second attempt with clean layout."},
+		},
+		"artifacts": []any{
+			map[string]any{"sha256": sha, "type": "patch", "size": 4096, "secret_scan": "clean"},
+			map[string]any{"sha256": "1111111111111111111111111111111111111111111111111111111111111111", "type": "test_receipt", "size": 1024, "secret_scan": "clean"},
+		},
+		"stage_artifacts": []any{},
+		"findings":        []any{},
+		"asks":            []any{},
+		"conflicts":       []any{},
+		"decisions":       []any{},
+		"intent_history":  []any{},
+		"cost":            map[string]any{"value": 1.25},
+		"evidence":        map[string]any{"event_ids": []string{}, "artifact_hashes": []string{}},
+	}
+	return view, dossier
+}
+
+func ptrFloat64(v float64) *float64 { return &v }
+
+func TestItemPanelLoadsWithoutShiftAndUsesPhoneWidth(t *testing.T) {
+	t.Parallel()
+
+	const itemShiftRecorder = `
+window.__itemCls = 0;
+window.__itemShifts = [];
+window.__itemRecording = false;
+try {
+  new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) {
+      if (!window.__itemRecording) continue;
+      const panelSources = (e.sources || []).filter((s) => s.node && s.node.closest && s.node.closest("[data-item-panel]"));
+      if (panelSources.length === 0) continue;
+      window.__itemCls += e.value;
+      const srcs = panelSources.map((s) => {
+        const n = s.node;
+        const label = n ? (n.className || n.id || n.tagName) : "null";
+        return label + " (" + Math.round(s.previousRect?.top || 0) + "->" + Math.round(s.currentRect?.top || 0) + ")";
+      });
+      window.__itemShifts.push({ v: Number(e.value.toFixed(4)), t: Math.round(e.startTime), input: e.hadRecentInput, srcs });
+    }
+  }).observe({ type: "layout-shift", buffered: true });
+} catch {}
+`
+
+	cases := []struct {
+		name   string
+		mode   string // "click", "direct", "full"
+		width  int
+		height int
+		mobile bool
+	}{
+		{"click_390px", "click", 390, 844, true},
+		{"click_1280px", "click", 1280, 900, false},
+		{"direct_390px", "direct", 390, 844, true},
+		{"direct_1280px", "direct", 1280, 900, false},
+		{"full_1280px", "full", 1280, 900, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			board, dossier := richItemBoardAndView()
+			holdDossier := make(chan struct{})
+			var released atomic.Bool
+			releaseDossier := func() {
+				if released.CompareAndSwap(false, true) {
+					close(holdDossier)
+				}
+			}
+			defer releaseDossier()
+
+			var dossierRequested atomic.Bool
+			h := newWorkShellWith(t, board, false, func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if strings.HasPrefix(r.URL.Path, "/api/v1/views/dossiers/") {
+						dossierRequested.Store(true)
+						select {
+						case <-holdDossier:
+						case <-r.Context().Done():
+							return
+						}
+						writeTestJSON(w, http.StatusOK, dossier)
+						return
+					}
+					next.ServeHTTP(w, r)
+				})
+			})
+
+			page, cancel := workBrowser(t)
+			defer cancel()
+			setViewport(t, page, tc.width, tc.height, tc.mobile)
+			page.Call(t, "Page.enable", nil, nil)
+			page.Call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": itemShiftRecorder}, nil)
+
+			switch tc.mode {
+			case "click":
+				page.Navigate(t, h.srv.URL+"/#/work")
+				page.WaitSelector(t, ".w-row a.w-title")
+				page.Eval(t, `window.__itemRecording = true; document.querySelector(".w-row a.w-title").click(); true`)
+			case "direct":
+				page.Call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `window.__itemRecording = true;`}, nil)
+				page.Navigate(t, h.srv.URL+"/#/work/O1.KR1.W1")
+			case "full":
+				page.Call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `window.__itemRecording = true;`}, nil)
+				page.Navigate(t, h.srv.URL+"/#/work/O1.KR1.W1?full=1")
+			}
+
+			// Wait until item-detail.js has taken over (no longer pending) and the dossier request is in flight.
+			page.Wait(t, `Boolean(document.querySelector("[data-item-panel]:not([data-pending-panel]) [data-item-title]")?.textContent.trim())`)
+			// Ensure the dossier request has started and let initial frames + 80ms skeleton timer settle.
+			for deadline := time.Now().Add(3 * time.Second); !dossierRequested.Load() && time.Now().Before(deadline); {
+				time.Sleep(10 * time.Millisecond)
+			}
+			page.Eval(t, `new Promise((r) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => r(true))), 120))`)
+
+			// Head and title must already be visible before the dossier arrives.
+			titleBefore := page.EvalString(t, `document.querySelector("[data-item-panel] [data-item-title]")?.textContent.trim() || ""`)
+			if titleBefore == "" {
+				t.Fatalf("%s: expected item title before dossier arrives", tc.name)
+			}
+
+			releaseDossier()
+			page.Wait(t, `document.querySelector("[data-item-panel] .ip-change") !== null && document.querySelector("[data-item-panel] .ip-goal-text") !== null && !document.querySelector("[data-item-panel] [data-skeleton]")`)
+			page.Eval(t, `(document.fonts?.ready || Promise.resolve()).then(() => new Promise((r) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => r(true))), 200)))`)
+
+			cls := page.EvalString(t, `window.__itemCls.toFixed(4)`)
+			shifts := page.EvalString(t, `JSON.stringify(window.__itemShifts)`)
+			t.Logf("%s: CLS=%s shifts=%s", tc.name, cls, shifts)
+			if page.EvalString(t, `String(window.__itemCls < 0.05)`) != "true" {
+				t.Errorf("%s: item panel CLS = %s (>= 0.05), shifts = %s", tc.name, cls, shifts)
+			}
+
+			// Verify stage meta line width at 390px and desktop layout at 1280px.
+			if tc.mobile {
+				stageGeom := page.EvalString(t, `(() => {
+					const stageEl = document.querySelector('[data-item-panel] [data-stage="work"]');
+					const head = stageEl.querySelector('.ip-stage-head');
+					const word = head.querySelector(".ip-word").getBoundingClientRect();
+					const dur = head.querySelector(".ip-dur").getBoundingClientRect();
+					const meta = head.querySelector(".ip-meta").getBoundingClientRect();
+					const stage = stageEl.getBoundingClientRect();
+					const body = stageEl.querySelector('.ip-stage-body');
+					const padL = parseFloat(getComputedStyle(body).paddingLeft) || 0;
+					const contentWidth = stage.width - padL;
+					return JSON.stringify({
+						stageW: Math.round(stage.width),
+						contentW: Math.round(contentWidth),
+						metaW: Math.round(meta.width),
+						metaH: Math.round(meta.height),
+						metaLeft: Math.round(meta.left - stage.left),
+						metaRightGap: Math.round(stage.right - meta.right),
+						wordTop: Math.round(word.top),
+						durTop: Math.round(dur.top),
+						metaTop: Math.round(meta.top),
+						overflow: head.scrollWidth > head.clientWidth + 1
+					});
+				})()`)
+				t.Logf("%s stage geometry: %s", tc.name, stageGeom)
+				ok := page.EvalString(t, `(() => {
+					const stageEl = document.querySelector('[data-item-panel] [data-stage="work"]');
+					const head = stageEl.querySelector('.ip-stage-head');
+					const word = head.querySelector(".ip-word").getBoundingClientRect();
+					const dur = head.querySelector(".ip-dur").getBoundingClientRect();
+					const meta = head.querySelector(".ip-meta").getBoundingClientRect();
+					const stage = stageEl.getBoundingClientRect();
+					const body = stageEl.querySelector('.ip-stage-body');
+					const contentW = stage.width - (parseFloat(getComputedStyle(body).paddingLeft) || 0);
+					const sameRow = Math.abs(word.top - dur.top) <= 6;
+					const fullW = meta.width >= contentW - 4 && Math.abs(stage.right - meta.right) <= 4;
+					const belowName = meta.top >= word.bottom - 2;
+					return String(sameRow && fullW && belowName && head.scrollWidth <= head.clientWidth + 1);
+				})()`)
+				if ok != "true" {
+					t.Errorf("%s: 390px stage line does not span full stage width below name/times: %s", tc.name, stageGeom)
+				}
+			} else {
+				desktopMode := page.EvalString(t, `(() => {
+					const head = document.querySelector('[data-item-panel] [data-stage="work"] .ip-stage-head');
+					const main = head.querySelector(".ip-head-main");
+					return getComputedStyle(head).display + "|" + getComputedStyle(main).display + "|" + String(head.scrollWidth <= head.clientWidth + 1);
+				})()`)
+				if desktopMode != "flex|flex|true" {
+					t.Errorf("%s: desktop stage head changed layout: %s, want flex|flex|true", tc.name, desktopMode)
+				}
+			}
+
+			// Check both light and dark themes at this width (no overflow, readable panel and rail).
+			for _, theme := range []string{"light", "dark"} {
+				page.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q; true`, theme))
+				check := page.EvalString(t, `(() => {
+					const panel = document.querySelector("[data-item-panel]");
+					const body = panel.querySelector(".ip-body");
+					const head = panel.querySelector('[data-stage="work"] .ip-stage-head');
+					const railSegs = panel.querySelectorAll(".ip-rail-seg").length;
+					const ps = getComputedStyle(panel);
+					const hs = getComputedStyle(head);
+					return JSON.stringify({
+						bg: ps.backgroundColor,
+						ink: hs.color,
+						railSegs,
+						overflowX: body.scrollWidth > body.clientWidth + 1,
+						headOverflow: head.scrollWidth > head.clientWidth + 1,
+					});
+				})()`)
+				t.Logf("%s theme=%s: %s", tc.name, theme, check)
+				if page.EvalString(t, `(() => {
+					const panel = document.querySelector("[data-item-panel]");
+					const body = panel.querySelector(".ip-body");
+					const head = panel.querySelector('[data-stage="work"] .ip-stage-head');
+					return String(panel.querySelectorAll(".ip-rail-seg").length >= 5 && body.scrollWidth <= body.clientWidth + 1 && head.scrollWidth <= head.clientWidth + 1);
+				})()`) != "true" {
+					t.Errorf("%s theme=%s: layout check failed: %s", tc.name, theme, check)
+				}
+			}
+			page.AssertClean(t)
+		})
+	}
+}

@@ -76,10 +76,10 @@ func testColdViews(t *testing.T, throttle bool, screenshots string) {
 		maxRequests    int
 		maxKiB         int
 	}{
-		{"work", ".map-result, #view-root .w-row a.w-title", 19, 265},
-		{"activity", ".feed-entry", 18, 240},
-		{"fleet", ".fleet-sentence", 18, 230},
-		{"insights", ".insights-body [data-verdict]", 19, 265},
+		{"work", ".map-result, #view-root .w-row a.w-title", 19, 227},
+		{"activity", ".feed-entry", 18, 191},
+		{"fleet", ".fleet-sentence", 18, 181},
+		{"insights", ".insights-body [data-verdict]", 19, 208},
 	} {
 		t.Run(view.name, func(t *testing.T) {
 			page := cdp.Start(t, t.Context(), bin)

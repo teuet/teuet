@@ -2,7 +2,9 @@
 // for the item detail panel's on-demand "View changes" and "Read the design" drawers.
 
 import { el } from "./components.js";
-import { t } from "./i18n.js";
+import { registerMessages, t } from "./i18n.js";
+import { messages as detailMessages } from "./messages/detail.js";
+registerMessages(detailMessages);
 import { reveal } from "./motion.js";
 
 export const LARGE_FILE_LINES = 100;

@@ -9,14 +9,27 @@ import { agoText } from "../lib/time.js";
 import { el, humanToken, renderErrorState, renderSwitch } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 import { isTyping } from "../lib/keys.js";
-import { skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
+import { hasOpenLayer, openLayer } from "../lib/layer.js";
+import { slide, skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
-  createBlock, createRail, patchBlock, patchList, patchRail, shownRows, step, stageName, statusName, outcomeText,
+  createBlock, createRail, patchBlock, patchList, patchPlanning, patchRail, shownRows, step, stageName, statusName, outcomeText,
   unfoldKR, expandAll, collapseAll, allExpanded, workerLabel, STAGES, EARLY_STAGES, LATE_STAGES,
 } from "../lib/tree.js";
 
 const KNOWN_STAGES = [...STAGES, ...EARLY_STAGES, ...LATE_STAGES];
+
+const hashParts = () => {
+  const [path, query] = window.location.hash.replace(/^#\/?/, "").split("?");
+  const [view, id] = path.split("/");
+  const raw = id ? decodeURIComponent(id) : "";
+  // id is lowercased for matching cells/tree nodes case-insensitively; rawId keeps what the
+  // reader actually typed, for the one place nothing was found and the panel reports the
+  // handle back to them (goal item 1: as typed, never lowercased).
+  const params = new URLSearchParams(query || "");
+  return { view, id: raw.toLowerCase(), rawId: raw, stage: params.get("stage") || "", mode: params.get("view") || "", full: params.get("full") === "1" };
+};
+const isDirectItemHash = (id) => Boolean(id) && !/^o\d+(\.kr\d+)?$/i.test(id);
 
 // This module loads only once the shell already knows it is rendering Work for a signed-in reader
 // (app.js imports it from inside renderActiveRoute(), itself only reached past the sign-in check),
@@ -35,21 +48,115 @@ const modules = () => (loaded ? Promise.resolve(loaded) : Promise.all([
   import("../lib/item-detail.js"),
   import("../lib/optimistic.js"),
 ]).then(([detail, optimistic]) => (loaded = { ...detail, ...optimistic })));
+if (isDirectItemHash(hashParts().id)) modules().catch(() => {});
+
+let pendingPanel = null;
+function clearPendingPanel() {
+  if (!pendingPanel) return false;
+  const p = pendingPanel;
+  const dismissed = Boolean(p.dismissed);
+  if (!dismissed) {
+    p.replacing = true;
+    p.layer.close({ animated: false, restoreFocus: false });
+    if (p.opener?.isConnected) p.opener.focus({ preventScroll: true });
+  }
+  return dismissed;
+}
+function showPendingPanel(handle, title = "") {
+  if (loaded) return;
+  if (pendingPanel?.dismissed) pendingPanel = null;
+  const phoneMode = !!globalThis.matchMedia?.("(max-width: 640px)").matches;
+  if (!pendingPanel) {
+    const opener = document.activeElement !== document.body ? document.activeElement : null;
+    const scrim = phoneMode ? el("div", { class: "ip-scrim", dataset: { itemScrim: "", pendingPanel: "" } }) : null;
+    const panel = el("aside", {
+      class: "item-panel",
+      role: "dialog",
+      tabindex: "-1",
+      "aria-modal": phoneMode ? "true" : "false",
+      "aria-labelledby": "ip-title",
+      dataset: { itemPanel: "", pendingPanel: "", mode: phoneMode ? "sheet" : "panel" },
+    },
+      el("header", { class: "ip-head" }, el("span", { class: "ip-grabber", "aria-hidden": "true" }),
+        el("div", { class: "ip-navrow" }), el("nav", { class: "ip-context" })),
+      el("div", { class: "ip-body" },
+        el("div", { class: "ip-intro" },
+          el("p", { class: "ip-handle mono muted small", dataset: { itemHandle: "" } }),
+          el("h2", { class: "ip-title", id: "ip-title", tabindex: "-1", dataset: { itemTitle: "" } })),
+        skeleton("detail")));
+    if (scrim) document.body.append(scrim);
+    if (hashParts().full) {
+      panel.dataset.full = "1";
+      document.body.dataset.itemFull = "1";
+    }
+    document.body.append(panel);
+    document.body.dataset.itemOpen = "1";
+    const entry = { panel, scrim, opener, layer: null, replacing: false, dismissed: false };
+    entry.layer = openLayer({
+      node: panel,
+      backdrop: scrim,
+      modal: phoneMode,
+      outside: phoneMode || ((target) => !target.closest("a, button, summary, input, select, textarea, [role=button], [tabindex='0']")),
+      opener,
+      focus: panel,
+      exit: () => [
+        { transform: "none", opacity: 1 },
+        { transform: phoneMode ? "translateY(100%)" : "translateX(24px)", opacity: 0 },
+      ],
+      onClose: () => {
+        if (entry.replacing) return;
+        entry.dismissed = true;
+        if (W) {
+          W.selected = "";
+          markSelected();
+        }
+        if (hashParts().id) window.history.replaceState(null, "", "#/work");
+      },
+      onClosed: () => {
+        queueMicrotask(() => {
+          if (panel.hasAttribute("data-pending-panel")) panel.remove();
+          if (scrim?.hasAttribute("data-pending-panel")) scrim.remove();
+          if (!document.querySelector("[data-item-panel]")) {
+            delete document.body.dataset.itemOpen;
+            delete document.body.dataset.itemFull;
+          }
+        });
+        if (pendingPanel === entry) pendingPanel = null;
+      },
+    });
+    pendingPanel = entry;
+    if (!reduced()) {
+      const entrance = slide(panel, { from: phoneMode ? "bottom" : "right", open: true });
+      const [animation] = panel.getAnimations();
+      entrance.then(() => animation?.cancel());
+    }
+  }
+  const nav = pendingPanel.panel.querySelector(".ip-context");
+  const intro = pendingPanel.panel.querySelector(".ip-intro");
+  const ctx = W.cells.get(W.selected);
+  if (!ctx) {
+    nav.replaceChildren(el("div", { class: "skeleton skeleton-line" }), el("div", { class: "skeleton skeleton-line" }));
+    intro.hidden = true;
+    intro.querySelector("[data-item-handle]").textContent = "";
+    intro.querySelector("[data-item-title]").textContent = "";
+    return;
+  }
+  intro.hidden = false;
+  nav.replaceChildren();
+  for (const [kind, item] of [["o", ctx.objective], ["kr", ctx.kr]]) {
+    const link = el("span", { class: "ip-ctx-link ip-ctx-" + kind },
+      el("span", { class: "ip-ctx-pill mono" }, item?.handle?.split(".").pop()),
+      el("span", { class: "ip-ctx-title" }, item?.title));
+    nav.append(link);
+    patchPlanning(link, item);
+  }
+  intro.querySelector("[data-item-handle]").textContent = handle || "";
+  intro.querySelector("[data-item-title]").textContent = title || handle || "";
+}
 
 let W = null; // the Work page that is shown
 
 // ---- selection -----------------------------------------------------------------------------------------
-
-const hashParts = () => {
-  const [path, query] = window.location.hash.replace(/^#\/?/, "").split("?");
-  const [view, id] = path.split("/");
-  const raw = id ? decodeURIComponent(id) : "";
-  // id is lowercased for matching cells/tree nodes case-insensitively; rawId keeps what the
-  // reader actually typed, for the one place nothing was found and the panel reports the
-  // handle back to them (goal item 1: as typed, never lowercased).
-  const params = new URLSearchParams(query || "");
-  return { view, id: raw.toLowerCase(), rawId: raw, stage: params.get("stage") || "", mode: params.get("view") || "" };
-};
 const cellOf = (id) => [...W.cells.values()].find((c) => sameItem(c, id));
 const rowOf = (c) => c && W.tree.querySelector(`.w-row[data-key="w:${CSS.escape(c.dossier_id)}"]`);
 
@@ -97,11 +204,14 @@ function pick(c, stage = "") {
   const resame = W.selected === c.dossier_id;
   W.selected = c.dossier_id;
   selectCell(c, resame);
+  showPendingPanel(c.handle, c.title);
   modules().then((m) => {
+    const dismissed = clearPendingPanel();
     clearFailed();
     // A later click can leave this item while the detail module is loading; another stage of it still opens.
-    if (window.location.hash.split("?")[0] === item) m.openItem?.(W.ctx, c.handle, stage, false, m.locate?.(W.view, c.handle));
+    if (!dismissed && window.location.hash.split("?")[0] === item) m.openItem?.(W.ctx, c.handle, stage, false, m.locate?.(W.view, c.handle));
   }, (err) => {
+    clearPendingPanel();
     if (window.location.hash.split("?")[0] === item) fail(err, () => pick(c, stage));
   });
 }
@@ -321,8 +431,24 @@ function toggleExpandAll() {
   if (allExpanded(W.tree)) collapseAll(W.tree);
   else expandAll(W.tree);
   syncExpandAllLabel();
+  settleOffscreen();
   W.liveMotion?.sync();
   W.reveals?.sync();
+}
+
+// settleOffscreen lets the browser lay out every .kr-rows at the current width (recording each
+// list's real height via contain-intrinsic-block-size: auto) before skipping off-screen lists.
+function settleOffscreen(ready = W?.painted) {
+  if (!W?.tree) return;
+  delete W.tree.dataset.settled;
+  const w = W;
+  const gen = (w._settleGen = (w._settleGen || 0) + 1);
+  if (!ready || w.tree.hidden) return;
+  const arm = () => frame(() => frame(() => {
+    if (W === w && w._settleGen === gen && w.painted && !w.tree.hidden) w.tree.dataset.settled = "true";
+  }));
+  if (document.fonts && document.fonts.status !== "loaded") document.fonts.ready.then(arm);
+  else arm();
 }
 
 function syncExpandAllLabel() {
@@ -449,7 +575,8 @@ function paint(view, budget, fx) {
   const lanes = boardLanes(view);
   W.view = view;
   if (W._cellsView !== view) {
-    W.cells = new Map(lanes.flatMap((l) => l.key_results || []).flatMap((kr) => (kr.rows || []).map((c) => [c.dossier_id, { ...c, kr_id: kr.progress?.key_result?.id }])));
+    W.cells = new Map(lanes.flatMap(({ objective, key_results }) => (key_results || []).flatMap(({ progress, rows }) =>
+      (rows || []).map((c) => [c.dossier_id, { ...c, objective, kr: progress?.key_result, kr_id: progress?.key_result?.id }]))));
     W.status = new Map((view.status || []).filter((l) => l.dossier_id).map((l) => [l.dossier_id, l]));
     rowHooks.holds = new Map((view.holds || []).map((h) => [h.from.dossier_id, h.count]));
     W._cellsView = view;
@@ -479,6 +606,7 @@ function paint(view, budget, fx) {
     return { lane, rows: plan };
   });
   const selected = W.cells.get(W.selected);
+  delete W.tree.dataset.settled;
   patchList(W.tree, plans, {
     key: ({ lane }) => `o:${lane.objective.id}`,
     create: () => {
@@ -500,6 +628,7 @@ function paint(view, budget, fx) {
   syncExpandAllLabel();
   W.scheduleMotion?.();
   if (W.scrolled || (W._hereMarked && !W.rail.querySelector("[aria-current]")) || typeof ResizeObserver !== "function") scheduleHere();
+  if (complete) settleOffscreen(true);
   return complete;
 }
 
@@ -597,6 +726,7 @@ function setViewMode(mode) {
       if (!panel.hidden) animate(panel, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
     }
   }
+  if (next === "goal") settleOffscreen();
   W.liveMotion?.sync();
   W.reveals?.sync();
 }
@@ -702,13 +832,14 @@ const [[fold], [expand], [previous, nextObjective], [flight], [approve, reject]]
 function openReason(c) {
   W.main.querySelector(".w-reason")?.remove();
   const input = el("input", { class: "w-reason-input", type: "text", "aria-label": t("attention.reason"), placeholder: t("attention.reason") });
-  const send = async () => {
+  const close = () => { form.remove(); rowOf(c)?.focus({ preventScroll: true }); };
+  const form = el("form", { class: "w-reason", on: { submit: (e) => {
+    e.preventDefault();
     const reason = input.value.trim();
     if (!reason) return;
-    form.remove();
+    close();
     decide(c, "reject", { reason });
-  };
-  const form = el("form", { class: "w-reason", on: { submit: (e) => { e.preventDefault(); send(); }, keydown: (e) => { if (e.key === "Escape") form.remove(); } } },
+  }, keydown: (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } } } },
     input, el("button", { type: "submit", class: "btn btn-primary" }, t("attention.send")));
   W.main.append(form);
   input.focus();
@@ -733,7 +864,7 @@ async function decide(c, name, opts) {
 }
 
 function onKey(e) {
-  if (!W?.root.isConnected || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target)) return;
+  if (!W?.root.isConnected || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target) || hasOpenLayer()) return;
   if (e.key === "Escape" && tip) { hideTip(); return; }
   const c = W.cells.get(W.selected);
   const blocks = [...W.tree.querySelectorAll(".o-block")];
@@ -758,7 +889,8 @@ function onKey(e) {
     paintAll();
     expandAll(W.tree);
     syncExpandAllLabel();
-  } else if ((e.key === approve || e.key === reject) && c?.state === "delivered" && W.ctx?.isHuman) {
+    settleOffscreen();
+  } else if ((e.key === approve || e.key === reject) && !document.body.dataset.itemOpen && c?.state === "delivered" && W.ctx?.isHuman) {
     if (e.key === approve) decide(c, "approve");
     else openReason(c);
   } else return;
@@ -853,8 +985,8 @@ function build(root, ctx) {
     commands: [
       { id: "work:goal", label: t("work.view.goal"), run: () => setViewMode("goal") },
       { id: "work:people", label: t("work.view.people"), run: () => setViewMode("people") },
-      { id: "work:expand-all", label: t("work.expandAll"), shortcut: WORK_SHORTCUTS[1][0], run: () => { paintAll(); expandAll(W.tree); syncExpandAllLabel(); } },
-      { id: "work:collapse-all", label: t("work.collapseAll"), run: () => { paintAll(); collapseAll(W.tree); syncExpandAllLabel(); } },
+      { id: "work:expand-all", label: t("work.expandAll"), shortcut: WORK_SHORTCUTS[1][0], run: () => { paintAll(); expandAll(W.tree); syncExpandAllLabel(); settleOffscreen(); } },
+      { id: "work:collapse-all", label: t("work.collapseAll"), run: () => { paintAll(); collapseAll(W.tree); syncExpandAllLabel(); settleOffscreen(); } },
     ],
   });
   root.addEventListener("pointerdown", () => { W.down = Date.now(); });
@@ -865,11 +997,21 @@ function build(root, ctx) {
   });
   rail.addEventListener("click", (e) => { const b = e.target.closest("[data-target]"); if (b) jumpTo(b.dataset.target); });
   rail.addEventListener("toggle", () => { syncNavOffset(); scheduleHere(); }, true);
-  if (typeof ResizeObserver === "function") new ResizeObserver((entries) => {
-    const e = entries[0];
-    syncNavOffset(e?.borderBoxSize?.[0]?.blockSize ?? e?.contentRect?.height);
-    markHere();
-  }).observe(rail);
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver((entries) => {
+      const e = entries[0];
+      syncNavOffset(e?.borderBoxSize?.[0]?.blockSize ?? e?.contentRect?.height);
+      markHere();
+    }).observe(rail);
+    let treeW = 0;
+    new ResizeObserver((entries) => {
+      const w = Math.round(entries[0]?.borderBoxSize?.[0]?.inlineSize ?? entries[0]?.contentRect?.width ?? 0);
+      if (w > 0 && w !== treeW) {
+        treeW = w;
+        if (W?.painted) settleOffscreen();
+      }
+    }).observe(tree);
+  }
   pullToRefresh(root, () => refresh(true).catch(fail));
 }
 
@@ -905,10 +1047,15 @@ export function followHash(root, ctx) {
       W.selected = c.dossier_id;
       selectCell(c, false, opts);
       const targetStage = KNOWN_STAGES.includes(stage) ? stage : "";
+      showPendingPanel(c.handle, c.title);
       modules().then((m) => {
+        const dismissed = clearPendingPanel();
         clearFailed();
-        m.openItem?.(W.ctx, c.handle, targetStage, false, m.locate?.(W.view, c.handle));
-      }, (err) => fail(err, () => pick(c, targetStage)));
+        if (!dismissed && hashParts().id === id) m.openItem?.(W.ctx, c.handle, targetStage, false, m.locate?.(W.view, c.handle));
+      }, (err) => {
+        clearPendingPanel();
+        fail(err, () => pick(c, targetStage));
+      });
     }
     return true;
   }
@@ -916,6 +1063,7 @@ export function followHash(root, ctx) {
   markSelected();
   const target = id && W.view && treeTarget(W.view, id);
   if (target) {
+    clearPendingPanel();
     // Close whatever panel module is already loaded, but never load it just to find out there is
     // nothing to close -- item-detail.js is lazy, for when a panel actually opens (W70 requirement 2).
     if (loaded) modules().then((m) => m.closeItem?.());
@@ -930,12 +1078,18 @@ export function followHash(root, ctx) {
     // Neither a cell nor an Objective/KR: let the panel open and report there is no such item (goal
     // item 1), naming it as the reader actually typed it, not the lowercased id used to match above.
     const targetStage = KNOWN_STAGES.includes(stage) ? stage : "";
+    showPendingPanel(rawId);
     modules().then((m) => {
+      const dismissed = clearPendingPanel();
       clearFailed();
-      m.openItem?.(W.ctx, rawId, targetStage);
-    }, (err) => fail(err, () => followHash()));
-  } else if (loaded) {
-    modules().then((m) => m.closeItem?.());
+      if (!dismissed && hashParts().id === id) m.openItem?.(W.ctx, rawId, targetStage);
+    }, (err) => {
+      clearPendingPanel();
+      fail(err, () => followHash());
+    });
+  } else {
+    clearPendingPanel();
+    if (loaded) modules().then((m) => m.closeItem?.());
   }
   return true;
 }
@@ -943,6 +1097,8 @@ export function followHash(root, ctx) {
 export async function render(root, ctx = {}) {
   build(root, ctx);
   const w = W;
+  const initial = hashParts();
+  if (isDirectItemHash(initial.id)) showPendingPanel(initial.rawId);
   const { stale, fresh } = boardView();
   const land = (view) => {
     if (W !== w) return;

@@ -5,11 +5,15 @@
 
 import { boardLanes, sameItem, boardView, boardSnapshot, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
 import { slide, skeleton, whenSlow, reduced, frame, animate, resize, reveal, scrollToAndFlash, finishAnimations } from "./motion.js";
-import { openLayer } from "./layer.js";
+import { hasOpenLayer, openLayer } from "./layer.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
 import { el, humanToken, notesAfterDelivery, oneLine, principal, renderInlineCode, renderReading, visibleItemAsks, askRoutingText, mergeWaitText, mergeWaitDetail, waitDetailText, waitingLabel } from "./components.js";
-import { t } from "./i18n.js";
+import { getLang, onLangChange, registerMessages, t } from "./i18n.js";
+import { messages as detailMessages } from "./messages/detail.js";
+import { messages as actionsMessages } from "./messages/actions.js";
+registerMessages(detailMessages);
+registerMessages(actionsMessages);
 import { fmtTime, fmtUSD, principalId, shortHash } from "./format.js";
 import { agoText, elapsedText } from "./time.js";
 import { actionBar } from "./action-bar.js";
@@ -686,7 +690,8 @@ function paintNote(sec, cell, stage) {
   glyph.textContent = GLYPH[status] || GLYPH.pending;
   glyph.setAttribute("aria-label", word(status));
   const bodyEl = sec.querySelector(".ip-stage-body");
-  const key = JSON.stringify([st.from || "", st.artifacts || [], st.design_by || "", st.review_decision || "", st.review_reason || ""]);
+  sec.querySelector(".ip-word").textContent = t(`detail.stage.${stage}`);
+  const key = JSON.stringify([getLang(), st.from || "", st.artifacts || [], st.design_by || "", st.review_decision || "", st.review_reason || ""]);
   if (sec.dataset.noteKey === key && bodyEl.childElementCount > 0 && !bodyEl.dataset.skeleton) return;
   sec.dataset.noteKey = key;
   bodyEl.replaceChildren();
@@ -995,10 +1000,16 @@ function paintShell(ctx) {
   const cell = ctx?.cell;
   const handle = S.handle;
   S.panel.dataset.handle = handle;
-  // A previous open on this same panel may have hidden the intro/pipeline for an unknown handle
-  // (paintError below); painting a new one always starts from both shown again.
+  // A previous open on this same panel may have hidden the intro for an unknown handle
+  // (paintError below); painting a new one always starts from it shown again.
   $(".ip-intro").hidden = false;
-  $('[data-section="pipeline"]').hidden = false;
+  $(".ip-grabber")?.setAttribute("title", t("detail.grabber"));
+  for (const [sel, key] of [['[data-step="prev"]', "detail.prev"], ['[data-step="next"]', "detail.next"], ["[data-expand]", "detail.expand"], ["[data-close]", "detail.close"]]) {
+    const btn = $(sel);
+    if (!btn) continue;
+    btn.setAttribute("aria-label", t(key));
+    btn.title = t(key);
+  }
   paintNav(ctx);
   $("[data-item-handle]").textContent = handle; // goal item 5: the item's own handle, not just its title
   $("[data-item-title]").textContent = cell?.title || handle;
@@ -1011,6 +1022,7 @@ function paintShell(ctx) {
     const status = step?.status || "pending";
     sec.dataset.status = status;
     sec.dataset.current = String(cell?.headline?.stage === s);
+    sec.querySelector(".ip-word").textContent = t(`detail.stage.${s === "merge" ? ctx?.view?.merge_name || "merge" : s}`);
     const glyph = sec.querySelector(".ip-glyph");
     glyph.dataset.status = status;
     glyph.textContent = GLYPH[status] || GLYPH.pending;
@@ -1025,15 +1037,25 @@ function paintShell(ctx) {
   syncNoteSections(cell);
 }
 
-function skeletons() {
-  for (const body of S.panel.querySelectorAll(".ip-stage-body")) {
-    if (body.closest("[data-status=skipped], .ip-note")) continue;
-    body.dataset.skeleton = "";
-    body.replaceChildren(el("div", { class: "skeleton skeleton-line" }), el("div", { class: "skeleton skeleton-line" }));
+function setContentHidden(hidden) {
+  for (const sel of ['[data-section="pipeline"]', ".ip-goal", ".ip-attempts", ".ip-records"]) {
+    const n = $(sel);
+    if (n) n.hidden = hidden;
   }
-  const goal = $(".ip-goal");
-  goal.dataset.skeleton = "";
-  goal.replaceChildren(skeleton("detail"));
+}
+
+function clearLoading() {
+  $("[data-loading]")?.remove();
+}
+
+function skeletons() {
+  let slot = $("[data-loading]");
+  if (!slot) {
+    slot = el("div", { class: "ip-loading", dataset: { loading: "", skeleton: "" } });
+    $(".ip-intro")?.after(slot);
+  }
+  slot.dataset.skeleton = "";
+  slot.replaceChildren(skeleton("detail"));
   return () => {};
 }
 
@@ -1103,7 +1125,7 @@ function fileRow(file) {
   const name = el("button", { type: "button", class: "ip-ev ip-file-path mono", "aria-expanded": "false", onclick: open }, file.path);
   return el("li", { dataset: { file: file.path } },
     el("div", { class: "ip-file-row" }, name, el("span", { class: "muted small tabular ip-file-size" }, fmtBytes(file.size)),
-      el("button", { type: "button", class: "btn btn-ghost btn-sm ip-file-dl", onclick: () => load((body) => saveFile(file.path, body)) }, t("detail.artifacts.download"))),
+      el("button", { type: "button", class: "btn btn-ghost btn-sm ip-file-dl", dataset: { i18n: "detail.artifacts.download" }, onclick: () => load((body) => saveFile(file.path, body)) }, t("detail.artifacts.download"))),
     view);
 }
 
@@ -1116,7 +1138,7 @@ function syncFiles(ctx, view) {
   existing?.remove();
   if (!bundle) return;
   const list = el("ul", { class: "ip-file-list" });
-  const section = el("section", { class: "ip-files", dataset: { section: "files", bundle: sha } }, el("h3", { class: "ip-label" }, t("detail.files.title")), list);
+  const section = el("section", { class: "ip-files", dataset: { section: "files", bundle: sha } }, el("h3", { class: "ip-label", dataset: { i18n: "detail.files.title" } }, t("detail.files.title")), list);
   $(".ip-intro").after(section);
   artifactBody(sha, "bundle")
     .then((body) => list.append(...JSON.parse(new TextDecoder().decode(body)).map(fileRow)))
@@ -1262,6 +1284,8 @@ function paintContent(entry, { quiet = false } = {}) {
   const { cell, view } = entry;
   const d = view.dossier;
   const item = { dossier_id: d.id, handle: S.handle, state: d.state, view };
+  clearLoading();
+  setContentHidden(false);
   const merge = $('[data-stage="merge"]');
   merge.hidden = Boolean(view.no_target || view.operation);
   merge.querySelector(".ip-word").textContent = t(`detail.stage.${view.merge_name || "merge"}`);
@@ -1425,8 +1449,10 @@ function goalBlocks(src) {
 // 1): the previous item's attempts, Records and action bar must never still sit underneath it just because
 // this item never got far enough to repaint them.
 function paintError(err) {
+  clearLoading();
   for (const body of S.panel.querySelectorAll(".ip-stage-body")) delete body.dataset.skeleton;
   delete $(".ip-goal").dataset.skeleton;
+  $(".ip-goal").hidden = false;
   const message = err?.unknown ? t("detail.error.missing", { handle: S.handle }) : t("detail.error", { reason: err?.message || String(err) });
   $(".ip-goal").replaceChildren(el("div", { class: "ip-error", role: "alert" }, el("span", {}, message),
     err?.unknown ? null : el("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => { forgetItem(S.handle); openItem(S.ctx, S.handle, S.stage, true); } }, t("detail.retry"))));
@@ -1481,28 +1507,36 @@ export async function openItem(ctx, handle, stage = "", force = false, known = n
   S.handle = handle;
   S.stage = stage;
   S.entry = null;
+  let continued = false;
   if (first) {
     S.full = !!route?.full;
     S.opener = document.activeElement !== document.body ? document.activeElement : null;
     S.pushed = !route; // opening from any other hash pushes one entry; Back then closes
-    mount();
+    continued = mount();
   }
   if (!route || (route.handle !== handle && !sameItem(known?.cell, route.handle))) setURL(handle, stage, S.full, !first || !!route);
   // A step swaps the title/shell at once, before the new item's view has loaded; reset the scroll in the same
   // task so the new item never flashes at the previous item's offset while paintContent's own restore (below)
   // would otherwise keep it there (section 2.8).
   if (!first && !stage) $("[data-item-body]").scrollTop = 0;
-  if (!first) for (const s of S.panel.querySelectorAll(".ip-change, .ip-files")) s.remove();
+  if (!first) for (const s of S.panel.querySelectorAll('.ip-change, .ip-files, [data-section="messages"]')) s.remove();
   if (known) partial.set(handle, known);
-  paintShell(fresh(handle) || partial.get(handle));
-  const ready = loadEntry(handle, (c) => seq === S.seq && paintShell(c), known);
   const hit = fresh(handle);
   if (!first) animate($("[data-item-body]"), [{ opacity: 0.4 }, { opacity: 1 }], { dur: "fast" });
   S.panel.focus({ preventScroll: true });
+  if (hit) {
+    paintContent(hit, { quiet: true });
+    goStage(stage, { smooth: false });
+    return;
+  }
+  setContentHidden(true);
+  paintShell(partial.get(handle));
+  if (continued) skeletons();
+  const ready = loadEntry(handle, (c) => seq === S.seq && paintShell(c), known);
   try {
-    const entry = await (hit ? ready : whenSlow(ready, () => (seq === S.seq ? skeletons() : null), { delay: 80 }));
+    const entry = await (continued ? ready : whenSlow(ready, () => (seq === S.seq ? skeletons() : null), { delay: 80 }));
     if (seq !== S.seq) return;
-    paintContent(entry, { quiet: !!hit });
+    paintContent(entry, { quiet: false });
     goStage(stage, { smooth: false });
   } catch (err) {
     if (seq === S.seq) paintError(err);
@@ -1510,7 +1544,13 @@ export async function openItem(ctx, handle, stage = "", force = false, known = n
 }
 
 function mount() {
-  const { panel, scrim, head, body } = build();
+  const pending = document.querySelector("[data-item-panel][data-pending-panel]:not([data-leaving])");
+  const { head, body, ...fresh } = build();
+  const panel = pending || fresh.panel;
+  const scrim = pending ? document.querySelector("[data-item-scrim][data-pending-panel]:not([data-leaving])") : fresh.scrim;
+  if (pending) panel.replaceChildren(head, body);
+  delete panel.dataset.pendingPanel;
+  if (scrim) delete scrim.dataset.pendingPanel;
   S.panel = panel;
   S.scrim = scrim;
   S.bar = null;
@@ -1535,6 +1575,7 @@ function mount() {
   if (sheet) S.off.push(...sheetGestures(panel, head, body));
   S.layer = openLayer({
     node: panel,
+    continuing: Boolean(pending),
     backdrop: scrim,
     modal: sheet,
     // The desktop panel stays open while the reader uses the tree or another control.
@@ -1573,10 +1614,11 @@ function mount() {
       if (S.closing && S.panel === panel) teardown();
     },
   });
-  if (!reduced()) {
+  if (!pending && !reduced()) {
     slide(panel, { from: sheet ? "bottom" : "right", open: true }).then(() => panel.getAnimations?.().forEach((a) => a.cancel()));
     if (scrim) animate(scrim, [{ opacity: 0 }, { opacity: 1 }], { dur: "panel" });
   }
+  return Boolean(pending);
 }
 
 function teardown() {
@@ -1643,14 +1685,18 @@ addEventListener("hashchange", () => {
   } else if (S.panel && route.stage) goStage(route.stage);
 });
 
+onLangChange(() => {
+  if (!S.panel || S.closing) return;
+  if (S.entry) paintContent(S.entry, { quiet: true });
+  else paintShell(fresh(S.handle) || partial.get(S.handle));
+});
+
 // ---- keyboard ---------------------------------------------------------------------------------------------------------------
 
 function keydown(e) {
   if (!S.panel || S.closing) return;
   const typing = e.target.closest?.("input,textarea,select,[contenteditable]");
-  if (e.metaKey || e.ctrlKey || e.altKey || typing) return;
-  const layer = (id) => { const n = document.getElementById(id); return n && !n.classList.contains("hidden"); };
-  if (layer("evidence-drawer") || layer("modal-root")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || typing || hasOpenLayer(S.panel)) return;
   if (e.key === "j" || e.key === "k") {
     // The shell also binds j/k to the background row list (lib/keys.js, on window); stop it here so stepping
     // within the KR never also moves the hidden list behind the panel.

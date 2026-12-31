@@ -4,7 +4,9 @@
 import { getNow, getTeam } from "../lib/api.js";
 import { getSnapshotTime, shortID, nodeDisplayID, fmtPct, fmtUSD, parseDate, fmtTime } from "../lib/format.js";
 import { agoText, durationText, elapsedText } from "../lib/time.js";
-import { t } from "../lib/i18n.js";
+import { registerMessages, t } from "../lib/i18n.js";
+import { messages as nowMessages } from "../lib/messages/now.js";
+registerMessages(nowMessages);
 import { el, renderErrorState, renderUnavailable, renderBarRow, renderTonePill, renderBasisPill, renderReasonNote, humanToken, block } from "../lib/components.js";
 import { tick, pulse, enter, leave, flip, reveal, skeleton, whenSlow } from "../lib/motion.js";
 import { cached } from "../lib/swr.js";
@@ -460,12 +462,15 @@ function section(name, title) {
 
 const repoRow = () => el("div", { class: "fleet-row fleet-repo" },
   el("span", { class: "fleet-repo-name mono" }),
-  el("span", { class: "muted" }, t("fleet.repos.scanned")),
+  el("span", { class: "muted" }),
   el("span", { class: "fleet-repo-scan muted" }),
   el("span", { class: "fleet-repo-suspended" }));
 function repoUpdate(row, r) {
-  const [name, , scan, suspended] = row.children;
+  const [name, scanned, scan, suspended] = row.children;
+  const hasScan = val(r.last_success) != null;
   setText(name, r.name || nodeDisplayID(r.repo_id));
+  setText(scanned, hasScan ? t("fleet.repos.scanned") : "");
+  scanned.hidden = !hasScan;
   setRel(scan, r.last_success, "no_successful_scan");
   const n = (r.suspended_bindings || []).length;
   setText(suspended, n > 0 ? t(n === 1 ? "fleet.repos.suspended" : "fleet.repos.suspended.other", { n }) : "");

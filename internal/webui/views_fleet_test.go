@@ -382,8 +382,8 @@ func TestInsightsNeverSelectsDisabledWindow(t *testing.T) {
 	if disabled := js(`return document.querySelector('[data-days="7"]').disabled`); disabled != "false" {
 		t.Error("the auto-selected 7d window must not itself be disabled")
 	}
-	if title := js(`return document.querySelector('[data-days="7"]').title`); title == "" {
-		t.Error("the auto-selected window must say why it was chosen in its title")
+	if title := js(`return document.querySelector('[data-days="7"]').title`); title != "" {
+		t.Errorf("the auto-selected 7d window with 13d history must have no limited-to-history title, got %q", title)
 	}
 	browser.AssertClean(t)
 }
@@ -594,4 +594,36 @@ func TestFleetHeadlineCostWithoutEfficiencyFetch(t *testing.T) {
 	if efficiencyCalled.Load() {
 		t.Error("fleet.js requested /api/v1/views/efficiency for its headline cost figure; it must come from the Team view payload already fetched")
 	}
+}
+
+func TestFleetRepositoryScannedLabel(t *testing.T) {
+	t.Parallel()
+	chromeBin := cdp.RequireChromium(t)
+	view := fleetFixture(true)
+	at := view.AsOf
+	view.Repositories = domain.Measured([]domain.RepositoryStatus{
+		{RepoID: "repo-scanned", Name: "alpha", LastSuccess: domain.Measured(at.Add(-2*time.Minute), at)},
+		{RepoID: "repo-unscanned", Name: "beta", LastSuccess: domain.Unavailable[time.Time]("no_successful_scan", at)},
+	}, at)
+	var served atomic.Pointer[domain.NowView]
+	served.Store(&view)
+	srv := fleetShell(t, &served)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	browser := cdp.Start(t, ctx, chromeBin)
+	browser.Navigate(t, srv.URL+"/#/fleet")
+	browser.WaitSelector(t, `[data-section="repositories"] .fleet-repo`)
+
+	rows := browser.EvalString(t, `[...document.querySelectorAll('[data-section="repositories"] .fleet-repo')].map((r) => r.textContent).join('\n')`)
+	lines := strings.Split(rows, "\n")
+	if len(lines) != 2 {
+		t.Fatalf("repository rows = %d (%q), want 2", len(lines), rows)
+	}
+	if !strings.Contains(lines[0], "scanned") {
+		t.Errorf("scanned repository row = %q, want \"scanned\"", lines[0])
+	}
+	if strings.Contains(lines[1], "scanned") {
+		t.Errorf("unscanned repository row = %q, must not say \"scanned\" when last_success is unavailable", lines[1])
+	}
+	browser.AssertClean(t)
 }

@@ -9,9 +9,13 @@
 
 import { el, toastTone, trayLabel } from "./components.js";
 import { getDossier } from "./api.js";
-import { dismissMessage } from "./layer.js";
+import { dismissMessage, hasOpenLayer } from "./layer.js";
 import { animate } from "./motion.js";
-import { t } from "./i18n.js";
+import { registerMessages, t } from "./i18n.js";
+import { messages as actionsMessages } from "./messages/actions.js";
+import { messages as detailMessages } from "./messages/detail.js";
+registerMessages(actionsMessages);
+registerMessages(detailMessages);
 import * as wire from "./actions.js";
 import { askInput } from "./action-bar.js";
 
@@ -44,7 +48,7 @@ function requestOf(item, name, o) {
   const d = item.view.dossier;
   if (name === "approve" || name === "reject") return wire.verdictRequest({ dossierId: item.dossier_id, artifactSha: d.delivery?.artifact_sha256, intentRev: d.delivery?.intent_rev, decision: name, reason: o.reason });
   if (name === "acknowledge" || name === "dismiss") return wire.findingRequest({ findingId: o.finding.id, action: name === "acknowledge" ? "acknowledged" : "dismissed", reason: o.reason });
-  if (name === "answer") return wire.askAnswerRequest({ askId: o.ask.id, option: o.option });
+  if (name === "answer") return wire.askAnswerRequest({ askId: o.ask.id, option: o.option, reason: o.reason });
   return wire.steerRequest({ dossierId: item.dossier_id, baseRev: d.rev, scope: name, reason: o.reason, value: o.value });
 }
 
@@ -124,7 +128,7 @@ function toast(tone, text, buttons, { job, opener = job?.opener } = {}) {
 function undoToast(job) {
   const line = el("span", { class: "toast-line" });
   const node = toast("ok", t(`opt.did.${job.name}`, { handle: job.item.handle }),
-    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { undo: "" }, onclick: () => undo(job) }, t("opt.undo")), { job });
+    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { undo: "" }, onclick: (e) => { e.currentTarget.focus({ preventScroll: true }); undo(job); } }, t("opt.undo")), { job });
   node.dataset.undoToast = job.name;
   node.append(line);
   let anim = null;
@@ -186,7 +190,7 @@ function refuse(job, res) {
   shake(job);
   const reason = res.message || t(res.phase === "changed" ? "action.phase.changed" : res.phase === "auth" ? "action.phase.auth" : "action.phase.refused", { reason: "" });
   toast("danger", t("opt.refused", { label: job.label, reason }), [
-    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { retry: "" }, onclick: (e) => { dismissMessage(e.target.closest(".toast")); act(job.ctx, job.item, job.name, job.opts); } }, t("opt.retry")),
+    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { retry: "" }, onclick: (e) => { dismissMessage(e.target.closest(".toast")); act(job.ctx, job.item, job.name, { ...job.opts, retry: true }); } }, t("opt.retry")),
     el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { open: "" }, onclick: () => import("./item-detail.js").then((m) => m.openItem(job.ctx, job.item.handle)) }, t("opt.open")),
   ], { opener: job.opener });
   if (res.phase === "auth") job.ctx.openLogin?.();
@@ -202,6 +206,7 @@ async function finish(job, res) {
     unmark(job, { restore: true }); // a fresh view has repainted the row by now; only an untouched phrase goes back
   } else if (res.phase === "unknown") {
     unknown.set(job.key, job);
+    import("./action-sheet.js").then((m) => m.mountTray(job.ctx)).catch(() => {});
     job.unknownLabel = trayLabel(wire.unresolved().find((r) => r.key === job.key));
     const panel = job.saved.find(({ row }) => row.matches("[data-item-panel]"));
     if (panel?.row.dataset.handle === job.item.handle) panel.phrase.textContent = job.unknownLabel;
@@ -269,12 +274,20 @@ export async function act(ctx, item, name, opts = {}) {
   if (pending) await start(pending);
   const sheet = await import("./action-sheet.js");
   const job = { ctx, item, name, opts, opener, label: t(`opt.did.${name}`, { handle: item.handle }) };
+  const prev = item.view?.dossier?.delivery;
   let view;
   try {
-    view = name === "approve" ? await getDossier(item.dossier_id) :
+    view = name === "approve" || opts.retry ? await getDossier(item.dossier_id) :
       item.view || (await import("./item-detail.js").then((m) => m.prefetchItem(ctx, item.handle)));
   } catch (err) {
     return refuse(job, { message: err.message, phase: err.status === 401 ? "auth" : "refused" });
+  }
+  const next = view.dossier?.delivery;
+  if ((name === "approve" || name === "reject") && prev && (prev.artifact_sha256 !== next?.artifact_sha256 || prev.intent_rev !== next?.intent_rev)) {
+    const m = await import("./item-detail.js");
+    m.forgetItem(item.handle);
+    await m.openItem(ctx, item.handle, "", true);
+    return "refused";
   }
   item = { ...item, view, state: view.dossier?.state || item.state };
   const weight = weightOf(sheet, name, view, opts);
@@ -301,6 +314,7 @@ if (typeof window !== "undefined") {
   document.addEventListener("keydown", (e) => {
     if (e.key !== "z" || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.("input,textarea,select,[contenteditable]")) return;
     const newest = [...jobs.values()].reverse().find((j) => j.state === "queued");
-    if (newest) undo(newest);
+    if (!newest || hasOpenLayer(newest.toast?.closest?.(".item-panel") || null)) return;
+    undo(newest);
   });
 }

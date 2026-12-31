@@ -3,7 +3,9 @@
 // Each part has a create function and a patch function so a live update keeps every surviving node (R1).
 
 import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, principal, mergeWaitText, mergeWaitDetail, waitDetailText, waitOnLabel, askRoutingText, waitingLabel } from "./components.js";
-import { t, hasMessage } from "./i18n.js";
+import { t, hasMessage, registerMessages } from "./i18n.js";
+import { messages as workMessages } from "./messages/work.js";
+registerMessages(workMessages);
 import { fmtTime, shortID } from "./format.js";
 import { agoText, elapsedText, durationText } from "./time.js";
 import { tick, stageChange, phraseChange, meter, resize, enter, leave, flip, reveal, beginUpdate, inView, frame } from "./motion.js";
@@ -51,7 +53,7 @@ function planParts({ starts_on, expected, plan }) {
   return [parts, [t("planning.expected", { value: planNumber.format(plan.expected.value) }), difference, basis]];
 }
 
-export function patchPlanning(anchor, { owner, deadline, current_value, current_value_status, target_value, recheck, closed, ...course } = {}) {
+export function patchPlanning(anchor, { owner, deadline, current_value, current_value_status, target_value, recheck, ...course } = {}, closedNote = "") {
   const [time, expected] = planParts(course);
   const fields = [
     owner && t("work.krOwner", { owner }),
@@ -63,7 +65,7 @@ export function patchPlanning(anchor, { owner, deadline, current_value, current_
     target_value && t("planning.target", { value: target_value }),
     ...expected,
     recheck && t("planning.recheck", { percent: recheck }),
-    closed,
+    closedNote,
   ].filter(Boolean);
   const status = deadline?.overdue ? "overdue" : deadline?.due_soon ? "soon" : "";
   let line = anchor.nextElementSibling;
@@ -204,7 +206,6 @@ function setFold(blk, state, animated = false, fx = null, onEnd = null) {
     const firstEl = blk.querySelector(".kr-rows-first");
     const body = blk.querySelector(".kr-rows");
     const full = shownRows(kr);
-    body.dataset.sliced = "true";
     patchRows(firstEl, first, blk._rowHooks, blk._asOf, QUIET);
     blk._lastRows = full;
     blk._lastMember = blk._rowHooks.me;
@@ -721,7 +722,6 @@ function paintRows(blk, rows, fx) {
     // (the KR was fully revealed on an earlier chunk of this same load, and nothing in it has changed
     // since), skip walking every one of its rows again — the only part of a chunked load whose cost would
     // otherwise grow with how much has already been shown, not with how much is new.
-    body.dataset.sliced = shown.length === total ? "true" : shown.length > 0 ? "partial" : "false";
     const firstSet = new Set(firstRowsOf(kr));
     const firstSlice = shown.filter((c) => firstSet.has(c));
     const extraSlice = shown.filter((c) => !firstSet.has(c));
@@ -775,7 +775,7 @@ function patchKR(blk, kr, fx, settled, rows, asOf) {
   outlook.hidden = !outlookOwner && !etaText;
   setText(outlook.querySelector(".kr-owner"), outlookOwner ? t("work.krOwner", { owner: outlookOwner }) : "");
   setText(outlook.querySelector(".kr-eta"), etaText ? t("work.krETA", { eta: etaText }) : "");
-  patchPlanning(outlook, { ...k, closed: closedText(kr.progress) });
+  patchPlanning(outlook, k, closedText(kr.progress));
   patchChanged(blk.querySelector(".kr-stats .changed"), p.changed);
   const figure = blk.querySelector(".kr-figure");
   const nowork = blk.querySelector(".kr-nowork");
@@ -879,7 +879,7 @@ export function patchBlock(obj, lane, fx, settled, plan, scrollToKR, asOf) {
     part.hidden = unfiled;
   }
   title.title = o.title || "";
-  patchPlanning(title.parentElement, { ...o, closed: "" }); // an Objective's closed is a flag, not a planning text
+  patchPlanning(title.parentElement, o);
   setNumberPair(obj.querySelector(".o-num"), outcome.achieved ?? 0, outcome.krs ?? 0, fx);
   setText(obj.querySelector(".o-unit"), t("work.krsUnit"));
   patchMeter(obj.querySelector(".o-meter-row .meter"), (lane.key_results || []).map((kr) => ({

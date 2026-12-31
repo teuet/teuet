@@ -2,7 +2,10 @@ package webui_test
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -68,4 +71,64 @@ func TestWorkFinishedObjectivesKeepPlaceAndColour(t *testing.T) {
 		}
 	}
 	browser.AssertClean(t)
+}
+
+// TestItemPanelClosedPlanningNeverPrintsTrue: a closed Objective and closed Key Result never print
+// their boolean closed flag ("true") in any planning line of the pending or full item panel, while
+// the Key Result row in Work still shows its closed summary text.
+func TestItemPanelClosedPlanningNeverPrintsTrue(t *testing.T) {
+	t.Parallel()
+	view := closeObjective(workBoard([]wObj{
+		{title: "Closed objective", krs: []wKR{{title: "Closed KR", items: landed(2), closed: true}}},
+	}), 0)
+	view.Lanes[0].KeyResults[0].Progress.ConfirmedCount = 2
+	view.Lanes[0].KeyResults[0].Progress.Checks = domain.ClosedChecks{Right: 2}
+	hold := make(chan struct{})
+	var released atomic.Bool
+	release := func() {
+		if released.CompareAndSwap(false, true) {
+			close(hold)
+		}
+	}
+	defer release()
+	h := newWorkShellWith(t, view, false, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/lib/item-detail.js" {
+				<-hold
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.WaitSelector(t, ".w-row a.w-title")
+
+	// The Key Result row in Work still shows its closed summary text and no bare "true".
+	krPlan := page.EvalString(t, `document.querySelector('[data-key="kr:kr-1-1"] .kr-band .planning')?.textContent || ""`)
+	if !strings.Contains(krPlan, "Closed 2") || strings.Contains(krPlan, "true") {
+		t.Fatalf("Work KR planning line = %q, want Closed 2 summary without true", krPlan)
+	}
+
+	page.Eval(t, `document.querySelector(".w-row a.w-title").click()`)
+	page.WaitSelector(t, `[data-item-panel][data-pending-panel] .ip-ctx-o`)
+
+	checkPanelPlanning := func(phase string) {
+		t.Helper()
+		lines := page.EvalString(t, `[...document.querySelectorAll("[data-item-panel] .planning")].map(n => n.textContent.trim()).join("|")`)
+		for _, line := range strings.Split(lines, "|") {
+			for _, part := range strings.Split(line, "·") {
+				if strings.TrimSpace(part) == "true" {
+					t.Errorf("%s panel planning line printed %q (all lines: %q)", phase, "true", lines)
+				}
+			}
+		}
+	}
+	checkPanelPlanning("pending")
+
+	release()
+	page.Wait(t, `Boolean(document.querySelector("[data-item-panel]:not([data-pending-panel]) .ip-goal-text"))`)
+	checkPanelPlanning("full")
+	page.AssertClean(t)
 }

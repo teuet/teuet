@@ -444,9 +444,7 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 		}
 		c.mark = mark
 		c.answer = grant
-		if req.Option == "continue" {
-			c.said = redact(strings.TrimSpace(req.Reason))
-		}
+		c.said = redact(strings.TrimSpace(req.Reason))
 		var option *string
 		if req.Option != "" {
 			option = &req.Option
@@ -820,13 +818,17 @@ func (c command) recordClosedAsk(ask domain.Ask, state domain.AskState, option *
 		ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, c.answer.grant)
 		ev.Detail.Changes, _ = fieldChange[any](nil, "reason", nil, c.answer.reason)
 	}
-	if c.said != "" && state == domain.AskAnswered {
-		ev.Detail.Changes = append(ev.Detail.Changes, commentField(dispatch.ContinueReasonField, c.said))
-	}
 	if c.work != nil && state == domain.AskAnswered {
 		ev.Detail.Changes = append(ev.Detail.Changes, c.work.changes...)
 		if c.work.createdID != nil {
 			ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, *c.work.createdID)
+		}
+	}
+	if c.said != "" && state == domain.AskAnswered {
+		if option != nil && *option == "continue" {
+			ev.Detail.Changes = append(ev.Detail.Changes, commentField(dispatch.ContinueReasonField, c.said))
+		} else if c.answer == nil && !slices.ContainsFunc(ev.Detail.Changes, func(ch domain.FieldChange) bool { return ch.Field == "reason" }) {
+			ev.Detail.Changes, _ = fieldChange[any](ev.Detail.Changes, "reason", nil, c.said)
 		}
 	}
 	if verdict != nil {

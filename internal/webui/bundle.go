@@ -16,9 +16,14 @@ const (
 	portalStylesAsset = "portal.css"
 )
 
-var cssComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
+var (
+	cssComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	blankLines = regexp.MustCompile(`\n(?:[ \t]*\n)+`)
+	cssIndent  = regexp.MustCompile(`(?m)^[ \t]+|[ \t]+$`)
+)
 
-// portalStyles joins the stylesheets without their comments, which every cold open would pay for.
+// portalStyles joins the stylesheets without their comments, blank lines, or indentation,
+// which every cold open would otherwise pay for.
 var portalStyles = sync.OnceValue(func() []byte {
 	root := StaticFS()
 	var styles strings.Builder
@@ -33,7 +38,9 @@ var portalStyles = sync.OnceValue(func() []byte {
 		styles.Write(data)
 		styles.WriteByte('\n')
 	}
-	return cssComment.ReplaceAll([]byte(styles.String()), nil)
+	stripped := cssComment.ReplaceAllString(styles.String(), "")
+	stripped = cssIndent.ReplaceAllString(stripped, "")
+	return []byte(strings.TrimSpace(blankLines.ReplaceAllString(stripped, "\n")))
 })
 
 // The browser selects the first view from the hash. Deferred imports carry
@@ -151,7 +158,8 @@ if (globalThis.document?.getElementById("app-entry")?.src === import.meta.url) {
   else app.start();
 }
 `, AssetsVersion())
-	out.script = []byte(sourceNote.ReplaceAllString(script.String(), ""))
+	stripped := sourceNote.ReplaceAllString(script.String(), "")
+	out.script = []byte(strings.TrimSpace(blankLines.ReplaceAllString(stripped, "\n")))
 	return out
 }
 

@@ -1,25 +1,51 @@
 // Dependency-free i18n: one catalog assembled from per-area modules in ./messages.
 // Each module exports `messages = { key: { en, zh } }`; keys are namespaced by area ("shell.", "common.", ...).
+// Shared areas load with the shell; view- and sheet-specific areas register themselves when imported.
 
 import { messages as common } from "./messages/common.js";
 import { messages as shell } from "./messages/shell.js";
-import { messages as now } from "./messages/now.js";
 import { messages as dossier } from "./messages/dossier.js";
-import { messages as activity } from "./messages/activity.js";
-import { messages as efficiency } from "./messages/efficiency.js";
-import { messages as evolution } from "./messages/evolution.js";
 import { messages as reasons } from "./messages/reasons.js";
-import { messages as actions } from "./messages/actions.js";
 import { messages as attention } from "./messages/attention.js";
-import { messages as work } from "./messages/work.js";
-import { messages as detail } from "./messages/detail.js";
-import { messages as join } from "./messages/join.js";
 
 export const LANGS = ["en", "zh"];
 const STORAGE_KEY = "teuet.lang";
 
-const catalog = Object.assign({}, common, shell, now, dossier, activity, efficiency, evolution, reasons, actions, attention, work, detail, join);
+// Share the catalog across module URL variants (e.g. versioned vs bare imports in test harnesses).
+const shared = (globalThis.__teuetI18n ??= {
+  catalog: {},
+  reasonsBySentence: new Map(),
+  reasonTemplates: [],
+  indexedReasons: new Set(),
+});
+const { catalog, reasonsBySentence, reasonTemplates, indexedReasons } = shared;
 const listeners = new Set();
+
+// registerMessages merges an area's dictionary into the catalog and indexes any
+// reason.* sentence templates it brings, so L0 sentences translate as soon as the area loads.
+export function registerMessages(dict) {
+  if (!dict) return;
+  for (const [key, entry] of Object.entries(dict)) {
+    catalog[key] = entry;
+    if (!key.startsWith("reason.") || indexedReasons.has(key) || !entry?.en) continue;
+    indexedReasons.add(key);
+    const { en } = entry;
+    if (!en.includes("{")) {
+      reasonsBySentence.set(en, key);
+      continue;
+    }
+    const pattern = en.replace(/[.*+?^$()|[\]\\]/g, "\\$&")
+      .replace(/\{(\w+)\}/g, (_, name) => {
+        const value = { title: ".+", root: ".+", model: ".+", details: ".+",
+          counts: "\\d+ runs?(?: and \\d+ supervisor sessions?)?|\\d+ supervisor sessions?",
+          causes: "[^:]+", date: "[0-9-]+ [0-9:]+ UTC", tier: "[a-zA-Z]+", detection: "[^()]+" }[name] || "\\d+";
+        return "(?<" + name + ">" + value + ")";
+      });
+    reasonTemplates.push([key, new RegExp("^" + pattern + "$")]);
+  }
+}
+
+for (const base of [common, shell, dossier, reasons, attention]) registerMessages(base);
 
 function initialLang() {
   try {
@@ -57,24 +83,6 @@ export function hasMessage(key) {
   return key in catalog;
 }
 
-// L0 also sends complete sentences. Match the whole English template and pass
-// its values through the same catalog as coded reasons.
-const reasonsBySentence = new Map();
-const reasonTemplates = [];
-for (const [key, { en }] of Object.entries(catalog)) {
-  if (!key.startsWith("reason.")) continue;
-  if (!en.includes("{")) {
-    reasonsBySentence.set(en, key);
-    continue;
-  }
-  const pattern = en.replace(/[.*+?^$()|[\]\\]/g, "\\$&")
-    .replace(/\{(\w+)\}/g, (_, name) => {
-      const value = { title: ".+", causes: "[^:]+", date: "[0-9-]+ [0-9:]+ UTC", tier: "[a-zA-Z]+", detection: "[^()]+" }[name] || "\\d+";
-      return "(?<" + name + ">" + value + ")";
-    });
-  reasonTemplates.push([key, new RegExp("^" + pattern + "$")]);
-}
-
 function translateSingleReason(raw) {
   if (hasMessage("reason." + raw)) return { text: t("reason." + raw), matched: true };
   if (reasonsBySentence.has(raw)) return { text: t(reasonsBySentence.get(raw)), matched: true };
@@ -82,6 +90,13 @@ function translateSingleReason(raw) {
     const match = pattern.exec(raw);
     if (!match) continue;
     const params = { ...match.groups };
+    if (params.counts && lang === "zh") {
+      params.counts = params.counts.split(" and ").map((group) => {
+        const [n, kind] = group.split(" ");
+        return t(kind === "run" || kind === "runs" ? "reason.unpriced_runs" : "reason.unpriced_sessions", { n });
+      }).join("和");
+      params.details = params.details.split(", ").map(translateReason).join(t("common.listSep"));
+    }
     if (params.tier && hasMessage("tier." + params.tier)) params.tier = t("tier." + params.tier);
     if (params.detection) {
       const detail = translateReason(params.detection);

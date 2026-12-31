@@ -1,7 +1,8 @@
 // Insights: weekly reads at #/insights/efficiency and #/insights/evolution.
 // This module owns the chrome (header, two-item switch, window buttons) and keeps those nodes for the life of the page;
 // a section or window change only swaps the body, which fades in, and numbers morph in place (the old ones stay, dimmed, until the new arrive).
-import { t } from '../lib/i18n.js';
+import { registerMessages, t } from '../lib/i18n.js';
+import { messages as efficiencyMessages } from '../lib/messages/efficiency.js';
 import { fmtPct, fmtUSD, fmtNum } from '../lib/format.js';
 import { el, renderErrorState, renderPageHeader, renderSwitch } from '../lib/components.js';
 import { cached } from '../lib/swr.js';
@@ -10,10 +11,10 @@ import { pullToRefresh } from '../lib/gesture.js';
 import { sync } from '../lib/live.js';
 import { WINDOWS, DEFAULT_DAYS, historyDays, allowedWindows } from '../lib/efficiency-window.js';
 import * as efficiency from './efficiency.js';
-import * as evolution from './evolution.js';
 
-const SECTIONS = { efficiency, evolution };
-const NAMES = Object.keys(SECTIONS);
+registerMessages(efficiencyMessages);
+
+const NAMES = ['efficiency', 'evolution'];
 // How a ticking headline number prints; data-tick holds the number in the units its text shows.
 const FORMAT = { pct: (v) => fmtPct(v / 100), usd: fmtUSD, ratio_per: (v) => fmtNum(v, 2), count: (v) => fmtNum(v, 0) };
 
@@ -116,19 +117,19 @@ function boundWindows(s, data) {
   const span = historyDays(data?.view);
   const enabled = allowedWindows(span);
   const largestEnabled = enabled.at(-1);
-  const limited = largestEnabled < WINDOWS.at(-1);
   const reselected = !enabled.includes(s.days);
   if (reselected) s.days = s.days == null && enabled.includes(DEFAULT_DAYS) ? DEFAULT_DAYS : largestEnabled;
+  const allHistory = span != null && span <= s.days;
   for (const days of WINDOWS) {
     const disabled = !enabled.includes(days);
     s.windows.setDisabled(days, disabled);
     s.windows.setTitle(days, disabled ? t('efficiency.windowBeyondHistory')
-      : (days === s.days && limited && days === largestEnabled) ? t('efficiency.windowLimitedToHistory', { days: span }) : '');
+      : (days === s.days && allHistory) ? t('efficiency.windowLimitedToHistory', { days: span }) : '');
   }
   // The active window's own effective reach, stated once in visible text (never only a tooltip):
   // when it reaches further back than the recorded history, say so in the page itself rather than
   // leaving a reader to notice the number never changes across windows (SPEC §5.2 item 7).
-  s.windowNote.textContent = limited && largestEnabled === s.days ? t('efficiency.windowEffective', { days: span }) : '';
+  s.windowNote.textContent = allHistory ? t('efficiency.windowEffective', { days: span }) : '';
   return reselected;
 }
 
@@ -163,7 +164,8 @@ async function show(root, ctx, mode) {
       if (boundWindows(s, { view: goals })) reselect();
     }
     const { days } = s;
-    const mod = SECTIONS[section];
+    const mod = section === 'evolution' ? await import('./evolution.js') : efficiency;
+    if (section === 'evolution' && !current()) return null;
     // Evolution's data does not vary with the efficiency window, so it keeps one cache key instead
     // of a fresh one per `days` value — switching windows on efficiency must never cause Evolution
     // to refetch its own (multi-second) view.

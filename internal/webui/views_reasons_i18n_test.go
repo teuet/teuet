@@ -4,13 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/metrics"
@@ -21,9 +26,13 @@ import (
 func TestChineseLedgerLabels(t *testing.T) {
 	p := openDetailPage(t, newDetailFixture(), "#/work", 900)
 	p.Eval(t, fmt.Sprintf(`(async () => {
-		const {setLang} = await import("/lib/i18n.js?v=%[1]s");
+		const {setLang, registerMessages} = await import("/lib/i18n.js?v=%[1]s");
+		const {messages: eff} = await import("/lib/messages/efficiency.js?v=%[1]s");
+		const {messages: evo} = await import("/lib/messages/evolution.js?v=%[1]s");
 		const {humanToken} = await import("/lib/components.js?v=%[1]s");
 		const {agoText} = await import("/lib/time.js?v=%[1]s");
+		registerMessages(eff);
+		registerMessages(evo);
 		setLang("zh");
 		window.label = humanToken;
 		window.relative = agoText;
@@ -90,6 +99,14 @@ func TestChineseInsights(t *testing.T) {
 	}
 	eff.DossierCosts = []domain.DossierCostRow{{Handle: "O1.KR1.W1", Title: "Example_title", State: domain.DossierConfirmed}}
 	eff.TokenWaste = []domain.TokenWasteShare{{Owner: "alice", Unavailable: "3 finished rounds, 5 needed"}}
+	run := domain.Run{DossierID: new(domain.ID("item")), Role: domain.RunWorker, Runtime: "codex",
+		Model: new("example-model"), Tokens: new(int64(100)), LeasedAt: &eff.AsOf, EndedAt: &eff.AsOf}
+	eff.Profiles = []domain.ModelProfile{{Runtime: run.Runtime, Model: *run.Model,
+		ByWorkType: []domain.ProfileWorkType{{Cost: metrics.Prices{}.RunAmount(run)}}}}
+	eff.TokenWaste = append(eff.TokenWaste, metrics.MeasureTokenWaste(
+		[]domain.Dossier{{ID: *run.DossierID, Owner: "bob"}}, []domain.Run{run}, nil, nil, eff.AsOf)...)
+	eff.TokenWaste = append(eff.TokenWaste, domain.TokenWasteShare{Owner: "carol",
+		PricingReason: "Could not price 2 runs and 1 supervisor session (conflicting prices for local/m, run did not record a model, token breakdown is unavailable for other)."})
 	mock.evolution.TrackStatus = map[domain.GenomeTrack]string{
 		domain.TrackRouterState: "Waiting for the router seed.",
 		domain.TrackPolicyPack:  "Example_title — Awaiting approval.",
@@ -133,6 +150,18 @@ func TestChineseInsights(t *testing.T) {
 	}
 	browser.Eval(t, `location.hash = "#/insights/efficiency"`)
 	browser.WaitSelector(t, `[data-table="top-items"]`)
+	waste := browser.EvalString(t, `document.querySelector('[data-section="token-waste"]').textContent`)
+	for _, want := range []string{
+		"无法计算1 次运行的费用（未声明 codex/example-model 的价格）。",
+		"无法计算2 次运行和1 次监督者会话的费用（local/m 的价格冲突，运行未记录模型，other 的令牌用量明细不可用）。",
+	} {
+		if !strings.Contains(waste, want) {
+			t.Errorf("token waste missing %q", want)
+		}
+	}
+	if !strings.Contains(browser.EvalString(t, `document.querySelector('[data-table="profiles"] .note[aria-label*="codex/example-model"]').ariaLabel`), "未声明 codex/example-model 的价格") {
+		t.Error("profile cost reason missing Chinese")
+	}
 	text := browser.EvalString(t, `document.querySelector("#view-root").textContent + [...document.querySelectorAll(".note")].map((n) => n.ariaLabel).join(" ")`)
 	for _, want := range []string{"事项", "额外开销", "运行数", "执行者", "审阅者", "不适用", "已完成 3 轮，需要 5 轮", "local_runtime", "example_model", "Example_title"} {
 		if !strings.Contains(text, want) {
@@ -373,6 +402,163 @@ func TestZhInsightsReasonsTranslated(t *testing.T) {
 		}
 		if en, ok := enByCode[tc.code]; ok && rendered == fillPlaceholders(en, tc.params) {
 			t.Errorf("reason.%s: zh translation is identical to en %q", tc.code, en)
+		}
+	}
+}
+
+func TestFleetTranslatesNoConfirmedDossiersWithoutInsights(t *testing.T) {
+	p := openDetailPage(t, newDetailFixture(), "#/fleet", 900)
+	p.Eval(t, fmt.Sprintf(`(async () => {
+		const {setLang, translateReason} = await import("/lib/i18n.js?v=%s");
+		window.__tr = (lang, s) => { setLang(lang); return translateReason(s); };
+	})()`, webui.AssetsVersion()))
+	p.eq("en", `window.__tr("en", "no confirmed dossiers in the window")`, "no confirmed items in the window")
+	p.eq("zh", `window.__tr("zh", "no confirmed dossiers in the window")`, "此时段没有已确认的事项")
+	for reason, want := range map[string]string{
+		"no confirmed items with token usage": "没有记录令牌用量的已确认事项",
+		"no item is 24 hours old":             "还没有满 24 小时的事项",
+		"/var/repo is never scanned":          "/var/repo 从未扫描",
+		"no successful repository scan":       "尚无成功的仓库扫描",
+		"no_successful_scan":                  "尚无成功的仓库扫描",
+	} {
+		p.eq("zh "+reason, fmt.Sprintf(`window.__tr("zh", %q)`, reason), want)
+	}
+}
+
+func containsHan(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestUnavailableReasonsHaveChinese fails when any literal reason passed to domain.Unavailable
+// in packages that feed web views lacks a Chinese translation in the webui message catalogs.
+func TestUnavailableReasonsHaveChinese(t *testing.T) {
+	type tmpl struct {
+		re *regexp.Regexp
+		zh string
+	}
+	zhByCode := map[string]string{}
+	zhByEn := map[string]string{}
+	var templates []tmpl
+	anyReasonMessage := regexp.MustCompile(`(?s)"(reason\.[^"]+)":\s*\{\s*en:\s*"((?:[^"\\]|\\.)*)"\s*,\s*zh:\s*"((?:[^"\\]|\\.)*)"`)
+	for _, rel := range []string{
+		"internal/webui/static/lib/messages/reasons.js",
+		"internal/webui/static/lib/messages/efficiency.js",
+		"internal/webui/static/lib/messages/work.js",
+	} {
+		src := repoFile(t, rel)
+		for _, m := range anyReasonMessage.FindAllStringSubmatch(src, -1) {
+			code := strings.TrimPrefix(m[1], "reason.")
+			en, zh := m[2], m[3]
+			zhByCode[code] = zh
+			if !strings.Contains(en, "{") {
+				zhByEn[en] = zh
+				continue
+			}
+			quotedPlaceholder := regexp.MustCompile(`\\\{(\w+)\\\}`)
+			pat := regexp.QuoteMeta(en)
+			pat = quotedPlaceholder.ReplaceAllStringFunc(pat, func(ph string) string {
+				name := ph[2 : len(ph)-2]
+				val := map[string]string{
+					"title": ".+", "root": ".+", "causes": "[^:]+",
+					"date": "[0-9-]+ [0-9:]+ UTC", "tier": "[a-zA-Z]+", "detection": "[^()]+",
+				}[name]
+				if val == "" {
+					val = `\d+`
+				}
+				return val
+			})
+			templates = append(templates, tmpl{re: regexp.MustCompile("^" + pat + "$"), zh: zh})
+		}
+	}
+
+	lookupZh := func(reason string) (string, bool) {
+		if zh, ok := zhByCode[reason]; ok {
+			return zh, true
+		}
+		if zh, ok := zhByEn[reason]; ok {
+			return zh, true
+		}
+		for _, tp := range templates {
+			if tp.re.MatchString(reason) {
+				return tp.zh, true
+			}
+		}
+		return "", false
+	}
+
+	root := filepath.Join("..", "..")
+	fset := token.NewFileSet()
+	seen := map[string]bool{}
+	for _, pkgDir := range []string{"internal/domain", "internal/evolution", "internal/kernel", "internal/metrics", "internal/broker"} {
+		entries, err := os.ReadDir(filepath.Join(root, pkgDir))
+		if err != nil {
+			t.Fatalf("readdir %s: %v", pkgDir, err)
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+				continue
+			}
+			filePath := filepath.Join(root, pkgDir, e.Name())
+			f, err := parser.ParseFile(fset, filePath, nil, 0)
+			if err != nil {
+				t.Fatalf("parse %s: %v", filePath, err)
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) == 0 {
+					return true
+				}
+				var fnName string
+				switch fun := call.Fun.(type) {
+				case *ast.IndexExpr:
+					if id, ok := fun.X.(*ast.Ident); ok {
+						fnName = id.Name
+					} else if sel, ok := fun.X.(*ast.SelectorExpr); ok {
+						fnName = sel.Sel.Name
+					}
+				case *ast.Ident:
+					fnName = fun.Name
+				case *ast.SelectorExpr:
+					fnName = fun.Sel.Name
+				}
+				if fnName != "Unavailable" {
+					return true
+				}
+				switch arg := call.Args[0].(type) {
+				case *ast.BasicLit:
+					if arg.Kind == token.STRING {
+						if s, err := strconv.Unquote(arg.Value); err == nil && s != "" {
+							seen[s] = true
+						}
+					}
+				case *ast.BinaryExpr:
+					if lit, ok := arg.Y.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+						if s, err := strconv.Unquote(lit.Value); err == nil && s == " is never scanned" {
+							seen["/path/to/repo"+s] = true
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+
+	if len(seen) == 0 {
+		t.Fatal("found no domain.Unavailable literal reasons")
+	}
+	for reason := range seen {
+		zh, ok := lookupZh(reason)
+		if !ok {
+			t.Errorf("domain.Unavailable reason %q has no translation in reasons.js/efficiency.js/work.js", reason)
+			continue
+		}
+		if !containsHan(zh) {
+			t.Errorf("domain.Unavailable reason %q zh %q has no Chinese characters", reason, zh)
 		}
 	}
 }

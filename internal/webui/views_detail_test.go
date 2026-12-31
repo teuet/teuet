@@ -34,6 +34,9 @@ type detailFixture struct {
 	posts         []detailPost
 	gets          map[string]int
 	auditOverride []map[string]any
+	asksOverride  []any
+	rev           int
+	deliverySHA   string
 	steerText     string
 	lateNote      string
 	retainedFrom  string
@@ -437,6 +440,15 @@ func (f *detailFixture) view(id string) map[string]any {
 		}}
 	}
 	if id == "d-w8" {
+		if f.rev > 0 {
+			view["dossier"].(map[string]any)["rev"] = f.rev
+		}
+		if f.deliverySHA != "" {
+			view["dossier"].(map[string]any)["delivery"].(map[string]any)["artifact_sha256"] = f.deliverySHA
+		}
+		if f.asksOverride != nil {
+			view["asks"] = f.asksOverride
+		}
 		if f.steerText != "" {
 			view["steer_texts"] = []any{map[string]any{"id": "s1", "text": f.steerText}}
 		}
@@ -565,6 +577,8 @@ func (f *detailFixture) start(t *testing.T) *httptest.Server {
 		switch mode {
 		case "refuse":
 			writeTestJSON(w, 422, map[string]any{"error": "the delivery changed under you"})
+		case "conflict":
+			writeTestJSON(w, 409, map[string]any{"error": "changed meanwhile"})
 		case "stale_epoch":
 			writeTestJSON(w, 409, map[string]any{"code": "stale_epoch", "error": "stale lease epoch"})
 		case "hang":
