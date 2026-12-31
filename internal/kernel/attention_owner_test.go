@@ -65,12 +65,12 @@ func TestAttentionSplitsOwnerFromL3(t *testing.T) {
 	equal(t, "one line for each item", len(view.Owner)+len(view.L3), len(dossiers))
 
 	// What only the person can settle speaks for its item, whatever else is open there.
-	alert := domain.InboxGroup{Addressee: "u", Tier: domain.InboxP0, Alerts: []domain.Alert{{ID: "x-alert", DossierIDs: []domain.ID{riskDossier.ID}}}}
+	alert := domain.InboxGroup{Addressee: "u", Tier: domain.InboxP0, Alerts: []domain.Alert{{ID: "x-alert", Message: "Overdue", DossierIDs: []domain.ID{riskDossier.ID}}}}
 	w := facts
 	w.groups = append([]domain.InboxGroup{alert}, w.groups...)
 	person := buildAttentionView(w, "u").Owner
 	equal(t, "still the same lines", len(person), len(view.Owner))
-	equal(t, "the question before the alert", slices.ContainsFunc(person, func(l domain.StatusLine) bool { return l.Ref == "a-risk" && l.More == 1 }), true)
+	equal(t, "the question before the alert", slices.ContainsFunc(person, func(l domain.StatusLine) bool { return l.Ref == "a-risk" && slices.Equal(l.Notes, []string{"Overdue"}) }), true)
 }
 
 // attentionFacts is a snapshot of the work with one inbox group for each Ask and finding. The supervisor of "u" is active.

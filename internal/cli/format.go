@@ -303,8 +303,6 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 		if l.Stage != "" {
 			why += ", " + string(l.Stage) + " failed"
 		}
-	case "kr_idle":
-		why = "has no work until " + l.Deadline.DueOn
 	case "quota_left":
 		why = l.Left + " left"
 	case "quota_units":
@@ -326,7 +324,7 @@ func statusText(l domain.StatusLine, asOf time.Time) string {
 	if l.Question != "" {
 		why += ": " + l.Question
 	}
-	for _, alert := range l.CheckAlerts {
+	for _, alert := range slices.Concat(l.CheckAlerts, l.Notes) {
 		why += " · " + alert
 	}
 	if l.More > 0 {

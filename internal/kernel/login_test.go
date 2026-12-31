@@ -24,18 +24,24 @@ func TestDeviceLoginAndFailedProbeShowOneAlert(t *testing.T) {
 	}))(t)
 
 	view := unwrap(ff.svc.AttentionView(ctx, owner, ""))(t)
-	equal(t, "attention entries", len(view.Owner)+len(view.L3), 1)
-	equal(t, "with the person", len(view.Owner), 1)
-	equal(t, "the sign-in notice is shown", view.Owner[0].Ref, notice.ID)
+	equal(t, "nothing to decide", len(view.Owner)+len(view.L3), 0)
+	equal(t, "the sign-in notice is shown", noticeShown(t, ff.fixture, notice.ID), true)
 
 	ff.clock.at = ff.clock.at.Add(15 * time.Minute)
 	check(t, ff.svc.Sweep(ctx))
-	view = unwrap(ff.svc.AttentionView(ctx, owner, ""))(t)
-	if !slices.ContainsFunc(view.Owner, func(line domain.StatusLine) bool {
+	if !slices.ContainsFunc(unwrap(ff.svc.Now(ctx, owner.ID))(t).Status, func(line domain.StatusLine) bool {
 		return strings.Contains(line.Title, "Credential pool pool-a failed health probe")
 	}) {
 		t.Fatal("the credential failure should remain visible after the link expires")
 	}
+}
+
+// noticeShown reports whether the status of the owner shows the alert, which is never a decision.
+func noticeShown(t *testing.T, f *fixture, id domain.ID) bool {
+	t.Helper()
+	return slices.ContainsFunc(unwrap(f.svc.Now(t.Context(), owner.ID))(t).Status, func(l domain.StatusLine) bool {
+		return l.Ref == id && l.Group == domain.StatusWaiting
+	})
 }
 
 // openNotices lists the open notices about topic.
@@ -81,8 +87,7 @@ func TestDeviceLoginIsToldUntilItIsOver(t *testing.T) {
 	equal(t, "a second link joins the first", report(testDeviceURL+"2").ID, first.ID)
 	equal(t, "pushes", strings.Join(pushed, "|"), first.Message+" Sign in: "+testDeviceURL)
 	equal(t, "questions", len(unwrap(ff.db.tx.Asks(ctx, nil))(t)), 0)
-	view := unwrap(ff.svc.AttentionView(ctx, owner, ""))(t)
-	equal(t, "with the person", slices.ContainsFunc(view.Owner, func(l domain.StatusLine) bool { return l.Ref == first.ID }), true)
+	equal(t, "shown to the person", noticeShown(t, ff.fixture, first.ID), true)
 
 	ff.clock.at = ff.clock.at.Add(15 * time.Minute)
 	check(t, ff.svc.Sweep(ctx))

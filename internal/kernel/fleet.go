@@ -535,8 +535,11 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 				// The owner closed this pool on purpose, so nobody has to act (SPEC §8.5).
 				err = c.resolvePoolAlerts(snap.ID, "pool_reserved")
 			} else {
-				tier, key, msg := poolAlertSpec(kind, snap.ID)
-				_, err = c.upsertOperationalAlert(kind, key, node.Owner, tier, msg, nil, &snap.ID)
+				var again bool
+				if again, err = c.failedOverBefore(kind, current, decision.CircuitOpened); err == nil && !again {
+					tier, key, msg := poolAlertSpec(kind, snap.ID)
+					_, err = c.upsertOperationalAlert(kind, key, node.Owner, tier, msg, nil, &snap.ID)
+				}
 			}
 			if err != nil {
 				return domain.PoolSnapshot{}, err
@@ -1784,6 +1787,48 @@ func (c command) resolvePoolAlerts(poolID domain.ID, reason string) error {
 	}
 	key := string(domain.AlertCredentialInvalid) + ":" + string(poolID)
 	return c.endStoredNotices(func(ask domain.Ask) bool { return ask.RootCauseKey == key })
+}
+
+// failedOverBefore reports whether a quota reading only repeats that before was already closed for
+// quota: not newly closed, and not closed by its reserve or for its credential.
+func (c command) failedOverBefore(kind domain.AlertKind, before domain.PoolSnapshot, opened bool) (bool, error) {
+	if kind != domain.AlertFailover || opened || before.ReservePercent != nil && *before.ReservePercent == 100 {
+		return false, nil
+	}
+	alerts, err := c.tx.Alerts(c.ctx, new(domain.AlertOpen))
+	return !slices.ContainsFunc(alerts, func(a domain.Alert) bool {
+		return a.Kind == domain.AlertCredentialInvalid && a.PoolID != nil && *a.PoolID == before.ID
+	}), err
+}
+
+// endFailovers resolves each quota failover none of whose items still waits for a run. Dispatch
+// leaves the closed pool out by itself, and the pool shows with the quota (SPEC §8.5).
+func (c command) endFailovers() error {
+	open := domain.AlertOpen
+	alerts, err := c.tx.Alerts(c.ctx, &open)
+	if err != nil {
+		return err
+	}
+	runs, err := c.tx.ActiveRuns(c.ctx)
+	if err != nil {
+		return err
+	}
+	waiting := map[domain.ID]bool{}
+	for _, run := range runs {
+		if run.DossierID != nil && run.LeaseEpoch == 0 {
+			waiting[*run.DossierID] = true
+		}
+	}
+	for _, a := range alerts {
+		if a.Kind != domain.AlertFailover || a.PoolID == nil ||
+			slices.ContainsFunc(a.DossierIDs, func(id domain.ID) bool { return waiting[id] }) {
+			continue
+		}
+		if err := audit.ResolveAlert(c.ctx, c.tx, c.s.ids, c.actor, a, c.at, "failed_over"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c command) resolveOperationalAlert(kind domain.AlertKind, key, reason string) error {

@@ -1608,7 +1608,7 @@ Dependencies given when an item is filed belong to nobody.
 
 ### 7.4 Inbox
 **Notices.**
-What a member only has to know is an alert of kind `notice`, which ends with its cause.
+What a member only has to know is an alert of kind `notice`, which ends with its cause and is never a decision (§14.1).
 One without an item is about the member's machine, session or credentials and stands with the person, as do `credential_invalid`, `l3_absent` and `hosted_l3_failed` alerts.
 A stored question about a sign-in, session or node that can only be acknowledged ends the same way, as `condition_cleared`.
 
@@ -2127,7 +2127,9 @@ The old run is stopped (§8.3) and its side effects are fenced (§4.10).
   Without one it is retried after a random delay of at most 4 s, drawn once per incident.
 - **Failover.**
   Queued work goes to qualified pools up to each pool's remaining quota.
-  A pool closed for quota makes one aggregated inbox item.
+  A pool closed for quota makes one aggregated inbox item, which is no decision (§14.1).
+  It resolves at the first sweep at which none of the items it names waits for a run, since dispatch leaves the pool out by itself; the pool stays visible with the quota.
+  A later reading of the closed pool does not open it again.
 - **Reserve.**
   The node subtracts the runtime's `reserve` percentage from the governing window's measured remaining quota, clamped at zero, and shows the actual reading beside it.
   Zero is exhausted for new work; running work continues.
@@ -2958,20 +2960,22 @@ An unconfirmed item whose delivery is on its target reads "landed, not yet confi
 Work shows the item details with their rows and links the summary counts for questions, findings and goals awaiting closure to Decisions and quota to Fleet.
 Except for the board, which shows finished pipelines, they read history only for unfinished items: a finished item adds its own row and what still waits on it.
 - **What waits for a member** stands under `needs_you` or `supervisor`: requests to them, their stopped items or ones awaiting decisions, and their open KRs with confirmed items and none left to do.
+  These two groups are the decisions list: a line stands there only when it offers a choice somebody can make now.
+  Of the alerts only `token_waste` does (answered `changed` or `accepted`); any other alert is a note on the line of its item, and one for none or several items has its own line under `waiting`.
   What names no person is everybody's.
   An item that needs another member stands under "waiting" with that name.
 - **Who settles it.**
-  `supervisor` holds what the member's supervisor may settle by the rules that accept its commands: an Ask that is with it (§7.4) or offers an answer it may give with its own token (§4.5), a delivery that an `acceptance` grant lets it approve (§2.4), an audit finding, any alert that is not the person's (§7.4), stopped work, and a KR to close (§2.6.1).
+  `supervisor` holds what the member's supervisor may settle by the rules that accept its commands: an Ask that is with it (§7.4) or offers an answer it may give with its own token (§4.5), a delivery that an `acceptance` grant lets it approve (§2.4), an audit finding, a `token_waste` alert that is not the person's (§7.4), stopped work, and a KR to close (§2.6.1).
   `needs_you` holds the rest, such as an authorization, an approval without a grant, or a question after a platform refusal.
   Without an active supervisor (none assigned, or absent, §5.1) everything stands under `needs_you`.
   Work and the phone show `supervisor` as one closed line with its count; only `needs_you` counts for the badge.
-- An open, unpaused KR with no work left and its due date ahead stands under `waiting` and says that it has no work until then.
+- An open, unpaused KR with no work left and its due date ahead has no line before that date.
   A stopped item that L2 has stands under `waiting` too.
 - Each live item has one line: title, ID, why, since when, what comes next.
   Running and waiting lines also carry role, round, model, and merge queue position when present.
   A waiting one names what it waits for and its state; an Ask with the supervisor (§7.4) says so.
-- An Ask or P0/P1 alert or finding moves its one item to the group that settles it, or has its own line for none or several.
-  The line of an item with several names what only the person can settle first, then any other question, then an alert or finding, and counts the rest.
+- An Ask, P0/P1 finding or `token_waste` alert moves its one item to the group that settles it, or has its own line for none or several.
+  The line of an item with several names what only the person can settle first, then any other question, then a finding, and counts the rest.
 - The reason of a stop comes from evidence of the current goal revision (failed tests with the first error lines, the first P0/P1 finding, or what the run said last), redacted and at most 300 characters; unreadable evidence is named (K7).
 - Without `--all` at most 60 lines are printed and the rest counted: running and waiting items claim room before less important groups, and goals without remaining work collapse into one line with a count; `--since` keeps changes.
   `teuet status` also counts failed reviewer repairs and continued sessions of 24 hours, and warns of a hosted supervisor without a session or brief.

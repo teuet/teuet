@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Decisions lists only what somebody can choose now. Notices and alerts without an answer (all but `token_waste`) are notes on their item or wait in status, a quota failover alert resolves once the failover is done, and a key result with a due date ahead has no status line (`kr_idle` and the line's `deadline` are gone; `notes` is new).
 - Retrying `teuet ask request` with the same `--action-token` and request returns the original Ask, even after an answer or timeout.
 - Fleet repositories no longer show "scanned" when `last_success` is unavailable, and Efficiency shows the "all history" window note and button title only when recorded history is no longer than the chosen window.
 

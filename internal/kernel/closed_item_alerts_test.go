@@ -30,7 +30,7 @@ func TestUpstreamChangedAlertNarrowsAndResolvesOnClose(t *testing.T) {
 		t.Helper()
 		now := unwrap(f.svc.Now(ctx, owner.ID))(t)
 		return slices.ContainsFunc(now.Status, func(l domain.StatusLine) bool {
-			return l.Group == domain.StatusNeedsYou && l.Ref == alertID
+			return l.Group == domain.StatusWaiting && l.Ref == alertID
 		})
 	}
 
@@ -40,7 +40,7 @@ func TestUpstreamChangedAlertNarrowsAndResolvesOnClose(t *testing.T) {
 	if !slices.Equal(alerts[0].DossierIDs, domain.OrderedIDs([]domain.ID{d1.ID, d2.ID})) {
 		t.Fatalf("dossier IDs = %v, want %v", alerts[0].DossierIDs, domain.OrderedIDs([]domain.ID{d1.ID, d2.ID}))
 	}
-	equal(t, "shown under Needs you", inStatus(alertID), true)
+	equal(t, "shown as waiting", inStatus(alertID), true)
 
 	// Closing the first dependent narrows the alert to only the second.
 	f.steer(f.dossier(d1.ID), domain.SteerCancel, domain.SteerPayload{})
@@ -52,12 +52,21 @@ func TestUpstreamChangedAlertNarrowsAndResolvesOnClose(t *testing.T) {
 	if strings.Contains(alerts[0].Message, d1.DisplayTitle()) || !strings.Contains(alerts[0].Message, d2.DisplayTitle()) {
 		t.Fatalf("message after first close = %q", alerts[0].Message)
 	}
-	equal(t, "still shown under Needs you", inStatus(alertID), true)
+	// With one item left, the alert is a note on the line of that item.
+	note := func() []string {
+		t.Helper()
+		line := lineOf(unwrap(f.svc.Now(ctx, owner.ID))(t).Status, d2.ID)
+		if line == nil {
+			return nil
+		}
+		return line.Notes
+	}
+	equal(t, "still shown", len(note()), 1)
 
 	// Closing the second dependent resolves the alert and removes it from status.
 	f.steer(f.dossier(d2.ID), domain.SteerCancel, domain.SteerPayload{})
 	equal(t, "no open alerts left", len(openAlerts()), 0)
-	equal(t, "gone from Needs you", inStatus(alertID), false)
+	equal(t, "gone from status", inStatus(alertID) || len(note()) > 0, false)
 	all := unwrap(f.db.tx.Alerts(ctx, nil))(t)
 	equal(t, "alert resolved", all[0].State, domain.AlertResolved)
 }
@@ -127,7 +136,7 @@ func TestReopenedUpstreamAlertStaysUntilReopenedItemCloses(t *testing.T) {
 		t.Helper()
 		now := unwrap(ff.svc.Now(ctx, owner.ID))(t)
 		for _, line := range now.Status {
-			if line.Group == domain.StatusNeedsYou && line.DossierID == closedDep.ID &&
+			if line.Group == domain.StatusWaiting && line.DossierID == closedDep.ID &&
 				line.Why == "alert" && strings.Contains(line.Question, "reopened") {
 				return line.Ref
 			}

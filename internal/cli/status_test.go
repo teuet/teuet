@@ -222,11 +222,11 @@ func TestStatusCloseCommand(t *testing.T) {
 	}
 }
 
-func TestStatusSaysAGoalHasNoWorkUntilItsDate(t *testing.T) {
-	line := domain.StatusLine{Group: domain.StatusWaiting, Ref: "id-kr-000000kr000001", Title: "Ship v1", Why: "kr_idle", Since: testTime.Add(-time.Hour),
-		Deadline: &domain.Deadline{DueOn: "2026-02-01"}}
-	if got, want := statusText(line, testTime), "Ship v1 [kr000001]  has no work until 2026-02-01  1h ago"; got != want {
-		t.Errorf("statusText = %q, want %q", got, want)
+func TestStatusShowsTheNotesOfAnItem(t *testing.T) {
+	line := domain.StatusLine{Group: domain.StatusWaiting, Ref: "id-kr-000000kr000001", Title: "Ship v1", Why: "waiting",
+		Notes: []string{"Pool p quota exhausted"}, Since: testTime.Add(-time.Hour)}
+	if got := statusText(line, testTime); !strings.Contains(got, "· Pool p quota exhausted") {
+		t.Errorf("statusText = %q, want the note", got)
 	}
 }
 

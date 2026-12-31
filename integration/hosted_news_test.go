@@ -190,6 +190,11 @@ func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 		Question: "Authorize the release?", Options: []string{"approve", "deny"},
 	})
 	check(t, err)
+	transfer, err := f.l0.OpenAsk(t.Context(), owner, kernel.AskRequest{
+		Addressee: carol.ID, Kind: domain.AskAuthorization, DossierIDs: []domain.ID{otherItem.ID},
+		Question: "Authorize the transfer?", Options: []string{"approve", "deny"},
+	})
+	check(t, err)
 	finding := f.submitFinding(audited, domain.SeverityP0)
 	f.reportAttentionMergeConflict(conflict)
 
@@ -199,11 +204,10 @@ func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 	}
 	daveWaits := []waitCase{
 		{d, "ask", "answer", "answer it", ask.Question},
-		{late, "alert", "look", "look into it", "Checklist is overdue"},
 		{audited, "finding", "acknowledge", "acknowledge or dismiss it", finding.RecommendedAction},
 		{conflict, "ask", "answer", "answer it", "release-notes.txt"},
 	}
-	carolWaits := []waitCase{{otherItem, "alert", "look", "look into it", "Transfer is overdue"}}
+	carolWaits := []waitCase{{otherItem, "ask", "answer", "answer it", transfer.Question}}
 	lineFor := func(lines []domain.StatusLine, id domain.ID) *domain.StatusLine {
 		i := slices.IndexFunc(lines, func(l domain.StatusLine) bool { return l.DossierID == id })
 		if i < 0 {
@@ -274,15 +278,19 @@ func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 		checkLines(string(member)+" brief", brief.Waiting, side.lines, side.waits, side.excluded)
 	}
 	line := lineFor(daveStatus, d.ID)
-	if line.Ref != ask.ID || line.More != 1 {
-		t.Fatalf("status did not show the question before the alert: %+v", line)
+	if line.Ref != ask.ID || !slices.Equal(line.Notes, []string{"Release is overdue"}) {
+		t.Fatalf("status did not show the question with a note of the alert: %+v", line)
+	}
+	// An alert offers nothing to choose: its item waits for nobody and says what it was told.
+	if line := lineFor(daveStatus, late.ID); line == nil || line.WaitsForMember(person.ID) || !slices.Equal(line.Notes, []string{"Checklist is overdue"}) {
+		t.Fatalf("status of the overdue item = %+v", line)
 	}
 	if line := lineFor(daveStatus, conflict.ID); line.SupervisorSince == nil {
 		t.Fatalf("conflict did not go to Dave's supervisor: %+v", line)
 	}
 
 	var news domain.WaitInboxResult
-	host.poll("the four waits in the hosted wake", func() bool {
+	host.poll("the three waits in the hosted wake", func() bool {
 		return json.Unmarshal([]byte(state("l3-news-dave.json")), &news) == nil &&
 			!slices.ContainsFunc(daveWaits, func(tc waitCase) bool {
 				return lineFor(news.Status, tc.item.ID) == nil || lineFor(news.Open, tc.item.ID) == nil
@@ -318,9 +326,6 @@ func TestHostWithItsOwnHomeWaitsForItsMember(t *testing.T) {
 						line := lineFor(side.lines, tc.item.ID)
 						match := fmt.Sprintf("el => [%q,%q,%q].every(text => el.textContent.includes(text))",
 							line.Title, tc.reason, tc.nextText)
-						if tc.item.ID == d.ID {
-							match = fmt.Sprintf("el => (%s)(el) && el.textContent.includes('(+1)')", match)
-						}
 						page.Wait(t, fmt.Sprintf(`[...document.querySelectorAll(%q)].some(%s)`, view.rows, match))
 					}
 					for _, tc := range side.excluded {

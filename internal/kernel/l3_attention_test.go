@@ -43,8 +43,7 @@ func TestHostedL3PromptIsToldUntilItIsOver(t *testing.T) {
 			}
 			again := wait(6*time.Minute, domain.L3AttentionAwaitingInput)
 			equal(t, "told once", len(again) == 1 && again[0].ID == told[0].ID, true)
-			view := unwrap(f.svc.AttentionView(t.Context(), owner, ""))(t)
-			equal(t, "with the person", len(view.Owner), 1)
+			equal(t, "shown to the person", noticeShown(t, f.fixture, told[0].ID), true)
 			end(f, node.ID)
 			check(t, f.svc.Sweep(t.Context()))
 			equal(t, "told when it is over", len(openNotices(t, f.fixture, noticeL3Attention)), 0)

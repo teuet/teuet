@@ -412,12 +412,12 @@ func TestFindingsDoNotExpire(t *testing.T) {
 	wakes, _ := f.asked()
 	equal(t, "L2 is not asked about an open item", wakes, 0)
 
-	// The person's alert takes precedence on the item's single status line during the absence.
+	// The absence alert is a note on the item's line, which holds the finding to decide.
 	status := func() *domain.StatusLine {
 		return lineOf(unwrap(f.svc.Now(f.ctx, owner.ID))(t).Status, f.d.ID)
 	}
 	line := status()
-	if line == nil || line.Group != domain.StatusNeedsYou || line.Why != "alert" || !strings.Contains(line.Question, "open-0") || strings.Contains(line.Question, "open-1") {
+	if line == nil || line.Group != domain.StatusNeedsYou || line.Why != "finding" || len(line.Notes) != 1 || !strings.Contains(line.Notes[0], "open-0") || strings.Contains(line.Notes[0], "open-1") {
 		t.Fatalf("expected the absence alert naming only the P0 finding, got %+v", line)
 	}
 

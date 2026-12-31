@@ -90,7 +90,7 @@ func (s *service) sweep(ctx context.Context, cursor int64, runs []domain.Run) er
 				return err
 			}
 		}
-		for _, step := range []func() error{c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepStoppedCommits, c.sweepCoalesce, c.sweepBatchSuite} {
+		for _, step := range []func() error{c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepStoppedCommits, c.sweepCoalesce, c.sweepBatchSuite, c.endFailovers} {
 			if err := step(); err != nil {
 				return err
 			}

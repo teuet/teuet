@@ -139,6 +139,10 @@ func TestCombinedFailureTellsEachOwnerOnce(t *testing.T) {
 			}
 		}
 	}
+	// A notice offers nothing to choose, so it is no decision while the branch is red either.
+	for _, told := range open() {
+		equal(t, "decisions while red", len(decisions(t, ff.fixture, told[0].ID)), 0)
+	}
 	report("green", domain.VerificationPass, nil)
 	equal(t, "notices after a green suite", len(open()), 0)
 }

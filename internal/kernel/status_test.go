@@ -118,7 +118,7 @@ func TestStatusPlacesEveryItemInItsGroup(t *testing.T) {
 
 	for id, want := range map[domain.ID]string{
 		"approve": "needs_you decision approve", "planner": "needs_you decision decide", "asked": "needs_you ask answer",
-		"ask-3": "needs_you ask answer", "overdue": "needs_you alert look",
+		"ask-3": "needs_you ask answer", "overdue": "waiting waiting start",
 		"failed": "needs_you failed decide", "parked": "needs_you parked reactivate", "orphan": "needs_you waiting decide",
 		"working": "running running verify",
 		"blocked": "waiting waiting start", "timed": "waiting parked resume", "quota": "waiting failed retry",
@@ -132,6 +132,7 @@ func TestStatusPlacesEveryItemInItsGroup(t *testing.T) {
 			t.Errorf("%s: %q, want %q (%+v)", id, got, want, line)
 		}
 	}
+	equal(t, "alert", strings.Join(f.line("overdue").Notes, "|"), "Overdue since yesterday")
 	equal(t, "question", f.line("asked").Question, "Which way?")
 	equal(t, "further entries", f.line("asked").More, 1)
 	equal(t, "title without an item", f.line("ask-3").Title, "Is the fleet ready?")

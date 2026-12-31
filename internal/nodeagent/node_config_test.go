@@ -401,13 +401,15 @@ func TestDrainingNodeKeepsItsConfig(t *testing.T) {
 	x.equal("config error of the old process", recorder.last.ConfigError, "")
 }
 
-// waiting lists what the member wait view shows the owner as waiting for the person.
+// waiting lists the alerts the status shows the owner: notices to read, with nothing to choose.
 func (x *externalDrill) waiting() (texts []string) {
 	x.t.Helper()
-	view, err := x.l0.AttentionView(x.ctx, x.owner, "")
+	view, err := x.l0.Now(x.ctx, x.owner.ID)
 	x.ok(err)
-	for _, line := range view.Owner {
-		texts = append(texts, line.Title)
+	for _, line := range view.Status {
+		if line.Why == "alert" {
+			texts = append(texts, line.Title)
+		}
 	}
 	return texts
 }

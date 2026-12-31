@@ -81,9 +81,9 @@ func TestM3BrowserViewsAndLiveWrites(t *testing.T) {
 		case "activity":
 			page.Wait(t, fmt.Sprintf(`[...document.querySelectorAll('[data-key="verdict:%s"] .pill-danger')].some(e => e.textContent === 'denied')`, f.delegated.ID))
 		case "decisions":
-			// The Ask and the open finding ride on their item. Only the person may answer; the supervisor has an alert.
+			// The Ask and the open finding ride on their item. Only the person may answer; an alert is nothing to decide.
 			page.Wait(t, fmt.Sprintf(`document.querySelector('[data-section="needs-you"] [data-key="%s"] [data-attention-item]')
-				&& document.querySelectorAll('[data-section="l3-handling"] .decisions-l3-row').length === 1`, f.dossier.ID))
+				&& document.querySelectorAll('[data-section="l3-handling"] .decisions-l3-row').length === 0`, f.dossier.ID))
 		case "fleet":
 			// K7: the missing quota reading is stated in words, never as its raw reason token.
 			page.Wait(t, `document.querySelector('#view-root').innerText.includes('no credential pools reported')

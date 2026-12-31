@@ -1220,7 +1220,7 @@ export function whyText(l) {
   if (l.why === "running" || l.why === "failed") why = t(`work.phrase.${l.why}`, { stage: stageName(l.stage || "work") });
   else if (l.why === "waiting") why = t("work.phrase.waiting");
   else if (l.group === "waiting" && l.member) why = t("work.why.member", { why: t(`work.why.${l.why}`), member: l.member });
-  else why = t(`work.why.${l.why}`, { left: l.left || "", date: l.deadline?.due_on || "" });
+  else why = t(`work.why.${l.why}`, { left: l.left || "" });
   return l.return?.kind ? `${t(`work.phrase.${l.return.kind}`)} · ${why}` : why;
 }
 
