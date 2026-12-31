@@ -102,6 +102,9 @@ export async function update(root, ctx = {}) {
 
 function mark(s) {
   s.nav.setValue(s.section);
+  if (s.section !== 'efficiency' && s.windowRow.contains(document.activeElement)) {
+    s.nav.items.get(s.section).focus({ preventScroll: true });
+  }
   s.windowRow.hidden = s.section !== 'efficiency';
   if (s.section !== 'efficiency') s.windowNote.textContent = '';
   s.windows.setValue(s.days);

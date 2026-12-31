@@ -847,8 +847,8 @@ export function renderSwitch(opts = {}) {
     });
     node.addEventListener("keydown", (e) => {
       if (e.altKey || e.ctrlKey || e.metaKey) return;
-      if (e.key === "ArrowRight") { e.preventDefault(); moveFrom(idx, 1); }
-      else if (e.key === "ArrowLeft") { e.preventDefault(); moveFrom(idx, -1); }
+      if (e.key === "ArrowRight" || (itemRole === "radio" && e.key === "ArrowDown")) { e.preventDefault(); moveFrom(idx, 1); }
+      else if (e.key === "ArrowLeft" || (itemRole === "radio" && e.key === "ArrowUp")) { e.preventDefault(); moveFrom(idx, -1); }
       else if (e.key === "Home") { e.preventDefault(); moveEdge(false); }
       else if (e.key === "End") { e.preventDefault(); moveEdge(true); }
     });

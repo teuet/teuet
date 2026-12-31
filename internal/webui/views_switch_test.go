@@ -119,6 +119,13 @@ func TestSwitchKeyboardNavigationAcrossPages(t *testing.T) {
 	if got := js(`return document.activeElement?.dataset.days`); got != "14" {
 		t.Errorf("Insights window switch after ArrowLeft = %q, want 14", got)
 	}
+	for _, step := range []struct{ key, days string }{{"ArrowDown", "7"}, {"ArrowUp", "14"}} {
+		if got := js(`const event = new KeyboardEvent('keydown', { key: '` + step.key + `', bubbles: true, cancelable: true });
+			document.activeElement.dispatchEvent(event);
+			return [event.defaultPrevented, document.activeElement.dataset.days, document.querySelector('[role="radio"][aria-checked="true"]').dataset.days].join('|')`); got != "true|"+step.days+"|"+step.days {
+			t.Errorf("Insights window after %s = %q, want prevented, focused and selected %sd", step.key, got, step.days)
+		}
+	}
 
 	// Insights section switch via ArrowRight/ArrowLeft.
 	browser.Eval(t, `(() => {
@@ -209,13 +216,25 @@ func TestSwitchBackForwardKeepsChromeAndScroll(t *testing.T) {
 	].join('|')`); got != "true|1|evolution" {
 		t.Errorf("Insights after Forward = %q, want true|1|evolution", got)
 	}
+
+	// Back hides the focused window picker. The destination link must take focus.
+	browser.Click(t, `[data-section-link="efficiency"]`)
+	browser.WaitSelector(t, `[data-view="efficiency"]`)
+	browser.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "rawKeyDown", "key": "Tab", "windowsVirtualKeyCode": 9}, nil)
+	browser.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": "Tab", "windowsVirtualKeyCode": 9}, nil)
+	browser.Wait(t, `document.activeElement.matches('[role="radio"][aria-checked="true"]')`)
+	browser.Eval(t, `history.back()`)
+	browser.WaitSelector(t, `[data-view="evolution"]`)
+	if got := js(`return document.activeElement.dataset.sectionLink || document.activeElement.tagName`); got != "evolution" {
+		t.Errorf("focus after Back from the window picker = %q, want evolution", got)
+	}
 	browser.AssertClean(t)
 
 	// Activity: Feed -> Decisions -> Back -> Forward.
 	var team atomic.Pointer[domain.TeamView]
 	lines := make([]domain.TeamDecision, 0, 25)
 	for i := 1; i <= 25; i++ {
-		lines = append(lines, feedLine("d-"+string(rune('a'+i%26))+string(rune('0'+i/10)), "landed", time.Duration(i)*time.Minute, "O1.KR1.W1"))
+		lines = append(lines, feedLine("d-"+string(rune('a'+i%26))+string(rune('0'+i/10)), "landed", time.Duration(i)*time.Hour, "O1.KR1.W1"))
 	}
 	team.Store(feedView(lines...))
 	actSrv := activityShell(t, &team)
@@ -229,12 +248,16 @@ func TestSwitchBackForwardKeepsChromeAndScroll(t *testing.T) {
 			document.querySelector('.activity-switch'),
 			document.querySelector('.activity-switch .switch-mark'),
 		];
-		window.scrollTo(0, 120);
+		window.scrollTo(0, 60);
 		const dec = document.querySelector('[data-section-link="decisions"]');
+		if (window.scrollY !== 60 || dec.getBoundingClientRect().top < 48) throw Error("expected a scrolled Feed with the switch visible");
 		dec.focus({ preventScroll: true });
 		dec.click();
 	})()`)
 	browser.WaitSelector(t, `[data-view="decisions"]`)
+	if got := browser.EvalInt(t, `window.scrollY`); got != 0 {
+		t.Fatalf("empty Decisions should clamp scroll to zero, got %d", got)
+	}
 	if got := js(`return window.__actChrome.every((n) => n && n.isConnected) && document.querySelector('.activity-switch').dataset.active === '1'`); got != "true" {
 		t.Fatalf("Activity click rebuilt chrome or missed active=1")
 	}
@@ -242,6 +265,9 @@ func TestSwitchBackForwardKeepsChromeAndScroll(t *testing.T) {
 	// Browser Back: Decisions -> Feed without rebuilding the page.
 	browser.Eval(t, `history.back()`)
 	browser.WaitSelector(t, `[data-view="activity-feed"]`)
+	if got := browser.EvalInt(t, `window.scrollY`); got != 60 {
+		t.Errorf("Feed scroll after Back = %d, want 60", got)
+	}
 	if got := js(`return [
 		window.__actChrome.every((n) => n && n.isConnected),
 		document.querySelector('.activity-switch').dataset.active,

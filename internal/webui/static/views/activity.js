@@ -478,6 +478,10 @@ function applyFeed(fs, team) {
   patchFeed(fs, animate);
   sync(fs.extras, extras(fs));
   fs.painted = true;
+  if (fs.restoreY != null && fs.page.isConnected) {
+    window.scrollTo(0, fs.restoreY);
+    fs.restoreY = null;
+  }
 }
 
 function failFeed(fs, err, retry) {
@@ -742,6 +746,7 @@ export async function render(root, ctx = {}) {
       dataset: { sectionLink: name },
     })),
     onChange: (name) => {
+      if (s.section === 'feed') history.replaceState({ feedY: window.scrollY }, '');
       s.section = name;
       history.pushState(null, '', hashOf(name));
       showSection(s, true);
@@ -764,6 +769,11 @@ export function followHash(root, ctx = {}) {
     s.section = next;
     s.nav.setValue(next);
     showSection(s, true);
+    // A short Decisions page can clamp native scroll restoration before the Feed exists.
+    if (next === 'feed' && history.state?.feedY != null) {
+      if (s.fs.painted) window.scrollTo(0, history.state.feedY);
+      else s.fs.restoreY = history.state.feedY;
+    }
     return true;
   }
   if (s.section === 'feed' && s.fs) {
