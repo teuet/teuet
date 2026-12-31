@@ -209,6 +209,8 @@
 .kr-cancel-toggle[hidden], .kr-more[hidden], .kr[aria-expanded="false"] .kr-more { display: none; }
 .kr-cancel-rows[hidden] { display: none; }
 .kr-cancel-rows .w-title { color: var(--muted); }
+.kr-number-history { margin: 0; padding: 8px var(--pad) 8px calc(var(--rail) + var(--pad)); border-top: 1px solid var(--line-soft); box-sizing: border-box; }
+.kr-number-history[hidden] { display: none; }
 
 /* Item row: the six-stage track is the live-row progress; a landed row is one short line with six dots and no
    flag (2.5). The transparent left border keeps the Key Result's rail in sight. */

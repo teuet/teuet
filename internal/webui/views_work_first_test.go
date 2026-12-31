@@ -36,11 +36,13 @@ func TestWorkKeyResultShowsItsFirstItems(t *testing.T) {
 	t.Parallel()
 	running := func(ns ...int) []wItem { return numbered(domain.DossierRunning, domain.PipelineRunning, ns...) }
 	board := func(big []wItem) domain.BoardView {
-		return markFirst(workBoard([]wObj{{title: "Objective", krs: []wKR{
+		v := markFirst(workBoard([]wObj{{title: "Objective", krs: []wKR{
 			{title: "Big", items: big, cancelled: 2},
 			{title: "Small", items: landed(5)},
 			{title: "Long", items: landed(40)},
 		}}, {title: "Below", krs: []wKR{{title: "A", items: landed(8)}, {title: "B", items: landed(8)}, {title: "C", items: landed(8)}, {title: "D", items: landed(8)}}}}))
+		v.Lanes[0].KeyResults[0].FoldedHandles = []string{"W6"}
+		return v
 	}
 	view := board(cat(landed(19), running(20), numbered(domain.DossierConfirmed, "", 21, 22, 23, 24, 25, 26, 27, 28, 29, 30)))
 	h := newWorkShell(t, view)
@@ -68,6 +70,9 @@ func TestWorkKeyResultShowsItsFirstItems(t *testing.T) {
 	}
 	if got := js(`const m = document.querySelector('[data-key="kr:kr-1-2"] .kr-more'); return [m.hidden, m.tagName].join()`); got != "true,BUTTON" {
 		t.Errorf("button of a Key Result with five items = %s, want hidden", got)
+	}
+	if got := js(`const c = ` + big + `.querySelector(".kr-cancel-toggle"), h = ` + big + `.querySelector(".kr-number-history"), cl = getComputedStyle(c).paddingLeft, hl = getComputedStyle(h).paddingLeft; return [h.hidden, parseFloat(hl) > 0, hl === cl].join()`); got != "false,true,true" {
+		t.Errorf("number-history inset = %s, want visible with same left inset as cancelled line", got)
 	}
 
 	// j walks the rows that are shown: after the last of them comes the next Key Result.
