@@ -160,7 +160,7 @@ func (c command) notifyMember(memberID domain.ID, entityKind domain.EntityKind, 
 
 // TransferDossier gives an item to another team member (SPEC §7.1).
 // Only a person may do it: the owner, or any human member when the owner is no longer in the team.
-// The item, its runs and its evidence stay as they are; open questions move to the new owner;
+// The item, its runs and its evidence stay as they are; unanswered questions move to the new owner;
 // the new owner and their supervisor are told.
 func (s *service) TransferDossier(ctx context.Context, actor domain.Principal, id, to domain.ID, reason string) (domain.Dossier, error) {
 	if actor.Kind != domain.PrincipalHuman {
@@ -216,7 +216,8 @@ func (s *service) TransferDossier(ctx context.Context, actor domain.Principal, i
 		}
 		for _, a := range asks {
 			shared := len(a.DossierIDs) > 1
-			if a.State != domain.AskOpen || (!shared && a.Addressee != d.Owner) {
+			unanswered := a.State == domain.AskOpen || a.KeepsWaiting(asks, d.ID)
+			if !unanswered || (!shared && a.Addressee != d.Owner) {
 				continue
 			}
 			updated := a
@@ -228,12 +229,16 @@ func (s *service) TransferDossier(ctx context.Context, actor domain.Principal, i
 			ev := c.event(domain.EventDossierTransferred, domain.EntityAsk, a.ID, &d.ID)
 			ev.Detail.ReasonCode = reason
 			ev.Detail.RelatedIDs = []domain.ID{d.Owner, to}
-			if err := c.tx.UpdateAsk(ctx, domain.AskOpen, updated, ev); err != nil {
+			if err := c.tx.UpdateAsk(ctx, a.State, updated, ev); err != nil {
 				return domain.Dossier{}, err
 			}
 			if shared {
 				source := a.ID
 				a.DossierIDs = []domain.ID{d.ID}
+				// A timed-out question reopens for the new owner with its original time to answer.
+				if a.State == domain.AskTimedOut {
+					a.State, a.ClosedAt, a.Deadline = domain.AskOpen, nil, c.at.Add(a.Deadline.Sub(a.OpenedAt))
+				}
 				a.Addressee, a.OpenedAt = to, c.at
 				if _, err := c.insertAskWithDetails(a, nil, source); err != nil {
 					return domain.Dossier{}, err

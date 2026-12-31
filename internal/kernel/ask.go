@@ -190,6 +190,12 @@ func (c command) prepareAsk(ask *domain.Ask) error {
 		if domain.TerminalState(d.State) {
 			return invalid("cannot open an Ask on a terminal dossier")
 		}
+		// An Ask can hold or park its item.
+		if canPlan(c.actor) {
+			if err := c.requireMayChangeItem(d.Owner, d.ID); err != nil {
+				return err
+			}
+		}
 		if ask.Addressee == "" && defaultOwner != "" && defaultOwner != d.Owner {
 			return invalid("Ask for multiple owners requires an addressee")
 		}

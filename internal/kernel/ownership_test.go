@@ -304,6 +304,15 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 				return err
 			}
 		}},
+		{"an ask that parks on timeout", []domain.Principal{bob, bobSup}, mine, func(_ *testing.T, f *fixture, d domain.Dossier) func(domain.Principal) error {
+			return func(actor domain.Principal) error {
+				_, err := f.svc.OpenAsk(ctx, actor, AskRequest{
+					Kind: domain.AskProductTradeoff, DossierIDs: []domain.ID{d.ID}, Question: "Stop?",
+					Options: []string{"yes", "no"}, TimeoutDefault: domain.TimeoutPark,
+				})
+				return err
+			}
+		}},
 		{"l2 off", everyone, mine, func(_ *testing.T, f *fixture, d domain.Dossier) func(domain.Principal) error {
 			return func(actor domain.Principal) error {
 				return f.svc.SwitchL2(ctx, actor, d.ID, false, domain.Setting{Reason: "mine"})
@@ -703,6 +712,34 @@ func TestTransferKeepsUntransferredItemsQuestionWithItsOwner(t *testing.T) {
 	equal(t, "separate question still open", unwrap(f.svc.Ask(ctx, split.ID))(t).State, domain.AskOpen)
 	answered = unwrap(f.svc.AnswerAsk(ctx, bob, AskAnswer{AskID: split.ID, Option: "expanded"}))(t)
 	equal(t, "transferred answer", *answered.AnswerOption, "expanded")
+}
+
+func TestTransferMovesTimedOutQuestions(t *testing.T) {
+	ctx := t.Context()
+	bob := domain.Principal{Kind: domain.PrincipalHuman, ID: "bob"}
+	for _, shared := range []bool{false, true} {
+		f := newFixture(t)
+		unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: bob.ID, Timezone: "UTC"}))(t)
+		items := []domain.ID{f.create().ID}
+		if shared {
+			items = append(items, f.create().ID)
+		}
+		ask := unwrap(f.svc.OpenAsk(ctx, owner, AskRequest{
+			Kind: domain.AskProductTradeoff, DossierIDs: items, Question: "Which format?", Options: []string{"compact", "expanded"},
+		}))(t)
+		f.clock.at = ask.Deadline
+		check(t, f.svc.Sweep(ctx))
+		equal(t, "timed out", unwrap(f.svc.Ask(ctx, ask.ID))(t).State, domain.AskTimedOut)
+		unwrap(f.svc.TransferDossier(ctx, owner, items[0], bob.ID, "bob continues"))(t)
+
+		moved := unwrap(f.db.tx.Asks(ctx, &items[0]))(t)
+		equal(t, "one question on the transferred item", len(moved), 1)
+		equal(t, "new addressee", moved[0].Addressee, bob.ID)
+		if _, err := f.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: moved[0].ID, Option: "compact"}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("shared=%v: former owner answers: err = %v, want forbidden", shared, err)
+		}
+		unwrap(f.svc.AnswerAsk(ctx, bob, AskAnswer{AskID: moved[0].ID, Option: "expanded"}))(t)
+	}
 }
 
 func TestTransferDossier(t *testing.T) {

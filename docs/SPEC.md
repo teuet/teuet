@@ -1559,7 +1559,7 @@ With insufficient samples, proposals argue from named cases.
 Its owner; the owner's supervisor; L2 and the rules of L0 within their limits.
 Every principal acts for one member: a person and their supervisor for the member whose ID they carry (§7.6), a node for its owner, a run for the owner of its item.
 One kernel check compares that member with the `owner` of the item or node, whatever the kind of the principal; what is reserved to the person (§7.8) stays so.
-- On an item it gates filing it for a member, every steer scope but a plain remark (so also caps, park, cancel and `--now`), `order`, `first`, title, due date, `move`, `fold`, `okr prune --apply`, claiming work for it, a person's verdict, direct or relayed, a decision on its audit finding, and a recheck that reopens it.
+- On an item it gates filing it for a member, every steer scope but a plain remark (so also caps, park, cancel and `--now`), `order`, `first`, title, due date, `move`, `fold`, `okr prune --apply`, claiming work for it, an Ask a person or supervisor opens on it, a person's verdict, direct or relayed, a decision on its audit finding, and a recheck that reopens it.
   `limit` on a KR and `l2 on|off` need it for the goal's owner, if set, and for every unfinished item beneath.
 - On a machine it gates `limit node/<ID>`; `limit` on a runtime needs it for every machine that offers the runtime.
   Leases follow §9.3.
@@ -1586,9 +1586,9 @@ The owner's supervisor, or without one the owner, is told once.
 
 **Transfer.**
 `teuet dossier transfer <item> --to <member> --reason "..."`: only by the owner in person, or by any human member when the owner left the team.
-The item, its runs and evidence stay, open questions move, and the new owner and their supervisor are told.
-For a shared open question, the items that stay keep the original question and its addressee.
-The transferred item gets its own question for the new owner in the same transaction, with a history link to the original.
+The item, its runs and evidence stay, open and timed-out `keep_waiting` questions move, and the new owner and their supervisor are told.
+For a shared such question, the items that stay keep the original question and its addressee.
+The transferred item gets its own open question for the new owner in the same transaction, with a history link to the original.
 Both questions can be answered independently.
 
 **State-mutating steers (CAS).**
