@@ -2815,6 +2815,7 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 		Bases          map[domain.ID]string      `json:"bases,omitempty"`
 		ItemBase       string                    `json:"item_base,omitempty"`
 		ScopedRetry    *domain.ScopedRetry       `json:"scoped_retry,omitempty"`
+		Landed         map[domain.ID]string      `json:"landed,omitempty"`
 	}
 	if d != nil {
 		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
@@ -2896,7 +2897,23 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 		verifier.Checks = slices.DeleteFunc(verifier.Checks, func(check domain.Check) bool {
 			return results[check.ID].Result == domain.VerificationPass
 		})
-		if scoped := results[domain.ScopedCheckID]; scoped.Result == domain.VerificationInconclusive {
+		// A failed check of a landed delivery runs again on the branch tip, apart from what else is owed.
+		failed := slices.DeleteFunc(slices.Clone(verifier.Checks), func(check domain.Check) bool {
+			return !check.Required || check.ReadsBase() || results[check.ID].Result != domain.VerificationFail
+		})
+		if len(failed) > 0 && !checkPublished {
+			landings, err := BranchLandings(ctx, tx, *d)
+			if err != nil {
+				return "", err
+			}
+			if len(landings) > 0 {
+				verifier.Checks, verifier.Landed = failed, make(map[domain.ID]string, len(landings))
+				for id, se := range landings {
+					verifier.Landed[id] = se.ResultRef
+				}
+			}
+		}
+		if scoped := results[domain.ScopedCheckID]; scoped.Result == domain.VerificationInconclusive && verifier.Landed == nil {
 			retry := &domain.ScopedRetry{
 				Implicit: !slices.ContainsFunc(verifier.Checks, func(check domain.Check) bool { return check.ID == domain.ScopedCheckID }),
 			}

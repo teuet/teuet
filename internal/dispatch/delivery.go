@@ -773,6 +773,28 @@ func DeliveryLanded(ctx context.Context, r store.Reader, d domain.Dossier) (bool
 	return len(published) == len(d.RepoTargets), err
 }
 
+// BranchLandings returns the landing of the current delivery on each working branch, or nil
+// unless every target of d is a Git branch that has it.
+func BranchLandings(ctx context.Context, r store.Reader, d domain.Dossier) (map[domain.ID]domain.SideEffect, error) {
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || !d.HasMerge() || d.Bundled() {
+		return nil, nil
+	}
+	runs, err := DeliveryRuns(ctx, r, d)
+	if err != nil {
+		return nil, err
+	}
+	effects, err := PublishedSideEffects(ctx, r, d, runs)
+	if err != nil {
+		return nil, err
+	}
+	for _, target := range d.RepoTargets {
+		if se := effects[target.RepoID]; merge.IsExternal(se) || !domain.ValidOID(se.ResultRef) {
+			return nil, nil
+		}
+	}
+	return effects, nil
+}
+
 // PublishedTargets maps every published repository to its protected commit for this delivery,
 // and an external place to the delivery itself: the node compared what the place holds with it.
 func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (map[domain.ID]string, error) {

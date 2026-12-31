@@ -1118,8 +1118,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	return run, c.touch(d)
 }
 
-// unchangedAnswer admits one clean answer for a delivery and goal. An answer to L0's
-// patch goes straight to L2. The receipt names the delivery the worker compared.
+// unchangedAnswer admits one clean answer for a delivery and goal. An answer to L0's patch goes
+// straight to L2, unless the branch went on after the landing. The receipt names the delivery the
+// worker compared.
 func (c command) unchangedAnswer(d domain.Dossier, run domain.Run, req RunReceipt, design dispatch.DesignStatus) (restated, repeated bool, err error) {
 	if _, conflict := conflictStands(req.ErrorMessage); conflict {
 		return false, false, nil // the delivery cannot land as it is
@@ -1141,7 +1142,11 @@ func (c command) unchangedAnswer(d domain.Dossier, run domain.Run, req RunReceip
 		return false, false, err
 	}
 	if acc.directPatch && (acc.probeFailed || acc.review.ExplicitRejection) {
-		return false, true, nil
+		if acc.review.ExplicitRejection || acc.restated || acc.scopedRegression || acc.baseCheckFailed {
+			return false, true, nil
+		}
+		followed, err := c.landingFollowed(d) // then the check runs once on the branch tip
+		return followed, !followed, err
 	}
 	if acc.review.ExplicitRejection {
 		return false, false, nil

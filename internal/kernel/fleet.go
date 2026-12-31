@@ -2299,7 +2299,7 @@ func (c command) openHoldAsk(d domain.Dossier, key, question string, options ...
 		}
 		if acc != nil {
 			question += " A required check failed on the delivered commit. If the check was wrong and is repaired, " +
-				domain.RerunCheckOption + " runs it again on that commit without a worker."
+				domain.RerunCheckOption + " runs it again without a worker."
 			options = append([]string{domain.RerunCheckOption}, options...)
 		}
 	}
