@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -452,6 +453,20 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 
 func doctorSupervisorCheck(ctx context.Context, home string, cfg nodeRunConfig, discovered []nodeagent.DiscoveredRuntime) doctorCheck {
 	check := doctorCheck{Name: "supervisor", OK: true}
+	// Worker resolution strips host_l3. Read the saved choice before considering candidates.
+	if cfg.HostL3 == nil {
+		file, err := readSetupNodeFile(home)
+		if err == nil && len(file.Host) > 0 {
+			err = json.Unmarshal(file.Host, &cfg.HostL3)
+		}
+		if err != nil {
+			return doctorCheck{Name: check.Name, Detail: redactedError(err).Error()}
+		}
+		if len(file.Host) > 0 && cfg.HostL3 == nil {
+			check.Detail = "disabled (host_l3 is null; open in your own agent when needed)"
+			return check
+		}
+	}
 	if cfg.HostL3 != nil {
 		check.Detail = cfg.HostL3.Runtime
 		if _, err := resolveExecutable(cfg.HostL3.Runtime); err != nil {
@@ -463,10 +478,6 @@ func doctorSupervisorCheck(ctx context.Context, home string, cfg nodeRunConfig, 
 		if note := supervisorContextNote(cfg.HostL3); note != "" {
 			check.Detail += "; " + note
 		}
-		return check
-	}
-	if file, err := readSetupNodeFile(home); err == nil && string(file.Host) == "null" {
-		check.Detail = "disabled (host_l3 is null; open in your own agent when needed)"
 		return check
 	}
 	choice := selectHostRuntime(ctx, cfg.Runtimes, "", discovered, nil)
