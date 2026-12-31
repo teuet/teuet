@@ -1717,7 +1717,9 @@ The legacy join forms with `--no-service` retain their registration-only exit st
 
 Join and `teuet setup` ask on a terminal whether the machine is usually on (yes) and what share of each CLI's quota teuet leaves free for the member's own use (20%), and nothing else, with existing `host_l3` and `reserve` settings as defaults and `--host-l3 yes|no` and `--reserve PERCENT` available without a terminal.
 A usually-on machine starts the hosted supervisor service when supported, a hostable CLI is signed in and the member has no other host.
-A missing CLI, sign-in or tmux is named with the one command that repairs it; "unconfirmed" is only a state that could not be read.
+Automatic selection prefers Claude, then Codex, then Agy, never overwrites an explicit `host_l3` choice, and defaults Agy launches to `--no-server`, `--add-dir` for node state, `--prompt-interactive`, and `--continue` on restart with one fresh retry.
+Because Agy reports no context window, its window stays unknown and the output names `host_l3.context_window`.
+A missing CLI, sign-in or tmux is named with the one command that repairs it, `teuet node doctor` and join output name the chosen CLI or each CLI's reason when none can be used, and "unconfirmed" is only a state that could not be read.
 `--serve-team yes|no` on both commands switches running items of teammates (§9.3), on a registered machine once every answer is valid; alone, `teuet setup --serve-team` asks nothing and changes nothing else.
 
 The closing text and JSON report, in this order: the shared space the member joined; their own supervisor, where it runs and how to tell it a goal; the CLIs that run the member's items on this machine; and whether running items of teammates is on, with the command that changes it.

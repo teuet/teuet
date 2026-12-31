@@ -19,6 +19,7 @@ import (
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/plugin"
 )
 
 func TestSetupAnswers(t *testing.T) {
@@ -397,4 +398,170 @@ func TestServeTeamSwitchAndReportOrder(t *testing.T) {
 	if _, err := parseJoinArgs([]string{"--serve-team", "yes", "--accept-from", "bob"}, runtime.GOOS); err == nil {
 		t.Fatal("two ways to say whose items a machine takes were accepted")
 	}
+}
+
+func TestSetupAgyScriptedCLIs(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses a fake systemd user service")
+	}
+	makeBin := func(t *testing.T, home string, started string, clis ...string) {
+		t.Helper()
+		bin := t.TempDir()
+		t.Setenv("PATH", bin)
+		t.Setenv("HOME", t.TempDir())
+		for _, name := range clis {
+			writeSetupFixture(t, filepath.Join(bin, name), "#!/bin/sh\nexit 0\n")
+		}
+		writeSetupFixture(t, filepath.Join(bin, "systemctl"), "#!/bin/sh\n[ \"$2\" != is-active ] || exit 1\n[ \"$2\" != restart ] || : > "+quoteJoinHome(started)+"\n")
+		writeSetupFixture(t, filepath.Join(bin, "tmux"), "#!/bin/sh\ncase \"$1\" in\n-u) printf '$1\\tteuet-l3-alice\\t123\\t%s\\n' "+
+			quoteJoinHome(filepath.Join(home, stateName, "l3-session-123"))+" ;;\ncapture-pane) printf 'ready\\n' ;;\n*) exit 1 ;;\nesac\n")
+	}
+
+	t.Run("only agy", func(t *testing.T) {
+		started := filepath.Join(t.TempDir(), "started")
+		home := setupTestHome(t, func() domain.HostedL3Lease {
+			if _, err := os.Stat(started); err != nil {
+				return domain.HostedL3Lease{}
+			}
+			return domain.HostedL3Lease{Mode: domain.L3Hosted, NodeID: "local", Runtime: "agy", ExpiresAt: time.Now().Add(time.Hour)}
+		}, `{"runtimes":[{"name":"agy","command":"teuet-runtime-agy"}]}`)
+		makeBin(t, home, started, "agy", "teuet-runtime-agy")
+		settings, err := readNodeConfig(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile, err := readRemote(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		discover := joinDiscover(func(spec nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+			return nodeagent.DiscoveredRuntime{Spec: spec, Qualified: true}
+		})
+		report, _, err := followSetup(t, home, profile, settings, discover)
+		if err != nil || report.SupervisorCLI != "agy" || report.SupervisorNode != "local" ||
+			!strings.Contains(report.SupervisorNote, "host_l3.context_window") ||
+			!strings.Contains(report.text(), "host_l3.context_window") {
+			t.Fatalf("only agy setup = %+v\n%s (%v)", report, report.text(), err)
+		}
+		saved, err := readNodeConfig(home)
+		if err != nil || saved.HostL3 == nil || saved.HostL3.Runtime != "agy" || saved.HostL3.ResumeArgs != nil || saved.HostL3.ContextWindow != 0 {
+			t.Fatalf("saved host_l3 = %+v (%v)", saved.HostL3, err)
+		}
+		doc := doctorSupervisorCheck(t.Context(), home, nodeRunConfig{NodeConfig: saved}, nil)
+		if !doc.OK || doc.Warning || !strings.Contains(doc.Detail, "agy") || !strings.Contains(doc.Detail, "host_l3.context_window") {
+			t.Fatalf("doctor supervisor = %+v", doc)
+		}
+	})
+
+	t.Run("agy and codex prefers codex", func(t *testing.T) {
+		started := filepath.Join(t.TempDir(), "started")
+		home := setupTestHome(t, func() domain.HostedL3Lease {
+			if _, err := os.Stat(started); err != nil {
+				return domain.HostedL3Lease{}
+			}
+			return domain.HostedL3Lease{Mode: domain.L3Hosted, NodeID: "local", Runtime: "codex", ExpiresAt: time.Now().Add(time.Hour)}
+		}, `{"runtimes":[{"name":"agy","command":"teuet-runtime-agy"},{"name":"codex","command":"teuet-runtime-codex"}]}`)
+		makeBin(t, home, started, "agy", "codex", "teuet-runtime-agy", "teuet-runtime-codex")
+		settings, err := readNodeConfig(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile, err := readRemote(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		discover := joinDiscover(func(spec nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+			return nodeagent.DiscoveredRuntime{Spec: spec, Qualified: true}
+		})
+		report, _, err := followSetup(t, home, profile, settings, discover)
+		if err != nil || report.SupervisorCLI != "codex" || report.SupervisorNote != "" {
+			t.Fatalf("agy+codex setup = %+v (%v)", report, err)
+		}
+		saved, err := readNodeConfig(home)
+		if err != nil || saved.HostL3 == nil || saved.HostL3.Runtime != "codex" {
+			t.Fatalf("saved host_l3 = %+v (%v)", saved.HostL3, err)
+		}
+		doc := doctorSupervisorCheck(t.Context(), home, nodeRunConfig{NodeConfig: saved}, nil)
+		if !doc.OK || doc.Warning || doc.Detail != "codex" {
+			t.Fatalf("doctor supervisor = %+v", doc)
+		}
+	})
+
+	t.Run("existing choice is preserved", func(t *testing.T) {
+		const rawCfg = `{"runtimes":[{"name":"claude","command":"teuet-runtime-claude"},{"name":"agy","command":"teuet-runtime-agy"}], "host_l3":{"member":"alice","runtime":"agy","extra_args":["--custom"],"context_window":1048576}}`
+		started := filepath.Join(t.TempDir(), "started")
+		home := setupTestHome(t, func() domain.HostedL3Lease {
+			return domain.HostedL3Lease{Mode: domain.L3Hosted, NodeID: "local", Runtime: "agy", ExpiresAt: time.Now().Add(time.Hour)}
+		}, rawCfg)
+		makeBin(t, home, started, "claude", "agy", "teuet-runtime-claude", "teuet-runtime-agy")
+		settings, err := readNodeConfig(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile, err := readRemote(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		discover := joinDiscover(func(spec nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+			return nodeagent.DiscoveredRuntime{Spec: spec, Qualified: true}
+		})
+		report, _, err := followSetup(t, home, profile, settings, discover)
+		if err != nil || report.SupervisorCLI != "agy" || report.SupervisorNote != "" {
+			t.Fatalf("existing choice setup = %+v (%v)", report, err)
+		}
+		saved, err := readNodeConfig(home)
+		if err != nil || saved.HostL3 == nil || saved.HostL3.Runtime != "agy" ||
+			len(saved.HostL3.ExtraArgs) != 1 || saved.HostL3.ExtraArgs[0] != "--custom" || saved.HostL3.ContextWindow != 1048576 {
+			t.Fatalf("existing host_l3 changed: %+v (%v)", saved.HostL3, err)
+		}
+		doc := doctorSupervisorCheck(t.Context(), home, nodeRunConfig{NodeConfig: saved}, nil)
+		if !doc.OK || doc.Warning || doc.Detail != "agy" {
+			t.Fatalf("doctor supervisor = %+v", doc)
+		}
+	})
+
+	t.Run("agy not signed in", func(t *testing.T) {
+		started := filepath.Join(t.TempDir(), "started")
+		home := setupTestHome(t, func() domain.HostedL3Lease { return domain.HostedL3Lease{} },
+			`{"runtimes":[{"name":"agy","command":"teuet-runtime-agy"}]}`)
+		makeBin(t, home, started, "agy", "teuet-runtime-agy")
+		settings, err := readNodeConfig(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile, err := readRemote(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		failedAgy := nodeagent.DiscoveredRuntime{
+			Spec:        settings.Runtimes[0],
+			Qualified:   false,
+			ProbeResult: plugin.ProbeSuiteResult{RuntimeError: &plugin.RuntimeError{Class: plugin.ErrorAuth, LoginCommand: "agy login"}},
+			Error:       "auth required",
+		}
+		discover := joinDiscover(func(spec nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime { return failedAgy })
+		report, _, err := followSetup(t, home, profile, settings, discover)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"claude: not installed", "codex: not installed", "agy: not signed in"} {
+			if !strings.Contains(report.SupervisorReason, want) {
+				t.Fatalf("reason = %q, want %q", report.SupervisorReason, want)
+			}
+		}
+		wantCmd := "agy login && " + homeCommand(home) + " join"
+		if report.SupervisorCommand != wantCmd {
+			t.Fatalf("command = %q, want %q", report.SupervisorCommand, wantCmd)
+		}
+		saved, err := readNodeConfig(home)
+		if err != nil || saved.HostL3 != nil {
+			t.Fatalf("unsigned agy should not set host_l3: %+v (%v)", saved.HostL3, err)
+		}
+		doc := doctorSupervisorCheck(t.Context(), home, nodeRunConfig{NodeConfig: saved}, []nodeagent.DiscoveredRuntime{failedAgy})
+		if !doc.OK || !doc.Warning || !strings.Contains(doc.Detail, "agy: not signed in") ||
+			!strings.Contains(doc.Detail, "claude: not installed") || !strings.Contains(doc.Detail, "codex: not installed") ||
+			doc.Hint != wantCmd {
+			t.Fatalf("doctor supervisor = %+v", doc)
+		}
+	})
 }

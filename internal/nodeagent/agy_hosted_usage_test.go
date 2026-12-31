@@ -123,3 +123,40 @@ func TestHostedAgySession(t *testing.T) {
 		t.Fatalf("waiting with incomplete counts: %+v", r)
 	}
 }
+
+func TestAgyHostedDefaultLaunchResumeAndFreshRetry(t *testing.T) {
+	stateDir := t.TempDir()
+	h := &hostL3Supervisor{
+		cfg:  Config{StateDir: stateDir},
+		spec: HostL3Spec{Member: "alice", Runtime: "agy"},
+	}
+	assertPrefix := func(rotating, wantResumed bool, args ...string) {
+		t.Helper()
+		want := "exec " + shellQuoteAll(append([]string{h.spec.Runtime}, args...)) + " "
+		got, resumed := h.commandLine(h.briefPath(), rotating)
+		if resumed != wantResumed || !strings.Contains(got, want) {
+			t.Fatalf("commandLine(rotating=%t) = (%q, %t), want (%q, %t)", rotating, got, resumed, want, wantResumed)
+		}
+	}
+	// First launch uses agy's default flags.
+	assertPrefix(false, false, "--no-server", "--add-dir", stateDir, "--prompt-interactive")
+
+	// Restart resumes with --continue when a prior launch record exists.
+	if err := os.WriteFile(h.launchRecord(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertPrefix(false, true, "--continue", "--no-server", "--add-dir", stateDir, "--prompt-interactive")
+
+	// If that first resume exits before becoming stable and registering a session, retry fresh once.
+	h.startedAt = h.now()
+	h.resumedFirst = true
+	if !h.retryFresh() {
+		t.Fatal("expected retryFresh() after failed default agy resume")
+	}
+	assertPrefix(false, false, "--no-server", "--add-dir", stateDir, "--prompt-interactive")
+
+	// Rotation starts fresh.
+	h.startedAt = h.now()
+	h.stable = true
+	assertPrefix(true, false, "--no-server", "--add-dir", stateDir, "--prompt-interactive")
+}

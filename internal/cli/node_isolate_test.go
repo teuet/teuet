@@ -110,7 +110,7 @@ func doctorForNode(t *testing.T, isolate bool, fields string) []doctorCheck {
 		t.Fatal(err)
 	}
 	writeNodeConfig(t, home, fmt.Sprintf(`{"isolate_user_config":%t,"concurrency":1,"runtimes":[{"name":"fake","command":"sh","pool_id":"pool-1","models":["m1"]}]}`, isolate))
-	cfg := nodeDoctorConfig{nodeRunConfig{NodeID: "node-test", Target: targetOptions{server.URL, token}}, token}
+	cfg := nodeDoctorConfig{nodeRunConfig: nodeRunConfig{NodeID: "node-test", Target: targetOptions{server.URL, token}}, viewerTokenFile: token}
 	deps := defaultNodeRunDeps()
 	deps.newHost = func() plugin.Host { return stubPluginHost{rt: &instructionRuntime{}} }
 	checks, err := runNodeDoctor(t.Context(), home, cfg, deps)

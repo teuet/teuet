@@ -345,6 +345,7 @@ func logDoctorWarnings(ctx context.Context, cfg nodeRunConfig, registered []doma
 type nodeDoctorConfig struct {
 	nodeRunConfig
 	viewerTokenFile string
+	discovered      []nodeagent.DiscoveredRuntime
 }
 
 func parseNodeDoctorArgs(args []string) (nodeDoctorConfig, outputMode, error) {
@@ -352,7 +353,7 @@ func parseNodeDoctorArgs(args []string) (nodeDoctorConfig, outputMode, error) {
 	nodeID := p.String("node", "", "registered node ID (defaults to the joined node)")
 	viewerToken := p.String("viewer-token-file", "", "viewer token for checking quota sharing (defaults to the joined human token)")
 	err := p.parse(args)
-	return nodeDoctorConfig{nodeRunConfig{NodeID: domain.ID(strings.TrimSpace(*nodeID))}, strings.TrimSpace(*viewerToken)}, p.outputMode(), err
+	return nodeDoctorConfig{nodeRunConfig: nodeRunConfig{NodeID: domain.ID(strings.TrimSpace(*nodeID))}, viewerTokenFile: strings.TrimSpace(*viewerToken)}, p.outputMode(), err
 }
 
 type nodeDoctorReport struct {
@@ -396,6 +397,7 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 	gitIdentityMissing := slices.ContainsFunc(checks, func(c doctorCheck) bool {
 		return c.Name == "git identity" && !c.OK
 	})
+	discovered := slices.Clone(options.discovered)
 	// The environment report starts with runtime checks, in declaration order.
 	if gitIdentityMissing {
 		for i := range cfg.Runtimes {
@@ -408,10 +410,13 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 		host := deps.newHost()
 		for i, spec := range cfg.Runtimes {
 			if checks[i].OK {
-				checks[i] = checkRuntimeQualification(ctx, host, spec, checks[i])
+				var entry nodeagent.DiscoveredRuntime
+				checks[i], entry = checkRuntimeQualification(ctx, host, spec, checks[i])
+				discovered = append(discovered, entry)
 			}
 		}
 	}
+	checks = append(checks, doctorSupervisorCheck(ctx, home, cfg, discovered))
 	for _, spec := range cfg.Runtimes {
 		checks = append(checks, modelTierChecks(spec, deps.clock.Now())...)
 	}
@@ -445,21 +450,61 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 	return checks, nil
 }
 
-func checkRuntimeQualification(ctx context.Context, host plugin.Host, spec nodeagent.RuntimeSpec, check doctorCheck) doctorCheck {
+func doctorSupervisorCheck(ctx context.Context, home string, cfg nodeRunConfig, discovered []nodeagent.DiscoveredRuntime) doctorCheck {
+	check := doctorCheck{Name: "supervisor", OK: true}
+	if cfg.HostL3 != nil {
+		check.Detail = cfg.HostL3.Runtime
+		if _, err := resolveExecutable(cfg.HostL3.Runtime); err != nil {
+			check.Warning = true
+			check.Detail = fmt.Sprintf("%s (not found on PATH)", cfg.HostL3.Runtime)
+			check.Hint = hostCLIRepair(home, cfg.HostL3.Runtime)
+			return check
+		}
+		if note := supervisorContextNote(cfg.HostL3); note != "" {
+			check.Detail += "; " + note
+		}
+		return check
+	}
+	if file, err := readSetupNodeFile(home); err == nil && string(file.Host) == "null" {
+		check.Detail = "disabled (host_l3 is null; open in your own agent when needed)"
+		return check
+	}
+	choice := selectHostRuntime(ctx, cfg.Runtimes, "", discovered, nil)
+	if choice.runtime != "" {
+		check.Detail = fmt.Sprintf("not configured; %s can host a supervisor", choice.runtime)
+		check.Hint = homeCommand(home) + " setup"
+		return check
+	}
+	check.Warning = true
+	check.Detail = "none usable (" + strings.Join(choice.reasons, "; ") + ")"
+	check.Hint = hostCLIRepair(home, "")
+	return check
+}
+
+func checkRuntimeQualification(ctx context.Context, host plugin.Host, spec nodeagent.RuntimeSpec, check doctorCheck) (doctorCheck, nodeagent.DiscoveredRuntime) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	results, err := nodeagent.DiscoverRuntimes(ctx, host, []nodeagent.RuntimeSpec{spec})
+	var entry nodeagent.DiscoveredRuntime
+	if len(results) > 0 {
+		entry = results[0]
+	} else {
+		entry = nodeagent.DiscoveredRuntime{Spec: spec}
+		if err != nil {
+			entry.Error = err.Error()
+		}
+	}
 	switch {
 	case err != nil:
 		check.Detail = redactedError(err).Error()
 	case !results[0].Qualified:
 		check.Detail = redactedError(errors.New(results[0].Error)).Error()
 	default:
-		return check
+		return check, entry
 	}
 	check.OK = false
 	check.Hint = "fix the runtime qualification failure; node run can still use healthy pools"
-	return check
+	return check, entry
 }
 
 func doctorLearnedRoutingCheck(ctx context.Context, viewer *api.Client) doctorCheck {

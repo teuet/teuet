@@ -128,7 +128,7 @@ registers a shared Git branch for the repository; see [Deployment](DEPLOY.md).
 
 Join sets up your own supervisor: its credentials, its configuration and, on a
 machine that is usually on, its hosted session. Hosting uses a signed-in Claude
-Code or Codex CLI and tmux. If one is missing, the report names it with the
+Code, Codex, or Agy CLI and tmux. If one is missing, the report names it with the
 command that repairs it. If the report says “First, open the session and answer
 the vendor prompt with”, use the printed command to handle the prompt yourself.
 When it says “Tell your supervisor your goal with”, use the printed

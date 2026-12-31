@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### What changes for you
 
+- `teuet join` and `teuet setup` automatically configure a signed-in `agy` CLI as a hosted supervisor when Claude and Codex are unavailable, and `teuet node doctor` and join output name the chosen CLI or why each could not be used.
 - Supervisors hear when the last open item of a key result closes even if it was filed with `do --detach --kr`.
 - Hosted supervisors still receive a person's rejection or reopening reason (and who gave it) beside the item's present state even if rework finishes while the supervisor is busy or compacting.
 - Red-branch alerts put each failed check's name and summary start first so wakes and `teuet status` keep them even with many suspect items or long summaries, counting what did not fit and pointing to `teuet status --json`.

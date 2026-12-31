@@ -386,8 +386,18 @@ func (h *hostL3Supervisor) launchRecord() string {
 	return filepath.Join(h.cfg.StateDir, hostedLaunchPrefix+string(h.spec.Member))
 }
 
+func (h *hostL3Supervisor) defaultExtraArgs(briefPath string) []string {
+	if len(h.spec.ExtraArgs) > 0 {
+		return h.spec.ExtraArgs
+	}
+	if filepath.Base(h.spec.Runtime) == "agy" {
+		return []string{"--no-server", "--add-dir", filepath.Dir(briefPath), "--prompt-interactive"}
+	}
+	return nil
+}
+
 // A first launch, rotation or retry after an unsuccessful resume starts fresh.
-func (h *hostL3Supervisor) resumeArgs(rotating bool) []string {
+func (h *hostL3Supervisor) resumeArgs(briefPath string, rotating bool) []string {
 	if rotating || !h.startedAt.IsZero() && !h.stable && h.resumedFirst {
 		return nil
 	}
@@ -399,11 +409,12 @@ func (h *hostL3Supervisor) resumeArgs(rotating bool) []string {
 	if h.spec.ResumeArgs != nil {
 		return h.spec.ResumeArgs
 	}
+	extra := h.defaultExtraArgs(briefPath)
 	switch filepath.Base(h.spec.Runtime) {
-	case "claude":
-		return append([]string{"--continue"}, h.spec.ExtraArgs...)
+	case "claude", "agy":
+		return append([]string{"--continue"}, extra...)
 	case "codex":
-		return append([]string{"resume", "--last"}, h.spec.ExtraArgs...)
+		return append([]string{"resume", "--last"}, extra...)
 	}
 	return nil
 }
@@ -422,10 +433,10 @@ func (h *hostL3Supervisor) commandLine(briefPath string, rotating bool) (string,
 			args = append(args, "--effort", h.spec.Effort)
 		}
 	}
-	resume := h.resumeArgs(rotating)
+	resume := h.resumeArgs(briefPath, rotating)
 	extra := resume
 	if extra == nil {
-		extra = h.spec.ExtraArgs
+		extra = h.defaultExtraArgs(briefPath)
 	}
 	args = append(args, extra...)
 	if filepath.Base(h.spec.Runtime) == "claude" && h.spec.ContextWindow <= 0 {
