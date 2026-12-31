@@ -941,7 +941,7 @@ func buildNodeHealth(nodes []domain.Node, hbs []domain.NodeHeartbeat, asOf time.
 			Build:          hb.Build,
 			Version:        hb.Version,
 			UpgradePolicy:  hb.UpgradePolicy,
-			UpgradeCommand: nodeUpgradeCommand(hb.Version, target),
+			UpgradeCommand: domain.NodeUpgradeCommand(hb.Version, target),
 		})
 	}
 	if !anyHeartbeat {

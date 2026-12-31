@@ -13,6 +13,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Setting `"resume_args": []` on a hosted supervisor now restarts fresh with the same arguments as a first start (including `extra_args` and `agy`'s default flags) instead of dropping them.
 
+### Fixed
+
+- `teuet node doctor` now compares its release version with the server's advertised version and warns with the `teuet node upgrade --to <version>` command when they differ.
+
 ## [0.14.0] - 2026-12-31
 
 ### What changes for you
@@ -70,8 +74,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `GET /api/v1/views/board` adds `display_state`, `display_rank`, `running_since`, `worker_unavailable`, `model_unavailable` and `first` on item rows.
   `display_rank` starts at one within each key result. Cancelled rows have no rank.
   The view adds `counts` on the board, lanes and key results, and `difference_unavailable` on lanes and key results.
-  Key results add `latest_running` and `latest_running_unavailable`. The board adds `holds`.
-  The `overview` adds `plan`, `expected_objectives`, `difference_unavailable` and `furthest_behind`.
+  Key results add `latest_running` and `latest_running_unavailable`.
+  The board adds `holds`, `plan`, `expected_objectives`, `difference_unavailable` and `furthest_behind`.
   HTTP views keep `contract_version: 9`.
 - **Item view and commits.** `stage_artifacts` entries add `role`, `attempt` and `at`, and `present` adds `repair_run_id`.
   `GET /api/v1/dossiers/{id}/commits/{sha256}` serves a delivery's commit ID, message and diff as `text/plain`.
@@ -94,6 +98,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Upgrade the server, command line, nodes and adapters together. Follow [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) to upgrade or roll back.
 
 The database schema does not change for SQLite (v51, `202612302300`) or Postgres (20, `202612302300`); no migrations are added and `teuet serve` writes no pre-upgrade SQLite backup.
+
+Going back from v0.14.0 to v0.13.0 needs no backup, because the schema did not change, and loses no items.
+After reinstalling v0.13.0, the new endpoints are absent, efficiency figures revert to v0.13.0 definitions, hosted supervisors no longer resume by default, and v0.13.0 drops an empty `host_l3.resume_args` list when it saves its settings.
 
 A v0.13.0 hosted supervisor running with `upgrade_policy: auto` upgrades and hands over its lease and session without a manual restart. After a manual install, restart the host service as in [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) so it runs v0.14.0, because `contract_version` stays at `9` and the running host will not switch on its own.
 

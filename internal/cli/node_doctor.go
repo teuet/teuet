@@ -423,11 +423,15 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 	}
 	var viewer *api.Client
 	var node *domain.NodeStatus
+	var targetVersion string
 	if regErr == nil {
 		if viewerTarget, err := resolveTarget(home, targetOptions{server: target.BaseURL, tokenFile: options.viewerTokenFile}, domain.PrincipalHuman); err == nil && (viewerTarget.UnixSocket != "" || viewerTarget.Token != "") {
 			viewer, _ = api.NewClient(viewerTarget.ClientConfig)
 		}
-		node = readNodeStatus(ctx, viewer, cfg.NodeID)
+		node, targetVersion = readNodeStatus(ctx, viewer, cfg.NodeID)
+	}
+	if check, warn := checkNodeVersion(Version, targetVersion); warn {
+		checks = append(checks, check)
 	}
 	checks = append(checks, checkRunLimit(node))
 	if regErr == nil && !cfg.IsolateUserConfig && len(cfg.Runtimes) > 0 {
@@ -533,23 +537,34 @@ func doctorLearnedRoutingCheck(ctx context.Context, viewer *api.Client) doctorCh
 	return check
 }
 
-// readNodeStatus reads the node as the Fleet view shows it, which takes a viewer token. It returns
-// nil if that fails.
-func readNodeStatus(ctx context.Context, viewer *api.Client, id domain.ID) *domain.NodeStatus {
+func checkNodeVersion(running, target string) (doctorCheck, bool) {
+	cmd := domain.NodeUpgradeCommand(running, target)
+	if cmd == "" {
+		return doctorCheck{}, false
+	}
+	detail := nodeVersionText(domain.NodeStatus{Version: running, UpgradeCommand: cmd})
+	return doctorCheck{Name: "version", OK: true, Warning: true, Detail: detail}, true
+}
+
+// readNodeStatus reads the node and advertised release from the Fleet view, which takes a viewer
+// token. It returns nil and "" if that fails.
+func readNodeStatus(ctx context.Context, viewer *api.Client, id domain.ID) (*domain.NodeStatus, string) {
 	if viewer == nil {
-		return nil
+		return nil, ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	view, err := viewer.NowAll(ctx)
-	if err != nil || view.Nodes.Value == nil {
-		return nil
+	if err != nil {
+		return nil, ""
 	}
-	nodes := *view.Nodes.Value
-	if i := slices.IndexFunc(nodes, func(node domain.NodeStatus) bool { return node.ID == id }); i >= 0 {
-		return &nodes[i]
+	if view.Nodes.Value != nil {
+		nodes := *view.Nodes.Value
+		if i := slices.IndexFunc(nodes, func(node domain.NodeStatus) bool { return node.ID == id }); i >= 0 {
+			return &nodes[i], view.TargetVersion
+		}
 	}
-	return nil
+	return nil, view.TargetVersion
 }
 
 func doctorInstructionChecks(ctx context.Context, cfg nodeRunConfig, node *domain.NodeStatus, newHost func() plugin.Host) []doctorCheck {
