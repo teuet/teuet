@@ -2153,7 +2153,7 @@ The node first stops an active predecessor and waits for its cleanup, also when 
 When the current delivery differs from a resumed worker's `HEAD`, the node fetches it into the clone and checks it out if the clone is clean and holds no newer work, failing as `environment` if the commit cannot be fetched.
 After a landing it then moves a worker's directory on to the tip of the target if it has no edits and stands at the delivered commit or an ancestor of it, and leaves any other as it is.
 A new worker session there gets the full brief and a redacted transfer note, for reference only: the prior runtime and model, why it changed, changed and uncommitted files, and the end of the stream.
-A worker gets a fresh directory after two environment failures in a row there, when the item is reopened, and for a design run.
+A worker gets a fresh directory after two environment failures in a row there, when the item is reopened, after a withdrawal (§4.5), and for a design run.
 A run that needs a checkout and whose directory is not a complete one fails as `environment` with that reason; the runtime is not started.
 Without the directory (another node, reclaimed, or not a complete checkout) the node prepares a new one and replays an unmerged single-repository delivery of the current goal onto its base when that applies cleanly.
 

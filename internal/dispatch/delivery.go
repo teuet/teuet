@@ -1106,6 +1106,19 @@ func WasWithdrawn(rows []domain.AuditRow, artifact domain.Hash) bool {
 	})
 }
 
+// withdrawnSince reports whether a delivery was withdrawn after run took its lease.
+func withdrawnSince(rows []domain.AuditRow, run domain.ID) bool {
+	for _, row := range slices.Backward(rows) {
+		if DeliveryWithdrawn(row) {
+			return true
+		}
+		if row.Kind == domain.EventRunLeased && row.EntityID == run {
+			return false
+		}
+	}
+	return false
+}
+
 // standingRows leaves out what happened from a withdrawn delivery to its withdrawal, so that the
 // landed delivery before it keeps its runs, reviews and landing.
 func standingRows(rows []domain.AuditRow) []domain.AuditRow {

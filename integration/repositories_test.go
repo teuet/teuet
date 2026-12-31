@@ -32,6 +32,7 @@ type severalRuntime struct {
 	verdict string // what the reviewer answers
 	reviews []plugin.StartRequest
 	works   []plugin.StartRequest // one for each repository of a round
+	starts  []string              // the commit each of works found
 }
 
 func (r *severalRuntime) StartRuntime(context.Context, string, ...string) (plugin.Runtime, error) {
@@ -59,6 +60,7 @@ func (r *severalRuntime) Start(ctx context.Context, req plugin.StartRequest, emi
 	switch domain.RunRole(req.Env["TEUET_RUN_ROLE"]) {
 	case domain.RunWorker:
 		r.works = append(r.works, req)
+		r.starts = append(r.starts, gitRepo{t: r.t, root: req.CWD}.run("rev-parse", "HEAD"))
 		check(r.t, emit(plugin.Event{SessionID: cmp.Or(req.SessionID, fmt.Sprintf("work-session-%d", len(r.works)))}))
 		check(r.t, emit(plugin.Event{Usage: &plugin.Usage{Context: new(int64(1000))}}))
 		for id, text := range r.text {
@@ -191,6 +193,89 @@ func (f *severalFixture) deliveredAfter(old domain.Hash) func() bool {
 	}
 }
 
+// say sends the delivery back to its worker with note.
+func (f *severalFixture) say(note string) {
+	f.t.Helper()
+	_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{
+		DossierID: f.d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
+		Payload: domain.SteerPayload{Note: &note, Rework: true},
+	})
+	check(f.t, err)
+}
+
+// TestRoundAfterPartialWithdrawalStartsClean: the worker takes back the commit of the second
+// repository only. The next round finds neither commit of that delivery, and a conflict round that
+// is interrupted and queued again keeps the new delivery and cannot withdraw it.
+func TestRoundAfterPartialWithdrawalStartsClean(t *testing.T) {
+	t.Parallel()
+	for _, landed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("earlier delivery landed %t", landed), func(t *testing.T) {
+			t.Parallel()
+			f := newSeveralFixture(t,
+				domain.Check{ID: "text", Kind: domain.CheckProbe, Required: true, Spec: "true"},
+				domain.Check{ID: "human", Kind: domain.CheckHuman, Required: true, Spec: "alice accepts the result"})
+			f.rt.verdict = "1-checkout/delivery.txt:1 and 2-checkout/delivery.txt:1 are right.\nReview-Disposition: approve"
+			var before domain.Hash
+			if landed {
+				f.until("first delivery", f.deliveredAfter(""))
+				before = f.d.Delivery.ArtifactSHA256
+				f.until("both land", func() bool {
+					return f.a.run("ls-tree", "--name-only", "main", "delivery.txt") != "" &&
+						f.b.run("ls-tree", "--name-only", "main", "delivery.txt") != ""
+				})
+				f.rt.text = map[domain.ID]string{f.first: "alice extra\n", f.second: "bob extra\n"}
+				f.say("Change both repositories")
+			}
+			f.until("delivery to withdraw", f.deliveredAfter(before))
+			start := []string{f.a.run("rev-parse", "main"), f.b.run("rev-parse", "main")}
+			withdrawn := f.d.Delivery.ArtifactSHA256
+			f.say("Drop the change of the second repository")
+			f.rt.reset = f.second
+			f.until("withdrawal", func() bool { return f.d.Delivery == nil || f.d.Delivery.ArtifactSHA256 != withdrawn })
+
+			f.rt.reset, f.rt.text = "", map[domain.ID]string{f.first: "alice new\n", f.second: "bob new\n"}
+			rounds := len(f.rt.starts)
+			if landed {
+				f.say("Change both repositories in another way") // without a landing the coordinator goes on
+			}
+			f.until("new delivery", func() bool {
+				return len(f.rt.starts) == rounds+2 && f.d.State == domain.DossierDelivered
+			})
+			equal(t, "start of the first repository", f.rt.starts[rounds], start[0])
+			equal(t, "start of the second repository", f.rt.starts[rounds+1], start[1])
+			delivery := *f.d.Delivery
+			var delivered []string
+			for _, part := range f.rt.works[rounds:] {
+				delivered = append(delivered, gitRepo{t: t, root: part.CWD}.run("rev-parse", "HEAD"))
+			}
+
+			check(t, os.WriteFile(filepath.Join(f.b.root, "delivery.txt"), []byte("upstream\n"), 0o600))
+			f.b.run("add", "delivery.txt")
+			f.b.run("commit", "--quiet", "-m", "change the same file")
+			conflictRounds := func() (runs []domain.Run) {
+				for _, run := range f.runs(f.d.ID) {
+					if run.Role == domain.RunWorker && run.Cause == domain.RunCauseConflict {
+						runs = append(runs, run)
+					}
+				}
+				return runs
+			}
+			f.until("conflict round", func() bool { return len(conflictRounds()) == 1 })
+			lost := f.pullRole("node-both", domain.RunWorker)
+			equal(t, "cause of the lost round", lost.Cause, domain.RunCauseConflict)
+			f.clock.at = lost.LeaseExpiresAt.Add(time.Second)
+			f.heartbeat("node-both", nil)
+			f.reportProbe("node-both", "pool-both", 50, true, "", nil)
+			f.rt.reset = f.second
+			rounds = len(f.rt.starts)
+			f.until("round after the interruption", func() bool { return len(f.rt.starts) == rounds+2 })
+			equal(t, "conflict rounds", len(conflictRounds()) >= 2, true)
+			equal(t, "starts of the repeated round", strings.Join(f.rt.starts[rounds:], " "), strings.Join(delivered, " "))
+			equal(t, "delivery after the reset", *f.d.Delivery, delivery)
+		})
+	}
+}
+
 func TestWithdrawAfterBothRepositoriesLanded(t *testing.T) {
 	t.Parallel()
 	f := newSeveralFixture(t,
@@ -203,18 +288,10 @@ func TestWithdrawAfterBothRepositoriesLanded(t *testing.T) {
 		return f.a.run("ls-tree", "--name-only", "main", "delivery.txt") != "" &&
 			f.b.run("ls-tree", "--name-only", "main", "delivery.txt") != ""
 	})
-	say := func(note string) {
-		t.Helper()
-		_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{
-			DossierID: f.d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
-			Payload: domain.SteerPayload{Note: &note, Rework: true},
-		})
-		check(t, err)
-	}
 	f.rt.text[f.second] = "extra\n"
-	say("Change only the second repository")
+	f.say("Change only the second repository")
 	f.until("second delivery", f.deliveredAfter(first.ArtifactSHA256))
-	say("Drop the extra change and end without a commit")
+	f.say("Drop the extra change and end without a commit")
 	f.rt.reset = f.second
 	f.until("withdrawal round", func() bool { return len(f.rt.works) == 6 })
 	for _, run := range f.runs(f.d.ID) {
