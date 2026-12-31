@@ -17,16 +17,11 @@
 .rail-entry:hover, .rail-entry[aria-current] { background: var(--panel-2); }
 .rail-handle { font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 4px; border-radius: var(--r-tag); background: var(--panel-2); }
 .rail-glyph { width: 7px; height: 7px; border-radius: 50%; background: var(--rail-idle); }
-.rail-glyph[data-status="in_progress"][data-running] { background: var(--ok); }
-.rail-glyph[data-status="done"] { background: var(--rail-idle); }
-.rail-glyph[data-status="idle"] { background: var(--ink-2); }
-.rail-glyph[data-status="next"] { background: var(--rail-idle); }
+.rail-glyph[data-running] { background: var(--ok); }
 .rail-meter { width: 56px; height: 4px; display: block; }
 .rail-meter .meter { height: 4px; pointer-events: none; }
 .rail-meter .meter-seg { height: 4px; pointer-events: none; }
 .rail-num { font-size: 11px; font-family: var(--font-mono); font-variant-numeric: var(--numeric); color: var(--muted); }
-.work-scope { display: flex; flex-direction: column; gap: 4px; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line-soft); }
-.work-scope[hidden] { display: none; }
 .scope-btn { min-height: 24px; padding: 0 8px; border: 0; border-radius: var(--r-tag); background: none; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap; }
 .scope-btn[aria-pressed="true"] { background: var(--panel-2); color: var(--ink); font-weight: 600; }
 
@@ -199,7 +194,7 @@
 .kr-bar { flex: none; display: block; width: 72px; height: 4px; border-radius: 2px; background: var(--track); overflow: hidden; }
 .kr-bar[hidden] { display: none; }
 .kr-bar-fill { display: block; height: 100%; width: 100%; transform-origin: left center; transform: scaleX(var(--fill, 0)); background: var(--muted); }
-.blk[data-rail="l0"][data-running] .kr-bar-fill { background: var(--ok); }
+.blk[data-running] .kr-bar-fill { background: var(--ok); }
 .kr-state { flex: none; width: var(--col-state); display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .kr-chips { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .kr-band[aria-expanded="false"] .chev { transform: rotate(-45deg) translate(-1px, -1px); }
@@ -290,10 +285,10 @@
 .cell[data-status="pending"] .glyph { width: 10px; height: 10px; border: 2px solid var(--muted); opacity: 0.6; }
 .cell[data-status="skipped"] .glyph { width: 4px; height: 4px; background: var(--line); }
 
-/* A landed row drops to six quiet dots: finished work goes quiet. */
+/* A landed row drops to six dots in the colour of a passed mark. */
 .w-row[data-landed="true"] .w-early, .w-row[data-landed="true"] .w-flag { visibility: hidden; }
 .w-row[data-landed="true"] .w-track .cell { cursor: default; pointer-events: none; }
-.w-row[data-landed="true"] .glyph { width: 8px; height: 8px; border: 0; border-radius: 50%; background: var(--rail-idle); box-shadow: none; transform: none; opacity: 1; }
+.w-row[data-landed="true"] .glyph { width: 8px; height: 8px; border: 0; border-radius: 50%; background: var(--muted); box-shadow: none; transform: none; opacity: 1; }
 .w-row[data-landed="true"] .cell[data-status="skipped"] .glyph { width: 4px; height: 4px; background: var(--line); }
 .w-row[data-landed="true"] .glyph::before, .w-row[data-landed="true"] .glyph::after { display: none; }
 .w-row[data-landed="true"] .cell[data-headline="true"] { background: none; width: 36px; }
@@ -316,15 +311,11 @@
   .work { --pad: 12px; }
   .work-layout { display: block; }
   .work-main { padding-left: 0; gap: var(--space-3); }
-  /* The chip strip (.rail-list) and the Open/Archived switch are two separate controls in one sticky row: the
-     switch keeps its own natural size (flex: none) and the chip strip alone scrolls horizontally in the space
-     left over, so a long objective list never pushes the switch into the chips (SPEC §2.6, §2.7). */
   .work-rail { position: sticky; top: var(--topbar); z-index: 5; width: auto; max-height: none; flex-direction: row; align-items: center; gap: 8px; height: 48px; box-sizing: border-box; padding: 0 var(--pad); overflow: visible; background: var(--bg); }
   .rail-mark, .rail-meter, .rail-glyph { display: none; }
   .rail-list { flex: 1 1 auto; min-width: 0; flex-direction: row; gap: 8px; overflow-x: auto; overflow-y: hidden; white-space: nowrap; scrollbar-width: none; }
   .rail-list::-webkit-scrollbar { display: none; }
   .rail-entry { flex: none; flex-direction: row; width: auto; gap: 6px; height: 36px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; white-space: nowrap; }
-  .work-scope { flex: none; flex-direction: row; margin: 0 0 0 4px; margin-top: 0; padding: 0; border: 0; }
   .plan-overview { padding: 0 var(--pad) 4px; }
   .ov-summary { display: flex; align-items: baseline; gap: 8px; min-height: 24px; padding: 2px 0; font-size: 12px; line-height: 20px; cursor: pointer; list-style: none; white-space: nowrap; overflow: hidden; }
   .ov-summary::-webkit-details-marker { display: none; }

@@ -262,15 +262,13 @@ func TestSearchFindsUnfiledItemAndKeyResult(t *testing.T) {
 
 func TestWorkPaletteNavigationAndKeys(t *testing.T) {
 	t.Parallel()
-	view := portalFixture()
-	view.Archived = view.Lanes[1:]
-	view.Lanes = view.Lanes[:1]
+	view := closeObjective(portalFixture(), 1)
 	h := newWorkShell(t, view)
 	b, cancel := workBrowser(t)
 	defer cancel()
 	setViewport(t, b, 1280, 800, false)
 	b.Navigate(t, h.srv.URL+"/#/work")
-	b.Wait(t, `document.querySelectorAll(".w-row").length === 37`)
+	b.Wait(t, `document.querySelectorAll(".w-row").length === 40`)
 	press := func(t *testing.T, key string, modifiers int) {
 		t.Helper()
 		for _, kind := range []string{"rawKeyDown", "keyUp"} {
@@ -292,19 +290,18 @@ func TestWorkPaletteNavigationAndKeys(t *testing.T) {
 			t.Fatalf("missing command %q", label)
 		}
 	}
-	t.Run("scope", func(t *testing.T) {
-		for _, jump := range []struct{ query, label, handle, scope, key string }{
-			{"O2", "teuet develops itself through teuet", "O2", "archived", "o:o2"},
-			{"O1.KR1", "All views share one calm instrument panel", "O1.KR1", "open", "kr:kr-1-1"},
-			{"Self review", "Self review", "O2.KR1", "archived", "kr:kr-2-1"},
-			{"polished product", "The portal reads as a polished product where each view answers one question", "O1", "open", "o:o1"},
+	t.Run("closed in place", func(t *testing.T) {
+		for _, jump := range []struct{ query, label, handle, key string }{
+			{"O2", "teuet develops itself through teuet", "O2", "o:o2"},
+			{"O1.KR1", "All views share one calm instrument panel", "O1.KR1", "kr:kr-1-1"},
+			{"Self review", "Self review", "O2.KR1", "kr:kr-2-1"},
+			{"polished product", "The portal reads as a polished product where each view answers one question", "O1", "o:o1"},
 		} {
 			command(t, jump.query, jump.label)
 			b.Wait(t, fmt.Sprintf(`location.hash === "#/work/%s"`, jump.handle))
 			b.Eval(t, `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`)
-			if !b.Eval(t, fmt.Sprintf(`document.querySelector('[data-scope="%s"]').ariaPressed === "true" && !!document.querySelector('[data-key="%s"]')?.getClientRects().length`, jump.scope, jump.key)).(bool) {
-				t.Errorf("%s did not reveal %s in %s", jump.query, jump.key, jump.scope)
-				b.Eval(t, fmt.Sprintf(`document.querySelector('[data-scope="%s"]').click()`, jump.scope))
+			if !b.Eval(t, fmt.Sprintf(`(() => { const r = document.querySelector('[data-key="%s"]')?.getBoundingClientRect(); return !!r && r.bottom > 0 && r.top < innerHeight; })()`, jump.key)).(bool) {
+				t.Errorf("%s did not bring %s into view", jump.query, jump.key)
 			}
 		}
 	})

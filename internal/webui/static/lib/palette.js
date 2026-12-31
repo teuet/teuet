@@ -4,7 +4,7 @@
 
 import { el, handleChildren } from "./components.js";
 import { getLang, setLang, t } from "./i18n.js";
-import { allBoardLanes, boardSnapshot, boardView } from "./api.js";
+import { boardLanes, boardSnapshot, boardView } from "./api.js";
 import { commandShortcut } from "./keys.js";
 
 const RECENT_KEY = "teuet.palette.recent";
@@ -81,7 +81,7 @@ function boardTargets(view) {
     if (!h.handle && !id) return;
     out.push({ kind, id, handle: h.handle || "", title: h.title });
   };
-  for (const lane of allBoardLanes(view)) {
+  for (const lane of boardLanes(view)) {
     add("objective", lane.objective);
     for (const kr of lane.key_results || []) {
       add("kr", kr.progress?.key_result);

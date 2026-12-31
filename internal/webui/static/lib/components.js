@@ -602,11 +602,8 @@ export function meter(segments) {
 
 // The Objective/KR state chip tones of SPEC 2.4 (achieved ok-text, landed-open ink-2, in-progress/idle plain
 // ink, no-work/paused/next muted); "done" reuses the achieved tone.
-const CHIP_TONE = { achieved: "ok", done: "ok", landed_open: "ink2", in_progress: "ink", idle: "ink" };
-
 export function stateChip(kind, text) {
-  const tone = CHIP_TONE[kind] || "muted";
-  return el("span", { class: "chip-state", dataset: { kind, tone } }, text);
+  return el("span", { class: "chip-state", dataset: { kind } }, text);
 }
 
 // ---- What a dossier produced -------------------------------------------------------------------------------------------

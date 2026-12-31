@@ -295,7 +295,7 @@ The event records the reason, or that the date has passed, and the supervisor; A
 | Command | Event | Rule |
 |---|---|---|
 | `objective edit`, `kr edit` | `okr.edited` | `kr edit --recheck <percent>\|none` sets how often closing items are checked again (§5.6) |
-| `objective close\|reopen`, `kr close\|reopen` | `okr.closed`, `okr.reopened` | Refused with the list while an item beneath is open, running or delivered. Nothing new or moved goes under a closed goal; closed goals leave the active lists |
+| `objective close\|reopen`, `kr close\|reopen` | `okr.closed`, `okr.reopened` | Refused with the list while an item beneath is open, running or delivered. Nothing new or moved goes under a closed goal; closed goals leave the active lists and keep their place in Work (§2.6.2) |
 | `kr move <KR> --objective <O>` | `okr.moved` | Takes the next KR ordinal there; the handles of its items follow |
 | `okr prune [--apply]` | `okr.pruned` | Human or L3. Lists or removes closed goals whose items are all `cancelled` and have no open Ask, finding, alert, or surviving dependent. Refused as a whole when the ownership check (§7.1) fails for any item. Audit history stays, and the event records removed handles, titles and IDs |
 | `dossier move <D> --kr <KR> [--base-rev N]` | `dossier.moved` | In any state; takes the next W ordinal there. Leases, claims, runs and evidence stay |
@@ -334,7 +334,9 @@ First match wins.
 | Objective `in_progress` | An item is open, running or delivered |
 | Objective `idle` / `next` | Some item that is not cancelled / none |
 
-Board lanes sort `in_progress`, `idle`, `next`, `done`.
+Board lanes hold every Objective, closed ones included, in the order of their creation, whatever their state.
+A closed Objective counts in no total.
+Work shows them in this order with the same colours in every state; the confirmed count with a word (`652/656 in progress`, `2/2 closed`) says the state.
 
 ### 2.7 Steer (event schema)
 

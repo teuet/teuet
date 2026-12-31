@@ -782,9 +782,10 @@ type BoardView struct {
 	AsOf            time.Time         `json:"as_of"`
 	Stages          []BoardStageCount `json:"stages"`
 	Overview        *BoardOverview    `json:"overview,omitempty"`
-	Lanes           []BoardLane       `json:"lanes"`
-	Unfiled         *BoardLane        `json:"unfiled,omitempty"`
-	// Archived is the closed objectives in the same shape, items included; they count in no stage total.
+	// Lanes is every objective as created, whatever its state; closed ones count in no total (SPEC §14.1).
+	Lanes   []BoardLane `json:"lanes"`
+	Unfiled *BoardLane  `json:"unfiled,omitempty"`
+	// Archived is always empty: closed objectives sit in Lanes. The field stays for readers of contract 9.
 	Archived []BoardLane    `json:"archived"`
 	Status   []StatusLine   `json:"status"`
 	People   []PersonStatus `json:"people,omitempty"`

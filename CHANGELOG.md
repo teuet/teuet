@@ -6,6 +6,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### What changes for you
+
+- **Finished objectives stay where they are.** Work lists every objective in the order it was created, closed ones included; the Open / Archived switch is gone.
+  Finished work has the same colours as the rest. A count with a word, such as “656/656 done” or “2/2 closed”, says the state.
+  Readers of the Board view find closed objectives in `lanes` with status `archived`; `archived` stays in the response and is empty.
+
 ## [0.13.0] - 2026-12-31
 
 ### What changes for you

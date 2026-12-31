@@ -897,10 +897,7 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
 /* ---------- Containment once, at the Key Result: a block with header band, 3px state rail, and ruled rows. ---------- */
 .blk { position: relative; margin: 0 0 var(--space-3); border-radius: var(--r-block); border: 1px solid var(--line); overflow: hidden; background: var(--surface); }
 .blk-rail { position: absolute; top: 0; bottom: 0; left: 0; width: var(--rail); background: var(--rail-idle); }
-.blk[data-rail="ok"] > .blk-rail { background: var(--rail-idle); }
-.blk[data-rail="ok-quiet"] > .blk-rail { background: var(--rail-idle); }
-.blk[data-rail="l0"][data-running] > .blk-rail { background: var(--ok); }
-.blk[data-rail="idle"] > .blk-rail { background: var(--rail-idle); }
+.blk[data-running] > .blk-rail { background: var(--ok); }
 .blk[data-rail="none"] > .blk-rail { background: transparent; }
 .blk[data-dashed] > .blk-rail { width: 0; background: transparent; border-left: 1px dashed var(--rail-idle); }
 .blk-band {
@@ -921,12 +918,8 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
 .meter-seg[data-state="landed_open"] .meter-fill { background: var(--rail-idle); }
 .meter-seg[data-state="paused"] .meter-fill { background: var(--track); }
 
-/* A state chip (SPEC 2.4): one tone per Objective/KR state, never hue alone (the kind is in data-kind for AT). */
-.chip-state { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; line-height: 1.4; padding: 2px 8px; border-radius: var(--r-tag); white-space: nowrap; }
-.chip-state[data-tone="ok"] { color: var(--muted); background: var(--panel-2); border: 1px solid var(--line); }
-.chip-state[data-tone="ink2"] { color: var(--ink-2); background: var(--band); border: 1px solid var(--line); }
-.chip-state[data-tone="ink"] { color: var(--ink); border: 1px solid var(--line); }
-.chip-state[data-tone="muted"] { color: var(--muted); }
+/* A state chip (SPEC 2.4): its words say the state; the look is the same in every state. */
+.chip-state { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; line-height: 1.4; padding: 2px 8px; border: 1px solid var(--line); border-radius: var(--r-tag); color: var(--ink-2); white-space: nowrap; }
 
 /* Board: a stage x work-item table. Rows are dossiers grouped under objective and key-result rows; columns are the
    pipeline stages in execution order. A stage cell is shape + tone, never hue alone: pending = hollow ring, running =

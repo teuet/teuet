@@ -400,7 +400,6 @@ func TestWorkCalmVisualSystem(t *testing.T) {
 			const okColor = cs('.cell[data-status="running"] .glyph').backgroundColor;
 			if (cs('.w-row[data-landed="true"] .glyph').backgroundColor === okColor) bad.push("landed-uses-green");
 			if (cs('.cell[data-status="passed"] .glyph').borderRightColor === okColor) bad.push("passed-uses-green");
-			if (cs('.kr[data-rail="ok"] .kr-band').backgroundColor !== cs('.kr[data-rail="l0"] .kr-band').backgroundColor) bad.push("achieved-band-tinted");
 			// Nothing moves for ever.
 			for (const sel of ['.cell[data-status="running"] .glyph', '.now-row[data-group="running"] .now-dot', '.pulse-live']) {
 				if (cs(sel).animationName !== "none") bad.push("infinite-anim:" + sel + "=" + cs(sel).animationName);
