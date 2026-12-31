@@ -1075,6 +1075,12 @@ Only a human may set or change them.
 ### 4.11 Verification that scales
 1. **Delivery verification.**
    Ordinary required command checks run on the delivered commit, beside its landing and its review (§4.9).
+   A plain probe passes on exit code 0 unless all reported Go package results say `[no tests to run]`, in which case the verifier records an inconclusive result due to a check defect.
+   The verifier records an inconclusive result with failure class `environment` for exit codes 126 (command cannot execute), 127 (command not found) and any negative code (a signal ended the process or it never started).
+   L0 holds the delivery pending without assigning fault to it or starting rework.
+   See T5 for retries and the supervisor question that can follow.
+   Any other exit code fails the plain probe.
+   A `fail_on_base` probe must fail on the base and pass on the delivery, and a mutation check treats a nonzero exit on the delivery as inconclusive.
    For Git, the merge lease records the `before_landing` results as probe evidence on the actual candidate commit.
    An item with several repositories checks its delivered commits together.
    For a single repository, each command check gets `TEUET_ITEM_BASE` as the full commit ID of the first delivery's recorded base, available in its checkout across rebases, landings, later rounds and reopening, or the variable is absent if that base is unknown.

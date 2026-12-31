@@ -24,6 +24,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- SPEC §4.11 now documents which exit codes pass, fail or leave a plain acceptance command inconclusive.
+
 - **The first opening of Work and other views transfers clearly less.** The shell no longer fetches action-sheet modules at startup unless unresolved actions exist in session storage, defers commit diff rendering and the Evolution view until needed, registers per-area message dictionaries with their owning views or deferred modules, trims blank lines and CSS indentation in the generated bundles, and warms deferred modules once the page is idle.
 - **Scrolling through a long Work page costs the browser clearly less.** Key result row lists (`.kr-rows`) now let the browser lay them out once at the current width and keep their real heights via `contain-intrinsic-block-size: auto none` before turning on `content-visibility: auto` (with room for the jump glow), so off-screen key results skip hit testing and painting without jerking or shifting wrapped rows on phones while keeping jumps, glow, find in page, sticky headers, folding, tooltips, and focus rings working as before.
 
