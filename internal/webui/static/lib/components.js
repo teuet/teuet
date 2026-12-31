@@ -288,7 +288,10 @@ export function renderStalePill() {
 export function renderCoverage(c) {
   if (!c) return null;
   const key = c.of === 1 && c.estimated === 1 ? "common.coverageRun" : c.estimated ? "common.coverageEstimated" : "common.coverage";
-  return el("span", { class: "reading-coverage muted small", dataset: { coverage: "partial" } }, t(key, c));
+  const partial = c.counted > 0 && c.counted < c.of;
+  return el("span", { class: "reading-coverage muted small", dataset: { coverage: "partial", partial: partial ? "true" : undefined } },
+    partial ? [el("span", { class: "pill pill-muted" }, t("efficiency.partial")), " "] : null,
+    t(key, c));
 }
 
 export function renderReading(reading, formatter, opts = {}) {

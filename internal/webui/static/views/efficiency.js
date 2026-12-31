@@ -133,7 +133,7 @@ function metricValue(m, meta) {
   const ratio = m.ratio || null;
   const n = m.sample_size ?? 0;
   const coverage = ratio && meta.ratioLabel ? t(`efficiency.ratio.${meta.ratioLabel}`, { n: ratio.numerator, of: ratio.denominator }) : null;
-  const partial = Boolean(coverage) && ratio.numerator < ratio.denominator;
+  const partial = !reading.unavailable && reading.value != null && Boolean(coverage) && ratio.numerator > 0 && ratio.numerator < ratio.denominator;
   if (reading.unavailable) return { node: notAvailable(reading.unavailable), ratio: coverage, partial };
   if (ratio && ratio.denominator > 0 && n > 0 && n < 10 && !meta.ratioLabel) return { text: `${ratio.numerator}/${ratio.denominator}`, small: true };
   if (reading.value == null) return { node: notAvailable() };

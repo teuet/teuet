@@ -21,11 +21,13 @@ func TestEfficiencyShowsEveryFigure(t *testing.T) {
 	srv := insightsServer(t, func(int) domain.EfficiencyView {
 		view := liveShapedEfficiency(newGovMockState().efficiency)
 		at := view.AsOf
+		view.Primary[1].Reading = domain.Unavailable[float64]("no_cost_in_sample", at)
+		view.Primary[1].Ratio = &domain.MetricRatio{Numerator: 0, Denominator: 2}
 		view.Weight[0].Ratio = &domain.MetricRatio{Numerator: 119, Denominator: 160}
 		view.Weight[1].Reading = domain.Unavailable[float64](metrics.ReasonCode("no_window_observations_baseline_excluded", map[string]any{"excluded": 3}), at)
 		view.ModelUse = []domain.ModelUseRow{{
-			Runtime: "codex", Model: "bob-lite", Role: domain.RunReviewer, Runs: 4,
-			Tokens: domain.Measured(1200.0, at), RuntimeTokenShare: domain.Measured(1.0, at),
+			Runtime: "codex", Model: "bob-lite", Role: domain.RunReviewer, Runs: 5,
+			Tokens: domain.Partial(1200.0, domain.Coverage{Counted: 3, Of: 5}, "no run reported usage", at), RuntimeTokenShare: domain.Measured(1.0, at),
 			FirstPassRate:      domain.Unavailable[float64]("worker runs only", at),
 			TokensPerConfirmed: domain.Unavailable[float64]("no_confirmed_in_sample", at),
 			CostPerConfirmed:   domain.Unavailable[float64]("no_cost_in_sample", at),
@@ -74,6 +76,12 @@ func TestEfficiencyShowsEveryFigure(t *testing.T) {
 
 		if got := js(`return document.querySelector('tr[data-metric="meta_overhead_share"] [data-partial]')?.textContent`); got != "partial 119 of 160 runs priced" {
 			t.Errorf("%dpx: partial mark = %q", width, got)
+		}
+		if got := js(`return document.querySelector('[data-section="model-use"] td[data-label="Tokens"] [data-partial]')?.textContent`); got != "partial 3 of 5 runs" {
+			t.Errorf("%dpx: model-use partial coverage = %q, want partial 3 of 5 runs", width, got)
+		}
+		if got := js(`return document.querySelectorAll('tr[data-metric="cost_per_confirmed_dossier"] [data-partial], [data-verdict="cost_per_confirmed_dossier"] [data-partial]').length`); got != "0" {
+			t.Errorf("%dpx: unavailable cost metric carries %s partial marks, want 0", width, got)
 		}
 		if got := js(`const td = document.querySelector('[data-section="model-use"] td[data-label="First pass"]'); return td.textContent + '|' + td.querySelectorAll('[data-unavailable]').length`); got != "does not apply|0" {
 			t.Errorf("%dpx: reviewer first pass = %q, want does not apply and no missing mark", width, got)
