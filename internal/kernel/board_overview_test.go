@@ -30,6 +30,15 @@ func TestBuildBoardOverviewCountsStagesAndUnfiledBlockers(t *testing.T) {
 		{ID: "d-u2", KRID: domain.UnfiledKR, Handle: domain.Handle{Ordinal: 2, Handle: "W2"}, State: domain.DossierOpen, WaitingOn: domain.WaitDeps, DependsOn: []domain.ID{"d-b2"}},
 	}
 	board := buildBoardView(goalsOf(objs, krs, ds, nil, at), nil, nil)
+	equal(t, "unfiled included", board.Counts, domain.BoardCounts{Blocked: 3, Queued: 3, Landed: 1})
+	equal(t, "holding items", len(board.Holds), 2)
+	hold := board.Holds[1]
+	equal(t, "source", hold.From, domain.BoardItem{DossierID: "d-b2", KRID: "kr3"})
+	equal(t, "direct dependents", hold.Count, 2)
+	equal(t, "destination", hold.To[0], domain.BoardItem{DossierID: "d-u1", KRID: domain.UnfiledKR})
+	equal(t, "unknown age", hold.StandingSeconds, unknown("changed_at_missing"))
+	equal(t, "unknown plan", board.Plan.Expected, unknown("no_expected_objectives"))
+	equal(t, "no deficit", board.Plan.Difference, nil)
 	if board.Overview == nil {
 		t.Fatal("expected non-nil Overview")
 	}
@@ -69,4 +78,36 @@ func TestBuildBoardOverviewCountsStagesAndUnfiledBlockers(t *testing.T) {
 	if len(unfiledBoard.Overview.AtRisk) != 1 || unfiledBoard.Overview.AtRisk[0] != "alice" {
 		t.Errorf("AtRisk = %v, want [alice]", unfiledBoard.Overview.AtRisk)
 	}
+}
+
+func TestBoardPlanUsesOnlyExpectedObjectives(t *testing.T) {
+	svc, _, _ := deadlineLedger(t)
+	ctx := t.Context()
+	add := func(title string, expected *[]domain.ExpectedPoint, due string) domain.Objective {
+		obj := unwrap(svc.CreateObjective(ctx, deadlineAlice, title, 1, domain.GoalFields{
+			StartsOn: ptr("2030-03-01"), DueOn: &due, Expected: expected,
+		}))(t)
+		unwrap(svc.CreateKeyResult(ctx, deadlineAlice, obj.ID, "Result", domain.GoalFields{
+			Expected: points("2030-03-11", 10), TargetValue: ptr("20 checks"),
+		}))(t)
+		return obj
+	}
+	add("Dates only", nil, "2030-03-21")
+	neutral := unwrap(svc.BoardView(ctx, deadlineAlice.ID))(t)
+	equal(t, "neutral time", *neutral.Plan.TimeShare.Value, 0.5)
+	equal(t, "no comparison", neutral.DifferenceUnavailable, "no_expected_objectives")
+	add("Future", points("2030-03-12", 1), "2030-03-21")
+	add("Expired", points("2030-03-01", 1), "2030-03-21")
+	behind := add("Behind", points("2030-03-11", 1), "2030-04-10")
+	board := unwrap(svc.BoardView(ctx, deadlineAlice.ID))(t)
+	equal(t, "covered objectives", board.ExpectedObjectives, 2)
+	equal(t, "reached", *board.Plan.Reached.Value, 0)
+	equal(t, "target", *board.Plan.Target.Value, 2)
+	equal(t, "time", *board.Plan.TimeShare.Value, (0.5+1.0/4)/2)
+	equal(t, "expected", *board.Plan.Expected.Value, 2)
+	equal(t, "difference", *board.Plan.Difference, -2)
+	equal(t, "furthest behind", board.FurthestBehind, behind.ID)
+	equal(t, "date without expectation", board.Lanes[0].DifferenceUnavailable, "expected_missing")
+	equal(t, "before first date", board.Lanes[1].DifferenceUnavailable, "expected_not_started")
+	equal(t, "KR without value", board.Lanes[0].KeyResults[0].DifferenceUnavailable, "current_value_missing")
 }

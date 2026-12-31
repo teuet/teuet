@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -221,6 +222,105 @@ func addOutcome(o domain.TreeOutcome, state domain.KRState) domain.TreeOutcome {
 	return o
 }
 
+// The headline speaks for the item, including when several holds compete.
+func displayState(h domain.CellHeadline) string {
+	switch h.Kind {
+	case "cancelled":
+		return ""
+	case "landed":
+		return "landed"
+	case "parked":
+		return "queued"
+	case "needs":
+		return "person"
+	case "running":
+		return "running"
+	}
+	if h.WaitingOn == domain.WaitDeps || h.Kind == "waitingOn" {
+		return "blocked"
+	}
+	return "queued"
+}
+
+func addCounts(a, b domain.BoardCounts) domain.BoardCounts {
+	return domain.BoardCounts{
+		Running: a.Running + b.Running, Person: a.Person + b.Person,
+		Blocked: a.Blocked + b.Blocked, Queued: a.Queued + b.Queued, Landed: a.Landed + b.Landed,
+	}
+}
+
+func displayOrder(kr *domain.BoardKR) {
+	// Rows already break ties by natural handle and ID. Sort pointers to keep that contract.
+	rows := make([]*domain.BoardCell, 0, kr.Tree.Scope)
+	for i := range kr.Rows {
+		c := &kr.Rows[i]
+		switch c.DisplayState {
+		case "running":
+			kr.Counts.Running++
+		case "person":
+			kr.Counts.Person++
+		case "blocked":
+			kr.Counts.Blocked++
+		case "queued":
+			kr.Counts.Queued++
+		case "landed":
+			kr.Counts.Landed++
+		default:
+			continue
+		}
+		rows = append(rows, c)
+	}
+	order := []string{"running", "person", "blocked", "queued", "landed"}
+	changed := func(c *domain.BoardCell) time.Time {
+		if c.ChangedAt == nil {
+			return time.Time{}
+		}
+		return *c.ChangedAt
+	}
+	slices.SortStableFunc(rows, func(a, b *domain.BoardCell) int {
+		if a.DisplayState != b.DisplayState {
+			return cmp.Compare(slices.Index(order, a.DisplayState), slices.Index(order, b.DisplayState))
+		}
+		return changed(b).Compare(changed(a))
+	})
+	for i, c := range rows {
+		c.DisplayRank = i + 1
+	}
+	if kr.Counts.Running > 0 && rows[0].ChangedAt == nil {
+		kr.LatestRunningUnavailable = "changed_at_missing"
+	} else if kr.Counts.Running > 0 {
+		kr.LatestRunning = rows[0].DossierID
+	}
+}
+
+func boardWorker(run domain.Run) *domain.BoardWorker {
+	return &domain.BoardWorker{
+		NodeID: run.NodeID, Runtime: run.Runtime, Model: run.Model, ModelTier: run.ModelTier, Effort: run.Effort, Role: run.Role,
+	}
+}
+
+// The worker and lease must belong to the stage named by the headline.
+func runningDetails(c *domain.BoardCell, f *dossierFacts) {
+	c.RunningSince = &domain.Reading[time.Time]{Unavailable: "lease_time_missing"}
+	run, ok := primaryActiveRun(f.present().runs)
+	if !ok || runStage(run.Role) != c.Headline.Stage {
+		c.Worker = nil
+		c.WorkerUnavailable = "active_run_missing"
+		c.ModelUnavailable = c.WorkerUnavailable
+		return
+	}
+	c.Worker = boardWorker(run)
+	if run.NodeID == "" {
+		c.WorkerUnavailable = "node_missing"
+	}
+	if run.Model == nil || *run.Model == "" {
+		c.ModelUnavailable = "model_missing"
+	}
+	if run.LeasedAt != nil && !run.LeasedAt.IsZero() {
+		c.RunningSince = &domain.Reading[time.Time]{Value: run.LeasedAt}
+	}
+}
+
 func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.ID]*dossierFacts) domain.BoardView {
 	// The earliest-started active run speaks for a dossier; shadow runs execute nothing.
 	active := activeRuns(runs)
@@ -232,9 +332,7 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 		if run.DossierID == nil || run.Kind == domain.KindShadow || workers[*run.DossierID] != nil {
 			continue
 		}
-		workers[*run.DossierID] = &domain.BoardWorker{
-			NodeID: run.NodeID, Runtime: run.Runtime, Model: run.Model, ModelTier: run.ModelTier, Effort: run.Effort, Role: run.Role,
-		}
+		workers[*run.DossierID] = boardWorker(run)
 	}
 
 	handles := make(map[domain.ID]string, len(goals.DAG))
@@ -288,6 +386,10 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 			if n.State == domain.DossierRunning || n.State == domain.DossierDelivered {
 				cell.Worker = workers[n.DossierID]
 			}
+			cell.DisplayState = displayState(cell.Headline)
+			if cell.DisplayState == "running" {
+				runningDetails(&cell, f)
+			}
 			if byKR[krID] == nil {
 				byKR[krID] = make(map[domain.DossierState][]domain.BoardCell)
 			}
@@ -309,6 +411,9 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 		for _, prog := range obj.KeyResults {
 			kr := domain.BoardKR{Progress: prog, Stages: make([]domain.BoardStage, len(boardStages)), Rows: append([]domain.BoardCell{}, rowsKR[prog.KeyResult.ID]...)}
 			kr.Tree = treeProgress(kr.Rows, goals.AsOf)
+			displayOrder(&kr)
+			kr.DifferenceUnavailable = differenceReason(prog.KeyResult.Plan)
+			lane.Counts = addCounts(lane.Counts, kr.Counts)
 			markFirst(kr.Rows, kr.Tree.Running)
 			kr.State = krState(prog.KeyResult, kr.Tree)
 			lane.Progress = addProgress(lane.Progress, kr.Tree)
@@ -320,6 +425,7 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 			lane.KeyResults = append(lane.KeyResults, kr)
 		}
 		lane.Progress.Ratio = progressRatio(lane.Progress, goals.AsOf)
+		lane.DifferenceUnavailable = differenceReason(obj.Objective.Plan)
 		return lane
 	}
 	fleet := make([]domain.BoardStageCount, len(boardStages))
@@ -351,8 +457,137 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 			KeyResults: []domain.KRProgress{{KeyResult: domain.KeyResult{ID: domain.UnfiledKR, Title: "Unfiled"}}},
 		}))
 	}
+	boardPlan(&board)
+	board.Holds = boardHolds(goals, facts)
 	board.Overview = buildBoardOverview(board.Lanes, board.Unfiled)
 	return board
+}
+
+func differenceReason(plan *domain.GoalPlan) string {
+	if plan == nil {
+		return "plan_missing"
+	}
+	if plan.Difference != nil {
+		return ""
+	}
+	return cmp.Or(plan.Expected.Unavailable, plan.Reached.Unavailable, "difference_missing")
+}
+
+// Only objectives share a unit (closed KRs). Each included objective has
+// equal weight in the elapsed share, even when its target differs.
+func boardPlan(board *domain.BoardView) {
+	var reached, target, expected, deficit float64
+	var timed, covered []domain.Reading[float64]
+	for _, lane := range board.Lanes {
+		if lane.Objective.Closed {
+			continue
+		}
+		board.Counts = addCounts(board.Counts, lane.Counts)
+		p := lane.Objective.Plan
+		if p == nil {
+			timed = append(timed, unknown("plan_missing"))
+			continue
+		}
+		timed = append(timed, p.TimeShare)
+		if p.Expected.Value == nil {
+			continue
+		}
+		covered = append(covered, p.TimeShare)
+		expected += *p.Expected.Value
+		if p.Reached.Value == nil {
+			board.Plan.Reached = p.Reached
+		} else {
+			reached += *p.Reached.Value
+		}
+		if p.Target.Value == nil {
+			board.Plan.Target = p.Target
+		} else {
+			target += *p.Target.Value
+		}
+		if p.Behind != nil && *p.Behind && p.Difference != nil && *p.Difference < deficit {
+			deficit = *p.Difference
+			board.FurthestBehind = lane.Objective.ID
+		}
+	}
+	if board.Unfiled != nil {
+		board.Counts = addCounts(board.Counts, board.Unfiled.Counts)
+	}
+	p := &board.Plan
+	board.ExpectedObjectives = len(covered)
+	if len(covered) == 0 {
+		missing := unknown("no_expected_objectives")
+		p.Reached, p.Target, p.Expected = missing, missing, missing
+		p.TimeShare = elapsedShare(timed)
+	} else {
+		p.Expected = known(expected)
+		if p.Reached.Unavailable == "" {
+			p.Reached = known(reached)
+			p.Difference = new(reached - expected)
+		}
+		if p.Target.Unavailable == "" {
+			p.Target = known(target)
+		}
+		p.TimeShare = elapsedShare(covered)
+	}
+	board.DifferenceUnavailable = differenceReason(p)
+}
+
+func elapsedShare(shares []domain.Reading[float64]) domain.Reading[float64] {
+	if len(shares) == 0 {
+		return unknown("no_open_objectives")
+	}
+	var sum float64
+	for _, share := range shares {
+		if share.Value == nil {
+			return share
+		}
+		sum += *share.Value
+	}
+	return known(sum / float64(len(shares)))
+}
+
+// BlockedBy already excludes dependencies that have released the item. Use IDs
+// so an unfiled handle or a missing source cannot link to a different item.
+func boardHolds(goals domain.GoalsView, facts map[domain.ID]*dossierFacts) []domain.BoardHold {
+	closed := map[domain.ID]bool{}
+	for _, obj := range goals.Closed {
+		closed[obj.Objective.ID] = true
+	}
+	items := make(map[domain.ID]domain.BoardItem, len(goals.DAG))
+	for _, n := range goals.DAG {
+		items[n.DossierID] = domain.BoardItem{DossierID: n.DossierID, KRID: n.KRID}
+	}
+	holds := []domain.BoardHold{}
+	index := map[domain.ID]int{}
+	for _, n := range goals.DAG {
+		if closed[n.ObjectiveID] || domain.TerminalState(n.State) || n.State == domain.DossierParked {
+			continue
+		}
+		for _, id := range n.BlockedBy {
+			i, ok := index[id]
+			if !ok {
+				i = len(holds)
+				index[id] = i
+				from, found := items[id]
+				if !found {
+					from = domain.BoardItem{DossierID: id, KRUnavailable: "item_missing"}
+				}
+				age := unknown("changed_at_missing")
+				if f := facts[id]; f != nil && !f.changedAt.IsZero() {
+					if f.changedAt.After(goals.AsOf) {
+						age = unknown("changed_at_in_future")
+					} else {
+						age = known(goals.AsOf.Sub(f.changedAt).Seconds())
+					}
+				}
+				holds = append(holds, domain.BoardHold{From: from, StandingSeconds: age})
+			}
+			h := &holds[i]
+			h.To = append(h.To, items[n.DossierID])
+			h.Count++
+		}
+	}
+	return holds
 }
 
 var overviewStages = []domain.PipelineStage{

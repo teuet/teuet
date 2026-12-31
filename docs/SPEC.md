@@ -346,6 +346,28 @@ Board lanes hold every Objective, closed ones included, in the order of their cr
 A closed Objective counts in no total.
 Work shows them in this order with the same colours in every state; the confirmed count with a word (`652/656 in progress`, `2/2 closed`) says the state.
 
+**Board display.**
+L0 gives each item in scope one `display_state` from its headline.
+A running stage reads `running`, a decision due from a person reads `person`, a dependency wait reads `blocked`, and a confirmed item reads `landed`.
+Other open work reads `queued`, including a parked item whose headline still says parked.
+Cancelled items have neither a display state nor a rank.
+The five `counts` sum to the scope of the key result, objective or board, including unfiled work on the board and excluding closed objectives from board totals.
+Within a key result `display_rank` starts at one and follows running, person, blocked, queued and landed, then newest `changed_at` first within each state.
+Missing times follow known ones and ties keep the handle order of `rows`.
+The running item's headline names its stage, `worker` names the executor and model, and `running_since` gives the start of that stage's lease.
+The key result's `latest_running` names the first running item in display order with a known change time.
+Each entry in `holds` names the holding item and the items it directly holds, with both ends identified by item and key result.
+Its count covers the open dependents in the board total, excluding parked items, and `standing_seconds` measures time since the holder's last change at the Board read.
+
+**Board plan.**
+The objective and key result carry their own `plan` (§2.6.1), with `difference_unavailable` on the corresponding Board lane or key result when a comparison is missing.
+The board's `plan` sums reached, target and expected in closed key results for the `expected_objectives` open objectives with an expected value today.
+Its difference is reached minus expected, with the same missing reason rule as for one goal.
+The time share is the mean of those objectives' elapsed shares, or of all open objectives when none has an expectation today.
+Any missing share leaves that mean unavailable with its reason.
+Only a current judgement of `behind` qualifies for `furthest_behind`, the objective with the largest shortfall in key results, first created on a tie.
+Dates alone give a neutral time mark, with no deficit or judgement.
+
 ### 2.7 Steer (event schema)
 
 | Field | Type | Notes |

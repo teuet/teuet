@@ -323,6 +323,10 @@ Running items of teammates is an option that the report names as off, with the c
 The web UI groups the kernel’s versioned read views (SPEC §14) into four destinations.
 **Work** uses the Board read to organize items by objective and key result.
 Each objective forms a band, and each item has a cell for each lifecycle stage.
+The Board read also supplies the map with a single display state per item, a rank within its key result and counts at each level.
+The map can follow a dependency across key results and show the worker on the latest running item from the same read.
+The plan compares only objectives with an expected value today, since key results may measure different things.
+Dates alone show elapsed time in neutral ink.
 
 ![Figure 11 shows the Work tree with Build, Verify, Review, Audit, Merge and Confirm columns. Selecting Keep empty rows opens its What it did summary in the item Detail pane.](figures/11-visualization-views-mock.png)
 *Figure 11. From Work to item Detail.

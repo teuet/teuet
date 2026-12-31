@@ -79,6 +79,9 @@ func TestBoardPipelineStageStatuses(t *testing.T) {
 	if len(board.Lanes[0].KeyResults[0].Rows) != 4 {
 		t.Errorf("rows must list every dossier, cancelled included")
 	}
+	equal(t, "missing lease", rows["run"].RunningSince.Unavailable, "lease_time_missing")
+	equal(t, "missing model", rows["run"].ModelUnavailable, "model_missing")
+	equal(t, "missing change", board.Lanes[0].KeyResults[0].LatestRunningUnavailable, "changed_at_missing")
 	if got := rows["run"].Worker.Effort; got != "medium" {
 		t.Errorf("active worker effort = %q, want medium", got)
 	}
@@ -441,7 +444,7 @@ func TestPresentRoundConfirmedSeparationAndConcurrentStage(t *testing.T) {
 		{ID: "c-w2", DossierID: idPtr(confRej.ID), Role: domain.RunWorker, IntentRev: 1, QueuedAt: t2, EndedAt: &t3, Outcome: &ok},
 		{ID: "p-w1", DossierID: idPtr(concurrent.ID), Role: domain.RunWorker, IntentRev: 1, QueuedAt: t0, EndedAt: &t0, Outcome: &ok},
 		{ID: "p-rev", DossierID: idPtr(concurrent.ID), Role: domain.RunReviewer, IntentRev: 1, QueuedAt: t1, LeasedAt: &t1, LeaseEpoch: 1},
-		{ID: "p-ver", DossierID: idPtr(concurrent.ID), Role: domain.RunVerifier, IntentRev: 1, QueuedAt: t2, LeasedAt: &t2, LeaseEpoch: 1},
+		{ID: "p-ver", DossierID: idPtr(concurrent.ID), Role: domain.RunVerifier, IntentRev: 1, QueuedAt: t0, LeasedAt: &t2, LeaseEpoch: 1},
 	}
 	dossiers := []domain.Dossier{confRej, concurrent}
 	tx := &testTx{
@@ -479,6 +482,8 @@ func TestPresentRoundConfirmedSeparationAndConcurrentStage(t *testing.T) {
 
 	// Concurrent reviewer (t1) + verifier (t2): headline and place both pick Review.
 	pCell := rows[concurrent.ID]
+	equal(t, "worker for the headline", pCell.Worker.Role, domain.RunReviewer)
+	equal(t, "review lease", *pCell.RunningSince.Value, t1)
 	var line domain.StatusLine
 	place(&line, concurrent, domain.DossierWait{}, facts[concurrent.ID], nil, false)
 	if pCell.Headline.Stage != domain.StageReview || line.Stage != domain.StageReview {
