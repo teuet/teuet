@@ -359,10 +359,21 @@ The key result's `latest_running` names the first running item in display order 
 Each entry in `holds` names the holding item and the items it directly holds, with both ends identified by item and key result.
 Its count covers the open dependents in the board total, excluding parked items, and `standing_seconds` measures time since the holder's last change at the Board read.
 
+**Work map.**
+Work opens with the map of objectives in lane order, with a choice of all objectives or one.
+Each key result has a link to its band and each running, person or blocked item has a link to its row, revealing it even when folded.
+The map shows every running worker and the latest running item with a known change time.
+Up to 40 items have individual cells, then the bar uses proportional state segments with a minimum width of three pixels for running, person and blocked work.
+A finished or closed objective with no open work takes one compact row.
+On a phone each objective opens on press and those with running, person or blocked work start open.
+Both ends of a hold name the dependency, with up to six dashed arrows towards waiting items on desktop, largest holds first when both blocks are visible.
+The map and rows share the state marks, including a check for landed work and a hollow ring for queued work.
+
 **Board plan.**
 The objective and key result carry their own `plan` (§2.6.1), with `difference_unavailable` on the corresponding Board lane or key result when a comparison is missing.
 The board's `plan` sums reached, target and expected in closed key results for the `expected_objectives` open objectives with an expected value today.
 Its difference is reached minus expected, with the same missing reason rule as for one goal.
+The plan is behind when reached is less than expected and every covered objective has a current judgement.
 The time share is the mean of those objectives' elapsed shares, or of all open objectives when none has an expectation today.
 Any missing share leaves that mean unavailable with its reason.
 Only a current judgement of `behind` qualifies for `furthest_behind`, the objective with the largest shortfall in key results, first created on a tie.
@@ -2891,7 +2902,8 @@ Only a merge reads as landed.
 An unconfirmed item whose delivery is on its target reads "landed, not yet confirmed" (`landed` in the status line, `landed_commits` in the item view); no view says that a landed item is done before it is confirmed.
 
 **Status lines** are computed by L0 for one member and their supervisor (K4), in the groups `needs_you`, `supervisor`, `running`, `waiting`, `quota`, longest standing first.
-`teuet status`, `teuet show`, Work, Activity > Decisions (`GET /api/v1/views/attention`), the L3 brief and `l3 wait` show the same lines, with the same name, reason and next step.
+`teuet status`, `teuet show`, Activity > Decisions (`GET /api/v1/views/attention`), the L3 brief and `l3 wait` use the same lines, with the same name, reason and next step.
+Work shows the item details with their rows and links the summary counts for questions, findings and goals awaiting closure to Decisions and quota to Fleet.
 Except for the board, which shows finished pipelines, they read history only for unfinished items: a finished item adds its own row and what still waits on it.
 - **What waits for a member** stands under `needs_you` or `supervisor`: requests to them, their stopped items or ones awaiting decisions, and their open KRs with confirmed items and none left to do.
   What names no person is everybody's.

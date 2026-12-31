@@ -228,7 +228,7 @@ func TestListColumnsAlignAcrossRows(t *testing.T) {
 		]`)
 	})
 
-	t.Run("work_tree_rows_and_now_strip", func(t *testing.T) {
+	t.Run("work_tree_rows_and_map", func(t *testing.T) {
 		t.Parallel()
 		view := portalFixture()
 		h := newWorkShell(t, view)
@@ -241,15 +241,14 @@ func TestListColumnsAlignAcrossRows(t *testing.T) {
 			browser.AssertClean(t)
 			// The desktop 4-column grid only applies above the 640px breakpoint (tree.css); below it
 			// the track turns into a wrapped strip of its own, by design, so only check it at 1280.
-			// Each group of the strip sizes its own phrase column, so only the first two line up across all.
-			checks := `[{ rows: ".now-row", cells: [".now-handle", ".now-title"] }]`
+			checks := `[{ rows: ".map-well", cells: ["summary .map-title"] }]`
 			if width >= 641 {
 				checks = `[
 					{ rows: '.w-row[data-landed="true"]', cells: [":scope > :nth-child(2)", ":scope > :nth-child(3)", ":scope > :nth-child(4)"] },
-					{ rows: ".now-row", cells: [".now-handle", ".now-title"] }
+					{ rows: ".map-well", cells: ["summary .map-title"] }
 				]`
 			}
-			assertColumnsAligned(t, browser, fmt.Sprintf("work tree/now strip at %dpx", width), checks)
+			assertColumnsAligned(t, browser, fmt.Sprintf("work tree/map at %dpx", width), checks)
 		}
 	})
 }

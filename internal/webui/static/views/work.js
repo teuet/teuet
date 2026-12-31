@@ -1,7 +1,8 @@
-// Work: the one Objective > Key Result > item tree with its Objective rail and Now strip. A click selects, the
+// Work: the one Objective > Key Result > item tree with its Objective rail and goal map. A click selects, the
 // selected item opens in the detail panel (lib/item-detail.js) and the tree never navigates away. render() paints
 // cache or skeleton and returns; the board hydrates in place, and every later update patches by data-key so nodes,
 // scroll and focus survive (R1, R5).
+import { createMap } from "../lib/goal-map.js";
 import { boardLanes, boardView, primeBoard, sameItem } from "../lib/api.js";
 import { parseDate, principalId, shortID } from "../lib/format.js";
 import { agoText } from "../lib/time.js";
@@ -11,7 +12,7 @@ import { isTyping } from "../lib/keys.js";
 import { skeleton, whenSlow, scrollToAndFlash, frame, beginUpdate, finishAnimations, select } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
-  createBlock, createRail, patchBlock, patchList, patchRail, patchNow, shownRows, step, stageName, statusName, outcomeText,
+  createBlock, createRail, patchBlock, patchList, patchRail, shownRows, step, stageName, statusName, outcomeText,
   unfoldKR, expandAll, collapseAll, allExpanded, STAGES, EARLY_STAGES, LATE_STAGES,
 } from "../lib/tree.js";
 
@@ -57,7 +58,6 @@ function markSelected(animateSelection = false) {
   W.root.querySelectorAll('[aria-current="true"]').forEach((n) => n.removeAttribute("aria-current"));
   const row = rowOf(W.cells.get(W.selected));
   row?.setAttribute("aria-current", "true");
-  W.now.querySelector(`.now-row[data-key="now:${CSS.escape(W.selected)}"]`)?.setAttribute("aria-current", "true");
   if (animateSelection && row && row !== prev) select(row);
 }
 
@@ -102,14 +102,6 @@ function pick(c, stage = "") {
     // A later click can leave this item while the detail module is loading; another stage of it still opens.
     if (window.location.hash.split("?")[0] === item) m.openItem?.(W.ctx, c.handle, stage, false, m.locate?.(W.view, c.handle));
   });
-}
-
-// pickLine opens what a status line is about: its item (at the stage that stopped it), its Ask, the fleet for quota, else what waits for the reader.
-function pickLine(line, c) {
-  if (c) return void pick(c, line.why === "failed" ? line.stage : "");
-  window.location.hash = line.handle ? `#/work/${encodeURIComponent(line.handle)}`
-    : line.why === "ask" ? `#/now?ask=${encodeURIComponent(line.ref)}`
-      : line.group === "quota" ? "#/fleet" : "#/activity/decisions";
 }
 
 // ---- prefetch and the stage preview --------------------------------------------------------------------
@@ -158,10 +150,12 @@ function showTip(cell, row) {
 // Every row is bound once at creation: click selects, hover or focus prefetches, a cell shows its preview.
 const rowHooks = {
   get me() { return principalId(W.ctx.me); },
+  get status() { return W.status; },
   bind(row) {
     row.addEventListener("click", (e) => {
       if (e.target.closest("a")) e.preventDefault();
-      pick(row._cell, e.target.closest(".cell, .w-mark")?.dataset.stage || "");
+      const line = W.status.get(row._cell.dossier_id);
+      pick(row._cell, e.target.closest(".cell, .w-mark")?.dataset.stage || (line?.why === "failed" ? line.stage : ""));
     });
     row.addEventListener("keydown", (e) => {
       if (e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); pick(row._cell); }
@@ -253,9 +247,9 @@ function toggleExpandAll() {
 }
 
 function syncExpandAllLabel() {
-  if (!W.nowExpand) return;
-  const label = t(allExpanded(W.tree) ? "work.now.collapseAll" : "work.now.expandAll");
-  if (W.nowExpand.textContent !== label) W.nowExpand.textContent = label;
+  if (!W.expandButton) return;
+  const label = t(allExpanded(W.tree) ? "work.collapseAll" : "work.expandAll");
+  if (W.expandButton.textContent !== label) W.expandButton.textContent = label;
 }
 
 // paintAll finishes a sliced load at once, so no later slice moves what the reader is taken to.
@@ -285,7 +279,19 @@ function jumpTo(target, opts) {
   if (obj) scrollToAndFlash(obj, opts);
 }
 
-// lastConfirmedText names the most recently confirmed row, for the Now strip's empty line.
+function jumpFromMap({ kr, item }) {
+  if (kr) return scrollToKR(kr, { instant: true });
+  const c = W.cells.get(item);
+  if (!c) return;
+  if (W.viewMode === "people") setViewMode("goal");
+  paintAll();
+  unfoldTo(c);
+  const row = rowOf(c);
+  row?.focus({ preventScroll: true });
+  if (row) scrollToAndFlash(row, { instant: true });
+}
+
+// lastConfirmedText names the most recently confirmed row when nothing is in flight.
 function lastConfirmedText(view) {
   let best = null;
   for (const lane of boardLanes(view)) {
@@ -299,7 +305,7 @@ function lastConfirmedText(view) {
   }
   if (!best) return "";
   const outcome = outcomeText(best.c.outcome);
-  return t(outcome ? "work.now.lastDone" : "work.now.lastConfirmed", { handle: best.c.handle, when: agoText(best.ended, view.as_of), outcome });
+  return t(outcome ? "work.lastDone" : "work.lastConfirmed", { handle: best.c.handle, when: agoText(best.ended, view.as_of), outcome });
 }
 
 // rowsPlan budgets how many rows of each KR this paint reveals (chunked per KR).
@@ -327,17 +333,17 @@ function holdPlace() {
   const seen = (n) => n.getBoundingClientRect().bottom > 140;
   const blk = W.tree.getBoundingClientRect().top < 0 ? [...W.tree.querySelectorAll(".kr")].find(seen) : null;
   const anchor = blk && [...blk.querySelectorAll(".kr-band, .w-row")].find(seen);
-  const top = anchor?.getBoundingClientRect().top;
+  const top = Math.round(anchor?.getBoundingClientRect().top);
   return {
     above: (node) => Boolean(anchor && anchor.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING),
     back() {
-      if (anchor?.isConnected && !anchor.dataset.leaving) window.scrollBy({ top: anchor.getBoundingClientRect().top - top, behavior: "instant" });
+      if (anchor?.isConnected && !anchor.dataset.leaving) window.scrollBy({ top: Math.round(anchor.getBoundingClientRect().top) - top, behavior: "instant" });
     },
   };
 }
 
-// paint patches the rail, the Now strip and the tree to view. budget limits the rows of every Objective
-// (first-paint slices); Infinity shows all. cells and the Now strip's empty-line text are each O(total rows)
+// paint patches the rail, the goal map and the tree to view. budget limits the rows of every Objective
+// (first-paint slices); Infinity shows all. cells and the map are each O(total rows)
 // to compute, so both are cached per view: a chunked load calls paint() many times for the same
 // view, and recomputing either on every call would make each slice's cost grow with the whole board instead
 // of with what is newly shown.
@@ -346,6 +352,7 @@ function paint(view, budget, fx) {
   W.view = view;
   if (W._cellsView !== view) {
     W.cells = new Map(lanes.flatMap((l) => l.key_results || []).flatMap((kr) => (kr.rows || []).map((c) => [c.dossier_id, { ...c, kr_id: kr.progress?.key_result?.id }])));
+    W.status = new Map((view.status || []).filter((l) => l.dossier_id).map((l) => [l.dossier_id, l]));
     W._cellsView = view;
   }
   W.ctx.setFreshness?.(view);
@@ -354,13 +361,11 @@ function paint(view, budget, fx) {
   patchRail(W.rail, view, lanes.filter((lane) => lane !== view.unfiled), fx);
   syncNavOffset();
   W.empty.hidden = W.viewMode === "people" || lanes.length > 0;
-  if (W._lastConfirmedView !== view) {
-    W._lastConfirmedView = view;
-    W._lastConfirmedText = lastConfirmedText(view);
+  if (W._mapView !== view) {
+    W._mapView = view;
+    W.map.update(view, lanes, W.cells, rowHooks.me, lastConfirmedText(view));
     W.ctx.boardLines?.(view.status);
   }
-  patchNow(W.now, W.nowEmpty, view.status || [], W.cells, view.as_of, W._lastConfirmedText, fx, pickLine);
-  frame(fitNow);
   paintKnown(view.known);
   paintPeople(view.people);
   const left = { n: budget };
@@ -469,11 +474,12 @@ function setViewMode(mode) {
   W.viewMode = next;
   W.viewBar.querySelectorAll("[data-view-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.viewMode === next)));
   W.tree.hidden = next === "people";
+  W.map.hidden = W.expandButton.hidden = W.tree.hidden;
   W.people.hidden = next !== "people";
   W.empty.hidden = next === "people" || !W.view || boardLanes(W.view).length > 0;
 }
 
-// showProgressive paints a board: headers, figures and the Now strip for every Objective at once (cheap
+// showProgressive paints a board: headers, figures and the map for every Objective at once (cheap
 // regardless of size), then real rows in SLICE-sized chunks, a KR too big for one chunk spilling into the
 // next, so row 1350 never delays row 1 and no one KR's size decides how long a chunk takes. The very first
 // chunk paints synchronously with the rest of this call (a board within FIRST_SLICE rows needs no idle wait at
@@ -592,10 +598,14 @@ function onKey(e) {
   const c = W.cells.get(W.selected);
   const blocks = [...W.tree.querySelectorAll(".o-block")];
   if (e.key === flight) {
-    const rows = [...W.now.querySelectorAll(".now-group[open] .now-row")].filter((r) => r._cell);
-    const at = rows.findIndex((r) => r._cell?.dossier_id === W.selected);
-    const next = rows[(at + 1) % rows.length];
-    if (next) { pick(next._cell); next.scrollIntoView({ block: "center", behavior: "auto" }); next.focus({ preventScroll: true }); }
+    const lines = [...W.status.values()].filter((l) => l.group === "needs_you" || l.group === "running");
+    const at = lines.findIndex((l) => l.dossier_id === W.selected);
+    const next = lines[(at + 1) % lines.length];
+    const cell = W.cells.get(next?.dossier_id);
+    if (cell) {
+      pick(cell, next.why === "failed" ? next.stage : "");
+      rowOf(cell)?.focus({ preventScroll: true });
+    }
   } else if (e.key === previous || e.key === nextObjective) {
     const now = currentObjective(blocks);
     const to = blocks[Math.max(0, Math.min(blocks.length - 1, now + (e.key === nextObjective ? 1 : -1)))];
@@ -633,38 +643,13 @@ window.addEventListener("pointercancel", release);
 
 // ---- page ----------------------------------------------------------------------------------------------
 
-// Snap points align rows after scrolling. At the top, shorten the box to the last complete row.
-function fitNow() {
-  if (!W?.now.isConnected) return;
-  const place = holdPlace();
-  trimNow(W.now);
-  place.back();
-}
-function trimNow(strip) {
-  strip.style.blockSize = "";
-  if (strip.scrollHeight <= strip.clientHeight) return;
-  const top = strip.getBoundingClientRect().top - strip.scrollTop;
-  let height = 0;
-  for (const row of strip.querySelectorAll(".now-group[open] .now-row")) {
-    const bottom = row.getBoundingClientRect().bottom - top;
-    if (bottom > strip.clientHeight) break;
-    height = bottom;
-  }
-  if (height) strip.style.blockSize = `${height}px`;
-}
-window.addEventListener("resize", fitNow);
-
 function build(root, ctx) {
   const rail = createRail(() => {
     if (W?.knownStrip && !W.knownStrip.hidden) scrollToAndFlash(W.knownStrip);
   });
-  const now = el("div", { class: "now-groups" });
-  now.addEventListener("toggle", fitNow, true);
-  const nowEmpty = el("p", { class: "now-empty muted" });
-  const nowExpand = el("button", { type: "button", class: "btn btn-sm now-expand", on: { click: () => toggleExpandAll() } }, t("work.now.expandAll"));
-  const nowStrip = el("div", { class: "now-strip" },
-    el("div", { class: "now-head" }, t("shell.view.now"), nowExpand),
-    nowEmpty, now);
+  W?.map.dispose();
+  const map = createMap(jumpFromMap);
+  const expandButton = el("button", { type: "button", class: "btn btn-sm work-expand", on: { click: toggleExpandAll } }, t("work.expandAll"));
   const knownList = el("ul", { class: "known-list" });
   const knownHead = el("div", { class: "known-head" },
     el("span", { class: "known-title" }, t("work.known.heading")),
@@ -676,20 +661,21 @@ function build(root, ctx) {
       type: "button", class: "scope-btn", dataset: { viewMode: m }, "aria-pressed": String(m === "goal"),
       on: { click: () => setViewMode(m) },
     }, t(`work.view.${m}`))));
+  viewBar.append(expandButton);
   const people = el("section", { class: "work-people", dataset: { section: "people" }, "aria-label": t("work.view.people"), hidden: true });
   const tree = el("div", { class: "work-tree", dataset: { section: "tree" } });
   const empty = el("p", { class: "work-empty muted", hidden: true }, t("work.empty"));
-  const main = el("div", { class: "work-main" }, nowStrip, knownStrip, viewBar, people, tree, empty);
+  const main = el("div", { class: "work-main" }, map, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
-  W = { root, ctx, rail, viewBar, people, now, nowEmpty, nowExpand, knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false };
+  W = { root, ctx, rail, viewBar, people, map, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false };
   ctx.setViewSurface?.({
     shortcuts: WORK_SHORTCUTS,
     commands: [
       { id: "work:goal", label: t("work.view.goal"), run: () => setViewMode("goal") },
       { id: "work:people", label: t("work.view.people"), run: () => setViewMode("people") },
-      { id: "work:expand-all", label: t("work.now.expandAll"), shortcut: WORK_SHORTCUTS[1][0], run: () => { paintAll(); expandAll(W.tree); syncExpandAllLabel(); } },
-      { id: "work:collapse-all", label: t("work.now.collapseAll"), run: () => { paintAll(); collapseAll(W.tree); syncExpandAllLabel(); } },
+      { id: "work:expand-all", label: t("work.expandAll"), shortcut: WORK_SHORTCUTS[1][0], run: () => { paintAll(); expandAll(W.tree); syncExpandAllLabel(); } },
+      { id: "work:collapse-all", label: t("work.collapseAll"), run: () => { paintAll(); collapseAll(W.tree); syncExpandAllLabel(); } },
     ],
   });
   root.addEventListener("pointerdown", () => { W.down = Date.now(); });
@@ -739,8 +725,14 @@ export function followHash(root, ctx) {
     // Close whatever panel module is already loaded, but never load it just to find out there is
     // nothing to close -- item-detail.js is lazy, for when a panel actually opens (W70 requirement 2).
     if (loaded) modules().then((m) => m.closeItem?.());
-    if (target.kind === "o") jumpTo(`o:${target.id}`, { instant: true });
-    else scrollToKR(target.id, { instant: true });
+    const jump = () => {
+      if (hashParts().id !== id || !W.root.isConnected) return;
+      if (target.kind === "o") jumpTo(`o:${target.id}`, { instant: true });
+      else scrollToKR(target.id, { instant: true });
+    };
+    // The shell switches fonts after two frames, which can reflow the map above the target.
+    if (document.documentElement.hasAttribute("data-portal-ready")) jump();
+    else frame(() => frame(jump));
   } else if (id) {
     // Neither a cell nor an Objective/KR: let the panel open and report there is no such item (goal
     // item 1), naming it as the reader actually typed it, not the lowercased id used to match above.

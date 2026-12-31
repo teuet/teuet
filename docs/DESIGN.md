@@ -325,7 +325,10 @@ The web UI groups the kernel’s versioned read views (SPEC §14) into four dest
 Each objective forms a band, and each item has a cell for each lifecycle stage.
 Work and the item page share L0's round boundary, so a reviewer who rejects and delivers a repair in one act appears with the new delivery and its checks.
 The Board read also supplies the map with a single display state per item, a rank within its key result and counts at each level.
-The map can follow a dependency across key results and show the worker on the latest running item from the same read.
+The map leads from each key result and its active item numbers to the corresponding rows below.
+Each running number names its worker and the latest change gets a line of its own.
+The map names both ends of a dependency so it remains readable on a phone or when one end is off screen.
+Questions, findings and goals to close have counts linking to Decisions.
 The plan compares only objectives with an expected value today, since key results may measure different things.
 Dates alone show elapsed time in neutral ink.
 

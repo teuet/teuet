@@ -137,7 +137,7 @@ const STATUS_TONES = {
   kernel: "l0",
 };
 
-// renderHandle prints a handle (an Objective, Key Result or item code) the one way every view draws one -- the side rail, the Now
+// renderHandle prints a handle (an Objective, Key Result or item code) the one way every view draws one -- the side rail, the goal
 // strip, Activity and search alike -- so a leading Objective "O" never shares its look with a mono face's
 // digit 0 (SPEC review: "O3" read as "03" at the 1280/390 review). The "O" alone switches to the page's own
 // sans font, a shape digit 0 never takes; everything after it, including every other handle this doesn't

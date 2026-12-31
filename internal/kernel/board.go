@@ -478,6 +478,7 @@ func differenceReason(plan *domain.GoalPlan) string {
 func boardPlan(board *domain.BoardView) {
 	var reached, target, expected, deficit float64
 	var timed, covered []domain.Reading[float64]
+	current := true
 	for _, lane := range board.Lanes {
 		if lane.Objective.Closed {
 			continue
@@ -493,6 +494,7 @@ func boardPlan(board *domain.BoardView) {
 			continue
 		}
 		covered = append(covered, p.TimeShare)
+		current = current && p.Behind != nil
 		expected += *p.Expected.Value
 		if p.Reached.Value == nil {
 			board.Plan.Reached = p.Reached
@@ -523,6 +525,9 @@ func boardPlan(board *domain.BoardView) {
 		if p.Reached.Unavailable == "" {
 			p.Reached = known(reached)
 			p.Difference = new(reached - expected)
+			if current {
+				p.Behind = new(reached < expected)
+			}
 		}
 		if p.Target.Unavailable == "" {
 			p.Target = known(target)

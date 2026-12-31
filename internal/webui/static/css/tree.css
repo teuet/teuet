@@ -1,6 +1,6 @@
 /* Work: Objective is a block, a Key Result a nested panel inside it (band + 3px rail + rows), a work item a row inside
    that (SPEC §2.1). Tokens only. The 220px left column holds the compact plan summary, every Objective in order,
-   and shortcuts; the Now strip answers "what is moving" without scrolling. */
+   and shortcuts; the goal map answers "what is moving" without scrolling. */
 
 .work { position: relative; --pad: 16px; --stick: var(--topbar); }
 .work-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 0; align-items: start; }
@@ -53,7 +53,8 @@
 .rail-entry[aria-current] { background: var(--sheen), var(--s2); box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1); }
 .rail-glyph { position: relative; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink-faint) 65%, transparent); }
 .rail-glyph[data-state="running"] { background-color: var(--live); background-image: radial-gradient(60% 60% at 50% 32%, var(--live-hi), var(--live) 72%); box-shadow: var(--glow-live); }
-.rail-glyph[data-state="needs"] { background: linear-gradient(90deg, var(--hold) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--hold); }
+.work-rail .rail-glyph[data-state="needs"] { background: linear-gradient(90deg, var(--hold) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--hold); }
+:is(.map-count, .w-handle) .rail-glyph[data-state="needs"] { background: var(--hold); box-shadow: none; border-radius: 1px; transform: rotate(45deg); }
 .rail-glyph[data-state="blocked"] { border-radius: 2px; background: color-mix(in srgb, var(--danger) 20%, transparent); box-shadow: inset 0 0 0 1.5px var(--danger); }
 .rail-glyph[data-state="done"] { width: 9px; height: 8px; border-radius: 0; background: none; box-shadow: none; }
 .rail-glyph[data-state="done"]::before { content: ""; position: absolute; left: 2.5px; top: -1px; width: 3px; height: 6.5px; border: solid var(--done); border-width: 0 1.7px 1.7px 0; transform: rotate(45deg); }
@@ -82,29 +83,6 @@
 
 .scope-btn { min-height: 24px; padding: 0 8px; border: 0; border-radius: var(--r-tag); background: none; color: var(--ink-faint); font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap; }
 .scope-btn[aria-pressed="true"] { background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), transparent), var(--accent-quiet); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent); color: var(--ink); font-weight: 600; }
-
-/* ---- The Now strip (2.6): the lines of BoardView.status in their groups, with its empty line. ---- */
-.now-strip { display: flex; flex-direction: column; gap: 4px; }
-.now-head { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; letter-spacing: -0.012em; color: var(--ink-2); }
-.now-expand { margin-left: auto; }
-.now-empty { margin: 0; font-size: 13px; color: var(--ink-faint); }
-.now-group > summary { min-height: 28px; display: flex; align-items: center; font-size: 12px; font-weight: 600; cursor: pointer; }
-.now-group > summary::before { content: "▸"; width: 16px; color: var(--ink-faint); }
-.now-group[open] > summary::before { content: "▾"; }
-.now-rows { display: grid; grid-template-columns: 8px min-content minmax(0, 1fr) max-content; column-gap: 8px; }
-.now-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; min-height: 32px; padding: 4px 8px; border-radius: var(--r-ctl); cursor: pointer; }
-.now-row:hover { background: var(--hover); }
-.now-row[aria-current="true"] { background: var(--s2); box-shadow: inset 2px 0 0 var(--accent); }
-.now-dot { width: 8px; height: 8px; border-radius: 50%; background: radial-gradient(60% 60% at 50% 32%, var(--live-hi), var(--live) 72%); box-shadow: var(--glow-live); }
-.now-row:not([data-group="running"]) .now-dot { background: var(--track); box-shadow: none; }
-.now-row[data-group="needs_you"] .now-dot { background: radial-gradient(60% 60% at 50% 32%, color-mix(in srgb, var(--hold) 55%, #fff), var(--hold) 72%); box-shadow: none; }
-.now-handle { font-family: var(--font-mono); font-size: 12px; color: var(--ink-faint); white-space: nowrap; }
-.now-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; font-size: 13px; line-height: 18px; }
-.now-phrase { font-size: 12px; color: var(--ink-faint); white-space: nowrap; }
-.now-row[data-group="needs_you"] .now-phrase { color: var(--hold-ink); }
-.now-group[data-group="supervisor"] > summary { font-weight: 400; color: var(--ink-faint); }
-.now-detail { grid-column: 3 / -1; min-width: 0; font-size: 12px; color: var(--ink-faint); overflow-wrap: anywhere; }
-.now-detail:empty { display: none; }
 
 /* ---- Space context ("what holds now"), read-only, hidden when empty. ---- */
 .known-strip { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; background: var(--sheen), var(--s1); border: 0; border-radius: var(--r-block); box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), var(--amb-2); min-width: 0; }
@@ -207,10 +185,12 @@
 .kr-number-history { margin: 0; padding: 8px var(--pad) 8px calc(var(--rail) + var(--pad)); border-top: 1px solid var(--hair-a); box-shadow: inset 0 1px 0 var(--hair-b); box-sizing: border-box; }
 .kr-number-history[hidden] { display: none; }
 
+.w-handle .rail-glyph { position: absolute; left: 3px; top: calc(50% - 4px); }
+
 /* Item row: prototype lit hairlines via background-image so the row stays flat with box-shadow: none. */
 .w-row { position: relative; display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr) 376px 64px; align-items: center; height: var(--h-w); padding: 0 var(--pad); box-sizing: border-box; border-top: 0; border-left: var(--rail) solid transparent; background-clip: padding-box; background-image: linear-gradient(90deg, transparent, var(--hair-a) 16px, var(--hair-a) calc(100% - 16px), transparent), linear-gradient(90deg, transparent, var(--hair-b) 16px, var(--hair-b) calc(100% - 16px), transparent); background-size: 100% 1px, 100% 1px; background-position: 0 0, 0 1px; background-repeat: no-repeat; cursor: pointer; box-shadow: none; }
 .w-row[data-landed="false"] { height: var(--h-w-live); }
-.w-row:has(.planning) { height: auto; min-height: var(--h-w); padding-block: 8px; }
+.w-row:has(.planning, .w-status) { height: auto; min-height: var(--h-w); padding-block: 8px; }
 .w-row[data-landed="false"]:has(.planning) { min-height: var(--h-w-live); }
 .w-row:hover { background-color: var(--hover); transition: background-color 80ms var(--ease-out); }
 .w-row:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; z-index: 2; }
@@ -223,6 +203,7 @@
 .w-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-w); line-height: 20px; font-weight: 400; color: var(--ink); text-decoration: none; }
 .w-title:hover { text-decoration: none; }
 .w-phrase { font-size: 12px; line-height: 18px; color: var(--ink-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.w-status { font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
 .w-phrase[hidden] { display: none; }
 .w-row[data-needs="true"] .w-phrase { color: var(--hold-ink); }
 .w-row[data-hl="failed"] .w-phrase { color: var(--danger-ink); }
@@ -318,7 +299,7 @@
   .plan-sum-state[data-tone="ok"] { color: var(--live-ink); }
   .plan-sum-state[hidden] { display: none; }
   .plan-box-details[open] > .plan-box-body { margin-top: 4px; border: 0; border-radius: var(--r-block); background: var(--sheen), var(--s1); box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), var(--amb-2); }
-  .rail-section-label, .rail-shortcuts, .rail-mark, .rail-glyph, .rail-title, .rail-diff, .rail-meter { display: none; }
+  .rail-section-label, .rail-shortcuts, .rail-mark, .work-rail .rail-glyph, .rail-title, .rail-diff, .rail-meter { display: none; }
   .rail-list { flex-direction: row; gap: 8px; overflow-x: auto; overflow-y: hidden; white-space: nowrap; scrollbar-width: none; }
   .rail-list::-webkit-scrollbar { display: none; }
   .rail-entry { flex: none; display: inline-flex; flex-direction: row; align-items: center; width: auto; gap: 6px; height: 36px; padding: 0 12px; border: 0; box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1); background: var(--s1); border-radius: 999px; white-space: nowrap; }
@@ -331,9 +312,6 @@
 @media (max-width: 640px) {
   .work { --pad: 12px; }
   .work-main { gap: var(--space-3); }
-  .now-strip { padding: 0 var(--pad); }
-  .now-groups { max-block-size: 24svh; overflow-y: auto; scroll-snap-type: y proximity; }
-  .now-row { scroll-snap-align: end; }
   .work-view-bar { margin: 0 var(--pad); }
   .work-people { border-radius: var(--r-block); }
   .people-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
@@ -379,7 +357,6 @@
 @media (prefers-reduced-transparency: reduce) {
   .cell[data-status="running"] .glyph,
   .rail-glyph[data-state="running"],
-  .now-dot,
   .rail-glyph[data-running],
   .rail-mark { box-shadow: none; }
   .w-row[data-hl="running"] .w-track::after { box-shadow: var(--fill-hi); }

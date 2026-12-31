@@ -34,37 +34,21 @@ func TestWorkPhoneShowsRowsBelowRoutingBlocks(t *testing.T) {
 	setViewport(t, page, 390, 844, true)
 	page.Navigate(t, h.srv.URL+"/#/work")
 	page.WaitSelector(t, ".w-row a.w-title")
-	page.Click(t, ".now-group[data-group=waiting] summary")
-	page.WaitSelector(t, ".now-group[open] .now-detail")
+	page.WaitSelector(t, ".w-row[data-group=waiting] .w-status")
 	page.Eval(t, "document.fonts.ready.then(() => true)")
-	if got := page.EvalString(t, `document.querySelector(".now-detail").textContent`); got != view.Status[0].Reason {
+	if got := page.EvalString(t, `document.querySelector(".w-status").textContent`); got != view.Status[0].Reason {
 		t.Errorf("waiting detail = %q, want one copy of the reason", got)
 	}
 	if top := page.Eval(t, `document.querySelector(".w-row a.w-title").getBoundingClientRect().top`).(float64); top >= 844 {
 		t.Errorf("first work row starts at %.0fpx, below the phone viewport", top)
 	}
-	if got := page.EvalString(t, `(() => {
-		const groups = document.querySelector(".now-groups");
-		const bottom = groups.getBoundingClientRect().bottom;
-		const clipped = [...groups.querySelectorAll(".now-row")].some(row => {
-			const box = row.getBoundingClientRect();
-			return box.top < bottom && box.bottom > bottom;
-		});
-		groups.scrollTop = groups.scrollHeight;
-		const reason = groups.querySelector(".now-row:last-child .now-detail");
-		const last = reason.closest(".now-row").getBoundingClientRect();
-		if (clipped) return "initial row clipped";
-		if (!groups.scrollTop || last.top < groups.getBoundingClientRect().top || last.bottom > bottom + 1)
-			return "last row outside the list";
-		return reason.textContent.includes("--capability none") ? "" : "missing end of reason";
-	})()`); got != "" {
-		t.Errorf("Now: %s", got)
+	if got := page.EvalString(t, `[...document.querySelectorAll(".w-status")].filter(n => n.scrollWidth > n.clientWidth || !n.textContent.includes("--capability none")).map(n => n.textContent).join()`); got != "" {
+		t.Errorf("clipped routing detail: %s", got)
 	}
 }
 
-// TestWorkStripShowsStatusLines: the Work page shows the lines `teuet status` prints, group by
-// group, with the reason of each stop, in both languages and at both widths.
-func TestWorkStripShowsStatusLines(t *testing.T) {
+// TestWorkMapShowsStatusLines checks the item reasons in the tree and links for the other lines.
+func TestWorkMapShowsStatusLines(t *testing.T) {
 	t.Parallel()
 	view := workBoard([]wObj{{title: "Objective", krs: []wKR{{title: "KR", items: []wItem{
 		{state: domain.DossierDelivered, title: "Import"}, {state: domain.DossierRunning, title: "Search"},
@@ -117,8 +101,8 @@ func TestWorkStripShowsStatusLines(t *testing.T) {
 	page.Call(t, "Emulation.setCPUThrottlingRate", map[string]any{"rate": 4}, nil)
 	setViewport(t, page, 1280, 900, false)
 	page.Navigate(t, h.srv.URL+"/#/work")
-	page.Wait(t, `document.querySelectorAll(".now-row").length === 8`)
-	// Leave the item module loading while the desktop status rows are still clickable.
+	page.Wait(t, `document.querySelectorAll(".w-row[data-group]").length === 6`)
+	// Leave the item module loading while the desktop item rows are still clickable.
 	clickRow := func(selector string) {
 		point := page.Eval(t, fmt.Sprintf(`(() => {
 			const row = document.querySelector(%q);
@@ -132,10 +116,9 @@ func TestWorkStripShowsStatusLines(t *testing.T) {
 			}, nil)
 		}
 	}
-	page.Click(t, `.now-group[data-group="supervisor"] summary`) // the quiet line opens its list
-	clickRow(`.now-group[data-group="supervisor"] .now-row`)
+	clickRow(`.w-row[data-group="supervisor"] .w-title`)
 	page.Wait(t, `location.hash === "#/work/`+failed.Handle+`?stage=merge"`)
-	clickRow(`.now-row[data-key="now:ask-1"]`)
+	page.Eval(t, `location.hash = "#/now?ask=ask-1"`)
 	page.Wait(t, `location.hash === "#/now?ask=ask-1"`)
 	releaseDetail()
 	// Let the first click's module and its waiting callbacks run before checking the route again.
@@ -148,32 +131,22 @@ func TestWorkStripShowsStatusLines(t *testing.T) {
 	reason := strings.TrimSpace(failed.Reason)
 	mergePhrase := fmt.Sprintf(`[data-key="w:%s"] .w-phrase`, mergeWait.DossierID)
 	for lang, want := range map[string]string{
-		"en": `Needs you · 2
-Import|Decision · 3h ago|Next: approve or reject
-Is the fleet ready?|Question · 1h ago|The supervisor is absent. · Next: answer it
-With the supervisor · 2
-Search|Failed · Merge · 3h ago|` + reason + ` · Next: decide how it goes on
-Index|Failed · Verify · 3h ago|suite · the evidence cannot be read · Next: the coordinator decides
-Running · 1
-Login|Running · Build · 3h ago|Next: Verify
-Waiting · 2
-Logout|Waiting · 3h ago|Waits for “Login” (Running) · Next: starts by itself
-Export|Waiting · 3h ago|Waits for “Login” to finish merging · Next: Merge · Until 2026-12-15 10:00:00 UTC
+		"en": `Needs you · 1
 Quota · 1
-codex|40% left · just now|`,
-		"zh": `等你 · 2
-Import|待决策 · 3 小时前|下一步：批准或驳回
-Is the fleet ready?|提问 · 1 小时前|主管当前不在线。 · 下一步：回答
-由主管处理 · 2
-Search|失败 · 合并 · 3 小时前|` + reason + ` · 下一步：决定如何继续
-Index|失败 · 验证 · 3 小时前|suite · 无法读取证据 · 下一步：由协调者决定
-进行中 · 1
-Login|运行中 · 构建 · 3 小时前|下一步：验证
-等待中 · 2
-Logout|等待中 · 3 小时前|等待 “Login”（进行中） · 下一步：自动开始
-Export|等待中 · 3 小时前|等待 “Login” 完成合并 · 下一步：合并 · 截至2026-12-15 10:00:00 UTC
+Import|Decision · 3h ago · Next: approve or reject
+Search|Failed · Merge · 3h ago · ` + reason + ` · Next: decide how it goes on
+Index|Failed · Verify · 3h ago · suite · the evidence cannot be read · Next: the coordinator decides
+Login|Running · Build · 3h ago · Next: Verify
+Logout|Waiting · 3h ago · Waits for “Login” (Running) · Next: starts by itself
+Export|Waiting · 3h ago · Waits for “Login” to finish merging · Next: Merge · Until 2026-12-15 10:00:00 UTC`,
+		"zh": `等你 · 1
 配额 · 1
-codex|剩余 40% · 刚刚|`,
+Import|待决策 · 3 小时前 · 下一步：批准或驳回
+Search|失败 · 合并 · 3 小时前 · ` + reason + ` · 下一步：决定如何继续
+Index|失败 · 验证 · 3 小时前 · suite · 无法读取证据 · 下一步：由协调者决定
+Login|运行中 · 构建 · 3 小时前 · 下一步：验证
+Logout|等待中 · 3 小时前 · 等待 “Login”（进行中） · 下一步：自动开始
+Export|等待中 · 3 小时前 · 等待 “Login” 完成合并 · 下一步：合并 · 截至2026-12-15 10:00:00 UTC`,
 	} {
 		for _, width := range []int{1280, 390} {
 			name := fmt.Sprintf("%s-%d", lang, width)
@@ -181,11 +154,11 @@ codex|剩余 40% · 刚刚|`,
 			page.Eval(t, fmt.Sprintf(`localStorage.setItem("teuet.lang", %q)`, lang))
 			page.Navigate(t, "about:blank")
 			page.Navigate(t, h.srv.URL+"/#/work")
-			page.Wait(t, `document.querySelectorAll(".now-row").length === 8`)
+			page.Wait(t, `document.querySelectorAll(".w-row[data-group]").length === 6`)
 			page.AssertClean(t)
-			if got := page.EvalString(t, `[...document.querySelectorAll(".now-group")].flatMap((g) => [g.querySelector("summary").textContent,
-				...[...g.querySelectorAll(".now-row")].map((r) => [".now-title", ".now-phrase", ".now-detail"].map((s) => r.querySelector(s).textContent.replace(/\s+/g, " ").trim()).join("|"))]).join("\n")`); got != want {
-				t.Errorf("%s: strip =\n%s\nwant\n%s", name, got, want)
+			if got := page.EvalString(t, `[...document.querySelectorAll(".map-summary a"), ...document.querySelectorAll(".w-row")].map(n =>
+				n.matches("a") ? n.textContent : n.querySelector(".w-title").textContent + "|" + n.title.replace(/\s+/g, " ").trim()).join("\n")`); got != want {
+				t.Errorf("%s: status =\n%s\nwant\n%s", name, got, want)
 			}
 			wantWait := map[string]string{"en": "Waits for “Login” to finish merging", "zh": "等待 “Login” 完成合并"}[lang]
 			page.WaitSelector(t, mergePhrase)
@@ -208,12 +181,8 @@ codex|剩余 40% · 刚刚|`,
 				t.Errorf("%s: merge detail = %q, want %q", name, got, wantFailure)
 			}
 
-			if got := page.EvalString(t, `[...document.querySelectorAll(".now-group[open]")].map((g) => g.dataset.group).join()`); got != "needs_you,running" {
-				t.Errorf("%s: open groups = %s", name, got)
-			}
-			page.Eval(t, `document.querySelectorAll(".now-group").forEach((g) => { g.open = true; })`)
 			if got := page.EvalString(t, `document.documentElement.scrollWidth > innerWidth ? "page" :
-				[...document.querySelectorAll(".now-phrase, .now-detail")].filter((n) => n.scrollWidth > n.clientWidth + 1 || n.getBoundingClientRect().right > innerWidth).map((n) => n.textContent).join()`); got != "" {
+				[...document.querySelectorAll(".w-status")].filter((n) => n.scrollWidth > n.clientWidth + 1 || n.getBoundingClientRect().right > innerWidth).map((n) => n.textContent).join()`); got != "" {
 				t.Errorf("%s: overflows: %s", name, got)
 			}
 			if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
@@ -226,17 +195,6 @@ codex|剩余 40% · 刚刚|`,
 		}
 	}
 
-	// Follow the Ask before the deferred item panel can open.
-	itemHash := page.EvalString(t, `(() => {
-		document.querySelector('.now-group[data-group="supervisor"] .now-row').click();
-		const hash = location.hash;
-		document.querySelector('.now-row[data-key="now:ask-1"]').click();
-		return hash;
-	})()`)
-	if want := "#/work/" + failed.Handle + "?stage=merge"; itemHash != want {
-		t.Fatalf("stopped item hash = %q, want %q", itemHash, want)
-	}
-	page.Wait(t, `location.hash === "#/now?ask=ask-1" && document.querySelector("[data-ask-target]") !== null`)
 }
 
 // TestWorkStageClickKeepsPendingOpen: choosing a stage while the item module loads keeps the first open.

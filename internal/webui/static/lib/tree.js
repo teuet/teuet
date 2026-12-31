@@ -1,4 +1,4 @@
-// The O > KR > item tree: Objective block, Key Result band, item row, six-stage track, the Now strip and the
+// The O > KR > item tree: Objective block, Key Result band, item row, six-stage track, the map and the
 // Objective rail. Everything here renders what L0 sent (progress, outcome, headline); nothing is recomputed (K4).
 // Each part has a create function and a patch function so a live update keeps every surviving node (R1).
 
@@ -32,7 +32,7 @@ function closedText({ confirmed_count, checks } = {}) {
 }
 
 const planNumber = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 6 });
-const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : "±"}${planNumber.format(Math.abs(n))}`;
+export const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : "±"}${planNumber.format(Math.abs(n))}`;
 
 // planParts says what L0 knows of a goal's course, and what nobody said. A closed goal keeps only its start.
 function planParts({ starts_on, expected, plan }) {
@@ -351,6 +351,14 @@ function patchMarks(slot, c, order) {
   }
 }
 
+// The map and the rows use the same mark and word for L0's display state.
+export function stateMark(state) {
+  const glyph = { person: "needs", landed: "done" }[state] || state;
+  return el("i", { class: "rail-glyph", dataset: { state: glyph }, "aria-hidden": "true" });
+}
+
+export const stateWord = (state) => t(`work.state.${state}`);
+
 // createRow builds one item row; hooks.bind(row) attaches the view's click, hover and focus behaviour once.
 export function createRow(hooks) {
   const row = el("div", { class: "w-row", tabindex: "0" },
@@ -370,7 +378,7 @@ export function createRow(hooks) {
 // lets patchRow skip its DOM work (several querySelector calls, translation lookups, cell-by-cell patching)
 // whenever a fetch brought back the same cell unchanged — the common case for most rows on a 30 s idle
 // refresh, where only a handful of items actually moved.
-const rowSignature = (c, asOf, me) => JSON.stringify([c.state, c.needs_human, c.label, c.handle, c.title, c.headline, c.pipeline, c.deadline, c.changed_at, asOf, me]);
+const rowSignature = (c, asOf, me) => JSON.stringify([c.state, c.display_state, c.needs_human, c.label, c.handle, c.title, c.headline, c.pipeline, c.deadline, c.changed_at, asOf, me]);
 
 // patchRow brings a row to its cell c. A density change (live to landed) animates the height.
 export function patchRow(row, c, fx, settled, asOf, me) {
@@ -387,14 +395,17 @@ export function patchRow(row, c, fx, settled, asOf, me) {
   const before = settled && wasLanded !== landed ? row.getBoundingClientRect().height : 0;
   row.dataset.landed = String(landed);
   row.dataset.state = c.state;
+  row.dataset.display = c.display_state || "";
+  const handle = row.querySelector(".w-handle");
+  const label = c.label || lastSeg(c.handle);
+  handle.replaceChildren(c.display_state ? stateMark(c.display_state) : "", label);
   row.dataset.needs = String(!!c.needs_human);
   row.dataset.hl = headlineKind(c);
   row._cell = c;
-  setText(row.querySelector(".w-handle"), c.label || lastSeg(c.handle));
   const title = row.querySelector(".w-title");
   setText(title, c.title || c.handle);
   title.href = `#/work/${encodeURIComponent(c.handle)}`;
-  row.setAttribute("aria-label", `${c.handle} ${c.title || ""}`.trim());
+  row.setAttribute("aria-label", [c.handle, c.title, c.display_state && stateWord(c.display_state)].filter(Boolean).join(" · "));
   const ph = row.querySelector(".w-phrase");
   const text = phrase(c, me);
   if (ph.textContent !== text) {
@@ -530,7 +541,21 @@ function patchRows(container, cells, hooks, asOf, fx) {
   patchList(container, cells, {
     key: (c) => `w:${c.dossier_id}`,
     create: () => createRow(hooks),
-    update: (n, c, s) => patchRow(n, c, fx, s, asOf, hooks.me),
+    update: (n, c, s) => {
+      patchRow(n, c, fx, s, asOf, hooks.me);
+      const line = hooks.status?.get(c.dossier_id);
+      const detail = line && detailText(line, asOf);
+      const description = line ? [whyText(line), line.stale && t("work.stale"), agoText(line.since, asOf), detail].filter(Boolean).join(" · ") : "";
+      if (n.title !== description) n.title = description;
+      if (description) n.setAttribute("aria-description", description);
+      else n.removeAttribute("aria-description");
+      n.dataset.group = line?.group || "";
+      const reason = n.querySelector(".w-status");
+      if (detail && detail !== n.querySelector(".w-phrase").textContent) {
+        const text = reason || n.querySelector(".w-main").appendChild(el("span", { class: "w-status" }));
+        setText(text, detail);
+      } else reason?.remove();
+    },
     fx,
   });
 }
@@ -753,7 +778,12 @@ export function patchBlock(obj, lane, fx, settled, plan, scrollToKR, asOf) {
 const hasExpectedDiff = (plan) => Boolean(plan && plan.expected?.value != null && plan.difference != null);
 const hasBoardCounts = (c) => Boolean(c && (c.running || c.person || c.blocked || c.queued || c.landed));
 
-function patchPlanMeter(meter, { reached, target, expectedVal, behind, timeShare }) {
+export function planMeter() {
+  return el("span", { class: "plan-meter", "aria-hidden": "true" },
+    el("span", { class: "plan-meter-fill" }), el("span", { class: "plan-meter-deficit" }), el("span", { class: "plan-meter-tick" }));
+}
+
+export function patchPlanMeter(meter, { reached, target, expectedVal, behind, timeShare }) {
   const scale = Math.max(target, reached, expectedVal ?? 0);
   const pct = (v) => (scale > 0 ? Math.max(0, Math.min(100, (v / scale) * 100)) : 0);
   const reachedPct = pct(reached);
@@ -1007,11 +1037,6 @@ export function patchRail(rail, view, lanes, fx) {
   setText(known.querySelector(".rail-shortcut-count"), String(knownN));
 }
 
-// ---- the Now strip (2.6): BoardView.status, the lines `teuet status` prints, in L0's groups and order -----
-
-const NOW_GROUPS = ["needs_you", "supervisor", "running", "waiting", "quota"];
-const FOLDED_GROUPS = ["supervisor", "waiting", "quota"]; // they do not need the reader; their counts still show
-
 export function whyText(l) {
   let why;
   if (l.why === "running" || l.why === "failed") why = t(`work.phrase.${l.why}`, { stage: stageName(l.stage || "work") });
@@ -1049,54 +1074,4 @@ export function detailText(l, asOf) {
     l.reason, l.reason_unavailable && humanToken("reason", l.reason_unavailable), wait !== l.reason && wait, nextText(l, asOf),
     l.until && l.group !== "quota" ? t("wait.until", { time: fmtTime(l.until) }) : l.until_unavailable && t("wait.noDeadline"),
   ].filter(Boolean).join(" · ");
-}
-
-function nowRow(onPick) {
-  const node = el("div", { class: "now-row", tabindex: "0" },
-    el("i", { class: "now-dot", "aria-hidden": "true" }),
-    el("span", { class: "now-handle mono" }),
-    el("span", { class: "now-title" }),
-    el("span", { class: "now-phrase" }),
-    el("span", { class: "now-detail" }));
-  node.addEventListener("click", () => onPick(node._line, node._cell));
-  node.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPick(node._line, node._cell); } });
-  return node;
-}
-
-function patchNowRow(node, l, cell, asOf) {
-  node._line = l;
-  node._cell = cell;
-  node.dataset.group = l.group;
-  node.querySelector(".now-handle").replaceChildren(...handleChildren(l.handle || ""));
-  setText(node.querySelector(".now-title"), l.title || "");
-  setText(node.querySelector(".now-phrase"), `${whyText(l)}${l.stale ? ` · ${t("work.stale")}` : ""} · ${agoText(l.since, asOf)}`);
-  setText(node.querySelector(".now-detail"), detailText(l, asOf));
-}
-
-function nowGroup(group) {
-  return el("details", { class: "now-group", dataset: { group }, open: !FOLDED_GROUPS.includes(group) },
-    el("summary", {}), el("div", { class: "now-rows" }));
-}
-
-// patchNow fills the strip from the status lines and its empty line when there is none. cells maps a
-// dossier to its tree cell; a line without one opens where its subject lives.
-export function patchNow(strip, empty, lines, cells, asOf, lastConfirmedText, fx, onPick) {
-  const groups = NOW_GROUPS.map((group) => ({ group, rows: lines.filter((l) => l.group === group) })).filter((g) => g.rows.length);
-  patchList(strip, groups, {
-    key: (g) => g.group,
-    create: (g) => nowGroup(g.group),
-    update: (node, g) => {
-      setText(node.querySelector("summary"), t(`work.group.${g.group}`, { n: g.rows.length }));
-      patchList(node.querySelector(".now-rows"), g.rows, {
-        key: (l) => `now:${l.dossier_id || l.ref}`,
-        create: () => nowRow(onPick),
-        update: (n, l) => patchNowRow(n, l, cells.get(l.dossier_id), asOf),
-        fx,
-      });
-    },
-    fx: { ...fx, on: false, take: () => false },
-  });
-  const idle = !lines.some((l) => l.group !== "quota");
-  empty.hidden = !idle;
-  if (idle) setText(empty, lastConfirmedText ? `${t("work.now.empty")} · ${lastConfirmedText}` : t("work.now.empty"));
 }

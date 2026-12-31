@@ -237,11 +237,11 @@ func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
 		};
 		const selectors = [
 			".w-handle", ".w-age", ".w-phrase", ".o-unit", ".o-items", ".rail-num",
-			".now-handle", ".now-phrase", ".kr-cancel-toggle",
+			".map-title", ".map-summary", ".kr-cancel-toggle",
 			".kr-cancel-rows .w-title", ".kr-cancel-rows .w-handle",
 			'.w-row[data-hl="failed"] .w-phrase', ".chip-stuck",
 			'.w-row[data-needs="true"] .w-phrase', ".chip-needs",
-			'.now-row[data-group="needs_you"] .now-phrase',
+			'.map-count[data-state="person"]',
 			'.w-mark[data-status="passed"]', '.w-mark[data-status="waiting_human"]', '.w-mark[data-status="failed"]'
 		];
 		const bad = [];
@@ -320,7 +320,7 @@ func TestWorkLegibilityAlignmentAndFocusRing(t *testing.T) {
 			probe.remove();
 
 			const targets = [
-				".rail-entry", ".now-expand", ".now-row", ".o-meter-row .meter-seg",
+				".rail-entry", ".work-expand", ".map-item", ".o-meter-row .meter-seg",
 				".kr-band", ".kr-cancel-toggle", ".w-row",
 				'.w-row[data-landed="false"] .w-mark',
 				'.w-row[data-landed="false"] .cell[data-stage="verify"]'
@@ -405,7 +405,7 @@ func TestWorkCalmVisualSystem(t *testing.T) {
 
 	setViewport(t, browser, 1280, 900, false)
 	browser.Navigate(t, h.srv.URL+"/#/work")
-	browser.Wait(t, `document.querySelectorAll(".o-block").length === 2 && document.querySelectorAll(".now-row").length === 2 && document.querySelectorAll(".w-row").length === 48 && Boolean(document.querySelector('.cell[data-status="running"] .glyph')) && !document.querySelector(".rail-mark").hidden`)
+	browser.Wait(t, `document.querySelectorAll(".o-block").length === 2 && document.querySelectorAll(".map-item").length === 2 && document.querySelectorAll(".w-row").length === 48 && Boolean(document.querySelector('.cell[data-status="running"] .glyph')) && !document.querySelector(".rail-mark").hidden`)
 	browser.AssertClean(t)
 
 	for _, theme := range []string{"light", "dark"} {
@@ -435,14 +435,14 @@ func TestWorkCalmVisualSystem(t *testing.T) {
 			if (!landedBg.includes("radial-gradient") || landedBg === runBg) bad.push("landed-gradient=" + landedBg);
 			if (cs('.w-row[data-landed="true"] .glyph').boxShadow !== "none") bad.push("landed-glows");
 			// Nothing moves for ever.
-			for (const sel of ['.cell[data-status="running"] .glyph', '.now-row[data-group="running"] .now-dot', '.pulse-live']) {
+			for (const sel of ['.cell[data-status="running"] .glyph', '.map-count[data-state="running"] .rail-glyph', '.pulse-live']) {
 				if (cs(sel).animationName !== "none") bad.push("infinite-anim:" + sel + "=" + cs(sel).animationName);
 			}
 			// Glow on running dots + rail mark; glass only on topbar; solid data areas.
-			for (const sel of ['.cell[data-status="running"] .glyph', '.now-row[data-group="running"] .now-dot', '.rail-mark']) {
+			for (const sel of ['.cell[data-status="running"] .glyph', '.map-count[data-state="running"] .rail-glyph', '.rail-mark']) {
 				if (cs(sel).boxShadow === "none") bad.push("missing-glow:" + sel);
 			}
-			if (cs('.now-row[data-group="needs_you"] .now-dot').boxShadow !== "none") bad.push("non-running-dot-glows");
+			if (cs('.map-count[data-state="person"] .rail-glyph').boxShadow !== "none") bad.push("non-running-dot-glows");
 			if (!cs(".topbar").backdropFilter.includes("blur")) bad.push("topbar-no-blur=" + cs(".topbar").backdropFilter);
 			for (const sel of [".o-head", ".kr.blk", ".kr-band", ".blk-rows"]) {
 				const s = cs(sel);
@@ -473,7 +473,7 @@ func TestWorkCalmVisualSystem(t *testing.T) {
 		const cs = (sel) => getComputedStyle(document.querySelector(sel));
 		if (cs(".topbar").backdropFilter !== "none") bad.push("topbar-still-blurred=" + cs(".topbar").backdropFilter);
 		if (cs(".topbar").backgroundColor.startsWith("rgba(")) bad.push("topbar-still-translucent=" + cs(".topbar").backgroundColor);
-		for (const sel of ['.cell[data-status="running"] .glyph', '.now-row[data-group="running"] .now-dot', '.rail-mark']) {
+		for (const sel of ['.cell[data-status="running"] .glyph', '.map-count[data-state="running"] .rail-glyph', '.rail-mark']) {
 			if (cs(sel).boxShadow !== "none") bad.push("glow-remained:" + sel + "=" + cs(sel).boxShadow);
 		}
 		return bad.join("; ");
@@ -558,7 +558,7 @@ func TestWorkRailAndStatusTones(t *testing.T) {
 	browser.Wait(t, `!document.querySelector(".work-people").hidden`)
 	if got := browser.EvalString(t, `(() => {
 		const tag = getComputedStyle(document.querySelector(".people-critical"));
-		const button = getComputedStyle(document.querySelector(".now-expand"));
+		const button = getComputedStyle(document.querySelector(".work-expand"));
 		return String(tag.color === button.color || tag.borderColor === button.borderColor || tag.backgroundColor === button.backgroundColor);
 	})()`); got != "false" {
 		t.Error("critical path label uses the interaction accent")

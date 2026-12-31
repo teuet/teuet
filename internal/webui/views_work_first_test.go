@@ -136,13 +136,13 @@ func TestWorkKeyResultShowsItsFirstItems(t *testing.T) {
 	b.Wait(t, big+`.getAttribute("aria-expanded") === "false" && `+more+`.getClientRects().length === 0`)
 
 	// Expand all: every row of every Key Result; Collapse all: back to the first ones, none shut.
-	label := func() string { return b.EvalString(t, `document.querySelector(".now-expand").textContent`) }
-	b.Click(t, ".now-expand")
+	label := func() string { return b.EvalString(t, `document.querySelector(".work-expand").textContent`) }
+	b.Click(t, ".work-expand")
 	b.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length === 107`)
 	if got := label() + " " + js(`return localStorage.getItem("teuet.work.fold")`); !strings.HasPrefix(got, "Collapse all ") || strings.Count(got, `"all"`) != 7 {
 		t.Errorf("after Expand all: %s", got)
 	}
-	b.Click(t, ".now-expand")
+	b.Click(t, ".work-expand")
 	b.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length === 54`)
 	if got := label() + " " + js(`return [localStorage.getItem("teuet.work.fold"), document.querySelectorAll('.kr[aria-expanded="true"]').length].join()`); got != "Expand all {},7" {
 		t.Errorf("after Collapse all: %s", got)

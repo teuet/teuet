@@ -24,11 +24,7 @@ export function inView(node) {
   if (!node || typeof node.getBoundingClientRect !== "function") return true;
   const vh = globalThis.innerHeight || globalThis.document?.documentElement?.clientHeight || 0;
   const rect = node.getBoundingClientRect();
-  if (!rectInView(rect, vh)) return false;
-  const strip = node.closest?.(".now-groups");
-  if (!strip || strip.scrollHeight <= strip.clientHeight) return true;
-  const clip = strip.getBoundingClientRect();
-  return rect.bottom > clip.top && rect.top < clip.bottom;
+  return rectInView(rect, vh);
 }
 
 const inRoot = (root, node) => !root || !node || !node.isConnected || root === node || (typeof root.contains === "function" && root.contains(node));

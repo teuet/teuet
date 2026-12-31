@@ -344,7 +344,7 @@ func TestWorkPaletteNavigationAndKeys(t *testing.T) {
 			}
 		}
 		press(t, "e", 0)
-		if b.EvalString(t, `document.querySelector(".now-expand").textContent`) != "Expand all" {
+		if b.EvalString(t, `document.querySelector(".work-expand").textContent`) != "Expand all" {
 			t.Error("e expanded the board behind the sheet")
 		}
 		press(t, "/", 0)
@@ -517,9 +517,9 @@ func TestPaletteReachesWorkAndShortcuts(t *testing.T) {
 
 	// Expand all and collapse all from the palette.
 	runCommand("Expand all", "Expand all")
-	browser.Wait(t, `document.querySelector(".now-expand").textContent === "Collapse all"`)
+	browser.Wait(t, `document.querySelector(".work-expand").textContent === "Collapse all"`)
 	runCommand("Collapse all", "Collapse all")
-	browser.Wait(t, `document.querySelector(".now-expand").textContent === "Expand all"`)
+	browser.Wait(t, `document.querySelector(".work-expand").textContent === "Expand all"`)
 
 	// Change theme from the palette.
 	themeBefore := browser.EvalString(t, `document.documentElement.dataset.theme || ""`)

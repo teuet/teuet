@@ -163,7 +163,7 @@ func TestSearchRanksExactSubstringFirst(t *testing.T) {
 
 // TestHandleLetterODistinct covers requirement 4: an Objective handle's leading "O" renders in the
 // page's sans font (a shape digit 0 never takes), not the mono face that otherwise makes "O3" read as
-// "03" — checked everywhere renderHandle/handleChildren draws one: the side rail, the Now strip and
+// "03" — checked everywhere renderHandle/handleChildren draws one: the side rail, the goal map and
 // Activity.
 func TestHandleLetterODistinct(t *testing.T) {
 	t.Parallel()
@@ -259,7 +259,7 @@ func TestTimesShowLocalZone(t *testing.T) {
 }
 
 // TestActivityUsesDossierTitle covers requirement 7: an item line always shows the dossier's own
-// DisplayTitle (the same title the Board and the Now strip show) — never the steer's own rationale
+// DisplayTitle (the same title the Board and the goal map show) — never the steer's own rationale
 // text standing in for it, whatever register that rationale happens to be written in.
 func TestActivityUsesDossierTitle(t *testing.T) {
 	t.Parallel()

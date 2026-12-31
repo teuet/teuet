@@ -74,7 +74,7 @@ func waitFor(t *testing.T, page *cdp.Page, cond string, overall time.Duration) {
 }
 
 // TestWorkPageFirstPaintUnderThrottle is requirement 1: on a 4x-CPU-throttled phone or desktop profile,
-// the Now strip and every Objective/Key Result header must reach the screen within 1.5s of navigating to
+// the goal map and every Objective/Key Result header must reach the screen within 1.5s of navigating to
 // #/work, even while a board far larger than one screen is still loading its rows in the background.
 func TestWorkPageFirstPaintUnderThrottle(t *testing.T) {
 	requirePerfBudget(t)
@@ -89,17 +89,17 @@ func TestWorkPageFirstPaintUnderThrottle(t *testing.T) {
 			start := time.Now()
 			page.Navigate(t, h.srv.URL+"/#/work")
 			// Every Objective and Key Result header prints its real title from the fetched board (not a
-			// placeholder), and the Now strip's own heading is present -- the shell/structure the reader
+			// placeholder), and the goal map's own heading is present -- the shell/structure the reader
 			// should see well before any row has finished loading.
-			cond := `document.querySelector('.now-head') !== null &&
+			cond := `document.querySelector('.map-summary') !== null &&
 				document.querySelectorAll('.o-title').length === 3 &&
 				document.querySelectorAll('.kr-title').length === 3 &&
 				[...document.querySelectorAll('.kr-title')].every((n) => n.textContent.length > 0)`
 			waitFor(t, page, cond, 15*time.Second)
 			elapsed := time.Since(start)
-			t.Logf("%s: Now strip + KR headers visible after %v", prof.name, elapsed)
+			t.Logf("%s: goal map + KR headers visible after %v", prof.name, elapsed)
 			if elapsed > 1500*time.Millisecond {
-				t.Errorf("%s: Now strip/KR headers took %v to appear, want <= 1.5s", prof.name, elapsed)
+				t.Errorf("%s: goal map/KR headers took %v to appear, want <= 1.5s", prof.name, elapsed)
 			}
 		})
 	}
@@ -351,7 +351,7 @@ func newThrottleShell(t *testing.T, page *cdp.Page, view domain.BoardView) strin
 }
 
 // throttleBoard is sized like the board the dossier's own measurement saw (574KB raw): large enough
-// that it needs the Now strip and headers to paint well before every row has (requirement 3), spread
+// that it needs the goal map and headers to paint well before every row has (requirement 3), spread
 // across ordinary-sized Key Results rather than piled into the one pathological KR bigWorkBoard()
 // uses elsewhere in this file to expose a chunking bug -- that fixture answers a different question
 // (does one oversized KR ever block the main thread?) from this test's own (does a realistic board

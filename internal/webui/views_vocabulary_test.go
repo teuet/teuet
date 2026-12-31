@@ -34,7 +34,7 @@ var (
 	cssRule     = regexp.MustCompile(`([^{}]+)\{([^{}]*)\}`)
 	cssComment  = regexp.MustCompile(`(?s)/\*.*?\*/`)
 	amberUse    = regexp.MustCompile(`var\(--(?:hold|warn)`)
-	needsYou    = regexp.MustCompile(`needs|queue|attention|waiting_human|flagged|m-new|flash|data-warm|changed`)
+	needsYou    = regexp.MustCompile(`needs|queue|attention|waiting_human|flagged|m-new|flash|data-warm|changed|data-state="person"`)
 	tokenDef    = regexp.MustCompile(`--[\w-]+:[^;]*;?`) // a token definition names amber; only a use counts
 	jargon      = regexp.MustCompile(`(?i)dossier|SPEC\s*§|\bK[0-9]\b`)
 )
