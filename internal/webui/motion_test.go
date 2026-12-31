@@ -175,9 +175,14 @@ if (process.argv[3] === "motion") {
   const stage = new El();
   m.stageChange(stage);
   check("reduced stage stays still", !stage.anims.length && !stage.classList.contains("m-pulse"));
+  const jumpCalls = [];
   const jump = new El();
+  jump.top = 5000;
+  jump.scrollIntoView = (o) => jumpCalls.push(o);
   m.scrollToAndFlash(jump);
-  check("reduced jump stays still", !jump.classList.contains("m-pulse"));
+  check("reduced jump is instant with a still mark that goes away", jumpCalls[0]?.behavior === "instant" && jumpCalls[0]?.block === "center" && jump.classList.contains("m-jump") && !jump.classList.contains("m-pulse"));
+  await advance(480);
+  check("reduced jump mark clears", !jump.classList.contains("m-jump") && jump.children.every((c) => c.removed));
   const r = new El(); r.textContent = "45"; m.tick(r, 48);
   check("tick synchronous with no animation under reduced motion", r.textContent === "48" && r.anims.length === 0);
   const rm = new El(); m.meter(rm, 0, 1);
@@ -190,6 +195,27 @@ if (process.argv[3] === "motion") {
   await m.reveal(rq, false);
   check("reduced reveal closes immediately without animation", rq.hidden === true && rq.anims.length === 0);
   reducedMotion = false;
+  // Normal jump: smooth center even past 4000px, pulses on arrival (fallback when scrollend does not fire), clears cleanly.
+  globalThis.innerHeight = 900;
+  const farCalls = [];
+  const far = new El();
+  far.top = 6000;
+  far.scrollIntoView = (o) => farCalls.push(o);
+  m.scrollToAndFlash(far);
+  check("far jump glides smoothly to center", farCalls[0]?.behavior === "smooth" && farCalls[0]?.block === "center" && m.isGliding() && !far.classList.contains("m-jump"));
+  await advance(160);
+  check("far jump pulses on arrival", !m.isGliding() && far.classList.contains("m-jump") && far.children.some((c) => c.className === "m-jump-glow" && !c.removed));
+  await advance(480);
+  check("far jump pulse leaves nothing behind", !far.classList.contains("m-jump") && far.children.every((c) => c.removed));
+  // Already fully in view: no scroll, only pulse.
+  const seenCalls = [];
+  const seen = new El();
+  seen.top = 200;
+  seen.scrollIntoView = (o) => seenCalls.push(o);
+  m.scrollToAndFlash(seen);
+  check("in-view target is not scrolled, only pulsed", seenCalls.length === 0 && seen.classList.contains("m-jump"));
+  await advance(480);
+  delete globalThis.innerHeight;
   for (const s of ["tree", "detail", "feed", "table"]) check("skeleton " + s, m.skeleton(s).children.length > 0);
 }
 

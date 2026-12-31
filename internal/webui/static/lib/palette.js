@@ -6,6 +6,7 @@ import { el, handleChildren } from "./components.js";
 import { getLang, setLang, t } from "./i18n.js";
 import { boardLanes, boardSnapshot, boardView } from "./api.js";
 import { commandShortcut } from "./keys.js";
+import { reduced } from "./motion.js";
 
 const RECENT_KEY = "teuet.palette.recent";
 const THEME_KEY = "teuet.theme";
@@ -220,7 +221,21 @@ export function createPalette(env) {
     });
     if (shown.length === 0) list.append(el("li", { class: "palette-empty" }, t("palette.empty")));
     input.setAttribute("aria-activedescendant", shown.length ? `palette-opt-${active}` : "");
-    list.children[active]?.scrollIntoView?.({ block: "nearest" });
+    list.children[active]?.scrollIntoView?.({ block: "nearest", behavior: "auto" });
+  }
+
+  function stepActive(delta, repeat) {
+    if (!shown.length) return;
+    const prev = active;
+    active = (active + delta + shown.length) % shown.length;
+    if (list.children.length !== shown.length) return render();
+    list.children[prev]?.classList.remove("is-active");
+    list.children[prev]?.setAttribute("aria-selected", "false");
+    const cur = list.children[active];
+    cur?.classList.add("is-active");
+    cur?.setAttribute("aria-selected", "true");
+    input.setAttribute("aria-activedescendant", `palette-opt-${active}`);
+    cur?.scrollIntoView?.({ block: "nearest", behavior: repeat || reduced() ? "auto" : "smooth" });
   }
 
   function run(item) {
@@ -239,8 +254,7 @@ export function createPalette(env) {
   function onKey(ev) {
     const move = { ArrowDown: 1, ArrowUp: -1 }[ev.key];
     if (move) {
-      active = (active + move + shown.length) % Math.max(1, shown.length);
-      render();
+      stepActive(move, ev.repeat);
     } else if (ev.key === "Enter") {
       if (shown[active]) run(shown[active]);
     } else if (ev.key === "Escape") {

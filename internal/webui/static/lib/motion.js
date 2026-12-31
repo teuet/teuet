@@ -40,6 +40,7 @@ export function inView(node) {
 const inRoot = (root, node) => !root || !node || !node.isConnected || root === node || (typeof root.contains === "function" && root.contains(node));
 
 export function finishAnimations(root = null) {
+  if (activeJump && pageHidden()) activeJump.cancel();
   for (const entry of [...running]) if (inRoot(root, entry.node)) entry.end();
   for (const [node, timer] of [...pulses]) {
     if (!inRoot(root, node)) continue;
@@ -306,10 +307,145 @@ export function slide(node, { from, open }) {
   return run(node, [{ transform: a[0], opacity: o[0] }, { transform: a[1], opacity: o[1] }], { duration: dur, easing, fill: "both" });
 }
 
+let activeJump = null;
+const glideWaiters = new Set();
+
+export const isGliding = () => Boolean(activeJump?.gliding);
+export function whenGlideEnds(fn) {
+  if (!isGliding()) return void fn();
+  glideWaiters.add(fn);
+}
+function flushGlideWaiters() {
+  if (isGliding() || !glideWaiters.size) return;
+  const fns = [...glideWaiters];
+  glideWaiters.clear();
+  for (const fn of fns) fn();
+}
+
+function fullyInView(node, topInset = 0) {
+  if (!node || typeof node.getBoundingClientRect !== "function") return false;
+  const vh = globalThis.innerHeight || globalThis.document?.documentElement?.clientHeight || 0;
+  if (vh <= 0) return false;
+  const r = node.getBoundingClientRect();
+  const bottom = r.bottom ?? (r.top + (r.height ?? 0));
+  if (r.width === 0 && r.height === 0 && r.top === 0 && bottom === 0) return false;
+  return r.top >= topInset && bottom <= vh;
+}
+
+function glowOnce(node) {
+  if (!node || pageHidden()) return () => {};
+  const glow = globalThis.document?.createElement?.("span");
+  if (glow) {
+    glow.className = "m-jump-glow";
+    glow.setAttribute?.("aria-hidden", "true");
+    node.appendChild?.(glow);
+  }
+  node.classList?.add("m-jump");
+  let cleaned = false;
+  const clear = () => {
+    if (cleaned) return;
+    cleaned = true;
+    clearTimeout(timer);
+    glow?.remove?.();
+    node.classList?.remove("m-jump");
+  };
+  const timer = setTimeout(clear, DUR.ring);
+  return clear;
+}
+
 export function scrollToAndFlash(node, { instant = false } = {}) {
-  const far = Math.abs(node.getBoundingClientRect().top) > 4000;
-  node.scrollIntoView?.({ block: "start", behavior: instant || far || reduced() ? "auto" : "smooth" });
-  pulse(node, { force: true });
+  if (!node) return;
+  activeJump?.cancel();
+  const vh = globalThis.innerHeight || globalThis.document?.documentElement?.clientHeight || 0;
+  const rect = node.getBoundingClientRect?.();
+  const head = node.querySelector?.(":scope > .o-head, :scope > .known-head");
+  const stickyHead = Boolean(head && globalThis.getComputedStyle?.(head).position === "sticky");
+  const sentinel = stickyHead && node.querySelector?.(":scope > .o-sentinel");
+  const stickyTop = Math.max(0, parseFloat(globalThis.getComputedStyle?.(node).scrollMarginTop) || 0);
+  const tall = Boolean(rect && vh > 0 && (rect.height > vh || (head && rect.height > vh - 2 * stickyTop)));
+  const markNode = tall && head ? head : node;
+  const scrollNode = tall && (sentinel || head) ? (sentinel || head) : node;
+  const inPlace = fullyInView(scrollNode, stickyTop);
+
+  let clearGlow = null;
+  let timer = 0;
+  let done = false;
+  let started = false;
+  const win = typeof globalThis.addEventListener === "function" ? globalThis : null;
+
+  const stopListeners = () => {
+    clearTimeout(timer);
+    win?.removeEventListener("scrollend", arrive);
+    win?.removeEventListener("scroll", onScroll);
+    win?.removeEventListener("wheel", abort, true);
+    win?.removeEventListener("touchstart", abort, true);
+    win?.removeEventListener("keydown", abortKey, true);
+  };
+
+  const finish = (cancelled) => {
+    if (done) return;
+    done = true;
+    stopListeners();
+    if (activeJump === jump) jump.gliding = false;
+    if (cancelled) {
+      clearGlow?.();
+      clearGlow = null;
+      if (activeJump === jump) activeJump = null;
+    }
+    flushGlideWaiters();
+  };
+
+  const arrive = () => {
+    if (done) return;
+    finish(false);
+    clearGlow = glowOnce(markNode);
+  };
+
+  const hasScrollEnd = Boolean(win && "onscrollend" in win);
+  const armFallback = () => {
+    clearTimeout(timer);
+    timer = setTimeout(arrive, started && hasScrollEnd ? 1500 : 160);
+  };
+
+  const startY = globalThis.scrollY ?? 0;
+  const onScroll = () => {
+    if (!started && Math.abs((globalThis.scrollY ?? 0) - startY) < 2) return;
+    if (!started) {
+      started = true;
+      win?.addEventListener("scrollend", arrive, { once: true });
+    }
+    armFallback();
+  };
+  const abort = () => finish(true);
+  const abortKey = () => {
+    finish(true);
+    globalThis.scrollTo?.({ top: globalThis.scrollY ?? 0, left: globalThis.scrollX ?? 0, behavior: "instant" });
+  };
+
+  const jump = {
+    gliding: false,
+    cancel() {
+      finish(true);
+      clearGlow?.();
+      clearGlow = null;
+      if (activeJump === jump) activeJump = null;
+    },
+  };
+  activeJump = jump;
+
+  if (inPlace || instant || reduced()) {
+    if (!inPlace) scrollNode.scrollIntoView?.({ block: "center", behavior: "instant" });
+    arrive();
+    return;
+  }
+
+  jump.gliding = true;
+  win?.addEventListener("scroll", onScroll, { passive: true });
+  win?.addEventListener("wheel", abort, { capture: true, passive: true });
+  win?.addEventListener("touchstart", abort, { capture: true, passive: true });
+  win?.addEventListener("keydown", abortKey, { capture: true });
+  armFallback();
+  scrollNode.scrollIntoView?.({ block: "center", behavior: "smooth" });
 }
 
 const el = (cls) => Object.assign(document.createElement("div"), { className: cls });

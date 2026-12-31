@@ -299,10 +299,7 @@ func TestWorkPaletteNavigationAndKeys(t *testing.T) {
 		} {
 			command(t, jump.query, jump.label)
 			b.Wait(t, fmt.Sprintf(`location.hash === "#/work/%s"`, jump.handle))
-			b.Eval(t, `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`)
-			if !b.Eval(t, fmt.Sprintf(`(() => { const r = document.querySelector('[data-key="%s"]')?.getBoundingClientRect(); return !!r && r.bottom > 0 && r.top < innerHeight; })()`, jump.key)).(bool) {
-				t.Errorf("%s did not bring %s into view", jump.query, jump.key)
-			}
+			b.Wait(t, fmt.Sprintf(`(() => { const r = document.querySelector('[data-key="%s"]')?.getBoundingClientRect(); return !!r && r.bottom > 0 && r.top < innerHeight; })()`, jump.key))
 		}
 	})
 	t.Run("view", func(t *testing.T) {

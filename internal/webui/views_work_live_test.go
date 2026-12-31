@@ -433,13 +433,13 @@ func TestWorkHoverPreviewAndKeys(t *testing.T) {
 		t.Error("compressed Objective title is not larger than a KR title")
 	}
 
-	// A rail entry brings its Objective into view; a KR's own meter segment on the block brings that KR into view, both with the 480ms ring, which goes within 500ms.
+	// A rail entry brings its Objective into view; a KR's own meter segment on the block glides that KR into view and pulses it once, leaving nothing behind after 500ms.
 	browser.Eval(t, `window.scrollTo(0, 0)`)
 	browser.Eval(t, `document.querySelector('[data-key="o:o1"] .o-meter-row .meter-seg:nth-child(3)').click()`)
-	browser.Wait(t, `(() => { const h = document.querySelector('[data-key="kr:kr-1-3"] .kr-band'); const r = h.getBoundingClientRect(); return r.top > 0 && r.bottom < innerHeight && h.classList.contains("m-pulse"); })()`)
+	browser.Wait(t, `(() => { const h = document.querySelector('[data-key="kr:kr-1-3"] .kr-band'); const r = h.getBoundingClientRect(); return r.top > 0 && r.bottom < innerHeight && h.classList.contains("m-jump") && !!h.querySelector(".m-jump-glow"); })()`)
 	browser.Eval(t, `window.__clock.advance(500)`)
-	if got := js(`return document.querySelectorAll(".m-pulse").length`); got != "0" {
-		t.Errorf("ring still on %s node(s) after 500ms", got)
+	if got := js(`return document.querySelectorAll(".m-jump, .m-jump-glow").length`); got != "0" {
+		t.Errorf("jump pulse still on %s node(s) after 500ms", got)
 	}
 	browser.AssertClean(t)
 

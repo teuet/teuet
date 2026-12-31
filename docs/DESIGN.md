@@ -334,6 +334,7 @@ Questions, findings and goals to close have counts linking to Decisions.
 The plan compares only objectives with an expected value today, since key results may measure different things.
 Dates alone show elapsed time in neutral ink.
 Lasting motion in Work belongs only to live activity — running key result blocks, their running cells, running worker dots, running row rails and active dependency lines — while landed, waiting and queued work stays still.
+In-page jumps glide smoothly to centre their target (or heading for tall goals) and pulse once with the live glow on arrival, yielding immediately to reader input and landing at once with a still mark under reduced motion.
 Lasting animations run in CSS for elements in view up to 40 at a time, pause when the page is hidden, and stop completely under reduced motion so any frozen frame remains readable.
 Parts that unfold and close in Work share one height-and-opacity helper under 250 ms that clips content, reverses on a second click and snaps to its end state under reduced motion.
 

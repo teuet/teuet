@@ -9,7 +9,7 @@ import { agoText } from "../lib/time.js";
 import { el, humanToken } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 import { isTyping } from "../lib/keys.js";
-import { skeleton, whenSlow, scrollToAndFlash, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
+import { skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
   createBlock, createRail, patchBlock, patchList, patchRail, shownRows, step, stageName, statusName, outcomeText,
@@ -68,24 +68,38 @@ function unfoldTo(c) {
   if (blk) unfoldKR(blk, c);
 }
 
-// selectCell reveals cell c's row: unfold its KR, mark it current, and scroll instantly if off-screen.
-function selectCell(c, resame) {
+// selectCell reveals cell c's row: unfold its KR, mark it current, and glide if off-screen.
+function selectCell(c, resame, opts) {
   unfoldTo(c);
-  const row = rowOf(c);
+  let row = rowOf(c);
+  if (!row && !W.painted) {
+    paintAll();
+    unfoldTo(c);
+    row = rowOf(c);
+  }
   W.sought = row ? "" : c.dossier_id; // a later slice may still bring its Key Result
   markSelected(!resame);
   if (!row || resame) return;
   const reveal = () => {
-    if (row.isConnected && !onScreen(row)) scrollToAndFlash(row, { instant: true });
+    if (!row.isConnected) return;
+    if (!onScreen(row) || opts?.instant) {
+      if (!W.painted) {
+        paintAll();
+        unfoldTo(c);
+        row = rowOf(c) || row;
+      }
+      scrollToAndFlash(row, opts);
+    }
   };
   if (row.isConnected) reveal();
   else frame(reveal);
 }
 
-// onScreen is true once node's own box sits fully inside the viewport: a row already on screen needs no scroll.
+// onScreen is true once node's own box sits fully inside the visible viewport below any sticky header.
 function onScreen(node) {
   const r = node.getBoundingClientRect();
-  return r.top >= 0 && r.bottom <= (window.innerHeight || document.documentElement.clientHeight);
+  const top = Math.max(0, parseFloat(getComputedStyle(node).scrollMarginTop) || 0);
+  return r.top >= top && r.bottom <= (window.innerHeight || document.documentElement.clientHeight);
 }
 
 // pick selects an item: one history entry for the first selection, a replace for every move after it, so Back closes the panel.
@@ -224,10 +238,10 @@ function syncNavOffset(height) {
   }
 }
 function activeCutoff() {
-  if (W?.rail && isNarrowLayout()) {
-    return Math.ceil(W.rail.getBoundingClientRect().bottom) + 24;
-  }
-  return 140;
+  const base = (W?.rail && isNarrowLayout())
+    ? Math.ceil(W.rail.getBoundingClientRect().bottom) + 24
+    : 140;
+  return window.scrollY > 0 ? Math.max(base, Math.round(window.innerHeight * 0.58)) : base;
 }
 function currentObjective(blocks) {
   if (!W?.scrolled) return 0;
@@ -301,6 +315,7 @@ function paintAll() {
 function scrollToKR(id, opts) {
   if (W.viewMode === "people") setViewMode("goal");
   paintAll();
+  finishAnimations(W.rail);
   syncNavOffset();
   const blk = W.tree.querySelector(`.kr[data-kr-id="${CSS.escape(String(id))}"]`);
   if (!blk) return;
@@ -311,13 +326,14 @@ function scrollToKR(id, opts) {
 function jumpTo(target, opts) {
   if (W.viewMode === "people") setViewMode("goal");
   paintAll();
+  finishAnimations(W.rail);
   syncNavOffset();
   const obj = W.tree.querySelector(`[data-key="${CSS.escape(target)}"]`);
   if (obj) scrollToAndFlash(obj, opts);
 }
 
 function jumpFromMap({ kr, item }) {
-  if (kr) return scrollToKR(kr, { instant: true });
+  if (kr) return scrollToKR(kr);
   const c = W.cells.get(item);
   if (!c) return;
   if (W.viewMode === "people") setViewMode("goal");
@@ -325,7 +341,7 @@ function jumpFromMap({ kr, item }) {
   unfoldTo(c);
   const row = rowOf(c);
   row?.focus({ preventScroll: true });
-  if (row) scrollToAndFlash(row, { instant: true });
+  if (row) scrollToAndFlash(row);
 }
 
 // lastConfirmedText names the most recently confirmed row when nothing is in flight.
@@ -375,7 +391,9 @@ function holdPlace() {
   return {
     above: (node) => Boolean(anchor && anchor.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING),
     back() {
-      if (anchor?.isConnected && !anchor.dataset.leaving) window.scrollBy({ top: Math.round(anchor.getBoundingClientRect().top) - top, behavior: "instant" });
+      if (!anchor?.isConnected || anchor.dataset.leaving || isGliding()) return;
+      const dy = Math.round(anchor.getBoundingClientRect().top) - top;
+      if (dy) window.scrollBy({ top: dy, behavior: "instant" });
     },
   };
 }
@@ -582,6 +600,13 @@ function apply(view, force, changed) {
     W.pending = { view, changed };
     return;
   }
+  if (!force && isGliding()) {
+    W.pending = { view, changed };
+    whenGlideEnds(() => {
+      if (W?.pending && !isGliding()) apply(W.pending.view, false, W.pending.changed);
+    });
+    return;
+  }
   W.pending = null;
   paintBoard(view);
   if (loaded) modules().then((m) => m.refreshItem?.(W.ctx, view, changed));
@@ -664,9 +689,12 @@ function onKey(e) {
     const cell = W.cells.get(next?.dossier_id);
     if (cell) {
       pick(cell, next.why === "failed" ? next.stage : "");
-      rowOf(cell)?.focus({ preventScroll: true });
+      const row = rowOf(cell);
+      row?.focus({ preventScroll: true });
+      if (row && onScreen(row)) scrollToAndFlash(row);
     }
   } else if (e.key === previous || e.key === nextObjective) {
+    paintAll();
     const now = currentObjective(blocks);
     const to = blocks[Math.max(0, Math.min(blocks.length - 1, now + (e.key === nextObjective ? 1 : -1)))];
     if (to) scrollToAndFlash(to);
@@ -705,7 +733,10 @@ window.addEventListener("pointercancel", release);
 
 function build(root, ctx) {
   const rail = createRail(() => {
-    if (W?.knownStrip && !W.knownStrip.hidden) scrollToAndFlash(W.knownStrip);
+    if (W?.knownStrip && !W.knownStrip.hidden) {
+      paintAll();
+      scrollToAndFlash(W.knownStrip);
+    }
   });
   W?.map.dispose();
   W?.liveMotion?.dispose();
@@ -786,6 +817,8 @@ function treeTarget(view, id) {
 // panel without a second navigation; an Objective or Key Result address instead scrolls to and highlights that
 // node, closing any open item panel (goal item 2: a real route for each, not just items).
 export function followHash(root, ctx) {
+  const cold = !root;
+  const opts = cold ? { instant: true } : undefined;
   const { id, rawId, stage, mode } = hashParts();
   if (root) {
     if (W?.root !== root || !W.view || (!id && !W.selected)) return false;
@@ -796,7 +829,7 @@ export function followHash(root, ctx) {
   if (c) {
     if (W.selected !== c.dossier_id) {
       W.selected = c.dossier_id;
-      selectCell(c);
+      selectCell(c, false, opts);
       const targetStage = KNOWN_STAGES.includes(stage) ? stage : "";
       modules().then((m) => {
         clearFailed();
@@ -814,8 +847,8 @@ export function followHash(root, ctx) {
     if (loaded) modules().then((m) => m.closeItem?.());
     const jump = () => {
       if (hashParts().id !== id || !W.root.isConnected) return;
-      if (target.kind === "o") jumpTo(`o:${target.id}`, { instant: true });
-      else scrollToKR(target.id, { instant: true });
+      if (target.kind === "o") jumpTo(`o:${target.id}`, opts);
+      else scrollToKR(target.id, opts);
     };
     // The shell switches fonts after two frames, which can reflow the map above the target.
     if (document.documentElement.hasAttribute("data-portal-ready")) jump();

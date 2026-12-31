@@ -1,12 +1,17 @@
 /* Shared motion layer: one vocabulary of finite animations, static placeholders, press, focus ring, pull indicator. Tokens only; no colour literals. */
 
 @keyframes m-ring { from { opacity: 1; } to { opacity: 0; } }
+@keyframes live-breathe { 0% { opacity: 0.30; } 100% { opacity: 1; } }
 @keyframes m-shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-6px); } 40% { transform: translateX(6px); } 60% { transform: translateX(-4px); } 80% { transform: translateX(3px); } }
 @keyframes m-outline { from { outline: 2px solid var(--focus); outline-offset: 2px; } to { outline: 0 solid var(--focus); outline-offset: 2px; } }
 
 /* Change ring is an overlay so only opacity animates (480ms). */
 .m-pulse { position: relative; }
 .m-pulse::after { content: ""; position: absolute; inset: -2px; border: 2px solid var(--focus); border-radius: inherit; pointer-events: none; animation: m-ring 480ms var(--ease-out) both; }
+
+/* Jump arrival pulse: one live glow (--breath-live) via live-breathe, leaving nothing behind. */
+:where(.m-jump) { position: relative; }
+.m-jump-glow { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: var(--breath-live); will-change: opacity; animation: live-breathe 240ms var(--ease-in-out) 2 alternate both; }
 
 /* Static pending dot and one-shot shake for a refused action. */
 .m-pending-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--focus); }
@@ -53,6 +58,7 @@ html, body { overflow-anchor: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; transition-delay: 0s !important; }
   .m-pulse::after { animation-duration: 120ms !important; }
+  .m-jump-glow { animation: none !important; opacity: 1; }
   .m-shake { animation: m-outline 120ms linear !important; }
   [data-fade] { transition: opacity 120ms linear !important; }
   [data-pull] { transform: none; }
