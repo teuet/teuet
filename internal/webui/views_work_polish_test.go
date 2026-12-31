@@ -60,9 +60,8 @@ func TestWorkKeyboardSelectionDistinguishesFocus(t *testing.T) {
 	browser.Navigate(t, h.srv.URL+"/#/work")
 	browser.Wait(t, `document.querySelectorAll(".w-row").length === 2`)
 
-	// The rail entry precedes the two items in the shell's keyboard order.
+	// j/k move through item rows only; step to the second row and back to the first.
 	browser.Eval(t, `document.querySelector(".w-row").focus()`)
-	key(t, browser, "j")
 	key(t, browser, "j")
 	key(t, browser, "j")
 	key(t, browser, "k")
@@ -81,7 +80,7 @@ func TestWorkKeyboardSelectionDistinguishesFocus(t *testing.T) {
 	}
 }
 
-// The j/k mark must outlive a live update, which clears aria-current, and show on a key result without items.
+// The j/k mark moves through item rows only and keeps both its visual mark and aria-current across a live update.
 func TestWorkKeyboardSelectionStaysVisible(t *testing.T) {
 	t.Parallel()
 	board := func(title string) domain.BoardView {
@@ -104,14 +103,14 @@ func TestWorkKeyboardSelectionStaysVisible(t *testing.T) {
 			t.Errorf("%s = %q, want a flat mark without a ring", selector, got)
 		}
 	}
-	key(t, browser, "j") // the rail entry
-	key(t, browser, "j")
-	marked(".kr")
 	key(t, browser, "j")
 	marked(".w-row")
 	h.serve(board("Renamed"))
 	h.push()
-	browser.Wait(t, `document.querySelector(".kr-title").textContent.includes("Renamed") && !document.querySelector(".w-row").hasAttribute("aria-current")`)
+	browser.Wait(t, `document.querySelector(".kr-title").textContent.includes("Renamed")`)
+	if got := browser.EvalString(t, `document.querySelector(".w-row").getAttribute("aria-current") || ""`); got != "true" {
+		t.Errorf("aria-current after live update = %q, want true", got)
+	}
 	marked(".w-row")
 }
 

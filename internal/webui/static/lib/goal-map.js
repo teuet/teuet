@@ -414,7 +414,14 @@ export function createMap(jump, onDraw) {
       const show = !lane || node.dataset.objective === scope.value;
       reveal(node, show, { animated: animated && (show || visible.has(node)), fx, onEnd: animated ? schedule : null });
     }
+    const lineActive = line.contains(document.activeElement) ? document.activeElement : null;
+    const lineGroup = lineActive?.dataset.group || "";
+    const lineHref = lineActive?.getAttribute("href") || "";
     line.replaceChildren(...summary(view, lane, last).filter(Boolean));
+    if (lineGroup || lineHref) {
+      const sel = lineGroup ? `a[data-group="${CSS.escape(lineGroup)}"]` : `a[href="${CSS.escape(lineHref)}"]`;
+      line.querySelector(sel)?.focus({ preventScroll: true });
+    }
     top.querySelector(".map-gauge")?.remove();
     top.append(gauge(view, lane));
     onDraw?.();
@@ -434,6 +441,22 @@ export function createMap(jump, onDraw) {
     e.preventDefault();
     jump(a.dataset);
   };
+  let holdTimer = null;
+  let held = null;
+  const clearHold = () => {
+    clearTimeout(holdTimer);
+    holdTimer = null;
+    if (held) { delete held.dataset.tip; held = null; }
+  };
+  list.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "touch") return;
+    const target = e.target.closest("summary, .map-result");
+    if (!target?.dataset.title) return;
+    clearHold();
+    holdTimer = setTimeout(() => { held = target; target.dataset.tip = "open"; }, 400);
+  });
+  list.addEventListener("pointerup", clearHold);
+  list.addEventListener("pointercancel", clearHold);
   const observer = new ResizeObserver(schedule);
   const resize = () => {
     for (const node of list.children) node.firstChild.open = !phone.matches || node._busy;
@@ -446,6 +469,7 @@ export function createMap(jump, onDraw) {
   window.addEventListener("resize", schedule);
   list.addEventListener("scroll", schedule, true);
   root.dispose = () => {
+    clearHold();
     observer.disconnect();
     document.fonts?.removeEventListener?.("loadingdone", schedule);
     phone.removeEventListener("change", resize);

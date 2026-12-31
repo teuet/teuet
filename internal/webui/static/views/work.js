@@ -55,7 +55,7 @@ const rowOf = (c) => c && W.tree.querySelector(`.w-row[data-key="w:${CSS.escape(
 
 function markSelected(animateSelection = false) {
   const prev = W.root.querySelector('.w-row[aria-current="true"]');
-  W.root.querySelectorAll('[aria-current="true"]').forEach((n) => n.removeAttribute("aria-current"));
+  W.root.querySelectorAll('[aria-current="true"]:not(.row-selected)').forEach((n) => n.removeAttribute("aria-current"));
   const row = rowOf(W.cells.get(W.selected));
   row?.setAttribute("aria-current", "true");
   if (animateSelection && row && row !== prev) select(row);
@@ -142,25 +142,40 @@ function tipLines(c, stage, asOf) {
   ];
 }
 
+function placeTip(anchor, mine) {
+  tip = mine;
+  document.body.append(mine);
+  const r = anchor.getBoundingClientRect();
+  const w = mine.offsetWidth;
+  mine.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2))}px`;
+  mine.style.top = `${r.bottom + 6 + mine.offsetHeight > window.innerHeight ? Math.max(8, r.top - mine.offsetHeight - 6) : r.bottom + 6}px`;
+}
+
 function showTip(cell, row) {
   hideTip();
   const [c, stage] = [row._cell, cell.dataset.stage];
   const mine = el("div", { class: "w-tip", role: "tooltip" }, tipLines(c, stage, W.view?.as_of));
-  tip = mine;
-  document.body.append(mine);
-  const r = cell.getBoundingClientRect();
-  const w = mine.offsetWidth;
-  mine.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2))}px`;
-  mine.style.top = `${r.bottom + 6 + mine.offsetHeight > window.innerHeight ? Math.max(8, r.top - mine.offsetHeight - 6) : r.bottom + 6}px`;
+  placeTip(cell, mine);
   Promise.all([modules(), warm(c)]).then(([m, view]) => {
     if (tip === mine && view && m.stageSummary) mine.append(el("div", { class: "tip-line tip-summary" }, m.stageSummary(view, stage, c, rowHooks.me)));
   }).catch(() => {});
+}
+
+function showTitleTip(anchor, titleEl) {
+  const text = titleEl?.title || titleEl?.textContent?.trim();
+  if (!text) return;
+  if (titleEl.scrollWidth <= titleEl.clientWidth + 1 && titleEl.scrollHeight <= titleEl.clientHeight + 1) return;
+  hideTip();
+  placeTip(anchor, el("div", { class: "w-tip", role: "tooltip" }, el("div", { class: "tip-head" }, text)));
 }
 
 // Every row is bound once at creation: click selects, hover or focus prefetches, a cell shows its preview.
 const rowHooks = {
   get me() { return principalId(W.ctx.me); },
   get status() { return W.status; },
+  bindTitle(anchor, titleEl) {
+    hoverIntent(anchor, { open: 150, close: 100, longPress: 400, onOpen: () => showTitleTip(anchor, titleEl), onClose: hideTip });
+  },
   bind(row) {
     row.addEventListener("click", (e) => {
       if (e.target.closest("a")) e.preventDefault();
@@ -664,6 +679,7 @@ async function decide(c, name, opts) {
 
 function onKey(e) {
   if (!W?.root.isConnected || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target)) return;
+  if (e.key === "Escape" && tip) { hideTip(); return; }
   const c = W.cells.get(W.selected);
   const blocks = [...W.tree.querySelectorAll(".o-block")];
   if (e.key === flight) {
@@ -681,7 +697,7 @@ function onKey(e) {
     const to = blocks[Math.max(0, Math.min(blocks.length - 1, now + (e.key === nextObjective ? 1 : -1)))];
     if (to) scrollToAndFlash(to);
   } else if (e.key === fold) {
-    const blk = rowOf(c)?.closest(".kr");
+    const blk = (W.tree.querySelector(".w-row.row-selected") || rowOf(c))?.closest(".kr");
     if (blk) blk.querySelector(".kr-band").click();
   } else if (e.key === expand) {
     paintAll();

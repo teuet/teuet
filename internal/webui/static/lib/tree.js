@@ -638,6 +638,7 @@ function createKR(rowHooks) {
   const onToggle = () => toggleFold(blk);
   band.addEventListener("click", onToggle);
   band.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onToggle(); } });
+  rowHooks.bindTitle?.(band, title);
   blk._rowHooks = rowHooks;
   blk._cancelled = [];
   blk._lastRows = NOT_PAINTED; // distinct from a real `undefined` rows argument, so patchKR's first call always paints
@@ -829,8 +830,10 @@ function patchKR(blk, kr, fx, settled, rows, asOf) {
 
 export function createBlock(rowHooks) {
   const body = el("div", { class: "o-body" });
+  const title = el("h2", { class: "o-title", tabindex: "0" });
+  rowHooks.bindTitle?.(title, title);
   const head = el("header", { class: "o-head" },
-    el("div", { class: "o-line" }, el("span", { class: "o-pill mono" }), el("h2", { class: "o-title" }),
+    el("div", { class: "o-line" }, el("span", { class: "o-pill mono" }), title,
       el("span", { class: "o-figures" }, numberPair("o-num tabular mono"), el("span", { class: "o-unit muted" }))),
     el("div", { class: "o-meter-row" }, el("div", { class: "meter", role: "img" })),
     el("div", { class: "o-meta" }, el("span", { class: "o-items mono" }), el("span", { class: "counts o-counts" }), el("span", { class: "changed", hidden: true }), el("span", { class: "o-suffix muted" }),

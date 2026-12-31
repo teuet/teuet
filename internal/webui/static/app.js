@@ -1192,7 +1192,9 @@ export async function start() {
   dom.btnTheme?.addEventListener("click", () => keys.announce(toggleTheme()));
   dom.btnRefresh?.addEventListener("click", () => {
     refreshHealth();
-    renderActiveRoute();
+    const route = parseHash(window.location.hash);
+    const same = state.route?.hash === route.hash || (route.view === "work" && dom.viewRoot.firstElementChild?.dataset.view === "work");
+    renderActiveRoute({ silent: same });
   });
   dom.drawerClose?.addEventListener("click", closeDrawer);
   dom.drawerBackdrop?.addEventListener("click", closeDrawer);

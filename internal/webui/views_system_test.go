@@ -242,10 +242,10 @@ func TestShellSearchButtonActivityCountAndScrollRestore(t *testing.T) {
 			window.attentionMarker = document.querySelector("title").appendChild(document.createComment("attention refresh"));
 		})()`)
 		browser.Wait(t, `!window.attentionMarker.isConnected`)
-		// A new Work page can paint cached rows while its board request is still pending.
+		// Refresh on the same address updates the open Work page in place.
 		browser.Wait(t, `(() => {
 			const work = document.querySelector('#view-root > [data-view="work"]');
-			return work && work !== window.previousWork && !work.hasAttribute("data-updating") &&
+			return work && work === window.previousWork && !work.hasAttribute("data-updating") &&
 				!work.querySelector(".work-failed") && work.querySelectorAll(".w-row").length === 40;
 		})()`)
 	}

@@ -127,6 +127,7 @@
 .o-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .o-pill { flex: none; padding: 0 8px; border-radius: var(--r-tag); background: var(--ink); color: var(--s1); font-family: var(--font-mono); font-size: 12px; line-height: 22px; font-weight: 600; }
 .o-title { flex: 1 1 auto; min-width: 0; margin: 0; font-size: var(--t-o); line-height: 28px; font-weight: 600; letter-spacing: -0.012em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.o-title:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-tag); }
 .o-figures { display: flex; align-items: baseline; gap: 8px; flex: none; }
 .o-num { font-family: var(--font-mono); font-size: 20px; line-height: 28px; font-weight: 600; font-variant-numeric: var(--numeric); }
 .work :is(.n-a, .n-b) { display: inline-block; }
@@ -351,7 +352,7 @@
   .people-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 
   .o-block > .o-head { position: static; height: auto; padding: 12px 0; }
-  .o-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 24px; }
+  .o-title { display: block; white-space: normal; overflow: visible; text-overflow: clip; -webkit-line-clamp: unset; overflow-wrap: anywhere; line-height: 24px; }
   .o-meta { row-gap: 4px; }
   .counts .chip { letter-spacing: -0.04em; }
   .o-stages { flex: 1 1 100%; margin: 4px var(--pad) 0 calc(var(--space-3) + var(--rail) + var(--pad)); }
@@ -362,8 +363,9 @@
 
   .kr-band { padding: 6px 0; }
   .kr-band-inner { row-gap: 4px; }
-  .kr-title { flex: 1 1 0%; min-width: 0; display: block; -webkit-line-clamp: 1; white-space: nowrap; }
-  .chev { order: 2; flex: none; }
+  .kr-handle { align-self: flex-start; line-height: 20px; }
+  .kr-title { flex: 1 1 0%; min-width: 0; display: block; white-space: normal; overflow: visible; text-overflow: clip; -webkit-line-clamp: unset; overflow-wrap: anywhere; }
+  .chev { order: 2; flex: none; align-self: flex-start; margin-top: 5px; }
   .kr-stats { order: 3; flex-basis: 100%; }
 
   .w-row { grid-template-columns: max-content minmax(0, 1fr) auto auto; }
