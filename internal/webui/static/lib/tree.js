@@ -322,6 +322,22 @@ function blockedText(h) {
   return t("work.phrase.waitingOn", { on: h.blocked_by?.filter(Boolean).join(", ") || t("work.plan.unknown") });
 }
 
+// workerLabel names a running worker concisely for both the goal map and the item rows:
+// model (or tier/runtime), plus the node owner only when more than one node takes part and
+// the read supplies an owner — never an opaque node id.
+export function workerLabel(w, multiNode = false) {
+  if (!w) return "";
+  const model = w.model || w.model_tier || w.runtime || "";
+  const node = multiNode && w.node_owner ? t("fleet.node.label", { owner: w.node_owner }) : "";
+  return [model, node].filter(Boolean).join(" · ");
+}
+
+export function workerTitle(w) {
+  if (!w) return "";
+  const node = w.node_owner ? t("fleet.node.label", { owner: w.node_owner }) : w.node_id;
+  return [w.runtime, w.model || w.model_tier, node].filter(Boolean).join(" · ");
+}
+
 function rowPhrase(c, me) {
   const state = c.display_state;
   if (state === "landed") return outcomeText(c.outcome) || stateWord(state);
@@ -332,8 +348,7 @@ function rowPhrase(c, me) {
   }
   const text = phrase(c, me);
   if (state === "running") {
-    const w = c.worker;
-    const worker = w ? [w.model || w.model_tier || w.runtime, w.node_id].filter(Boolean).join(" · ") : "";
+    const worker = workerLabel(c.worker);
     return `${text} · ${worker || t("work.plan.unknown")}`;
   }
   if (state === "blocked" && h.kind !== "waitingOn" && !h.merge_wait) {

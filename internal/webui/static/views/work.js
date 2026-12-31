@@ -13,7 +13,7 @@ import { skeleton, whenSlow, scrollToAndFlash, frame, beginUpdate, finishAnimati
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
   createBlock, createRail, patchBlock, patchList, patchRail, shownRows, step, stageName, statusName, outcomeText,
-  unfoldKR, expandAll, collapseAll, allExpanded, STAGES, EARLY_STAGES, LATE_STAGES,
+  unfoldKR, expandAll, collapseAll, allExpanded, workerLabel, STAGES, EARLY_STAGES, LATE_STAGES,
 } from "../lib/tree.js";
 
 const KNOWN_STAGES = [...STAGES, ...EARLY_STAGES, ...LATE_STAGES];
@@ -127,7 +127,7 @@ function tipLines(c, stage, asOf) {
   return [
     el("div", { class: "tip-head" }, `${stageName(p.name || stage)} · ${statusName(p.status)}`),
     since ? el("div", { class: "tip-line" }, t("work.tip.when", { status: statusName(p.status), when: agoText(since, asOf) })) : null,
-    w ? el("div", { class: "tip-line mono" }, [humanToken("run.role", w.role), w.runtime, w.model || w.model_tier, w.node_id].filter(Boolean).join(" · ")) : null,
+    w ? el("div", { class: "tip-line mono" }, [humanToken("run.role", w.role), workerLabel(w)].filter(Boolean).join(" · ")) : null,
     p.attempts > 1 ? el("div", { class: "tip-line" }, t("work.tip.reruns", { n: p.attempts })) : null,
   ];
 }

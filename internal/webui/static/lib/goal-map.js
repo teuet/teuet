@@ -1,8 +1,8 @@
-import { el, oneLine, renderHandle } from "./components.js";
+import { el, renderHandle } from "./components.js";
 import { t } from "./i18n.js";
 import { frame } from "./motion.js";
-import { agoText } from "./time.js";
-import { lastSeg, patchPlanMeter, planMeter, phrase, signed, stateMark, stateWord } from "./tree.js";
+import { durationText } from "./time.js";
+import { lastSeg, patchPlanMeter, planMeter, phrase, signed, stageName, stateMark, stateWord, workerLabel, workerTitle } from "./tree.js";
 
 const states = ["running", "person", "blocked", "queued", "landed"];
 const active = states.slice(0, 3);
@@ -18,7 +18,7 @@ function counter(state, n) {
 }
 
 function counts(data, keys) {
-  return keys.filter((s) => data?.[s] != null).map((s) => counter(s, data[s]));
+  return keys.filter((s) => data?.[s] > 0).map((s) => counter(s, data[s]));
 }
 
 // The plan's unit can differ from the number of items. Its scale comes from
@@ -109,59 +109,101 @@ function cells(kr) {
   return bar;
 }
 
-function worker(c) {
-  const w = c.worker;
-  return [w?.runtime, w?.model, w?.node_id].filter(Boolean).join(" · ") || t("work.map.worker");
+function worker(c, multiNode) {
+  return workerLabel(c.worker, multiNode) || t("work.map.worker");
 }
 
-function itemLink(c, latest, me) {
+function runStage(c) {
+  const s = c.headline?.stage;
+  return s ? stageName(s) : "";
+}
+
+function runTime(c, asOf) {
+  if (c.running_since?.value) return durationText(c.running_since.value, asOf);
+  if (c.running_since?.unavailable) return t("time.unknown");
+  const ts = c.headline?.since || c.changed_at;
+  return ts ? durationText(ts, asOf) : t("time.unknown");
+}
+
+function itemLink(c, latest, asOf, me, multiNode) {
   const state = c.display_state;
   const name = t("work.map.item", { handle: c.handle, title: c.title, state: stateWord(state).toLowerCase() });
-  const who = state === "running" ? worker(c) : "";
-  const title = [name, phrase(c, me), who].filter(Boolean).join(" ");
-  return el("a", { class: "map-item", href: linkTo(c), title, "aria-label": title,
+  const running = state === "running";
+  const stage = running ? runStage(c) : "";
+  const who = running ? worker(c, multiNode) : "";
+  const fullWho = running ? workerTitle(c.worker) || who : "";
+  const dur = running ? runTime(c, asOf) : "";
+  const title = [name, phrase(c, me), fullWho, dur].filter(Boolean).join(" · ");
+  const aria = [name, phrase(c, me), who, dur].filter(Boolean).join(" · ");
+  return el("a", { class: "map-item", href: linkTo(c), title, "aria-label": aria,
     dataset: { item: c.dossier_id, latest: latest || null } },
-    el("b", { class: "mono" }, c.label), who && el("span", {}, who));
+    el("b", { class: "mono" }, c.label),
+    stage && el("span", { class: "map-item-stage" }, stage),
+    who && el("span", { class: "map-item-worker" }, who),
+    dur && el("span", { class: "map-item-time mono" }, dur));
 }
 
-function items(kr, asOf, me) {
+function items(kr, asOf, me, multiNode) {
   const rows = (kr.rows || []).filter((c) => active.includes(c.display_state)).sort((a, b) => a.display_rank - b.display_rank);
   const groups = [];
   for (const state of active) {
     if (!kr.counts[state]) continue;
     const group = rows.filter((c) => c.display_state === state);
     groups.push(el("div", { class: "map-items", dataset: { state } }, counter(state, kr.counts[state]),
-      ...group.map((c) => itemLink(c, c.dossier_id === kr.latest_running, me))));
+      ...group.map((c) => itemLink(c, c.dossier_id === kr.latest_running, asOf, me, multiNode))));
   }
   if (kr.counts.running) {
-    const c = rows.find((r) => r.dossier_id === kr.latest_running);
-    groups.push(el("div", { class: "map-recent" }, c ? [
-      stateMark("running"), el("span", { title: c.title }, c.label, " ", c.title, " · ", phrase(c, me)),
-      el("b", { class: "mono" }, agoText(c.changed_at, asOf)),
+    const c = rows.find((r) => r.dossier_id === kr.latest_running) || rows.find((r) => r.display_state === "running");
+    const stage = c ? runStage(c) : "";
+    const who = c ? worker(c, multiNode) : "";
+    const fullWho = c ? workerTitle(c.worker) || who : "";
+    const dur = c ? runTime(c, asOf) : "";
+    groups.push(el("div", { class: "map-recent", title: c ? [c.label, c.title, stage || phrase(c, me), fullWho, dur].filter(Boolean).join(" · ") : "" }, c ? [
+      stateMark("running"),
+      el("b", { class: "mono" }, c.label),
+      el("span", { class: "map-recent-title", title: c.title }, c.title),
+      el("span", { class: "map-recent-meta" }, [stage || phrase(c, me), who].filter(Boolean).join(" · ")),
+      el("b", { class: "mono map-recent-time" }, dur),
     ] : t("work.map.latest")));
   }
   return groups;
 }
 
-function result(kr, asOf, me, warnings) {
+function renderWarning(w) {
+  if (w.kind === "waits") {
+    return el("span", { class: "map-warning", dataset: { kind: "waits", fromKr: w.fromKR, toKr: w.toKR } },
+      "⚠ ", w.text, el("span", { class: "map-dep-fallback" }, " · ", w.fallback));
+  }
+  return el("span", { class: "map-warning", dataset: { kind: "holds" } }, "⚠ ", w.text);
+}
+
+function result(kr, asOf, me, warnings, low, multiNode) {
   const k = kr.progress.key_result;
-  const large = present(kr.counts);
-  const count = kr.tree ? kr.tree.landed + "/" + kr.tree.scope : unknown();
+  const large = !low && present(kr.counts);
+  const empty = kr.tree && kr.tree.scope === 0;
+  const count = empty ? t("work.map.noItems") : kr.tree ? kr.tree.landed + "/" + kr.tree.scope : unknown();
   const handle = lastSeg(k.handle) || t("work.unfiled");
-  const name = t("work.map.result", { handle: k.handle || handle, title: k.title, count });
+  const name = empty
+    ? t("work.map.resultEmpty", { handle: k.handle || handle, title: k.title })
+    : t("work.map.result", { handle: k.handle || handle, title: k.title, count });
   const bar = cells(kr);
   const diff = pace(k.plan, k.expected, bar);
   const notes = warnings.get(k.id) || [];
   const totals = states.filter((s) => kr.counts?.[s] > 0).map((s) => kr.counts[s] + " " + stateWord(s));
-  const label = [name, ...totals, diff.title, ...notes].join(" ");
+  const noteLabels = notes.map((w) => (w.fallback ? w.text + " " + w.fallback : w.text));
+  const label = [name, ...totals, diff.title, ...noteLabels].join(" ");
+  const countNode = empty
+    ? el("span", { class: "map-empty" }, count)
+    : !large && kr.state === "achieved" ? stateMark("landed") : el("b", { class: "mono" }, count);
   const heading = el("a", { class: "map-result", href: linkTo(k), title: label, "aria-label": label, dataset: { kr: k.id } },
     el("span", { class: "map-title" }, renderHandle(handle),
-      large ? el("strong", {}, k.title) : null,
+      large ? el("strong", { title: k.title }, k.title) : null,
       large ? diff : null,
-      !large && kr.state === "achieved" ? stateMark("landed") : el("b", { class: "mono" }, count)),
-    bar, ...notes.map((text) => el("span", { class: "map-warning" }, "⚠ ", text)));
-  return el("li", { class: "map-block", dataset: { large, live: kr.counts?.running > 0 } },
-    heading, large ? items(kr, asOf, me) : null);
+      countNode),
+    !empty && !low ? bar : null,
+    ...notes.map(renderWarning));
+  return el("li", { class: "map-block", dataset: { large, live: kr.counts?.running > 0, empty } },
+    heading, large ? items(kr, asOf, me, multiNode) : null);
 }
 
 function objective(lane) {
@@ -169,12 +211,13 @@ function objective(lane) {
   const handle = o.handle || t("work.unfiled");
   const count = lane.outcome ? lane.outcome.achieved + "/" + lane.outcome.krs : unknown();
   const meter = el("span", { class: "map-meter" });
-  const diff = pace(o.plan, o.expected, meter);
+  const fallback = !o.plan && lane.outcome ? { reached: { value: lane.outcome.achieved }, target: { value: lane.outcome.krs } } : o.plan;
+  const diff = pace(fallback, o.expected, meter);
   const title = t("work.map.goal", { handle, title: o.title, count });
   const tally = counts(lane.counts, active);
   const name = [title, diff.title, ...tally.map((n) => n.textContent)].join(" ");
   return el("summary", { title: name, "aria-label": name },
-    el("span", { class: "map-title" }, renderHandle(handle), el("strong", {}, oneLine(o.title, 62)), diff),
+    el("span", { class: "map-title" }, renderHandle(handle), el("strong", { title: o.title }, o.title), diff),
     meter, el("span", { class: "map-tally" }, el("b", { class: "mono" }, count), t("work.krsUnit"),
       ...tally));
 }
@@ -182,17 +225,29 @@ function objective(lane) {
 function dependencies(view, cells) {
   const warnings = new Map();
   const edges = [];
-  const warn = (id, text) => {
+  const warn = (id, entry) => {
     if (!warnings.has(id)) warnings.set(id, []);
-    warnings.get(id).push(text);
+    warnings.get(id).push(entry);
   };
   for (const hold of [...(view.holds || [])].sort((a, b) => b.count - a.count)) {
     const from = cells.get(hold.from.dossier_id)?.handle || hold.from.dossier_id;
-    for (const target of hold.to) {
-      const to = cells.get(target.dossier_id)?.handle || target.dossier_id;
-      warn(hold.from.kr_id, t("work.map.holds", { from, to }));
-      warn(target.kr_id, t("work.map.waits", { from, to }));
-      edges.push([hold.from.kr_id, target.kr_id]);
+    const count = hold.count || hold.to?.length || 0;
+    if (!count) continue;
+    warn(hold.from.kr_id, { kind: "holds", text: t("work.map.holdsCount", { from, n: count }) });
+    const byKR = new Map();
+    for (const target of hold.to || []) {
+      if (target.kr_id === hold.from.kr_id) continue;
+      byKR.set(target.kr_id, (byKR.get(target.kr_id) || 0) + 1);
+    }
+    for (const [toKR, n] of byKR) {
+      warn(toKR, {
+        kind: "waits",
+        fromKR: hold.from.kr_id,
+        toKR,
+        text: t("work.map.blockedCount", { n }),
+        fallback: t("work.map.waitsOn", { from }),
+      });
+      edges.push([hold.from.kr_id, toKR]);
     }
   }
   return { warnings, edges };
@@ -213,7 +268,7 @@ export function createMap(jump) {
     pending = false;
     if (!root.isConnected) return;
     const box = root.getBoundingClientRect();
-    const visible = (r) => r.top >= 0 && r.bottom <= innerHeight && r.width > 0 && r.left >= 0 && r.right <= innerWidth;
+    const visible = (r) => r.bottom > 0 && r.top < innerHeight && r.width > 0 && r.right > 0 && r.left < innerWidth;
     const connected = new Set();
     const lines = [];
     for (const [from, to] of edges) {
@@ -237,6 +292,10 @@ export function createMap(jump) {
     }
     root.querySelectorAll(".map-arrow").forEach((n) => n.remove());
     root.append(...lines);
+    for (const fb of root.querySelectorAll('.map-warning[data-kind="waits"] .map-dep-fallback')) {
+      const w = fb.parentElement;
+      fb.hidden = connected.has(w.dataset.fromKr + "/" + w.dataset.toKr);
+    }
   };
   const schedule = () => {
     if (!pending && edges?.length) pending = frame(draw);
@@ -275,13 +334,17 @@ export function createMap(jump) {
     window.removeEventListener("resize", schedule);
   };
   root.update = (board, lanes, cells, me, confirmed) => {
-    const first = !view;
     view = board;
     last = confirmed;
     root.querySelectorAll(".map-arrow").forEach((n) => n.remove());
     const deps = dependencies(view, cells);
     blocks.clear();
     edges = deps.edges;
+    const activeNodes = new Set();
+    for (const c of cells.values()) {
+      if (c.display_state === "running" && c.worker?.node_id) activeNodes.add(c.worker.node_id);
+    }
+    const multiNode = activeNodes.size > 1;
     const selected = scope.value;
     const goals = view.lanes || [];
     scope.replaceChildren(el("option", { value: "" }, t("work.rail.objectives")),
@@ -295,25 +358,29 @@ export function createMap(jump) {
       const id = lane.objective.id;
       const old = previous.get(id);
       const busy = present(lane.counts);
+      const low = !busy;
       const finished = (lane.objective.closed || lane.status === "done") && !busy && !lane.counts?.queued;
       const open = old && busy === old._busy ? old.firstChild.open : !phone.matches || busy;
-      const results = (lane.key_results || []).map((kr) => {
-        const block = result(kr, view.as_of, me, deps.warnings);
+      const krs = lane.key_results || [];
+      const largeKRs = low ? [] : krs.filter((kr) => present(kr.counts));
+      const smallKRs = low ? krs : krs.filter((kr) => !present(kr.counts));
+      const mkBlock = (kr) => {
+        const block = result(kr, view.as_of, me, deps.warnings, low, multiNode);
         blocks.set(kr.progress.key_result.id, block);
         return block;
-      });
-      const node = el("li", { class: "map-well", dataset: { objective: id, finished } },
+      };
+      const results = low
+        ? smallKRs.map(mkBlock)
+        : [
+            ...largeKRs.map(mkBlock),
+            ...(smallKRs.length ? [el("li", { class: "map-minis" }, el("ul", { class: "map-mini-grid", role: "list" }, smallKRs.map(mkBlock)))] : []),
+          ];
+      const node = el("li", { class: "map-well", dataset: { objective: id, finished, low } },
         el("details", { open }, objective(lane), el("ul", { class: "map-results", role: "list" }, results)));
       node._busy = busy;
       return node;
     }));
     filter();
-    if (first && phone.matches && !window.scrollY && location.hash === "#/work") {
-      const live = list.querySelector('.map-block[data-large="true"]');
-      if (live && live.getBoundingClientRect().top >= innerHeight) {
-        live.closest(".map-well").scrollIntoView({ block: "center", behavior: "instant" });
-      }
-    }
     if (focus) {
       const target = href ? list.querySelector('a[href="' + CSS.escape(href) + '"]') : list.querySelector('[data-objective="' + CSS.escape(focus) + '"] summary');
       target?.focus({ preventScroll: true });

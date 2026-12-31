@@ -367,9 +367,9 @@ Work opens with the map of objectives in lane order, with a choice of all object
 Each key result has a link to its band and each running, person or blocked item has a link to its row, revealing it even when folded.
 The map shows every running worker and the latest running item with a known change time.
 Up to 40 items have individual cells, then the bar uses proportional state segments with a minimum width of three pixels for running, person and blocked work.
-A finished or closed objective with no open work takes one compact row.
+A finished objective or one without running, person or blocked work takes one low row, and active key results appear before quiet ones inside an objective.
 On a phone each objective opens on press and those with running, person or blocked work start open.
-Both ends of a hold name the dependency, with up to six dashed arrows towards waiting items on desktop, largest holds first when both blocks are visible.
+Each hold names its blocker once with the count it holds, shows the blocked count on the waiting block with up to six dashed arrows on desktop (largest holds first when both blocks are visible), and names the blocker on the waiting block in words when no arrow is drawn.
 The map and rows share the state marks, including a check for landed work and a hollow ring for queued work.
 
 **Board plan.**
