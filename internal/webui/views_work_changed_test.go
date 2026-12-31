@@ -104,7 +104,7 @@ func TestWorkShowsWhatChanged(t *testing.T) {
 		"O1.KR1.W2": "settled|no edge|2d|shown",
 		"O1.KR1.W3": "fresh|2px 1|59m|shown",
 		"O1.KR1.W5": "recent|2px 0.4|2h|shown",
-		"O1.KR1.W6": "|no edge||shown",
+		"O1.KR1.W6": "|no edge|unknown|shown",
 		"O2.KR1.W1": "recent|2px 0.4|20h|shown",
 	}
 	for _, size := range []struct{ width, height int }{{1280, 900}, {390, 844}} {

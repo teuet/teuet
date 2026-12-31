@@ -236,6 +236,25 @@ function paintFold(blk, animated = false) {
   }
 }
 
+// Board display states share the navigation glyphs and ink across items and totals.
+const glyphState = { running: "running", person: "needs", blocked: "blocked", queued: "queued", landed: "done" };
+
+export function stateMark(state) {
+  return el("i", { class: "rail-glyph", dataset: { state: glyphState[state] }, "aria-hidden": "true" });
+}
+
+export const stateWord = (state) => t(`work.state.${state}`);
+
+function stateCounts(counts, failed) {
+  const chips = [];
+  for (const state of ["running", "person", "blocked"]) {
+    const n = counts?.[state];
+    if (n > 0) chips.push(el("span", { class: `chip chip-${glyphState[state]}` }, stateMark(state), `${n} ${stateWord(state)}`));
+  }
+  if (failed > 0) chips.push(el("span", { class: "chip chip-stuck" }, t("work.chip.failed", { n: failed })));
+  return chips;
+}
+
 // ---- item row ------------------------------------------------------------------------------------------
 
 export const isLanded = (c) => c.state === "confirmed";
@@ -287,7 +306,7 @@ export function phrase(c, me) {
       text = t("wait.otherVendor", { vendor: step(c, h.stage).other_vendor_than });
       break;
     case "waitingOn":
-      text = t("work.phrase.waitingOn", { on: (h.blocked_by || []).map(lastSeg).join(", ") });
+      text = blockedText(h);
       break;
     case "waiting":
       text = h.merge_wait != null ? mergeWaitText(h.merge_wait) : h.stage && c.state !== "open" ? t("work.phrase.waitingStage", { stage }) : t("work.phrase.waiting");
@@ -297,6 +316,30 @@ export function phrase(c, me) {
       break;
   }
   return h.return?.kind ? `${t(`work.phrase.${h.return.kind}`)} · ${text}` : text;
+}
+
+function blockedText(h) {
+  return t("work.phrase.waitingOn", { on: h.blocked_by?.filter(Boolean).join(", ") || t("work.plan.unknown") });
+}
+
+function rowPhrase(c, me) {
+  const state = c.display_state;
+  if (state === "landed") return outcomeText(c.outcome) || stateWord(state);
+
+  const h = c.headline || {};
+  if (state === "queued" && h.kind === "waiting" && !h.merge_wait && !h.return && c.state === "open") {
+    return stateWord(state);
+  }
+  const text = phrase(c, me);
+  if (state === "running") {
+    const w = c.worker;
+    const worker = w ? [w.model || w.model_tier || w.runtime, w.node_id].filter(Boolean).join(" · ") : "";
+    return `${text} · ${worker || t("work.plan.unknown")}`;
+  }
+  if (state === "blocked" && h.kind !== "waitingOn" && !h.merge_wait) {
+    return `${text} · ${blockedText(h)}`;
+  }
+  return text;
 }
 
 function cellLabel(c, stage) {
@@ -351,19 +394,11 @@ function patchMarks(slot, c, order) {
   }
 }
 
-// The map and the rows use the same mark and word for L0's display state.
-export function stateMark(state) {
-  const glyph = { person: "needs", landed: "done" }[state] || state;
-  return el("i", { class: "rail-glyph", dataset: { state: glyph }, "aria-hidden": "true" });
-}
-
-export const stateWord = (state) => t(`work.state.${state}`);
-
 // createRow builds one item row; hooks.bind(row) attaches the view's click, hover and focus behaviour once.
 export function createRow(hooks) {
   const row = el("div", { class: "w-row", tabindex: "0" },
     el("span", { class: "w-handle mono" }),
-    el("div", { class: "w-main" }, el("a", { class: "w-title" }), el("span", { class: "w-phrase", "aria-live": "off" })),
+    el("div", { class: "w-main" }, el("a", { class: "w-title" }), el("span", { class: "w-phrase", "aria-live": "off" }), el("span", { class: "w-holds" })),
     el("div", { class: "w-stages" },
       el("div", { class: "w-early" }),
       el("span", { class: "w-reruns mono", hidden: true }),
@@ -378,11 +413,11 @@ export function createRow(hooks) {
 // lets patchRow skip its DOM work (several querySelector calls, translation lookups, cell-by-cell patching)
 // whenever a fetch brought back the same cell unchanged — the common case for most rows on a 30 s idle
 // refresh, where only a handful of items actually moved.
-const rowSignature = (c, asOf, me) => JSON.stringify([c.state, c.display_state, c.needs_human, c.label, c.handle, c.title, c.headline, c.pipeline, c.deadline, c.changed_at, asOf, me]);
+const rowSignature = (c, asOf, me, holds) => JSON.stringify([c.display_state, c.worker, c.outcome, holds, c.state, c.needs_human, c.label, c.handle, c.title, c.headline, c.pipeline, c.deadline, c.changed_at, asOf, me]);
 
 // patchRow brings a row to its cell c. A density change (live to landed) animates the height.
-export function patchRow(row, c, fx, settled, asOf, me) {
-  const sig = rowSignature(c, asOf, me);
+export function patchRow(row, c, fx, settled, asOf, me, holds) {
+  const sig = rowSignature(c, asOf, me, holds);
   if (settled && row.dataset.rowSig === sig) {
     row._cell = c; // keep click/keydown handlers reading the latest object even when nothing visible changed
     return;
@@ -405,9 +440,12 @@ export function patchRow(row, c, fx, settled, asOf, me) {
   const title = row.querySelector(".w-title");
   setText(title, c.title || c.handle);
   title.href = `#/work/${encodeURIComponent(c.handle)}`;
-  row.setAttribute("aria-label", [c.handle, c.title, c.display_state && stateWord(c.display_state)].filter(Boolean).join(" · "));
   const ph = row.querySelector(".w-phrase");
-  const text = phrase(c, me);
+  const text = rowPhrase(c, me);
+  const held = row.querySelector(".w-holds");
+  held.hidden = !(holds > 0);
+  setText(held, held.hidden ? "" : t("work.holds", { n: holds }));
+  row.setAttribute("aria-label", [c.handle, c.title, c.display_state && stateWord(c.display_state), text, held.textContent].filter(Boolean).join(" · "));
   if (ph.textContent !== text) {
     const had = ph.textContent !== "";
     ph.textContent = text;
@@ -429,7 +467,7 @@ export function patchRow(row, c, fx, settled, asOf, me) {
   setText(reruns, attempts > 1 ? `×${attempts}` : "");
   row.dataset.warm = warmth(c.changed_at, asOf);
   const age = row.querySelector(".w-age");
-  setText(age, ageText(c.changed_at, asOf));
+  setText(age, ageText(c.changed_at, asOf) || t("work.plan.unknown"));
   age.title = c.changed_at ? t("work.changedAgo", { when: agoText(c.changed_at, asOf) }) : "";
   if (before && fx.on) {
     const after = row.getBoundingClientRect().height;
@@ -449,8 +487,6 @@ function patchChanged(node, n) {
   setText(node, n ? t("work.changed", { n }) : "");
 }
 
-// The KR state chip plus, only while in_progress, the one count chip that matters most (needs you, then failed,
-// then running): SPEC §2.4's "In progress · 1 running / 1 needs you / 1 failed".
 function krChip(kr, p) {
   const k = kr.progress?.key_result || {};
   let chip;
@@ -469,13 +505,7 @@ function krChip(kr, p) {
     default:
       chip = stateChip("in_progress", t("work.chip.inProgress"));
   }
-  const wrap = el("span", { class: "kr-chips" }, chip);
-  if (kr.state === "in_progress") {
-    if (p.needs_human > 0) wrap.append(el("span", { class: "chip chip-needs" }, t("work.chip.needs", { n: p.needs_human })));
-    else if (p.failed > 0) wrap.append(el("span", { class: "chip chip-stuck" }, t("work.chip.failed", { n: p.failed })));
-    else if (p.running > 0) wrap.append(el("span", { class: "chip chip-running" }, t("work.chip.running", { n: p.running })));
-  }
-  return wrap;
+  return el("span", { class: "kr-chips" }, chip, stateCounts(kr.counts, p.failed));
 }
 
 export function createKR(rowHooks) {
@@ -487,11 +517,11 @@ export function createKR(rowHooks) {
   const bar = el("span", { class: "kr-bar" }, barFill);
   const state = el("span", { class: "kr-state" });
   const chev = el("i", { class: "chev", "aria-hidden": "true" });
-  const stats = el("span", { class: "kr-stats" }, el("span", { class: "changed", hidden: true }), figure, nowork, bar, state);
+  const stats = el("span", { class: "kr-stats" }, el("span", { class: "changed", hidden: true }), figure, nowork, state);
   const outlook = el("span", { class: "kr-outlook muted", hidden: true },
     el("span", { class: "kr-owner" }), el("span", { class: "kr-eta" }));
   const bandInner = el("div", { class: "kr-band-inner" }, handle, title, chev, stats, outlook);
-  const band = el("div", { class: "kr-band", role: "button", tabindex: "0", "aria-expanded": "true" }, bandInner);
+  const band = el("div", { class: "kr-band", role: "button", tabindex: "0", "aria-expanded": "true" }, bandInner, bar);
   const body = el("div", { class: "kr-rows" });
   // kr-rows-tail stands in for this KR's rows beyond what the current load budget has reached (R2):
   // a few skeleton placeholders, never the real row count, so a KR with hundreds of rows reveals them
@@ -542,7 +572,7 @@ function patchRows(container, cells, hooks, asOf, fx) {
     key: (c) => `w:${c.dossier_id}`,
     create: () => createRow(hooks),
     update: (n, c, s) => {
-      patchRow(n, c, fx, s, asOf, hooks.me);
+      patchRow(n, c, fx, s, asOf, hooks.me, hooks.holds?.get(c.dossier_id));
       const line = hooks.status?.get(c.dossier_id);
       const detail = line && detailText(line, asOf);
       const description = line ? [whyText(line), line.stale && t("work.stale"), agoText(line.since, asOf), detail].filter(Boolean).join(" · ") : "";
@@ -572,7 +602,11 @@ function patchCancelRows(container, blk) {
 const rowsOfCache = new WeakMap();
 export function rowsOf(kr) {
   let rows = rowsOfCache.get(kr);
-  if (!rows) rowsOfCache.set(kr, (rows = (kr.rows || []).filter((c) => c.state !== "cancelled")));
+  if (!rows) {
+    rows = (kr.rows || []).filter((c) => c.state !== "cancelled");
+    rows.sort((a, b) => (a.display_rank ?? 0) - (b.display_rank ?? 0));
+    rowsOfCache.set(kr, rows);
+  }
   return rows;
 }
 export const cancelledRowsOf = (kr) => (kr.rows || []).filter((c) => c.state === "cancelled");
@@ -584,7 +618,8 @@ function firstRowsOf(kr) {
   let rows = firstRowsCache.get(kr);
   if (!rows) {
     rows = rowsOf(kr).filter((c) => c.first);
-    firstRowsCache.set(kr, rows.length ? rows : (rows = rowsOf(kr)));
+    if (!rows.length) rows = rowsOf(kr);
+    firstRowsCache.set(kr, rows);
   }
   return rows;
 }
@@ -665,9 +700,6 @@ export function patchKR(blk, kr, fx, settled, rows, asOf) {
       meter(fillEl, prevFill, nextFill, fx);
     }
   }
-  blk.toggleAttribute("data-running", p.running > 0);
-  if (kr.state === "no_work") blk.dataset.dashed = "true";
-  else delete blk.dataset.dashed;
   blk.querySelector(".kr-state").replaceChildren(krChip(kr, p));
   paintFold(blk);
   blk._kr = kr;
@@ -751,11 +783,7 @@ export function patchBlock(obj, lane, fx, settled, plan, scrollToKR, asOf) {
   })), fx);
   setText(obj.querySelector(".o-items"), laneCount(lane));
   const counts = obj.querySelector(".o-counts");
-  counts.replaceChildren(
-    ...(p.needs_human > 0 ? [el("span", { class: "chip chip-needs" }, t("work.chip.needs", { n: p.needs_human }))] : []),
-    ...(p.running > 0 ? [el("span", { class: "chip chip-running" }, t("work.chip.running", { n: p.running }))] : []),
-    ...(p.failed > 0 ? [el("span", { class: "chip chip-stuck" }, t("work.chip.failed", { n: p.failed }))] : []),
-  );
+  counts.replaceChildren(...stateCounts(lane.counts, p.failed));
   patchChanged(obj.querySelector(".o-meta .changed"), unfiled ? 0 : p.changed);
   // Cancelled dossiers are history, not progress (SPEC §2.6): the Objective header never
   // advertises a count of them; each one stays reachable inside its own KR's Cancelled fold.

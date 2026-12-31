@@ -354,6 +354,9 @@ Cancelled items have neither a display state nor a rank.
 The five `counts` sum to the scope of the key result, objective or board, including unfiled work on the board and excluding closed objectives from board totals.
 Within a key result `display_rank` starts at one and follows running, person, blocked, queued and landed, then newest `changed_at` first within each state.
 Missing times follow known ones and ties keep the handle order of `rows`.
+Work uses display order for both the first items and the expanded list.
+Objective and key result heads keep their colours and show the count with a word, plus each positive count of running items, decisions due from people and blocked items.
+The key result meter runs along the lower edge of its head.
 The running item's headline names its stage, `worker` names the executor and model, and `running_since` gives the start of that stage's lease.
 The key result's `latest_running` names the first running item in display order with a known change time.
 Each entry in `holds` names the holding item and the items it directly holds, with both ends identified by item and key result.
@@ -2875,6 +2878,9 @@ The plan summary shows only values L0 reports in `plan` and `overview`, marks mi
 Below 900 px wide the left column collapses into a closed one-line plan summary above the horizontal row of objective chips so the first Work row stays inside a 390×844 phone screen.
 
 **Pipeline.**
+A Work row starts with a state mark and a short handle, then shows the title, state in words, stage rail and age, with unknown time marked as such.
+Running work has a green glow, a decision due from a person has an amber dot, a dependency wait has a red outline, queued work has a hollow grey ring and confirmed work has a quiet green check.
+A blocked row names its dependencies and a holder shows the count from its entry in `holds`.
 The Board shows six stages per item: work, verify, review, audit, merge (not for an item without a repository), confirm.
 On the item page each stage lists the records of the present round ("This delivery", or "This round" while there is none) apart from those of earlier attempts, and each heading counts its own list.
 L0 names the records of the present round (`present`, `current_probes`); the page compares identifiers only, and a stage the round has not reached holds only earlier ones.
@@ -2891,7 +2897,7 @@ The Board clears `NeedsHuman` for both states.
 L0 reads it from the ledger; heartbeats, a queued run, a wait for a node or for quota, a priority and a note do not count, and an unknown time is left out.
 After an item ended only a question moves it.
 `changed` of a key result and of an objective counts the items with a `changed_at` in the last 24 hours, cancelled ones included.
-`first` marks the items a key result shows before the rest: min(scope, max(8, running)) of them, every running item and then the next in row order, no cancelled one.
+`first` marks the items a key result shows before the rest: min(scope, max(8, running)) of them, every running item and then the next in display order, no cancelled one.
 Work builds only these rows; a button below them shows the rest or hides them again, and the browser keeps the choice for each key result.
 An item among the rest that is selected, linked to or searched for shows them first.
 A key result that hides rows shows its `changed` count.

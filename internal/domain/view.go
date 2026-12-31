@@ -603,7 +603,7 @@ type BoardCell struct {
 	WorkerUnavailable string              `json:"worker_unavailable,omitempty"`
 	ModelUnavailable  string              `json:"model_unavailable,omitempty"`
 	// First marks the min(scope, max(8, running)) items a Key Result shows before the rest: every
-	// running one, then the next in row order.
+	// running one, then the next in display order.
 	First bool `json:"first,omitempty"`
 	// ChangedAt is when the item's state or stage last changed for a reader (SPEC §14.1), nil when the ledger does not say.
 	ChangedAt *time.Time `json:"changed_at,omitempty"`

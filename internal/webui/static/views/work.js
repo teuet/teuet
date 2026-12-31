@@ -353,6 +353,7 @@ function paint(view, budget, fx) {
   if (W._cellsView !== view) {
     W.cells = new Map(lanes.flatMap((l) => l.key_results || []).flatMap((kr) => (kr.rows || []).map((c) => [c.dossier_id, { ...c, kr_id: kr.progress?.key_result?.id }])));
     W.status = new Map((view.status || []).filter((l) => l.dossier_id).map((l) => [l.dossier_id, l]));
+    rowHooks.holds = new Map((view.holds || []).map((h) => [h.from.dossier_id, h.count]));
     W._cellsView = view;
   }
   W.ctx.setFreshness?.(view);

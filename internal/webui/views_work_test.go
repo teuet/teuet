@@ -743,8 +743,9 @@ func TestWorkTreeLevelsAreVisuallyOrderedAndExpanded(t *testing.T) {
 	// Size, thickness and containment tell the three levels apart.
 	if got := js(`const px = (s, p) => parseFloat(getComputedStyle(document.querySelector(s))[p]);
 		return [px(".o-title", "fontSize"), px(".kr-title", "fontSize"), px(".w-title", "fontSize"), px(".o-meter-row .meter", "height"), px(".kr-bar", "height"),
-			document.querySelector(".o-meter-row .meter").getBoundingClientRect().width >= 3 * document.querySelector(".kr-bar").getBoundingClientRect().width].join()`); got != "18,13.5,13,8,4,true" {
-		t.Errorf("sizes = %s, want 18,13.5,13,8,4,true", got)
+			document.querySelector(".kr-band").getBoundingClientRect().bottom === document.querySelector(".kr-bar").getBoundingClientRect().bottom &&
+			document.querySelector(".kr-band").getBoundingClientRect().width === document.querySelector(".kr-bar").getBoundingClientRect().width].join()`); got != "18,13.5,13,8,3,true" {
+		t.Errorf("sizes = %s, want 18,13.5,13,8,3,true", got)
 	}
 	if got := js(`const bad = [];
 		for (const n of document.querySelectorAll(".kr-band, .w-row")) if (!n.closest(".o-block")) bad.push("orphan " + n.className);

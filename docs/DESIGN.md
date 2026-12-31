@@ -322,9 +322,11 @@ Running items of teammates is an option that the report names as off, with the c
 
 The web UI groups the kernel’s versioned read views (SPEC §14) into four destinations.
 **Work** uses the Board read to organize items by objective and key result.
-Each objective forms a band, and each item has a cell for each lifecycle stage.
+Each objective forms a band, and each item has six stage cells joined by a lit rail.
 Work and the item page share L0's round boundary, so a reviewer who rejects and delivers a repair in one act appears with the new delivery and its checks.
-The Board read also supplies the map with a single display state per item, a rank within its key result and counts at each level.
+The map and the rows use the same display states, marks and counts.
+L0 ranks each item within its key result and marks the first rows in that order so that a dependency wait can surface ahead of finished work.
+Work looks up each holder by item ID and displays the count from the same dependency list the map uses.
 The map leads from each key result and its active item numbers to the corresponding rows below.
 Each running number names its worker and the latest change gets a line of its own.
 The map names both ends of a dependency so it remains readable on a phone or when one end is off screen.

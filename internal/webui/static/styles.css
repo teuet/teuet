@@ -89,7 +89,6 @@
 
   /* Fixed heights */
   --h-o: 96px; --h-o-compact: 48px; --h-kr: 44px; --h-w: 32px; --h-w-live: 52px;
-  --col-state: 148px;
 
   /* Spacing scale in steps of 4 px */
   --space-1: 4px;
@@ -784,7 +783,7 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
 /* Phones: single column, 44px targets, nothing wider than the viewport. */
 @media (max-width: 640px) {
   html, body { font-size: 16px; }
-  :root:root { --t-o: 18px; --t-kr: 13.5px; --t-w: 13px; --gutter: 36px; --h-kr: 56px; --h-w: 44px; --h-w-live: 76px; --col-state: auto; }
+  :root:root { --t-o: 18px; --t-kr: 13.5px; --t-w: 13px; --gutter: 36px; --h-kr: 56px; --h-w: 44px; --h-w-live: 76px; }
   .view-root { padding: 16px max(14px, var(--sar)) 24px max(14px, var(--sal)); }
   .page { gap: 24px; }
   .grid-4, .grid-3, .grid-2 { grid-template-columns: minmax(0, 1fr); }

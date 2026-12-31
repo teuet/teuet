@@ -29,7 +29,7 @@ func TestSystemTokensDefineBandRailAndElevation(t *testing.T) {
 	for _, want := range []string{
 		"--s1:", "--s2:", "--s3:", "--ink-2:", "--ink-faint:",
 		"--r-block:", "--r-ctl:", "--r-tag:", "--rail:",
-		"--h-o:", "--h-kr:", "--h-w:", "--h-w-live:", "--col-state:",
+		"--h-o:", "--h-kr:", "--h-w:", "--h-w-live:",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("styles.css lacks %s", want)

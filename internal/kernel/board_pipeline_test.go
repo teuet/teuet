@@ -235,6 +235,7 @@ func TestMarkFirstKeepsRunningItemsAndFillsToEight(t *testing.T) {
 		cells := make([]domain.BoardCell, len(states))
 		for i, s := range states {
 			cells[i].State = map[rune]domain.DossierState{'r': domain.DossierRunning, 'l': domain.DossierConfirmed, 'c': domain.DossierCancelled}[s]
+			cells[i].DisplayState = map[rune]string{'r': "running", 'l': "landed"}[s]
 		}
 		return cells
 	}
@@ -245,7 +246,7 @@ func TestMarkFirstKeepsRunningItemsAndFillsToEight(t *testing.T) {
 	} {
 		cells := build(tc.states)
 		p := treeProgress(cells, time.Now())
-		markFirst(cells, p.Running)
+		displayOrder(&domain.BoardKR{Rows: cells, Tree: p})
 		got, shown := "", 0
 		for _, c := range cells {
 			if c.First {

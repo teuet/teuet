@@ -249,6 +249,9 @@ func addCounts(a, b domain.BoardCounts) domain.BoardCounts {
 	}
 }
 
+// firstRows is the minimum number shown when the scope allows it.
+const firstRows = 8
+
 func displayOrder(kr *domain.BoardKR) {
 	// Rows already break ties by natural handle and ID. Sort pointers to keep that contract.
 	rows := make([]*domain.BoardCell, 0, kr.Tree.Scope)
@@ -283,7 +286,9 @@ func displayOrder(kr *domain.BoardKR) {
 		}
 		return changed(b).Compare(changed(a))
 	})
+	first := max(firstRows, kr.Counts.Running)
 	for i, c := range rows {
+		c.First = i < first
 		c.DisplayRank = i + 1
 	}
 	if kr.Counts.Running > 0 && rows[0].ChangedAt == nil {
@@ -414,7 +419,6 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 			displayOrder(&kr)
 			kr.DifferenceUnavailable = differenceReason(prog.KeyResult.Plan)
 			lane.Counts = addCounts(lane.Counts, kr.Counts)
-			markFirst(kr.Rows, kr.Tree.Running)
 			kr.State = krState(prog.KeyResult, kr.Tree)
 			lane.Progress = addProgress(lane.Progress, kr.Tree)
 			lane.Outcome = addOutcome(lane.Outcome, kr.State)

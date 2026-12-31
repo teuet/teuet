@@ -1209,26 +1209,6 @@ func cellRuns(c domain.BoardCell) bool {
 	return !c.NeedsHuman && c.Headline.MergeWait == nil && !strings.HasPrefix(c.Headline.Kind, "waiting")
 }
 
-// firstRows is how many items a Key Result shows before a reader asks for the rest.
-const firstRows = 8
-
-// markFirst marks the items a Key Result shows first: every running one, then the next in order
-// up to firstRows. Cancelled items stand outside the list.
-func markFirst(cells []domain.BoardCell, running int) {
-	free := firstRows - running
-	for i := range cells {
-		c := &cells[i]
-		switch {
-		case c.State == domain.DossierCancelled:
-		case cellRuns(*c):
-			c.First = true
-		case free > 0:
-			c.First = true
-			free--
-		}
-	}
-}
-
 // treeProgress counts a KR's items into the one progress definition; cancelled items sit outside Scope.
 func treeProgress(cells []domain.BoardCell, asOf time.Time) domain.TreeProgress {
 	var p domain.TreeProgress

@@ -147,6 +147,7 @@ func legibilityBoard() domain.BoardView {
 		{Stage: domain.StageDesign, Status: domain.PipelineFailed, Attempts: 1, Artifacts: []domain.Hash{"cc33"}},
 	}, rows[2].Pipeline...)
 	view.Lanes[0].Progress.Failed = 1
+	view.Lanes[0].Counts.Person = 1
 	return view
 }
 
@@ -516,7 +517,7 @@ func TestWorkRailAndStatusTones(t *testing.T) {
 			const bg = n => getComputedStyle(n).backgroundColor;
 			const green = bg(document.querySelector('.cell[data-status="running"] .glyph'));
 			const queued = document.querySelectorAll('[data-target="o:o1"] :is(.rail-glyph,.meter-fill), [data-key="o:o1"] :is(.blk-rail,.kr-bar-fill,.meter-fill)');
-			const active = document.querySelectorAll('[data-target="o:o2"] .rail-glyph, [data-key="o:o2"] .blk-rail');
+			const active = document.querySelectorAll('[data-target="o:o2"] .rail-glyph');
 			return [...queued].filter(n => bg(n) === green).map(n => n.className)
 				.concat([...active].filter(n => bg(n) !== green).map(n => "missing " + n.className)).join();
 		})()`); got != "" {

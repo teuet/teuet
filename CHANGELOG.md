@@ -17,6 +17,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Join works with your supervisor on duty.** A repeat join follows the same trial, and you can change item caps and make decisions reserved for you from your own CLI.
 - After a delivery lands, a failed required check runs once more on the tip of the working branch before the item goes back for repair.
 - Work opens with a map of every objective and key result. See who is running each item, what waits for a person and which dependencies hold up work. Select a block or item number to reveal it below.
+- Work shows running items first, then decisions due from people, blocked items, queued items and landed work. Each row shows its state and stage progress. Blocked rows name their dependencies, and holders show how many items they hold.
 
 - **Efficiency keeps cost figures in view.** The model, profile and item tables show one mark beside each partial or estimated figure. Hover, focus or tap it to see the run counts and any estimate note.
 - When a reviewer delivers a repair, Build names the reviewer and the delivery, Verify counts its checks and Review shows the repair.

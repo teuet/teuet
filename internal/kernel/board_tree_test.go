@@ -47,10 +47,11 @@ func TestBoardDisplayOrderAndCounts(t *testing.T) {
 	add("W7", domain.DossierRunning, 10)
 	add("W8", domain.DossierOpen, 0)
 	add("W9", domain.DossierOpen, 2)
+	add("W10", domain.DossierOpen, 1)
 	ds = append(ds, laneDossier("closed", "O2.KR1.W1", domain.DossierConfirmed))
 	board := buildBoardView(goalsOf([]domain.Objective{o, closed}, krs, ds, nil, treeAsOf), runs, facts)
 	kr := board.Lanes[0].KeyResults[0]
-	want := domain.BoardCounts{Running: 2, Person: 1, Blocked: 1, Queued: 3, Landed: 1}
+	want := domain.BoardCounts{Running: 2, Person: 1, Blocked: 1, Queued: 4, Landed: 1}
 	equal(t, "KR counts", kr.Counts, want)
 	equal(t, "objective counts", board.Lanes[0].Counts, want)
 	equal(t, "board counts", board.Counts, want)
@@ -65,10 +66,11 @@ func TestBoardDisplayOrderAndCounts(t *testing.T) {
 	equal(t, "held by dependency", kr.Rows[3].DisplayState, "blocked")
 	equal(t, "cancelled", kr.Rows[5].DisplayState, "")
 	equal(t, "cancelled rank", kr.Rows[5].DisplayRank, 0)
-	order := []domain.ID{"W7", "W2", "W5", "W4", "W3", "W9", "W8", "W1"}
+	order := []domain.ID{"W7", "W2", "W5", "W4", "W10", "W3", "W9", "W8", "W1"}
 	for i, row := range kr.Rows {
 		equal(t, "handle order", row.DossierID, ds[i].ID)
 		equal(t, string(row.DossierID), row.DisplayRank, slices.Index(order, row.DossierID)+1)
+		equal(t, "first "+string(row.DossierID), row.First, row.DisplayRank > 0 && row.DisplayRank <= 8)
 	}
 }
 
