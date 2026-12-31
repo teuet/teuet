@@ -180,6 +180,12 @@ func overviewFixture(behind bool) domain.BoardView {
 	lane3.Outcome = domain.TreeOutcome{KRs: 2, Achieved: 1, InProgress: 1}
 	lane3.KeyResults = nil
 	board.Lanes = append(board.Lanes, lane3)
+	// L0 averages only O1 and O3 because O2 has no expectation today.
+	board.ExpectedObjectives = 2
+	board.Plan = domain.GoalPlan{
+		TimeShare: reading(0.875), Reached: reading(reached + 1), Target: reading(5),
+		Expected: reading(4), Difference: new(reached - 3),
+	}
 
 	// Make Review the clear peak stage and add blocked_by + at-risk people.
 	for i := range board.Lanes[0].KeyResults {
@@ -264,7 +270,7 @@ func TestWorkLeftColumnNavigationAndPlanBox(t *testing.T) {
 					if (box.querySelector(".plan-verdict-val").textContent !== "unknown") errors.push("plan verdict: " + box.querySelector(".plan-verdict-val").textContent);
 					if (box.querySelector(".plan-behind").textContent !== "1 objective behind") errors.push("plan behind: " + box.querySelector(".plan-behind").textContent);
 					if (!box.querySelector(".plan-meter-deficit").hidden) errors.push("mixed plan should not draw red deficit");
-					if (!box.querySelector(".plan-meter-tick").hidden) errors.push("mixed plan should not invent tick");
+					if (!box.querySelector(".plan-meter-tick").hidden) errors.push("partial time tick: " + box.querySelector(".plan-meter-tick").style.left);
 					if (!box.querySelector(".plan-time").textContent.includes("unknown")) errors.push("plan time: " + box.querySelector(".plan-time").textContent);
 					if (!box.querySelector(".plan-expected").textContent.includes("unknown")) errors.push("plan expected: " + box.querySelector(".plan-expected").textContent);
 					const blocker = box.querySelector(".plan-blocker");
@@ -412,6 +418,32 @@ func TestWorkLeftColumnFullPlanAndEdgeCases(t *testing.T) {
 	if got != `["−2","neutral","2 objectives behind","Time passed 50%",true,[true,"100%",true,"0%","100%"],[true,"100%",true,"50%","50%"]]` {
 		t.Errorf("full plan + edge meter marks = %s", got)
 	}
+
+	// With no expectations L0's time share covers every open objective.
+	for i := range board.Lanes {
+		o := &board.Lanes[i].Objective
+		o.Expected = nil
+		o.Plan = &domain.GoalPlan{TimeShare: reading(0.5), Reached: o.Plan.Reached, Target: o.Plan.Target}
+	}
+	board.ExpectedObjectives = 0
+	board.Plan = domain.GoalPlan{TimeShare: reading(0.5)}
+	fillOverview(&board)
+	// Another member's approval counts on the board but appears as waiting for this reader.
+	board.Counts = domain.BoardCounts{Person: 1}
+	board.Status = []domain.StatusLine{
+		{Group: "waiting", Member: "bob", DossierID: "d-O1.KR2.W8", Handle: "O1.KR2.W8", Why: "decision", Next: "approve", Since: board.AsOf},
+	}
+	h.serve(board)
+	h.push()
+	browser.Wait(t, `document.querySelector(".plan-verdict-val").textContent === "unknown"`)
+	got = browser.EvalString(t, `(() => {
+		const tick = document.querySelector(".plan-meter-tick");
+		return JSON.stringify([document.querySelector(".plan-time").textContent, tick.hidden, tick.dataset.kind, tick.style.left,
+			document.querySelector('[data-shortcut="needs"] .rail-shortcut-count').textContent]);
+	})()`)
+	if got != `["Time passed 50%",false,"time","50%","0"]` {
+		t.Errorf("dates only and another member's approval = %s", got)
+	}
 	browser.AssertClean(t)
 }
 
@@ -424,22 +456,26 @@ func TestWorkLeftColumnReviewFindings(t *testing.T) {
 	behindTrue, behindFalse := true, false
 
 	// Part 1: desktop glyphs, K4 plan summary (+1 and -1 => ±0 neutral + 1 objective behind, no invented timeShare),
-	// and waiting-for-a-person shortcut counting supervisor + other-member items via L0 counts.person.
+	// and the reader's decisions, including reactivation of a parked item.
 	board := workBoard([]wObj{
-		{title: "Running objective", krs: []wKR{{title: "KR1", items: []wItem{{state: domain.DossierRunning, verify: domain.PipelineRunning, title: "Active run"}}}}},
+		{title: "Running objective", krs: []wKR{{title: "KR1", items: []wItem{
+			{state: domain.DossierRunning, verify: domain.PipelineRunning, title: "Active run"},
+			{state: domain.DossierParked, title: "Paused work"},
+		}}}},
 		{title: "Person objective", krs: []wKR{{title: "KR2", items: []wItem{{state: domain.DossierDelivered, needs: true, title: "Needs approval"}}}}},
 		{title: "Blocked objective", krs: []wKR{{title: "KR3", items: []wItem{{state: domain.DossierOpen, title: "Waits on dep"}}}}},
 		{title: "Done overdue objective", krs: []wKR{{title: "KR4", closed: true, items: landed(1)}}},
 	})
-	board.Lanes[0].Counts = domain.BoardCounts{Running: 1}
+	board.Lanes[0].Counts = domain.BoardCounts{Running: 1, Queued: 1}
 	board.Lanes[1].Counts = domain.BoardCounts{Person: 1}
 	board.Lanes[2].Counts = domain.BoardCounts{Blocked: 1}
 	board.Lanes[2].KeyResults[0].Rows[0].Headline = domain.CellHeadline{Kind: "waitingOn", WaitingOn: domain.WaitDeps, BlockedBy: []string{"O1.KR1.W1"}}
 	board.Lanes[3].Status = domain.ObjectiveDone
 	board.Lanes[3].Counts = domain.BoardCounts{Landed: 1}
-	board.Counts = domain.BoardCounts{Running: 1, Person: 2, Blocked: 1, Landed: 1}
+	board.Counts = domain.BoardCounts{Running: 1, Person: 1, Queued: 1, Blocked: 1, Landed: 1}
 	board.Status = []domain.StatusLine{
-		{Group: "supervisor", DossierID: "d-sup", Handle: "O2.KR2.W1", Title: "With supervisor", Why: "decision", Since: board.AsOf},
+		{Group: "needs_you", DossierID: "d-O1.KR1.W2", Handle: "O1.KR1.W2", Title: "Paused work", Why: "parked", Next: "reactivate", Since: board.AsOf},
+		{Group: "supervisor", DossierID: "d-O2.KR1.W1", Handle: "O2.KR1.W1", Title: "With supervisor", Why: "decision", Since: board.AsOf},
 	}
 
 	// Give all 4 open objectives expectations: O1 is +1 (behind=false), O2 is -1 (behind=true), O3 is ±0, O4 is done+overdue.

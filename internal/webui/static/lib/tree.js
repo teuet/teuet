@@ -827,13 +827,15 @@ function patchPlanBox(box, view, lanes) {
   setText(box.querySelector(".plan-sum-fig"), figText);
 
   const plan = view.plan;
-  const allCovered = openLanes.length > 0 && view.expected_objectives === openLanes.length && hasExpectedDiff(plan);
+  const allExpected = openLanes.length > 0 && view.expected_objectives === openLanes.length;
+  const allCovered = allExpected && hasExpectedDiff(plan);
   const expectedVal = allCovered ? plan.expected.value : null;
   const planBehind = allCovered && plan.behind === true;
   const planOnPace = allCovered && plan.behind === false;
   const behindCount = ov?.behind_count ?? 0;
   const behindText = behindCount > 0 ? t(behindCount === 1 ? "work.plan.behindOne" : "work.plan.behindMany", { n: behindCount }) : "";
-  const timeShare = plan?.time_share?.value ?? null;
+  // With no expectations L0 averages all open objectives, otherwise only those with expectations.
+  const timeShare = allExpected || view.expected_objectives === 0 ? plan?.time_share?.value ?? null : null;
 
   const verdict = box.querySelector(".plan-verdict-val");
   const sumState = box.querySelector(".plan-sum-state");
@@ -994,10 +996,7 @@ export function patchRail(rail, view, lanes, fx) {
     update: (node, lane) => patchRailEntry(node, lane),
     fx: { ...fx, on: false },
   });
-  const decisionLines = (view.status || []).filter((l) => l.group === "needs_you" || l.group === "supervisor");
-  const needsN = hasBoardCounts(view.counts)
-    ? view.counts.person + decisionLines.filter((l) => !l.dossier_id).length
-    : decisionLines.length;
+  const needsN = (view.status || []).filter((l) => l.group === "needs_you" || l.group === "supervisor").length;
   const needs = rail.querySelector('[data-shortcut="needs"]');
   needs.dataset.active = String(needsN > 0);
   needs.querySelector(".rail-glyph").dataset.state = needsN > 0 ? "needs" : "queued";
