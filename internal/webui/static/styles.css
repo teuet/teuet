@@ -335,6 +335,7 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   scroll-padding-top: calc(64px + var(--sat));
+  scrollbar-gutter: stable;
 }
 
 html, body {

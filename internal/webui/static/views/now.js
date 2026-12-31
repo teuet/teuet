@@ -24,7 +24,7 @@ export async function render(root, ctx) {
   }
   const routing = askRoutingText(ask);
   root.append(el("article", { id: "linked-ask", class: "queue-face", tabindex: "-1", dataset: { askTarget: "" },
-    style: { overflowWrap: "anywhere", outline: "2px solid var(--focus)" } },
+    style: { overflowWrap: "anywhere" } },
     el("h2", {}, ask.question),
     routing ? el("p", { class: "muted small" }, routing) : null,
     ctx.isHuman ? el("div", { class: "queue-actions" }, (ask.options || []).map(option =>

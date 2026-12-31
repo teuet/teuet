@@ -8,6 +8,15 @@ const folds = new WeakMap();
 
 export const reduced = () => !!globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 const pageHidden = () => globalThis.document?.visibilityState === "hidden";
+const syncPageHidden = () => {
+  if (globalThis.document?.documentElement) globalThis.document.documentElement.dataset.pageHidden = String(pageHidden());
+};
+
+export function watchPageVisibility() {
+  syncPageHidden();
+  globalThis.document?.addEventListener("visibilitychange", syncPageHidden);
+  return () => globalThis.document?.removeEventListener("visibilitychange", syncPageHidden);
+}
 const cssVar = (name, fallback) => (globalThis.getComputedStyle?.(document.documentElement).getPropertyValue(name).trim() || fallback);
 const num = (s) => parseFloat(String(s).replace(/[^\d.\-]/g, ""));
 const isBudget = (fx) => Boolean(fx && typeof fx === "object" && typeof fx.take === "function");
@@ -341,12 +350,8 @@ export function observeLiveMotion(root, { max = MAX_ANIMATED } = {}) {
   const visible = new Set();
   let ordered = [];
 
-  const syncHidden = () => {
-    if (document?.documentElement) document.documentElement.dataset.pageHidden = String(pageHidden());
-  };
-
   const apply = () => {
-    syncHidden();
+    syncPageHidden();
     const allow = !reduced();
     let used = 0;
     for (const node of ordered) {
@@ -407,7 +412,7 @@ export function observeLiveMotion(root, { max = MAX_ANIMATED } = {}) {
   const onMQ = () => apply();
   document?.addEventListener("visibilitychange", onVis);
   mq?.addEventListener?.("change", onMQ);
-  syncHidden();
+  syncPageHidden();
 
   return {
     sync,

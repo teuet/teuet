@@ -43,9 +43,9 @@ html, body { overflow-anchor: none; }
 @keyframes m-spin { to { transform: rotate(360deg); } }
 
 /* Pause lasting CSS motion whenever the page is hidden. */
-:root[data-page-hidden="true"] .work *,
-:root[data-page-hidden="true"] .work *::before,
-:root[data-page-hidden="true"] .work *::after {
+:root[data-page-hidden="true"] *,
+:root[data-page-hidden="true"] *::before,
+:root[data-page-hidden="true"] *::after {
   animation-play-state: paused !important;
 }
 

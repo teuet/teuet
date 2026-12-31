@@ -4,7 +4,8 @@
 // server (K5; see internal/cli/tokens.go joinURL).
 
 import { el } from "../lib/components.js";
-import { t } from "../lib/i18n.js";
+import { getLang, setLang, t } from "../lib/i18n.js";
+import { toggleTheme } from "../lib/palette.js";
 
 const INSTALL_CMD = "curl -fsSL https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.sh | sh";
 const PLATFORMS = ["macos", "linux", "wsl"];
@@ -84,14 +85,36 @@ export async function render(root, ctx) {
   const page = el("div", { class: "page stack", dataset: { view: "join" } });
   root.replaceChildren(page);
   page.append(
-    el("h1", {}, t("join.heading")),
+    el(
+      "div",
+      { class: "row-between wrap" },
+      el("h1", {}, t("join.heading")),
+      el(
+        "div",
+        { class: "row" },
+        el("button", {
+          type: "button",
+          id: "btn-lang",
+          class: "btn btn-ghost btn-sm",
+          title: t("shell.langTitle"),
+          "aria-label": t("shell.langTitle"),
+          onclick: () => setLang(getLang() === "en" ? "zh" : "en"),
+        }, t("shell.lang")),
+        el("button", {
+          type: "button",
+          id: "btn-theme",
+          class: "btn btn-ghost btn-sm",
+          onclick: () => toggleTheme(),
+        }, t("palette.theme")),
+      ),
+    ),
     el("a", { class: "link", href: "https://github.com/teuet/teuet/blob/main/docs/SETUP.md#join-a-team", rel: "noopener" }, t("join.guide")),
   );
 
   if (!params.get("member") || !params.get("token")) {
     page.append(
       el("p", { class: "banner banner-danger" }, ...renderInlineText(t("join.missingToken"))),
-      el("p", {}, el("a", { class: "link", href: "#/work" }, t("join.goHome"))),
+      el("p", {}, el("a", { class: "link", href: "/" }, t("join.goHome"))),
     );
     return;
   }

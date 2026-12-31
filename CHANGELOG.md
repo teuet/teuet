@@ -20,6 +20,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **Work opens items again after a brief server outage.** Failed lazy module imports are no longer cached, report an error with Retry right away, and retry with a fresh URL so browsers ask the server again once it returns.
+- **Six page-level web UI faults repaired.** The missing-link button on `/join` now navigates to `/` instead of staying on `/join`, `/join` now offers language and theme controls, opening an item panel no longer sets or transitions `margin-right` on `.view-root`, `html` reserves a stable scrollbar gutter so the top bar does not shift between short and long pages, hiding the tab pauses CSS animations across every page (not only Work), and deep-linked questions show their focus ring only while focused.
 
 ## [0.14.0] - 2026-12-31
 

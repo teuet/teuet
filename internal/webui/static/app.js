@@ -7,7 +7,7 @@ import { el, humanToken, principal, renderEmptyState, renderStatusPill, renderTo
 import { renderCommit } from "./lib/diff.js";
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
 import { createKeys, paletteKey } from "./lib/keys.js";
-import { frame, reduced, skeleton } from "./lib/motion.js";
+import { frame, reduced, skeleton, watchPageVisibility } from "./lib/motion.js";
 import { createPalette, initTheme, toggleTheme } from "./lib/palette.js";
 
 const VIEWS = {
@@ -1156,21 +1156,26 @@ function applyLanguage() {
 // The public /join page (SPEC §14: one invite link, no sign-in) never fetches health, auth,
 // or views: it only reads the invite token from location.hash, which stays client-side (K5).
 async function startJoinPage() {
-  applyLanguage();
   document.querySelector(".topbar")?.remove();
   dom.healthBanner?.remove();
   document.getElementById("action-tray")?.remove();
-  document.title = `${t("join.title")} - teuet`;
   const mod = await import("./views/join.js");
-  await mod.render(dom.viewRoot, {
-    token: window.location.hash.slice(1),
-  });
+  const paint = async () => {
+    document.documentElement.lang = getLang();
+    document.title = `${t("join.title")} - teuet`;
+    await mod.render(dom.viewRoot, {
+      token: window.location.hash.slice(1),
+    });
+  };
+  onLangChange(paint);
+  await paint();
 }
 
 export async function start() {
   if (state.started) return;
   state.started = true;
   bindDOM();
+  watchPageVisibility();
   if (window.location.pathname === "/join") {
     enablePortalFonts();
     return startJoinPage();
