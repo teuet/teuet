@@ -1,7 +1,4 @@
-// Shared floating-layer helper: one way for dialogs, sheets, drawers and menus to move focus in
-// and back, close on Escape or outside click when nothing typed gets lost, run a mirrored exit via
-// leave() / reveal(), and ignore input while leaving without delaying the user. Toast messages are
-// not layers; they share only the mirrored exit via dismissMessage().
+// Shared floating-layer helper for dialogs, sheets, drawers and menus; toasts share only dismissMessage().
 
 import { DUR, finishAnimations, leave, reveal } from "./motion.js";
 
@@ -9,7 +6,7 @@ const FOCUSABLE = 'a[href], button:not(:disabled), input:not([type="hidden"]):no
 const stack = [];
 const byNode = new WeakMap();
 
-const isVisible = (n) => Boolean(n && !n.hidden && !n.closest?.("[hidden]") && (n.getClientRects?.().length ?? 1) > 0);
+const isVisible = (n) => Boolean(n && !n.hidden && !n.closest?.("[hidden],details:not([open])>:not(summary)") && (n.getClientRects?.().length ?? 1) > 0);
 const focusables = (root) => [...root.querySelectorAll(FOCUSABLE)].filter(isVisible);
 
 function focusFirst(root, preferred = null) {
@@ -81,7 +78,7 @@ function syncListeners() {
 }
 syncListeners.on = false;
 
-export const hasOpenLayer = () => stack.some((l) => l.modal);
+export const hasOpenLayer = (below) => stack.slice(below ? stack.findIndex((l) => l.node === below) + 1 : 0).some((l) => l.modal);
 
 export function openLayer(opts) {
   const { node, backdrop = null, modal = Boolean(backdrop), outside = true, onClose = null, onClosed = null, exit = null, dur = DUR.leave, escape = true } = opts;
@@ -222,9 +219,9 @@ const messageExit = (node) => (node.closest?.(".item-panel")
 // dismissMessage runs a short mirrored exit via leave() on a toast message and makes it inert at once.
 export function dismissMessage(node) {
   if (!node || !node.isConnected || node.dataset.leaving === "true") return Promise.resolve();
-  const restore = node.contains(document.activeElement);
+  const target = node.contains(document.activeElement) ? (node._opener?.isConnected && node._opener !== document.body ? node._opener : node.closest?.(".item-panel")) : null;
   node.inert = true;
   node.dataset.leaving = "true";
-  if (restore && node._opener?.isConnected) node._opener.focus({ preventScroll: true });
+  target?.focus?.({ preventScroll: true });
   return leave(node, { frames: messageExit(node), dur: DUR.leave });
 }

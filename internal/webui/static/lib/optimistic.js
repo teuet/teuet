@@ -9,7 +9,7 @@
 
 import { el, toastTone, trayLabel } from "./components.js";
 import { getDossier } from "./api.js";
-import { dismissMessage } from "./layer.js";
+import { dismissMessage, hasOpenLayer } from "./layer.js";
 import { animate } from "./motion.js";
 import { t } from "./i18n.js";
 import * as wire from "./actions.js";
@@ -124,7 +124,7 @@ function toast(tone, text, buttons, { job, opener = job?.opener } = {}) {
 function undoToast(job) {
   const line = el("span", { class: "toast-line" });
   const node = toast("ok", t(`opt.did.${job.name}`, { handle: job.item.handle }),
-    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { undo: "" }, onclick: () => undo(job) }, t("opt.undo")), { job });
+    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { undo: "" }, onclick: (e) => { e.currentTarget.focus({ preventScroll: true }); undo(job); } }, t("opt.undo")), { job });
   node.dataset.undoToast = job.name;
   node.append(line);
   let anim = null;
@@ -309,6 +309,7 @@ if (typeof window !== "undefined") {
   document.addEventListener("keydown", (e) => {
     if (e.key !== "z" || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.("input,textarea,select,[contenteditable]")) return;
     const newest = [...jobs.values()].reverse().find((j) => j.state === "queued");
-    if (newest) undo(newest);
+    if (!newest || hasOpenLayer(newest.toast?.closest?.(".item-panel") || null)) return;
+    undo(newest);
   });
 }

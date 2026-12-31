@@ -9,6 +9,7 @@ import { agoText } from "../lib/time.js";
 import { el, humanToken, renderErrorState, renderSwitch } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 import { isTyping } from "../lib/keys.js";
+import { hasOpenLayer } from "../lib/layer.js";
 import { skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
@@ -702,13 +703,14 @@ const [[fold], [expand], [previous, nextObjective], [flight], [approve, reject]]
 function openReason(c) {
   W.main.querySelector(".w-reason")?.remove();
   const input = el("input", { class: "w-reason-input", type: "text", "aria-label": t("attention.reason"), placeholder: t("attention.reason") });
-  const send = async () => {
+  const close = () => { form.remove(); rowOf(c)?.focus({ preventScroll: true }); };
+  const form = el("form", { class: "w-reason", on: { submit: (e) => {
+    e.preventDefault();
     const reason = input.value.trim();
     if (!reason) return;
-    form.remove();
+    close();
     decide(c, "reject", { reason });
-  };
-  const form = el("form", { class: "w-reason", on: { submit: (e) => { e.preventDefault(); send(); }, keydown: (e) => { if (e.key === "Escape") form.remove(); } } },
+  }, keydown: (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } } } },
     input, el("button", { type: "submit", class: "btn btn-primary" }, t("attention.send")));
   W.main.append(form);
   input.focus();
@@ -733,7 +735,7 @@ async function decide(c, name, opts) {
 }
 
 function onKey(e) {
-  if (!W?.root.isConnected || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target)) return;
+  if (!W?.root.isConnected || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target) || hasOpenLayer()) return;
   if (e.key === "Escape" && tip) { hideTip(); return; }
   const c = W.cells.get(W.selected);
   const blocks = [...W.tree.querySelectorAll(".o-block")];
@@ -758,7 +760,7 @@ function onKey(e) {
     paintAll();
     expandAll(W.tree);
     syncExpandAllLabel();
-  } else if ((e.key === approve || e.key === reject) && c?.state === "delivered" && W.ctx?.isHuman) {
+  } else if ((e.key === approve || e.key === reject) && !document.body.dataset.itemOpen && c?.state === "delivered" && W.ctx?.isHuman) {
     if (e.key === approve) decide(c, "approve");
     else openReason(c);
   } else return;

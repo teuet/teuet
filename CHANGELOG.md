@@ -9,6 +9,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Ask answers that take a reason now send it to L0 and record it on the answer event, retrying after a conflict reloads the item (opening it instead of sending when a delivery changed), and Decisions waits for a non-empty reason before sending.
+- Keys, menus, focus, and language switches now stay on the active layer: the account menu opens above the desktop item panel and closes after sign-out, modal layers block background item and undo keys, only the open item panel answers `a` and `r`, Escape on the reason form closes only the form and restores focus after send, cancel, or Undo, Tab stays inside phone sheets across closed `<details>`, and switching language repaints an open item panel and the signed-out page.
 - Leaving Efficiency while its data is still loading no longer lets the late answer rewrite the address bar, page, or focus of the page now shown.
 - **Three page faults from the walkthrough are repaired.** Efficiency opened without a window in its address now leaves the window switch unmarked while keeping its size until the active window is known, the root reserves classic scrollbar room from the start without a visible strip on short pages or sideways overflow at 390 px, and the six-stage track line in Work ends at the edge of each stage sign instead of crossing through checkmarks.
 ### Added

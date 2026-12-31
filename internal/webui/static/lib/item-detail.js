@@ -5,11 +5,11 @@
 
 import { boardLanes, sameItem, boardView, boardSnapshot, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
 import { slide, skeleton, whenSlow, reduced, frame, animate, resize, reveal, scrollToAndFlash, finishAnimations } from "./motion.js";
-import { openLayer } from "./layer.js";
+import { hasOpenLayer, openLayer } from "./layer.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
 import { el, humanToken, notesAfterDelivery, oneLine, principal, renderInlineCode, renderReading, visibleItemAsks, askRoutingText, mergeWaitText, mergeWaitDetail, waitDetailText, waitingLabel } from "./components.js";
-import { t } from "./i18n.js";
+import { onLangChange, t } from "./i18n.js";
 import { fmtTime, fmtUSD, principalId, shortHash } from "./format.js";
 import { agoText, elapsedText } from "./time.js";
 import { actionBar } from "./action-bar.js";
@@ -999,6 +999,13 @@ function paintShell(ctx) {
   // (paintError below); painting a new one always starts from both shown again.
   $(".ip-intro").hidden = false;
   $('[data-section="pipeline"]').hidden = false;
+  $(".ip-grabber")?.setAttribute("title", t("detail.grabber"));
+  for (const [sel, key] of [['[data-step="prev"]', "detail.prev"], ['[data-step="next"]', "detail.next"], ["[data-expand]", "detail.expand"], ["[data-close]", "detail.close"]]) {
+    const btn = $(sel);
+    if (!btn) continue;
+    btn.setAttribute("aria-label", t(key));
+    btn.title = t(key);
+  }
   paintNav(ctx);
   $("[data-item-handle]").textContent = handle; // goal item 5: the item's own handle, not just its title
   $("[data-item-title]").textContent = cell?.title || handle;
@@ -1011,6 +1018,7 @@ function paintShell(ctx) {
     const status = step?.status || "pending";
     sec.dataset.status = status;
     sec.dataset.current = String(cell?.headline?.stage === s);
+    sec.querySelector(".ip-word").textContent = t(`detail.stage.${s === "merge" ? ctx?.view?.merge_name || "merge" : s}`);
     const glyph = sec.querySelector(".ip-glyph");
     glyph.dataset.status = status;
     glyph.textContent = GLYPH[status] || GLYPH.pending;
@@ -1643,14 +1651,18 @@ addEventListener("hashchange", () => {
   } else if (S.panel && route.stage) goStage(route.stage);
 });
 
+onLangChange(() => {
+  if (!S.panel || S.closing) return;
+  if (S.entry) paintContent(S.entry, { quiet: true });
+  else paintShell(fresh(S.handle) || partial.get(S.handle));
+});
+
 // ---- keyboard ---------------------------------------------------------------------------------------------------------------
 
 function keydown(e) {
   if (!S.panel || S.closing) return;
   const typing = e.target.closest?.("input,textarea,select,[contenteditable]");
-  if (e.metaKey || e.ctrlKey || e.altKey || typing) return;
-  const layer = (id) => { const n = document.getElementById(id); return n && !n.classList.contains("hidden"); };
-  if (layer("evidence-drawer") || layer("modal-root")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || typing || hasOpenLayer(S.panel)) return;
   if (e.key === "j" || e.key === "k") {
     // The shell also binds j/k to the background row list (lib/keys.js, on window); stop it here so stepping
     // within the KR never also moves the hidden list behind the panel.

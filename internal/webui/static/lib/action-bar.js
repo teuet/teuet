@@ -6,7 +6,7 @@
 import { el, humanToken, visibleItemAsks } from "./components.js";
 import { principalId } from "./format.js";
 import { t } from "./i18n.js";
-import { bindMenu } from "./layer.js";
+import { bindMenu, openLayer } from "./layer.js";
 import { reveal } from "./motion.js";
 import { act } from "./optimistic.js";
 
@@ -52,8 +52,9 @@ export function actionBar(ctx, cell, view) {
   const isOwner = Boolean(me && view.dossier?.owner === me);
   const [primary, more] = barActions(cell.state, isOwner);
   let menuCtrl = null;
-  const button = (name) => el("button", { type: "button", class: `btn ${TONE[name]}`, dataset: { action: name }, onclick: () => {
-    menuCtrl?.close({ animated: false });
+  const button = (name) => el("button", { type: "button", class: `btn ${TONE[name]}`, dataset: { action: name }, onclick: (e) => {
+    if (menuCtrl?.isOpen()) menuCtrl.close({ animated: false });
+    else e.currentTarget.focus({ preventScroll: true });
     act(ctx, item, name);
   } }, t(`action.${name}`));
   const asks = visibleItemAsks(view)
@@ -89,24 +90,36 @@ export function askInput(ctx, item, name) {
   const spec = FIELD[name];
   if (!bar || !spec) return Promise.resolve(null);
   bar.querySelector("[data-reason-form]")?.remove();
+  const active = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+  const opener = (active && (bar.contains(active) || active.matches?.(".item-panel")))
+    ? active
+    : bar.querySelector(`[data-action="${CSS.escape(name)}"]`) || bar.querySelector("[data-more] > summary") || bar.closest(".item-panel");
   return new Promise((resolve) => {
     const input = el("input", { class: "input", type: spec.number ? "number" : "text", min: spec.number ? "0" : null, step: spec.number ? "1" : null, inputmode: spec.number ? "numeric" : null,
       autocomplete: "off", "aria-label": t(spec.label), placeholder: t(spec.label), dataset: { reasonInput: "" } });
     const send = el("button", { type: "submit", class: `btn ${TONE[name] || "btn-primary"}`, dataset: { reasonSend: "" } }, t("opt.send"));
+    const main = bar.querySelector(".ab-main");
     let closed = false;
-    const done = (value) => {
+    let layer = null;
+    const done = (value, fromLayer = false) => {
       if (closed) return;
       closed = true;
       resolve(value);
+      if (!fromLayer && layer?.isOpen()) layer.close({ animated: false, restoreFocus: false });
+      const restore = () => (opener?.isConnected ? opener : bar.closest(".item-panel"))?.focus({ preventScroll: true });
       if (value != null) {
         reveal(form, false, { animated: false });
         form.remove();
         reveal(main, true, { animated: false });
+        restore();
       } else {
         reveal(form, false, {
           onEnd: () => {
             form.remove();
-            if (!bar.querySelector("[data-reason-form]")) reveal(main, true);
+            if (!bar.querySelector("[data-reason-form]")) {
+              reveal(main, true);
+              restore();
+            }
           },
         });
       }
@@ -123,11 +136,18 @@ export function askInput(ctx, item, name) {
       el("div", { class: "ab-fieldrow" }, input, send, el("button", { type: "button", class: "btn btn-ghost", onclick: () => done(null) }, t("opt.cancel"))),
       chips.length ? el("div", { class: "reason-chips", role: "group", "aria-label": t("action.reason.recent") }, chips) : null);
     input.addEventListener("input", () => { send.disabled = !ready(); });
-    input.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); done(null); } });
     send.disabled = true;
-    const main = bar.querySelector(".ab-main");
     reveal(main, false, { animated: false });
     bar.append(form);
+    layer = openLayer({
+      node: form,
+      modal: false,
+      outside: false,
+      opener,
+      focus: input,
+      escape: (ev) => { ev.preventDefault(); ev.stopPropagation(); done(null); return false; },
+      onClose: () => done(null, true),
+    });
     reveal(form, true);
     input.focus();
   });

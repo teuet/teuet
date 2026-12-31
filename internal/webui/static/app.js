@@ -509,7 +509,10 @@ function openLoginModal(notice = "") {
   openModal({ title: t("shell.authTitle"), body: form, logo: true, dismiss: false, focus: input });
 }
 
+let accountMenu = null;
+
 async function handleLogout() {
+  accountMenu?.close({ animated: false });
   try {
     await api.logoutSession();
   } catch {
@@ -1164,10 +1167,10 @@ function applyLanguage() {
     node.setAttribute("aria-label", t(node.dataset.i18nAriaLabel));
   }
   renderSSEStatus();
-  if (state.loaded) {
-    renderHealthBar();
-    renderAuthBar();
-  }
+  if (state.loaded) renderHealthBar();
+  else if (dom.viewRoot?.firstElementChild?.id === "signed-out-page") renderSignedOutPage();
+  else return;
+  renderAuthBar();
 }
 
 // The public /join page (SPEC §14: one invite link, no sign-in) never fetches health, auth,
@@ -1214,7 +1217,7 @@ export async function start() {
     const same = state.route?.hash === route.hash || (route.view === "work" && dom.viewRoot.firstElementChild?.dataset.view === "work");
     renderActiveRoute({ silent: same });
   });
-  bindMenu(dom.accountMenu);
+  accountMenu = bindMenu(dom.accountMenu);
   dom.drawerClose?.addEventListener("click", closeDrawer);
 
   const palette = createPalette({
