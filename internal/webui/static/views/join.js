@@ -4,7 +4,9 @@
 // server (K5; see internal/cli/tokens.go joinURL).
 
 import { el, renderSwitch } from "../lib/components.js";
-import { getLang, setLang, t } from "../lib/i18n.js";
+import { getLang, registerMessages, setLang, t } from "../lib/i18n.js";
+import { messages as joinMessages } from "../lib/messages/join.js";
+registerMessages(joinMessages);
 import { animate, reduced } from "../lib/motion.js";
 import { toggleTheme } from "../lib/palette.js";
 

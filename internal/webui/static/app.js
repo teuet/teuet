@@ -887,7 +887,7 @@ function connectSSE() {
         state.lastCursor = Math.max(state.lastCursor, ev.cursor);
       }
       scheduleRefresh(ev.data?.event?.dossier_id || undefined);
-      import("./lib/actions.js").then((m) => m.witness()).catch(() => {});
+      if (hasUnresolvedActions()) import("./lib/actions.js").then((m) => m.witness()).catch(() => {});
     },
   });
 }
@@ -970,9 +970,22 @@ async function startSession() {
   // two concurrently needs nothing new.
   await Promise.all([
     refreshHealth(),
-    renderActiveRoute().then(mountActions),
+    renderActiveRoute().then(() => {
+      if (hasUnresolvedActions()) mountActions();
+      scheduleWarm();
+    }),
   ]);
   return state.loaded;
+}
+
+function hasUnresolvedActions() {
+  try {
+    const raw = sessionStorage.getItem("teuet.actions");
+    if (!raw || raw === "{}") return false;
+    return Object.values(JSON.parse(raw)).some((r) => r && r.state !== "draft");
+  } catch {
+    return false;
+  }
 }
 
 // A signed-in human may act: show the intents whose result is unknown and check each once. Viewers get nothing.
@@ -985,6 +998,33 @@ function mountActions() {
   }).catch((err) => {
     if (!state.reloading) console.error(err);
   });
+}
+
+// Warm deferred modules once the page is idle so the first click does not wait on a cold network fetch.
+let warmTimer = null;
+function scheduleWarm() {
+  if (warmTimer || !state.loaded) return;
+  const run = () => {
+    warmTimer = null;
+    if (!state.loaded || document.hidden) return;
+    const view = state.route?.view;
+    import("./lib/diff.js").catch(() => {});
+    if (view === "work") {
+      import("./lib/item-detail.js").catch(() => {});
+      import("./lib/optimistic.js").catch(() => {});
+    } else if (view === "insights") {
+      import("./views/evolution.js").catch(() => {});
+    }
+    if (isHuman(state.me)) {
+      import("./lib/action-sheet.js").then((sheet) => {
+        if (state.loaded && isHuman(state.me)) sheet.mountTray(buildContext(state.route || parseHash(window.location.hash)));
+      }).catch(() => {});
+    }
+  };
+  warmTimer = setTimeout(() => {
+    if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 2000 });
+    else run();
+  }, 1500);
 }
 
 function buildContext(route, seq = state.renderSeq) {

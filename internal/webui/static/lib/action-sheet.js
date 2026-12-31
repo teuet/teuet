@@ -6,7 +6,9 @@
 import { boardView } from "./api.js";
 import { el, humanToken, notesAfterDelivery, renderTonePill, trayLabel } from "./components.js";
 import { fmtTime, principalId } from "./format.js";
-import { t } from "./i18n.js";
+import { registerMessages, t } from "./i18n.js";
+import { messages as actionsMessages } from "./messages/actions.js";
+registerMessages(actionsMessages);
 import * as act from "./actions.js";
 import { recentReasons as recent, rememberReason as remember } from "./action-bar.js";
 import { reveal } from "./motion.js";
@@ -88,6 +90,7 @@ function holdButton(label, ready, onComplete) {
 // spec: { key, label, title, facts: [[label, value]], weight, note, confirm, tone, reasonRecorded, reasonLabel, pill, field, build(reason, value) -> request, settled() }
 // `field` ({ label }) adds one required non-negative whole number (the priority); `reasonLabel` renames the text box (the info note).
 export function openActionSheet(ctx, spec) {
+  mountTray(ctx);
   let rec = act.begin(spec.key, spec.label);
   const status = el("div", { class: "sheet-status", role: "status", "aria-live": "polite", dataset: { sheetStatus: "" } });
   const reason = el("textarea", { class: "textarea", rows: "3", id: "action-reason", dataset: { actionReason: "" } });
@@ -347,9 +350,11 @@ export function openBarAction(ctx, cell, view, name, settled) {
 
 // ---- the pending tray: intents whose result the client does not know --------------------------------------------------
 
+let mountedTrayHost = null;
 export function mountTray(ctx) {
   const host = document.getElementById("action-tray");
-  if (!host) return;
+  if (!host || mountedTrayHost === host) return;
+  mountedTrayHost = host;
   const paint = () => {
     const rows = act.unresolved();
     host.hidden = rows.length === 0;

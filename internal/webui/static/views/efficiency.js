@@ -2,7 +2,9 @@
 // insights.js owns the page chrome (header, switch, window buttons, live morph); this module fetches and builds the body. Raw evidence opens in the drawer, never inline.
 import { DEFAULT_DAYS, efficiencyRange } from '../lib/efficiency-window.js';
 import * as api from '../lib/api.js';
-import { t } from '../lib/i18n.js';
+import { registerMessages, t } from '../lib/i18n.js';
+import { messages as efficiencyMessages } from '../lib/messages/efficiency.js';
+registerMessages(efficiencyMessages);
 import { frame, reveal } from '../lib/motion.js';
 import { getSnapshotTime, shortID, fmtTime, fmtUSD, fmtPct, fmtNum } from '../lib/format.js';
 import { agoText, elapsedText } from "../lib/time.js";

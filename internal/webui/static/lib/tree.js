@@ -3,7 +3,9 @@
 // Each part has a create function and a patch function so a live update keeps every surviving node (R1).
 
 import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, principal, mergeWaitText, mergeWaitDetail, waitDetailText, waitOnLabel, askRoutingText, waitingLabel } from "./components.js";
-import { t, hasMessage } from "./i18n.js";
+import { t, hasMessage, registerMessages } from "./i18n.js";
+import { messages as workMessages } from "./messages/work.js";
+registerMessages(workMessages);
 import { fmtTime, shortID } from "./format.js";
 import { agoText, elapsedText, durationText } from "./time.js";
 import { tick, stageChange, phraseChange, meter, resize, enter, leave, flip, reveal, beginUpdate, inView, frame } from "./motion.js";

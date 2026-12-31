@@ -4,7 +4,9 @@
 import { getNow, getTeam } from "../lib/api.js";
 import { getSnapshotTime, shortID, nodeDisplayID, fmtPct, fmtUSD, parseDate, fmtTime } from "../lib/format.js";
 import { agoText, durationText, elapsedText } from "../lib/time.js";
-import { t } from "../lib/i18n.js";
+import { registerMessages, t } from "../lib/i18n.js";
+import { messages as nowMessages } from "../lib/messages/now.js";
+registerMessages(nowMessages);
 import { el, renderErrorState, renderUnavailable, renderBarRow, renderTonePill, renderBasisPill, renderReasonNote, humanToken, block } from "../lib/components.js";
 import { tick, pulse, enter, leave, flip, reveal, skeleton, whenSlow } from "../lib/motion.js";
 import { cached } from "../lib/swr.js";

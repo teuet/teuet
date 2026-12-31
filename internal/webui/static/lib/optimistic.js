@@ -11,7 +11,11 @@ import { el, toastTone, trayLabel } from "./components.js";
 import { getDossier } from "./api.js";
 import { dismissMessage, hasOpenLayer } from "./layer.js";
 import { animate } from "./motion.js";
-import { t } from "./i18n.js";
+import { registerMessages, t } from "./i18n.js";
+import { messages as actionsMessages } from "./messages/actions.js";
+import { messages as detailMessages } from "./messages/detail.js";
+registerMessages(actionsMessages);
+registerMessages(detailMessages);
 import * as wire from "./actions.js";
 import { askInput } from "./action-bar.js";
 
@@ -202,6 +206,7 @@ async function finish(job, res) {
     unmark(job, { restore: true }); // a fresh view has repainted the row by now; only an untouched phrase goes back
   } else if (res.phase === "unknown") {
     unknown.set(job.key, job);
+    import("./action-sheet.js").then((m) => m.mountTray(job.ctx)).catch(() => {});
     job.unknownLabel = trayLabel(wire.unresolved().find((r) => r.key === job.key));
     const panel = job.saved.find(({ row }) => row.matches("[data-item-panel]"));
     if (panel?.row.dataset.handle === job.item.handle) panel.phrase.textContent = job.unknownLabel;

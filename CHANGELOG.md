@@ -18,6 +18,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The first opening of Work and other views transfers clearly less.** The shell no longer fetches action-sheet modules at startup unless unresolved actions exist in session storage, defers commit diff rendering and the Evolution view until needed, registers per-area message dictionaries with their owning views or deferred modules, trims blank lines and CSS indentation in the generated bundles, and warms deferred modules once the page is idle.
 - **Scrolling through a long Work page costs the browser clearly less.** Key result row lists (`.kr-rows`) now let the browser lay them out once at the current width and keep their real heights via `contain-intrinsic-block-size: auto none` before turning on `content-visibility: auto` (with room for the jump glow), so off-screen key results skip hit testing and painting without jerking or shifting wrapped rows on phones while keeping jumps, glow, find in page, sticky headers, folding, tooltips, and focus rings working as before.
 
 - **Pages take their shape at once and stay still while loading.** Work now reserves the full phone height of the goal bar, shows a goal-line placeholder filling the first screen of the map, hides the map legend, view switch and sidebar shortcuts until data arrives, and measures the map with portal fonts already active; Insights and Activity paint their title, switch and controls before the first read finishes, and Efficiency reserves the wrapped window note line on phones.

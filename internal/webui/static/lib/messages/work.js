@@ -26,25 +26,13 @@ export const messages = {
   "planning.checks.impossible": { en: "{n} cannot be checked", zh: "{n} 无法复查" },
   "planning.soon": { en: "Due soon", zh: "即将到期" },
   "planning.overdue": { en: "Overdue", zh: "已逾期" },
-  // Pipeline stage and stage-status names (the tree, the detail panel and Fleet share them). "Build" so the
-  // first column does not repeat the page name; Requirement, Design and Feedback appear only with a note or a
-  // defect behind them.
-  "board.stage.work": { en: "Build", zh: "构建" },
-  "board.stage.verify": { en: "Verify", zh: "验证" },
-  "board.stage.review": { en: "Review", zh: "审阅" },
-  "board.stage.audit": { en: "Audit", zh: "审计" },
-  "board.stage.merge": { en: "Merge", zh: "合并" },
-  "board.stage.publish": { en: "Publish", zh: "发布" },
-  "board.stage.confirm": { en: "Confirm", zh: "确认" },
+  // Pipeline stage short codes and stage-status names (stage names live in common.js for Fleet).
   "board.stage.short.work": { en: "B", zh: "构" },
   "board.stage.short.verify": { en: "V", zh: "验" },
   "board.stage.short.review": { en: "R", zh: "阅" },
   "board.stage.short.audit": { en: "A", zh: "审" },
   "board.stage.short.merge": { en: "M", zh: "合" },
   "board.stage.short.confirm": { en: "C", zh: "确" },
-  "board.stage.requirement": { en: "Requirement", zh: "需求" },
-  "board.stage.design": { en: "Design", zh: "设计" },
-  "board.stage.feedback": { en: "Feedback", zh: "反馈" },
   "board.st.pending": { en: "pending", zh: "待进行" },
   "board.st.running": { en: "running", zh: "进行中" },
   "board.st.passed": { en: "passed", zh: "通过" },

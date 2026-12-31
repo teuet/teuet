@@ -21,9 +21,13 @@ import (
 func TestChineseLedgerLabels(t *testing.T) {
 	p := openDetailPage(t, newDetailFixture(), "#/work", 900)
 	p.Eval(t, fmt.Sprintf(`(async () => {
-		const {setLang} = await import("/lib/i18n.js?v=%[1]s");
+		const {setLang, registerMessages} = await import("/lib/i18n.js?v=%[1]s");
+		const {messages: eff} = await import("/lib/messages/efficiency.js?v=%[1]s");
+		const {messages: evo} = await import("/lib/messages/evolution.js?v=%[1]s");
 		const {humanToken} = await import("/lib/components.js?v=%[1]s");
 		const {agoText} = await import("/lib/time.js?v=%[1]s");
+		registerMessages(eff);
+		registerMessages(evo);
 		setLang("zh");
 		window.label = humanToken;
 		window.relative = agoText;

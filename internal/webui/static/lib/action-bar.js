@@ -5,7 +5,11 @@
 
 import { el, humanToken, visibleItemAsks } from "./components.js";
 import { principalId } from "./format.js";
-import { t } from "./i18n.js";
+import { registerMessages, t } from "./i18n.js";
+import { messages as actionsMessages } from "./messages/actions.js";
+import { messages as detailMessages } from "./messages/detail.js";
+registerMessages(actionsMessages);
+registerMessages(detailMessages);
 import { bindMenu, openLayer } from "./layer.js";
 import { reveal } from "./motion.js";
 import { act } from "./optimistic.js";

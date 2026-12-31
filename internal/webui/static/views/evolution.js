@@ -22,7 +22,11 @@ import {
   renderEvidenceInset,
   evidenceLabel,
 } from '../lib/components.js';
-import { t } from '../lib/i18n.js';
+import { registerMessages, t } from '../lib/i18n.js';
+import { messages as evolutionMessages } from '../lib/messages/evolution.js';
+import { messages as efficiencyMessages } from '../lib/messages/efficiency.js';
+registerMessages(evolutionMessages);
+registerMessages(efficiencyMessages);
 
 // trackLabel/layerLabel turn the ledger's own track ("router_state"/"policy_pack") and layer
 // ("routing"/"policy"/"audit") tokens into the reader's words wherever a row or its evidence
