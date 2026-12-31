@@ -238,6 +238,13 @@ func (s *service) BindRef(ctx context.Context, actor domain.Principal, req work.
 		return domain.Repository{}, ErrForbidden
 	}
 	return write(ctx, s, actor, func(c command) (domain.Repository, error) {
+		d, err := c.tx.Dossier(ctx, req.DossierID)
+		if err != nil {
+			return domain.Repository{}, err
+		}
+		if err := c.requireMayChangeItem(d.Owner, d.ID); err != nil {
+			return domain.Repository{}, err
+		}
 		before, err := c.tx.Repository(ctx, req.RepoID)
 		if err != nil {
 			return domain.Repository{}, err
