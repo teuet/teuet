@@ -1197,10 +1197,10 @@ export function patchRail(rail, view, lanes, fx) {
     update: (node, lane) => patchRailEntry(node, lane),
     fx: { ...fx, on: false },
   });
-  const prevKeys = list._laneKeys;
-  const nextKeys = lanes.map((lane) => lane.objective.id).join(",");
-  list._laneKeys = nextKeys;
-  if (prevKeys !== undefined && prevKeys !== nextKeys && isNarrowRail() && !list._fadeQueued) {
+  const prevSig = list._railSig;
+  const nextSig = lanes.map((lane) => `${lane.objective.id}:${lastSeg(lane.objective.handle)}:${lane.outcome?.achieved ?? 0}/${lane.outcome?.krs ?? 0}`).join(",");
+  list._railSig = nextSig;
+  if (prevSig !== undefined && prevSig !== nextSig && isNarrowRail() && !list._fadeQueued) {
     list._fadeQueued = true;
     frame(() => { list._fadeQueued = false; syncRailFade(list); });
   }

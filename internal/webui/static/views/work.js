@@ -261,18 +261,34 @@ function currentObjective(blocks) {
 }
 function markHere() {
   if (!W?.root.isConnected) return;
-  const blocks = [...W.tree.querySelectorAll(".o-block")];
+  W._hereMarked = true;
+  const blocks = [...W.tree.querySelectorAll(".o-block:not([data-leaving])")];
   const obj = blocks[Math.max(0, currentObjective(blocks))];
   const previous = W.rail.querySelector("[aria-current]");
   const entry = obj && W.rail.querySelector(`[data-target="${CSS.escape(obj.dataset.key)}"]`);
   const narrow = isNarrowLayout();
+  const list = narrow ? W.rail.querySelector(".rail-list") : null;
   // Read all geometry before writing aria-current or mark styles so no read follows a write.
   let scrollDelta = 0;
-  if (previous !== entry && entry && !narrow && W.rail.scrollHeight > W.rail.clientHeight) {
-    const rail = W.rail.getBoundingClientRect();
-    const active = entry.getBoundingClientRect();
-    if (active.top < rail.top) scrollDelta = active.top - rail.top;
-    else if (active.bottom > rail.bottom) scrollDelta = active.bottom - rail.bottom;
+  let scrollLeft = null;
+  if (previous !== entry && entry) {
+    if (!narrow && W.rail.scrollHeight > W.rail.clientHeight) {
+      const rail = W.rail.getBoundingClientRect();
+      const active = entry.getBoundingClientRect();
+      if (active.top < rail.top) scrollDelta = active.top - rail.top;
+      else if (active.bottom > rail.bottom) scrollDelta = active.bottom - rail.bottom;
+    } else if (narrow && !W.railPointer && !W.railTouch && list && list.scrollWidth > list.clientWidth) {
+      const box = list.getBoundingClientRect();
+      const active = entry.getBoundingClientRect();
+      const pad = Math.min(32, Math.max(0, (box.width - active.width) / 2));
+      let delta = 0;
+      if (active.left < box.left + pad) delta = active.left - (box.left + pad);
+      else if (active.right > box.right - pad) delta = active.right - (box.right - pad);
+      if (delta) {
+        const target = Math.max(0, Math.min(list.scrollWidth - list.clientWidth, list.scrollLeft + delta));
+        if (Math.abs(target - list.scrollLeft) >= 1) scrollLeft = target;
+      }
+    }
   }
   const top = entry && !narrow ? entry.offsetTop : 0;
   const height = entry && !narrow ? entry.offsetHeight : 0;
@@ -280,6 +296,7 @@ function markHere() {
     previous?.removeAttribute("aria-current");
     entry?.setAttribute("aria-current", "location");
     if (scrollDelta) W.rail.scrollTop += scrollDelta;
+    if (scrollLeft !== null) list.scrollTo?.({ left: scrollLeft, behavior: reduced() ? "instant" : "smooth" });
   }
   const mark = W.rail.querySelector(".rail-mark");
   const hide = !entry;
@@ -480,7 +497,7 @@ function paint(view, budget, fx) {
   clearLanded();
   syncExpandAllLabel();
   W.scheduleMotion?.();
-  if (W.scrolled || typeof ResizeObserver !== "function") scheduleHere();
+  if (W.scrolled || (W._hereMarked && !W.rail.querySelector("[aria-current]")) || typeof ResizeObserver !== "function") scheduleHere();
   return complete;
 }
 
@@ -759,10 +776,18 @@ document.addEventListener("visibilitychange", () => {
 const release = () => {
   if (!W) return;
   W.down = 0;
+  W.railPointer = false;
   if (W.pending) apply(W.pending.view, false, W.pending.changed);
 };
 window.addEventListener("pointerup", release);
 window.addEventListener("pointercancel", release);
+
+const releaseTouch = (e) => {
+  if (!W || e.touches?.length) return;
+  W.railTouch = false;
+};
+window.addEventListener("touchend", releaseTouch, { passive: true });
+window.addEventListener("touchcancel", releaseTouch, { passive: true });
 
 // ---- page ----------------------------------------------------------------------------------------------
 
@@ -819,7 +844,7 @@ function build(root, ctx) {
   const main = el("div", { class: "work-main" }, map, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
-  W = { root, ctx, rail, viewBar, viewSwitch, people, map, liveMotion, reveals, scheduleMotion, seenReveals, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false, scrolled: false };
+  W = { root, ctx, rail, viewBar, viewSwitch, people, map, liveMotion, reveals, scheduleMotion, seenReveals, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false, scrolled: false, railPointer: false, railTouch: false };
   ctx.setViewSurface?.({
     shortcuts: WORK_SHORTCUTS,
     commands: [
@@ -830,6 +855,8 @@ function build(root, ctx) {
     ],
   });
   root.addEventListener("pointerdown", () => { W.down = Date.now(); });
+  rail.addEventListener("pointerdown", () => { W.railPointer = true; });
+  rail.addEventListener("touchstart", () => { W.railTouch = true; }, { passive: true });
   tree.addEventListener("click", (e) => {
     if (e.target.closest(".kr-band, .kr-more")) frame(() => { W.liveMotion?.sync(); W.reveals?.sync(); });
   });
