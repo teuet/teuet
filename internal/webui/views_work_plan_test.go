@@ -199,119 +199,104 @@ func overviewFixture(behind bool) domain.BoardView {
 	return board
 }
 
-// TestWorkPlanOverview verifies the top-of-Work plan overview across light/dark and 1280/390:
-// neutral by default, expectation mark/hatch/difference only when L0 sets plan.behind, expired
-// expectations give no judgement, six stage totals align with the rows below, peak stage is
-// underlined and named in text, top blocker sentence renders, and keyed rows/focus survive updates.
-func TestWorkPlanOverview(t *testing.T) {
+// TestWorkLeftColumnNavigationAndPlanBox verifies the ~220px left column across light/dark and 1280/390:
+// compact plan summary at top with L0 values only ("unknown" when missing, red deficit only when L0 sets
+// plan.behind, neutral time tick when only dates are known), all objectives in order with state dot/diff/meter,
+// shortcuts (Needs you -> #/activity/decisions, What holds now -> .known-strip), no items in the left column,
+// no old .plan-overview table, and below 900px a closed one-line plan summary above the row of chips with the
+// first Work row still inside the 390x844 phone screen.
+func TestWorkLeftColumnNavigationAndPlanBox(t *testing.T) {
 	t.Parallel()
 	for _, width := range []int{1280, 390} {
 		for _, theme := range []string{"light", "dark"} {
 			t.Run(fmt.Sprintf("%s-%d", theme, width), func(t *testing.T) {
 				t.Parallel()
 				before := overviewFixture(true)
+				before.Known = &domain.KnownPage{
+					Version: 1,
+					Entries: []domain.KnownEntry{{ID: "K1", Text: "Hold releases during freeze", Source: "person", Whose: "alice", Date: "2026-12-30"}},
+				}
 				after := overviewFixture(false)
+				after.Known = before.Known
 				h := newWorkShell(t, before)
 				browser, cancel := workBrowser(t)
 				defer cancel()
 				browser.Call(t, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-color-scheme", "value": theme}}}, nil)
-				setViewport(t, browser, width, 900, width == 390)
+				setViewport(t, browser, width, 844, width == 390)
 				browser.Navigate(t, h.srv.URL+"/#/work")
-				browser.Wait(t, `document.querySelectorAll(".plan-overview .ov-row").length === 4 && document.querySelector('.w-row[data-landed="false"] .w-track') !== null`)
+				browser.Wait(t, `document.querySelectorAll(".work-rail .rail-entry").length === 3 && document.querySelector('.w-row[data-landed="false"] .w-track') !== null`)
 
 				if width == 390 {
-					// Phone starts closed as one short summary line so the first work row stays inside the first screen.
 					closed := browser.EvalString(t, `(() => {
-						const ov = document.querySelector(".plan-overview");
-						const det = ov.querySelector("details.ov-details");
-						const sum = ov.querySelector(".ov-summary");
-						const firstRowTop = document.querySelector(".w-row a.w-title").getBoundingClientRect().top;
-						return JSON.stringify([det.open, ov.getBoundingClientRect().height <= 44, sum.textContent.includes("2 of 7 met"), sum.textContent.includes("1 behind"), sum.textContent.includes("Most open work is in Review"), firstRowTop < 844]);
+						const box = document.querySelector(".plan-box");
+						const det = box.querySelector("details.plan-box-details");
+						const sum = box.querySelector(".plan-box-summary");
+						const firstRowTop = Math.round(document.querySelector(".w-row a.w-title").getBoundingClientRect().top);
+						return JSON.stringify([det.open, box.getBoundingClientRect().height <= 40, sum.textContent.includes("2/7"), sum.textContent.includes("1 behind"), firstRowTop < 844, firstRowTop]);
 					})()`)
-					if closed != `[false,true,true,true,true,true]` {
-						t.Fatalf("phone closed overview = %s, want [false,true,true,true,true,true]", closed)
+					if !strings.HasPrefix(closed, `[false,true,true,true,true,`) {
+						t.Fatalf("phone closed plan summary = %s, want [false,true,true,true,true,<top>]", closed)
 					}
-					browser.Click(t, ".plan-overview .ov-summary")
-					browser.Wait(t, `document.querySelector(".plan-overview details.ov-details").open === true`)
-				} else if open := browser.EvalString(t, `String(document.querySelector(".plan-overview details.ov-details").open)`); open != "true" {
-					t.Fatalf("desktop overview open = %s, want true", open)
+					browser.Click(t, ".plan-box .plan-box-summary")
+					browser.Wait(t, `document.querySelector(".plan-box details.plan-box-details").open === true`)
+				} else if open := browser.EvalString(t, `String(document.querySelector(".plan-box details.plan-box-details").open)`); open != "true" {
+					t.Fatalf("desktop plan summary open = %s, want true", open)
 				}
 
 				got := browser.EvalString(t, fmt.Sprintf(`(() => {
 					const errors = [];
-					const ov = document.querySelector(".plan-overview");
-					const all = ov.querySelector('[data-ov-key="ov:all"]');
-					const o1 = ov.querySelector('[data-ov-key="ov:%s"]');
-					const o2 = ov.querySelector('[data-ov-key="ov:%s"]');
-					const o3 = ov.querySelector('[data-ov-key="ov:%s"]');
-					if (!all.querySelector(".ov-num").textContent.includes("2 of 7 met")) errors.push("all num: " + all.querySelector(".ov-num").textContent);
-					if (!ov.querySelector(".ov-peak").textContent.includes("Most open work is in Review")) errors.push("peak: " + ov.querySelector(".ov-peak").textContent);
-					const peakCell = all.querySelector('.ov-stage[data-stage="review"]');
-					if (peakCell.dataset.peak !== "true") errors.push("review not peak");
-					if (!getComputedStyle(peakCell.querySelector(".ov-stage-val")).textDecorationLine.includes("underline")) errors.push("peak not underlined");
-					for (const sel of [".ov-num", ".ov-diff", ".ov-stage-val"]) {
-						const ff = getComputedStyle(o1.querySelector(sel)).fontFamily;
-						if (!/IBM Plex Mono|mono/i.test(ff)) errors.push(sel + " fontFamily: " + ff);
+					const rail = document.querySelector(".work-rail");
+					if (document.querySelector(".plan-overview")) errors.push("old plan-overview still present");
+					if (rail.querySelector(".w-row")) errors.push("item row inside left column");
+					const box = rail.querySelector(".plan-box");
+					if (box.querySelector(".plan-fig").textContent !== "2/7") errors.push("plan fig: " + box.querySelector(".plan-fig").textContent);
+					if (box.querySelector(".plan-verdict-val").textContent !== "1 behind") errors.push("plan verdict: " + box.querySelector(".plan-verdict-val").textContent);
+					if (!box.querySelector(".plan-meter-deficit").hidden) errors.push("mixed plan should not draw red deficit");
+					if (!box.querySelector(".plan-meter-tick").hidden) errors.push("mixed plan should not invent tick");
+					if (!box.querySelector(".plan-time").textContent.includes("unknown")) errors.push("plan time: " + box.querySelector(".plan-time").textContent);
+					if (!box.querySelector(".plan-expected").textContent.includes("unknown")) errors.push("plan expected: " + box.querySelector(".plan-expected").textContent);
+
+					const o1 = rail.querySelector('[data-target="o:%s"]');
+					const o2 = rail.querySelector('[data-target="o:%s"]');
+					const o3 = rail.querySelector('[data-target="o:%s"]');
+					// O1: active expectation, behind -> diff −1, tick + red deficit.
+					if (o1.querySelector(".rail-diff").textContent !== "−1") errors.push("o1 diff: " + o1.querySelector(".rail-diff").textContent);
+					if (o1.querySelector(".rail-meter-tick").hidden) errors.push("o1 tick hidden");
+					if (o1.querySelector(".rail-meter-deficit").hidden) errors.push("o1 deficit hidden");
+					// O2: start unknown, no expectation -> unknown, no tick, no deficit.
+					if (o2.querySelector(".rail-diff").textContent !== "unknown") errors.push("o2 diff: " + o2.querySelector(".rail-diff").textContent);
+					if (!o2.querySelector(".rail-meter-tick").hidden) errors.push("o2 tick shown");
+					if (!o2.querySelector(".rail-meter-deficit").hidden) errors.push("o2 deficit shown");
+					// O3: expired expectation (Behind == nil) with dates -> neutral time tick, no deficit.
+					if (o3.querySelector(".rail-diff").textContent !== "100%%") errors.push("o3 diff: " + o3.querySelector(".rail-diff").textContent);
+					if (o3.querySelector(".rail-meter-tick").hidden) errors.push("o3 time tick hidden");
+					if (!o3.querySelector(".rail-meter-deficit").hidden) errors.push("o3 expired deficit shown");
+
+					// Shortcuts: Needs you links to #/activity/decisions, What holds now shows count 1.
+					const needs = rail.querySelector('[data-shortcut="needs"]');
+					const known = rail.querySelector('[data-shortcut="known"]');
+					if (!needs || !needs.getAttribute("href").endsWith("#/activity/decisions")) errors.push("needs shortcut href");
+					if (!known || known.hidden || known.querySelector(".rail-shortcut-count").textContent !== "1") errors.push("known shortcut");
+
+					if (%d === 1280) {
+						const w = rail.getBoundingClientRect().width;
+						if (w < 200 || w > 240) errors.push("rail width=" + w);
 					}
-
-					// O1: active expectation, behind -> expected line, hatch, signed diff, estimate, author/date.
-					if (o1.querySelector(".ov-diff").hidden || o1.querySelector(".ov-diff").textContent !== "−1") errors.push("o1 diff: " + o1.querySelector(".ov-diff").textContent);
-					if (o1.querySelector(".ov-meter-expected").hidden) errors.push("o1 expected line hidden");
-					if (o1.querySelector(".ov-meter-hatch").hidden) errors.push("o1 hatch hidden");
-					const o1Pace = o1.querySelector(".ov-pace").textContent;
-					for (const want of ["75%% of the time passed", "Estimate", "behind expected", "Expected today 2", "expected set by alice (human) on 2026-12-15"]) {
-						if (!o1Pace.includes(want)) errors.push("o1 pace missing " + want + ": " + o1Pace);
-					}
-
-					// O2: neutral, start unknown, no expectation -> no line, no hatch, no diff, no "late".
-					if (!o2.querySelector(".ov-diff").hidden) errors.push("o2 diff shown");
-					if (!o2.querySelector(".ov-meter-expected").hidden) errors.push("o2 expected shown");
-					if (!o2.querySelector(".ov-meter-hatch").hidden) errors.push("o2 hatch shown");
-					if (!o2.querySelector(".ov-pace").textContent.includes("Start unknown")) errors.push("o2 pace: " + o2.querySelector(".ov-pace").textContent);
-					if (/late/i.test(ov.textContent)) errors.push("word late present");
-
-					// O3: expired expectation -> no judgement (no line, no hatch, no diff, no estimate).
-					if (!o3.querySelector(".ov-diff").hidden) errors.push("o3 expired diff shown");
-					if (!o3.querySelector(".ov-meter-expected").hidden) errors.push("o3 expired expected shown");
-					if (!o3.querySelector(".ov-meter-hatch").hidden) errors.push("o3 expired hatch shown");
-					if (o3.querySelector(".ov-pace").textContent.includes("Estimate")) errors.push("o3 expired marked estimate");
-
-					// Top blocker sentence.
-					const blocker = ov.querySelector(".ov-blocker").textContent;
-					if (!blocker.includes("O1.KR1.W1 blocks") || !blocker.includes("alice")) errors.push("blocker: " + blocker);
-
-					// Desktop and phone six-column alignment + phone stacking.
-					const ovCols = [...all.querySelectorAll(".ov-stage")].map((n) => n.getBoundingClientRect().left + n.getBoundingClientRect().width / 2);
-					const liveTrack = document.querySelector('.w-row[data-landed="false"] .w-track');
-					const rowCols = [...liveTrack.querySelectorAll(".cell")].map((n) => n.getBoundingClientRect().left + n.getBoundingClientRect().width / 2);
-					for (let i = 0; i < 6; i++) {
-						if (Math.abs(ovCols[i] - rowCols[i]) > 1.5) errors.push("col " + i + " drift " + (ovCols[i] - rowCols[i]).toFixed(1));
-					}
-					if (%d === 390) {
-						const fig = o1.querySelector(".ov-figure").getBoundingClientRect();
-						const meter = o1.querySelector(".ov-meter").getBoundingClientRect();
-						const pace = o1.querySelector(".ov-pace").getBoundingClientRect();
-						if (fig.bottom > meter.top + 1 || meter.bottom > pace.top + 1) errors.push("phone not stacked");
-						const tops = [...o1.querySelectorAll(".ov-stage")].map((n) => Math.round(n.getBoundingClientRect().top));
-						if (new Set(tops).size !== 1) errors.push("phone stages not one row: " + tops.join(","));
-					}
-
-					// No horizontal overflow and weights stay in 400/500/600.
-					const overflow = [document.documentElement, ov, ...ov.querySelectorAll(".ov-row")].filter((e) => e.scrollWidth > e.clientWidth);
+					const overflow = [document.documentElement, box].filter((e) => e.scrollWidth > e.clientWidth);
 					if (overflow.length) errors.push("overflow: " + overflow.map((e) => e.className).join(","));
-					for (const node of ov.querySelectorAll(".ov-num, .ov-diff, .ov-pace, .ov-peak, .ov-blocker, .ov-stage-val")) {
-						const w = getComputedStyle(node).fontWeight;
-						if (!["400", "500", "600"].includes(w)) errors.push(node.className + " weight " + w);
+					for (const node of rail.querySelectorAll(".plan-fig, .plan-verdict-val, .plan-time, .rail-diff, .rail-num")) {
+						const fw = getComputedStyle(node).fontWeight;
+						if (!["400", "500", "600"].includes(fw)) errors.push(node.className + " weight " + fw);
 					}
-					const hex = color => "#" + color.match(/\d+/g).map(n => Number(n).toString(16).padStart(2, "0")).join("");
-					const bg = hex(getComputedStyle(document.body).backgroundColor);
-					const inks = [".ov-num", ".ov-pace", ".ov-peak", ".ov-blocker"].map((s) => hex(getComputedStyle(ov.querySelector(s)).color));
+					const hex = color => "#" + color.match(/\d+/g).slice(0, 3).map(n => Number(n).toString(16).padStart(2, "0")).join("");
+					const surfaceNode = %d === 390 ? box.querySelector(".plan-box-body") : box;
+					const bg = hex(getComputedStyle(surfaceNode).backgroundColor);
+					const inks = [".plan-title", ".plan-fig", ".plan-verdict-val", ".plan-time"].map((s) => hex(getComputedStyle(box.querySelector(s)).color));
 					return JSON.stringify({ bg, inks, errors });
-				})()`, before.Lanes[0].Objective.ID, before.Lanes[1].Objective.ID, before.Lanes[2].Objective.ID, width))
+				})()`, before.Lanes[0].Objective.ID, before.Lanes[1].Objective.ID, before.Lanes[2].Objective.ID, width, width))
 				if strings.Contains(got, `"errors":["`) {
-					t.Fatalf("overview assertions failed: %s", got)
+					t.Fatalf("left column assertions failed: %s", got)
 				}
-				// Verify >= 4.5:1 contrast on real background.
 				if parts := strings.Split(got, `"inks":[`); len(parts) == 2 {
 					bgStart := strings.Index(got, `"bg":"#`)
 					bgHex := got[bgStart+6 : bgStart+13]
@@ -319,40 +304,29 @@ func TestWorkPlanOverview(t *testing.T) {
 					for _, raw := range rawInks {
 						ink := strings.Trim(raw, `"`)
 						if ratio := contrast(ink, bgHex); ratio < 4.5 {
-							t.Errorf("overview ink %s on %s contrast %.2f < 4.5", ink, bgHex, ratio)
+							t.Errorf("plan summary ink %s on %s contrast %.2f < 4.5", ink, bgHex, ratio)
 						}
 					}
 				}
 
-				if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
-					if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("overview-%s-%d.png", theme, width)), browser.Screenshot(t), 0o600); err != nil {
-						t.Fatal(err)
-					}
-				}
-
-				// Live update: keyed node and keyboard focus survive even when a focused objective moves earlier in the list.
-				o2Key := "ov:" + string(before.Lanes[1].Objective.ID)
-				o1Key := "ov:" + string(before.Lanes[0].Objective.ID)
-				after.Lanes[0], after.Lanes[1] = after.Lanes[1], after.Lanes[0]
-				fillOverview(&after)
+				// Live update: keyed objective node and details open state survive updates.
+				o2Target := "o:" + string(before.Lanes[1].Objective.ID)
+				o1Target := "o:" + string(before.Lanes[0].Objective.ID)
 				browser.Eval(t, fmt.Sprintf(`(() => {
-					const o2 = document.querySelector('.plan-overview [data-ov-key="%s"]');
-					const link = o2.querySelector(".ov-link");
-					link.focus();
-					window.__ovRow = o2;
-					window.__ovLink = link;
-				})()`, o2Key))
+					const o2 = document.querySelector('.work-rail [data-target="%s"]');
+					o2.focus();
+					window.__railO2 = o2;
+				})()`, o2Target))
 				h.serve(after)
 				h.push()
-				browser.Wait(t, fmt.Sprintf(`document.querySelector('.plan-overview [data-ov-key="%s"] .ov-diff')?.textContent === "±0"`, o1Key))
+				browser.Wait(t, fmt.Sprintf(`document.querySelector('.work-rail [data-target="%s"] .rail-diff')?.textContent === "±0"`, o1Target))
 				if kept := browser.EvalString(t, fmt.Sprintf(`(() => {
-					const det = document.querySelector(".plan-overview details.ov-details");
-					const o2 = document.querySelector('.plan-overview [data-ov-key="%s"]');
-					const o1 = document.querySelector('.plan-overview [data-ov-key="%s"]');
-					const rows = [...document.querySelectorAll(".plan-overview .ov-row")].map((n) => n.dataset.ovKey);
-					return JSON.stringify([det.open, o2 === window.__ovRow, document.activeElement === window.__ovLink, rows[1] === "%s", o1.querySelector(".ov-meter-hatch").hidden]);
-				})()`, o2Key, o1Key, o2Key)); kept != `[true,true,true,true,true]` {
-					t.Errorf("[details open kept, same row, focus kept across move earlier, moved first, hatch hidden] = %s", kept)
+					const det = document.querySelector(".plan-box details.plan-box-details");
+					const o2 = document.querySelector('.work-rail [data-target="%s"]');
+					const o1 = document.querySelector('.work-rail [data-target="%s"]');
+					return JSON.stringify([det.open, o2 === window.__railO2, document.activeElement === window.__railO2, o1.querySelector(".rail-meter-deficit").hidden]);
+				})()`, o2Target, o1Target)); kept != `[true,true,true,true]` {
+					t.Errorf("[details open kept, same entry, focus kept, deficit hidden] = %s", kept)
 				}
 				browser.AssertClean(t)
 			})
@@ -360,21 +334,23 @@ func TestWorkPlanOverview(t *testing.T) {
 	}
 }
 
-// TestWorkPlanOverviewEdgeCases covers drafting objectives where expected > target (including 0 of 0)
-// and an unfiled-only board whose blocker sentence still renders.
-func TestWorkPlanOverviewEdgeCases(t *testing.T) {
+// TestWorkLeftColumnFullPlanAndEdgeCases covers a plan where every open objective has expected values
+// (combined signed difference, expected tick, red deficit, shared time passed) and edge cases where
+// expected > target (including 0 of 0).
+func TestWorkLeftColumnFullPlanAndEdgeCases(t *testing.T) {
 	t.Parallel()
 	reading := func(v float64) domain.Reading[float64] { return domain.Reading[float64]{Value: &v} }
 	behind := true
 	board := overviewFixture(true)
-	// O1: 0 of 0 met, expected 1 -> line at 100%, hatch 0..100%.
+	board.Lanes = board.Lanes[:2]
+	// O1: 0 of 0 met, expected 1 -> tick at 100%, deficit 0..100%.
 	o1 := &board.Lanes[0].Objective
 	o1.Plan = &domain.GoalPlan{
 		TimeShare: reading(0.5), Reached: reading(0), Target: reading(0),
 		Expected: reading(1), Difference: new(-1.0), Behind: &behind,
 	}
 	board.Lanes[0].Outcome = domain.TreeOutcome{}
-	// O2: 1 of 1 met, expected 2 -> line at 100%, hatch 50..100%.
+	// O2: 1 of 1 met, expected 2 -> tick at 100%, deficit 50..100%.
 	o2 := &board.Lanes[1].Objective
 	o2.StartsOn = "2026-01-15"
 	o2.Expected = o1.Expected
@@ -390,45 +366,121 @@ func TestWorkPlanOverviewEdgeCases(t *testing.T) {
 	defer cancel()
 	setViewport(t, browser, 1280, 900, false)
 	browser.Navigate(t, h.srv.URL+"/#/work")
-	browser.Wait(t, `document.querySelectorAll(".plan-overview .ov-row").length === 4`)
+	browser.Wait(t, `document.querySelectorAll(".work-rail .rail-entry").length === 2`)
 	got := browser.EvalString(t, fmt.Sprintf(`(() => {
-		const check = (key) => {
-			const r = document.querySelector('.plan-overview [data-ov-key="' + key + '"]');
-			const mark = r.querySelector(".ov-meter-expected");
-			const hatch = r.querySelector(".ov-meter-hatch");
-			return [!mark.hidden, mark.style.left, !hatch.hidden, hatch.style.left, hatch.style.width];
+		const box = document.querySelector(".plan-box");
+		const check = (target) => {
+			const r = document.querySelector('.work-rail [data-target="' + target + '"]');
+			const tick = r.querySelector(".rail-meter-tick");
+			const def = r.querySelector(".rail-meter-deficit");
+			return [!tick.hidden, tick.style.left, !def.hidden, def.style.left, def.style.width];
 		};
-		return JSON.stringify([check("ov:%s"), check("ov:%s")]);
+		return JSON.stringify([
+			box.querySelector(".plan-verdict-val").textContent,
+			box.querySelector(".plan-time").textContent,
+			!box.querySelector(".plan-meter-deficit").hidden,
+			check("o:%s"),
+			check("o:%s"),
+		]);
 	})()`, board.Lanes[0].Objective.ID, board.Lanes[1].Objective.ID))
-	if got != `[[true,"100%",true,"0%","100%"],[true,"100%",true,"50%","50%"]]` {
-		t.Errorf("edge meter marks = %s", got)
+	if got != `["−2","Time passed 50%",true,[true,"100%",true,"0%","100%"],[true,"100%",true,"50%","50%"]]` {
+		t.Errorf("full plan + edge meter marks = %s", got)
 	}
+	browser.AssertClean(t)
+}
 
-	// Unfiled-only board with a blocker still renders the blocker sentence.
-	unfiledOnly := domain.BoardView{
-		ContractVersion: domain.ReadContractVersion,
-		AsOf:            board.AsOf,
-		Unfiled: &domain.BoardLane{
-			Objective: domain.Objective{ID: "unfiled", Title: "Unfiled"},
-			KeyResults: []domain.BoardKR{{
-				Progress: domain.KRProgress{KeyResult: domain.KeyResult{ID: "unfiled-kr", Title: "Unfiled"}},
-				Rows: []domain.BoardCell{{
-					DossierID: "d-u1", Handle: "W1", Label: "W1", Title: "Blocked unfiled",
-					State:    domain.DossierOpen,
-					Headline: domain.CellHeadline{Stage: domain.StageWork, BlockedBy: []string{"W0"}},
-				}},
-			}},
-		},
+// TestWorkLeftColumnLargeLedger exercises the left column with real-scale data (13 objectives,
+// 100 key results, one KR with 665 items) across 1440, 1280 and 390 px in both themes.
+func TestWorkLeftColumnLargeLedger(t *testing.T) {
+	t.Parallel()
+	reading := func(v float64) domain.Reading[float64] { return domain.Reading[float64]{Value: &v} }
+	objs := make([]wObj, 13)
+	for i := range objs {
+		nKRs := 8
+		if i == 12 {
+			nKRs = 4 // 12*8 + 4 = 100 KRs
+		}
+		krs := make([]wKR, nKRs)
+		for j := range krs {
+			title := fmt.Sprintf("Key result %d.%d", i+1, j+1)
+			switch {
+			case i == 0 && j == 0:
+				items := make([]wItem, 665)
+				for k := range items {
+					items[k] = wItem{state: domain.DossierConfirmed, title: fmt.Sprintf("Landed item %d", k+1)}
+				}
+				items[0] = wItem{state: domain.DossierRunning, verify: domain.PipelineRunning, title: "Active verifier run"}
+				items[1] = wItem{state: domain.DossierDelivered, needs: true, title: "Awaiting human approval"}
+				krs[j] = wKR{title: "Large scale delivery (665 items)", items: items}
+			case j < 2 && i < 6:
+				krs[j] = wKR{title: title, items: landed(3), closed: true}
+			case i == 1 && j == 2:
+				krs[j] = wKR{title: title, items: []wItem{{state: domain.DossierRunning, verify: domain.PipelineRunning, title: "Running check"}}}
+			case i == 2 && j == 2:
+				krs[j] = wKR{title: title, items: []wItem{{state: domain.DossierDelivered, needs: true, title: "Needs decision"}}}
+			default:
+				krs[j] = wKR{title: title, items: landed(2)}
+			}
+		}
+		objs[i] = wObj{title: fmt.Sprintf("Objective %d milestone delivery", i+1), krs: krs}
 	}
-	fillOverview(&unfiledOnly)
-	h.serve(unfiledOnly)
-	h.push()
-	browser.Wait(t, `document.querySelector(".plan-overview .ov-blocker")?.textContent.includes("W0 blocks 1 item")`)
-	if got := browser.EvalString(t, `(() => {
-		const ov = document.querySelector(".plan-overview");
-		return JSON.stringify([!ov.hidden, ov.querySelector(".ov-head").hidden, ov.querySelector(".ov-rows").hidden, !ov.querySelector(".ov-blocker").hidden]);
-	})()`); got != `[true,true,true,true]` {
-		t.Errorf("unfiled-only overview visibility = %s", got)
+	board := closeObjective(workBoard(objs), 12)
+	expectedBy := domain.Setting{By: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}, At: board.AsOf}
+	behindTrue, behindFalse := true, false
+	// O1: on pace; O2: behind expected; O3: dates only (neutral tick); O4..O12: unknown.
+	board.Lanes[0].Objective.StartsOn, board.Lanes[0].Objective.DueOn = "2026-01-01", "2026-12-31"
+	board.Lanes[0].Objective.Expected = &domain.Expected{Points: []domain.ExpectedPoint{{On: "2026-01-01", Value: 0}, {On: "2026-12-31", Value: 8}}, Setting: expectedBy}
+	board.Lanes[0].Objective.Plan = &domain.GoalPlan{TimeShare: reading(0.5), Reached: reading(4), Target: reading(8), Expected: reading(4), Difference: new(0.0), Behind: &behindFalse}
+
+	board.Lanes[1].Objective.StartsOn, board.Lanes[1].Objective.DueOn = "2026-01-01", "2026-12-31"
+	board.Lanes[1].Objective.Expected = board.Lanes[0].Objective.Expected
+	board.Lanes[1].Objective.Plan = &domain.GoalPlan{TimeShare: reading(0.5), Reached: reading(2), Target: reading(8), Expected: reading(5), Difference: new(-3.0), Behind: &behindTrue}
+
+	board.Lanes[2].Objective.StartsOn, board.Lanes[2].Objective.DueOn = "2026-01-01", "2026-12-31"
+	board.Lanes[2].Objective.Plan = &domain.GoalPlan{TimeShare: reading(0.6), Reached: reading(2), Target: reading(8), Expected: domain.Reading[float64]{Unavailable: "expected_missing"}}
+
+	// Mark first 8 rows of the 665-item KR so the first-items budget works as L0 sends it.
+	for idx := range board.Lanes[0].KeyResults[0].Rows {
+		board.Lanes[0].KeyResults[0].Rows[idx].First = idx < 8
+	}
+	board.Status = []domain.StatusLine{
+		{Group: "needs_you", Handle: "O1.KR1.W2", Title: "Awaiting human approval", Why: "decision", Since: board.AsOf},
+		{Group: "running", Handle: "O1.KR1.W1", Title: "Active verifier run", Why: "running", Stage: domain.StageVerify, Since: board.AsOf},
+	}
+	board.Known = &domain.KnownPage{
+		Version: 2,
+		Entries: []domain.KnownEntry{{ID: "K1", Text: "Main branch stays green ahead of throughput", Source: "person", Whose: "alice", Date: "2026-12-30"}},
+	}
+	fillOverview(&board)
+
+	h := newWorkShell(t, board)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	for _, vp := range []struct {
+		w, h   int
+		mobile bool
+	}{{1440, 900, false}, {1280, 900, false}, {390, 844, true}} {
+		for _, theme := range []string{"light", "dark"} {
+			browser.Call(t, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-color-scheme", "value": theme}}}, nil)
+			setViewport(t, browser, vp.w, vp.h, vp.mobile)
+			browser.Navigate(t, "about:blank")
+			browser.Navigate(t, h.srv.URL+"/#/work")
+			browser.Wait(t, `document.querySelectorAll(".work-rail .rail-entry").length === 13 && document.querySelector(".w-row a.w-title") !== null`)
+			got := browser.EvalString(t, fmt.Sprintf(`(() => {
+				const rail = document.querySelector(".work-rail");
+				const overflow = document.documentElement.scrollWidth > document.documentElement.clientWidth;
+				const firstTop = Math.round(document.querySelector(".w-row a.w-title").getBoundingClientRect().top);
+				return JSON.stringify([rail.querySelectorAll(".rail-entry").length, rail.querySelectorAll(".w-row").length, overflow, %d === 390 ? firstTop < 844 : true, firstTop]);
+			})()`, vp.w))
+			if !strings.HasPrefix(got, `[13,0,false,true,`) {
+				t.Errorf("%s-%d large ledger = %s", theme, vp.w, got)
+			}
+			if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("work-left-%s-%d.png", theme, vp.w)), browser.Screenshot(t), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 	}
 	browser.AssertClean(t)
 }

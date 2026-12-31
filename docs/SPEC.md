@@ -1673,7 +1673,7 @@ In order, join
    When an adapter supplies a login command for a signed-out CLI, join shows it and asks the member to repeat the same join command.
 2. stages locally generated human, L3 and machine credentials, registers the machine and activates those credentials.
    Join saves the checkout assignment and node configuration only after registration.
-   A refusal discards the staged files, and an unconfirmed request keeps the credentials needed to recover the same registration.
+   A refusal disboxs the staged files, and an unconfirmed request keeps the credentials needed to recover the same registration.
    A corrected link can start a new registration if the previous server never answered.
    Repeating the command after interruption uses the same credentials and node if the invitation was already redeemed here.
    When another machine redeemed it or it expired, ask for a new invitation;
@@ -2843,6 +2843,9 @@ Reports split confirmations by `confirm_basis`.
 
 Human writes in views: verdicts, Ask answers, proposal approval and rollback, park and reactivate, deny, veto of rules, O-priority.
 Work shows the "what holds now" entries (§1.4) read-only.
+Its left column is navigation (~220 px wide) with a compact plan summary at the top, every objective in order with its state glyph, difference and small meter, and shortcuts to matters waiting for a person and to "what holds now", with no items in the column.
+The plan summary shows only values L0 reports in `plan` and `overview`, marks missing dates or expectations as unknown, draws a red deficit only when an expectation was set and the goal is behind, and shows a neutral time tick when only start and due dates exist.
+Below 900 px wide the left column collapses into a closed one-line plan summary above the horizontal row of objective chips so the first Work row stays inside a 390×844 phone screen.
 
 **Pipeline.**
 The Board shows six stages per item: work, verify, review, audit, merge (not for an item without a repository), confirm.

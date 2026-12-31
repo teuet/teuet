@@ -11,7 +11,7 @@ import { isTyping } from "../lib/keys.js";
 import { skeleton, whenSlow, scrollToAndFlash, frame, beginUpdate, finishAnimations, select } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
-  createBlock, createOverview, patchBlock, patchList, patchOverview, patchRail, patchNow, shownRows, step, stageName, statusName, outcomeText,
+  createBlock, createRail, patchBlock, patchList, patchRail, patchNow, shownRows, step, stageName, statusName, outcomeText,
   unfoldKR, expandAll, collapseAll, allExpanded, STAGES, EARLY_STAGES, LATE_STAGES,
 } from "../lib/tree.js";
 
@@ -338,8 +338,7 @@ function paint(view, budget, fx) {
   W.ctx.setFreshness?.(view);
   const place = holdPlace();
   fx.above = place.above;
-  patchOverview(W.overview, view, fx);
-  patchRail(W.rail.querySelector(".rail-list"), lanes.filter((lane) => lane !== view.unfiled), fx, scrollToKR);
+  patchRail(W.rail, view, lanes.filter((lane) => lane !== view.unfiled), fx);
   W.empty.hidden = W.viewMode === "people" || lanes.length > 0;
   if (W._lastConfirmedView !== view) {
     W._lastConfirmedView = view;
@@ -642,8 +641,9 @@ function trimNow(strip) {
 window.addEventListener("resize", fitNow);
 
 function build(root, ctx) {
-  const rail = el("nav", { class: "work-rail", "aria-label": t("work.rail.label") },
-    el("div", { class: "rail-list" }, el("i", { class: "rail-mark", hidden: true })));
+  const rail = createRail(() => {
+    if (W?.knownStrip && !W.knownStrip.hidden) scrollToAndFlash(W.knownStrip);
+  });
   const now = el("div", { class: "now-groups" });
   now.addEventListener("toggle", fitNow, true);
   const nowEmpty = el("p", { class: "now-empty muted" });
@@ -663,13 +663,12 @@ function build(root, ctx) {
       on: { click: () => setViewMode(m) },
     }, t(`work.view.${m}`))));
   const people = el("section", { class: "work-people", dataset: { section: "people" }, "aria-label": t("work.view.people"), hidden: true });
-  const overview = createOverview(jumpTo);
   const tree = el("div", { class: "work-tree", dataset: { section: "tree" } });
   const empty = el("p", { class: "work-empty muted", hidden: true }, t("work.empty"));
-  const main = el("div", { class: "work-main" }, overview, nowStrip, knownStrip, viewBar, people, tree, empty);
+  const main = el("div", { class: "work-main" }, nowStrip, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
-  W = { root, ctx, rail, overview, viewBar, people, now, nowEmpty, nowExpand, knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false };
+  W = { root, ctx, rail, viewBar, people, now, nowEmpty, nowExpand, knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false };
   ctx.setViewSurface?.({
     shortcuts: WORK_SHORTCUTS,
     commands: [

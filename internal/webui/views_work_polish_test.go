@@ -448,11 +448,11 @@ func TestWorkCalmVisualSystem(t *testing.T) {
 	}
 	browser.Call(t, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{}}, nil)
 
-	// Phone: rail becomes horizontal bar.
+	// Phone: left column becomes a closed plan line above the horizontal chip bar.
 	setViewport(t, browser, 390, 844, true)
-	browser.Wait(t, `getComputedStyle(document.querySelector(".work-rail")).flexDirection === "row"`)
-	if got := js(`return [getComputedStyle(document.querySelector(".rail-mark")).display, getComputedStyle(document.querySelector(".rail-list")).flexDirection].join()`); got != "none,row" {
-		t.Errorf("phone rail = %s, want none,row", got)
+	browser.Wait(t, `getComputedStyle(document.querySelector(".rail-list")).flexDirection === "row"`)
+	if got := js(`return [getComputedStyle(document.querySelector(".rail-mark")).display, getComputedStyle(document.querySelector(".rail-list")).flexDirection, document.querySelector(".plan-box-details").open].join()`); got != "none,row,false" {
+		t.Errorf("phone rail = %s, want none,row,false", got)
 	}
 }
 

@@ -38,8 +38,9 @@
   --accent-fill: #2F6FE0;
   --accent-fill-hover: #245CC2;
 
-  /* Functional state palette: green for running, amber for lately changed or held, red for failed */
+  /* Functional state palette: green for running, quiet green for landed, amber for held, red for failed */
   --ok: #3BA776;               /* running */
+  --done: #3E9E79;             /* landed / achieved */
   --hold: #E0A341;             /* lately changed or held */
   --danger: #D1495B;           /* failed */
   --unavail: #434E5C;
@@ -125,6 +126,7 @@
     --accent-fill-hover: #7AB0FF;
 
     --ok: #3BA776;
+    --done: #5FB49A;
     --hold: #E0A341;
     --danger: #D1495B;
     --unavail: #AEB7C4;
@@ -170,6 +172,7 @@
   --accent-fill-hover: #7AB0FF;
 
   --ok: #3BA776;
+  --done: #5FB49A;
   --hold: #E0A341;
   --danger: #D1495B;
   --unavail: #AEB7C4;

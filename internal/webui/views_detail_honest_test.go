@@ -353,7 +353,8 @@ func TestKRLinkClearsStickyHeadingDesktopAndPhone(t *testing.T) {
 			const oHead = document.querySelector('[data-key="o:o1"] > .o-head');
 			const oBottom = getComputedStyle(oHead).position === "sticky" ? oHead.getBoundingClientRect().bottom : 0;
 			const rail = document.querySelector('.work-rail');
-			const railBottom = getComputedStyle(rail).position === "sticky" && rail.getBoundingClientRect().width > 100 ? rail.getBoundingClientRect().bottom : 0;
+			const railBox = rail.getBoundingClientRect();
+			const railBottom = getComputedStyle(rail).position === "sticky" && railBox.right > band.left ? railBox.bottom : 0;
 			const cover = Math.max(topbar, oBottom, railBottom);
 			return (band.top >= cover - 1 && band.bottom <= innerHeight) ? "ok" : ("band.top=" + Math.round(band.top) + " cover=" + Math.round(cover));
 		`)
