@@ -45,13 +45,6 @@
 .fleet-stage { flex: none; white-space: pre; }
 .fleet-node .fleet-row.muted { grid-template-columns: 1fr; }
 
-.fleet-offline[hidden] { display: none; }
-.fleet-offline > summary { list-style: none; cursor: pointer; padding: 10px var(--space-3); color: var(--ink-faint); font-size: 14px; line-height: 1.3; }
-.fleet-offline > summary::-webkit-details-marker { display: none; }
-.fleet-offline > summary::before { content: "▸ "; }
-.fleet-offline[open] > summary::before { content: "▾ "; }
-
-.fleet-failed { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; color: var(--danger-ink); padding: 8px var(--space-3); }
 .fleet .skeleton-stack { width: 100%; }
 
 .fleet-section { display: flex; flex-direction: column; gap: 8px; }

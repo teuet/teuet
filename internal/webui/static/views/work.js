@@ -6,7 +6,7 @@ import { createMap } from "../lib/goal-map.js";
 import { boardLanes, boardView, primeBoard, sameItem } from "../lib/api.js";
 import { parseDate, principalId, shortID } from "../lib/format.js";
 import { agoText } from "../lib/time.js";
-import { el, humanToken, renderSwitch } from "../lib/components.js";
+import { el, humanToken, renderErrorState, renderSwitch } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 import { isTyping } from "../lib/keys.js";
 import { skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
@@ -669,8 +669,7 @@ function fail(err, retry = () => refresh(true).catch(fail)) {
   const w = W;
   w.ctx.setFreshness?.();
   clearFailed();
-  w.main.prepend(el("div", { class: "work-failed", role: "alert" }, el("span", {}, t("work.failed", { reason: err?.message || "unavailable" })),
-    el("button", { type: "button", class: "btn", on: { click: retry } }, t("common.retry"))));
+  w.main.prepend(renderErrorState(t("work.failed", { reason: err?.message || "unavailable" }), retry, { class: "work-failed" }));
   if (err?.status === 401) w.ctx.openLogin?.();
 }
 

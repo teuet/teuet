@@ -35,6 +35,11 @@
   .queue-sub { -webkit-line-clamp: 1; }
 }
 
+@media (max-width: 640px), (pointer: coarse) {
+  .queue-head { align-items: center; }
+  .queue-handle { display: inline-flex; align-items: center; min-height: var(--tap); margin-block: -10px; }
+}
+
 @media (max-width: 480px) {
   .queue-actions .btn { flex: 1 1 auto; }
 }

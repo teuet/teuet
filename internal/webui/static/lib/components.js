@@ -493,6 +493,27 @@ export function renderEmptyState(title, detail) {
   );
 }
 
+const TOAST_TONES = new Set(["info", "ok", "warn", "danger"]);
+
+export function toastTone(tone = "info") {
+  if (!TOAST_TONES.has(tone)) throw new RangeError(`unknown toast tone: ${tone}`);
+  return tone;
+}
+
+export function renderErrorState(message, onRetry, opts = {}) {
+  const cls = opts.class ? `error-state ${opts.class}` : "error-state";
+  const attrs = { class: cls, role: "alert", ...(opts.dataset ? { dataset: opts.dataset } : null) };
+  return el(
+    "div",
+    attrs,
+    opts.detail
+      ? el("strong", { class: "error-state-msg" }, message)
+      : el("span", { class: "error-state-msg" }, message),
+    opts.detail ? el("span", { class: "small mono" }, opts.detail) : null,
+    onRetry ? el("button", { type: "button", class: "btn btn-sm", "data-action": "retry", onclick: onRetry }, t("common.retry")) : null,
+  );
+}
+
 // renderAwaitingHuman marks an item that waits on a human decision. The portal is read-only:
 // the decision is made through the L3 channel (CLI/API with L3 credentials), so no control is shown.
 export function renderAwaitingHuman() {

@@ -9,7 +9,7 @@ import { cached, setPrincipal } from '../lib/swr.js';
 import { animate, enter, leave, pulse, reduced, reveal, skeleton, whenSlow } from '../lib/motion.js';
 import { hoverIntent, pullToRefresh } from '../lib/gesture.js';
 import {
-  el, principal, renderStatusPill, renderTonePill, renderPageHeader, renderAwaitingHuman,
+  el, principal, renderErrorState, renderStatusPill, renderTonePill, renderPageHeader, renderAwaitingHuman,
   renderWorkRow, renderEvidenceInset, renderSectionHeader, renderSwitch, oneLine, handleChildren,
 } from '../lib/components.js';
 
@@ -498,9 +498,7 @@ function failFeed(fs, err, retry) {
   if (fs.painted) return; // keep what is shown; the next live update retries
   fs.page.querySelector('[data-skeleton]')?.remove();
   fs.page.querySelector('[data-region="error"]')?.remove();
-  fs.feed.before(el('div', { class: 'banner banner-danger', role: 'alert', 'data-region': 'error' },
-    el('div', {}, t('activity.loadFailed', { error: err?.message || err })),
-    el('button', { class: 'btn btn-sm', type: 'button', onclick: retry }, t('common.retry'))));
+  fs.feed.before(renderErrorState(t('activity.loadFailed', { error: err?.message || err }), retry, { dataset: { region: 'error' } }));
 }
 
 // filterOf reads the `kind` hash-query param; setFilterHash writes it back without touching the path, so the
@@ -716,9 +714,7 @@ async function loadDecisions(s, fade = false) {
     if (fade && !reduced()) animate(s.body, [{ opacity: 0 }, { opacity: 1 }], { dur: 'fast' });
   } catch (err) {
     if (!current()) return;
-    s.body.replaceChildren(el('div', { class: 'banner banner-danger', role: 'alert' },
-      el('div', {}, t('activity.loadFailed', { error: err?.message || err })),
-      el('button', { class: 'btn btn-sm', type: 'button', onclick: () => loadDecisions(s) }, t('common.retry'))));
+    s.body.replaceChildren(renderErrorState(t('activity.loadFailed', { error: err?.message || err }), () => loadDecisions(s)));
   }
 }
 

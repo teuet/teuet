@@ -113,9 +113,14 @@ details.fold { display: block; width: auto; height: auto; }
   .insights-body .metric-table td.metric-n { order: 6; }
   .insights-body .metric-table td[data-label]::before { display: inline; margin-right: 4px; }
   .insights-body .metric-table td.metric-n::before { content: "n "; }
-  .insights-body .evidence-link { padding: 8px 0; }
   .insights-body .verdict-strip { grid-template-columns: 1fr 1fr; gap: 8px 16px; }
   .insights-body .verdict-strip .kpi-value { font-size: 22px; }
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .insights-body .reading-unavail-tag,
+  .evidence-link { display: inline-flex; align-items: center; min-height: var(--tap); margin-block: -12px; }
+  .evidence-link.evidence-icon { width: auto; height: auto; min-width: var(--tap); padding: 0 12px; margin: -12px -12px -12px 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -7,7 +7,7 @@
 // While pending the row carries data-pending and the optimistic phrase; a refusal rolls it back with L0's reason;
 // an unknown result rolls nothing back and the item stays in the action tray until L0 answers.
 
-import { el, trayLabel } from "./components.js";
+import { el, toastTone, trayLabel } from "./components.js";
 import { getDossier } from "./api.js";
 import { animate } from "./motion.js";
 import { t } from "./i18n.js";
@@ -107,7 +107,8 @@ function trim() {
 }
 
 function toast(tone, text, buttons, job) {
-  const node = el("div", { class: `toast toast-${tone}`, role: tone === "danger" ? "alert" : "status", dataset: { toast: tone } },
+  const kind = toastTone(tone);
+  const node = el("div", { class: `toast toast-${kind}`, role: kind === "danger" ? "alert" : "status", dataset: { toast: kind } },
     el("span", { class: "toast-text" }, text), buttons,
     el("button", { type: "button", class: "toast-x", "aria-label": t("opt.dismiss"), onclick: () => (job ? start(job) : node.remove()) }, "×"));
   node._job = job;

@@ -3,7 +3,7 @@
 
 import * as api from "./lib/api.js";
 import { fmtTime, setSnapshotTime, isHuman, shortHash, shortID } from "./lib/format.js";
-import { el, humanToken, principal, renderEmptyState, renderStatusPill, renderTonePill, renderUnavailable } from "./lib/components.js";
+import { el, humanToken, principal, renderEmptyState, renderErrorState, renderStatusPill, renderTonePill, renderUnavailable, toastTone } from "./lib/components.js";
 import { renderCommit } from "./lib/diff.js";
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
 import { createKeys, paletteKey } from "./lib/keys.js";
@@ -565,8 +565,9 @@ function closeModal() {
 }
 
 function toast(message, tone = "info", durationMs = 4200) {
+  const kind = toastTone(tone);
   if (!dom?.toastStack) return;
-  const node = el("div", { class: `toast toast-${tone}` }, String(message));
+  const node = el("div", { class: `toast toast-${kind}`, role: kind === "danger" ? "alert" : "status" }, String(message));
   dom.toastStack.appendChild(node);
   setTimeout(() => {
     node.remove();
@@ -1129,13 +1130,9 @@ async function renderActiveRoute({ silent = false, changed = null, navigation = 
     }
 
     dom.viewRoot.appendChild(
-      el(
-        "div",
-        { class: "error-state stack" },
-        el("strong", {}, t("shell.renderFailed", { view: title })),
-        el("span", { class: "small mono" }, err?.message || String(err)),
-        el("div", {}, el("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => renderActiveRoute() }, t("common.retry"))),
-      ),
+      renderErrorState(t("shell.renderFailed", { view: title }), () => renderActiveRoute(), {
+        detail: err?.message || String(err),
+      }),
     );
   }
 }

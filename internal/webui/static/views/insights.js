@@ -3,7 +3,7 @@
 // a section or window change only swaps the body, which fades in, and numbers morph in place (the old ones stay, dimmed, until the new arrive).
 import { t } from '../lib/i18n.js';
 import { fmtPct, fmtUSD, fmtNum } from '../lib/format.js';
-import { el, renderPageHeader, renderSwitch } from '../lib/components.js';
+import { el, renderErrorState, renderPageHeader, renderSwitch } from '../lib/components.js';
 import { cached } from '../lib/swr.js';
 import { skeleton, whenSlow, tick } from '../lib/motion.js';
 import { pullToRefresh } from '../lib/gesture.js';
@@ -228,8 +228,6 @@ function morph(live, next) {
 // An error replaces only the body, in place, with the reason and Retry; a good page already shown is kept.
 function fail(s, ctx, err, retry) {
   ctx?.setFreshness?.();
-  if (s.body.firstElementChild?.dataset.view === s.section) return ctx?.toast?.(t(`${s.section}.loadFailed`, { error: err.message || err }), 'error');
-  s.body.replaceChildren(el('div', { class: 'error-state', role: 'alert' },
-    el('span', {}, t(`${s.section}.loadFailed`, { error: err.message || err })), ' ',
-    el('button', { class: 'btn btn-sm', type: 'button', 'data-action': 'retry', onclick: retry }, t('common.retry'))));
+  if (s.body.firstElementChild?.dataset.view === s.section) return ctx?.toast?.(t(`${s.section}.loadFailed`, { error: err.message || err }), 'danger');
+  s.body.replaceChildren(renderErrorState(t(`${s.section}.loadFailed`, { error: err.message || err }), retry));
 }

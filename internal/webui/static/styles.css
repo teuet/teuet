@@ -650,7 +650,7 @@ code, pre, kbd, .mono, .tabular, .num, .brand-mark, .auth-principal, .kpi-value,
 .loading-state.small { padding: 12px 0; }
 .loading-state.small::before { width: 14px; height: 14px; }
 
-.error-state { border-left: 3px solid var(--danger); background: var(--danger-bg); color: var(--ink); padding: 12px 14px; }
+.error-state { border-left: 3px solid var(--danger); background: var(--danger-bg); color: var(--ink); padding: 12px 14px; gap: 8px; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes slide-in { from { transform: translateX(24px); opacity: 0; } }
@@ -816,6 +816,7 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
   .btn, .btn-sm, .btn-evidence, .input, .select, .textarea { min-height: var(--tap); }
   .input, .select, .textarea { font-size: 16px; }
   .table th, .table td { padding-top: 11px; padding-bottom: 11px; }
+  .meta-line .btn-evidence { min-height: var(--tap); padding: 0 8px; }
 }
 
 @media (max-width: 380px) {
@@ -847,6 +848,7 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
 .meta-line .btn-evidence { min-height: 24px; border-color: transparent; box-shadow: none; padding: 0 4px; font-size: 12px; }
 .meta-line a { font-size: 12px; }
 
+.fold[hidden] { display: none; }
 .fold > summary {
   display: flex;
   align-items: center;
@@ -865,11 +867,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
 
 .kr-title { font-size: var(--t-kr); }
 .work-row .row-title { font-size: 14px; font-weight: 500; }
-
-@media (max-width: 640px) {
-  .fold > summary { min-height: var(--tap); }
-  .meta-line .btn-evidence { min-height: var(--tap); padding: 0 8px; }
-}
 
 /* Steer log: one line per entry; the full text lives only in the DOM once a tap expands it. */
 .steer-line { padding: 6px 4px; border-radius: var(--r-ctl); align-items: baseline; }
@@ -1103,6 +1100,9 @@ button.ui-switch-item:focus-visible {
 }
 @media (max-width: 640px) {
   .ui-switch:not(.ui-switch-sm) { width: 100%; }
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .ui-switch-item, .ui-switch-sm .ui-switch-item { min-height: var(--tap); }
 }
 @media (prefers-reduced-motion: reduce) {
   .switch-mark { transition: none; }

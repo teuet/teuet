@@ -49,6 +49,9 @@
 @media (max-width: 640px) {
   .feed-title, .feed-verbs { white-space: nowrap; }
 }
+@media (max-width: 640px), (pointer: coarse) {
+  .feed-filter-btn { min-height: var(--tap); padding: 0 12px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .feed-entry:hover { transition: none; }
 }
