@@ -4,6 +4,7 @@ export const DUR = { stage: 160, ring: 480, meter: 280, enter: 200, leave: 160, 
 
 const running = new Set();
 const pulses = new Map();
+const folds = new WeakMap();
 
 export const reduced = () => !!globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 const pageHidden = () => globalThis.document?.visibilityState === "hidden";
@@ -149,6 +150,95 @@ const still = (node, fx) => Boolean(fx?.above?.(node));
 export function resize(node, from, to, fx = null) {
   if (!node || reduced() || still(node, fx) || Math.abs(to - from) <= 1) return Promise.resolve();
   return run(node, [{ height: `${from}px`, overflow: "hidden" }, { height: `${to}px`, overflow: "hidden" }], { duration: DUR.leave, easing: cssVar("--ease-in-out", "ease-in-out") }, fx);
+}
+
+// reveal opens or closes a part (or native <details>) with height and fade below 250ms, clipped, setting
+// hidden (or details.open = false) when closed, and reversing cleanly from mid-flight on a second click.
+export function reveal(node, open, { animated = true, fx = null, onEnd = null } = {}) {
+  if (!node) {
+    onEnd?.();
+    return Promise.resolve();
+  }
+  const isDetails = node.tagName === "DETAILS";
+  const target = isDetails ? [...(node.children || [])].find((c) => c.tagName !== "SUMMARY") : node;
+  const prev = folds.get(node);
+  const want = open === undefined ? (prev ? !prev.open : isDetails ? !node.open : Boolean(node.hidden)) : Boolean(open);
+  const setOpen = (v) => {
+    if (isDetails) node.open = v;
+    else node.hidden = !v;
+  };
+  if (!target) {
+    setOpen(want);
+    onEnd?.();
+    return Promise.resolve();
+  }
+  if (!prev && (isDetails ? node.open : !node.hidden) === want) {
+    onEnd?.();
+    return Promise.resolve();
+  }
+  const instant = !animated || reduced() || pageHidden() || still(node, fx) || typeof target.animate !== "function" || node.isConnected === false;
+  if (instant) {
+    prev?.supersede();
+    setOpen(want);
+    onEnd?.();
+    return Promise.resolve();
+  }
+  const cs = globalThis.getComputedStyle?.(target) || {};
+  const fromH = prev ? (target.getBoundingClientRect?.().height ?? 0) : (want ? 0 : (target.getBoundingClientRect?.().height ?? 0));
+  const fromO = prev && Number.isFinite(parseFloat(cs.opacity)) ? parseFloat(cs.opacity) : (want ? 0 : 1);
+  const fromPT = prev ? (cs.paddingTop || "0px") : (want ? "0px" : (cs.paddingTop || "0px"));
+  const fromPB = prev ? (cs.paddingBottom || "0px") : (want ? "0px" : (cs.paddingBottom || "0px"));
+  prev?.supersede();
+
+  if (want) setOpen(true);
+  if (!claim(target, fx)) {
+    setOpen(want);
+    onEnd?.();
+    return Promise.resolve();
+  }
+  const toCS = globalThis.getComputedStyle?.(target) || {};
+  const toH = want ? (target.getBoundingClientRect?.().height ?? 0) : 0;
+  const toO = want ? 1 : 0;
+  const toPT = want ? (toCS.paddingTop || "0px") : "0px";
+  const toPB = want ? (toCS.paddingBottom || "0px") : "0px";
+  if (Math.abs(toH - fromH) <= 1 && Math.abs(toO - fromO) <= 0.01) {
+    setOpen(want);
+    onEnd?.();
+    return Promise.resolve();
+  }
+
+  const duration = want ? DUR.enter : DUR.leave;
+  const easing = want ? cssVar("--ease-out", "ease-out") : cssVar("--ease-in-out", "ease-in-out");
+  const frames = [
+    { height: `${fromH}px`, paddingTop: fromPT, paddingBottom: fromPB, opacity: fromO, overflow: "hidden", boxSizing: "border-box" },
+    { height: `${toH}px`, paddingTop: toPT, paddingBottom: toPB, opacity: toO, overflow: "hidden", boxSizing: "border-box" },
+  ];
+
+  return new Promise((resolve) => {
+    let done = false;
+    let timer = 0;
+    const finish = (cancel = false, superseded = false) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      running.delete(entry);
+      if (folds.get(node) === foldState) folds.delete(node);
+      if (cancel) try { a.cancel?.(); } catch { /* ignore */ }
+      if (!superseded) {
+        if (!want) setOpen(false);
+        onEnd?.();
+      }
+      resolve();
+    };
+    const entry = { node: target, end: () => finish(true, false) };
+    const foldState = { open: want, supersede: () => finish(true, true) };
+    running.add(entry);
+    folds.set(node, foldState);
+    const a = target.animate(frames, { duration, easing });
+    a.onfinish = () => finish(false, false);
+    a.oncancel = () => finish(false, false);
+    timer = setTimeout(() => finish(false, false), duration + 50);
+  });
 }
 
 export function enter(node, fx = null) {

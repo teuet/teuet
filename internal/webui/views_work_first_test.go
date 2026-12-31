@@ -143,6 +143,7 @@ func TestWorkKeyResultShowsItsFirstItems(t *testing.T) {
 	time.Sleep(300 * time.Millisecond) // the Objective head settles after the scroll
 	top := js(`return Math.round(` + more + `.getBoundingClientRect().top)`)
 	b.Eval(t, more+`.focus({ preventScroll: true }); `+more+`.click()`)
+	b.Wait(t, big+`.querySelectorAll(".kr-rows .w-row").length === 8`)
 	if got := state(); got != "8,false,Show 22 more,false" {
 		t.Errorf("closed = %s", got)
 	}

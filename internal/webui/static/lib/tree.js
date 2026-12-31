@@ -6,7 +6,7 @@ import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, 
 import { t, hasMessage } from "./i18n.js";
 import { fmtTime, shortID } from "./format.js";
 import { agoText, elapsedText, durationText } from "./time.js";
-import { tick, stageChange, phraseChange, meter, resize, enter, leave, flip, reduced, animate, frame } from "./motion.js";
+import { tick, stageChange, phraseChange, meter, resize, enter, leave, flip, reveal, beginUpdate, inView, frame } from "./motion.js";
 
 export const STAGES = ["work", "verify", "review", "audit", "merge", "confirm"];
 // Requirement and Design appear before the six when a plan/design note is behind the item; Feedback after
@@ -181,17 +181,60 @@ const QUIET = { on: false, take: () => false };
 const foldOf = (krID) => foldMap[`kr:${krID}`] || "";
 
 // setFold brings blk to "all", "shut" or "" (its first items) and builds or drops the rows that follow from it.
-function setFold(blk, state, animated = false) {
+function setFold(blk, state, animated = false, fx = null, onEnd = null) {
   const key = `kr:${blk.dataset.krId}`;
+  const prev = foldOf(blk.dataset.krId);
+  const wasShut = prev === "shut";
+  const wasAll = prev === "all";
   if (state) foldMap[key] = state;
   else delete foldMap[key];
+  if (state === "shut") {
+    paintFold(blk, animated, fx, () => {
+      if (wasAll && blk._kr) paintRows(blk, shownRows(blk._kr), QUIET);
+      onEnd?.();
+    });
+    return;
+  }
+  const isAll = state === "all";
+  if (blk._kr && wasAll !== isAll) {
+    const kr = blk._kr;
+    const first = firstRowsOf(kr);
+    const firstSet = new Set(first);
+    const extraEl = blk.querySelector(".kr-rows-extra");
+    const firstEl = blk.querySelector(".kr-rows-first");
+    const body = blk.querySelector(".kr-rows");
+    const full = shownRows(kr);
+    body.dataset.sliced = "true";
+    patchRows(firstEl, first, blk._rowHooks, blk._asOf, QUIET);
+    blk._lastRows = full;
+    blk._lastMember = blk._rowHooks.me;
+    const tail = blk.querySelector(".kr-rows-tail");
+    while (tail.children.length > 0) tail.lastElementChild.remove();
+    const more = blk.querySelector(".kr-more");
+    const rest = rowsOf(kr).length - first.length;
+    more.hidden = rest === 0;
+    more.setAttribute("aria-expanded", String(isAll));
+    setText(more, isAll ? t("work.showFewer") : t("work.showMore", { n: rest }));
+    if (isAll) {
+      const extra = rowsOf(kr).filter((c) => !firstSet.has(c));
+      patchRows(extraEl, extra, blk._rowHooks, blk._asOf, QUIET);
+      reveal(extraEl, extra.length > 0, { animated: animated && !wasShut, fx, onEnd: wasShut ? null : onEnd });
+    } else {
+      reveal(extraEl, false, { animated: animated && !wasShut, fx, onEnd: () => { if (extraEl.hidden) extraEl.replaceChildren(); if (!wasShut) onEnd?.(); } });
+    }
+    paintFold(blk, animated, fx, wasShut ? onEnd : null);
+    return;
+  }
   if (blk._kr) paintRows(blk, shownRows(blk._kr), QUIET);
-  paintFold(blk, animated);
+  paintFold(blk, animated, fx, onEnd);
 }
 
 // expandAll shows every row of every Key Result rendered in tree; collapseAll returns each to its first items.
 export function expandAll(tree, state = "all") {
-  for (const blk of tree.querySelectorAll(".kr[data-kr-id]")) setFold(blk, state);
+  const blocks = [...tree.querySelectorAll(".kr[data-kr-id]")];
+  const visible = new Set(blocks.filter((b) => inView(b)));
+  const fx = beginUpdate(tree, true);
+  for (const blk of blocks) setFold(blk, state, visible.has(blk), fx);
   saveFold();
 }
 export const collapseAll = (tree) => expandAll(tree, "");
@@ -217,23 +260,19 @@ export function unfoldKR(blk, c) {
   saveFold();
 }
 
-function paintFold(blk, animated = false) {
+function paintFold(blk, animated = false, fx = null, onEnd = null) {
   const shut = foldOf(blk.dataset.krId) === "shut";
   const body = blk.querySelector(".kr-rows");
-  if (shut === (blk.getAttribute("aria-expanded") === "false") && blk.hasAttribute("data-fold-painted")) return;
+  const tail = blk.querySelector(".kr-rows-tail");
+  if (shut === (blk.getAttribute("aria-expanded") === "false") && blk.hasAttribute("data-fold-painted")) {
+    onEnd?.();
+    return;
+  }
   blk.setAttribute("data-fold-painted", "true");
-  blk.querySelector(".kr-rows-tail").hidden = shut;
   blk.setAttribute("aria-expanded", String(!shut));
   blk.querySelector(".kr-band").setAttribute("aria-expanded", String(!shut));
-  if (!animated || reduced() || typeof body.animate !== "function") return void (body.hidden = shut);
-  const h = body.getBoundingClientRect().height;
-  if (shut) {
-    animate(body, [{ height: `${h}px` }, { height: "0px" }]).onfinish = () => { body.hidden = blk.getAttribute("aria-expanded") === "false"; };
-  } else {
-    body.hidden = false;
-    const full = body.getBoundingClientRect().height;
-    animate(body, [{ height: "0px" }, { height: `${full}px` }]);
-  }
+  reveal(tail, !shut, { animated, fx });
+  reveal(body, !shut, { animated, fx, onEnd });
 }
 
 // Board display states share the navigation glyphs and ink across items and totals.
@@ -544,7 +583,9 @@ function createKR(rowHooks) {
     el("span", { class: "kr-owner" }), el("span", { class: "kr-eta" }));
   const bandInner = el("div", { class: "kr-band-inner" }, handle, title, chev, stats, outlook);
   const band = el("div", { class: "kr-band", role: "button", tabindex: "0", "aria-expanded": "true" }, bandInner, bar);
-  const body = el("div", { class: "kr-rows" });
+  const firstRows = el("div", { class: "kr-rows-first" });
+  const extraRows = el("div", { class: "kr-rows-extra", hidden: true });
+  const body = el("div", { class: "kr-rows" }, firstRows, extraRows);
   // kr-rows-tail stands in for this KR's rows beyond what the current load budget has reached (R2):
   // a few skeleton placeholders, never the real row count, so a KR with hundreds of rows reveals them
   // in chunks across idle slices instead of in one task sized by its own total.
@@ -555,13 +596,13 @@ function createKR(rowHooks) {
   const cancelRows = el("div", { class: "kr-cancel-rows", hidden: true });
   const cancelToggle = el("button", { type: "button", class: "kr-cancel-toggle", "aria-expanded": "false", hidden: true });
   const onCancelToggle = () => {
-    const shut = cancelRows.hidden;
-    cancelRows.hidden = !shut;
-    cancelToggle.setAttribute("aria-expanded", String(!cancelRows.hidden));
-    if (!cancelRows.hidden && cancelRows.dataset.built !== "true") {
+    const open = cancelToggle.getAttribute("aria-expanded") !== "true";
+    cancelToggle.setAttribute("aria-expanded", String(open));
+    if (open && cancelRows.dataset.built !== "true") {
       cancelRows.dataset.built = "true";
       patchCancelRows(cancelRows, blk);
     }
+    reveal(cancelRows, open);
   };
   cancelToggle.addEventListener("click", onCancelToggle);
   cancelToggle.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onCancelToggle(); } });
@@ -571,10 +612,21 @@ function createKR(rowHooks) {
   more.addEventListener("click", () => {
     const top = more.getBoundingClientRect().top;
     const closing = more.getAttribute("aria-expanded") === "true";
-    setFold(blk, closing ? "" : "all");
-    saveFold();
     // Closing takes away the rows above the button: the page follows it, so the reader stays where they were.
-    if (closing) window.scrollBy({ top: more.getBoundingClientRect().top - top, behavior: "instant" });
+    const pin = () => {
+      const dy = more.getBoundingClientRect().top - top;
+      if (Math.abs(dy) >= 1) window.scrollBy({ top: dy, behavior: "instant" });
+    };
+    setFold(blk, closing ? "" : "all", true, null, closing ? pin : null);
+    saveFold();
+    if (closing) {
+      const keep = () => {
+        if (more.getAttribute("aria-expanded") !== "false" || extraRows.hidden) return;
+        pin();
+        frame(keep);
+      };
+      frame(keep);
+    }
   });
   const wrap = el("div", { class: "kr-rows-wrap" }, body, tail, more, cancelToggle, cancelRows, numberHistory);
   const blk = block({ rail: "idle", band, body: wrap });
@@ -652,6 +704,8 @@ export const shownRows = (kr) => (foldOf(kr.progress?.key_result?.id) === "all" 
 function paintRows(blk, rows, fx) {
   const kr = blk._kr;
   const body = blk.querySelector(".kr-rows");
+  const firstEl = blk.querySelector(".kr-rows-first");
+  const extraEl = blk.querySelector(".kr-rows-extra");
   const tail = blk.querySelector(".kr-rows-tail");
   const full = shownRows(kr);
   if (blk._lastRows === full) rows = full; // a load budget takes back no row the reader already has
@@ -664,7 +718,16 @@ function paintRows(blk, rows, fx) {
     // since), skip walking every one of its rows again — the only part of a chunked load whose cost would
     // otherwise grow with how much has already been shown, not with how much is new.
     body.dataset.sliced = shown.length === total ? "true" : shown.length > 0 ? "partial" : "false";
-    patchRows(body, shown, blk._rowHooks, blk._asOf, fx);
+    const firstSet = new Set(firstRowsOf(kr));
+    const firstSlice = shown.filter((c) => firstSet.has(c));
+    const extraSlice = shown.filter((c) => !firstSet.has(c));
+    patchRows(firstEl, firstSlice, blk._rowHooks, blk._asOf, fx);
+    if (extraSlice.length) {
+      patchRows(extraEl, extraSlice, blk._rowHooks, blk._asOf, fx);
+      reveal(extraEl, true, { animated: false });
+    } else {
+      reveal(extraEl, false, { animated: false, onEnd: () => { if (extraEl.hidden) extraEl.replaceChildren(); } });
+    }
     blk._lastRows = rows;
     blk._lastMember = me;
   }
@@ -733,8 +796,12 @@ function patchKR(blk, kr, fx, settled, rows, asOf) {
   if (cancelRows.dataset.built === "true") patchCancelRows(cancelRows, blk);
   const cancelToggle = blk.querySelector(".kr-cancel-toggle");
   const n = p.cancelled ?? blk._cancelled.length;
-  cancelToggle.hidden = n === 0;
   if (n > 0) setText(cancelToggle, t("work.cancelled", { n }));
+  reveal(cancelToggle, n > 0, { animated: settled && fx.on, fx });
+  if (n === 0 && cancelToggle.getAttribute("aria-expanded") === "true") {
+    cancelToggle.setAttribute("aria-expanded", "false");
+    reveal(cancelRows, false, { animated: settled && fx.on, fx });
+  }
   const history = blk.querySelector(".kr-number-history");
   const folded = kr.folded_handles || [];
   const missing = kr.missing_numbers || 0;
@@ -742,8 +809,8 @@ function patchKR(blk, kr, fx, settled, rows, asOf) {
     folded.length ? t("work.foldedNumbers", { handles: folded.join(", ") }) : "",
     missing ? t(missing === 1 ? "work.missingNumber" : "work.missingNumbers", { n: missing }) : "",
   ].filter(Boolean);
-  history.hidden = !parts.length;
-  setText(history, parts.join(" · "));
+  if (parts.length) setText(history, parts.join(" · "));
+  reveal(history, parts.length > 0, { animated: settled && fx.on, fx, onEnd: () => { if (!parts.length && history.hidden) setText(history, ""); } });
 }
 
 // ---- Objective block (2.1, 2.3, 2.6): a container whose header prints L0's own KRs-achieved figure -------
@@ -888,6 +955,10 @@ function createPlanBox() {
       el("span", { class: "rail-glyph", dataset: { state: "blocked" }, "aria-hidden": "true" }),
       el("span", { class: "plan-blocker-text" })));
   const details = el("details", { class: "plan-box-details" }, summary, body);
+  summary.addEventListener("click", (e) => {
+    e.preventDefault();
+    reveal(details);
+  });
   const narrowMQ = window.matchMedia?.("(max-width: 900px)");
   details.open = !narrowMQ?.matches;
   narrowMQ?.addEventListener?.("change", (e) => { details.open = !e.matches; });

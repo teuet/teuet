@@ -7,6 +7,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - **Work stays idle at rest and avoids forced layouts while opening.** The moving light on a running row's stage track now animates `transform` on its own clipped layer instead of `background-position`, and Work defers rail fade and active-objective measurements until after layout.
+- **Work unfolds and closes softly.** Key result rows and placeholders, more/fewer rows, cancelled rows, number history lines, map filters, the what-holds banner, phone map goals and the plan box glide in height and opacity under 250 ms, reverse cleanly on a second click, animate only in-view parts on Expand all, and jump straight to their end state under reduced motion.
 
 ## [0.14.0] - 2026-12-31
 

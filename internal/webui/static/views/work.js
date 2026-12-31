@@ -9,7 +9,7 @@ import { agoText } from "../lib/time.js";
 import { el, humanToken } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 import { isTyping } from "../lib/keys.js";
-import { skeleton, whenSlow, scrollToAndFlash, frame, beginUpdate, finishAnimations, select, observeLiveMotion, observeReveals } from "../lib/motion.js";
+import { skeleton, whenSlow, scrollToAndFlash, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
   createBlock, createRail, patchBlock, patchList, patchRail, shownRows, step, stageName, statusName, outcomeText,
@@ -395,7 +395,7 @@ function paint(view, budget, fx) {
     W.map.update(view, lanes, W.cells, rowHooks.me, lastConfirmedText(view));
     W.ctx.boardLines?.(view.status);
   }
-  paintKnown(view.known);
+  paintKnown(view.known, fx);
   paintPeople(view.people);
   const left = { n: budget };
   let complete = true;
@@ -434,24 +434,27 @@ function clearLanded() {
   for (const mark of W.tree.querySelectorAll(".w-pending")) if (mark.closest(".w-row")._cell?.state !== "delivered") mark.remove();
 }
 
-function paintKnown(known) {
+function paintKnown(known, fx) {
   const entries = known?.entries || [];
-  W.knownStrip.hidden = !entries.length;
-  if (!entries.length) return;
-  const sig = JSON.stringify(known);
-  if (W._knownSig === sig) return;
-  W._knownSig = sig;
-  W.knownHead.querySelector(".known-ver").textContent = `v${known.version}`;
-  W.knownList.replaceChildren(...entries.map((e) => {
-    const parts = [t(e.source === "person" ? "work.known.saidBy" : "work.known.concludedBy", { who: e.whose }), e.date];
-    if (e.dossier_id) parts.push(t("work.known.item", { id: shortID(e.dossier_id) }));
-    if (e.source_msg_id) parts.push(t(e.quote ? "work.known.msgQuote" : "work.known.msg", { id: e.source_msg_id, quote: e.quote }));
-    return el("li", { class: "known-item", dataset: { entryId: e.id } },
-      el("span", { class: "known-id mono" }, e.id),
-      el("div", { class: "known-body" },
-        el("div", { class: "known-text" }, e.text),
-        el("div", { class: "known-meta muted small" }, parts.filter(Boolean).join(" · "))));
-  }));
+  const show = entries.length > 0;
+  if (show) {
+    const sig = JSON.stringify(known);
+    if (W._knownSig !== sig) {
+      W._knownSig = sig;
+      W.knownHead.querySelector(".known-ver").textContent = `v${known.version}`;
+      W.knownList.replaceChildren(...entries.map((e) => {
+        const parts = [t(e.source === "person" ? "work.known.saidBy" : "work.known.concludedBy", { who: e.whose }), e.date];
+        if (e.dossier_id) parts.push(t("work.known.item", { id: shortID(e.dossier_id) }));
+        if (e.source_msg_id) parts.push(t(e.quote ? "work.known.msgQuote" : "work.known.msg", { id: e.source_msg_id, quote: e.quote }));
+        return el("li", { class: "known-item", dataset: { entryId: e.id } },
+          el("span", { class: "known-id mono" }, e.id),
+          el("div", { class: "known-body" },
+            el("div", { class: "known-text" }, e.text),
+            el("div", { class: "known-meta muted small" }, parts.filter(Boolean).join(" · "))));
+      }));
+    }
+  }
+  reveal(W.knownStrip, show, { animated: Boolean(fx?.on && W.painted), fx });
 }
 
 function paintPeople(people) {
@@ -507,6 +510,11 @@ function setViewMode(mode) {
   W.map.hidden = W.expandButton.hidden = W.tree.hidden;
   W.people.hidden = next !== "people";
   W.empty.hidden = next === "people" || !W.view || boardLanes(W.view).length > 0;
+  if (!reduced()) {
+    for (const panel of next === "people" ? [W.people] : [W.map, W.tree]) {
+      if (!panel.hidden) animate(panel, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
+    }
+  }
   W.liveMotion?.sync();
   W.reveals?.sync();
 }
@@ -814,9 +822,13 @@ export async function render(root, ctx = {}) {
     fresh.then(land, fail).finally(() => delete root.dataset.updating);
     return;
   }
+  let showedSkeleton = false;
   const sk = skeleton("tree");
   sk.dataset.skeleton = "tree";
-  whenSlow(fresh, () => (w.tree.append(sk), () => sk.remove())).then(land, (err) => { sk.remove(); fail(err); });
+  whenSlow(fresh, () => (showedSkeleton = true, w.tree.append(sk), () => sk.remove())).then((view) => {
+    land(view);
+    if (showedSkeleton && W === w && !reduced()) animate(w.tree, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
+  }, (err) => { sk.remove(); fail(err); });
 }
 
 export async function update(root, ctx, changed) {

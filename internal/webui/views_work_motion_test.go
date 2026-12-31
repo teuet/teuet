@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"testing"
 	"time"
@@ -363,6 +364,233 @@ func TestWorkLiveMotionBudgetReducedMotionAndRestPerf(t *testing.T) {
 			m1["ScriptDuration"]-m0["ScriptDuration"],
 			m1["RecalcStyleDuration"]-m0["RecalcStyleDuration"],
 			m1["LayoutDuration"]-m0["LayoutDuration"])
+	}
+	page.AssertClean(t)
+}
+
+// TestWorkUnfoldMotion checks that every unfolding part in Work glides in height and opacity below 250ms,
+// reaches the right end state, reverses cleanly on a quick second click, moves only in-view parts on
+// Expand all, and finishes at once under prefers-reduced-motion.
+func TestWorkUnfoldMotion(t *testing.T) {
+	t.Parallel()
+	makeBoard := func(withHistory bool, withKnown bool) domain.BoardView {
+		items := append(landed(14), wItem{state: domain.DossierRunning, ago: time.Minute, title: "Active item"})
+		v := markFirst(workBoard([]wObj{
+			{title: "First goal", krs: []wKR{
+				{title: "Main result", items: items, cancelled: 2},
+				{title: "Second result", items: landed(12)},
+			}},
+			{title: "Quiet goal", krs: []wKR{
+				{title: "Done result", items: landed(12), closed: true},
+				{title: "Done two", items: landed(12), closed: true},
+				{title: "Done three", items: landed(12), closed: true},
+			}},
+		}))
+		if withHistory {
+			v.Lanes[0].KeyResults[0].FoldedHandles = []string{"W3"}
+		} else {
+			v.Lanes[0].KeyResults[0].Tree.Cancelled = 0
+			// Remove cancelled rows when withHistory is false.
+			kept := v.Lanes[0].KeyResults[0].Rows[:0]
+			for _, r := range v.Lanes[0].KeyResults[0].Rows {
+				if r.State != domain.DossierCancelled {
+					kept = append(kept, r)
+				}
+			}
+			v.Lanes[0].KeyResults[0].Rows = kept
+		}
+		if withKnown {
+			v.Known = &domain.KnownPage{
+				Version: 1,
+				Entries: []domain.KnownEntry{{ID: "K1", Source: domain.KnownSourcePerson, Whose: "alice", Date: "2026-12-31", Text: "Hold releases until green"}},
+			}
+		}
+		fillOverview(&v)
+		return v
+	}
+
+	h := newWorkShell(t, makeBoard(true, false))
+	page, cancel := workBrowser(t)
+	defer cancel()
+
+	// Helper injected in page to check one toggleable fold:
+	// opens/closes via trigger, verifies midpoint height & opacity & duration < 250ms,
+	// verifies end state, and verifies two quick clicks reverse mid-flight to the original state.
+	const probeHelper = `window.__checkFold = async (triggerSel, targetSel, isOpen, clickTwice = true) => {
+		const trigger = document.querySelector(triggerSel);
+		const target = document.querySelector(targetSel);
+		if (!trigger || !target) return "missing:" + triggerSel + "|" + targetSel;
+		const wasOpen = isOpen();
+		// Measure full height if already open, else after opening.
+		let fullH = wasOpen ? target.getBoundingClientRect().height : 0;
+		trigger.click();
+		const anim = target.getAnimations()[0];
+		if (!anim) return "no-anim:" + targetSel;
+		const dur = anim.effect.getTiming().duration;
+		if (!(dur > 0 && dur < 250)) return "bad-dur:" + dur;
+		anim.pause();
+		anim.currentTime = dur / 2;
+		const midH = target.getBoundingClientRect().height;
+		const midO = parseFloat(getComputedStyle(target).opacity);
+		const ov = getComputedStyle(target).overflow;
+		anim.play();
+		await anim.finished.catch(() => {});
+		await new Promise((r) => requestAnimationFrame(r));
+		if (isOpen() === wasOpen) return "wrong-end-1:" + targetSel;
+		if (!wasOpen) fullH = target.getBoundingClientRect().height;
+		if (!(midH > 0 && midH < fullH)) return "mid-height:" + midH + "/" + fullH;
+		if (!(midO > 0 && midO < 1)) return "mid-opacity:" + midO;
+		if (ov !== "hidden") return "not-clipped:" + ov;
+		if (clickTwice) {
+			const beforeTwo = isOpen();
+			trigger.click();
+			const a1 = target.getAnimations()[0];
+			if (!a1) return "no-anim-rev1:" + targetSel;
+			a1.pause();
+			a1.currentTime = a1.effect.getTiming().duration / 2;
+			trigger.click();
+			const a2 = target.getAnimations()[0];
+			if (!a2) return "no-anim-rev2:" + targetSel;
+			await a2.finished.catch(() => {});
+			await new Promise((r) => requestAnimationFrame(r));
+			if (isOpen() !== beforeTwo) return "wrong-end-after-two-clicks:" + targetSel;
+		}
+		return "";
+	};`
+
+	// 1. Desktop (1280px): KR rows fold, more/fewer rows, cancelled rows, live history line, and Expand all.
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length > 0 && !document.querySelector(".kr-rows-tail .skeleton")`)
+	page.Eval(t, probeHelper)
+
+	// 1a. KR rows fold (.kr-band -> .kr-rows).
+	if got := page.EvalString(t, `window.__checkFold('[data-key="kr:kr-1-1"] .kr-band', '[data-key="kr:kr-1-1"] .kr-rows', () => !document.querySelector('[data-key="kr:kr-1-1"] .kr-rows').hidden)`); got != "" {
+		t.Errorf("kr-rows fold: %s", got)
+	}
+	// Re-open KR-1-1 so its children are visible for subsequent checks.
+	page.Eval(t, `document.querySelector('[data-key="kr:kr-1-1"] .kr-band').click()`)
+	page.Wait(t, `!document.querySelector('[data-key="kr:kr-1-1"] .kr-rows').hidden && document.querySelector('[data-key="kr:kr-1-1"] .kr-rows').getAnimations().length === 0`)
+
+	// 1b. More/fewer rows (.kr-more -> .kr-rows-extra).
+	if got := page.EvalString(t, `window.__checkFold('[data-key="kr:kr-1-1"] .kr-more', '[data-key="kr:kr-1-1"] .kr-rows-extra', () => !document.querySelector('[data-key="kr:kr-1-1"] .kr-rows-extra').hidden)`); got != "" {
+		t.Errorf("kr-more fold: %s", got)
+	}
+
+	// 1c. Cancelled rows (.kr-cancel-toggle -> .kr-cancel-rows).
+	page.Eval(t, `document.querySelector('[data-key="kr:kr-1-1"] .kr-cancel-toggle').scrollIntoView({ behavior: "instant", block: "center" })`)
+	if got := page.EvalString(t, `window.__checkFold('[data-key="kr:kr-1-1"] .kr-cancel-toggle', '[data-key="kr:kr-1-1"] .kr-cancel-rows', () => !document.querySelector('[data-key="kr:kr-1-1"] .kr-cancel-rows').hidden)`); got != "" {
+		t.Errorf("kr-cancel-rows fold: %s", got)
+	}
+	if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+		for _, theme := range []string{"light", "dark"} {
+			page.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q`, theme))
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("work-unfold-1280-%s.png", theme)), page.Screenshot(t), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		page.Eval(t, `document.documentElement.dataset.theme = "light"`)
+	}
+
+	// 1d. Numbers below them (.kr-number-history and .kr-cancel-toggle) when they come/go on a live update.
+	page.Eval(t, `document.querySelector('[data-key="kr:kr-1-1"] .kr-number-history').scrollIntoView({ behavior: "instant", block: "center" })`)
+	h.serve(makeBoard(false, false))
+	h.push()
+	if got := page.EvalString(t, `(async () => {
+		const hist = document.querySelector('[data-key="kr:kr-1-1"] .kr-number-history');
+		const start = Date.now();
+		while (!hist.getAnimations().length && !hist.hidden && Date.now() - start < 4000) await new Promise((r) => setTimeout(r, 10));
+		const anim = hist.getAnimations()[0];
+		if (!anim) return "no-anim-hide hidden=" + hist.hidden + " text=" + JSON.stringify(hist.textContent);
+		const fullH = anim.effect.getKeyframes()[0].height;
+		anim.pause();
+		anim.currentTime = anim.effect.getTiming().duration / 2;
+		const midH = hist.getBoundingClientRect().height;
+		anim.play();
+		await anim.finished.catch(() => {});
+		await new Promise((r) => requestAnimationFrame(r));
+		if (!hist.hidden) return "not-hidden-after-remove";
+		if (!(midH > 0 && midH < parseFloat(fullH))) return "mid-height:" + midH + "/" + fullH;
+		return "";
+	})()`); got != "" {
+		t.Errorf("kr-number-history live hide (boards=%d): %s", h.boards.Load(), got)
+	}
+	// Restore history + known strip on live update while scrolled into the tree:
+	// content added above the reader must not push what the reader is looking at.
+	page.Eval(t, `document.querySelector('[data-key="kr:kr-2-1"] .kr-band').scrollIntoView({ behavior: "instant", block: "start" })`)
+	page.Eval(t, `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`)
+	anchorTop := page.EvalInt(t, `Math.round(document.querySelector('[data-key="kr:kr-2-1"] .kr-band').getBoundingClientRect().top)`)
+	h.serve(makeBoard(true, true))
+	h.push()
+	page.Wait(t, `!document.querySelector('[data-key="kr:kr-1-1"] .kr-number-history').hidden && !document.querySelector(".known-strip").hidden`)
+	afterTop := page.EvalInt(t, `Math.round(document.querySelector('[data-key="kr:kr-2-1"] .kr-band').getBoundingClientRect().top)`)
+	if d := afterTop - anchorTop; d < -2 || d > 2 {
+		t.Errorf("refresh above reader moved anchor from %d to %d", anchorTop, afterTop)
+	}
+
+	// 1e. Expand all moves only in-view KRs (off-screen KRs get 0 animations).
+	page.Eval(t, `window.scrollTo(0, 0)`)
+	if got := page.EvalString(t, `(() => {
+		document.querySelector(".work-expand").click();
+		const offscreenAnimated = [...document.querySelectorAll(".kr .kr-rows-extra")].filter((el) => {
+			const r = el.closest(".kr").getBoundingClientRect();
+			return r.top >= innerHeight && el.getAnimations().length > 0;
+		});
+		return offscreenAnimated.length ? "offscreen-animated:" + offscreenAnimated.length : "";
+	})()`); got != "" {
+		t.Errorf("expandAll viewport gating: %s", got)
+	}
+	page.Wait(t, `document.querySelectorAll(".kr-rows-extra").length > 0 && [...document.querySelectorAll(".kr-rows-extra")].every((el) => el.getAnimations().length === 0)`)
+
+	// 2. Phone (390px): native <details> for goal map objective and plan box.
+	setViewport(t, page, 390, 844, true)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".map-well details").length === 2 && !document.querySelector(".kr-rows-tail .skeleton")`)
+	page.Eval(t, probeHelper)
+
+	// 2a. Goal map objective <details> (the second objective starts closed on phone).
+	if got := page.EvalString(t, `window.__checkFold('.map-well[data-objective="o2"] summary', '.map-well[data-objective="o2"] .map-results', () => document.querySelector('.map-well[data-objective="o2"] details').open)`); got != "" {
+		t.Errorf("map objective details fold: %s", got)
+	}
+
+	// 2b. Plan box <details> (starts closed below 900px).
+	if got := page.EvalString(t, `window.__checkFold('.plan-box-summary', '.plan-box-body', () => document.querySelector('.plan-box-details').open)`); got != "" {
+		t.Errorf("plan box details fold: %s", got)
+	}
+	if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+		for _, theme := range []string{"light", "dark"} {
+			page.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q`, theme))
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("work-unfold-390-%s.png", theme)), page.Screenshot(t), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		page.Eval(t, `document.documentElement.dataset.theme = "light"`)
+	}
+
+	// 3. Reduced motion: every kind finishes at once with zero animations.
+	page.Eval(t, `localStorage.clear()`)
+	page.Call(t, "Emulation.setEmulatedMedia", map[string]any{
+		"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}},
+	}, nil)
+	page.Navigate(t, h.srv.URL+"/#/work?rm=1")
+	page.Wait(t, `document.querySelectorAll(".map-well details").length === 2 && !document.querySelector(".kr-rows-tail .skeleton")`)
+	if got := page.EvalString(t, `(() => {
+		const bad = [];
+		const checkInstant = (triggerSel, targetSel, checkFn) => {
+			document.querySelector(triggerSel).click();
+			const target = document.querySelector(targetSel);
+			const active = target.getAnimations().filter((a) => (a.effect?.getTiming?.().duration || 0) > 1);
+			if (active.length !== 0) bad.push("animated:" + targetSel);
+			if (!checkFn()) bad.push("wrong-state:" + targetSel);
+		};
+		checkInstant('.plan-box-summary', '.plan-box-body', () => document.querySelector('.plan-box-details').open === true);
+		checkInstant('.map-well[data-objective="o2"] summary', '.map-well[data-objective="o2"] .map-results', () => document.querySelector('.map-well[data-objective="o2"] details').open === true);
+		checkInstant('[data-key="kr:kr-1-1"] .kr-more', '[data-key="kr:kr-1-1"] .kr-rows-extra', () => !document.querySelector('[data-key="kr:kr-1-1"] .kr-rows-extra').hidden);
+		checkInstant('[data-key="kr:kr-1-1"] .kr-cancel-toggle', '[data-key="kr:kr-1-1"] .kr-cancel-rows', () => !document.querySelector('[data-key="kr:kr-1-1"] .kr-cancel-rows').hidden);
+		checkInstant('[data-key="kr:kr-1-1"] .kr-band', '[data-key="kr:kr-1-1"] .kr-rows', () => document.querySelector('[data-key="kr:kr-1-1"] .kr-rows').hidden === true);
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("reduced motion instant checks failed: %s", got)
 	}
 	page.AssertClean(t)
 }

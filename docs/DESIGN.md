@@ -335,6 +335,7 @@ The plan compares only objectives with an expected value today, since key result
 Dates alone show elapsed time in neutral ink.
 Lasting motion in Work belongs only to live activity — running key result blocks, their running cells, running worker dots, running row rails and active dependency lines — while landed, waiting and queued work stays still.
 Lasting animations run in CSS for elements in view up to 40 at a time, pause when the page is hidden, and stop completely under reduced motion so any frozen frame remains readable.
+Parts that unfold and close in Work share one height-and-opacity helper under 250 ms that clips content, reverses on a second click and snaps to its end state under reduced motion.
 
 ![Figure 11 shows the Work tree with Build, Verify, Review, Audit, Merge and Confirm columns. Selecting Keep empty rows opens its What it did summary in the item Detail pane.](figures/11-visualization-views-mock.png)
 *Figure 11. From Work to item Detail.

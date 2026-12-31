@@ -1,6 +1,6 @@
 import { el, renderHandle } from "./components.js";
 import { t } from "./i18n.js";
-import { frame } from "./motion.js";
+import { frame, reveal, beginUpdate, inView } from "./motion.js";
 import { durationText } from "./time.js";
 import { lastSeg, patchPlanMeter, planMeter, phrase, signed, stageName, stateMark, stateWord, workerLabel, workerTitle } from "./tree.js";
 
@@ -404,19 +404,31 @@ export function createMap(jump, onDraw) {
   const schedule = () => {
     if (!pending && (edges?.length || root.querySelector(".map-arrow"))) pending = frame(draw);
   };
-  const filter = () => {
+  const filter = (animated = false) => {
     const lane = view.lanes?.find((l) => l.objective.id === scope.value);
     all.setAttribute("aria-pressed", String(!lane));
-    for (const node of list.children) node.hidden = !!lane && node.dataset.objective !== scope.value;
+    const wells = [...list.children];
+    const visible = animated ? new Set(wells.filter((n) => !n.hidden && inView(n))) : null;
+    const fx = animated ? beginUpdate(list, true) : null;
+    for (const node of wells) {
+      const show = !lane || node.dataset.objective === scope.value;
+      reveal(node, show, { animated: animated && (show || visible.has(node)), fx, onEnd: animated ? schedule : null });
+    }
     line.replaceChildren(...summary(view, lane, last).filter(Boolean));
     top.querySelector(".map-gauge")?.remove();
     top.append(gauge(view, lane));
     onDraw?.();
     schedule();
   };
-  all.onclick = () => { scope.value = ""; filter(); };
-  scope.onchange = filter;
+  all.onclick = () => { scope.value = ""; filter(true); };
+  scope.onchange = () => filter(true);
   list.onclick = (e) => {
+    const sum = e.target.closest("summary");
+    if (sum && sum.parentElement?.tagName === "DETAILS") {
+      e.preventDefault();
+      reveal(sum.parentElement, undefined, { onEnd: schedule });
+      return;
+    }
     const a = e.target.closest("a");
     if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     e.preventDefault();

@@ -180,7 +180,7 @@
 .kr-outlook { order: 4; flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px var(--space-3); font-size: var(--t-meta); overflow-wrap: anywhere; padding-bottom: 4px; }
 .kr-outlook[hidden] { display: none; }
 .kr-band-inner > .planning { order: 4; flex-basis: 100%; padding-bottom: 4px; }
-.kr-rows[hidden] { display: none; }
+.kr-rows[hidden], .kr-rows-extra[hidden] { display: none; }
 
 /* Cancelled fold and "show more" bar */
 .kr-cancel-toggle, .kr-more { display: block; width: 100%; padding: 8px var(--pad) 8px calc(var(--rail) + var(--pad)); border: none; border-top: 1px solid var(--hair-a); box-shadow: inset 0 1px 0 var(--hair-b); background: none; color: var(--ink-faint); font-size: 12px; text-align: left; cursor: pointer; box-sizing: border-box; }
