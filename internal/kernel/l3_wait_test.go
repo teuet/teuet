@@ -507,6 +507,21 @@ func TestL3WaitKRCompletionOtherOwnerAndAwaited(t *testing.T) {
 		}
 	})
 
+	t.Run("open_goal_before_its_date_is_not_reported_closed", func(t *testing.T) {
+		f := newFixture(t)
+		d := f.create()
+		due := f.clock.at.AddDate(0, 0, 2).Format(time.DateOnly)
+		check(t, f.svc.EditKeyResult(ctx, owner, f.kr.ID, f.kr.Title, domain.GoalFields{DueOn: &due}))
+		cursor := waitCursor(t, f)
+
+		closeAsSystem(t, f, d)
+		f.clock.at = f.clock.at.Add(summaryInterval)
+		res := unwrap(f.svc.WaitInbox(ctx, owner, WaitInboxRequest{Cursor: cursor}))(t)
+		if joined := strings.Join(res.Summary, "\n"); res.TimedOut || strings.Contains(joined, "key result closed:") {
+			t.Fatalf("wake = %+v, want one that leaves the Key Result open", res)
+		}
+	})
+
 	t.Run("awaited_last_item_offers_kr_close", func(t *testing.T) {
 		f := newFixture(t)
 		d := f.create()

@@ -319,7 +319,7 @@ carol|空闲||`,
 
 func TestWorkEmptyKRShowsIdleDate(t *testing.T) {
 	view := workBoard([]wObj{{title: "Release", krs: []wKR{{title: "Ship"}}}})
-	view.Lanes[0].KeyResults[0].Progress.KeyResult.Deadline = &domain.Deadline{DueOn: "2030-01-20"}
+	view.Lanes[0].KeyResults[0].Progress.KeyResult.Deadline = &domain.Deadline{DueOn: "2030-01-20", Ahead: true}
 	h := newWorkShell(t, view)
 	page, cancel := workBrowser(t)
 	defer cancel()

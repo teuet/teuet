@@ -32,6 +32,7 @@ func (r deadlineReader) date(due string, owner domain.ID, closed bool) (*domain.
 		return nil, err
 	}
 	result.Overdue = due < today.Format(time.DateOnly)
+	result.Ahead = due > today.Format(time.DateOnly)
 	result.DueSoon = !result.Overdue && due <= today.AddDate(0, 0, 3).Format(time.DateOnly)
 	return result, nil
 }

@@ -956,13 +956,14 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 		if inStatus[krID] {
 			continue
 		}
-		title := wc.krTitles[krID]
-		if title == "" {
-			if kr, err := r.KeyResult(ctx, krID); err == nil {
-				title = kr.Title
-			}
+		kr, err := r.KeyResult(ctx, krID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
 		}
-		extra = append(extra, fmt.Sprintf("key result closed: %s [%s] — all items closed", cmp.Or(title, string(krID)), shortWaitID(krID)))
+		if !kr.Closed { // open without a line, as before its due date: the item's line explains the wake
+			continue
+		}
+		extra = append(extra, fmt.Sprintf("key result closed: %s [%s] — all items closed", cmp.Or(kr.Title, string(krID)), shortWaitID(krID)))
 	}
 	for id, ev := range wokeGoals {
 		title := wc.objTitles[id]

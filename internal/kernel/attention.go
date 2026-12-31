@@ -134,7 +134,7 @@ func krLandedLines(facts workFacts, member domain.ID) []*domain.StatusLine {
 	var out []*domain.StatusLine
 	for _, kr := range facts.krs {
 		since, ok := landed[kr.ID]
-		ahead := kr.Deadline != nil && !kr.Deadline.Overdue
+		ahead := kr.Deadline != nil && kr.Deadline.Ahead
 		if kr.ID == domain.UnfiledKR || kr.Closed || kr.Paused || open[kr.ID] || !ok || ahead {
 			continue
 		}

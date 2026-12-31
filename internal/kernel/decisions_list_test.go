@@ -48,10 +48,10 @@ func TestOnlyDecisionsReachTheDecisionsList(t *testing.T) {
 		due := f.clock.at.AddDate(0, 0, 2).Format(time.DateOnly)
 		check(t, f.svc.EditKeyResult(t.Context(), owner, f.kr.ID, f.kr.Title, domain.GoalFields{DueOn: &due}))
 		equal(t, "lines before the date", lineOf(unwrap(f.svc.Now(t.Context(), owner.ID))(t).Status, f.kr.ID), nil)
-		f.clock.at = f.clock.at.AddDate(0, 0, 3)
+		f.clock.at = f.clock.at.AddDate(0, 0, 2)
 		lines := decisions(t, f.fixture, f.kr.ID)
 		if len(lines) != 1 || lines[0].Next != "close" {
-			t.Fatalf("decisions from the date = %+v, want to close the goal", lines)
+			t.Fatalf("decisions on the date = %+v, want to close the goal", lines)
 		}
 	})
 }
