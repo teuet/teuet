@@ -880,6 +880,99 @@ func TestWorkJumpGlidePulseInterruptionAndPalette(t *testing.T) {
 	page.AssertClean(t)
 }
 
+func TestWorkJumpTargets(t *testing.T) {
+	items := append(landed(34), wItem{state: domain.DossierRunning, title: "Running check"})
+	h := newWorkShell(t, workBoard([]wObj{
+		{title: "First", krs: []wKR{{items: items}}},
+		{title: "Second", krs: []wKR{{items: landed(5)}}},
+		{title: "Third", krs: []wKR{{items: landed(35)}}},
+	}))
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".w-row").length === 75 && document.documentElement.hasAttribute("data-portal-ready") && !document.querySelector("[data-updating]")`)
+	page.Eval(t, `window.place = (node, top) => window.scrollBy({top: node.getBoundingClientRect().top - top, behavior: "instant"})`)
+	setViewport(t, page, 1280, 600, false)
+	for _, tc := range []struct{ name, target, button string }{
+		{"heading", ".o-block:last-child .o-head", ".rail-entry[data-target='o:o3']"},
+		{"meter", ".o-block:last-child .kr-band", ".o-block:last-child .o-meter-row .meter-seg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page.Eval(t, fmt.Sprintf(`place(document.querySelector(%q), 530)`, tc.target))
+			page.Wait(t, fmt.Sprintf(`!document.querySelector(%q).closest(".o-block").classList.contains("is-compact")`, tc.target))
+			page.Eval(t, fmt.Sprintf(`document.querySelector(%q).click()`, tc.button))
+			page.Wait(t, fmt.Sprintf(`document.querySelector(%q).classList.contains("m-jump")`, tc.target))
+			if got := page.EvalString(t, fmt.Sprintf(`(() => {
+				const r = document.querySelector(%q).getBoundingClientRect();
+				return r.bottom <= innerHeight && Math.abs((r.top + r.bottom - innerHeight) / 2) <= 120 ? "" : String(r.top);
+			})()`, tc.target)); got != "" {
+				t.Errorf("jump left %s at %s instead of centering it", tc.name, got)
+			}
+		})
+	}
+	t.Run("next goal", func(t *testing.T) {
+		setViewport(t, page, 1280, 900, false)
+		page.Eval(t, `place(document.querySelector('.o-block[data-key="o:o2"]'), 400)`)
+		page.Wait(t, `document.querySelector(".o-block").classList.contains("is-compact")`)
+		key(t, page, "]")
+		page.Wait(t, `document.querySelector(".o-block.m-jump, .o-head.m-jump")`)
+		if got := page.EvalString(t, `document.querySelector(".o-block.m-jump, .o-head.m-jump").closest(".o-block").dataset.key`); got != "o:o2" {
+			t.Errorf("next goal = %s, want o:o2", got)
+		}
+	})
+	t.Run("compact header", func(t *testing.T) {
+		page.Eval(t, `place(document.querySelector('.w-row[data-display="running"]'), 110)`)
+		page.Wait(t, `document.querySelector(".o-block").classList.contains("is-compact")`)
+		if got := page.EvalString(t, `(() => {
+			const row = document.querySelector('.w-row[data-display="running"]');
+			const head = row.closest(".o-block").querySelector(".o-head");
+			if (row.getBoundingClientRect().top < head.getBoundingClientRect().bottom) return "covered";
+			document.querySelector(".map-item").click();
+			return row.classList.contains("m-jump") ? "marked" : "scrolled";
+		})()`); got != "marked" {
+			t.Errorf("visible row below compact header = %s, want immediate mark", got)
+		}
+	})
+	t.Run("keyboard", func(t *testing.T) {
+		if got := page.EvalString(t, `(() => {
+			window.scrollTo(0, 0);
+			document.body.dispatchEvent(new KeyboardEvent("keydown", {key: "k", bubbles: true}));
+			return String(scrollY);
+		})()`); got != "0" {
+			t.Errorf("keyboard jumped immediately to %s", got)
+			return
+		}
+		page.Wait(t, `document.querySelector(".w-row.row-selected.m-jump")`)
+	})
+	t.Run("palette", func(t *testing.T) {
+		page.Wait(t, `!document.querySelector(".m-jump")`)
+		page.Eval(t, `place(document.querySelector('.w-row[data-display="running"]'), 400)`)
+		page.Eval(t, `document.querySelector("#btn-search").click()`)
+		page.SetInput(t, ".palette-input", "Running check")
+		page.Eval(t, `document.querySelector(".palette-item").click()`)
+		page.Wait(t, `document.querySelector('.w-row[data-display="running"][aria-current="true"]')`)
+		if !page.Eval(t, `!!document.querySelector('.w-row[data-display="running"].m-jump')`).(bool) {
+			t.Error("palette selection missed the visible row's glow")
+		}
+	})
+	t.Run("cached address", func(t *testing.T) {
+		release := h.holdBoard()
+		page.Navigate(t, h.srv.URL+"/?cached#/work/O1.KR1")
+		page.Wait(t, `document.querySelector(".kr-band.m-jump")`)
+		page.Eval(t, `window.marks = 0;
+			new MutationObserver(records => {
+				for (const record of records) for (const node of record.addedNodes)
+					if (node.classList?.contains("m-jump-glow")) window.marks++;
+			}).observe(document.body, {childList: true, subtree: true})`)
+		release()
+		page.Wait(t, `!document.querySelector("[data-updating]")`)
+		if got := page.EvalString(t, `String(window.marks)`); got != "0" {
+			t.Errorf("fresh board added %s more marks", got)
+		}
+	})
+}
+
 func TestWorkJumpGlidePulseInterruptionAndPalette(t *testing.T) {
 	h := newWorkShell(t, realSizeLiveBoard())
 	page, cancel := workBrowser(t)

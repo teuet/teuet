@@ -72,7 +72,7 @@ function unfoldTo(c) {
 function selectCell(c, resame, opts) {
   unfoldTo(c);
   let row = rowOf(c);
-  if (!row && !W.painted) {
+  if (!W.painted) {
     paintAll();
     unfoldTo(c);
     row = rowOf(c);
@@ -81,25 +81,10 @@ function selectCell(c, resame, opts) {
   markSelected(!resame);
   if (!row || resame) return;
   const reveal = () => {
-    if (!row.isConnected) return;
-    if (!onScreen(row) || opts?.instant) {
-      if (!W.painted) {
-        paintAll();
-        unfoldTo(c);
-        row = rowOf(c) || row;
-      }
-      scrollToAndFlash(row, opts);
-    }
+    if (row.isConnected) scrollToAndFlash(row, opts);
   };
   if (row.isConnected) reveal();
   else frame(reveal);
-}
-
-// onScreen is true once node's own box sits fully inside the visible viewport below any sticky header.
-function onScreen(node) {
-  const r = node.getBoundingClientRect();
-  const top = Math.max(0, parseFloat(getComputedStyle(node).scrollMarginTop) || 0);
-  return r.top >= top && r.bottom <= (window.innerHeight || document.documentElement.clientHeight);
 }
 
 // pick selects an item: one history entry for the first selection, a replace for every move after it, so Back closes the panel.
@@ -238,10 +223,9 @@ function syncNavOffset(height) {
   }
 }
 function activeCutoff() {
-  const base = (W?.rail && isNarrowLayout())
+  return (W?.rail && isNarrowLayout())
     ? Math.ceil(W.rail.getBoundingClientRect().bottom) + 24
     : 140;
-  return window.scrollY > 0 ? Math.max(base, Math.round(window.innerHeight * 0.58)) : base;
 }
 function currentObjective(blocks) {
   if (!W?.scrolled) return 0;
@@ -689,9 +673,7 @@ function onKey(e) {
     const cell = W.cells.get(next?.dossier_id);
     if (cell) {
       pick(cell, next.why === "failed" ? next.stage : "");
-      const row = rowOf(cell);
-      row?.focus({ preventScroll: true });
-      if (row && onScreen(row)) scrollToAndFlash(row);
+      rowOf(cell)?.focus({ preventScroll: true });
     }
   } else if (e.key === previous || e.key === nextObjective) {
     paintAll();
@@ -883,7 +865,7 @@ export async function render(root, ctx = {}) {
   const land = (view) => {
     if (W !== w) return;
     paintBoard(view);
-    followHash();
+    if (!stale || !treeTarget(stale, hashParts().id)) followHash();
   };
   if (stale) {
     root.dataset.updating = "true";

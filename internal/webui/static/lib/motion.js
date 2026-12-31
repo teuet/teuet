@@ -322,11 +322,13 @@ function flushGlideWaiters() {
   for (const fn of fns) fn();
 }
 
-function fullyInView(node, topInset = 0) {
-  if (!node || typeof node.getBoundingClientRect !== "function") return false;
-  const vh = globalThis.innerHeight || globalThis.document?.documentElement?.clientHeight || 0;
-  if (vh <= 0) return false;
-  const r = node.getBoundingClientRect();
+function fullyInView(node, r, vh) {
+  if (!node.matches?.(".w-row") || !r || vh <= 0) return false;
+  const head = node.closest?.(".o-block")?.querySelector(".o-head");
+  const rail = node.closest?.(".work")?.querySelector(".work-rail")?.getBoundingClientRect();
+  let topInset = globalThis.document?.querySelector?.(".topbar")?.getBoundingClientRect().bottom ?? 0;
+  if (head && getComputedStyle(head).position === "sticky") topInset = Math.max(topInset, head.getBoundingClientRect().bottom);
+  if (rail && rail.right > r.left) topInset = Math.max(topInset, rail.bottom);
   const bottom = r.bottom ?? (r.top + (r.height ?? 0));
   if (r.width === 0 && r.height === 0 && r.top === 0 && bottom === 0) return false;
   return r.top >= topInset && bottom <= vh;
@@ -365,7 +367,7 @@ export function scrollToAndFlash(node, { instant = false } = {}) {
   const tall = Boolean(rect && vh > 0 && (rect.height > vh || (head && rect.height > vh - 2 * stickyTop)));
   const markNode = tall && head ? head : node;
   const scrollNode = tall && (sentinel || head) ? (sentinel || head) : node;
-  const inPlace = fullyInView(scrollNode, stickyTop);
+  const inPlace = fullyInView(node, rect, vh);
 
   let clearGlow = null;
   let timer = 0;

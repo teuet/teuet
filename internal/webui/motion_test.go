@@ -210,6 +210,7 @@ if (process.argv[3] === "motion") {
   // Already fully in view: no scroll, only pulse.
   const seenCalls = [];
   const seen = new El();
+  seen.matches = (selector) => selector === ".w-row";
   seen.top = 200;
   seen.scrollIntoView = (o) => seenCalls.push(o);
   m.scrollToAndFlash(seen);

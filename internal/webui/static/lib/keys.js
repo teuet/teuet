@@ -3,6 +3,7 @@
 
 import { el } from "./components.js";
 import { t } from "./i18n.js";
+import { scrollToAndFlash } from "./motion.js";
 
 const ROWS = "[data-key], .item-row, tbody > tr";
 export const VIEW_JUMPS = [
@@ -63,7 +64,8 @@ export function createKeys({ viewRoot, go, palette, blocked }) {
     if (!row) return;
     row.classList.add(SELECTED);
     row.setAttribute("aria-current", "true");
-    row.scrollIntoView({ block: "nearest" });
+    if (row.closest(".work-tree")) scrollToAndFlash(row.querySelector(".kr-band") || row);
+    else row.scrollIntoView({ block: "nearest" });
     announce((row.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120));
   }
 
