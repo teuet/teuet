@@ -9,7 +9,7 @@ import { hasOpenLayer, openLayer } from "./layer.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
 import { el, humanToken, notesAfterDelivery, oneLine, principal, renderInlineCode, renderReading, visibleItemAsks, askRoutingText, mergeWaitText, mergeWaitDetail, waitDetailText, waitingLabel } from "./components.js";
-import { onLangChange, t } from "./i18n.js";
+import { getLang, onLangChange, t } from "./i18n.js";
 import { fmtTime, fmtUSD, principalId, shortHash } from "./format.js";
 import { agoText, elapsedText } from "./time.js";
 import { actionBar } from "./action-bar.js";
@@ -686,7 +686,8 @@ function paintNote(sec, cell, stage) {
   glyph.textContent = GLYPH[status] || GLYPH.pending;
   glyph.setAttribute("aria-label", word(status));
   const bodyEl = sec.querySelector(".ip-stage-body");
-  const key = JSON.stringify([st.from || "", st.artifacts || [], st.design_by || "", st.review_decision || "", st.review_reason || ""]);
+  sec.querySelector(".ip-word").textContent = t(`detail.stage.${stage}`);
+  const key = JSON.stringify([getLang(), st.from || "", st.artifacts || [], st.design_by || "", st.review_decision || "", st.review_reason || ""]);
   if (sec.dataset.noteKey === key && bodyEl.childElementCount > 0 && !bodyEl.dataset.skeleton) return;
   sec.dataset.noteKey = key;
   bodyEl.replaceChildren();
@@ -1111,7 +1112,7 @@ function fileRow(file) {
   const name = el("button", { type: "button", class: "ip-ev ip-file-path mono", "aria-expanded": "false", onclick: open }, file.path);
   return el("li", { dataset: { file: file.path } },
     el("div", { class: "ip-file-row" }, name, el("span", { class: "muted small tabular ip-file-size" }, fmtBytes(file.size)),
-      el("button", { type: "button", class: "btn btn-ghost btn-sm ip-file-dl", onclick: () => load((body) => saveFile(file.path, body)) }, t("detail.artifacts.download"))),
+      el("button", { type: "button", class: "btn btn-ghost btn-sm ip-file-dl", dataset: { i18n: "detail.artifacts.download" }, onclick: () => load((body) => saveFile(file.path, body)) }, t("detail.artifacts.download"))),
     view);
 }
 
@@ -1124,7 +1125,7 @@ function syncFiles(ctx, view) {
   existing?.remove();
   if (!bundle) return;
   const list = el("ul", { class: "ip-file-list" });
-  const section = el("section", { class: "ip-files", dataset: { section: "files", bundle: sha } }, el("h3", { class: "ip-label" }, t("detail.files.title")), list);
+  const section = el("section", { class: "ip-files", dataset: { section: "files", bundle: sha } }, el("h3", { class: "ip-label", dataset: { i18n: "detail.files.title" } }, t("detail.files.title")), list);
   $(".ip-intro").after(section);
   artifactBody(sha, "bundle")
     .then((body) => list.append(...JSON.parse(new TextDecoder().decode(body)).map(fileRow)))

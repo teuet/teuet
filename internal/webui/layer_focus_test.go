@@ -10,6 +10,10 @@ import (
 )
 
 func layerFocusShell(t *testing.T) *workHarness {
+	return layerFocusFixture(t, false)
+}
+
+func layerFocusFixture(t *testing.T, withNotes bool) *workHarness {
 	t.Helper()
 	view := workBoard([]wObj{
 		{title: "Objective One", krs: []wKR{
@@ -19,6 +23,10 @@ func layerFocusShell(t *testing.T) *workHarness {
 			}},
 		}},
 	})
+	if withNotes {
+		row := &view.Lanes[0].KeyResults[0].Rows[0]
+		row.Pipeline = append(row.Pipeline, domain.PipelineStep{Stage: domain.StageDesign, Status: domain.PipelinePassed, DesignBy: "supervisor"})
+	}
 	return newWorkShellWith(t, view, false, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/api/v1/views/dossiers/") {
@@ -33,8 +41,15 @@ func layerFocusShell(t *testing.T) *workHarness {
 				}
 				d["risk"] = map[string]any{"class": "code_config"}
 				d["artifacts"] = []any{map[string]any{"sha256": strings.Repeat("cd", 32), "type": "report", "size": 123, "secret_scan": "clean"}}
+				if withNotes {
+					d["artifacts"] = []any{map[string]any{"sha256": strings.Repeat("ab", 32), "type": "bundle", "size": 123, "secret_scan": "clean"}}
+				}
 				d["runs"] = []any{map[string]any{"id": "run-1", "role": "worker", "runtime": "claude", "model": "opus", "node_id": "node-1", "outcome": "succeeded", "queued_at": "2026-12-11T07:00:00Z", "ended_at": "2026-12-11T07:30:00Z"}}
 				writeTestJSON(w, http.StatusOK, d)
+				return
+			}
+			if withNotes && strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/") {
+				writeTestJSON(w, http.StatusOK, []any{map[string]any{"path": "notes.txt", "size": 5}})
 				return
 			}
 			if r.URL.Path == "/api/v1/auth/session" && r.Method == http.MethodDelete {
@@ -60,6 +75,127 @@ func pressKey(t *testing.T, browser *cdp.Page, key string, code int) {
 	}
 	browser.Call(t, "Input.dispatchKeyEvent", ev, nil)
 	browser.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": key}, nil)
+}
+
+func openLayerItem(t *testing.T, h *workHarness, phone bool) *cdp.Page {
+	t.Helper()
+	b, cancel := workBrowser(t)
+	t.Cleanup(cancel)
+	if phone {
+		setViewport(t, b, 390, 844, true)
+	} else {
+		setViewport(t, b, 1280, 800, false)
+	}
+	b.Navigate(t, h.srv.URL+"/#/work")
+	b.Click(t, ".w-row")
+	b.WaitSelector(t, ".item-panel [data-action=reject]")
+	return b
+}
+
+func TestLayerOwnsItemShortcuts(t *testing.T) {
+	t.Parallel()
+	b := openLayerItem(t, layerFocusShell(t), false)
+	b.Eval(t, holdClock)
+	b.Eval(t, `window.reads = 0; const send = window.fetch; window.fetch = (...args) => {
+		if (String(args[0]).includes("/views/dossiers/")) window.reads++;
+		return send(...args);
+	}`)
+	b.Click(t, "#account-menu > summary")
+	b.Eval(t, `document.querySelector("#btn-sign-out").focus()`)
+	pressKey(t, b, "a", 0)
+	if got := b.EvalString(t, `String(window.reads)`); got != "0" {
+		t.Errorf("account menu let approve read the item")
+		b.WaitSelector(t, "[data-undo]")
+	}
+	pressKey(t, b, "Escape", 27)
+	b.Click(t, "[data-action=approve]")
+	b.WaitSelector(t, "[data-undo]")
+	checkUndo := func(layer string) {
+		t.Helper()
+		pressKey(t, b, "z", 0)
+		if got := b.EvalString(t, `String(!!document.querySelector("[data-undo-toast]:not([data-leaving])"))`); got != "true" {
+			t.Errorf("%s let undo dismiss the toast", layer)
+		}
+	}
+	b.Click(t, "#account-menu > summary")
+	checkUndo("account menu")
+	pressKey(t, b, "Escape", 27)
+	// A different action on the same item would send its pending approval.
+	b.Click(t, "[data-step=next]")
+	b.WaitSelector(t, `[data-action-bar="d-O1.KR1.W2"]`)
+	b.Click(t, "[data-action=reject]")
+	b.WaitSelector(t, "[data-reason-form]")
+	b.Eval(t, `window.reads = 0; document.querySelector("[data-reason-form] button[type=button]").focus()`)
+	checkUndo("reason form")
+	pressKey(t, b, "a", 0)
+	if got := b.EvalString(t, `String(window.reads)`); got != "0" {
+		t.Error("reason form let approve read the item")
+	}
+}
+
+func TestLayerReasonTabStaysInPhoneSheet(t *testing.T) {
+	t.Parallel()
+	b := openLayerItem(t, layerFocusShell(t), true)
+	b.Click(t, "[data-action=reject]")
+	b.WaitSelector(t, "[data-reason-form]")
+	b.Eval(t, `document.querySelector("[data-reason-form] button[type=button]").focus()`)
+	pressKey(t, b, "Tab", 9)
+	if got := b.EvalString(t, `String(document.querySelector(".item-panel").contains(document.activeElement))`); got != "true" {
+		t.Fatal("Tab from Cancel escaped the phone sheet")
+	}
+}
+
+func TestLayerReasonShortcutKeepsDraft(t *testing.T) {
+	t.Parallel()
+	b := openLayerItem(t, layerFocusShell(t), false)
+	b.Click(t, "[data-action=reject]")
+	b.SetInput(t, "[data-reason-input]", "Needs a revision")
+	b.Eval(t, `document.querySelector("[data-reason-form] button[type=button]").focus()`)
+	pressKey(t, b, "r", 0)
+	if got := b.EvalString(t, `document.querySelector("[data-reason-input]").value`); got != "Needs a revision" {
+		t.Errorf("second r replaced the draft with %q", got)
+	}
+	pressKey(t, b, "Escape", 27)
+	b.Wait(t, `!document.querySelector("[data-reason-form]")`)
+	pressKey(t, b, "Escape", 27)
+	if got := b.EvalString(t, `String(!!document.body.dataset.itemOpen)`); got != "false" {
+		t.Fatal("detached form swallowed Escape")
+	}
+}
+
+func TestLayerLanguageUpdatesCachedSectionsAndDraft(t *testing.T) {
+	t.Parallel()
+	b := openLayerItem(t, layerFocusFixture(t, true), false)
+	b.WaitSelector(t, ".ip-file-dl")
+	b.Click(t, "[data-action=reject]")
+	b.SetInput(t, "[data-reason-input]", "Needs a revision")
+	b.Click(t, "#account-menu > summary")
+	b.Click(t, "#btn-lang")
+	b.Wait(t, `document.documentElement.lang === "zh"`)
+	for sel, want := range map[string]string{
+		".ip-note .ip-word": "设计", ".ip-design-by": "由主管要求", ".ip-files h3": "文件",
+		".ip-file-dl": "下载", "[data-reason-send]": "发送", "[data-action=reject]": "驳回",
+	} {
+		if got := b.EvalString(t, `document.querySelector("`+sel+`").textContent`); got != want {
+			t.Errorf("%s = %q, want %q", sel, got, want)
+		}
+	}
+	if got := b.EvalString(t, `document.querySelector("[data-reason-input]").value`); got != "Needs a revision" {
+		t.Errorf("language switch changed draft to %q", got)
+	}
+}
+
+func TestLayerSignOutRemovesItem(t *testing.T) {
+	t.Parallel()
+	b := openLayerItem(t, layerFocusShell(t), false)
+	b.Click(t, "#account-menu > summary")
+	b.Click(t, "#btn-sign-out")
+	b.WaitSelector(t, "#signed-out-page")
+	pressKey(t, b, "Escape", 27)
+	b.Wait(t, `document.getElementById("modal-root").classList.contains("hidden")`)
+	if got := b.EvalString(t, `String(!!document.querySelector(".item-panel"))`); got != "false" {
+		t.Fatal("signed-out page retained the previous item")
+	}
 }
 
 func TestAccountMenuAboveItemPanelAt1280(t *testing.T) {

@@ -7,7 +7,7 @@ import { el, humanToken, principal, renderEmptyState, renderErrorState, renderSt
 import { renderCommit } from "./lib/diff.js";
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
 import { createKeys, paletteKey } from "./lib/keys.js";
-import { bindMenu, dismissMessage, hasOpenLayer, openLayer } from "./lib/layer.js";
+import { bindMenu, closeLayers, dismissMessage, hasOpenLayer, openLayer } from "./lib/layer.js";
 import { frame, reduced, reveal, skeleton, watchPageVisibility } from "./lib/motion.js";
 import { createPalette, initTheme, toggleTheme } from "./lib/palette.js";
 
@@ -509,10 +509,8 @@ function openLoginModal(notice = "") {
   openModal({ title: t("shell.authTitle"), body: form, logo: true, dismiss: false, focus: input });
 }
 
-let accountMenu = null;
-
 async function handleLogout() {
-  accountMenu?.close({ animated: false });
+  closeLayers();
   try {
     await api.logoutSession();
   } catch {
@@ -1165,6 +1163,7 @@ function applyLanguage() {
   for (const node of document.querySelectorAll("[data-i18n-title]")) node.title = t(node.dataset.i18nTitle);
   for (const node of document.querySelectorAll("[data-i18n-aria-label]")) {
     node.setAttribute("aria-label", t(node.dataset.i18nAriaLabel));
+    if (node.matches("[data-reason-input]")) node.placeholder = node.getAttribute("aria-label");
   }
   renderSSEStatus();
   if (state.loaded) renderHealthBar();
@@ -1217,7 +1216,7 @@ export async function start() {
     const same = state.route?.hash === route.hash || (route.view === "work" && dom.viewRoot.firstElementChild?.dataset.view === "work");
     renderActiveRoute({ silent: same });
   });
-  accountMenu = bindMenu(dom.accountMenu);
+  bindMenu(dom.accountMenu);
   dom.drawerClose?.addEventListener("click", closeDrawer);
 
   const palette = createPalette({

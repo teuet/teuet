@@ -36,8 +36,9 @@ function onKeydown(ev) {
     if (top.dismissible()) top.close({ reason: "escape" });
     return;
   }
-  if (ev.key === "Tab" && top.modal) {
-    const list = focusables(top.panel);
+  const modal = ev.key === "Tab" && stack.findLast((l) => l.modal);
+  if (modal) {
+    const list = focusables(modal.panel);
     if (list.length <= 1) {
       ev.preventDefault();
       list[0]?.focus({ preventScroll: true });
@@ -46,10 +47,10 @@ function onKeydown(ev) {
     const first = list[0];
     const last = list[list.length - 1];
     const cur = document.activeElement;
-    if (ev.shiftKey && (cur === first || !top.panel.contains(cur))) {
+    if (ev.shiftKey && (cur === first || !modal.panel.contains(cur))) {
       ev.preventDefault();
       last.focus({ preventScroll: true });
-    } else if (!ev.shiftKey && (cur === last || !top.panel.contains(cur))) {
+    } else if (!ev.shiftKey && (cur === last || !modal.panel.contains(cur))) {
       ev.preventDefault();
       first.focus({ preventScroll: true });
     }
@@ -78,7 +79,11 @@ function syncListeners() {
 }
 syncListeners.on = false;
 
-export const hasOpenLayer = (below) => stack.slice(below ? stack.findIndex((l) => l.node === below) + 1 : 0).some((l) => l.modal);
+export const hasOpenLayer = (below) => below ? stack.at(-1)?.node !== below : stack.some((l) => l.modal);
+
+export function closeLayers() {
+  while (stack.length) stack.at(-1).close({ animated: false, restoreFocus: false });
+}
 
 export function openLayer(opts) {
   const { node, backdrop = null, modal = Boolean(backdrop), outside = true, onClose = null, onClosed = null, exit = null, dur = DUR.leave, escape = true } = opts;
