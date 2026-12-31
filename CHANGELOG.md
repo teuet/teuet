@@ -6,60 +6,74 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.14.0] - 2027-01-01
+
 ### What changes for you
 
-- **The redesigned Work view holds together on real ledgers.** Finished objectives omit "unknown" for pace, achieved key results without items show their achieved mark, running checks name their role instead of "unknown", low rows wrap their key result chips without clipping, the phone objective strip fades at its scrollable edge, the Chinese left column heads figures with "关键结果", and plan summary percentages wrap cleanly.
-- `teuet join` and `teuet setup` automatically configure a signed-in `agy` CLI as a hosted supervisor when Claude and Codex are unavailable, and `teuet node doctor` and join output name the chosen CLI or why each could not be used.
-- Hosted Claude, Codex and agy supervisors on macOS now report idle state, context remaining and token use, wake as soon as they are idle, and compact on their own.
-- **Only live work moves in Work.** Running key result blocks, their running cells, running worker dots, running row rails and active dependency lines carry subtle CSS motion while in view (capped at 40 active animations and paused when the tab is hidden), while landed, waiting and queued items stay still. Meters fill and counts rise once when first seen in a visit, and `prefers-reduced-motion: reduce` stops all motion with meters and numbers at their final values.
-- Supervisors hear when the last open item of a key result closes even if it was filed with `do --detach --kr`.
-- Hosted supervisors still receive a person's rejection or reopening reason (and who gave it) beside the item's present state even if rework finishes while the supervisor is busy or compacting.
-- Red-branch alerts put each failed check's name and summary start first so wakes and `teuet status` keep them even with many suspect items or long summaries, counting what did not fit and pointing to `teuet status --json`.
-- `teuet efficiency` counts explicit `--from`/`--to` bounds to the second, prints sub-day windows with time and UTC in its header, and the Efficiency page explains how shared elapsed seconds are assigned in both languages.
-- Red-branch alerts put each failed check's name and summary start first so wakes and `teuet status` keep them even with many suspect items or long summaries, counting what did not fit and pointing to `teuet status --json`.
-- Hosted agy supervisors wake when idle, report context and token use, and compact after a ready journal under the same policy as Codex.
-- **Join works with your supervisor on duty.** A repeat join follows the same trial, and you can change item caps and make decisions reserved for you from your own CLI.
-- After a delivery lands, a failed required check runs once more on the tip of the working branch before the item goes back for repair.
-- Work opens with a map of every objective and key result. See who is running each item, what waits for a person and which dependencies hold up work. Select a block or item number to reveal it below.
-- Work shows running items first, then decisions due from people, blocked items, queued items and landed work. Each row shows its state and stage progress. Blocked rows name their dependencies, and holders show how many items they hold.
+- **Join works with your supervisor on duty.** A default `teuet join` in v0.13.0 failed once the hosted supervisor took its lease; this release repairs it.
+  A repeat join follows the same trial. You can change item caps and make decisions reserved for you from your own CLI while your supervisor is on duty.
+- **Work opens with a map of every goal.** All objectives appear in creation order, closed ones included, with no Open/Archived switch.
+  The map shows who is running each item, what waits for a person and which dependencies hold up work; selecting a block or item number reveals it below.
+  A navigation left column holds a compact plan summary, every objective in order with state dot, difference to expected and small meter, and shortcuts to decisions and blockers.
+  On phones it collapses to one closed plan line above a scrollable row of objective chips.
+- **States speak one language of shape and colour, and only live work moves.** Rows list running items first, then decisions due from people, blocked items, queued items and landed work.
+  Finished items render in quiet green, and long key results show their first items (at least eight, including all running ones) behind a show-more button.
+  Running blocks, worker dots, row rails and active dependency lines carry subtle motion while in view and pause when the tab is hidden; settled and waiting items stay still, and `prefers-reduced-motion: reduce` stops all motion.
+  Across the web UI, panels use light edges and ambient depth instead of heavy outlines.
+- **Hosted supervisors resume, track context and compact across Claude, Codex and agy, including on macOS.** `teuet join` and `teuet setup` configure a signed-in `agy` CLI as hosted supervisor when Claude and Codex are unavailable, and `teuet node doctor` and join output name the chosen CLI or why each could not be used.
+  All three hosted supervisors resume their conversation on restart, wake when idle, report context remaining and token use, and compact after a ready journal.
+  Claude reads its context window from the running session, and hosted supervisors on macOS now report the same session state.
+- **Item pages show full commits, aligned files and current-round stages.** Opening a commit shows its full object ID, message and diff per repository, with a `<short object ID>.patch` download.
+  Stage files read as aligned rows headed by their run (such as “verifier · attempt 2 · 3h ago”) with quiet clean-scan marks.
+  Each stage keeps “This delivery” apart from “Earlier attempts” with matching counts, and reviewer repairs appear in Build, Verify and Review with their repair transcript.
+- **Efficiency shows every figure, with coverage and exact time windows.** Missing figures read “Not available” with a reason on hover, focus or tap, and non-applicable ones read “does not apply”.
+  Runs without prices or token breakdowns no longer empty their group: totals and averages count measured runs, estimate total-only runs from the same runtime and model, mark partial or estimated figures on single-line cost rows, and skip prior-window comparisons below 80% coverage.
+  Linkage rate counts every landing (nodes report branch commits where the server has no checkout), reopened items count as escaped defects of their first confirmation, effort profiles fall back to model prices, and short or server-ended runs keep their CPU and memory readings.
+  `teuet efficiency` counts explicit `--from`/`--to` bounds to the second with UTC times in sub-day headers, and the page explains shared elapsed seconds in both languages.
+- **Supervisor news and branch alerts stay clear under load.** Red-branch alerts put each failed check's name and summary start first, count what did not fit and point to `teuet status --json`.
+  Hosted supervisors still receive a person's rejection or reopening reason beside an item's current state even if rework finishes while they are busy or compacting, hear when the last open item of a key result closes even when filed with `teuet do --detach --kr`, and can withdraw Asks they opened.
 
-- **Efficiency keeps cost figures in view.** The model, profile and item tables show one mark beside each partial or estimated figure. Hover, focus or tap it to see the run counts and any estimate note.
-- When a reviewer delivers a repair, Build names the reviewer and the delivery, Verify counts its checks and Review shows the repair.
-- **The Board read gives Work a map of its goals.** It includes item states and ranks, counts by state, the latest running item in each key result, current dependencies and the plan comparison for objectives with an expectation today.
-- **Surfaces and controls use light and depth instead of outlines.** Across the web UI, panels use a light top edge, a faint ring and ambient shadow (smaller on nested panels), meters sit in recessed tracks with lit fills, and frosted glass with a light inner edge is used only on the top bar and command palette (falling back to solid surfaces when reduced transparency is requested or backdrop blur is unavailable).
-  Headings use tight tracking at semibold weight, uppercase section labels are removed, figures and handles render in monospace, and landed work renders in quiet green rather than grey while keeping at least 4.5:1 text contrast in both light and dark themes.
-- **Finished objectives stay where they are.** Work lists every objective in the order it was created, closed ones included; the Open / Archived switch is gone.
-  Finished work has the same colours as the rest. A count with a word, such as “656/656 done” or “2/2 closed”, says the state.
-  Readers of the Board view find closed objectives in `lanes` with status `archived`; `archived` stays in the response and is empty.
-- **The files of a stage read as aligned rows.** On the item page every log, commit, patch and receipt is one row with the same columns: what it is, size, short hash, scan result, action.
-  A clean scan is a small mark; “redacted” or “unscanned” is written out.
-  Each list is headed by its run, such as “verifier · attempt 2 · 3h ago”, instead of “run 2”.
-  Readers of an item find `role`, `attempt` and `at` on each entry of `stage_artifacts`.
-- **A commit opens as the commit.** On the item page the commit of a delivery shows its full object ID, its message and its diff, each repository with its own.
-  Its download is the same text, named after the short object ID and ending in `.patch`.
-  Deliveries made before this version show the object ID and the diff and say that the message was not recorded.
-- **Cost and token figures show what was measured.** A run without a price or token breakdown no longer empties the figure of its whole group.
-  `teuet efficiency`, its JSON and the Efficiency page show the figure from the runs that could be counted and say how many those are, for example “119 of 160 runs”.
-  A run that reports only a total is estimated from the other runs of its runtime and model and counted as estimated.
-  Comparisons with the prior window skip figures that are less than 80% complete.
-- **A stage says what it lists.** On the item page each stage keeps “This delivery” apart from “Earlier attempts”, and both headings count their rows.
-  The summary of a stage names both, for example “not started in this round · 3 from earlier attempts”, also in the preview in Work.
-  Build lists every run of the round, Verify keeps earlier check results, and “Nothing recorded” appears only when a stage has neither part.
-- **Efficiency figures that stayed empty get their data.** The linkage rate counts every landing as a commit of its item, also where the server has no checkout of the repository; nodes report what else arrived on the branch.
-  Short merges leave a memory sample, and a run the server ended itself still reports its CPU time and memory.
-  A reopened item counts as an escaped defect of its first confirmation, and the figure names the day the first confirmation is 30 days old.
-  A model profile whose effort has no cost of its own uses the cost of its model for the declared cost share.
-  `metric_def_ver` goes from 7 to 8.
-- **Efficiency shows every figure.** No section, row or column disappears when it has no data.
-  A missing figure reads "Not available" and opens its reason on hover, key press or tap. An incomplete one is marked "partial" with its counts, and one that can never stand reads "does not apply".
-- **Long key results stay short in Work.** Each key result shows its running items and the first of the others, at least eight in all.
-  A button below shows the rest and hides them again; the browser remembers the choice.
-  "Expand all" shows every row; "Collapse all" returns to the first ones.
-- **Cost tables on Efficiency take one line per row.** Figures line up under their headings.
-  A reason or an estimate note is one word that opens on hover, focus or tap, and states the number of runs instead of listing them.
-- **Work's left column is navigation with a compact plan summary.** A ~220 px left column replaces the narrow objective rail and the Plan overview table above the tree.
-  It shows a compact plan summary at the top (reached and target, difference to expected when set, share of time passed, or unknown when missing), every objective in order with state dot, difference and small meter, and shortcuts to matters waiting for a person and to "what holds now".
-  Below 900 px it becomes one closed plan line above the horizontal row of objective chips so the first Work row stays on the first phone screen.
+### Known limits
+
+- Existing credentials stay valid, including those issued for another member before v0.12.0.
+- The supervisor judges the intent of an invitation. A verified quote that names the member can pass even if it says to refuse the invitation.
+- The board still reads finished items' pipelines. Opening it can take longer as history grows.
+- Git deliveries can land before checks and review finish. A failed commit can stay on the branch after a repair is parked or cancelled.
+  Other work can continue. Teuet relies on outside CI to report results. Checks can miss a failure fixed between tested commits.
+  If the failed commit is unknown or several items could be responsible, the supervisor gets a notice only.
+  The notice names at most the newest 20 landings.
+- For several repositories, the automatic scoped Go check lists failing packages on the bases. Use required command checks to test the repositories together.
+  A merge lands one target at a time. If a later target fails, earlier ones stay landed.
+- The server and hosted supervisor run on Linux, macOS or WSL. Native Windows workers require Windows 11.
+- `agy` does not report its context window size, so a hosted `agy` supervisor leaves its context window unknown until `host_l3.context_window` is set in `node.json`.
+- Deliveries made before v0.14.0 do not have recorded commit messages; opening them shows the object ID and diff and notes that the message was not recorded.
+- Estimates use today's declared prices. Runs before v0.11.0 lack separate prompt cache write counts.
+  Without a `cache_write` rate, estimates price writes as input.
+- The first automatic upgrade of a hosted supervisor from v0.10.0 or earlier still changes its lease.
+- Closing a reopened item as right requires proof that the delivery matches the earlier one. A truncated diff alone cannot prove a match.
+
+### Breaking
+
+- **Board view.** Closed objectives now appear in `lanes` with status `archived` in creation order; `archived` stays in the response and is empty.
+  `GET /api/v1/views/board` adds `display_state`, `display_rank`, `running_since`, `worker_unavailable`, `model_unavailable` and `first` on item rows, `counts` on board, lanes and key results, `latest_running`, `latest_running_unavailable` and `difference_unavailable` on key results, `holds` on the board, and `plan`, `expected_objectives`, `difference_unavailable` and `furthest_behind` on `overview`.
+  HTTP views keep `contract_version: 9`.
+- **Item view and commits.** `stage_artifacts` entries add `role`, `attempt` and `at`, and `present` adds `repair_run_id`.
+  `GET /api/v1/dossiers/{id}/commits/{sha256}` serves a delivery's commit ID, message and diff as `text/plain`.
+  Run completion receipts accept `commits` and `landing_counts`; L0 refuses a receipt whose commit message fails the secret scan.
+- **Efficiency.** `metric_def_ver` goes from `7` to `8`. Cost, token and cache-write readings add `coverage` and `cache_write_coverage`, and unavailable cost reasons group by cause with counts instead of listing run IDs.
+  Explicit `--from`/`--to` bounds count to the second, and sub-day CLI headers include time and `UTC`.
+- **Join trial and human decisions.** `POST /api/v1/join/trial` runs or reuses a machine's join trial with a human credential and no supervisor session.
+  Cap-only steers must be sent without planning changes; cap-only steers, human verdicts, side-effect authorization Asks, human addressee Ask withdrawals and proposal rejections work with a human credential while a hosted supervisor holds the lease.
+  `teuet setup` JSON adds `supervisor_note`.
+- **Extension pins.** Pin unmarked contracts and runtime adapters to `v0.14.0`. The runtime handshake stays at `1.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
+
+### Upgrade from v0.13.0
+
+Upgrade the server, command line, nodes and adapters together. Follow [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) to upgrade or roll back.
+
+The database schema does not change for SQLite (v51, `202612302300`) or Postgres (20, `202612302300`); no migrations are added and `teuet serve` writes no pre-upgrade SQLite backup.
+
+A v0.13.0 hosted supervisor running with `upgrade_policy: auto` upgrades and hands over its lease and session without a manual restart. After a manual install, restart the host service as in [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) so it runs v0.14.0, because `contract_version` stays at `9` and the running host will not switch on its own.
 
 ## [0.13.0] - 2026-12-31
 
@@ -1336,7 +1350,8 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/teuet/teuet/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/teuet/teuet/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/teuet/teuet/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/teuet/teuet/compare/v0.10.0...v0.11.0

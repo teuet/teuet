@@ -112,6 +112,16 @@ Members choose whether to run teammates' items. Messages reach running writers,
 and outside checks can send a failed landing back to its item. Extension authors
 can check runtimes, notifiers and message verifiers offline. See [CHANGELOG](../CHANGELOG.md).
 
+## Shipped in v0.14.0
+
+A default join completes while the hosted supervisor is on duty, and `join` and
+`setup` can place `agy` on duty alongside Claude and Codex, with resume, context
+tracking and compaction on Linux and macOS. Work opens with a goal map, keeps
+objectives in creation order, renders states with one shape-and-colour language
+and animates only live work. Item pages show full commits and aligned stage
+files, and Efficiency keeps every figure visible with partial coverage marks and
+second-accurate windows. See [CHANGELOG](../CHANGELOG.md).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel
@@ -143,7 +153,6 @@ Operators can recover failed work and maintain nodes without custom supervision.
 Operators can spot a blocker quickly and small changes land with little overhead.
 
 - Render all four cold views in under two seconds on a throttled 390 px phone.
-- Show coverage gaps and complete delivery evidence.
 - Reduce delays from dispatch through confirmation.
 
 **Exit** — All four views meet the budget, a small item's median delivery time is at most 25 minutes and review, verification and audit consume at most 15% of fleet time.
