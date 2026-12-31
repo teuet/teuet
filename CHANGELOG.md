@@ -16,6 +16,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Scrolling through a long Work page costs the browser clearly less.** Sliced key result row lists (`.kr-rows[data-sliced="true"]`) now use `content-visibility: auto` with row-count-based intrinsic heights (`--h-w` and `--h-w-live`) and `overflow-clip-margin: 6px` so off-screen key results skip hit testing and painting while keeping jumps, glow, find in page, sticky headers, folding, tooltips, and focus rings working as before.
+
 - **Pages take their shape at once and stay still while loading.** Work now reserves the full phone height of the goal bar, shows a goal-line placeholder filling the first screen of the map, hides the map legend, view switch and sidebar shortcuts until data arrives, and measures the map with portal fonts already active; Insights and Activity paint their title, switch and controls before the first read finishes, and Efficiency reserves the wrapped window note line on phones.
 
 - **Folding a key result in Work moves only what it has to move.** Key result blocks now carry `contain: layout style` so folding or unfolding one no longer forces PrePaint across every key result below it, without changing layout, tooltips, focus rings, sticky headers, or jump targets.
