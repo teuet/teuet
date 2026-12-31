@@ -245,9 +245,9 @@
 /* Opens instantly: high-rate keyboard surfaces get no entrance motion. */
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; padding: 0; }
 .float-layer { background: var(--sheen), var(--s3); border: 0; border-radius: var(--r-block); box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), var(--amb-2); }
-.palette-scrim { position: fixed; inset: 0; z-index: 80; background: var(--scrim); display: flex; justify-content: center; align-items: flex-start; padding-top: 14vh; animation: fade-in 160ms var(--ease-out); }
+.palette-scrim { position: fixed; inset: 0; z-index: 80; background: var(--scrim); display: flex; justify-content: center; align-items: flex-start; padding-top: 14vh; }
 /* Command palette: glass (2 of 2 glass surfaces), solid when backdrop-filter is absent or reduced transparency is requested. */
-.palette-box { width: min(560px, calc(100vw - 24px)); max-height: 70vh; display: flex; flex-direction: column; overflow: hidden; background: var(--s1); border: 0; border-radius: var(--r-block); box-shadow: var(--glass-shadow), var(--edge-ring); animation: layer-pop-in 160ms var(--ease-out); }
+.palette-box { width: min(560px, calc(100vw - 24px)); max-height: 70vh; display: flex; flex-direction: column; overflow: hidden; background: var(--s1); border: 0; border-radius: var(--r-block); box-shadow: var(--glass-shadow), var(--edge-ring); }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .palette-box { background: var(--glass); -webkit-backdrop-filter: blur(20px) saturate(135%); backdrop-filter: blur(20px) saturate(135%); }
 }
@@ -260,7 +260,7 @@
 .palette-kbd { font-family: var(--font-mono); color: var(--ink-2); font-size: 11px; padding: 1px 6px; border: 0; border-radius: var(--r-tag); background: var(--s2); box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1); white-space: nowrap; flex-shrink: 0; }
 .palette-empty { padding: 10px; color: var(--ink-faint); }
 .shortcuts-scrim { align-items: center; padding-top: 0; }
-.shortcuts { width: min(440px, calc(100vw - 24px)); max-height: 80vh; overflow-y: auto; padding: 18px 22px; animation: layer-pop-in 160ms var(--ease-out); }
+.shortcuts { width: min(440px, calc(100vw - 24px)); max-height: 80vh; overflow-y: auto; padding: 18px 22px; }
 .shortcuts-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .shortcut-list { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 8px 18px; margin: 12px 0 0; }
 .shortcut-list dd { margin: 0; }
@@ -657,7 +657,6 @@ code, pre, kbd, .mono, .tabular, .num, .brand-mark, .auth-principal, .kpi-value,
 @keyframes rise-in { from { transform: translateY(24px); opacity: 0; } }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes pop-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 8px)); } }
-@keyframes layer-pop-in { from { opacity: 0; transform: translateY(8px); } }
 
 /* ---------- Code and diff ---------- */
 .code-block {

@@ -4,7 +4,8 @@
 // Selection is the URL: opening pushes one history entry, moving to another item replaces it, so Back closes.
 
 import { boardLanes, sameItem, boardView, boardSnapshot, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
-import { slide, skeleton, whenSlow, reduced, frame, animate, resize, reveal, scrollToAndFlash } from "./motion.js";
+import { slide, skeleton, whenSlow, reduced, frame, animate, resize, reveal, scrollToAndFlash, finishAnimations } from "./motion.js";
+import { openLayer } from "./layer.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
 import { el, humanToken, notesAfterDelivery, oneLine, principal, renderInlineCode, renderReading, visibleItemAsks, askRoutingText, mergeWaitText, mergeWaitDetail, waitDetailText, waitingLabel } from "./components.js";
@@ -797,7 +798,7 @@ function historySection(view) {
 
 // ---- the panel -----------------------------------------------------------------------------------------------------------
 
-const S = { ctx: null, handle: "", stage: "", panel: null, scrim: null, bar: null, seq: 0, pushed: false, closing: false, full: false, opener: null, entry: null, sig: "", off: [], order: [] };
+const S = { ctx: null, handle: "", stage: "", panel: null, scrim: null, bar: null, layer: null, syncRoute: true, dragOffset: 0, seq: 0, pushed: false, closing: false, full: false, opener: null, entry: null, sig: "", off: [], order: [] };
 const phone = () => !!globalThis.matchMedia?.("(max-width: 640px)").matches;
 
 // Three segments identify an item handle even before the board arrives. IDs
@@ -866,7 +867,7 @@ function build() {
     el("section", { class: "ip-attempts", dataset: { section: "attempts" } }),
     el("section", { class: "ip-records", dataset: { section: "records" } }));
   const panel = el("aside", { class: "item-panel", role: "dialog", tabindex: "-1", "aria-modal": phoneMode ? "true" : "false", "aria-labelledby": "ip-title", dataset: { itemPanel: "", mode: phoneMode ? "sheet" : "panel" } }, head, body);
-  const scrim = phoneMode ? el("div", { class: "ip-scrim", dataset: { itemScrim: "" }, onclick: () => closeItem() }) : null;
+  const scrim = phoneMode ? el("div", { class: "ip-scrim", dataset: { itemScrim: "" } }) : null;
   return { panel, scrim, head, body };
 }
 
@@ -1509,6 +1510,8 @@ function mount() {
   S.panel = panel;
   S.scrim = scrim;
   S.bar = null;
+  S.syncRoute = true;
+  S.dragOffset = 0;
   panel.dataset.full = S.full ? "1" : "";
   document.body.dataset.itemFull = S.full ? "1" : "";
   if (scrim) document.body.append(scrim);
@@ -1517,16 +1520,58 @@ function mount() {
   if (toasts) body.before(toasts);
   document.body.dataset.itemOpen = "1";
   const sheet = panel.dataset.mode === "sheet";
-  slide(panel, { from: sheet ? "bottom" : "right", open: true }).then(() => panel.getAnimations?.().forEach((a) => a.cancel()));
-  if (scrim) animate(scrim, [{ opacity: 0 }, { opacity: 1 }], { dur: "panel" });
   const onKey = (e) => keydown(e);
-  document.addEventListener("keydown", onKey);
+  const keyHost = sheet ? panel : document;
+  keyHost.addEventListener("keydown", onKey);
   // A width change (rotation, the side panel's own breakpoint) moves the glyph column; redraw the rail's
   // measured segments rather than leave them at the previous layout's positions.
   const onResize = () => paintRail(S.entry?.cell);
   addEventListener("resize", onResize);
-  S.off = [() => document.removeEventListener("keydown", onKey), () => removeEventListener("resize", onResize)];
+  S.off = [() => keyHost.removeEventListener("keydown", onKey), () => removeEventListener("resize", onResize)];
   if (sheet) S.off.push(...sheetGestures(panel, head, body));
+  S.layer = openLayer({
+    node: panel,
+    backdrop: scrim,
+    modal: sheet,
+    outside: sheet,
+    opener: S.opener,
+    focus: panel,
+    escape: (ev) => !ev.target.closest?.("input,textarea,select,[contenteditable]"),
+    exit: () => {
+      const off = S.dragOffset;
+      S.dragOffset = 0;
+      if (off) return [{ transform: `translateY(${off}px)` }, { transform: "translateY(100%)" }];
+      return sheet
+        ? [{ transform: "translateY(0)" }, { transform: "translateY(100%)" }]
+        : [{ transform: "translateX(0)" }, { transform: "translateX(100%)" }];
+    },
+    onClose: () => {
+      S.closing = true;
+      S.seq++;
+      S.handle = "";
+      S.off.forEach((f) => f());
+      S.off = [];
+      delete document.body.dataset.itemOpen;
+      if (!S.opener?.isConnected) {
+        const fallback = document.querySelector(`[data-key="${CSS.escape(panel.dataset.handle || "")}"]`);
+        fallback?.focus?.({ preventScroll: true });
+      }
+      if (S.syncRoute) {
+        S.syncRoute = false;
+        const pushed = S.pushed;
+        S.pushed = false;
+        if (pushed) history.back();
+        else if (itemRoute()) location.replace("#/work");
+      }
+    },
+    onClosed: () => {
+      if (S.closing && S.panel === panel) teardown();
+    },
+  });
+  if (!reduced()) {
+    slide(panel, { from: sheet ? "bottom" : "right", open: true }).then(() => panel.getAnimations?.().forEach((a) => a.cancel()));
+    if (scrim) animate(scrim, [{ opacity: 0 }, { opacity: 1 }], { dur: "panel" });
+  }
 }
 
 function teardown() {
@@ -1534,41 +1579,29 @@ function teardown() {
   S.off = [];
   const toasts = $("#toast-stack");
   if (toasts) document.body.append(toasts);
+  finishAnimations(S.panel);
+  finishAnimations(S.scrim);
   S.panel?.remove();
   S.scrim?.remove();
-  Object.assign(S, { panel: null, scrim: null, bar: null, closing: false, handle: "" });
+  Object.assign(S, { panel: null, scrim: null, bar: null, layer: null, syncRoute: true, dragOffset: 0, closing: false, handle: "" });
   delete document.body.dataset.itemOpen;
   delete document.body.dataset.itemFull;
 }
 
-// closeVisual runs the close transition (from `offset` px when a drag released it) and removes the panel.
-async function closeVisual(offset = 0) {
+// closeVisual runs the shared layer close transition without mutating history (used on hashchange).
+function closeVisual(offset = 0) {
   if (!S.panel || S.closing) return;
-  const { panel, scrim } = S;
-  S.closing = true;
-  S.seq++;
-  S.handle = "";
-  S.off.forEach((f) => f());
-  S.off = [];
-  delete document.body.dataset.itemOpen;
-  const back = S.opener?.isConnected ? S.opener : document.querySelector(`[data-key="${CSS.escape(panel.dataset.handle || "")}"]`);
-  back?.focus?.({ preventScroll: true });
-  panel.getAnimations?.().forEach((a) => a.cancel());
-  const sheet = panel.dataset.mode === "sheet";
-  if (scrim) animate(scrim, [{ opacity: Number(scrim.style.opacity || 1) }, { opacity: 0 }], { fill: "both" });
-  if (offset && !reduced()) await animate(panel, [{ transform: `translateY(${offset}px)` }, { transform: "translateY(100%)" }], { fill: "both" })?.finished.catch(() => {});
-  else await slide(panel, { from: sheet ? "bottom" : "right", open: false });
-  if (S.closing && S.panel === panel) teardown();
+  S.syncRoute = false;
+  S.dragOffset = offset;
+  S.layer?.close();
 }
 
 // closeItem closes the panel and restores #/work: one history step back when opening pushed one, else a replace.
 export function closeItem(offset = 0) {
   if (!S.panel || S.closing) return;
-  const pushed = S.pushed;
-  S.pushed = false;
-  closeVisual(offset);
-  if (pushed) history.back();
-  else if (itemRoute()) location.replace("#/work");
+  S.syncRoute = true;
+  S.dragOffset = offset;
+  S.layer?.close();
 }
 
 // Invalidate prefetches too. A poll, manual refresh or event without a dossier ID
@@ -1610,13 +1643,9 @@ addEventListener("hashchange", () => {
 function keydown(e) {
   if (!S.panel || S.closing) return;
   const typing = e.target.closest?.("input,textarea,select,[contenteditable]");
-  if (e.key === "Tab" && phone()) return trap(e);
   if (e.metaKey || e.ctrlKey || e.altKey || typing) return;
-  if (e.key === "Escape") {
-    const layer = (id) => { const n = document.getElementById(id); return n && !n.classList.contains("hidden"); };
-    if (layer("evidence-drawer") || layer("modal-root")) return;
-    return void closeItem();
-  }
+  const layer = (id) => { const n = document.getElementById(id); return n && !n.classList.contains("hidden"); };
+  if (layer("evidence-drawer") || layer("modal-root")) return;
   if (e.key === "j" || e.key === "k") {
     // The shell also binds j/k to the background row list (lib/keys.js, on window); stop it here so stepping
     // within the KR never also moves the hidden list behind the panel.
@@ -1636,15 +1665,6 @@ function keydown(e) {
     const item = { dossier_id: S.entry.view.dossier.id, handle: S.handle, state: "delivered", view: S.entry.view };
     act(S.ctx, item, e.key === "a" ? "approve" : "reject");
   }
-}
-
-function trap(e) {
-  const nodes = [...S.panel.querySelectorAll("button:not([disabled]),a[href],input,summary,[tabindex]:not([tabindex='-1'])")].filter((n) => n.getClientRects().length);
-  if (!nodes.length) return;
-  const [firstNode, lastNode] = [nodes[0], nodes[nodes.length - 1]];
-  if (!S.panel.contains(document.activeElement)) { e.preventDefault(); firstNode.focus(); }
-  else if (e.shiftKey && document.activeElement === firstNode) { e.preventDefault(); lastNode.focus(); }
-  else if (!e.shiftKey && document.activeElement === lastNode) { e.preventDefault(); firstNode.focus(); }
 }
 
 // ---- the phone sheet: dragging down from the header, or from a body scrolled to its top -------------------------------

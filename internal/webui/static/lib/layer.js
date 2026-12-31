@@ -32,6 +32,7 @@ function onKeydown(ev) {
   if (!stack.length) return;
   const top = stack[stack.length - 1];
   if (ev.key === "Escape") {
+    if (typeof top.escape === "function" && !top.escape(ev)) return;
     ev.preventDefault();
     ev.stopPropagation();
     if (top.dismissible()) top.close({ reason: "escape" });
@@ -60,6 +61,7 @@ function onKeydown(ev) {
 function onDocClick(ev) {
   if (!stack.length) return;
   const top = stack[stack.length - 1];
+  if (!top.outside) return;
   const t = ev.target;
   if (top.panel.contains(t) || top.trigger?.contains(t)) return;
   if (top.backdrop && t !== top.backdrop) return;
@@ -80,7 +82,7 @@ syncListeners.on = false;
 export const hasOpenLayer = () => stack.some((l) => l.modal);
 
 export function openLayer(opts) {
-  const { node, backdrop = null, modal = Boolean(backdrop), onClose = null, onClosed = null, exit = null, dur = DUR.leave, escape = true } = opts;
+  const { node, backdrop = null, modal = Boolean(backdrop), outside = true, onClose = null, onClosed = null, exit = null, dur = DUR.leave, escape = true } = opts;
   const isDetails = node.tagName === "DETAILS";
   const panel = isDetails ? ([...node.children].find((c) => c.tagName !== "SUMMARY") || node) : node;
   const trigger = opts.trigger ?? (isDetails ? node.querySelector(":scope > summary") : null);
@@ -162,7 +164,7 @@ export function openLayer(opts) {
     if (!animated) return void finish();
     const frames = typeof exit === "function" ? exit() : exit;
     if (backdrop && backdrop !== panel) {
-      leave(backdrop, { frames: [{ opacity: 1 }, { opacity: 0 }], dur, remove: false });
+      leave(backdrop, { frames: [{ opacity: Number(backdrop.style.opacity || 1) }, { opacity: 0 }], dur, remove: false });
     }
     leave(panel, { frames, dur, onEnd: finish });
   };
@@ -173,9 +175,11 @@ export function openLayer(opts) {
     backdrop,
     trigger,
     modal,
+    outside,
+    escape,
     close,
     cleanup: () => { if (modal) panel.removeEventListener("keydown", stopModalKey); },
-    dismissible: () => escape && !hasTyped(panel),
+    dismissible: () => Boolean(escape) && !hasTyped(panel),
   };
   state.entry = entry;
   stack.push(entry);
@@ -209,13 +213,20 @@ export function bindMenu(details) {
   return { open, close, isOpen };
 }
 
+const messageExit = (node) => (node.closest?.(".item-panel")
+  ? [{ opacity: 1 }, { opacity: 0 }]
+  : [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(24px)" }]);
+
 // dismissMessage runs a short mirrored exit via leave() on a toast message and makes it inert at once.
-export function dismissMessage(node) {
+export function dismissMessage(node, opts = {}) {
   if (!node || !node.isConnected || node.dataset.leaving === "true") return Promise.resolve();
+  const entry = byNode.get(node)?.entry;
+  if (entry) {
+    const restoreFocus = opts.restoreFocus ?? node.contains(document.activeElement);
+    entry.close({ ...opts, restoreFocus });
+    return Promise.resolve();
+  }
   node.inert = true;
   node.dataset.leaving = "true";
-  const frames = node.closest?.(".item-panel")
-    ? [{ opacity: 1 }, { opacity: 0 }]
-    : [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(24px)" }];
-  return leave(node, { frames, dur: DUR.leave });
+  return leave(node, { frames: messageExit(node), dur: DUR.leave });
 }

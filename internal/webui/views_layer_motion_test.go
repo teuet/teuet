@@ -73,7 +73,7 @@ func TestFloatingLayersUnified(t *testing.T) {
 				writeTestJSON(w, http.StatusOK, dossierPayload)
 			case r.URL.Path == "/api/v1/audit":
 				writeTestJSON(w, http.StatusOK, auditPayload)
-			case strings.HasPrefix(r.URL.Path, "/api/v1/dossiers/") && r.Method == http.MethodPost:
+			case (strings.HasPrefix(r.URL.Path, "/api/v1/dossiers/") || r.URL.Path == "/api/v1/verdicts") && r.Method == http.MethodPost:
 				writeTestJSON(w, http.StatusOK, map[string]any{"ok": true})
 			default:
 				next.ServeHTTP(w, r)
@@ -197,6 +197,7 @@ func TestFloatingLayersUnified(t *testing.T) {
 			ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 		}, () => modal.classList.contains("hidden") && modal.textContent === "");
 		if (exitRes) return "sheet-exit:" + exitRes;
+		if (document.activeElement !== sum) return "sheet-focus-not-returned-to-more:" + (document.activeElement?.tagName || "");
 		return "";
 	})()`); got != "" {
 			t.Errorf("action sheet: %s", got)
@@ -232,11 +233,16 @@ func TestFloatingLayersUnified(t *testing.T) {
 			t.Errorf("evidence drawer: %s", got)
 		}
 
-		// 1e. Command palette and Shortcuts overlay: focus in/back, Escape, click outside, mirrored exit.
+		// 1e. Command palette and Shortcuts overlay: open at once (no entrance animation), focus in/back, Escape, click outside, mirrored exit.
 		if got := page.EvalString(t, `(async () => {
 		const searchBtn = document.getElementById("btn-search");
 		searchBtn.focus();
 		searchBtn.click();
+		const palScrim = document.getElementById("palette");
+		const palBox = document.querySelector("#palette .palette-box");
+		if (getComputedStyle(palScrim).animationName !== "none" || getComputedStyle(palBox).animationName !== "none") {
+			return "palette-should-open-instantly:" + getComputedStyle(palScrim).animationName + "/" + getComputedStyle(palBox).animationName;
+		}
 		const input = document.querySelector("#palette .palette-input");
 		if (!input || document.activeElement !== input) return "palette-focus-not-in";
 		const palExit = await window.__checkExit("#palette .palette-box", () => {
@@ -244,11 +250,12 @@ func TestFloatingLayersUnified(t *testing.T) {
 		}, () => !document.querySelector("#palette"));
 		if (palExit) return "palette-exit:" + palExit;
 		if (document.activeElement !== searchBtn) return "palette-focus-not-returned:" + (document.activeElement?.id || "");
-		// Shortcuts overlay: open via ?, close via click outside.
+		// Shortcuts overlay: open via ? (no entrance animation), close via click outside.
 		searchBtn.focus();
 		document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true, cancelable: true }));
 		const sc = document.getElementById("shortcuts");
 		if (!sc || !sc.contains(document.activeElement)) return "shortcuts-focus-not-in";
+		if (getComputedStyle(sc).animationName !== "none") return "shortcuts-should-open-instantly:" + getComputedStyle(sc).animationName;
 		const scExit = await window.__checkExit("#shortcuts", () => {
 			document.querySelector(".shortcuts-scrim").click();
 		}, () => !document.querySelector("#shortcuts"));
@@ -258,23 +265,44 @@ func TestFloatingLayersUnified(t *testing.T) {
 			t.Errorf("palette/shortcuts: %s", got)
 		}
 
-		// 1f. Toast / message exit: real undo toast runs leave() exit animation and is inert while leaving.
+		// 1f. Toast / message: enters openLayer (focus in, Undo returns focus, Escape closes and returns focus), runs leave() exit.
 		if got := page.EvalString(t, `(async () => {
-		document.querySelector('.action-bar [data-action="approve"]').click();
+		const approveBtn = document.querySelector('.action-bar [data-action="approve"]');
+		approveBtn.focus();
+		approveBtn.click();
 		const deadline = Date.now() + 2000;
 		while (!document.querySelector("#toast-stack [data-undo]") && Date.now() < deadline) {
 			await new Promise((r) => setTimeout(r, 15));
 		}
 		const toast = document.querySelector("#toast-stack .toast");
-		if (!toast) return "toast-did-not-open";
-		return await window.__checkExit("#toast-stack .toast", () => {
-			document.querySelector("#toast-stack [data-undo]").click();
+		const undoBtn = document.querySelector("#toast-stack [data-undo]");
+		if (!toast || !undoBtn) return "toast-did-not-open";
+		if (document.activeElement !== undoBtn) return "toast-did-not-take-focus:" + (document.activeElement?.tagName || "");
+		const undoExit = await window.__checkExit("#toast-stack .toast", () => {
+			undoBtn.click();
 		}, () => !toast.isConnected);
+		if (undoExit) return "toast-undo-exit:" + undoExit;
+		if (document.activeElement !== approveBtn) return "toast-undo-focus-not-returned:" + (document.activeElement?.tagName || "");
+		// Re-approve and dismiss via Escape: closes through openLayer and returns focus.
+		approveBtn.focus();
+		approveBtn.click();
+		const deadline2 = Date.now() + 2000;
+		while (!document.querySelector("#toast-stack [data-undo]") && Date.now() < deadline2) {
+			await new Promise((r) => setTimeout(r, 15));
+		}
+		const toast2 = document.querySelector("#toast-stack .toast");
+		if (!toast2) return "toast2-did-not-open";
+		const escExit = await window.__checkExit("#toast-stack .toast", () => {
+			document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+		}, () => !toast2.isConnected);
+		if (escExit) return "toast-escape-exit:" + escExit;
+		if (document.activeElement !== approveBtn) return "toast-escape-focus-not-returned:" + (document.activeElement?.tagName || "");
+		return "";
 	})()`); got != "" {
 			t.Errorf("toast exit: %s", got)
 		}
 
-		// --- 2. Phone (390px): account menu directly below its button (not 54px below) & bottom sheet animates ---
+		// --- 2. Phone (390px): account menu directly below its button (not 54px below) & item sheet uses shared lifecycle ---
 		setViewport(t, page, 390, 844, true)
 		if got := page.EvalString(t, `(async () => {
 		const sum = document.querySelector("#account-menu > summary");
@@ -292,6 +320,36 @@ func TestFloatingLayersUnified(t *testing.T) {
 		return "";
 	})()`); got != "" {
 			t.Errorf("phone account menu placement: %s", got)
+		}
+
+		// 2b. Phone item sheet: closing marks panel and scrim inert with pointer-events: none during leave().
+		page.Navigate(t, h.srv.URL+"/#/work")
+		page.Wait(t, `document.querySelector('[data-key="w:`+string(dossierID)+`"]') !== null && document.querySelector(".item-panel") === null`)
+		if got := page.EvalString(t, `(async () => {
+		const row = document.querySelector('[data-key="w:`+string(dossierID)+`"]');
+		row.focus();
+		row.click();
+		const deadline = Date.now() + 2000;
+		while (!document.querySelector('.item-panel[data-mode="sheet"]') && Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 15));
+		}
+		const panel = document.querySelector('.item-panel[data-mode="sheet"]');
+		const scrim = document.querySelector(".ip-scrim");
+		if (!panel || !scrim) return "phone-sheet-did-not-open";
+		await new Promise((r) => setTimeout(r, 240));
+		scrim.click();
+		const panelInert = panel.inert === true && panel.dataset.leaving === "true" && getComputedStyle(panel).pointerEvents === "none";
+		const scrimInert = scrim.inert === true && scrim.dataset.leaving === "true" && getComputedStyle(scrim).pointerEvents === "none";
+		if (!panelInert || !scrimInert) return "phone-sheet-not-inert:panel=" + panelInert + ",scrim=" + scrimInert;
+		const anim = panel.getAnimations().find((a) => a.playState === "running");
+		if (!anim) return "phone-sheet-no-exit-anim";
+		await anim.finished.catch(() => {});
+		await new Promise((r) => requestAnimationFrame(r));
+		await new Promise((r) => requestAnimationFrame(r));
+		if (document.querySelector(".item-panel") || document.querySelector(".ip-scrim")) return "phone-sheet-still-mounted";
+		return "";
+	})()`); got != "" {
+			t.Errorf("phone item sheet: %s", got)
 		}
 
 		// --- 4. Reduced motion: instant end state with no exit animation, focus still moves in & back ---
@@ -337,6 +395,11 @@ func TestFloatingLayersUnified(t *testing.T) {
 		if (!toast) return "reduced-toast-did-not-open";
 		document.querySelector("#toast-stack [data-undo]").click();
 		if (toast.isConnected) return "reduced-toast-not-instant";
+		// Phone item sheet closes synchronously under reduced motion (no 120ms opacity fade).
+		const closeBtn = document.querySelector('.item-panel[data-mode="sheet"] [data-close]');
+		if (!closeBtn) return "reduced-sheet-missing";
+		closeBtn.click();
+		if (document.querySelector(".item-panel") || document.querySelector(".ip-scrim")) return "reduced-sheet-not-instant";
 		return "";
 	})()`); got != "" {
 			t.Errorf("reduced motion: %s", got)

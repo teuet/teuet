@@ -53,7 +53,7 @@ export function actionBar(ctx, cell, view) {
   const [primary, more] = barActions(cell.state, isOwner);
   let menuCtrl = null;
   const button = (name) => el("button", { type: "button", class: `btn ${TONE[name]}`, dataset: { action: name }, onclick: () => {
-    menuCtrl?.close({ animated: false, restoreFocus: false });
+    menuCtrl?.close({ animated: false });
     act(ctx, item, name);
   } }, t(`action.${name}`));
   const asks = visibleItemAsks(view)
