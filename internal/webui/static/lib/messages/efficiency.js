@@ -238,7 +238,6 @@ export const messages = {
   "reason.no run reported tokens": { en: "no run reported tokens", zh: "没有运行上报令牌用量" },
   "reason.no worker run reported tokens": { en: "no worker run reported tokens", zh: "没有执行者的运行上报令牌用量" },
   "reason.estimated cost is zero": { en: "estimated cost is zero", zh: "估算成本为零" },
-  "reason.no confirmed dossiers in the window": { en: "no confirmed items in the window", zh: "此时段没有已确认的事项" },
   "reason.worker runs only": { en: "worker runs only", zh: "仅限执行者的运行" },
   "reason.no confirmed items": { en: "no confirmed items", zh: "没有已确认的事项" },
   "reason.no worker delivery results": { en: "no worker delivery results", zh: "没有执行者的交付结果" },

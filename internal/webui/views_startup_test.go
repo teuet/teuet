@@ -206,3 +206,71 @@ func TestDeferredViewOpensAfterServerReturns(t *testing.T) {
 		t.Fatalf("got %d served activity requests (%d with try=1), want 1 and 1", activityReqs.Load(), retryReqs.Load())
 	}
 }
+
+func TestColdWorkItemMountsPendingPanelWhileDetailLoads(t *testing.T) {
+	t.Parallel()
+	hold := make(chan struct{})
+	var released atomic.Bool
+	release := func() {
+		if released.CompareAndSwap(false, true) {
+			close(hold)
+		}
+	}
+	defer release()
+	var detailStarted atomic.Bool
+	h := newWorkShellWith(t, portalFixture(), false, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/lib/item-detail.js" {
+				detailStarted.Store(true)
+				<-hold
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	page, cancel := workBrowser(t)
+	defer cancel()
+	page.Navigate(t, h.srv.URL+"/#/work/O1.KR1.W1")
+	page.WaitSelector(t, `[data-item-panel][data-pending-panel] [data-item-title]`)
+	if !detailStarted.Load() {
+		t.Fatal("expected cold Work item link to start loading item-detail.js immediately")
+	}
+	if got := page.EvalString(t, `document.querySelector("[data-item-panel][data-pending-panel] [data-item-handle]").textContent`); got != "O1.KR1.W1" {
+		t.Fatalf("pending panel handle = %q, want O1.KR1.W1", got)
+	}
+	release()
+	page.Wait(t, `Boolean(document.querySelector("[data-item-panel]:not([data-pending-panel])")) && !document.querySelector("[data-item-panel] [data-skeleton]")`)
+	page.AssertClean(t)
+}
+
+func TestIdleWarmRearmsAfterNavigation(t *testing.T) {
+	t.Parallel()
+	var diffReqs, detailReqs atomic.Int32
+	h := newWorkShellWith(t, portalFixture(), false, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/views/now", "/api/v1/views/team":
+				writeTestJSON(w, http.StatusOK, map[string]any{})
+				return
+			case "/lib/diff.js":
+				diffReqs.Add(1)
+			case "/lib/item-detail.js":
+				detailReqs.Add(1)
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	page, cancel := workBrowser(t)
+	defer cancel()
+	page.Navigate(t, h.srv.URL+"/#/fleet")
+	page.Wait(t, `performance.getEntriesByType("resource").some((r) => r.name.includes("/lib/diff.js"))`)
+	if detailReqs.Load() != 0 {
+		t.Fatalf("item-detail.js warmed on Fleet: %d requests", detailReqs.Load())
+	}
+	page.Eval(t, `document.querySelector('.nav-tab[data-view="work"]').click()`)
+	page.WaitSelector(t, ".w-row a.w-title")
+	page.Wait(t, `performance.getEntriesByType("resource").some((r) => r.name.includes("/lib/item-detail.js"))`)
+	if diffReqs.Load() < 1 || detailReqs.Load() < 1 {
+		t.Fatalf("expected warm-up on Fleet and Work, got diff=%d detail=%d", diffReqs.Load(), detailReqs.Load())
+	}
+	page.AssertClean(t)
+}

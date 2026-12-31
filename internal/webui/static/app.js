@@ -972,7 +972,6 @@ async function startSession() {
     refreshHealth(),
     renderActiveRoute().then(() => {
       if (hasUnresolvedActions()) mountActions();
-      scheduleWarm();
     }),
   ]);
   return state.loaded;
@@ -1002,23 +1001,34 @@ function mountActions() {
 
 // Warm deferred modules once the page is idle so the first click does not wait on a cold network fetch.
 let warmTimer = null;
+const warmedViews = new Set();
+let warmedShared = false;
 function scheduleWarm() {
-  if (warmTimer || !state.loaded) return;
+  if (!state.loaded) return;
+  const view = state.route?.view;
+  if (warmedShared && (!view || warmedViews.has(view))) return;
+  if (warmTimer) clearTimeout(warmTimer);
   const run = () => {
     warmTimer = null;
     if (!state.loaded || document.hidden) return;
-    const view = state.route?.view;
-    import("./lib/diff.js").catch(() => {});
-    if (view === "work") {
-      import("./lib/item-detail.js").catch(() => {});
-      import("./lib/optimistic.js").catch(() => {});
-    } else if (view === "insights") {
-      import("./views/evolution.js").catch(() => {});
+    const cur = state.route?.view;
+    if (!warmedShared) {
+      warmedShared = true;
+      import("./lib/diff.js").catch(() => {});
+      if (isHuman(state.me)) {
+        import("./lib/action-sheet.js").then((sheet) => {
+          if (state.loaded && isHuman(state.me)) sheet.mountTray(buildContext(state.route || parseHash(window.location.hash)));
+        }).catch(() => {});
+      }
     }
-    if (isHuman(state.me)) {
-      import("./lib/action-sheet.js").then((sheet) => {
-        if (state.loaded && isHuman(state.me)) sheet.mountTray(buildContext(state.route || parseHash(window.location.hash)));
-      }).catch(() => {});
+    if (cur && !warmedViews.has(cur)) {
+      warmedViews.add(cur);
+      if (cur === "work") {
+        import("./lib/item-detail.js").catch(() => {});
+        import("./lib/optimistic.js").catch(() => {});
+      } else if (cur === "insights") {
+        import("./views/evolution.js").catch(() => {});
+      }
     }
   };
   warmTimer = setTimeout(() => {
@@ -1166,6 +1176,7 @@ async function renderActiveRoute({ silent = false, changed = null, navigation = 
       ask?.focus({ preventScroll: true });
       ask?.scrollIntoView({ block: "center" });
     }
+    if (!silent) scheduleWarm();
   } catch (err) {
     if (seq !== state.renderSeq) return;
     enablePortalFonts();

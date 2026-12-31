@@ -380,3 +380,13 @@ func TestZhInsightsReasonsTranslated(t *testing.T) {
 		}
 	}
 }
+
+func TestFleetTranslatesNoConfirmedDossiersWithoutInsights(t *testing.T) {
+	p := openDetailPage(t, newDetailFixture(), "#/fleet", 900)
+	p.Eval(t, fmt.Sprintf(`(async () => {
+		const {setLang, translateReason} = await import("/lib/i18n.js?v=%s");
+		window.__tr = (lang, s) => { setLang(lang); return translateReason(s); };
+	})()`, webui.AssetsVersion()))
+	p.eq("en", `window.__tr("en", "no confirmed dossiers in the window")`, "no confirmed items in the window")
+	p.eq("zh", `window.__tr("zh", "no confirmed dossiers in the window")`, "此时段没有已确认的事项")
+}

@@ -34,6 +34,7 @@ export const messages = {
   "reason.no_closed_pools": { en: "no pool is currently usable", zh: "当前没有可用的资源池" },
   "reason.no_paired_costs": { en: "no comparable cost pairs yet", zh: "还没有可比较的成本配对" },
   "reason.no_confirmed_dossiers": { en: "nothing confirmed yet", zh: "还没有已确认的工作" },
+  "reason.no confirmed dossiers in the window": { en: "no confirmed items in the window", zh: "此时段没有已确认的事项" },
   "reason.no_confirmed_in_sample": { en: "No item in the sample is confirmed yet.", zh: "样本中还没有已确认的工作项。" },
   "reason.no_cost_in_sample": { en: "No run in the sample has a measured cost.", zh: "样本中没有运行带有实测成本。" },
   "reason.token_parts_not_reported": { en: "The runtime did not report this part of the token count.", zh: "运行时未上报 Token 用量的这一部分。" },

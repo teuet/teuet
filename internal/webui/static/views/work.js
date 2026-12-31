@@ -9,7 +9,7 @@ import { agoText } from "../lib/time.js";
 import { el, humanToken, renderErrorState, renderSwitch } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 import { isTyping } from "../lib/keys.js";
-import { hasOpenLayer } from "../lib/layer.js";
+import { hasOpenLayer, openLayer } from "../lib/layer.js";
 import { skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
@@ -18,6 +18,18 @@ import {
 } from "../lib/tree.js";
 
 const KNOWN_STAGES = [...STAGES, ...EARLY_STAGES, ...LATE_STAGES];
+
+const hashParts = () => {
+  const [path, query] = window.location.hash.replace(/^#\/?/, "").split("?");
+  const [view, id] = path.split("/");
+  const raw = id ? decodeURIComponent(id) : "";
+  // id is lowercased for matching cells/tree nodes case-insensitively; rawId keeps what the
+  // reader actually typed, for the one place nothing was found and the panel reports the
+  // handle back to them (goal item 1: as typed, never lowercased).
+  const params = new URLSearchParams(query || "");
+  return { view, id: raw.toLowerCase(), rawId: raw, stage: params.get("stage") || "", mode: params.get("view") || "" };
+};
+const isDirectItemHash = (id) => Boolean(id) && !/^o\d+(\.kr\d+)?$/i.test(id);
 
 // This module loads only once the shell already knows it is rendering Work for a signed-in reader
 // (app.js imports it from inside renderActiveRoute(), itself only reached past the sign-in check),
@@ -36,21 +48,81 @@ const modules = () => (loaded ? Promise.resolve(loaded) : Promise.all([
   import("../lib/item-detail.js"),
   import("../lib/optimistic.js"),
 ]).then(([detail, optimistic]) => (loaded = { ...detail, ...optimistic })));
+if (isDirectItemHash(hashParts().id)) modules().catch(() => {});
+
+let pendingPanel = null;
+function clearPendingPanel() {
+  if (!pendingPanel) return false;
+  const p = pendingPanel;
+  const dismissed = Boolean(p.dismissed);
+  if (!dismissed) {
+    p.replacing = true;
+    p.layer.close({ animated: false, restoreFocus: false });
+    if (p.opener?.isConnected) p.opener.focus({ preventScroll: true });
+  }
+  return dismissed;
+}
+function showPendingPanel(handle, title = "") {
+  if (loaded) return;
+  if (pendingPanel?.dismissed) pendingPanel = null;
+  const phoneMode = !!globalThis.matchMedia?.("(max-width: 640px)").matches;
+  if (!pendingPanel) {
+    const opener = document.activeElement !== document.body ? document.activeElement : null;
+    const scrim = phoneMode ? el("div", { class: "ip-scrim", dataset: { itemScrim: "", pendingPanel: "" } }) : null;
+    const panel = el("aside", {
+      class: "item-panel",
+      role: "dialog",
+      tabindex: "-1",
+      "aria-modal": phoneMode ? "true" : "false",
+      "aria-labelledby": "ip-title",
+      dataset: { itemPanel: "", pendingPanel: "", mode: phoneMode ? "sheet" : "panel" },
+    },
+      el("header", { class: "ip-head" }, el("span", { class: "ip-grabber", "aria-hidden": "true" })),
+      el("div", { class: "ip-body" },
+        el("div", { class: "ip-intro" },
+          el("p", { class: "ip-handle mono muted small", dataset: { itemHandle: "" } }),
+          el("h2", { class: "ip-title", id: "ip-title", tabindex: "-1", dataset: { itemTitle: "" } })),
+        skeleton("detail")));
+    if (scrim) document.body.append(scrim);
+    document.body.append(panel);
+    document.body.dataset.itemOpen = "1";
+    const entry = { panel, scrim, opener, layer: null, replacing: false, dismissed: false };
+    entry.layer = openLayer({
+      node: panel,
+      backdrop: scrim,
+      modal: phoneMode,
+      outside: phoneMode || ((target) => !target.closest("a, button, summary, input, select, textarea, [role=button], [tabindex='0']")),
+      opener,
+      focus: panel,
+      exit: () => [
+        { transform: "none", opacity: 1 },
+        { transform: phoneMode ? "translateY(100%)" : "translateX(24px)", opacity: 0 },
+      ],
+      onClose: () => {
+        if (entry.replacing) return;
+        entry.dismissed = true;
+        if (W) {
+          W.selected = "";
+          markSelected();
+        }
+        if (hashParts().id) window.history.replaceState(null, "", "#/work");
+      },
+      onClosed: () => {
+        panel.remove();
+        scrim?.remove();
+        if (pendingPanel === entry) pendingPanel = null;
+        if (!document.querySelector("[data-item-panel]")) delete document.body.dataset.itemOpen;
+      },
+    });
+    pendingPanel = entry;
+  }
+  pendingPanel.panel.querySelector("[data-item-handle]").textContent = handle || "";
+  pendingPanel.panel.querySelector("[data-item-title]").textContent = title || handle || "";
+}
 
 let W = null; // the Work page that is shown
 
 // ---- selection -----------------------------------------------------------------------------------------
-
-const hashParts = () => {
-  const [path, query] = window.location.hash.replace(/^#\/?/, "").split("?");
-  const [view, id] = path.split("/");
-  const raw = id ? decodeURIComponent(id) : "";
-  // id is lowercased for matching cells/tree nodes case-insensitively; rawId keeps what the
-  // reader actually typed, for the one place nothing was found and the panel reports the
-  // handle back to them (goal item 1: as typed, never lowercased).
-  const params = new URLSearchParams(query || "");
-  return { view, id: raw.toLowerCase(), rawId: raw, stage: params.get("stage") || "", mode: params.get("view") || "" };
-};
 const cellOf = (id) => [...W.cells.values()].find((c) => sameItem(c, id));
 const rowOf = (c) => c && W.tree.querySelector(`.w-row[data-key="w:${CSS.escape(c.dossier_id)}"]`);
 
@@ -98,11 +170,14 @@ function pick(c, stage = "") {
   const resame = W.selected === c.dossier_id;
   W.selected = c.dossier_id;
   selectCell(c, resame);
+  showPendingPanel(c.handle, c.title);
   modules().then((m) => {
+    const dismissed = clearPendingPanel();
     clearFailed();
     // A later click can leave this item while the detail module is loading; another stage of it still opens.
-    if (window.location.hash.split("?")[0] === item) m.openItem?.(W.ctx, c.handle, stage, false, m.locate?.(W.view, c.handle));
+    if (!dismissed && window.location.hash.split("?")[0] === item) m.openItem?.(W.ctx, c.handle, stage, false, m.locate?.(W.view, c.handle));
   }, (err) => {
+    clearPendingPanel();
     if (window.location.hash.split("?")[0] === item) fail(err, () => pick(c, stage));
   });
 }
@@ -937,10 +1012,15 @@ export function followHash(root, ctx) {
       W.selected = c.dossier_id;
       selectCell(c, false, opts);
       const targetStage = KNOWN_STAGES.includes(stage) ? stage : "";
+      showPendingPanel(c.handle, c.title);
       modules().then((m) => {
+        const dismissed = clearPendingPanel();
         clearFailed();
-        m.openItem?.(W.ctx, c.handle, targetStage, false, m.locate?.(W.view, c.handle));
-      }, (err) => fail(err, () => pick(c, targetStage)));
+        if (!dismissed && hashParts().id === id) m.openItem?.(W.ctx, c.handle, targetStage, false, m.locate?.(W.view, c.handle));
+      }, (err) => {
+        clearPendingPanel();
+        fail(err, () => pick(c, targetStage));
+      });
     }
     return true;
   }
@@ -948,6 +1028,7 @@ export function followHash(root, ctx) {
   markSelected();
   const target = id && W.view && treeTarget(W.view, id);
   if (target) {
+    clearPendingPanel();
     // Close whatever panel module is already loaded, but never load it just to find out there is
     // nothing to close -- item-detail.js is lazy, for when a panel actually opens (W70 requirement 2).
     if (loaded) modules().then((m) => m.closeItem?.());
@@ -962,12 +1043,18 @@ export function followHash(root, ctx) {
     // Neither a cell nor an Objective/KR: let the panel open and report there is no such item (goal
     // item 1), naming it as the reader actually typed it, not the lowercased id used to match above.
     const targetStage = KNOWN_STAGES.includes(stage) ? stage : "";
+    showPendingPanel(rawId);
     modules().then((m) => {
+      const dismissed = clearPendingPanel();
       clearFailed();
-      m.openItem?.(W.ctx, rawId, targetStage);
-    }, (err) => fail(err, () => followHash()));
-  } else if (loaded) {
-    modules().then((m) => m.closeItem?.());
+      if (!dismissed && hashParts().id === id) m.openItem?.(W.ctx, rawId, targetStage);
+    }, (err) => {
+      clearPendingPanel();
+      fail(err, () => followHash());
+    });
+  } else {
+    clearPendingPanel();
+    if (loaded) modules().then((m) => m.closeItem?.());
   }
   return true;
 }
@@ -975,6 +1062,8 @@ export function followHash(root, ctx) {
 export async function render(root, ctx = {}) {
   build(root, ctx);
   const w = W;
+  const initial = hashParts();
+  if (isDirectItemHash(initial.id)) showPendingPanel(initial.rawId);
   const { stale, fresh } = boardView();
   const land = (view) => {
     if (W !== w) return;
