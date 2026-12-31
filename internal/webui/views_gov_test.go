@@ -125,9 +125,9 @@ func TestWebGovBrowserViews(t *testing.T) {
 		}
 
 		// Verify K7 unavailable with reason (never 0).
-		defectText := browser.EvalString(t, `document.querySelector('[data-metric="post_confirmation_defect_rate"]').innerText`)
-		if !strings.Contains(defectText, "Unavailable") || !strings.Contains(defectText, "no mature confirmations") {
-			t.Errorf("unavailable metric must show Unavailable + reason, got: %s", defectText)
+		defectText := browser.EvalString(t, `document.querySelector('[data-metric="post_confirmation_defect_rate"]').textContent`)
+		if !strings.Contains(defectText, "Not available") || !strings.Contains(defectText, "no mature confirmations") {
+			t.Errorf("unavailable metric must show Not available + reason, got: %s", defectText)
 		}
 
 		// Verify estimated vs measured basis visual distinction.
@@ -149,7 +149,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 		}
 
 		// Verify predictability, dossier costs, repo freshness, and evidence drill-down.
-		fullText := browser.EvalString(t, `document.querySelector('[data-view="efficiency"]').innerText`)
+		fullText := browser.EvalString(t, `document.querySelector('[data-view="efficiency"]').textContent`)
 		for _, want := range []string{
 			"Metric definition v1", "3 by probe", "1 by human",
 			"Findings / 100 items", "18.5",
@@ -163,14 +163,14 @@ func TestWebGovBrowserViews(t *testing.T) {
 			}
 		}
 
-		// Structure: a verdict strip, then each theme is a compact table of metric rows; an unavailable
-		// metric is one dashed line with its reason, never an id list.
+		// Structure: a verdict strip, then each theme is a table of metric rows; an unavailable
+		// metric keeps its row and carries its reason, never an id list.
 		structure := browser.EvalString(t, `(() => {
 			const out = [];
 			if (!document.querySelector('[data-section="verdict"] [data-verdict]')) out.push('verdict');
 			for (const k of ['autonomy', 'quality', 'throughput', 'cost']) {
 				const s = document.querySelector('[data-section="theme-' + k + '"]');
-				if (!s || !s.querySelector('table.metric-table tr[data-metric], table.metric-table tr[data-unavail-group]')) out.push('theme ' + k);
+				if (!s || !s.querySelector('table.metric-table tr[data-metric]')) out.push('theme ' + k);
 			}
 			const u = document.querySelector('[data-metric="post_confirmation_defect_rate"]');
 			if (!u || !u.querySelector('[data-unavailable] .reading-unavail-reason')) out.push('unavailable row');

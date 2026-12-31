@@ -217,7 +217,7 @@ export function dossierLink(ctx, id, label, cls = "link mono") {
 
 // A reason that enumerates many ids ("... unavailable for a, b, c, d") collapses to a count; the full list stays in the tooltip.
 const ID_LIST = /^(.*?\bunavailable for )(.+)$/s;
-function reasonText(reason) {
+export function reasonText(reason) {
   const m = ID_LIST.exec(String(reason));
   const ids = m ? m[2].split(/,\s*/) : [];
   if (ids.length <= 3) return { text: humanToken("reason", reason) };

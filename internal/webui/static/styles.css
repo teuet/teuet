@@ -785,7 +785,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
 .metric-table td.metric-name summary { cursor: pointer; }
 .metric-table td.metric-value { white-space: nowrap; font-weight: 600; }
 .metric-table td.metric-value > * + * { margin-left: 6px; }
-.metric-table tr[data-unavail-group] td { color: var(--muted); font-size: 13px; }
 .metric-table tbody + tbody { border-top: 1px solid var(--line); }
 
 /* Objective, key-result and work rows. */

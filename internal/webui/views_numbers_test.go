@@ -196,53 +196,6 @@ func TestCostNumbersNeverWrap(t *testing.T) {
 	}
 }
 
-// TestEmptyMetricColumnsHidden (requirement 5): a Delta or Target column with nothing in any of a
-// table's rows is dropped from that table, not printed as dead width; a column some row can fill
-// still renders.
-func TestEmptyMetricColumnsHidden(t *testing.T) {
-	t.Parallel()
-	chromeBin := cdp.RequireChromium(t)
-	mock := newGovMockState()
-	srv := insightsServer(t, func(int) domain.EfficiencyView {
-		eff := liveShapedEfficiency(mock.efficiency)
-		at := eff.AsOf
-		measured := domain.BasisMeasured
-		// Diagnostic/autonomy metrics: no numeric cap defined for any of them, and no prior-window
-		// reading, so neither Delta nor Target has anything to show for this table.
-		eff.Diagnostic = []domain.MetricReading{
-			{Name: "human_interventions_per_confirmed", Category: "diagnostic", Reading: domain.Reading[float64]{Value: ptrFloat(1.9), Basis: &measured, Freshness: &at}, SampleSize: 21, Evidence: domain.EmptyEvidence()},
-			{Name: "ai_decision_overturn_rate", Category: "diagnostic", Reading: domain.Reading[float64]{Value: ptrFloat(0.1), Basis: &measured, Freshness: &at}, SampleSize: 21, Evidence: domain.EmptyEvidence()},
-		}
-		// Weight/cost metrics: meta_overhead_share carries a defined cap (15%), so its table keeps a Target column.
-		for i := range eff.Weight {
-			if eff.Weight[i].Name == "meta_overhead_share" {
-				eff.Weight[i].Prior = domain.Reading[float64]{}
-			}
-		}
-		return eff
-	})
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	browser := cdp.Start(t, ctx, chromeBin)
-	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
-	browser.WaitSelector(t, `[data-metric="human_interventions_per_confirmed"]`)
-	browser.AssertClean(t)
-
-	autonomyCols := browser.EvalString(t, `document.querySelector('[data-metric="human_interventions_per_confirmed"]').closest('table').dataset.cols`)
-	if strings.Contains(autonomyCols, "delta") || strings.Contains(autonomyCols, "target") {
-		t.Errorf("autonomy table columns = %q, want neither delta nor target (no row has either)", autonomyCols)
-	}
-	autonomyHeadN := browser.EvalInt(t, `document.querySelector('[data-metric="human_interventions_per_confirmed"]').closest('table').querySelectorAll('thead th').length`)
-	if autonomyHeadN != 3 {
-		t.Errorf("autonomy table header cells = %d, want 3 (metric, value, n)", autonomyHeadN)
-	}
-
-	weightCols := browser.EvalString(t, `document.querySelector('[data-metric="meta_overhead_share"]').closest('table').dataset.cols`)
-	if !strings.Contains(weightCols, "target") {
-		t.Errorf("weight table columns = %q, want target (meta_overhead_share has a defined cap)", weightCols)
-	}
-}
-
 // TestModelProfilesTableOneRowPerProfileAndType (requirement 6): the Model profiles table renders
 // one row per (profile, task type), the task-type label prints once per row rather than under
 // every metric column, the all-types summary row is labelled "all", and grouping is by task type

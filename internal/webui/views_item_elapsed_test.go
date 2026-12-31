@@ -36,7 +36,7 @@ func TestInsightsItemElapsedPhone(t *testing.T) {
 			t.Errorf("missing %q in %q", want, landing)
 		}
 	}
-	block := browser.EvalString(t, `document.querySelector('[data-section="item-elapsed"]').innerText`)
+	block := browser.EvalString(t, `document.querySelector('[data-section="item-elapsed"]').textContent`)
 	for _, want := range []string{"First worker start to first confirmation", "Selected window", "Prior window", "2m",
 		"1 without a recorded worker start", "fewer than 5 items", "no first confirmations", "Checks", "Merge execution", "Total"} {
 		if !strings.Contains(block, want) {
@@ -44,7 +44,7 @@ func TestInsightsItemElapsedPhone(t *testing.T) {
 		}
 	}
 	merge := browser.EvalString(t, `document.querySelector('[data-section="item-elapsed"] table[aria-label="Selected window"] tbody tr:last-child').innerText`)
-	if !strings.Contains(merge, "—") {
+	if !strings.Contains(merge, "does not apply") {
 		t.Errorf("merge row contains a median: %q", merge)
 	}
 	browser.Wait(t, `[...document.querySelectorAll('[data-section="item-elapsed"] table')].every((table) =>

@@ -67,23 +67,23 @@ func TestInsightsFractionsMatchValues(t *testing.T) {
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
 
 	verdict := js(`return document.querySelector('[data-verdict="cost_per_confirmed_dossier"]').innerText`)
-	if !strings.Contains(verdict, "1/2 items priced") || !strings.Contains(verdict, "missing shared run cost") {
+	if !strings.Contains(verdict, "partial") || !strings.Contains(verdict, "1 of 2 items priced") || !strings.Contains(verdict, "missing shared run cost") {
 		t.Errorf("cost verdict missing coverage: %s", verdict)
 	}
 	cost := js(`return document.querySelector('tr[data-metric="cost_per_confirmed_dossier"]').innerText`)
 	if !strings.Contains(cost, "$6.07") {
 		t.Errorf("cost row missing its value: %s", cost)
 	}
-	if !strings.Contains(cost, "1/2") || !strings.Contains(cost, "items priced") {
-		t.Errorf("cost row's 1/2 coverage ratio is not labelled as items priced: %s", cost)
+	if !strings.Contains(cost, "partial") || !strings.Contains(cost, "1 of 2 items priced") {
+		t.Errorf("cost row's coverage is not marked partial with its counts: %s", cost)
 	}
 
 	share := js(`return document.querySelector('tr[data-metric="meta_overhead_share"]').innerText`)
 	if !strings.Contains(share, "28.9%") {
 		t.Errorf("meta-overhead row missing its value: %s", share)
 	}
-	if !strings.Contains(share, "2425/3122") || !strings.Contains(share, "runs priced") {
-		t.Errorf("meta-overhead row's 2425/3122 coverage ratio is not labelled as runs priced: %s", share)
+	if !strings.Contains(share, "partial") || !strings.Contains(share, "2425 of 3122 runs priced") {
+		t.Errorf("meta-overhead row's coverage is not marked partial with its counts: %s", share)
 	}
 	browser.AssertClean(t)
 }
@@ -191,11 +191,11 @@ func TestInsightsRendersModelUse(t *testing.T) {
 		browser.Navigate(t, srv.URL+"/#/insights/efficiency")
 		browser.WaitSelector(t, `[data-section="model-use"] .model-use-table`)
 
-		if got := browser.EvalInt(t, `document.querySelectorAll('.model-use-table tbody tr').length`); got != 2 {
+		if got := browser.EvalInt(t, `document.querySelectorAll('[data-section="model-use"] tbody tr').length`); got != 2 {
 			t.Fatalf("at %d px, model-use rows = %d, want 2", tc.width, got)
 		}
 		text := browser.EvalString(t, `document.querySelector('[data-section="model-use"]').textContent`)
-		for _, want := range []string{"Model use", "claude", "alice-pro@high", "worker", "420,000", "75", "85", "140,000", "$2.40", "codex", "bob-lite@medium", "reviewer", "30,000", "3 of 4 runs"} {
+		for _, want := range []string{"Model use", "claude", "alice-pro@high", "worker", "420,000", "75", "85", "140,000", "$2.40", "codex", "bob-lite@medium", "reviewer", "30,000", "3 of 4 runs", "does not apply"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("at %d px, model-use missing %q in %q", tc.width, want, text)
 			}
@@ -205,7 +205,7 @@ func TestInsightsRendersModelUse(t *testing.T) {
 		}
 		if tc.mobile {
 			if got := browser.Eval(t, `(() => {
-				const wrap = document.querySelector('.model-use-wrap');
+				const wrap = document.querySelector('[data-section="model-use"] .model-use-wrap');
 				const tokens = wrap.querySelector('td[data-label="Tokens"]');
 				return wrap.scrollWidth <= wrap.clientWidth && tokens?.innerText.includes('420,000')
 					&& getComputedStyle(tokens, '::before').content.includes('Tokens');
@@ -277,8 +277,8 @@ func TestEfficiencyTokenReportBilingual(t *testing.T) {
 		note string
 		want []string
 	}{
-		{"en", "Estimated value: cache writes are priced as input", []string{"Breakdown from", "3 of 5 runs, 1 estimated", "1 of 3 runs", "0 of 1 runs", "breakdown estimated", "Cache write", "1,268", "Tokens by stage", "Rework", "Further rounds by cause", "Conflict", "Task type", "bugfix", "No task type", "Before first write", "After first write", "no data", "1,468", "Unavailable (not reported)", "Unavailable (transcript unavailable)", "Waiting", "Working", "2 turns", "2,468"}},
-		{"zh", "估算值: 缓存写入按输入价格计算", []string{"分项来自", "5 次运行中的 3 次，其中 1 次为估算", "3 次运行中的 1 次", "1 次运行中的 0 次", "分项为估算", "缓存写入", "1,268", "各阶段 Token 用量", "返工", "后续轮次（按原因）", "合并冲突", "任务类型", "bugfix", "无任务类型", "首次写入前", "首次写入后", "无数据", "1,468", "不可用（未报告）", "不可用（会话记录不可用）", "等待", "工作", "2 轮", "2,468"}},
+		{"en", "Estimated value: cache writes are priced as input", []string{"Breakdown from", "3 of 5 runs, 1 estimated", "1 of 3 runs", "0 of 1 runs", "breakdown estimated", "Cache write", "1,268", "Tokens by stage", "Rework", "Further rounds by cause", "Conflict", "Task type", "bugfix", "No task type", "Before first write", "After first write", "Not available", "1,468", "transcript unavailable", "Waiting", "Working", "2 turns", "2,468"}},
+		{"zh", "估算值: 缓存写入按输入价格计算", []string{"分项来自", "5 次运行中的 3 次，其中 1 次为估算", "3 次运行中的 1 次", "1 次运行中的 0 次", "分项为估算", "缓存写入", "1,268", "各阶段 Token 用量", "返工", "后续轮次（按原因）", "合并冲突", "任务类型", "bugfix", "无任务类型", "首次写入前", "首次写入后", "暂无", "1,468", "会话记录不可用", "等待", "工作", "2 轮", "2,468"}},
 	} {
 		browser.Navigate(t, srv.URL+"/?locale="+locale.lang+"#/insights/efficiency")
 		browser.Eval(t, fmt.Sprintf(`localStorage.setItem("teuet.lang", %q)`, locale.lang))

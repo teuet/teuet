@@ -240,8 +240,8 @@ func TestInsightsNoPriorDataSaidOnceNotPerRow(t *testing.T) {
 	if got := js(`return document.querySelectorAll('.metric-delta').length`); got != "0" {
 		t.Errorf("no metric has prior data, yet %s .metric-delta nodes were rendered", got)
 	}
-	if got := js(`return [...document.querySelectorAll('.metric-table thead th')].some((th) => th.textContent.trim() === 'Delta')`); got != "false" {
-		t.Errorf("metric table still has a Delta column header when nothing in the window has prior data")
+	if got := js(`return [...document.querySelectorAll('.metric-table')].every((tb) => [...tb.querySelectorAll('thead th')].some((th) => th.textContent.trim() === 'Delta'))`); got != "true" {
+		t.Errorf("a metric table lost its Delta column when nothing in the window has prior data")
 	}
 	footer := browser.EvalString(t, `document.querySelector('[data-key="footer"]').textContent`)
 	if !strings.Contains(footer, "No earlier period to compare yet") {
@@ -255,7 +255,7 @@ func TestInsightsNoPriorDataSaidOnceNotPerRow(t *testing.T) {
 	}
 
 	// Case 2: one metric carries prior data. Its own tile shows the delta; metrics without one show
-	// an empty delta cell, not their own "no prior data" line; the once-only footer message goes away
+	// no delta on their tile, not their own "no prior data" line; the once-only footer message goes away
 	// and a single "under the tiles" note names the metric(s) still missing a prior instead.
 	now := time.Now().UTC()
 	measured := domain.BasisMeasured

@@ -8,10 +8,12 @@ import (
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/testutil/cdp"
 )
 
-const observationReason = "no Git observations in this window"
+// observationReason is the sentence the page shows for the code L0 gives.
+const observationReason = "There are no Git observations in this window."
 
 // liveShapedEfficiency mirrors a live payload: a healthy autonomy number, an over-cap
 // meta-overhead share, an unavailable defect rate and an unavailable linkage rate.
@@ -19,7 +21,7 @@ func liveShapedEfficiency(base domain.EfficiencyView) domain.EfficiencyView {
 	now := base.AsOf
 	measured, estimated := domain.BasisMeasured, domain.BasisEstimated
 	noObservations := func(name string) domain.MetricReading {
-		return domain.MetricReading{Name: name, Category: "weight", Reading: domain.Unavailable[float64](observationReason, now), Evidence: domain.EmptyEvidence()}
+		return domain.MetricReading{Name: name, Category: "weight", Reading: domain.Unavailable[float64](metrics.ReasonCode("no_window_observations", nil), now), Evidence: domain.EmptyEvidence()}
 	}
 	base.Primary = []domain.MetricReading{
 		{Name: "post_confirmation_defect_rate", Category: "primary", Reading: domain.Unavailable[float64]("no mature confirmations for ledger-reported defects", now), Evidence: domain.EmptyEvidence()},
@@ -35,9 +37,9 @@ func liveShapedEfficiency(base domain.EfficiencyView) domain.EfficiencyView {
 	return base
 }
 
-// TestEfficiencyVerdictStripAndCollapse: the first screen answers "saving effort without hurting
-// quality, and what is off target"; headlines are not repeated and shared unavailable reasons collapse.
-func TestEfficiencyVerdictStripAndCollapse(t *testing.T) {
+// TestEfficiencyVerdictStripAndFullTables: the first screen answers "saving effort without hurting
+// quality, and what is off target"; headlines are not repeated and a theme without values keeps its table.
+func TestEfficiencyVerdictStripAndFullTables(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
@@ -80,7 +82,7 @@ func TestEfficiencyVerdictStripAndCollapse(t *testing.T) {
 		t.Errorf("cost headline basis = %q, want est.", got)
 	}
 
-	if got := js(`return document.querySelector('[data-verdict="post_confirmation_defect_rate"]').innerText`); !strings.Contains(got, "no mature confirmations") {
+	if got := js(`return document.querySelector('[data-verdict="post_confirmation_defect_rate"]').textContent`); !strings.Contains(got, "no mature confirmations") {
 		t.Errorf("unavailable defect block must carry its reason: %s", got)
 	}
 
@@ -98,19 +100,16 @@ func TestEfficiencyVerdictStripAndCollapse(t *testing.T) {
 		t.Errorf("shared supervisor cost line = %q, want $2.00 and est.", got)
 	}
 
-	// A section whose metrics are all unavailable for the same reason collapses to one muted line
-	// naming them all and stating the reason once (SPEC §4.3), not a dashed box or a per-row group.
-	if got := js(`return document.querySelectorAll('[data-section="theme-throughput"] [data-key="unavailable"]').length`); got != "1" {
-		t.Fatalf("collapsed unavailable line = %s, want 1", got)
+	// A theme whose metrics are all unavailable keeps its table: the row is there with all five
+	// cells and its reason, nothing is folded into a line.
+	if got := js(`return document.querySelectorAll('[data-section="theme-throughput"] tr[data-metric="linkage_rate"] > td').length`); got != "5" {
+		t.Fatalf("linkage row cells = %s, want 5", got)
 	}
-	group := js(`return document.querySelector('[data-section="theme-throughput"] [data-key="unavailable"]').innerText`)
-	for _, want := range []string{"Auto-linkage rate", observationReason} {
+	group := js(`return document.querySelector('[data-section="theme-throughput"]').textContent`)
+	for _, want := range []string{"Auto-linkage rate", "Not available", observationReason} {
 		if !strings.Contains(group, want) {
-			t.Errorf("collapsed line missing %q: %s", want, group)
+			t.Errorf("throughput table missing %q: %s", want, group)
 		}
-	}
-	if n := strings.Count(js(`return document.querySelector('[data-section="theme-throughput"]').innerText`), observationReason); n != 1 {
-		t.Errorf("shared reason rendered %d times in its group, want 1", n)
 	}
 
 	// Per-tier predictability is a table: samples, expected wall and tokens, p95 ratios.

@@ -26,6 +26,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A reopened item counts as an escaped defect of its first confirmation, and the figure names the day the first confirmation is 30 days old.
   A model profile whose effort has no cost of its own uses the cost of its model for the declared cost share.
   `metric_def_ver` goes from 7 to 8.
+- **Efficiency shows every figure.** No section, row or column disappears when it has no data.
+  A missing figure reads "Not available" and opens its reason on hover, key press or tap. An incomplete one is marked "partial" with its counts, and one that can never stand reads "does not apply".
 
 ## [0.13.0] - 2026-12-31
 

@@ -49,7 +49,7 @@ func TestInsightsCappedCostsShowTopTenWithoutTotalsOrDownloads(t *testing.T) {
 	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
 	height := func() int { n, _ := strconv.Atoi(js(`return document.documentElement.scrollHeight`)); return n }
 
-	for _, vp := range []struct{ width, budget int }{{1280, 3000}, {390, 5000}} {
+	for _, vp := range []struct{ width, budget int }{{1280, 4500}, {390, 5000}} {
 		browser.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": vp.width, "height": 900, "deviceScaleFactor": 1, "mobile": vp.width < 600}, nil)
 		browser.Navigate(t, srv.URL+fmt.Sprintf("/?w=%d#/insights/efficiency", vp.width))
 		browser.WaitSelector(t, `[data-view="efficiency"] [data-table="top-items"]`)

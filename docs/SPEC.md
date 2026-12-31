@@ -2923,6 +2923,9 @@ For `cost_per_confirmed_dossier` the coverage counts items: an item with a run t
 `teuet efficiency` and its JSON show every part of the current 24 h token-waste measure, including the three largest contributors per part and unmeasured counts (§5.1).
 Status alerts, the daily digest and the Efficiency web view show the share's unit, its token counts, and the reason when pricing is unavailable.
 JSON token fields continue to report token counts.
+The Efficiency web view always shows every section, row and column of its design, on the desktop and on the phone.
+A figure without a value reads "Not available" and gives its reason in plain words on hover, key press and tap.
+An incomplete figure carries the mark "partial" with its counts, and a figure that can never stand reads "does not apply".
 
 ### 14.2 White-box rules
 - K4 and K7 apply: missing data renders as "unavailable" with a reason.

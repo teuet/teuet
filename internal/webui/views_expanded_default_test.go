@@ -32,7 +32,7 @@ func TestViewsRenderExpandedByDefault(t *testing.T) {
 			browser.Navigate(t, v.url)
 			browser.WaitSelector(t, v.ready)
 			root := `document.querySelector('[data-view="` + v.name + `"]')`
-			closed := browser.EvalString(t, `Array.from(`+root+`.querySelectorAll('details:not([data-forbidden-zone])')).filter((d) => !d.open).map((d) => d.querySelector('summary')?.textContent.trim()).join(' | ')`)
+			closed := browser.EvalString(t, `Array.from(`+root+`.querySelectorAll('details:not([data-forbidden-zone]):not(.reading-unavail)')).filter((d) => !d.open).map((d) => d.querySelector('summary')?.textContent.trim()).join(' | ')`)
 			if closed != "" {
 				t.Errorf("collapsed by default: %s", closed)
 			}
