@@ -177,7 +177,7 @@ func TestAcceptanceReceiptNamesItsCheck(t *testing.T) {
 	p := openDetailPage(t, f, "#/work", 900)
 	p.open("O3.KR9.W65", "verify")
 	p.Wait(t, `document.querySelector('[data-stage="verify"] [data-artifact]')`)
-	p.eq("the receipt's label names check t1", `String(/acceptance receipt · t1 ·/.test(document.querySelector('[data-stage="verify"] [data-artifact]').textContent))`, "true")
+	p.eq("the receipt's label names check t1", `document.querySelector('[data-stage="verify"] [data-artifact] .ip-artifact-what').textContent`, "t1 · acceptance receipt")
 }
 
 // ---- requirement 2: real routes for an Objective and a Key Result ---------------------------------------------

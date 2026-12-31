@@ -375,26 +375,41 @@ function mergeRejection(ctx, view, reason) {
   }));
 }
 
+// scanWord is the word a row shows for its secret scan; a clean artifact shows a quiet mark instead.
+const scanWord = (a) => (a.secret_scan ? humanToken("status", a.secret_scan) : t("detail.artifacts.unscanned"));
+
+// artifactRow is one row of fixed columns: what it is, size, short hash, scan result, action. Every row
+// has the same columns, so the rows of all groups of a stage line up (detail.css, .ip-artifact). A receipt
+// leads with its check, which tells the receipts of a stage apart where the column is cut.
 function artifactRow(a, open, checkID) {
-  const label = [humanToken("artifact", a.type), checkID, fmtBytes(a.size), shortHash(a.sha256)].filter(Boolean).join(" · ");
-  const scan = a.secret_scan;
+  const what = [checkID, humanToken("artifact", a.type)].filter(Boolean).join(" · ");
+  const clean = a.secret_scan === "clean";
+  const action = TEXT_ARTIFACT_TYPES.has(a.type)
+    ? evidence(t("detail.evidence"), () => open(a))
+    : el("a", { class: "ip-artifact-dl", href: `/api/v1/artifacts/${encodeURIComponent(a.sha256)}`, download: "", "aria-label": t("detail.artifacts.download") }, "↓");
+  action.title = action.getAttribute("aria-label");
+  action.classList.add("ip-artifact-act");
   return el("div", { class: "ip-artifact", dataset: { artifact: a.sha256, rec: "artifact" } },
-    el("span", { class: "ip-artifact-label mono", title: label }, label),
-    scan ? statusTone(scan, scan === "clean" ? "ok" : "warn") : el("span", {}),
-    TEXT_ARTIFACT_TYPES.has(a.type)
-      ? evidence(t("detail.evidence"), () => open(a))
-      : el("a", { class: "btn btn-ghost btn-sm ip-artifact-dl", href: `/api/v1/artifacts/${encodeURIComponent(a.sha256)}`, download: "" }, t("detail.artifacts.download")));
+    el("span", { class: "ip-artifact-what", title: what }, what),
+    el("span", { class: "ip-artifact-size mono" }, fmtBytes(a.size)),
+    el("span", { class: "ip-artifact-hash mono" }, shortHash(a.sha256)),
+    el("span", { class: "ip-artifact-scan", dataset: { scan: a.secret_scan || "none" }, title: scanWord(a) },
+      ...(clean ? [el("span", { "aria-hidden": "true" }, "✓"), el("span", { class: "sr-only" }, scanWord(a))] : [tone(scanWord(a), "warn")])),
+    action);
 }
 
-// artifactGroup renders one run's artifacts, collapsing past ARTIFACT_FOLD behind a disclosure
-// (goal item 1: "collapse when more than 5").
-function artifactGroup(g, open, n, view) {
+// artifactGroup renders one run's artifacts under a heading that names the run as L0 gave it (role,
+// attempt, time), collapsing past ARTIFACT_FOLD behind a disclosure.
+function artifactGroup(g, open, view) {
   const rows = g.artifacts.map((a) => artifactRow(a, open, checkIDFor(view, a.sha256)));
-  const head = el("p", { class: "muted small ip-artifact-run" }, t("detail.artifacts.run", { n }));
-  if (rows.length <= ARTIFACT_FOLD) return el("div", { class: "ip-artifact-group", dataset: { artifactGroup: g.run_id } }, head, ...rows);
-  const visible = rows.slice(0, ARTIFACT_FOLD), rest = rows.slice(ARTIFACT_FOLD);
-  return el("div", { class: "ip-artifact-group", dataset: { artifactGroup: g.run_id } }, head, ...visible,
-    el("details", { class: "ip-fold" }, el("summary", {}, t("detail.artifacts.more", { n: rest.length })), ...rest));
+  const head = el("p", { class: "muted small ip-artifact-run" }, [
+    g.role && humanToken("run.role", g.role),
+    g.attempt && t("detail.artifacts.attempt", { n: g.attempt }),
+    g.at && el("time", { datetime: g.at, title: fmtTime(g.at) }, agoText(g.at, view.as_of)),
+  ].filter(Boolean).flatMap((part, i) => (i ? [" · ", part] : [part])));
+  const rest = rows.splice(ARTIFACT_FOLD);
+  return el("div", { class: "ip-artifact-group", dataset: { artifactGroup: g.run_id } }, head, ...rows,
+    rest.length ? el("details", { class: "ip-fold" }, el("summary", {}, t("detail.artifacts.more", { n: rest.length })), ...rest) : null);
 }
 
 function canReadArtifacts(ctx) {
@@ -409,13 +424,14 @@ function canOpenTranscript(ctx, artifact) {
 }
 
 // artifactsBlock lists the artifacts of one part of a stage, one group per run, in the order L0 gave
-// them in view.stage_artifacts (K4).
+// them in view.stage_artifacts (K4). The scan column is wide only in a stage where a row needs a word.
 function artifactsBlock(ctx, view, stage, entries) {
   if (!entries.length) return [];
-  const runs = [...new Set(entries.map((e) => e.run))];
-  const groups = runs.map((run_id) => ({ run_id, artifacts: entries.filter((e) => e.run === run_id).map((e) => e.rec) }));
+  const ofStage = (view.stage_artifacts || []).filter((g) => g.stage === stage);
+  const groups = ofStage.map((g) => ({ ...g, artifacts: entries.filter((e) => e.run === g.run_id).map((e) => e.rec) })).filter((g) => g.artifacts.length);
   const open = (a) => openArtifactOf(ctx, view, a.sha256, humanToken("artifact", a.type));
-  return [el("div", { class: "ip-artifacts", dataset: { artifacts: stage } }, ...groups.map((g, i) => artifactGroup(g, open, i + 1, view)))];
+  const words = ofStage.some((g) => g.artifacts.some((a) => a.secret_scan !== "clean"));
+  return [el("div", { class: "ip-artifacts", dataset: { artifacts: stage, scanWords: String(words) } }, ...groups.map((g) => artifactGroup(g, open, view)))];
 }
 
 function askLabel(ask, me) {
@@ -1057,8 +1073,8 @@ function fileRow(file) {
   };
   const name = el("button", { type: "button", class: "ip-ev ip-file-path mono", "aria-expanded": "false", onclick: open }, file.path);
   return el("li", { dataset: { file: file.path } },
-    el("div", { class: "ip-artifact" }, name, el("span", { class: "muted small tabular ip-file-size" }, fmtBytes(file.size)),
-      el("button", { type: "button", class: "btn btn-ghost btn-sm ip-artifact-dl", onclick: () => load((body) => saveFile(file.path, body)) }, t("detail.artifacts.download"))),
+    el("div", { class: "ip-file-row" }, name, el("span", { class: "muted small tabular ip-file-size" }, fmtBytes(file.size)),
+      el("button", { type: "button", class: "btn btn-ghost btn-sm ip-file-dl", onclick: () => load((body) => saveFile(file.path, body)) }, t("detail.artifacts.download"))),
     view);
 }
 

@@ -139,7 +139,7 @@ func TestBundleFilesOpenInTheItemPage(t *testing.T) {
 				t.Errorf("%d: %s was not a plain download", width, path)
 			}
 		}
-		b.Click(t, `[data-file="docs/report.md"] .ip-artifact-dl`)
+		b.Click(t, `[data-file="docs/report.md"] .ip-file-dl`)
 		b.Wait(t, `__saved.length === 5`)
 		if got := b.EvalString(t, `__saved[4].blob.text().then((text) => __saved[4].name + ":" + text)`); got != "report.md:"+contents[0].body {
 			t.Errorf("%d: saved report = %q", width, got)

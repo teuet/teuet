@@ -75,8 +75,10 @@ func TestChineseLedgerLabels(t *testing.T) {
 		p.eq(reason, fmt.Sprintf(`label("reason", %q)`, reason), want)
 	}
 	p.open("O4.KR2.W12", "verify")
-	p.eq("artifact", `document.querySelector('[data-artifact="art-6"] .ip-artifact-label').textContent`, "提交 · 42 B · art-6")
-	p.eq("scan", `document.querySelector('[data-artifact="art-6"] .pill').textContent`, "未发现敏感信息")
+	p.eq("artifact", `[...document.querySelector('[data-artifact="art-6"]').children].slice(0, 3).map((c) => c.textContent).join("|")`, "提交|42 B|art-6")
+	p.eq("scan", `document.querySelector('[data-artifact="art-6"] .sr-only').textContent`, "未发现敏感信息")
+	p.eq("scan words", `[...document.querySelectorAll('[data-stage="verify"] [data-artifact] .pill')].map((c) => c.textContent).join()`, "已脱敏,未扫描")
+	p.eq("run heading", `document.querySelector('[data-artifact-group="run-verify-2"] .ip-artifact-run').textContent.replace(/ · [^·]*$/, "")`, "验证者 · 第 2 次尝试")
 }
 
 func TestChineseInsights(t *testing.T) {

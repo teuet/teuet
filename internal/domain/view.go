@@ -438,10 +438,15 @@ type Outcome struct {
 }
 
 // StageArtifactGroup is one run's CAS artifacts under one pipeline stage, computed by L0 from the
-// dossier's runs, artifact links, and artifact rows (SPEC §1.3 K4, §14.1).
+// dossier's runs, artifact links, and artifact rows (SPEC §1.3 K4, §14.1). Role, Attempt and At
+// name the run for a reader: Attempt is the run's round among the item's runs of its role
+// (RunRounds; left out for a shadow run), At when it ended, or else started or was queued.
 type StageArtifactGroup struct {
 	Stage     PipelineStage `json:"stage"`
 	RunID     ID            `json:"run_id"`
+	Role      RunRole       `json:"role"`
+	Attempt   int           `json:"attempt,omitempty"`
+	At        time.Time     `json:"at"`
 	Artifacts []Artifact    `json:"artifacts"`
 }
 

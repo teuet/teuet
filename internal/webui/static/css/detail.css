@@ -219,12 +219,22 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 .ip-records { padding-top: var(--space-3); border-top: 1px solid var(--line); }
 .ip-records-line { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); font-size: 13px; }
 
-/* Stage artifacts: one group per run, under its stage, collapsing past 5 like an attempts fold. */
-.ip-artifacts { margin-top: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2); }
-.ip-artifact-group { display: flex; flex-direction: column; gap: var(--space-1); }
+/* Stage artifacts: one group per run, under its stage, collapsing past 5 like an attempts fold.
+   Every row has the same fixed tracks (what, size, hash, scan, action), so the rows of all groups of a
+   stage line up; the scan track is wide only in a stage where a row carries a word. */
+.ip-artifacts { --scan-w: 1.25em; margin-top: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2); }
+.ip-artifacts[data-scan-words="true"] { --scan-w: 7.5em; }
 .ip-artifact-run { margin: 0; }
-.ip-artifact { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--space-2); min-width: 0; }
-.ip-artifact-label { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ip-artifact { margin-top: var(--space-1); display: grid; grid-template-columns: minmax(0, 1fr) 5.25em 7em var(--scan-w) 28px; align-items: center; column-gap: var(--space-2); height: 28px; font-size: 13px; white-space: nowrap; }
+.ip-artifact-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ip-artifact-size { text-align: right; }
+.ip-artifact-size, .ip-artifact-hash, .ip-artifact-scan { color: var(--muted); }
+.ip-artifact-scan { min-width: 0; overflow: hidden; text-align: center; }
+.ip-artifact-scan .pill::before { display: none; }
+/* Opening in the page is the accent arrow of every evidence link; a download is a bordered box. */
+.ip-artifact .ip-artifact-act { width: 28px; height: 28px; box-sizing: border-box; }
+.ip-artifact-dl { display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: var(--r-ctl); color: var(--ink); font-size: 14px; text-decoration: none; }
+.ip-artifact-dl:hover { background: var(--panel-2); }
 /* The files of a bundle: a long path wraps, a wide table or text scrolls inside its own box. */
 .ip-file-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
 .ip-file-path { min-width: 0; flex: 1 1 auto; text-align: left; overflow-wrap: anywhere; }
@@ -233,7 +243,8 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 .ip-file-view .ip-doc-pre { margin: 0; }
 .ip-file-image { display: block; max-width: 100%; height: auto; }
 .ip-no-target { position: relative; margin: 0; padding: var(--space-2) 0 var(--space-3) 32px; border-top: 1px solid var(--line-soft); }
-.ip-artifact-dl { flex: none; min-height: 28px; padding: 2px var(--space-2); }
+.ip-file-row { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.ip-file-dl { flex: none; min-height: 28px; padding: 2px var(--space-2); }
 
 /* History: the dossier's audit trail, read lazily once opened; earlier events fold like attempts. */
 .ip-history { margin-top: var(--space-3); font-size: 13px; }
@@ -286,6 +297,14 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
   .ip-diff { margin-left: calc(var(--space-4) * -1); margin-right: calc(var(--space-4) * -1); }
   .ip-commit .ip-diff { margin-left: 0; margin-right: 0; }
   .ip-diff-file { border-left: 0; border-right: 0; border-radius: 0; }
+  /* An artifact row takes two lines: what it is, then size, hash and scan; the action is a 44px target beside both. */
+  .ip-artifact { grid-template-columns: 5.25em 7em minmax(0, 1fr) var(--tap); grid-template-areas: "what what what act" "size hash scan act"; height: var(--tap); }
+  .ip-artifact-what { grid-area: what; }
+  .ip-artifact-size { grid-area: size; text-align: left; }
+  .ip-artifact-hash { grid-area: hash; }
+  .ip-artifact-scan { grid-area: scan; text-align: left; }
+  .ip-artifact .ip-artifact-act { grid-area: act; width: var(--tap); height: var(--tap); }
+  .ip-artifacts .ip-fold summary { line-height: var(--tap); }
 }
 @media (prefers-reduced-motion: reduce) {
   .view-root { transition: none; }

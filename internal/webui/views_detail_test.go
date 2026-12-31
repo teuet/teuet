@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -176,6 +177,8 @@ func stageArtifact(sha, typ string, size int64) map[string]any {
 	return map[string]any{"sha256": sha, "type": typ, "size": size, "secret_scan": "clean"}
 }
 
+const longCheckID = "check-with-a-very-long-name-that-cannot-fit-the-row-of-a-narrow-panel"
+
 // viewArtifacts is the item with many verify artifacts (goal item 1): a verify run with 8 CAS artifacts, past the
 // collapse-at-5 threshold, one of them a commit that opens as the commit of the item and one a
 // non-text type that must offer a download instead of opening in the viewer.
@@ -192,7 +195,14 @@ func (f *detailFixture) viewArtifacts(id string) map[string]any {
 	for _, sha := range []string{"art-6", "art-7"} {
 		links = append(links, map[string]any{"artifact_sha256": sha, "dossier_id": id, "intent_rev": 1, "run_id": "run-verify-1", "linked_at": "2026-12-15T07:10:00Z"})
 	}
-	stageArts = append(stageArts, map[string]any{"stage": "verify", "run_id": "run-verify-1", "artifacts": artifacts})
+	// A second run holds a receipt of a check with a long name whose content was redacted, and a log without a scan result.
+	receipt, unscanned := stageArtifact("art-8", "acceptance_receipt", 2048), stageArtifact("art-9", "log", 1536)
+	receipt["secret_scan"], unscanned["secret_scan"] = "redacted", ""
+	second := []any{receipt, unscanned}
+	stageArts = append(stageArts,
+		map[string]any{"stage": "verify", "run_id": "run-verify-1", "role": "verifier", "attempt": 1, "at": "2026-12-15T07:05:00Z", "artifacts": artifacts},
+		map[string]any{"stage": "verify", "run_id": "run-verify-2", "role": "verifier", "attempt": 2, "at": "2026-12-15T08:05:00Z", "artifacts": second})
+	artifacts = append(slices.Clone(artifacts), second...)
 	return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
 		"dossier": map[string]any{"id": id, "handle": "x", "state": "delivered", "waiting_on": "human", "rev": 1,
 			"intent": map[string]any{"goal": "Carry many verify artifacts.", "acceptance": []any{}}},
@@ -202,7 +212,7 @@ func (f *detailFixture) viewArtifacts(id string) map[string]any {
 		"artifacts":       artifacts,
 		"artifact_links":  links,
 		"stage_artifacts": stageArts,
-		"probe_results":   []any{}, "verdicts": []any{}, "asks": []any{}, "conflicts": []any{}, "side_effects": []any{},
+		"probe_results":   []any{map[string]any{"id": "probe-long", "check_id": longCheckID, "result": "pass", "evidence_sha256": "art-8"}}, "verdicts": []any{}, "asks": []any{}, "conflicts": []any{}, "side_effects": []any{},
 		"decisions": []any{}, "findings": []any{}, "cost": map[string]any{"value": 0.1},
 		"evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{}}}
 }
@@ -862,6 +872,69 @@ func TestItemDetailReadsRequirementAndDesignNotes(t *testing.T) {
 	}
 }
 
+// TestArtifactRowsAlign checks the lists of files of a stage: the same columns at the same place in every
+// row of every group, one line per row at 1280 px and at most two on a phone, a quiet mark for a clean
+// scan and a word otherwise, and a heading that names the run by role, attempt and time.
+func TestArtifactRowsAlign(t *testing.T) {
+	t.Parallel()
+	p := openDetailPage(t, newDetailFixture(), "#/work", 900)
+	p.open("O4.KR2.W12", "verify")
+	p.Eval(t, `document.querySelector('[data-stage="verify"] .ip-fold').open = true;
+window.__rows = () => [...document.querySelectorAll('[data-stage="verify"] [data-artifact]')];
+window.__spread = (pick) => new Set(__rows().map((r) => pick(r))).size;
+window.__box = (r, cls) => { const b = r.querySelector(cls).getBoundingClientRect(); return Math.round(b.left) + ":" + Math.round(b.right); };`)
+	cells := []string{".ip-artifact-what", ".ip-artifact-size", ".ip-artifact-hash", ".ip-artifact-scan", ".ip-artifact-act"}
+	aligned := func(when string) {
+		t.Helper()
+		p.eq(when+": rows listed", `String(__rows().length)`, "10")
+		for _, cls := range cells {
+			p.eq(when+": "+cls+" stands at one place in every row", fmt.Sprintf(`String(__spread((r) => __box(r, %q)))`, cls), "1")
+		}
+		p.eq(when+": no sideways scrolling", `String(document.documentElement.scrollWidth <= innerWidth && __rows().every((r) => r.scrollWidth <= r.clientWidth))`, "true")
+	}
+	aligned("1280")
+	p.eq("every row is one line of the same height", `[...new Set(__rows().map((r) => r.getBoundingClientRect().height))].join()`, "28")
+	p.eq("size and hash in the mono cut, the size right-aligned", `(() => { const r = __rows()[0], css = (c) => getComputedStyle(r.querySelector(c));
+  return [css(".ip-artifact-size").fontFamily === css(".ip-artifact-hash").fontFamily, css(".ip-artifact-size").fontFamily !== css(".ip-artifact-what").fontFamily, css(".ip-artifact-size").textAlign].join(); })()`, "true,true,right")
+
+	what := `document.querySelector('[data-artifact="art-8"] .ip-artifact-what')`
+	p.eq("a long check name is cut", `String(`+what+`.scrollWidth > `+what+`.clientWidth && getComputedStyle(`+what+`).textOverflow === "ellipsis")`, "true")
+	p.eq("and stays whole for a screen reader", what+`.textContent`, longCheckID+" · acceptance receipt")
+	p.eq("and on hover", what+`.title`, longCheckID+" · acceptance receipt")
+
+	scan := func(sha string) string {
+		return fmt.Sprintf(`(() => { const c = document.querySelector('[data-artifact=%q] .ip-artifact-scan'); return [c.querySelector(".pill")?.textContent || "", c.querySelector(".sr-only")?.textContent || "", c.title].join("|"); })()`, sha)
+	}
+	p.eq("a clean scan is a quiet mark", scan("art-0"), "|clean|clean")
+	p.eq("a redacted artifact says so", scan("art-8"), "redacted||redacted")
+	p.eq("an artifact without a scan says so", scan("art-9"), "unscanned||unscanned")
+
+	p.eq("opening and downloading are named", `document.querySelector('[data-artifact="art-0"] .ip-artifact-act').title + "," + document.querySelector('[data-artifact="art-7"] .ip-artifact-act').title`, "Evidence,Download")
+	p.eq("and look different: an accent arrow opens, a bordered box in the text colour downloads", `(() => { const ink = getComputedStyle(document.querySelector(".ip-artifact-what")).color;
+  return ["art-0", "art-7"].map((a) => { const s = getComputedStyle(document.querySelector('[data-artifact="' + a + '"] .ip-artifact-act')); return s.borderTopWidth + " " + (s.color === ink); }).join(); })()`, "0px false,1px true")
+
+	p.eq("the heading names the run", `document.querySelector('[data-artifact-group="run-verify-2"] .ip-artifact-run').textContent.replace(/ · [^·]*$/, "")`, "verifier · attempt 2")
+	p.eq("with its time", `document.querySelector('[data-artifact-group="run-verify-2"] .ip-artifact-run time').dateTime`, "2026-12-15T08:05:00Z")
+
+	setViewport(t, p.Page, 390, 844, true)
+	aligned("390")
+	p.eq("on a phone every row is two lines high", `[...new Set(__rows().map((r) => r.getBoundingClientRect().height))].join()`, "44")
+	if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" {
+		for _, shot := range []struct {
+			name, theme string
+			width       int
+		}{{"phone-light", "light", 390}, {"phone-dark", "dark", 390}, {"wide-light", "light", 1280}, {"wide-dark", "dark", 1280}} {
+			setViewport(t, p.Page, shot.width, 844, shot.width == 390)
+			p.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q; document.querySelector('[data-stage="verify"] [data-artifacts]').scrollIntoView()`, shot.theme))
+			if err := os.WriteFile(filepath.Join(dir, "artifact-rows-"+shot.name+".png"), p.Screenshot(t), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		setViewport(t, p.Page, 390, 844, true)
+	}
+	p.eq("with 44 px touch targets", `[...new Set(__rows().map((r) => { const b = r.querySelector(".ip-artifact-act").getBoundingClientRect(); return b.width + "x" + b.height; }))].join()`, "44x44")
+}
+
 // ---- Item detail panel: stage artifacts, the audit trail, and the audit-stage-with-no-findings bug -----------------
 
 // TestDetailListsStageArtifacts covers dossier goal item 1: every stage lists its own CAS
@@ -873,12 +946,11 @@ func TestDetailListsStageArtifacts(t *testing.T) {
 	p := openDetailPage(t, f, "#/work", 900)
 	p.open("O4.KR2.W12", "verify")
 
-	p.eq("one run group under verify", `String(document.querySelectorAll('[data-stage="verify"] [data-artifact-group]').length)`, "1")
-	p.eq("5 visible before the fold", `String(document.querySelectorAll('[data-stage="verify"] .ip-artifact-group > [data-artifact]').length)`, "5")
+	p.eq("one group per run under verify", `String(document.querySelectorAll('[data-stage="verify"] [data-artifact-group]').length)`, "2")
+	p.eq("5 visible before the fold", `String(document.querySelectorAll('[data-stage="verify"] [data-artifact-group="run-verify-1"] > [data-artifact]').length)`, "5")
 	p.eq("3 folded behind a disclosure", `String(document.querySelectorAll('[data-stage="verify"] .ip-fold [data-artifact]').length)`, "3")
 	p.eq("fold summary names the count", `document.querySelector('[data-stage="verify"] .ip-fold summary').textContent`, "3 more artifacts")
-	p.eq("a text artifact shows type/size/hash", `String(/log · \d+ B · art-0/.test(document.querySelector('[data-artifact="art-0"]').textContent))`, "true")
-	p.eq("secret-scan state shown", `String(document.querySelector('[data-artifact="art-0"] .pill')?.textContent)`, "clean")
+	p.eq("a row has one cell per column", `[...document.querySelector('[data-artifact="art-0"]').children].map((c) => c.textContent).join("|")`, "log|100 B|art-0|✓clean|↗")
 
 	// A text artifact opens in the existing evidence viewer.
 	p.Click(t, `[data-artifact="art-0"] [data-evidence]`)

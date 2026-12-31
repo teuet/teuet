@@ -28,10 +28,11 @@ func groupStageArtifacts(runs []domain.Run, links []domain.ArtifactLink, artifac
 	for _, a := range artifacts {
 		byHash[a.SHA256] = a
 	}
-	roleByRun := make(map[domain.ID]domain.RunRole, len(runs))
+	runByID := make(map[domain.ID]domain.Run, len(runs))
 	for _, r := range runs {
-		roleByRun[r.ID] = r.Role
+		runByID[r.ID] = r
 	}
+	rounds := domain.RunRounds(runs)
 	type key struct {
 		stage domain.PipelineStage
 		run   domain.ID
@@ -47,11 +48,11 @@ func groupStageArtifacts(runs []domain.Run, links []domain.ArtifactLink, artifac
 		if !ok {
 			continue
 		}
-		role, ok := roleByRun[*link.RunID]
+		run, ok := runByID[*link.RunID]
 		if !ok {
 			continue
 		}
-		k := key{stage: runStage(role), run: *link.RunID}
+		k := key{stage: runStage(run.Role), run: run.ID}
 		if seen[k] == nil {
 			seen[k] = map[domain.Hash]bool{}
 			order = append(order, k)
@@ -70,7 +71,14 @@ func groupStageArtifacts(runs []domain.Run, links []domain.ArtifactLink, artifac
 	})
 	groups := make([]domain.StageArtifactGroup, 0, len(order))
 	for _, k := range order {
-		groups = append(groups, domain.StageArtifactGroup{Stage: k.stage, RunID: k.run, Artifacts: byKey[k]})
+		run := runByID[k.run]
+		at := run.QueuedAt
+		if run.EndedAt != nil {
+			at = *run.EndedAt
+		} else if run.LeasedAt != nil {
+			at = *run.LeasedAt
+		}
+		groups = append(groups, domain.StageArtifactGroup{Stage: k.stage, RunID: k.run, Role: run.Role, Attempt: rounds[k.run], At: at, Artifacts: byKey[k]})
 	}
 	return groups
 }

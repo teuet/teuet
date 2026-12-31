@@ -11,6 +11,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Finished objectives stay where they are.** Work lists every objective in the order it was created, closed ones included; the Open / Archived switch is gone.
   Finished work has the same colours as the rest. A count with a word, such as “656/656 done” or “2/2 closed”, says the state.
   Readers of the Board view find closed objectives in `lanes` with status `archived`; `archived` stays in the response and is empty.
+- **The files of a stage read as aligned rows.** On the item page every log, commit, patch and receipt is one row with the same columns: what it is, size, short hash, scan result, action.
+  A clean scan is a small mark; “redacted” or “unscanned” is written out.
+  Each list is headed by its run, such as “verifier · attempt 2 · 3h ago”, instead of “run 2”.
+  Readers of an item find `role`, `attempt` and `at` on each entry of `stage_artifacts`.
 - **A commit opens as the commit.** On the item page the commit of a delivery shows its full object ID, its message and its diff, each repository with its own.
   Its download is the same text, named after the short object ID and ending in `.patch`.
   Deliveries made before this version show the object ID and the diff and say that the message was not recorded.
