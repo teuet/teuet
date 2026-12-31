@@ -20,32 +20,41 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/api"
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
 const (
 	hostQuestion       = "Is this machine on most of the time?"
-	reserveQuestion    = "How much of each CLI's quota stays unused by the team?"
+	reserveQuestion    = "How much of each CLI's quota should teuet leave free for your own use?"
 	defaultReserve     = 20.0
 	setupStatusTimeout = 5 * time.Second
+	supervisorProgress = 15 * time.Second
 )
 
 type setupOptions struct {
-	host    *bool
-	reserve *float64
-	input   io.Reader
-	prompts io.Writer
+	host      *bool
+	reserve   *float64
+	serveTeam *bool
+	// switchTeam applies serveTeam on a registered machine once every answer is good.
+	switchTeam func() error
+	input      io.Reader
+	prompts    io.Writer
 }
 
 func setupFlags(p *options) func() setupOptions {
-	host := optional(p, "host-l3", "yes or no: is this machine on most of the time?", parseSetupHost)
-	reserve := optional(p, "reserve", "percentage of each CLI's quota kept unused by the team (0–100)", parseSetupReserve)
-	return func() setupOptions { return setupOptions{host: *host, reserve: *reserve} }
+	host := optional(p, "host-l3", "yes or no: is this machine on most of the time?", parseYesNo)
+	reserve := optional(p, "reserve", "percentage of each CLI's quota left free for your own use outside teuet (0–100)", parseSetupReserve)
+	serveTeam := optional(p, "serve-team", "yes or no: run items of teammates with this machine's quota (off until you turn it on)", parseYesNo)
+	return func() setupOptions {
+		return setupOptions{host: *host, reserve: *reserve, serveTeam: *serveTeam}
+	}
 }
 
-func parseSetupHost(raw string) (bool, error) {
+func parseYesNo(raw string) (bool, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "y", "yes", "true":
 		return true, nil
@@ -89,14 +98,25 @@ func (c *invocation) setup(args []string) int {
 		if profile.Server == "" || profile.NodeID == "" {
 			return errors.New("run teuet join before teuet setup")
 		}
+		if cfg.serveTeam != nil {
+			cfg.switchTeam = func() error { return c.setServeTeam(home, profile, *cfg.serveTeam) }
+			if cfg.host == nil && cfg.reserve == nil {
+				if err := cfg.switchTeam(); err != nil {
+					return err
+				}
+				report := newServeTeamReport(home, cfg.serveTeam)
+				return writeOperationOutput(c.stdout, opResult{data: report, text: report.text()}, jsonOut)
+			}
+		}
 		settings, err := readNodeConfig(home)
 		if err != nil {
 			return err
 		}
-		report, err := configureSetup(c.ctx, home, profile, settings, cfg, false, nil, c.discover)
+		report, start, err := configureSetup(c.ctx, home, profile, settings, cfg, false, nil, c.discover)
 		if err != nil {
 			return err
 		}
+		report.finishSupervisor(c.ctx, home, profile, start, joinTrialLimit, func(line string) { fmt.Fprintln(c.stderr, line) })
 		report.checkWorkers(c.ctx, home, profile)
 		return writeOperationOutput(c.stdout, opResult{data: report, text: report.text()}, jsonOut)
 	})
@@ -146,7 +166,7 @@ func setupAnswers(opts setupOptions, hostDefault bool, runtimes []nodeagent.Runt
 	if opts.host == nil {
 		fmt.Fprintf(opts.prompts, "%s [%s] ", hostQuestion, pick(host, "yes", "no"))
 		if in.Scan() && strings.TrimSpace(in.Text()) != "" {
-			answer, err := parseSetupHost(in.Text())
+			answer, err := parseYesNo(in.Text())
 			if err != nil {
 				return false, nil, fmt.Errorf("%s %w", hostQuestion, err)
 			}
@@ -166,31 +186,77 @@ func setupAnswers(opts setupOptions, hostDefault bool, runtimes []nodeagent.Runt
 	return host, reserve, in.Err()
 }
 
+// serveTeamReport is the option to run items of teammates. A nil ServeTeam could not be read.
+type serveTeamReport struct {
+	ServeTeam        *bool  `json:"serve_team"`
+	ServeTeamCommand string `json:"serve_team_command"`
+}
+
+func newServeTeamReport(home string, on *bool) serveTeamReport {
+	return serveTeamReport{ServeTeam: on, ServeTeamCommand: homeCommand(home) + " setup --serve-team " + pick(on != nil && *on, "no", "yes")}
+}
+
+func (r serveTeamReport) text() string {
+	const option = "run items of teammates with your quota"
+	switch {
+	case r.ServeTeam == nil:
+		return "Option: " + option + ". Its state could not be read. Turn it on with `" + r.ServeTeamCommand + "`\n"
+	case *r.ServeTeam:
+		return "Option, on: " + option + ". Turn it off with `" + r.ServeTeamCommand + "`\n"
+	}
+	return "Option, off: " + option + ". Turn it on with `" + r.ServeTeamCommand + "`\n"
+}
+
+func (c *invocation) setServeTeam(home string, profile remoteProfile, on bool) error {
+	target, err := c.resolve(home, domain.PrincipalHuman)
+	if err != nil {
+		return err
+	}
+	if !sameServer(target.BaseURL, profile.Server) {
+		return errors.New("--serve-team requires the server this machine joined")
+	}
+	viewer, err := api.NewClient(target.ClientConfig)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, setupStatusTimeout)
+	defer cancel()
+	if _, err := viewer.ServeTeam(ctx, kernel.ServeTeamRequest{NodeID: profile.NodeID, On: on}); err != nil {
+		return fmt.Errorf("could not change --serve-team: %w", err)
+	}
+	return nil
+}
+
+// setupReport tells the member in this order what they joined, where their supervisor is, whose
+// items this machine runs, and what is optional.
 type setupReport struct {
-	HostQuestion         string         `json:"host_question"`
-	MachineUsuallyOn     bool           `json:"machine_usually_on"`
-	ReserveQuestion      string         `json:"reserve_question"`
-	Reserves             []setupReserve `json:"reserves"`
-	ReserveDefault       float64        `json:"reserve_default_percent"`
-	SetupCommand         string         `json:"setup_command"`
-	WorkerCLIs           []string       `json:"worker_clis"`
-	WorkerStatus         string         `json:"worker_status"`
-	Server               string         `json:"server"`
-	ServerRole           string         `json:"server_role"`
-	SupervisorCLI        string         `json:"supervisor_cli,omitempty"`
-	SupervisorNode       domain.ID      `json:"supervisor_node,omitempty"`
-	SupervisorStatus     string         `json:"supervisor_status"`
-	SupervisorReason     string         `json:"supervisor_reason,omitempty"`
-	SupervisorNeedsInput bool           `json:"supervisor_needs_input"`
-	SupervisorCommand    string         `json:"supervisor_command,omitempty"`
-	FirstStep            string         `json:"first_step"`
-	FirstCommand         string         `json:"first_command,omitempty"`
+	Server               string    `json:"server"`
+	Member               domain.ID `json:"member"`
+	SupervisorStatus     string    `json:"supervisor_status"`
+	SupervisorCLI        string    `json:"supervisor_cli,omitempty"`
+	SupervisorNode       domain.ID `json:"supervisor_node,omitempty"`
+	SupervisorReason     string    `json:"supervisor_reason,omitempty"`
+	SupervisorNeedsInput bool      `json:"supervisor_needs_input"`
+	SupervisorCommand    string    `json:"supervisor_command,omitempty"`
+	FirstStep            string    `json:"first_step"`
+	FirstCommand         string    `json:"first_command,omitempty"`
+	WorkerCLIs           []string  `json:"worker_clis"`
+	WorkerStatus         string    `json:"worker_status"`
+	serveTeamReport
+	HostQuestion     string         `json:"host_question"`
+	MachineUsuallyOn bool           `json:"machine_usually_on"`
+	ReserveQuestion  string         `json:"reserve_question"`
+	Reserves         []setupReserve `json:"reserves"`
+	ReserveDefault   float64        `json:"reserve_default_percent"`
+	SetupCommand     string         `json:"setup_command"`
 }
 
 func (r setupReport) text() string {
-	workers := r.WorkerStatus
-	if len(r.WorkerCLIs) != 0 {
-		workers += " (" + strings.Join(r.WorkerCLIs, ", ") + ")"
+	command := func(s string) string {
+		if s == "" {
+			return ""
+		}
+		return " `" + s + "`"
 	}
 	supervisor := r.SupervisorStatus
 	if r.SupervisorCLI != "" {
@@ -199,23 +265,23 @@ func (r setupReport) text() string {
 	if r.SupervisorReason != "" {
 		supervisor += ". " + r.SupervisorReason
 	}
-	command := func(s string) string {
-		if s == "" {
-			return ""
-		}
-		return " `" + s + "`"
+	if r.SupervisorCommand != r.FirstCommand {
+		supervisor += command(r.SupervisorCommand)
 	}
-	attach := r.SupervisorCommand
-	if attach == r.FirstCommand {
-		attach = ""
+	workers := ": " + r.WorkerStatus
+	if len(r.WorkerCLIs) != 0 {
+		workers = " with " + strings.Join(r.WorkerCLIs, ", ")
 	}
-	return fmt.Sprintf("%s %s\n%s %s\nChange these answers with%s\n"+
-		"This machine — writers and reviewers (L1), coordinators (L2): %s\n"+
-		"Server %s — %s\nYour supervisor (L3): %s%s\n%s%s\n",
+	return fmt.Sprintf("You joined the shared space of the team at %s as %s\n"+
+		"Your own supervisor: %s\n%s%s\n"+
+		"This machine runs your items%s\n%s"+
+		"%s %s\n%s %s\nChange these answers with%s\n",
+		r.Server, shortID(r.Member), supervisor, r.FirstStep, command(r.FirstCommand), workers, r.serveTeamReport.text(),
 		r.HostQuestion, pick(r.MachineUsuallyOn, "yes", "no"), r.ReserveQuestion,
-		formatSetupReserves(r.Reserves, r.ReserveDefault), command(r.SetupCommand),
-		workers, r.Server, r.ServerRole, supervisor, command(attach), r.FirstStep, command(r.FirstCommand))
+		formatSetupReserves(r.Reserves, r.ReserveDefault), command(r.SetupCommand))
 }
+
+func homeCommand(home string) string { return "teuet --home " + quoteJoinHome(home) }
 
 func setupViewer(home string) (*api.Client, error) {
 	target, err := resolveTarget(home, targetOptions{}, domain.PrincipalHuman)
@@ -228,6 +294,7 @@ func setupViewer(home string) (*api.Client, error) {
 func (r *setupReport) checkWorkers(ctx context.Context, home string, profile remoteProfile) {
 	r.WorkerStatus = "worker availability could not be verified"
 	r.WorkerCLIs = []string{}
+	r.serveTeamReport = newServeTeamReport(home, nil)
 	viewer, err := setupViewer(home)
 	if err != nil {
 		return
@@ -238,7 +305,12 @@ func (r *setupReport) checkWorkers(ctx context.Context, home string, profile rem
 	if err != nil || view.Nodes.Value == nil {
 		return
 	}
-	if !slices.ContainsFunc(*view.Nodes.Value, func(n domain.NodeStatus) bool { return n.ID == profile.NodeID && n.Healthy }) {
+	i := slices.IndexFunc(*view.Nodes.Value, func(n domain.NodeStatus) bool { return n.ID == profile.NodeID })
+	if i >= 0 {
+		n := (*view.Nodes.Value)[i]
+		r.serveTeamReport = newServeTeamReport(home, new(dispatch.ServesOthers(n.Owner, n.QuotaSharing, n.AcceptFrom)))
+	}
+	if i < 0 || !(*view.Nodes.Value)[i].Healthy {
 		r.WorkerStatus = "no worker heartbeat confirmed"
 		return
 	}
@@ -331,11 +403,26 @@ func writeSetupNodeFile(home string, settings nodeagent.NodeConfig, off bool) er
 	return writePrivateLine(filepath.Join(home, nodeagent.NodeConfigName), string(data))
 }
 
+// supervisorStart is what setup did to host the member's supervisor: the way to follow its start,
+// or the problem that keeps it from running here.
+type supervisorStart struct {
+	viewer  *api.Client
+	lease   domain.HostedL3Lease
+	readErr error
+	spec    *nodeagent.HostL3Spec
+	problem hostProblem
+	poll    time.Duration
+}
+
+// hostProblem is why the supervisor is not hosted here, with the one command that repairs it if there is one.
+type hostProblem struct{ reason, command string }
+
 func configureSetup(ctx context.Context, home string, profile remoteProfile, settings nodeagent.NodeConfig, opts setupOptions,
-	noService bool, discovered []nodeagent.DiscoveredRuntime, discover runtimeDiscovery) (setupReport, error) {
+	noService bool, discovered []nodeagent.DiscoveredRuntime, discover runtimeDiscovery) (setupReport, supervisorStart, error) {
+	fail := func(err error) (setupReport, supervisorStart, error) { return setupReport{}, supervisorStart{}, err }
 	file, err := readSetupNodeFile(home)
 	if err != nil {
-		return setupReport{}, err
+		return fail(err)
 	}
 	if input, ok := opts.input.(*os.File); !ok || !setupTerminal(input) {
 		opts.input = nil
@@ -343,7 +430,12 @@ func configureSetup(ctx context.Context, home string, profile remoteProfile, set
 	off := string(file.Host) == "null"
 	host, reserve, err := setupAnswers(opts, !off, settings.Runtimes)
 	if err != nil {
-		return setupReport{}, err
+		return fail(err)
+	}
+	if opts.switchTeam != nil {
+		if err := opts.switchTeam(); err != nil {
+			return fail(err)
+		}
 	}
 	settings.Runtimes = slices.Clone(settings.Runtimes)
 	for i := range settings.Runtimes {
@@ -356,24 +448,23 @@ func configureSetup(ctx context.Context, home string, profile remoteProfile, set
 		}
 	}
 
-	command := "teuet --home " + quoteJoinHome(home)
-	report := setupReport{HostQuestion: hostQuestion, MachineUsuallyOn: host, ReserveQuestion: reserveQuestion,
-		Reserves: setupReserves(settings.Runtimes), ReserveDefault: defaultReserve, SetupCommand: command + " setup",
-		Server: profile.Server, ServerRole: "records decisions, queues work, and keeps the team ledger"}
+	report := setupReport{Server: profile.Server, Member: profile.MemberID,
+		HostQuestion: hostQuestion, MachineUsuallyOn: host, ReserveQuestion: reserveQuestion,
+		Reserves: setupReserves(settings.Runtimes), ReserveDefault: defaultReserve, SetupCommand: homeCommand(home) + " setup"}
 	if reserve != nil {
 		report.ReserveDefault = *reserve
 	}
-	viewer, err := setupViewer(home)
-	var lease domain.HostedL3Lease
-	if err == nil {
-		lease, err = setupL3Status(ctx, viewer)
+	start := supervisorStart{poll: 250 * time.Millisecond}
+	start.viewer, start.readErr = setupViewer(home)
+	if start.readErr == nil {
+		start.lease, start.readErr = setupL3Status(ctx, start.viewer)
 	}
-	problem, err := applySetupHost(ctx, home, profile, &settings, host, noService, lease, err, discovered, discover)
+	start.problem, err = applySetupHost(ctx, home, profile, &settings, host, noService, start.lease, start.readErr, discovered, discover)
 	if err != nil {
-		return report, err
+		return fail(err)
 	}
-	report.finishSupervisor(ctx, home, profile, viewer, lease, settings.HostL3, problem)
-	return report, nil
+	start.spec = settings.HostL3
+	return report, start, nil
 }
 
 func setupL3Status(ctx context.Context, viewer *api.Client) (domain.HostedL3Lease, error) {
@@ -383,63 +474,97 @@ func setupL3Status(ctx context.Context, viewer *api.Client) (domain.HostedL3Leas
 }
 
 func applySetupHost(ctx context.Context, home string, profile remoteProfile, settings *nodeagent.NodeConfig, host, noService bool,
-	lease domain.HostedL3Lease, statusErr error, discovered []nodeagent.DiscoveredRuntime, discover runtimeDiscovery) (string, error) {
+	lease domain.HostedL3Lease, statusErr error, discovered []nodeagent.DiscoveredRuntime, discover runtimeDiscovery) (hostProblem, error) {
 	spec := settings.HostL3
 	existing := spec != nil
 	switch {
 	case spec != nil && spec.Member != profile.MemberID:
-		return "This home has a supervisor configured for another member.", writeSetupNodeFile(home, *settings, false)
+		return hostProblem{reason: "This home has a supervisor configured for another member."}, writeSetupNodeFile(home, *settings, false)
 	case !host:
 		if spec != nil && nodeOptionsSupported(true, false) == nil {
 			if err := runNodeService(home, nodeServiceConfig{Action: "uninstall", HostL3: true}, io.Discard); err != nil {
-				return "The hosted service could not be stopped. Check the service before switching.", writeSetupNodeFile(home, *settings, false)
+				return hostProblem{"The hosted service could not be stopped. Check it with", homeCommand(home) + " node service status --host-l3"}, writeSetupNodeFile(home, *settings, false)
 			}
 		}
 		settings.HostL3 = nil
-		return "You chose to open it in your own agent when needed.", writeSetupNodeFile(home, *settings, true)
+		return hostProblem{reason: "You chose to open it in your own agent when needed."}, writeSetupNodeFile(home, *settings, true)
 	}
-	reason := setupHostingReason(profile, lease, statusErr, noService)
+	problem := hostProblem{reason: setupHostingReason(profile, lease, statusErr, noService)}
 	if lease.Mode == domain.L3Manual {
 		lease.Runtime = ""
 	}
-	if reason == "" && spec == nil {
+	if problem.reason == "" && spec == nil {
 		vendor := setupHostRuntime(ctx, settings.Runtimes, lease.Runtime, discovered, discover)
 		_, tmuxErr := exec.LookPath("tmux")
 		switch {
 		case vendor == "":
-			reason = "No signed-in CLI that can host a supervisor was found."
+			problem = hostProblem{"No signed-in CLI that can host a supervisor was found. Repair it with", hostCLIRepair(home, lease.Runtime)}
 		case tmuxErr != nil:
-			reason = "Install tmux to host an interactive supervisor here."
+			problem = tmuxProblem(home)
 		default:
 			dir, err := os.Getwd()
 			if err != nil {
-				return "", err
+				return hostProblem{}, err
 			}
 			spec = &nodeagent.HostL3Spec{Member: profile.MemberID, Runtime: vendor, Dir: dir}
 			settings.HostL3 = spec
 		}
 	}
-	if reason == "" && lease.Runtime != "" && lease.Runtime != spec.Runtime {
-		reason = "The server selected a different supervisor CLI."
+	if problem.reason == "" && lease.Runtime != "" && lease.Runtime != spec.Runtime {
+		problem.reason = "The server selected a different supervisor CLI."
 	}
-	if reason == "" {
+	if problem.reason == "" {
 		switch _, err := resolveExecutable(spec.Runtime); {
 		case err != nil:
-			reason = "The configured supervisor CLI is missing."
+			problem = hostProblem{"The configured supervisor CLI is missing. Repair it with", hostCLIRepair(home, spec.Runtime)}
 		case existing && (spec.Runtime == "claude" || spec.Runtime == "codex") && lease.NodeID != profile.NodeID:
 			specs := append(slices.Clone(settings.Runtimes), nodeagent.RuntimeSpec{Name: spec.Runtime, Command: "teuet-runtime-" + spec.Runtime})
 			if setupHostRuntime(ctx, specs, spec.Runtime, discovered, discover) == "" {
-				reason = "The configured supervisor CLI did not pass the sign-in and runtime checks."
+				problem = hostProblem{"The configured supervisor CLI did not pass the sign-in and runtime checks. Repair it with", hostCLIRepair(home, spec.Runtime)}
 			}
 		}
 	}
-	if err := writeSetupNodeFile(home, *settings, false); err != nil || reason != "" {
-		return reason, err
+	if err := writeSetupNodeFile(home, *settings, false); err != nil || problem.reason != "" {
+		return problem, err
 	}
 	if err := runNodeService(home, nodeServiceConfig{Action: "ensure", HostL3: true}, io.Discard); err != nil {
-		return "The hosted service could not start. " + truncateSkipReason(redactedError(err).Error()), nil
+		return hostProblem{"The hosted service could not start: " + truncateSkipReason(redactedError(err).Error()) + ". Try again with", homeCommand(home) + " node service install --host-l3"}, nil
 	}
-	return "", nil
+	return hostProblem{}, nil
+}
+
+// hostCLIs are the CLIs that can host a supervisor, in the order setup prefers them.
+var hostCLIs = []struct{ name, install, login string }{
+	{"claude", "curl -fsSL https://claude.ai/install.sh | bash", "claude auth login"},
+	{"codex", "npm install -g @openai/codex", "codex login"},
+}
+
+// hostCLIRepair installs the CLI if none is there, signs in and joins again, which declares it.
+func hostCLIRepair(home, selected string) string {
+	var repair string
+	for _, cli := range hostCLIs {
+		if selected != "" && selected != cli.name {
+			continue
+		}
+		command := cli.login + " && " + homeCommand(home) + " join"
+		if _, err := exec.LookPath(cli.name); err == nil {
+			return command
+		}
+		repair = cmp.Or(repair, cli.install+" && "+command)
+	}
+	return repair
+}
+
+func tmuxProblem(home string) hostProblem {
+	for _, manager := range []struct{ name, install string }{
+		{"brew", "brew install tmux"}, {"apt-get", "sudo apt-get install -y tmux"}, {"dnf", "sudo dnf install -y tmux"},
+		{"pacman", "sudo pacman -S --noconfirm tmux"}, {"zypper", "sudo zypper install -y tmux"}, {"apk", "sudo apk add tmux"},
+	} {
+		if _, err := exec.LookPath(manager.name); err == nil {
+			return hostProblem{"tmux is missing. Repair it with", manager.install + " && " + homeCommand(home) + " setup"}
+		}
+	}
+	return hostProblem{"tmux is missing. Install it with your package manager and run", homeCommand(home) + " setup"}
 }
 
 func setupHostingReason(profile remoteProfile, lease domain.HostedL3Lease, statusErr error, noService bool) string {
@@ -493,52 +618,75 @@ func setupHostRuntime(ctx context.Context, specs []nodeagent.RuntimeSpec, select
 	return ""
 }
 
-func (r *setupReport) finishSupervisor(ctx context.Context, home string, profile remoteProfile, viewer *api.Client,
-	lease domain.HostedL3Lease, spec *nodeagent.HostL3Spec, reason string) {
-	command := "teuet --home " + quoteJoinHome(home)
-	r.FirstStep = "First, tell your supervisor your goal."
-	check, stop := context.WithTimeout(ctx, setupStatusTimeout)
+// finishSupervisor follows the start of the member's supervisor for at most wait and reports where it
+// is. A first start takes longer than one status read: the host registers, waits for its lease and
+// opens the CLI.
+func (r *setupReport) finishSupervisor(ctx context.Context, home string, profile remoteProfile, start supervisorStart, wait time.Duration, progress func(string)) {
+	command := homeCommand(home)
+	say := command + " say --to " + quoteJoinHome(string(profile.MemberID)) + " " + quoteJoinHome("My goal is ...")
+	ctx, stop := context.WithTimeout(ctx, max(wait, setupStatusTimeout))
 	defer stop()
-	waiting := reason == "" && spec != nil
-	for check.Err() == nil {
+	waiting := start.problem.reason == "" && start.spec != nil
+	lease, readErr := start.lease, start.readErr
+	began, told := time.Now(), time.Time{}
+	for {
+		if waiting {
+			current, err := start.viewer.L3Status(ctx)
+			if err == nil {
+				lease, readErr = current, nil
+			} else if ctx.Err() == nil {
+				readErr = err
+			}
+		}
 		if lease.Mode == domain.L3Hosted && lease.NodeID == profile.NodeID && lease.Problem == "" &&
-			time.Now().Before(lease.ExpiresAt) && r.checkLocalSupervisor(check, home, profile, lease) {
+			time.Now().Before(lease.ExpiresAt) && r.checkLocalSupervisor(ctx, home, profile, lease) {
 			if !r.SupervisorNeedsInput {
-				r.SupervisorReason = reason
-				r.FirstCommand = supervisorSayCommand(command, profile.MemberID)
+				r.SupervisorReason = start.problem.reason
+				r.FirstStep, r.FirstCommand = "Tell your supervisor your goal with", say
 			}
 			return
 		}
-		if !waiting || lease.NodeID != "" && lease.NodeID != profile.NodeID || lease.Problem != "" {
+		if !waiting || ctx.Err() != nil || lease.NodeID != "" && lease.NodeID != profile.NodeID || lease.Problem != "" {
 			break
 		}
+		if time.Since(told) >= supervisorProgress {
+			told = time.Now()
+			progress(fmt.Sprintf("Starting your supervisor (%s) on this machine · %s", start.spec.Runtime, time.Since(began).Round(time.Second)))
+		}
 		select {
-		case <-check.Done():
-		case <-time.After(250 * time.Millisecond):
-			if current, err := viewer.L3Status(check); err == nil {
-				lease = current
-			}
+		case <-ctx.Done():
+		case <-time.After(start.poll):
 		}
 	}
-	reason = cmp.Or(reason, lease.Problem, "A local supervisor session could not be verified.")
 	if lease.Mode == domain.L3Hosted && lease.NodeID != "" && lease.NodeID != profile.NodeID && time.Now().Before(lease.ExpiresAt) {
-		r.SupervisorStatus = "server reports hosting on machine " + nodeDisplayID(lease.NodeID)
+		r.SupervisorStatus = "hosted on your machine " + nodeDisplayID(lease.NodeID)
 		r.SupervisorNode, r.SupervisorCLI = lease.NodeID, lease.Runtime
 		r.SupervisorReason = lease.Problem
-		r.FirstCommand = supervisorSayCommand(command, profile.MemberID)
+		r.FirstStep, r.FirstCommand = "Tell your supervisor your goal with", say
 		return
 	}
-	r.SupervisorStatus, r.SupervisorReason = "local hosting unconfirmed", reason
-	if !r.MachineUsuallyOn {
-		r.SupervisorStatus = "open in your own agent"
+	r.SupervisorCLI = lease.Runtime
+	if start.spec != nil && start.spec.Member == profile.MemberID {
+		r.SupervisorCLI = start.spec.Runtime
 	}
-	if spec != nil && spec.Member == profile.MemberID {
-		r.SupervisorCLI = spec.Runtime
-	} else {
-		r.SupervisorCLI = lease.Runtime
-	}
-	r.FirstStep = "Open your own agent using the standalone steps in docs/L3.md. Tell it your goal after it reads the brief with"
+	r.SupervisorReason, r.SupervisorCommand = start.problem.reason, start.problem.command
+	r.FirstStep = "To work with it now, open your own agent using the standalone steps in docs/L3.md. Tell it your goal after it reads the brief with"
 	r.FirstCommand = command + " l3 brief"
+	switch {
+	case !r.MachineUsuallyOn:
+		r.SupervisorStatus = "open in your own agent"
+	case readErr != nil:
+		r.SupervisorStatus = "unconfirmed"
+		r.SupervisorReason = cmp.Or(r.SupervisorReason, "The server's answer about it could not be read.")
+	case !waiting:
+		r.SupervisorStatus = "not hosted on this machine"
+		r.SupervisorReason = cmp.Or(r.SupervisorReason, lease.Problem)
+	default:
+		r.SupervisorStatus = "not up yet"
+		r.SupervisorReason = cmp.Or(lease.Problem, "It is still starting.") + " Check its service with"
+		r.SupervisorCommand = command + " node service status --host-l3"
+		r.FirstStep, r.FirstCommand = "When it is up, tell your supervisor your goal with", say
+	}
 }
 
 func (r *setupReport) checkLocalSupervisor(ctx context.Context, home string, profile remoteProfile, lease domain.HostedL3Lease) bool {
@@ -557,8 +705,4 @@ func (r *setupReport) checkLocalSupervisor(ctx context.Context, home string, pro
 		}
 	}
 	return true
-}
-
-func supervisorSayCommand(command string, member domain.ID) string {
-	return command + " say --to " + quoteJoinHome(string(member)) + " " + quoteJoinHome("My goal is ...")
 }

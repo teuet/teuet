@@ -323,6 +323,7 @@ func (c *invocation) join(args []string) int {
 	}
 	cfg.retry = c.commandPrefix() + " join"
 	cfg.setup.input, cfg.setup.prompts = c.stdin, c.stderr
+	cfg.session = c.session
 	cfg.tokenFile = cmp.Or(cfg.tokenFile, c.target.tokenFile)
 	if c.target.server != "" || (cfg.profile.Server == "" && cfg.tokenFile != "") {
 		return printError(c.stderr, errors.New("join takes its server as a positional URL and one invite credential"), 2)

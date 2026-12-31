@@ -504,6 +504,7 @@ func (f *l2Fixture) advanceAndLeaseCoord() domain.Run {
 
 func TestUpstreamChangedWakesL2AndSupervisor(t *testing.T) {
 	f := newL2Fixture(t)
+	unwrap(f.svc.ServeTeam(f.ctx, owner, ServeTeamRequest{NodeID: f.node.ID, On: true}))(t) // one machine coordinates for both members
 	alice := owner
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
 	unwrap(f.svc.RetitleDossier(f.ctx, alice, f.d.ID, "Auth API"))(t)
@@ -647,6 +648,7 @@ func TestOwnUpstreamChangeStaysWithItsSupervisor(t *testing.T) {
 	for _, l2 := range []bool{false, true} {
 		t.Run(fmt.Sprintf("l2 %t", l2), func(t *testing.T) {
 			f := newL2Fixture(t)
+			unwrap(f.svc.ServeTeam(f.ctx, owner, ServeTeamRequest{NodeID: f.node.ID, On: true}))(t) // one machine coordinates for both members
 			var dependents []domain.Dossier
 			for _, who := range []domain.Principal{owner, bob} {
 				dependents = append(dependents, unwrap(f.svc.CreateDossier(f.ctx, who, domain.DossierDraft{

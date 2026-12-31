@@ -174,7 +174,9 @@ After edge login, the human UI asks for the member's own
 ## 4. Onboard a node (you or a teammate)
 
 Follow [Join a team](SETUP.md#join-a-team) for the invitation, a second
-machine and recovery. For a foreground node, add `--no-service` at join and
+machine and recovery. The member joins the shared server and has their own
+supervisor for their own work. [Running items of teammates](SETUP.md#run-items-of-teammates)
+is an option, off by default. For a foreground node, add `--no-service` at join and
 start `teuet node run` yourself. Use the same `--home` for the node, doctor
 and service commands. For an explicit adapter, use
 `--runtime claude=teuet-runtime-claude`.

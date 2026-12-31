@@ -436,6 +436,10 @@ func (c *Client) RetireNode(ctx context.Context, req kernel.RetireNodeRequest) e
 	return c.json(ctx, http.MethodPost, "/api/v1/nodes/retire", nil, req, nil)
 }
 
+func (c *Client) ServeTeam(ctx context.Context, req kernel.ServeTeamRequest) (domain.Node, error) {
+	return send[domain.Node](ctx, c, "/api/v1/nodes/serve-team", req)
+}
+
 func (c *Client) RevokeToken(ctx context.Context, tokenID domain.ID) error {
 	return c.json(ctx, http.MethodPost, idPath("/api/v1/tokens/", tokenID, "/revoke"), nil, nil, nil)
 }

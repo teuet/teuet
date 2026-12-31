@@ -598,7 +598,7 @@ An unknown runtime is refused with the existing names.
   An unlisted model shows tier and cost as unavailable (K7).
 - `prefer:` only ranks eligible pools for the item's model runs; `teuet do --runtime` writes it for a bare runtime.
 - `not:` keeps every worker, reviewer, auditor and shadow off that runtime or model (not its vendor).
-  A coordinator takes only pools that none of its items exclude; a proposer omits such items.
+  A coordinator takes only pools that none of its items exclude, on nodes that accept the owner of each (§9.3); a proposer omits such items.
 - `machine:<node-id>`: restricts worker leases to that node (`teuet do --on <machine>` resolves the machine to its node ID and writes this); other roles ignore it.
 
 A routing edit that pins the worker to a runtime that cannot take work now warns when another eligible runtime has room and names the corresponding preference.
@@ -720,7 +720,7 @@ On a clean exit the node snapshots Git-visible work without hooks and publishes 
 Empty commits and tips at the base, a resumed ancestor, the earlier delivery or its replay, or with its tree and parents add no work.
 An identical patch replayed onto a strictly newer target base after a failed check is a new delivery with applicable approval and fresh checks.
 A writer disputing a direct rework leaves the delivery unchanged and gives evidence.
-L2 gets the answer and the failed check output or review, and any rejection stands.
+Unless the check first runs on the branch tip (After landing), L2 gets the answer and the failed check output or review, and any rejection stands.
 Otherwise a clean unchanged answer can hand in the earlier delivery without charge, keeping applicable passes and reviews and running outstanding checks.
 A clean worker that took the current delivery off its branch, leaving only its base, withdraws it, unless it is landing or has landed; no later round starts on it, and it is never restated or merged.
 The item then stands on its last delivery that landed in this goal revision and closes by its checks; without one, L2 gets the answer.
@@ -791,6 +791,19 @@ A failed check or a rejecting review sends the same item back to its writer and 
 - The work goes on at the present tip of the target, which holds the landed commit, and the next delivery adds commits to it.
   Nothing is reverted by itself and no other item is made.
   A landing that has begun ends first.
+- **Failed check of a landed delivery.**
+  Once the delivery is on all its targets, L0's one repeat of a failed required check (§4.11) runs on the tip of the working branch instead of the delivered commit, if the tip is a later commit that contains the landing.
+  L0 names the landed commit and the node reads the tip; without such a tip the check runs on the delivered commit as before.
+  A pass there is the result of the check for this delivery, and its evidence names the commit that was checked.
+  A failure there sends the item back.
+  - A required `scoped-go-test` and a writer who answers the first rework without a commit have no other repeat, so they get this one only when L0 recorded a later landing on the branch.
+    The answer goes to L2 only if that run fails.
+    `scoped-go-test` still tests the packages of the delivery and compares with its base.
+  - A `rerun_check` answer runs there too.
+  - Checks that need the tip run apart from what else the delivery still owes.
+  - Nothing changes before the landing, while one of several targets has not landed, without a repository, for a publisher delivery and for a `final` check.
+    Nothing changes either for a check that compares the delivery with its base: a `mutation` or `fail_on_base` check, or a command that names `TEUET_ITEM_BASE`.
+    It is repeated on the delivered commit, and a writer's answer to its failure goes to L2.
 - Dependents that started on the landed commit are told once (§4.2), and every later writer on the branch by its brief (§4.1).
 - A pass and a review count for the delivery that landed, also when it was replayed on a newer base (§4.4, §4.11).
   A publisher delivery is checked again on the published content before the item closes.
@@ -908,6 +921,8 @@ Sessions are not collected.
 **Accepted risks.**
 The working branch can hold a commit that fails its checks until the item's next delivery repairs it.
 In a rework after a landing the scoped check compares with the base before the item's first landing, so what another item broke in between can be laid to this one; the worker can dispute it.
+A commit pushed past L0 is no recorded landing, so a failed `scoped-go-test` or an answer without a commit then goes on without a run on the tip.
+With several repositories a pass on the tips is still noted as `probe.flaky_noted`, because the result names no single commit.
 With a red base, the item's own landing causes one more scoped retry.
 An open question about an inconclusive check can hold a merge that has to be retried.
 
@@ -1049,7 +1064,7 @@ Only a human may set or change them.
      A package that reproduces its failure and passes on the base, or is new, is a regression.
      If both versions fail, a test that fails in both delivery runs and on the base is skipped.
      A test that fails in both delivery runs and only on the delivery is a regression.
-     A regression fails the check and reworks the item without a re-run.
+     A regression fails the check and reworks the item without a re-run, except on the tip after a landing (§4.5).
      The receipt names the regressions and reports shared failures as "red on the base already, skipped: <tests>" in `show` and the review and coordinator evidence.
    - If a repeated delivery failure cannot be compared because the base does not build or either side has no failing test names, the comparison is inconclusive and reports the reason.
      A regression in another package still fails the check.
@@ -1066,7 +1081,7 @@ Only a human may set or change them.
      A repository without a base, or where the check cannot run, is left out, and packages without a repository are dropped.
    - A command check can declare `"final":true` in the API or the JSON form of `--check`.
      Its first conclusive failure goes straight to the existing failure handling.
-     By default L0 retries a required check once before treating its failure as final.
+     By default L0 retries a required check once before treating its failure as final, after a landing on the branch tip (§4.5).
      A person or supervisor can still use `rerun_check`.
      Machine interruptions and inconclusive results keep their usual retry rules.
 2. **Probe result reuse.**
@@ -1643,7 +1658,7 @@ In order, join
    Review and confirmation can still be pending.
    `--no-trial` skips the item and reports that work readiness was not tried.
 
-Join prints progress on standard error as the trial changes and waits at most five minutes.
+Join prints progress on standard error as the trial changes and the supervisor starts, and waits at most five minutes for both together.
 If the trial fails or is still running at the limit, the machine stays joined and the output names the item and the reason.
 Running join again follows a running trial, reuses a successful one or files a new one after a failed check, cancellation or parking without success.
 
@@ -1651,8 +1666,12 @@ The final line gives the result or the next action.
 A failed join, configuration or trial exits nonzero.
 The legacy join forms with `--no-service` retain their registration-only exit status.
 
-Join and `teuet setup` ask on a terminal whether the machine is usually on (yes) and what quota each CLI keeps unused by the team (20%), with existing `host_l3` and `reserve` settings as defaults and `--host-l3 yes|no` and `--reserve PERCENT` available without a terminal.
-A usually-on machine starts the existing hosted supervisor service when supported, a hostable CLI is signed in and the member has no other host; the closing text and JSON report the checked roles, supervisor location and next command.
+Join and `teuet setup` ask on a terminal whether the machine is usually on (yes) and what share of each CLI's quota teuet leaves free for the member's own use (20%), and nothing else, with existing `host_l3` and `reserve` settings as defaults and `--host-l3 yes|no` and `--reserve PERCENT` available without a terminal.
+A usually-on machine starts the hosted supervisor service when supported, a hostable CLI is signed in and the member has no other host.
+A missing CLI, sign-in or tmux is named with the one command that repairs it; "unconfirmed" is only a state that could not be read.
+`--serve-team yes|no` on both commands switches running items of teammates (§9.3), on a registered machine once every answer is valid; alone, `teuet setup --serve-team` asks nothing and changes nothing else.
+
+The closing text and JSON report, in this order: the shared space the member joined; their own supervisor, where it runs and how to tell it a goal; the CLIs that run the member's items on this machine; and whether running items of teammates is on, with the command that changes it.
 
 ### 7.8 The supervisor's session
 
@@ -2098,6 +2117,11 @@ A node declares `{accept_from: [principals|team], repos: [...], runtimes: [...],
 `quota_sharing` defaults to `own_only`.
 The node reports `runtimes` and, as `repos`, the keys of `repo_roots`; an unregistered repository is refused.
 A human sets `accept_from`, `quota_sharing` and the capabilities at registration.
+By default a node serves only its owner: it leases no run of another member's item in any role.
+For a coordinator run every item in its input counts.
+Runs without an item, such as batch suites and audits of a random sample, belong to the space and go to any eligible node.
+`--serve-team yes` (`POST /api/v1/nodes/serve-team`) sets `accept_from` to `team` and `quota_sharing` to `team_pool`, and `no` sets the owner and `own_only`.
+Only the person who owns the node may, never a supervisor, whichever credential it carries; it is recorded as `node.declaration_changed`, and leased runs finish.
 On Windows, `join` and `node register` add `windows` when registering the node.
 A registered node keeps its capabilities.
 
@@ -2435,7 +2459,7 @@ No message broker, cache cluster or external workflow engine is required.
 
 ### 11.5 L2 shard keys
 L2 mutual exclusion is per `shard_key` (§4.2).
-Coordinator runs have no dossier, so node repo declarations do not filter them; preferring nodes that can access the shard's repositories is not yet implemented.
+Coordinator runs have no dossier, so node repo declarations do not filter them, but the owners of their items do (§9.3); preferring nodes that can access the shard's repositories is not yet implemented.
 
 ### 11.6 Ledger backup and verification
 `teuet ledger backup --to DIR` takes an online, consistent snapshot (`VACUUM INTO`) that neither blocks nor is blocked by the writer.

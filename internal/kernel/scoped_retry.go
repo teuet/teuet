@@ -50,6 +50,30 @@ func (c command) scopedLandingAfter(branch domain.RepoBranch, run domain.Run, ev
 	return "", err
 }
 
+// landingFollowed reports whether d landed on all its branches and one of them took a later
+// landing since, which can hold the repair of what a check of d found.
+func (c command) landingFollowed(d domain.Dossier) (bool, error) {
+	landings, err := dispatch.BranchLandings(c.ctx, c.tx, d)
+	if err != nil {
+		return false, err
+	}
+	for id, own := range landings {
+		repo, err := c.tx.Repository(c.ctx, id)
+		if err != nil {
+			return false, err
+		}
+		ref, _ := dispatch.ItemBranch(repo, d)
+		last, err := c.latestScopedLanding(domain.RepoBranch{RepoID: id, Branch: ref}, own.UpdatedAt)
+		if err != nil {
+			return false, err
+		}
+		if last.OpID != "" && last.ResultRef != own.ResultRef {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // refreshScopedBrief picks up landings that arrived while a retry was queued.
 func (c command) refreshScopedBrief(run domain.Run, brief string) (string, error) {
 	var fields map[string]json.RawMessage

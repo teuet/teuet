@@ -366,7 +366,7 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 			KeyResults: []domain.KRProgress{{KeyResult: domain.KeyResult{ID: domain.UnfiledKR, Title: "Unfiled"}}},
 		}))
 	}
-	board.Overview = buildBoardOverview(board.Lanes, board.Unfiled, nil)
+	board.Overview = buildBoardOverview(board.Lanes, board.Unfiled)
 	return board
 }
 
@@ -385,12 +385,13 @@ func peakOverviewStage(counts map[domain.PipelineStage]int) *domain.OverviewStag
 	return best
 }
 
-func buildBoardOverview(lanes []domain.BoardLane, unfiled *domain.BoardLane, people []domain.PersonStatus) *domain.BoardOverview {
+func buildBoardOverview(lanes []domain.BoardLane, unfiled *domain.BoardLane) *domain.BoardOverview {
 	allStages := make(map[domain.PipelineStage]int, len(overviewStages))
 	for _, st := range overviewStages {
 		allStages[st] = 0
 	}
 	var totalReached, totalTarget float64
+	behindCount := 0
 	objectives := make([]domain.OverviewRow, 0, len(lanes))
 	blockers := map[string]int{}
 	countBlockers := func(lane domain.BoardLane) {
@@ -432,6 +433,9 @@ func buildBoardOverview(lanes []domain.BoardLane, unfiled *domain.BoardLane, peo
 			if lane.Objective.Plan.Target.Value != nil {
 				target = *lane.Objective.Plan.Target.Value
 			}
+			if lane.Objective.Plan.Behind != nil && *lane.Objective.Plan.Behind {
+				behindCount++
+			}
 		}
 		totalReached += reached
 		totalTarget += target
@@ -453,13 +457,7 @@ func buildBoardOverview(lanes []domain.BoardLane, unfiled *domain.BoardLane, peo
 			topBlocker = &domain.OverviewBlocker{Handle: handle, Count: n}
 		}
 	}
-	var atRisk []string
-	for _, p := range people {
-		if p.AtRisk {
-			atRisk = append(atRisk, string(p.Member))
-		}
-	}
-	if len(objectives) == 0 && topBlocker == nil && len(atRisk) == 0 {
+	if len(objectives) == 0 && topBlocker == nil {
 		return nil
 	}
 	return &domain.BoardOverview{
@@ -469,9 +467,9 @@ func buildBoardOverview(lanes []domain.BoardLane, unfiled *domain.BoardLane, peo
 			Stages:  allStages,
 			Peak:    peakOverviewStage(allStages),
 		},
-		Objectives: objectives,
-		TopBlocker: topBlocker,
-		AtRisk:     atRisk,
+		Objectives:  objectives,
+		BehindCount: behindCount,
+		TopBlocker:  topBlocker,
 	}
 }
 

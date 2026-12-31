@@ -455,7 +455,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	}
 	var exclude []string
 	if dossierPtr == nil {
-		if exclude, err = TriggeredExclusions(ctx, tx, asRun, pools); err != nil {
+		if exclude, err = runExclusions(ctx, tx, asRun, pools); err != nil {
 			return EnqueueResult{}, err
 		}
 	} else if !isDeterministicRole(role) {
@@ -474,7 +474,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 			return EnqueueResult{WaitReason: domain.WaitL3, Cause: PlatformRefused}, nil
 		}
 	}
-	filtered := filterArms(servingNodes(nodes, asRun), pools, dossierPtr, role, tiers, budget.capReached(dossierVal.Budget, role, beside), countInFlight(active), now, exclude, nil)
+	filtered := filterArms(servingNodes(nodes, asRun, nil), pools, dossierPtr, role, tiers, budget.capReached(dossierVal.Budget, role, beside), countInFlight(active), now, exclude, nil)
 	if len(filtered.survivors) == 0 && !(kind.In(domain.KindSample, domain.KindRuleReview) && filtered.waitReason == domain.WaitQuota) {
 		cause := filtered.cause
 		if len(filtered.missing) > 0 {
@@ -1089,12 +1089,16 @@ func (s *scheduler) eligibleLease(ctx context.Context, q *leaseQueue, req PullRe
 			return leaseChoice{}, domain.DossierWait{LeaseCause: domain.WaitLimit}, nil
 		}
 	}
-	exclude, err := runExclusions(ctx, tx, run, q.pools)
+	items, err := CoordinatorItems(ctx, tx, run)
+	if err != nil {
+		return leaseChoice{}, domain.DossierWait{}, err
+	}
+	exclude, err := runExclusions(ctx, tx, run, q.pools, items...)
 	if err != nil {
 		return leaseChoice{}, domain.DossierWait{}, err
 	}
 	filter := func(inFlight map[domain.ID]int, returning map[domain.ID]bool) filterOutcome {
-		out := filterArms(servingNodes(q.nodes, run), runPools, dossierPtr, run.Role, tiers, "", inFlight, now, exclude, returning)
+		out := filterArms(servingNodes(q.nodes, run, items), runPools, dossierPtr, run.Role, tiers, "", inFlight, now, exclude, returning)
 		if pinned != nil {
 			out.survivors = slices.DeleteFunc(out.survivors, func(c armCandidate) bool { return c.node.ID != pinned.NodeID })
 		}
@@ -2811,6 +2815,7 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 		Bases          map[domain.ID]string      `json:"bases,omitempty"`
 		ItemBase       string                    `json:"item_base,omitempty"`
 		ScopedRetry    *domain.ScopedRetry       `json:"scoped_retry,omitempty"`
+		Landed         map[domain.ID]string      `json:"landed,omitempty"`
 	}
 	if d != nil {
 		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
@@ -2892,7 +2897,23 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 		verifier.Checks = slices.DeleteFunc(verifier.Checks, func(check domain.Check) bool {
 			return results[check.ID].Result == domain.VerificationPass
 		})
-		if scoped := results[domain.ScopedCheckID]; scoped.Result == domain.VerificationInconclusive {
+		// A failed check of a landed delivery runs again on the branch tip, apart from what else is owed.
+		failed := slices.DeleteFunc(slices.Clone(verifier.Checks), func(check domain.Check) bool {
+			return !check.Required || check.ReadsBase() || results[check.ID].Result != domain.VerificationFail
+		})
+		if len(failed) > 0 && !checkPublished {
+			landings, err := BranchLandings(ctx, tx, *d)
+			if err != nil {
+				return "", err
+			}
+			if len(landings) > 0 {
+				verifier.Checks, verifier.Landed = failed, make(map[domain.ID]string, len(landings))
+				for id, se := range landings {
+					verifier.Landed[id] = se.ResultRef
+				}
+			}
+		}
+		if scoped := results[domain.ScopedCheckID]; scoped.Result == domain.VerificationInconclusive && verifier.Landed == nil {
 			retry := &domain.ScopedRetry{
 				Implicit: !slices.ContainsFunc(verifier.Checks, func(check domain.Check) bool { return check.ID == domain.ScopedCheckID }),
 			}
@@ -3546,9 +3567,12 @@ func RefusedVendors(ctx context.Context, r store.Reader, id domain.ID, role doma
 
 // runExclusions returns the not: entries a run gets besides those of its own item: every runtime
 // of a vendor that refused the item in this role, or what a coordinator run's items exclude.
-func runExclusions(ctx context.Context, r store.Reader, run domain.Run, pools []domain.PoolSnapshot) ([]string, error) {
+func runExclusions(ctx context.Context, r store.Reader, run domain.Run, pools []domain.PoolSnapshot, items ...domain.Dossier) ([]string, error) {
+	if id := run.RuleReview(); id != "" {
+		return ruleReviewExclusions(ctx, r, id, pools)
+	}
 	if run.DossierID == nil {
-		return TriggeredExclusions(ctx, r, run, pools)
+		return itemExclusions(items), nil
 	}
 	if isDeterministicRole(run.Role) {
 		return nil, nil
@@ -3593,23 +3617,22 @@ func vendorLeft(ctx context.Context, r store.Reader, nodes []domain.Node, pools 
 	return len(arms) > 0 || filtered.rejection == RejectNoPool, nil
 }
 
-// TriggeredExclusions is the union of the not: entries of the items whose triggers built
-// a coordinator run's pack, so the run avoids runtimes those items exclude (SPEC §4.3).
-// Every consumed trigger counts, even if its item has since started waiting on a human.
-func TriggeredExclusions(ctx context.Context, r store.Reader, run domain.Run, pools []domain.PoolSnapshot) ([]string, error) {
-	if id := run.RuleReview(); id != "" {
-		return ruleReviewExclusions(ctx, r, id, pools)
-	}
-	if run.Role != domain.RunCoordinator {
+// CoordinatorItems returns the items whose triggers built the pack of a coordinator run, or nothing
+// for another run. Every consumed trigger counts, even if its item has since started waiting on a
+// human. A node takes the run only if it accepts the owner of each, and the run avoids the
+// runtimes they exclude (SPEC §4.3, §9.3).
+func CoordinatorItems(ctx context.Context, r store.Reader, run domain.Run) ([]domain.Dossier, error) {
+	if run.Role != domain.RunCoordinator || run.DossierID != nil {
 		return nil, nil
 	}
 	triggers, err := r.WakeTriggers(ctx, run.ShardKey, false)
 	if err != nil {
 		return nil, err
 	}
-	var out []string
+	var out []domain.Dossier
 	for _, t := range triggers {
-		if t.ConsumedByRunID == nil || *t.ConsumedByRunID != run.ID {
+		if t.ConsumedByRunID == nil || *t.ConsumedByRunID != run.ID ||
+			slices.ContainsFunc(out, func(d domain.Dossier) bool { return d.ID == t.DossierID }) {
 			continue
 		}
 		d, err := r.Dossier(ctx, t.DossierID)
@@ -3619,19 +3642,23 @@ func TriggeredExclusions(ctx context.Context, r store.Reader, run domain.Run, po
 		if err != nil {
 			return nil, err
 		}
-		out = appendRoutingExclusions(out, d.RequiredCapabilities)
+		out = append(out, d)
 	}
-	slices.Sort(out)
-	return slices.Compact(out), nil
+	return out, nil
 }
 
-func appendRoutingExclusions(out, required []string) []string {
-	for _, entry := range routingEntries(required) {
-		if entry.Not {
-			out = append(out, entry.String())
+// itemExclusions is the union of the not: entries of the items.
+func itemExclusions(items []domain.Dossier) []string {
+	var out []string
+	for _, d := range items {
+		for _, entry := range routingEntries(d.RequiredCapabilities) {
+			if entry.Not {
+				out = append(out, entry.String())
+			}
 		}
 	}
-	return out
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // loadSpaceContext renders the page of what is known. A worker gets its newest entries that fit.

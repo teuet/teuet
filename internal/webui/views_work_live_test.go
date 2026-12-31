@@ -41,27 +41,29 @@ func liveBoards() (before, after domain.BoardView) {
 	return before, after
 }
 
-// recorder samples every frame: the durations animating on the changed cell and on the new row, every value the counter shows,
-// and any transform animation anywhere. It also owns the page's clock, 16ms a frame, so a counter passes through its intermediate
-// values however long a frame really takes.
+// recorder intercepts Element.prototype.animate and observes the KR figure so it captures every finite animation
+// (stage cell, new row, count emphasis, meter scaleX, and any transform animation anywhere).
 const liveRecorder = `
-let clock = performance.now();
-performance.now = () => clock;
-window.__rec = { cell: [], row: [], seq: [], transform: 0 };
+window.__rec = { cell: [], cellRing: false, row: [], rowWash: false, count: [], meter: [], seq: [], transform: 0 };
+const origAnimate = Element.prototype.animate;
+Element.prototype.animate = function(frames, opts) {
+  const list = Array.isArray(frames) ? frames : [frames];
+  const dur = typeof opts === "number" ? opts : opts?.duration;
+  if (this.matches?.('[data-key="w:d-O2.KR1.W5"] .cell[data-stage="verify"]')) window.__rec.cell.push(dur);
+  if (this.matches?.('[data-key="w:d-O2.KR1.W4"]')) window.__rec.row.push(dur);
+  if (this.matches?.('[data-key="kr:kr-2-1"] .kr-figure .n-a')) window.__rec.count.push(dur);
+  if (this.matches?.('[data-key="kr:kr-2-1"] .kr-bar-fill')) window.__rec.meter.push([dur, list.map((k) => k?.transform || "").join("->")]);
+  if (list.some((k) => k && k.transform && k.transform !== "none")) window.__rec.transform++;
+  return origAnimate.apply(this, arguments);
+};
 new MutationObserver(() => {
   const n = document.querySelector('[data-key="kr:kr-2-1"] .kr-figure .n-a');
   if (n && window.__rec.seq[window.__rec.seq.length - 1] !== n.textContent) window.__rec.seq.push(n.textContent);
-}).observe(document, { childList: true, subtree: true, characterData: true });
-const sample = () => {
-  clock += 16;
   const cell = document.querySelector('[data-key="w:d-O2.KR1.W5"] .cell[data-stage="verify"]');
+  if (cell?.classList.contains("m-pulse")) window.__rec.cellRing = true;
   const row = document.querySelector('[data-key="w:d-O2.KR1.W4"]');
-  for (const a of cell ? cell.getAnimations() : []) window.__rec.cell.push(a.effect.getTiming().duration);
-  for (const a of row ? row.getAnimations() : []) window.__rec.row.push(a.effect.getTiming().duration);
-  for (const a of document.getAnimations()) if (a.effect.getKeyframes && a.effect.getKeyframes().some((k) => k.transform && k.transform !== "none")) window.__rec.transform++;
-  requestAnimationFrame(sample);
-};
-requestAnimationFrame(sample);
+  if (row?.classList.contains("m-new")) window.__rec.rowWash = true;
+}).observe(document, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class"] });
 `
 
 func runLiveUpdate(t *testing.T, reduce bool) {
@@ -83,15 +85,16 @@ func runLiveUpdate(t *testing.T, reduce bool) {
 		window.__keys = [...document.querySelectorAll(".w-row")].map((r) => r.dataset.key);
 		window.__order = [...document.querySelectorAll('[data-key="kr:kr-2-1"] .w-row')].map((r) => r.dataset.key);
 	})()`)
-	// Scrolling is clamped until layout is tall enough, so keep asking until it sticks.
-	browser.Wait(t, `(window.scrollTo(0, 1500), window.scrollY === 1500)`)
+	// Scroll O2 into view so its live items, KR figure and bar are on screen while O1 sits above the fold.
+	browser.Eval(t, `document.querySelector('.o-block[data-key="o:o2"]').scrollIntoView({ behavior: "instant", block: "start" })`)
+	browser.Wait(t, `(() => { const r = document.querySelector('[data-key="w:d-O2.KR1.W5"]').getBoundingClientRect(); return window.scrollY > 1000 && r.top > 0 && r.bottom < innerHeight; })()`)
 	// The Objective header's sticky-compact IntersectionObserver fires after the scroll; wait for the compact header before
 	// recording the anchor baseline, or its first firing reads as a false "the page moved".
 	browser.Wait(t, `document.querySelector(".o-block.is-compact > .o-head")?.getBoundingClientRect().height === 48`)
 	// The anchor is measured from the tree's own top, not the viewport: the Now strip above it is allowed to
 	// change height as what's in flight changes (that is its whole job); the tree below it must not jump.
 	browser.Eval(t, `(() => {
-		const sel = document.elementFromPoint(700, 450).closest(".w-row");
+		const sel = document.querySelector('[data-key="w:d-O2.KR1.W1"]');
 		sel.focus();
 		sel.click();
 		window.__sel = sel;
@@ -145,17 +148,26 @@ func runLiveUpdate(t *testing.T, reduce bool) {
 		return
 	}
 	rec := func(name string) string { return browser.EvalString(t, `JSON.stringify(window.__rec.`+name+`)`) }
-	if got := rec("cell"); !strings.Contains(got, "120") {
-		t.Errorf("changed cell animations = %s, want a 120ms (--dur-fast) one", got)
+	if got := rec("cell"); !strings.Contains(got, "160") {
+		t.Errorf("changed cell animations = %s, want a 160ms stage change", got)
+	}
+	if got := rec("cellRing"); got != "true" {
+		t.Errorf("changed cell ring = %s, want true (m-pulse 480ms)", got)
 	}
 	if got := rec("row"); !strings.Contains(got, "200") {
 		t.Errorf("new row animations = %s, want a 200ms enter", got)
 	}
-	if got := rec("seq"); !strings.Contains(got, `"7"`) && !strings.Contains(got, `"8"`) {
-		t.Errorf("KR figure went %s, want an intermediate value between 6 and 9", got)
+	if got := rec("rowWash"); got != "false" {
+		t.Errorf("new row wash = %s, want false (no green/highlight wash)", got)
 	}
-	if got := js(`return getComputedStyle(document.querySelector('[data-key="kr:kr-2-1"] .kr-bar-fill')).transitionDuration`); got != "0.4s" {
-		t.Errorf("bar transition = %s, want 0.4s", got)
+	if got := rec("seq"); got != `["9"]` && got != `["6","9"]` {
+		t.Errorf("KR figure went %s, want direct jump to 9 with no intermediate values", got)
+	}
+	if got := rec("count"); !strings.Contains(got, "160") {
+		t.Errorf("KR figure emphasis animations = %s, want 160ms", got)
+	}
+	if got := rec("meter"); !strings.Contains(got, "280") || !strings.Contains(got, "scaleX(") {
+		t.Errorf("KR bar meter animations = %s, want 280ms scaleX", got)
 	}
 }
 
@@ -384,10 +396,17 @@ func TestWorkHoverPreviewAndKeys(t *testing.T) {
 
 	// Selection keeps the row flat: a bar inside its left edge, no drop shadow.
 	browser.Eval(t, `document.querySelector('.w-row[data-needs="true"]').click()`)
-	if got := js(`const on = getComputedStyle(document.querySelector('.w-row[aria-current="true"]')).boxShadow;
-		const off = getComputedStyle(document.querySelector('.w-row:not([aria-current])')).boxShadow;
-		return [on.endsWith(" 3px 0px 0px 0px inset"), off].join()`); got != "true,none" {
-		t.Errorf("selected has only the inset bar / unselected shadow = %s, want true,none", got)
+	if got := js(`const on = document.querySelector('.w-row[aria-current="true"]');
+		const off = document.querySelector('.w-row:not([aria-current])');
+		const bar = getComputedStyle(on, "::after");
+		const probe = document.createElement("span");
+		probe.style.color = "var(--accent)";
+		on.append(probe);
+		const accent = getComputedStyle(probe).color;
+		probe.remove();
+		return [bar.width, bar.backgroundColor === accent, getComputedStyle(off, "::after").content,
+			getComputedStyle(on).boxShadow, getComputedStyle(off).boxShadow].join()`); got != "3px,true,none,none,none" {
+		t.Errorf("selection bar and row shadows = %s, want 3px accent bar only on the selected row and no shadows", got)
 	}
 
 	// Keys: a approves the delivered item through act() with no modal; r opens the reason field; neither fires while typing.
@@ -414,13 +433,13 @@ func TestWorkHoverPreviewAndKeys(t *testing.T) {
 		t.Error("compressed Objective title is not larger than a KR title")
 	}
 
-	// A rail entry brings its Objective into view; a KR's own meter segment on the block brings that KR into view, both with the highlight, which goes within 1500ms.
+	// A rail entry brings its Objective into view; a KR's own meter segment on the block brings that KR into view, both with the 480ms ring, which goes within 500ms.
 	browser.Eval(t, `window.scrollTo(0, 0)`)
 	browser.Eval(t, `document.querySelector('[data-key="o:o1"] .o-meter-row .meter-seg:nth-child(3)').click()`)
-	browser.Wait(t, `(() => { const h = document.querySelector('[data-key="kr:kr-1-3"] .kr-band'); const r = h.getBoundingClientRect(); return r.top > 0 && r.bottom < innerHeight && h.classList.contains("m-new"); })()`)
-	browser.Eval(t, `window.__clock.advance(1500)`)
-	if got := js(`return document.querySelectorAll(".m-new").length`); got != "0" {
-		t.Errorf("highlight still on %s node(s) after 1500ms", got)
+	browser.Wait(t, `(() => { const h = document.querySelector('[data-key="kr:kr-1-3"] .kr-band'); const r = h.getBoundingClientRect(); return r.top > 0 && r.bottom < innerHeight && h.classList.contains("m-pulse"); })()`)
+	browser.Eval(t, `window.__clock.advance(500)`)
+	if got := js(`return document.querySelectorAll(".m-pulse").length`); got != "0" {
+		t.Errorf("ring still on %s node(s) after 500ms", got)
 	}
 	browser.AssertClean(t)
 
@@ -449,4 +468,170 @@ func TestWorkHoverPreviewAndKeys(t *testing.T) {
 	if got := h.boards.Load() - boards; got != 0 {
 		t.Errorf("pull at scroll 300 refreshed %d times, want 0", got)
 	}
+}
+
+func TestWorkNowSkipsClippedRows(t *testing.T) {
+	t.Parallel()
+	board := func(n int) domain.BoardView {
+		items := make([]wItem, n)
+		for i := range items {
+			items[i] = wItem{state: domain.DossierRunning, verify: domain.PipelineRunning}
+		}
+		return workBoard([]wObj{{title: "Work", krs: []wKR{{title: "Busy", items: items}}}})
+	}
+	h := newWorkShell(t, board(6))
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, browser, 390, 844, true)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".now-row").length === 6 && document.querySelectorAll(".w-row").length === 6`)
+	browser.Eval(t, `(() => {
+		window.__clipped = [];
+		const animate = Element.prototype.animate;
+		Element.prototype.animate = function(...args) {
+			if (this.matches(".now-row") && this.getBoundingClientRect().top >= this.closest(".now-groups").getBoundingClientRect().bottom)
+				window.__clipped.push(this.dataset.key);
+			return animate.apply(this, args);
+		};
+	})()`)
+	h.serve(board(7))
+	h.push()
+	browser.Wait(t, `document.querySelectorAll(".now-row").length === 7`)
+	if browser.EvalString(t, `String((() => {
+		const row = document.querySelector(".now-row:last-child").getBoundingClientRect();
+		return row.top >= document.querySelector(".now-groups").getBoundingClientRect().bottom && row.bottom < innerHeight;
+	})())`) != "true" {
+		t.Fatal("expected the new row to be inside the window but below the Now scroll area")
+	}
+	h.serve(board(6))
+	h.push()
+	browser.Wait(t, `document.querySelectorAll(".now-row").length === 6`)
+	if got := browser.EvalString(t, `window.__clipped.join(",")`); got != "" {
+		t.Errorf("clipped Now rows animated on entry or exit: %s", got)
+	}
+}
+
+// TestWorkMotionRules verifies the Work view's finite-motion contract in a real browser:
+// nothing moves forever (including skeletons and data-updating), off-screen rows never animate,
+// hidden-page changes play nothing, selection is 120ms, leaving/moved rows are 160ms/240ms,
+// a newer snapshot ends running animations cleanly, and one update animates at most 40 nodes.
+func TestWorkMotionRules(t *testing.T) {
+	t.Parallel()
+	before, after := liveBoards()
+	h := newWorkShell(t, before)
+	browser, cancel := workBrowser(t)
+	defer cancel()
+	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
+	setViewport(t, browser, 1440, 900, false)
+	browser.Navigate(t, h.srv.URL+"/#/work")
+	browser.Wait(t, `document.querySelectorAll(".w-row").length === 82`)
+
+	// 1. Nothing moves forever and data-updating never dims the screen.
+	if got := js(`
+		const bad = [];
+		const work = document.querySelector(".work");
+		work.dataset.updating = "true";
+		if (getComputedStyle(document.querySelector(".work-main")).opacity !== "1") bad.push("updating-dims");
+		delete work.dataset.updating;
+		const sk = document.createElement("div"); sk.className = "skeleton skeleton-row";
+		const dot = document.createElement("i"); dot.className = "m-pending-dot";
+		work.append(sk, dot);
+		if (getComputedStyle(sk, "::after").animationName !== "none") bad.push("skeleton-shimmer");
+		if (getComputedStyle(dot).animationName !== "none") bad.push("pending-dot-pulse");
+		sk.remove(); dot.remove();
+		return bad.join("; ");
+	`); got != "" {
+		t.Errorf("calm/static checks failed: %s", got)
+	}
+
+	// Instrument Element.prototype.animate to record every animation with its node and duration.
+	browser.Eval(t, `(() => {
+		window.__m = { anims: [], nodes: new Set() };
+		const orig = Element.prototype.animate;
+		Element.prototype.animate = function(frames, opts) {
+			const dur = typeof opts === "number" ? opts : opts?.duration;
+			window.__m.anims.push({ cls: this.className, key: this.dataset?.key || this.closest?.("[data-key]")?.dataset?.key || "", dur, frames, pseudo: opts?.pseudoElement });
+			window.__m.nodes.add(this);
+			return orig.apply(this, arguments);
+		};
+	})()`)
+
+	// 2. Selection animates the bar in 120ms without moving the row.
+	browser.Eval(t, `document.querySelector('[data-key="w:d-O1.KR1.W1"]').click()`)
+	if got := js(`
+		const selection = window.__m.anims.filter(a => a.key === "w:d-O1.KR1.W1");
+		if (selection.length !== 1 || selection[0].dur !== 120 || selection[0].pseudo !== "::after") return JSON.stringify(selection);
+		return getComputedStyle(document.querySelector('[data-key="w:d-O1.KR1.W1"]'), "::after").width;
+	`); got != "3px" {
+		t.Errorf("selection = %s, want only the 3px bar animated for 120ms", got)
+	}
+
+	// 3. Off-screen rows (O2 below the fold while scrolled to top) are NOT animated.
+	browser.Eval(t, `window.scrollTo(0, 0); window.__m.anims = []; window.__m.nodes.clear();`)
+	h.serve(after)
+	h.push()
+	browser.Wait(t, `document.querySelector('[data-key="w:d-O2.KR1.W4"]')`)
+	if got := js(`return JSON.stringify(window.__m.anims.filter((a) => a.key.startsWith("w:d-O2") || a.key === "kr:kr-2-1"))`); got != "[]" {
+		t.Errorf("off-screen O2 update animated: %s, want []", got)
+	}
+
+	// 4. Hidden page plays nothing (both while hidden and on the catch-up paint after returning).
+	browser.Eval(t, `document.querySelector('.o-block[data-key="o:o2"]').scrollIntoView({ behavior: "instant", block: "start" })`)
+	browser.Wait(t, `document.querySelector('[data-key="w:d-O2.KR1.W4"]').getBoundingClientRect().top < innerHeight`)
+	browser.Eval(t, `(() => {
+		window.__m.anims = []; window.__m.nodes.clear();
+		window.__vis = "hidden";
+		Object.defineProperty(document, "visibilityState", { configurable: true, get: () => window.__vis });
+		document.dispatchEvent(new Event("visibilitychange"));
+	})()`)
+	h.serve(before)
+	h.push()
+	browser.Wait(t, `!document.querySelector('[data-key="w:d-O2.KR1.W4"]')`)
+	if got := js(`return window.__m.anims.length`); got != "0" {
+		t.Errorf("update while hidden played %s animations, want 0", got)
+	}
+	browser.Eval(t, `window.__vis = "visible"; document.dispatchEvent(new Event("visibilitychange"));`)
+	h.serve(after)
+	h.push()
+	browser.Wait(t, `document.querySelector('[data-key="w:d-O2.KR1.W4"]')`)
+	if got := js(`return window.__m.anims.length`); got != "0" {
+		t.Errorf("catch-up update after hidden played %s animations, want 0", got)
+	}
+
+	// 5. Leaving row (160ms) and moved rows (240ms) animate when visible, and a newer snapshot ends running animations cleanly.
+	browser.Eval(t, `window.__m.anims = []; window.__m.nodes.clear();`)
+	reordered := workBoard([]wObj{
+		{title: "Long objective", krs: []wKR{{title: "One", items: landed(30)}, {title: "Two", items: landed(30)}, {title: "Three", items: landed(12)}}},
+		{title: "Live objective", krs: []wKR{{title: "Busy", items: cat(
+			numbered(domain.DossierConfirmed, "", 3, 2, 1),
+			numbered(domain.DossierRunning, domain.PipelinePassed, 5),
+			numbered(domain.DossierConfirmed, "", 6, 7, 8, 9, 10, 11),
+		)}}},
+	})
+	h.serve(reordered)
+	h.push()
+	browser.Wait(t, `window.__m.anims.some((a) => a.dur === 160) && window.__m.anims.some((a) => a.dur === 240)`)
+	// Immediately push another snapshot while animations are running; leaving rows and rings must settle cleanly.
+	h.serve(after)
+	h.push()
+	browser.Wait(t, `document.querySelector('[data-key="w:d-O2.KR1.W4"]') && document.querySelectorAll('[data-leaving]').length === 0`)
+
+	// 6. One 40-node budget covers all kinds together in one visible update.
+	var bigBefore, bigAfter []wItem
+	for i := 1; i <= 50; i++ {
+		bigBefore = append(bigBefore, wItem{state: domain.DossierRunning, verify: domain.PipelineRunning, n: i, title: fmt.Sprintf("Big %d", i)})
+		bigAfter = append(bigAfter, wItem{state: domain.DossierRunning, verify: domain.PipelinePassed, n: i, title: fmt.Sprintf("Big %d", i)})
+	}
+	setViewport(t, browser, 1440, 4000, false)
+	h.serve(workBoard([]wObj{{title: "Budget", krs: []wKR{{title: "Many", items: bigBefore}}}}))
+	h.push()
+	browser.Wait(t, `document.querySelectorAll('.w-row').length === 50`)
+	browser.Eval(t, `window.scrollTo(0, 0); window.__m.anims = []; window.__m.nodes.clear();`)
+	h.serve(workBoard([]wObj{{title: "Budget", krs: []wKR{{title: "Many", items: bigAfter}}}}))
+	h.push()
+	browser.Wait(t, `document.querySelectorAll('.cell[data-stage="verify"][data-status="passed"]').length === 50`)
+	if got := browser.EvalInt(t, `window.__m.nodes.size`); got == 0 || got > 40 {
+		t.Errorf("50 visible updates animated %d nodes, want 1..40", got)
+	}
+	browser.AssertClean(t)
 }

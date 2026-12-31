@@ -377,6 +377,7 @@ func fillOverview(view *domain.BoardView) {
 		allStages[st] = 0
 	}
 	var totalReached, totalTarget float64
+	behindCount := 0
 	objectives := make([]domain.OverviewRow, 0, len(view.Lanes))
 	blockers := map[string]int{}
 	countBlockers := func(lane domain.BoardLane) {
@@ -418,6 +419,9 @@ func fillOverview(view *domain.BoardView) {
 			if lane.Objective.Plan.Target.Value != nil {
 				target = *lane.Objective.Plan.Target.Value
 			}
+			if lane.Objective.Plan.Behind != nil && *lane.Objective.Plan.Behind {
+				behindCount++
+			}
 		}
 		totalReached += reached
 		totalTarget += target
@@ -446,10 +450,11 @@ func fillOverview(view *domain.BoardView) {
 		return
 	}
 	view.Overview = &domain.BoardOverview{
-		All:        domain.OverviewRow{Reached: totalReached, Target: totalTarget, Stages: allStages, Peak: peakOf(allStages)},
-		Objectives: objectives,
-		TopBlocker: top,
-		AtRisk:     atRisk,
+		All:         domain.OverviewRow{Reached: totalReached, Target: totalTarget, Stages: allStages, Peak: peakOf(allStages)},
+		Objectives:  objectives,
+		BehindCount: behindCount,
+		TopBlocker:  top,
+		AtRisk:      atRisk,
 	}
 }
 

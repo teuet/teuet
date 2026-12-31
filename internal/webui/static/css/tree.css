@@ -8,12 +8,11 @@
 .work-tree { display: flex; flex-direction: column; gap: var(--space-5); }
 .work-empty { margin: 0; }
 .work-failed { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; color: var(--danger-text); }
-.work[data-updating] .work-main { opacity: 0.92; }
 
 /* ---- The Objective rail: 72px sticky, one entry per Objective (2.6). ---- */
 .work-rail { position: sticky; top: calc(var(--stick) + 16px); max-height: calc(100vh - var(--stick) - 32px); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; width: 72px; box-sizing: border-box; padding: 4px; display: flex; flex-direction: column; gap: var(--space-3); }
 .rail-list { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.rail-mark { position: absolute; left: 0; top: 0; width: 3px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 60%, transparent); transition: transform 160ms var(--ease-in-out), height 160ms var(--ease-in-out); pointer-events: none; }
+.rail-mark { position: absolute; left: 0; top: 0; width: 3px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 60%, transparent); transition: transform 160ms var(--ease-in-out); pointer-events: none; }
 .rail-entry { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; box-sizing: border-box; padding: 4px; border: 0; border-radius: var(--r-ctl); background: none; color: var(--ink); font: inherit; cursor: pointer; }
 .rail-entry:hover, .rail-entry[aria-current] { background: var(--panel-2); }
 .rail-handle { font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 4px; border-radius: var(--r-tag); background: var(--panel-2); }
@@ -34,6 +33,9 @@
 /* ---- Plan overview: neutral progress, optional expectation mark, six stage totals, top blocker. ---- */
 .plan-overview { display: flex; flex-direction: column; border-bottom: 1px solid var(--line); padding-bottom: 8px; min-width: 0; }
 .plan-overview[hidden] { display: none; }
+.ov-details { min-width: 0; }
+.ov-summary { display: none; }
+.ov-body { display: flex; flex-direction: column; min-width: 0; }
 .ov-head { display: grid; grid-template-columns: minmax(0, 1fr) 264px; column-gap: 16px; align-items: baseline; padding: 0 calc(92px + var(--pad) + 1px) 6px 0; }
 .ov-head[hidden], .ov-rows[hidden] { display: none; }
 .ov-head-left { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
@@ -141,13 +143,14 @@
 /* ---- Objective section: sits directly on ground (--bg); containment happens once, at the Key Result. ---- */
 .o-block { position: relative; scroll-margin-top: var(--stick); }
 .o-sentinel { position: absolute; top: 0; left: 0; right: 0; height: 1px; pointer-events: none; }
-.o-block > .o-head { position: sticky; top: var(--stick); z-index: 4; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; height: var(--h-o); padding: 12px 0; background: var(--bg); transition: height 160ms var(--ease-in-out), gap 160ms var(--ease-in-out); }
+.o-block > .o-head { position: sticky; top: var(--stick); z-index: 4; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; height: var(--h-o); padding: 12px 0; background: var(--bg); }
 .o-body { display: flex; flex-direction: column; gap: var(--space-3); padding-left: var(--space-3); }
 .o-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .o-pill { flex: none; padding: 0 8px; border-radius: var(--r-tag); background: var(--ink); color: var(--surface); font-size: 12px; line-height: 22px; font-weight: 600; }
 .o-title { flex: 1 1 auto; min-width: 0; margin: 0; font-size: var(--t-o); line-height: 28px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .o-figures { display: flex; align-items: baseline; gap: 8px; flex: none; }
 .o-num { font-family: var(--font-mono); font-size: 20px; line-height: 28px; font-weight: 600; font-variant-numeric: var(--numeric); }
+.work :is(.n-a, .n-b) { display: inline-block; }
 .o-unit { font-size: 13px; color: var(--muted); }
 .o-meta { display: flex; align-items: center; gap: 8px; width: 100%; flex-wrap: wrap; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .o-items { font-family: var(--font-mono); font-variant-numeric: var(--numeric); }
@@ -195,7 +198,7 @@
 .kr-figure[hidden], .kr-nowork[hidden] { display: none; }
 .kr-bar { flex: none; display: block; width: 72px; height: 4px; border-radius: 2px; background: var(--track); overflow: hidden; }
 .kr-bar[hidden] { display: none; }
-.kr-bar-fill { display: block; height: 100%; width: 0; background: var(--muted); transition: width 400ms var(--ease-in-out); }
+.kr-bar-fill { display: block; height: 100%; width: 100%; transform-origin: left center; transform: scaleX(var(--fill, 0)); background: var(--muted); }
 .blk[data-rail="l0"][data-running] .kr-bar-fill { background: var(--ok); }
 .kr-state { flex: none; width: var(--col-state); display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .kr-chips { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -220,7 +223,10 @@
 .w-row[data-landed="false"]:has(.planning) { min-height: var(--h-w-live); }
 .w-row:hover { background-color: var(--panel-2); transition: background-color 80ms var(--ease-out); }
 .w-row:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; z-index: 2; }
-.w-row[aria-current="true"] { z-index: 1; background-color: var(--panel-2); box-shadow: inset 3px 0 0 var(--accent); }
+.w-row[aria-current="true"] { z-index: 1; background-color: var(--panel-2); }
+.w-row:is([aria-current="true"], .row-selected)::after {
+  content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--accent); pointer-events: none;
+}
 .w-handle { font-size: 12px; color: var(--muted); }
 .w-main { display: flex; flex-direction: column; justify-content: center; min-width: 0; }
 .w-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-w); line-height: 20px; font-weight: 400; color: var(--ink); text-decoration: none; }
@@ -309,7 +315,7 @@
 @media (max-width: 640px) {
   .work { --pad: 12px; }
   .work-layout { display: block; }
-  .work-main { padding-left: 0; }
+  .work-main { padding-left: 0; gap: var(--space-3); }
   /* The chip strip (.rail-list) and the Open/Archived switch are two separate controls in one sticky row: the
      switch keeps its own natural size (flex: none) and the chip strip alone scrolls horizontally in the space
      left over, so a long objective list never pushes the switch into the chips (SPEC §2.6, §2.7). */
@@ -320,6 +326,16 @@
   .rail-entry { flex: none; flex-direction: row; width: auto; gap: 6px; height: 36px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; white-space: nowrap; }
   .work-scope { flex: none; flex-direction: row; margin: 0 0 0 4px; margin-top: 0; padding: 0; border: 0; }
   .plan-overview { padding: 0 var(--pad) 4px; }
+  .ov-summary { display: flex; align-items: baseline; gap: 8px; min-height: 24px; padding: 2px 0; font-size: 12px; line-height: 20px; cursor: pointer; list-style: none; white-space: nowrap; overflow: hidden; }
+  .ov-summary::-webkit-details-marker { display: none; }
+  .ov-summary::before { content: "▸"; flex: none; color: var(--muted); }
+  .ov-details[open] > .ov-summary::before { content: "▾"; }
+  .ov-summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-tag); }
+  .ov-summary-fig { flex: none; font-family: var(--font-mono); font-weight: 600; font-variant-numeric: var(--numeric); color: var(--ink); }
+  .ov-summary-behind { flex: none; font-weight: 500; color: var(--ink); }
+  .ov-summary-behind[hidden], .ov-summary-peak[hidden] { display: none; }
+  .ov-summary-peak { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+  .ov-details[open] > .ov-body { padding-top: 4px; }
   .ov-head:not([hidden]) { display: block; padding: 0 0 4px; }
   .ov-head-stages { display: none; }
   .ov-row { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 6px 0; }
@@ -403,7 +419,6 @@
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  .work[data-updating] .work-main,
   .cell[data-status="pending"] .glyph { opacity: 1; }
   .cell[data-status="running"] .glyph,
   .now-dot,

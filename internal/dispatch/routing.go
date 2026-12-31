@@ -265,14 +265,22 @@ func missingRepos(candidates []armCandidate, targets []domain.RepoTarget) []miss
 	return out
 }
 
-// servingNodes returns the nodes that may take run: a batch run needs one with its repository.
-func servingNodes(nodes []domain.Node, run domain.Run) []domain.Node {
+// servingNodes returns the nodes that may take a run without an item: a batch run needs one with
+// its repository, a coordinator run one that accepts the owner of each item in its pack.
+func servingNodes(nodes []domain.Node, run domain.Run, items []domain.Dossier) []domain.Node {
 	branch := run.BatchSuite()
-	if branch.RepoID == "" {
+	if branch.RepoID == "" && len(items) == 0 {
 		return nodes
 	}
 	return slices.DeleteFunc(slices.Clone(nodes), func(n domain.Node) bool {
-		return !allowsRepos(n.Repos, []domain.RepoTarget{{RepoID: branch.RepoID}})
+		return branch.RepoID != "" && !allowsRepos(n.Repos, []domain.RepoTarget{{RepoID: branch.RepoID}}) ||
+			!acceptsOwners(n, items)
+	})
+}
+
+func acceptsOwners(node domain.Node, items []domain.Dossier) bool {
+	return !slices.ContainsFunc(items, func(d domain.Dossier) bool {
+		return !AcceptsOwner(node.Owner, node.QuotaSharing, node.AcceptFrom, d.Owner)
 	})
 }
 
@@ -297,6 +305,11 @@ func AcceptsOwner(node domain.ID, sharing domain.QuotaSharing, acceptFrom []doma
 	}
 	return slices.Contains(acceptFrom, owner) || slices.Contains(acceptFrom, "team") || slices.Contains(acceptFrom, "*") ||
 		len(acceptFrom) == 0 && owner == node
+}
+
+// ServesOthers reports whether a node takes items of anyone but its own owner.
+func ServesOthers(node domain.ID, sharing domain.QuotaSharing, acceptFrom []domain.ID) bool {
+	return sharing == domain.QuotaTeamPool && slices.ContainsFunc(acceptFrom, func(id domain.ID) bool { return id != node || id == "team" || id == "*" })
 }
 
 // routingEntries parses a dossier's required_capabilities. A list that no longer parses
@@ -694,14 +707,14 @@ func AttachRuntimeRoles(nodes []domain.NodeStatus, pools []domain.PoolSnapshot) 
 			continue
 		}
 		takesItems := AcceptsOwner(node.Owner, node.QuotaSharing, node.AcceptFrom, node.Owner) ||
-			node.QuotaSharing == domain.QuotaTeamPool && len(node.AcceptFrom) > 0
+			ServesOthers(node.Owner, node.QuotaSharing, node.AcceptFrom)
 		roles := make(map[domain.RunRole][]string)
 		for _, pool := range byNode[node.ID] {
 			if !slices.Contains(node.Runtimes, pool.Runtime) {
 				continue
 			}
 			for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer, domain.RunCoordinator} {
-				if (takesItems || role == domain.RunCoordinator) && len(configuredModelArms(pool, role)) > 0 {
+				if takesItems && len(configuredModelArms(pool, role)) > 0 {
 					roles[role] = append(roles[role], pool.Runtime)
 				}
 			}
@@ -724,22 +737,18 @@ func configuredModelArms(pool domain.PoolSnapshot, role domain.RunRole) []armCan
 	return modelArms(armCandidate{pool: pool}, floor, floor, nil, nil, rebase)
 }
 
-// CoordinatorPoolConfigured checks the static requirements for the system-scoped
-// coordinator lease, including the exclusions of each triggered item. A pool
+// CoordinatorPoolConfigured checks the static requirements for the lease of a coordinator
+// run about items, including their owners and exclusions. A pool
 // reserved at 100% needs a configuration change before it can serve a wake.
 // Transient quota and node outages can recover on their own.
-func CoordinatorPoolConfigured(nodes []domain.Node, pools []domain.PoolSnapshot, requirements ...[]string) bool {
-	var exclude []string
-	for _, required := range requirements {
-		exclude = appendRoutingExclusions(exclude, required)
-	}
-	entries := routingEntries(exclude)
+func CoordinatorPoolConfigured(nodes []domain.Node, pools []domain.PoolSnapshot, items ...domain.Dossier) bool {
+	entries := routingEntries(itemExclusions(items))
 	for _, pool := range pools {
 		if !configuredModelPool(pool) {
 			continue
 		}
 		if !slices.ContainsFunc(nodes, func(node domain.Node) bool {
-			return node.ID == pool.NodeID && nodeAcceptsDossier(node, nil, pool.Runtime)
+			return node.ID == pool.NodeID && nodeAcceptsDossier(node, nil, pool.Runtime) && acceptsOwners(node, items)
 		}) {
 			continue
 		}
@@ -1034,7 +1043,11 @@ func CapacityWait(ctx context.Context, r store.Reader, d *domain.Dossier, run do
 	if err != nil {
 		return time.Time{}, err
 	}
-	exclude, err := runExclusions(ctx, r, run, pools)
+	items, err := CoordinatorItems(ctx, r, run)
+	if err != nil {
+		return time.Time{}, err
+	}
+	exclude, err := runExclusions(ctx, r, run, pools, items...)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -1044,7 +1057,7 @@ func CapacityWait(ctx context.Context, r store.Reader, d *domain.Dossier, run do
 	}
 	var until, reset time.Time
 	unscheduled := false
-	for _, arm := range filterArms(nodes, pools, d, run.Role, tiers, "", nil, now, exclude, all).survivors {
+	for _, arm := range filterArms(servingNodes(nodes, run, items), pools, d, run.Role, tiers, "", nil, now, exclude, all).survivors {
 		if poolCircuitEligible(arm.pool, 0, now) {
 			return time.Time{}, nil
 		}

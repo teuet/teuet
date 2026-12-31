@@ -429,9 +429,11 @@ type acceptanceDecision struct {
 	failedBefore   bool // acceptance already failed in this goal revision
 	directPatch    bool // the current rework was queued by L0
 	probeFailed    bool
-	repeated       bool      // the failed checks ran again on this delivery
-	restated       bool      // a worker already returned this delivery unchanged
-	repeatWorker   domain.ID // the worker whose unchanged answer reopened the checks
+	// baseCheckFailed reports a failed required check that compares the delivery with its base.
+	baseCheckFailed bool
+	repeated        bool      // the failed checks ran again on this delivery
+	restated        bool      // a worker already returned this delivery unchanged
+	repeatWorker    domain.ID // the worker whose unchanged answer reopened the checks
 	// scopedRegression reports a failed scoped check that the goal does not require (SPEC §4.11).
 	scopedRegression bool
 	missing          string // the first thing still owed before the item closes; empty when nothing is
@@ -670,6 +672,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			}
 			switch {
 			case p.Result == domain.VerificationFail:
+				result.baseCheckFailed = result.baseCheckFailed || check.ReadsBase()
 				replayFailed := priorResults[check.ID] == domain.VerificationFail
 				if _, final := domain.WakeCheckFailed.CountFailures(failures, 0); !final && !check.Final && (!repeated || restated && repeatWorker != "") && !replayFailed {
 					// First failure on this delivery: a flake check, not rework. L0 owes the
@@ -686,12 +689,14 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 					}
 				}
 			case len(failures) > 0:
-				// Passed after one or more failures on this same delivery: the earlier
-				// failure was a flake. Proceed normally, keep both receipts, and flag the check
-				// for L3 instead of reworking.
-				result.flakyChecks = append(result.flakyChecks, check.ID)
+				// Passed after one or more failures on this same delivery: proceed normally and
+				// keep both receipts. On the same commit the earlier failure was a flake, which
+				// flags the check for L3; on the branch tip a later commit repaired it.
 				result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, failures...)
-				result.flakyReceipts[check.ID] = append([]domain.ID{p.ID}, failures...)
+				if at := testedCommit[p.ID]; at == "" || at == testedCommit[failures[len(failures)-1]] {
+					result.flakyChecks = append(result.flakyChecks, check.ID)
+					result.flakyReceipts[check.ID] = append([]domain.ID{p.ID}, failures...)
+				}
 			}
 			if p.Result != domain.VerificationPass {
 				pending = true
@@ -711,8 +716,15 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			}
 		}
 	}
-	// A scoped regression already failed twice on the delivery and was absent on the base.
-	if p := probe[domain.ScopedCheckID]; p.Result == domain.VerificationFail {
+	// A scoped regression already failed twice on the delivery and was absent on the base. Only a
+	// branch that went on after the landing gives a required one another run, on its tip.
+	followed := false
+	if slices.Contains(result.retryChecks, domain.ScopedCheckID) {
+		if followed, err = c.landingFollowed(d); err != nil {
+			return acceptanceDecision{}, err
+		}
+	}
+	if p := probe[domain.ScopedCheckID]; p.Result == domain.VerificationFail && !followed {
 		result.failed, result.probeFailed = true, true
 		if priorResults[p.CheckID] == domain.VerificationFail {
 			result.repeated, result.repeatWorker = true, replayWorker

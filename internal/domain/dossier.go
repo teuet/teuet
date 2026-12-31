@@ -163,6 +163,15 @@ type ScopedRetry struct {
 	PreviousBase string `json:"previous_base,omitempty"` // Prior comparison base must be its ancestor.
 }
 
+// ItemBaseEnv names the variable that gives a check command the base of the item's first delivery.
+const ItemBaseEnv = "TEUET_ITEM_BASE"
+
+// ReadsBase reports whether the check compares the delivery with its base, so that it says nothing
+// about a later commit of the branch.
+func (c Check) ReadsBase() bool {
+	return c.Kind == CheckMutation || c.FailOnBase || strings.Contains(c.Spec, ItemBaseEnv)
+}
+
 // Check is one acceptance criterion in an intent revision (SPEC §2.1).
 type Check struct {
 	ID       ID        `json:"id"`

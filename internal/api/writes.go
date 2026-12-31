@@ -179,6 +179,7 @@ func (rt router) writes() {
 	command(rt, "POST /api/v1/defects", planners, optionalAction(svc, defectCommand.ReportDefect), nil)
 	command(rt, "POST /api/v1/budget", human, optionalCommand(svc, capCommand.SetRollingCap), nil)
 	command(rt, "POST /api/v1/nodes/retire", human, acknowledge(svc.RetireNode), nil)
+	command(rt, "POST /api/v1/nodes/serve-team", human, svc.ServeTeam, nil)
 	command(rt, "POST /api/v1/eval-cases", human, svc.AddEvalCase, nil)
 	command(rt, "POST /api/v1/l3/journal", planners, svc.L3JournalSet, nil)
 	command(rt, "POST /api/v1/l3/say", planners, svc.SayToSupervisor, nil)

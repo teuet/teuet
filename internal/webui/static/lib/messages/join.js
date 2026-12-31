@@ -6,8 +6,8 @@ export const messages = {
   "join.heading": { en: "Join the team", zh: "加入团队" },
   "join.guide": { en: "Joining guide", zh: "加入团队指南" },
   "join.intro": {
-    en: "The first person to use this link joins under the invited name. Keep it private.",
-    zh: "第一个使用此链接的人将以受邀者的名字加入团队。请妥善保管链接。",
+    en: "Everyone on the team shares one server. You get your own supervisor, and your own work runs on your own machine. Running items of teammates is optional and off. The first person to use this link joins under the invited name. Keep it private.",
+    zh: "团队所有人共用一个服务器。你会有自己的主管，你自己的工作在你自己的机器上运行。运行队友的工作项是可选的，默认关闭。第一个使用此链接的人将以受邀者的名字加入团队。请妥善保管链接。",
   },
   "join.missingToken": {
     en: "The link needs both the member name and token after #. Ask your inviter for a fresh link from `teuet invite NAME`.",

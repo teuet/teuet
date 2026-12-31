@@ -465,7 +465,7 @@ func TestJoinTextOutputIsClean(t *testing.T) {
 		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
 	}
 	out := stdout.String()
-	if !strings.Contains(out, "this machine joined "+server+" as member-1") {
+	if !strings.Contains(out, "You joined the shared space of the team at "+server+" as member-1") {
 		t.Fatalf("join text missing header: %q", out)
 	}
 	for _, stray := range []string{"router_state", "policy_pack"} {
@@ -476,7 +476,7 @@ func TestJoinTextOutputIsClean(t *testing.T) {
 	if len(strings.Split(strings.TrimSpace(out), "\n")) > 15 {
 		t.Fatalf("join text exceeds 15 lines: %q", out)
 	}
-	for _, want := range []string{hostQuestion, reserveQuestion, "Your supervisor (L3)", " l3 brief"} {
+	for _, want := range []string{hostQuestion, reserveQuestion, "Your own supervisor: ", " l3 brief"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("join text missing %q: %s", want, out)
 		}

@@ -5,7 +5,7 @@ Pin a teuet release. Check its markers before processing work and report mismatc
 Keep implementation, secrets and state in your own project. Use the host app's existing
 channels, push service and scheduler. No installation in L0 is needed.
 
-Unmarked contracts are tested against teuet `v0.12.0`.
+Unmarked contracts are tested against teuet `v0.13.0`.
 This pin covers bare notifier replies, message verifiers, verifier scripts,
 event payloads, MCP tools, action tokens, and CAS backend behavior.
 
@@ -42,7 +42,7 @@ not add one (`teuet grant add --scope acceptance`).
 
 **Who does the work.** An item it creates belongs to the member `tracker`, whatever
 owner the request names. A node takes work of other owners only when its person
-said so at registration, with both options of `teuet join` or `teuet node register`:
+turned it on with `teuet setup --serve-team yes`, or registered it with both options
 `--accept-from team --quota-sharing team_pool`. One of them alone is not enough, and
 without such a node the item waits.
 
@@ -56,7 +56,7 @@ ends it at once and touches no other token.
 
 - **Runtime adapter.** Follow the [stdio protocol](../plugins/runtime/README.md#wire-protocol-v1).
   Start stdout with `{"kind":"runtime","contract_version":"1.0","capabilities":[]}`.
-  Pin teuet `v0.12.0` for this contract. The handshake keeps marker `1.0`,
+  Pin teuet `v0.13.0` for this contract. The handshake keeps marker `1.0`,
   uses `default_models`, and may report optional `cache_write_read_ratio` and
   `cache_write_read_ratio_1h` values. The node can send an optional
   `probe.effort` string with the model it is qualifying.

@@ -308,6 +308,12 @@ type RegisterNodeRequest struct {
 	QuotaSharing domain.QuotaSharing
 }
 
+// ServeTeamRequest turns running items of teammates on a node on or off.
+type ServeTeamRequest struct {
+	NodeID domain.ID `json:"node_id"`
+	On     bool      `json:"on"`
+}
+
 // SyncNodeDeclarationRequest is a running node's report, under its node token, of the runtimes and
 // repositories in its configuration (SPEC §9.3). Repos is empty, never nil, when it serves none.
 type SyncNodeDeclarationRequest struct {
@@ -864,6 +870,7 @@ type Commands interface {
 	SetRollingCap(context.Context, domain.Principal, SetRollingCapRequest) (domain.BudgetPolicy, error)
 	RegisterNode(context.Context, domain.Principal, RegisterNodeRequest) (domain.Node, error)
 	RetireNode(context.Context, domain.Principal, RetireNodeRequest) error
+	ServeTeam(context.Context, domain.Principal, ServeTeamRequest) (domain.Node, error)
 	SyncNodeDeclaration(context.Context, domain.Principal, SyncNodeDeclarationRequest) (domain.Node, error)
 	ReportProbe(context.Context, domain.Principal, ReportProbeRequest) (domain.PoolSnapshot, error)
 	ReportLoginChallenge(context.Context, domain.Principal, ReportLoginChallengeRequest) (domain.Alert, error)

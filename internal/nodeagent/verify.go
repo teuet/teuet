@@ -368,6 +368,9 @@ type verifyBriefPayload struct {
 	Bases map[domain.ID]string `json:"bases,omitempty"`
 	// ItemBase spans all rounds of a single-repository item.
 	ItemBase string `json:"item_base,omitempty"`
+	// Landed names the commit each repository got with the delivery. The checks then run on the
+	// branch tip if it is a later commit that contains the landing.
+	Landed map[domain.ID]string `json:"landed,omitempty"`
 }
 
 func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
@@ -384,7 +387,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 		return environmentFailure("%v", err)
 	}
 	ctx = merge.WithoutAutoMaintenance(ctx)
-	var baseOID, testedCommit string
+	var baseOID, testedCommit, deliveredCommit string
 	var workspaceCommits strings.Builder
 	bases := map[domain.ID]string{}
 	suppliedPath := cmp.Or(payload.Worktree, run.WorktreePath)
@@ -443,9 +446,13 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 				if err != nil {
 					return fmt.Errorf("fetch shared branch for repository %q: %w", id, err)
 				}
+				if later := laterTip(ctx, roots[id], cmp.Or(tip, payload.BaseRefs[id]), payload.Landed[id]); later != "" {
+					commits[id] = later
+				} else {
+					// The comparison is optional when the protected ref is unavailable.
+					bases[id], _ = scopedVerifyBase(ctx, roots[id], cmp.Or(payload.Bases[id], tip, payload.BaseRefs[id]), commits[id])
+				}
 				fmt.Fprintf(&workspaceCommits, "%s in %s ", commits[id], id)
-				// The comparison is optional when the protected ref is unavailable.
-				bases[id], _ = scopedVerifyBase(ctx, roots[id], cmp.Or(payload.Bases[id], tip, payload.BaseRefs[id]), commits[id])
 				dir := filepath.Join(root, domain.FleetPathSegment(string(id)))
 				if err := merge.CheckoutCommit(ctx, roots[id], dir, commits[id], bases[id]); err != nil {
 					return fmt.Errorf("check out repository %q: %w", id, err)
@@ -453,7 +460,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 			}
 			worktreePath = root
 		case payload.CommitSHA256 != "" || suppliedPath == "" && a.worktrees != nil:
-			worktreePath, testedCommit, baseOID, err = a.checkoutVerifyDelivery(ctx, payload, claims, roots, sharedTargets, root)
+			worktreePath, testedCommit, deliveredCommit, baseOID, err = a.checkoutVerifyDelivery(ctx, payload, claims, roots, sharedTargets, root)
 			return err
 		default:
 			ownedCheckout = false
@@ -490,7 +497,7 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	if ownedCheckout && worktreePath != "" {
 		prepare = a.prepareCheckWorkspace(worktreePath, payload.BundleSHA256, commits, baseOID, request.ItemBase)
 	}
-	receipt, err := a.runDeliveryChecks(ctx, run, payload, request, baseOID, testedCommit, commit, prepare)
+	receipt, err := a.runDeliveryChecks(ctx, run, payload, request, baseOID, testedCommit, deliveredCommit, commit, prepare)
 	if err != nil {
 		return environmentFailure("%v", err)
 	}
@@ -498,15 +505,27 @@ func (a *agent) verifyDelivery(ctx context.Context, run domain.Run, brief string
 	return receipt
 }
 
-func (a *agent) checkoutVerifyDelivery(ctx context.Context, payload verifyBriefPayload, claims []domain.PathClaim, roots map[domain.ID]string, sharedTargets map[domain.ID]string, root string) (path, delivered, base string, err error) {
+// laterTip returns the commit of ref when it is a later one that contains landed, else "".
+func laterTip(ctx context.Context, root, ref, landed string) string {
+	if landed == "" || ref == "" {
+		return ""
+	}
+	tip, err := resolveLocalRef(ctx, root, ref+"^{commit}")
+	if err != nil || !scopedBaseAdvanced(ctx, root, landed, tip) {
+		return ""
+	}
+	return tip
+}
+
+func (a *agent) checkoutVerifyDelivery(ctx context.Context, payload verifyBriefPayload, claims []domain.PathClaim, roots map[domain.ID]string, sharedTargets map[domain.ID]string, root string) (path, tested, delivered, base string, err error) {
 	repoID, source, ref := payload.RepoID, roots[payload.RepoID], payload.BaseRef
 	if payload.CommitSHA256 != "" {
 		if a.worktrees == nil || source == "" || payload.CommitSHA256 != payload.DeliverySHA256 {
-			return "", "", "", errors.New("verifier lacks a workspace for its commit artifact")
+			return "", "", "", "", errors.New("verifier lacks a workspace for its commit artifact")
 		}
 		oid, err := a.readCommit(ctx, payload.CommitSHA256)
 		if err != nil {
-			return "", "", "", fmt.Errorf("read verifier commit artifact: %w", err)
+			return "", "", "", "", fmt.Errorf("read verifier commit artifact: %w", err)
 		}
 		delivered = cmp.Or(payload.Published[repoID], oid)
 	} else {
@@ -514,7 +533,7 @@ func (a *agent) checkoutVerifyDelivery(ctx context.Context, payload verifyBriefP
 		ref = "refs/heads/main"
 	}
 	if source == "" {
-		return "", "", "", nil
+		return "", "", "", "", nil
 	}
 	tip, err := fetchSharedForVerify(ctx, repoID, source, sharedTargets, ref)
 	retry := payload.ScopedRetry
@@ -540,29 +559,33 @@ func (a *agent) checkoutVerifyDelivery(ctx context.Context, payload verifyBriefP
 			ref = ""
 		}
 	} else if err != nil {
-		return "", "", "", fmt.Errorf("fetch shared branch: %w", err)
+		return "", "", "", "", fmt.Errorf("fetch shared branch: %w", err)
 	} else {
 		ref = cmp.Or(payload.Bases[repoID], tip, ref)
 	}
 	if ref != "" {
 		base, err = resolveLocalRef(ctx, source, ref+"^{commit}")
 		if err != nil {
-			return "", "", "", fmt.Errorf("resolve verifier base %q: %w", ref, err)
+			return "", "", "", "", fmt.Errorf("resolve verifier base %q: %w", ref, err)
 		}
 		if delivered != "" {
 			base, err = scopedVerifyBase(ctx, source, base, delivered)
 			if err != nil {
-				return "", "", "", fmt.Errorf("resolve verifier merge base: %w", err)
+				return "", "", "", "", fmt.Errorf("resolve verifier merge base: %w", err)
 			}
 		}
 	}
 	path = filepath.Join(root, "delivery")
-	head := delivered
+	tested = delivered
+	if later := laterTip(ctx, source, cmp.Or(tip, payload.BaseRef), payload.Landed[repoID]); later != "" {
+		tested, extra = later, append(extra, delivered)
+	}
+	head := tested
 	if head == "" {
 		head = base
 		base = ""
 	}
-	return path, delivered, base, merge.CheckoutCommit(ctx, source, path, head, base, extra...)
+	return path, tested, delivered, base, merge.CheckoutCommit(ctx, source, path, head, base, extra...)
 }
 
 func decodeVerifyBrief(brief string) (verifyBriefPayload, error) {

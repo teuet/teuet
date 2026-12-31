@@ -313,9 +313,10 @@ The new member hands the link to their own agent, which runs one command: it ins
 It ends with "ready", or names what is missing.
 The link carries no authority of the inviter, and unused invitations can be listed and revoked.
 A member adds another machine by inviting themselves.
-Join uses the installed agents for writing, reviewing and coordinating on the member’s machine.
-It starts the member’s supervisor there when the machine is usually on and hosting is available.
-The join report explains how to reach the supervisor, and `teuet setup` changes the hosting and quota answers later.
+Join starts the member’s own supervisor on their machine when it is usually on and can host one, and names what is missing otherwise.
+The installed agents there write, review and coordinate the member’s own items.
+Running items of teammates is an option that the report names as off, with the command that turns it on.
+`teuet setup` changes the hosting and quota answers and that option later.
 
 ## 11. Visibility
 

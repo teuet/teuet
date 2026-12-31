@@ -248,15 +248,17 @@ func (a *agent) prepareCheckWorkspace(source string, bundle domain.Hash, commits
 	}
 }
 
-func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload verifyBriefPayload, request plugin.VerifyRequest, baseOID, testedCommit, commit string, prepare func(context.Context, string) (string, error)) (receipt kernel.RunReceipt, err error) {
+func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload verifyBriefPayload, request plugin.VerifyRequest, baseOID, testedCommit, deliveredCommit, commit string, prepare func(context.Context, string) (string, error)) (receipt kernel.RunReceipt, err error) {
 	worktreePath, checks := request.Worktree, payload.Checks
 	batchSuite := run.Kind == domain.KindBatchSuite
 	request.BaseOID = baseOID
 	hasScope := slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == domain.ScopedCheckID })
 	retry := payload.ScopedRetry
+	// On the branch tip a check runs for itself, and the scope still covers only the delivery.
+	onTip := deliveredCommit != "" && testedCommit != deliveredCommit
 	declaredScope := hasScope && (retry == nil || !retry.Implicit)
-	request.ReuseScoped, request.Fresh, request.Bundle, request.Commit = declaredScope, batchSuite, payload.BundleSHA256 != "", commit
-	if scoped, err := ScopedVerifyCheck(ctx, worktreePath, baseOID); err != nil {
+	request.ReuseScoped, request.Fresh, request.Bundle, request.Commit = declaredScope, batchSuite || onTip, payload.BundleSHA256 != "", commit
+	if scoped, err := scopedCheck(ctx, worktreePath, baseOID, cmp.Or(deliveredCommit, "HEAD")); err != nil {
 		return receipt, fmt.Errorf("compute scoped verify packages: %v", err)
 	} else if hasScope {
 		for i, check := range checks {
@@ -266,7 +268,7 @@ func (a *agent) runDeliveryChecks(ctx context.Context, run domain.Run, payload v
 				checks[i] = resolved
 			}
 		}
-	} else if scoped != nil {
+	} else if scoped != nil && !onTip {
 		index := slices.IndexFunc(checks, func(c domain.Check) bool { return c.Kind == domain.CheckMutation })
 		if index < 0 {
 			index = len(checks)

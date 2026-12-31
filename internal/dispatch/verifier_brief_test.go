@@ -52,7 +52,7 @@ func TestVerifierBriefNamesBranches(t *testing.T) {
 		}
 	}
 	nodes := servingNodes([]domain.Node{{ID: "node-1", Repos: []domain.ID{"repo-1"}}, {ID: "node-2", Repos: []domain.ID{"repo-2"}}},
-		domain.Run{Role: domain.RunVerifier, TriggerKind: domain.BatchSuiteKind(release)}.Classified())
+		domain.Run{Role: domain.RunVerifier, TriggerKind: domain.BatchSuiteKind(release)}.Classified(), nil)
 	if !slices.EqualFunc(nodes, []domain.ID{"node-2"}, func(n domain.Node, id domain.ID) bool { return n.ID == id }) {
 		t.Fatalf("nodes = %+v, want the one with the repository", nodes)
 	}

@@ -104,6 +104,14 @@ after manual leases expire. Status and reports read less history, and writers
 see failed landings on their branches. Work shows the current round, offers
 actions by role and state, and fits the phone screen. See [CHANGELOG](../CHANGELOG.md).
 
+## Shipped in v0.13.0
+
+Work shows progress against expectations, the busiest stage and changes in the
+last day. Needs you separates personal decisions from the supervisor's work.
+Members choose whether to run teammates' items. Messages reach running writers,
+and outside checks can send a failed landing back to its item. Extension authors
+can check runtimes, notifiers and message verifiers offline. See [CHANGELOG](../CHANGELOG.md).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel
@@ -118,7 +126,7 @@ only when a milestone opens, closes or changes scope.
 
 Independent authors can test a release and connect existing apps safely.
 
-- Publish an owner-maintained extension index and four tested recipes.
+- Verify the published recipes against the current release.
 
 **Exit** — Offline conformance passes, wrong identities cannot act, a duplicate tap applies once and entries failing the current release are marked stale.
 

@@ -41,10 +41,10 @@ class El extends EventTarget {
   append(...c) { this.children.push(...c); } appendChild(c) { this.children.push(c); return c; }
   setAttribute(k, v) { this.attrs[k] = v; } remove() { this.removed = true; }
   getBoundingClientRect() { return { top: this.top, left: 0, height: 40, width: 100 }; }
-  animate(frames, opts) { const a = { frames, opts }; this.anims.push(a); setTimeout(() => a.onfinish?.(), opts.duration); return a; }
+  animate(frames, opts) { const a = { frames, opts, cancelled: false, cancel() { this.cancelled = true; } }; this.anims.push(a); setTimeout(() => { if (!a.cancelled) a.onfinish?.(); }, opts.duration); return a; }
 }
 const links = [];
-globalThis.document = { head: { appendChild: (l) => links.push(l) }, querySelector: (s) => (sheetOpen && s === "[data-sheet-open]" ? {} : null), createElement: (t) => new El(t), documentElement: new El(), scrollingElement: { scrollTop: 0 } };
+globalThis.document = { visibilityState: "visible", head: { appendChild: (l) => links.push(l) }, querySelector: (s) => (sheetOpen && s === "[data-sheet-open]" ? {} : null), createElement: (t) => new El(t), documentElement: new El(), scrollingElement: { scrollTop: 0 } };
 let sheetOpen = false;
 globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
 globalThis.matchMedia = () => ({ get matches() { return reducedMotion; } });
@@ -57,29 +57,78 @@ const ev = (node, type, props = {}) => { const e = new Event(type); for (const [
 
 if (process.argv[3] === "motion") {
   const m = await load("lib/motion.js", "?v=abc123");
-  check("signatures", [["reduced", 0], ["tick", 2], ["pulse", 1], ["enter", 1], ["leave", 1], ["flip", 2], ["slide", 2], ["scrollToAndFlash", 1], ["skeleton", 1], ["whenSlow", 2]].every(([n, len]) => typeof m[n] === "function" && m[n].length === len), JSON.stringify(Object.keys(m)));
+  check("signatures", [["reduced", 0], ["tick", 2], ["pulse", 1], ["stageChange", 1], ["meter", 3], ["select", 1], ["enter", 1], ["leave", 1], ["flip", 2], ["slide", 2], ["scrollToAndFlash", 1], ["skeleton", 1], ["whenSlow", 2], ["beginUpdate", 1], ["finishAnimations", 0]].every(([n, len]) => typeof m[n] === "function" && m[n].length === len), JSON.stringify(Object.keys(m)));
+  check("vocabulary durations", m.DUR.stage === 160 && m.DUR.ring === 480 && m.DUR.meter === 280 && m.DUR.enter === 200 && m.DUR.leave === 160 && m.DUR.move === 240 && m.DUR.select === 120 && m.DUR.count === 160 && m.DUR.reduced === 120, JSON.stringify(m.DUR));
   check("importing motion.js attaches no stylesheet (index.html links it)", links.length === 0, JSON.stringify(links));
-  const n = new El(); n.textContent = "45"; const seen = new Set();
-  m.tick(n, 48); const t0 = now;
-  while (n.textContent !== "48" && now - t0 < 600) { seen.add(n.textContent); await advance(16); }
-  check("tick passes through and ends at 48", (seen.has("46") || seen.has("47")) && n.textContent === "48" && now - t0 <= 450, [...seen] + " " + n.textContent);
-  const snap = new El(); snap.textContent = "10"; m.tick(snap, 90, { dur: 100 }); await advance(99);
-  check("tick snaps big jumps", snap.textContent === "10"); await advance(1);
-  check("tick snap lands", snap.textContent === "90");
-  const f = new El(); f.textContent = "7"; m.tick(f, 8, { format: (v) => v + "%" }); await advance(450);
+  const n = new El(); n.textContent = "45";
+  m.tick(n, 48);
+  check("tick sets final value at once with 160ms emphasis", n.textContent === "48" && n.anims.length === 1 && n.anims[0].opts.duration === 160, n.textContent + " " + JSON.stringify(n.anims));
+  await advance(200);
+  const snap = new El(); snap.textContent = "10"; m.tick(snap, 90);
+  check("tick big jump sets final value at once", snap.textContent === "90" && snap.anims.length === 1 && snap.anims[0].opts.duration === 160);
+  await advance(200);
+  const f = new El(); f.textContent = "7%"; m.tick(f, 8, { format: (v) => v + "%" }); await advance(200);
   check("tick format", f.textContent === "8%", f.textContent);
+  const sc = new El(); m.stageChange(sc);
+  check("stageChange 160ms fade and 480ms ring", sc.anims[0].opts.duration === 160 && sc.classList.contains("m-pulse"));
+  await advance(479); check("stageChange ring still on at 479ms", sc.classList.contains("m-pulse"));
+  await advance(1); check("stageChange ring off at 480ms", !sc.classList.contains("m-pulse"));
+  const mt = new El(); m.meter(mt, 0.25, 0.75);
+  check("meter 280ms scaleX", mt.anims[0].opts.duration === 280 && mt.anims[0].frames[0].transform === "scaleX(0.25)" && mt.anims[0].frames[1].transform === "scaleX(0.75)");
+  await advance(300);
+  const sl = new El(); m.select(sl);
+  check("select 120ms", sl.anims[0].opts.duration === 120);
+  await advance(150);
   const e = new El(); const t1 = now; const ep = m.enter(e); await advance(200); await ep;
   check("enter 200ms", e.anims[0].opts.duration === 200 && now - t1 === 200);
+  const opaque = (node) => node.anims.every(a => a.frames.every(f => (f.opacity ?? 1) === 1));
+  const phrase = new El(); m.phraseChange(phrase);
+  check("selection keeps the row legible", opaque(sl));
+  check("count emphasis keeps the final number legible", opaque(n));
+  check("changed phrase stays legible", opaque(phrase));
+  check("entering row stays legible", opaque(e));
+  globalThis.matchMedia = (query) => ({ matches: query.includes("reduced-transparency") });
+  const selected = new El(), count = new El();
+  count.textContent = "1";
+  m.select(selected); m.tick(count, 2);
+  check("reduced transparency keeps selection and count opaque", opaque(selected) && opaque(count) && count.textContent === "2");
+  globalThis.matchMedia = () => ({ matches: reducedMotion });
   const l = new El(); const t2 = now; const lp = m.leave(l); await advance(160); await lp;
   check("leave 160ms and detaches", l.removed && now - t2 === 160);
   const fl = [new El(), new El()]; let moved = false;
   m.flip(fl, () => { fl[0].top = 80; moved = true; }); await advance(300);
-  check("flip", moved && fl[0].anims[0].frames[0].transform.includes("-80") && fl[0].anims[0].frames[1].transform === "none" && fl[1].anims.length === 0);
-  const many = Array.from({ length: 41 }, () => new El()); let done = false;
-  m.flip(many, () => { many.forEach((x, i) => (x.top = i)); done = true; });
-  check("flip over 40 applies with no animation", done && many.every((x) => x.anims.length === 0));
-  const crowd = Array.from({ length: 45 }, () => new El()); const ps = crowd.map((x) => m.enter(x)); await advance(250); await Promise.all(ps);
-  check("40 concurrent enters at most", crowd.filter((x) => x.anims.length).length === 40, String(crowd.filter((x) => x.anims.length).length));
+  check("flip 240ms", moved && fl[0].anims[0].opts.duration === 240 && fl[0].anims[0].frames[0].transform.includes("-80") && fl[0].anims[0].frames[1].transform === "none" && fl[1].anims.length === 0);
+  // Shared 40-node budget across all kinds in one update.
+  const rootEl = new El(); rootEl.contains = () => true;
+  const fx = m.beginUpdate(rootEl, true);
+  const enters = Array.from({ length: 15 }, () => new El());
+  const leaves = Array.from({ length: 15 }, () => new El());
+  const cells = Array.from({ length: 15 }, () => new El());
+  enters.forEach((x) => m.enter(x, fx));
+  leaves.forEach((x) => m.leave(x, fx));
+  cells.forEach((x) => m.stageChange(x, fx));
+  const animatedTotal = [...enters, ...leaves, ...cells].filter((x) => x.anims.length > 0).length;
+  check("one 40-node budget across all kinds", animatedTotal === 40 && fx.count() === 40, String(animatedTotal));
+  // Newer snapshot ends running animations cleanly (including detaching leaving nodes and clearing rings).
+  const fx2 = m.beginUpdate(rootEl, true);
+  check("newer snapshot cancels running animations and detaches leaving nodes", enters[0].anims[0].cancelled && leaves.every((x) => x.removed) && !cells[0].classList.contains("m-pulse") && fx2.count() === 0);
+  await advance(500);
+  // Out-of-sight nodes are not animated and do not spend budget.
+  globalThis.innerHeight = 900;
+  const off = new El(); off.top = 1200;
+  const on = new El(); on.top = 100;
+  const fx3 = m.beginUpdate(rootEl, true);
+  m.enter(off, fx3); m.enter(on, fx3);
+  check("out-of-sight node skipped", off.anims.length === 0 && on.anims.length === 1 && fx3.count() === 1);
+  await advance(250);
+  // Hidden page plays nothing.
+  globalThis.document.visibilityState = "hidden";
+  const hid = new El(); hid.top = 100;
+  const fxH = m.beginUpdate(rootEl, true);
+  m.enter(hid, fxH); m.stageChange(hid, fxH);
+  check("hidden page plays nothing", !fxH.on && hid.anims.length === 0 && !hid.classList.contains("m-pulse"));
+  globalThis.document.visibilityState = "visible";
+  delete globalThis.innerHeight;
   let shown = 0; const fast = m.whenSlow(sleep(50), () => shown++); await advance(120); await fast;
   check("whenSlow quiet for fast promise", shown === 0);
   let hidden = 0, resolve;
@@ -92,9 +141,13 @@ if (process.argv[3] === "motion") {
   await advance(120);
   const v = await vp;
   check("whenSlow removes the skeleton when the data arrives", shown === 1 && hidden === 1 && v === "ready");
-  reducedMotion = true; const r = new El(); r.textContent = "45"; m.tick(r, 48);
-  check("tick synchronous under reduced motion", r.textContent === "48");
-  const q = new El(); const qp = m.enter(q); await advance(120); await qp; check("reduced enter is a 120ms fade", q.anims[0].opts.duration === 120);
+  reducedMotion = true;
+  const r = new El(); r.textContent = "45"; m.tick(r, 48);
+  check("tick synchronous with no animation under reduced motion", r.textContent === "48" && r.anims.length === 0);
+  const rm = new El(); m.meter(rm, 0, 1);
+  check("meter instant under reduced motion", rm.anims.length === 0);
+  const q = new El(); const qp = m.enter(q); await advance(120); await qp;
+  check("reduced enter is immediate and opaque", q.anims.length === 0);
   reducedMotion = false;
   for (const s of ["tree", "detail", "feed", "table"]) check("skeleton " + s, m.skeleton(s).children.length > 0);
 }
@@ -178,6 +231,11 @@ func TestMotionHelpersHonourSignaturesBudgetsAndReducedMotion(t *testing.T) {
 	}
 	if !strings.Contains(string(css), "@media (prefers-reduced-motion: reduce)") {
 		t.Error("stylesheet lacks the reduced-motion block")
+	}
+	for _, gone := range []string{"m-shimmer", "m-highlight", ".m-new", "@keyframes m-pulse"} {
+		if strings.Contains(string(css), gone) {
+			t.Errorf("motion.css still contains removed %q", gone)
+		}
 	}
 	if lit := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b|\b(?:rgb|hsl)a?\(|\b(?:transparent|white|black)\b`).FindString(string(css)); lit != "" {
 		t.Errorf("stylesheet has a colour literal %q; use tokens", lit)

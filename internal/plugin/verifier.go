@@ -79,14 +79,13 @@ func VerifyEnv(req VerifyRequest) []string {
 		// Batch receipts need to distinguish passing tests from tests never selected.
 		extra["GOFLAGS"] = strings.TrimSpace(cmp.Or(extra["GOFLAGS"], os.Getenv("GOFLAGS")) + " -v")
 	}
-	const itemBase = "TEUET_ITEM_BASE"
 	if domain.ValidOID(req.ItemBase) {
-		extra[itemBase] = req.ItemBase
+		extra[domain.ItemBaseEnv] = req.ItemBase
 		return MergeEnv(nil, extra)
 	}
 	// An inherited value would give a check a fictitious starting point.
 	return slices.DeleteFunc(MergeEnv(nil, extra), func(entry string) bool {
-		return strings.HasPrefix(entry, itemBase+"=")
+		return strings.HasPrefix(entry, domain.ItemBaseEnv+"=")
 	})
 }
 

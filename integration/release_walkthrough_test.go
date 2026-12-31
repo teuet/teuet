@@ -276,7 +276,7 @@ func walkPlainItem(t *testing.T) {
 	g := w.checkout("project")
 	repo := w.register("--path", g.root)
 	joined := w.join(map[string]string{repo: g.root})
-	if !strings.HasPrefix(joined, "this machine joined "+w.url+" as alice\n") || strings.Contains(joined, "fail") {
+	if !strings.HasPrefix(joined, "You joined the shared space of the team at "+w.url+" as alice\n") || strings.Contains(joined, "fail") {
 		t.Fatalf("join printed:\n%s", joined)
 	}
 	if doctor := string(w.run("--text", "node", "doctor")); strings.Contains(doctor, "fail") {

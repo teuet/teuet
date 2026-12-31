@@ -218,7 +218,8 @@
 .work .row-selected:not(:focus-visible) { outline: none; }
 /* The mark hangs on the class, not aria-current, which a live update clears. An objective's header and a block's band
    cover their box, so they carry it; the band's bar starts past the rail that covers its edge. */
-.work .row-selected, .work .row-selected > .o-head { background-color: var(--panel-2); box-shadow: inset 3px 0 0 var(--accent); }
+.work .row-selected, .work .row-selected > .o-head { background-color: var(--panel-2); }
+.work .row-selected:not(.w-row), .work .row-selected > .o-head { box-shadow: inset 3px 0 0 var(--accent); }
 .work .row-selected > .blk-band { background: var(--panel-2); box-shadow: inset calc(var(--rail) + 3px) 0 0 var(--accent); }
 .work .row-selected > .blk-band > .kr-band { background: none; }
 
@@ -915,7 +916,7 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
 .meter { display: flex; align-items: stretch; gap: 4px; height: 8px; }
 .meter-seg { appearance: none; flex: 1 1 0; min-width: 0; height: 8px; padding: 0; border: 0; border-radius: 2px; background: var(--track); position: relative; overflow: hidden; cursor: pointer; }
 .meter-seg[data-dashed] { background: transparent; border: 1px dashed var(--rail-idle); }
-.meter-fill { position: absolute; inset: 0; width: calc(var(--fill, 0) * 100%); background: var(--muted); }
+.meter-fill { position: absolute; inset: 0; transform-origin: left center; transform: scaleX(var(--fill, 0)); background: var(--muted); }
 .meter-seg[data-state="achieved"] .meter-fill { background: var(--muted); }
 .meter-seg[data-state="landed_open"] .meter-fill { background: var(--rail-idle); }
 .meter-seg[data-state="paused"] .meter-fill { background: var(--track); }

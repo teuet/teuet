@@ -412,8 +412,8 @@ func (c command) sweepCoalesce() error {
 		return err
 	}
 	configured := dispatch.CoordinatorPoolConfigured(nodes, pools)
-	canRoute := func(requirements ...[]string) bool {
-		return !configured || dispatch.CoordinatorPoolConfigured(nodes, pools, requirements...)
+	canRoute := func(items ...domain.Dossier) bool {
+		return !configured || dispatch.CoordinatorPoolConfigured(nodes, pools, items...)
 	}
 	if _, err := c.s.cfg.Coord.CloseWindow(c.ctx, c.tx, c.s.cfg.CAS, "", c.at, canRoute); err != nil {
 		return err
@@ -436,11 +436,11 @@ func (c command) escalateBlockedWakes(nodes []domain.Node, pools []domain.PoolSn
 	}
 	blocked := make(map[domain.ID]bool, len(queued))
 	for _, run := range queued {
-		exclusions, err := dispatch.TriggeredExclusions(c.ctx, c.tx, run, pools)
+		items, err := dispatch.CoordinatorItems(c.ctx, c.tx, run)
 		if err != nil {
 			return err
 		}
-		if dispatch.CoordinatorPoolConfigured(nodes, pools, exclusions) {
+		if dispatch.CoordinatorPoolConfigured(nodes, pools, items...) {
 			continue
 		}
 		if err := coord.CancelQueuedRun(c.ctx, c.tx, c.s.ids, run, c.at, coordinatorUnavailable); err != nil {

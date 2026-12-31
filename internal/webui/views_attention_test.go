@@ -17,7 +17,7 @@ import (
 // The queue's two collaborators (WP-E) are replaced by recorders, so this test pins only the queue: act() is
 // called and nothing else is, and a decision stays pending until the test settles it.
 const queuePage = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/css/attention.css">
+<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/css/motion.css"><link rel="stylesheet" href="/css/attention.css">
 <body><div id="host"></div><div style="height:3000px"></div>
 <script type="module">
 import { renderQueue } from "/lib/attention.js";

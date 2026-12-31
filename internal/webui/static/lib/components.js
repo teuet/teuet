@@ -3,6 +3,7 @@
 import { fmtTime, shortID, shortHash, fmtNum, fmtUSD } from "./format.js";
 import { elapsedText } from "./time.js";
 import { t, hasMessage, translateReason } from "./i18n.js";
+import { meter as animateMeter } from "./motion.js";
 
 // humanToken turns a ledger code into its plain phrase. A JSON-coded reason ({"code":...,
 // ...params}, K7) is decoded and its code+params looked up and filled in first (SPEC §1.3 K7:
@@ -563,11 +564,12 @@ export function block({ rail, band, body } = {}) {
 // buttons. segments = [{ state, landed, scope, title, onClick }], state one of achieved | landed_open |
 // in_progress | no_work | paused. Fill length is landed/scope except achieved and landed_open, which always
 // draw full length; a KR with no work yet draws an empty dashed outline instead of a fill.
-export function patchMeter(container, segments) {
+export function patchMeter(container, segments, fx = null) {
   const segs = segments || [];
   while (container.children.length > segs.length) container.lastElementChild.remove();
   segs.forEach((s, i) => {
     let btn = container.children[i];
+    const created = !btn;
     if (!btn) container.append((btn = el("button", { type: "button", class: "meter-seg" }, el("span", { class: "meter-fill" }))));
     const scope = Number(s.scope) || 0;
     const landedFrac = scope > 0 ? Math.max(0, Math.min(1, (Number(s.landed) || 0) / scope)) : 0;
@@ -576,12 +578,17 @@ export function patchMeter(container, segments) {
     const sig = `${state}:${fill}:${s.title}`;
     btn.onclick = s.onClick; // cheap to rebind every time; never worth comparing a closure
     if (btn.dataset.sig === sig) return;
+    const prevRaw = btn.style.getPropertyValue("--fill");
+    const prev = created || prevRaw === "" ? fill : Number(prevRaw);
     btn.dataset.sig = sig;
     btn.dataset.state = state;
     if (state === "no_work") btn.dataset.dashed = "true";
     else delete btn.dataset.dashed;
     btn.title = s.title;
     btn.style.setProperty("--fill", String(fill)); // a custom property: style-object assignment is a silent no-op
+    if (!created && fx?.on && Number.isFinite(prev) && Math.abs(prev - fill) > 0.001) {
+      animateMeter(btn.querySelector(".meter-fill"), prev, fill, fx);
+    }
   });
 }
 

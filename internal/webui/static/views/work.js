@@ -8,10 +8,10 @@ import { agoText } from "../lib/time.js";
 import { el, humanToken } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 import { isTyping } from "../lib/keys.js";
-import { skeleton, whenSlow, scrollToAndFlash, frame } from "../lib/motion.js";
+import { skeleton, whenSlow, scrollToAndFlash, frame, beginUpdate, finishAnimations, select } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
-  createBlock, createOverview, patchBlock, patchList, patchOverview, patchRail, patchNow, rowsOf, makeFx, step, stageName, statusName, outcomeText,
+  createBlock, createOverview, patchBlock, patchList, patchOverview, patchRail, patchNow, rowsOf, step, stageName, statusName, outcomeText,
   unfoldKR, expandAll, collapseAll, allExpanded, STAGES, EARLY_STAGES, LATE_STAGES,
 } from "../lib/tree.js";
 
@@ -52,10 +52,13 @@ const hashParts = () => {
 const cellOf = (id) => [...W.cells.values()].find((c) => sameItem(c, id));
 const rowOf = (c) => c && W.tree.querySelector(`.w-row[data-key="w:${CSS.escape(c.dossier_id)}"]`);
 
-function markSelected() {
+function markSelected(animateSelection = false) {
+  const prev = W.root.querySelector('.w-row[aria-current="true"]');
   W.root.querySelectorAll('[aria-current="true"]').forEach((n) => n.removeAttribute("aria-current"));
-  rowOf(W.cells.get(W.selected))?.setAttribute("aria-current", "true");
+  const row = rowOf(W.cells.get(W.selected));
+  row?.setAttribute("aria-current", "true");
   W.now.querySelector(`.now-row[data-key="now:${CSS.escape(W.selected)}"]`)?.setAttribute("aria-current", "true");
+  if (animateSelection && row && row !== prev) select(row);
 }
 
 // unfoldTo opens the KR that owns cell c, if its block has rendered, so a selected item is never hidden behind a collapse.
@@ -68,7 +71,7 @@ function unfoldTo(c) {
 function selectCell(c, resame) {
   const row = rowOf(c);
   if (row) unfoldTo(c);
-  markSelected();
+  markSelected(!resame);
   if (!row || resame) return;
   const reveal = () => {
     if (row.isConnected && !onScreen(row)) scrollToAndFlash(row, { instant: true });
@@ -248,7 +251,7 @@ const lanesOf = (view) => W.scope === "archived" ? (view.archived || []) : openB
 function paintAll() {
   settle();
   if (!W.view || W.painted) return;
-  paint(W.view, Infinity, makeFx(false));
+  paint(W.view, Infinity, beginUpdate(W.root, false));
   W.painted = true;
 }
 
@@ -454,7 +457,7 @@ function showProgressive(view) {
   let budget = FIRST_SLICE;
   const paintSlice = () => {
     if (budget !== FIRST_SLICE && (W !== w || w.view !== view)) return;
-    if (paint(view, budget, makeFx(false))) {
+    if (paint(view, budget, beginUpdate(w.root, false))) {
       w.painted = true;
       return;
     }
@@ -480,9 +483,11 @@ function settle() {
 function paintBoard(view) {
   W.root.querySelector(".work-failed")?.remove();
   settle();
-  if (W.painted) paint(view, Infinity, makeFx(true));
+  const hidden = document.visibilityState === "hidden" || W.wasHidden;
+  if (document.visibilityState !== "hidden") W.wasHidden = false;
+  if (W.painted) paint(view, Infinity, beginUpdate(W.root, !hidden));
   else if (!W.tree.firstElementChild) showProgressive(view);
-  else { paint(view, Infinity, makeFx(false)); W.painted = true; }
+  else { paint(view, Infinity, beginUpdate(W.root, false)); W.painted = true; }
 }
 
 // Only a live or explicit refresh invalidates item views. Hydrating a cached tree may
@@ -596,6 +601,14 @@ function onKey(e) {
 }
 document.addEventListener("keydown", onKey);
 
+document.addEventListener("visibilitychange", () => {
+  if (!W) return;
+  if (document.visibilityState === "hidden") {
+    W.wasHidden = true;
+    finishAnimations(W.root);
+  }
+});
+
 const release = () => {
   if (!W) return;
   W.down = 0;
@@ -654,7 +667,7 @@ function build(root, ctx) {
   const main = el("div", { class: "work-main" }, overview, nowStrip, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
-  W = { root, ctx, rail, overview, scopeBar, viewBar, people, now, nowEmpty, nowExpand, knownStrip, knownHead, knownList, tree, empty, main, scope: "open", viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null };
+  W = { root, ctx, rail, overview, scopeBar, viewBar, people, now, nowEmpty, nowExpand, knownStrip, knownHead, knownList, tree, empty, main, scope: "open", viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false };
   ctx.setViewSurface?.({
     shortcuts: WORK_SHORTCUTS,
     commands: [
@@ -733,7 +746,7 @@ export async function render(root, ctx = {}) {
   };
   if (stale) {
     root.dataset.updating = "true";
-    w.painted = paint(stale, Infinity, makeFx(false));
+    w.painted = paint(stale, Infinity, beginUpdate(w.root, false));
     followHash();
     fresh.then(land, fail).finally(() => delete root.dataset.updating);
     return;
