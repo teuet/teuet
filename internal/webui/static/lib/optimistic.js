@@ -9,7 +9,7 @@
 
 import { el, toastTone, trayLabel } from "./components.js";
 import { getDossier } from "./api.js";
-import { dismissMessage, openLayer } from "./layer.js";
+import { dismissMessage } from "./layer.js";
 import { animate } from "./motion.js";
 import { t } from "./i18n.js";
 import * as wire from "./actions.js";
@@ -109,36 +109,21 @@ function trim() {
   }
 }
 
-function toast(tone, text, buttons, { job = null, opener = null } = {}) {
+function toast(tone, text, buttons, job) {
   const kind = toastTone(tone);
-  const back = opener?.isConnected ? opener
-    : (job?.opener?.isConnected ? job.opener
-      : (job ? document.querySelector(`[data-action-bar="${esc(job.item.dossier_id)}"] [data-action="${esc(job.name)}"]`) : null))
-    || (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null);
   const node = el("div", { class: `toast toast-${kind}`, role: kind === "danger" ? "alert" : "status", dataset: { toast: kind } },
     el("span", { class: "toast-text" }, text), buttons,
     el("button", { type: "button", class: "toast-x", "aria-label": t("opt.dismiss"), onclick: () => (job ? start(job) : dismissMessage(node)) }, "×"));
   node._job = job;
   stack()?.append(node);
   trim();
-  openLayer({
-    node,
-    modal: false,
-    opener: back,
-    trigger: back?.matches("[data-item-panel]") ? null : back,
-    exit: () => (node.closest?.(".item-panel")
-      ? [{ opacity: 1 }, { opacity: 0 }]
-      : [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(24px)" }]),
-    onClose: () => { if (job && job.state === "queued") start(job); },
-    onClosed: () => node.remove(),
-  });
   return node;
 }
 
 function undoToast(job) {
   const line = el("span", { class: "toast-line" });
   const node = toast("ok", t(`opt.did.${job.name}`, { handle: job.item.handle }),
-    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { undo: "" }, onclick: () => undo(job) }, t("opt.undo")), { job });
+    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { undo: "" }, onclick: () => undo(job) }, t("opt.undo")), job);
   node.dataset.undoToast = job.name;
   node.append(line);
   let anim = null;
@@ -202,7 +187,7 @@ function refuse(job, res) {
   toast("danger", t("opt.refused", { label: job.label, reason }), [
     el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { retry: "" }, onclick: (e) => { dismissMessage(e.target.closest(".toast")); act(job.ctx, job.item, job.name, job.opts); } }, t("opt.retry")),
     el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { open: "" }, onclick: () => import("./item-detail.js").then((m) => m.openItem(job.ctx, job.item.handle)) }, t("opt.open")),
-  ], { opener: job.opener });
+  ]);
   if (res.phase === "auth") job.ctx.openLogin?.();
   return "refused";
 }
@@ -219,7 +204,7 @@ async function finish(job, res) {
     job.unknownLabel = trayLabel(wire.unresolved().find((r) => r.key === job.key));
     const panel = job.saved.find(({ row }) => row.matches("[data-item-panel]"));
     if (panel?.row.dataset.handle === job.item.handle) panel.phrase.textContent = job.unknownLabel;
-    job.toast = toast("warn", t("opt.unknown", { label: job.label }), null, { opener: job.opener });
+    job.toast = toast("warn", t("opt.unknown", { label: job.label }));
     job.resolve("unknown");
   } else {
     job.resolve(refuse(job, res));
@@ -277,12 +262,11 @@ export async function act(ctx, item, name, opts = {}) {
   // The one choke point every write passes through (SPEC §9.2): a non-human principal — a read-only viewer
   // included — never reaches the request builder, even if a caller forgot its own isHuman check.
   if (!ctx?.isHuman) return "refused";
-  const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
   const pending = jobs.get(item.dossier_id);
   if (pending && sameAction(pending, name, opts)) return pending.done;
   if (pending) await start(pending);
   const sheet = await import("./action-sheet.js");
-  const job = { ctx, item, name, opts, opener, label: t(`opt.did.${name}`, { handle: item.handle }) };
+  const job = { ctx, item, name, opts, label: t(`opt.did.${name}`, { handle: item.handle }) };
   let view;
   try {
     view = name === "approve" ? await getDossier(item.dossier_id) :

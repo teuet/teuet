@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -280,7 +281,7 @@ func TestFloatingLayersUnified(t *testing.T) {
 			t.Errorf("palette/shortcuts: %s", got)
 		}
 
-		// 1f. Toast / message: enters openLayer (focus in, Undo returns focus, Escape closes and returns focus), runs leave() exit.
+		// 1f. Toast / message: never takes focus, never closes on outside click, runs leave() exit on Undo.
 		page.Navigate(t, h.srv.URL+"/#/work/"+handle)
 		page.WaitSelector(t, ".action-bar")
 		page.Eval(t, exitHelper)
@@ -295,52 +296,22 @@ func TestFloatingLayersUnified(t *testing.T) {
 		const toast = document.querySelector("#toast-stack .toast");
 		const undoBtn = document.querySelector("#toast-stack [data-undo]");
 		if (!toast || !undoBtn) return "toast-did-not-open";
-		if (document.activeElement !== undoBtn) return "toast-did-not-take-focus:" + (document.activeElement?.tagName || "");
+		if (document.activeElement !== approveBtn) return "toast-stole-focus:" + (document.activeElement?.tagName || "");
+		document.querySelector(".ip-stage-head:not(:disabled)").click();
+		if (toast.inert || toast.dataset.leaving === "true") return "stage-click-dismissed-toast";
 		const undoExit = await window.__checkExit("#toast-stack .toast", () => {
 			undoBtn.click();
 		}, () => !toast.isConnected);
 		if (undoExit) return "toast-undo-exit:" + undoExit;
-		if (document.activeElement !== approveBtn) return "toast-undo-focus-not-returned:" + (document.activeElement?.tagName || "");
-		// Re-approve and dismiss via Escape: closes through openLayer and returns focus.
-		approveBtn.focus();
-		approveBtn.click();
-		const deadline2 = Date.now() + 2000;
-		while (!document.querySelector("#toast-stack [data-undo]") && Date.now() < deadline2) {
-			await new Promise((r) => setTimeout(r, 15));
-		}
-		const toast2 = document.querySelector("#toast-stack .toast");
-		if (!toast2) return "toast2-did-not-open";
-		const escExit = await window.__checkExit("#toast-stack .toast", () => {
-			document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-		}, () => !toast2.isConnected);
-		if (escExit) return "toast-escape-exit:" + escExit;
-		if (document.activeElement !== approveBtn) return "toast-escape-focus-not-returned:" + (document.activeElement?.tagName || "");
 		return "";
 	})()`); got != "" {
 			t.Errorf("toast exit: %s", got)
 		}
 
-		// A keyboard approval returns focus to the panel, but its headings are outside the toast.
-		page.Eval(t, `(() => {
-			const panel = document.querySelector(".item-panel");
-			panel.focus();
-			panel.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
-		})()`)
-		page.WaitSelector(t, "[data-undo]")
-		if got := page.EvalString(t, `(() => {
-			const toast = document.querySelector("[data-undo]").closest(".toast");
-			document.querySelector(".ip-stage-head:not(:disabled)").click();
-			if (toast.inert) return "";
-			toast.querySelector("[data-undo]").click();
-			return "stage click left Undo open";
-		})()`); got != "" {
-			t.Error(got)
-		}
-		page.Wait(t, `!document.querySelector("[data-undo]")`)
-
 		// A click on the page beside the desktop panel starts the same exit as its close button.
 		if got := page.EvalString(t, `(async () => {
 			const panel = document.querySelector(".item-panel");
+			await Promise.all(panel.getAnimations().map(a => a.finished));
 			document.querySelector("#view-root").click();
 			const dismissed = panel.inert;
 			if (!dismissed) panel.querySelector("[data-close]").click();
@@ -535,4 +506,209 @@ func TestFloatingLayersUnified(t *testing.T) {
 	})
 
 	cdp.RequireChromium(t)
+}
+
+// TestToastMessagesAreNotLayers verifies that toast messages share only the short exit
+// (dismissMessage) and never act as floating layers: after an action the focus stays,
+// clicking an empty place or pressing Escape sends nothing within the undo window,
+// Undo still works, and typing in a field continues uninterrupted when a message arrives.
+func TestToastMessagesAreNotLayers(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+
+	board := markFirst(workBoard([]wObj{
+		{title: "Core goals", krs: []wKR{
+			{title: "Ship smoothly", items: []wItem{
+				{state: domain.DossierDelivered, needs: true, title: "Question item"},
+				{state: domain.DossierDelivered, needs: true, title: "Rejectable item"},
+				{state: domain.DossierDelivered, needs: true, title: "Approvable item"},
+			}},
+		}},
+	}))
+	fillOverview(&board)
+	askCell := board.Lanes[0].KeyResults[0].Rows[0]
+	rejCell := board.Lanes[0].KeyResults[0].Rows[1]
+	appCell := board.Lanes[0].KeyResults[0].Rows[2]
+
+	dossierOf := func(id domain.ID) map[string]any {
+		return map[string]any{
+			"contract_version": domain.ReadContractVersion,
+			"as_of":            now.Format(time.RFC3339),
+			"dossier": map[string]any{
+				"id":    id,
+				"owner": "alice",
+				"state": "delivered",
+				"rev":   3,
+				"intent": map[string]any{
+					"rev":  1,
+					"goal": "Test non-layer toast messages.",
+				},
+				"delivery": map[string]any{
+					"artifact_sha256": strings.Repeat("b", 64),
+					"intent_rev":      1,
+				},
+			},
+			"present": map[string]any{"delivery_current": true},
+			"risk":    map[string]any{"class": "docs_mechanical", "why": "test"},
+		}
+	}
+
+	var writePosts atomic.Int32
+	var holdNextDossier atomic.Bool
+	dossierHeld := make(chan struct{})
+	releaseDossier := make(chan struct{})
+
+	wrap := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/api/v1/views/dossiers/"):
+				if holdNextDossier.CompareAndSwap(true, false) {
+					close(dossierHeld)
+					<-releaseDossier
+				}
+				id := domain.ID(strings.TrimPrefix(r.URL.Path, "/api/v1/views/dossiers/"))
+				writeTestJSON(w, http.StatusOK, dossierOf(id))
+			case r.Method == http.MethodPost && (strings.HasPrefix(r.URL.Path, "/api/v1/asks/") || strings.HasPrefix(r.URL.Path, "/api/v1/verdicts") || strings.HasPrefix(r.URL.Path, "/api/v1/dossiers/")):
+				writePosts.Add(1)
+				writeTestJSON(w, http.StatusOK, map[string]any{"ok": true})
+			default:
+				next.ServeHTTP(w, r)
+			}
+		})
+	}
+
+	h := newWorkShellWith(t, board, false, wrap)
+	h.attention = domain.AttentionView{
+		Owner: []domain.StatusLine{
+			{
+				Group:     domain.StatusNeedsYou,
+				Ref:       "ask-1",
+				DossierID: askCell.DossierID,
+				Handle:    askCell.Handle,
+				Title:     "Choose next step",
+				Why:       "ask",
+				Next:      "answer",
+				Question:  "Continue with the change?",
+				Since:     now,
+				Ask: &domain.Ask{
+					ID:      "ask-1",
+					Kind:    domain.AskProductTradeoff,
+					Options: []string{"Continue", "Stop"},
+				},
+			},
+			{
+				Group:     domain.StatusNeedsYou,
+				Ref:       rejCell.DossierID,
+				DossierID: rejCell.DossierID,
+				Handle:    rejCell.Handle,
+				Title:     "Rejectable item",
+				Why:       "delivery",
+				Next:      "approve",
+				Since:     now,
+			},
+			{
+				Group:     domain.StatusNeedsYou,
+				Ref:       appCell.DossierID,
+				DossierID: appCell.DossierID,
+				Handle:    appCell.Handle,
+				Title:     "Approvable item",
+				Why:       "delivery",
+				Next:      "approve",
+				Since:     now,
+			},
+		},
+	}
+
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/activity/decisions")
+	page.WaitSelector(t, `[data-option="Continue"]`)
+
+	// 1. After an action, focus stays on the page (the next entry), not in the toast; empty click and Escape send nothing within undo time; Undo still works.
+	if got := page.EvalString(t, `(async () => {
+		const errs = [];
+		const btn = document.querySelector('[data-option="Continue"]');
+		const nextFace = document.querySelectorAll('[data-attention-item]')[1];
+		btn.focus();
+		btn.click();
+		const deadline = Date.now() + 2000;
+		while (!document.querySelector("#toast-stack [data-undo]") && Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 15));
+		}
+		const toast = document.querySelector("#toast-stack .toast");
+		const undoBtn = document.querySelector("#toast-stack [data-undo]");
+		if (!toast || !undoBtn) return "toast-did-not-open";
+		if (toast.contains(document.activeElement) || document.activeElement !== nextFace) {
+			errs.push("focus-moved:" + (document.activeElement?.dataset?.undo !== undefined ? "undo" : document.activeElement?.tagName));
+		}
+		// Click an empty area and press Escape: toast must stay open and not leave.
+		document.querySelector(".section-title").click();
+		document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+		await new Promise((r) => setTimeout(r, 200));
+		if (!toast.isConnected || toast.dataset.leaving === "true" || toast.inert) {
+			errs.push("toast-dismissed-by-outside-or-escape");
+		}
+		return errs.join(", ");
+	})()`); got != "" {
+		t.Errorf("after action: %s", got)
+	}
+	if n := writePosts.Load(); n != 0 {
+		t.Errorf("writes sent during undo window after empty click and Escape = %d, want 0", n)
+	}
+
+	// Undo still works and exits via dismissMessage() (leave()).
+	if got := page.EvalString(t, `(async () => {
+		const toast = document.querySelector("#toast-stack .toast");
+		const undoBtn = document.querySelector("#toast-stack [data-undo]");
+		if (!toast || !undoBtn) return "toast-missing-before-undo";
+		undoBtn.click();
+		const leaving = toast.dataset.leaving === "true" && toast.inert === true;
+		const anim = toast.getAnimations().find((a) => a.playState === "running");
+		if (!leaving) return "undo-did-not-mark-leaving";
+		if (!anim) return "undo-missing-exit-anim";
+		await anim.finished.catch(() => {});
+		await new Promise((r) => requestAnimationFrame(r));
+		await new Promise((r) => requestAnimationFrame(r));
+		if (toast.isConnected) return "toast-still-connected-after-undo";
+		return "";
+	})()`); got != "" {
+		t.Errorf("undo: %s", got)
+	}
+	if n := writePosts.Load(); n != 0 {
+		t.Errorf("writes sent after Undo = %d, want 0", n)
+	}
+
+	// 2. Typing in a field goes on uninterrupted when a toast message arrives.
+	typeText := func(s string) {
+		for _, r := range s {
+			k := string(r)
+			page.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": k, "text": k}, nil)
+			page.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": k}, nil)
+		}
+	}
+	holdNextDossier.Store(true)
+	page.Eval(t, `document.querySelector('[data-key="`+string(appCell.DossierID)+`"] [data-action="approve"]').click()`)
+	<-dossierHeld
+	page.Click(t, `[data-key="`+string(rejCell.DossierID)+`"] [data-action="reject"]`)
+	page.Wait(t, `document.activeElement === document.querySelector('[data-key="`+string(rejCell.DossierID)+`"] .queue-reason-input')`)
+	typeText("still ")
+	close(releaseDossier)
+	page.WaitSelector(t, `#toast-stack [data-undo]`)
+	typeText("typing")
+	if got := page.EvalString(t, `(() => {
+		const inp = document.querySelector('[data-key="`+string(rejCell.DossierID)+`"] .queue-reason-input');
+		if (document.activeElement !== inp) return "focus-stolen:" + (document.activeElement?.dataset?.undo !== undefined ? "undo" : document.activeElement?.tagName);
+		if (inp.value !== "still typing") return "value=" + JSON.stringify(inp.value);
+		return "";
+	})()`); got != "" {
+		t.Errorf("typing while toast arrives: %s", got)
+	}
+	// Clean up queued undo before leaving.
+	page.Click(t, `#toast-stack [data-undo]`)
+	page.Wait(t, `!document.querySelector("#toast-stack .toast")`)
+	if n := writePosts.Load(); n != 0 {
+		t.Errorf("writes sent after second Undo = %d, want 0", n)
+	}
+	page.AssertClean(t)
 }
