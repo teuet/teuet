@@ -125,7 +125,7 @@ function toast(tone, text, buttons, { job = null, opener = null } = {}) {
     node,
     modal: false,
     opener: back,
-    trigger: back,
+    trigger: back?.matches("[data-item-panel]") ? null : back,
     exit: () => (node.closest?.(".item-panel")
       ? [{ opacity: 1 }, { opacity: 0 }]
       : [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(24px)" }]),

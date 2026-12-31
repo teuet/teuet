@@ -104,6 +104,7 @@ func TestOptimisticRepeatPress(t *testing.T) {
 			p := openDetailPage(t, f, "#/work", 800)
 			p.open(tc.handle, "confirm")
 			p.WaitSelector(t, tc.button)
+			p.Eval(t, fmt.Sprintf("document.querySelector(%q).focus()", tc.button))
 			p.Eval(t, holdClock)
 			p.Click(t, tc.button)
 			p.Wait(t, undoToasts+` === "1"`)

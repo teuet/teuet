@@ -65,6 +65,7 @@ function onDocClick(ev) {
   const t = ev.target;
   if (top.panel.contains(t) || top.trigger?.contains(t)) return;
   if (top.backdrop && t !== top.backdrop) return;
+  if (typeof top.outside === "function" && !top.outside(t)) return;
   if (top.modal) ev.stopPropagation();
   if (top.dismissible()) top.close({ reason: "outside" });
 }

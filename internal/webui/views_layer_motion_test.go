@@ -106,6 +106,14 @@ func TestFloatingLayersUnified(t *testing.T) {
 		if (!(midO > 0 && midO < 1)) return "bad-mid-opacity:" + midO;
 		if (!isGone()) return "not-gone-after-exit:" + sel;
 		return "";
+	};
+	window.__checkItemExit = (panel, anim) => {
+		const [start, end] = anim.effect.getKeyframes();
+		const travel = panel.dataset.mode === "sheet" ? "translateY(100%)" : "translateX(24px)";
+		if (start.opacity !== "1" || end.opacity !== "0" || end.transform !== travel) {
+			return "exit does not mirror entry: " + JSON.stringify([start, end]);
+		}
+		return "";
 	};`
 
 	t.Run("SignedIn", func(t *testing.T) {
@@ -114,8 +122,8 @@ func TestFloatingLayersUnified(t *testing.T) {
 
 		// --- 1. Desktop (1280px): account menu, palette, shortcuts, drawer, action sheet, more menu, toast ---
 		setViewport(t, page, 1280, 900, false)
-		page.Navigate(t, h.srv.URL+"/#/work/"+handle)
-		page.Wait(t, `document.querySelector(".item-panel") !== null && document.querySelector(".action-bar") !== null`)
+		page.Navigate(t, h.srv.URL+"/#/work")
+		page.WaitSelector(t, "#btn-sign-out")
 		page.Eval(t, exitHelper)
 
 		// 1a. Account menu: focus in, Escape closes and returns focus, click outside closes and returns focus.
@@ -144,6 +152,10 @@ func TestFloatingLayersUnified(t *testing.T) {
 	})()`); got != "" {
 			t.Errorf("account menu: %s", got)
 		}
+
+		page.Navigate(t, h.srv.URL+"/#/work/"+handle)
+		page.WaitSelector(t, ".action-bar")
+		page.Eval(t, exitHelper)
 
 		// 1b. Action-bar more menu: focus in, Escape returns focus to summary.
 		if got := page.EvalString(t, `(async () => {
@@ -234,6 +246,9 @@ func TestFloatingLayersUnified(t *testing.T) {
 		}
 
 		// 1e. Command palette and Shortcuts overlay: open at once (no entrance animation), focus in/back, Escape, click outside, mirrored exit.
+		page.Navigate(t, h.srv.URL+"/#/work")
+		page.Wait(t, `!document.querySelector(".item-panel") && document.querySelector(".w-row")`)
+		page.Eval(t, exitHelper)
 		if got := page.EvalString(t, `(async () => {
 		const searchBtn = document.getElementById("btn-search");
 		searchBtn.focus();
@@ -266,6 +281,9 @@ func TestFloatingLayersUnified(t *testing.T) {
 		}
 
 		// 1f. Toast / message: enters openLayer (focus in, Undo returns focus, Escape closes and returns focus), runs leave() exit.
+		page.Navigate(t, h.srv.URL+"/#/work/"+handle)
+		page.WaitSelector(t, ".action-bar")
+		page.Eval(t, exitHelper)
 		if got := page.EvalString(t, `(async () => {
 		const approveBtn = document.querySelector('.action-bar [data-action="approve"]');
 		approveBtn.focus();
@@ -302,6 +320,40 @@ func TestFloatingLayersUnified(t *testing.T) {
 			t.Errorf("toast exit: %s", got)
 		}
 
+		// A keyboard approval returns focus to the panel, but its headings are outside the toast.
+		page.Eval(t, `(() => {
+			const panel = document.querySelector(".item-panel");
+			panel.focus();
+			panel.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+		})()`)
+		page.WaitSelector(t, "[data-undo]")
+		if got := page.EvalString(t, `(() => {
+			const toast = document.querySelector("[data-undo]").closest(".toast");
+			document.querySelector(".ip-stage-head:not(:disabled)").click();
+			if (toast.inert) return "";
+			toast.querySelector("[data-undo]").click();
+			return "stage click left Undo open";
+		})()`); got != "" {
+			t.Error(got)
+		}
+		page.Wait(t, `!document.querySelector("[data-undo]")`)
+
+		// A click on the page beside the desktop panel starts the same exit as its close button.
+		if got := page.EvalString(t, `(async () => {
+			const panel = document.querySelector(".item-panel");
+			document.querySelector("#view-root").click();
+			const dismissed = panel.inert;
+			if (!dismissed) panel.querySelector("[data-close]").click();
+			const anim = panel.getAnimations().find(a => a.playState === "running");
+			if (!anim) return "missing desktop exit";
+			const error = window.__checkItemExit(panel, anim);
+			await anim.finished.catch(() => {});
+			return [dismissed ? "" : "outside click left panel open", error].filter(Boolean).join(", ");
+		})()`); got != "" {
+			t.Errorf("desktop item panel: %s", got)
+		}
+		page.Wait(t, `!document.querySelector(".item-panel")`)
+
 		// --- 2. Phone (390px): account menu directly below its button (not 54px below) & item sheet uses shared lifecycle ---
 		setViewport(t, page, 390, 844, true)
 		if got := page.EvalString(t, `(async () => {
@@ -325,6 +377,7 @@ func TestFloatingLayersUnified(t *testing.T) {
 		// 2b. Phone item sheet: closing marks panel and scrim inert with pointer-events: none during leave().
 		page.Navigate(t, h.srv.URL+"/#/work")
 		page.Wait(t, `document.querySelector('[data-key="w:`+string(dossierID)+`"]') !== null && document.querySelector(".item-panel") === null`)
+		page.Eval(t, exitHelper)
 		if got := page.EvalString(t, `(async () => {
 		const row = document.querySelector('[data-key="w:`+string(dossierID)+`"]');
 		row.focus();
@@ -336,18 +389,19 @@ func TestFloatingLayersUnified(t *testing.T) {
 		const panel = document.querySelector('.item-panel[data-mode="sheet"]');
 		const scrim = document.querySelector(".ip-scrim");
 		if (!panel || !scrim) return "phone-sheet-did-not-open";
-		await new Promise((r) => setTimeout(r, 240));
+		await Promise.all(panel.getAnimations().map(a => a.finished));
 		scrim.click();
 		const panelInert = panel.inert === true && panel.dataset.leaving === "true" && getComputedStyle(panel).pointerEvents === "none";
 		const scrimInert = scrim.inert === true && scrim.dataset.leaving === "true" && getComputedStyle(scrim).pointerEvents === "none";
 		if (!panelInert || !scrimInert) return "phone-sheet-not-inert:panel=" + panelInert + ",scrim=" + scrimInert;
 		const anim = panel.getAnimations().find((a) => a.playState === "running");
 		if (!anim) return "phone-sheet-no-exit-anim";
+		const error = window.__checkItemExit(panel, anim);
 		await anim.finished.catch(() => {});
 		await new Promise((r) => requestAnimationFrame(r));
 		await new Promise((r) => requestAnimationFrame(r));
 		if (document.querySelector(".item-panel") || document.querySelector(".ip-scrim")) return "phone-sheet-still-mounted";
-		return "";
+		return error;
 	})()`); got != "" {
 			t.Errorf("phone item sheet: %s", got)
 		}
