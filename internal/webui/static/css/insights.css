@@ -83,8 +83,15 @@ details.fold { display: block; width: auto; height: auto; }
 /* A flat list of names as wrapping mono chips. */
 .chip-list { display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; }
 .chip-list code { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel-2); white-space: nowrap; }
-.cost-table .cost-title { display: block; max-width: 36ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cost-table td, .cost-table th { padding: 5px 10px; }
+/* Cost tables (model use, profiles, items): one line per row, figures right-aligned in mono under
+   their headings. A reason or note is one short word (.note) whose text opens in .note-pop. */
+.cost-table :is(td, th) { padding: 4px 10px; line-height: 20px; white-space: nowrap; }
+.cost-table :is(td, th).num { text-align: right; }
+.cost-table .reading-coverage { white-space: inherit; }
+.cost-table .cost-title { display: block; max-width: 36ch; overflow: hidden; text-overflow: ellipsis; }
+.note { min-height: 0; padding: 0; border: 0; border-bottom: 1px dashed var(--muted); border-radius: 0; background: none; color: var(--muted); font: 12px/16px var(--font-sans); cursor: help; }
+.note:hover:not(:disabled) { background: none; color: var(--ink); }
+.note-pop { position: absolute; z-index: 40; max-width: min(320px, calc(100vw - 16px)); padding: 6px 10px; font-size: 13px; pointer-events: none; }
 /* Numbers never wrap mid-figure (never "$6" on one line, "47.23" on the next): the phone layout's
    own blanket overflow-wrap:anywhere below is for prose cells, not these, so it is reset here for
    every numeric cell regardless of viewport -- tabular-nums already rides along on .num/.mono's
@@ -93,7 +100,6 @@ details.fold { display: block; width: auto; height: auto; }
    and must keep its own prose wrapping (.reading-unavail below resets it back to normal either
    way, but a cell with no span to target -- a bare partial-coverage string -- needs this too). */
 .num:not(:has(.reading-unavail)), .tabular:not(:has(.reading-unavail)) { white-space: nowrap; }
-.cost-table td.num, .cost-table th.num { text-align: right; }
 /* Record insets flow into columns on a wide page instead of one line per field. */
 .insights-body .evidence-inset dl { grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 3px 24px; }
 .section-subtitle { margin: 12px 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
@@ -114,13 +120,16 @@ details.fold { display: block; width: auto; height: auto; }
   .insights-body .metric-table td[data-label]::before, .insights-body .pred-table td[data-label]::before, .insights-body .cost-table td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--muted); }
   /* Cost tables: one or two lines per row (identity first, then inline label/value pairs), never a tall block. */
   .insights-body .cost-table tr, .insights-body .pred-table tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; padding: 3px 0; line-height: 1.35; }
-  .insights-body .cost-table td[data-label]::before, .insights-body .pred-table td[data-label]::before { display: inline; margin-right: 4px; }
-  .insights-body .cost-table tr > td:first-child { flex: 1 1 auto; }
-  .insights-body .cost-table tr > td:first-child::before { display: none; }
-  .insights-body .cost-table[data-table="repositories"] tr > td { flex-basis: 100%; }
-  .insights-body .cost-table[data-table="top-items"] tr > td:nth-child(2) { flex: 1 1 60px; min-width: 0; }
-  .insights-body .cost-table[data-table="top-items"] tr > td:nth-child(n+5) { order: 9; }
-  .insights-body .cost-table[data-table="top-items"] tr > td:nth-child(2)::before, .insights-body .cost-table[data-table="top-items"] tr > td:nth-child(-n+4)::before { display: none; }
+  .insights-body .cost-table td[data-label]::before, .insights-body .pred-table td[data-label]::before { display: inline; margin-right: 4px; font-family: var(--font-sans); }
+  /* Names first on one line without labels, then the figures as label and value pairs. */
+  .insights-body .cost-table tr { padding: 1px 0; }
+  .insights-body .cost-table tr::before { content: ""; order: 1; flex-basis: 100%; }
+  .insights-body .cost-table td { line-height: 18px; }
+  .insights-body .cost-table td.num { order: 2; }
+  .insights-body .cost-table .pill { padding-block: 0; line-height: 16px; }
+  .insights-body .cost-table td:not(.num) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .insights-body .cost-table td:not(.num)::before { display: none; }
+  .insights-body .cost-table td:has(.cost-title) { flex: 1 1 60px; }
   .insights-body .cost-table .cost-title { max-width: 100%; }
   /* Metric rows are two lines: name + value (+ pills), then a muted "delta · target · n · evidence" line. */
   .insights-body .metric-table thead { display: none; }
@@ -152,10 +161,10 @@ details.fold { display: block; width: auto; height: auto; }
   .model-use-table { min-width: max-content; }
   .model-use-table td:not(:has(.reading-unavail)) { white-space: nowrap; }
   .model-use-table td:has(.reading-unavail) { min-width: 110px; max-width: 180px; }
-  .profile-table {
-    display: grid;
-    grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.8fr) repeat(5, minmax(0, 1fr));
-  }
+  /* The first column of a cost table stays in view while the table scrolls sideways. */
+  .cost-table { min-width: max-content; }
+  .cost-table tr { background: var(--bg); }
+  .cost-table :is(td, th):first-child { position: sticky; left: 0; background: inherit; }
 }
 @media (max-width: 640px) {
   .stacked-table, .stacked-table tbody { display: block; }
@@ -163,5 +172,4 @@ details.fold { display: block; width: auto; height: auto; }
   .stacked-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .stacked-table td { padding: 0; border: 0; }
   .stacked-table td[data-label]::before { content: attr(data-label); display: block; font: 600 12px var(--font-sans); white-space: normal; color: var(--muted); }
-  .stacked-table :is(.profile-identity, .model-name) { grid-column: 1 / -1; }
 }

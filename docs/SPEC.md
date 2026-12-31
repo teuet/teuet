@@ -2926,6 +2926,9 @@ Cache writes add the runs that report them, with `cache_write_coverage` counting
 A group is `token_parts_not_reported` only when none of its runs has a breakdown.
 Tokens per confirmed item carry the coverage of the finished runs of the counted items.
 For `cost_per_confirmed_dossier` the coverage counts items: an item with a run that cannot be counted is left out whole.
+In the web view each row of the model, profile and item cost tables takes one line.
+A cell with an unavailable figure or an estimate holds one word, and its reason opens on hover, keyboard focus and tap.
+A reason that lists runs states their number.
 `actions` counts orders, runtime changes, restarts and replays by supervisors, L2 and rules.
 
 `teuet efficiency` and its JSON show every part of the current 24 h token-waste measure, including the three largest contributors per part and unmeasured counts (§5.1).

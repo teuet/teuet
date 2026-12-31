@@ -149,7 +149,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 		}
 
 		// Verify predictability, dossier costs, repo freshness, and evidence drill-down.
-		fullText := browser.EvalString(t, `document.querySelector('[data-view="efficiency"]').textContent`)
+		fullText := browser.EvalString(t, `document.querySelector('[data-view="efficiency"]').textContent + [...document.querySelectorAll('.note')].map((n) => n.ariaLabel).join(' ')`)
 		for _, want := range []string{
 			"Metric definition v1", "3 by probe", "1 by human",
 			"Findings / 100 items", "18.5",

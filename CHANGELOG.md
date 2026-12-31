@@ -35,6 +35,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Long key results stay short in Work.** Each key result shows its running items and the first of the others, at least eight in all.
   A button below shows the rest and hides them again; the browser remembers the choice.
   "Expand all" shows every row; "Collapse all" returns to the first ones.
+- **Cost tables on Efficiency take one line per row.** Figures line up under their headings.
+  A reason or an estimate note is one word that opens on hover, focus or tap, and states the number of runs instead of listing them.
 
 ## [0.13.0] - 2026-12-31
 

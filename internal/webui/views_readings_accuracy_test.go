@@ -137,7 +137,7 @@ func TestEfficiencyItemCostKeepsUnavailable(t *testing.T) {
 	browser := cdp.Start(t, t.Context(), cdp.RequireChromium(t))
 	browser.Navigate(t, insightsServer(t, func(int) domain.EfficiencyView { return view }).URL+"/#/insights/efficiency")
 	browser.WaitSelector(t, `[data-table="top-items"] tbody tr`)
-	row := browser.EvalString(t, `document.querySelector('[data-table="top-items"] tbody tr').textContent`)
+	row := browser.EvalString(t, `document.querySelector('[data-table="top-items"] tbody tr').textContent + [...document.querySelectorAll('.note')].map((n) => n.ariaLabel).join(' ')`)
 	if strings.Contains(row, "$0.00") || !strings.Contains(row, reason) {
 		t.Errorf("item cost row = %q, want the unavailable reason", row)
 	}

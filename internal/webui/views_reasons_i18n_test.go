@@ -133,7 +133,7 @@ func TestChineseInsights(t *testing.T) {
 	}
 	browser.Eval(t, `location.hash = "#/insights/efficiency"`)
 	browser.WaitSelector(t, `[data-table="top-items"]`)
-	text := browser.EvalString(t, `document.querySelector("#view-root").textContent`)
+	text := browser.EvalString(t, `document.querySelector("#view-root").textContent + [...document.querySelectorAll(".note")].map((n) => n.ariaLabel).join(" ")`)
 	for _, want := range []string{"事项", "额外开销", "运行数", "执行者", "审阅者", "不适用", "已完成 3 轮，需要 5 轮", "local_runtime", "example_model", "Example_title"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("Efficiency missing %q in %q", want, text)

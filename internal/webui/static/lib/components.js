@@ -215,13 +215,30 @@ export function dossierLink(ctx, id, label, cls = "link mono") {
   return a;
 }
 
-// A reason that enumerates many ids ("... unavailable for a, b, c, d") collapses to a count; the full list stays in the tooltip.
-const ID_LIST = /^(.*?\bunavailable for )(.+)$/s;
+// A reason that lists runs states their number; the raw list stays in `full`.
+const RUN_LIST = /^run cost is unavailable for (.+,.+)$/s;
+const TOKEN_BREAKDOWN_RUN = /^token breakdown is unavailable for .+ \(run [^)]+\)$/;
+const MISSING_MODEL_RUN = /^run \S+ did not record a model$/;
 export function reasonText(reason) {
-  const m = ID_LIST.exec(String(reason));
-  const ids = m ? m[2].split(/,\s*/) : [];
-  if (ids.length <= 3) return { text: humanToken("reason", reason) };
-  return { text: m[1] + t("common.countItems", { n: ids.length }), full: reason };
+  const raw = String(reason);
+  const m = RUN_LIST.exec(raw);
+  if (m) return { text: t("common.runCostRuns", { n: m[1].split(/,\s*/).length }), full: reason };
+  if (!raw.includes("; ")) return { text: humanToken("reason", raw) };
+  const other = [];
+  let breakdown = 0, noModel = 0, lastBreakdown = "", lastNoModel = "";
+  for (const p of raw.split("; ")) {
+    if (TOKEN_BREAKDOWN_RUN.test(p)) { breakdown++; lastBreakdown = p; }
+    else if (MISSING_MODEL_RUN.test(p)) { noModel++; lastNoModel = p; }
+    else other.push(humanToken("reason", p));
+  }
+  if (breakdown > 1 || noModel > 1) {
+    if (breakdown > 1) other.push(t("common.tokenBreakdownRuns", { n: breakdown }));
+    else if (breakdown === 1) other.push(humanToken("reason", lastBreakdown));
+    if (noModel > 1) other.push(t("common.missingModelRuns", { n: noModel }));
+    else if (noModel === 1) other.push(humanToken("reason", lastNoModel));
+    return { text: other.join("; "), full: reason };
+  }
+  return { text: humanToken("reason", raw) };
 }
 
 // One line of prose: the first sentence, hard-truncated with an ellipsis.
