@@ -561,7 +561,7 @@ func (s *service) WithdrawAsk(ctx context.Context, actor domain.Principal, id do
 		if err != nil {
 			return domain.Ask{}, err
 		}
-		addressee := actor.Kind == domain.PrincipalHuman && actor.ID == ask.Addressee
+		addressee := actor.Kind == domain.PrincipalHuman && actor.ID == ask.Addressee && !c.bySupervisor()
 		if err := c.authorizePlan(addressee); err != nil {
 			return domain.Ask{}, err
 		}
@@ -571,7 +571,7 @@ func (s *service) WithdrawAsk(ctx context.Context, actor domain.Principal, id do
 				return domain.Ask{}, err
 			}
 			openedByActor := slices.ContainsFunc(rows, func(ev domain.AuditRow) bool {
-				return ev.EntityID == ask.ID && ev.Actor == actor && ev.Detail.ReasonCode == ""
+				return ev.EntityID == ask.ID && ev.Actor == actor && ev.Detail.BySupervisor == c.bySupervisor() && ev.Detail.ReasonCode == ""
 			})
 			if !openedByActor {
 				return domain.Ask{}, ErrForbidden
