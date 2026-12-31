@@ -986,9 +986,10 @@ function mountActions() {
   });
 }
 
-function buildContext(route) {
+function buildContext(route, seq = state.renderSeq) {
   return {
     route,
+    isCurrent: (root) => state.route?.view === route.view && (!root || root.isConnected || seq === state.renderSeq),
     me: state.me,
     health: state.health,
     isHuman: isHuman(state.me),
@@ -1090,7 +1091,7 @@ async function renderActiveRoute({ silent = false, changed = null, navigation = 
     dom.viewRoot.replaceChildren(sk);
   }
 
-  const ctx = buildContext(route);
+  const ctx = buildContext(route, seq);
 
   try {
     const mod = await load();

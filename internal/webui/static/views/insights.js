@@ -150,7 +150,7 @@ async function show(root, ctx, mode) {
   }
   const my = ++s.seq;
   const { section, body } = s;
-  const current = () => my === s.seq;
+  const current = () => my === s.seq && (ctx?.isCurrent ? ctx.isCurrent(root) : true);
   const shown = body.firstElementChild?.dataset.view === section;
   const reselect = () => { mark(s); history.replaceState(null, '', hashOf(s)); };
 

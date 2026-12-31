@@ -240,3 +240,125 @@ func TestInsightsShowsTokenWasteUnit(t *testing.T) {
 	}
 	browser.AssertClean(t)
 }
+
+func TestInsightsLeftPageDoesNotRewriteAddress(t *testing.T) {
+	t.Parallel()
+	chromeBin := cdp.RequireChromium(t)
+
+	for _, target := range []struct {
+		name      string
+		clicks    []string
+		wantHash  string
+		wantView  string
+		wantTitle string
+	}{
+		{
+			name:      "work",
+			clicks:    []string{`a.nav-tab[data-view="work"]`},
+			wantHash:  "#/work",
+			wantView:  "work",
+			wantTitle: "Work - teuet",
+		},
+		{
+			name:      "work_then_activity",
+			clicks:    []string{`a.nav-tab[data-view="work"]`, `a.nav-tab[data-view="activity"]`},
+			wantHash:  "#/activity",
+			wantView:  "activity",
+			wantTitle: "Activity - teuet",
+		},
+	} {
+		t.Run(target.name, func(t *testing.T) {
+			t.Parallel()
+			mock := newGovMockState()
+			eff := liveShapedEfficiency(mock.efficiency)
+			since := eff.AsOf.Add(-5 * 24 * time.Hour)
+			eff.HistorySince = &since
+
+			started := make(chan struct{})
+			release := make(chan struct{})
+			var effCalls int
+			mux := http.NewServeMux()
+			mux.Handle("/", webui.Handler())
+			mux.Handle("/api/", mock.handler(t))
+			mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
+				writeTestJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "team", "is_leader": true, "contract_version": domain.ReadContractVersion, "as_of": "2026-12-15T09:00:00Z", "build": "x"})
+			})
+			mux.HandleFunc("/api/v1/views/attention", func(w http.ResponseWriter, r *http.Request) {
+				writeTestJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+			})
+			mux.HandleFunc("/api/v1/audit", func(w http.ResponseWriter, r *http.Request) {
+				writeTestJSON(w, http.StatusOK, map[string]any{"events": []any{}})
+			})
+			mux.HandleFunc("/api/v1/events/stream", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			})
+			mux.HandleFunc("/api/v1/views/goals", func(w http.ResponseWriter, r *http.Request) {
+				writeTestJSON(w, http.StatusOK, map[string]any{"as_of": eff.AsOf})
+			})
+			mux.HandleFunc("/api/v1/views/board", func(w http.ResponseWriter, r *http.Request) {
+				writeTestJSON(w, http.StatusOK, boardFixture([][]krSpec{{{id: "kr1", title: "KR1", counts: [5]int{1, 0, 0, 0, 0}}}}))
+			})
+			mux.HandleFunc("/api/v1/views/team", func(w http.ResponseWriter, r *http.Request) {
+				writeTestJSON(w, http.StatusOK, map[string]any{"as_of": eff.AsOf, "events": []any{}, "items": []any{}})
+			})
+			mux.HandleFunc("/api/v1/views/efficiency", func(w http.ResponseWriter, r *http.Request) {
+				effCalls++
+				if effCalls == 1 {
+					close(started)
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				writeTestJSON(w, http.StatusOK, eff)
+			})
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			browser := cdp.Start(t, ctx, chromeBin)
+			js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
+
+			browser.Navigate(t, srv.URL+"/#/insights/efficiency")
+			select {
+			case <-started:
+			case <-time.After(10 * time.Second):
+				t.Fatal("timed out waiting for efficiency request")
+			}
+
+			for _, sel := range target.clicks {
+				browser.Eval(t, `document.querySelector('`+sel+`').click()`)
+			}
+			browser.WaitSelector(t, `[data-view="`+target.wantView+`"]`)
+			browser.Wait(t, `location.hash === '`+target.wantHash+`'`)
+
+			close(release)
+			browser.Wait(t, `performance.getEntriesByType('resource').some(e => new URL(e.name).pathname === '/api/v1/views/efficiency' && e.responseEnd > 0)`)
+			browser.Eval(t, `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`)
+
+			if got := js(`return location.hash`); got != target.wantHash {
+				t.Errorf("location.hash = %q, want %q", got, target.wantHash)
+			}
+			if got := js(`return document.title`); got != target.wantTitle {
+				t.Errorf("document.title = %q, want %q", got, target.wantTitle)
+			}
+			if got := js(`return document.querySelector('#view-root > [data-view]')?.dataset.view`); got != target.wantView {
+				t.Errorf("shown view = %q, want %q", got, target.wantView)
+			}
+
+			// The way back to Efficiency works and settles on the effective 7d window.
+			browser.Eval(t, `document.querySelector('a.nav-tab[data-view="insights"]').click()`)
+			browser.WaitSelector(t, `[data-view="efficiency"] [data-metric]`)
+			browser.Wait(t, `document.querySelector('[data-days="7"]').getAttribute('aria-checked') === 'true'`)
+			if got := js(`return location.hash`); got != "#/insights/efficiency?days=7" {
+				t.Errorf("back on efficiency location.hash = %q, want #/insights/efficiency?days=7", got)
+			}
+			browser.AssertClean(t)
+		})
+	}
+}

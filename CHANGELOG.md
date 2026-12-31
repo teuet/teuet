@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Leaving Efficiency while its data is still loading no longer lets the late answer rewrite the address bar, page, or focus of the page now shown.
 - **Three page faults from the walkthrough are repaired.** Efficiency opened without a window in its address now leaves the window switch unmarked while keeping its size until the active window is known, the root reserves classic scrollbar room from the start without a visible strip on short pages or sideways overflow at 390 px, and the six-stage track line in Work ends at the edge of each stage sign instead of crossing through checkmarks.
 ### Added
 
