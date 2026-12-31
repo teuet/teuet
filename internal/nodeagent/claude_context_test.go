@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,11 +44,11 @@ func writeContextFixture(t *testing.T, path string, data []byte, mode os.FileMod
 
 func registerClaudeSession(t *testing.T, root, cwd, session string, pid int) {
 	t.Helper()
-	start, ok := processStartTime(pid)
+	start, ok := processStartToken(t.Context(), pid)
 	if !ok {
 		t.Fatalf("cannot read process start time for PID %d", pid)
 	}
-	writeClaudeRegistration(t, root, cwd, session, pid, strconv.FormatUint(start, 10))
+	writeClaudeRegistration(t, root, cwd, session, pid, start)
 }
 
 func writeClaudeRegistration(t *testing.T, root, cwd, session string, pid int, procStart string) {
@@ -104,13 +103,13 @@ func TestHostedContextWorksThroughLauncher(t *testing.T) {
 func TestHostedContextIgnoresStaleRegistration(t *testing.T) {
 	root, probe := hostedContextLauncherFixture(t)
 	pid := os.Getpid()
-	start, ok := processStartTime(pid)
+	start, ok := processStartToken(t.Context(), pid)
 	if !ok {
 		t.Fatalf("cannot read process start time for PID %d", pid)
 	}
 	writeContextFixture(t, filepath.Join(root, "projects", "-srv-bob", "bob.jsonl"), []byte(`{"message":{"usage":{"input_tokens":950000}}}`), 0o600)
 	t.Run("mismatched", func(t *testing.T) {
-		writeClaudeRegistration(t, root, "/srv/bob", "bob", pid, strconv.FormatUint(start+1, 10))
+		writeClaudeRegistration(t, root, "/srv/bob", "bob", pid, start+"-stale")
 		checkHostedLauncherContext(t, probe)
 	})
 	t.Run("missing", func(t *testing.T) {
@@ -155,7 +154,7 @@ func checkHostedLauncherContext(t *testing.T, probe hostL3ContextProbe) {
 }
 
 func TestHostedClaudeContextFromStatusLine(t *testing.T) {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("requires process registration")
 	}
 	pid := os.Getpid()
@@ -366,13 +365,13 @@ func TestRegistrationStatusMarksSessionIdle(t *testing.T) {
 
 			pid := child.Process.Pid
 			root := hostedContextFixture(t, pid)
-			start, ok := processStartTime(pid)
+			start, ok := processStartToken(t.Context(), pid)
 			if !ok {
 				t.Fatalf("cannot read process start time for PID %d", pid)
 			}
 			reg := map[string]string{
 				"sessionId": "alice",
-				"procStart": strconv.FormatUint(start, 10),
+				"procStart": start,
 			}
 			if tc.status != "" {
 				reg["status"] = tc.status
@@ -392,7 +391,7 @@ func TestRegistrationStatusMarksSessionIdle(t *testing.T) {
 			if idle != tc.want {
 				t.Fatalf("idle = %t, want %t", idle, tc.want)
 			}
-			if status := readHostedSession(paneProcesses(t.Context(), "alice")).status; status != tc.status {
+			if status := readHostedSession(inspectPaneProcesses(t.Context(), "alice")).status; status != tc.status {
 				t.Fatalf("status = %q, want %q", status, tc.status)
 			}
 		})

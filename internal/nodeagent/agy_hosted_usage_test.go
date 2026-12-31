@@ -37,8 +37,8 @@ func TestHostedAgyPaneAttention(t *testing.T) {
 // Agy 1.6.7, embedded server. The capture spans a wake, /compact, another
 // turn and --continue. Only the fields used for accounting are retained.
 func TestHostedAgySession(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("pane file descriptors require /proc")
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("pane file descriptors require Linux /proc or macOS lsof")
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -75,7 +75,7 @@ func TestHostedAgySession(t *testing.T) {
 		if err := os.WriteFile(path, []byte(strings.Join(lines[:n], "")), 0600); err != nil {
 			t.Fatal(err)
 		}
-		return readHostedSession([]int{os.Getpid()})
+		return readHostedSession(inspectPIDs(t.Context(), []int{os.Getpid()}))
 	}
 	r := read(7)
 	if r.status != sessionBusy || r.idle || r.usage.Session != id || r.tokens != 12976 || r.boundary != "" {

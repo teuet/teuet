@@ -25,3 +25,5 @@ jobs:
           check-latest: true
       - name: program file replaced or removed while the host runs
         run: go test -count=1 -v -run '^TestHostRunsItsOwnProgram$' ./internal/nodeagent
+      - name: hosted session process tree and open files on macOS
+        run: go test -count=1 -v -run '^TestHostedSessionProcessInspectionDarwin$' ./internal/nodeagent

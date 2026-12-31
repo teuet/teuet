@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"syscall"
 	"testing"
 
@@ -16,7 +15,7 @@ import (
 )
 
 func isTeuetWaitRunning(ctx context.Context, member domain.ID) bool {
-	return slices.ContainsFunc(paneProcesses(ctx, member), runsL3Wait)
+	return inspectPaneProcesses(ctx, member).hasL3Wait()
 }
 
 func TestHostedIdleProbeTargetIsExact(t *testing.T) {

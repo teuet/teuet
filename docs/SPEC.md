@@ -1902,6 +1902,7 @@ When usage or the ratio is missing, payback is unknown (K7), the reason is repor
 - Wakes run `wake_command` (program and arguments) with the message as the last argument, in the session's environment and `dir`, with a 60-second timeout; without one the host types into tmux.
   The message never holds the proof.
 - *Reading & usage.*
+  On Linux and macOS the host ties a live session only to processes in its hosted pane or child tree (via `/proc` on Linux, and time-limited `ps` and `lsof` at most once per tick on macOS); elsewhere or when no tie can be shown the reading stays unavailable with its reason.
   The host reads the Claude session registered for a live pane process and its transcript; a `compact_boundary` supersedes earlier context usage.
   Codex uses the latest call's `last_token_usage` and the rollout's `model_context_window`.
   Agy reads `transcript_full.jsonl` for the identified conversation and uses the configured window.
