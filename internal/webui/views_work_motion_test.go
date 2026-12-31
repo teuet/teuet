@@ -1268,3 +1268,58 @@ func TestWorkLongBoardContainmentAndJumps(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkJumpYieldsToScrollTo(t *testing.T) {
+	h := newWorkShell(t, realSizeLiveBoard())
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".map-block").length === 100 && !document.querySelector(".kr-rows-tail .skeleton")`)
+
+	page.Eval(t, `(() => {
+		window.scrollTo({ top: 0, behavior: "instant" });
+		const row = document.querySelector('.w-row[data-key="w:d-O2.KR1.W4"]');
+		const scrollIntoView = row.scrollIntoView;
+		window.__glides = [];
+		row.scrollIntoView = function(opts) {
+			window.__glides.push(opts);
+			return scrollIntoView.call(this, opts);
+		};
+
+		window.__pulses = 0;
+		window.__mo = new MutationObserver((list) => {
+			for (const m of list) {
+				for (const n of m.addedNodes) {
+					if (n.classList?.contains("m-jump-glow")) window.__pulses++;
+				}
+			}
+		});
+		window.__mo.observe(document.body, { childList: true, subtree: true });
+
+		window.__readerScrollY = -1;
+		window.__scrollEnded = false;
+		document.querySelector('.map-item[data-item="d-O2.KR1.W4"]').click();
+		window.addEventListener("scroll", () => {
+			window.scrollTo(0, document.documentElement.scrollHeight);
+			window.__readerScrollY = Math.round(window.scrollY);
+			window.addEventListener("scrollend", () => { window.__scrollEnded = true; }, { once: true });
+		}, { once: true, passive: true });
+	})()`)
+	page.Wait(t, `window.__scrollEnded === true`)
+	page.Eval(t, `new Promise((r) => setTimeout(r, 250))`)
+	if got := page.EvalString(t, `(() => {
+		window.__mo.disconnect();
+		const bad = [];
+		const curY = Math.round(window.scrollY);
+		if (window.__readerScrollY <= 0) bad.push("reader-did-not-scroll:" + window.__readerScrollY);
+		if (Math.abs(curY - window.__readerScrollY) > 2) bad.push("pulled-away:cur=" + curY + ",want=" + window.__readerScrollY);
+		if (window.__glides.length !== 1) bad.push("glides=" + window.__glides.length);
+		if (window.__pulses !== 0) bad.push("pulses=" + window.__pulses);
+		if (document.querySelectorAll(".m-jump, .m-jump-glow").length !== 0) bad.push("leftover-mark");
+		return bad.join("; ");
+	})()`); got != "" {
+		t.Errorf("jump did not yield to window.scrollTo: %s", got)
+	}
+	page.AssertClean(t)
+}
