@@ -2875,7 +2875,7 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 				return "", err
 			}
 		}
-		checks, err := verifierChecks(ctx, tx, *d)
+		checks, landings, err := verifierChecks(ctx, tx, *d)
 		if err != nil {
 			return "", err
 		}
@@ -2903,6 +2903,12 @@ func verifierLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier,
 		verifier.Checks = slices.DeleteFunc(verifier.Checks, func(check domain.Check) bool {
 			return results[check.ID].Result == domain.VerificationPass
 		})
+		if len(landings) > 0 && slices.ContainsFunc(verifier.Checks, beforeLanding) {
+			verifier.Published = publishedTargets(ctx, tx, *d, landings)
+			verifier.Checks = slices.DeleteFunc(verifier.Checks, func(c domain.Check) bool { return !c.BeforeLanding })
+			raw, err := json.Marshal(verifier)
+			return string(raw), err
+		}
 		// A failed check of a landed delivery runs again on the branch tip, apart from what else is owed.
 		failed := slices.DeleteFunc(slices.Clone(verifier.Checks), func(check domain.Check) bool {
 			return !check.Required || check.ReadsBase() || results[check.ID].Result != domain.VerificationFail

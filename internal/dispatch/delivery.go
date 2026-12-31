@@ -30,25 +30,31 @@ func hasGatingCheck(d domain.Dossier) bool {
 	return d.Intent.HasRequiredCommandCheck() || d.Intent.HasMutationCheck()
 }
 
-// Git checks on the final candidate belong to the merge lease. A publisher
-// needs its checks on the delivery before submission and on the outcome.
-func verifierChecks(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.Check, error) {
+// Git checks belong to the merge lease until the delivery lands. If the
+// receipt was lost, the verifier needs the exact commits that landed.
+func verifierChecks(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.Check, map[domain.ID]domain.SideEffect, error) {
 	checks := d.Intent.Acceptance
-	if !d.HasMerge() || !slices.ContainsFunc(checks, func(c domain.Check) bool { return c.BeforeLanding }) {
-		return checks, nil
+	if !d.HasMerge() || !slices.ContainsFunc(checks, beforeLanding) {
+		return checks, nil, nil
 	}
 	if outside, err := hasExternalTarget(ctx, tx, d); outside || err != nil {
-		return checks, err
+		return checks, nil, err
 	}
-	return slices.DeleteFunc(slices.Clone(checks), func(c domain.Check) bool { return c.BeforeLanding }), nil
+	landings, err := BranchLandings(ctx, tx, d)
+	if err != nil || len(landings) > 0 {
+		return checks, landings, err
+	}
+	return slices.DeleteFunc(slices.Clone(checks), beforeLanding), nil, nil
 }
+
+func beforeLanding(c domain.Check) bool { return c.BeforeLanding }
 
 // DeliveryChecksPass reports whether the current delivery passed all it owes a verifier.
 func DeliveryChecksPass(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
 	if !NeedsVerifier(d) {
 		return true, nil
 	}
-	checks, err := verifierChecks(ctx, tx, d)
+	checks, _, err := verifierChecks(ctx, tx, d)
 	if err != nil {
 		return false, err
 	}

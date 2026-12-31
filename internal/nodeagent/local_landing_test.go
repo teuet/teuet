@@ -15,6 +15,22 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+func (x *externalDrill) deliverForLanding(checks ...domain.Check) (domain.Dossier, string, string) {
+	x.t.Helper()
+	x.node.verifier = plugin.NewCommandVerifier(x.node.cfg.CASRoot)
+	x.node.worktrees = NewGitWorktreeManager(x.t.TempDir())
+	d := x.create("Check the commit", checks...)
+	base := x.main()
+	commit := x.commit(base, "change.txt=1")
+	art, err := plugin.PutCommit(x.node.cfg.CASRoot, commit)
+	x.ok(err)
+	x.finish(x.pull(domain.RunWorker).Run, kernel.RunReceipt{
+		Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{art}, DeliverySHA256: &art.SHA256,
+		DeliveryBases: map[domain.ID]string{x.repo.ID: base},
+	})
+	return d, base, commit
+}
+
 func TestCheckBeforeLanding(t *testing.T) {
 	for _, tc := range []struct {
 		name, command string
@@ -28,19 +44,9 @@ func TestCheckBeforeLanding(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			x := newExternalDrill(t, "")
-			x.node.verifier = plugin.NewCommandVerifier(x.node.cfg.CASRoot)
-			x.node.worktrees = NewGitWorktreeManager(t.TempDir())
 			guard := domain.Check{ID: "subject", Kind: domain.CheckProbe, Required: true, Spec: tc.command, BeforeLanding: true}
 			ordinary := domain.Check{ID: "ordinary", Kind: domain.CheckProbe, Required: true, Spec: "exit 1"}
-			d := x.create("Check the commit", guard, ordinary)
-			base := x.main()
-			commit := x.commit(base, "change.txt=1")
-			art, err := plugin.PutCommit(x.node.cfg.CASRoot, commit)
-			x.ok(err)
-			x.finish(x.pull(domain.RunWorker).Run, kernel.RunReceipt{
-				Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{art}, DeliverySHA256: &art.SHA256,
-				DeliveryBases: map[domain.ID]string{x.repo.ID: base},
-			})
+			d, base, commit := x.deliverForLanding(guard, ordinary)
 			if tc.rebase {
 				base = x.commit(base, "other.txt=1")
 				testGit(t, x.root, "merge", "--ff-only", base)
@@ -88,6 +94,45 @@ func TestCheckBeforeLanding(t *testing.T) {
 	}
 }
 
+func (x *externalDrill) loseLandingReceipt(d domain.Dossier) {
+	x.t.Helper()
+	client := x.node.client.(*kernelForwardingClient)
+	client.recordErr = errors.New("node died")
+	lease := x.pull(domain.RunMerge)
+	x.node.executeRun(x.ctx, *lease.Run, lease)
+	client.recordErr = nil
+	x.clock.at = x.clock.at.Add(dispatch.LeaseTTL + time.Second)
+	x.ok(x.node.sendHeartbeat(x.ctx))
+	x.ok(x.l0.Sweep(x.ctx))
+	x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectOutcomeUnknown)
+}
+
+func TestLostLandingCheckReceipt(t *testing.T) {
+	x := newExternalDrill(t, "")
+	guard := domain.Check{ID: "subject", Kind: domain.CheckProbe, Required: true, Spec: "test -f other.txt", BeforeLanding: true}
+	d, base, commit := x.deliverForLanding(guard)
+	x.reviewed(commit)
+	x.approve(d)
+	testGit(t, x.root, "merge", "--ff-only", x.commit(base, "other.txt=1"))
+	x.loseLandingReceipt(d)
+	landed := x.main()
+	x.equal("rebased", landed != commit, true)
+	testGit(t, x.root, "show", landed+":change.txt")
+	x.pass(x.node, time.Second)
+	_, recovered := x.merge()
+	x.equal("recovered checks", len(recovered.Probes), 0)
+	x.equal("waiting for evidence", x.dossier(d).State, domain.DossierDelivered)
+	testGit(t, x.root, "merge", "--ff-only", x.commit(landed, "later.txt=1"))
+	lease := x.pull(domain.RunVerifier)
+	receipt := x.node.executeRun(x.ctx, *lease.Run, lease)
+	x.equal("checks", len(receipt.Probes), 1)
+	x.equal("check", receipt.Probes[0].CheckID, guard.ID)
+	x.equal("tested commit", receipt.Probes[0].TestedCommit, landed)
+	x.equal("result", receipt.Probes[0].Result, domain.VerificationPass)
+	x.finish(lease.Run, receipt)
+	x.expect(d, domain.DossierConfirmed, domain.WaitNone, domain.SideEffectCommitted)
+}
+
 // TestLocalLandingIsReadBack: when L0 does not know the commit of a merge into a local branch, the
 // node of the run reads the mark the merge left, and the next merge run closes the item.
 func TestLocalLandingIsReadBack(t *testing.T) {
@@ -96,15 +141,7 @@ func TestLocalLandingIsReadBack(t *testing.T) {
 		x.bind("")
 		d := x.create("Land on the local branch")
 		x.deliver(x.commit(x.main(), "a.txt=1"))
-		client := x.node.client.(*kernelForwardingClient)
-		client.recordErr = errors.New("node died")
-		lease := x.pull(domain.RunMerge)
-		x.node.executeRun(x.ctx, *lease.Run, lease)
-		client.recordErr = nil
-		x.clock.at = x.clock.at.Add(dispatch.LeaseTTL + time.Second)
-		x.ok(x.node.sendHeartbeat(x.ctx))
-		x.ok(x.l0.Sweep(x.ctx))
-		x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectOutcomeUnknown)
+		x.loseLandingReceipt(d)
 		return x, d
 	}
 	closed := func(x *externalDrill, d domain.Dossier) {
