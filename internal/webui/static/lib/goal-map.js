@@ -36,22 +36,24 @@ function svgEl(tag, attrs = {}, ...children) {
 
 // The plan's unit can differ from the number of items. Its scale comes from
 // the goal's readings, independently of the cell bar underneath it.
-function pace(plan, expected, bar) {
+function pace(plan, expected, bar, finished = false, overlayOnly = false) {
   const reached = plan?.reached?.value;
   const target = plan?.target?.value;
   const today = expected ? plan?.expected?.value : null;
   const timeShare = plan?.time_share?.value;
   const behind = today != null && plan.behind === true;
   const known = today != null && plan.difference != null;
-  const text = known ? signed(plan.difference) : timeShare != null ? Math.round(timeShare * 100) + "%" : unknown();
+  const text = known ? signed(plan.difference) : timeShare != null ? Math.round(timeShare * 100) + "%" : finished ? "" : unknown();
   const label = known
     ? [t("planning.expected", { value: today }), t("planning.difference", { difference: text }), behind && t("work.plan.behind")]
-    : [timeShare != null ? t("work.plan.timePassed", { percent: Math.round(timeShare * 100) }) : unknown()];
-  const node = el("span", { class: "map-pace mono", dataset: { behind }, title: label.filter(Boolean).join(" · ") }, text);
-  const meter = planMeter();
-  patchPlanMeter(meter, { reached: reached ?? 0, target: target ?? 0, expectedVal: today, behind, timeShare });
-  if (reached == null) meter.firstChild.hidden = true;
-  bar.append(meter);
+    : [timeShare != null ? t("work.plan.timePassed", { percent: Math.round(timeShare * 100) }) : finished ? "" : unknown()];
+  const node = text ? el("span", { class: "map-pace mono", dataset: { behind }, title: label.filter(Boolean).join(" · ") }, text) : null;
+  if (!overlayOnly || today != null || timeShare != null) {
+    const meter = planMeter();
+    patchPlanMeter(meter, { reached: reached ?? 0, target: target ?? 0, expectedVal: today, behind, timeShare });
+    if (reached == null) meter.firstChild.hidden = true;
+    bar.append(meter);
+  }
   return node;
 }
 
@@ -59,9 +61,10 @@ function gauge(view, lane) {
   const goal = lane?.objective;
   const plan = goal ? goal.plan : view.plan;
   const scopeKey = goal ? goal.id : "all";
+  const finished = Boolean(goal && (goal.closed || lane.status === "done" || lane.status === "archived"));
   const bar = el("span", { class: "map-dial" });
   const holder = el("span");
-  const diff = pace(plan, goal ? goal.expected : view.expected_objectives, holder);
+  const diff = pace(plan, goal ? goal.expected : view.expected_objectives, holder, finished);
   const meter = holder.firstChild;
   const tick = meter.querySelector(".plan-meter-tick");
   const reachPct = parseFloat(meter.firstChild.style.width) || 0;
@@ -84,8 +87,8 @@ function gauge(view, lane) {
   const figure = reached != null && target != null ? reached + "/" + target : unknown();
   bar.append(svg, el("b", { class: "mono", dataset: { countUp: "true", revealKey: `dial-fig:${scopeKey}` } }, figure));
   const coverage = !goal && view.expected_objectives > 0 && t("work.map.coverage", { n: view.expected_objectives });
-  return el("div", { class: "map-gauge", title: diff.title }, bar,
-    el("span", {}, t("work.plan.title"), " ", diff, coverage ? el("small", {}, coverage) : null));
+  return el("div", { class: "map-gauge", title: diff?.title || "" }, bar,
+    el("span", {}, t("work.plan.title"), diff ? " " : "", diff, coverage ? el("small", {}, coverage) : null));
 }
 
 function statusLinks(view) {
@@ -218,6 +221,7 @@ function result(kr, asOf, me, warnings, low, multiNode, liveIndex = 0) {
   const k = kr.progress.key_result;
   const large = !low && present(kr.counts);
   const live = kr.counts?.running > 0;
+  const achieved = kr.state === "achieved";
   const empty = kr.tree && kr.tree.scope === 0;
   const count = empty ? t("work.map.noItems") : kr.tree ? kr.tree.landed + "/" + kr.tree.scope : unknown();
   const handle = lastSeg(k.handle) || t("work.unfiled");
@@ -225,14 +229,16 @@ function result(kr, asOf, me, warnings, low, multiNode, liveIndex = 0) {
     ? t("work.map.resultEmpty", { handle: k.handle || handle, title: k.title })
     : t("work.map.result", { handle: k.handle || handle, title: k.title, count });
   const bar = cells(kr);
-  const diff = pace(k.plan, k.expected, bar);
+  const diff = pace(k.plan, k.expected, bar, achieved, true);
   const notes = warnings.get(k.id) || [];
   const totals = states.filter((s) => kr.counts?.[s] > 0).map((s) => kr.counts[s] + " " + stateWord(s));
   const noteLabels = notes.map((w) => (w.fallback ? w.text + " " + w.fallback : w.text));
-  const label = [name, ...totals, diff.title, ...noteLabels].join(" ");
-  const countNode = empty
-    ? el("span", { class: "map-empty" }, count)
-    : !large && kr.state === "achieved" ? stateMark("landed") : el("b", { class: "mono" }, count);
+  const label = [name, achieved && t("work.achieved"), ...totals, diff?.title, ...noteLabels].filter(Boolean).join(" ");
+  const countNode = !large && achieved
+    ? stateMark("landed")
+    : empty
+      ? el("span", { class: "map-empty" }, count)
+      : el("b", { class: "mono" }, count);
   const heading = el("a", { class: "map-result", href: linkTo(k), title: label, "aria-label": label, dataset: { kr: k.id, title: k.title } },
     el("span", { class: "map-title" }, renderHandle(handle),
       large ? el("strong", { title: k.title }, k.title) : null,
@@ -240,7 +246,7 @@ function result(kr, asOf, me, warnings, low, multiNode, liveIndex = 0) {
       countNode),
     !empty ? bar : null,
     ...notes.map(renderWarning));
-  const block = el("li", { class: "map-block", dataset: { large, live, empty } },
+  const block = el("li", { class: "map-block", dataset: { large, live, empty: empty && !achieved } },
     live ? el("i", { class: "map-sweep", "aria-hidden": "true" }) : null,
     heading, large ? items(kr, asOf, me, multiNode) : null);
   if (live) block.style.setProperty("--d", String(liveIndex));
@@ -253,11 +259,12 @@ function objective(lane) {
   const count = lane.outcome ? lane.outcome.achieved + "/" + lane.outcome.krs : unknown();
   const meter = el("span", { class: "map-meter" });
   const fallback = !o.plan && lane.outcome ? { reached: { value: lane.outcome.achieved }, target: { value: lane.outcome.krs } } : o.plan;
-  const diff = pace(fallback, o.expected, meter);
+  const finished = Boolean(o.closed || lane.status === "done" || lane.status === "archived");
+  const diff = pace(fallback, o.expected, meter, finished);
   meter.querySelector(".plan-meter-fill")?.setAttribute("data-reveal-key", `map-meter:${o.id}`);
   const title = t("work.map.goal", { handle, title: o.title, count });
   const tally = counts(lane.counts, active);
-  const name = [title, diff.title, ...tally.map((n) => n.textContent)].join(" ");
+  const name = [title, diff?.title, ...tally.map((n) => n.textContent)].filter(Boolean).join(" ");
   return el("summary", { title: name, "aria-label": name, dataset: { title: o.title } },
     el("span", { class: "map-title" }, renderHandle(handle), el("strong", { title: o.title }, o.title), diff),
     meter, el("span", { class: "map-tally" }, el("b", { class: "mono", dataset: { countUp: "true", revealKey: `map-tally:${o.id}` } }, count), t("work.krsUnit"),

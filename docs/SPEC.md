@@ -367,7 +367,8 @@ Work opens with the map of objectives in lane order, with a choice of all object
 Each key result has a link to its band and each running, person or blocked item has a link to its row, revealing it even when folded.
 The map shows every running worker and the latest running item with a known change time.
 Up to 40 items have individual cells, then the bar uses proportional state segments with a minimum width of three pixels for running, person and blocked work.
-A finished objective or one without running, person or blocked work takes one low row, and active key results appear before quiet ones inside an objective.
+A finished objective or one without running, person or blocked work takes one low row whose key result chips wrap rather than clip, and active key results appear before quiet ones inside an objective.
+Closed and achieved objectives omit pace text rather than printing unknown, achieved key results without items show the achieved mark, and a running non-model role such as a verifier names its role instead of unknown.
 On a phone each objective opens on press and those with running, person or blocked work start open.
 Each hold names its blocker once with the count it holds, shows the blocked count on the waiting block with up to six dashed arrows on desktop (largest holds first when both blocks are visible), and names the blocker on the waiting block in words when no arrow is drawn.
 The map and rows share the state marks, including a check for landed work and a hollow ring for queued work.
@@ -2886,7 +2887,7 @@ Human writes in views: verdicts, Ask answers, proposal approval and rollback, pa
 Work shows the "what holds now" entries (§1.4) read-only.
 Its left column is navigation (~220 px wide) with a compact plan summary at the top, every objective in order with its state glyph, difference and small meter, and shortcuts to matters waiting for a person and to "what holds now", with no items in the column.
 The plan summary shows only values L0 reports in `plan` and `overview`, marks missing dates or expectations as unknown, draws a red deficit only when an expectation was set and the goal is behind, and shows a neutral time tick when only start and due dates exist.
-Below 900 px wide the left column collapses into a closed one-line plan summary above the horizontal row of objective chips so the first Work row stays inside a 390×844 phone screen.
+Below 900 px wide the left column collapses into a closed one-line plan summary above the horizontal row of objective chips (fading at its scrollable edge) so the first Work row stays inside a 390×844 phone screen.
 
 **Pipeline.**
 A Work row starts with a state mark and a short handle, then shows the title, state in words, stage rail and age, with unknown time marked as such.

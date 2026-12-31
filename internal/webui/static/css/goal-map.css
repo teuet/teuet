@@ -52,7 +52,7 @@
 .map-dial-arc[data-behind="true"] { stroke: var(--danger); }
 .map-dial-arc[data-reveal="in"] { animation: map-arc-in 900ms var(--ease-out) 1 backwards; }
 .map-dial-tick { stroke: var(--ink); stroke-width: 2; stroke-linecap: round; }
-.map-dial b { position: absolute; inset: auto 0 2px; font-size: 12px; }
+.map-dial b { position: absolute; inset: auto 0 2px; font-size: 11px; }
 .map-list { display: grid; gap: 6px; }
 .map-well { min-width: 0; padding: 9px; background: var(--well); box-shadow: var(--recess); border-radius: 14px; }
 .map-well details { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 10px; }
@@ -188,7 +188,7 @@
 .map-well[data-low="true"] summary .map-title strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; }
 .map-well[data-low="true"] .map-meter { width: 52px; flex: none; }
 .map-well[data-low="true"] .map-tally { flex: none; white-space: nowrap; }
-.map-well[data-low="true"] .map-results { flex-wrap: nowrap; overflow-x: auto; gap: 4px; padding: 1px; align-items: center; }
+.map-well[data-low="true"] .map-results { flex-wrap: wrap; gap: 4px; padding: 1px; align-items: center; }
 .map-well[data-low="true"] .map-block { flex: 0 0 auto; border-radius: 7px; }
 .map-well[data-low="true"] .map-result { padding: 2px 6px; display: flex; align-items: center; gap: 5px; }
 .map-well[data-low="true"] .map-cells { margin: 0; width: 40px; height: 4px; }

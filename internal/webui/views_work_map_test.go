@@ -386,3 +386,223 @@ func TestWorkGoalMapReviewRepairs(t *testing.T) {
 		page.AssertClean(t)
 	}
 }
+
+func TestWorkHoldTogetherRealData(t *testing.T) {
+	view := realLedgerMapBoard()
+	// 1. Make O7 achieved (not closed) with KR3 achieved and empty (scope=0), to cover post-goal fixes 1 & 2.
+	o7 := &view.Lanes[6]
+	o7.Objective.Closed = false
+	o7.Status = domain.ObjectiveDone
+	o7.KeyResults[2].State = domain.KRAchieved
+	o7.KeyResults[2].Rows = nil
+	o7.KeyResults[2].Tree = domain.TreeProgress{Scope: 0, Landed: 0}
+	o7.KeyResults[2].Counts = domain.BoardCounts{}
+	// 2. Make one running item in O9.KR15 a check (verifier, no model/runtime) and one a worker with missing model (fix 3).
+	kr15 := &view.Lanes[8].KeyResults[14]
+	kr15.Rows[660].Worker = &domain.BoardWorker{Role: domain.RunVerifier, NodeID: "id-YDJMUTVWWM6ZH6GYYS4PMQ4Y03"}
+	kr15.Rows[660].ModelUnavailable = "model_missing"
+	kr15.Rows[661].Worker = &domain.BoardWorker{Role: domain.RunWorker, NodeID: "id-YDJMUTVWWM6ZH6GYYS4PMQ4Y04"}
+	kr15.Rows[661].ModelUnavailable = "model_missing"
+	checkID := string(kr15.Rows[660].DossierID)
+	workerID := string(kr15.Rows[661].DossierID)
+	// 3. Give O12 10 KRs in a low row so at 1280px it overflows a single nowrap line (fix 4).
+	o12 := &view.Lanes[11]
+	for len(o12.KeyResults) < 10 {
+		j := len(o12.KeyResults) + 1
+		id := domain.ID(fmt.Sprintf("kr-12-%d", j))
+		h := fmt.Sprintf("O12.KR%d", j)
+		o12.KeyResults = append(o12.KeyResults, domain.BoardKR{
+			Progress: domain.KRProgress{KeyResult: domain.KeyResult{ID: id, ObjectiveID: o12.Objective.ID, Handle: domain.Handle{Handle: h}, Title: fmt.Sprintf("Extra baseline %d", j), Closed: true}},
+			State:    domain.KRAchieved,
+			Tree:     domain.TreeProgress{Scope: 2, Landed: 2},
+			Counts:   domain.BoardCounts{Landed: 2},
+		})
+	}
+	o12.Outcome.KRs = len(o12.KeyResults)
+	o12.Outcome.Achieved = len(o12.KeyResults)
+	fillOverview(&view)
+
+	h := newWorkShell(t, view)
+	page, cancel := workBrowser(t)
+	defer cancel()
+
+	// Check 1440, 1280, 720 (200% zoom of 1440), and 390 px in both themes.
+	for _, vp := range []struct {
+		w, h   int
+		mobile bool
+	}{
+		{1440, 900, false},
+		{1280, 900, false},
+		{720, 450, false},
+		{390, 844, true},
+	} {
+		setViewport(t, page, vp.w, vp.h, vp.mobile)
+		page.Navigate(t, h.srv.URL+"/#/work")
+		page.Wait(t, `document.querySelectorAll(".map-well").length === 13 && document.querySelector(".w-row") !== null`)
+		page.Eval(t, `document.fonts.ready.then(() => true)`)
+		if dir := os.Getenv("TEUET_SCREENSHOT_DIR"); dir != "" && (vp.w == 1440 || vp.w == 1280 || vp.w == 390) {
+			for _, theme := range []string{"dark", "light"} {
+				page.Eval(t, fmt.Sprintf(`document.documentElement.dataset.theme = %q`, theme))
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("hold-%d-%s.png", vp.w, theme)), page.Screenshot(t), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		got := page.EvalString(t, fmt.Sprintf(`(() => {
+			const bad = [];
+			// Horizontal overflow check across all viewports.
+			if (document.documentElement.scrollWidth > innerWidth) bad.push("overflow:" + document.documentElement.scrollWidth + ">" + innerWidth);
+
+			// Fix 1: closed (O1) and achieved (O7) objectives must NOT show "unknown" for pace; open O9 without dates MUST show "unknown".
+			for (const oid of ["o1", "o7"]) {
+				const pace = document.querySelector('.map-well[data-objective="' + oid + '"] summary .map-pace');
+				if (pace && /unknown/i.test(pace.textContent)) bad.push("finished-map-pace-unknown:" + oid);
+			}
+			const o7Rail = document.querySelector('.rail-entry[data-target="o:o7"] .rail-diff');
+			if (o7Rail && /unknown/i.test(o7Rail.textContent)) bad.push("achieved-rail-pace-unknown:o7");
+			const o9Pace = document.querySelector('.map-well[data-objective="o9"] summary .map-pace');
+			if (!o9Pace || !/unknown/i.test(o9Pace.textContent)) bad.push("open-map-pace-missing-unknown");
+
+			// Fix 2: achieved empty KR (O7.KR3) shows achieved mark, not "no items yet".
+			const o7kr3 = document.querySelector('.map-result[data-kr="kr-7-3"]');
+			if (!o7kr3) bad.push("o7kr3-missing");
+			else {
+				if (!o7kr3.querySelector('.rail-glyph[data-state="done"]')) bad.push("o7kr3-no-achieved-mark");
+				if (/no items yet/i.test(o7kr3.textContent)) bad.push("o7kr3-says-no-items");
+				if (!/achieved/i.test(o7kr3.getAttribute("aria-label") || "")) bad.push("o7kr3-aria-missing-achieved");
+			}
+
+			// Fix 3: running check (verifier, no model) names its role ("verifier") in map and row; missing-model worker stays unknown.
+			const checkMap = document.querySelector('.map-item[data-item=%q]');
+			if (!checkMap || !/verifier/i.test(checkMap.textContent) || /unknown/i.test(checkMap.textContent)) {
+				bad.push("check-map:" + (checkMap ? checkMap.textContent : "missing"));
+			}
+			const workerMap = document.querySelector('.map-item[data-item=%q]');
+			if (!workerMap || !/unknown/i.test(workerMap.textContent)) {
+				bad.push("worker-map-not-unknown:" + (workerMap ? workerMap.textContent : "missing"));
+			}
+
+			// Fix 4: at 1280px, O12 low row wraps so its last chip (KR10) is not clipped past the right edge of .map-well.
+			if (innerWidth >= 1280) {
+				const o12 = document.querySelector('.map-well[data-objective="o12"]');
+				const res = o12.querySelector(".map-results");
+				const last = res.lastElementChild;
+				if (last.getBoundingClientRect().right > o12.getBoundingClientRect().right + 1) {
+					bad.push("o12-last-chip-clipped");
+				}
+				if (res.scrollWidth > res.clientWidth + 2) {
+					bad.push("o12-results-scroll-overflow");
+				}
+			}
+
+			// Fix 6: on phone (390px), objective chip row fades at the right edge when scrollable.
+			if (innerWidth <= 640) {
+				const rl = document.querySelector(".rail-list");
+				const mask = getComputedStyle(rl).maskImage || getComputedStyle(rl).webkitMaskImage || "";
+				if (rl.dataset.fade !== "right" || !mask || mask === "none") {
+					bad.push("phone-rail-no-fade:fade=" + rl.dataset.fade + ",mask=" + mask);
+				}
+			}
+
+			// Plan box .plan-kv must not clip horizontally on desktop.
+			if (innerWidth >= 1280) {
+				const pb = document.querySelector(".plan-box");
+				const kv = pb.querySelector(".plan-kv");
+				if (kv.scrollWidth > kv.clientWidth + 1) bad.push("plan-kv-clipped:" + kv.scrollWidth + ">" + kv.clientWidth);
+			}
+
+			return bad.join("; ");
+		})()`, checkID, workerID))
+		if got != "" {
+			t.Errorf("viewport=%dx%d: %s", vp.w, vp.h, got)
+		}
+		page.AssertClean(t)
+	}
+
+	// Fix 3 (tree row) + Fix 5 (Chinese left column heading "关键结果" not "个关键结果").
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".map-well").length === 13 && document.querySelector(".w-row") !== null`)
+	// Jump to O9.KR15 so its rows are painted in the tree.
+	page.Eval(t, `document.querySelector('.map-result[data-kr="kr-9-15"]').click()`)
+	page.Wait(t, fmt.Sprintf(`document.querySelector('.w-row[data-key="w:%s"]') !== null`, checkID))
+	if got := page.EvalString(t, fmt.Sprintf(`(() => {
+		const bad = [];
+		const checkRow = document.querySelector('.w-row[data-key="w:%s"] .w-phrase');
+		if (!checkRow || !/verifier/i.test(checkRow.textContent) || /unknown/i.test(checkRow.textContent)) {
+			bad.push("check-row:" + (checkRow ? checkRow.textContent : "missing"));
+		}
+		const workerRow = document.querySelector('.w-row[data-key="w:%s"] .w-phrase');
+		if (!workerRow || !/unknown/i.test(workerRow.textContent)) {
+			bad.push("worker-row-not-unknown:" + (workerRow ? workerRow.textContent : "missing"));
+		}
+		return bad.join("; ");
+	})()`, checkID, workerID)); got != "" {
+		t.Errorf("tree row worker labels: %s", got)
+	}
+
+	// Switch to Chinese and verify Fix 5 ("关键结果", never "个关键结果" in rail heading).
+	page.Eval(t, `localStorage.setItem("teuet.lang", "zh")`)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelector(".rail-section-label") !== null && document.querySelector(".map-well") !== null`)
+	if got := page.EvalString(t, `(() => {
+		const label = document.querySelector(".rail-section-label")?.textContent || "";
+		if (label.includes("个关键结果")) return "zh-rail-has-measure-word:" + label;
+		if (!label.includes("关键结果")) return "zh-rail-missing-kr-heading:" + label;
+		// Verify landmarks and interactive elements carry screen-reader names.
+		if (!document.querySelector(".work-rail")?.getAttribute("aria-label")) return "missing-rail-aria";
+		if (!document.querySelector(".goal-map")?.getAttribute("aria-label")) return "missing-map-aria";
+		if (!document.querySelector(".map-scope")?.getAttribute("aria-label")) return "missing-scope-aria";
+		return "";
+	})()`); got != "" {
+		t.Errorf("zh rail heading and a11y: %s", got)
+	}
+	page.AssertClean(t)
+}
+
+func TestWorkEmptyStatesAndSingleObjectivePhone(t *testing.T) {
+	// 1. Empty ledger (no goals): shows empty message, no crash, no overflow.
+	t.Run("empty-ledger", func(t *testing.T) {
+		h := newWorkShell(t, domain.BoardView{ContractVersion: domain.ReadContractVersion, AsOf: time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC)})
+		page, cancel := workBrowser(t)
+		defer cancel()
+		setViewport(t, page, 1280, 900, false)
+		page.Navigate(t, h.srv.URL+"/#/work")
+		page.Wait(t, `document.querySelector(".work-empty:not([hidden])") !== null`)
+		if got := page.EvalString(t, `document.querySelector(".work-empty").textContent.trim()`); got == "" {
+			t.Error("empty ledger showed blank empty state")
+		}
+		page.AssertClean(t)
+	})
+	// 2. Single objective + unfiled items + no running work on 390px phone: no phone rail fade, "Nothing in flight", unfiled rendered.
+	t.Run("one-objective-unfiled-idle", func(t *testing.T) {
+		v := workBoard([]wObj{{
+			title: "Only objective with a very long title to verify wrapping and truncation without overflow",
+			krs:   []wKR{{title: "Queued work only", items: []wItem{{state: domain.DossierOpen, title: "Waiting task"}}}},
+		}})
+		unfiled := workBoard([]wObj{{title: "Unfiled", krs: []wKR{{title: "Unfiled", items: []wItem{{state: domain.DossierOpen, title: "Loose item"}}}}}}).Lanes[0]
+		unfiled.Objective.ID = "unfiled-objective"
+		unfiled.Objective.Handle.Handle = ""
+		v.Unfiled = &unfiled
+		v.Status = nil
+		fillOverview(&v)
+		h := newWorkShell(t, v)
+		page, cancel := workBrowser(t)
+		defer cancel()
+		setViewport(t, page, 390, 844, true)
+		page.Navigate(t, h.srv.URL+"/#/work")
+		page.Wait(t, `document.querySelectorAll(".map-well").length === 2 && document.querySelector(".w-row") !== null`)
+		if got := page.EvalString(t, `(() => {
+			const bad = [];
+			if (document.documentElement.scrollWidth > innerWidth) bad.push("overflow");
+			const rl = document.querySelector(".rail-list");
+			if (rl.dataset.fade) bad.push("single-obj-has-fade:" + rl.dataset.fade);
+			if (!/nothing in flight/i.test(document.querySelector(".map-summary")?.textContent || "")) bad.push("missing-idle-text");
+			if (!/unfiled/i.test(document.body.innerText)) bad.push("missing-unfiled");
+			return bad.join("; ");
+		})()`); got != "" {
+			t.Errorf("one-objective-unfiled-idle: %s", got)
+		}
+		page.AssertClean(t)
+	})
+}

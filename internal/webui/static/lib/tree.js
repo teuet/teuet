@@ -6,7 +6,7 @@ import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, 
 import { t, hasMessage } from "./i18n.js";
 import { fmtTime, shortID } from "./format.js";
 import { agoText, elapsedText, durationText } from "./time.js";
-import { tick, stageChange, phraseChange, meter, resize, enter, leave, flip, reduced, animate } from "./motion.js";
+import { tick, stageChange, phraseChange, meter, resize, enter, leave, flip, reduced, animate, frame } from "./motion.js";
 
 export const STAGES = ["work", "verify", "review", "audit", "merge", "confirm"];
 // Requirement and Design appear before the six when a plan/design note is behind the item; Feedback after
@@ -257,14 +257,14 @@ function stateCounts(counts, failed) {
 
 // ---- item row ------------------------------------------------------------------------------------------
 
-export const isLanded = (c) => c.state === "confirmed";
+const isLanded = (c) => c.state === "confirmed";
 
 // outcomeText words how a confirmed item without a merge ended (L0's outcome); a merge, which landed, has none.
 export const outcomeText = (o) => (!o || o.kind === "merged" ? "" : [t(`detail.outcome.${o.kind}`), oneLine(o.version || "", 40)].filter(Boolean).join(" · "));
 
 // headlineKind reads L0's computed display kind for a cell (K4); the browser does not infer
 // running vs waiting from state or missing outcomes.
-export function headlineKind(c) {
+function headlineKind(c) {
   if (c.headline?.kind) return c.headline.kind;
   if (isLanded(c)) return "landed";
   if (c.state === "cancelled") return "cancelled";
@@ -323,13 +323,14 @@ function blockedText(h) {
 }
 
 // workerLabel names a running worker concisely for both the goal map and the item rows:
-// model (or tier/runtime), plus the node owner only when more than one node takes part and
-// the read supplies an owner — never an opaque node id.
+// model (or tier/runtime), or the non-model role name (such as verifier or merge) when no model applies,
+// plus the node owner only when more than one node takes part and the read supplies an owner — never an opaque node id.
+const MODEL_ROLES = new Set(["worker", "reviewer"]);
 export function workerLabel(w, multiNode = false) {
   if (!w) return "";
-  const model = w.model || w.model_tier || w.runtime || "";
+  const who = w.model || w.model_tier || w.runtime || (w.role && !MODEL_ROLES.has(w.role) ? humanToken("run.role", w.role) : "");
   const node = multiNode && w.node_owner ? t("fleet.node.label", { owner: w.node_owner }) : "";
-  return [model, node].filter(Boolean).join(" · ");
+  return [who, node].filter(Boolean).join(" · ");
 }
 
 export function workerTitle(w, multiNode) {
@@ -410,7 +411,7 @@ function patchMarks(slot, c, order) {
 }
 
 // createRow builds one item row; hooks.bind(row) attaches the view's click, hover and focus behaviour once.
-export function createRow(hooks) {
+function createRow(hooks) {
   const row = el("div", { class: "w-row", tabindex: "0" },
     el("span", { class: "w-handle mono" }),
     el("div", { class: "w-main" }, el("a", { class: "w-title" }), el("span", { class: "w-phrase", "aria-live": "off" }), el("span", { class: "w-holds" })),
@@ -431,7 +432,7 @@ export function createRow(hooks) {
 const rowSignature = (c, asOf, me, holds) => JSON.stringify([c.display_state, c.worker, c.outcome, holds, c.state, c.needs_human, c.label, c.handle, c.title, c.headline, c.pipeline, c.deadline, c.changed_at, asOf, me]);
 
 // patchRow brings a row to its cell c. A density change (live to landed) animates the height.
-export function patchRow(row, c, fx, settled, asOf, me, holds) {
+function patchRow(row, c, fx, settled, asOf, me, holds) {
   const sig = rowSignature(c, asOf, me, holds);
   if (settled && row.dataset.rowSig === sig) {
     row._cell = c; // keep click/keydown handlers reading the latest object even when nothing visible changed
@@ -524,7 +525,7 @@ function krChip(kr, p) {
   return el("span", { class: "kr-chips" }, chip, stateCounts(kr.counts, p.failed));
 }
 
-export function createKR(rowHooks) {
+function createKR(rowHooks) {
   const handle = el("span", { class: "kr-handle mono" });
   const title = el("h3", { class: "kr-title" });
   const figure = krBarFig();
@@ -625,7 +626,7 @@ export function rowsOf(kr) {
   }
   return rows;
 }
-export const cancelledRowsOf = (kr) => (kr.rows || []).filter((c) => c.state === "cancelled");
+const cancelledRowsOf = (kr) => (kr.rows || []).filter((c) => c.state === "cancelled");
 
 // shownRows is what a Key Result shows now: all its rows once the reader asked for them, else the first ones
 // L0 marked (K4). A board read before L0 marked any shows all.
@@ -678,7 +679,7 @@ function paintRows(blk, rows, fx) {
 // (kr-rows-tail) rather than all landing in one task sized by however many rows this one KR happens to
 // show; undefined means the budget has not reached this KR at all yet, so every one of its rows is still a
 // placeholder.
-export function patchKR(blk, kr, fx, settled, rows, asOf) {
+function patchKR(blk, kr, fx, settled, rows, asOf) {
   const k = kr.progress?.key_result || {};
   const p = kr.tree || {};
   blk.dataset.krId = String(k.id);
@@ -1017,7 +1018,6 @@ function patchRailEntry(node, lane) {
 
   const glyph = node.querySelector(".rail-glyph");
   glyph.dataset.state = state;
-  glyph.toggleAttribute("data-running", state === "running");
 
   const diff = node.querySelector(".rail-diff");
   if (hasDiff) {
@@ -1028,6 +1028,9 @@ function patchRailEntry(node, lane) {
     diff.dataset.tone = "neutral";
   } else if (o.closed) {
     setText(diff, t("work.rail.closed"));
+    diff.dataset.tone = "neutral";
+  } else if (lane.status === "done") {
+    setText(diff, "");
     diff.dataset.tone = "neutral";
   } else {
     setText(diff, t("work.plan.unknown"));
@@ -1043,12 +1046,21 @@ function patchRailEntry(node, lane) {
   setText(node.querySelector(".rail-num"), `${outcome.achieved ?? 0}/${outcome.krs ?? 0}`);
 }
 
+function syncRailFade(list) {
+  const overflow = list.scrollWidth > list.clientWidth + 2;
+  const left = overflow && list.scrollLeft > 2;
+  const right = overflow && list.scrollLeft + list.clientWidth < list.scrollWidth - 2;
+  list.dataset.fade = left && right ? "both" : right ? "right" : left ? "left" : "";
+}
+
 export function createRail(onKnown) {
   const box = createPlanBox();
   const objLabel = el("div", { class: "rail-section-label" },
     el("span", {}, t("work.rail.objectives")),
-    el("span", { class: "mono" }, t("work.krsUnit")));
+    el("span", { class: "mono" }, t("work.rail.krs")));
   const list = el("div", { class: "rail-list" }, el("i", { class: "rail-mark", hidden: true }));
+  list.addEventListener("scroll", () => syncRailFade(list), { passive: true });
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => syncRailFade(list)).observe(list);
   const needsLink = el("a", { class: "rail-shortcut", href: "#/activity/decisions", dataset: { shortcut: "needs" } },
     el("span", { class: "rail-glyph", dataset: { state: "queued" }, "aria-hidden": "true" }),
     el("span", { class: "rail-shortcut-label" }, t("work.rail.waitingPerson")),
@@ -1066,12 +1078,14 @@ export function createRail(onKnown) {
 // patchRail updates the compact plan summary, the list of all objectives in L0's order, and the shortcuts.
 export function patchRail(rail, view, lanes, fx) {
   patchPlanBox(rail.querySelector(".plan-box"), view, lanes);
-  patchList(rail.querySelector(".rail-list"), lanes, {
+  const list = rail.querySelector(".rail-list");
+  patchList(list, lanes, {
     key: (lane) => `o:${lane.objective.id}`,
     create: railEntry,
     update: (node, lane) => patchRailEntry(node, lane),
     fx: { ...fx, on: false },
   });
+  frame(() => syncRailFade(list));
   const needsN = (view.status || []).filter((l) => l.group === "needs_you" || l.group === "supervisor").length;
   const needs = rail.querySelector('[data-shortcut="needs"]');
   needs.dataset.active = String(needsN > 0);

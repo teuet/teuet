@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### What changes for you
 
+- **The redesigned Work view holds together on real ledgers.** Finished objectives omit "unknown" for pace, achieved key results without items show their achieved mark, running checks name their role instead of "unknown", low rows wrap their key result chips without clipping, the phone objective strip fades at its scrollable edge, the Chinese left column heads figures with "关键结果", and plan summary percentages wrap cleanly.
 - `teuet join` and `teuet setup` automatically configure a signed-in `agy` CLI as a hosted supervisor when Claude and Codex are unavailable, and `teuet node doctor` and join output name the chosen CLI or why each could not be used.
 - Hosted Claude, Codex and agy supervisors on macOS now report idle state, context remaining and token use, wake as soon as they are idle, and compact on their own.
 - **Only live work moves in Work.** Running key result blocks, their running cells, running worker dots, running row rails and active dependency lines carry subtle CSS motion while in view (capped at 40 active animations and paused when the tab is hidden), while landed, waiting and queued items stay still. Meters fill and counts rise once when first seen in a visit, and `prefers-reduced-motion: reduce` stops all motion with meters and numbers at their final values.

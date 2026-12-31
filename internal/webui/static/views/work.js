@@ -362,7 +362,6 @@ function paint(view, budget, fx) {
   const place = holdPlace();
   fx.above = place.above;
   patchRail(W.rail, view, lanes.filter((lane) => lane !== view.unfiled), fx);
-  syncNavOffset();
   W.empty.hidden = W.viewMode === "people" || lanes.length > 0;
   if (W._mapView !== view) {
     W._mapView = view;
@@ -398,9 +397,8 @@ function paint(view, budget, fx) {
   else markSelected();
   clearLanded();
   syncExpandAllLabel();
-  W.liveMotion?.sync();
-  W.reveals?.sync();
-  frame(markHere);
+  W.scheduleMotion?.();
+  frame(() => { syncNavOffset(); markHere(); });
   return complete;
 }
 
@@ -660,7 +658,18 @@ function build(root, ctx) {
   const seenReveals = new Set();
   const liveMotion = observeLiveMotion(root);
   const reveals = observeReveals(root, seenReveals);
-  const map = createMap(jumpFromMap, () => { liveMotion.sync(); reveals.sync(); });
+  let motionQueued = false;
+  const scheduleMotion = () => {
+    if (motionQueued) return;
+    motionQueued = true;
+    frame(() => {
+      motionQueued = false;
+      if (!root.isConnected) return;
+      liveMotion.sync();
+      reveals.sync();
+    });
+  };
+  const map = createMap(jumpFromMap, scheduleMotion);
   const expandButton = el("button", { type: "button", class: "btn btn-sm work-expand", on: { click: toggleExpandAll } }, t("work.expandAll"));
   const knownList = el("ul", { class: "known-list" });
   const knownHead = el("div", { class: "known-head" },
@@ -680,7 +689,7 @@ function build(root, ctx) {
   const main = el("div", { class: "work-main" }, map, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
-  W = { root, ctx, rail, viewBar, people, map, liveMotion, reveals, seenReveals, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false };
+  W = { root, ctx, rail, viewBar, people, map, liveMotion, reveals, scheduleMotion, seenReveals, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false };
   ctx.setViewSurface?.({
     shortcuts: WORK_SHORTCUTS,
     commands: [
