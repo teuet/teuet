@@ -263,6 +263,8 @@
   .ip-artifacts .ip-fold summary { line-height: var(--tap); }
 }
 @media (max-width: 640px), (pointer: coarse) {
+  .ip-ctx-link, .ip-goal-toggle, .ip-file-path, .ip-file-dl { min-height: var(--tap); }
+  .ip-ctx-link { align-items: center; }
   .ip-diff-file-head { min-height: var(--tap); }
   .ip-fold > summary, .ip-history > summary { display: flex; align-items: center; min-height: var(--tap); }
 }

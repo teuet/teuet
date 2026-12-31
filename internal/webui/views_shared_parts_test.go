@@ -238,6 +238,8 @@ func TestPhoneTouchTargetsAt390(t *testing.T) {
 	cell := board.Lanes[0].KeyResults[0].Rows[0]
 	dossierID := cell.DossierID
 	patchHash := strings.Repeat("b", 64)
+	bundleHash := strings.Repeat("c", 64)
+	const files = `[{"path":"report.md","size":12}]`
 	patchText := strings.Join([]string{
 		"diff --git a/small.go b/small.go",
 		"--- a/small.go",
@@ -257,13 +259,13 @@ func TestPhoneTouchTargetsAt390(t *testing.T) {
 			"rev":   2,
 			"intent": map[string]any{
 				"rev":  1,
-				"goal": "Keep touch targets at least 44 px on phones.",
+				"goal": "Keep touch targets at least 44 px on phones.\n\nCheck the item page.",
 				"acceptance": []map[string]any{
 					{"id": "c1", "kind": "probe", "spec": "go test ./..."},
 				},
 			},
 			"delivery": map[string]any{
-				"artifact_sha256": patchHash,
+				"artifact_sha256": bundleHash,
 				"intent_rev":      1,
 			},
 		},
@@ -272,6 +274,7 @@ func TestPhoneTouchTargetsAt390(t *testing.T) {
 			"run_ids":          []string{"run-1"},
 			"verdict_ids":      []string{"v-1"},
 		},
+		"artifacts": []any{stageArtifact(bundleHash, "bundle", int64(len(files)))},
 		"runs": []map[string]any{
 			{
 				"id": "run-1", "role": "worker", "model": "claude", "outcome": "succeeded",
@@ -297,7 +300,7 @@ func TestPhoneTouchTargetsAt390(t *testing.T) {
 		{ID: nodeBID, Owner: "bob", Runtimes: []string{"codex"}, LastHeartbeat: domain.Unavailable[time.Time]("no_heartbeat_recorded", now), Healthy: false},
 	}, now)
 	teamPayload := feedView(
-		feedLine("a", "approve_landed", time.Minute, "O1.KR1.W1"),
+		feedLine("a", "approve_landed", time.Minute, "O1.KR1.W1", "O1.KR1.W2", "O1.KR1.W3", "O1.KR1.W4"),
 		feedLine("b", "landed", 5*time.Minute, "O1.KR1.W2"),
 	)
 	attentionPayload := map[string]any{
@@ -322,6 +325,8 @@ func TestPhoneTouchTargetsAt390(t *testing.T) {
 			switch {
 			case strings.HasPrefix(r.URL.Path, "/api/v1/views/dossiers/"):
 				writeTestJSON(w, http.StatusOK, dossierPayload)
+			case r.URL.Path == "/api/v1/artifacts/"+bundleHash:
+				_, _ = w.Write([]byte(files))
 			case r.URL.Path == "/api/v1/artifacts/"+patchHash:
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				_, _ = w.Write([]byte(patchText))
@@ -356,7 +361,10 @@ func TestPhoneTouchTargetsAt390(t *testing.T) {
 	//   - .map-well[data-low="true"] details:not([open]) > summary: compact single-line closed-objective summary row in the phone goal map.
 	//   - .map-items[data-state="running"] .map-item: dense running item chip inside an expanded phone map goal.
 	//   - .note: inline dashed footnote cue inside dense cost-table cells (hover/tap popover, not a primary control).
-	//   - .ip-ev: compact inline evidence/record link inside single-line probe and record rows (pinned within 4px of its label).
+	//   - .ip-ev[data-evidence]: compact inline evidence/record link in single-line probe and record rows.
+	//   - .w-title: the enclosing Work row also opens the item.
+	//   - .feed-handle: inline handle in a compact feed line, including one per item in a bulk entry.
+	//   - Insights dossier links: inline references in metric samples, cost tables and failure lists.
 	auditTouchTargets := func(label string, mustSee ...string) {
 		t.Helper()
 		script := fmt.Sprintf(`(() => {
@@ -370,10 +378,14 @@ func TestPhoneTouchTargetsAt390(t *testing.T) {
 				'.map-well[data-low="true"] details:not([open]) > summary',
 				'.map-items[data-state="running"] .map-item',
 				'.note',
-				'.ip-ev',
+				'.ip-ev[data-evidence]',
+				'.w-title',
+				'.feed-handle',
+				'.insights-body a[href^="#/dossier/"]',
+				'.insights-body .cost-table a[href^="#/work/"]',
 			];
 			const bad = [];
-			const controls = document.querySelectorAll('button, summary, input:not([type="hidden"]), select, textarea, [role="button"], [role="tab"]');
+			const controls = document.querySelectorAll('a[href], button, summary, input:not([type="hidden"]), select, textarea, [role="button"], [role="tab"]');
 			for (const el of controls) {
 				if (el.disabled || el.closest('[hidden], .hidden')) continue;
 				const cs = getComputedStyle(el);
@@ -398,17 +410,30 @@ func TestPhoneTouchTargetsAt390(t *testing.T) {
 	page.WaitSelector(t, `.w-row a.w-title`)
 	auditTouchTargets("work")
 
+	// Exercise both compact evidence layouts with the shared button.
+	page.Eval(t, `(async () => {
+		const { el, renderEvidenceButton } = await import('/lib/components.js');
+		const sample = el('div', { id: 'evidence-sample' });
+		for (const cls of ['meta-line', 'steer-line']) {
+			sample.append(el('div', { class: cls }, renderEvidenceButton({event_ids: ['evt-1']}, {})));
+		}
+		document.body.append(sample);
+	})()`)
+	auditTouchTargets("compact evidence", ".meta-line .btn-evidence", ".steer-line .btn-evidence")
+	page.Eval(t, `document.querySelector('#evidence-sample').remove()`)
+
 	// 2. Item detail panel + View changes diff.
 	page.Eval(t, fmt.Sprintf(`location.hash = "#/work/%s"`, cell.Handle))
 	page.WaitSelector(t, `.item-panel .ip-change-btn`)
 	page.Eval(t, `document.querySelector('.item-panel .ip-change-btn[data-change-action="diff"]').click()`)
 	page.WaitSelector(t, `.item-panel .ip-diff-file-head`)
-	auditTouchTargets("item-detail-diff", ".ip-change-btn", ".ip-diff-file-head")
+	page.WaitSelector(t, `.ip-file-dl`)
+	auditTouchTargets("item-detail-diff", ".ip-change-btn", ".ip-diff-file-head", ".ip-ctx-link", ".ip-goal-toggle", ".ip-file-path", ".ip-file-dl")
 
 	// 3. Activity Feed.
 	page.Navigate(t, h.srv.URL+"/#/activity")
-	page.WaitSelector(t, `.feed-filter-btn`)
-	auditTouchTargets("activity-feed", ".feed-filter-btn")
+	page.WaitSelector(t, `.feed-entry .feed-more`)
+	auditTouchTargets("activity-feed", ".feed-filter-btn", ".feed-more", "a.ui-switch-item")
 
 	// 4. Activity Decisions.
 	page.Navigate(t, h.srv.URL+"/#/activity/decisions")

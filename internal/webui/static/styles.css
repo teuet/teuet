@@ -816,7 +816,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
   .btn, .btn-sm, .btn-evidence, .input, .select, .textarea { min-height: var(--tap); }
   .input, .select, .textarea { font-size: 16px; }
   .table th, .table td { padding-top: 11px; padding-bottom: 11px; }
-  .meta-line .btn-evidence { min-height: var(--tap); padding: 0 8px; }
 }
 
 @media (max-width: 380px) {
@@ -872,6 +871,9 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
 .steer-line { padding: 6px 4px; border-radius: var(--r-ctl); align-items: baseline; }
 .steer-line .btn-evidence { min-height: 0; padding: 2px 0; border: 0; box-shadow: none; background: none; color: var(--ink-faint); font-size: 12px; text-decoration: underline; }
 .steer-line .btn-evidence:hover:not(:disabled) { background: none; color: var(--ink); }
+@media (max-width: 640px), (pointer: coarse) {
+  .meta-line .btn-evidence, .steer-line .btn-evidence { min-height: var(--tap); padding: 0 8px; }
+}
 .work-item { flex-wrap: nowrap; min-width: 0; }
 .work-item > a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .work-item > * { flex: none; }
