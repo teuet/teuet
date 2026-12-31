@@ -90,7 +90,11 @@ func (c command) verifyVerdict(req VerdictRequest, d domain.Dossier, verify func
 			}
 			return nil, fmt.Errorf("%w%s", err, next)
 		}
-		return req.OnBehalfOf, nil
+		// Relayed words only reach the supervisor's own items.
+		if err := c.requireMayDecide(d); err != nil {
+			return nil, err
+		}
+		return req.OnBehalfOf, c.requireRelayedFor(*req.OnBehalfOf, req.Decision, d)
 	}
 	if req.GrantRef == "" && req.Decision == domain.DecisionApprove {
 		return nil, forbidden("no grant of the owner covers this verdict; ask the owner for an applicable acceptance grant or direct approval")
@@ -120,6 +124,41 @@ func (c command) verifyVerdict(req VerdictRequest, d domain.Dossier, verify func
 		return nil, forbidden("--on-behalf-of is not the person who gave the grant; leave it out")
 	}
 	return &grant.HumanID, nil
+}
+
+// requireRelayedFor refuses the relayed words of a member who is neither the owner of d nor holds
+// a grant of the owner for this decision (SPEC §7.5).
+func (c command) requireRelayedFor(member domain.ID, decision domain.Decision, d domain.Dossier) error {
+	byMember, err := store.ByMember(c.ctx, c.tx)
+	if err != nil {
+		return err
+	}
+	if byMember(domain.Principal{ID: d.Owner, Kind: domain.PrincipalL3}).ID == member {
+		return nil
+	}
+	holder := domain.Principal{ID: member, Kind: domain.PrincipalL3}
+	refused := forbidden(fmt.Sprintf("%s may not give this verdict; relay the words of %s, the owner of the item, or of a member who holds their grant for it", member, d.Owner))
+	// A relayed approval is a full one, so only an acceptance grant carries it.
+	if decision == domain.DecisionApprove {
+		id, err := c.grants().accepting(func(domain.AuthorizationGrant) domain.Principal { return holder }, d, c.at)
+		if err == nil && id == "" {
+			return refused
+		}
+		return err
+	}
+	grants, err := c.tx.Grants(c.ctx, nil)
+	if err != nil {
+		return err
+	}
+	for _, grant := range grants {
+		if grant.Scope != "verdict" && grant.Scope != "verdict:"+string(decision) {
+			continue
+		}
+		if err := c.grants().check(grant, holder, d, c.at); !errors.Is(err, ErrForbidden) {
+			return err
+		}
+	}
+	return refused
 }
 
 // grantReader decides what a grant allows, for a command and for what the views say about it.

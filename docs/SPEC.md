@@ -254,7 +254,7 @@ Invariant **A1**: artifacts are immutable, and none invalidates another automati
 | Provenance | Written by | Requirements |
 |---|---|---|
 | `human` | Human token, in the dashboard or the CLI | The person may change the item (§7.1) |
-| `human-relayed` | L3 token | The supervisor's own member may change the item (§7.1); verbatim `quote`, and a `source_msg_id` that the message verifier accepted before the write (§7.5, §12.1) |
+| `human-relayed` | L3 token | The supervisor's own member may change the item (§7.1); `on_behalf_of` is the item's owner or a member holding the owner's grant for it (§7.5); verbatim `quote`, and a `source_msg_id` that the message verifier accepted before the write (§7.5, §12.1) |
 | `l3-delegated` | L3 token | A human's authorization grant that covers the decision, repository and item |
 | `agent` | Run token | Reviewer, auditor or verifier output |
 
@@ -1673,6 +1673,7 @@ Irreversible actions are **never** auto-approved.
 - **What a supervisor relays.**
   `human-relayed` verdicts, relayed goal writes (§2.6.1), invitations (§9.2), rules of a person (§6.5) and a person's space-page entries (§1.4) MUST carry `on_behalf_of`, `source_msg_id` and `quote`; relayed steers MUST carry `source_msg_id`.
   One message may back several writes.
+  A relayed verdict is taken only on behalf of the item's owner or of a member whose grant from the owner (§2.4) covers the item: an `acceptance` grant for an approval, a `verdict` grant for `reject` or `modify`.
 - **Check.**
   `teuet watch --verify-message` runs a command, not the notifier (§12.1).
   It must return `{"verified":true}`: the message exists, its author is `on_behalf_of`, and it precedes the write; all but steer checks pass the quote.
