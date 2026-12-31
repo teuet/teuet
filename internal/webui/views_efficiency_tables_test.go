@@ -46,17 +46,10 @@ func costTablesFixture() domain.EfficiencyView {
 	return view
 }
 
-// TestEfficiencyCostTablesCompact: at 1280 px every row of the three cost tables is one line of equal height with
-// figures right-aligned under their headings, a reason is one word that opens on hover, focus and tap, and no run ID is in a cell.
-// At 390 px a row is at most half as high as before; an item row without a reason was two lines (49 px) and stays two lines.
-func TestEfficiencyCostTablesCompact(t *testing.T) {
-	t.Parallel()
-	chrome := cdp.RequireChromium(t)
-	srv := insightsServer(t, func(int) domain.EfficiencyView { return costTablesFixture() })
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	browser := cdp.Start(t, ctx, chrome)
-	const tables = `[...document.querySelectorAll('[data-section="model-use"] table, [data-section="model-profiles"] table, [data-section="dossier-costs"] table')]`
+func costTablesBrowser(t *testing.T, view domain.EfficiencyView) (*cdp.Page, func(string, string, int), func(string)) {
+	t.Helper()
+	srv := insightsServer(t, func(int) domain.EfficiencyView { return view })
+	browser := cdp.Start(t, t.Context(), cdp.RequireChromium(t))
 	open := func(lang, theme string, width int) {
 		t.Helper()
 		setViewport(t, browser, width, 844, width == 390)
@@ -75,6 +68,16 @@ func TestEfficiencyCostTablesCompact(t *testing.T) {
 			}
 		}
 	}
+	return browser, open, shot
+}
+
+// TestEfficiencyCostTablesCompact: at 1280 px every row of the three cost tables is one line of equal height with
+// figures right-aligned under their headings, a reason is one word that opens on hover, focus and tap, and no run ID is in a cell.
+// At 390 px a row is at most half as high as before; an item row without a reason was two lines (49 px) and stays two lines.
+func TestEfficiencyCostTablesCompact(t *testing.T) {
+	t.Parallel()
+	browser, open, shot := costTablesBrowser(t, costTablesFixture())
+	const tables = `[...document.querySelectorAll('.cost-table')]`
 	heights := func() string {
 		t.Helper()
 		return browser.EvalString(t, tables+`.map((table) => [...table.tBodies[0].rows].map((tr) => Math.round(tr.getBoundingClientRect().height)).join(',')).join(' ')`)
@@ -175,12 +178,93 @@ func TestEfficiencyCostTablesCompact(t *testing.T) {
 	browser.AssertClean(t)
 }
 
+func TestEfficiencyCostTableCoverage(t *testing.T) {
+	t.Parallel()
+	view := costTablesFixture()
+	large := domain.Partial(1_234_567_890.0, domain.Coverage{Counted: 708, Estimated: 126, Of: 745}, "", view.AsOf)
+	large.Basis = new(domain.BasisEstimated)
+	large.Note = domain.NoteCacheWritesAsInput
+	rate := large
+	rate.Value = new(0.75)
+	for i := range view.ModelUse {
+		r := &view.ModelUse[i]
+		r.Runs = 745
+		r.Tokens, r.TokensPerConfirmed, r.CostPerConfirmed = large, large, large
+		r.RuntimeTokenShare, r.FirstPassRate = rate, rate
+	}
+	for i := range view.Profiles[0].ByWorkType {
+		view.Profiles[0].ByWorkType[i].Cost = large
+	}
+	for i := range view.DossierCosts {
+		view.DossierCosts[i].CostUSD, view.DossierCosts[i].MetaUSD = large, large
+	}
+	browser, open, shot := costTablesBrowser(t, view)
+	for _, lang := range []string{"en", "zh"} {
+		want := map[string]string{
+			"en": "partial: 708 of 745 runs, 126 estimated · cache writes are priced as input",
+			"zh": "部分: 745 次运行中的 708 次，其中 126 次为估算 · 缓存写入按输入价格计算",
+		}[lang]
+		for _, width := range []int{1280, 390} {
+			open(lang, "light", width)
+			got := browser.EvalString(t, `[...document.querySelectorAll('.cost-table')].map(table => {
+				const wrap = table.parentElement, bounds = wrap.getBoundingClientRect();
+				const errors = [];
+				if (wrap.scrollWidth > wrap.clientWidth) errors.push(wrap.scrollWidth + ' > ' + wrap.clientWidth);
+				for (const td of table.querySelectorAll('td.num')) {
+					const range = document.createRange();
+					range.selectNodeContents(td);
+					const figure = range.getBoundingClientRect();
+					if (figure.left < bounds.left - 1 || figure.right > bounds.right + 1 || td.scrollWidth > td.clientWidth ||
+						(window.innerWidth === 390 && !getComputedStyle(td, '::before').content.includes(td.dataset.label)))
+						errors.push('cut ' + td.dataset.label);
+					if (td.textContent.replaceAll(',', '').includes('1234567890')) {
+						const mark = td.querySelector('button.note[data-partial]');
+						if (!mark || td.querySelectorAll('button').length !== 1 || td.textContent.includes('708'))
+							errors.push('mark ' + td.dataset.label);
+					}
+				}
+				for (const row of table.tBodies[0].rows) {
+					const count = row.textContent.replaceAll(',', '').split('1234567890').length - 1;
+					if (count !== { 'model-use': 3, profiles: 1, 'top-items': 2 }[table.dataset.table]) errors.push('missing figure');
+				}
+				return table.dataset.table + ':' + [...new Set(errors)].join(', ');
+			}).join(' ')`)
+			if got != "model-use: profiles: top-items:" {
+				t.Errorf("%s %d px: %s", lang, width, got)
+			}
+			browser.Eval(t, `document.querySelector('[data-section="model-use"]').scrollIntoView({block:'start'})`)
+			shot(fmt.Sprintf("coverage-%s-%d", lang, width))
+			const mark = `document.querySelector('[data-table="model-use"] tbody td:last-child .note')`
+			const pop = `document.querySelector('.note-pop')?.textContent || ''`
+			browser.Eval(t, mark+`.focus()`)
+			if got := browser.EvalString(t, pop); got != want {
+				t.Errorf("%s %d px on focus: %q", lang, width, got)
+			}
+			browser.Eval(t, mark+`.blur(); document.body.dispatchEvent(new PointerEvent('pointerover', {bubbles:true}))`)
+			point := browser.Eval(t, `(() => {
+				const r = `+mark+`.getBoundingClientRect();
+				return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+			})()`).(map[string]any)
+			if width == 1280 {
+				point["type"] = "mouseMoved"
+				browser.Call(t, "Input.dispatchMouseEvent", point, nil)
+			} else {
+				browser.Call(t, "Input.dispatchTouchEvent", map[string]any{"type": "touchStart", "touchPoints": []any{point}}, nil)
+				browser.Call(t, "Input.dispatchTouchEvent", map[string]any{"type": "touchEnd", "touchPoints": []any{}}, nil)
+			}
+			browser.Wait(t, fmt.Sprintf("(%s) === %q", pop, want))
+			shot(fmt.Sprintf("coverage-note-%s-%d", lang, width))
+		}
+	}
+	browser.AssertClean(t)
+}
+
 func TestEfficiencyCostTablesLongBreakdownReason(t *testing.T) {
 	t.Parallel()
 	chrome := cdp.RequireChromium(t)
 	view := costTablesFixture()
 	at := view.AsOf
-	parts := make([]string, 200)
+	parts := make([]string, 2000)
 	for i := range parts {
 		parts[i] = fmt.Sprintf("token breakdown is unavailable for claude/sonnet (run run-%03d)", i+1)
 	}
@@ -200,8 +284,8 @@ func TestEfficiencyCostTablesLongBreakdownReason(t *testing.T) {
 		breakdown string
 		noModel   string
 	}{
-		{"en", "Not available: token breakdown is unavailable for 200 runs", "Not available: 2 runs did not record a model"},
-		{"zh", "暂无: 200 次运行的令牌用量明细不可用", "暂无: 2 次运行未记录模型"},
+		{"en", "Not available: token breakdown is unavailable for 2000 runs", "Not available: 2 runs did not record a model"},
+		{"zh", "暂无: 2000 次运行的令牌用量明细不可用", "暂无: 2 次运行未记录模型"},
 	} {
 		setViewport(t, browser, 1280, 844, false)
 		browser.Navigate(t, srv.URL+"/#/insights/efficiency")

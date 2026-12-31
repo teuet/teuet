@@ -11,6 +11,7 @@ import {
   dossierLink,
   renderReading as renderReadingRaw,
   renderCoverage,
+  isPartialCoverage,
   renderBasisPill as renderBasisPillRaw,
   renderStatusPill,
   reasonText,
@@ -638,10 +639,12 @@ function table(name, cols, rows, empty) {
 const NUM = 'num mono';
 const cell = (label, node, cls) => el('td', { 'data-label': label, class: cls }, node);
 
-// A reason or an estimate note never makes a row taller: the cell holds one short word, and its
+// A reason, coverage or estimate note never makes a row taller: the cell holds one short word, and its
 // full text opens beside it on hover, keyboard focus and tap. The listeners sit on the document
 // because a live update keeps the nodes it finds.
-const note = (word, full) => el('button', { type: 'button', class: 'note', 'aria-label': `${word}: ${full}` }, word);
+const note = (word, full, partial = false) => el('button', {
+  type: 'button', class: 'note', 'aria-label': `${word}: ${full}`, 'data-partial': partial ? 'true' : null,
+}, word);
 let notePop;
 function showNote(event) {
   notePop?.remove();
@@ -655,18 +658,21 @@ function showNote(event) {
 }
 for (const type of ['pointerover', 'focusin', 'click']) document.addEventListener(type, showNote);
 
-// The figure of a cost table cell: the value with its coverage, marked when estimated, or the words for no value (K7).
+// A partial estimate shares one mark with its coverage.
 function figure(reading, fmt) {
   if (reading?.value == null) {
     const { text } = reasonText(reading?.unavailable || t('efficiency.noMeasurement'));
     return note(t(NOT_APPLICABLE.has(reading?.unavailable) ? 'efficiency.notApplicable' : 'efficiency.notAvailable'), text);
   }
   const estimated = String(reading.basis).toLowerCase() === 'estimated';
-  return [
-    estimated ? [note(t('common.estimatedShort'), reading.note ? humanToken('reason', reading.note) : t('common.estimatedTitle')), ' '] : null,
-    reading.coverage ? [renderCoverage(reading.coverage), ' '] : null,
-    fmt(reading.value),
-  ];
+  const coverage = reading.coverage;
+  const value = fmt(reading.value);
+  if (!coverage && !estimated) return value;
+  const partial = coverage && isPartialCoverage(coverage);
+  const detail = [];
+  if (coverage) detail.push(t('common.coverageEstimated', { estimated: 0, ...coverage }));
+  if (estimated) detail.push(reading.note ? humanToken('reason', reading.note) : t('common.estimatedTitle'));
+  return [note(t(partial ? 'efficiency.partial' : 'common.estimatedShort'), detail.join(' · '), partial), ' ', value];
 }
 
 function costsSection(rows, handles, days) {

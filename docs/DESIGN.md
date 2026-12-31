@@ -347,6 +347,7 @@ A view by person shows who waits for whom and which dates are at risk.
 Acceptance relies on verifier evidence and human verdicts over worker self-report.
 L0 computes business state for the UI and CLI.
 Missing readings carry a reason, and clients show freshness.
+Efficiency keeps cost figures aligned and shows the counted, estimated and total runs behind a marked figure on demand.
 Viewer sessions and demo mode provide read-only access to redacted views, with no access to artifact contents (SPEC §14.4).
 
 ## 12. Operational Properties

@@ -301,11 +301,13 @@ export function renderStalePill() {
   return el("span", { class: "pill pill-stale", dataset: { stale: "true", status: "stale" }, title: t("common.staleTitle") }, t("common.staleShort"));
 }
 
+export const isPartialCoverage = (c) => c.counted > 0 && c.counted < c.of;
+
 // How complete a partial figure is, as L0 counted it; a complete figure carries no coverage.
 export function renderCoverage(c) {
   if (!c) return null;
   const key = c.of === 1 && c.estimated === 1 ? "common.coverageRun" : c.estimated ? "common.coverageEstimated" : "common.coverage";
-  const partial = c.counted > 0 && c.counted < c.of;
+  const partial = isPartialCoverage(c);
   return el("span", { class: "reading-coverage muted small", dataset: { coverage: "partial", partial: partial ? "true" : undefined } },
     partial ? [el("span", { class: "pill pill-muted" }, t("efficiency.partial")), " "] : null,
     t(key, c));

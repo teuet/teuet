@@ -77,8 +77,8 @@ func TestEfficiencyShowsEveryFigure(t *testing.T) {
 		if got := js(`return document.querySelector('tr[data-metric="meta_overhead_share"] [data-partial]')?.textContent`); got != "partial 119 of 160 runs priced" {
 			t.Errorf("%dpx: partial mark = %q", width, got)
 		}
-		if got := js(`return document.querySelector('[data-section="model-use"] td[data-label="Tokens"] [data-partial]')?.textContent`); got != "partial 3 of 5 runs" {
-			t.Errorf("%dpx: model-use partial coverage = %q, want partial 3 of 5 runs", width, got)
+		if got := js(`return document.querySelector('[data-section="model-use"] td[data-label="Tokens"] [data-partial]')?.ariaLabel`); got != "partial: 3 of 5 runs, 0 estimated" {
+			t.Errorf("%dpx: model-use partial coverage = %q", width, got)
 		}
 		if got := js(`return document.querySelectorAll('tr[data-metric="cost_per_confirmed_dossier"] [data-partial], [data-verdict="cost_per_confirmed_dossier"] [data-partial]').length`); got != "0" {
 			t.Errorf("%dpx: unavailable cost metric carries %s partial marks, want 0", width, got)
