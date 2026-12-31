@@ -95,7 +95,7 @@ func TestHostedAgySession(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = read(9)
-	if !r.idle || r.boundary == "" || r.reason != "compacted_usage_unavailable" || r.payback.known {
+	if !r.idle || r.boundary == "" || r.reason != "compacted_usage_unavailable" || r.payback.known || r.usage.Model != "gemini-4-neon-high" {
 		t.Fatalf("after checkpoint: %+v", r)
 	}
 	if _, err := db.Exec("UPDATE conversation_summaries SET step_count=16"); err != nil {

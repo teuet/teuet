@@ -147,7 +147,9 @@ func scanAgyTranscript(dir string) (sessionReading, int) {
 			parts = parts.Add(call)
 		}
 		total += *tokens
-		r.usage.Model = s.Model
+		if s.Model != "" {
+			r.usage.Model = s.Model
+		}
 	}
 	if scanner.Err() != nil {
 		return unavailableSession(id, "transcript_unavailable"), 0
