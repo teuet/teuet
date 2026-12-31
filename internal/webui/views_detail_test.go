@@ -896,6 +896,7 @@ window.__box = (r, cls) => { const b = r.querySelector(cls).getBoundingClientRec
 	p.eq("every row is one line of the same height", `[...new Set(__rows().map((r) => r.getBoundingClientRect().height))].join()`, "28")
 	p.eq("size and hash in the mono cut, the size right-aligned", `(() => { const r = __rows()[0], css = (c) => getComputedStyle(r.querySelector(c));
   return [css(".ip-artifact-size").fontFamily === css(".ip-artifact-hash").fontFamily, css(".ip-artifact-size").fontFamily !== css(".ip-artifact-what").fontFamily, css(".ip-artifact-size").textAlign].join(); })()`, "true,true,right")
+	p.eq("a commit row shows no reference size", `document.querySelector('[data-artifact="art-6"] .ip-artifact-size').textContent`, "")
 
 	what := `document.querySelector('[data-artifact="art-8"] .ip-artifact-what')`
 	p.eq("a long check name is cut", `String(`+what+`.scrollWidth > `+what+`.clientWidth && getComputedStyle(`+what+`).textOverflow === "ellipsis")`, "true")

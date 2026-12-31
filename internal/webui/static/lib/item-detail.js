@@ -391,7 +391,7 @@ function artifactRow(a, open, checkID) {
   action.classList.add("ip-artifact-act");
   return el("div", { class: "ip-artifact", dataset: { artifact: a.sha256, rec: "artifact" } },
     el("span", { class: "ip-artifact-what", title: what }, what),
-    el("span", { class: "ip-artifact-size mono" }, fmtBytes(a.size)),
+    el("span", { class: "ip-artifact-size mono" }, a.type === "commit" ? "" : fmtBytes(a.size)),
     el("span", { class: "ip-artifact-hash mono" }, shortHash(a.sha256)),
     el("span", { class: "ip-artifact-scan", dataset: { scan: a.secret_scan || "none" }, title: scanWord(a) },
       ...(clean ? [el("span", { "aria-hidden": "true" }, "✓"), el("span", { class: "sr-only" }, scanWord(a))] : [tone(scanWord(a), "warn")])),

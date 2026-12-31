@@ -2827,7 +2827,7 @@ The Board shows six stages per item: work, verify, review, audit, merge (not for
 On the item page each stage lists the records of the present round ("This delivery", or "This round" while there is none) apart from those of earlier attempts, and each heading counts its own list.
 L0 names the records of the present round (`present`, `current_probes`); the page compares identifiers only, and a stage the round has not reached holds only earlier ones.
 The one-line summary of a stage, also in its preview in Work, says where the stage stands in this round and how many records it lists from earlier attempts; "nothing recorded" stands only where both lists are empty.
-The files of a stage are listed per run in rows of the same columns: what it is (for a receipt its check, then the type), size, short hash, scan result, and one action that opens the file in the page or downloads it.
+The files of a stage are listed per run in rows of the same columns: what it is (for a receipt its check, then the type), size (none for a commit), short hash, scan result, and one action that opens the file in the page or downloads it.
 A clean scan shows as a mark and any other scan result, or none, as a word.
 L0 names the run of each list in `stage_artifacts` by `role`, `attempt` (its round among the runs of that role, left out for a shadow run) and `at` (when it ended, or else started or was queued).
 A **Requirement** or **Design** step stands before Work when a `plan` or `design` artifact is linked to the item or to a direct dependency (named with its status), or `--design-first` is set; a **Feedback** step after Confirm when a defect or reopening was recorded.
