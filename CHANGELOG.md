@@ -28,6 +28,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `metric_def_ver` goes from 7 to 8.
 - **Efficiency shows every figure.** No section, row or column disappears when it has no data.
   A missing figure reads "Not available" and opens its reason on hover, key press or tap. An incomplete one is marked "partial" with its counts, and one that can never stand reads "does not apply".
+- **Long key results stay short in Work.** Each key result shows its running items and the first of the others, at least eight in all.
+  A button below shows the rest and hides them again; the browser remembers the choice.
+  "Expand all" shows every row; "Collapse all" returns to the first ones.
 
 ## [0.13.0] - 2026-12-31
 

@@ -2834,6 +2834,11 @@ The Board clears `NeedsHuman` for both states.
 L0 reads it from the ledger; heartbeats, a queued run, a wait for a node or for quota, a priority and a note do not count, and an unknown time is left out.
 After an item ended only a question moves it.
 `changed` of a key result and of an objective counts the items with a `changed_at` in the last 24 hours, cancelled ones included.
+`first` marks the items a key result shows before the rest: min(scope, max(8, running)) of them, every running item and then the next in row order, no cancelled one.
+Work builds only these rows; a button below them shows the rest or hides them again, and the browser keeps the choice for each key result.
+An item among the rest that is selected, linked to or searched for shows them first.
+A key result that hides rows shows its `changed` count.
+"Expand all" shows every row of every key result; "Collapse all" returns each to its first items.
 
 **Outcome** of a confirmed item, named by L0: `reviewed` (no outside target), `published` (files at an external place, with `version` when known), `operated` (an operation) or `merged`.
 Only a merge reads as landed.

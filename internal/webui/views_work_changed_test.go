@@ -159,11 +159,12 @@ func TestWorkShowsWhatChanged(t *testing.T) {
 	if got := page.EvalString(t, counts); got != "4 changed in 24h|2 changed in 24h" {
 		t.Errorf("counts with open Key Results = %q", got)
 	}
-	page.Click(t, ".now-expand")
+	bands := `document.querySelectorAll(".kr-band").forEach((b) => b.click())`
+	page.Eval(t, bands)
 	if got := page.EvalString(t, counts); got != "4 changed in 24h|4 changed in 24h|2 changed in 24h|2 changed in 24h" {
 		t.Errorf("counts with folded Key Results = %q", got)
 	}
-	page.Click(t, ".now-expand")
+	page.Eval(t, bands)
 
 	// A later snapshot alone ages the rows: the nodes and the focus stay and nothing moves.
 	page.Eval(t, `window.kept = row("O1.KR1.W3"); kept.focus(); true`)

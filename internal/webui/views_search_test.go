@@ -344,7 +344,7 @@ func TestWorkPaletteNavigationAndKeys(t *testing.T) {
 			}
 		}
 		press(t, "e", 0)
-		if b.Eval(t, `!!document.querySelector('.kr[aria-expanded="true"]')`).(bool) {
+		if b.EvalString(t, `document.querySelector(".now-expand").textContent`) != "Expand all" {
 			t.Error("e expanded the board behind the sheet")
 		}
 		press(t, "/", 0)
@@ -515,11 +515,11 @@ func TestPaletteReachesWorkAndShortcuts(t *testing.T) {
 		browser.Wait(t, `!document.querySelector("#palette")`)
 	}
 
-	// Collapse all folds and expand all folds from the palette.
-	runCommand("Collapse all", "Collapse all")
-	browser.Wait(t, `[...document.querySelectorAll(".kr")].every((k) => k.getAttribute("aria-expanded") === "false")`)
+	// Expand all and collapse all from the palette.
 	runCommand("Expand all", "Expand all")
-	browser.Wait(t, `[...document.querySelectorAll(".kr")].every((k) => k.getAttribute("aria-expanded") === "true")`)
+	browser.Wait(t, `document.querySelector(".now-expand").textContent === "Collapse all"`)
+	runCommand("Collapse all", "Collapse all")
+	browser.Wait(t, `document.querySelector(".now-expand").textContent === "Expand all"`)
 
 	// Change theme from the palette.
 	themeBefore := browser.EvalString(t, `document.documentElement.dataset.theme || ""`)

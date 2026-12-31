@@ -1195,6 +1195,35 @@ func headline(state domain.DossierState, steps []domain.PipelineStep, wait domai
 	return h
 }
 
+// cellRuns says whether the tree counts an item as running: live, with nobody and nothing to wait for.
+func cellRuns(c domain.BoardCell) bool {
+	switch c.State {
+	case domain.DossierCancelled, domain.DossierConfirmed, domain.DossierParked, domain.DossierOpen:
+		return false
+	}
+	return !c.NeedsHuman && c.Headline.MergeWait == nil && !strings.HasPrefix(c.Headline.Kind, "waiting")
+}
+
+// firstRows is how many items a Key Result shows before a reader asks for the rest.
+const firstRows = 8
+
+// markFirst marks the items a Key Result shows first: every running one, then the next in order
+// up to firstRows. Cancelled items stand outside the list.
+func markFirst(cells []domain.BoardCell, running int) {
+	free := firstRows - running
+	for i := range cells {
+		c := &cells[i]
+		switch {
+		case c.State == domain.DossierCancelled:
+		case cellRuns(*c):
+			c.First = true
+		case free > 0:
+			c.First = true
+			free--
+		}
+	}
+}
+
 // treeProgress counts a KR's items into the one progress definition; cancelled items sit outside Scope.
 func treeProgress(cells []domain.BoardCell, asOf time.Time) domain.TreeProgress {
 	var p domain.TreeProgress
@@ -1212,10 +1241,10 @@ func treeProgress(cells []domain.BoardCell, asOf time.Time) domain.TreeProgress 
 			p.Parked++
 		case c.NeedsHuman:
 			p.NeedsHuman++
-		case c.State == domain.DossierOpen || c.Headline.MergeWait != nil || strings.HasPrefix(c.Headline.Kind, "waiting"):
-			p.Waiting++
-		default:
+		case cellRuns(c):
 			p.Running++
+		default:
+			p.Waiting++
 		}
 		// A landed item is never stuck (SPEC §5.2 item 2): once it is confirmed or parked, a failed
 		// headline is history, not an open problem, so only an item still live counts toward Failed.

@@ -225,6 +225,39 @@ func TestTreeProgressLandedItemIsNeverStuck(t *testing.T) {
 	}
 }
 
+// TestMarkFirstKeepsRunningItemsAndFillsToEight: a Key Result shows min(scope, max(8, running)) items
+// first, every running one among them, the free places going to the next in order.
+func TestMarkFirstKeepsRunningItemsAndFillsToEight(t *testing.T) {
+	build := func(states string) []domain.BoardCell {
+		cells := make([]domain.BoardCell, len(states))
+		for i, s := range states {
+			cells[i].State = map[rune]domain.DossierState{'r': domain.DossierRunning, 'l': domain.DossierConfirmed, 'c': domain.DossierCancelled}[s]
+		}
+		return cells
+	}
+	for _, tc := range []struct{ states, want string }{
+		{"lll", "111"},
+		{"lcllllllllllr", "1011111100001"},
+		{"rrrrrlrrrrlc", "111110111100"},
+	} {
+		cells := build(tc.states)
+		p := treeProgress(cells, time.Now())
+		markFirst(cells, p.Running)
+		got, shown := "", 0
+		for _, c := range cells {
+			if c.First {
+				got += "1"
+				shown++
+			} else {
+				got += "0"
+			}
+		}
+		if got != tc.want || shown != min(p.Scope, max(8, p.Running)) {
+			t.Errorf("%s: first = %s (%d shown), want %s; progress %+v", tc.states, got, shown, tc.want, p)
+		}
+	}
+}
+
 // TestConfirmedItemHeadlineReadsLanded covers SPEC §5.2 item 2: once an item is confirmed, its
 // board headline rests on Confirm (landed), even when the latest post-merge verification run
 // failed (a flake already answered by the owner). That failed run stays visible as Verify's own

@@ -69,6 +69,8 @@ export const messages = {
   "work.missingNumber": { en: "1 number without an item in this KR", zh: "1 个编号无工作项记录" },
   "work.missingNumbers": { en: "{n} numbers without items in this KR", zh: "{n} 个编号无工作项记录" },
   "work.cancelled": { en: "{n} cancelled", zh: "{n} 项已取消" },
+  "work.showMore": { en: "Show {n} more", zh: "再显示 {n} 项" },
+  "work.showFewer": { en: "Show fewer", zh: "收起" },
   "work.achieved": { en: "Achieved", zh: "已达成" },
   "work.notYetAchieved": { en: "not yet achieved", zh: "尚未达成" },
   "work.paused": { en: "Paused", zh: "已暂停" },

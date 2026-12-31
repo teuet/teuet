@@ -170,65 +170,65 @@ export function patchList(parent, items, { key, create, update, fx }) {
   for (const n of fresh) enter(n, fx);
 }
 
-// ---- fold (per browser): nothing folds by default; a manual collapse of a KR is remembered -------------
+// ---- fold (per browser): a Key Result shows its first items; "all" of them or a "shut" block is remembered ----
 
 const FOLD_KEY = "teuet.work.fold";
 const loadFold = () => { try { return JSON.parse(localStorage.getItem(FOLD_KEY) || "{}"); } catch { return {}; } };
 let foldMap = loadFold();
 const saveFold = () => { try { localStorage.setItem(FOLD_KEY, JSON.stringify(foldMap)); } catch { /* best effort */ } };
+const QUIET = { on: false, take: () => false };
 
-const isShut = (krID) => foldMap[`kr:${krID}`] === "shut";
+const foldOf = (krID) => foldMap[`kr:${krID}`] || "";
 
-function setShut(krID, shut) {
-  const key = `kr:${krID}`;
-  if (shut) foldMap[key] = "shut";
+// setFold brings blk to "all", "shut" or "" (its first items) and builds or drops the rows that follow from it.
+function setFold(blk, state, animated = false) {
+  const key = `kr:${blk.dataset.krId}`;
+  if (state) foldMap[key] = state;
   else delete foldMap[key];
+  if (blk._kr) paintRows(blk, shownRows(blk._kr), QUIET);
+  paintFold(blk, animated);
+}
+
+// expandAll shows every row of every Key Result rendered in tree; collapseAll returns each to its first items.
+export function expandAll(tree, state = "all") {
+  for (const blk of tree.querySelectorAll(".kr[data-kr-id]")) setFold(blk, state);
   saveFold();
 }
+export const collapseAll = (tree) => expandAll(tree, "");
 
-// expandAll clears every manual collapse; e re-expands whatever the reader shut.
-export function expandAll(tree) {
-  foldMap = {};
-  saveFold();
-  for (const blk of tree.querySelectorAll(".kr[aria-expanded]")) paintFold(blk);
-}
-
-// collapseAll shuts every Key Result rendered in tree right now, the "Expand all" button's other
-// half once everything is already open (SPEC §2.1: a toggle, not a one-way action).
-export function collapseAll(tree) {
-  for (const blk of tree.querySelectorAll(".kr[data-kr-id]")) setShut(blk.dataset.krId, true);
-  for (const blk of tree.querySelectorAll(".kr[aria-expanded]")) paintFold(blk);
-}
-
-// allExpanded reports whether every Key Result currently rendered in tree is open, so a caller can
+// allExpanded reports whether every Key Result rendered in tree shows all its rows, so a caller can
 // label its toggle button by the tree's real fold state rather than its own guess at it.
 export function allExpanded(tree) {
-  const blocks = [...tree.querySelectorAll(".kr[aria-expanded]")];
-  return blocks.length > 0 && blocks.every((b) => b.getAttribute("aria-expanded") === "true");
+  const blocks = [...tree.querySelectorAll(".kr[data-kr-id]")];
+  return blocks.length > 0 && blocks.every((b) => foldOf(b.dataset.krId) === "all");
 }
 
 function toggleFold(blk) {
-  setShut(blk.dataset.krId, blk.getAttribute("aria-expanded") === "true");
-  paintFold(blk, true);
+  setFold(blk, foldOf(blk.dataset.krId) === "shut" ? "" : "shut", true);
+  saveFold();
 }
 
-// unfoldKR opens one Key Result (selecting an item in it, or navigating to #/work/<handle>) without touching any other.
-export function unfoldKR(blk) {
-  if (blk.getAttribute("aria-expanded") === "true") return;
-  setShut(blk.dataset.krId, false);
-  paintFold(blk, true);
+// unfoldKR opens one Key Result (navigating to #/work/<handle>) without touching any other, and shows all
+// its rows when item c (selected, linked to or searched for) is not among the first.
+export function unfoldKR(blk, c) {
+  const hides = c && c.state !== "cancelled" && blk._kr && !shownRows(blk._kr).some((r) => r.dossier_id === c.dossier_id);
+  if (!hides && foldOf(blk.dataset.krId) !== "shut") return;
+  setFold(blk, hides ? "all" : "", true);
+  saveFold();
 }
 
 function paintFold(blk, animated = false) {
-  const shut = isShut(blk.dataset.krId);
+  const shut = foldOf(blk.dataset.krId) === "shut";
   const body = blk.querySelector(".kr-rows");
+  if (shut === (blk.getAttribute("aria-expanded") === "false") && blk.hasAttribute("data-fold-painted")) return;
+  blk.setAttribute("data-fold-painted", "true");
   blk.querySelector(".kr-rows-tail").hidden = shut;
   blk.setAttribute("aria-expanded", String(!shut));
   blk.querySelector(".kr-band").setAttribute("aria-expanded", String(!shut));
   if (!animated || reduced() || typeof body.animate !== "function") return void (body.hidden = shut);
   const h = body.getBoundingClientRect().height;
   if (shut) {
-    animate(body, [{ height: `${h}px` }, { height: "0px" }]).onfinish = () => { body.hidden = true; };
+    animate(body, [{ height: `${h}px` }, { height: "0px" }]).onfinish = () => { body.hidden = blk.getAttribute("aria-expanded") === "false"; };
   } else {
     body.hidden = false;
     const full = body.getBoundingClientRect().height;
@@ -500,7 +500,17 @@ export function createKR(rowHooks) {
   cancelToggle.addEventListener("click", onCancelToggle);
   cancelToggle.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onCancelToggle(); } });
   const numberHistory = el("p", { class: "kr-number-history muted small", hidden: true });
-  const wrap = el("div", { class: "kr-rows-wrap" }, body, tail, cancelToggle, cancelRows, numberHistory);
+  // The rows after the first ones L0 marked are built only once this button, or an item among them, asks.
+  const more = el("button", { type: "button", class: "kr-more", "aria-expanded": "false", hidden: true });
+  more.addEventListener("click", () => {
+    const top = more.getBoundingClientRect().top;
+    const closing = more.getAttribute("aria-expanded") === "true";
+    setFold(blk, closing ? "" : "all");
+    saveFold();
+    // Closing takes away the rows above the button: the page follows it, so the reader stays where they were.
+    if (closing) window.scrollBy({ top: more.getBoundingClientRect().top - top, behavior: "instant" });
+  });
+  const wrap = el("div", { class: "kr-rows-wrap" }, body, tail, more, cancelToggle, cancelRows, numberHistory);
   const blk = block({ rail: "idle", band, body: wrap });
   blk.classList.add("kr");
   blk.setAttribute("aria-expanded", "true");
@@ -524,8 +534,7 @@ function patchRows(container, cells, hooks, asOf, fx) {
 
 // Cancelled rows age with each snapshot after their first expansion, without animation.
 function patchCancelRows(container, blk) {
-  const fx = { on: false, take: () => false };
-  patchRows(container, blk._cancelled, blk._rowHooks, blk._asOf, fx);
+  patchRows(container, blk._cancelled, blk._rowHooks, blk._asOf, QUIET);
 }
 
 // rowsOf's result is cached per kr object: the same board payload keeps the same kr (and cell) references
@@ -540,10 +549,55 @@ export function rowsOf(kr) {
 }
 export const cancelledRowsOf = (kr) => (kr.rows || []).filter((c) => c.state === "cancelled");
 
-// patchKR brings blk to kr. rows, when given, is the prefix of rowsOf(kr) the current load budget has
-// reached so far (R2): fewer than rowsOf(kr).length means the rest trail behind a few skeleton placeholders
+// shownRows is what a Key Result shows now: all its rows once the reader asked for them, else the first ones
+// L0 marked (K4). A board read before L0 marked any shows all.
+const firstRowsCache = new WeakMap();
+function firstRowsOf(kr) {
+  let rows = firstRowsCache.get(kr);
+  if (!rows) {
+    rows = rowsOf(kr).filter((c) => c.first);
+    firstRowsCache.set(kr, rows.length ? rows : (rows = rowsOf(kr)));
+  }
+  return rows;
+}
+export const shownRows = (kr) => (foldOf(kr.progress?.key_result?.id) === "all" ? rowsOf(kr) : firstRowsOf(kr));
+
+// paintRows brings blk's rows to rows, a prefix of shownRows(kr), with placeholders for what the load budget
+// has not reached and the button that says how many more rows there are.
+function paintRows(blk, rows, fx) {
+  const kr = blk._kr;
+  const body = blk.querySelector(".kr-rows");
+  const tail = blk.querySelector(".kr-rows-tail");
+  const full = shownRows(kr);
+  if (blk._lastRows === full) rows = full; // a load budget takes back no row the reader already has
+  const total = full.length;
+  const shown = rows === undefined ? [] : rows;
+  const me = blk._rowHooks.me;
+  if (blk._lastRows !== rows || blk._lastMember !== me) {
+    // rows is a prefix of a cached array: once this exact reference has already been painted
+    // (the KR was fully revealed on an earlier chunk of this same load, and nothing in it has changed
+    // since), skip walking every one of its rows again — the only part of a chunked load whose cost would
+    // otherwise grow with how much has already been shown, not with how much is new.
+    body.dataset.sliced = shown.length === total ? "true" : shown.length > 0 ? "partial" : "false";
+    patchRows(body, shown, blk._rowHooks, blk._asOf, fx);
+    blk._lastRows = rows;
+    blk._lastMember = me;
+  }
+  const want = Math.min(3, total - shown.length);
+  while (tail.children.length < want) tail.append(el("div", { class: "skeleton skeleton-row" }));
+  while (tail.children.length > want) tail.lastElementChild.remove();
+  const more = blk.querySelector(".kr-more");
+  const rest = rowsOf(kr).length - firstRowsOf(kr).length;
+  const open = total > firstRowsOf(kr).length;
+  more.hidden = rest === 0;
+  more.setAttribute("aria-expanded", String(open));
+  setText(more, open ? t("work.showFewer") : t("work.showMore", { n: rest }));
+}
+
+// patchKR brings blk to kr. rows, when given, is the prefix of shownRows(kr) the current load budget has
+// reached so far (R2): fewer than shownRows(kr).length means the rest trail behind a few skeleton placeholders
 // (kr-rows-tail) rather than all landing in one task sized by however many rows this one KR happens to
-// have; undefined means the budget has not reached this KR at all yet, so every one of its rows is still a
+// show; undefined means the budget has not reached this KR at all yet, so every one of its rows is still a
 // placeholder.
 export function patchKR(blk, kr, fx, settled, rows, asOf) {
   const k = kr.progress?.key_result || {};
@@ -587,30 +641,10 @@ export function patchKR(blk, kr, fx, settled, rows, asOf) {
   if (kr.state === "no_work") blk.dataset.dashed = "true";
   else delete blk.dataset.dashed;
   blk.querySelector(".kr-state").replaceChildren(krChip(kr, p));
-  if (!blk.hasAttribute("data-fold-painted")) {
-    blk.setAttribute("data-fold-painted", "true");
-    paintFold(blk);
-  }
-  const body = blk.querySelector(".kr-rows");
-  const tail = blk.querySelector(".kr-rows-tail");
-  const total = rowsOf(kr).length;
-  const shown = rows === undefined ? [] : rows;
-  const me = blk._rowHooks.me;
-  if (blk._lastRows !== rows || blk._lastMember !== me) {
-    // rows is a prefix of rowsOf(kr)'s cached array: once this exact reference has already been painted
-    // (the KR was fully revealed on an earlier chunk of this same load, and nothing in it has changed
-    // since), skip walking every one of its rows again — the only part of a chunked load whose cost would
-    // otherwise grow with how much has already been shown, not with how much is new.
-    body.dataset.sliced = shown.length === total ? "true" : shown.length > 0 ? "partial" : "false";
-    patchRows(body, shown, blk._rowHooks, asOf, fx);
-    blk._lastRows = rows;
-    blk._lastMember = me;
-  }
-  const remaining = total - shown.length;
-  const want = Math.min(3, remaining);
-  while (tail.children.length < want) tail.append(el("div", { class: "skeleton skeleton-row" }));
-  while (tail.children.length > want) tail.lastElementChild.remove();
+  paintFold(blk);
+  blk._kr = kr;
   blk._asOf = asOf;
+  paintRows(blk, rows, fx);
   blk._cancelled = cancelledRowsOf(kr);
   const cancelRows = blk.querySelector(".kr-cancel-rows");
   if (cancelRows.dataset.built === "true") patchCancelRows(cancelRows, blk);

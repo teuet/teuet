@@ -309,6 +309,7 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 		for _, prog := range obj.KeyResults {
 			kr := domain.BoardKR{Progress: prog, Stages: make([]domain.BoardStage, len(boardStages)), Rows: append([]domain.BoardCell{}, rowsKR[prog.KeyResult.ID]...)}
 			kr.Tree = treeProgress(kr.Rows, goals.AsOf)
+			markFirst(kr.Rows, kr.Tree.Running)
 			kr.State = krState(prog.KeyResult, kr.Tree)
 			lane.Progress = addProgress(lane.Progress, kr.Tree)
 			lane.Outcome = addOutcome(lane.Outcome, kr.State)
