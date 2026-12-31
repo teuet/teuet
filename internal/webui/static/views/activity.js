@@ -568,12 +568,17 @@ function relayedGoalsSection(fs, goals, asOf) {
         ev.stopPropagation();
         const b = ev.currentTarget;
         b.disabled = true;
-        const { begin, send, revertRelayedGoalRequest } = await import('../lib/actions.js');
-        const res = await send(begin(`rg:${g.event_id}`, t('team.relayedGoals.takeBack')), revertRelayedGoalRequest({ eventId: g.event_id }));
-        const done = res.phase === 'done';
-        if (!done) b.disabled = false;
-        fs.ctx?.toast?.(t(done ? 'team.relayedGoals.done' : 'team.relayedGoals.failed', { error: res.message || res.phase }));
-        await updateFeed(fs, fs.ctx);
+        try {
+          const { begin, send, revertRelayedGoalRequest } = await import('../lib/actions.js');
+          const res = await send(begin(`rg:${g.event_id}`, t('team.relayedGoals.takeBack')), revertRelayedGoalRequest({ eventId: g.event_id }));
+          const done = res.phase === 'done';
+          if (!done) b.disabled = false;
+          fs.ctx?.toast?.(t(done ? 'team.relayedGoals.done' : 'team.relayedGoals.failed', { error: res.message || res.phase }));
+          await updateFeed(fs, fs.ctx);
+        } catch (err) {
+          b.disabled = false;
+          fs.ctx?.toast?.(t('team.relayedGoals.failed', { error: err?.message || err }));
+        }
       },
     }, t('team.relayedGoals.takeBack')) : null;
     const pill = rev || sup ? renderTonePill(t(rev ? 'team.relayedGoals.takenBack' : 'team.relayedGoals.superseded'), 'muted') : null;
@@ -665,21 +670,19 @@ function l3Row(ctx, it, { detailText, whyText }) {
   row.addEventListener('click', (e) => {
     if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
     e.preventDefault();
-    import('../lib/item-detail.js').then((m) => m.openItem(ctx, handle), () => {});
+    import('../lib/item-detail.js').then((m) => m.openItem(ctx, handle), () => ctx?.navigate?.(row.getAttribute('href')));
   });
   return row;
 }
 
-function decisionsBody(ctx, view, words) {
+function decisionsBody(ctx, view, words, attention) {
   const owner = list(view.owner);
   const l3 = list(view.l3);
   const needsYou = el('section', { class: 'section stack', 'data-section': 'needs-you' },
     renderSectionHeader(t('activity.decisions.needsYou'), { subtitle: t('activity.decisions.needsYouSub') }));
   const host = el('div', { 'data-key': 'needs-you-host' });
+  host.replaceChildren(attention.renderQueue(ctx, { items: owner, idle: owner.length ? null : { l3: l3.length } }));
   needsYou.append(host);
-  import('../lib/attention.js').then((m) => {
-    host.replaceChildren(m.renderQueue(ctx, { items: owner, idle: owner.length ? null : { l3: l3.length } }));
-  });
   const handling = el('section', { class: 'section stack', 'data-section': 'l3-handling' },
     renderSectionHeader(t('activity.decisions.l3Handling'), { count: l3.length }),
     l3.length
@@ -692,8 +695,8 @@ async function loadDecisions(s) {
   const seq = ++s.decisionsSeq;
   const current = () => s.section === 'decisions' && s.decisionsSeq === seq;
   try {
-    const [view, words] = await Promise.all([api.getAttention(), import('../lib/tree.js')]);
-    if (current()) s.body.replaceChildren(decisionsBody(s.ctx, view, words));
+    const [view, words, attention] = await Promise.all([api.getAttention(), import('../lib/tree.js'), import('../lib/attention.js')]);
+    if (current()) s.body.replaceChildren(decisionsBody(s.ctx, view, words, attention));
   } catch (err) {
     if (!current()) return;
     s.body.replaceChildren(el('div', { class: 'banner banner-danger', role: 'alert' },

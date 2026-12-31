@@ -480,11 +480,16 @@ async function vetoRule(ev, ctx) {
   const button = ev.currentTarget;
   const ruleId = button.closest('[data-rule-id]').dataset.ruleId; // the row may have been morphed since it was built
   button.disabled = true;
-  const { begin, send, vetoRuleRequest } = await import('../lib/actions.js');
-  const res = await send(begin(`veto:${ruleId}`, t('evolution.veto')), vetoRuleRequest({ ruleId }));
-  const done = res.phase === 'done';
-  button.disabled = done;
-  ctx?.toast?.(t(done ? 'evolution.vetoed' : 'evolution.vetoFailed', { error: res.message || res.phase }));
+  try {
+    const { begin, send, vetoRuleRequest } = await import('../lib/actions.js');
+    const res = await send(begin(`veto:${ruleId}`, t('evolution.veto')), vetoRuleRequest({ ruleId }));
+    const done = res.phase === 'done';
+    button.disabled = done;
+    ctx?.toast?.(t(done ? 'evolution.vetoed' : 'evolution.vetoFailed', { error: res.message || res.phase }));
+  } catch (err) {
+    button.disabled = false;
+    ctx?.toast?.(t('evolution.vetoFailed', { error: err?.message || err }));
+  }
 }
 
 function renderInventorySection(antiPatterns, scripts, lenses, asOf) {

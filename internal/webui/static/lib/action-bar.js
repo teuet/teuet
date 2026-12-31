@@ -44,7 +44,7 @@ export function rememberReason(reason) {
 // cell: { dossier_id, handle, state }; view: the loaded dossier view. Null unless a signed-in human.
 export function actionBar(ctx, cell, view) {
   if (!ctx?.isHuman || !view) return null;
-  import("./action-sheet.js"); // warm the held sheet so a hold-weight action opens at once
+  import("./action-sheet.js").catch(() => {}); // warm the held sheet so a hold-weight action opens at once
   const item = { dossier_id: cell.dossier_id, handle: cell.handle, state: cell.state, view };
   const me = principalId(ctx.me);
   const isOwner = Boolean(me && view.dossier?.owner === me);

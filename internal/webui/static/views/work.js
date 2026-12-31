@@ -28,13 +28,13 @@ primeBoard();
 const FIRST_SLICE = 4;
 const SLICE = 20; // rows revealed per idle slice, split across KRs as needed (R2: no slice's own task exceeds ~200ms even under CPU throttling)
 
-// The panel and the optimistic action path belong to sibling modules; a missing one only removes its feature,
-// never the tree.
-let loaded;
-const modules = () => (loaded ??= Promise.all([
-  import("../lib/item-detail.js").catch(() => ({})),
-  import("../lib/optimistic.js").catch(() => ({})),
-]).then(([detail, optimistic]) => ({ ...detail, ...optimistic })));
+// The panel and the optimistic action path belong to sibling modules; keep only a successful load so a
+// brief outage never leaves clicks silent until a full reload.
+let loaded = null;
+const modules = () => (loaded ? Promise.resolve(loaded) : Promise.all([
+  import("../lib/item-detail.js"),
+  import("../lib/optimistic.js"),
+]).then(([detail, optimistic]) => (loaded = { ...detail, ...optimistic })));
 
 let W = null; // the Work page that is shown
 
@@ -99,8 +99,11 @@ function pick(c, stage = "") {
   W.selected = c.dossier_id;
   selectCell(c, resame);
   modules().then((m) => {
+    clearFailed();
     // A later click can leave this item while the detail module is loading; another stage of it still opens.
     if (window.location.hash.split("?")[0] === item) m.openItem?.(W.ctx, c.handle, stage, false, m.locate?.(W.view, c.handle));
+  }, (err) => {
+    if (window.location.hash.split("?")[0] === item) fail(err, () => pick(c, stage));
   });
 }
 
@@ -108,7 +111,13 @@ function pick(c, stage = "") {
 
 const asked = new Map();
 async function fallbackWarm(c) {
-  if (!asked.has(c.dossier_id)) asked.set(c.dossier_id, import("../lib/api.js").then((a) => a.getDossier(c.dossier_id)));
+  if (!asked.has(c.dossier_id)) {
+    const p = import("../lib/api.js").then((a) => a.getDossier(c.dossier_id)).catch((err) => {
+      asked.delete(c.dossier_id);
+      throw err;
+    });
+    asked.set(c.dossier_id, p);
+  }
   return asked.get(c.dossier_id);
 }
 const warm = (c) => modules().then((m) => (m.prefetchItem ? m.prefetchItem(W.ctx, c.handle, m.locate?.(W.view, c.handle)) : fallbackWarm(c))).catch(() => null);
@@ -146,7 +155,7 @@ function showTip(cell, row) {
   mine.style.top = `${r.bottom + 6 + mine.offsetHeight > window.innerHeight ? Math.max(8, r.top - mine.offsetHeight - 6) : r.bottom + 6}px`;
   Promise.all([modules(), warm(c)]).then(([m, view]) => {
     if (tip === mine && view && m.stageSummary) mine.append(el("div", { class: "tip-line tip-summary" }, m.stageSummary(view, stage, c, rowHooks.me)));
-  });
+  }).catch(() => {});
 }
 
 // Every row is bound once at creation: click selects, hover or focus prefetches, a cell shows its preview.
@@ -552,8 +561,12 @@ function settle() {
   W.slice = 0;
 }
 
-function paintBoard(view) {
+function clearFailed() {
   W.root.querySelector(".work-failed")?.remove();
+}
+
+function paintBoard(view) {
+  clearFailed();
   settle();
   const hidden = document.visibilityState === "hidden" || W.wasHidden;
   if (document.visibilityState !== "hidden") W.wasHidden = false;
@@ -574,12 +587,12 @@ function apply(view, force, changed) {
   if (loaded) modules().then((m) => m.refreshItem?.(W.ctx, view, changed));
 }
 
-function fail(err) {
+function fail(err, retry = () => refresh(true).catch(fail)) {
   const w = W;
   w.ctx.setFreshness?.();
-  w.root.querySelector(".work-failed")?.remove();
+  clearFailed();
   w.main.prepend(el("div", { class: "work-failed", role: "alert" }, el("span", {}, t("work.failed", { reason: err?.message || "unavailable" })),
-    el("button", { type: "button", class: "btn", on: { click: () => refresh(true).catch(fail) } }, t("common.retry"))));
+    el("button", { type: "button", class: "btn", on: { click: retry } }, t("common.retry"))));
   if (err?.status === 401) w.ctx.openLogin?.();
 }
 
@@ -624,7 +637,14 @@ function openReason(c) {
 
 // decide runs an action through act(); the row carries a pending mark until L0 says otherwise.
 async function decide(c, name, opts) {
-  const m = await modules();
+  let m;
+  try {
+    m = await modules();
+  } catch (err) {
+    fail(err, () => decide(c, name, opts));
+    return;
+  }
+  clearFailed();
   if (!m.act) return;
   const row = rowOf(c);
   const mark = el("span", { class: "w-pending" }, el("i", { class: "m-pending-dot", "aria-hidden": "true" }), t(`work.pending.${name}`));
@@ -777,7 +797,11 @@ export function followHash(root, ctx) {
     if (W.selected !== c.dossier_id) {
       W.selected = c.dossier_id;
       selectCell(c);
-      modules().then((m) => m.openItem?.(W.ctx, c.handle, KNOWN_STAGES.includes(stage) ? stage : "", false, m.locate?.(W.view, c.handle)));
+      const targetStage = KNOWN_STAGES.includes(stage) ? stage : "";
+      modules().then((m) => {
+        clearFailed();
+        m.openItem?.(W.ctx, c.handle, targetStage, false, m.locate?.(W.view, c.handle));
+      }, (err) => fail(err, () => pick(c, targetStage)));
     }
     return true;
   }
@@ -799,7 +823,11 @@ export function followHash(root, ctx) {
   } else if (id) {
     // Neither a cell nor an Objective/KR: let the panel open and report there is no such item (goal
     // item 1), naming it as the reader actually typed it, not the lowercased id used to match above.
-    modules().then((m) => m.openItem?.(W.ctx, rawId, KNOWN_STAGES.includes(stage) ? stage : ""));
+    const targetStage = KNOWN_STAGES.includes(stage) ? stage : "";
+    modules().then((m) => {
+      clearFailed();
+      m.openItem?.(W.ctx, rawId, targetStage);
+    }, (err) => fail(err, () => followHash()));
   } else if (loaded) {
     modules().then((m) => m.closeItem?.());
   }

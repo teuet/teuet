@@ -17,6 +17,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `teuet node doctor` now compares its release version with the server's advertised version and warns with the `teuet node upgrade --to <version>` command when they differ.
 
+### Fixed
+
+- **Work opens items again after a brief server outage.** Failed lazy module imports are no longer cached, report an error with Retry right away, and retry with a fresh URL so browsers ask the server again once it returns.
+
 ## [0.14.0] - 2026-12-31
 
 ### What changes for you

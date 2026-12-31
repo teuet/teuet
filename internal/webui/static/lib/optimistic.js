@@ -192,7 +192,7 @@ function refuse(job, res) {
 async function finish(job, res) {
   jobs.delete(job.item.dossier_id);
   if (res.phase === "done") {
-    import("./item-detail.js").then((m) => m.forgetItem(job.item.handle));
+    import("./item-detail.js").then((m) => m.forgetItem(job.item.handle)).catch(() => {});
     job.resolve("sent");
     await job.ctx.refresh?.();
     unmark(job, { restore: true }); // a fresh view has repainted the row by now; only an untouched phrase goes back

@@ -866,7 +866,7 @@ function connectSSE() {
         state.lastCursor = Math.max(state.lastCursor, ev.cursor);
       }
       scheduleRefresh(ev.data?.event?.dossier_id || undefined);
-      import("./lib/actions.js").then((m) => m.witness());
+      import("./lib/actions.js").then((m) => m.witness()).catch(() => {});
     },
   });
 }

@@ -123,26 +123,25 @@ func buildBundle(root fs.FS, view string) bundle {
 	add("app.js")
 	add("views/" + view + ".js")
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
-		source := dynamicJS.ReplaceAllStringFunc(sources[name], func(expr string) string {
-			dep := localModule(name, dynamicJS.FindStringSubmatch(expr)[1])
-			if _, bundled := out.exports[dep]; bundled {
-				return fmt.Sprintf("Promise.resolve().then(() => loadModule(%q))", dep)
-			}
-			return fmt.Sprintf("importDeferred(%q)", "/"+dep+out.query+"&bundle")
-		})
+		source, _, _ := out.rewriteDynamic(name, sources[name])
 		fmt.Fprintf(&script, "\n// %s\nfactories[%q] = () => {\n%s\nreturn Object.freeze({%s});\n};\n",
 			name, name, source, strings.Join(out.exports[name], ", "))
 	}
 	fmt.Fprintf(&script, `
 const build = %q;
-async function importDeferred(url) {
-  try {
-    return await import(url);
-  } catch (error) {
+const deferred = Object.create(null), tries = Object.create(null);
+export function importDeferred(url) {
+  if (deferred[url]) return deferred[url];
+  const n = tries[url] || 0;
+  const target = n ? `+"`${url}${url.includes(\"?\") ? \"&\" : \"?\"}try=${n}`"+` : url;
+  const p = import(target).catch(async (error) => {
+    if (deferred[url] === p) delete deferred[url];
+    tries[url] = n + 1;
     const health = await loadModule("lib/api.js").getHealth().catch(() => null);
     loadModule("app.js").checkBuild(health, build);
     throw error;
-  }
+  });
+  return (deferred[url] = p);
 }
 if (globalThis.document?.getElementById("app-entry")?.src === import.meta.url) {
   const app = loadModule("app.js");
@@ -156,25 +155,48 @@ if (globalThis.document?.getElementById("app-entry")?.src === import.meta.url) {
 	return out
 }
 
+func (b bundle) rewriteDynamic(name, source string) (string, bool, bool) {
+	usesLoad, usesDeferred := false, false
+	out := dynamicJS.ReplaceAllStringFunc(source, func(expr string) string {
+		dep := localModule(name, dynamicJS.FindStringSubmatch(expr)[1])
+		if _, bundled := b.exports[dep]; bundled {
+			usesLoad = true
+			return fmt.Sprintf("Promise.resolve().then(() => loadModule(%q))", dep)
+		}
+		usesDeferred = true
+		return fmt.Sprintf("importDeferred(%q)", "/"+dep+b.query+"&bundle")
+	})
+	return out, usesLoad, usesDeferred
+}
+
 func (b bundle) module(name string, data []byte) []byte {
-	entryImport := fmt.Sprintf("import { loadModule } from %q;\n", "/"+startupAsset+b.query)
 	if names, ok := b.exports[name]; ok {
+		entryImport := fmt.Sprintf("import { loadModule } from %q;\n", "/"+startupAsset+b.query)
 		return []byte(entryImport + fmt.Sprintf("export const { %s } = loadModule(%q);\n", strings.Join(names, ", "), name))
 	}
 	// Deferred modules use namespaces already loaded by startup alongside
 	// native imports of other deferred modules.
-	usesBundle := false
+	usesLoad := false
 	source := staticImport.ReplaceAllStringFunc(string(data), func(decl string) string {
 		m := staticImport.FindStringSubmatch(decl)
 		dep := localModule(name, m[2])
 		if _, bundled := b.exports[dep]; bundled {
-			usesBundle = true
+			usesLoad = true
 			return moduleBinding(m[1], dep)
 		}
 		return decl
 	})
-	if usesBundle {
-		source = entryImport + source
+	source, dynLoad, usesDeferred := b.rewriteDynamic(name, source)
+	usesLoad = usesLoad || dynLoad
+	if usesLoad || usesDeferred {
+		var imports []string
+		if usesLoad {
+			imports = append(imports, "loadModule")
+		}
+		if usesDeferred {
+			imports = append(imports, "importDeferred")
+		}
+		source = fmt.Sprintf("import { %s } from %q;\n", strings.Join(imports, ", "), "/"+startupAsset+b.query) + source
 	}
 	return []byte(jsSpecifier.ReplaceAllString(source, "${1}${2}${3}"+b.query+"&bundle"+"${4}"))
 }
