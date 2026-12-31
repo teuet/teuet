@@ -618,8 +618,27 @@ func TestWorkPhoneRailFollowsReader(t *testing.T) {
 			t.Errorf("narrow rail scroll to O13 = %s, want scrollX=0 and smooth behavior", got)
 		}
 
+		waitRailRest := func() {
+			t.Helper()
+			page.Eval(t, `(() => {
+				const list = document.querySelector(".rail-list");
+				window.__railRest = false;
+				let last = list.scrollLeft, stable = 0;
+				const tick = () => {
+					const now = list.scrollLeft;
+					stable = now === last ? stable + 1 : 0;
+					last = now;
+					if (stable >= 4) { window.__railRest = true; return; }
+					requestAnimationFrame(tick);
+				};
+				requestAnimationFrame(tick);
+			})()`)
+			page.Wait(t, `window.__railRest === true`)
+		}
+
 		// While a pointer or finger is held on the bar (even after pointercancel during a touch drag),
 		// changing the current goal updates aria-current without scrolling the bar.
+		waitRailRest()
 		page.Eval(t, `(() => {
 			const list = document.querySelector(".rail-list");
 			window.__railScrolls = [];
@@ -631,8 +650,9 @@ func TestWorkPhoneRailFollowsReader(t *testing.T) {
 		if got := page.EvalString(t, `JSON.stringify([Math.round(document.querySelector(".rail-list").scrollLeft - window.__heldLeft), window.__railScrolls.length])`); got != `[0,0]` {
 			t.Errorf("rail moved while pointer held: [delta, calls] = %s, want [0,0]", got)
 		}
+		page.Eval(t, `window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }))`)
+		waitRailRest()
 		page.Eval(t, `(() => {
-			window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }));
 			const list = document.querySelector(".rail-list");
 			window.__railScrolls = [];
 			window.__heldLeft = list.scrollLeft;
