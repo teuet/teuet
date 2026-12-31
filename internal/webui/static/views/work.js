@@ -247,6 +247,14 @@ function activeCutoff() {
     : 140;
 }
 function currentObjective(blocks) {
+  if (W?.jumpedObj) {
+    if (W.jumpedAt != null && Math.abs(Math.round(window.scrollY) - W.jumpedAt) <= 2) {
+      const idx = blocks.findIndex((b) => b.dataset.key === W.jumpedObj);
+      if (idx >= 0) return idx;
+    }
+    W.jumpedObj = "";
+    W.jumpedAt = null;
+  }
   if (!W?.scrolled) return 0;
   const cut = activeCutoff();
   return blocks.filter((b) => b.getBoundingClientRect().top <= cut).length - 1;
@@ -333,7 +341,20 @@ function jumpTo(target, opts) {
   finishAnimations(W.rail);
   syncNavOffset();
   const obj = W.tree.querySelector(`[data-key="${CSS.escape(target)}"]`);
-  if (obj) scrollToAndFlash(obj, opts);
+  if (!obj) return;
+  const gen = (W._jumpGen = (W._jumpGen || 0) + 1);
+  W.jumpedObj = "";
+  W.jumpedAt = null;
+  scrollToAndFlash(obj, opts);
+  whenGlideEnds(() => {
+    if (!W?.root.isConnected || !obj.isConnected || W._jumpGen !== gen) return;
+    const r = obj.getBoundingClientRect();
+    if (r.top < window.innerHeight && r.bottom > 0) {
+      W.jumpedObj = target;
+      W.jumpedAt = Math.round(window.scrollY);
+      scheduleHere();
+    }
+  });
 }
 
 function jumpFromMap({ kr, item }) {
@@ -711,7 +732,7 @@ function onKey(e) {
     paintAll();
     const now = currentObjective(blocks);
     const to = blocks[Math.max(0, Math.min(blocks.length - 1, now + (e.key === nextObjective ? 1 : -1)))];
-    if (to) scrollToAndFlash(to);
+    if (to) jumpTo(to.dataset.key);
   } else if (e.key === fold) {
     const blk = (W.tree.querySelector(".w-row.row-selected") || rowOf(c))?.closest(".kr");
     if (blk) blk.querySelector(".kr-band").click();
