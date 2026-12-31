@@ -287,7 +287,7 @@ export function renderStalePill() {
 // How complete a partial figure is, as L0 counted it; a complete figure carries no coverage.
 export function renderCoverage(c) {
   if (!c) return null;
-  const key = c.of === 1 ? "common.coverageRun" : c.estimated ? "common.coverageEstimated" : "common.coverage";
+  const key = c.of === 1 && c.estimated === 1 ? "common.coverageRun" : c.estimated ? "common.coverageEstimated" : "common.coverage";
   return el("span", { class: "reading-coverage muted small", dataset: { coverage: "partial" } }, t(key, c));
 }
 

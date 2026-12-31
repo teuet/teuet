@@ -1,10 +1,12 @@
 package kernel
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/metrics"
 )
 
 func scorecardRun(id, dossierID domain.ID, runtime, model, effort string, outcome domain.RunOutcome, started time.Time) domain.Run {
@@ -35,5 +37,18 @@ func TestScorecardCostCoversCountedRuns(t *testing.T) {
 	}
 	if none := buildScorecardRow("bugfix", samples[3:], at).Cost; none.Value != nil || none.Unavailable != unpriced.cost.Unavailable {
 		t.Errorf("cost without a counted run = %+v, want unavailable with the reason", none)
+	}
+
+	// Multiple unpriced runs of the same cause do not repeat per-run IDs in the profile reason.
+	item, model, ok := domain.ID("d1"), "example-model", domain.RunSucceeded
+	prices := metrics.ModelPrices([]domain.PoolSnapshot{{Runtime: "local", ModelCapabilities: []domain.ModelCapability{
+		{Name: model, Price: &domain.ModelPrice{Input: 2, CacheRead: 1, Output: 10}},
+	}}})
+	bare := func(id domain.ID) domain.Run {
+		return domain.Run{ID: id, DossierID: &item, Role: domain.RunWorker, Runtime: "local", Model: &model, QueuedAt: at, EndedAt: &at, Outcome: &ok, Tokens: new(int64(100))}
+	}
+	byKey := scorecardSamples([]domain.Run{bare("run-1"), bare("run-2")}, map[domain.ID]domain.Dossier{item: {ID: item, TaskType: "bugfix"}}, nil, prices)
+	if reason := buildScorecardRow("bugfix", byKey[ScorecardKey{Runtime: "local", Model: model}]["bugfix"], at).Cost.Unavailable; reason == "" || strings.Contains(reason, "run-1") || strings.Contains(reason, "run-2") {
+		t.Errorf("profile unavailable reason = %q, want no run IDs", reason)
 	}
 }

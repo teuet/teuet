@@ -104,7 +104,7 @@ func (prices Prices) estimatedRunAmount(run domain.Run) amount {
 		model = strings.TrimSpace(*run.Model)
 	}
 	if model == "" {
-		return unpriced(at, "missing model", fmt.Sprintf("run %s did not record a model", run.ID))
+		return unpriced(at, "missing model", "run did not record a model")
 	}
 	label := modelLabel(run.Runtime, model)
 	price, declared := prices[[2]string{run.Runtime, model}]
@@ -129,7 +129,7 @@ func (prices Prices) estimatedRunAmount(run domain.Run) amount {
 	rates := [...]float64{price.Input, writeRate, price.CacheRead, price.Output}
 	var tokens int64
 	missing := false
-	reason := fmt.Sprintf("token breakdown is unavailable for %s (run %s)", label, run.ID)
+	reason := fmt.Sprintf("token breakdown is unavailable for %s", label)
 	for i, count := range counts {
 		if count == nil {
 			missing = true
@@ -166,26 +166,19 @@ func (prices Prices) hostedAmount(ev domain.AuditRow) amount {
 	})
 }
 
-// Keep one record per missing amount. Individual totals identify runs and models,
-// while the headline metrics count the same failures by cause.
-type costFailure struct {
-	cause, detail string
-	runID         domain.ID
-}
-
 type costTotal struct {
 	total, meta                float64
 	settled, mixed             int // mixed: settled runs whose breakdown was estimated from the mix
 	missingModel, settledModel bool
 	estimated                  bool
 	note                       string
-	missing                    []costFailure
+	missing                    []string
 }
 
 func (c *costTotal) add(run domain.Run, a amount) {
 	model := run.Role != domain.RunVerifier && run.Role != domain.RunMerge
 	if a.Value == nil {
-		c.missing = append(c.missing, costFailure{a.cause, a.Unavailable, run.ID})
+		c.missing = append(c.missing, a.cause)
 		c.missingModel = c.missingModel || model
 		return
 	}
@@ -204,8 +197,8 @@ func (c *costTotal) add(run domain.Run, a amount) {
 
 func (c costTotal) reason() string {
 	counts := make(map[string]int)
-	for _, failure := range c.missing {
-		counts[failure.cause]++
+	for _, cause := range c.missing {
+		counts[cause]++
 	}
 	keys := slices.Sorted(maps.Keys(counts))
 	slices.SortStableFunc(keys, func(a, b string) int { return cmp.Compare(counts[b], counts[a]) })
@@ -221,24 +214,12 @@ func (c costTotal) coverage() domain.Coverage {
 }
 
 // Attributable and per-model totals add the runs with an amount and carry their coverage.
-// They are unavailable, naming the runs or models, when no model run has an amount.
+// They are unavailable, naming each cause once with a count, when no model run has an amount.
 func (c costTotal) reading(value float64, at time.Time) domain.Reading[float64] {
 	if len(c.missing) == 0 || c.settled > 0 && (c.settledModel || !c.missingModel) {
 		return c.priced(value, at)
 	}
-	var details, ids []string
-	for _, failure := range c.missing {
-		ids = append(ids, string(failure.runID))
-		if failure.detail != "" {
-			details = append(details, failure.detail)
-		}
-	}
-	if len(details) == 0 {
-		slices.Sort(ids)
-		return domain.Unavailable[float64]("run cost is unavailable for "+strings.Join(ids, ", "), at)
-	}
-	slices.Sort(details)
-	return domain.Unavailable[float64](strings.Join(slices.Compact(details), "; "), at)
+	return domain.Unavailable[float64](c.reason(), at)
 }
 
 func (c costTotal) priced(value float64, at time.Time) domain.Reading[float64] {
@@ -407,7 +388,7 @@ func confirmedCost(confirmed cohort, items map[domain.ID]*costTotal, runs, super
 	for _, id := range confirmed.dossiers {
 		item := items[id]
 		if item.settled+len(item.missing) == 0 {
-			known.missing = append(known.missing, costFailure{cause: "no settled cost"})
+			known.missing = append(known.missing, "no settled cost")
 			continue
 		}
 		if len(item.missing) > 0 {

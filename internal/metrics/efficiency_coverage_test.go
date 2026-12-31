@@ -1,7 +1,6 @@
 package metrics
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -99,8 +98,11 @@ func TestPartialCostCarriesCoverage(t *testing.T) {
 	if complete := prices.DossierCost(runs[:1], at); complete.Coverage != nil {
 		t.Errorf("complete cost carries coverage %+v, want none", complete.Coverage)
 	}
-	if none := prices.DossierCost(runs[2:], at); none.Value != nil || !strings.Contains(none.Unavailable, "other-model") {
-		t.Errorf("cost without a counted run = %+v, want unavailable naming the model", none)
+	if none := prices.DossierCost([]domain.Run{runs[2], run("other-total-only-2", "other-model", 1_000_000, domain.TokenParts{}), runs[3]}, at); none.Value != nil || none.Unavailable != "missing token breakdown (2), no price declared (1)" {
+		t.Errorf("cost without a counted run = %+v, want cause counts without run IDs", none)
+	}
+	if missing := prices.DossierCost([]domain.Run{covRun("a", nil, nil), covRun("b", nil, nil)}, at); missing.Value != nil || missing.Unavailable != "missing run cost (2)" {
+		t.Errorf("cost with missing run costs = %+v, want cause count without run IDs", missing)
 	}
 
 	// A figure below 80% complete in either window is not compared.

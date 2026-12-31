@@ -250,6 +250,7 @@ func TestEfficiencyTokenReportBilingual(t *testing.T) {
 		view.TokenReport = &domain.TokenReport{
 			Stages: []domain.TokenGroup{
 				{Name: "rework", Runs: 5, TokenTally: partial, CacheWriteCoverage: &domain.Coverage{Counted: 1, Of: 3}, Share: new(1.0)},
+				{Name: "audit", Runs: 1, TokenTally: domain.TokenTally{Tokens: new(int64(100)), TokenParts: domain.TokenParts{Input: new(int64(80)), CacheRead: new(int64(10)), Output: new(int64(10))}}, CacheWriteCoverage: &domain.Coverage{Counted: 0, Of: 1}},
 				{Name: "supervisor", Runs: 1, TokenTally: domain.TokenTally{Unavailable: "transcript_unavailable"}},
 			},
 			FurtherRounds: []domain.TokenGroup{
@@ -276,8 +277,8 @@ func TestEfficiencyTokenReportBilingual(t *testing.T) {
 		note string
 		want []string
 	}{
-		{"en", "Estimated value: cache writes are priced as input", []string{"Breakdown from", "3 of 5 runs, 1 estimated", "1 of 3 runs", "breakdown estimated", "Cache write", "1,268", "Tokens by stage", "Rework", "Further rounds by cause", "Conflict", "Task type", "bugfix", "No task type", "Before first write", "After first write", "no data", "1,468", "Unavailable (not reported)", "Unavailable (transcript unavailable)", "Waiting", "Working", "2 turns", "2,468"}},
-		{"zh", "估算值: 缓存写入按输入价格计算", []string{"分项来自", "5 次运行中的 3 次，其中 1 次为估算", "3 次运行中的 1 次", "分项为估算", "缓存写入", "1,268", "各阶段 Token 用量", "返工", "后续轮次（按原因）", "合并冲突", "任务类型", "bugfix", "无任务类型", "首次写入前", "首次写入后", "无数据", "1,468", "不可用（未报告）", "不可用（会话记录不可用）", "等待", "工作", "2 轮", "2,468"}},
+		{"en", "Estimated value: cache writes are priced as input", []string{"Breakdown from", "3 of 5 runs, 1 estimated", "1 of 3 runs", "0 of 1 runs", "breakdown estimated", "Cache write", "1,268", "Tokens by stage", "Rework", "Further rounds by cause", "Conflict", "Task type", "bugfix", "No task type", "Before first write", "After first write", "no data", "1,468", "Unavailable (not reported)", "Unavailable (transcript unavailable)", "Waiting", "Working", "2 turns", "2,468"}},
+		{"zh", "估算值: 缓存写入按输入价格计算", []string{"分项来自", "5 次运行中的 3 次，其中 1 次为估算", "3 次运行中的 1 次", "1 次运行中的 0 次", "分项为估算", "缓存写入", "1,268", "各阶段 Token 用量", "返工", "后续轮次（按原因）", "合并冲突", "任务类型", "bugfix", "无任务类型", "首次写入前", "首次写入后", "无数据", "1,468", "不可用（未报告）", "不可用（会话记录不可用）", "等待", "工作", "2 轮", "2,468"}},
 	} {
 		browser.Navigate(t, srv.URL+"/?locale="+locale.lang+"#/insights/efficiency")
 		browser.Eval(t, fmt.Sprintf(`localStorage.setItem("teuet.lang", %q)`, locale.lang))
