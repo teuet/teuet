@@ -9,6 +9,7 @@
 
 import { el, toastTone, trayLabel } from "./components.js";
 import { getDossier } from "./api.js";
+import { dismissMessage } from "./layer.js";
 import { animate } from "./motion.js";
 import { t } from "./i18n.js";
 import * as wire from "./actions.js";
@@ -99,10 +100,12 @@ function shake(job) {
 
 function trim() {
   const host = stack();
-  while (host && host.children.length > MAX_TOASTS) {
-    const oldest = host.firstElementChild;
+  if (!host) return;
+  const live = [...host.children].filter((c) => c.dataset.leaving !== "true");
+  while (live.length > MAX_TOASTS) {
+    const oldest = live.shift();
     if (oldest._job) start(oldest._job); // a toast that goes sends its write: the window ends with it
-    oldest.remove();
+    dismissMessage(oldest);
   }
 }
 
@@ -110,10 +113,9 @@ function toast(tone, text, buttons, job) {
   const kind = toastTone(tone);
   const node = el("div", { class: `toast toast-${kind}`, role: kind === "danger" ? "alert" : "status", dataset: { toast: kind } },
     el("span", { class: "toast-text" }, text), buttons,
-    el("button", { type: "button", class: "toast-x", "aria-label": t("opt.dismiss"), onclick: () => (job ? start(job) : node.remove()) }, "×"));
+    el("button", { type: "button", class: "toast-x", "aria-label": t("opt.dismiss"), onclick: () => (job ? start(job) : dismissMessage(node)) }, "×"));
   node._job = job;
   stack()?.append(node);
-  fade(node);
   trim();
   return node;
 }
@@ -163,7 +165,7 @@ function undo(job) {
   clearTimeout(job.timer);
   job.state = "undone";
   jobs.delete(job.item.dossier_id);
-  job.toast?.remove();
+  dismissMessage(job.toast);
   unmark(job, { restore: true });
   job.resolve("undone");
 }
@@ -172,7 +174,7 @@ async function start(job, { keepalive = false } = {}) {
   if (job.state !== "queued") return job.done;
   job.state = "sending";
   clearTimeout(job.timer);
-  job.toast?.remove();
+  dismissMessage(job.toast);
   const res = await wire.send(wire.begin(job.key, job.label), job.request, undefined, { keepalive });
   finish(job, res);
   return job.done;
@@ -183,7 +185,7 @@ function refuse(job, res) {
   shake(job);
   const reason = res.message || t(res.phase === "changed" ? "action.phase.changed" : res.phase === "auth" ? "action.phase.auth" : "action.phase.refused", { reason: "" });
   toast("danger", t("opt.refused", { label: job.label, reason }), [
-    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { retry: "" }, onclick: (e) => { e.target.closest(".toast").remove(); act(job.ctx, job.item, job.name, job.opts); } }, t("opt.retry")),
+    el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { retry: "" }, onclick: (e) => { dismissMessage(e.target.closest(".toast")); act(job.ctx, job.item, job.name, job.opts); } }, t("opt.retry")),
     el("button", { type: "button", class: "btn btn-ghost btn-sm toast-btn", dataset: { open: "" }, onclick: () => import("./item-detail.js").then((m) => m.openItem(job.ctx, job.item.handle)) }, t("opt.open")),
   ]);
   if (res.phase === "auth") job.ctx.openLogin?.();
@@ -214,7 +216,7 @@ wire.subscribe((list) => {
   for (const [key, job] of unknown) {
     if (list.some((r) => r.key === key)) continue;
     unknown.delete(key);
-    job.toast.remove();
+    dismissMessage(job.toast);
     unmark(job, { restore: false });
     job.ctx.refresh?.();
   }

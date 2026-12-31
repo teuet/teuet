@@ -3,6 +3,7 @@
 
 import { el } from "./components.js";
 import { t } from "./i18n.js";
+import { openLayer } from "./layer.js";
 import { reduced, reveal, scrollToAndFlash } from "./motion.js";
 
 const ROWS = ".w-row, .item-row, tbody > tr, .feed-entry, .decisions-l3-row, .fleet-worker";
@@ -44,8 +45,7 @@ const visible = (node) => node.getClientRects().length > 0;
 export function createKeys({ viewRoot, go, palette, blocked }) {
   let current = null;
   let pendingG = 0;
-  let help = null;
-  let helpFocus = null;
+  let helpLayer = null;
   let viewShortcuts = [];
   const live = el("div", { id: "live-announce", class: "sr-only", role: "status", "aria-live": "polite" });
   document.body.append(live);
@@ -96,16 +96,13 @@ export function createKeys({ viewRoot, go, palette, blocked }) {
     viewShortcuts = Array.isArray(list) ? list : [];
   }
 
-  function toggleHelp(open = !help) {
-    if (help) {
-      help.remove();
-      help = null;
-      const back = helpFocus;
-      helpFocus = null;
-      if (back?.isConnected) back.focus({ preventScroll: true });
+  function toggleHelp(open = !helpLayer?.isOpen()) {
+    if (helpLayer?.isOpen()) {
+      helpLayer.close();
+      if (!open) return;
     }
     if (!open) return;
-    helpFocus = document.activeElement;
+    document.querySelector(".shortcuts-scrim")?.remove();
     const closeBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => toggleHelp(false) }, t("common.close"));
     const dialog = el(
       "div",
@@ -113,35 +110,28 @@ export function createKeys({ viewRoot, go, palette, blocked }) {
       el("div", { class: "shortcuts-head" }, el("h2", { class: "modal-title" }, t("keys.title")), closeBtn),
       el("dl", { class: "shortcut-list" }, shortcuts().map(([k, msg]) => [el("dt", {}, el("kbd", { class: "palette-kbd mono" }, k)), el("dd", {}, t(msg))])),
     );
-    help = el("div", { class: "palette-scrim shortcuts-scrim", onmousedown: (ev) => ev.target === help && toggleHelp(false) }, dialog);
-    help.addEventListener("keydown", (ev) => {
-      if (ev.key !== "Escape" && ev.key !== "?") ev.stopPropagation();
-      if (ev.key === "Tab") ev.preventDefault();
+    const scrim = el("div", { class: "palette-scrim shortcuts-scrim" }, dialog);
+    document.body.append(scrim);
+    helpLayer = openLayer({
+      node: dialog,
+      backdrop: scrim,
+      focus: closeBtn,
+      exit: [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(8px)" }],
+      onClose: () => { helpLayer = null; },
+      onClosed: () => scrim.remove(),
     });
-    document.body.append(help);
-    closeBtn.focus({ preventScroll: true });
   }
 
   // onKeydown returns true when it consumed the event.
   function onKeydown(ev) {
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
-      if (isTyping(ev.target) || blocked()) return false;
+      if (isTyping(ev.target) || (blocked() && !palette.isOpen() && !helpLayer?.isOpen())) return false;
       ev.preventDefault();
-      if (help) toggleHelp(false);
+      if (helpLayer?.isOpen()) toggleHelp(false);
       palette.isOpen() ? palette.close() : palette.open();
       return true;
     }
-    if (palette.isOpen()) {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        palette.close();
-        return true;
-      }
-      return false;
-    }
-    if (ev.key === "Escape") {
-      if (!help) return false;
-      ev.preventDefault();
+    if (ev.key === "?" && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !isTyping(ev.target) && helpLayer?.isOpen()) {
       toggleHelp(false);
       return true;
     }

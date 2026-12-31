@@ -6,6 +6,7 @@
 import { el, visibleItemAsks } from "./components.js";
 import { principalId } from "./format.js";
 import { t } from "./i18n.js";
+import { bindMenu } from "./layer.js";
 import { reveal } from "./motion.js";
 import { act } from "./optimistic.js";
 
@@ -50,9 +51,9 @@ export function actionBar(ctx, cell, view) {
   const me = principalId(ctx.me);
   const isOwner = Boolean(me && view.dossier?.owner === me);
   const [primary, more] = barActions(cell.state, isOwner);
-  const button = (name) => el("button", { type: "button", class: `btn ${TONE[name]}`, dataset: { action: name }, onclick: (e) => {
-    const menu = e.currentTarget.closest("details");
-    if (menu) reveal(menu, false, { animated: false });
+  let menuCtrl = null;
+  const button = (name) => el("button", { type: "button", class: `btn ${TONE[name]}`, dataset: { action: name }, onclick: () => {
+    menuCtrl?.close({ animated: false, restoreFocus: false });
     act(ctx, item, name);
   } }, t(`action.${name}`));
   const asks = visibleItemAsks(view)
@@ -65,7 +66,7 @@ export function actionBar(ctx, cell, view) {
   } else {
     const sum = el("summary", { class: "btn btn-ghost", "aria-label": t("action.more") }, "…");
     menu = el("details", { class: "more-menu", dataset: { more: "" } }, sum, el("div", { class: "more-items" }, more.map(button)));
-    sum.addEventListener("click", (e) => { e.preventDefault(); reveal(menu); });
+    menuCtrl = bindMenu(menu);
   }
   return el("div", { class: "action-bar", role: "group", "aria-label": t("action.bar"), dataset: { actionBar: cell.dossier_id } },
     el("div", { class: "ab-main" }, asks, primary.map(button), el("span", { class: "ab-gap" }), menu));

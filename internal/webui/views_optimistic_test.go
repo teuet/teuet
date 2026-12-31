@@ -194,7 +194,7 @@ window.fetch = (url, opts) => opts?.method === "POST" ? Promise.reject(new Error
 				p.Click(t, "[data-send-again]")
 				p.Wait(t, `document.querySelector("#action-tray").hidden`)
 				p.Wait(t, `!document.querySelector(".action-sheet")`)
-				p.eq("offline warning cleared", toastCount, "0")
+				p.Wait(t, toastCount+` === "0"`)
 				p.eq("retry sheet closed", `document.querySelector("#modal-root").textContent`, "")
 				p.Click(t, "[data-more] summary")
 				p.Click(t, "[data-action=cancel]")
@@ -248,7 +248,7 @@ func TestOptimisticUnknownAnswer(t *testing.T) {
 			p.Eval(t, `window.fetch = () => Promise.resolve(Response.json({found: true}))`)
 			p.Click(t, "[data-check]")
 			p.Wait(t, `!document.querySelector(".action-sheet")`)
-			p.eq("warning cleared", toastCount, "0")
+			p.Wait(t, toastCount+` === "0"`)
 			p.eq("panel restored after L0 answers", `String(document.querySelector(".ip-phrase").textContent === window.__before)`, "true")
 			p.eq("tray cleared", `String(document.getElementById("action-tray").hidden)`, "true")
 		})
@@ -300,7 +300,7 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 		p.Wait(t, `window.__result === "undone"`)
 		p.eq("undo cancels the timer", `String(window.__clock.timers.has(window.__send[0]))`, "false")
 		p.eq("phrase restored", rowPhrase, phraseW8)
-		p.eq("toast gone", toastCount, "0")
+		p.Wait(t, toastCount+` === "0"`)
 		p.eq("no pending mark", `String(document.querySelector('.item-row[data-key="O4.KR2.W8"]').hasAttribute("data-pending"))`, "false")
 		p.Eval(t, `void window.__send[1].run()`) // a callback that fires all the same must find the job undone
 		p.advance(5000, 0)                       // past the original 5s
@@ -449,7 +449,7 @@ func TestOptimisticActionUndoRollbackAndHeldConfirm(t *testing.T) {
 			t.Errorf("first write = %+v", posts[0])
 		}
 		// The clock stands still and the first write is still unanswered: the second action is not queued yet.
-		p.eq("the second action waits for the first", undoToasts, "0")
+		p.Wait(t, undoToasts+` === "0"`)
 		close(hold)
 		p.Wait(t, `window.__result === "sent" && document.querySelector("#toast-stack [data-undo]")`)
 		p.eq("second is queued, not sent", `String(document.querySelectorAll("#toast-stack [data-undo]").length)`, "1")

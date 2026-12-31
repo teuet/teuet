@@ -92,7 +92,7 @@
   }
   .nav-tab { flex: 1 1 0; min-width: 44px; height: 44px; min-height: 44px; padding: 0; font-size: 13px; border-bottom: 2px solid transparent; margin: 0; }
   .nav-tab.active, .nav-tab[aria-current="page"] { border-bottom-color: var(--accent); }
-  .account-panel { position: fixed; right: max(12px, var(--sar)); top: calc(var(--topbar) + 6px); }
+  .account-panel { position: fixed; right: max(12px, var(--sar)); top: calc(var(--sat) + var(--bar-height) + 3px); }
   #health-banner { padding-left: max(14px, var(--sal)); padding-right: max(14px, var(--sar)); }
 }
 

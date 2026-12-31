@@ -84,7 +84,7 @@ export function animate(node, frames, { dur = "base", easing, ...rest } = {}) {
   return node.animate(frames, { duration, easing: easing ?? cssVar("--ease-out", "ease-out"), ...rest });
 }
 
-function run(node, frames, options, fx = null, onEnd = null) {
+function run(node, frames, options, fx = null, onEnd = null, clearFill = false) {
   if (typeof node?.animate !== "function" || !claim(node, fx)) {
     onEnd?.();
     return Promise.resolve();
@@ -99,6 +99,7 @@ function run(node, frames, options, fx = null, onEnd = null) {
       running.delete(entry);
       if (cancel) try { a.cancel?.(); } catch { /* ignore */ }
       onEnd?.();
+      if (!cancel && clearFill) try { a.cancel?.(); } catch { /* ignore */ }
       resolve();
     };
     const entry = { node, end: () => finish(true) };
@@ -286,12 +287,23 @@ export function enter(node, fx = null) {
   return run(node, [{ height: "0px", overflow: "hidden" }, { height: `${h}px`, overflow: "hidden" }], opts, fx);
 }
 
-export function leave(node, fx = null) {
-  if (still(node, fx)) return Promise.resolve(node.remove());
+export function leave(node, opt = null) {
+  const custom = Boolean(opt && typeof opt === "object" && !isBudget(opt) && ("frames" in opt || "onEnd" in opt || "remove" in opt || "dur" in opt));
+  const fx = custom ? (opt.fx ?? null) : opt;
+  const finish = () => {
+    if (custom && opt.onEnd) opt.onEnd();
+    else if (!custom || opt.remove !== false) node.remove();
+  };
+  if (!node || still(node, fx) || (custom && reduced())) return Promise.resolve(finish());
+  if (custom) {
+    const frames = opt.frames || [{ opacity: 1 }, { opacity: 0 }];
+    const opts = { duration: opt.dur ?? DUR.leave, easing: opt.easing ?? cssVar("--ease-out", "ease-out"), fill: "forwards" };
+    return run(node, frames, opts, fx, finish, true);
+  }
   const opts = { duration: reduced() ? DUR.reduced : DUR.leave, easing: cssVar("--ease-in-out", "ease-in-out") };
   const h = node.getBoundingClientRect?.().height ?? 0;
   const frames = reduced() ? [{ opacity: 1 }, { opacity: 0 }] : [{ height: `${h}px`, opacity: 1, overflow: "hidden" }, { height: "0px", opacity: 0, overflow: "hidden" }];
-  return run(node, frames, opts, fx, () => node.remove());
+  return run(node, frames, opts, fx, finish);
 }
 
 export function flip(nodes, mutate, fx = null) {

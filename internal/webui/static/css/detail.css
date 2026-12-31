@@ -231,7 +231,7 @@
   margin: var(--space-2) var(--space-4); z-index: auto;
 }
 .item-panel > .toast-stack:empty { display: none; }
-.item-panel .toast { flex: none; animation: none; }
+.item-panel .toast { flex: none; animation: fade-in 160ms var(--ease-out); }
 .toast { position: relative; display: flex; align-items: center; gap: var(--space-2); overflow: hidden; }
 .toast-text { flex: 1 1 auto; }
 .toast-btn { color: inherit; border-color: currentColor; min-height: 32px; }

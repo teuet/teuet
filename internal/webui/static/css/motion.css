@@ -47,6 +47,9 @@ html, body { overflow-anchor: none; }
 [data-pull="refreshing"]::before { animation: m-spin 800ms linear infinite; }
 @keyframes m-spin { to { transform: rotate(360deg); } }
 
+/* A closing layer takes no more clicks and never delays the next action. */
+[data-leaving="true"] { pointer-events: none !important; }
+
 /* Pause lasting CSS motion whenever the page is hidden. */
 :root[data-page-hidden="true"] *,
 :root[data-page-hidden="true"] *::before,

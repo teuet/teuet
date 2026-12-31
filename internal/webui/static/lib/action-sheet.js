@@ -209,6 +209,8 @@ export function openActionSheet(ctx, spec) {
     status,
     el("div", { class: "sheet-actions" }, closeBtn, el("span", { class: "sheet-gap", "aria-hidden": "true" }), checkBtn, againBtn, confirmBtn, hold),
     holdAlt);
+  if (rec.state !== "draft") setPhase(rec.state === "empty" ? "empty" : "unknown", { time: fmtTime(rec.attemptAt) });
+  refresh();
   ctx.openModal({ title: spec.title, body, sheet: true });
 
   if (isSelect && spec.field.load) {
@@ -223,7 +225,6 @@ export function openActionSheet(ctx, spec) {
     });
   }
 
-  if (rec.state !== "draft") setPhase(rec.state === "empty" ? "empty" : "unknown", { time: fmtTime(rec.attemptAt) });
   const off = act.subscribe((list) => {
     if (!body.isConnected) return off();
     if (busy || rec.state === "draft") return;
@@ -234,7 +235,6 @@ export function openActionSheet(ctx, spec) {
     if (rec.state === "empty") setPhase("empty");
     refresh();
   });
-  refresh();
   return { body, reason, status };
 }
 

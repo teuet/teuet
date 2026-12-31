@@ -7,6 +7,7 @@ import { el, humanToken, principal, renderEmptyState, renderErrorState, renderSt
 import { renderCommit } from "./lib/diff.js";
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
 import { createKeys, paletteKey } from "./lib/keys.js";
+import { bindMenu, dismissMessage, hasOpenLayer, openLayer } from "./lib/layer.js";
 import { frame, reduced, reveal, skeleton, watchPageVisibility } from "./lib/motion.js";
 import { createPalette, initTheme, toggleTheme } from "./lib/palette.js";
 
@@ -508,8 +509,7 @@ function openLoginModal(notice = "") {
 
   // The form's own "Cancel" button is this dialog's one dismiss action; suppress the header's
   // redundant "Close" button so the dialog offers a single way to back out (W67 requirement 3).
-  openModal({ title: t("shell.authTitle"), body: form, logo: true, dismiss: false });
-  setTimeout(() => input.focus(), 0);
+  openModal({ title: t("shell.authTitle"), body: form, logo: true, dismiss: false, focus: input });
 }
 
 async function handleLogout() {
@@ -533,10 +533,12 @@ async function handleLogout() {
 
 // --- Modal & Toast Helpers ---
 
+let modalLayer = null;
+
 // dismiss defaults to true (a header "Close" button); pass false when the body already
 // supplies its own single dismiss action (e.g. the sign-in dialog's "Cancel"), so the dialog
 // never offers two controls that do the same thing.
-function openModal({ title = t("shell.dialog"), body = null, actions = null, sheet = false, logo = false, dismiss = true } = {}) {
+function openModal({ title = t("shell.dialog"), body = null, actions = null, sheet = false, logo = false, dismiss = true, focus = null } = {}) {
   if (!dom?.modalRoot || !dom?.modalBackdrop) return;
   dom.modalRoot.textContent = "";
   dom.modalRoot.classList.toggle("sheet", sheet);
@@ -555,10 +557,24 @@ function openModal({ title = t("shell.dialog"), body = null, actions = null, she
   );
   dom.modalBackdrop.classList.remove("hidden");
   dom.modalRoot.classList.remove("hidden");
+  modalLayer = openLayer({
+    node: dom.modalRoot,
+    backdrop: dom.modalBackdrop,
+    focus,
+    exit: () => (dom.modalRoot.classList.contains("sheet") && matchMedia("(max-width: 640px)").matches
+      ? [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(24px)" }]
+      : [{ opacity: 1, transform: "translate(-50%, -50%)" }, { opacity: 0, transform: "translate(-50%, calc(-50% + 8px))" }]),
+    onClosed: () => {
+      dom.modalBackdrop.classList.add("hidden");
+      dom.modalRoot.classList.add("hidden");
+      dom.modalRoot.textContent = "";
+    },
+  });
 }
 
 function closeModal() {
   if (!dom?.modalRoot || !dom?.modalBackdrop) return;
+  if (modalLayer?.isOpen()) return void modalLayer.close();
   dom.modalBackdrop.classList.add("hidden");
   dom.modalRoot.classList.add("hidden");
   dom.modalRoot.textContent = "";
@@ -570,21 +586,19 @@ function toast(message, tone = "info", durationMs = 4200) {
   const node = el("div", { class: `toast toast-${kind}`, role: kind === "danger" ? "alert" : "status" }, String(message));
   dom.toastStack.appendChild(node);
   setTimeout(() => {
-    node.remove();
+    dismissMessage(node);
   }, durationMs);
 }
 
 // --- Slide-over EvidenceDrawer (SPEC §14.2: drill-down to audit events & CAS artifacts) ---
 
-let drawerOpener = null;
+let drawerLayer = null;
 
 function closeDrawer() {
   if (!dom?.drawer || !dom?.drawerBackdrop) return;
+  if (drawerLayer?.isOpen()) return void drawerLayer.close();
   dom.drawer.classList.add("hidden");
   dom.drawerBackdrop.classList.add("hidden");
-  const back = drawerOpener;
-  drawerOpener = null;
-  if (back?.isConnected) back.focus({ preventScroll: true });
 }
 
 function renderAuditRowBlock(row) {
@@ -707,9 +721,6 @@ async function openEvidence({
   eventCount = 0, artifactCount = 0, scope = "", window: evWindow = null,
 } = {}) {
   if (!dom?.drawer || !dom?.drawerBackdrop) return;
-  if (dom.drawer.classList.contains("hidden")) {
-    drawerOpener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
-  }
   let evList = Array.from(new Set((eventIDs || []).filter(Boolean)));
   const hashSet = new Set((artifactHashes || []).filter(Boolean));
   if (autoLoadArtifact) hashSet.add(autoLoadArtifact);
@@ -719,7 +730,16 @@ async function openEvidence({
   dom.drawerBody.textContent = "";
   dom.drawerBackdrop.classList.remove("hidden");
   dom.drawer.classList.remove("hidden");
-  dom.drawerClose?.focus({ preventScroll: true });
+  drawerLayer = openLayer({
+    node: dom.drawer,
+    backdrop: dom.drawerBackdrop,
+    focus: dom.drawerClose,
+    exit: [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateX(24px)" }],
+    onClosed: () => {
+      dom.drawer.classList.add("hidden");
+      dom.drawerBackdrop.classList.add("hidden");
+    },
+  });
 
   if (evList.length === 0 && hashSet.size === 0 && scope && (eventCount > 0 || artifactCount > 0)) {
     dom.drawerBody.appendChild(el("div", { class: "loading-state small" }, t("shell.loadingEvents")));
@@ -1195,15 +1215,9 @@ export async function start() {
     const same = state.route?.hash === route.hash || (route.view === "work" && dom.viewRoot.firstElementChild?.dataset.view === "work");
     renderActiveRoute({ silent: same });
   });
-  dom.accountMenu?.querySelector("summary")?.addEventListener("click", (ev) => {
-    ev.preventDefault();
-    reveal(dom.accountMenu);
-  });
+  bindMenu(dom.accountMenu);
   dom.drawerClose?.addEventListener("click", closeDrawer);
-  dom.drawerBackdrop?.addEventListener("click", closeDrawer);
-  dom.modalBackdrop?.addEventListener("click", closeModal);
 
-  const layerOpen = (node) => node && !node.classList.contains("hidden");
   const palette = createPalette({
     views: Object.keys(VIEWS),
     go: navigate,
@@ -1211,19 +1225,13 @@ export async function start() {
     announce: (msg) => keys.announce(msg),
     viewCommands: () => viewCommands,
   });
-  const keys = createKeys({ viewRoot: dom.viewRoot, go: navigate, palette, blocked: () => layerOpen(dom.modalRoot) || layerOpen(dom.drawer) });
+  const keys = createKeys({ viewRoot: dom.viewRoot, go: navigate, palette, blocked: hasOpenLayer });
   setViewShortcuts = keys.setViewShortcuts;
   state.announce = keys.announce;
   dom.btnSearch?.addEventListener("click", () => (palette.isOpen() ? palette.close() : palette.open()));
   window.addEventListener("keydown", (ev) => {
     if (keys.onKeydown(ev) || ev.key !== "Escape") return;
-    if (layerOpen(dom.modalRoot)) {
-      closeModal();
-    } else if (layerOpen(dom.drawer)) {
-      closeDrawer();
-    } else {
-      keys.collapse();
-    }
+    keys.collapse();
   });
 
   window.addEventListener("hashchange", () => {
