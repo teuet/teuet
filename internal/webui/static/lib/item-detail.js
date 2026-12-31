@@ -461,7 +461,7 @@ function partRows(ctx, item, stage, step, entries, present) {
   const latestEffect = latestSideEffect(of("effect"));
   const workRunRow = (r) => {
     const delivered = r === lastRun && deliveryIsCurrent(d, view);
-    const transcript = (view.stage_artifacts || []).find((g) => g.stage === stage && g.run_id === r.id)?.artifacts?.find((a) => canOpenTranscript(ctx, a));
+    const transcript = (view.stage_artifacts || []).find((g) => g.run_id === r.id)?.artifacts?.find((a) => canOpenTranscript(ctx, a));
     const label = t("detail.attempts.transcript");
     return [row(...[
       runLabel(r),

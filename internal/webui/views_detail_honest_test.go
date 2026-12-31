@@ -440,6 +440,7 @@ func TestPresentRoundMatchesCLI(t *testing.T) {
 	}
 	repaired := makeDossier("Repaired by the reviewer", checks...)
 	repair := domain.SHA256Hex([]byte("reviewer-delivery"))
+	reviewLog := domain.SHA256Hex([]byte("reviewer-log"))
 
 	check(db.Update(ctx, func(tx store.Tx) error {
 		ev := func(kind domain.EventKind, ek domain.EntityKind, eid domain.ID, did *domain.ID, at time.Time, detail domain.EventDetail) domain.AuditRow {
@@ -452,6 +453,7 @@ func TestPresentRoundMatchesCLI(t *testing.T) {
 		for _, a := range []domain.Artifact{
 			{SHA256: sha1, Type: domain.ArtifactPatch, SchemaVer: 1, CASRef: "cas://sha1", Size: 120, RetentionClass: "standard", SecretScan: domain.ScanClean},
 			{SHA256: repair, Type: domain.ArtifactCommit, SchemaVer: 1, CASRef: "cas://repair", Size: 90, RetentionClass: "standard", SecretScan: domain.ScanClean},
+			{SHA256: reviewLog, Type: domain.ArtifactLog, SchemaVer: 1, CASRef: "cas://review-log", Size: 64, RetentionClass: "standard", SecretScan: domain.ScanClean},
 			{SHA256: evSha, Type: domain.ArtifactTestReceipt, SchemaVer: 1, CASRef: "cas://ev", Size: 42, RetentionClass: "standard", SecretScan: domain.ScanClean},
 		} {
 			if err := tx.InsertArtifact(ctx, a, ev(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(a.SHA256), nil, t0, domain.EventDetail{})); err != nil {
@@ -580,9 +582,13 @@ func TestPresentRoundMatchesCLI(t *testing.T) {
 		if err := tx.InsertVerdict(ctx, v, ev(domain.EventVerdictRecorded, domain.EntityVerdict, v.ID, &repaired.ID, t2, domain.EventDetail{})); err != nil {
 			return err
 		}
-		link := domain.ArtifactLink{ID: "repair-link", ArtifactSHA256: repair, DossierID: repaired.ID, IntentRev: 1, RunID: &reviewer, LinkedAt: t2}
-		if err := tx.InsertArtifactLink(ctx, link, ev(domain.EventArtifactLinked, domain.EntityLink, link.ID, &repaired.ID, t2, domain.EventDetail{})); err != nil {
-			return err
+		for _, link := range []domain.ArtifactLink{
+			{ID: "repair-link", ArtifactSHA256: repair, DossierID: repaired.ID, IntentRev: 1, RunID: &reviewer, LinkedAt: t2},
+			{ID: "repair-log", ArtifactSHA256: reviewLog, DossierID: repaired.ID, IntentRev: 1, RunID: &reviewer, LinkedAt: t2},
+		} {
+			if err := tx.InsertArtifactLink(ctx, link, ev(domain.EventArtifactLinked, domain.EntityLink, link.ID, &repaired.ID, t2, domain.EventDetail{})); err != nil {
+				return err
+			}
 		}
 		pass := func(run, check domain.ID, sha domain.Hash, at time.Time) error {
 			p := domain.ProbeResult{ID: ids.NewID(), DossierID: repaired.ID, IntentRev: 1, RunID: run, CheckID: check,
@@ -735,15 +741,18 @@ func TestPresentRoundMatchesCLI(t *testing.T) {
 			return [sec.querySelector(".ip-meta").textContent, current, earlier].join(" | ");
 		}).join("\n")`)
 		want := strings.Join([]string{
-			"delivery " + string(repair[:7]) + " · rev 1 · 3 artifacts · reviewer · opus · 1 from earlier attempts | 1 | 1",
+			"delivery " + string(repair[:7]) + " · rev 1 · 4 artifacts · reviewer · opus · 1 from earlier attempts | 1 | 1",
 			"5/5 probes · 1 from earlier attempts | 5 | 1",
-			"repaired by the reviewer | 2 | 0",
+			"repaired by the reviewer | 3 | 0",
 			"skipped (confirmed before this stage) | 0 | 0",
 			"merge aaaaaaa | 1 | 0",
 			"confirmed | 0 | 0",
 		}, "\n")
 		if got != want {
 			t.Errorf("%s: repair stage heads and rows\n%s\nwant\n%s", vp.name, got, want)
+		}
+		if row := js(`return document.querySelector('[data-item-panel] [data-stage="work"] .ip-stage-body > [data-rec="run"]').textContent`); !strings.Contains(row, "Transcript") || strings.Contains(row, "no transcript yet") {
+			t.Errorf("%s: reviewer repair row in Build = %q, want Transcript link", vp.name, row)
 		}
 		shoot("case5-repaired-" + vp.name)
 		browser.Eval(t, `localStorage.setItem("teuet.lang", "zh"); localStorage.setItem("teuet.theme", "dark")`)
