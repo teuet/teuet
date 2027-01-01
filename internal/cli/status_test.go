@@ -204,7 +204,7 @@ func TestStatusAskCommand(t *testing.T) {
 
 func TestStatusCloseCommand(t *testing.T) {
 	line := domain.StatusLine{Group: domain.StatusNeedsYou, Ref: "id-kr-000000kr000001", Title: "Ship v1", Why: "kr_landed", Next: "close", Since: testTime.Add(-time.Hour)}
-	want := "Ship v1 [kr000001]  has no remaining work  1h ago  next: close it or add work  `teuet kr close kr000001`"
+	want := "Ship v1 [kr000001]  has no remaining work  1h ago  next: close only when the goal is met and the owner asks, or add work  `teuet kr close kr000001`"
 	if got := statusText(line, testTime); got != want {
 		t.Errorf("statusText = %q, want %q", got, want)
 	}
@@ -213,8 +213,8 @@ func TestStatusCloseCommand(t *testing.T) {
 		t.Errorf("l3 wait = %q, want %q", woke, want)
 	}
 	line.Group = domain.StatusSupervisor
-	if got := statusCommand(line); got != "teuet kr close kr000001 --reason REASON" {
-		t.Errorf("statusCommand for the supervisor = %q, want one with a reason", got)
+	if got, want := statusText(line, testTime), "next: close only when the goal is met and the owner asks, or add work  `teuet kr close kr000001 --reason REASON`"; !strings.HasSuffix(got, want) {
+		t.Errorf("statusText for the supervisor = %q, want the condition before the command: %q", got, want)
 	}
 	line.Group = domain.StatusWaiting
 	if got := statusCommand(line); got != "" {

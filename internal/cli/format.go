@@ -239,7 +239,7 @@ var statusWhys = map[string]string{
 
 var statusNexts = map[string]string{
 	"answer": "answer it", "answer_alert": "answer changed or accepted", "approve": "approve or reject", "decide": "decide how it goes on", "look": "look into it",
-	"acknowledge": "acknowledge or dismiss it", "close": "close it or add work", "coordinate": "the coordinator decides", "reactivate": "reactivate it",
+	"acknowledge": "acknowledge or dismiss it", "close": "close only when the goal is met and the owner asks, or add work", "coordinate": "the coordinator decides", "reactivate": "reactivate it",
 	"resume": "resumes", "start": "starts by itself", "retry": "tries again", "reset": "resets",
 }
 

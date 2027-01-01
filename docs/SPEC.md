@@ -304,6 +304,7 @@ Humans add and edit Objectives and Key Results directly.
 An L3 does so (title, owner, start and due date, expected values, target value, priority, close, reopen, move) only for its own person and with a verified relayed message (§7.5).
 A KR owner's L3 may update `current_value` and the recheck rate without a quote.
 It may also close a key result of its person without one when the key result has had items, all are confirmed or cancelled, and either its due date has passed or `--reason` says how the target was met.
+A status line that names `kr close` states the condition before the command: the goal is met and the owner asks.
 A key result without an owner belongs to the member who created it.
 The event records the reason, or that the date has passed, and the supervisor; Activity shows both, and `teuet kr reopen` of the person opens it again.
 

@@ -10,7 +10,8 @@ import (
 )
 
 // TestSupervisorClosesAKeyResultOfItsPerson pins what the supervisor may do without the words of its
-// person (SPEC §2.6.1): close a goal whose items are all over, past its date or with a reason.
+// person (SPEC §2.6.1): close a key result whose items are all over, past its date or with a reason,
+// but never an objective.
 func TestSupervisorClosesAKeyResultOfItsPerson(t *testing.T) {
 	f := newFixture(t)
 	ctx, at := t.Context(), f.clock.at
@@ -30,6 +31,11 @@ func TestSupervisorClosesAKeyResultOfItsPerson(t *testing.T) {
 		}
 		return kr
 	}
+	objective := unwrap(f.svc.CreateObjective(ctx, aliceOwner, "Nothing open", 1))(t)
+	if err := f.svc.SetObjectiveClosed(ctx, aliceSupervisor, objective.ID, true); !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "needs the words of its person") {
+		t.Errorf("closing an objective without the words of its person = %v, want a refusal that asks for them", err)
+	}
+	equal(t, "objective closed", f.db.tx.objectives[objective.ID].Closed, false)
 	done := []domain.DossierState{domain.DossierConfirmed, domain.DossierCancelled}
 	for _, tc := range []struct {
 		name   string
