@@ -156,8 +156,21 @@ func askNotice(ctx context.Context, r store.Reader, owner domain.ID, ev domain.A
 		return waitNoticeRef{}, false, err
 	}
 	if !domain.WorkRequestAsk(ask) {
-		if len(ask.DossierIDs) != 0 || ask.Addressee != owner || ev.Kind != domain.EventAskAnswered || ask.AnswerOption == nil {
+		if len(ask.DossierIDs) != 0 || ev.Kind != domain.EventAskAnswered || ask.AnswerOption == nil {
 			return waitNoticeRef{}, false, nil
+		}
+		if ask.Addressee != owner {
+			opened, err := r.LatestAudit(ctx, store.AuditFilter{EntityID: &ask.ID, Kinds: []domain.EventKind{domain.EventAskOpened}})
+			if errors.Is(err, store.ErrNotFound) {
+				return waitNoticeRef{}, false, nil
+			}
+			if err != nil || opened.Actor != l0 || len(opened.Detail.RelatedIDs) != 1 {
+				return waitNoticeRef{}, false, err
+			}
+			original, err := r.Ask(ctx, opened.Detail.RelatedIDs[0])
+			if err != nil || original.Addressee != owner {
+				return waitNoticeRef{}, false, err
+			}
 		}
 		text := fmt.Sprintf("%s: %s", ask.Question, *ask.AnswerOption)
 		if reason, ok := changeString(ev, "reason"); ok {

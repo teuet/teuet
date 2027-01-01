@@ -32,7 +32,7 @@ func TestStoredNoticesEndWithTheirCause(t *testing.T) {
 		HostedL3: &domain.HostedL3Report{MemberID: owner.ID, Epoch: 1, SessionID: "sess-1", AttentionKind: domain.L3AttentionAwaitingApproval},
 		Runtimes: []string{"fake"}, Upgrade: &domain.NodeUpgradeReport{Version: "v0.1.0", Policy: "notify", Available: "v0.2.0", RollbackReason: "doctor failed"}}
 
-	for _, mode := range []string{"answered", "over", "another problem", "retired", "paused", "manual"} {
+	for _, mode := range []string{"answered", "timed out", "over", "another problem", "retired", "paused", "manual"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "ledger.db")
@@ -97,6 +97,10 @@ func TestStoredNoticesEndWithTheirCause(t *testing.T) {
 			expect("cause stands", domain.AskOpen)
 
 			switch mode {
+			case "timed out":
+				clock.at = clock.at.Add(24 * time.Hour)
+				check(t, svc.Sweep(ctx))
+				expect("expired", domain.AskTimedOut)
 			case "answered":
 				for key := range questions {
 					unwrap(svc.AnswerAsk(ctx, owner, AskAnswer{AskID: domain.ID(key), Option: "acknowledge"}))(t)

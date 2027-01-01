@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -57,6 +58,10 @@ func TestNodeCannotOpenAskHTTP(t *testing.T) {
 
 func TestRunAndPlannerStillOpenAsks(t *testing.T) {
 	handler := newTestServer(t, Config{Service: newTestKernel()}).Handler(TransportHTTP)
+	res := hit(handler, http.MethodPost, "/api/v1/asks", "run-secret", `{"kind":"authorization","question":"Proceed?","options":["yes","no"]}`)
+	if res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "teuet ask open --dossier") {
+		t.Fatalf("run without an item = %d: %s", res.Code, res.Body)
+	}
 	for _, tc := range []struct {
 		name, token string
 	}{

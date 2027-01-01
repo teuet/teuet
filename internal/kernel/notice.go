@@ -109,13 +109,6 @@ func (c command) endNotices(over func(topic, rest string, notice domain.Alert) b
 	return nil
 }
 
-// storedNotice reports whether an older version asked somebody to acknowledge what is a notice about
-// a sign-in, a session or a node today. Such a question names no item.
-func storedNotice(ask domain.Ask) bool {
-	return ask.State == domain.AskOpen && ask.Kind == domain.AskAuthorization && len(ask.DossierIDs) == 0 &&
-		slices.Equal(ask.Options, []string{"acknowledge"})
-}
-
 // endStoredNotices withdraws the stored notices whose cause is over.
 func (c command) endStoredNotices(over func(ask domain.Ask) bool) error {
 	asks, err := c.tx.Asks(c.ctx, nil)
@@ -124,7 +117,7 @@ func (c command) endStoredNotices(over func(ask domain.Ask) bool) error {
 	}
 	c.actor = l0
 	for _, ask := range asks {
-		if !storedNotice(ask) || !over(ask) {
+		if ask.State != domain.AskOpen || !ask.StoredNotice() || !over(ask) {
 			continue
 		}
 		if _, err := c.closeAskWithReason(ask, domain.AskWithdrawn, nil, nil, false, "", "condition_cleared"); err != nil {
@@ -306,7 +299,7 @@ func nodeNotices(req HeartbeatRequest, observer, sharesWorker bool, target strin
 	}
 	maps.DeleteFunc(next, func(key, message string) bool {
 		return now[key] == message && !slices.ContainsFunc(asks, func(ask domain.Ask) bool {
-			return storedNotice(ask) && ask.RootCauseKey == key && ask.Question != message
+			return ask.State == domain.AskOpen && ask.StoredNotice() && ask.RootCauseKey == key && ask.Question != message
 		})
 	})
 	return next

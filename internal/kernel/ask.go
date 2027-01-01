@@ -17,6 +17,9 @@ import (
 
 func hasText(s string) bool { return strings.TrimSpace(s) != "" }
 
+// ErrRunAskNeedsItem gives both the HTTP scope check and L0 the same command hint.
+var ErrRunAskNeedsItem = fmt.Errorf("%w: a run must name its own item with teuet ask open --dossier ITEM --kind KIND --question TEXT --option OPTION", ErrForbidden)
+
 func questionItem(d domain.Dossier) string {
 	return fmt.Sprintf("item %s (%q)", d.Handle.Handle, redact(d.DisplayTitle()))
 }
@@ -77,7 +80,7 @@ func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRe
 	}
 	if len(req.DossierIDs) == 0 {
 		if actor.Kind == domain.PrincipalRun {
-			return domain.Ask{}, fmt.Errorf("%w: a run must name its own item with teuet ask open --dossier ITEM --kind KIND --question TEXT --option OPTION", ErrForbidden)
+			return domain.Ask{}, ErrRunAskNeedsItem
 		}
 		if !canPlan(actor) {
 			return domain.Ask{}, ErrForbidden

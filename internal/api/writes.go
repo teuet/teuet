@@ -249,8 +249,13 @@ func (s *Server) recordVerdict(r *http.Request, auth domain.AuthenticatedPrincip
 }
 
 func (s *Server) openAsk(r *http.Request, auth domain.AuthenticatedPrincipal, req kernel.AskRequest) (domain.Ask, error) {
-	if role(auth) == run && (len(req.DossierIDs) != 1 || req.DossierIDs[0] != *auth.Scope.DossierID) {
-		return domain.Ask{}, errForbidden
+	if role(auth) == run {
+		if len(req.DossierIDs) == 0 {
+			return domain.Ask{}, kernel.ErrRunAskNeedsItem
+		}
+		if len(req.DossierIDs) != 1 || req.DossierIDs[0] != *auth.Scope.DossierID {
+			return domain.Ask{}, errForbidden
+		}
 	}
 	return s.cfg.Service.OpenAsk(r.Context(), auth.Principal, req)
 }

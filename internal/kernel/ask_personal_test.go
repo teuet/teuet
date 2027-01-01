@@ -93,7 +93,8 @@ func TestQuestionWithoutItemRoutesToDeputy(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: owner.ID, DeputyID: &aliceOwner.ID}))(t)
-	a := unwrap(f.svc.OpenAsk(ctx, owner, AskRequest{
+	supervisor := domain.Principal{ID: owner.ID, Kind: domain.PrincipalL3}
+	a := unwrap(f.svc.OpenAsk(ctx, supervisor, AskRequest{
 		Kind: domain.AskProductTradeoff, Addressee: owner.ID, Question: "Which?", Options: []string{"a", "b"},
 		TimeoutDefault: domain.TimeoutRouteToDeputy,
 	}))(t)
@@ -103,5 +104,18 @@ func TestQuestionWithoutItemRoutesToDeputy(t *testing.T) {
 	lines := unwrap(f.svc.AttentionView(ctx, aliceOwner, aliceOwner.ID))(t).Owner
 	if len(lines) != 1 || lines[0].Ask == nil || lines[0].Ask.Question != a.Question || len(lines[0].Ask.DossierIDs) != 0 {
 		t.Fatalf("deputy decisions: %+v", lines)
+	}
+	// The answer belongs to the original member even if the appointment has ended.
+	unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: owner.ID}))(t)
+	cursor := waitCursor(t, f)
+	unwrap(f.svc.AnswerAsk(ctx, aliceOwner, AskAnswer{AskID: lines[0].Ask.ID, Option: "b"}))(t)
+	for _, member := range []domain.ID{supervisor.ID, aliceSupervisor.ID, "other"} {
+		news := unwrap(f.svc.(*service).checkWaitInbox(ctx, &f.db.tx, member, cursor, ""))(t)
+		notices := news.result.Notices
+		if member == "other" {
+			equal(t, "unrelated supervisor", len(notices), 0)
+		} else if len(notices) != 1 || notices[0].Author != aliceOwner || !strings.Contains(notices[0].Text, "Which?: b") {
+			t.Fatalf("answer for %s: %+v", member, notices)
+		}
 	}
 }
