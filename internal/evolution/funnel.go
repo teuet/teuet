@@ -15,7 +15,13 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+// ErrAntiPatternScope means an added anti-pattern reaches none of the relevant items.
+var ErrAntiPatternScope = errors.New("anti-pattern out of scope")
+
 func isComparableProposal(p domain.Proposal) bool {
+	if p.State != domain.ProposalDraft || p.CreatedBy.Kind == domain.PrincipalHuman || needsApproval(p.Diff) {
+		return false
+	}
 	d := p.Diff
 	hasComparable := len(d.AddGlobalRules) > 0 || len(d.AddAntiPatterns) > 0 || len(d.UpsertLenses) > 0
 	hasOther := len(d.BriefTemplates) > 0 || d.Thresholds != nil || d.Autonomy != nil ||
@@ -63,22 +69,26 @@ func comparingChangeIDs(ctx context.Context, r store.Reader, proposalID domain.I
 	return ids, nil
 }
 
+// Reviewer rules enter the pack pending approval without using comparison slots.
+func comparisonChangeCount(diff domain.PolicyDiff) int {
+	adding := len(diff.AddAntiPatterns) + len(diff.UpsertLenses)
+	for _, r := range diff.AddGlobalRules {
+		if !r.ReadBy(domain.RunReviewer) {
+			adding++
+		}
+	}
+	return adding
+}
+
 func (e *engine) tryStartComparison(ctx context.Context, tx store.Tx, p domain.Proposal, now time.Time) (*domain.Proposal, error) {
-	if p.State != domain.ProposalDraft || !now.Before(p.ExpiresAt) || p.CreatedBy.Kind == domain.PrincipalHuman ||
-		!isComparableProposal(p) || needsApproval(p.Diff) {
+	if !isComparableProposal(p) || !now.Before(p.ExpiresAt) {
 		return nil, nil
 	}
 	_, payload, err := genome.ReadPolicyPack(ctx, tx, "")
 	if err != nil {
 		return nil, err
 	}
-	adding := len(p.Diff.AddAntiPatterns) + len(p.Diff.UpsertLenses)
-	for _, r := range p.Diff.AddGlobalRules {
-		if !r.ReadBy(domain.RunReviewer) {
-			adding++
-		}
-	}
-	if genome.ComparingCount(payload)+adding > genome.MaxComparingChanges {
+	if genome.ComparingCount(payload)+comparisonChangeCount(p.Diff) > genome.MaxComparingChanges {
 		return nil, nil
 	}
 	reason := cmp.Or(p.Title, p.SkipJustification)
@@ -125,6 +135,42 @@ func (e *engine) tryStartComparison(ctx context.Context, tx store.Tx, p domain.P
 	return &updated, nil
 }
 
+// Check the same tag scope as a brief, before the comparison splits items in half.
+func antiPatternRefusal(ctx context.Context, r store.Reader, p domain.Proposal) (string, error) {
+	if len(p.Diff.AddAntiPatterns) == 0 {
+		return "", nil
+	}
+	var items [][]string
+	if len(p.NamedFailures) == 0 {
+		dossiers, err := r.Dossiers(ctx)
+		if err != nil {
+			return "", err
+		}
+		for _, d := range dossiers {
+			items = append(items, d.Tags)
+		}
+	} else {
+		for _, id := range p.NamedFailures {
+			d, err := r.Dossier(ctx, id)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return "", err
+			}
+			items = append(items, d.Tags)
+		}
+	}
+	tags := genome.TagSet(slices.Concat(items...))
+	for i, ap := range p.Diff.AddAntiPatterns {
+		if !genome.TagsOverlap(tags, ap.Tags) {
+			return fmt.Sprintf("anti-pattern %d (%q) with tags %q matches none of %d items checked; %s",
+				i+1, ap.ID, ap.Tags, len(items), itemTagSummary(items)), nil
+		}
+	}
+	return "", nil
+}
+
 func (e *engine) TryStartWaiting(ctx context.Context, tx store.Tx, now time.Time) error {
 	draft := domain.ProposalDraft
 	proposals, err := tx.Proposals(ctx, &draft)
@@ -135,6 +181,13 @@ func (e *engine) TryStartWaiting(ctx context.Context, tx store.Tx, now time.Time
 		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
 	})
 	for _, p := range proposals {
+		reason, err := antiPatternRefusal(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			continue
+		}
 		if _, err := e.tryStartComparison(ctx, tx, p, now); err != nil {
 			return err
 		}
@@ -189,6 +242,13 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 	if _, err := e.genome.ValidatePolicyDiff(payload, actor, genome.ProposalPromotion(p)); err != nil {
 		return domain.Proposal{}, err
 	}
+	if waitsForApproval(payload, p) {
+		p.State = domain.ProposalAwaitingApproval
+	}
+	if count := comparisonChangeCount(p.Diff); count > genome.MaxComparingChanges && isComparableProposal(p) {
+		return domain.Proposal{}, fmt.Errorf("%w: %d changes to compare, limit %d, propose the one smallest change",
+			genome.ErrComparingCapExceeded, count, genome.MaxComparingChanges)
+	}
 	if draft.ProposerRunID != nil {
 		rows, err := tx.Proposals(ctx, nil)
 		if err != nil {
@@ -219,8 +279,10 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 			return domain.Proposal{}, proposalEvidenceError(ctx, tx, p, triggers, rulesEnabled, now, th)
 		}
 	}
-	if waitsForApproval(payload, p) {
-		p.State = domain.ProposalAwaitingApproval
+	if reason, err := antiPatternRefusal(ctx, tx, p); err != nil {
+		return domain.Proposal{}, err
+	} else if reason != "" {
+		return domain.Proposal{}, fmt.Errorf("%w: %s", ErrAntiPatternScope, reason)
 	}
 	ev := e.newEvent(domain.EventProposalCreated, domain.EntityProposal, p.ID, nil, actor, now, domain.EventDetail{RelatedIDs: p.NamedFailures})
 	if err := tx.InsertProposal(ctx, p, ev); err != nil {

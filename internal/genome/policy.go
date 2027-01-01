@@ -172,10 +172,10 @@ func resolveBrief(ctx context.Context, r store.Reader, policyPackVer string, rol
 		return BriefContext{}, err
 	}
 
-	tagSet := makeTagSet(tags)
+	tagSet := TagSet(tags)
 	antiPatterns := []domain.AntiPattern{}
 	for _, ap := range payload.AntiPatterns {
-		if ap.State != domain.RulePendingApproval && tagsOverlap(tagSet, ap.Tags) {
+		if ap.State != domain.RulePendingApproval && TagsOverlap(tagSet, ap.Tags) {
 			cp := ap
 			cp.Tags = slices.Clone(ap.Tags)
 			antiPatterns = append(antiPatterns, cp)
@@ -218,7 +218,7 @@ func resolveBrief(ctx context.Context, r store.Reader, policyPackVer string, rol
 
 	verifiers := []domain.VerifierScript{}
 	for _, vs := range payload.VerifierScripts {
-		if len(vs.Tags) == 0 || tagsOverlap(tagSet, vs.Tags) {
+		if len(vs.Tags) == 0 || TagsOverlap(tagSet, vs.Tags) {
 			cp := vs
 			cp.Tags = slices.Clone(vs.Tags)
 			verifiers = append(verifiers, cp)
@@ -243,7 +243,7 @@ func resolveBrief(ctx context.Context, r store.Reader, policyPackVer string, rol
 func RuleChecks(pack domain.PolicyPackPayload, tags []string) []domain.Check {
 	var checks []domain.Check
 	for _, vs := range pack.VerifierScripts {
-		if vs.RuleID != nil && (len(vs.Tags) == 0 || tagsOverlap(makeTagSet(tags), vs.Tags)) {
+		if vs.RuleID != nil && (len(vs.Tags) == 0 || TagsOverlap(TagSet(tags), vs.Tags)) {
 			checks = append(checks, domain.Check{ID: "rule-check-" + vs.ID, Kind: domain.CheckProbe, Required: true, Spec: vs.Spec, RuleID: *vs.RuleID})
 		}
 	}
@@ -986,7 +986,8 @@ func isComparableOnlyDiff(d domain.PolicyDiff) bool {
 		d.Thresholds == nil && d.Autonomy == nil && d.RouterOverrides == nil
 }
 
-func makeTagSet(tags []string) map[string]bool {
+// TagSet returns the distinct normalized tags of one item.
+func TagSet(tags []string) map[string]bool {
 	set := make(map[string]bool, len(tags))
 	for _, t := range tags {
 		if norm := strings.ToLower(strings.TrimSpace(t)); norm != "" {
@@ -996,7 +997,8 @@ func makeTagSet(tags []string) map[string]bool {
 	return set
 }
 
-func tagsOverlap(tagSet map[string]bool, itemTags []string) bool {
+// TagsOverlap tests the tag scope of a change before comparison assignment.
+func TagsOverlap(tagSet map[string]bool, itemTags []string) bool {
 	if len(tagSet) == 0 || len(itemTags) == 0 {
 		return false
 	}

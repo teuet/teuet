@@ -281,6 +281,10 @@ func TestProposerBriefExampleDraftDecodes(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	instruction := fmt.Sprintf("Propose the one smallest change, as a proposal with more than %d changes to compare is refused.", genome.MaxComparingChanges)
+	if !strings.Contains(brief, instruction) {
+		t.Errorf("brief missing %q", instruction)
+	}
 	examples := extractJSONObjects(brief)
 	if len(examples) < 2 {
 		t.Fatalf("expected >=2 example drafts embedded in the brief, found %d:\n%s", len(examples), brief)
@@ -356,6 +360,53 @@ func TestTriggerMatchesProposal(t *testing.T) {
 			t.Errorf("trigger %+v matches proposal %+v = %v, want %v", tc.trigger, tc.proposal, got, tc.match)
 		}
 	}
+}
+
+func TestProposalComparisonLimit(t *testing.T) {
+	f := newEvoFixture(t)
+	now := baseTime.Add(time.Hour)
+	f.insertDossier(domain.Dossier{ID: "d-1", State: domain.DossierRunning, Tags: []string{"missing_tests"}})
+	f.insertDossier(domain.Dossier{ID: "d-2", State: domain.DossierRunning})
+	f.seedSignalCluster("d-1", "d-2", now)
+
+	draft := evolution.ProposalDraft{
+		Track: domain.TrackPolicyPack, Layer: domain.LayerPolicy, LadderRung: domain.LadderAntiPattern,
+		Title: "Cover missing tests", SkipJustification: "A probe cannot judge coverage.",
+		NamedFailures: []domain.ID{"d-1", "d-2"}, ProposerRunID: &proposer.ID,
+		Diff: domain.PolicyDiff{AddAntiPatterns: []domain.AntiPattern{
+			{ID: "ap-1", Text: "Skipping error cases", Tags: []string{"missing_tests"}},
+			{ID: "ap-2", Text: "Skipping boundary cases", Tags: []string{"missing_tests"}},
+			{ID: "ap-3", Text: "Skipping retries", Tags: []string{"missing_tests"}},
+		}},
+	}
+	ctx := t.Context()
+	f.update(func(tx store.Tx) error {
+		run := domain.Run{ID: proposer.ID, Role: domain.RunProposer, Runtime: "fake", NodeID: "n1", LeaseEpoch: 1, QueuedAt: now}
+		if err := tx.InsertRun(ctx, run, f.ev(domain.EventRunStarted, domain.EntityRun, run.ID, nil, now)); err != nil {
+			return err
+		}
+		p, err := f.eng.CreateProposal(ctx, tx, proposer, draft, now)
+		want := fmt.Sprintf("3 changes to compare, limit %d", genome.MaxComparingChanges)
+		if !errors.Is(err, genome.ErrComparingCapExceeded) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "propose the one smallest change") {
+			t.Errorf("three changes returned state %q, error %v", p.State, err)
+		}
+		rows, err := tx.Proposals(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if len(rows) != 0 {
+			t.Errorf("stored %d proposals after refusal", len(rows))
+		}
+		draft.Diff.AddAntiPatterns = draft.Diff.AddAntiPatterns[:1]
+		p, err = f.eng.CreateProposal(ctx, tx, proposer, draft, now)
+		if err != nil {
+			return err
+		}
+		if p.State != domain.ProposalPromoted {
+			t.Errorf("single change returned state %q, want promoted", p.State)
+		}
+		return nil
+	})
 }
 
 func TestProposalFunnelReplayShadowAndExpiry(t *testing.T) {

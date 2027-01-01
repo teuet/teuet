@@ -1429,7 +1429,7 @@ The efficiency report gives reviewed `n`, judged wrong `k` (without `wrongly_jud
 
 ### 5.7 Evaluation cases and lenses
 A person records a past case with `teuet eval add`: item, source, category and whether a finding was expected.
-Only `teuet proposal replay` (§6.4) and the brief of a proposer read these cases.
+Only `teuet proposal replay` (§6.4) reads these cases.
 An audit lens needs none of them: once active in the item's `policy_pack` (§6.5), it stands in the auditor's brief.
 
 ---
@@ -1462,7 +1462,12 @@ Manual verifier imports (§6.1) skip recurrence, the weekly limit, comparison an
 The following gates apply to proposer runs and other imports.
 
 - Proposals are signal-triggered, never scheduled: **≥3** occurrences across **≥2** items, or a rule not followed for the **2nd** time (§6.5).
-- A proposer run starts only when its cause has evidence that no earlier run of that cause has seen; its brief shows what earlier runs concluded.
+- A proposer run starts only when its cause has evidence that no earlier run of that cause has seen; its brief shows what earlier runs concluded, including refusals and the recorded reason for removing a promoted change.
+- The brief lists each tag on the cluster's items and how many of those items have it.
+- An anti-pattern applies only to items with at least one of its tags.
+  Before storing a proposal or starting a waiting comparison, L0 checks each added anti-pattern against the named failures, or all past items if none are named, before assigning comparison halves.
+  A proposal with an unmatched entry is refused with the entry, the number of items checked and their tags, and a waiting draft with such an entry stays out of comparison.
+- L0 refuses a proposal before storing it if it would automatically start a comparison of more than **2** changes.
 - Rule-type proposals are disabled until **50** confirmed items exist.
   At most **3** proposals per week, not counting those for a repeated rule; they expire after **14 days**.
 - Every proposal MUST name the historical failures (item IDs) it would have blocked and its ladder rung (§6.9), except stale-rule deletions, which name the rule ID.
@@ -1490,6 +1495,7 @@ Halves are compared only for changes no person asked for and for two wordings of
   A message is never enough to change or remove a person's rule that reaches reviewers.
   For one of a supervisor or proposal L0 first queues a reviewer run without an item on another vendor than its author's, repeated an hour after a run without an answer: `approve` starts the comparison, `request_changes` drops the rule.
   One that also reaches supervisors or replaces a person's rule waits for a person, who can keep or drop it at any time.
+  If no pool serves a supervisor's recorded runtime, the vendor stays unknown unless the heartbeat for the member's matching hosted lease reports at least one model and every reported name exactly matches a pool declaration, in which case all matching vendors count.
 - **Results.**
   At 24 hours each enrolled item yields its first-pass results (§14.1), tokens if confirmed and whether the item had a problem.
   An item counts once if a delivery was committed on any target and the same artifact in the same goal revision later failed a required check or was rejected within those 24 hours.

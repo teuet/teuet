@@ -123,19 +123,107 @@ func TestRuleReviewOfModelRuleIsApprovedByAnotherVendor(t *testing.T) {
 	equal(t, "reason", f.activeReason(), "reviewer approved: It names a real defect.")
 	equal(t, "verdicts on the source item", len(unwrap(f.svc.Dossier(t.Context(), source.ID))(t).Attempts), 0)
 
-	// Half of the new items show it to their reviewers.
+	f.checkRuleHalf(t.Context(), f.owner, rule, domain.RunReviewer)
+}
+
+func (f *ruleTestFixture) checkRuleHalf(ctx context.Context, actor domain.Principal, rule domain.GlobalRule, roles ...domain.RunRole) {
+	t := f.t
+	t.Helper()
 	reached := 0
 	for range 12 {
-		d := f.createItem("compared")
+		d := unwrap(f.svc.CreateDossier(ctx, actor, domain.DossierDraft{
+			KRID: f.krID, Owner: f.owner.ID, Intent: domain.IntentDraft{Goal: "compared"},
+		}))(t)
+		applies := genome.ChangeApplies(domain.RuleComparing, rule.ID, d.ID)
 		check(t, f.db.View(t.Context(), func(r store.Reader) error {
-			brief, err := genome.ResolveBrief(t.Context(), r, d.PolicyPackVer, domain.RunReviewer, nil, d.ID)
-			equal(t, "treatment half", len(brief.GlobalRules) == 1, genome.ChangeApplies(domain.RuleComparing, rule.ID, d.ID))
-			reached += len(brief.GlobalRules)
-			return err
+			for _, role := range roles {
+				brief, err := genome.ResolveBrief(t.Context(), r, d.PolicyPackVer, role, nil, d.ID)
+				if err != nil {
+					return err
+				}
+				equal(t, string(role)+" sees the rule", slices.ContainsFunc(brief.GlobalRules, func(g domain.GlobalRule) bool {
+					return g.ID == rule.ID && g.Text == rule.Text
+				}), applies)
+			}
+			return nil
 		}))
+		if applies {
+			reached++
+		}
 	}
 	if reached == 0 || reached == 12 {
 		t.Fatalf("rule reached %d of 12 items", reached)
+	}
+}
+
+func (f *ruleTestFixture) storedLauncherRule(runtime string, models ...string) (domain.GlobalRule, context.Context) {
+	t := f.t
+	t.Helper()
+	ctx := t.Context()
+	rule := domain.GlobalRule{ID: "stored", Text: "Check the error paths", Role: "worker,reviewer",
+		Author: f.l3, AuthorRuntime: "my-launcher", State: domain.RulePendingApproval}
+	f.promote(domain.LadderGlobalRule, domain.PolicyDiff{AddGlobalRules: []domain.GlobalRule{rule}})
+	session := f.superviseWith(f.l3.ID, domain.L3Hosted, runtime)
+	lease := unwrap(f.svc.L3Status(ctx, f.owner))(t)
+	report := domain.HostedL3Report{MemberID: f.l3.ID, Epoch: lease.Epoch}
+	for _, model := range models {
+		report.Usage = append(report.Usage, domain.HostedTokenUsage{Session: model, Model: model, Tokens: ptr(int64(10))})
+	}
+	unwrap(f.svc.Heartbeat(ctx, f.node, HeartbeatRequest{
+		NodeID: f.node.ID, Instance: "host", Hosting: true, HostRuntime: &runtime, HostedL3: &report,
+	}))(t)
+	return rule, session
+}
+
+func TestRuleReviewOfStoredLauncherRule(t *testing.T) {
+	f := newRuleFixture(t)
+	ctx := t.Context()
+	rule, session := f.storedLauncherRule("my-launcher", "low", "mid")
+	check(t, f.svc.Sweep(ctx))
+	equal(t, "leased to the author's vendor", f.pullLease().Leased, false)
+	if wait := f.rule(rule.ID).Wait; !strings.Contains(wait, "no reviewer of another vendor") {
+		t.Fatalf("wait = %q", wait)
+	}
+	f.probe("other", "example")
+	check(t, f.svc.Sweep(ctx))
+	review := f.pullLease()
+	equal(t, "rule under review", review.Run.RuleReview(), rule.ID)
+	equal(t, "independent reviewer", review.Run.Runtime, "other")
+	unwrap(f.svc.RecordReceipt(ctx, f.node, ruleAnswer(review, domain.DecisionApprove, "It names a real defect.")))(t)
+	equal(t, "approved", f.rule(rule.ID).Rule.State, domain.RuleComparing)
+	f.checkRuleHalf(session, f.l3, rule, domain.RunWorker, domain.RunReviewer)
+}
+
+func TestRuleReviewOfStoredLauncherRuleWaits(t *testing.T) {
+	const unknown = "vendor of its author is unknown"
+	for _, tc := range []struct {
+		name, runtime string
+		models        []string
+		wait          string
+	}{
+		{"undeclared", "my-launcher", []string{"low", "missing"}, unknown},
+		{"no models", "my-launcher", nil, unknown},
+		{"different lease", "new-launcher", []string{"low"}, unknown},
+		{"shared model", "my-launcher", []string{"low", "strong"}, "no reviewer of another vendor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRuleFixture(t)
+			rule, _ := f.storedLauncherRule(tc.runtime, tc.models...)
+			f.probe("other", "example")
+			check(t, f.svc.Sweep(t.Context()))
+			equal(t, "leased without an independent vendor", f.pullLease().Leased, false)
+			wait := f.rule(rule.ID).Wait
+			if !strings.Contains(wait, tc.wait) {
+				t.Fatalf("wait = %q, want %q", wait, tc.wait)
+			}
+			if tc.wait == unknown {
+				for _, want := range []string{rule.AuthorRuntime, "teuet rule keep stored", "teuet rule drop stored"} {
+					if !strings.Contains(wait, want) {
+						t.Fatalf("wait = %q, missing %q", wait, want)
+					}
+				}
+			}
+		})
 	}
 }
 
