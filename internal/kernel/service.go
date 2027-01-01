@@ -29,6 +29,8 @@ type service struct {
 	steering          steer.Processor
 	intake            work.Processor
 	notifications     sync.Mutex
+	leaseMu           sync.Mutex
+	lastSweep         time.Time
 	heartbeatMu       sync.Mutex
 	pendingHeartbeats map[domain.ID][]*pendingHeartbeat
 	// retentionHour is the last UTC hour whose sweep ran retention: outbox pruning
@@ -119,6 +121,11 @@ func mutate[T any](ctx context.Context, s *service, actor domain.Principal, plan
 	var result, zero T
 	if !authenticated(actor) {
 		return zero, ErrForbidden
+	}
+	if actor.Kind == domain.PrincipalNode || actor.Kind == domain.PrincipalRun {
+		if err := s.checkLeases(ctx, false); err != nil {
+			return zero, err
+		}
 	}
 	var comparison comparisonPosition
 	err := s.db.Update(ctx, func(tx store.Tx) error {

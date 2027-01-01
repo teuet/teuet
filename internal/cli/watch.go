@@ -302,6 +302,10 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 		alone := maintain
 		maintain = func(ctx context.Context) error {
 			kernel.Lead(ctx, elector, func(term context.Context) {
+				if err := s.local().StartLeases(term); err != nil {
+					reportSweepError(stderr)
+					return
+				}
 				leads.Store(true)
 				defer leads.Store(false)
 				_ = alone(term)
@@ -310,6 +314,8 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 			})
 			return nil
 		}
+	} else if err := s.local().StartLeases(ctx); err != nil {
+		return err
 	}
 	announceWatch(stderr, home, listeners)
 	return serve(ctx, listeners, maintain)

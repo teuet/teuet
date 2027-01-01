@@ -810,6 +810,10 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 	// The node can stop waiting for its answer while the writer is busy. Keep
 	// the authenticated report queued and commit it at its original arrival time.
 	writeCtx := context.WithoutCancel(ctx)
+	if err := s.checkLeases(writeCtx, false); err != nil {
+		s.finishHeartbeat(pending)
+		return HeartbeatResult{}, err
+	}
 	err = s.db.Update(writeCtx, func(tx store.Tx) error {
 		c := command{s: s, ctx: writeCtx, tx: tx, actor: actor, at: utc(s.clock.Now()), retired: &retiredNodesCache{}}
 		var err error

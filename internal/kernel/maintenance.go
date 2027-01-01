@@ -65,8 +65,69 @@ func (s *service) ReportDefect(ctx context.Context, actor domain.Principal, req 
 	})
 }
 
+const leaseExtended domain.EventKind = "run.lease_extended"
+
+// StartLeases runs before a new leader accepts requests.
+func (s *service) StartLeases(ctx context.Context) error {
+	s.leaseMu.Lock()
+	defer s.leaseMu.Unlock()
+	return s.extendLeases(ctx)
+}
+
+// A receipt can reach the writer before the first tick after a pause.
+// Commit the extension independently of the request so a stale epoch or
+// rejected receipt cannot roll back the other runs' deadlines.
+func (s *service) checkLeases(ctx context.Context, sweep bool) error {
+	s.leaseMu.Lock()
+	defer s.leaseMu.Unlock()
+	// A service used without a server has no sweep cadence until its first sweep.
+	if !sweep && s.lastSweep.IsZero() {
+		return nil
+	}
+	now := utc(s.clock.Now())
+	if s.lastSweep.IsZero() || now.Sub(s.lastSweep) > dispatch.LeaseTTL/2 {
+		return s.extendLeases(ctx)
+	}
+	if sweep {
+		s.lastSweep = now
+	}
+	return nil
+}
+
+func (s *service) extendLeases(ctx context.Context) error {
+	var at time.Time
+	err := s.db.Update(ctx, func(tx store.Tx) error {
+		at = utc(s.clock.Now())
+		runs, err := tx.ActiveRuns(ctx)
+		if err != nil {
+			return err
+		}
+		c := command{s: s, actor: l0, at: at}
+		expires := at.Add(dispatch.LeaseTTL)
+		for _, run := range runs {
+			if run.LeaseEpoch <= 0 || run.LeaseExpiresAt == nil || !run.LeaseExpiresAt.Before(expires) {
+				continue
+			}
+			run.LeaseExpiresAt = &expires
+			ev := c.event(leaseExtended, domain.EntityRun, run.ID, run.DossierID)
+			ev.Detail.ReasonCode = "server_absence"
+			if err := tx.UpdateRun(ctx, run.LeaseEpoch, run, ev); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		s.lastSweep = at
+	}
+	return err
+}
+
 // Sweep runs periodic maintenance and drains any resulting CAS expiry requests.
 func (s *service) Sweep(ctx context.Context) error {
+	if err := s.checkLeases(ctx, true); err != nil {
+		return err
+	}
 	cursor, runs, err := readSweepRuns(ctx, s.db)
 	if err != nil {
 		return err

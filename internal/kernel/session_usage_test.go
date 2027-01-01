@@ -288,7 +288,7 @@ func TestLeaseExpiryCauseAndLateUsage(t *testing.T) {
 	equal(t, "initial run cause", run1.Cause, domain.RunCauseFirst)
 
 	// Expire run1 via the real sweep path.
-	ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
+	ff.clock.advanceWithSweeps(t, ff.svc, ff.clock.at.Add(dispatch.LeaseTTL+time.Second))
 	check(t, ff.svc.Sweep(ctx))
 
 	expired := ff.db.tx.runs[run1.ID]
@@ -350,7 +350,7 @@ func interruptedWorker(t *testing.T, cap *int64, session string) (*fleetFixture,
 		first.SessionID = session
 		ff.db.tx.runs[first.ID] = *first
 	}
-	ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
+	ff.clock.advanceWithSweeps(t, ff.svc, ff.clock.at.Add(dispatch.LeaseTTL+time.Second))
 	check(t, ff.svc.Sweep(ctx))
 	equal(t, "usage unavailable", ff.db.tx.runs[first.ID].TokensUnavailable, domain.TokensUnavailableInterrupted)
 	next := pullRole(t, ff, domain.RunWorker).Run

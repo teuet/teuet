@@ -168,9 +168,9 @@ func TestOperationWaitsForItsAuthorization(t *testing.T) {
 func TestLostOperationIsNotRepeated(t *testing.T) {
 	t.Parallel()
 	ends := map[string]func(*testing.T, operationFixture, PullLeaseResult){
-		"lease lost": func(_ *testing.T, f operationFixture, _ PullLeaseResult) {
+		"lease lost": func(t *testing.T, f operationFixture, _ PullLeaseResult) {
 			clock := f.svc.(*service).clock.(*manualClock)
-			clock.at = clock.at.Add(dispatch.LeaseTTL)
+			clock.advanceWithSweeps(t, f.svc, clock.at.Add(dispatch.LeaseTTL))
 		},
 		"failed": func(t *testing.T, f operationFixture, l PullLeaseResult) {
 			f.record(t, RunReceipt{RunID: l.Run.ID, LeaseEpoch: l.Run.LeaseEpoch, Outcome: domain.RunFailed, ErrorClass: "failure"})

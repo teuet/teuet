@@ -52,7 +52,7 @@ func TestHeartbeatRecordsRuntimeSessionBeforeReceipt(t *testing.T) {
 
 	// The run is now revoked by lease expiry (no receipt ever arrives): the session id
 	// recorded before the loss is still readable afterward.
-	ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
+	ff.clock.advanceWithSweeps(t, ff.svc, ff.clock.at.Add(dispatch.LeaseTTL+time.Second))
 	check(t, ff.svc.Sweep(ctx))
 	revoked := ff.db.tx.runs[run.ID]
 	if revoked.EndedAt == nil || revoked.Outcome == nil || *revoked.Outcome != domain.RunLeaseLost {

@@ -46,7 +46,7 @@ func loseMergeLease(t *testing.T, probe bool) (*fleetFixture, domain.Dossier, Ch
 		Publish: &MergeRefUpdate{RepoID: "repo-1", NewOID: recoveredMergeOID},
 	}
 	equal(t, "merge fence allowed", unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t).Allowed, true)
-	ff.clock.at = *merge.Run.LeaseExpiresAt
+	ff.clock.advanceWithSweeps(t, ff.svc, *merge.Run.LeaseExpiresAt)
 	check(t, ff.svc.Sweep(ctx))
 
 	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)

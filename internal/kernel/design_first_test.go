@@ -433,7 +433,7 @@ func TestDesignFirstLostLeaseDuringDesignAndReview(t *testing.T) {
 		NodeID: ff.node.ID,
 		Leases: []domain.LeaseHeartbeat{{RunID: w1.Run.ID, LeaseEpoch: w1.Run.LeaseEpoch, SessionID: "sess-design-1"}},
 	}))(t)
-	ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
+	ff.clock.advanceWithSweeps(t, ff.svc, ff.clock.at.Add(dispatch.LeaseTTL+time.Second))
 	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
 	check(t, ff.svc.Sweep(ctx))
 
@@ -453,7 +453,7 @@ func TestDesignFirstLostLeaseDuringDesignAndReview(t *testing.T) {
 	// Lose lease during design review -> requeued reviewer still gets design review.
 	r1 := pullRole(t, ff, domain.RunReviewer)
 	equal(t, "first design review", r1.DesignReview, true)
-	ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
+	ff.clock.advanceWithSweeps(t, ff.svc, ff.clock.at.Add(dispatch.LeaseTTL+time.Second))
 	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
 	check(t, ff.svc.Sweep(ctx))
 

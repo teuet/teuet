@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/steer"
@@ -24,6 +25,16 @@ var owner = domain.Principal{ID: "owner", Kind: domain.PrincipalHuman}
 type manualClock struct{ at time.Time }
 
 func (c *manualClock) Now() time.Time { return c.at }
+
+// Advance to the next observation while the server keeps sweeping.
+func (c *manualClock) advanceWithSweeps(t *testing.T, svc Service, at time.Time) {
+	t.Helper()
+	for c.at.Add(dispatch.LeaseTTL / 2).Before(at) {
+		c.at = c.at.Add(dispatch.LeaseTTL / 2)
+		check(t, svc.Sweep(t.Context()))
+	}
+	c.at = at
+}
 
 type sequentialIDs struct{ seq int }
 

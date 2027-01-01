@@ -82,12 +82,12 @@ func TestRetireNodeDrainsLeaseAndRevokesTokens(t *testing.T) {
 				unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID,
 					Leases: []domain.LeaseHeartbeat{{RunID: run.ID, LeaseEpoch: run.LeaseEpoch}},
 				}))(t)
-				ff.clock.at = *run.LeaseExpiresAt
+				ff.clock.advanceWithSweeps(t, ff.svc, *run.LeaseExpiresAt)
 				finished := unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, bundleReceipt(t, *run, "retiring node delivery")))(t)
 				equal(t, "lease completed at the original epoch", finished.LeaseEpoch, run.LeaseEpoch)
 				equal(t, "receipt succeeded", *finished.Outcome, domain.RunSucceeded)
 			} else {
-				ff.clock.at = *run.LeaseExpiresAt
+				ff.clock.advanceWithSweeps(t, ff.svc, *run.LeaseExpiresAt)
 				check(t, ff.svc.Sweep(ctx))
 				lost := unwrap(ff.db.tx.Run(ctx, run.ID))(t)
 				equal(t, "lease expired normally", *lost.Outcome, domain.RunLeaseLost)

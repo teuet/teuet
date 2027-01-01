@@ -790,7 +790,7 @@ func TestReceiptExpiresBeforeReclaim(t *testing.T) {
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
 	check(t, ff.svc.Sweep(ctx))
 	pulled := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	ff.clock.at = *pulled.Run.LeaseExpiresAt
+	ff.clock.advanceWithSweeps(t, ff.svc, *pulled.Run.LeaseExpiresAt)
 	commit := artifact(domain.ArtifactCommit, "expired work")
 	_, err := ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: pulled.Run.ID, LeaseEpoch: pulled.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -903,7 +903,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		{
 			name: "lease expired",
 			prepare: func(ff *fleetFixture, _ domain.Dossier, _ domain.Run, _ *CheckSideEffectRequest) {
-				ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL)
+				ff.clock.advanceWithSweeps(ff.t, ff.svc, ff.clock.at.Add(dispatch.LeaseTTL))
 			},
 			reason: "lease_expired",
 		},
@@ -2050,7 +2050,7 @@ func TestSweepOrderNodeDropAndDigests(t *testing.T) {
 		}))(t)
 
 		// Advance past 120s TTL without heartbeat.
-		ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
+		ff.clock.advanceWithSweeps(t, ff.svc, ff.clock.at.Add(dispatch.LeaseTTL+time.Second))
 		check(t, ff.svc.Sweep(ctx))
 
 		lost := ff.db.tx.runs[pulled.Run.ID]

@@ -873,6 +873,7 @@ type Commands interface {
 	ReportDefect(context.Context, domain.Principal, DefectReport) error
 	ReopenDossier(context.Context, domain.Principal, ReopenRequest) (domain.Dossier, error)
 	CloseAsRight(context.Context, domain.Principal, CloseAsRightRequest) (domain.Dossier, error)
+	StartLeases(context.Context) error
 	Sweep(context.Context) error
 
 	// Fleet execution commands (SPEC §4, §7.4, §8, §9.1–§9.7, §10.1–§10.3).

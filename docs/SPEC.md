@@ -2109,6 +2109,10 @@ Appendix A gives heartbeat interval and lease TTL.
   While a timely report waits for the writer, the sweep counts it toward node liveness and the reported leases.
   A report arriving at or after a lease's expiry cannot renew it.
   The TTL is 120 seconds from the last eligible report.
+- Before serving requests at startup or taking leadership, L0 extends every live run lease to at least one TTL from now.
+  It does the same when a sweep or receipt finds a gap of more than half a TTL since the previous sweep.
+  L0 commits the extensions together before checking expiry, preserving each node, epoch and nonce and recording `run.lease_extended` for each changed deadline.
+  With regular sweeps and no further heartbeat, the lease expires at the new deadline.
 - On heartbeats the node reports each running check’s ID, start time and last cleaned output line.
   L0 uses its own clock to measure the wait.
 - `last_event_at` starts at the grant and advances with adapter events or verifier output reported by the node, on the kernel's clock.

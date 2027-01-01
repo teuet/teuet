@@ -254,7 +254,7 @@ func TestLiveMessagesStayWithTheLeasedNode(t *testing.T) {
 		t.Error("another node acknowledged the note")
 	}
 
-	svc.(*service).clock.(*manualClock).at = *lease.Run.LeaseExpiresAt
+	svc.(*service).clock.(*manualClock).advanceWithSweeps(t, svc, *lease.Run.LeaseExpiresAt)
 	if poll(nodeActor, nil) != 0 {
 		t.Error("an expired lease received the note")
 	}
