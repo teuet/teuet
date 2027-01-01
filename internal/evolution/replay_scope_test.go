@@ -137,20 +137,18 @@ func TestReplayScopedLensCoversOnlyMatchingTags(t *testing.T) {
 	}
 }
 
-// TestProposerBriefListsEvalCaseTags checks that a proposer trigger's brief lists the pattern
-// tags of the human-curated eval cases already recorded against the cluster's dossiers, so a
-// proposer can target a new lens or anti-pattern's tags at those cases (SPEC §6.3, §6.9).
-func TestProposerBriefListsEvalCaseTags(t *testing.T) {
+func TestProposerBriefListsItemTags(t *testing.T) {
 	f := newEvoFixture(t)
 	now := baseTime.Add(time.Hour)
-	f.insertDossier(domain.Dossier{ID: "d-1", State: domain.DossierRunning})
-	f.insertDossier(domain.Dossier{ID: "d-2", State: domain.DossierRunning})
+	f.insertDossier(domain.Dossier{ID: "d-1", State: domain.DossierRunning, Tags: []string{"Go", "api", "go"}})
+	f.insertDossier(domain.Dossier{ID: "d-2", State: domain.DossierRunning, Tags: []string{"go"}})
+	f.insertDossier(domain.Dossier{ID: "d-3", State: domain.DossierRunning, Tags: []string{"other"}})
 	f.seedSignalCluster("d-1", "d-2", now)
 
 	f.update(func(tx store.Tx) error {
 		return tx.InsertEvalCase(t.Context(), domain.EvalCase{
 			ID: "ec-1", DossierID: "d-1", Source: domain.EvalSourceCorrection, Category: domain.EvalCategoryExecutionDefect,
-			ExpectedFinding: true, Description: "missing tests", PatternTags: []string{"missing_tests"},
+			ExpectedFinding: true, Description: "missing tests", PatternTags: []string{"case-only"},
 			RecordedAt: baseTime, CuratedBy: human, CreatedAt: baseTime,
 		}, f.ev(domain.EventEvalCaseRecorded, domain.EntityEvalCase, "ec-1", ptr(domain.ID("d-1")), baseTime))
 	})
@@ -173,15 +171,95 @@ func TestProposerBriefListsEvalCaseTags(t *testing.T) {
 	if found == nil {
 		t.Fatalf("expected an escaped_defect trigger among %+v", triggers)
 	}
-	if !strings.Contains(found.Brief, "eval_case_tags_in_scope=[missing_tests]") {
-		t.Fatalf("brief does not list the eval case's pattern tags in scope: %s", found.Brief)
+	if !strings.Contains(found.Brief, "item_tags=[api:1, go:2]") || strings.Contains(found.Brief, "case-only") || strings.Contains(found.Brief, "other:1") {
+		t.Fatalf("brief must count each cluster item once per tag: %s", found.Brief)
 	}
-	wantGuidance := "set a lens or anti-pattern's tags to (a subset of) these"
-	if !strings.Contains(found.Brief, wantGuidance) {
-		t.Fatalf("brief does not instruct the proposer to target the tags in scope: %s", found.Brief)
+	if !strings.Contains(found.Brief, "An anti-pattern applies only to items with one of its tags") {
+		t.Fatalf("brief lacks the matching rule: %s", found.Brief)
 	}
-	wantInstructions := "offline replay only credits a named case as improved when the guardrail's tags intersect"
-	if !strings.Contains(found.Brief, wantInstructions) {
-		t.Fatalf("brief does not include the general tag-scoping instructions: %s", found.Brief)
+}
+
+func TestAntiPatternMustReachNamedItems(t *testing.T) {
+	f := newEvoFixture(t)
+	ctx := t.Context()
+	now := baseTime.Add(time.Hour)
+	f.insertDossier(domain.Dossier{ID: "d-1", State: domain.DossierRunning, Tags: []string{"Go"}})
+	f.insertDossier(domain.Dossier{ID: "d-2", State: domain.DossierRunning})
+	f.insertDossier(domain.Dossier{ID: "d-3", State: domain.DossierRunning, Tags: []string{"web"}})
+	f.seedSignalCluster("d-1", "d-2", now)
+	draft := evolution.ProposalDraft{
+		Track: domain.TrackPolicyPack, Layer: domain.LayerPolicy, LadderRung: domain.LadderAntiPattern,
+		Title: "Keep the change focused", SkipJustification: "Scope requires judgment",
+		NamedFailures: []domain.ID{"d-1", "d-2"},
+		Diff: domain.PolicyDiff{AddAntiPatterns: []domain.AntiPattern{
+			{ID: "first", Tags: []string{"go"}, Text: "Avoid unrelated files"},
+			{ID: "second", Tags: []string{"web"}, Text: "Avoid unrelated changes"},
+		}},
 	}
+	f.update(func(tx store.Tx) error {
+		_, err := f.eng.CreateProposal(ctx, tx, proposer, draft, now)
+		if err == nil {
+			t.Error("accepted a tag found only outside the named failures")
+		} else {
+			for _, want := range []string{"second", "2 items", "item_tags=[go:1]"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("refusal lacks %q: %v", want, err)
+				}
+			}
+		}
+		rows, err := tx.Proposals(ctx, nil)
+		if err != nil {
+			return err
+		}
+		pack, err := tx.ActiveGenome(ctx, domain.TrackPolicyPack)
+		if err != nil {
+			return err
+		}
+		if len(rows) != 0 || pack.Version != 1 {
+			t.Fatalf("refusal left %d proposals and policy version %d", len(rows), pack.Version)
+		}
+		return nil
+	})
+	draft.Diff.AddAntiPatterns = draft.Diff.AddAntiPatterns[:1]
+	f.update(func(tx store.Tx) error {
+		p, err := f.eng.CreateProposal(ctx, tx, proposer, draft, now)
+		if err == nil && p.State != domain.ProposalPromoted {
+			t.Errorf("matching proposal did not start: %s", p.State)
+		}
+		return err
+	})
+}
+
+func TestWaitingAntiPatternMustReachItems(t *testing.T) {
+	f := newEvoFixture(t)
+	ctx := t.Context()
+	f.insertDossier(domain.Dossier{ID: "d-1", State: domain.DossierRunning, Tags: []string{"go"}})
+	f.update(func(tx store.Tx) error {
+		for _, tag := range []string{"api", "go"} {
+			p := domain.Proposal{
+				ID: domain.ID(tag), Title: tag, CreatedBy: proposer, Track: domain.TrackPolicyPack,
+				Layer: domain.LayerPolicy, LadderRung: domain.LadderAntiPattern, SkipJustification: "Scope requires judgment",
+				State: domain.ProposalDraft, CreatedAt: baseTime, UpdatedAt: baseTime, ExpiresAt: baseTime.Add(24 * time.Hour), BaseGenomeVer: 1,
+				Diff: domain.PolicyDiff{AddAntiPatterns: []domain.AntiPattern{{ID: domain.ID(tag), Tags: []string{tag}, Text: "Keep changes focused"}}},
+			}
+			if err := tx.InsertProposal(ctx, p, f.ev(domain.EventProposalCreated, domain.EntityProposal, p.ID, nil, baseTime)); err != nil {
+				return err
+			}
+		}
+		if err := f.eng.TryStartWaiting(ctx, tx, baseTime.Add(time.Hour)); err != nil {
+			return err
+		}
+		waiting, err := tx.Proposal(ctx, "api")
+		if err != nil {
+			return err
+		}
+		started, err := tx.Proposal(ctx, "go")
+		if err != nil {
+			return err
+		}
+		if waiting.State != domain.ProposalDraft || started.State != domain.ProposalPromoted {
+			t.Errorf("unmatched draft %s, matching draft %s", waiting.State, started.State)
+		}
+		return nil
+	})
 }

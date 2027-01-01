@@ -71,7 +71,7 @@ func (f *ruleTestFixture) propose(lease PullLeaseResult, reasons map[domain.Ladd
 // answered has the rule ignored twice and leases the run this starts.
 func (f *ruleTestFixture) answered(rule domain.GlobalRule) PullLeaseResult {
 	f.t.Helper()
-	d := f.createItem("ignores the rule")
+	d := f.createItem("ignores the rule", "go")
 	f.again(rule.ID, d)
 	f.again(rule.ID, d)
 	return f.pullProposer()
@@ -211,6 +211,44 @@ func TestAnswerGoesAlongTheLadder(t *testing.T) {
 	check(t, err)
 	equal(t, "rung comes from the change", p.LadderRung, domain.LadderGlobalRule)
 	equal(t, "reasons", p.SkipJustification, "1: no command sees it; 2: every model does it; 3: it is not bound to tags")
+}
+
+func TestProposerHearsRefusalAndRemoval(t *testing.T) {
+	for _, outcome := range []string{"refusal", "removal"} {
+		t.Run(outcome, func(t *testing.T) {
+			f, rule := newAnswerFixture(t)
+			ctx := t.Context()
+			d := f.createItem("add the export", "go")
+			f.again(rule.ID, d)
+			f.again(rule.ID, d)
+			lease := f.pullProposer()
+			hint := domain.AntiPattern{ID: "race", Tags: []string{"go"}, Text: "The race detector needs cgo here"}
+			if outcome == "refusal" {
+				hint.Tags = []string{"web"}
+			}
+			p, err := f.propose(lease, allReasons, domain.PolicyDiff{AddAntiPatterns: []domain.AntiPattern{hint}})
+			var want string
+			if outcome == "refusal" {
+				if err == nil {
+					t.Fatal("a hint for an absent tag was accepted")
+				}
+				f.endProposer(lease, domain.RunFailed, "submit proposal: "+err.Error())
+				want = "failed: submit proposal: " + err.Error()
+			} else {
+				check(t, err)
+				equal(t, "started", p.State, domain.ProposalPromoted)
+				f.endProposer(lease, domain.RunSucceeded, "")
+				_, _, err = f.svc.DecideRule(ctx, f.l3, hint.ID, false, "the hint never helped")
+				check(t, err)
+				want = "now removed (the hint never helped)"
+			}
+			f.again(rule.ID, d)
+			lease = f.pullProposer()
+			if !strings.Contains(lease.Brief, want) || strings.Contains(lease.Brief, "now promoted") {
+				t.Fatalf("next run lacks %q or misstates the outcome: %s", want, lease.Brief)
+			}
+		})
+	}
 }
 
 func TestHintForARepeatedRuleIsComparedAsARuleOfTheSystem(t *testing.T) {

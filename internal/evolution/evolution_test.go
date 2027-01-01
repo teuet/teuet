@@ -365,7 +365,7 @@ func TestTriggerMatchesProposal(t *testing.T) {
 func TestProposalComparisonLimit(t *testing.T) {
 	f := newEvoFixture(t)
 	now := baseTime.Add(time.Hour)
-	f.insertDossier(domain.Dossier{ID: "d-1", State: domain.DossierRunning})
+	f.insertDossier(domain.Dossier{ID: "d-1", State: domain.DossierRunning, Tags: []string{"missing_tests"}})
 	f.insertDossier(domain.Dossier{ID: "d-2", State: domain.DossierRunning})
 	f.seedSignalCluster("d-1", "d-2", now)
 

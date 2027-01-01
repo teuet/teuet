@@ -69,22 +69,17 @@ func (c command) startProposer(triggers []evolution.ProposerTrigger) error {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	compared := map[domain.ID]bool{} // proposals whose change is being compared
-	for _, row := range ruleSummaries(pack) {
-		if row.Rule.State == domain.RuleComparing && row.Rule.SourceProposalID != nil {
-			compared[*row.Rule.SourceProposalID] = true
-		}
-	}
+	changes := proposalChanges(pack)
 	for _, tr := range triggers {
 		cause := causes[tr.Cause()]
 		undecided := slices.ContainsFunc(proposals, func(p domain.Proposal) bool {
-			open := p.State == domain.ProposalDraft || p.State == domain.ProposalAwaitingApproval || compared[p.ID]
+			open := p.State == domain.ProposalDraft || p.State == domain.ProposalAwaitingApproval || changes[p.ID] == domain.RuleComparing
 			return open && tr.MatchesProposal(p)
 		})
 		if cause.live || undecided || !slices.ContainsFunc(tr.Cluster.EvidenceRefs, func(ref string) bool { return !cause.seen[ref] }) {
 			continue
 		}
-		earlier, err := c.earlierConclusions(cause.runs, proposals)
+		earlier, err := c.earlierConclusions(cause.runs, proposals, changes)
 		if err != nil {
 			return err
 		}
@@ -155,7 +150,7 @@ func (c command) proposerCauses() (map[string]proposerCause, error) {
 }
 
 // earlierConclusions tells a new run what the latest runs of its cause concluded.
-func (c command) earlierConclusions(runs []domain.Run, proposals []domain.Proposal) (string, error) {
+func (c command) earlierConclusions(runs []domain.Run, proposals []domain.Proposal, changes map[domain.ID]domain.RuleState) (string, error) {
 	if len(runs) == 0 {
 		return "", nil
 	}
@@ -176,15 +171,74 @@ func (c command) earlierConclusions(runs []domain.Run, proposals []domain.Propos
 		}
 		for _, p := range proposals {
 			if p.ProposerRunID != nil && *p.ProposerRunID == run.ID {
-				end = fmt.Sprintf("proposed %q on rung %d, now %s", p.Title, p.LadderRung, p.State)
-				if p.DecisionReason != "" {
-					end += " (" + reasonText(p.DecisionReason) + ")"
+				state, reason := string(p.State), p.DecisionReason
+				if _, present := changes[p.ID]; p.State == domain.ProposalPromoted && !present && p.PromotedGenomeVer != nil {
+					removed, err := c.removalReason(p)
+					if err != nil {
+						return "", err
+					}
+					if removed != "" {
+						state, reason = "removed", removed
+					}
+				}
+				end = fmt.Sprintf("proposed %q on rung %d, now %s", p.Title, p.LadderRung, state)
+				if reason != "" {
+					end += " (" + reasonText(reason) + ")"
 				}
 			}
 		}
 		fmt.Fprintf(&b, "- %s: %s\n", run.QueuedAt.UTC().Format(time.DateOnly), end)
 	}
 	return b.String(), nil
+}
+
+// A proposal is still under comparison while any of its changes is comparing.
+func proposalChanges(pack domain.PolicyPackPayload) map[domain.ID]domain.RuleState {
+	changes := map[domain.ID]domain.RuleState{}
+	for _, row := range ruleSummaries(pack) {
+		if id := row.Rule.SourceProposalID; id != nil && changes[*id] != domain.RuleComparing {
+			changes[*id] = row.Rule.State
+		}
+	}
+	for _, script := range pack.VerifierScripts {
+		if id := script.SourceProposalID; id != nil && changes[*id] == "" {
+			changes[*id] = domain.RuleActive
+		}
+	}
+	return changes
+}
+
+// Find the last version that took the proposal out of the pack, including a rollback.
+// Source IDs also cover changes whose IDs were assigned at promotion.
+func (c command) removalReason(p domain.Proposal) (string, error) {
+	d := p.Diff
+	if len(d.AddGlobalRules)+len(d.AddAntiPatterns)+len(d.UpsertLenses)+len(d.AddVerifierScripts) == 0 {
+		return "", nil
+	}
+	versions, err := c.tx.GenomeVersions(c.ctx, domain.TrackPolicyPack)
+	if err != nil {
+		return "", err
+	}
+	var removed domain.GenomeVersion
+	for i := len(versions) - 1; i >= 0; i-- {
+		v := versions[i]
+		if v.Version < *p.PromotedGenomeVer {
+			break
+		}
+		var pack domain.PolicyPackPayload
+		if err := json.Unmarshal([]byte(v.PayloadJSON), &pack); err != nil {
+			return "", err
+		}
+		if _, present := proposalChanges(pack)[p.ID]; present && removed.Version != 0 {
+			var diff domain.PolicyDiff
+			if err := json.Unmarshal([]byte(removed.DiffJSON), &diff); err != nil {
+				return "", err
+			}
+			return diff.Reason, nil
+		}
+		removed = v
+	}
+	return "", nil
 }
 
 // answeredRule returns the rule a proposer run was started for, or nil for another cause.

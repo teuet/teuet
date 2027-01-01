@@ -15,6 +15,9 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+// ErrAntiPatternScope means an added anti-pattern reaches none of the relevant items.
+var ErrAntiPatternScope = errors.New("anti-pattern out of scope")
+
 func isComparableProposal(p domain.Proposal) bool {
 	if p.State != domain.ProposalDraft || p.CreatedBy.Kind == domain.PrincipalHuman || needsApproval(p.Diff) {
 		return false
@@ -132,6 +135,42 @@ func (e *engine) tryStartComparison(ctx context.Context, tx store.Tx, p domain.P
 	return &updated, nil
 }
 
+// Check the same tag scope as a brief, before the comparison splits items in half.
+func antiPatternRefusal(ctx context.Context, r store.Reader, p domain.Proposal) (string, error) {
+	if len(p.Diff.AddAntiPatterns) == 0 {
+		return "", nil
+	}
+	var items [][]string
+	if len(p.NamedFailures) == 0 {
+		dossiers, err := r.Dossiers(ctx)
+		if err != nil {
+			return "", err
+		}
+		for _, d := range dossiers {
+			items = append(items, d.Tags)
+		}
+	} else {
+		for _, id := range p.NamedFailures {
+			d, err := r.Dossier(ctx, id)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return "", err
+			}
+			items = append(items, d.Tags)
+		}
+	}
+	tags := genome.TagSet(slices.Concat(items...))
+	for i, ap := range p.Diff.AddAntiPatterns {
+		if !genome.TagsOverlap(tags, ap.Tags) {
+			return fmt.Sprintf("anti-pattern %d (%q) with tags %q matches none of %d items checked; %s",
+				i+1, ap.ID, ap.Tags, len(items), itemTagSummary(items)), nil
+		}
+	}
+	return "", nil
+}
+
 func (e *engine) TryStartWaiting(ctx context.Context, tx store.Tx, now time.Time) error {
 	draft := domain.ProposalDraft
 	proposals, err := tx.Proposals(ctx, &draft)
@@ -142,6 +181,13 @@ func (e *engine) TryStartWaiting(ctx context.Context, tx store.Tx, now time.Time
 		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
 	})
 	for _, p := range proposals {
+		reason, err := antiPatternRefusal(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			continue
+		}
 		if _, err := e.tryStartComparison(ctx, tx, p, now); err != nil {
 			return err
 		}
@@ -232,6 +278,11 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 			!slices.ContainsFunc(triggers, func(t ProposerTrigger) bool { return t.MatchesProposal(p) }) {
 			return domain.Proposal{}, proposalEvidenceError(ctx, tx, p, triggers, rulesEnabled, now, th)
 		}
+	}
+	if reason, err := antiPatternRefusal(ctx, tx, p); err != nil {
+		return domain.Proposal{}, err
+	} else if reason != "" {
+		return domain.Proposal{}, fmt.Errorf("%w: %s", ErrAntiPatternScope, reason)
 	}
 	ev := e.newEvent(domain.EventProposalCreated, domain.EntityProposal, p.ID, nil, actor, now, domain.EventDetail{RelatedIDs: p.NamedFailures})
 	if err := tx.InsertProposal(ctx, p, ev); err != nil {

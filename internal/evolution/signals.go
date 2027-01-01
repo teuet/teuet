@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -372,9 +373,9 @@ func (e *engine) proposerTriggers(ctx context.Context, r store.Reader, now time.
 		return nil, false, err
 	}
 
-	evalTagsByDossier, err := evalCaseTagsByDossier(ctx, r)
-	if err != nil {
-		return nil, false, err
+	tagsByItem := make(map[domain.ID][]string, len(dossiers))
+	for _, d := range dossiers {
+		tagsByItem[d.ID] = d.Tags
 	}
 
 	triggers := make([]ProposerTrigger, 0, remaining)
@@ -386,11 +387,14 @@ func (e *engine) proposerTriggers(ctx context.Context, r store.Reader, now time.
 			continue
 		}
 		rung := suggestedLadderRung(c)
-		evalTags := evalCaseTagsInScope(evalTagsByDossier, c.DossierIDs)
+		var tags [][]string
+		for _, id := range c.DossierIDs {
+			tags = append(tags, tagsByItem[id])
+		}
 		triggers = append(triggers, ProposerTrigger{
 			Cluster:       c,
 			SuggestedRung: rung,
-			Brief:         formatSignalBrief(c, rung, confirmedCount, th.ruleMinConfirmed, rulesEnabled, evalTags),
+			Brief:         formatSignalBrief(c, rung, confirmedCount, th.ruleMinConfirmed, rulesEnabled, itemTagSummary(tags)),
 		})
 	}
 
@@ -427,42 +431,19 @@ func (e *engine) proposerTriggers(ctx context.Context, r store.Reader, now time.
 	return triggers, rulesEnabled, nil
 }
 
-// evalCaseTagsByDossier maps each dossier named by a human-curated eval case to that case's
-// pattern tags, so a proposer brief can list the tags its guardrails must target to cover the
-// cluster's evidence in offline replay (SPEC §6.3, §6.4).
-func evalCaseTagsByDossier(ctx context.Context, r store.Reader) (map[domain.ID][]string, error) {
-	cases, err := r.EvalCases(ctx)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, fmt.Errorf("read eval cases: %w", err)
-	}
-	byDossier := make(map[domain.ID][]string)
-	for _, ec := range cases {
-		if ec.CuratedBy.Kind != domain.PrincipalHuman {
-			continue
-		}
-		byDossier[ec.DossierID] = append(byDossier[ec.DossierID], ec.PatternTags...)
-	}
-	return byDossier, nil
-}
-
-// evalCaseTagsInScope returns the deduplicated, sorted union of eval-case pattern tags recorded
-// against dossierIDs: the tags a new guardrail for this cluster must declare to be scoped to the
-// cases it claims to improve.
-func evalCaseTagsInScope(byDossier map[domain.ID][]string, dossierIDs []domain.ID) []string {
-	set := make(map[string]bool)
-	for _, id := range dossierIDs {
-		for _, t := range byDossier[id] {
-			if norm := strings.ToLower(strings.TrimSpace(t)); norm != "" {
-				set[norm] = true
-			}
+// Count items, so repeated spellings of a tag on one item count only once.
+func itemTagSummary(items [][]string) string {
+	counts := map[string]int{}
+	for _, tags := range items {
+		for tag := range genome.TagSet(tags) {
+			counts[tag]++
 		}
 	}
-	out := make([]string, 0, len(set))
-	for t := range set {
-		out = append(out, t)
+	var entries []string
+	for _, tag := range slices.Sorted(maps.Keys(counts)) {
+		entries = append(entries, fmt.Sprintf("%s:%d", tag, counts[tag]))
 	}
-	slices.Sort(out)
-	return out
+	return "item_tags=[" + strings.Join(entries, ", ") + "]"
 }
 
 func attemptTimestamp(a domain.Attempt, d domain.Dossier, runAt map[domain.ID]time.Time) time.Time {
@@ -519,7 +500,7 @@ func suggestedLadderRung(c SignalCluster) domain.LadderRung {
 	}
 }
 
-func formatSignalBrief(c SignalCluster, rung domain.LadderRung, confirmed, minConfirmed int, rulesEnabled bool, evalTags []string) string {
+func formatSignalBrief(c SignalCluster, rung domain.LadderRung, confirmed, minConfirmed int, rulesEnabled bool, tagsNote string) string {
 	dossiers := make([]string, len(c.DossierIDs))
 	for i, id := range c.DossierIDs {
 		dossiers[i] = string(id)
@@ -527,14 +508,6 @@ func formatSignalBrief(c SignalCluster, rung domain.LadderRung, confirmed, minCo
 	ruleNote := fmt.Sprintf("global_rule_proposals=disabled (%d/%d confirmed)", confirmed, minConfirmed)
 	if rulesEnabled {
 		ruleNote = fmt.Sprintf("global_rule_proposals=enabled (%d/%d confirmed; <=15 one-in-one-out)", confirmed, minConfirmed)
-	}
-	tagsNote := "eval_case_tags_in_scope=[] (no curated case names these dossiers; a new lens or " +
-		"anti-pattern cannot be credited with improving a case in offline replay yet)"
-	if len(evalTags) > 0 {
-		tagsNote = fmt.Sprintf(
-			"eval_case_tags_in_scope=[%s] (set a lens or anti-pattern's tags to (a subset of) these so "+
-				"offline replay can credit it with covering the matching case)",
-			strings.Join(evalTags, ","))
 	}
 	return fmt.Sprintf(
 		"Signal cluster trigger (%s): pattern=%s weighted_count=%.2f dossiers=[%s] evidence=[%s]. "+
@@ -591,11 +564,9 @@ func buildProposalOutputInstructions() string {
 		"scripts, anti-patterns, global rules; upsert/remove review or audit lenses; brief templates; " +
 		"thresholds; router overrides or weight adjustments. The draft must include track (policy_pack), " +
 		"layer, ladder_rung, title, diff, and named_failures (dossier IDs from the evidence). " +
-		"Every lens and anti-pattern must set tags naming the failure pattern it targets: offline replay " +
-		"only credits a named case as improved when the guardrail's tags intersect that case's pattern " +
-		"tags, so a lens or anti-pattern with no tags still goes live but never counts as covering any " +
-		"case. Set tags to (a subset of) the eval_case_tags_in_scope listed in this brief, or to the " +
-		"failure's own pattern if narrower. " +
+		"An anti-pattern applies only to items with one of its tags. Choose tags that reach at least one " +
+		"named item, or at least one past item if you name none. When the brief lists item_tags, " +
+		"each count shows how many items in the cluster have that tag. " +
 		"Example draft, audit layer, upsert_lenses:\n" + string(lensJSON) +
 		"\nExample draft, policy layer, add_anti_patterns:\n" + string(antiPatternJSON)
 }

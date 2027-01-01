@@ -65,7 +65,7 @@ func (s *service) SubmitProposal(ctx context.Context, actor domain.Principal, re
 		}
 		p, err := s.cfg.Evolution.CreateProposal(ctx, c.tx, proposerActor, draft, c.at)
 		if err != nil {
-			if errors.Is(err, evolution.ErrRuleAnswer) {
+			if errors.Is(err, evolution.ErrRuleAnswer) || errors.Is(err, evolution.ErrAntiPatternScope) {
 				err = fmt.Errorf("%w: %w", ErrInvalid, err)
 			}
 			return p, err
