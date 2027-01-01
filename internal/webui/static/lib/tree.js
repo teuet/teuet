@@ -213,9 +213,7 @@ function setFold(blk, state, animated = false, fx = null, onEnd = null) {
     while (tail.children.length > 0) tail.lastElementChild.remove();
     const more = blk.querySelector(".kr-more");
     const rest = rowsOf(kr).length - first.length;
-    more.hidden = rest === 0 || wasShut;
-    more.setAttribute("aria-expanded", String(isAll));
-    setText(more, isAll ? t("work.showFewer") : t("work.showMore", { n: rest }));
+    patchMore(more, rest, isAll, wasShut);
     if (isAll) {
       const extra = rowsOf(kr).filter((c) => !firstSet.has(c));
       patchRows(extraEl, extra, blk._rowHooks, blk._asOf, QUIET);
@@ -552,7 +550,7 @@ function patchChanged(node, n) {
   setText(node, n ? t("work.changed", { n }) : "");
 }
 
-function krChip(kr, p) {
+export function krChip(kr) {
   const k = kr.progress?.key_result || {};
   let chip;
   switch (kr.state) {
@@ -570,7 +568,36 @@ function krChip(kr, p) {
     default:
       chip = stateChip("in_progress", t("work.chip.inProgress"));
   }
-  return el("span", { class: "kr-chips" }, chip, stateCounts(kr.counts, p.failed));
+  return el("span", { class: "kr-chips" }, chip, stateCounts(kr.counts, kr.tree?.failed));
+}
+
+export function moreButton(extraRows, toggle) {
+  const more = el("button", { type: "button", class: "kr-more", "aria-expanded": "false", hidden: true });
+  more.addEventListener("click", () => {
+    const top = more.getBoundingClientRect().top;
+    const closing = more.getAttribute("aria-expanded") === "true";
+    // Closing takes away the rows above the button: the page follows it, so the reader stays where they were.
+    const pin = () => {
+      const dy = more.getBoundingClientRect().top - top;
+      if (Math.abs(dy) >= 1) window.scrollBy({ top: dy, behavior: "instant" });
+    };
+    toggle(!closing, closing ? pin : null);
+    if (closing) {
+      const keep = () => {
+        if (!more.isConnected || more.getAttribute("aria-expanded") !== "false" || extraRows.hidden) return;
+        pin();
+        frame(keep);
+      };
+      frame(keep);
+    }
+  });
+  return more;
+}
+
+export function patchMore(more, rest, open, shut = false) {
+  more.hidden = rest === 0 || shut;
+  more.setAttribute("aria-expanded", String(open));
+  setText(more, open ? t("work.showFewer") : t("work.showMore", { n: rest }));
 }
 
 function createKR(rowHooks) {
@@ -612,25 +639,9 @@ function createKR(rowHooks) {
   cancelToggle.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onCancelToggle(); } });
   const numberHistory = el("p", { class: "kr-number-history muted small", hidden: true });
   // The rows after the first ones L0 marked are built only once this button, or an item among them, asks.
-  const more = el("button", { type: "button", class: "kr-more", "aria-expanded": "false", hidden: true });
-  more.addEventListener("click", () => {
-    const top = more.getBoundingClientRect().top;
-    const closing = more.getAttribute("aria-expanded") === "true";
-    // Closing takes away the rows above the button: the page follows it, so the reader stays where they were.
-    const pin = () => {
-      const dy = more.getBoundingClientRect().top - top;
-      if (Math.abs(dy) >= 1) window.scrollBy({ top: dy, behavior: "instant" });
-    };
-    setFold(blk, closing ? "" : "all", true, null, closing ? pin : null);
+  const more = moreButton(extraRows, (open, onEnd) => {
+    setFold(blk, open ? "all" : "", true, null, onEnd);
     saveFold();
-    if (closing) {
-      const keep = () => {
-        if (more.getAttribute("aria-expanded") !== "false" || extraRows.hidden) return;
-        pin();
-        frame(keep);
-      };
-      frame(keep);
-    }
   });
   const wrap = el("div", { class: "kr-rows-wrap" }, body, tail, more, cancelToggle, cancelRows, numberHistory);
   const blk = block({ rail: "idle", band, body: wrap });
@@ -750,9 +761,7 @@ function paintRows(blk, rows, fx) {
   const more = blk.querySelector(".kr-more");
   const rest = rowsOf(kr).length - firstRowsOf(kr).length;
   const open = total > firstRowsOf(kr).length;
-  more.hidden = rest === 0 || blk.getAttribute("aria-expanded") === "false";
-  more.setAttribute("aria-expanded", String(open));
-  setText(more, open ? t("work.showFewer") : t("work.showMore", { n: rest }));
+  patchMore(more, rest, open, blk.getAttribute("aria-expanded") === "false");
 }
 
 // patchKR brings blk to kr. rows, when given, is the prefix of shownRows(kr) the current load budget has
@@ -799,7 +808,7 @@ function patchKR(blk, kr, fx, settled, rows, asOf) {
       meter(fillEl, prevFill, nextFill, fx);
     }
   }
-  blk.querySelector(".kr-state").replaceChildren(krChip(kr, p));
+  blk.querySelector(".kr-state").replaceChildren(krChip(kr));
   paintFold(blk);
   blk._kr = kr;
   blk._asOf = asOf;

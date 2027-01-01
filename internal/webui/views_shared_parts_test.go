@@ -358,7 +358,6 @@ func TestPhoneTouchTargetsAt390(t *testing.T) {
 	//   - .meter-seg: 8px visual progress bar segment inside an objective header; each key result has its own full-size .kr-band below.
 	//   - .rail-entry: compact 36px phone objective chip in the top horizontal bar so the first Work row fits in 390x844 (SPEC §14.2).
 	//   - .plan-box-summary: compact one-line plan status fold above the phone objective chips for the same first-screen budget (SPEC §14.2).
-	//   - .map-well[data-low="true"] details:not([open]) > summary: compact single-line closed-objective summary row in the phone goal map.
 	//   - .map-items[data-state="running"] .map-item: dense running item chip inside an expanded phone map goal.
 	//   - .note: inline dashed footnote cue inside dense cost-table cells (hover/tap popover, not a primary control).
 	//   - .ip-ev[data-evidence]: compact inline evidence/record link in single-line probe and record rows.
@@ -375,7 +374,6 @@ func TestPhoneTouchTargetsAt390(t *testing.T) {
 				'.meter-seg',
 				'.rail-entry',
 				'.plan-box-summary',
-				'.map-well[data-low="true"] details:not([open]) > summary',
 				'.map-items[data-state="running"] .map-item',
 				'.note',
 				'.ip-ev[data-evidence]',

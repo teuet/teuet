@@ -198,8 +198,6 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null, l
     return Promise.resolve();
   }
   const cs = globalThis.getComputedStyle?.(target) || {};
-  const summary = isDetails ? node.querySelector?.("summary") : null;
-  const fromSummary = summary?.getBoundingClientRect().height;
   const fromO = prev && Number.isFinite(parseFloat(cs.opacity)) ? parseFloat(cs.opacity) : (want ? 0 : 1);
   let fromH = 0, fromPT = "0px", fromPB = "0px";
   if (!large) {
@@ -233,18 +231,6 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null, l
 
   const duration = want ? DUR.enter : DUR.leave;
   const easing = want ? cssVar("--ease-out", "ease-out") : cssVar("--ease-in-out", "ease-in-out");
-  // Phone goals change the summary's height as well as the results when open changes.
-  let heading;
-  if (fromSummary) {
-    if (!want) node.open = false;
-    const toSummary = summary.getBoundingClientRect().height;
-    if (!want) node.open = true;
-    if (fromSummary !== toSummary) {
-      heading = summary.animate([fromSummary, toSummary].map((h) => ({
-        height: `${h}px`, minHeight: "0px", boxSizing: "border-box", overflow: "hidden",
-      })), { duration, easing });
-    }
-  }
   const frames = fadeOnly
     ? [{ opacity: fromO }, { opacity: toO }]
     : [
@@ -261,7 +247,6 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null, l
       clearTimeout(timer);
       running.delete(entry);
       if (folds.get(node) === foldState) folds.delete(node);
-      heading?.cancel();
       if (cancel) try { a.cancel?.(); } catch { /* ignore */ }
       if (!superseded) {
         if (!want) setOpen(false);

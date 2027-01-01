@@ -2,7 +2,7 @@ import { el, renderHandle } from "./components.js";
 import { t } from "./i18n.js";
 import { frame, reveal, beginUpdate, inView } from "./motion.js";
 import { durationText } from "./time.js";
-import { boardPlanState, lastSeg, patchPlanMeter, planMeter, phrase, signed, stageName, stateMark, stateWord, workerLabel, workerTitle } from "./tree.js";
+import { boardPlanState, krChip, lastSeg, moreButton, patchMore, patchPlanMeter, planMeter, phrase, signed, stageName, stateMark, stateWord, workerLabel, workerTitle } from "./tree.js";
 
 const states = ["running", "person", "blocked", "queued", "landed"];
 const active = states.slice(0, 3);
@@ -279,7 +279,7 @@ function objective(lane) {
     const label = t("work.unfiled");
     const tally = counts(lane.counts, active);
     const name = [label, ...tally.map((n) => n.textContent)].filter(Boolean).join(" ");
-    return el("summary", { title: name, "aria-label": name, dataset: { title: label } },
+    return el("button", { class: "map-objective", type: "button", title: name, "aria-label": name, dataset: { title: label } },
       el("span", { class: "map-title" }, el("strong", { title: label }, label)),
       tally.length ? el("span", { class: "map-tally" }, ...tally) : null);
   }
@@ -293,10 +293,58 @@ function objective(lane) {
   const title = t("work.map.goal", { handle, title: o.title, count });
   const tally = counts(lane.counts, active);
   const name = [title, diff?.title, ...tally.map((n) => n.textContent)].filter(Boolean).join(" ");
-  return el("summary", { title: name, "aria-label": name, dataset: { title: o.title } },
+  return el("button", { class: "map-objective", type: "button", title: name, "aria-label": name, dataset: { title: o.title } },
     el("span", { class: "map-title" }, renderHandle(handle), el("strong", { title: o.title }, o.title), diff),
     meter, el("span", { class: "map-tally" }, el("b", { class: "mono", dataset: { countUp: "true", revealKey: `map-tally:${o.id}` } }, count), t("work.krsUnit"),
       ...tally));
+}
+
+function resultLine(kr) {
+  const k = kr.progress.key_result;
+  const count = kr.tree ? kr.tree.landed + "/" + kr.tree.scope : unknown();
+  return el("a", { class: "map-line", href: linkTo(k), dataset: { kr: k.id } },
+    renderHandle(k.handle || t("work.unfiled")), el("span", { class: "map-line-title" }, k.title),
+    krChip(kr), el("b", { class: "mono" }, count));
+}
+
+function resultList(heading, id, krs, old, schedule) {
+  const panel = el("div", { class: "map-lines", id: "map-lines-" + id, hidden: true });
+  const open = old?.querySelector(".map-objective").matches('[aria-expanded="true"]') ?? false;
+  const all = old?.querySelector(".kr-more")?.matches('[aria-expanded="true"]') ?? false;
+  heading.setAttribute("aria-controls", panel.id);
+  heading.setAttribute("aria-expanded", String(open));
+  const build = () => {
+    panel.append(...krs.slice(0, 8).map(resultLine));
+    const rest = krs.slice(8);
+    if (!rest.length) return;
+    const extra = el("div", { hidden: true });
+    const toggle = (show, onEnd, animated = true) => {
+      patchMore(more, rest.length, show);
+      if (show && !extra.childElementCount) extra.append(...rest.map(resultLine));
+      reveal(extra, show, {
+        animated,
+        onEnd: () => {
+          if (extra.hidden) extra.replaceChildren();
+          onEnd?.();
+          if (animated) schedule();
+        },
+      });
+    };
+    const more = moreButton(extra, toggle);
+    panel.append(extra, more);
+    toggle(all, null, false);
+  };
+  if (open || all) {
+    build();
+    panel.hidden = !open;
+  }
+  heading.onclick = () => {
+    const show = heading.getAttribute("aria-expanded") !== "true";
+    if (show && !panel.childElementCount) build();
+    heading.setAttribute("aria-expanded", String(show));
+    reveal(panel, show, { onEnd: schedule });
+  };
+  return panel;
 }
 
 function dependencies(view, cells) {
@@ -452,12 +500,6 @@ export function createMap(jump, onDraw) {
   all.onclick = () => { scope.value = ""; filter(true); };
   scope.onchange = () => filter(true);
   list.onclick = (e) => {
-    const sum = e.target.closest("summary");
-    if (sum && sum.parentElement?.tagName === "DETAILS") {
-      e.preventDefault();
-      reveal(sum.parentElement, undefined, { onEnd: schedule });
-      return;
-    }
     const a = e.target.closest("a");
     if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
@@ -472,7 +514,7 @@ export function createMap(jump, onDraw) {
   };
   list.addEventListener("pointerdown", (e) => {
     if (e.pointerType !== "touch") return;
-    const target = e.target.closest("summary, .map-result");
+    const target = e.target.closest(".map-objective, .map-result");
     if (!target?.dataset.title) return;
     clearHold();
     holdTimer = setTimeout(() => { held = target; target.dataset.tip = "open"; }, 400);
@@ -480,11 +522,6 @@ export function createMap(jump, onDraw) {
   list.addEventListener("pointerup", clearHold);
   list.addEventListener("pointercancel", clearHold);
   const observer = new ResizeObserver(schedule);
-  const resize = () => {
-    for (const node of list.children) node.firstChild.open = !phone.matches || node._busy;
-    schedule();
-  };
-  phone.addEventListener("change", resize);
   observer.observe(root);
   document.fonts?.addEventListener?.("loadingdone", schedule);
   window.addEventListener("scroll", schedule, { passive: true });
@@ -494,7 +531,6 @@ export function createMap(jump, onDraw) {
     clearHold();
     observer.disconnect();
     document.fonts?.removeEventListener?.("loadingdone", schedule);
-    phone.removeEventListener("change", resize);
     window.removeEventListener("scroll", schedule);
     window.removeEventListener("resize", schedule);
   };
@@ -516,36 +552,36 @@ export function createMap(jump, onDraw) {
       ...goals.map(({ objective: o }) => el("option", { value: o.id }, t("work.map.one", { handle: o.handle }))));
     scope.value = goals.some((l) => l.objective.id === selected) ? selected : "";
     scope.disabled = !goals.length;
-    const focus = list.contains(document.activeElement) && document.activeElement.closest("li.map-well")?.dataset.objective;
-    const href = focus && document.activeElement.getAttribute("href");
+    const focused = list.contains(document.activeElement) ? document.activeElement : null;
+    const focus = focused?.closest(".map-well").dataset.objective;
     const connected = new Set([...root.querySelectorAll(".map-arrow")].map((n) => n.dataset.from + "/" + n.dataset.to));
     const previous = new Map([...list.children].map((n) => [n.dataset.objective, n]));
     list.replaceChildren(...lanes.map((lane) => {
       const id = lane.objective.id;
       const old = previous.get(id);
-      const busy = present(lane.counts);
-      const low = !busy;
-      const finished = (lane.objective.closed || lane.status === "done") && !busy && !lane.counts?.queued;
-      const open = old && busy === old._busy ? old.firstChild.open : !phone.matches || busy;
+      const low = !present(lane.counts);
+      const finished = (lane.objective.closed || lane.status === "done") && low && !lane.counts?.queued;
       const krs = lane.key_results || [];
       const largeKRs = low ? [] : krs.filter((kr) => present(kr.counts));
       const smallKRs = low ? krs : krs.filter((kr) => !present(kr.counts));
       const unfiled = id === "unfiled-objective";
+      const ordered = [];
       const mkBlock = (kr) => {
+        ordered.push(kr);
         const block = result(kr, view.as_of, me, deps.warnings, low, multiNode, kr.counts?.running > 0 ? liveIndex++ : 0, unfiled);
         blocks.set(kr.progress.key_result.id, block);
         return block;
       };
-      const results = low
-        ? smallKRs.map(mkBlock)
-        : [
-            ...largeKRs.map(mkBlock),
-            ...(smallKRs.length ? [el("li", { class: "map-minis" }, el("ul", { class: "map-mini-grid", role: "list" }, smallKRs.map(mkBlock)))] : []),
-          ];
-      const node = el("li", { class: "map-well", dataset: { objective: id, finished, low } },
-        el("details", { open }, objective(lane), el("ul", { class: "map-results", role: "list" }, results)));
-      node._busy = busy;
-      return node;
+      const results = largeKRs.map(mkBlock);
+      if (low) results.push(...smallKRs.map(mkBlock));
+      else if (smallKRs.length) {
+        const grid = el("ul", { class: "map-mini-grid", role: "list" }, smallKRs.map(mkBlock));
+        results.push(el("li", { class: "map-minis" }, grid));
+      }
+      const heading = objective(lane);
+      const row = el("div", { class: "map-row" }, heading, el("ul", { class: "map-results", role: "list" }, results));
+      return el("li", { class: "map-well", dataset: { objective: id, finished, low } },
+        row, resultList(heading, id, ordered, old, schedule));
     }));
     for (const fb of root.querySelectorAll('.map-warning[data-kind="waits"] .map-dep-fallback')) {
       const w = fb.parentElement;
@@ -553,8 +589,11 @@ export function createMap(jump, onDraw) {
     }
     filter();
     if (focus) {
-      const target = href ? list.querySelector('a[href="' + CSS.escape(href) + '"]') : list.querySelector('[data-objective="' + CSS.escape(focus) + '"] summary');
-      target?.focus({ preventScroll: true });
+      const well = list.querySelector(`[data-objective="${CSS.escape(focus)}"]`);
+      const selector = focused.matches("a")
+        ? `.${focused.className}[href="${CSS.escape(focused.getAttribute("href"))}"]`
+        : "." + focused.className;
+      well?.querySelector(selector)?.focus({ preventScroll: true });
     }
   };
   return root;
