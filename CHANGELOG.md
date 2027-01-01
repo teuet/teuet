@@ -6,23 +6,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### What changes for you
-- Breaking: `teuet token list` against a server shows only your own credentials and refuses another member's; only the space owner, in person, may list anyone's.
-- Breaking: `teuet l3 brief` and `teuet l3 journal show` refuse another member's brief or journal; only the space owner, in person, may read anyone's.
-- Breaking: a relayed verdict is taken only on behalf of the item's owner or of a member who holds the owner's grant for that decision (`acceptance` to approve, `verdict` to reject or modify).
-### Changed
-
-- A decision that names no person is now only the space owner's, and `teuet status` shows the item lines of your own items and what waits for you; `--all` shows every member's. The inbox of `teuet status --json` no longer holds another member's decisions.
-
 ## [0.15.0] - 2027-01-01
 
 ### What changes for you
-- A decision that names no person is now only the space owner's, and `teuet status` shows the item lines of your own items and what waits for you; `--all` shows every member's.
-- Breaking: a command on another member's item or machine is now refused unless the owner gave the authority (a grant, transfer, deputy, serving machine or accepted work request). This covers filing for a member, a person's or relayed verdict, a finding decision, a recheck that reopens, `l2 on|off` and `limit` on a node or runtime; the space owner passes in person on items. An owner's supervisor may now change the caps of the owner's items.
 
+- **Published again with authority fixes.** v0.15.0 was published a second time on 2027-01-01 with the fixes under Security. If you installed it before, install it again: see Upgrade.
 - **Authority follows the owner.** A command on another member's item or machine is refused unless the owner gave that authority before, through a grant, a transfer, a deputy, a machine that serves the team or an accepted work request.
   Your own supervisor can now change the token and wall caps of your items.
   Goals, key results, dependencies and merge points stay open to every member.
+- **Your questions and decisions are yours.** A decision that names no person is only the space owner's; a notice that names none still reaches everybody.
+  `teuet status` shows the item lines of your own items and what waits for you, and `--all` shows every member's.
 - **A check can guard the branch.** With `"before_landing":true` on a required command check, the commit that is about to land must pass it first, also after a rebase.
   A failure goes back to the writer with the output.
 - **Files travel with commits.** Every worker run has an output directory named in `TEUET_OUTPUT_DIR`.
@@ -33,10 +26,29 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   On phones the goal bar follows as you scroll.
 - **Pages load lighter.** The first opening transfers clearly less, pages keep their shape while loading, long Work pages scroll with less effort, and an opened item fills in one step.
 - **A node that is ahead of its server says so.** `teuet node doctor` warns and names the `teuet node upgrade --to <version>` command.
+- Breaking: `teuet token list` against a server shows only your own credentials and refuses another member's; only the space owner, in person, may list anyone's.
+- Breaking: `teuet l3 brief` and `teuet l3 journal show` refuse another member's brief or journal; only the space owner, in person, may read anyone's.
+- Breaking: a relayed verdict is taken only on behalf of the item's owner or of a member who holds the owner's grant for that decision (`acceptance` to approve, `verdict` to reject or modify).
+
+### Security
+
+Authority fixes for spaces with more than one member:
+
+- A member or their supervisor can no longer open a question on another member's item, including one that parks the item when it times out.
+- Asking the same question as another member no longer joins it to theirs when you may not change their items, so it cannot shorten their deadline or raise its urgency.
+- Transferring an item moves its open questions to the new owner, including timed-out keep-waiting questions and questions routed to the old owner's deputy.
+- A supervisor session can no longer take the deputy path to decide on another member's item.
+- Binding a branch to an item requires authority over that item.
+- A relayed verdict is taken only on behalf of the item's owner, or of a member who holds the owner's grant for that decision.
+- The board and status views no longer show other members' questions and decisions.
+- A decision that names no person no longer reaches every member.
+- A member or their supervisor can no longer read another member's supervisor brief or journal, or list another member's access tokens.
+- Accepting a work request on another member's goal is no longer wrongly refused.
+- The specification now states the budget-cap rule the product applies: an item's token and wall caps may be changed by its owner or the owner's own supervisor, while space-wide budget thresholds and caps stay human-only.
 
 ### Known limits
 
-- Every member can still read all items, and decision lists are not yet limited to their member. The limits above apply to changes.
+- Every member can still read all items. The limits above apply to changes.
 - A `before_landing` check needs an item with a repository and has to be a required command check other than `scoped-go-test`.
 - Existing credentials stay valid, including those issued for another member before v0.12.0.
 - The supervisor judges the intent of an invitation. A verified quote that names the member can pass even if it says to refuse the invitation.
@@ -70,6 +82,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A delivery with files lists the commit artifacts and, last, the bundle.
 - **Work requests.** `teuet ask request` with the same `--action-token` and request returns the first Ask; a different request under that token conflicts.
   Opening any other Ask with an action token is refused.
+- **Status lines and decisions.** `teuet status` and `teuet status --json` list another member's item only where it waits for you; `--all` shows every member's. A decision that names no person appears only for the space owner.
+- **Questions, branches, deputies and relays.** L0 also refuses, without authority the owner gave, a question on another member's item, binding a branch to it, and a supervisor session deciding on it as deputy. Reading another member's supervisor brief or journal (`teuet l3 brief --owner`, `teuet l3 journal show`) or listing their tokens is refused, except for the space owner in person.
+- **Relayed verdicts.** A relayed verdict is taken only on behalf of the item's owner or of a member who holds the owner's grant for that decision (`acceptance` to approve, `verdict` to reject or modify).
 
 ### Upgrade from v0.14.0
 
@@ -78,6 +93,8 @@ Upgrade the server, command line, nodes and adapters together. Follow [Upgrade a
 The database schema does not change for SQLite (v51, `202612302300`) or Postgres (20, `202612302300`); no migrations are added and `teuet serve` writes no pre-upgrade SQLite backup.
 
 A v0.14.0 hosted supervisor running with `upgrade_policy: auto` upgrades and hands over its lease and session without a manual restart. After a manual install, restart the host service as in [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) so it runs v0.15.0, because `contract_version` stays at `9` and the running host will not switch on its own.
+
+If you installed the first v0.15.0, the version number is unchanged, so `teuet node upgrade --to v0.15.0` and automatic upgrades treat it as installed and change nothing. Run the install script again on the server, the command line and every node, then restart their services.
 
 Pin unmarked contracts and runtime adapters to `v0.15.0`. The runtime handshake stays at `1.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
 
@@ -100,6 +117,7 @@ Pin unmarked contracts and runtime adapters to `v0.15.0`. The runtime handshake 
 - **Work unfolds and closes softly.** Key result rows and placeholders, more/fewer rows, cancelled rows, number history lines, map filters, the what-holds banner, phone map goals and the plan box glide in height and opacity under 250 ms, reverse cleanly on a second click, animate only in-view parts on Expand all, and jump straight to their end state under reduced motion.
 - **Unfolding parts outside Work open and close softly too.** Item detail stages, long goals, earlier rounds and attempts, history, diffs (fading opacity only past 100 diff lines or 1200 px height), Decisions and action-bar reason fields, action-bar and account menus, action-sheet details, expanded Activity entries, offline Fleet machines and unavailable-figure details in Efficiency share the same motion helper, and keyboard row navigation scrolls smoothly on single presses and immediately while held or under reduced motion.
 - **Errors, folds and touch targets use the shared parts on every page.** Read failures across Work, Fleet, Activity, Insights and the shell now share one `.error-state` alert and Retry button, Insights refresh failures raise a red `danger` toast while `toast()` refuses unknown tones, offline machines in Fleet use the shared `.fold` disclosure, and interactive controls below 640 px or on coarse pointers reach 44 px (`--tap`) without pulling dense lists apart.
+- A decision that names no person is now only the space owner's, and `teuet status` shows the item lines of your own items and what waits for you; `--all` shows every member's. The inbox of `teuet status --json` no longer holds another member's decisions.
 
 ### Fixed
 
