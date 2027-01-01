@@ -1194,7 +1194,8 @@ async function renderActiveRoute({ silent = false, changed = null, navigation = 
     if (seq !== state.renderSeq) return;
     if (saved) restoreViewState(dom.viewRoot, saved);
     else if (routeChanged) {
-      const pos = routeScroll.get(scrollKey(route.hash));
+      // An address that names a target places itself; a saved position would keep it off screen.
+      const pos = route.view === "work" && route.params.id ? null : routeScroll.get(scrollKey(route.hash));
       window.scrollTo(pos?.x ?? 0, pos?.y ?? 0);
     }
     if (!silent && route.view === "now") {

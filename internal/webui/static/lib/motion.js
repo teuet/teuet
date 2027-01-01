@@ -282,7 +282,8 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null, l
     const a = target.animate(frames, { duration, easing });
     a.onfinish = () => finish(false, false);
     a.oncancel = () => finish(false, false);
-    timer = setTimeout(() => finish(false, false), duration + 50);
+    // A clip's owner measures it at the end: give a late first frame time, and cancel whatever still runs.
+    timer = setTimeout(() => finish(Boolean(clip), false), duration + (clip ? 1000 : 50));
   });
 }
 

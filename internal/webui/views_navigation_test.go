@@ -255,6 +255,15 @@ func TestNavigationTallMap(t *testing.T) {
 	page.Navigate(t, h.srv.URL+"/#/work")
 	page.WaitSelector(t, ".work-tree[data-settled] .kr-band")
 	checkMapFold(t, page, true)
+	// A late first frame must not end the fold before the map has its height back.
+	page.Eval(t, `document.querySelector("[data-view-mode=people]").click()`)
+	page.Wait(t, `mapNode.hidden && !clip.getAnimations().length`)
+	page.Eval(t, `document.querySelector("[data-view-mode=goal]").click();
+		for (const end = performance.now() + 150; performance.now() < end;);`)
+	page.Wait(t, `!clip.style.maxHeight && !clip.getAnimations().length`)
+	if got := page.EvalString(t, `Math.abs(y() - startY) < 1 ? "" : "switch at " + y() + ", want " + startY`); got != "" {
+		t.Error(got)
+	}
 	page.AssertClean(t)
 }
 
@@ -380,13 +389,21 @@ func TestNavigationLinkIntoWorkReachesTarget(t *testing.T) {
 					}
 					return
 				}
-				page.WaitSelector(t, ".work-tree[data-settled] "+target.node)
-				if got := page.EvalString(t, fmt.Sprintf(`(() => {
-					const r = document.querySelector(%q).getBoundingClientRect();
-					return r.top >= 0 && r.bottom <= innerHeight ? "" : "top=" + r.top + " scroll=" + scrollY;
-				})()`, target.node)); got != "" {
-					t.Error(got)
+				onScreen := func(visit string) {
+					page.WaitSelector(t, ".work-tree[data-settled] "+target.node)
+					if got := page.EvalString(t, fmt.Sprintf(`(() => {
+						const r = document.querySelector(%q).getBoundingClientRect();
+						return r.top >= 0 && r.bottom <= innerHeight ? "" : "top=" + r.top + " scroll=" + scrollY;
+					})()`, target.node)); got != "" {
+						t.Error(visit, got)
+					}
 				}
+				onScreen("first visit: ")
+				// The same link again, after the reader left Work scrolled elsewhere.
+				page.Eval(t, `scrollTo(0, 300); location.hash = "#/activity"`)
+				page.WaitSelector(t, ".view-activity")
+				page.Eval(t, fmt.Sprintf(`location.hash = "#/work/%s"`, target.handle))
+				onScreen("second visit: ")
 				page.AssertClean(t)
 			})
 		}
