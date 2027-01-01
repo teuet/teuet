@@ -100,7 +100,7 @@ func TestKernelAuthenticateTokenFencesRunAndRevokedNodeCredentials(t *testing.T)
 	run := f.start(d, domain.RunWorker)
 	req := IssueTokenRequest{Principal: actorFor(run), Owner: d.Owner, TokenHash: domain.SHA256Hex([]byte("run credential")),
 		Scope: domain.TokenScope{DossierID: &d.ID, RunID: &run.ID, LeaseEpoch: &run.LeaseEpoch}}
-	unwrap(f.svc.IssueToken(ctx, owner, req))(t)
+	issueRunToken(t, f.svc, req)
 	equal(t, "scoped run", unwrap(f.svc.AuthenticateToken(ctx, req.TokenHash))(t).Principal, actorFor(run))
 	f.steer(f.dossier(d.ID), domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Kind: domain.ParkSteer, Text: "Pause the run"}})
 	_, err := f.svc.AuthenticateToken(ctx, req.TokenHash)

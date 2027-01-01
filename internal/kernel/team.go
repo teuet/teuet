@@ -34,6 +34,8 @@ func (s *service) IssueToken(ctx context.Context, actor domain.Principal, req Is
 			return c.invite(req)
 		}
 		switch req.Principal.Kind {
+		case domain.PrincipalRun:
+			return domain.PrincipalToken{}, forbidden("run credentials come only with a lease")
 		case domain.PrincipalHuman:
 			member := req.Owner
 			if member == actor.ID {
@@ -143,7 +145,7 @@ func validateTokenBinding(ctx context.Context, r store.Reader, token domain.Prin
 		if err != nil {
 			return err
 		}
-		if d.Intent.Rev == run.IntentRev {
+		if d.Owner == token.Owner && d.Intent.Rev == run.IntentRev {
 			return nil
 		}
 	}

@@ -772,12 +772,12 @@ func TestTransferDossier(t *testing.T) {
 	d := unwrap(f.svc.CreateDossier(ctx, alice, draft))(t)
 	run := f.start(d, domain.RunWorker)
 	runHash := domain.SHA256Hex([]byte("active-worker-run-tok"))
-	unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
+	issueRunToken(t, f.svc, IssueTokenRequest{
 		Owner:     alice.ID,
 		Principal: domain.Principal{ID: run.ID, Kind: domain.PrincipalRun},
 		TokenHash: runHash,
 		Scope:     domain.TokenScope{RunID: &run.ID, DossierID: &d.ID, LeaseEpoch: &run.LeaseEpoch},
-	}))(t)
+	})
 	ask := unwrap(f.svc.OpenAsk(ctx, alice, AskRequest{
 		Kind: domain.AskProductTradeoff, Addressee: alice.ID, DossierIDs: []domain.ID{d.ID},
 		Question: "Keep streaming?", Options: []string{"yes", "no"},
@@ -797,11 +797,11 @@ func TestTransferDossier(t *testing.T) {
 	equal(t, "new owner", moved.Owner, bob.ID)
 	equal(t, "state stays running", moved.State, domain.DossierRunning)
 
-	// Active run and its run token stay valid.
+	// The active run stays; a run token of the former owner stops working.
 	stillRunning := unwrap(f.db.tx.Run(ctx, run.ID))(t)
 	equal(t, "run stays active", stillRunning.EndedAt == nil && stillRunning.LeaseEpoch == run.LeaseEpoch, true)
-	auth := unwrap(f.svc.AuthenticateToken(ctx, runHash))(t)
-	equal(t, "run token still authenticates", auth.Principal.ID, run.ID)
+	_, err := f.svc.AuthenticateToken(ctx, runHash)
+	wantTeamError(t, err, ErrForbidden)
 
 	// Open question moved to bob.
 	movedAsk := unwrap(f.svc.Ask(ctx, ask.ID))(t)

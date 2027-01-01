@@ -205,11 +205,8 @@ func parseTokenMint(args []string) (tokenMintConfig, error) {
 	p := newOperatorOptions("token mint")
 	member := p.String("member", "", "human owner of the token (required for an invite)")
 	id := p.String("principal", "", "principal ID (defaults to member or current principal)")
-	kind := p.String("kind", "human", "token principal kind: human, l3, node, run, or viewer")
+	kind := p.String("kind", "human", "token principal kind: human, l3, node, or viewer")
 	invite := p.Bool("invite", false, "mint a single-use join invite")
-	dossier := optional(p, "dossier", "run token dossier ID", nonempty[domain.ID])
-	run := optional(p, "run", "run token run ID", nonempty[domain.ID])
-	epoch := optional(p, "lease-epoch", "run token fencing epoch", positiveInt64)
 	label := p.String("label", "", "label for identifying the token")
 	expires := optional(p, "expires-at", "expiry in RFC3339", date)
 	if err := p.parse(args); err != nil {
@@ -218,20 +215,16 @@ func parseTokenMint(args []string) (tokenMintConfig, error) {
 	req := kernel.IssueTokenRequest{
 		Principal: domain.Principal{Kind: domain.PrincipalKind(*kind), ID: domain.ID(strings.TrimSpace(*id))},
 		Owner:     domain.ID(strings.TrimSpace(*member)), Label: *label, ExpiresAt: *expires,
-		Scope: domain.TokenScope{InviteOnly: *invite, DossierID: *dossier, RunID: *run, LeaseEpoch: *epoch},
+		Scope: domain.TokenScope{InviteOnly: *invite},
 	}
 	switch req.Principal.Kind {
-	case domain.PrincipalHuman, domain.PrincipalL3, domain.PrincipalNode, domain.PrincipalRun, domain.PrincipalViewer:
+	case domain.PrincipalHuman, domain.PrincipalL3, domain.PrincipalNode, domain.PrincipalViewer:
 	default:
-		return tokenMintConfig{}, errors.New("--kind must be human, l3, node, run, or viewer")
+		return tokenMintConfig{}, errors.New("--kind must be human, l3, node, or viewer")
 	}
 	switch {
 	case *invite && (req.Principal.Kind != domain.PrincipalHuman || req.Owner == ""):
 		return tokenMintConfig{}, errors.New("--invite requires a human token and --member")
-	case req.Principal.Kind == domain.PrincipalRun && (*dossier == nil || *run == nil || *epoch == nil):
-		return tokenMintConfig{}, errors.New("--kind run requires --dossier, --run, and --lease-epoch")
-	case req.Principal.Kind != domain.PrincipalRun && (*dossier != nil || *run != nil || *epoch != nil):
-		return tokenMintConfig{}, errors.New("run scope options require --kind run")
 	case req.Principal.Kind == domain.PrincipalNode && req.Principal.ID == "":
 		return tokenMintConfig{}, errors.New("--kind node requires --principal")
 	}
@@ -260,9 +253,6 @@ func mintToken(ctx context.Context, target clientTarget, cfg tokenMintConfig, st
 	}
 	if req.Principal.ID == "" {
 		req.Principal.ID = req.Owner
-		if req.Scope.RunID != nil {
-			req.Principal.ID = *req.Scope.RunID
-		}
 	}
 	raw, hash, err := api.GenerateToken()
 	if err != nil {
