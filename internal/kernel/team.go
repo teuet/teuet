@@ -359,6 +359,9 @@ func (s *service) CreateGrant(ctx context.Context, actor domain.Principal, req C
 		return domain.AuthorizationGrant{}, err
 	}
 	return write(ctx, s, actor, func(c command) (domain.AuthorizationGrant, error) {
+		if err := c.authorizePlan(true); err != nil {
+			return domain.AuthorizationGrant{}, err
+		}
 		if req.ExpiresAt != nil && !utc(*req.ExpiresAt).After(c.at) {
 			return domain.AuthorizationGrant{}, invalid("grant expiry must be in the future")
 		}
@@ -375,6 +378,9 @@ func (s *service) RevokeGrant(ctx context.Context, actor domain.Principal, grant
 		return ErrForbidden
 	}
 	return s.update(ctx, actor, func(c command) error {
+		if err := c.authorizePlan(true); err != nil {
+			return err
+		}
 		grant, err := c.tx.Grant(ctx, grantID)
 		if err != nil {
 			return err

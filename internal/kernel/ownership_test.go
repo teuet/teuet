@@ -31,7 +31,7 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 		s.steering = steer.New(s.ids)
 		s.intake = work.New(s.ids)
 		for _, m := range []domain.ID{alice.ID, bob.ID} {
-			unwrap(f.svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: m, Timezone: "UTC"}))(t)
+			unwrap(f.svc.UpsertMember(ctx, domain.Principal{ID: m, Kind: domain.PrincipalHuman}, UpsertMemberRequest{MemberID: m, Timezone: "UTC"}))(t)
 		}
 		aliceTok := unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
 			Owner: alice.ID, Principal: aliceSup, TokenHash: domain.SHA256Hex([]byte("alice-l3-tok")),
@@ -757,7 +757,7 @@ func TestTransferDossier(t *testing.T) {
 		return true, "", nil
 	}
 	for _, m := range []domain.ID{alice.ID, bob.ID} {
-		unwrap(f.svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: m, Timezone: "UTC"}))(t)
+		unwrap(f.svc.UpsertMember(ctx, domain.Principal{ID: m, Kind: domain.PrincipalHuman}, UpsertMemberRequest{MemberID: m, Timezone: "UTC"}))(t)
 	}
 	unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
 		Owner: alice.ID, Principal: aliceSup, TokenHash: domain.SHA256Hex([]byte("alice-l3-tr")),

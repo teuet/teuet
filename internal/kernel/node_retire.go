@@ -40,7 +40,7 @@ func (s *service) RetireNode(ctx context.Context, actor domain.Principal, req Re
 			if err != nil {
 				return err
 			}
-			if !lost || actor.ID != teamOwner {
+			if !lost || actor.ID != teamOwner || c.bySupervisor() {
 				return ErrForbidden
 			}
 		}

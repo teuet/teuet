@@ -34,7 +34,7 @@ func unavailableWhenHeld(action domain.SideEffectAction) bool {
 }
 
 func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, req CheckSideEffectRequest) (CheckSideEffectResult, error) {
-	if actor != l0 && actor.Kind != domain.PrincipalHuman && !canSubmitRun(actor, req.RunID) {
+	if actor != l0 && !canSubmitRun(actor, req.RunID) {
 		return CheckSideEffectResult{}, ErrForbidden
 	}
 	if !hasText(string(req.DossierID)) || !hasText(string(req.RunID)) || !hasText(req.Target) ||
@@ -536,7 +536,7 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 
 func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, req RecordSideEffectRequest) (domain.SideEffect, error) {
 	if req.Comments != nil && actor.Kind != domain.PrincipalNode ||
-		actor != l0 && actor.Kind != domain.PrincipalHuman && !canSubmitRun(actor, req.RunID) {
+		actor != l0 && !canSubmitRun(actor, req.RunID) {
 		return domain.SideEffect{}, ErrForbidden
 	}
 	if !validHash(req.OpID) || !hasText(string(req.RunID)) || req.LeaseEpoch <= 0 {

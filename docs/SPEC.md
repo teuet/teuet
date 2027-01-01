@@ -496,7 +496,7 @@ Acceptance evidence counts only for its `intent_rev`.
 `teuet reopen <item> --reason --evidence <ref>` (`dossier.reopened`) moves a `confirmed` item to `running`; a `cancelled` one stays cancelled.
 - Who: the owner, their deputy or L3; L0 after a blind sample that finds an error still on the target, an audit finding that L2 judged to hold (§5.3).
   Never L2 or a worker.
-  Any person and the owner's L3 may report a defect, and name the item that repairs it (§9.10).
+  Whoever may change the item (§7.1) may report a defect, and name the item that repairs it (§9.10).
 - It starts a new intent revision with the same goal and checks, and fresh verdicts, merges, attempts and L2 budgets.
   The first worker starts fresh from the present target.
   The reason stands ahead of the goal in every worker and reviewer brief until the item closes.
@@ -1690,7 +1690,7 @@ Irreversible actions are **never** auto-approved.
 ### 7.6 Delegates and offline continuity
 - Each human sets a time zone, a **deputy** to whom Ask timeouts MAY route, and optionally `notification_prefs.quiet`, a local `"HH:MM-HH:MM"` window that may wrap past midnight.
   It holds P1 and FYI items, never a P0 push (§7.4).
-- Only the member changes their profile; for a name without a person (§9.2) any person sets it.
+- Only the member changes their profile; for a name without a person the rule for its credentials (§9.2) applies.
 - Each member has exactly one supervisor.
   Its principal has the member's ID and the kind `l3`, and every text that names it says so (`alice (supervisor)`).
   Only authentication (§9.2) leads from a token to the member.
@@ -2204,12 +2204,12 @@ Runtimes and merge runs use the node's own authentication; teuet issues no vendo
 | Run | One run, scoped to its item and lease | Receipts, artifacts, `agent` verdicts |
 | Node | One node | Pull leases, heartbeat |
 | Invitation | The person invited by name | One `join` for that name, nothing else |
-| Viewer | A read-only demo link (`teuet token mint --kind viewer`, by any person) | `GET /api/v1/auth/me`, `DELETE /api/v1/auth/session`, `GET /api/v1/views/*`, the SSE stream, `GET /healthz`, static UI assets — nothing else (§14.4) |
+| Viewer | A read-only demo link (`teuet token mint --kind viewer`, by any person in their own name, by the space owner in person in any) | `GET /api/v1/auth/me`, `DELETE /api/v1/auth/session`, `GET /api/v1/views/*`, the SSE stream, `GET /healthz`, static UI assets — nothing else (§14.4) |
 
 **Whose credentials.**
 - A name has a person once it has a human credential, also a revoked one, or has made credentials.
 - For such a name, only that member makes L3 and node credentials, by registration or `teuet token mint`.
-- For a name without a person, new or of an extension, every person can, any number of times; nobody else is invited under a name that already has a profile or credentials.
+- For a name without a person, new or of an extension, only the space owner in person and a member with an open invitation for it can, any number of times; nobody else is invited under a name that already has a profile or credentials.
 - A credential is active from the moment it is in the ledger until it is revoked or expires, also when the clock of the server steps back.
 - Every person can revoke every token and unused invitation, so that a team can shut out somebody who left or a stolen machine.
 - A person lists only their own credentials; the space owner in person lists anyone's.

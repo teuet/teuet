@@ -1198,8 +1198,8 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	t.Run("stale check preserves the granted operation", func(t *testing.T) {
 		ff, _, run, req := setupMerge(t, false)
 		ctx := t.Context()
-		first := unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
-		equal(t, "human grants fence", first.Allowed, true)
+		first := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
+		equal(t, "node gets the fence", first.Allowed, true)
 		stale := req
 		stale.LeaseEpoch++
 		denied := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, stale))(t)
@@ -1216,7 +1216,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		ctx := t.Context()
 		unwrap(ff.svc.RecordVerdict(ctx, owner, verdict(d, "reject-merge", domain.DecisionReject)))(t)
 		equal(t, "T5 moved to running", ff.dossier(d.ID).State, domain.DossierRunning)
-		res := unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
+		res := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
 		equal(t, "rejected delivery cannot publish", res.Allowed, false)
 	})
 
@@ -1226,7 +1226,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		upstream := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
 		waiting := unwrap(ff.svc.SetDependencies(ctx, owner, d.ID, d.Rev, domain.Order{After: []domain.ID{upstream.ID}}))(t)
 		equal(t, "dependency holds delivery", waiting.WaitingOn, domain.WaitDeps)
-		res := unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
+		res := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
 		equal(t, "dependent merge denied", res.Allowed, false)
 	})
 
@@ -1234,7 +1234,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		ff, d, mergeRun, req := setupMerge(t, true)
 		ctx := t.Context()
 		// First check passes.
-		first := unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
+		first := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
 		equal(t, "initial check allowed", first.Allowed, true)
 		equal(t, "state requested", first.SideEffect.State, domain.SideEffectRequested)
 
@@ -1278,7 +1278,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	t.Run("record outcome_unknown and resolve", func(t *testing.T) {
 		ff, d, mergeRun, req := setupMerge(t, false)
 		ctx := t.Context()
-		unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
+		unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
 
 		unknown := unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
 			OpID: req.OpID, RunID: mergeRun.ID, LeaseEpoch: mergeRun.LeaseEpoch, LeaseNonce: req.LeaseNonce,
@@ -1301,7 +1301,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		otherReq.Target = "prod"
 		otherReq.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
 		otherReq.OpID = domain.SideEffectOpID(d.ID, d.Intent.Rev, otherReq.Action, otherReq.Target)
-		blockedOther := unwrap(ff.svc.CheckSideEffect(ctx, owner, otherReq))(t)
+		blockedOther := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, otherReq))(t)
 		equal(t, "further irreversible blocked", blockedOther.Allowed, false)
 		equal(t, "reason prior_outcome_unknown", blockedOther.Reason, "prior_outcome_unknown")
 
@@ -1326,7 +1326,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	t.Run("answering the irreversible_risk ask resolves the side effect and allows retry", func(t *testing.T) {
 		ff, d, mergeRun, req := setupMerge(t, false)
 		ctx := t.Context()
-		unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
+		unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
 		unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
 			OpID: req.OpID, RunID: mergeRun.ID, LeaseEpoch: mergeRun.LeaseEpoch, LeaseNonce: req.LeaseNonce,
 			State: domain.SideEffectOutcomeUnknown, Reason: "push_timeout",
@@ -1341,7 +1341,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		se := unwrap(ff.db.tx.SideEffect(ctx, req.OpID))(t)
 		equal(t, "side effect resolved fence_rejected", se.State, domain.SideEffectFenceRejected)
 
-		retry := unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
+		retry := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
 		equal(t, "retry now allowed", retry.Allowed, true)
 	})
 
@@ -1423,7 +1423,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		mustGit(t, root, "init", "-q", "--initial-branch=main")
 		mustGit(t, unrelated, "init", "-q", "--initial-branch=main")
 		ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", Root: root}, {ID: "repo-2", Root: unrelated}}
-		se := unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t).SideEffect
+		se := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t).SideEffect
 		equal(t, "merge grant issued", se.State, domain.SideEffectRequested)
 		se.ResultRef = strings.Repeat("b", 40) // the final fence request was granted
 		put(&ff.db.tx.sideEffects, se.OpID, se)

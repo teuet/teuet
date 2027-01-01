@@ -1448,6 +1448,9 @@ func (s *service) RecordDeadmanAlert(ctx context.Context, actor domain.Principal
 		return domain.Alert{}, invalid("deadman alert requires a period key, a message and a human addressee")
 	}
 	return write(ctx, s, actor, func(c command) (domain.Alert, error) {
+		if err := c.requireMayChangeItem(req.Addressee, ""); err != nil {
+			return domain.Alert{}, err
+		}
 		rootKey := "deadman:" + period
 		open := domain.AlertOpen
 		alerts, err := c.tx.Alerts(ctx, &open)

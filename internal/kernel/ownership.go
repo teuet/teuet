@@ -174,6 +174,9 @@ func (s *service) TransferDossier(ctx context.Context, actor domain.Principal, i
 		return domain.Dossier{}, invalid("transfer requires a reason")
 	}
 	return write(ctx, s, actor, func(c command) (domain.Dossier, error) {
+		if err := c.authorizePlan(true); err != nil {
+			return domain.Dossier{}, err
+		}
 		d, err := c.tx.Dossier(ctx, id)
 		if err != nil {
 			return domain.Dossier{}, err

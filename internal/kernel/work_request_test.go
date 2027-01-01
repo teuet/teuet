@@ -58,7 +58,7 @@ func newWorkRequestFixture(t *testing.T, bobHasSup bool) *workRequestFixture {
 	}
 	wf.fixture = f
 	for _, m := range []domain.ID{wf.alice.ID, wf.bob.ID} {
-		unwrap(f.svc.UpsertMember(ctx, wf.alice, UpsertMemberRequest{MemberID: m, Timezone: "UTC"}))(t)
+		unwrap(f.svc.UpsertMember(ctx, domain.Principal{ID: m, Kind: domain.PrincipalHuman}, UpsertMemberRequest{MemberID: m, Timezone: "UTC"}))(t)
 	}
 	routeTestSupervisor(t, f, wf.aliceSup, wf.alice.ID)
 	if bobHasSup {

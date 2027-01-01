@@ -236,6 +236,9 @@ func (s *service) RollbackGenome(ctx context.Context, actor domain.Principal, re
 		return domain.GenomeVersion{}, invalid("rollback target version must be positive")
 	}
 	return write(ctx, s, actor, func(c command) (domain.GenomeVersion, error) {
+		if err := c.authorizePlan(true); err != nil {
+			return domain.GenomeVersion{}, err
+		}
 		if err := c.ensureGenome(); err != nil {
 			return domain.GenomeVersion{}, err
 		}

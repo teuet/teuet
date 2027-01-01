@@ -50,10 +50,13 @@ func TestViewerInAnotherMembersName(t *testing.T) {
 	if _, err := mint(bob, changeOwner.ID); !errors.Is(err, kernel.ErrForbidden) {
 		t.Errorf("bob mints a viewer in the space owner's name: %v, want forbidden", err)
 	}
+	if _, err := mint(bob, "lobby-screen"); !errors.Is(err, kernel.ErrForbidden) {
+		t.Errorf("bob mints a viewer in a name nobody has joined: %v, want forbidden", err)
+	}
 	for _, tc := range []struct {
 		by   domain.Principal
 		name domain.ID
-	}{{bob, bob.ID}, {bob, "lobby-screen"}, {carol, "lobby-screen"}} {
+	}{{bob, bob.ID}, {changeOwner, "lobby-screen"}} {
 		if _, err := mint(tc.by, tc.name); err != nil {
 			t.Errorf("%s mints a viewer for %s: %v", tc.by.ID, tc.name, err)
 		}

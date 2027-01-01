@@ -345,7 +345,7 @@ func TestM1ReclaimPreservesUnknownMergeOutcome(t *testing.T) {
 	f.reportProbe(node.ID, "pool-merge", 8, true, "", nil)
 	d := f.openDossier("Land the change", nil, []domain.RepoTarget{{RepoID: repo.ID}}, nil)
 	run, d := f.deliverThroughMerge(node.ID, d, 0.05)
-	grant := f.sideEffect(owner, run, d, run.LeaseEpoch)
+	grant := f.sideEffect(nodePrincipal(node.ID), run, d, run.LeaseEpoch)
 	if !grant.Allowed {
 		t.Fatalf("merge fence refused: %+v", grant)
 	}
@@ -374,7 +374,7 @@ func TestM1ReclaimRetriesUnpublishedMerge(t *testing.T) {
 	f.reportProbe(node.ID, "pool-merge", 8, true, "", nil)
 	d := f.openDossier("Land the change", nil, []domain.RepoTarget{{RepoID: repo.ID}}, nil)
 	run, d := f.deliverThroughMerge(node.ID, d, 0.05)
-	grant := f.sideEffect(owner, run, d, run.LeaseEpoch)
+	grant := f.sideEffect(nodePrincipal(node.ID), run, d, run.LeaseEpoch)
 	equal(t, "merge granted", grant.Allowed, true)
 	f.advance(dispatch.LeaseTTL)
 	f.sweep()
@@ -387,7 +387,7 @@ func TestM1ReclaimRetriesUnpublishedMerge(t *testing.T) {
 	equal(t, "nobody is asked", len(f.asks(&d.ID)), 0)
 	f.reportProbe(node.ID, "pool-merge", 8, true, "", nil)
 	next := f.pullRole(node.ID, domain.RunMerge)
-	equal(t, "the next merge may publish", f.sideEffect(owner, next, f.dossier(d.ID), next.LeaseEpoch).Allowed, true)
+	equal(t, "the next merge may publish", f.sideEffect(nodePrincipal(node.ID), next, f.dossier(d.ID), next.LeaseEpoch).Allowed, true)
 	pairedEvents(t, f.db)
 }
 
@@ -405,7 +405,7 @@ func TestM1StaleEpochSideEffect(t *testing.T) {
 	mergeRun, d := f.deliverThroughMerge(node.ID, d, 0.05)
 	epoch := mergeRun.LeaseEpoch
 
-	passed := f.sideEffect(owner, mergeRun, d, epoch)
+	passed := f.sideEffect(nodePrincipal(node.ID), mergeRun, d, epoch)
 	if !passed.Allowed || passed.SideEffect.State != domain.SideEffectRequested {
 		t.Fatalf("first fence check = %+v", passed)
 	}
@@ -518,12 +518,12 @@ func TestM1OutstandingIrreversibleGrantSurvivesReclaim(t *testing.T) {
 		DossierID: d.ID, RunID: run.ID, LeaseEpoch: run.LeaseEpoch, LeaseNonce: f.nonces[run.ID], IntentRev: d.Intent.Rev,
 		Action: domain.ActionDeploy, Target: "prod/first",
 	}
-	grant, err := f.l0.CheckSideEffect(f.ctx(), owner, initial)
+	grant, err := f.l0.CheckSideEffect(f.ctx(), nodePrincipal(node.ID), initial)
 	check(t, err)
 	equal(t, "first grant", grant.Allowed, true)
 	other := initial
 	other.Target = "prod/second"
-	blocked, err := f.l0.CheckSideEffect(f.ctx(), owner, other)
+	blocked, err := f.l0.CheckSideEffect(f.ctx(), nodePrincipal(node.ID), other)
 	check(t, err)
 	equal(t, "different deploy is held while grant is outstanding", blocked.Reason, "prior_outcome_requested")
 	f.advance(dispatch.LeaseTTL)

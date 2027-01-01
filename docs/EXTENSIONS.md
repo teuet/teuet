@@ -20,7 +20,7 @@ items and leave remarks on them. It cannot change their priority or goal or canc
 them. Use `teuet ask request` to ask the owner for a change.
 
 An extension that writes to teuet gets its own member and an L3 token of that
-member. A person makes both on the team server:
+member. The space owner makes both in person on the team server:
 
 ```sh
 umask 077
