@@ -1,6 +1,9 @@
 // Shared display strings used by lib/components.js and every view.
 
 export const messages = {
+  "common.copy": { en: "Copy", zh: "复制" },
+  "common.copied": { en: "Copied", zh: "已复制" },
+  "common.copyFailed": { en: "Copy failed; select the text and copy it manually.", zh: "复制失败，请手动选中并复制。" },
   "common.unavailable": { en: "Unavailable", zh: "不可用" },
   "common.listSep": { en: ", ", zh: "，" },
   "common.moreNotes": { en: "+{n} more", zh: "另有 {n} 项" },

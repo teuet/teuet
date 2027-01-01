@@ -305,8 +305,7 @@ An Ask that goes to the supervisor first keeps its human addressee and shows `su
 Humans add and edit Objectives and Key Results directly.
 An L3 does so (title, owner, start and due date, expected values, target value, priority, close, reopen, move) only for its own person and with a verified relayed message (§7.5).
 A KR owner's L3 may update `current_value` and the recheck rate without a quote.
-It may also close a key result of its person without one when the key result has had items, all are confirmed or cancelled, and either its due date has passed or `--reason` says how the target was met.
-A status line that names `kr close` states the condition before the command: the goal is met and the owner asks.
+It may also close a key result of its person without one when the key result has had items, all are confirmed or cancelled, and either its due date has passed or `--reason` says how the target was met; a status line that names `kr close` still asks for more on purpose and states before the command that the goal is met and the owner asks.
 A key result without an owner belongs to the member who created it.
 The event records the reason, or that the date has passed, and the supervisor; Activity shows both, and `teuet kr reopen` of the person opens it again.
 
@@ -374,6 +373,9 @@ Its count covers the open dependents in the board total, excluding parked items,
 
 **Work map.**
 Work opens with the map of objectives in lane order, with a choice of all objectives or one.
+The board reports whether the reading member owns any item in any state apart from a join readiness trial, omitting the field for nonmembers.
+For a member who owns no such item, Work shows guidance in place of the empty message when the space has no objectives, or above the map when the member joined less than 14 days ago.
+Getting started in the account menu keeps the guidance open for the lifetime of the page.
 Each key result has a link to its band and each running, person or blocked item has a link to its row, revealing it even when folded.
 The map shows every running worker and the latest running item with a known change time.
 Up to 40 items have individual cells, then the bar uses proportional state segments with a minimum width of three pixels for running, person and blocked work.

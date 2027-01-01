@@ -143,6 +143,14 @@ approval signal and gets a reminder to save its journal before the runtime
 compacts. You can send your supervisor your exact words, including local paths,
 and it can ask you a question without an item. See [CHANGELOG](../CHANGELOG.md).
 
+## Shipped in v0.18.0
+
+New machines follow the server automatically, and worker services on Linux and
+macOS continue in the same process after an upgrade. The Work page guides new
+members through their first conversation with their supervisor. Proposals now
+give an immediate reason when a hint reaches no item or there are too many
+changes to compare.
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel

@@ -590,12 +590,13 @@ function paint(view, budget, fx) {
   W.empty.textContent = view.closed_objectives > 0
     ? t(view.closed_objectives === 1 ? "work.allClosedOne" : "work.allClosed", { n: view.closed_objectives })
     : t("work.empty");
-  syncVisibility();
   if (W._mapView !== view) {
+    patchStart(view, fx);
     W._mapView = view;
     W.map.update(view, lanes, W.cells, rowHooks.me, lastConfirmedText(view));
     W.ctx.boardLines?.(view.status);
   }
+  syncVisibility();
   paintKnown(view.known, fx);
   paintPeople(view.people);
   const left = { n: budget };
@@ -704,6 +705,38 @@ function paintPeople(people) {
   }));
 }
 
+let guideModule;
+
+function canStart(view, ctx) {
+  return typeof view.reader_has_items === "boolean" && (ctx.gettingStarted || !view.reader_has_items);
+}
+
+function prepareStart(view, ctx, refresh = false) {
+  if (!canStart(view, ctx)) return;
+  if (guideModule) return guideModule.prepareStart(view, ctx, refresh);
+  return import("../lib/work-start.js").then((module) => {
+    guideModule = module;
+    return module.prepareStart(view, ctx, refresh);
+  }, () => null);
+}
+
+function patchStart(view, fx) {
+  const start = W.start;
+  const previous = start.firstElementChild;
+  const guide = canStart(view, W.ctx) && guideModule?.startCard(view, W.ctx, previous);
+  if (guide && guide === previous) return;
+  if (!guide && start.hidden) return;
+  if (guide) start.replaceChildren(guide);
+  reveal(start, Boolean(guide), {
+    animated: Boolean(fx?.on && W.painted), fx,
+    onEnd: () => {
+      if (!start.hidden) return;
+      start.replaceChildren();
+      if (W.start === start) syncVisibility();
+    },
+  });
+}
+
 function syncVisibility() {
   const hasLanes = Boolean(W.view && boardLanes(W.view).length > 0);
   const people = W.viewMode === "people";
@@ -712,7 +745,7 @@ function syncVisibility() {
   W.expandButton.hidden = people || !hasLanes;
   W.tree.hidden = people;
   W.people.hidden = !people;
-  W.empty.hidden = people || !W.view || hasLanes;
+  W.empty.hidden = people || !W.view || hasLanes || !W.start.hidden;
 }
 
 function setViewMode(mode) {
@@ -810,7 +843,11 @@ async function refresh(force = false, changed = null) {
   w.root.dataset.updating = "true";
   try {
     const view = await boardView().fresh;
-    if (W === w) apply(view, force, changed);
+    if (W !== w) return;
+    const revision = w.revision = (w.revision || 0) + 1;
+    const ready = prepareStart(view, w.ctx, true);
+    if (ready) await ready;
+    if (W === w && revision === w.revision) apply(view, force, changed);
   } finally {
     delete w.root.dataset.updating;
   }
@@ -976,10 +1013,11 @@ function build(root, ctx) {
   const empty = el("p", { class: "work-empty muted", hidden: true }, t("work.empty"));
   rail.dataset.loading = "true";
   map.dataset.loading = "true";
-  const main = el("div", { class: "work-main" }, map, knownStrip, viewBar, people, tree, empty);
+  const start = el("div", { hidden: true });
+  const main = el("div", { class: "work-main" }, start, map, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
-  W = { root, ctx, rail, viewBar, viewSwitch, people, map, liveMotion, reveals, scheduleMotion, seenReveals, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false, scrolled: false, railPointer: false, railTouch: false };
+  W = { root, ctx, rail, start, viewBar, viewSwitch, people, map, liveMotion, reveals, scheduleMotion, seenReveals, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false, scrolled: false, railPointer: false, railTouch: false };
   ctx.setViewSurface?.({
     shortcuts: WORK_SHORTCUTS,
     commands: [
@@ -1038,6 +1076,7 @@ export function followHash(root, ctx) {
   const { id, rawId, stage, mode } = hashParts();
   if (root) {
     if (W?.root !== root || !W.view || (!id && !W.selected)) return false;
+    if (ctx.gettingStarted !== W.ctx.gettingStarted) return false;
     W.ctx = ctx;
   }
   if (mode === "people") setViewMode("people");
@@ -1100,16 +1139,31 @@ export async function render(root, ctx = {}) {
   const initial = hashParts();
   if (isDirectItemHash(initial.id)) showPendingPanel(initial.rawId);
   const { stale, fresh } = boardView();
-  const land = (view) => {
+  const land = async (view) => {
     if (W !== w) return;
+    if (w.revision) return;
+    const ready = prepareStart(view, ctx);
+    if (ready) await ready;
+    if (W !== w || w.revision) return;
+    const previous = w.view;
     paintBoard(view);
-    if (!stale || !treeTarget(stale, hashParts().id)) followHash();
+    if (!previous || !treeTarget(previous, hashParts().id)) followHash();
   };
   if (stale) {
     root.dataset.updating = "true";
-    w.painted = paint(stale, Infinity, beginUpdate(w.root, false));
-    followHash();
-    fresh.then(land, fail).finally(() => delete root.dataset.updating);
+    const ready = prepareStart(stale, ctx);
+    let received = false;
+    const cached = () => {
+      if (W !== w || received || w.view || w.revision) return;
+      w.painted = paint(stale, Infinity, beginUpdate(w.root, false));
+      followHash();
+    };
+    if (ready) ready.then(cached);
+    else cached();
+    fresh.then((view) => {
+      received = true;
+      return land(view);
+    }, fail).finally(() => delete root.dataset.updating);
     return;
   }
   let showedSkeleton = false;
@@ -1130,8 +1184,8 @@ export async function render(root, ctx = {}) {
     w.map.append(skMap);
     w.tree.append(skTree);
     return clearSkeleton;
-  }).then((view) => {
-    land(view);
+  }).then(async (view) => {
+    await land(view);
     if (showedSkeleton && W === w && !reduced()) animate(w.main, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
   }, (err) => {
     clearSkeleton();

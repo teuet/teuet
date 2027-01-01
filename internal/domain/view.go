@@ -860,8 +860,9 @@ type BoardOverview struct {
 // BoardView is the L0-computed Board read contract: the ordered stage axis with fleet totals, then objective -> KR
 // -> cells by real lifecycle state (SPEC §1.3 K4). The axis is the lifecycle states that hold cells, never a kind of work.
 type BoardView struct {
-	Counts BoardCounts `json:"counts"`
-	Holds  []BoardHold `json:"holds"`
+	ReaderHasItems *bool       `json:"reader_has_items,omitempty"`
+	Counts         BoardCounts `json:"counts"`
+	Holds          []BoardHold `json:"holds"`
 	// Plan sums the open objectives with a known expectation today.
 	Plan                  GoalPlan          `json:"plan"`
 	ExpectedObjectives    int               `json:"expected_objectives"`

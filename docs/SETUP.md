@@ -170,7 +170,7 @@ supported agent CLI such as Claude Code or Codex. Open Windows PowerShell
 
 The installer verifies the release ZIP and adds
 `%LOCALAPPDATA%\Programs\teuet` to your user PATH. To choose a release or
-directory, download the script and run `.\install.ps1 -Version v0.17.0 -Prefix 'C:\path\to\bin'`.
+directory, download the script and run `.\install.ps1 -Version v0.18.0 -Prefix 'C:\path\to\bin'`.
 
 In your own Windows checkout, run these commands and paste the whole team
 invitation when prompted.
@@ -223,13 +223,13 @@ item.
 To override policy and upgrade by hand:
 
 ```sh
-teuet node upgrade --to v0.17.0
+teuet node upgrade --to v0.18.0
 ```
 
 Restart the node after a manual upgrade. For an automatic upgrade, a probe
-of the new release sends one heartbeat. The worker then takes no new work,
-finishes its runs within the drain timeout and continues in the same process
-on the new release.
+of the new release sends one heartbeat. The worker then takes no new work
+and finishes its runs within the drain timeout. On Linux and macOS it
+continues in the same process. On Windows the new process takes over.
 
 A hosted supervisor waits for its tmux session to be idle before handing
 it over. A host without tmux needs a manual upgrade and restart.
@@ -255,6 +255,12 @@ If the outage could outlast a lease, let runs finish first. A hosted
 supervisor can renew an expired lease if it still holds the same grant.
 
 1. Record the commit ID at the tip of each target branch.
+   **Before upgrading the server**, check for Linux systemd worker services
+   running v0.17.0 or older. They need a
+   [one-time manual upgrade](../CHANGELOG.md#upgrade-from-v0170).
+   If a worker is on `auto`, set `"upgrade_policy": "notify"` in its
+   `node.json` and restart the worker service now. The separate hosted
+   supervisor service in v0.17.0 can upgrade in place with tmux.
 2. Stop the server. For Postgres, stop every server using the ledger,
    dump the stopped primary with `pg_dump -Fc` and test the dump by
    restoring it into an empty database.
@@ -267,13 +273,15 @@ supervisor can renew an expired lease if it still holds the same grant.
    node. Give automatic upgrades time to finish, then have owners run
    `teuet node upgrade --to <version>` and restart workers and hosted
    supervisors that still need the upgrade, including those on `notify`
-   or `pinned`.
+   or `pinned`. For the Linux workers in step 1, use
+   `teuet node upgrade --to v0.18.0`. After restarting the worker
+   service, set `"upgrade_policy": "auto"` to enable future upgrades.
 
 Both stores apply migrations before serving requests. Before a SQLite
 schema change, `teuet serve` saves `ledger.sqlite.before-upgrade-v<N>`
 beside the ledger, where N is the old migration count. It keeps the two
 newest copies and prints the backup path and both counts after upgrading.
-From v0.16.0 to v0.17.0 neither store changes schema.
+From v0.17.0 to v0.18.0 neither store changes schema.
 
 Until the upgrade, a running worker can still renew and take leases if the
 node API remains compatible. A change to the read contract blocks old

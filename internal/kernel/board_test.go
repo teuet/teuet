@@ -8,6 +8,26 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
+func TestBoardReaderHasItems(t *testing.T) {
+	f := newWaitFixture(t)
+	ctx := t.Context()
+	unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: owner.ID, Timezone: "UTC"}))(t)
+	unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: bobHuman.ID, Timezone: "UTC"}))(t)
+	hasItems := func(reader domain.ID) *bool {
+		return unwrap(f.svc.BoardView(ctx, reader))(t).ReaderHasItems
+	}
+	equal(t, "nonmember", hasItems("guest"), (*bool)(nil))
+	equal(t, "no items", *hasItems(owner.ID), false)
+	f.online()
+	unwrap(f.svc.JoinTrial(ctx, owner, JoinTrialRequest{NodeID: "node"}))(t)
+	equal(t, "trial only", *hasItems(owner.ID), false)
+	d := f.settle(f.deliver(f.create()))
+	unwrap(f.svc.RecordVerdict(ctx, owner, verdict(d, "approve", domain.DecisionApprove)))(t)
+	equal(t, "closed", f.dossier(d.ID).State, domain.DossierConfirmed)
+	equal(t, "own closed item", *hasItems(owner.ID), true)
+	equal(t, "another member's item", *hasItems(bobHuman.ID), false)
+}
+
 func boardFixture() domain.BoardView {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	dos := func(id, kr, handle string, st domain.DossierState, wait domain.WaitingOn) domain.Dossier {

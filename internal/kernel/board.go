@@ -52,6 +52,11 @@ func (s *service) BoardView(ctx context.Context, member domain.ID) (domain.Board
 			return domain.BoardView{}, err
 		}
 		board := buildBoardView(w.goals, w.runs, w.facts)
+		if slices.ContainsFunc(w.members, func(m domain.TeamMember) bool { return m.ID == member }) {
+			board.ReaderHasItems = new(slices.ContainsFunc(dossiers, func(d domain.Dossier) bool {
+				return d.Owner == member && !isJoinTrial(d)
+			}))
+		}
 		accountForItemNumbers(&board, w.dossiers)
 		board.Status = statusLines(w, member)
 		markSupervised(&board)
