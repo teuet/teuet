@@ -38,9 +38,13 @@ func TestRedactText(t *testing.T) {
 			}
 		})
 	}
-	clean, n := RedactText("Implement OAuth token refresh for KR-1")
-	if n != 0 || clean != "Implement OAuth token refresh for KR-1" {
-		t.Fatalf("clean text mutated: (%q, %d)", clean, n)
+	for _, text := range []string{
+		"Implement OAuth token refresh for KR-1", "commit 0a87a5c528e1862884952f9be8f0b0ddbe1dcfe3", "GET /api/v1/home/x",
+		"docs/home/x", "`docs/home/x`", "看docs/home/x", "./tmp/x", "../var/x", "my-app/etc/x", "src/__tests__/home/x", "example.com/home/x",
+	} {
+		if clean, n := RedactText(text); n != 0 || clean != text {
+			t.Errorf("clean text mutated: (%q, %d)", clean, n)
+		}
 	}
 }
 

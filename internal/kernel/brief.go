@@ -155,9 +155,9 @@ func (s *service) L3Brief(ctx context.Context, actor domain.Principal, owner dom
 		if err != nil {
 			return domain.L3Brief{}, err
 		}
-		if owner != actor.ID { // the space owner reads only their own words as said
+		if owner != actor.ID { // the space owner reads as said only what they said in person
 			for i := range brief.Words {
-				if w := &brief.Words[i]; w.Author.ID != actor.ID {
+				if w := &brief.Words[i]; w.Author != actor {
 					w.Text = redact(w.Text)
 				}
 			}

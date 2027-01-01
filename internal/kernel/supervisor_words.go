@@ -40,13 +40,12 @@ func (s *service) SayToSupervisor(ctx context.Context, actor domain.Principal, r
 	if len(domain.SecretHits("", []byte(req.Text))) > 0 {
 		return domain.WaitNotice{}, invalid("secret detected in the text; remove secrets before saying it")
 	}
-	text := strings.TrimSpace(req.Text)
 	if req.Close != "" {
 		return plannerWrite(ctx, s, actor, func(c command) (domain.WaitNotice, error) {
 			if req.To != "" && req.To != c.planner.MemberID {
 				return domain.WaitNotice{}, ErrForbidden
 			}
-			return c.closeWord(c.planner.MemberID, req.Close, redact(text))
+			return c.closeWord(c.planner.MemberID, req.Close, redact(strings.TrimSpace(req.Text)))
 		})
 	}
 	if !memberID(req.To) {
@@ -54,7 +53,7 @@ func (s *service) SayToSupervisor(ctx context.Context, actor domain.Principal, r
 	}
 	// A person speaks to their own supervisor without its session proof.
 	return mutate(ctx, s, actor, actor.Kind == domain.PrincipalL3, func(c command) (domain.WaitNotice, error) {
-		return c.sayWord(req.To, text)
+		return c.sayWord(req.To, req.Text)
 	})
 }
 

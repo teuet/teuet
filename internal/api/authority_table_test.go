@@ -522,11 +522,23 @@ func (r told) Write(p []byte) (int, error) {
 func (r told) WriteString(s string) (int, error) { return r.Write([]byte(s)) }
 
 // TestWordsToASupervisorAreReadOnlyByItsSide reads every GET entry as everybody after bob told his
-// supervisor a path.
+// supervisor a path in every form a person writes one.
 func TestWordsToASupervisorAreReadOnlyByItsSide(t *testing.T) {
-	const path, hidden = "/home/bob/notes/plan-b.md", "[REDACTED_PATH]"
+	const (
+		path, hidden        = "/home/bob/notes/plan-b.md", "[REDACTED_PATH]"
+		forms               = " \n\tRead PATH first, `PATH` or file://PATH or file://localhostPATH, _PATH_ **PATH**, (PATH) [PATH] 请看PATH 路径：PATH 在，PATH a|PATH \n\n"
+		spaceOwnerL3        = "space owner's supervisor"
+		requested, inPerson = "/srv/alice/request.md", "/srv/alice/in-person.md"
+	)
+	quoted := func(text string) string { return strings.Trim(string(got(json.Marshal(text))(t)), `"`) }
+	said := strings.ReplaceAll(forms, "PATH", path)
+	redacted := quoted(" \n\tRead " + hidden + " first, `" + hidden + "` or file://" + hidden + " or file://localhost" + hidden + ", _" + hidden + " **" + hidden)
 	w := newSeed(t).world(t, row{})
-	w.must("POST /api/v1/l3/say", owner, "", fields{"to": "bob", "text": "Read " + path + " first"})
+	alice := w.callers[spaceOwner]
+	w.callers[spaceOwnerL3] = caller{principal: domain.Principal{ID: alice.member, Kind: domain.PrincipalL3}, member: alice.member, token: "alice-l3"}
+	w.must("POST /api/v1/l3/say", owner, "", fields{"to": "bob", "text": said})
+	w.must("POST /api/v1/l3/say", spaceOwnerL3, "", fields{"to": "bob", "text": "See " + requested})
+	w.must("POST /api/v1/l3/say", spaceOwner, "", fields{"to": "bob", "text": "See " + inPerson})
 	read := func(entry, query, as string) string {
 		ctx, end := context.WithCancel(t.Context())
 		defer end()
@@ -542,7 +554,7 @@ func TestWordsToASupervisorAreReadOnlyByItsSide(t *testing.T) {
 	}
 	for _, as := range []string{owner, ownerL3} {
 		for _, entry := range []string{"GET /api/v1/l3/brief", "GET /api/v1/l3/wait"} {
-			if body := read(entry, "", as); !strings.Contains(body, "Read "+path+" first") {
+			if body := read(entry, "", as); !strings.Contains(body, `"`+quoted(said)+`"`) {
 				t.Errorf("%s: %s lacks the words as said: %s", as, entry, body)
 			}
 		}
@@ -562,14 +574,19 @@ func TestWordsToASupervisorAreReadOnlyByItsSide(t *testing.T) {
 					continue // waits for news of their own, and there is none
 				}
 				body := read(rec.pattern, query, as)
-				if strings.Contains(body, path) {
-					t.Errorf("%s reads the path at %s%s", as, rec.pattern, query)
+				for _, private := range []string{path, requested} {
+					if at := strings.Index(body, private); at >= 0 {
+						t.Errorf("%s reads a path at %s%s: %q", as, rec.pattern, query, body[max(0, at-20):at+len(private)])
+					}
 				}
-				if strings.Contains(body, "Read "+hidden+" first") {
+				if strings.Contains(body, redacted) {
 					shown[as+" "+rec.pattern] = true
 				}
 			}
 		}
+	}
+	if body := read("GET /api/v1/l3/brief", "?owner=bob", spaceOwner); !strings.Contains(body, inPerson) {
+		t.Errorf("the space owner does not read their own words as said: %s", body)
 	}
 	for _, want := range []string{
 		otherMember + " GET /api/v1/audit", otherL3 + " GET /api/v1/events", otherMember + " GET /api/v1/events/stream",

@@ -1924,8 +1924,8 @@ Cursor and untold news are in one private file, written before the next wait; wi
 
 **Words to a supervisor.**
 `teuet say --to <member> "<text>"`, by a person or another member's supervisor, needs no item.
-L0 refuses a secret and records the text as said, with author, time and a handle `say-<n>`.
-Only the speaker, the member and the member's supervisor read it as said; every other reader gets it redacted (§9.9).
+L0 refuses a secret and records the text byte for byte as said, with author, time and a handle `say-<n>`.
+Only the speaker, the member and the member's supervisor read it as said; every other reader gets it redacted (§9.9), and a person and their supervisor are two speakers.
 Words of anybody but the member are a `request`, never an order.
 Every brief lists them in full until `teuet say --close <handle> "<where it went>"`.
 
@@ -2393,6 +2393,8 @@ Text ingested by observers (commit messages, issues, web pages, chat) MUST be ha
 
 ### 9.9 Redaction
 Session content in team-visible views is redacted (paths, hosts, tokens, credentials).
+An absolute local path is found at the start of a text, after a space, a quote, a backtick, any other punctuation or a letter that is not ASCII, and in a `file://` URL.
+After an ASCII letter, a digit, a dot, a slash or a hyphen it is part of a relative path or a route, such as `docs/home/x`, and stays.
 Words to a supervisor (§7.8) are stored as said and redacted in audit and event reads, notifications and the brief another member reads.
 A placeholder names what it hides in brackets, such as `[REDACTED_PATH]`, and holds no part of it.
 A status 500 logs one line: method, route pattern, redacted cause.

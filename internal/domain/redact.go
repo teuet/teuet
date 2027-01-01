@@ -89,7 +89,9 @@ var redactionRules = []redactionRule{
 	{kind: "url", re: regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|https?|s3|ssh)://[^\s"'<>]+`), replacement: "[REDACTED_URL]"},
 	{kind: "credential", re: regexp.MustCompile(`(?i)\b` + credentialName + `\s*[:=]\s*["']?[^\s"',;]{6,}["']?`), replacement: redactedCredential},
 	{kind: "email", re: regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`), replacement: "[REDACTED_EMAIL]"},
-	{kind: "path", re: regexp.MustCompile(`(^|[\s"'(\[=])/(?:home|Users|root|var|tmp|etc|opt|srv|mnt|private)/[^\s"'<>)\],;]+`), replacement: "${1}[REDACTED_PATH]"},
+	// An absolute path follows anything but the letter, digit, dot, slash or hyphen of a longer
+	// path or a route, or stands in a file URL. Marks such as the _ of Markdown may open it.
+	{kind: "path", re: regexp.MustCompile("((?:^|[^\\w./\\-])[_\\-]*|(?i:file)://[^\\s/]*)/(?:home|Users|root|var|tmp|etc|opt|srv|mnt|private)/[^\\s\"'`<>)\\],;]+"), replacement: "${1}[REDACTED_PATH]"},
 	{kind: "path", re: regexp.MustCompile(`[A-Za-z]:\\(?:Users|Windows|ProgramData|Temp)\\[^\s"'<>)\],;]+`), replacement: "[REDACTED_PATH]"},
 	{kind: "host", re: regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b`), replacement: "[REDACTED_HOST]"},
 	{kind: "host", re: regexp.MustCompile(`\b[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.(?:internal|local|lan|corp|home\.arpa)(?::\d{1,5})?\b`), replacement: "[REDACTED_HOST]"},
@@ -104,11 +106,8 @@ var secretRules = append([]redactionRule{
 	{kind: "login", re: regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.\-]*://[^\s/?#:@"'<>]*:[^\s/?#@"'<>]+@`)},
 }, rulesOf("token", "secret", "credential")...)
 
-// exposureRules find what a reviewer judges before files leave for an outside place. The first
-// one is wider than the rule for logs: it also finds a path in backticks or after "file://".
-var exposureRules = append([]redactionRule{
-	{kind: "path", re: regexp.MustCompile(`(?:^|[^\w./\-]|file://)/(?:home|Users|root|var|tmp|etc|opt|srv|mnt|private)/[^\s"'<>)\],;]`)},
-}, rulesOf("email", "path", "host")...)
+// exposureRules find what a reviewer judges before files leave for an outside place.
+var exposureRules = rulesOf("email", "path", "host")
 
 func rulesOf(kinds ...string) []redactionRule {
 	return slices.DeleteFunc(slices.Clone(redactionRules), func(r redactionRule) bool { return !slices.Contains(kinds, r.kind) })

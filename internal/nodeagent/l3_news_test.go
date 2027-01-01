@@ -161,7 +161,7 @@ func TestIdleHostedSessionIsWokenOnce(t *testing.T) {
 
 // A supervisor reads what was said to it as said, also when it is said again; other news is redacted.
 func TestHostedWakeKeepsPathsInWords(t *testing.T) {
-	const said, other = "Read /home/alice/notes/plan.md first", "/home/alice/other.md"
+	const said, other = "  Read /home/alice/notes/plan.md first \n\n", "/home/alice/other.md"
 	h := newNewsHost(t)
 	h.status = "busy"
 	h.say("say-1", said)

@@ -263,7 +263,7 @@ func (h *hostL3Supervisor) newsLines(result domain.WaitInboxResult) []string {
 	if !slices.ContainsFunc(result.Notices, toSupervisor) {
 		text, _ = domain.RedactText(text)
 	}
-	text = strings.TrimRight(text, "\n")
+	text = strings.TrimSuffix(text, "\n") // the words may end in more of them
 	if text == "" {
 		return nil
 	}
