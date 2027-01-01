@@ -124,6 +124,9 @@ func (p AutonomyPolicy) LearnedRoutingEnabled() bool {
 	return p.LearnedRouting != nil && *p.LearnedRouting
 }
 
+// Exceeds reports whether r is less reversible than the allowed tolerance.
+func (r Reversibility) Exceeds(tolerance Reversibility) bool { return r.rank() > tolerance.rank() }
+
 func (r Reversibility) rank() int {
 	switch r {
 	case Reversible:

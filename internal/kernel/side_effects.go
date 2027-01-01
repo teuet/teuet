@@ -28,11 +28,6 @@ func validSideEffectAction(action domain.SideEffectAction) bool {
 	}
 }
 
-// A held effect of these actions opens no authorization Ask yet, so it is refused up front (SPEC §4.10).
-func unavailableWhenHeld(action domain.SideEffectAction) bool {
-	return action != domain.ActionMerge && action != domain.ActionPush && action != domain.ActionDeploy
-}
-
 func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, req CheckSideEffectRequest) (CheckSideEffectResult, error) {
 	if actor != l0 && !canSubmitRun(actor, req.RunID) {
 		return CheckSideEffectResult{}, ErrForbidden
@@ -68,6 +63,7 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		}
 		ctx = context.WithoutCancel(ctx)
 	}
+	const unavailable = "unavailable_when_held"
 	result, err := write(ctx, s, actor, func(c command) (CheckSideEffectResult, error) {
 		run, err := c.submissionRun(req.RunID)
 		if err != nil {
@@ -166,9 +162,10 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		if err != nil {
 			return CheckSideEffectResult{}, err
 		}
-		if rejectReason == authorizationRequired && unavailableWhenHeld(req.Action) {
+		if rejectReason == authorizationRequired && held != tolerancePredicate &&
+			(req.Action == domain.ActionPublish || req.Action == domain.ActionDelete || req.Action == domain.ActionMessage) {
 			// Commit the declared uncertainties, so a retry that omits them is still held.
-			return CheckSideEffectResult{Reason: rejectReason}, nil
+			return CheckSideEffectResult{Reason: unavailable}, nil
 		}
 		if rejectReason != "" {
 			// The preliminary check reserves the operation but names no commit.
@@ -177,11 +174,8 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 			if err != nil {
 				return CheckSideEffectResult{}, err
 			}
-			if rejectReason == authorizationRequired && req.Action != domain.ActionPush {
-				question := mergeQuestion(req.Target, held)
-				if req.Action == domain.ActionDeploy {
-					question = operationQuestion(d, req.Target)
-				}
+			if rejectReason == authorizationRequired && (req.Action != domain.ActionPush || held == tolerancePredicate) {
+				question := authorizationQuestion(d, req.Action, req.Target, held, decision)
 				if err := c.openAuthorizationAsk(d, req.OpID, question); err != nil {
 					return CheckSideEffectResult{}, err
 				}
@@ -229,7 +223,7 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		}
 		return result, nil
 	})
-	if err == nil && result.Reason == authorizationRequired && unavailableWhenHeld(req.Action) {
+	if err == nil && result.Reason == unavailable {
 		return CheckSideEffectResult{}, invalid(fmt.Sprintf("%s effects are not available yet: a held one cannot be put to a person, see docs/ROADMAP.md", req.Action))
 	}
 	return result, err
@@ -365,8 +359,14 @@ func mergeQuestion(target, held string) string {
 	return question
 }
 
-func operationQuestion(d domain.Dossier, place string) string {
-	return fmt.Sprintf("Allow a one-time operation on %s by %s?", place, questionItem(d))
+func authorizationQuestion(d domain.Dossier, action domain.SideEffectAction, target, held string, decision *domain.DecisionLog) string {
+	if held == tolerancePredicate {
+		return fmt.Sprintf("Authorize %s on %s for %s? %s", action, target, questionItem(d), decision.Disposition.Reason)
+	}
+	if action == domain.ActionDeploy {
+		return fmt.Sprintf("Allow a one-time operation on %s by %s?", target, questionItem(d))
+	}
+	return mergeQuestion(target, held)
 }
 
 func (c command) openAuthorizationAsk(d domain.Dossier, opID domain.Hash, question string) error {
