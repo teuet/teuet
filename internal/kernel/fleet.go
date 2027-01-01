@@ -161,6 +161,19 @@ func validQuotaSharing(qs domain.QuotaSharing) bool {
 	return qs == domain.QuotaOwnOnly || qs == domain.QuotaTeamPool
 }
 
+// requireSpaceOwner is for a space-wide setting (SPEC §6.10): the space owner, in person.
+// On an empty ledger the first person to write becomes that owner.
+func (c command) requireSpaceOwner() error {
+	owner, err := c.teamOwnerID()
+	if err != nil {
+		return err
+	}
+	if c.bySupervisor() || (owner != "" && c.actor.ID != owner) {
+		return ownedBy(owner, fmt.Sprintf("--to %s --goal \"...\"", owner))
+	}
+	return nil
+}
+
 func (s *service) SetRollingCap(ctx context.Context, actor domain.Principal, req SetRollingCapRequest) (domain.BudgetPolicy, error) {
 	if actor.Kind != domain.PrincipalHuman {
 		return domain.BudgetPolicy{}, ErrForbidden
@@ -186,8 +199,16 @@ func (s *service) SetRollingCap(ctx context.Context, actor domain.Principal, req
 		return domain.BudgetPolicy{}, invalid("default dossier cap must be nonnegative")
 	}
 	return write(ctx, s, actor, func(c command) (domain.BudgetPolicy, error) {
-		if krID != "" {
-			if _, err := c.tx.KeyResult(ctx, krID); err != nil {
+		if krID == "" {
+			if err := c.requireSpaceOwner(); err != nil {
+				return domain.BudgetPolicy{}, err
+			}
+		} else {
+			kr, err := c.tx.KeyResult(ctx, krID)
+			if err != nil {
+				return domain.BudgetPolicy{}, err
+			}
+			if err := c.requireMayChangeGoal(kr.Owner, kr.ID); err != nil {
 				return domain.BudgetPolicy{}, err
 			}
 		}
