@@ -73,7 +73,7 @@ var (
 	recordOnly = authority{"record-only", []string{otherMember, otherL3}, []string{otherRun, viewer}}
 	// Only the owner's node with its own credential.
 	nodeProtocol = authority{"node protocol", []string{ownerNode}, []string{otherNode, owner, ownerL3, otherMember, otherL3, deputy, otherRun, viewer}}
-	// Writes no ledger row: a session cookie, a read sent as POST, or a signed upload.
+	// Writes no ledger row: a session cookie or a read sent as POST.
 	noLedger = authority{name: "no ledger write"}
 )
 
@@ -81,8 +81,8 @@ type fields = map[string]any
 
 // row is one write entry of the ledger. An entry with several rules has several rows.
 type row struct {
-	entry  string // the route pattern, or "" for a method that only the local commands reach
-	method string // the kernel.Commands method behind it
+	entry  string // the route pattern, or "" for local commands and authentication
+	method string // the kernel method behind it
 	note   string // tells rows of one entry apart
 	who    authority
 	setup  func(*world)
@@ -95,8 +95,8 @@ type row struct {
 	otherwise bool
 	// unrelayed leaves out the words of its person that a supervisor needs for a shared goal.
 	unrelayed bool
-	// pending names a repair in another item. Until it lands the refusals are only logged.
-	pending string
+	query     string               // optional query on the registered route
+	check     func(*world, caller) // effect of a successful call
 }
 
 func (r row) name() string {
@@ -106,10 +106,31 @@ func (r row) name() string {
 // authorityTable lists every entry that writes the ledger.
 //
 // POST /command runs the operator commands of internal/cli as the local owner. Those with a route
-// call the same kernel method as the route. The rows without an entry are the ones only it reaches:
+// call the same kernel method as the route. The methods reached only by local commands are
 // objective renumber, okr prune, repo add, repo bind, node registration, blind-sample review,
 // proposal replay and side-effect resolve.
+//
+// Outside the API, teuet init (initialize in internal/cli/home.go), teuet ledger move --pg
+// and schema migration on open in internal/cli/watch.go require host file access, not a credential.
 var authorityTable = []row{
+	{method: "AuthenticateToken", note: "supervisor token advances only its owner's heartbeat",
+		who: authority{"own heartbeat", []string{ownerL3, otherL3}, nil},
+		direct: func(w *world, ctx context.Context, actor domain.Principal) error {
+			_, err := w.svc.AuthenticateToken(ctx, TokenHash(string(actor.ID)+"-"+string(actor.Kind)))
+			return err
+		}, check: (*world).checkHeartbeat},
+	{entry: "GET /api/v1/l3/brief", method: "L3Brief", note: "record only the caller's own unread policy version",
+		who: recordOnly, setup: (*world).rule, body: at("", nil), check: func(w *world, c caller) {
+			w.oneEvent(domain.EventL3BriefGenerated, c.member)
+		}},
+	{entry: "GET /api/v1/l3/brief", method: "L3Brief", note: "another member's brief writes nothing",
+		who:   authority{"space owner in person", []string{spaceOwner}, []string{spaceOwnerSession, otherMember, otherL3, deputy, otherRun, viewer}},
+		setup: (*world).rule, query: "?owner=bob", body: at("", nil), check: func(w *world, _ caller) {
+			if rows := w.audit(domain.EventL3BriefGenerated); len(rows) != 0 {
+				w.t.Errorf("reading another member's brief recorded %v", rows)
+			}
+		}},
+
 	// Goals, shared by all.
 	{entry: "POST /api/v1/objectives", method: "CreateObjective", who: everyone, body: at("", fields{"title": "New", "priority": 2})},
 	{entry: "POST /api/v1/objectives/{id}/priority", method: "SetObjectivePriority", who: everyone, body: at("objective", fields{"priority": 4})},
@@ -174,17 +195,17 @@ var authorityTable = []row{
 	{entry: "POST /api/v1/limits", method: "SetRunLimit", note: "machine",
 		who: authority{"owner-side", []string{owner, ownerL3}, append([]string{spaceOwner}, ownerSide.refuse...)}, body: at("", fields{"scope": "node/bob-node", "max": 2})},
 	{entry: "POST /api/v1/limits", method: "SetRunLimit", note: "shared key result", who: everyone, body: limit("empty kr")},
-	{entry: "POST /api/v1/limits", method: "SetRunLimit", note: "pin on a shared key result", pending: "setRunLimit",
-		who: authority{"nobody pins for others", nil, []string{otherMember, otherL3}}, body: func(w *world, _ string) (domain.ID, fields) {
+	{entry: "POST /api/v1/limits", method: "SetRunLimit", note: "pin on a shared key result",
+		who: everyone, check: (*world).checkPin, body: func(w *world, _ string) (domain.ID, fields) {
 			return "", fields{"scope": w.ids["empty kr"], "max": 2, "pin": true}
 		}},
 	{entry: "POST /api/v1/l2", method: "SwitchL2", note: "item", who: ownerSide, body: l2Off("open")},
 	{entry: "POST /api/v1/l2", method: "SwitchL2", note: "key result", who: ownerSide, body: l2Off("kr")},
-	{entry: "POST /api/v1/budget", method: "SetRollingCap", who: spaceOwnerOnly, pending: "SetRollingCap", body: at("", fields{"daily_cap_usd": 5})},
-	{entry: "POST /api/v1/budget", method: "SetRollingCap", note: "key result", who: ownerCredential, pending: "SetRollingCap", body: func(w *world, _ string) (domain.ID, fields) {
+	{entry: "POST /api/v1/budget", method: "SetRollingCap", who: spaceOwnerOnly, body: at("", fields{"daily_cap_usd": 5})},
+	{entry: "POST /api/v1/budget", method: "SetRollingCap", note: "key result", who: ownerCredential, body: func(w *world, _ string) (domain.ID, fields) {
 		return "", fields{"scope": "kr:" + w.ids["kr"], "daily_cap_usd": 5}
 	}},
-	{entry: "POST /api/v1/autonomy", method: "SetAutonomy", who: spaceOwnerOnly, pending: "SetAutonomy", reaches: true, body: at("", fields{})},
+	{entry: "POST /api/v1/autonomy", method: "SetAutonomy", who: spaceOwnerOnly, reaches: true, body: at("", fields{})},
 
 	// Verdicts, questions and findings.
 	{entry: "POST /api/v1/verdicts", method: "RecordVerdict", who: ownerOrDeputy, body: (*world).verdict},
@@ -196,8 +217,19 @@ var authorityTable = []row{
 	{entry: "POST /api/v1/asks/{id}/answer", method: "AnswerAsk",
 		who: authority{"addressee", []string{owner}, []string{otherMember, otherL3, deputy, deputySession, otherRun, viewer}}, setup: (*world).ask, body: at("ask", fields{"option": "a"})},
 	{entry: "POST /api/v1/asks/{id}/withdraw", method: "WithdrawAsk", who: ownerCredential, setup: (*world).ask, body: at("ask", nil)},
-	{entry: "POST /api/v1/asks/{id}/withdraw", method: "WithdrawAsk", note: "addressee on another member's item", pending: "WithdrawAsk",
-		who: authority{"opener", []string{owner}, []string{otherMember}}, setup: func(w *world) { w.askTo("dave") }, body: at("ask", nil)},
+	{entry: "POST /api/v1/asks/{id}/withdraw", method: "WithdrawAsk", note: "opener of a question addressed to another member",
+		who: authority{"opener", []string{owner}, nil}, setup: (*world).askDave, body: at("ask", nil)},
+	{entry: "POST /api/v1/asks/{id}/withdraw", method: "WithdrawAsk", note: "human addressee on another member's item applies the timeout default",
+		who:   authority{"addressee", []string{otherMember}, []string{otherL3, ownerL3, deputy, deputySession, otherRun, viewer}},
+		setup: (*world).askDave, body: at("ask", nil), check: func(w *world, c caller) {
+			ev := w.oneEvent(domain.EventAskTimedOut, w.ids["ask"])
+			ask := got(w.svc.Ask(w.t.Context(), w.ids["ask"]))(w.t)
+			d := got(w.svc.Dossier(w.t.Context(), w.ids["open"]))(w.t)
+			if ev.Actor != c.principal || ev.Detail.ReasonCode != string(domain.TimeoutKeepWaiting) ||
+				ask.State != domain.AskTimedOut || d.State != domain.DossierOpen || d.WaitingOn != domain.WaitHuman {
+				w.t.Errorf("want addressee timeout that keeps the item waiting, got actor %v, ask %s, item %s/%s", ev.Actor, ask.State, d.State, d.WaitingOn)
+			}
+		}},
 	{entry: "POST /api/v1/alerts/{id}/answer", method: "AnswerAlert", who: ownerSide, setup: (*world).alert, body: at("alert", fields{"option": "accepted", "reason": "known"})},
 	{entry: "POST /api/v1/findings/{id}/decide", method: "DecideFinding", who: ownerOrDeputy, setup: (*world).finding, body: at("finding", fields{"action": "acknowledged"})},
 	{method: "ReviewBlindSample", note: "that reopens", who: authority{ownerOrDeputy.name, []string{owner, deputy}, []string{otherMember, otherL3, deputySession, otherRun, viewer}},
@@ -237,10 +269,16 @@ var authorityTable = []row{
 		}
 		return "", body
 	}},
-	{entry: "POST /api/v1/branch-checks", method: "ReportBranchChecks", pending: "ReportBranchChecks", reaches: true,
-		who: authority{"owner-side", []string{owner, ownerL3}, []string{otherMember, otherL3, otherRun, viewer}}, setup: (*world).landing, body: at("", fields{
-			"repo_id": "repo", "commit": landedOID, "result": "fail", "failed_checks": []fields{{"name": "ci", "summary": "red"}},
-		})},
+	{entry: "POST /api/v1/branch-checks", method: "ReportBranchChecks", note: "owner may send the landing back",
+		who: authority{"owner-side", ownerSide.passes, nil}, setup: (*world).landing, body: failedBranch,
+		check: func(w *world, _ caller) {
+			d := got(w.svc.Dossier(w.t.Context(), w.ids["closed"]))(w.t)
+			if d.State != domain.DossierRunning {
+				w.t.Errorf("owner's failure left the item %s, want it reopened", d.State)
+			}
+		}},
+	{entry: "POST /api/v1/branch-checks", method: "ReportBranchChecks", note: "another member's failure is held for the reporter only",
+		who: recordOnly, setup: (*world).landing, body: failedBranch, check: (*world).checkHeldReport},
 
 	// Machines.
 	{entry: "POST /api/v1/nodes/retire", method: "RetireNode", // a machine that never reported counts as lost (SPEC §8.3)
@@ -366,7 +404,9 @@ var authorityTable = []row{
 	{entry: "DELETE /api/v1/auth/session", who: noLedger},
 	{entry: "POST /api/v1/auth/demo", who: noLedger},
 	{entry: "POST /api/v1/cas/presign", who: noLedger},
-	{entry: "PUT /api/v1/cas/objects/{sha256}", who: noLedger}, // a URL that L0 signed; L0 itself records a refused scan
+	// TestSignedCASUploadAuditsScanRejection exercises the signed URL without a principal.
+	{entry: "PUT /api/v1/cas/objects/{sha256}", method: "RecordArtifactScanBlocked", note: "L0 records a blocked scan",
+		who: authority{name: "signed URL, no principal"}},
 	{entry: "POST /node/repositories", who: noLedger},
 	{entry: "POST /node/shared-repositories", who: noLedger},
 	{entry: "POST /node/match-repository", who: noLedger},
@@ -378,8 +418,7 @@ var authorityTable = []row{
 // notCalled are the methods of kernel.Commands without a caller whose authority could be checked.
 var notCalled = map[string]string{
 	"Ingest": "the observer inside the server", "Sweep": "the timer inside the server",
-	"RecordArtifactScanBlocked": "the server itself, after a signed upload",
-	"ActionResult":              "reads the caller's own action", "Invites": "reads the caller's own invitations",
+	"ActionResult": "reads the caller's own action", "Invites": "reads the caller's own invitations",
 }
 
 // TestEveryWriteEntryIsInTheAuthorityTable fails for a route or kernel command that nobody has
@@ -396,7 +435,9 @@ func TestEveryWriteEntryIsInTheAuthorityTable(t *testing.T) {
 		{Service: newTestKernel(), SigningSecret: []byte("demo-signing-secret"), Demo: true},
 	} {
 		for _, rec := range *newTestServer(t, cfg).routes(TransportUnix).registered {
-			if strings.HasPrefix(rec.pattern, "GET ") {
+			// GETs read only, except the brief that records which policy version the caller saw.
+			// Authentication's own heartbeat applies across routes and is listed once above.
+			if strings.HasPrefix(rec.pattern, "GET ") && rec.pattern != "GET /api/v1/l3/brief" {
 				continue
 			}
 			registered[rec.pattern] = true
@@ -408,6 +449,12 @@ func TestEveryWriteEntryIsInTheAuthorityTable(t *testing.T) {
 	for entry := range entries {
 		if !registered[entry] {
 			t.Errorf("authorityTable lists %s, which is not registered", entry)
+		}
+	}
+	// These two methods of kernel.Queries have write effects too.
+	for _, name := range []string{"AuthenticateToken", "L3Brief"} {
+		if !methods[name] {
+			t.Errorf("kernel.Queries.%s is not in authorityTable", name)
 		}
 	}
 	commands := reflect.TypeFor[kernel.Commands]()
@@ -423,7 +470,7 @@ func TestEveryWriteEntryIsInTheAuthorityTable(t *testing.T) {
 func TestAuthorityTable(t *testing.T) {
 	seed := newSeed(t)
 	for _, r := range authorityTable {
-		if r.who.name == noLedger.name {
+		if len(r.who.passes) == 0 && len(r.who.refuse) == 0 {
 			continue
 		}
 		t.Run(r.name(), func(t *testing.T) {
@@ -435,12 +482,7 @@ func TestAuthorityTable(t *testing.T) {
 				err := w.call(r, as)
 				after := w.events()
 				refused := errors.Is(err, kernel.ErrForbidden) || r.otherwise && err != nil
-				switch {
-				case refused && after == before:
-				case r.pending != "":
-					t.Logf("%s is not refused until the repair of %s lands: err %v", as, r.pending, err)
-					w = seed.world(t, r)
-				default:
+				if !refused || after != before {
 					t.Errorf("%s (%s): err %v and %d new events, want a refusal that writes nothing", as, r.who.name, err, after-before)
 					w = seed.world(t, r)
 				}
@@ -452,6 +494,9 @@ func TestAuthorityTable(t *testing.T) {
 				err := w.call(r, as)
 				if err != nil && (!r.reaches || errors.Is(err, kernel.ErrForbidden)) {
 					t.Errorf("%s (%s): %v, want it to pass", as, r.who.name, err)
+				}
+				if err == nil && r.check != nil {
+					r.check(w, w.callers[as])
 				}
 				if r.who.name == recordOnly.name && w.stateOfBob() != before {
 					t.Errorf("%s changed the state of bob:\n%s\n%s", as, before, w.stateOfBob())
@@ -522,6 +567,10 @@ func steering(scope string, payload fields) func(*world, string) (domain.ID, fie
 		return w.ids["open"], fields{"kind": "state_mutating", "scope": scope, "base_rev": w.rev("open"), "payload": payload}
 	}
 }
+
+var failedBranch = at("", fields{
+	"repo_id": "repo", "commit": landedOID, "result": "fail", "failed_checks": []fields{{"name": "ci", "summary": "red"}},
+})
 
 func limit(name string) func(*world, string) (domain.ID, fields) {
 	return func(w *world, _ string) (domain.ID, fields) { return "", fields{"scope": w.ids[name], "max": 2} }
@@ -734,7 +783,7 @@ func (w *world) call(r row, as string) error {
 	if !r.unrelayed {
 		body = w.withWords(r.entry, as, body)
 	}
-	return w.post(r.entry, as, id, body)
+	return w.post(r.entry+r.query, as, id, body)
 }
 
 func (w *world) post(entry, as string, id domain.ID, body fields) error {
@@ -768,10 +817,64 @@ func (w *world) must(entry, as string, id domain.ID, body fields) {
 	}
 }
 
+func (w *world) audit(kinds ...domain.EventKind) []domain.AuditRow {
+	w.t.Helper()
+	return got(w.svc.Audit(w.t.Context(), store.AuditFilter{Kinds: kinds}))(w.t)
+}
+
+func (w *world) oneEvent(kind domain.EventKind, id domain.ID) domain.AuditRow {
+	w.t.Helper()
+	rows := w.audit(kind)
+	if len(rows) != 1 || rows[0].EntityID != id {
+		w.t.Fatalf("want one %s for %s, got %v", kind, id, rows)
+	}
+	return rows[0]
+}
+
+func (w *world) view(read func(store.Reader) error) {
+	w.t.Helper()
+	if err := w.db.View(w.t.Context(), read); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) checkHeartbeat(c caller) {
+	w.view(func(r store.Reader) error {
+		beats, err := r.L3Heartbeats(w.t.Context())
+		if err == nil && (len(beats) != 1 || beats[0].MemberID != c.member || !beats[0].LastSeenAt.Equal(testTime)) {
+			w.t.Errorf("want only %s's heartbeat at %s, got %v", c.member, testTime, beats)
+		}
+		return err
+	})
+}
+
+func (w *world) checkPin(c caller) {
+	w.view(func(r store.Reader) error {
+		limits, err := r.RunLimits(w.t.Context())
+		if err == nil && (len(limits) != 1 || limits[0].Scope != w.ids["empty kr"] || limits[0].Max != 2 ||
+			!limits[0].Setting.Pin || limits[0].Setting.By != c.principal) {
+			w.t.Errorf("want a pin by %v on the shared key result, got %v", c.principal, limits)
+		}
+		return err
+	})
+}
+
+func (w *world) checkHeldReport(c caller) {
+	ev := w.oneEvent(domain.EventBranchChecks, "repo")
+	var report struct {
+		Held  bool
+		Items []domain.ID
+	}
+	if len(ev.Detail.Changes) != 1 || json.Unmarshal(ev.Detail.Changes[0].After, &report) != nil ||
+		!report.Held || !slices.Equal(report.Items, []domain.ID{w.ids["closed"]}) || ev.Actor != c.principal {
+		w.t.Errorf("want a held failure by %v for bob's landing, got %v", c.principal, ev)
+	}
+}
+
 // events counts the audit rows, without those of a refused relayed verdict (SPEC §7.1).
 func (w *world) events() int {
 	w.t.Helper()
-	rows := got(w.svc.Audit(w.t.Context(), store.AuditFilter{}))(w.t)
+	rows := w.audit()
 	return len(slices.DeleteFunc(rows, func(row domain.AuditRow) bool {
 		return row.Kind == domain.EventVerdictRejectedProvenance
 	}))
@@ -782,7 +885,7 @@ func (w *world) events() int {
 func (w *world) stateOfBob() string {
 	w.t.Helper()
 	var state []any
-	err := w.db.View(w.t.Context(), func(r store.Reader) error {
+	w.view(func(r store.Reader) error {
 		for _, name := range []string{"open", "live", "delivered", "closed"} {
 			d, err := r.Dossier(w.t.Context(), w.ids[name])
 			if err != nil {
@@ -811,9 +914,6 @@ func (w *world) stateOfBob() string {
 		state = append(state, kr, node, profile, tokens)
 		return err
 	})
-	if err != nil {
-		w.t.Fatal(err)
-	}
 	return string(got(json.Marshal(state))(w.t))
 }
 
@@ -875,7 +975,8 @@ func (w *world) find(kind domain.EventKind, name string, id func(domain.AuditRow
 	w.ids[name] = id(rows[len(rows)-1])
 }
 
-func (w *world) ask() { w.askTo("bob") }
+func (w *world) ask()     { w.askTo("bob") }
+func (w *world) askDave() { w.askTo("dave") }
 
 func (w *world) askTo(addressee domain.ID) {
 	w.t.Helper()
@@ -910,19 +1011,27 @@ func (w *world) sample() {
 }
 
 // unknownEffect leaves a merge of bob's machine without a known outcome.
-func (w *world) unknownEffect() { w.effect(domain.SideEffectOutcomeUnknown, "") }
+func (w *world) unknownEffect() { w.effect("live", domain.SideEffectOutcomeUnknown, "") }
 
 const landedOID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 // landing records that bob's item landed.
-func (w *world) landing() { w.effect(domain.SideEffectCommitted, landedOID) }
+func (w *world) landing() { w.effect("closed", domain.SideEffectCommitted, landedOID) }
 
-func (w *world) effect(state domain.SideEffectState, ref string) {
+func (w *world) effect(item string, state domain.SideEffectState, ref string) {
 	w.t.Helper()
 	w.update(domain.EventRepoRegistered, domain.EntityRepository, "repo", func(tx store.Tx, ev domain.AuditRow) error {
 		return tx.InsertRepository(w.t.Context(), domain.Repository{ID: "repo", Root: "/srv/repo", Rev: 1, RegisteredAt: testTime, RefTips: []domain.GitTip{}, Bindings: []domain.RefBinding{}}, ev)
 	})
-	se := domain.SideEffect{DossierID: w.ids["live"], RunID: w.ids["live run"], LeaseEpoch: 1, IntentRev: 1, Action: domain.ActionMerge, Target: "repo:refs/heads/main",
+	var run domain.Run
+	w.view(func(r store.Reader) error {
+		runs, err := r.Runs(w.t.Context(), ptr(w.ids[item]))
+		if err == nil {
+			run = runs[0]
+		}
+		return err
+	})
+	se := domain.SideEffect{DossierID: w.ids[item], RunID: run.ID, LeaseEpoch: run.LeaseEpoch, IntentRev: 1, Action: domain.ActionMerge, Target: "repo:refs/heads/main",
 		Irreversible: true, State: state, ResultRef: ref, RequestedAt: testTime, UpdatedAt: testTime}
 	se.OpID = domain.SideEffectOpID(se.DossierID, se.IntentRev, se.Action, se.Target)
 	w.ids["op"] = domain.ID(se.OpID)
