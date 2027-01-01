@@ -109,12 +109,16 @@ func (c command) wordEvent(kind domain.EventKind, member domain.ID, handle, text
 }
 
 func wordNotice(ev domain.AuditRow) domain.WaitNotice {
+	author := ev.Actor
+	if ev.Detail.BySupervisor {
+		author.Kind = domain.PrincipalL3
+	}
 	kind := noticeRequest
-	if ev.Actor == (domain.Principal{ID: ev.EntityID, Kind: domain.PrincipalHuman}) {
+	if author == (domain.Principal{ID: ev.EntityID, Kind: domain.PrincipalHuman}) {
 		kind = noticeWord
 	}
 	text, _ := changeString(ev, "text")
-	return domain.WaitNotice{Kind: kind, Handle: ev.Detail.ReasonCode, Author: ev.Actor, Text: text, At: ev.At}
+	return domain.WaitNotice{Kind: kind, Handle: ev.Detail.ReasonCode, Author: author, Text: text, At: ev.At}
 }
 
 // hideWords redacts the words to a supervisor in an event that leaves L0 for everybody.

@@ -529,6 +529,7 @@ func TestWordsToASupervisorAreReadOnlyByItsSide(t *testing.T) {
 		forms               = " \n\tRead PATH first, `PATH` or file://PATH or file://localhostPATH, _PATH_ **PATH**, (PATH) [PATH] 请看PATH 路径：PATH 在，PATH a|PATH \n\n"
 		spaceOwnerL3        = "space owner's supervisor"
 		requested, inPerson = "/srv/alice/request.md", "/srv/alice/in-person.md"
+		sessionPath         = "/srv/alice/session.md"
 	)
 	quoted := func(text string) string { return strings.Trim(string(got(json.Marshal(text))(t)), `"`) }
 	said := strings.ReplaceAll(forms, "PATH", path)
@@ -539,6 +540,12 @@ func TestWordsToASupervisorAreReadOnlyByItsSide(t *testing.T) {
 	w.must("POST /api/v1/l3/say", owner, "", fields{"to": "bob", "text": said})
 	w.must("POST /api/v1/l3/say", spaceOwnerL3, "", fields{"to": "bob", "text": "See " + requested})
 	w.must("POST /api/v1/l3/say", spaceOwner, "", fields{"to": "bob", "text": "See " + inPerson})
+	for as, c := range w.callers {
+		if c.member != "bob" {
+			w.actAs(as)
+		}
+	}
+	w.must("POST /api/v1/l3/say", spaceOwnerSession, "", fields{"to": "bob", "text": "See " + sessionPath})
 	read := func(entry, query, as string) string {
 		ctx, end := context.WithCancel(t.Context())
 		defer end()
@@ -564,7 +571,6 @@ func TestWordsToASupervisorAreReadOnlyByItsSide(t *testing.T) {
 		if c.member == "bob" {
 			continue
 		}
-		w.actAs(as)
 		for _, rec := range *newTestServer(t, Config{Service: w.svc}).routes(TransportHTTP).registered {
 			if !strings.HasPrefix(rec.pattern, "GET ") {
 				continue
@@ -574,7 +580,7 @@ func TestWordsToASupervisorAreReadOnlyByItsSide(t *testing.T) {
 					continue // waits for news of their own, and there is none
 				}
 				body := read(rec.pattern, query, as)
-				for _, private := range []string{path, requested} {
+				for _, private := range []string{path, requested, sessionPath} {
 					if at := strings.Index(body, private); at >= 0 {
 						t.Errorf("%s reads a path at %s%s: %q", as, rec.pattern, query, body[max(0, at-20):at+len(private)])
 					}
