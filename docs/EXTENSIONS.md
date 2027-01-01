@@ -341,6 +341,30 @@ The same for files, with the query that follows:
 {"state":"committed","external_ref":"site-1","result_ref":"version-7"}
 ```
 
+#### When the target branch has moved on
+
+`rejected` means the change is closed without having landed: a person or the
+system at the target declined the delivered content, or the publisher closed it
+for `withdraw`. A declined change sends the item back to a worker. A target
+branch that advanced after the review says nothing about the content, so it is
+no reason to answer `rejected`.
+
+The publisher then replays the delivered commits, `base..id`, onto the new tip
+itself and pushes them to the same change for the same `op_id`, as the built-in
+publication to a shared Git branch does by itself. It fetches the resulting
+commit into `repository` and reports it as `observed_commit`, with `submitted`
+while the change is open and with `committed` once it has landed. The node
+compares it with the reviewed delivery ([SPEC §12.4](SPEC.md)): the same content
+replayed on what landed before is the reviewed delivery, and different content,
+such as a conflict resolved by hand, is reviewed as a new delivery.
+
+Only when the publisher cannot replay the delivery without a conflict does it
+use the existing way back: it closes the change and answers `rejected` with a
+`reason` that names the conflict, which sends the item back to its worker.
+
+L0 takes `failed_checks` only for the delivered commit, `delivery.commit.id`.
+Checks that fail on a replayed commit with the same content send nothing back.
+
 #### Check a publisher
 
 The check needs the `teuet` binary and your command, no ledger and no node:
@@ -368,7 +392,9 @@ the same content again, then other content, and checks that each publish returns
 the original reference. It queries the change and withdraws it.
 Use a target where that is welcome. Files are one small text file. Commits add
 that file on top of `HEAD` in a temporary clone of `--repository`, so give a
-checkout of the project the target belongs to. The clone has no remote: a
+checkout of the project the target belongs to, with `HEAD` at the tip of the
+target branch. Otherwise a publisher has to replay the commit, and the query rule,
+which expects the published commit itself, fails. The clone has no remote: a
 publisher takes the destination from `target`. The check prints one operation
 ID per run; the `op_id` of each form is that ID with `-commit` or `-files`
 appended, because one operation has one form. What could not be withdrawn is

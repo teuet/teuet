@@ -447,7 +447,7 @@ func (r *publisherRun) queryFinds(ctx context.Context) error {
 			return fmt.Errorf("expected exactly the published files in observe_path, got hash %q, error %v", hash, err)
 		}
 	case reply.State == PublisherSubmitted && reply.ObservedCommit != "" && reply.ObservedCommit != last.Commit.ID:
-		return fmt.Errorf("expected observed_commit %s, the last one published, got %s", last.Commit.ID, reply.ObservedCommit)
+		return fmt.Errorf("expected observed_commit %s, the last one published, got %s; a replayed commit is expected when HEAD of the repository is behind the target", last.Commit.ID, reply.ObservedCommit)
 	case reply.ObservedCommit != "":
 		if _, err := merge.RunGit(ctx, r.repository, "cat-file", "-e", reply.ObservedCommit+"^{commit}"); err != nil {
 			return fmt.Errorf("expected observed_commit %s in the repository: %w", reply.ObservedCommit, err)
