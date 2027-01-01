@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -120,26 +121,33 @@ func (c command) reconcileRuleReviews() error {
 }
 
 // ruleWait says why a pending rule has no reviewer run, or "".
-func ruleWait(p domain.PolicyPackPayload, rule domain.GlobalRule, pools []domain.PoolSnapshot, active []domain.Run) string {
+func ruleWait(ctx context.Context, r store.Reader, p domain.PolicyPackPayload, rule domain.GlobalRule, pools []domain.PoolSnapshot, active []domain.Run) (string, error) {
 	if rule.State != domain.RulePendingApproval ||
 		slices.ContainsFunc(active, func(run domain.Run) bool { return run.RuleReview() == rule.ID }) {
-		return ""
+		return "", nil
+	}
+	if rule.Person() != "" {
+		return "only " + string(rule.Person()) + " can keep it", nil
+	}
+	if !waitsForReviewer(p, rule) {
+		return "a person must keep or drop it", nil
+	}
+	judges, known, err := dispatch.RuleJudges(ctx, r, rule, pools)
+	if err != nil {
+		return "", err
+	}
+	if !known {
+		return fmt.Sprintf("the vendor of its author is unknown for runtime %q; a person can run teuet rule keep %s or teuet rule drop %s",
+			rule.AuthorRuntime, rule.ID, rule.ID), nil
 	}
 	const person = "; a person can keep or drop it"
-	model := rule.Author.Kind != domain.PrincipalHuman
-	switch {
-	case rule.Person() != "":
-		return "only " + string(rule.Person()) + " can keep it"
-	case !waitsForReviewer(p, rule):
-		return "a person must keep or drop it"
-	case model && len(dispatch.AuthorVendors(rule, pools)) == 0:
-		return "the vendor of its author is unknown" + person
-	case model && !slices.ContainsFunc(dispatch.RuleJudges(rule, pools), func(pool domain.PoolSnapshot) bool { return pool.Unavailable == "" }):
-		return "no reviewer of another vendor" + person
-	case genome.ComparingCount(p) >= genome.MaxComparingChanges:
-		return "both comparison places are taken" + person
+	if rule.Author.Kind != domain.PrincipalHuman && !slices.ContainsFunc(judges, func(pool domain.PoolSnapshot) bool { return pool.Unavailable == "" }) {
+		return "no reviewer of another vendor" + person, nil
 	}
-	return "the next reviewer run" + person
+	if genome.ComparingCount(p) >= genome.MaxComparingChanges {
+		return "both comparison places are taken" + person, nil
+	}
+	return "the next reviewer run" + person, nil
 }
 
 // ruleReviewBrief is all the reviewer of a rule gets.

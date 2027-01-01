@@ -732,7 +732,7 @@ func (s *service) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
 		if err != nil {
 			return nil, err
 		}
-		pools, err := r.Pools(ctx, nil)
+		_, pools, err := routingFleet(ctx, r)
 		if err != nil {
 			return nil, err
 		}
@@ -744,7 +744,10 @@ func (s *service) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
 		for i := range out {
 			out[i].Items, out[i].ControlItems = items[out[i].Rule.ID], controls[out[i].Rule.ID]
 			if out[i].Kind == "rule" {
-				out[i].Wait = ruleWait(active, out[i].Rule, pools, runs)
+				out[i].Wait, err = ruleWait(ctx, r, active, out[i].Rule, pools, runs)
+				if err != nil {
+					return nil, err
+				}
 			}
 		}
 		for i := range comparisons {

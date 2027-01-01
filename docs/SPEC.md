@@ -1490,6 +1490,7 @@ Halves are compared only for changes no person asked for and for two wordings of
 - **Rules that reach reviewers** apply at once when a person adds them, or when the supervisor quoting a person states with `--stricter` that no review is loosened; any other quoted one waits for that person's own command.
   A message is never enough to change or remove a person's rule that reaches reviewers.
   For one of a supervisor or proposal L0 first queues a reviewer run without an item on another vendor than its author's, repeated an hour after a run without an answer: `approve` starts the comparison, `request_changes` drops the rule.
+  When no pool serves a supervisor's recorded runtime, L0 takes all vendors of pools declaring the models in the member's hosted heartbeat as the author's vendors only if the lease still names that runtime, the heartbeat matches its epoch, and at least one model is reported and every reported model is declared by a pool.
   One that also reaches supervisors or replaces a person's rule waits for a person, who can keep or drop it at any time.
 - **Results.**
   At 24 hours each enrolled item yields its first-pass results (§14.1), tokens if confirmed and whether the item had a problem.
