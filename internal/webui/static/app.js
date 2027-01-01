@@ -25,7 +25,7 @@ const viewTitle = (view) => t(`shell.view.${VIEWS[view] ? view : "work"}`);
 const state = {
   started: false,
   me: null,
-  extensions: [],
+  extensions: null,
   health: undefined, // until the first read answers; null once a read failed
   route: null,
   renderSeq: 0,
@@ -93,34 +93,15 @@ function bindDOM() {
 // Legacy heads end on their new route and never 404 (SPEC 2.3).
 const LEGACY = { now: "work", goals: "work", board: "work", dossier: "work", team: "activity", efficiency: "insights/efficiency", evolution: "insights/evolution" };
 
-function extensionHash(name) {
-  return `#/ext/${name}/`;
-}
-
 async function loadExtensions(me) {
   if (!isHuman(me) || !document.documentElement.hasAttribute("data-extensions")) return;
-  const names = await api.getExtensions().catch(() => []);
-  if (me !== state.me || !Array.isArray(names) || !names.length) return;
-  state.extensions = names;
-  let last;
-  try { last = localStorage.getItem("teuet.extension"); } catch {}
-  const tab = el("a", {
-    class: "nav-tab", dataset: { view: "ext", i18n: "shell.view.ext" },
-    href: extensionHash(names.includes(last) ? last : names[0]),
-  }, t("shell.view.ext"));
-  dom.navTabs.at(-1).after(tab);
-  dom.navTabs.push(tab);
+  const [mod, names] = await Promise.all([VIEWS.ext(), api.getExtensions()]).catch(() => []);
+  if (me === state.me && Array.isArray(names) && names.length) state.extensions = mod.register(names, dom.navTabs, navigate);
 }
 
 // canonicalHash maps any hash, legacy or empty, to the route it lands on.
 export function canonicalHash(rawHash) {
-  if (rawHash?.startsWith("#/ext/")) {
-    const path = rawHash.slice(6).split(/[?#]/)[0];
-    const [name, ...parts] = path.split("/");
-    if (!state.extensions.includes(name)) return "#/work";
-    if (parts.some((part) => /^(?:\.|%2e){1,2}$/i.test(part)) || /\\|%2f|%5c/i.test(path)) return "#/work";
-    return parts.length ? rawHash : extensionHash(name) + rawHash.slice(6 + name.length);
-  }
+  if (rawHash?.startsWith("#/ext/")) return state.extensions?.canonical(rawHash) || "#/work";
   const [pathPart, queryPart] = String(rawHash || "").replace(/^#/, "").split("?");
   const segments = (pathPart || "").replace(/^\/+/, "").split("/").filter(Boolean);
   const head = (segments[0] || "").toLowerCase();
@@ -138,7 +119,7 @@ export function parseHash(rawHash) {
   const hash = canonicalHash(rawHash);
   if (hash.startsWith("#/ext/")) {
     const name = hash.split("/")[2];
-    return { view: "ext", params: { name, src: "/x/" + hash.slice(6) }, hash };
+    return { view: "ext", params: { name }, hash };
   }
   const [pathPart, queryPart] = hash.slice(1).split("?");
   const [view, arg] = pathPart.replace(/^\//, "").split("/").map(decodeURIComponent);
@@ -146,12 +127,15 @@ export function parseHash(rawHash) {
   return { view, params, query: new URLSearchParams(queryPart || ""), hash };
 }
 
-function navigate(target) {
+function navigate(target, replace = false) {
   let hash = String(target || "#/work");
   if (!hash.startsWith("#")) {
     hash = hash.startsWith("/") ? `#${hash}` : `#/${hash}`;
   }
-  if (window.location.hash === hash) {
+  if (replace) {
+    history.replaceState(history.state, "", hash);
+    renderActiveRoute({ navigation: true });
+  } else if (window.location.hash === hash) {
     renderActiveRoute();
   } else {
     window.location.hash = hash;
@@ -161,10 +145,7 @@ function navigate(target) {
 function updateNavActive(view) {
   for (const tab of dom.navTabs) {
     const isActive = tab.dataset.view === view;
-    if (isActive && view === "ext") {
-      tab.href = state.route.hash;
-      try { localStorage.setItem("teuet.extension", state.route.params.name); } catch {}
-    }
+    if (isActive && view === "ext") state.extensions.remember(state.route);
     tab.classList.toggle("active", isActive);
     if (isActive) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
@@ -299,9 +280,9 @@ function renderViewerNotice() {
 }
 
 function renderAuthBar() {
-  if (!isHuman(state.me) && state.extensions.length) {
+  if (!isHuman(state.me) && state.extensions) {
     dom.navTabs.pop().remove();
-    state.extensions = [];
+    state.extensions = null;
   }
   renderViewerNotice();
   if (!dom?.authBar) return;
@@ -1085,7 +1066,7 @@ function scheduleWarm() {
 function buildContext(route, seq = state.renderSeq) {
   return {
     route,
-    extensions: state.extensions,
+    extensions: state.extensions?.names,
     isCurrent: (root) => state.route?.view === route.view && (!root || root.isConnected || seq === state.renderSeq),
     me: state.me,
     gettingStarted: state.gettingStarted,
@@ -1351,9 +1332,7 @@ export async function start() {
     go: navigate,
     selected: () => keys.selected(),
     announce: (msg) => keys.announce(msg),
-    viewCommands: () => [...viewCommands, ...state.extensions.map((name) => ({
-      id: `ext:${name}`, label: name, hint: t("shell.view.ext"), run: () => navigate(extensionHash(name)),
-    }))],
+    viewCommands: () => viewCommands.concat(state.extensions?.commands() || []),
   });
   const keys = createKeys({ viewRoot: dom.viewRoot, go: navigate, palette, blocked: hasOpenLayer });
   setViewShortcuts = keys.setViewShortcuts;

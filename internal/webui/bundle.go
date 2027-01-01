@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -20,6 +21,10 @@ var (
 	cssComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
 	blankLines = regexp.MustCompile(`\n(?:[ \t]*\n)+`)
 	cssIndent  = regexp.MustCompile(`(?m)^[ \t]+|[ \t]+$`)
+	cssSpacing = strings.NewReplacer(
+		"; ", ";", ": ", ":", ", ", ",", " {", "{", "{ ", "{",
+		";\n", ";", "{\n", "{", "}\n", "}", ",\n", ",",
+	)
 )
 
 // portalStyles joins the stylesheets without their comments, blank lines, or indentation,
@@ -29,7 +34,7 @@ var portalStyles = sync.OnceValue(func() []byte {
 	var styles strings.Builder
 	for _, name := range []string{
 		"styles.css", "css/shell.css", "css/tree.css", "css/goal-map.css", "css/detail.css",
-		"css/attention.css", "css/activity.css", "css/fleet.css", "css/insights.css", "css/extensions.css", "css/motion.css",
+		"css/attention.css", "css/activity.css", "css/fleet.css", "css/insights.css", "css/motion.css",
 	} {
 		data, err := fs.ReadFile(root, name)
 		if err != nil {
@@ -40,7 +45,15 @@ var portalStyles = sync.OnceValue(func() []byte {
 	}
 	stripped := cssComment.ReplaceAllString(styles.String(), "")
 	stripped = cssIndent.ReplaceAllString(stripped, "")
-	return []byte(strings.TrimSpace(blankLines.ReplaceAllString(stripped, "\n")))
+	return []byte(cssSpacing.Replace(strings.TrimSpace(blankLines.ReplaceAllString(stripped, "\n"))))
+})
+
+var extensionStyles = sync.OnceValue(func() []byte {
+	extra, err := fs.ReadFile(StaticFS(), "css/extensions.css")
+	if err != nil {
+		panic(err)
+	}
+	return bytes.Join([][]byte{portalStyles(), extra}, []byte("\n"))
 })
 
 // The browser selects the first view from the hash. Deferred imports carry

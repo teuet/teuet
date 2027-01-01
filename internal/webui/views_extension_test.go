@@ -77,6 +77,22 @@ func TestExtensionTab(t *testing.T) {
 	b.Navigate(t, base+"/#/ext/checks/a/b?filter=one")
 	b.WaitSelector(t, extensionFrame)
 	b.Wait(t, `document.querySelector("iframe").contentDocument.querySelector("p").innerText === "/a/b?filter=one"`)
+	b.Eval(t, `window.originalFrame = document.querySelector("iframe");
+		originalFrame.contentWindow.history.pushState({}, "", "/x/checks/filter")`)
+	if got := b.EvalString(t, "location.hash"); got != "#/ext/checks/filter" {
+		t.Fatalf("pushState left the portal at %q", got)
+	}
+	b.Eval(t, `document.querySelector("iframe").contentWindow.history.replaceState({}, "", "/x/checks/filtered?state=one")`)
+	b.Wait(t, `location.hash === "#/ext/checks/filtered?state=one"`)
+	b.Eval(t, "history.back()")
+	b.Wait(t, `location.hash === "#/ext/checks/a/b?filter=one"`)
+	b.Eval(t, "history.forward()")
+	b.Wait(t, `location.hash === "#/ext/checks/filtered?state=one"`)
+	if b.Eval(t, `originalFrame !== document.querySelector("iframe")`) == true {
+		t.Fatal("history traversal replaced the extension frame")
+	}
+	b.Eval(t, "history.back()")
+	b.Wait(t, `location.hash === "#/ext/checks/a/b?filter=one"`)
 	b.Eval(t, `document.querySelector("iframe").contentDocument.querySelector("a").click()`)
 	b.Wait(t, `location.hash === "#/ext/checks/next"`)
 	b.Eval(t, "history.back()")

@@ -316,6 +316,10 @@ var compressedPortalStyles = sync.OnceValue(func() []byte {
 	return gzipAsset(portalStyles(), gzip.BestCompression)
 })
 
+var compressedExtensionStyles = sync.OnceValue(func() []byte {
+	return gzipAsset(extensionStyles(), gzip.BestCompression)
+})
+
 func gzipAsset(data []byte, level int) []byte {
 	var buf bytes.Buffer
 	gz, _ := gzip.NewWriterLevel(&buf, level)
@@ -341,6 +345,9 @@ func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, root fs.FS, name 
 		data = startupBundles[view]().script
 	case portalStylesAsset:
 		data = portalStyles()
+		if r.Context().Value(extensionsKey{}) == true {
+			data = extensionStyles()
+		}
 	default:
 		var err error
 		data, err = fs.ReadFile(root, name)
@@ -361,6 +368,7 @@ func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, root fs.FS, name 
 	case shell:
 		if r.Context().Value(extensionsKey{}) == true {
 			data = bytes.Replace(data, []byte("<html "), []byte("<html data-extensions "), 1)
+			data = bytes.Replace(data, []byte("/portal.css?v="), []byte("/portal.css?extensions&v="), 1)
 		}
 		// The entry document is never stored, which also keeps it out of the
 		// bfcache: a restored page would keep running the pre-deploy modules.
@@ -399,6 +407,9 @@ func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, root fs.FS, name 
 			body = compressedStartup[view]()
 		case portalStylesAsset:
 			body = compressedPortalStyles()
+			if r.Context().Value(extensionsKey{}) == true {
+				body = compressedExtensionStyles()
+			}
 		default:
 			body = gzipAsset(data, gzip.DefaultCompression)
 		}
