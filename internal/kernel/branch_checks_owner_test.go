@@ -92,3 +92,24 @@ func TestBranchPassOfAnotherMemberDoesNotHideAFailure(t *testing.T) {
 	ff.reportAs(bobMember, later, domain.VerificationPass)
 	equal(t, "sent back", ff.reportAs(alice, commit, domain.VerificationFail).SentBack, d.ID)
 }
+
+// A CI that reports the whole branch with one member's credential narrows the suspects with every
+// pass, also with one of another member's landing.
+func TestBranchPassOfAnotherLandingNarrowsOwnFailure(t *testing.T) {
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	aliceSupervisor := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	for name, actor := range map[string]domain.Principal{"person": alice, "supervisor": aliceSupervisor} {
+		t.Run(name, func(t *testing.T) {
+			ff, _, _ := aliceLanding(t)
+			put(&ff.db.tx.tokens, "alice-l3", domain.PrincipalToken{ID: "alice-l3", Principal: aliceSupervisor, Owner: alice.ID, CreatedAt: ff.clock.at})
+			other, own := strings.Repeat("c", 40), strings.Repeat("d", 40)
+			ff.landOther(bobMember, other)
+			d := ff.landOther(alice, own)
+			// Somebody else reporting the same pass first does not make this one a repeat.
+			ff.reportAs(domain.Principal{ID: "carol", Kind: domain.PrincipalHuman}, other, domain.VerificationPass)
+			equal(t, "recorded", ff.reportAs(actor, other, domain.VerificationPass).Recorded, true)
+			equal(t, "repeat recorded", ff.reportAs(actor, other, domain.VerificationPass).Recorded, false)
+			equal(t, "sent back", ff.reportAs(actor, own, domain.VerificationFail).SentBack, d.ID)
+		})
+	}
+}

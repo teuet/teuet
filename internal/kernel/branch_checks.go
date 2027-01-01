@@ -41,7 +41,7 @@ type BranchChecksResult struct {
 
 // branchReport is what the ledger keeps of one report. Items are the newest landings in question
 // for a failure, and the items whose failure it leaves standing for a pass. A Held report is about
-// an item its reporter may not change: it neither passes nor fails the commit.
+// an item its reporter may not change: it passes or fails the commit for that reporter's member only.
 type branchReport struct {
 	Branch string                    `json:"branch"`
 	Commit string                    `json:"commit"`
@@ -51,6 +51,13 @@ type branchReport struct {
 	Sent   *branchRepair             `json:"sent,omitempty"`
 	Held   bool                      `json:"held,omitempty"`
 	at     time.Time                 // of its event
+	by     domain.ID                 // member who reported, from its event
+}
+
+// memberCommit is what one member reported about one commit.
+type memberCommit struct {
+	member domain.ID
+	commit string
 }
 
 // branchRepair is the item a failed report sends back, with what a drop of the rework restores.
@@ -66,8 +73,8 @@ type branchRepair struct {
 type branchHistory struct {
 	landings []batchMerge
 	latest   map[string]domain.VerificationResult
-	held     map[string]domain.VerificationResult // of reports that do not count in latest
-	open     []branchReport                       // failures that no later report settled
+	held     map[memberCommit]domain.VerificationResult // Held reports
+	open     []branchReport                             // failures that no later report settled
 }
 
 // position is the place of a commit among the landings, or -1.
@@ -80,12 +87,17 @@ func (h branchHistory) position(commit string) int {
 	return -1
 }
 
-// green is the position of the last commit reported as passed, or -1.
-func (h branchHistory) green() int {
+// green is the position of the last commit reported as passed to member, or -1.
+func (h branchHistory) green(member domain.ID) int {
 	last := -1
 	for commit, result := range h.latest {
 		if result == domain.VerificationPass {
 			last = max(last, h.position(commit))
+		}
+	}
+	for k, result := range h.held {
+		if k.member == member && result == domain.VerificationPass {
+			last = max(last, h.position(k.commit))
 		}
 	}
 	return last
@@ -108,10 +120,10 @@ func (r branchReport) leaves(failure branchReport) bool {
 
 func (h *branchHistory) add(r branchReport) {
 	if r.Held {
-		h.held[r.Commit] = r.Result
+		h.held[memberCommit{r.by, r.Commit}] = r.Result
 	} else {
 		h.latest[r.Commit] = r.Result
-		delete(h.held, r.Commit)
+		maps.DeleteFunc(h.held, func(k memberCommit, _ domain.VerificationResult) bool { return k.commit == r.Commit })
 	}
 	if r.Result == domain.VerificationFail {
 		h.open = append(h.open, r)
@@ -121,12 +133,16 @@ func (h *branchHistory) add(r branchReport) {
 }
 
 func (c command) branchHistory(branch domain.RepoBranch, merges []batchMerge) (branchHistory, error) {
-	h := branchHistory{latest: map[string]domain.VerificationResult{}, held: map[string]domain.VerificationResult{}}
+	h := branchHistory{latest: map[string]domain.VerificationResult{}, held: map[memberCommit]domain.VerificationResult{}}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{EntityID: &branch.RepoID, Kinds: []domain.EventKind{domain.EventBranchChecks}})
 	if err != nil {
 		return h, err
 	}
 	if h.landings, err = c.batchLandings(merges, time.Time{}); err != nil {
+		return h, err
+	}
+	byMember, err := store.ByMember(c.ctx, c.tx)
+	if err != nil {
 		return h, err
 	}
 	for _, row := range rows {
@@ -138,7 +154,7 @@ func (c command) branchHistory(branch domain.RepoBranch, merges []batchMerge) (b
 				}
 			}
 		}
-		if r.at = row.At; r.Branch == branch.Branch {
+		if r.at, r.by = row.At, byMember(row.Actor).ID; r.Branch == branch.Branch {
 			h.add(r)
 		}
 	}
@@ -190,7 +206,11 @@ func (c command) reportBranchChecks(req BranchChecksRequest) (BranchChecksResult
 		return BranchChecksResult{}, err
 	}
 	out := BranchChecksResult{Branch: branch.Branch}
-	report := branchReport{Branch: branch.Branch, Commit: req.Commit, Result: req.Result}
+	byMember, err := store.ByMember(c.ctx, c.tx)
+	if err != nil {
+		return out, err
+	}
+	report := branchReport{Branch: branch.Branch, Commit: req.Commit, Result: req.Result, by: byMember(c.actor).ID}
 	if req.Result == domain.VerificationPass {
 		return c.reportBranchPass(repo.ID, branch, h, report)
 	}
@@ -200,7 +220,9 @@ func (c command) reportBranchChecks(req BranchChecksRequest) (BranchChecksResult
 	out.Recorded = true
 
 	delete(h.latest, req.Commit) // an earlier pass of this commit no longer counts
-	at, green := h.position(req.Commit), h.green()
+	held := h.held[memberCommit{report.by, req.Commit}]
+	delete(h.held, memberCommit{report.by, req.Commit})
+	at, green := h.position(req.Commit), h.green(report.by)
 	report.Checks = quotedChecks(req.FailedChecks)
 	if at >= 0 && at < green { // a later commit has passed already
 		return out, c.recordBranchReport(repo.ID, report)
@@ -222,7 +244,7 @@ func (c command) reportBranchChecks(req BranchChecksRequest) (BranchChecksResult
 		if err != nil {
 			return out, err
 		}
-		if report.Held = !may; report.Held && h.held[req.Commit] == req.Result {
+		if report.Held = !may; report.Held && held == req.Result {
 			return BranchChecksResult{Branch: branch.Branch}, nil
 		}
 	}
@@ -485,7 +507,7 @@ func (c command) reportBranchPass(repo domain.ID, branch domain.RepoBranch, h br
 		settled = append(settled, failure)
 	}
 	// A repeat is news only when this reporter can settle something that still stands.
-	if len(settled) == 0 && (h.latest[report.Commit] == report.Result || report.Held && h.held[report.Commit] == report.Result) {
+	if len(settled) == 0 && (h.latest[report.Commit] == report.Result || report.Held && h.held[memberCommit{report.by, report.Commit}] == report.Result) {
 		return out, nil
 	}
 	out.Recorded, out.Items = true, report.Items
