@@ -103,7 +103,7 @@ async function loadExtensions(me) {
   if (me !== state.me || !Array.isArray(names) || !names.length) return;
   state.extensions = names;
   let last;
-  try { last = sessionStorage.getItem("teuet.extension"); } catch {}
+  try { last = localStorage.getItem("teuet.extension"); } catch {}
   const tab = el("a", {
     class: "nav-tab", dataset: { view: "ext", i18n: "shell.view.ext" },
     href: extensionHash(names.includes(last) ? last : names[0]),
@@ -163,7 +163,7 @@ function updateNavActive(view) {
     const isActive = tab.dataset.view === view;
     if (isActive && view === "ext") {
       tab.href = state.route.hash;
-      try { sessionStorage.setItem("teuet.extension", state.route.params.name); } catch {}
+      try { localStorage.setItem("teuet.extension", state.route.params.name); } catch {}
     }
     tab.classList.toggle("active", isActive);
     if (isActive) tab.setAttribute("aria-current", "page");
@@ -1339,7 +1339,8 @@ export async function start() {
   dom.btnRefresh?.addEventListener("click", () => {
     refreshHealth();
     const route = parseHash(window.location.hash);
-    const same = state.route?.hash === route.hash || (route.view === "work" && dom.viewRoot.firstElementChild?.dataset.view === "work");
+    // An extension has no live update, so the button draws it again.
+    const same = route.view !== "ext" && (state.route?.hash === route.hash || (route.view === "work" && dom.viewRoot.firstElementChild?.dataset.view === "work"));
     renderActiveRoute({ silent: same });
   });
   bindMenu(dom.accountMenu);

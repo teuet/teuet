@@ -3115,7 +3115,7 @@ Viewer sessions and demo mode have no access.
 The proxy forwards GET and HEAD paths and queries with the authenticated member's name in `X-Teuet-Member`.
 It sends neither cookies nor authorization, accepts no upstream cookies or redirects, and limits each response to 4 MiB and eight seconds.
 Only the proxied pages permit same-origin framing.
-The portal shows Extensions after Insights only with registrations, opens the last used extension in the tab or the first on a new visit, and links directly to `#/ext/NAME/path`.
+The portal shows Extensions after Insights only with registrations, opens the extension last used in this browser or the first when none was used, and links directly to `#/ext/NAME/path`.
 With multiple pages a scrolling switch shows the selected name beside “Team extension · Non-ledger data”.
 With one page the name precedes the source label.
 The parent supplies language and theme to the frame and shows the shared placeholder while loading and a local Retry on failure.

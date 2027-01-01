@@ -228,3 +228,34 @@ func TestExtensionNarrow(t *testing.T) {
 	b.Wait(t, `document.querySelector("iframe").contentDocument.querySelectorAll("tbody tr:not([hidden])").length === 1`)
 	b.AssertClean(t)
 }
+
+func TestExtensionTabRemembers(t *testing.T) {
+	b := extensionBrowser(t)
+	backend := httptest.NewServer(http.NotFoundHandler())
+	defer backend.Close()
+	base := extensionPortal(t, "one="+backend.URL, "two="+backend.URL)
+	b.Navigate(t, base+"/#/ext/two/")
+	b.WaitSelector(t, ".error-state")
+	// A new browser tab starts with empty session storage.
+	b.Eval(t, "sessionStorage.clear()")
+	b.Navigate(t, base+"/#/work")
+	b.WaitSelector(t, extensionTab)
+	if got := b.EvalString(t, fmt.Sprintf("document.querySelector(%q).hash", extensionTab)); got != "#/ext/two/" {
+		t.Fatalf("tab opens %s, want the last used extension", got)
+	}
+}
+
+func TestExtensionRefresh(t *testing.T) {
+	b := extensionBrowser(t)
+	var reads atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprintf(w, "<!doctype html><p>%d</p>", reads.Add(1))
+	}))
+	defer backend.Close()
+	b.Navigate(t, extensionPortal(t, "checks="+backend.URL)+"/#/ext/checks/")
+	b.Wait(t, `document.querySelector(".extension-body iframe:not([hidden])")?.contentDocument?.querySelector("p")?.textContent === "1"`)
+	b.Click(t, "#btn-refresh")
+	b.Wait(t, `document.querySelector(".extension-body iframe:not([hidden])")?.contentDocument?.querySelector("p")?.textContent === "2"`)
+	b.AssertClean(t)
+}
