@@ -1,8 +1,10 @@
 package webui_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -126,8 +128,8 @@ func TestExtensionTab(t *testing.T) {
 	b.AssertClean(t)
 }
 
-func TestExtensionMotion(t *testing.T) {
-	b := extensionBrowser(t)
+func slowExtension(t *testing.T) (string, chan struct{}) {
+	t.Helper()
 	release := make(chan struct{})
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/slow/" {
@@ -140,23 +142,72 @@ func TestExtensionMotion(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html")
 		fmt.Fprint(w, "<!doctype html><link rel=stylesheet href=/portal.css><p>Team</p>")
 	}))
-	defer backend.Close()
-	b.Navigate(t, extensionPortal(t, "one="+backend.URL, "two="+backend.URL+"/slow")+"/#/insights")
+	t.Cleanup(backend.Close)
+	return extensionPortal(t, "one="+backend.URL, "two="+backend.URL+"/slow"), release
+}
+
+func TestExtensionSwitchKeeps(t *testing.T) {
+	b := extensionBrowser(t)
+	base, release := slowExtension(t)
+	setViewport(t, b, 390, 844, true)
+	b.Navigate(t, base+"/#/ext/one/")
+	b.WaitSelector(t, extensionFrame)
+	b.Eval(t, `(() => {
+		document.documentElement.dataset.theme = "dark";
+		const start = document.startViewTransition.bind(document);
+		window.swaps = 0;
+		document.startViewTransition = fn => { window.swaps++; return start(fn); };
+	})()`)
+	b.Click(t, ".extension-tabs a:last-of-type")
+	b.WaitSelector(t, "iframe[title=two]")
+	if b.Eval(t, `(() => {
+		const old = document.querySelector("iframe[title=one]");
+		const next = document.querySelector("iframe[title=two]");
+		return old?.contentDocument.body.innerText === "Team" && old.offsetHeight > 0 &&
+			getComputedStyle(next).visibility === "hidden" && swaps === 0;
+	})()`) != true {
+		t.Error("old page disappeared while the next page was loading")
+	}
+	close(release)
+	b.Wait(t, `document.querySelector("iframe:not([hidden])")?.title === "two"`)
+	if b.EvalInt(t, "swaps") != 1 {
+		t.Error("expected one view transition on replacement")
+	}
+	b.AssertClean(t)
+}
+
+func TestExtensionFirstLoad(t *testing.T) {
+	b := extensionBrowser(t)
+	base, release := slowExtension(t)
+	setViewport(t, b, 390, 844, true)
+	b.Navigate(t, base+"/#/ext/two/")
+	b.WaitSelector(t, ".extension-body .skeleton-stack")
+	if b.Eval(t, `(() => {
+		const area = document.querySelector(".extension-body").getBoundingClientRect();
+		window.contentTop = area.top;
+		return area.bottom === innerHeight - parseFloat(getComputedStyle(document.querySelector("main")).paddingBottom);
+	})()`) != true {
+		t.Error("first load did not fill the content area")
+	}
+	close(release)
+	b.WaitSelector(t, extensionFrame)
+	if b.Eval(t, "document.querySelector('iframe').getBoundingClientRect().top !== contentTop") == true {
+		t.Error("content moved when the frame appeared")
+	}
+	b.AssertClean(t)
+}
+
+func TestExtensionMotion(t *testing.T) {
+	b := extensionBrowser(t)
+	base, release := slowExtension(t)
+	b.Navigate(t, base+"/#/insights")
 	b.WaitSelector(t, ".insights-body [data-view=efficiency]")
 	b.WaitSelector(t, extensionTab)
 	b.Eval(t, `(() => {
 		const start = document.startViewTransition.bind(document);
 		window.swaps = 0;
 		document.startViewTransition = fn => { window.swaps++; return start(fn); };
-		window.motion = () => {
-			const mark = getComputedStyle(document.querySelector(".switch-mark"));
-			const body = getComputedStyle(document.querySelector(".section-fade"));
-			return [mark.transition, body.animation].join("|");
-		};
 	})()`)
-	b.Click(t, ".insights-switch a:last-of-type")
-	b.WaitSelector(t, ".insights-body.section-fade")
-	insights := b.EvalString(t, "motion()")
 	b.Click(t, extensionTab)
 	b.WaitSelector(t, extensionFrame)
 	b.Eval(t, `(() => {
@@ -166,30 +217,23 @@ func TestExtensionMotion(t *testing.T) {
 		new ResizeObserver(() => heights.push(body.offsetHeight)).observe(body);
 	})()`)
 	b.Click(t, ".extension-tabs a:last-of-type")
-	b.WaitSelector(t, ".extension-body.section-fade .skeleton-stack")
-	if b.Eval(t, `document.querySelector(".extension-body").offsetHeight !== heightBefore ||
-		!document.querySelector(".extension-body iframe").hidden`) == true {
-		t.Fatal("loading changed the frame area or exposed an unpainted frame")
-	}
+	b.WaitSelector(t, "iframe[title=two]")
 	close(release)
-	b.WaitSelector(t, extensionFrame)
+	b.Wait(t, `document.querySelector("iframe:not([hidden])")?.title === "two"`)
 	if b.Eval(t, "heights.some(height => height !== heightBefore)") == true {
 		t.Fatal("frame area resized while switching")
 	}
-	if got := b.EvalString(t, "motion()"); got != insights {
-		t.Errorf("extension motion %s, insights %s", got, insights)
-	}
 	b.Click(t, ".nav-tab[data-view=work]")
 	b.WaitSelector(t, ".w-row")
-	if got := b.EvalInt(t, "swaps"); got != 2 {
-		t.Fatalf("expected a view transition in each direction, got %d", got)
+	if got := b.EvalInt(t, "swaps"); got != 3 {
+		t.Fatalf("expected transitions into, within and out of Extensions, got %d", got)
 	}
 	b.Call(t, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}}}, nil)
 	b.Click(t, extensionTab)
 	b.WaitSelector(t, extensionFrame)
 	b.Click(t, ".extension-tabs a:first-of-type")
-	b.Wait(t, `document.querySelector(".extension-body.section-fade iframe:not([hidden])")?.title === "one"`)
-	if b.Eval(t, `swaps !== 2 || document.querySelector(".extension-body").offsetHeight !== heightBefore ||
+	b.Wait(t, `document.querySelector(".extension-body iframe:not([hidden])")?.title === "one"`)
+	if b.Eval(t, `swaps !== 3 || document.querySelector(".extension-body").offsetHeight !== heightBefore ||
 		document.getAnimations().some(a => a.effect.getTiming().duration > 1 && a.transitionProperty === "transform")`) == true {
 		t.Fatal("reduced motion or frame height changed")
 	}
@@ -200,7 +244,7 @@ func TestExtensionNarrow(t *testing.T) {
 	b := extensionBrowser(t)
 	backend := httptest.NewServer(http.FileServer(http.Dir("../../examples/extension")))
 	defer backend.Close()
-	base := extensionPortal(t, "checks="+backend.URL, "reports="+backend.URL, "deployments="+backend.URL)
+	base := extensionPortal(t, "checks="+backend.URL, "reports="+backend.URL, "deployments="+backend.URL, "releases="+backend.URL, "builds="+backend.URL)
 	setViewport(t, b, 320, 844, true)
 	b.Navigate(t, base+"/#/ext/checks/")
 	b.WaitSelector(t, extensionFrame)
@@ -274,4 +318,150 @@ func TestExtensionRefresh(t *testing.T) {
 	b.Click(t, "#btn-refresh")
 	b.Wait(t, `document.querySelector(".extension-body iframe:not([hidden])")?.contentDocument?.querySelector("p")?.textContent === "2"`)
 	b.AssertClean(t)
+}
+
+func extensionExample(t *testing.T) *cdp.Page {
+	t.Helper()
+	b := extensionBrowser(t)
+	backend := httptest.NewServer(http.FileServer(http.Dir("../../examples/extension")))
+	t.Cleanup(backend.Close)
+	setViewport(t, b, 390, 844, true)
+	b.Navigate(t, extensionPortal(t, "checks="+backend.URL, "reports="+backend.URL, "deployments="+backend.URL, "release-checks="+backend.URL)+"/#/ext/release-checks/")
+	b.WaitSelector(t, extensionFrame)
+	return b
+}
+
+func extensionLayouts(t *testing.T, b *cdp.Page, check func()) {
+	t.Helper()
+	for _, theme := range []string{"light", "dark"} {
+		b.Eval(t, fmt.Sprintf("document.documentElement.dataset.theme = %q", theme))
+		b.Wait(t, fmt.Sprintf("document.querySelector('iframe').contentDocument.documentElement.dataset.theme === %q", theme))
+		for _, width := range []int{390, 1440} {
+			setViewport(t, b, width, 844, width == 390)
+			check()
+		}
+	}
+	b.AssertClean(t)
+}
+
+func TestExtensionFrameFits(t *testing.T) {
+	b := extensionExample(t)
+	const fits = `(() => {
+		const f = document.querySelector("iframe:not([hidden])");
+		if (!f) return false;
+		const {body, documentElement: root} = f.contentDocument;
+		return Math.abs(f.clientHeight - body.getBoundingClientRect().bottom) <= 1 &&
+			root.scrollHeight === root.clientHeight && f.parentElement.clientHeight === f.clientHeight &&
+			(innerWidth > 640 || body.querySelectorAll("tbody tr:not([hidden])").length < 4 ||
+				document.documentElement.scrollHeight > innerHeight);
+	})()`
+	if b.Eval(t, fits) != true {
+		t.Errorf("390px frame height %d, content height %d", b.EvalInt(t, "document.querySelector('iframe').clientHeight"), b.EvalInt(t, "document.querySelector('iframe').contentDocument.body.offsetHeight"))
+		return
+	}
+	extensionLayouts(t, b, func() {
+		b.Wait(t, fits)
+		b.Eval(t, "window.scrollTo(0, document.documentElement.scrollHeight)")
+		if b.Eval(t, "document.querySelector('iframe').getBoundingClientRect().bottom <= innerHeight") != true {
+			t.Error("page scroll cannot reach the last row")
+		}
+		full := b.EvalInt(t, "document.querySelector('iframe').clientHeight")
+		for _, filter := range []string{"last", "first"} {
+			b.Eval(t, "document.querySelector('iframe').contentDocument.querySelector('.extension-filters button:"+filter+"-child').click()")
+			b.Wait(t, fits)
+			height := b.EvalInt(t, "document.querySelector('iframe').clientHeight")
+			if (filter == "last" && height >= full) || (filter == "first" && height != full) {
+				t.Errorf("%s filter height %d, full height %d", filter, height, full)
+			}
+		}
+	})
+	b.Eval(t, `(() => {
+		window.beforeLanguage = document.querySelector("iframe");
+		beforeLanguage.contentDocument.querySelector(".extension-filters button:last-child").click();
+	})()`)
+	b.Wait(t, fits)
+	b.Click(t, "#btn-lang")
+	b.Wait(t, "document.querySelector('iframe:not([hidden])')?.contentDocument.documentElement.lang === 'zh'")
+	b.Wait(t, fits)
+	if b.Eval(t, "beforeLanguage !== document.querySelector('iframe') || beforeLanguage.contentDocument.querySelectorAll('tbody tr:not([hidden])').length !== 1") == true {
+		t.Error("changing language reset the active filter")
+	}
+}
+
+func TestExtensionTopLine(t *testing.T) {
+	b := extensionExample(t)
+	extensionLayouts(t, b, func() {
+		if b.Eval(t, `(() => {
+			const rect = sel => document.querySelector(sel).getBoundingClientRect();
+			const page = rect(".page"), bar = rect(".extension-bar"), source = rect(".extension-source");
+			return page.top === rect(".topbar").bottom && bar.top === page.top + 2 &&
+				getComputedStyle(document.querySelector(".extension-bar")).borderBottomWidth === "1px" &&
+				source.right === rect("iframe").right && rect(".extension-tabs").left === rect("iframe").left &&
+				(innerWidth > 640 || source.top >= rect(".extension-tabs").bottom);
+		})()`) != true {
+			t.Errorf("misaligned extension bars at %dpx", b.EvalInt(t, "innerWidth"))
+		}
+		shot, err := png.Decode(bytes.NewReader(b.Screenshot(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		y := b.EvalInt(t, "document.querySelector('.topbar').offsetHeight")
+		width := b.EvalInt(t, "document.body.clientWidth")
+		for _, x := range []int{0, width / 2, width - 1} {
+			for row := y; row <= y+2; row++ {
+				r, g, blue, _ := shot.At(x, row).RGBA()
+				if (blue > r && r > g) != (row < y+2) {
+					t.Errorf("wrong top rule at (%d,%d) on a %dpx page", x, row, width)
+				}
+			}
+		}
+	})
+}
+
+func TestExtensionSubTabs(t *testing.T) {
+	b := extensionExample(t)
+	extensionLayouts(t, b, func() {
+		b.Wait(t, `(() => {
+			const active = document.querySelector(".extension-tabs [aria-current]");
+			const bounds = active.parentElement.getBoundingClientRect();
+			const tab = active.getBoundingClientRect();
+			return tab.right <= bounds.right + 1 && tab.left >= bounds.left - 1;
+		})()`)
+		b.Call(t, "Input.dispatchMouseEvent", map[string]any{
+			"type": "mouseMoved",
+			"x":    b.EvalInt(t, "Math.round(document.querySelector('.extension-tabs [aria-current]').getBoundingClientRect().left + 10)"),
+			"y":    b.EvalInt(t, "document.querySelector('.extension-tabs').offsetTop + 10"),
+		}, nil)
+		if b.Eval(t, `(() => {
+			const tabs = document.querySelector(".extension-tabs");
+			const current = tabs.querySelector("[aria-current=page]");
+			const selected = getComputedStyle(current);
+			const work = document.querySelector(".nav-tab[data-view=work]");
+			work.classList.add("active");
+			const top = getComputedStyle(work);
+			return tabs.querySelectorAll("a").length === 4 &&
+				selected.borderBottomWidth === "2px" && selected.borderBottomColor === top.borderBottomColor &&
+				selected.color === top.color && [...tabs.querySelectorAll("a")].every(a => getComputedStyle(a).textDecorationLine === "none");
+		})()`) != true {
+			t.Errorf("selected tab style at %dpx", b.EvalInt(t, "innerWidth"))
+		}
+	})
+}
+
+func TestExtensionExampleFilter(t *testing.T) {
+	b := extensionExample(t)
+	extensionLayouts(t, b, func() {
+		for i := range 3 {
+			if b.Eval(t, fmt.Sprintf(`(() => {
+				const buttons = [...document.querySelector("iframe").contentDocument.querySelectorAll(".extension-filters button")];
+				const selected = buttons[%d];
+				selected.click();
+				const color = getComputedStyle(selected).backgroundColor;
+				return buttons.every(button => (button === selected) === (button.getAttribute("aria-pressed") === "true") &&
+					(button === selected) === (getComputedStyle(button).backgroundColor === color));
+			})()`, i)) != true {
+				t.Errorf("filter %d has indistinguishable selection at %dpx", i, b.EvalInt(t, "innerWidth"))
+			}
+		}
+	})
 }

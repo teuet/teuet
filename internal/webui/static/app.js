@@ -7,7 +7,7 @@ import { el, humanToken, principal, renderEmptyState, renderErrorState, renderSt
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
 import { createKeys, paletteKey } from "./lib/keys.js";
 import { bindMenu, closeLayers, dismissMessage, hasOpenLayer, openLayer } from "./lib/layer.js";
-import { frame, reduced, reveal, skeleton, watchPageVisibility, whenSlow } from "./lib/motion.js";
+import { frame, reveal, skeleton, viewTransition, watchPageVisibility, whenSlow } from "./lib/motion.js";
 import { cached } from "./lib/swr.js";
 import { createPalette, initTheme, toggleTheme } from "./lib/palette.js";
 
@@ -1136,17 +1136,6 @@ const nextFrame = () => new Promise(frame);
 const routeScroll = new Map();
 const scrollKey = (hash) => String(hash || "").split("?")[0];
 
-// swapPage puts the new page in place. Moving to another page cross-fades (motion.css sets the 120ms); the first paint,
-// a live refresh, a reload of the same page and reduced motion swap plainly.
-async function swapPage(page, fade) {
-  const put = () => dom.viewRoot.replaceChildren(page);
-  if (!fade || reduced() || typeof document.startViewTransition !== "function") return put();
-  const vt = document.startViewTransition(put);
-  vt.ready.catch(() => {}); // a resize can abort the fade; the swap itself still happens
-  vt.finished.catch(() => {});
-  await vt.updateCallbackDone;
-}
-
 async function refreshPanel(ctx, changed) {
   try {
     const [panel, board] = await Promise.all([import("./lib/item-detail.js"), api.boardView().fresh]);
@@ -1213,7 +1202,7 @@ async function renderActiveRoute({ silent = false, changed = null, navigation = 
     });
     if (!staging || seq !== state.renderSeq) return;
     const saved = silent ? captureViewState(dom.viewRoot) : null;
-    await swapPage(staging, fade);
+    await viewTransition(() => dom.viewRoot.replaceChildren(staging), fade);
     state.shown = route.view;
     if (seq !== state.renderSeq) return;
     if (saved) restoreViewState(dom.viewRoot, saved);
@@ -1308,6 +1297,8 @@ export async function start() {
   if (searchKbd) searchKbd.textContent = paletteKey();
   onLangChange(() => {
     applyLanguage();
+    // The extension receives the new language in place, preserving its filters.
+    if (state.route?.view === "ext" && dom.viewRoot.querySelector(".extension-body iframe")) return;
     renderActiveRoute();
   });
   document.getElementById("btn-start")?.addEventListener("click", () => {

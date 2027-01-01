@@ -7,6 +7,14 @@ const pulses = new Map();
 const folds = new WeakMap();
 
 export const reduced = () => !!globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+export async function viewTransition(put, fade = true) {
+  if (!fade || reduced() || typeof document.startViewTransition !== "function") return put();
+  const vt = document.startViewTransition(put);
+  vt.ready.catch(() => {}); // a resize can abort the fade; the swap itself still happens
+  vt.finished.catch(() => {});
+  await vt.updateCallbackDone;
+}
 const pageHidden = () => globalThis.document?.visibilityState === "hidden";
 const syncPageHidden = () => {
   if (globalThis.document?.documentElement) globalThis.document.documentElement.dataset.pageHidden = String(pageHidden());

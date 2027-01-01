@@ -359,7 +359,8 @@ A commit among the artifacts opens with its object ID, message and diff.*
 
 The optional fifth destination puts a team's own data beside its work while the back end serves the page and keeps its state.
 L0 proxies bounded reads and supplies the member name without running extension code or storing extension data.
-The portal uses its existing page transition and the Insights content fade over a fixed-height frame area so a slow or unavailable page leaves the switch usable.
+The frame grows and shrinks with its content so the portal owns scrolling.
+The portal keeps the current page visible during a switch and uses its existing page transition when the next page is ready.
 Purple marks only the Extensions tab and selected underline, the top rule and the source label.
 Registering a page means trusting its code with the viewing member's authority.
 There is no sandbox, so it can read and write as that member, including approvals.

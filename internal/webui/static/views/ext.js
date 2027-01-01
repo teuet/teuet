@@ -1,6 +1,6 @@
-import { el, renderErrorState, renderSwitch } from "../lib/components.js";
+import { el, renderErrorState } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
-import { fadeSection, skeleton } from "../lib/motion.js";
+import { skeleton, viewTransition } from "../lib/motion.js";
 
 const shells = new WeakMap();
 const extensionHash = (name) => `#/ext/${name}/`;
@@ -34,7 +34,7 @@ export function register(names, tabs, navigate) {
 }
 
 function syncFrame(frame) {
-  const page = frame?.contentDocument?.documentElement;
+  const page = frame.contentDocument?.documentElement;
   if (!page) return;
   const portal = document.documentElement;
   page.lang = portal.lang;
@@ -42,40 +42,59 @@ function syncFrame(frame) {
   page.dataset.portalReady = "";
 }
 
-// Only the current frame needs updates, even when the theme changes via Ctrl K.
-const syncCurrent = () => syncFrame(document.querySelector(".extension-body iframe"));
+const syncCurrent = () => document.querySelectorAll(".extension-body iframe").forEach(syncFrame);
 new MutationObserver(syncCurrent).observe(document.documentElement, { attributeFilter: ["data-theme", "lang"] });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", syncCurrent);
+
+function fitFrame(frame) {
+  const { documentElement: root, body } = frame.contentDocument;
+  root.style.overflow = "hidden";
+  const fit = () => {
+    // scrollHeight includes the viewport. Measure without that floor so filters can shrink the page.
+    frame.style.height = "0px";
+    frame.style.height = root.scrollHeight + "px";
+  };
+  fit();
+  const observer = new ResizeObserver(fit);
+  observer.observe(body);
+  frame.contentWindow.addEventListener("pagehide", () => observer.disconnect(), { once: true });
+}
 
 export function render(root, ctx) {
   const { extensions, route } = ctx;
   const bar = el("div", { class: "extension-bar" });
-  const body = el("div", { class: "extension-body" });
+  const body = el("div", { class: "extension-body" }, skeleton("table"));
   const s = { body, navigate: ctx.navigate };
   shells.set(root, s);
-  let source = t("shell.extensionSource");
+  const source = el("span", { class: "extension-source" });
   if (extensions.length === 1) {
-    source = `${route.params.name} · ${source}`;
+    source.append(`${route.params.name} · `);
   } else {
-    s.nav = renderSwitch({
-      label: t("shell.view.ext"),
-      value: route.params.name,
-      items: extensions.map((name) => ({ value: name, label: name, href: extensionHash(name) })),
-      onChange: (_, item) => ctx.navigate(item.href),
-    });
-    bar.append(el("div", { class: "extension-tabs" }, s.nav.el));
+    s.tabs = el("nav", { class: "extension-tabs", "aria-label": t("shell.view.ext"), "data-i18n-aria-label": "shell.view.ext" },
+      extensions.map((name) => el("a", { class: "nav-tab", href: extensionHash(name) }, name)));
+    bar.append(s.tabs);
+    const resize = new ResizeObserver(() => revealTab(s.tabs));
+    resize.observe(s.tabs);
+    // The portal font can change the width of the links after the bar is laid out.
+    for (const tab of s.tabs.children) resize.observe(tab);
   }
-  bar.append(el("span", { class: "extension-source" }, source));
+  source.append(el("span", { "data-i18n": "shell.extensionSource" }, t("shell.extensionSource")));
+  bar.append(source);
   root.replaceChildren(bar, body);
   show(s, route.hash);
+}
+
+function revealTab(tabs) {
+  const active = tabs.querySelector("[aria-current]");
+  const { left, right } = active.getBoundingClientRect();
+  const bounds = tabs.getBoundingClientRect();
+  tabs.scrollLeft += Math.min(0, left - bounds.left) || Math.max(0, Math.ceil(right - bounds.right));
 }
 
 export function followHash(root, { route }) {
   const s = shells.get(root);
   if (!s) return false;
-  if (s.hash === route.hash) return true;
-  show(s, route.hash);
-  fadeSection(s.body);
+  if (s.hash !== route.hash) show(s, route.hash);
   return true;
 }
 
@@ -85,11 +104,12 @@ export function update() {}
 function show(s, hash) {
   const name = hash.split("/")[2];
   s.hash = hash;
-  if (s.nav) {
-    s.nav.setValue(name);
-    s.nav.items.get(name).scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (s.tabs) {
+    s.tabs.querySelector("[aria-current]")?.removeAttribute("aria-current");
+    s.tabs.querySelector(`[href="${extensionHash(name)}"]`).setAttribute("aria-current", "page");
+    revealTab(s.tabs);
   }
-  const placeholder = skeleton("table");
+  s.body.querySelector("iframe[hidden]")?.remove();
   const frame = el("iframe", {
     src: "/x/" + hash.slice(6), title: name, hidden: true,
     onload: () => {
@@ -113,10 +133,17 @@ function show(s, hash) {
         return;
       }
       syncFrame(frame);
-      frame.hidden = false;
-      placeholder.remove();
+      fitFrame(frame);
+      if (frame.hidden) {
+        const previous = s.body.firstElementChild;
+        viewTransition(() => {
+          if (!frame.isConnected) return;
+          frame.hidden = false;
+          previous.remove();
+        }, !previous.matches(".skeleton-stack"));
+      }
       win.navigation?.addEventListener("currententrychange", reflect);
     },
   });
-  s.body.replaceChildren(placeholder, frame);
+  s.body.append(frame);
 }
