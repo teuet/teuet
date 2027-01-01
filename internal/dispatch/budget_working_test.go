@@ -20,7 +20,7 @@ func TestTokenCapStopNamesCause(t *testing.T) {
 		{ID: "work", Role: domain.RunWorker},
 	}
 	for i := range runs {
-		runs[i].DossierID, runs[i].EndedAt = &d.ID, &now
+		runs[i].DossierID, runs[i].LeasedAt, runs[i].EndedAt = &d.ID, &now, &now
 	}
 	stop := func(runs []domain.Run) string {
 		return NewBudgetFacts([]domain.Dossier{d}, runs, now, "").Dossier(d).CapReached(d.Budget)

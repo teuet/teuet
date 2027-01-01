@@ -67,7 +67,7 @@ func NewBudgetFacts(dossiers []domain.Dossier, runs []domain.Run, now time.Time,
 		u := b.usage[d.ID]
 		if run.Tokens != nil {
 			u.tokens += *run.Tokens
-		} else if run.EndedAt != nil && !isDeterministicRole(run.Role) && run.TokensUnavailable != domain.TokensUnavailableInterrupted {
+		} else if run.LeasedAt != nil && run.EndedAt != nil && !isDeterministicRole(run.Role) && run.TokensUnavailable != domain.TokensUnavailableInterrupted {
 			u.missingTokens = append(u.missingTokens, string(run.ID))
 		}
 		if d, ok := run.WorkingTime(now); ok {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -362,6 +363,27 @@ func TestTokenCapInterruptedRun(t *testing.T) {
 	view := unwrap(ff.svc.DossierView(t.Context(), *first.DossierID))(t)
 	equal(t, "no usage reported", view.Tokens.WorkersMissing, 1)
 	equal(t, "replacement item", *next.DossierID, *first.DossierID)
+}
+
+func TestTokenCapIgnoresRunRevokedWhileQueued(t *testing.T) {
+	ctx := t.Context()
+	ff := newFleetFixture(t)
+	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+		PoolID: "pool-a", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-model"}, OK: true,
+	}))(t)
+	draft := ff.draft()
+	draft.Budget.TokensCap = new(int64(100))
+	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
+	check(t, ff.svc.Sweep(ctx))
+	rev := ff.dossier(d.ID).Rev
+	unwrap(ff.svc.ApplySteer(ctx, owner, steer.Request{
+		DossierID: d.ID, BaseRev: &rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+		Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Revised goal"}},
+	}))(t)
+	check(t, ff.svc.Sweep(ctx))
+	equal(t, "not held", ff.dossier(d.ID).WaitingOn, domain.WaitNone)
+	pullRole(t, ff, domain.RunWorker)
 }
 
 func TestInterruptedSessionUsageAfterReplacement(t *testing.T) {
