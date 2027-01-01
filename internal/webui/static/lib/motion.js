@@ -173,13 +173,14 @@ export const LARGE_REVEAL_HEIGHT = 1200;
 
 // reveal opens or closes a part (or native <details>) with height and fade below 250ms, clipped, setting
 // hidden (or details.open = false) when closed, and reversing cleanly from mid-flight on a second click.
-export function reveal(node, open, { animated = true, fx = null, onEnd = null, large = false, update, from, symmetric = false } = {}) {
+export function reveal(node, open, { animated = true, fx = null, onEnd = null, large = false, update, from, symmetric = false, clip = null } = {}) {
   if (!node) {
     onEnd?.();
     return Promise.resolve();
   }
   const isDetails = node.tagName === "DETAILS";
-  const target = isDetails ? [...(node.children || [])].find((c) => c.tagName !== "SUMMARY") : node;
+  // A clipping parent can fold at any height while its contents keep their layout.
+  const target = clip ?? (isDetails ? [...(node.children || [])].find((c) => c.tagName !== "SUMMARY") : node);
   const prev = folds.get(node);
   const want = open === undefined ? (prev ? !prev.open : isDetails ? !node.open : Boolean(node.hidden)) : Boolean(open);
   const resizing = update || from != null;
@@ -188,6 +189,7 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null, l
     return Promise.resolve();
   }
   const setOpen = (v) => {
+    if (clip) clip.hidden = !v;
     if (isDetails) node.open = v;
     else node.hidden = !v;
   };
@@ -209,6 +211,7 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null, l
     return Promise.resolve();
   }
   const cs = globalThis.getComputedStyle?.(target) || {};
+  const fromMargin = clip && prev ? cs.marginBottom : null;
   const fromO = prev && Number.isFinite(parseFloat(cs.opacity)) ? parseFloat(cs.opacity) : (resizing || !want ? 1 : 0);
   let fromH = 0, fromPT = "0px", fromPB = "0px";
   if (!large) {
@@ -233,7 +236,7 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null, l
     toH = want ? (target.getBoundingClientRect?.().height ?? 0) : 0;
     toPT = want ? (toCS.paddingTop || "0px") : "0px";
     toPB = want ? (toCS.paddingBottom || "0px") : "0px";
-    if (Math.max(fromH, toH) > LARGE_REVEAL_HEIGHT) fadeOnly = true;
+    if (!clip && Math.max(fromH, toH) > LARGE_REVEAL_HEIGHT) fadeOnly = true;
   }
   if ((fadeOnly || Math.abs(toH - fromH) <= 1) && Math.abs(toO - fromO) <= 0.01) {
     setOpen(want);
@@ -250,6 +253,11 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null, l
         { height: `${fromH}px`, paddingTop: fromPT, paddingBottom: fromPB, opacity: fromO, overflow: "hidden", boxSizing: "border-box" },
         { height: `${toH}px`, paddingTop: toPT, paddingBottom: toPB, opacity: toO, overflow: "hidden", boxSizing: "border-box" },
       ];
+  if (clip) {
+    const closed = `-${getComputedStyle(clip.parentElement).rowGap}`;
+    frames[0].marginBottom = fromMargin ?? (want ? closed : "0px");
+    frames[1].marginBottom = want ? "0px" : closed;
+  }
 
   return new Promise((resolve) => {
     let done = false;

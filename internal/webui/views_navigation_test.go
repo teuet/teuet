@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/cdp"
 )
 
 func TestNavigationKeepsPage(t *testing.T) {
@@ -192,26 +193,7 @@ func TestNavigationWorkFolds(t *testing.T) {
 			page.Navigate(t, "about:blank")
 			page.Navigate(t, h.srv.URL+"/#/work")
 			page.WaitSelector(t, ".work-tree[data-settled] .kr-band")
-			page.Eval(t, `window.mapNode = document.querySelector(".goal-map");
-				window.bar = document.querySelector(".work-view-bar");
-				window.startY = bar.getBoundingClientRect().top;
-				document.querySelector("[data-view-mode=people]").click();
-				const motion = mapNode.getAnimations()[0];
-				window.start = [mapNode.hidden, !!motion, bar.getBoundingClientRect().top === startY].join();
-				if (motion) {
-					motion.pause();
-					motion.currentTime = motion.effect.getTiming().duration / 2;
-				}
-				window.midY = bar.getBoundingClientRect().top;
-				document.querySelector("[data-view-mode=goal]").click();
-				window.reversed = midY < startY && Math.abs(bar.getBoundingClientRect().top - midY) < 1`)
-			if got := page.EvalString(t, "start"); got != "false,true,true" {
-				t.Errorf("map fold at start: %s", got)
-			}
-			if got := page.EvalString(t, "reversed"); got != "true" {
-				t.Error("switch jumped on reversal")
-			}
-			page.Wait(t, `!mapNode.hidden && !mapNode.getAnimations().length && !document.querySelector(".work-tree").hidden`)
+			checkMapFold(t, page, false)
 			page.Eval(t, `window.band = document.querySelector('[data-key="kr:kr-1-2"] .kr-band');
 				scrollBy(0,band.getBoundingClientRect().top - 145)`)
 			if width == 1280 {
@@ -261,6 +243,64 @@ func TestNavigationWorkFolds(t *testing.T) {
 	}
 }
 
+func TestNavigationTallMap(t *testing.T) {
+	objectives := make([]wObj, 13)
+	for i := range objectives {
+		objectives[i] = wObj{title: "Release", krs: []wKR{{title: "Review", items: []wItem{{state: domain.DossierRunning}}}}}
+	}
+	h := newWorkShell(t, workBoard(objectives))
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 390, 800, true)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.WaitSelector(t, ".work-tree[data-settled] .kr-band")
+	checkMapFold(t, page, true)
+	page.AssertClean(t)
+}
+
+func checkMapFold(t *testing.T, page *cdp.Page, tall bool) {
+	t.Helper()
+	page.Eval(t, fmt.Sprintf(`window.tall = %t;
+		window.mapNode = document.querySelector(".goal-map");
+		window.clip = mapNode.parentElement;
+		window.bar = document.querySelector(".work-view-bar");
+		window.y = () => bar.getBoundingClientRect().top;
+		window.height = mapNode.offsetHeight;
+		if (tall) scrollBy(0, y() - 518);
+		window.startY = y();
+		window.halfway = mode => {
+			const before = y();
+			document.querySelector("[data-view-mode=" + mode + "]").click();
+			const motion = clip.getAnimations()[0];
+			if (mapNode.hidden || !motion || Math.abs(y() - before) > 1) return mode + " jumped: " + before + " to " + y();
+			motion.pause();
+			motion.currentTime = motion.effect.getTiming().duration / 2;
+			return mapNode.offsetHeight === height ? "" : "map resized during " + mode;
+		}`, tall))
+	if got := page.EvalString(t, `(() => {
+		if (tall && height <= 1200) return "short map: " + height;
+		const error = halfway("people");
+		window.middle = y();
+		if (error || middle >= startY) return error || "closing: " + startY + " to " + middle;
+		const reverse = halfway("goal");
+		if (reverse || y() <= middle || y() >= startY) return reverse || "opening: " + middle + " to " + y();
+		return halfway("people");
+	})()`); got != "" {
+		t.Fatal(got)
+	}
+	page.Eval(t, `clip.getAnimations()[0].finish()`)
+	page.Wait(t, `mapNode.hidden`)
+	if got := page.EvalString(t, `(() => {
+		const end = y();
+		if (end >= middle) return "closing ended at " + end;
+		return halfway("goal") || (end < y() && y() < startY ? "" : "opening midpoint: " + y());
+	})()`); got != "" {
+		t.Fatal(got)
+	}
+	page.Eval(t, `clip.getAnimations()[0].finish()`)
+	page.Wait(t, `Math.abs(y() - startY) < 1 && !clip.getAnimations().length && !document.querySelector(".work-tree").hidden`)
+}
+
 func TestNavigationItemPanelStaysLive(t *testing.T) {
 	var goal atomic.Value
 	h := newWorkShellWith(t, portalFixture(), false, func(next http.Handler) http.Handler {
@@ -291,22 +331,64 @@ func TestNavigationItemPanelStaysLive(t *testing.T) {
 }
 
 func TestNavigationLinkIntoWorkReachesTarget(t *testing.T) {
-	h := newWorkShellWith(t, portalFixture(), false)
+	objectives := make([]wObj, 7)
+	for i := range objectives {
+		objectives[i] = wObj{title: "Release", krs: []wKR{
+			{title: "Build", items: landed(20)}, {title: "Review", items: landed(20)}, {title: "Ship", items: landed(20)},
+		}}
+	}
+	h := newWorkShellWith(t, workBoard(objectives), false)
 	page, cancel := workBrowser(t)
 	defer cancel()
-	for _, target := range []struct{ handle, node string }{
-		{"O2", `.o-block:last-of-type`},
-		{"O2.KR1.W3", `.w-row[data-key="w:d-O2.KR1.W3"]`},
-	} {
-		t.Run(target.handle, func(t *testing.T) {
-			setViewport(t, page, 1280, 500, false)
-			page.Navigate(t, "about:blank")
-			page.Navigate(t, h.srv.URL+"/#/activity")
-			page.WaitSelector(t, ".view-activity")
-			page.Eval(t, fmt.Sprintf(`location.hash = "#/work/%s"`, target.handle))
-			page.Wait(t, fmt.Sprintf(`(() => { const r = document.querySelector(%q)?.getBoundingClientRect();
-				return scrollY > 0 && r && r.top < innerHeight && r.bottom > 0 })()`, target.node))
-			page.AssertClean(t)
-		})
+	for _, width := range []int{1280, 390} {
+		setViewport(t, page, width, 900, width == 390)
+		for _, target := range []struct{ handle, node string }{
+			{"O7", `.o-block:last-of-type .o-head`},
+			{"O7.KR1", `[data-key="kr:kr-7-1"] .kr-band`},
+			{"O7.KR1.W3", `.w-row[data-key="w:d-O7.KR1.W3"]`},
+			{"O7.KR1.W3", ""},
+		} {
+			name := target.handle
+			if target.node == "" {
+				name += "/reader-scroll"
+			}
+			t.Run(fmt.Sprintf("%d/%s", width, name), func(t *testing.T) {
+				page.Navigate(t, "about:blank")
+				page.Navigate(t, h.srv.URL+"/#/activity")
+				page.WaitSelector(t, ".view-activity")
+				// Let the detached tree spend more than two frames waiting for the swap.
+				page.Eval(t, fmt.Sprintf(`const transition = document.startViewTransition.bind(document);
+					document.startViewTransition = put => {
+						const done = (async () => {
+							for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+							await transition(put).updateCallbackDone;
+						})();
+						return {ready: done, finished: done, updateCallbackDone: done};
+					};
+					if (%t) {
+						const restore = window.scrollTo;
+						window.scrollTo = () => {
+							window.scrollTo = restore;
+							window.scrollTo(0, 120);
+						};
+					}`, target.node == ""))
+				page.Eval(t, fmt.Sprintf(`location.hash = "#/work/%s"`, target.handle))
+				if target.node == "" {
+					page.WaitSelector(t, ".work-tree[data-settled]")
+					if got := page.EvalInt(t, "scrollY"); got != 120 {
+						t.Errorf("reader scrolled to 120, ended at %d", got)
+					}
+					return
+				}
+				page.WaitSelector(t, ".work-tree[data-settled] "+target.node)
+				if got := page.EvalString(t, fmt.Sprintf(`(() => {
+					const r = document.querySelector(%q).getBoundingClientRect();
+					return r.top >= 0 && r.bottom <= innerHeight ? "" : "top=" + r.top + " scroll=" + scrollY;
+				})()`, target.node)); got != "" {
+					t.Error(got)
+				}
+				page.AssertClean(t)
+			})
+		}
 	}
 }

@@ -174,10 +174,17 @@ function unfoldTo(c) {
 }
 
 // The router attaches a new page after render and then places the scroll: a jump waits for both.
-function whenShown(fn) {
+function whenShown(fn, jump = false) {
   const { root, ctx } = W;
-  if (root.isConnected) fn();
-  else if (ctx.isCurrent?.(root) !== false) frame(() => W.root === root && whenShown(fn));
+  if (root.isConnected) return fn();
+  const y = window.scrollY;
+  const wait = () => {
+    if (W.root !== root || ctx.isCurrent?.(root) === false) return;
+    if (root.isConnected) {
+      if (!jump || !window.scrollY) fn();
+    } else if (!jump || window.scrollY === y) frame(wait);
+  };
+  frame(wait);
 }
 
 // selectCell reveals cell c's row: unfold its KR, mark it current, and glide if off-screen.
@@ -195,7 +202,7 @@ function selectCell(c, resame, opts) {
   const reveal = () => {
     if (row.isConnected) scrollToAndFlash(row, opts);
   };
-  whenShown(reveal);
+  whenShown(reveal, true);
 }
 
 // pick selects an item: one history entry for the first selection, a replace for every move after it, so Back closes the panel.
@@ -457,9 +464,9 @@ function settleOffscreen(ready = W?.painted) {
   const w = W;
   const gen = (w._settleGen = (w._settleGen || 0) + 1);
   if (!ready || w.tree.hidden) return;
-  const arm = () => frame(() => frame(() => {
+  const arm = () => whenShown(() => frame(() => frame(() => {
     if (W === w && w._settleGen === gen && w.painted && !w.tree.hidden) w.tree.dataset.settled = "true";
-  }));
+  })));
   if (document.fonts && document.fonts.status !== "loaded") document.fonts.ready.then(arm);
   else arm();
 }
@@ -759,7 +766,27 @@ function syncVisibility(animateMap = false) {
   const hasLanes = Boolean(W.view && boardLanes(W.view).length > 0);
   const people = W.viewMode === "people";
   W.viewBar.hidden = !hasLanes;
-  reveal(W.map, !people && hasLanes, { animated: animateMap });
+  const { map } = W;
+  const clip = map.parentElement;
+  // Fold only the visible tail. Moving the scroll offset into the clip keeps the switch
+  // in place even when hiding the tree shortens the page below the current scroll position.
+  if (animateMap && !reduced() && !clip.style.maxHeight && (people ? window.scrollY : map.hidden)) {
+    const height = people ? clip.getBoundingClientRect().height - window.scrollY : innerHeight - W.viewBar.getBoundingClientRect().bottom;
+    if (height > 0) {
+      clip.style.maxHeight = `${height}px`;
+      if (people) window.scrollTo(0, 0);
+    }
+  }
+  reveal(map, !people && hasLanes, {
+    animated: animateMap, symmetric: true, clip,
+    onEnd: () => {
+      if (!clip.style.maxHeight || map.hidden) return;
+      const height = clip.getBoundingClientRect().height;
+      clip.style.maxHeight = "";
+      const extra = clip.getBoundingClientRect().height - height;
+      if (extra > 0) window.scrollBy(0, extra);
+    },
+  });
   W.expandButton.hidden = people || !hasLanes;
   W.tree.hidden = people;
   W.people.hidden = !people;
@@ -1036,7 +1063,8 @@ function build(root, ctx) {
   rail.dataset.loading = "true";
   map.dataset.loading = "true";
   const start = el("div", { hidden: true });
-  const main = el("div", { class: "work-main" }, start, map, knownStrip, viewBar, people, tree, empty);
+  const clip = el("div", { style: { display: "grid", alignContent: "end", gridTemplateColumns: "minmax(0, 1fr)" } }, map);
+  const main = el("div", { class: "work-main" }, start, clip, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
   W = { root, ctx, rail, start, viewBar, viewSwitch, people, map, liveMotion, reveals, scheduleMotion, seenReveals, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false, scrolled: false, railPointer: false, railTouch: false };
@@ -1133,7 +1161,7 @@ export function followHash(root, ctx) {
       if (target.kind === "o") jumpTo(`o:${target.id}`, opts);
       else scrollToKR(target.id, opts);
     };
-    whenShown(jump);
+    whenShown(jump, true);
   } else if (id) {
     // Neither a cell nor an Objective/KR: let the panel open and report there is no such item (goal
     // item 1), naming it as the reader actually typed it, not the lowercased id used to match above.
