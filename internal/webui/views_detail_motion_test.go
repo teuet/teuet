@@ -268,12 +268,12 @@ func TestItemDetailOpensInstantlyAndDragsToDismiss(t *testing.T) {
 		p.eq("navrow 44px with a 36x4 grabber", `(() => { const h = document.querySelector(".ip-navrow").getBoundingClientRect(), g = document.querySelector(".ip-grabber").getBoundingClientRect(); return [h.height, g.width, g.height].join(); })()`, "44,36,4")
 		h := p.EvalFloat(`document.querySelector("[data-item-panel]").getBoundingClientRect().height`)
 
-		// 10% from the header springs back, still open at translateY(0).
+		// A short header drag returns the sheet to its original position.
 		p.Eval(t, animateLog)
 		drag(22, 0.1*h, 12, 60*time.Millisecond)
-		p.Wait(t, `window.__spring = window.__anims.find((a) => a.cls.includes("item-panel") && a.keys.includes("translateY(0px)"))`)
-		p.Eval(t, `window.__spring.animation.finished.then(() => true)`)
-		p.eq("still open at translateY(0)", `document.querySelector("[data-item-panel]").style.transform + "|" + Math.round(document.querySelector("[data-item-panel]").getBoundingClientRect().top) + "|" + location.hash`, "translateY(0px)|0|#/work/O4.KR2.W8")
+		p.Wait(t, `window.__anims.some(a => a.cls.includes("item-panel") && a.keys.includes("translateY(100%)"))`)
+		p.Wait(t, `!document.querySelector("[data-item-panel]").getAnimations().length`)
+		p.eq("still open at the top", `document.querySelector("[data-item-panel]").getBoundingClientRect().top + "|" + location.hash`, "0|#/work/O4.KR2.W8")
 
 		// A drag that starts on a body scrolled to 200px does not move the sheet.
 		p.Eval(t, `document.querySelector(".ip-body").scrollTop = 200`)
@@ -281,7 +281,7 @@ func TestItemDetailOpensInstantlyAndDragsToDismiss(t *testing.T) {
 			t.Fatalf("body does not scroll (%v); the fixture is too short", got)
 		}
 		drag(300, 150, 10, 30*time.Millisecond)
-		p.eq("sheet unmoved", `Math.round(document.querySelector("[data-item-panel]").getBoundingClientRect().top) + "|" + document.querySelector("[data-item-panel]").style.transform`, "0|translateY(0px)")
+		p.eq("sheet unmoved", `String(document.querySelector("[data-item-panel]").getBoundingClientRect().top)`, "0")
 
 		// 40% from the header dismisses it and restores #/work.
 		drag(22, 0.4*h, 8, 20*time.Millisecond)

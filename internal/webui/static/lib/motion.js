@@ -79,7 +79,7 @@ function claim(node, fx) {
 }
 
 export function animate(node, frames, { dur = "base", easing, ...rest } = {}) {
-  if (typeof node?.animate !== "function") return null;
+  if (reduced() || pageHidden() || typeof node?.animate !== "function") return null;
   const duration = typeof dur === "number" ? dur : num(cssVar(`--dur-${dur}`, "200"));
   return node.animate(frames, { duration, easing: easing ?? cssVar("--ease-out", "ease-out"), ...rest });
 }
@@ -317,17 +317,6 @@ export function flip(nodes, mutate, fx = null) {
     if ((Math.abs(dx) <= 1 && Math.abs(dy) <= 1) || (!rectInView(before[i], vh) && !rectInView(after[i], vh))) return;
     run(n, [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: DUR.move, easing: ease }, fx);
   });
-}
-
-export function slide(node, { from, open }) {
-  const sheet = from === "bottom";
-  const hidden = sheet ? "translateY(100%)" : "translateX(24px)";
-  const dur = sheet ? (open ? 300 : 240) : open ? 240 : 180;
-  const easing = sheet ? "cubic-bezier(0.32, 0.72, 0, 1)" : cssVar("--ease-out", "ease-out");
-  const a = open ? [hidden, "none"] : ["none", hidden];
-  const o = open ? [0, 1] : [1, 0];
-  if (reduced()) return run(node, [{ opacity: o[0] }, { opacity: o[1] }], { duration: DUR.reduced, easing, fill: "both" });
-  return run(node, [{ transform: a[0], opacity: o[0] }, { transform: a[1], opacity: o[1] }], { duration: dur, easing, fill: "both" });
 }
 
 let activeJump = null;

@@ -160,6 +160,7 @@ func TestDetailPhoneEvidenceDrawerAbovePanelAndReturnsFocus(t *testing.T) {
 		return true;
 	})()`)
 	browser.Wait(t, `!document.getElementById("evidence-drawer").classList.contains("hidden")`)
+	browser.Eval(t, `Promise.all(document.getElementById("evidence-drawer").getAnimations().map(a => a.finished)).then(() => true)`)
 
 	if got := browser.EvalString(t, `(() => {
 		const z = (el) => parseInt(getComputedStyle(el).zIndex, 10) || 0;

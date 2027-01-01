@@ -11,7 +11,7 @@ import { el, humanToken, renderErrorState, renderSwitch } from "../lib/component
 import { t } from "../lib/i18n.js";
 import { isTyping } from "../lib/keys.js";
 import { hasOpenLayer, openLayer } from "../lib/layer.js";
-import { slide, skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
+import { skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
   createBlock, createRail, patchBlock, patchPlanning, patchRail, shownRows, step, stageName, statusName, outcomeText,
@@ -55,17 +55,20 @@ let pendingPanel = null;
 function clearPendingPanel() {
   if (!pendingPanel) return false;
   const p = pendingPanel;
-  const dismissed = Boolean(p.dismissed);
-  if (!dismissed) {
-    p.replacing = true;
-    p.layer.close({ animated: false, restoreFocus: false });
-    if (p.opener?.isConnected) p.opener.focus({ preventScroll: true });
+  if (!p.layer.isOpen()) return true;
+  pendingPanel = null;
+  if (!loaded || !isDirectItemHash(hashParts().id)) p.layer.close({ animated: false });
+  else {
+    // The loaded detail takes over this node and its running layer.
+    p.opener?.focus({ preventScroll: true });
+    queueMicrotask(() => {
+      if (p.layer.isOpen()) p.layer.close({ animated: false, restoreFocus: false });
+    });
   }
-  return dismissed;
+  return false;
 }
 function showPendingPanel(handle, title = "") {
-  if (loaded) return;
-  if (pendingPanel?.dismissed) pendingPanel = null;
+  if (loaded && !pendingPanel) return;
   const phoneMode = !!globalThis.matchMedia?.("(max-width: 640px)").matches;
   if (!pendingPanel) {
     const opener = document.activeElement !== document.body ? document.activeElement : null;
@@ -91,22 +94,19 @@ function showPendingPanel(handle, title = "") {
       document.body.dataset.itemFull = "1";
     }
     document.body.append(panel);
-    document.body.dataset.itemOpen = "1";
-    const entry = { panel, scrim, opener, layer: null, replacing: false, dismissed: false };
-    entry.layer = openLayer({
+    const entry = { panel, opener };
+    entry.open = () => openLayer({
       node: panel,
       backdrop: scrim,
+      from: phoneMode ? "bottom" : "right",
+      tabs: phoneMode && document.querySelector(".nav-tabs"),
       modal: phoneMode,
       outside: phoneMode || ((target) => !target.closest("a, button, summary, input, select, textarea, [role=button], [tabindex='0']")),
       opener,
       focus: panel,
-      exit: () => [
-        { transform: "none", opacity: 1 },
-        { transform: phoneMode ? "translateY(100%)" : "translateX(24px)", opacity: 0 },
-      ],
       onClose: () => {
-        if (entry.replacing) return;
-        entry.dismissed = true;
+        delete document.body.dataset.itemOpen;
+        if (pendingPanel !== entry) return;
         if (W) {
           W.selected = "";
           markSelected();
@@ -114,23 +114,17 @@ function showPendingPanel(handle, title = "") {
         if (hashParts().id) window.history.replaceState(null, "", "#/work");
       },
       onClosed: () => {
-        queueMicrotask(() => {
-          if (panel.hasAttribute("data-pending-panel")) panel.remove();
-          if (scrim?.hasAttribute("data-pending-panel")) scrim.remove();
-          if (!document.querySelector("[data-item-panel]")) {
-            delete document.body.dataset.itemOpen;
-            delete document.body.dataset.itemFull;
-          }
-        });
+        panel.remove();
+        scrim?.remove();
+        delete document.body.dataset.itemFull;
         if (pendingPanel === entry) pendingPanel = null;
       },
     });
     pendingPanel = entry;
-    if (!reduced()) {
-      const entrance = slide(panel, { from: phoneMode ? "bottom" : "right", open: true });
-      const [animation] = panel.getAnimations();
-      entrance.then(() => animation?.cancel());
-    }
+  }
+  if (!pendingPanel.layer?.isOpen()) {
+    document.body.dataset.itemOpen = "1";
+    pendingPanel.layer = pendingPanel.open();
   }
   const nav = pendingPanel.panel.querySelector(".ip-context");
   const intro = pendingPanel.panel.querySelector(".ip-intro");

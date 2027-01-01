@@ -4,7 +4,7 @@
 // Selection is the URL: opening pushes one history entry, moving to another item replaces it, so Back closes.
 
 import { boardLanes, sameItem, boardView, boardSnapshot, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
-import { changeHeight, slide, skeleton, whenSlow, reduced, frame, animate, resize, reveal, scrollToAndFlash, finishAnimations } from "./motion.js";
+import { changeHeight, skeleton, whenSlow, reduced, frame, animate, resize, reveal, scrollToAndFlash, finishAnimations, DUR } from "./motion.js";
 import { hasOpenLayer, openLayer } from "./layer.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
@@ -811,7 +811,7 @@ function historySection(view) {
 
 // ---- the panel -----------------------------------------------------------------------------------------------------------
 
-const S = { ctx: null, handle: "", stage: "", panel: null, scrim: null, bar: null, layer: null, syncRoute: true, dragOffset: 0, seq: 0, pushed: false, closing: false, full: false, opener: null, entry: null, sig: "", off: [], order: [] };
+const S = { ctx: null, handle: "", stage: "", panel: null, scrim: null, bar: null, layer: null, syncRoute: true, seq: 0, pushed: false, closing: false, full: false, opener: null, entry: null, sig: "", off: [], order: [] };
 const phone = () => !!globalThis.matchMedia?.("(max-width: 640px)").matches;
 
 // Three segments identify an item handle even before the board arrives. IDs
@@ -924,10 +924,28 @@ function toggleStage(btn) {
 }
 
 function toggleFull() {
-  S.full = !S.full;
-  S.panel.dataset.full = S.full ? "1" : "";
-  document.body.dataset.itemFull = S.full ? "1" : "";
+  setFull(!S.full);
   setURL(S.handle, S.stage, S.full, true);
+}
+
+function setFull(full) {
+  const panel = S.panel;
+  S.full = full;
+  const before = panel.offsetWidth;
+  panel.dataset.full = document.body.dataset.itemFull = full ? "1" : "";
+  if (panel.dataset.mode === "sheet") return;
+  // Lay out the wide panel once and reveal it from the right, keeping its text unscaled.
+  if (S.width) return S.width.reverse();
+  const narrow = `inset(0 0 0 ${Math.abs(panel.offsetWidth - before)}px)`;
+  const frames = [{ clipPath: narrow }, { clipPath: "inset(0)" }];
+  S.width = animate(panel, full ? frames : frames.reverse(), { dur: DUR.move, easing: "ease-in-out" });
+  if (!S.width) return;
+  panel.dataset.resizing = "";
+  S.width.onfinish = () => {
+    delete panel.dataset.resizing;
+    S.width = null;
+    paintRail(S.entry?.cell);
+  };
 }
 
 function setURL(handle, stage, full, replace) {
@@ -1584,15 +1602,14 @@ function goStage(stage, { smooth = true } = {}) {
 // falls back to asking the board the one time it actually needs to.
 export async function openItem(ctx, handle, stage = "", force = false, known = null) {
   S.ctx = ctx;
-  if (S.closing) teardown();
   known ||= locate(boardSnapshot(), handle);
   handle = known?.cell.handle || handle;
   if (S.panel && S.handle === handle && !force) {
     if (stage) goStage(stage);
     return;
   }
-  const first = !S.panel;
-  const switching = !first && S.handle !== handle;
+  const first = !S.panel || S.closing;
+  const switching = S.panel && S.handle !== handle;
   const seq = ++S.seq;
   const route = itemRoute(known?.cell);
   if (switching) {
@@ -1608,6 +1625,7 @@ export async function openItem(ctx, handle, stage = "", force = false, known = n
   }
   let continued = false;
   if (first) {
+    if (S.closing && S.full !== !!route?.full) setFull(!!route?.full);
     S.full = !!route?.full;
     S.opener = document.activeElement !== document.body ? document.activeElement : null;
     S.pushed = !route; // opening from any other hash pushes one entry; Back then closes
@@ -1644,23 +1662,25 @@ export async function openItem(ctx, handle, stage = "", force = false, known = n
 
 function mount() {
   const pending = document.querySelector("[data-item-panel][data-pending-panel]:not([data-leaving])");
-  const { head, body, ...fresh } = build();
+  const fresh = S.closing ? S : build();
   const panel = pending || fresh.panel;
   const scrim = pending ? document.querySelector("[data-item-scrim][data-pending-panel]:not([data-leaving])") : fresh.scrim;
+  const head = fresh.head || panel.querySelector(".ip-head");
+  const body = fresh.body || panel.querySelector(".ip-body");
   if (pending) panel.replaceChildren(head, body);
   delete panel.dataset.pendingPanel;
   if (scrim) delete scrim.dataset.pendingPanel;
   S.panel = panel;
   S.scrim = scrim;
-  S.bar = null;
+  S.closing = false;
   S.syncRoute = true;
-  S.dragOffset = 0;
-  panel.dataset.full = S.full ? "1" : "";
-  document.body.dataset.itemFull = S.full ? "1" : "";
-  if (scrim) document.body.append(scrim);
-  document.body.append(panel);
+  panel.dataset.full = document.body.dataset.itemFull = S.full ? "1" : "";
+  if (!panel.isConnected) {
+    if (scrim) document.body.append(scrim);
+    document.body.append(panel);
+  }
   const toasts = document.getElementById("toast-stack");
-  if (toasts) body.before(toasts);
+  if (toasts && toasts.parentElement !== panel) body.before(toasts);
   document.body.dataset.itemOpen = "1";
   const sheet = panel.dataset.mode === "sheet";
   const onKey = (e) => keydown(e);
@@ -1676,7 +1696,8 @@ function mount() {
   if (sheet) S.off.push(...sheetGestures(panel, head, body));
   S.layer = openLayer({
     node: panel,
-    continuing: Boolean(pending),
+    from: sheet ? "bottom" : "right",
+    tabs: sheet && document.querySelector(".nav-tabs"),
     backdrop: scrim,
     modal: sheet,
     // The desktop panel stays open while the reader uses the tree or another control.
@@ -1684,14 +1705,6 @@ function mount() {
     opener: S.opener,
     focus: panel,
     escape: (ev) => !ev.target.closest?.("input,textarea,select,[contenteditable]"),
-    exit: () => {
-      const off = S.dragOffset;
-      S.dragOffset = 0;
-      return [
-        { transform: off ? `translateY(${off}px)` : "none", opacity: 1 },
-        { transform: sheet ? "translateY(100%)" : "translateX(24px)", opacity: 0 },
-      ];
-    },
     onClose: () => {
       S.closing = true;
       S.seq++;
@@ -1711,14 +1724,8 @@ function mount() {
         else if (itemRoute()) location.replace("#/work");
       }
     },
-    onClosed: () => {
-      if (S.closing && S.panel === panel) teardown();
-    },
+    onClosed: teardown,
   });
-  if (!pending && !reduced()) {
-    slide(panel, { from: sheet ? "bottom" : "right", open: true }).then(() => panel.getAnimations?.().forEach((a) => a.cancel()));
-    if (scrim) animate(scrim, [{ opacity: 0 }, { opacity: 1 }], { dur: "panel" });
-  }
   return Boolean(pending);
 }
 
@@ -1726,30 +1733,28 @@ function teardown() {
   signatures.clear();
   S.off.forEach((f) => f());
   S.off = [];
+  S.width?.cancel();
   const toasts = $("#toast-stack");
   if (toasts) document.body.append(toasts);
   finishAnimations(S.panel);
-  finishAnimations(S.scrim);
   S.panel?.remove();
   S.scrim?.remove();
-  Object.assign(S, { panel: null, scrim: null, bar: null, layer: null, syncRoute: true, dragOffset: 0, closing: false, handle: "" });
+  Object.assign(S, { panel: null, scrim: null, bar: null, layer: null, width: null, syncRoute: true, closing: false, handle: "" });
   delete document.body.dataset.itemOpen;
   delete document.body.dataset.itemFull;
 }
 
 // closeVisual runs the shared layer close transition without mutating history (used on hashchange).
-function closeVisual(offset = 0) {
+function closeVisual() {
   if (!S.panel || S.closing) return;
   S.syncRoute = false;
-  S.dragOffset = offset;
   S.layer?.close();
 }
 
 // closeItem closes the panel and restores #/work: one history step back when opening pushed one, else a replace.
-export function closeItem(offset = 0) {
+export function closeItem() {
   if (!S.panel || S.closing) return;
   S.syncRoute = true;
-  S.dragOffset = offset;
   S.layer?.close();
 }
 
@@ -1777,11 +1782,7 @@ function entrySignature({ cell, objective, kr, view, order }) {
 addEventListener("hashchange", () => {
   const route = itemRoute();
   if (!route) return void closeVisual();
-  if (S.panel && route.full !== S.full) {
-    S.full = route.full;
-    S.panel.dataset.full = route.full ? "1" : "";
-    document.body.dataset.itemFull = route.full ? "1" : "";
-  }
+  if (S.panel && route.full !== S.full) setFull(route.full);
   if (S.ctx && route.handle !== S.handle && !sameItem(currentCell(), route.handle)) {
     if (S.ctx.route?.view !== "work") openItem(S.ctx, route.handle, route.stage);
   } else if (S.panel && route.stage) goStage(route.stage);
@@ -1823,19 +1824,11 @@ function keydown(e) {
 // ---- the phone sheet: dragging down from the header, or from a body scrolled to its top -------------------------------
 
 function sheetGestures(panel, head, body) {
-  const scrim = S.scrim;
   const height = () => panel.getBoundingClientRect().height || 1;
-  const move = (dy) => {
-    const y = Math.max(0, dy);
-    panel.style.transform = `translateY(${y}px)`;
-    if (scrim) scrim.style.opacity = String(Math.max(0, 1 - y / height()));
-  };
+  const move = (dy) => S.layer.drag(Math.max(0, Math.min(1, dy / height())));
   const release = (dy, vy) => {
-    if (dy > DISMISS_FRACTION * height() || vy > DISMISS_VELOCITY) return closeItem(Math.max(0, dy));
-    const spring = animate(panel, [{ transform: `translateY(${Math.max(0, dy)}px)` }, { transform: "translateY(0px)" }], { dur: reduced() ? 0 : "base" });
-    panel.style.transform = "translateY(0px)";
-    if (scrim) scrim.style.opacity = "1";
-    spring?.finished?.catch(() => {});
+    if (dy > DISMISS_FRACTION * height() || vy > DISMISS_VELOCITY) return closeItem();
+    S.layer.drag(null);
   };
   // Horizontal swipe on the header steps to the previous/next item in the KR (section 3.5); same thresholds as
   // the queue swipe (drag()'s own 10px/2x axis lock), committing past 96px or 0.5px/ms.

@@ -267,7 +267,7 @@ export function createPalette(env) {
 
   function open() {
     if (isOpen()) return;
-    document.getElementById("palette")?.remove();
+    if (box) return show();
     levels = [{ items: rootCommands(env) }];
     active = 0;
     const snap = boardSnapshot();
@@ -303,16 +303,20 @@ export function createPalette(env) {
     box = scrim;
     document.body.append(scrim);
     render();
+    show();
+  }
+
+  function show() {
     layer = openLayer({
-      node: dialog,
-      backdrop: scrim,
+      node: box.firstElementChild,
+      backdrop: box,
       focus: input,
-      exit: [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(8px)" }],
-      onClose: () => {
-        if (box === scrim) box = null;
+      from: "near",
+      onClosed: () => {
+        box.remove();
+        box = null;
         layer = null;
       },
-      onClosed: () => scrim.remove(),
     });
   }
 

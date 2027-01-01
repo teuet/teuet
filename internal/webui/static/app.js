@@ -562,9 +562,7 @@ function openModal({ title = t("shell.dialog"), body = null, actions = null, she
     node: dom.modalRoot,
     backdrop: dom.modalBackdrop,
     focus,
-    exit: () => (dom.modalRoot.classList.contains("sheet") && matchMedia("(max-width: 640px)").matches
-      ? [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(24px)" }]
-      : [{ opacity: 1, transform: "translate(-50%, -50%)" }, { opacity: 0, transform: "translate(-50%, calc(-50% + 8px))" }]),
+    from: sheet && matchMedia("(max-width: 640px)").matches ? "bottom" : "near",
     onClosed: () => {
       dom.modalBackdrop.classList.add("hidden");
       dom.modalRoot.classList.add("hidden");
@@ -736,7 +734,7 @@ async function openEvidence({
     node: dom.drawer,
     backdrop: dom.drawerBackdrop,
     focus: dom.drawerClose,
-    exit: [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateX(24px)" }],
+    from: "right",
     onClosed: () => {
       dom.drawer.classList.add("hidden");
       dom.drawerBackdrop.classList.add("hidden");

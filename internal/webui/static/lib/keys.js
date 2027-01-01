@@ -102,23 +102,26 @@ export function createKeys({ viewRoot, go, palette, blocked }) {
       if (!open) return;
     }
     if (!open) return;
-    document.querySelector(".shortcuts-scrim")?.remove();
-    const closeBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => toggleHelp(false) }, t("common.close"));
-    const dialog = el(
-      "div",
-      { id: "shortcuts", class: "float-layer shortcuts", role: "dialog", "aria-modal": "true", "aria-label": t("keys.title") },
-      el("div", { class: "shortcuts-head" }, el("h2", { class: "modal-title" }, t("keys.title")), closeBtn),
-      el("dl", { class: "shortcut-list" }, shortcuts().map(([k, msg]) => [el("dt", {}, el("kbd", { class: "palette-kbd mono" }, k)), el("dd", {}, t(msg))])),
-    );
-    const scrim = el("div", { class: "palette-scrim shortcuts-scrim" }, dialog);
-    document.body.append(scrim);
+    let dialog = document.getElementById("shortcuts");
+    if (!dialog) {
+      const closeBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => toggleHelp(false) }, t("common.close"));
+      dialog = el(
+        "div",
+        { id: "shortcuts", class: "float-layer shortcuts", role: "dialog", "aria-modal": "true", "aria-label": t("keys.title") },
+        el("div", { class: "shortcuts-head" }, el("h2", { class: "modal-title" }, t("keys.title")), closeBtn),
+        el("dl", { class: "shortcut-list" }, shortcuts().map(([k, msg]) => [el("dt", {}, el("kbd", { class: "palette-kbd mono" }, k)), el("dd", {}, t(msg))])),
+      );
+      document.body.append(el("div", { class: "palette-scrim shortcuts-scrim" }, dialog));
+    }
+    const scrim = dialog.parentElement;
     helpLayer = openLayer({
       node: dialog,
       backdrop: scrim,
-      focus: closeBtn,
-      exit: [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(8px)" }],
-      onClose: () => { helpLayer = null; },
-      onClosed: () => scrim.remove(),
+      from: "near",
+      onClosed: () => {
+        helpLayer = null;
+        scrim.remove();
+      },
     });
   }
 

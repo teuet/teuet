@@ -658,10 +658,7 @@ code, pre, kbd, .mono, .tabular, .num, .brand-mark, .auth-principal, .kpi-value,
 .error-state { border-left: 3px solid var(--danger); background: var(--danger-bg); color: var(--ink); padding: 12px 14px; gap: 8px; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
-@keyframes slide-in { from { transform: translateX(24px); opacity: 0; } }
-@keyframes rise-in { from { transform: translateY(24px); opacity: 0; } }
 @keyframes fade-in { from { opacity: 0; } }
-@keyframes pop-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 8px)); } }
 
 /* ---------- Code and diff ---------- */
 .code-block {
@@ -687,7 +684,7 @@ code, pre, kbd, .mono, .tabular, .num, .brand-mark, .auth-principal, .kpi-value,
 .code-block-copy { position: absolute; top: 6px; right: 6px; }
 
 /* ---------- Floating layers ---------- */
-.backdrop { position: fixed; inset: 0; z-index: 45; background: var(--scrim); animation: fade-in 160ms ease-out; }
+.backdrop { position: fixed; inset: 0; z-index: 45; background: var(--scrim); }
 
 .drawer {
   position: fixed;
@@ -701,7 +698,6 @@ code, pre, kbd, .mono, .tabular, .num, .brand-mark, .auth-principal, .kpi-value,
   box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), var(--amb-2);
   display: flex;
   flex-direction: column;
-  animation: slide-in 180ms ease-out;
 }
 .drawer-head {
   display: flex;
@@ -747,7 +743,6 @@ code, pre, kbd, .mono, .tabular, .num, .brand-mark, .auth-principal, .kpi-value,
   display: flex;
   flex-direction: column;
   gap: 14px;
-  animation: pop-in 160ms ease-out;
 }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .modal-title { font-size: 18px; font-weight: 600; letter-spacing: -0.012em; }
@@ -772,7 +767,7 @@ code, pre, kbd, .mono, .tabular, .num, .brand-mark, .auth-principal, .kpi-value,
   font-size: 14px;
   border-left: 4px solid var(--accent);
   overflow-wrap: anywhere;
-  animation: rise-in 160ms ease-out;
+  animation: fade-in 160ms var(--ease-out);
 }
 .toast-ok { border-left-color: var(--live); }
 .toast-warn { border-left-color: var(--ink-faint); }
@@ -1009,7 +1004,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible, .nav-tab:focus-visibl
     border-radius: var(--r-block) var(--r-block) 0 0;
     padding: 16px max(16px, var(--sar)) calc(16px + var(--sab)) max(16px, var(--sal));
     max-height: calc(100dvh - var(--sat) - 24px);
-    animation: rise-in 160ms var(--ease-out);
   }
 }
 

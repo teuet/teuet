@@ -17,8 +17,8 @@ import (
 // TestFloatingLayersUnified verifies that every floating layer (sign-in dialog, action sheet,
 // evidence drawer, account menu, action-bar menu, command palette, shortcuts overlay, and
 // toast messages) shares one helper: focus moves in and returns to the opener, Escape and
-// click outside close when nothing typed gets lost, closing layers run a mirrored exit via
-// leave() and ignore clicks/keys while leaving without delaying the user, account-menu sits
+// click outside close when nothing typed gets lost, closing layers reverse their entrance
+// and ignore clicks/keys while leaving without delaying the user, account-menu sits
 // right under its button on a 390px phone, and reduced motion snaps immediately.
 func TestFloatingLayersUnified(t *testing.T) {
 	t.Parallel()
@@ -88,6 +88,8 @@ func TestFloatingLayersUnified(t *testing.T) {
 	const exitHelper = `window.__checkExit = async (sel, triggerClose, isGone) => {
 		const el = document.querySelector(sel);
 		if (!el) return "missing-before:" + sel;
+		el.getAnimations().forEach(a => a.finish());
+		await Promise.resolve();
 		triggerClose();
 		const leaving = el.dataset.leaving === "true" && el.inert === true;
 		const pe = getComputedStyle(el).pointerEvents;
@@ -104,7 +106,7 @@ func TestFloatingLayersUnified(t *testing.T) {
 		await anim.finished.catch(() => {});
 		await new Promise((r) => requestAnimationFrame(r));
 		await new Promise((r) => requestAnimationFrame(r));
-		if (!(midO > 0 && midO < 1)) return "bad-mid-opacity:" + midO;
+		if (!el.matches(".drawer, .sheet") && !(midO > 0 && midO < 1)) return "bad-mid-opacity:" + midO;
 		if (!isGone()) return "not-gone-after-exit:" + sel;
 		return "";
 	};
@@ -112,19 +114,93 @@ func TestFloatingLayersUnified(t *testing.T) {
 	window.__settledItemPanel = async () => {
 		for (;;) {
 			const panel = document.querySelector(".item-panel");
-			const running = panel.getAnimations().filter((a) => a.playState === "running");
-			if (!running.length) return panel;
-			await Promise.allSettled(running.map((a) => a.finished));
+			if (!panel.getAnimations().length) return panel;
+			await new Promise(requestAnimationFrame);
 		}
 	};
 	window.__checkItemExit = (panel, anim) => {
-		const [start, end] = anim.effect.getKeyframes();
-		const travel = panel.dataset.mode === "sheet" ? "translateY(100%)" : "translateX(24px)";
-		if (start.opacity !== "1" || end.opacity !== "0" || end.transform !== travel) {
-			return "exit does not mirror entry: " + JSON.stringify([start, end]);
+		const [hidden, shown] = anim.effect.getKeyframes();
+		const travel = panel.dataset.mode === "sheet" ? "translateY(100%)" : "translateX(100%)";
+		if (anim.playbackRate >= 0 || hidden.transform !== travel || shown.transform !== "none") {
+			return "exit does not mirror entry: " + JSON.stringify([hidden, shown]);
 		}
 		return "";
 	};`
+
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprintf("Travel%d", width), func(t *testing.T) {
+			page, cancel := workBrowser(t)
+			defer cancel()
+			setViewport(t, page, width, 844, width == 390)
+			page.Navigate(t, h.srv.URL+"/#/work/"+handle)
+			page.WaitSelector(t, ".action-bar")
+			page.Eval(t, exitHelper)
+			if got := page.EvalString(t, `(async () => {
+				const panel = await window.__settledItemPanel();
+				const phone = panel.dataset.mode === "sheet";
+				const edge = () => panel.getBoundingClientRect()[phone ? "top" : "left"];
+				const start = edge();
+				const errors = [];
+				const seek = (el, fraction) => {
+					const a = el.getAnimations()[0];
+					a.pause();
+					a.currentTime = fraction * a.effect.getTiming().duration;
+					return a;
+				};
+				const close = () => panel.querySelector("[data-close]").click();
+				if (phone) {
+					const body = panel.querySelector(".ip-body");
+					body.scrollTop = 0;
+					const pointer = (type, y, time) => {
+						const e = new PointerEvent(type, {clientY:y, pointerType:"mouse"});
+						Object.defineProperty(e, "timeStamp", {value:time});
+						body.dispatchEvent(e);
+					};
+					pointer("pointerdown", 100, 0);
+					pointer("pointermove", 200, 500);
+					const scrim = document.querySelector(".ip-scrim");
+					const opacity = getComputedStyle(scrim).opacity;
+					pointer("pointerup", 200, 501);
+					if (getComputedStyle(scrim).opacity !== opacity) errors.push("scrim jumped on release");
+					await window.__settledItemPanel();
+				} else {
+					const expand = panel.querySelector("[data-expand]");
+					expand.click();
+					if (!panel.getAnimations().length) errors.push("width snapped");
+					else {
+						const resize = seek(panel, .5);
+						const clip = parseFloat(getComputedStyle(panel).clipPath.split(" ").at(-1));
+						if (!(clip > 0 && clip < start)) errors.push("missing intermediate edge " + getComputedStyle(panel).clipPath);
+						expand.click();
+						if (Math.abs(parseFloat(getComputedStyle(panel).clipPath.split(" ").at(-1)) - clip) > 1) errors.push("width jumped on reversal");
+						const done = new Promise(resolve => resize.addEventListener("finish", resolve, {once:true}));
+						resize.finish();
+						await done;
+					}
+					if (edge() !== start) errors.push("wrong restored width " + panel.offsetWidth);
+				}
+				close();
+				const exit = seek(panel, .5);
+				const middle = edge();
+				if (middle - start < (phone ? panel.offsetHeight : panel.offsetWidth) / 4) errors.push("short travel " + (middle - start));
+				const next = document.querySelectorAll(".w-row")[1];
+				next.click();
+				await Promise.resolve();
+				if (document.querySelector(".item-panel") !== panel || panel.inert) errors.push("panel replaced");
+				else {
+					if (Math.abs(edge() - middle) > 1) errors.push("jump on reopening");
+					const enter = panel.getAnimations()[0];
+					if (enter?.effect.getTiming().duration !== exit.effect.getTiming().duration) errors.push("different durations");
+					if (enter) enter.finish();
+				}
+				return errors.join(", ");
+			})()`); got != "" {
+				t.Error(got)
+			}
+			page.Wait(t, `document.querySelector("[data-item-title]")?.textContent === "Second item"`)
+			page.AssertClean(t)
+		})
+	}
 
 	t.Run("SignedIn", func(t *testing.T) {
 		page, cancel := workBrowser(t)
@@ -201,8 +277,7 @@ func TestFloatingLayersUnified(t *testing.T) {
 		}
 		const modal = document.getElementById("modal-root");
 		if (!modal || modal.classList.contains("hidden")) return "sheet-did-not-open";
-		const enterAnim = getComputedStyle(modal).animationName;
-		if (!enterAnim || enterAnim === "none") return "sheet-enter-animation-none";
+		if (!modal.getAnimations().length) return "sheet-enter-animation-none";
 		if (!modal.contains(document.activeElement)) return "sheet-did-not-take-focus:" + (document.activeElement?.tagName || "");
 		// Typing protects against accidental Escape and backdrop click.
 		const ta = modal.querySelector("[data-action-reason]");
@@ -240,47 +315,67 @@ func TestFloatingLayersUnified(t *testing.T) {
 		}, () => drawer.classList.contains("hidden"));
 		if (exitRes) return "drawer-exit:" + exitRes;
 		if (document.activeElement !== btn) return "drawer-focus-not-returned:" + (document.activeElement?.className || document.activeElement?.tagName);
-		// Re-open mid-exit must stay open.
+		// Turn around twice before the drawer reaches either edge.
 		btn.click();
-		await new Promise((r) => setTimeout(r, 20));
+		const a = drawer.getAnimations()[0];
+		a.pause();
+		a.currentTime = a.effect.getTiming().duration / 2;
+		const middle = drawer.getBoundingClientRect().left;
+		if (middle <= innerWidth - drawer.offsetWidth || middle >= innerWidth) return "drawer skipped the middle";
 		document.getElementById("drawer-close").click();
-		await new Promise((r) => setTimeout(r, 30));
+		if (Math.abs(drawer.getBoundingClientRect().left - middle) > 1) return "drawer jumped on close";
 		btn.click();
-		await new Promise((r) => setTimeout(r, 260));
+		if (Math.abs(drawer.getBoundingClientRect().left - middle) > 1) return "drawer jumped on reopen";
+		await drawer.getAnimations()[0].finished;
 		if (drawer.classList.contains("hidden")) return "drawer-closed-after-reopen-mid-exit";
 		document.getElementById("drawer-close").click();
-		await new Promise((r) => setTimeout(r, 240));
+		await drawer.getAnimations()[0].finished;
+		await new Promise(requestAnimationFrame);
 		return "";
 	})()`); got != "" {
 			t.Errorf("evidence drawer: %s", got)
 		}
 
-		// 1e. Command palette and Shortcuts overlay: open at once (no entrance animation), focus in/back, Escape, click outside, mirrored exit.
+		// 1e. Command palette and Shortcuts overlay: focus at once, mirrored travel.
 		page.Navigate(t, h.srv.URL+"/#/work")
 		page.Wait(t, `!document.querySelector(".item-panel") && document.querySelector(".w-row")`)
 		page.Eval(t, exitHelper)
+		page.Eval(t, `(() => {
+			const search = document.getElementById("btn-search");
+			search.focus();
+			search.click();
+			document.querySelector(".palette-box").getAnimations()[0].pause();
+		})()`)
+		page.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": "k", "text": "k"}, nil)
+		page.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": "k"}, nil)
 		if got := page.EvalString(t, `(async () => {
 		const searchBtn = document.getElementById("btn-search");
-		searchBtn.focus();
-		searchBtn.click();
 		const palScrim = document.getElementById("palette");
 		const palBox = document.querySelector("#palette .palette-box");
-		if (getComputedStyle(palScrim).animationName !== "none" || getComputedStyle(palBox).animationName !== "none") {
-			return "palette-should-open-instantly:" + getComputedStyle(palScrim).animationName + "/" + getComputedStyle(palBox).animationName;
-		}
+		if (!palScrim.getAnimations().length || !palBox.getAnimations().length) return "palette missing entrance";
 		const input = document.querySelector("#palette .palette-input");
 		if (!input || document.activeElement !== input) return "palette-focus-not-in";
+		if (input.value !== "k") return "palette lost first key";
+		const entrance = palBox.getAnimations()[0];
+		entrance.currentTime = entrance.effect.getTiming().duration / 2;
+		const top = palBox.getBoundingClientRect().top;
+		const opacity = getComputedStyle(palBox).opacity;
+		input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		searchBtn.click();
+		if (document.activeElement !== input || input.value !== "k") return "palette lost the field or text";
+		if (top !== palBox.getBoundingClientRect().top || opacity !== getComputedStyle(palBox).opacity) return "palette jumped";
+		input.value = "";
 		const palExit = await window.__checkExit("#palette .palette-box", () => {
 			input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 		}, () => !document.querySelector("#palette"));
 		if (palExit) return "palette-exit:" + palExit;
 		if (document.activeElement !== searchBtn) return "palette-focus-not-returned:" + (document.activeElement?.id || "");
-		// Shortcuts overlay: open via ? (no entrance animation), close via click outside.
+		// Shortcuts overlay: open via ?, close via click outside.
 		searchBtn.focus();
 		document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true, cancelable: true }));
 		const sc = document.getElementById("shortcuts");
 		if (!sc || !sc.contains(document.activeElement)) return "shortcuts-focus-not-in";
-		if (getComputedStyle(sc).animationName !== "none") return "shortcuts-should-open-instantly:" + getComputedStyle(sc).animationName;
+		if (!sc.getAnimations().length) return "shortcuts missing entrance";
 		const scExit = await window.__checkExit("#shortcuts", () => {
 			document.querySelector(".shortcuts-scrim").click();
 		}, () => !document.querySelector("#shortcuts"));
@@ -296,6 +391,8 @@ func TestFloatingLayersUnified(t *testing.T) {
 		page.Eval(t, exitHelper)
 		if got := page.EvalString(t, `(async () => {
 		const approveBtn = document.querySelector('.action-bar [data-action="approve"]');
+		const body = document.querySelector(".ip-body");
+		const top = body.getBoundingClientRect().top;
 		approveBtn.focus();
 		approveBtn.click();
 		const deadline = Date.now() + 2000;
@@ -305,6 +402,7 @@ func TestFloatingLayersUnified(t *testing.T) {
 		const toast = document.querySelector("#toast-stack .toast");
 		const undoBtn = document.querySelector("#toast-stack [data-undo]");
 		if (!toast || !undoBtn) return "toast-did-not-open";
+		if (body.getBoundingClientRect().top !== top) return "toast moved the text";
 		if (document.activeElement !== approveBtn) return "toast-stole-focus:" + (document.activeElement?.tagName || "");
 		document.querySelector(".ip-stage-head:not(:disabled)").click();
 		if (toast.inert || toast.dataset.leaving === "true") return "stage-click-dismissed-toast";
