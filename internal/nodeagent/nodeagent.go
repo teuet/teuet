@@ -312,7 +312,7 @@ type Config struct {
 	// Nil makes an auto policy a no-op (there is nothing configured to upgrade with), the
 	// same as if it were notify.
 	Upgrader *Upgrader
-	// HostHandover is what the process that this one replaced gave to ExecHost, so
+	// HostHandover is what the process that this one replaced gave to Exec, so
 	// the hosted L3 continues under the same lease. It carries no secret.
 	HostHandover string
 	// UpgradeCheckInterval is how often this node checks the target version its last

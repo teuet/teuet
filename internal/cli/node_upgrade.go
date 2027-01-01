@@ -106,27 +106,28 @@ func runNodeUpgrade(ctx context.Context, home string, cfg nodeUpgradeConfig, std
 	return nil
 }
 
-const (
-	hostUpgradeProbeEnv = "TEUET_HOST_UPGRADE_PROBE"
-	hostHandoverEnv     = "TEUET_HOST_HANDOVER"
-	hostUpgradeReady    = "host startup checked"
-)
+const hostHandoverEnv = "TEUET_HOST_HANDOVER"
 
-func hostUpgradeIdentity(spec *nodeagent.HostL3Spec) string {
-	return string(spec.Member) + "/" + spec.Runtime
+// Keep the hosted supervisor's startup handshake across releases.
+func nodeUpgradeProbe(cfg nodeRunConfig) (key, identity, ready string) {
+	if cfg.Hosting {
+		return "TEUET_HOST_UPGRADE_PROBE", string(cfg.HostL3.Member) + "/" + cfg.HostL3.Runtime, "host startup checked"
+	}
+	return "TEUET_NODE_UPGRADE_PROBE", string(cfg.NodeID), "worker startup checked"
 }
 
-// Use the replacement's normal CLI, configuration and authenticated heartbeat
-// before the old host hands over its lease. The probe never owns the host lock or pane.
-func checkHostProcess(ctx context.Context, path string, spec *nodeagent.HostL3Spec) error {
+// The candidate checks its normal CLI, configuration and authenticated heartbeat
+// before acquiring locks, taking work or tending a hosted session.
+func checkNodeProcess(ctx context.Context, path string, cfg nodeRunConfig) error {
 	cmd := exec.CommandContext(ctx, path, os.Args[1:]...)
-	cmd.Env = append(os.Environ(), hostUpgradeProbeEnv+"="+hostUpgradeIdentity(spec))
+	key, identity, ready := nodeUpgradeProbe(cfg)
+	cmd.Env = append(os.Environ(), key+"="+identity)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("check candidate host: %w: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("check candidate node: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	if strings.TrimSpace(string(out)) != hostUpgradeReady {
-		return errors.New("candidate did not confirm host startup")
+	if strings.TrimSpace(string(out)) != ready {
+		return errors.New("candidate did not confirm node startup")
 	}
 	return nil
 }

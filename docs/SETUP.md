@@ -131,8 +131,9 @@ machine that is usually on, its hosted session. Hosting uses a signed-in Claude
 Code, Codex, or Agy CLI and tmux. If one is missing, the report names it with the
 command that repairs it. If the report says “First, open the session and answer
 the vendor prompt with”, use the printed command to handle the prompt yourself.
-When it says “Tell your supervisor your goal with”, use the printed
-`teuet say --to` command and substitute your goal.
+Open your supervisor's window on the machine named in the report. Use the
+printed attach command if available. Say the suggested sentence there. If the
+space has no objective, replace the ellipsis in “I want to ...” with your goal.
 
 At a terminal, join asks “Is this machine on most of the time?” and
 “How much of each CLI's quota should teuet leave free for your own use?” Enter
@@ -200,10 +201,16 @@ permissions without asking at each step.
 
 ## Stay current
 
-A release build of `teuet node run` checks the target version L0 advertises.
-The default `upgrade_policy` of `notify` in `node.json` raises an attention
-item when an upgrade is available. Set `auto` to install it automatically, or
-`pinned <version>` to report only the pinned target.
+New machines follow the server automatically. Joining writes
+`"upgrade_policy": "auto"` in a new `node.json` and keeps the policy in an
+existing file. Older machines with `notify` or no entry keep raising an
+attention item until their owner sets `auto`. Use `pinned <version>` to
+get a notice only for that target. Both `notify` and `pinned` require a
+manual upgrade.
+
+Release builds of `teuet node run` learn the target from the server's
+heartbeat reply. It defaults to the server's release unless the administrator
+sets `--target-version`. Workers check for upgrades about every ten minutes.
 
 Both automatic and manual upgrades download the release, verify its checksum,
 run the candidate's `teuet node doctor`, and replace the installed binary
@@ -219,10 +226,13 @@ To override policy and upgrade by hand:
 teuet node upgrade --to v0.17.0
 ```
 
-Restart the node after a manual upgrade. An automatic upgrade starts a
-replacement process and waits for its heartbeat before draining the old
-process. If the replacement fails to report in time, the old process keeps
-running and the installation is restored.
+Restart the node after a manual upgrade. For an automatic upgrade, a probe
+of the new release sends one heartbeat. The worker then takes no new work,
+finishes its runs within the drain timeout and continues in the same process
+on the new release.
+
+A hosted supervisor waits for its tmux session to be idle before handing
+it over. A host without tmux needs a manual upgrade and restart.
 
 Run `teuet node upgrade --rollback` from any directory to restore the
 previous binary, then restart the node. On Windows this also restores
@@ -234,39 +244,64 @@ On Linux and macOS, reinstall the previous release with
 
 Read the [changelog](../CHANGELOG.md) for steps specific to your release.
 
-1. Stop workers and hosted supervisors while the server is running.
-   Send one stop signal to each foreground process. For services, run
-   `teuet node service uninstall` for workers and
-   `teuet node service uninstall --host-l3` for supervisors.
-   Wait for workers to finish and report their runs.
-   Stop any standalone `teuet deadman`, then stop the server.
-   For Postgres, stop every server that uses the ledger.
-2. Record the commit ID at the tip of each target branch.
-   For Postgres, dump the stopped primary with `pg_dump -Fc`.
-   Check the dump by restoring it into an empty database.
-3. Install the same release everywhere, including the CLI and adapters.
-   Use the [installer's version option](../README.md#install) or the
-   [Windows version option](#windows-11-worker).
-4. Start the server with its usual home and options.
-   Before changing the SQLite schema, `teuet serve` saves a copy beside
-   `ledger.sqlite`. It keeps the two newest copies.
-   After the upgrade it prints the backup path and both migration counts.
-   From v0.16.0 to v0.17.0, neither SQLite (v51, `202612302300`) nor
-   Postgres (20, `202612302300`) changes schema, so no backup copy is written.
-   When a release adds migrations, `ledger.sqlite.before-upgrade-v<N>` uses
-   the old count for N.
-5. Run `teuet status --all` and check that the expected items are there.
-   Restart any standalone `teuet deadman`.
-6. Run `teuet node doctor` on each node before starting it.
-   Restart foreground workers and supervisors. For services, run
-   `teuet node service install` for workers and
-   `teuet node service install --host-l3` for supervisors.
-   Run `teuet team` to check that the nodes are healthy.
+Upgrade the server first and leave the machines running. A restart can
+interrupt live work on either SQLite or Postgres. Workers retry heartbeats,
+lease requests and receipts after connection failures. Local runs can
+continue, but the clock keeps ticking during the restart and any migration.
+Each run lease lasts 120 seconds from its grant or last renewal. Heartbeats
+normally arrive every 30 seconds, so the remaining time can be shorter.
+The server rejects late receipts for expired runs and can reassign the work.
+If the outage could outlast a lease, let runs finish first. A hosted
+supervisor can renew an expired lease if it still holds the same grant.
 
-To go back, stop everything as in step 1. Reinstall the previous release
-everywhere as in step 3. When the schema did not change, leave the ledger
-in place and skip the backup restore and rejoin steps below. If the schema
-changed, restore the backup.
+1. Record the commit ID at the tip of each target branch.
+2. Stop the server. For Postgres, stop every server using the ledger,
+   dump the stopped primary with `pg_dump -Fc` and test the dump by
+   restoring it into an empty database.
+3. Install the new release on the server and start it with its usual home
+   and options. Check any `--target-version` override.
+4. Run `teuet status --all` with the new CLI and check the expected items.
+   Standalone `teuet deadman` does not upgrade itself. Restart it with
+   the new binary.
+5. Run `teuet team` to check health and the last version reported by each
+   node. Give automatic upgrades time to finish, then have owners run
+   `teuet node upgrade --to <version>` and restart workers and hosted
+   supervisors that still need the upgrade, including those on `notify`
+   or `pinned`.
+
+Both stores apply migrations before serving requests. Before a SQLite
+schema change, `teuet serve` saves `ledger.sqlite.before-upgrade-v<N>`
+beside the ledger, where N is the old migration count. It keeps the two
+newest copies and prints the backup path and both counts after upgrading.
+From v0.16.0 to v0.17.0 neither store changes schema.
+
+Until the upgrade, a running worker can still renew and take leases if the
+node API remains compatible. A change to the read contract blocks old
+clients from reading views, including the supervisor's brief and inbox.
+After a read contract change, a worker service running a release newer than
+v0.17.0 with `upgrade_policy` set to `auto` starts, says it is waiting for
+its automatic upgrade and gets the target in its first heartbeat reply.
+Upgrade foreground workers, workers on `notify` or `pinned`, and workers
+running v0.17.0 or older by hand.
+Check hosted supervisors separately. A worker's version in `teuet team`
+can change while its supervisor is still busy.
+
+#### Roll back a project space
+
+To go back, roll back the server first if the schema stayed the same and
+the releases are compatible. Since `auto` installs only newer releases,
+each machine stays on its current release until its owner runs
+`teuet node upgrade --to <version>` and restarts it.
+
+For a rollback across a schema change, stop all workers and hosted
+supervisors while the server is running. Send one stop signal to each
+foreground process. For services, run `teuet node service uninstall` and
+`teuet node service uninstall --host-l3` as applicable. Wait for workers
+to finish and report their runs. Stop any standalone `teuet deadman` and
+all servers using the ledger.
+
+Reinstall the previous release, including the CLI and adapters, everywhere.
+Restore the backup.
 
 - **SQLite.** Move `ledger.sqlite` and any `ledger.sqlite-wal` and
   `ledger.sqlite-shm` files aside first. Copy the backup named at startup
@@ -280,13 +315,16 @@ since the backup are no longer marked as used. Invitations issued after
 the backup are gone.
 
 Git commits and external publications remain. Compare the target branch tips
-with those you noted in step 2. Settle later landings with the owners before
-startup. The server scans the branches as soon as it starts.
+with those you noted before the upgrade. Settle later landings with the
+owners before startup. The server scans the branches as soon as it starts.
 
-Start the old server with the same home and artifacts. Follow step 5.
+Start the old server with the same home and artifacts. Check `teuet status --all`
+and restart any standalone `teuet deadman`.
 Have machines that joined after the backup join again. On each one, run
 `teuet --home NEW_HOME join --no-service` and paste a valid invitation link.
-Use that new home for step 6.
+Run `teuet node doctor` on each node, then restart workers and supervisors.
+For services, use `teuet node service install` and
+`teuet node service install --host-l3` as applicable. Check `teuet team`.
 
 ### Upgrade from v0.2.0
 

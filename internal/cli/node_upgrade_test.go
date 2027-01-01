@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,7 +17,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
@@ -165,15 +168,75 @@ func TestHostUpgradeProbeHeartbeatsWithoutTakingTheHostLock(t *testing.T) {
 			if policy != "default" {
 				config = fmt.Sprintf(`{"upgrade_policy":%q,"host_l3":{"member":"alice","runtime":"codex"}}`, policy)
 			}
-			checkHostUpgradeProbe(t, config, policy == "pinned v1.2.3")
+			checkUpgradeProbe(t, config, true, policy == "pinned v1.2.3")
 		})
 	}
 }
 
-func checkHostUpgradeProbe(t *testing.T, config string, pinned bool) {
+func TestNodeRunContractMismatch(t *testing.T) {
+	for _, tc := range []struct {
+		policy string
+		server int
+		start  bool
+	}{
+		{"auto", domain.ReadContractVersion + 1, true},
+		{"notify", domain.ReadContractVersion + 1, false},
+		{"pinned v1.2.3", domain.ReadContractVersion + 1, false},
+		{"auto", domain.ReadContractVersion - 1, false},
+	} {
+		t.Run(fmt.Sprintf("%s/v%d", tc.policy, tc.server), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			heartbeat := make(chan struct{})
+			received := sync.OnceFunc(func() { close(heartbeat); cancel() })
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/health":
+					fmt.Fprintf(w, `{"ok":true,"contract_version":%d}`, tc.server)
+				case "/node/repositories":
+					fmt.Fprint(w, `{"result":["repo-alice"]}`)
+				case "/node/heartbeat":
+					writeResult(w, r, http.StatusOK, response{}, kernel.HeartbeatResult{}, "encode heartbeat")
+					received()
+				default:
+					fmt.Fprint(w, `{"result":[]}`)
+				}
+			}))
+			defer srv.Close()
+			home, cfg := nodeConfigFixture(t, fmt.Sprintf(`{"upgrade_policy":%q,"repo_roots":{"repo-alice":""}}`, tc.policy))
+			cfg.Target.server = srv.URL
+			var stderr bytes.Buffer
+			err := runNodeAgent(ctx, home, cfg, &stderr, defaultNodeRunDeps())
+			select {
+			case <-heartbeat:
+				if !tc.start || strings.Count(stderr.String(), "waiting for automatic upgrade") != 1 {
+					t.Fatalf("node started with stderr %q, error %v", stderr.String(), err)
+				}
+			default:
+				if tc.start || err == nil || !strings.Contains(err.Error(), "unsupported view contract version") {
+					t.Fatalf("node did not start: %v, stderr %q", err, stderr.String())
+				}
+			}
+		})
+	}
+}
+
+func TestWorkerUpgradeProbeHeartbeatsWithoutTakingWork(t *testing.T) {
+	checkUpgradeProbe(t, `{"upgrade_policy":"auto"}`, false, false)
+}
+
+func checkUpgradeProbe(t *testing.T, config string, hosting, pinned bool) {
 	t.Helper()
 	home, cfg := nodeConfigFixture(t, config)
-	lock, err := lockNodeHost(home, "alice")
+	var lock *os.File
+	var err error
+	if hosting {
+		lock, err = lockNodeHost(home, "alice")
+		t.Setenv("TEUET_HOST_UPGRADE_PROBE", "alice/codex")
+	} else {
+		lock, err = lockNodeWorker(home, cfg.NodeID, true)
+		t.Setenv("TEUET_NODE_UPGRADE_PROBE", string(cfg.NodeID))
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,11 +258,10 @@ func checkHostUpgradeProbe(t *testing.T, config string, pinned bool) {
 			return
 		}
 		requests <- req
-		writeResult(w, r, http.StatusOK, response{}, kernel.HeartbeatResult{}, "encode heartbeat")
+		writeResult(w, r, http.StatusOK, response{}, kernel.HeartbeatResult{Instance: "active-worker"}, "encode heartbeat")
 	}))
 	defer srv.Close()
-	cfg.Target.server, cfg.Hosting = srv.URL, true
-	t.Setenv(hostUpgradeProbeEnv, "alice/codex")
+	cfg.Target.server, cfg.Hosting = srv.URL, hosting
 	err = runNodeAgent(t.Context(), home, cfg, io.Discard, defaultNodeRunDeps())
 	if pinned {
 		if err == nil || len(requests) != 0 {
@@ -212,7 +274,16 @@ func checkHostUpgradeProbe(t *testing.T, config string, pinned bool) {
 	}
 	select {
 	case req := <-requests:
-		if req.Instance == "" || req.Hosting || req.HostedL3 != nil || req.HostRuntime == nil || *req.HostRuntime != "codex" {
+		if req.Instance == "" || req.Hosting || req.HostedL3 != nil || len(req.Leases) > 0 || req.Capacity != nil || req.Runtimes != nil {
+			t.Fatalf("probe advertised work: %+v", req)
+		}
+		if !hosting {
+			if !req.Draining || req.HostRuntime != nil || req.Instance == "active-worker" {
+				t.Fatalf("probe did not preserve the active worker: %+v", req)
+			}
+			return
+		}
+		if req.HostRuntime == nil || *req.HostRuntime != "codex" {
 			t.Fatalf("probe claimed the supervisor or lacked its identity: %+v", req)
 		}
 	default:
@@ -263,8 +334,13 @@ func TestVersionMismatchStopsNodeStartupAndGuidesDoctorAndStatus(t *testing.T) {
 				}
 				if diagnostic == "" {
 					diagnostic = message
-				} else if message != diagnostic {
-					t.Errorf("%v diagnostic = %q, status said %q", command, message, diagnostic)
+				}
+				want := diagnostic
+				if command[0] == "node" && command[1] == "run" && tc.serverVersion > domain.ReadContractVersion {
+					want += ". Run teuet node upgrade --to <version>"
+				}
+				if message != want {
+					t.Errorf("%v diagnostic = %q, want %q", command, message, want)
 				}
 			}
 		})

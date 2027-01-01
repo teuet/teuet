@@ -70,7 +70,9 @@ func setupTestHome(t *testing.T, seeStatus func() domain.HostedL3Lease, settings
 	if err := writePrivateLine(joinedTokenPath(home, pendingJoin, domain.PrincipalHuman), "fixture-token"); err != nil {
 		t.Fatal(err)
 	}
-	writeSetupFixture(t, filepath.Join(home, nodeagent.NodeConfigName), settings)
+	if settings != "" {
+		writeSetupFixture(t, filepath.Join(home, nodeagent.NodeConfigName), settings)
+	}
 	return home
 }
 
@@ -109,6 +111,16 @@ func followSetup(t *testing.T, home string, profile remoteProfile, settings node
 	return report, lines, err
 }
 
+func checkSupervisorFirstStep(t *testing.T, report setupReport, window, command string) {
+	t.Helper()
+	if report.FirstCommand != command || !strings.Contains(report.FirstStep, window) ||
+		!strings.Contains(report.FirstStep, "Tell me how far this project is and who is working on what, then suggest one thing I could take on.") ||
+		!strings.Contains(report.FirstStep, "I want to ... Turn it into a goal with measurable results, then start.") ||
+		strings.Contains(report.text(), "say --to") || (command != "" && strings.Count(report.text(), command) != 1) {
+		t.Fatalf("first step = %q, first command = %q", report.FirstStep, report.FirstCommand)
+	}
+}
+
 func TestSetupKeepsHandMadeSettingsAndReportsOtherHost(t *testing.T) {
 	const config = `{"runtimes":[{"name":"claude","command":"teuet-runtime-claude","reserve":37}], "host_l3":{"runtime":"codex","member":"alice","resume_args":[],"context_policy":"off"}}`
 	home := setupTestHome(t, func() domain.HostedL3Lease {
@@ -123,9 +135,10 @@ func TestSetupKeepsHandMadeSettingsAndReportsOtherHost(t *testing.T) {
 	// Leave the pipe open. Setup can return only if it skips reading it.
 	report := decodeSetup(t, invokeSetup(t, home, in, "--json"))
 	if !report.MachineUsuallyOn || len(report.Reserves) != 1 || report.Reserves[0].Percent != 37 ||
-		report.SupervisorNode != "other" || report.SupervisorCLI != "codex" || !strings.Contains(report.FirstCommand, "say --to") {
+		report.SupervisorNode != "other" || report.SupervisorCLI != "codex" {
 		t.Fatalf("setup facts = %+v", report)
 	}
+	checkSupervisorFirstStep(t, report, "Open your supervisor's window on that machine", "")
 	if len(report.WorkerCLIs) != 1 || report.WorkerCLIs[0] != "claude" {
 		t.Fatalf("worker CLIs = %v", report.WorkerCLIs)
 	}
@@ -186,15 +199,17 @@ func TestSetupStartsHostedServiceAndShowsVendorPrompt(t *testing.T) {
 			return domain.HostedL3Lease{}
 		}
 		return domain.HostedL3Lease{Mode: domain.L3Hosted, NodeID: "local", Runtime: "codex", ExpiresAt: time.Now().Add(time.Hour)}
-	}, `{"runtimes":[{"name":"codex","command":"teuet-runtime-codex"}]}`)
+	}, "")
 	writeSetupFixture(t, filepath.Join(bin, "codex"), "#!/bin/sh\nexit 0\n")
 	writeSetupFixture(t, filepath.Join(bin, "systemctl"), "#!/bin/sh\n[ \"$2\" != is-active ] || exit 1\n[ \"$2\" != restart ] || : > "+quoteJoinHome(started)+"\n")
-	writeSetupFixture(t, filepath.Join(bin, "tmux"), "#!/bin/sh\ncase \"$1\" in\n-u) printf '$1\\tteuet-l3-alice\\t123\\t%s\\n' "+
-		quoteJoinHome(filepath.Join(home, stateName, "l3-session-123"))+" ;;\ncapture-pane) printf 'Do you trust this directory?\\n' ;;\n*) exit 1 ;;\nesac\n")
-	settings, err := readNodeConfig(home)
+	tmux := "#!/bin/sh\ncase \"$1\" in\n-u) printf '$1\\tteuet-l3-alice\\t123\\t%s\\n' " +
+		quoteJoinHome(filepath.Join(home, stateName, "l3-session-123")) + " ;;\ncapture-pane) printf 'Do you trust this directory?\\n' ;;\n*) exit 1 ;;\nesac\n"
+	writeSetupFixture(t, filepath.Join(bin, "tmux"), tmux)
+	settings, _, err := loadNodeConfig(home, true)
 	if err != nil {
 		t.Fatal(err)
 	}
+	settings.Runtimes = []nodeagent.RuntimeSpec{{Name: "codex", Command: "teuet-runtime-codex"}}
 	discover := joinDiscover(func(spec nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
 		return nodeagent.DiscoveredRuntime{Spec: spec, Qualified: true}
 	})
@@ -210,17 +225,20 @@ func TestSetupStartsHostedServiceAndShowsVendorPrompt(t *testing.T) {
 	if len(progress) == 0 || !strings.Contains(progress[0], "Starting your supervisor (codex)") {
 		t.Fatalf("progress = %q", progress)
 	}
+	attach := report.FirstCommand
+	writeSetupFixture(t, filepath.Join(bin, "tmux"), strings.Replace(tmux, "Do you trust this directory?", "Ready", 1))
 	if err := os.Remove(started); err != nil {
 		t.Fatal(err)
 	}
 	settings, err = readNodeConfig(home)
-	if err != nil || settings.HostL3 == nil {
-		t.Fatalf("configured host: %+v (%v)", settings.HostL3, err)
+	if err != nil || settings.HostL3 == nil || settings.UpgradePolicy.Mode != nodeagent.UpgradeModeAuto {
+		t.Fatalf("configured host: %+v, policy: %+v (%v)", settings.HostL3, settings.UpgradePolicy, err)
 	}
 	report, _, err = followSetup(t, home, profile, settings, discover)
 	if err != nil || report.SupervisorNode != "local" || report.SupervisorCLI != "codex" {
 		t.Fatalf("configured host after manual expiry = %+v (%v)", report, err)
 	}
+	checkSupervisorFirstStep(t, report, "Open your supervisor's window", attach)
 }
 
 func TestJoinAndSetupShareOptions(t *testing.T) {
@@ -317,10 +335,12 @@ func TestSupervisorIsUnconfirmedOnlyWhenUnread(t *testing.T) {
 		report.finishSupervisor(ctx, home, profile, start, time.Minute, func(string) {})
 		return report
 	}
-	if r := follow(t.Context()); r.SupervisorStatus != "not up yet" || !strings.Contains(r.SupervisorReason, "ended soon") ||
+	r := follow(t.Context())
+	if r.SupervisorStatus != "not up yet" || !strings.Contains(r.SupervisorReason, "ended soon") ||
 		!strings.HasSuffix(r.SupervisorCommand, "node service status --host-l3") {
 		t.Fatalf("failed start = %+v", r)
 	}
+	checkSupervisorFirstStep(t, r, "When it is up, open your supervisor's window", "")
 	broken = true
 	start.spec, start.readErr = nil, errors.New("unread")
 	if r := follow(t.Context()); r.SupervisorStatus != "unconfirmed" {

@@ -378,7 +378,7 @@ per-model routing control. For example, a node joined as `alice` at
 | `runtimes` | adapters, models, tiers, costs, tags and `reserve` | next heartbeat |
 | `concurrency` | writer limit; omitted or `0` uses memory and pressure | next heartbeat |
 | `verifier_concurrency` | check limit; omitted or `0` uses memory and pressure | next heartbeat |
-| `upgrade_policy` | `notify` (default), `auto` or `pinned <version>` | next upgrade check |
+| `upgrade_policy` | `auto` in a new `node.json`, `notify` when omitted, or `pinned <version>` | next upgrade check |
 | `isolate_user_config` | `true` runs agents with project-only settings | next run |
 | `repo_roots` | absolute path of the checkout for each repository ID, `""` for an external place | next heartbeat |
 | `deadman_notifier` | local command, without arguments, that reports an outage of the server; see below | restart |

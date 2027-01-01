@@ -14,16 +14,30 @@ import (
 
 // readNodeConfig reads and validates <home>/node.json. A missing file is an empty one.
 func readNodeConfig(home string) (nodeagent.NodeConfig, error) {
-	data := []byte("{}")
+	settings, _, err := loadNodeConfig(home, false)
+	return settings, err
+}
+
+// loadNodeConfig reports whether this write will create a file with auto.
+func loadNodeConfig(home string, forWrite bool) (nodeagent.NodeConfig, bool, error) {
 	file, err := openPrivate(filepath.Join(home, nodeagent.NodeConfigName), os.O_RDONLY)
-	if err == nil {
-		defer file.Close()
-		data, err = io.ReadAll(file)
+	if errors.Is(err, os.ErrNotExist) {
+		var settings nodeagent.NodeConfig
+		if forWrite {
+			settings.UpgradePolicy.Mode = nodeagent.UpgradeModeAuto
+		}
+		return settings, forWrite, nil
 	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nodeagent.NodeConfig{}, fmt.Errorf("read %s: %w", nodeagent.NodeConfigName, err)
+	if err != nil {
+		return nodeagent.NodeConfig{}, false, fmt.Errorf("read %s: %w", nodeagent.NodeConfigName, err)
 	}
-	return nodeagent.ParseNodeConfig(data)
+	defer file.Close()
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nodeagent.NodeConfig{}, false, fmt.Errorf("read %s: %w", nodeagent.NodeConfigName, err)
+	}
+	settings, err := nodeagent.ParseNodeConfig(data)
+	return settings, false, err
 }
 
 func modelTierChecks(spec nodeagent.RuntimeSpec, now time.Time) []doctorCheck {

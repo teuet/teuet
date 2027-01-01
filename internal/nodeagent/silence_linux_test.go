@@ -97,7 +97,8 @@ wait`, "sh", tc.script)
 					<-ctx.Done()
 					return ctx.Err()
 				}}
-				wall := 2 * runSilentLimit
+				// Let the wall timer expire between the first silence check and the deadline extended by CPU work.
+				wall := runSilentLimit + runSilentLimit/2
 				client, _, done := wallRunWithRuntime(t, &wall, rt)
 				if err := <-done; err != nil {
 					t.Fatal(err)

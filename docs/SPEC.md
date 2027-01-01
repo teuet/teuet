@@ -2112,16 +2112,18 @@ It stays in history, audit and metrics; Now and Team show it with `--all`.
 **Node upgrades.**
 `teuet node run` and `teuet node doctor` check the server's read contract version before starting or reporting the node as ready.
 A mismatch names both contract versions and tells which side to upgrade, as `teuet status` does.
+When the server has a newer contract, a node service with `upgrade_policy: auto` starts, prints that it is waiting for its automatic upgrade, and checks the advertised release on its first successful heartbeat.
 L0 advertises a target version in heartbeat responses.
 Team and Fleet show each node's last reported release version.
 When that version differs from the advertised target, Team, Status and Fleet show the manual upgrade command beside the node, independent of the upgrade policy.
 The hint requires both versions and creates no notice.
-`upgrade_policy` is `notify` (default: an attention item), `auto`, or `pinned <version>`.
+`upgrade_policy` is `auto` in a newly created `node.json`, `notify` (an attention item) when omitted, or `pinned <version>`.
 `teuet node upgrade --to <version>` and auto verify the release's checksum, run the candidate's `node doctor`, then swap the binary and keep the previous one, which `--rollback` restores; a failure leaves the installation untouched.
 A manual upgrade overrides the policy and needs a restart in the order of §8.1.
 After swapping the binary, the command names how to restart the installed node services for the selected profile.
 On Windows, a running executable is renamed aside, the next start removes the retired image when it is no longer in use, and rollback restores the executable and all changed adapters.
-Auto starts the new process, drains the old one only after a heartbeat of the new one within one lease TTL, and otherwise restores the binary and keeps the old process; a notice names the failure until the node runs the target version or leaves `auto`.
+Auto installs only a newer advertised release, comparing major, minor and patch numerically when both versions have the plain form `vMAJOR.MINOR.PATCH`.
+Auto requires a heartbeat from the candidate within one lease TTL before draining the worker and replacing it in place on Unix or handing work to the new process on Windows, and otherwise restores the binary and keeps the old process; a notice names the failure until the node runs the target version or leaves `auto`.
 
 Windows 11 runs the native worker from its own checkout.
 Run the server and hosted supervisor in WSL or on another machine.
