@@ -348,9 +348,6 @@ func retryTransient(ctx context.Context, call func() error) error {
 // transientNetworkError identifies transport failures and HTTP responses worth
 // retrying on idempotent calls.
 func transientNetworkError(err error) bool {
-	if errors.Is(err, errUploadAddressExpired) {
-		return true
-	}
 	if err == nil || errors.Is(err, kernel.ErrInvalid) || errors.Is(err, kernel.ErrForbidden) || errors.Is(err, kernel.ErrStaleEpoch) {
 		return false
 	}

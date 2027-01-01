@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"time"
 
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
@@ -164,31 +163,14 @@ func readStagedArtifact(casRoot string, artifact domain.Artifact) ([]byte, error
 }
 
 func putPresigned(ctx context.Context, presigner CASPresigner, client *http.Client, artifact domain.Artifact, content []byte) error {
-	var signed cas.PresignedURL
 	return retryTransient(ctx, func() error {
-		if signed.URL == "" || uploadAddressExpired(signed) {
-			var err error
-			signed, err = presigner.PresignCASUpload(ctx, artifact.SHA256, artifact.Size)
-			if err != nil {
-				signed = cas.PresignedURL{}
-				return fmt.Errorf("presign CAS upload: %w", err)
-			}
-			if uploadAddressExpired(signed) {
-				return errUploadAddressExpired
-			}
+		// The server judges expiry. Get a fresh address for each transient retry.
+		signed, err := presigner.PresignCASUpload(ctx, artifact.SHA256, artifact.Size)
+		if err != nil {
+			return fmt.Errorf("presign CAS upload: %w", err)
 		}
-		err := uploadPresigned(ctx, client, signed, content)
-		if err == uploadStatusError(http.StatusForbidden) && uploadAddressExpired(signed) {
-			return errUploadAddressExpired
-		}
-		return err
+		return uploadPresigned(ctx, client, signed, content)
 	})
-}
-
-var errUploadAddressExpired = errors.New("presigned CAS upload address expired")
-
-func uploadAddressExpired(signed cas.PresignedURL) bool {
-	return !signed.ExpiresAt.IsZero() && !time.Now().Before(signed.ExpiresAt)
 }
 
 type uploadStatusError int

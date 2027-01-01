@@ -13,10 +13,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
@@ -57,6 +59,61 @@ func stageTestArtifact(t *testing.T, root string, kind domain.ArtifactType, cont
 		SHA256: domain.Hash(hash), CASRef: "cas:sha256:" + hash, Size: int64(len(content)),
 		Type: kind, SchemaVer: 1, RetentionClass: "evidence", SecretScan: domain.ScanClean,
 	}
+}
+
+func TestUploadWithNodeClockAhead(t *testing.T) {
+	if err := uploadWithNodeClockAhead(t, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRefusedUploadNotRetriedForNodeClock(t *testing.T) {
+	if err := uploadWithNodeClockAhead(t, true); err != uploadStatusError(http.StatusForbidden) {
+		t.Fatalf("upload = %v, want HTTP 403", err)
+	}
+}
+
+func uploadWithNodeClockAhead(t *testing.T, expired bool) error {
+	t.Helper()
+	issued := fixedClock{time.Now().Add(-2 * cas.DefaultPresignTTL)}
+	serverTime := issued.Now()
+	if expired {
+		serverTime = serverTime.Add(2 * cas.DefaultPresignTTL)
+	}
+	content, hash := cas.Envelope(domain.ArtifactLog, 1, []byte("result"))
+	artifact := domain.Artifact{SHA256: hash, Size: int64(len(content))}
+	secret := []byte("test signing key")
+	var puts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		puts.Add(1)
+		q := r.URL.Query()
+		expires, err := strconv.ParseInt(q.Get("expires"), 10, 64)
+		if err != nil || !cas.VerifyLocalSignature(secret, r.Method, hash, expires, q.Get("sig"), serverTime) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	store, err := cas.NewLocal(cas.LocalConfig{
+		Root: t.TempDir(), BaseURL: server.URL, SigningSecret: secret, Clock: issued,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests int
+	presigner := presignFunc(func(ctx context.Context, hash domain.Hash, size int64) (cas.PresignedURL, error) {
+		requests++
+		if requests > 1 {
+			t.Fatalf("requested another address after %d PUTs", puts.Load())
+		}
+		return store.PresignUpload(ctx, hash, size, cas.DefaultPresignTTL)
+	})
+	err = putPresigned(t.Context(), presigner, server.Client(), artifact, content)
+	if puts.Load() != 1 {
+		t.Fatalf("sent %d PUTs, want one", puts.Load())
+	}
+	return err
 }
 
 func TestPrepareUploadRejectsUnsafeStaging(t *testing.T) {
