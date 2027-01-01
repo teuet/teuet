@@ -14,12 +14,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `teuet status` and `teuet l3 status` show when the wait began and that news is paused. If the wait lasts too long, the existing alert reaches you.
 - **Your supervisor reads your words as you wrote them.** That includes local paths. Other members see a redacted copy, and audit records, events, summaries and logs hide the paths too.
   This now covers paths after a backtick, in a file URL and beside Chinese text. You still cannot send secrets.
-- **The hint beside the command to close a goal tells you when to use it.** Close the goal only when it is met and the owner asks you to close it.
+- **Your supervisor is told when it may close a goal.** The hint beside the closing command now says to close it only when the goal is met and you ask for it, and to add work otherwise.
 - **Your supervisor gets a reminder to save its journal before the runtime compacts on its own.** This applies to small context windows too.
   If the brief cuts the journal short, it says so and gives the command to read it in full, `teuet l3 journal show --owner <member>`.
 - **Your supervisor can ask you a question without an item.** `teuet ask open` works without `--dossier`.
   The question stays in your decisions until it is answered, withdrawn or expires. Your answer reaches your supervisor.
   A question to another member still goes through `teuet ask request`.
+- **Changes are delivered sooner.** The default instructions of a writer now ask for its own tests and those of the packages it changed; the check after the delivery runs the tests of dependent packages once.
 
 ### Known limits
 
