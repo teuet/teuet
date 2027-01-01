@@ -69,12 +69,14 @@ func agyStatus(root, id string, steps int) (string, domain.L3AttentionKind) {
 }
 
 type agyStep struct {
-	Index               *int      `json:"step_index"`
-	Created             time.Time `json:"created_at"`
-	Type, Status, Model string
-	Input               *int64 `json:"input_tokens"`
-	Read                *int64 `json:"cache_read_tokens"`
-	Output              *int64 `json:"output_tokens"`
+	Index         *int      `json:"step_index"`
+	Created       time.Time `json:"created_at"`
+	Type, Source  string
+	Status, Model string
+	Input         *int64            `json:"input_tokens"`
+	Read          *int64            `json:"cache_read_tokens"`
+	Output        *int64            `json:"output_tokens"`
+	ToolCalls     []json.RawMessage `json:"tool_calls"`
 }
 
 func (s agyStep) tokens() *int64 {
@@ -104,7 +106,7 @@ func scanAgyTranscript(dir string) (sessionReading, int) {
 	last, firstCall := -1, true
 	var total int64
 	var parts domain.TokenParts
-	complete := true
+	complete, moved, toolResult := true, false, false
 	for scanner.Scan() {
 		var s agyStep
 		if json.Unmarshal(scanner.Bytes(), &s) != nil || s.Index == nil || *s.Index < 0 {
@@ -118,6 +120,20 @@ func scanAgyTranscript(dir string) (sessionReading, int) {
 			r.payback.known = false
 		}
 		last = *s.Index
+		// A tool can write the marker after its creation. The first following
+		// system message bounds its completion when the file time is no longer useful.
+		if toolResult && s.Type == "SYSTEM_MESSAGE" && s.Created.After(r.movedAt) {
+			r.movedAt = s.Created
+		}
+		// A finished step of the model without tool calls is a tool result or the end of a turn.
+		moved = s.Source == "MODEL" && s.Status != "RUNNING" && len(s.ToolCalls) == 0
+		toolResult = moved && s.Type != "PLANNER_RESPONSE"
+		if moved {
+			r.movedAt = s.Created
+			if s.Type == "PLANNER_RESPONSE" {
+				r.movedAt = s.Created.Add(time.Second) // Created is cut to the second, and the reply ends later.
+			}
+		}
 		if last == 0 {
 			r.startedAt = s.Created
 		}
@@ -156,6 +172,11 @@ func scanAgyTranscript(dir string) (sessionReading, int) {
 	}
 	if complete && total > 0 {
 		r.usage.Tokens, r.usage.TokenParts, r.usage.Unavailable = &total, parts, ""
+	}
+	// Steps carry the second they were created in, so the file tells when the last one ended.
+	// Once another row follows, the file time belongs to that row.
+	if info, err := f.Stat(); err == nil && moved {
+		r.movedAt = info.ModTime()
 	}
 	return r, last + 1
 }

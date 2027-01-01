@@ -415,6 +415,8 @@ type HostedL3Lease struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	// Problem is what the live host reports in HostedL3Heartbeat. Only the status sets it.
 	Problem string `json:"problem,omitempty"`
+	// Waiting says since when a live session waits for a person. Only the status sets it.
+	Waiting string `json:"waiting,omitempty"`
 }
 
 // L3AttentionKind names why a hosted L3 session is paused waiting for a human (SPEC §7.8, attention signal). Only two kinds exist: a permission/tool approval prompt or a

@@ -51,14 +51,23 @@ func RecordClaudeContext(input io.Reader, output io.Writer) error {
 		return err
 	}
 	var status struct {
-		Session string       `json:"session_id"`
-		Window  claudeWindow `json:"context_window"`
+		Session string `json:"session_id"`
+		Window  struct {
+			Size  int     `json:"context_window_size"`
+			Input int     `json:"total_input_tokens"`
+			Used  float64 `json:"used_percentage"`
+		} `json:"context_window"`
 	}
 	if err := json.NewDecoder(input).Decode(&status); err != nil {
 		return err
 	}
-	status.Window.Session = status.Session
-	data, err := json.Marshal(status.Window)
+	// Claude rounds the used share of its auto-compact window, which can be far below the model's
+	// window, so one more percent gives a lower bound that grows exact as the context fills.
+	window := claudeWindow{Session: status.Session, Size: status.Window.Size}
+	if status.Window.Input > 0 && status.Window.Used > 0 {
+		window.Size = min(window.Size, int(100*float64(status.Window.Input)/(status.Window.Used+1)))
+	}
+	data, err := json.Marshal(window)
 	if err != nil {
 		return err
 	}
@@ -190,6 +199,22 @@ func (e claudeTranscriptEntry) isUserTurn() bool {
 	return false
 }
 
+// movesOn reports whether e is a tool result or the end of a turn, which no open prompt allows.
+func (e claudeTranscriptEntry) movesOn() bool {
+	if e.Message == nil {
+		return false
+	}
+	if e.Type == "assistant" {
+		return e.Message.StopReason != "" && e.Message.StopReason != "tool_use"
+	}
+	type block struct {
+		Type string `json:"type"`
+	}
+	var blocks []block
+	return e.Type == "user" && json.Unmarshal(e.Message.Content, &blocks) == nil &&
+		slices.ContainsFunc(blocks, func(b block) bool { return b.Type == "tool_result" })
+}
+
 type claudeSessionRegistration struct {
 	SessionID string `json:"sessionId"`
 	ProcStart string `json:"procStart"`
@@ -237,7 +262,7 @@ func readClaudeTranscript(path string) sessionReading {
 	}
 	defer f.Close()
 	var anonymous []claudeCallRecord
-	var modelAt, startedAt time.Time
+	var modelAt, startedAt, movedAt time.Time
 	var sawMessage bool
 	messages := map[string]claudeCallRecord{}
 	var sinceCompact []claudeUsage
@@ -255,6 +280,11 @@ func readClaudeTranscript(path string) sessionReading {
 		if !sawMessage && (entry.Type == "user" || entry.Type == "assistant") {
 			startedAt, _ = time.Parse(time.RFC3339Nano, entry.Timestamp)
 			sawMessage = true
+		}
+		if entry.movesOn() {
+			if at, err := time.Parse(time.RFC3339Nano, entry.Timestamp); err == nil && at.After(movedAt) {
+				movedAt = at
+			}
 		}
 		switch {
 		case entry.Type == "system" && entry.Subtype == "compact_boundary":
@@ -357,7 +387,7 @@ func readClaudeTranscript(path string) sessionReading {
 			payback.known = false
 		}
 	}
-	return sessionReading{tokens: tokens, reason: reason, boundary: boundary, usage: usage, startedAt: startedAt, payback: payback}
+	return sessionReading{tokens: tokens, reason: reason, boundary: boundary, usage: usage, startedAt: startedAt, movedAt: movedAt, payback: payback}
 }
 
 // tmuxSocketArgs lets a test point every tmux invocation this file makes at a private,

@@ -155,15 +155,20 @@ func (d Dossier) BlockingAsk(role RunRole, asks []Ask) *Ask {
 	return nil
 }
 
+// StoredNotice identifies an older question about a sign-in, session or node that only needed acknowledgement.
+func (a Ask) StoredNotice() bool {
+	return a.Kind == AskAuthorization && len(a.DossierIDs) == 0 && slices.Equal(a.Options, []string{"acknowledge"})
+}
+
 // KeepsWaiting reports whether a timed-out question still needs an answer for this item.
-// An empty dossier ID checks all its items.
+// An empty dossier ID checks all its items, or the question itself when it has none.
 // A work request expires so the requester can proceed without its answer.
 func (a Ask) KeepsWaiting(asks []Ask, dossierID ID) bool {
-	if a.State != AskTimedOut || a.TimeoutDefault != TimeoutKeepWaiting || a.Rule().Informs || a.Is(AboutWorkRequest) {
+	if a.State != AskTimedOut || a.TimeoutDefault != TimeoutKeepWaiting || a.Rule().Informs || a.Is(AboutWorkRequest) || a.StoredNotice() {
 		return false
 	}
 	if dossierID == "" {
-		return slices.ContainsFunc(a.DossierIDs, func(id ID) bool { return a.KeepsWaiting(asks, id) })
+		return len(a.DossierIDs) == 0 || slices.ContainsFunc(a.DossierIDs, func(id ID) bool { return a.KeepsWaiting(asks, id) })
 	}
 	return !slices.ContainsFunc(asks, func(other Ask) bool {
 		return other.ID != a.ID && slices.Contains(other.DossierIDs, dossierID) &&

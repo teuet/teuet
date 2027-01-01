@@ -297,6 +297,8 @@ An Ask that goes to the supervisor first keeps its human addressee and shows `su
 - O 1—n KR 1—n Dossier; Dossier n—n Dossier via `depends_on`.
 - Dossier 1—n Run; Run 1—n Artifact; Artifact 1—n Verdict.
 - Ask n—n Dossier; every steer attaches to exactly one dossier.
+  A member or their supervisor may open an Ask with no dossier for that member alone, naming any relevant goal in the question.
+  A run must name its own dossier.
 - Audit findings (§5.3) are records attached to dossiers, not core objects.
 
 #### 2.6.1 OKR restructuring
@@ -304,6 +306,7 @@ Humans add and edit Objectives and Key Results directly.
 An L3 does so (title, owner, start and due date, expected values, target value, priority, close, reopen, move) only for its own person and with a verified relayed message (§7.5).
 A KR owner's L3 may update `current_value` and the recheck rate without a quote.
 It may also close a key result of its person without one when the key result has had items, all are confirmed or cancelled, and either its due date has passed or `--reason` says how the target was met.
+A status line that names `kr close` states the condition before the command: the goal is met and the owner asks.
 A key result without an owner belongs to the member who created it.
 The event records the reason, or that the date has passed, and the supervisor; Activity shows both, and `teuet kr reopen` of the person opens it again.
 
@@ -549,9 +552,10 @@ Earlier rounds and reference are marked, redacted and no instruction; the findin
 A round closes with Changed, Decision, Evidence, Risk and up to five `Learned` facts with their place.
 One that only replayed, solved a conflict or ran checks replaces no earlier Decision or Learned.
 
-The default worker instructions call for narrow tests by name during editing, then one run of each listed command on the finished change, including after rework or a mechanical rebase.
+The default worker instructions call for narrow tests by name during editing, including during rework or a mechanical rebase.
+Before delivery, the writer runs the tests they wrote or changed and the tests of each package they changed, then delivers.
+After delivery, the node runs the tests of dependent packages and every other listed check command once.
 Repair failures introduced by the change in the same session and leave failures already on the base alone.
-Name checks left to the node because prerequisites are unavailable or because they would exceed the remaining time.
 Skip checks that already passed on the same content.
 Only the node's checks after delivery count as evidence.
 
@@ -1159,6 +1163,7 @@ Only a human may set or change them.
    - An item may declare `scoped-go-test` itself, as `teuet do` does by default in a Go module.
      The same comparison applies.
      Nothing to test is a pass, and a missing merge base is an `environment` failure.
+     The brief assigns the scoped check to the node after delivery and gives the local command for people.
      From the checkout root, `teuet scoped-test <target>` runs the same package selection locally from the merge base with the target commit or ref named in the brief.
      It includes staged, unstaged and untracked files Git would add, inherits the worker's processor limits, and reports concise failures without contacting L0.
    - The receipt lists at most 20 packages that fail on the base for the `base_broken` alert (§5.1).
@@ -1629,6 +1634,8 @@ Digests to the person leave out what their active supervisor settles, and P0 fin
 There is **no** per-person cap on pending items.
 
 **Supervisor-first delivery.**
+An Ask without an item goes to the person, and their answer wakes their supervisor.
+It defaults to `keep_waiting` and may use `route_to_deputy`, but has no item to park.
 The Asks `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:`, `merge_conflict:` and work requests (§7.1) go to the supervisor first, except P0 Asks and Asks on irreversible items.
 The owner sees them and can answer throughout, but they stay out of what only the person can settle (§14.1), notifications and digests until there is no supervisor, the supervisor is absent (§5.1), four hours pass, or the supervisor hands the question over (§4.5).
 L0 then sends one notification with the reason, respecting quiet hours.
@@ -1901,7 +1908,7 @@ Cursor and untold news are in one private file, written before the next wait; wi
   An untold rejection or reopening by a person stays on its item's line beside the state of now until it is told once.
   Without other news it sends nothing.
   What L0 does not answer for goes as it is.
-- On each tick with an idle session all news and reminders go as one message: what persons said first, redacted, at most 60 lines and 12 KiB, the rest counted.
+- On each tick with an idle session all news and reminders go as one message: what persons said first, all redacted except words to the supervisor, at most 60 lines and 12 KiB, the rest counted.
   Each thing is said in its latest state.
   An open decision or alert is named when an event woke for it, its text is new or changed, or a reminder is due, else counted.
   Each question reminder takes one line with its item, question and answer command.
@@ -1923,14 +1930,15 @@ Cursor and untold news are in one private file, written before the next wait; wi
 
 **Words to a supervisor.**
 `teuet say --to <member> "<text>"`, by a person or another member's supervisor, needs no item.
-L0 refuses a secret, redacts the text and records it with author, time and a handle `say-<n>`.
+L0 refuses a secret and records the text byte for byte as said, with author, time and a handle `say-<n>`.
+Only the speaker, the member and the member's supervisor read it as said; every other reader gets it redacted (§9.9), and a person and their supervisor are two speakers.
 Words of anybody but the member are a `request`, never an order.
 Every brief lists them in full until `teuet say --close <handle> "<where it went>"`.
 
 **Journal and brief.**
 `teuet l3 journal set --expected-version <version> [--ready]` stores stdin (up to 256 KiB) as the next append-only version in `l3_journals`; the first save expects 0.
 `--ready` marks it fit for compaction and rotation, and is refused while an open handle is not named in it.
-`teuet l3 brief` holds the open words (never cut), the default supervisor guidance from [L3.md](L3.md#how-to-hand-out-work) (overridden by a local `l3-guidance-<member>.md`), the rules for supervisors (§6.5), the latest journal (body capped at 4000 bytes), the space page (§1.4) and others' recent changes to it, the first 5 status lines for what waits for the member or their supervisor and the member's queued merges waiting for another merge, with their total (§14.1), other kernel summaries (top 5 per list), and the outbox `cursor` it was read at.
+`teuet l3 brief` holds the open words (never cut), the default supervisor guidance from [L3.md](L3.md#how-to-hand-out-work) (overridden by a local `l3-guidance-<member>.md`), the rules for supervisors (§6.5), the latest journal (body capped at 4000 bytes; a cut one ends with a notice and the command that prints the full text), the space page (§1.4) and others' recent changes to it, the first 5 status lines for what waits for the member or their supervisor and the member's queued merges waiting for another merge, with their total (§14.1), other kernel summaries (top 5 per list), and the outbox `cursor` it was read at.
 The target is **10 KiB** of JSON, for which the intent guidance gives way first, then others' changes, then quota lines and the last of those status lines.
 The brief includes the live shortage line and pool estimates from §14.1.
 A member's brief and journal are read by that member, their supervisor, or the space owner in person; anyone else is refused.
@@ -1941,12 +1949,15 @@ It acts only when the session is idle, has saved a ready journal (`--ready`, val
 Codex and agy use the first call's uncached input for the rewrite, and the first call after compaction for the post-compaction context size.
 When usage or the ratio is missing, payback is unknown (K7), the reason is reported, and only the nearly-full exception applies.
 
-| Policy | Safe point & pays | Nearly full (**12%** left, known window) |
+| Policy | Safe point & pays | Nearly full (known window) |
 |---|---|---|
-| `compact` (default) | `/compact` | Ask to finish the step and save a new ready journal, then `/compact`; rotate if still ≤12% when idle **2 min** later |
+| `compact` (default) | `/compact` | Ask to finish the step and save a new ready journal, then `/compact`; rotate if still nearly full when idle **2 min** later |
 | `rotate` | Fresh session | Same warning and new ready save, then a fresh session |
 | `off` | Report only; news and crash restarts still apply | Report only |
 
+- Nearly full means **20%** or **50,000 tokens** left, whichever comes first, but never before half the window is used.
+  This lies before the runtime's own compaction, which comes at about 85% or a fixed reserve below the window.
+  For Claude the window is the auto-compact window where its status line shows one below the model's window.
 - The host sends no standalone preparation message.
   While compacting pays and the policy is enabled, the host adds one sentence to every outgoing news message.
   News arriving during compaction is queued and delivered once, in order, afterwards.
@@ -1983,6 +1994,9 @@ When usage or the ratio is missing, payback is unknown (K7), the reason is repor
 A permission or input prompt can stall a hosted session.
 The runtime's hook calls `teuet l3 attention --kind awaiting_approval|awaiting_input`; adapters without hooks may classify the last lines of the pane.
 The host forwards it and never answers the prompt.
+While a signal stands, the host sends no news and does not compact.
+A signal written by that command ends, whoever ran it, once the session's transcript has a tool result or the end of a turn after it.
+`teuet l3 status` (as `waiting`) and a warning in `teuet status` say `waiting for approval since <time>, news paused`, or `waiting for input`.
 After **5 min** a notice (§7.4) tells the member how to attach to the hosted window with `tmux attach -t =teuet-l3-<member>` on the hosting node.
 
 ---
@@ -2385,6 +2399,10 @@ Text ingested by observers (commit messages, issues, web pages, chat) MUST be ha
 
 ### 9.9 Redaction
 Session content in team-visible views is redacted (paths, hosts, tokens, credentials).
+An absolute local path is found at the start of a text, after a space, a quote, a backtick, any other punctuation or a letter that is not ASCII, and in a `file://` URL.
+After an ASCII letter, a digit, a dot, a slash or a hyphen it is part of a relative path or a route, such as `docs/home/x`, and stays.
+Words to a supervisor (§7.8) are stored as said and redacted in audit and event reads, notifications and the brief another member reads.
+A placeholder names what it hides in brackets, such as `[REDACTED_PATH]`, and holds no part of it.
 A status 500 logs one line: method, route pattern, redacted cause.
 
 ### 9.10 Autonomy policy

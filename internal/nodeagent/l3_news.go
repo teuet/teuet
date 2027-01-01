@@ -256,10 +256,14 @@ func (h *hostL3Supervisor) keepNews(result domain.WaitInboxResult) error {
 	return nil
 }
 
-// newsLines are the lines `teuet l3 wait` prints for result.
+// newsLines are the lines `teuet l3 wait` prints for result, redacted except words to the
+// supervisor, which it must read as said. L0 refused their secrets.
 func (h *hostL3Supervisor) newsLines(result domain.WaitInboxResult) []string {
-	text, _ := domain.RedactText(h.cfg.FormatL3News(result))
-	text = strings.TrimRight(text, "\n")
+	text := h.cfg.FormatL3News(result)
+	if !slices.ContainsFunc(result.Notices, toSupervisor) {
+		text, _ = domain.RedactText(text)
+	}
+	text = strings.TrimSuffix(text, "\n") // the words may end in more of them
 	if text == "" {
 		return nil
 	}
@@ -642,7 +646,7 @@ func (h *hostL3Supervisor) sendNewsWake(ctx context.Context, header string, line
 	return kept, nil
 }
 
-// newsMessage puts redacted lines under the header within the message limits and returns
+// newsMessage puts the lines of newsLines under the header within the message limits and returns
 // how many lines it kept.
 func newsMessage(header string, lines []string, suffix string) (string, int) {
 	kept, size := []string{header}, len(header)+len(suffix)
@@ -665,6 +669,5 @@ func newsMessage(header string, lines []string, suffix string) (string, int) {
 		}
 		kept, size = append(kept, line), size+len(line)+1
 	}
-	text, _ := domain.RedactText(strings.Join(kept, "\n") + suffix)
-	return text, count
+	return strings.Join(kept, "\n") + suffix, count
 }

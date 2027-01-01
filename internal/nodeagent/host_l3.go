@@ -174,6 +174,25 @@ func ClearL3Attention(stateDir string, member domain.ID) error {
 	return nil
 }
 
+// dropStaleAttention removes the signal once the transcript went on after it: an open prompt
+// allows neither a tool result nor the end of a turn. It moves the signal aside and looks again,
+// so one written in between is put back.
+func (h *hostL3Supervisor) dropStaleAttention() error {
+	path := l3AttentionFile(h.cfg.StateDir, h.spec.Member)
+	info, err := os.Stat(path)
+	if err != nil || !h.movedAt.After(info.ModTime()) {
+		return nil
+	}
+	aside := path + ".stale"
+	if err := cas.RetrySharing(func() error { return os.Rename(path, aside) }); err != nil {
+		return err
+	}
+	if info, err = os.Stat(aside); err != nil || !h.movedAt.After(info.ModTime()) {
+		return cas.RetrySharing(func() error { return os.Rename(aside, path) })
+	}
+	return os.Remove(aside)
+}
+
 // ReadL3Attention reads the node-local attention signal for member, returning "" when absent
 // or unrecognized.
 func ReadL3Attention(stateDir string, member domain.ID) domain.L3AttentionKind {
@@ -199,6 +218,7 @@ type hostL3Supervisor struct {
 	deferRecovery    bool
 	boundary         string // The latest compaction in the transcript of the session.
 	sessionAttention domain.L3AttentionKind
+	movedAt          time.Time // The latest tool result or end of a turn in the transcript.
 	usage            domain.HostedTokenUsage
 	finishedUsage    []domain.HostedTokenUsage
 
@@ -266,6 +286,7 @@ type hostL3Supervisor struct {
 	// carried into the next heartbeat's HostedL3Report (SPEC §7.8, requirement 4).
 	lastContextLeftPct           *float64
 	lastContextUnavailableReason string
+	contextWindow                int // Window of the latest reading, 0 when unknown.
 
 	exited chan struct{}
 
@@ -501,7 +522,7 @@ func (h *hostL3Supervisor) contextProbe() hostL3ContextProbe {
 }
 
 func (h *hostL3Supervisor) observeUsage(r sessionReading) {
-	h.sessionAttention = r.attention
+	h.sessionAttention, h.movedAt = r.attention, r.movedAt
 	if r.boundary != "" && r.boundary != h.boundary {
 		h.hardAsked, h.hardWokenAt, h.compactError = false, time.Time{}, ""
 	}
@@ -1365,15 +1386,20 @@ func (h *hostL3Supervisor) tendPendingCompact(ctx context.Context, idle bool) (b
 	p.Attempts++
 	p.IdleSince = h.now()
 	h.savePendingCompact()
-	if pct2 != nil && *pct2 <= kernel.HostL3HardRotateThresholdPct {
+	if h.nearlyFull(pct2) {
 		h.hardWokenAt = p.IdleSince
 	}
 	return true, nil
 }
 
+// nearlyFull reports whether a known reading has reached the threshold for the session's window.
+func (h *hostL3Supervisor) nearlyFull(pct *float64) bool {
+	return pct != nil && *pct <= kernel.HostL3NearlyFullPct(h.contextWindow)
+}
+
 // shouldRotate applies the configured context policy to a live session (SPEC §7.8): compact or
 // rotate only when the supervisor saved a ready journal for this idle window AND compacting pays,
-// or after a new ready save following the nearly-full (12% left) warning.
+// or after a new ready save following the nearly-full warning.
 func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle bool) (bool, error) {
 	policy := h.spec.ContextPolicy
 	if policy == HostL3ContextOff {
@@ -1384,12 +1410,12 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 	if h.pendingCompact == nil && h.readyVersion > 0 && ((h.readySeenIdle && !idle) || h.payback.calls > h.readyCalls) {
 		h.expireReady()
 	}
-	if pct != nil && *pct > kernel.HostL3HardRotateThresholdPct {
+	hard := h.nearlyFull(pct)
+	if pct != nil && !hard {
 		h.hardAsked = false
 		h.hardWokenAt = time.Time{}
 	}
 	pays, _ := h.contextPays()
-	hard := pct != nil && *pct <= kernel.HostL3HardRotateThresholdPct
 	if hard && idle && !h.hardWokenAt.IsZero() {
 		return h.now().Sub(h.hardWokenAt) >= kernel.HostL3CompactFallbackDelay, nil
 	}
@@ -1446,7 +1472,7 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 		return false, nil
 	}
 	pays2, _ := h.contextPays()
-	hard2 := pct2 != nil && *pct2 <= kernel.HostL3HardRotateThresholdPct
+	hard2 := h.nearlyFull(pct2)
 	if !pays2 && !(hard2 && h.hardAsked) {
 		return false, nil
 	}
@@ -1543,12 +1569,15 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 			h.stable = true
 			h.restartCount = 0
 		}
-		att := h.sampleAttention(ctx)
 		var reason string
+		var pct *float64
+		var idle bool
 		if h.probe != nil {
-			var pct *float64
-			var idle bool
 			pct, idle, reason = h.probe(ctx)
+		}
+		staleErr := h.dropStaleAttention()
+		att := h.sampleAttention(ctx)
+		if h.probe != nil {
 			if att == "" {
 				att = h.sessionAttention
 			}
@@ -1579,7 +1608,7 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 		h.mu.Lock()
 		h.attentionKind = att
 		h.mu.Unlock()
-		return false, false, false, errors.Join(err, h.tendNews(ctx))
+		return false, false, false, errors.Join(staleErr, err, h.tendNews(ctx))
 	}
 	h.attentionKind = ""
 	if h.stable || waiting || h.retryFresh() {

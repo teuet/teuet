@@ -213,6 +213,10 @@ var authorityTable = []row{
 	{entry: "POST /api/v1/asks", method: "OpenAsk", who: ownerSide, body: func(w *world, _ string) (domain.ID, fields) {
 		return "", fields{"kind": "product_tradeoff", "dossier_ids": []domain.ID{w.ids["open"]}, "question": "Which?", "options": []string{"a", "b"}, "timeout_default": "park"}
 	}},
+	{entry: "POST /api/v1/asks", method: "OpenAsk", note: "without an item",
+		who: authority{"own question", []string{owner, ownerL3, ownerSession, deputy, deputySession, otherMember, otherL3, spaceOwner, spaceOwnerSession},
+			[]string{ownerNode, otherNode, otherRun, viewer}},
+		body: at("", fields{"kind": "product_tradeoff", "question": "Which?", "options": []string{"a", "b"}})},
 	{entry: "POST /api/v1/asks", method: "OpenAsk", note: "work request", who: recordOnly, body: at("", fields{"addressee": "bob", "work": fields{"goal": "Please build it", "title": "Build it"}})},
 	{entry: "POST /api/v1/asks/{id}/answer", method: "AnswerAsk",
 		who: authority{"addressee", []string{owner}, []string{otherMember, otherL3, deputy, deputySession, otherRun, viewer}}, setup: (*world).ask, body: at("ask", fields{"option": "a"})},
@@ -503,6 +507,104 @@ func TestAuthorityTable(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// told is a response that ends its request once it holds the words, as the event stream never ends.
+type told struct {
+	*httptest.ResponseRecorder
+	end context.CancelFunc
+}
+
+func (r told) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(domain.EventSupervisorTold)) {
+		defer r.end()
+	}
+	return r.ResponseRecorder.Write(p)
+}
+
+func (r told) WriteString(s string) (int, error) { return r.Write([]byte(s)) }
+
+// TestWordsToASupervisorAreReadOnlyByItsSide reads every GET entry as everybody after bob told his
+// supervisor a path in every form a person writes one.
+func TestWordsToASupervisorAreReadOnlyByItsSide(t *testing.T) {
+	const (
+		path, hidden        = "/home/bob/notes/plan-b.md", "[REDACTED_PATH]"
+		forms               = " \n\tRead PATH first, `PATH` or file://PATH or file://localhostPATH, _PATH_ **PATH**, (PATH) [PATH] 请看PATH 路径：PATH 在，PATH a|PATH \n\n"
+		spaceOwnerL3        = "space owner's supervisor"
+		requested, inPerson = "/srv/alice/request.md", "/srv/alice/in-person.md"
+		sessionPath         = "/srv/alice/session.md"
+	)
+	quoted := func(text string) string { return strings.Trim(string(got(json.Marshal(text))(t)), `"`) }
+	said := strings.ReplaceAll(forms, "PATH", path)
+	redacted := quoted(" \n\tRead " + hidden + " first, `" + hidden + "` or file://" + hidden + " or file://localhost" + hidden + ", _" + hidden + " **" + hidden)
+	w := newSeed(t).world(t, row{})
+	alice := w.callers[spaceOwner]
+	w.callers[spaceOwnerL3] = caller{principal: domain.Principal{ID: alice.member, Kind: domain.PrincipalL3}, member: alice.member, token: "alice-l3"}
+	w.must("POST /api/v1/l3/say", owner, "", fields{"to": "bob", "text": said})
+	w.must("POST /api/v1/l3/say", spaceOwnerL3, "", fields{"to": "bob", "text": "See " + requested})
+	w.must("POST /api/v1/l3/say", spaceOwner, "", fields{"to": "bob", "text": "See " + inPerson})
+	for as, c := range w.callers {
+		if c.member != "bob" {
+			w.actAs(as)
+		}
+	}
+	w.must("POST /api/v1/l3/say", spaceOwnerSession, "", fields{"to": "bob", "text": "See " + sessionPath})
+	read := func(entry, query, as string) string {
+		ctx, end := context.WithCancel(t.Context())
+		defer end()
+		_, route, _ := strings.Cut(entry, " ")
+		req := httptest.NewRequestWithContext(ctx, "GET", wildcardSegment.ReplaceAllString(route, string(w.ids["open"]))+query, nil)
+		req.Header.Set("Authorization", "Bearer "+w.callers[as].token)
+		if w.callers[as].session {
+			req.Header.Set(L3SessionHeader, "1."+browserTestProof)
+		}
+		res := told{httptest.NewRecorder(), end}
+		w.h.ServeHTTP(res, req)
+		return res.Body.String()
+	}
+	for _, as := range []string{owner, ownerL3} {
+		for _, entry := range []string{"GET /api/v1/l3/brief", "GET /api/v1/l3/wait"} {
+			if body := read(entry, "", as); !strings.Contains(body, `"`+quoted(said)+`"`) {
+				t.Errorf("%s: %s lacks the words as said: %s", as, entry, body)
+			}
+		}
+	}
+	shown := map[string]bool{} // who reads the words redacted, and where
+	for as, c := range w.callers {
+		if c.member == "bob" {
+			continue
+		}
+		for _, rec := range *newTestServer(t, Config{Service: w.svc}).routes(TransportHTTP).registered {
+			if !strings.HasPrefix(rec.pattern, "GET ") {
+				continue
+			}
+			for _, query := range []string{"", "?owner=bob"} {
+				if rec.pattern == "GET /api/v1/l3/wait" && query == "" {
+					continue // waits for news of their own, and there is none
+				}
+				body := read(rec.pattern, query, as)
+				for _, private := range []string{path, requested, sessionPath} {
+					if at := strings.Index(body, private); at >= 0 {
+						t.Errorf("%s reads a path at %s%s: %q", as, rec.pattern, query, body[max(0, at-20):at+len(private)])
+					}
+				}
+				if strings.Contains(body, redacted) {
+					shown[as+" "+rec.pattern] = true
+				}
+			}
+		}
+	}
+	if body := read("GET /api/v1/l3/brief", "?owner=bob", spaceOwner); !strings.Contains(body, inPerson) {
+		t.Errorf("the space owner does not read their own words as said: %s", body)
+	}
+	for _, want := range []string{
+		otherMember + " GET /api/v1/audit", otherL3 + " GET /api/v1/events", otherMember + " GET /api/v1/events/stream",
+		viewer + " GET /api/v1/events/stream", spaceOwner + " GET /api/v1/l3/brief",
+	} {
+		if !shown[want] {
+			t.Errorf("%s does not show the words redacted", want)
+		}
 	}
 }
 

@@ -3,6 +3,9 @@ package nodeagent
 import (
 	"context"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,3 +149,123 @@ func TestClassifyPaneTailAttentionRecentLinesOnly(t *testing.T) {
 type stepClock struct{ at time.Time }
 
 func (c *stepClock) Now() time.Time { return c.at }
+
+// A signal holds the news back while its prompt is open, and ends when the transcript goes on,
+// as it does when a supervisor wrote the signal by mistake inside a tool call (SPEC §7.8).
+func TestAttentionEndsWhenTheTranscriptGoesOn(t *testing.T) {
+	const (
+		claudeResult = `{"type":"user","timestamp":"2026-01-02T00:00:01.100Z","message":{"role":"user","content":[{"type":"tool_result","content":"recorded"}]}}`
+		claudeEnd    = `{"type":"assistant","timestamp":"2026-01-02T00:00:02Z","message":{"id":"b","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Done"}]}}`
+		codexResult  = `{"timestamp":"2026-01-02T00:00:01.100Z","type":"response_item","payload":{"type":"custom_tool_call_output"}}`
+		codexEnd     = `{"timestamp":"2026-01-02T00:00:02Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"one"}}`
+		agyResult    = `{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-01-02T00:00:00Z"}`
+		agyEnd       = `{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-02T00:00:01Z"}`
+		agyNotice    = `{"step_index":4,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-01-02T00:00:02Z"}`
+	)
+	claude := []string{
+		`{"type":"user","timestamp":"2026-01-02T00:00:00Z","message":{"role":"user","content":[{"type":"tool_result","content":"earlier"}]}}`,
+		`{"type":"assistant","timestamp":"2026-01-02T00:00:00.500Z","message":{"id":"a","role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use"}]}}`,
+		`{"type":"queue-operation","timestamp":"2026-01-02T00:05:00Z"}`,
+	}
+	codex := []string{
+		`{"timestamp":"2026-01-02T00:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}`,
+		`{"timestamp":"2026-01-02T00:00:00.500Z","type":"response_item","payload":{"type":"custom_tool_call"}}`,
+		`{"timestamp":"2026-01-02T00:05:00Z","type":"event_msg","payload":{"type":"token_count"}}`,
+	}
+	agy := []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-01-02T00:00:00Z"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-02T00:00:00Z","tool_calls":[{}]}`,
+		`{"step_index":2,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-01-02T00:00:05Z"}`,
+	}
+	agyRunning := append(slices.Clone(agy[:2]),
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"RUNNING","created_at":"2026-01-02T00:00:00Z"}`)
+	for _, tc := range []struct {
+		name, file string
+		read       func(string) sessionReading
+		prompt     []string // the rows while the prompt is open
+		next       string
+	}{
+		{"claude tool result", "session.jsonl", readClaudeTranscript, claude, claudeResult},
+		{"claude end of turn", "session.jsonl", readClaudeTranscript, claude, claudeEnd},
+		{"codex tool result", "rollout-example.jsonl", readCodexRollout, codex, codexResult},
+		{"codex end of turn", "rollout-example.jsonl", readCodexRollout, codex, codexEnd},
+		{"agy tool result", ".system_generated/logs/transcript_full.jsonl", readAgyTranscript, agy, agyResult},
+		{"agy tool result before a system message", ".system_generated/logs/transcript_full.jsonl", readAgyTranscript, agyRunning, agyResult + "\n" + agyNotice},
+		{"agy end of turn", ".system_generated/logs/transcript_full.jsonl", readAgyTranscript, agy, agyEnd},
+		{"agy end of turn before a system message", ".system_generated/logs/transcript_full.jsonl", readAgyTranscript, agy, agyEnd + "\n" + agyNotice},
+		{"agy running tool, then its result", ".system_generated/logs/transcript_full.jsonl", readAgyTranscript, agyRunning, agyResult},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			marked := time.Date(2026, 1, 2, 0, 0, 1, 0, time.UTC)
+			dir := t.TempDir()
+			path := filepath.Join(dir, filepath.FromSlash(tc.file))
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			write := func(at time.Time, rows ...string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(strings.Join(rows, "\n")+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(path, at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			source := path
+			if strings.HasPrefix(tc.name, "agy") {
+				source = dir
+			}
+			h := newNewsHost(t)
+			probe := h.probe
+			h.probe = func(ctx context.Context) (*float64, bool, string) {
+				h.observeUsage(tc.read(source))
+				return probe(ctx)
+			}
+			write(marked.Add(time.Minute), tc.prompt...)
+			if err := WriteL3Attention(h.cfg.StateDir, h.spec.Member, domain.L3AttentionAwaitingApproval); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(l3AttentionFile(h.cfg.StateDir, h.spec.Member), marked, marked); err != nil {
+				t.Fatal(err)
+			}
+			h.say("say-1", "Hold the release")
+			h.ticks(time.Hour)
+			h.woken() // the text would answer the prompt
+			if got := h.report(false, false, false).AttentionKind; got != domain.L3AttentionAwaitingApproval {
+				t.Fatalf("attention at the open prompt = %q", got)
+			}
+
+			write(marked.Add(2*time.Minute), append(slices.Clone(tc.prompt), tc.next)...)
+			h.ticks(time.Minute)
+			h.woken([]string{"Hold the release"})
+			if got := ReadL3Attention(h.cfg.StateDir, h.spec.Member); got != "" {
+				t.Fatalf("attention after the session went on = %q", got)
+			}
+		})
+	}
+}
+
+// A signal written while an outdated one is being removed stays.
+func TestStaleAttentionRemovalKeepsANewSignal(t *testing.T) {
+	h := newNewsHost(t)
+	dir, member := h.cfg.StateDir, h.spec.Member
+	old := time.Now().Add(-2 * time.Hour)
+	h.movedAt = old.Add(time.Hour)
+	for range 2000 {
+		if err := WriteL3Attention(dir, member, domain.L3AttentionAwaitingInput); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(l3AttentionFile(dir, member), old, old); err != nil {
+			t.Fatal(err)
+		}
+		written := make(chan error, 1)
+		go func() { written <- WriteL3Attention(dir, member, domain.L3AttentionAwaitingApproval) }()
+		dropErr := h.dropStaleAttention()
+		if err := <-written; err != nil || dropErr != nil {
+			t.Fatal(err, dropErr)
+		}
+		if got := ReadL3Attention(dir, member); got != domain.L3AttentionAwaitingApproval {
+			t.Fatalf("attention written during the removal = %q", got)
+		}
+	}
+}

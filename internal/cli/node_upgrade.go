@@ -35,7 +35,7 @@ type nodeUpgradeConfig struct {
 
 func parseNodeUpgradeArgs(args []string) (nodeUpgradeConfig, error) {
 	p := newOptions("node upgrade")
-	to := p.String("to", "", "release version to upgrade to, e.g. v0.16.0 (required unless --rollback)")
+	to := p.String("to", "", "release version to upgrade to, e.g. v0.17.0 (required unless --rollback)")
 	rollback := p.Bool("rollback", false, "restore the binary node upgrade last replaced, instead of upgrading")
 	releaseURL := p.releaseURL()
 	nodeID := p.String("node", "", "registered node ID, passed through to the candidate's own node doctor check")

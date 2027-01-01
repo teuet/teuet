@@ -334,7 +334,7 @@ func TestInsightsLeftPageDoesNotRewriteAddress(t *testing.T) {
 			for _, sel := range target.clicks {
 				browser.Eval(t, `document.querySelector('`+sel+`').click()`)
 			}
-			browser.WaitSelector(t, `[data-view="`+target.wantView+`"]`)
+			browser.WaitSelector(t, `#view-root > [data-view="`+target.wantView+`"]`)
 			browser.Wait(t, `location.hash === '`+target.wantHash+`'`)
 
 			close(release)

@@ -448,23 +448,15 @@ func defaultRouterStatePayload() domain.RouterStatePayload {
 }
 
 // WorkerFinalChecks is shared by the default worker directive and mechanical rebase steps.
-const WorkerFinalChecks = "When the change is finished, run the listed commands once, including the scoped Go tests when listed. " +
+const WorkerFinalChecks = "Before delivery, run the tests you wrote or changed and the tests of each package you changed, then deliver. " +
+	"After delivery, the node runs the tests of dependent packages and every other listed check command once. " +
 	"Repair in this session what your change broke, with a focused regression test where possible. Leave failures already on the base alone. " +
-	"In your answer, name any check left to the node because a prerequisite is unavailable or it would exceed your remaining time. " +
 	"Do not repeat a passing check on the same content. The node's checks after delivery alone count."
 
-// defaultWorkerMethodDirective is the method that a worker's brief carries.
-const defaultWorkerMethodDirective = "Deliver the dossier goal and satisfy every required acceptance check. " +
-	"While working, run by name only the tests you wrote or changed and those that directly cover the lines you changed. " +
-	WorkerFinalChecks + " " + previousWorkerRunLimits + formerWorkerTooling
+const workerMethod = "Deliver the dossier goal and satisfy every required acceptance check. " +
+	"While working, run by name only the tests you wrote or changed and those that directly cover the lines you changed. "
 
-const previousWorkerMethodDirective = "Deliver the dossier goal and satisfy every required acceptance check. " +
-	"Method: self-verify by reading and narrow tests that the goal is met. " +
-	"Run by name only the tests you wrote or changed and those that directly cover the lines you changed. " +
-	"Leave whole packages and their dependents, even as a check's command, to the required checks after the delivery. " +
-	"When one fails, repair it in this session with the smallest root-cause fix and a focused " +
-	"regression test; never bypass a required check. " +
-	previousWorkerRunLimits + formerWorkerTooling
+const defaultWorkerMethodDirective = workerMethod + WorkerFinalChecks + " " + previousWorkerRunLimits + formerWorkerTooling
 
 const previousWorkerRunLimits = "Pin and report the exact commit SHA your evidence is bound to. " +
 	"Your run environment caps Go parallelism (GOMAXPROCS and GOFLAGS=-p) so concurrent runs share the node; " +
@@ -485,7 +477,19 @@ const defaultReviewerDirective = "Report only problems that this change introduc
 // was never changed by a person and reads as the present default of that role.
 var formerDirectives = map[domain.RunRole][]string{
 	domain.RunWorker: {
-		previousWorkerMethodDirective,
+		workerMethod +
+			"When the change is finished, run the listed commands once, including the scoped Go tests when listed. " +
+			"Repair in this session what your change broke, with a focused regression test where possible. Leave failures already on the base alone. " +
+			"In your answer, name any check left to the node because a prerequisite is unavailable or it would exceed your remaining time. " +
+			"Do not repeat a passing check on the same content. The node's checks after delivery alone count. " +
+			previousWorkerRunLimits + formerWorkerTooling,
+		"Deliver the dossier goal and satisfy every required acceptance check. " +
+			"Method: self-verify by reading and narrow tests that the goal is met. " +
+			"Run by name only the tests you wrote or changed and those that directly cover the lines you changed. " +
+			"Leave whole packages and their dependents, even as a check's command, to the required checks after the delivery. " +
+			"When one fails, repair it in this session with the smallest root-cause fix and a focused " +
+			"regression test; never bypass a required check. " +
+			previousWorkerRunLimits + formerWorkerTooling,
 		"Deliver the dossier goal and satisfy every required acceptance check.",
 		formerWorkerMethod + formerWorkerTooling,
 		formerWorkerMethod +

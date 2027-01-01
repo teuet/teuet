@@ -45,17 +45,18 @@ func HostL3Backoff(n int) time.Duration {
 	return d
 }
 
-const (
-	// HostL3HardRotateThresholdPct is the inclusive hard threshold for context left.
-	HostL3HardRotateThresholdPct = 12.0
-	// HostL3CompactFallbackDelay gives a hard-threshold compact wake time to take effect.
-	HostL3CompactFallbackDelay = 2 * time.Minute
-)
+// HostL3CompactFallbackDelay gives a hard-threshold compact wake time to take effect.
+const HostL3CompactFallbackDelay = 2 * time.Minute
 
-// ShouldRotateHostedL3Hard reports whether a known context reading at an idle point
-// qualifies for hard context management.
-func ShouldRotateHostedL3Hard(contextLeftPct *float64, idle bool) bool {
-	return idle && contextLeftPct != nil && *contextLeftPct <= HostL3HardRotateThresholdPct
+// HostL3NearlyFullPct is the inclusive share of context left at which a session is nearly full:
+// 20 % or 50,000 tokens, whichever comes first, but never before half the window is used.
+// Runtimes compact by themselves at about 85 %, or a fixed reserve (Claude: about 33,000 tokens)
+// below the window, which is a larger share of a small one. An unknown window (0) uses 20 %.
+func HostL3NearlyFullPct(window int) float64 {
+	if window <= 0 {
+		return 20
+	}
+	return min(50, max(20, 100*50_000/float64(window)))
 }
 
 type l3Session struct {
@@ -108,7 +109,7 @@ func (s *service) L3Status(ctx context.Context, actor domain.Principal) (domain.
 		if errors.Is(err, store.ErrNotFound) {
 			return lease, nil
 		}
-		lease.Problem = hostedL3Problem(lease, hb, at)
+		lease.Problem, lease.Waiting = hostedL3Problem(lease, hb, at), hostedL3Waiting(lease, hb, at)
 		return lease, err
 	})
 }
@@ -122,7 +123,19 @@ func hostedL3Problem(lease domain.HostedL3Lease, hb domain.HostedL3Heartbeat, at
 	return hb.Problem
 }
 
-// supervisorWarnings names each hosted supervisor that is not up or came up without its brief.
+// hostedL3Waiting says since when the live session waits for a person, which holds its news back.
+func hostedL3Waiting(lease domain.HostedL3Lease, hb domain.HostedL3Heartbeat, at time.Time) string {
+	if hb.AttentionKind == "" || lease.Mode != domain.L3Hosted || lease.Epoch != hb.Epoch || !at.Before(lease.ExpiresAt) {
+		return ""
+	}
+	what := "approval"
+	if hb.AttentionKind == domain.L3AttentionAwaitingInput {
+		what = "input"
+	}
+	return fmt.Sprintf("waiting for %s since %s, news paused", what, hb.AttentionSince.UTC().Format(time.RFC3339))
+}
+
+// supervisorWarnings names each hosted supervisor that is not up, came up without its brief or waits for a person.
 func supervisorWarnings(ctx context.Context, r store.Reader, at time.Time) ([]string, error) {
 	leases, err := r.HostedL3Leases(ctx)
 	if err != nil {
@@ -138,8 +151,10 @@ func supervisorWarnings(ctx context.Context, r store.Reader, at time.Time) ([]st
 			if hb.MemberID != lease.MemberID {
 				continue
 			}
-			if problem := hostedL3Problem(lease, hb, at); problem != "" {
-				warnings = append(warnings, fmt.Sprintf("supervisor of %s on node %s: %s", lease.MemberID, lease.NodeID, problem))
+			for _, text := range []string{hostedL3Problem(lease, hb, at), hostedL3Waiting(lease, hb, at)} {
+				if text != "" {
+					warnings = append(warnings, fmt.Sprintf("supervisor of %s on node %s: %s", lease.MemberID, lease.NodeID, text))
+				}
 			}
 		}
 	}

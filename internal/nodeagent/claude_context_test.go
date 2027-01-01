@@ -590,3 +590,54 @@ func TestClaudeCacheWritesOfBothLifetimes(t *testing.T) {
 		t.Fatalf("usage = %+v", usage)
 	}
 }
+
+// TestNearlyFullRequestComesBeforeTheRuntimeCompacts covers SPEC §7.8: runtimes compact at about
+// 85 % of the window, Claude about 33,000 tokens below its auto-compact window if that is earlier.
+func TestNearlyFullRequestComesBeforeTheRuntimeCompacts(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("requires process registration")
+	}
+	for _, tc := range []struct {
+		name         string
+		window, auto int
+		quiet, asked int
+	}{
+		{"small", 100_000, 100_000, 45_000, 52_000},
+		{"medium", 200_000, 200_000, 140_000, 155_000},
+		{"large", 1_000_000, 1_000_000, 700_000, 810_000},
+		{"large with a smaller auto-compact window", 1_000_000, 400_000, 300_000, 325_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if compaction := min(tc.auto*85/100, tc.auto-33_000); tc.asked >= compaction {
+				t.Fatalf("asked at %d, after the compaction at %d", tc.asked, compaction)
+			}
+			pid := os.Getpid()
+			root := hostedContextFixture(t, pid)
+			registerClaudeSession(t, root, "/srv/alice", "alice", pid)
+			h := newTestHostL3SupervisorWithClock(t, &movingClock{at: baseTime}, nil,
+				func(context.Context) (domain.L3Journal, error) { return domain.L3Journal{Version: 1}, nil }, HostL3ContextCompact)
+			h.probe = h.contextProbe()
+			t.Setenv("TEUET_L3_SESSION", h.sessionPath)
+			var wakes []string
+			h.wakeOverride = func(_ context.Context, m string) error { wakes = append(wakes, m); return nil }
+			for _, step := range []struct {
+				tokens int
+				want   []string
+			}{{tc.quiet, nil}, {tc.asked, []string{contextNearlyFullMessage}}} {
+				writeContextFixture(t, filepath.Join(root, "projects", "-srv-alice", "alice.jsonl"),
+					fmt.Appendf(nil, `{"message":{"usage":{"input_tokens":%d}}}`, step.tokens), 0o600)
+				status := fmt.Sprintf(`{"session_id":"alice","context_window":{"context_window_size":%d,"total_input_tokens":%d,"used_percentage":%d}}`,
+					tc.window, step.tokens, (100*step.tokens+tc.auto/2)/tc.auto)
+				if err := RecordClaudeContext(strings.NewReader(status), io.Discard); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, _, err := h.tick(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(wakes, step.want) {
+					t.Fatalf("at %d of %d tokens: wakes = %q, want %q", step.tokens, tc.auto, wakes, step.want)
+				}
+			}
+		})
+	}
+}

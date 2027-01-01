@@ -43,6 +43,40 @@ func requireWallFailure(t *testing.T, client *fakeKernelClient) {
 	}
 }
 
+type blockingWorkerStartClient struct {
+	*fakeKernelClient
+}
+
+func (c *blockingWorkerStartClient) LiveMessages(ctx context.Context, req kernel.LiveMessagesRequest) (kernel.LiveMessagesResult, error) {
+	if req.Start == nil {
+		return c.fakeKernelClient.LiveMessages(ctx, req)
+	}
+	<-ctx.Done()
+	return kernel.LiveMessagesResult{}, ctx.Err()
+}
+
+func TestRunWallExpiresDuringWorkerStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		wall := 10 * time.Millisecond
+		run := domain.Run{
+			ID: "run", LeaseEpoch: 1, DossierID: ptr(domain.ID("item")),
+			Role: domain.RunWorker, Runtime: "alice", PoolID: "pool-alice",
+		}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{
+			{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}, Brief: "work", WallCap: &wall},
+		}}
+		rt := &fakeRuntime{}
+		ag := aliceNode(t, Config{}, &blockingWorkerStartClient{client}, rt)
+		if _, err := ag.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		requireWallFailure(t, client)
+		if len(rt.startReqs) != 0 || len(rt.resumeReqs) != 0 {
+			t.Fatal("runtime started after the wall cap expired")
+		}
+	})
+}
+
 // A runtime that honors cancellation is terminated at the dossier wall cap and the run
 // fails with a clear reason; heartbeats stop carrying the lease once the budget is spent.
 func TestRunWallTerminatesSlowRuntime(t *testing.T) {

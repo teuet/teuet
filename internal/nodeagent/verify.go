@@ -236,7 +236,8 @@ func workerScopedCheckLine(ctx context.Context, worktree, source, target string)
 	if err != nil || base == "" {
 		return ""
 	}
-	return "- [required] " + string(domain.ScopedCheckID) + " (probe): added when there are affected Go packages. Run from the checkout root: teuet scoped-test " + tip + "\n"
+	return "- [required] " + string(domain.ScopedCheckID) + " (probe): added when there are affected Go packages. " +
+		"The node runs this check after delivery. Local command from the checkout root: teuet scoped-test " + tip + "\n"
 }
 
 func scopedCheck(ctx context.Context, worktree, baseOID, to string) (*domain.Check, error) {

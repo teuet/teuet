@@ -155,6 +155,13 @@ func (s *service) L3Brief(ctx context.Context, actor domain.Principal, owner dom
 		if err != nil {
 			return domain.L3Brief{}, err
 		}
+		if owner != actor.ID { // the space owner reads as said only what they said in person
+			for i := range brief.Words {
+				if w := &brief.Words[i]; w.Author != actor {
+					w.Text = redact(w.Text)
+				}
+			}
+		}
 		last, err := lastRulesRead(ctx, r, owner)
 		unread = owner == actor.ID && brief.ActivePolicyVer != last
 		return brief, err
@@ -406,6 +413,11 @@ func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.I
 		return brief, err
 	default:
 		body, truncated := capBytes(journal.Content, l3BriefJournalBodyCap)
+		if truncated {
+			notice := fmt.Sprintf("\n[Journal cut here to fit the brief. Full text: `teuet l3 journal show --owner %s`]", owner)
+			body, _ = capBytes(journal.Content, l3BriefJournalBodyCap-len(notice))
+			body += notice
+		}
 		brief.Journal = &domain.L3JournalBrief{
 			Version: journal.Version, Ready: journal.Ready, Author: domain.ID(journal.CreatedBy.String()),
 			At: journal.CreatedAt, Body: body, Truncated: truncated,
