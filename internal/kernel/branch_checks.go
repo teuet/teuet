@@ -39,7 +39,9 @@ type BranchChecksResult struct {
 	SentBack domain.ID   `json:"sent_back,omitempty"`
 }
 
-// branchReport is what the ledger keeps of one report. Items are the newest landings in question.
+// branchReport is what the ledger keeps of one report. Items are the newest landings in question
+// for a failure, and the items whose failure it leaves standing for a pass. A Held report is about
+// an item its reporter may not change: it neither passes nor fails the commit.
 type branchReport struct {
 	Branch string                    `json:"branch"`
 	Commit string                    `json:"commit"`
@@ -47,6 +49,7 @@ type branchReport struct {
 	Checks string                    `json:"checks,omitempty"`
 	Items  []domain.ID               `json:"items,omitempty"`
 	Sent   *branchRepair             `json:"sent,omitempty"`
+	Held   bool                      `json:"held,omitempty"`
 	at     time.Time                 // of its event
 }
 
@@ -63,7 +66,8 @@ type branchRepair struct {
 type branchHistory struct {
 	landings []batchMerge
 	latest   map[string]domain.VerificationResult
-	open     []branchReport // failures that no later report settled
+	held     map[string]domain.VerificationResult // of reports that do not count in latest
+	open     []branchReport                       // failures that no later report settled
 }
 
 // position is the place of a commit among the landings, or -1.
@@ -97,17 +101,27 @@ func (h branchHistory) settledBy(failure branchReport, commit string) bool {
 	return failed >= 0 && failed < passed || failed < 0 && h.landings[passed].UpdatedAt.After(failure.at)
 }
 
+// leaves reports whether the pass r left failure standing.
+func (r branchReport) leaves(failure branchReport) bool {
+	return len(failure.Items) == 1 && slices.Contains(r.Items, failure.Items[0])
+}
+
 func (h *branchHistory) add(r branchReport) {
-	h.latest[r.Commit] = r.Result
+	if r.Held {
+		h.held[r.Commit] = r.Result
+	} else {
+		h.latest[r.Commit] = r.Result
+		delete(h.held, r.Commit)
+	}
 	if r.Result == domain.VerificationFail {
 		h.open = append(h.open, r)
 		return
 	}
-	h.open = slices.DeleteFunc(slices.Clone(h.open), func(f branchReport) bool { return h.settledBy(f, r.Commit) })
+	h.open = slices.DeleteFunc(slices.Clone(h.open), func(f branchReport) bool { return h.settledBy(f, r.Commit) && !r.leaves(f) })
 }
 
 func (c command) branchHistory(branch domain.RepoBranch, merges []batchMerge) (branchHistory, error) {
-	h := branchHistory{latest: map[string]domain.VerificationResult{}}
+	h := branchHistory{latest: map[string]domain.VerificationResult{}, held: map[string]domain.VerificationResult{}}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{EntityID: &branch.RepoID, Kinds: []domain.EventKind{domain.EventBranchChecks}})
 	if err != nil {
 		return h, err
@@ -132,7 +146,8 @@ func (c command) branchHistory(branch domain.RepoBranch, merges []batchMerge) (b
 }
 
 // ReportBranchChecks records what an outside CI says about a landed commit. A failure wakes the
-// supervisor and sends the one item it can come from back to its writer (SPEC §12.4).
+// supervisor and sends the one item it can come from back to its writer (SPEC §12.4). A report
+// moves an item only when actor may change it; otherwise it is recorded and the owner is told.
 func (s *service) ReportBranchChecks(ctx context.Context, actor domain.Principal, req BranchChecksRequest) (BranchChecksResult, error) {
 	if !canPlan(actor) {
 		return BranchChecksResult{}, ErrForbidden
@@ -175,26 +190,14 @@ func (c command) reportBranchChecks(req BranchChecksRequest) (BranchChecksResult
 		return BranchChecksResult{}, err
 	}
 	out := BranchChecksResult{Branch: branch.Branch}
+	report := branchReport{Branch: branch.Branch, Commit: req.Commit, Result: req.Result}
+	if req.Result == domain.VerificationPass {
+		return c.reportBranchPass(repo.ID, branch, h, report)
+	}
 	if h.latest[req.Commit] == req.Result {
 		return out, nil
 	}
 	out.Recorded = true
-	report := branchReport{Branch: branch.Branch, Commit: req.Commit, Result: req.Result}
-	if req.Result == domain.VerificationPass {
-		if err := c.recordBranchReport(repo.ID, report); err != nil {
-			return out, err
-		}
-		before := h.open
-		h.add(report)
-		for _, failure := range before {
-			if h.settledBy(failure, req.Commit) {
-				if err := c.settleBranchFailure(branch, failure, h.open, req.Commit); err != nil {
-					return out, err
-				}
-			}
-		}
-		return out, nil
-	}
 
 	delete(h.latest, req.Commit) // an earlier pass of this commit no longer counts
 	at, green := h.position(req.Commit), h.green()
@@ -214,10 +217,21 @@ func (c command) reportBranchChecks(req BranchChecksRequest) (BranchChecksResult
 		report.Items = append(report.Items, d.ID)
 	}
 	several := slices.ContainsFunc(pending, func(se batchMerge) bool { return se.DossierID != pending[0].DossierID })
+	if !several && len(items) == 1 {
+		may, err := c.mayChangeItem(items[0].Owner, items[0].ID)
+		if err != nil {
+			return out, err
+		}
+		if report.Held = !may; report.Held && h.held[req.Commit] == req.Result {
+			return BranchChecksResult{Branch: branch.Branch}, nil
+		}
+	}
 	action := "no recorded landing"
 	switch {
 	case several:
 		action = "none sent back"
+	case report.Held:
+		action = "reporter may not change it, not sent back"
 	case len(items) == 1 && at < 0:
 		action = "commit not a recorded landing, not sent back"
 	case len(items) == 1 && items[0].State != domain.DossierConfirmed && items[0].State != domain.DossierDelivered:
@@ -435,6 +449,75 @@ func landedBranch(all map[domain.RepoBranch][]batchMerge, req BranchChecksReques
 		return domain.RepoBranch{}, invalid("no item landed on this branch of the repository")
 	}
 	return domain.RepoBranch{}, invalid("items landed on several branches of the repository; name the branch")
+}
+
+// reportBranchPass settles the failures that a pass ends, except those about one item the reporter
+// may not change: they stand, and the owner of that item is told.
+func (c command) reportBranchPass(repo domain.ID, branch domain.RepoBranch, h branchHistory, report branchReport) (BranchChecksResult, error) {
+	out := BranchChecksResult{Branch: branch.Branch}
+	// The pass counts for the branch only if the reporter may change what landed as this commit.
+	if at := h.position(report.Commit); at >= 0 {
+		may, _, err := c.mayChangeLanded(h.landings[at].DossierID)
+		if err != nil {
+			return out, err
+		}
+		report.Held = !may
+	}
+	var settled, left []branchReport
+	var owners []domain.ID // of the items in left
+	for _, failure := range h.open {
+		if !h.settledBy(failure, report.Commit) {
+			continue
+		}
+		if len(failure.Items) == 1 {
+			may, d, err := c.mayChangeLanded(failure.Items[0])
+			if err != nil {
+				return out, err
+			}
+			if !may {
+				left, owners = append(left, failure), append(owners, d.Owner)
+				if !slices.Contains(report.Items, d.ID) {
+					report.Items = append(report.Items, d.ID)
+				}
+				continue
+			}
+		}
+		settled = append(settled, failure)
+	}
+	// A repeat is news only when this reporter can settle something that still stands.
+	if len(settled) == 0 && (h.latest[report.Commit] == report.Result || report.Held && h.held[report.Commit] == report.Result) {
+		return out, nil
+	}
+	out.Recorded, out.Items = true, report.Items
+	if err := c.recordBranchReport(repo, report); err != nil {
+		return out, err
+	}
+	h.add(report)
+	for _, failure := range settled {
+		if err := c.settleBranchFailure(branch, failure, h.open, report.Commit); err != nil {
+			return out, err
+		}
+	}
+	for i, failure := range left {
+		// Under the prefix of the failure, so that settling it ends this notice too.
+		key := noticeBranchChecks + ":" + batchRedBranch(branch) + failure.Commit + ":" + string(owners[i]) + ":pass"
+		msg := fmt.Sprintf("A pass was reported for commit %s by %s, who may not change your item: the failure of commit %s stands.",
+			report.Commit[:12], c.actor.ID, failure.Commit[:12])
+		if err := c.tell(key, owners[i], msg, failure.Items...); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+// mayChangeLanded reports whether c.actor may change the landed item id.
+func (c command) mayChangeLanded(id domain.ID) (bool, domain.Dossier, error) {
+	d, err := c.tx.Dossier(c.ctx, id)
+	if err != nil {
+		return false, d, err
+	}
+	may, err := c.mayChangeItem(d.Owner, d.ID)
+	return may, d, err
 }
 
 func (c command) recordBranchReport(repo domain.ID, report branchReport) error {
