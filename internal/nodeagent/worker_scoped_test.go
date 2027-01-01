@@ -47,10 +47,10 @@ func TestWorkerBriefScopedGoCheck(t *testing.T) {
 				t.Fatalf("missing declared probe:\n%s", prompt)
 			}
 			if tc.module {
-				cmd := "Run from the checkout root: teuet scoped-test " + tip
+				cmd := "The node runs this check after delivery. Local command from the checkout root: teuet scoped-test " + tip
 				if strings.Count(prompt, string(domain.ScopedCheckID)) != 1 ||
 					!strings.Contains(prompt, "scoped-go-test (probe): added when there are affected Go packages") || !strings.Contains(prompt, cmd) {
-					t.Fatalf("want one runnable scoped check:\n%s", prompt)
+					t.Fatalf("want one scoped check assigned to the node:\n%s", prompt)
 				}
 				testGit(t, req.CWD, "cat-file", "-e", tip+"^{commit}")
 			} else if strings.Contains(prompt, string(domain.ScopedCheckID)) {
@@ -72,7 +72,7 @@ func TestWorkerUpdateUsesCurrentAcceptanceChecks(t *testing.T) {
 	d := x.create("Update the guide", check, review)
 	x.node.worktrees = NewGitWorktreeManager(t.TempDir())
 	const session = "session-checks"
-	const scoped = "- [required] scoped-go-test (probe): added when there are affected Go packages. Run from the checkout root: teuet scoped-test "
+	const scoped = "- [required] scoped-go-test (probe): added when there are affected Go packages. The node runs this check after delivery. Local command from the checkout root: teuet scoped-test "
 	checks := func(prompt string) string {
 		_, rest, _ := strings.Cut(prompt, "Acceptance checks:\n")
 		var lines []string
@@ -160,7 +160,7 @@ func TestWorkerBriefCommandUsesOwnTeuet(t *testing.T) {
 	}
 
 	verifyBriefCommand := func(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
-		const prefix = "Run from the checkout root: "
+		const prefix = "Local command from the checkout root: "
 		_, rest, ok := strings.Cut(req.Prompt, prefix)
 		if !ok {
 			t.Fatalf("brief missing scoped check command:\n%s", req.Prompt)

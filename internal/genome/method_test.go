@@ -58,14 +58,13 @@ func TestDefaultPolicyPackHasReviewFindingQualityLens(t *testing.T) {
 	}
 }
 
-func TestWorkerBriefRunsNarrowTestsWhileEditingAndListedChecksAtEnd(t *testing.T) {
+func TestWorkerBriefRunsChangedPackageTestsBeforeDelivery(t *testing.T) {
 	tmpl := defaultPolicyPackPayload().BriefTemplates[domain.RunWorker]
 	lower := strings.ToLower(tmpl)
 	for _, want := range []string{
 		"while working, run by name only the tests you wrote or changed",
-		"when the change is finished, run the listed commands once",
-		"including the scoped go tests when listed",
-		"name any check left to the node because a prerequisite is unavailable or it would exceed your remaining time",
+		"before delivery, run the tests you wrote or changed and the tests of each package you changed, then deliver",
+		"after delivery, the node runs the tests of dependent packages and every other listed check command once",
 		"do not repeat a passing check on the same content",
 		"gomaxprocs",
 		"goflags=-p",
@@ -74,5 +73,8 @@ func TestWorkerBriefRunsNarrowTestsWhileEditingAndListedChecksAtEnd(t *testing.T
 		if !strings.Contains(lower, want) {
 			t.Fatalf("worker brief template missing %q; got %q", want, tmpl)
 		}
+	}
+	if strings.Contains(lower, "run the listed commands") || strings.Contains(lower, "scoped go tests") {
+		t.Fatalf("worker brief still assigns node checks to the writer: %q", tmpl)
 	}
 }

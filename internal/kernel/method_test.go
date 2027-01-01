@@ -41,7 +41,8 @@ func TestStandardDossierWorkerBriefCarriesMethodDirective(t *testing.T) {
 	lower := strings.ToLower(pull.Brief)
 	for _, want := range []string{
 		"while working, run by name",
-		"when the change is finished, run the listed commands once",
+		"the tests of each package you changed, then deliver",
+		"after delivery, the node runs the tests of dependent packages and every other listed check command once",
 		"commit sha",
 		"repair in this session what your change broke",
 		"symbol-navigation",

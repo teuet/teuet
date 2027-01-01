@@ -552,9 +552,10 @@ Earlier rounds and reference are marked, redacted and no instruction; the findin
 A round closes with Changed, Decision, Evidence, Risk and up to five `Learned` facts with their place.
 One that only replayed, solved a conflict or ran checks replaces no earlier Decision or Learned.
 
-The default worker instructions call for narrow tests by name during editing, then one run of each listed command on the finished change, including after rework or a mechanical rebase.
+The default worker instructions call for narrow tests by name during editing, including during rework or a mechanical rebase.
+Before delivery, the writer runs the tests they wrote or changed and the tests of each package they changed, then delivers.
+After delivery, the node runs the tests of dependent packages and every other listed check command once.
 Repair failures introduced by the change in the same session and leave failures already on the base alone.
-Name checks left to the node because prerequisites are unavailable or because they would exceed the remaining time.
 Skip checks that already passed on the same content.
 Only the node's checks after delivery count as evidence.
 
@@ -1162,6 +1163,7 @@ Only a human may set or change them.
    - An item may declare `scoped-go-test` itself, as `teuet do` does by default in a Go module.
      The same comparison applies.
      Nothing to test is a pass, and a missing merge base is an `environment` failure.
+     The brief assigns the scoped check to the node after delivery and gives the local command for people.
      From the checkout root, `teuet scoped-test <target>` runs the same package selection locally from the merge base with the target commit or ref named in the brief.
      It includes staged, unstaged and untracked files Git would add, inherits the worker's processor limits, and reports concise failures without contacting L0.
    - The receipt lists at most 20 packages that fail on the base for the `base_broken` alert (§5.1).

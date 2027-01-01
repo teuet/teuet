@@ -16,6 +16,16 @@ func TestFormerDirectiveReadsAsPresentDefault(t *testing.T) {
 		for _, text := range former {
 			stored[text] = present
 		}
+		if role == domain.RunWorker {
+			// Pin the previous default independently of the list of recognized directives.
+			const previous = workerMethod +
+				"When the change is finished, run the listed commands once, including the scoped Go tests when listed. " +
+				"Repair in this session what your change broke, with a focused regression test where possible. Leave failures already on the base alone. " +
+				"In your answer, name any check left to the node because a prerequisite is unavailable or it would exceed your remaining time. " +
+				"Do not repeat a passing check on the same content. The node's checks after delivery alone count. " +
+				previousWorkerRunLimits + formerWorkerTooling
+			stored[previous] = present
+		}
 		for text, want := range stored {
 			pack := defaultPolicyPackPayload()
 			pack.BriefTemplates[role] = text
