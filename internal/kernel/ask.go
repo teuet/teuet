@@ -622,6 +622,45 @@ func (s *service) WithdrawAsk(ctx context.Context, actor domain.Principal, id do
 		if ask.State == domain.AskWithdrawn {
 			return ask, nil
 		}
+		// An addressee who does not own the items cannot drop the question: withdrawing it
+		// has the effect of letting it time out.
+		outsider := false
+		if addressee {
+			for _, dossierID := range ask.DossierIDs {
+				d, err := c.tx.Dossier(ctx, dossierID)
+				if err != nil {
+					return domain.Ask{}, err
+				}
+				outsider = outsider || d.Owner != actor.ID
+			}
+		}
+		if outsider && ask.State == domain.AskTimedOut {
+			return ask, nil
+		}
+		if outsider && ask.State == domain.AskOpen {
+			at := later(c.at, ask.OpenedAt)
+			ask.State, ask.ClosedAt = domain.AskTimedOut, &at
+			if err := c.tx.UpdateAsk(ctx, domain.AskOpen, ask, c.askEvent(ask, domain.EventAskTimedOut, string(ask.TimeoutDefault))); err != nil {
+				return domain.Ask{}, err
+			}
+			effects := inboxEffects{command: c}
+			switch ask.TimeoutDefault {
+			case domain.TimeoutPark:
+				for _, dossierID := range ask.DossierIDs {
+					if err := effects.ParkForAskTimeout(ctx, c.tx, dossierID, ask.ID, c.at); err != nil {
+						return domain.Ask{}, err
+					}
+				}
+			case domain.TimeoutRouteToDeputy:
+				if err := effects.EscalateAskTimeout(ctx, c.tx, ask, c.at); err != nil {
+					return domain.Ask{}, err
+				}
+			}
+			if err := c.refreshAskDossiers(ask, ""); err != nil {
+				return domain.Ask{}, err
+			}
+			return c.tx.Ask(ctx, id)
+		}
 		if ask.State != domain.AskOpen {
 			if err := c.requireTimedOutQuestion(ask); err != nil {
 				return domain.Ask{}, err
