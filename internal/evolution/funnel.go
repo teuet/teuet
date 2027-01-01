@@ -16,6 +16,9 @@ import (
 )
 
 func isComparableProposal(p domain.Proposal) bool {
+	if p.State != domain.ProposalDraft || p.CreatedBy.Kind == domain.PrincipalHuman || needsApproval(p.Diff) {
+		return false
+	}
 	d := p.Diff
 	hasComparable := len(d.AddGlobalRules) > 0 || len(d.AddAntiPatterns) > 0 || len(d.UpsertLenses) > 0
 	hasOther := len(d.BriefTemplates) > 0 || d.Thresholds != nil || d.Autonomy != nil ||
@@ -63,13 +66,10 @@ func comparingChangeIDs(ctx context.Context, r store.Reader, proposalID domain.I
 	return ids, nil
 }
 
-func comparisonChangeCount(p domain.Proposal) int {
-	if p.State != domain.ProposalDraft || p.CreatedBy.Kind == domain.PrincipalHuman ||
-		!isComparableProposal(p) || needsApproval(p.Diff) {
-		return 0
-	}
-	adding := len(p.Diff.AddAntiPatterns) + len(p.Diff.UpsertLenses)
-	for _, r := range p.Diff.AddGlobalRules {
+// Reviewer rules enter the pack pending approval without using comparison slots.
+func comparisonChangeCount(diff domain.PolicyDiff) int {
+	adding := len(diff.AddAntiPatterns) + len(diff.UpsertLenses)
+	for _, r := range diff.AddGlobalRules {
 		if !r.ReadBy(domain.RunReviewer) {
 			adding++
 		}
@@ -78,15 +78,14 @@ func comparisonChangeCount(p domain.Proposal) int {
 }
 
 func (e *engine) tryStartComparison(ctx context.Context, tx store.Tx, p domain.Proposal, now time.Time) (*domain.Proposal, error) {
-	adding := comparisonChangeCount(p)
-	if adding == 0 || !now.Before(p.ExpiresAt) {
+	if !isComparableProposal(p) || !now.Before(p.ExpiresAt) {
 		return nil, nil
 	}
 	_, payload, err := genome.ReadPolicyPack(ctx, tx, "")
 	if err != nil {
 		return nil, err
 	}
-	if genome.ComparingCount(payload)+adding > genome.MaxComparingChanges {
+	if genome.ComparingCount(payload)+comparisonChangeCount(p.Diff) > genome.MaxComparingChanges {
 		return nil, nil
 	}
 	reason := cmp.Or(p.Title, p.SkipJustification)
@@ -200,7 +199,7 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 	if waitsForApproval(payload, p) {
 		p.State = domain.ProposalAwaitingApproval
 	}
-	if count := comparisonChangeCount(p); count > genome.MaxComparingChanges {
+	if count := comparisonChangeCount(p.Diff); count > genome.MaxComparingChanges && isComparableProposal(p) {
 		return domain.Proposal{}, fmt.Errorf("%w: %d changes to compare, limit %d, propose the one smallest change",
 			genome.ErrComparingCapExceeded, count, genome.MaxComparingChanges)
 	}
