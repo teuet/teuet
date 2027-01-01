@@ -51,8 +51,12 @@ function fitFrame(frame) {
   root.style.overflow = "hidden";
   const fit = () => {
     // scrollHeight includes the viewport. Measure without that floor so filters can shrink the page.
+    // Hold the container meanwhile: a shorter portal page would lose its scroll position.
+    const area = frame.parentElement;
+    area.style.minHeight = area.offsetHeight + "px";
     frame.style.height = "0px";
     frame.style.height = root.scrollHeight + "px";
+    area.style.minHeight = "";
   };
   fit();
   const observer = new ResizeObserver(fit);

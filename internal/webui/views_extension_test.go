@@ -388,6 +388,35 @@ func TestExtensionFrameFits(t *testing.T) {
 	}
 }
 
+func TestExtensionScrollKept(t *testing.T) {
+	b := extensionExample(t)
+	setViewport(t, b, 390, 500, true)
+	const fitted = `(() => {
+		const f = document.querySelector("iframe:not([hidden])");
+		return Math.abs(f.clientHeight - f.contentDocument.body.getBoundingClientRect().bottom) <= 1;
+	})()`
+	b.Wait(t, fitted)
+	b.Eval(t, "window.scrollTo(0, 100)")
+	kept := func(change string) {
+		t.Helper()
+		b.Wait(t, fitted)
+		if got := b.EvalInt(t, "Math.round(scrollY)"); got != 100 {
+			t.Errorf("%s moved the scroll position from 100 to %d", change, got)
+			b.Eval(t, "window.scrollTo(0, 100)")
+		}
+	}
+	for _, filter := range []string{"nth-child(2)", "first-child"} {
+		b.Eval(t, fmt.Sprintf("window.height = document.querySelector('iframe').clientHeight; document.querySelector('iframe').contentDocument.querySelector('.extension-filters button:%s').click()", filter))
+		b.Wait(t, "document.querySelector('iframe').clientHeight !== height")
+		kept("filter " + filter)
+	}
+	b.Eval(t, "window.height = document.querySelector('iframe').clientHeight")
+	setViewport(t, b, 500, 500, true)
+	b.Wait(t, "document.querySelector('iframe').clientHeight !== height")
+	kept("a wider window")
+	b.AssertClean(t)
+}
+
 func TestExtensionTopLine(t *testing.T) {
 	b := extensionExample(t)
 	extensionLayouts(t, b, func() {
