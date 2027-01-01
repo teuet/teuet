@@ -1981,9 +1981,15 @@ func sessionlessBackoff(n int) time.Duration {
 	return d
 }
 
+// MergeFailures is what failed since the current delivery last merged or was retried.
+type MergeFailures struct {
+	Attempts  int
+	LastError string // as the latest receipt with an error reported it; empty when none did
+}
+
 // MergeRetryAt applies the scheduler's backoff to failures of the current delivery.
-// The second result tells the owner once that backoff has reached its cap.
-func MergeRetryAt(ctx context.Context, tx store.Reader, d domain.Dossier, review DeliveryReviewStatus) (time.Time, bool, error) {
+// The second result is set once that backoff has reached its cap.
+func MergeRetryAt(ctx context.Context, tx store.Reader, d domain.Dossier, review DeliveryReviewStatus) (time.Time, *MergeFailures, error) {
 	failed := make(map[domain.ID]time.Time)
 	for _, run := range review.Runs {
 		if run.Role == domain.RunMerge && review.Matches[run.ID] && run.EndedAt != nil && run.Outcome != nil &&
@@ -1995,21 +2001,21 @@ func MergeRetryAt(ctx context.Context, tx store.Reader, d domain.Dossier, review
 		}
 	}
 	if len(failed) <= domain.WakeRules[domain.WakeEnvironment].Times {
-		return time.Time{}, false, nil
+		return time.Time{}, nil, nil
 	}
 	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{
 		domain.EventRunCompleted, domain.EventRunLeaseLost, domain.EventDossierWaitingChanged, domain.EventSideEffectFenceRejected,
 	}})
 	if err != nil {
-		return time.Time{}, false, err
+		return time.Time{}, nil, err
 	}
 	var last time.Time
-	n := 0
+	var failures MergeFailures
 	for _, row := range rows {
 		switch row.Kind {
 		case domain.EventDossierWaitingChanged:
 			if row.Detail.ReasonCode == domain.L3RetryReason {
-				n = 0
+				failures = MergeFailures{}
 			}
 		case domain.EventSideEffectFenceRejected:
 			if len(row.Detail.RelatedIDs) > 0 {
@@ -2021,18 +2027,28 @@ func MergeRetryAt(ctx context.Context, tx store.Reader, d domain.Dossier, review
 		default:
 			if ended, ok := failed[row.EntityID]; ok {
 				if ended.IsZero() {
-					n = 0
-				} else {
-					n++
-					last = ended
+					failures = MergeFailures{}
+					continue
+				}
+				failures.Attempts++
+				last = ended
+				for _, change := range row.Detail.Changes {
+					var message string
+					if change.Field == domain.ReceiptErrorMessageField && json.Unmarshal(change.After, &message) == nil {
+						failures.LastError = message
+					}
 				}
 			}
 		}
 	}
-	if pause := sessionlessBackoff(n); pause > 0 {
-		return last.Add(pause), pause == sessionlessBackoffCap, nil
+	pause := sessionlessBackoff(failures.Attempts)
+	if pause == 0 {
+		return time.Time{}, nil, nil
 	}
-	return time.Time{}, false, nil
+	if pause < sessionlessBackoffCap {
+		return last.Add(pause), nil, nil
+	}
+	return last.Add(pause), &failures, nil
 }
 
 func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req KernelFailureRequest) (KernelFailureResult, error) {

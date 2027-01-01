@@ -1872,12 +1872,12 @@ func (c command) reconcileDeliveryOn(d domain.Dossier, pools []domain.PoolSnapsh
 	}
 	for _, role := range roles {
 		if role == domain.RunMerge {
-			_, prolonged, err := dispatch.MergeRetryAt(c.ctx, c.tx, d, progress.DeliveryReviewStatus)
+			_, failing, err := dispatch.MergeRetryAt(c.ctx, c.tx, d, progress.DeliveryReviewStatus)
 			if err != nil {
 				return d, err
 			}
-			if prolonged {
-				if err := c.tell(mergeRetryNotice(d), d.Owner, "The merge keeps failing. It will retry automatically with the same delivery.", d.ID); err != nil {
+			if failing != nil {
+				if err := c.tell(mergeRetryNotice(d), d.Owner, mergeRetryMessage(*failing), d.ID); err != nil {
 					return d, err
 				}
 			}
