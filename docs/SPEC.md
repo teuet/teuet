@@ -1036,6 +1036,7 @@ Every external side effect (push, merge, deploy, publish, delete, message on beh
 **Merge retries.**
 Transient failures retry the same delivery with the scheduler's capped backoff, retaining its checks and review.
 When backoff reaches its cap, L0 sends the owner one notice (§7.4) that resolves when the merge succeeds.
+The notice carries the number of failed attempts on the delivery and the last error a run reported, redacted, cut to 300 characters and marked as text from outside, and every further failure brings both up to date.
 A rejected credential scope or a refused push opens a hold Ask.
 After repair, `retry` continues the same delivery.
 A rebase conflict goes back to the worker (§4.2).
@@ -1639,6 +1640,7 @@ Dependencies given when an item is filed belong to nobody.
 ### 7.4 Inbox
 **Notices.**
 What a member only has to know is an alert of kind `notice`, which ends with its cause and is never a decision (§14.1).
+A P0 or P1 notice about one item is a note on its status line (§14.1), where the owner's supervisor reads it, and it wakes `teuet l3 wait`.
 One without an item is about the member's machine, session or credentials and stands with the person, as do `credential_invalid`, `l3_absent` and `hosted_l3_failed` alerts.
 A stored question about a sign-in, session or node that can only be acknowledged ends the same way, as `condition_cleared`.
 
@@ -2762,6 +2764,7 @@ The client MUST refuse an unlisted form before sending, with class `invalid`.
   The reply `rejected`, or `committed` for a commit, is final; after any other a `query` follows.
 - A reply is `{state, external_ref, observed_commit, result_ref, reason, retry_after_seconds}` with state `submitted`, `committed`, `rejected` or `unknown` (a change whose fate cannot be determined).
   A call that learned nothing replies `{error: {class, message}, retry_after_seconds}` with class `transient`, `auth` or `invalid`, which is never a state.
+  A `publish` that keeps replying so fails its merge run each time and ends in the notice of §4.10.
 - `committed` requires `result_ref`, the version at the target, and for a commit `observed_commit`.
   `submitted` may carry `observed_commit`, the commit the open change holds now.
   The publisher has fetched every `observed_commit` into `repository`; for `committed` files a query has written what the target holds into `observe_path`.
