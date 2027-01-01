@@ -2212,6 +2212,7 @@ Runtimes and merge runs use the node's own authentication; teuet issues no vendo
 - For a name without a person, new or of an extension, every person can, any number of times; nobody else is invited under a name that already has a profile or credentials.
 - A credential is active from the moment it is in the ledger until it is revoked or expires, also when the clock of the server steps back.
 - Every person can revoke every token and unused invitation, so that a team can shut out somebody who left or a stolen machine.
+- A person lists only their own credentials; the space owner in person lists anyone's.
 - The credential a node got at registration ends when the node is retired (§8.3).
 - The owner of a revoked credential, or the maker of a revoked invitation, gets one notice (§7.4) for 48 hours that says who revoked which one, unless they did it themselves; for a name without a person its maker gets it.
 - When the team owner retires a node of another member, that member gets the same notice, once for the node.

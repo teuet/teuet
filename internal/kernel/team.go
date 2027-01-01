@@ -489,6 +489,25 @@ func (s *service) Tokens(ctx context.Context, owner *domain.ID) ([]domain.Princi
 	})
 }
 
+// TokensAs is Tokens as actor may see them: their own, or for the space owner in person anyone's
+// (SPEC §9.2). A nil owner means every credential actor may see.
+func (s *service) TokensAs(ctx context.Context, actor domain.Principal, owner *domain.ID) ([]domain.PrincipalToken, error) {
+	return read(ctx, s.db, func(r store.Reader) ([]domain.PrincipalToken, error) {
+		if owner == nil {
+			// Only the space owner passes for nobody's name.
+			if err := requireMayRead(ctx, r, actor, ""); errors.Is(err, ErrForbidden) {
+				owner = &actor.ID
+			} else if err != nil {
+				return nil, err
+			}
+		} else if err := requireMayRead(ctx, r, actor, *owner); err != nil {
+			return nil, err
+		}
+		rows, err := r.Tokens(ctx, owner)
+		return domain.NonNilSlice(rows), err
+	})
+}
+
 func (s *service) Members(ctx context.Context) ([]domain.TeamMember, error) {
 	return read(ctx, s.db, func(r store.Reader) ([]domain.TeamMember, error) {
 		rows, err := r.TeamMembers(ctx)

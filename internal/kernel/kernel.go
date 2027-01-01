@@ -982,6 +982,7 @@ type Queries interface {
 	Repositories(context.Context) ([]domain.Repository, error)
 	AuthenticateToken(context.Context, domain.Hash) (domain.AuthenticatedPrincipal, error)
 	Tokens(ctx context.Context, owner *domain.ID) ([]domain.PrincipalToken, error)
+	TokensAs(ctx context.Context, actor domain.Principal, owner *domain.ID) ([]domain.PrincipalToken, error)
 	Members(context.Context) ([]domain.TeamMember, error)
 	Grants(ctx context.Context, granteeID *domain.ID) ([]domain.AuthorizationGrant, error)
 	Digests(ctx context.Context, kind string) ([]domain.Digest, error)
