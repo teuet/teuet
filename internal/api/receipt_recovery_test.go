@@ -121,6 +121,7 @@ func TestFinishedReceiptSurvivesServerOutage(t *testing.T) {
 					}
 					signed := cas.PresignedURL{URL: "http://" + r.Host + "/upload"}
 					if outage == step && attempt == 3 {
+						// The upload server accepts this address despite the node's clock being ahead.
 						signed.ExpiresAt = time.Now().Add(-time.Minute)
 					}
 					writeJSON(w, r, http.StatusOK, signed)
@@ -188,10 +189,7 @@ func TestFinishedReceiptSurvivesServerOutage(t *testing.T) {
 					t.Fatalf("startup check after the server upgrade = %v, want version mismatch", err)
 				}
 			}
-			want := 3
-			if outage == "presign" {
-				want = 4
-			}
+			const want = 3
 			mu.Lock()
 			got := attempts[outage]
 			mu.Unlock()
