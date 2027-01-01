@@ -70,7 +70,9 @@ func setupTestHome(t *testing.T, seeStatus func() domain.HostedL3Lease, settings
 	if err := writePrivateLine(joinedTokenPath(home, pendingJoin, domain.PrincipalHuman), "fixture-token"); err != nil {
 		t.Fatal(err)
 	}
-	writeSetupFixture(t, filepath.Join(home, nodeagent.NodeConfigName), settings)
+	if settings != "" {
+		writeSetupFixture(t, filepath.Join(home, nodeagent.NodeConfigName), settings)
+	}
 	return home
 }
 
@@ -197,16 +199,17 @@ func TestSetupStartsHostedServiceAndShowsVendorPrompt(t *testing.T) {
 			return domain.HostedL3Lease{}
 		}
 		return domain.HostedL3Lease{Mode: domain.L3Hosted, NodeID: "local", Runtime: "codex", ExpiresAt: time.Now().Add(time.Hour)}
-	}, `{"runtimes":[{"name":"codex","command":"teuet-runtime-codex"}]}`)
+	}, "")
 	writeSetupFixture(t, filepath.Join(bin, "codex"), "#!/bin/sh\nexit 0\n")
 	writeSetupFixture(t, filepath.Join(bin, "systemctl"), "#!/bin/sh\n[ \"$2\" != is-active ] || exit 1\n[ \"$2\" != restart ] || : > "+quoteJoinHome(started)+"\n")
 	tmux := "#!/bin/sh\ncase \"$1\" in\n-u) printf '$1\\tteuet-l3-alice\\t123\\t%s\\n' " +
 		quoteJoinHome(filepath.Join(home, stateName, "l3-session-123")) + " ;;\ncapture-pane) printf 'Do you trust this directory?\\n' ;;\n*) exit 1 ;;\nesac\n"
 	writeSetupFixture(t, filepath.Join(bin, "tmux"), tmux)
-	settings, err := readNodeConfig(home)
+	settings, _, err := loadNodeConfig(home, true)
 	if err != nil {
 		t.Fatal(err)
 	}
+	settings.Runtimes = []nodeagent.RuntimeSpec{{Name: "codex", Command: "teuet-runtime-codex"}}
 	discover := joinDiscover(func(spec nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
 		return nodeagent.DiscoveredRuntime{Spec: spec, Qualified: true}
 	})
@@ -228,8 +231,8 @@ func TestSetupStartsHostedServiceAndShowsVendorPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings, err = readNodeConfig(home)
-	if err != nil || settings.HostL3 == nil {
-		t.Fatalf("configured host: %+v (%v)", settings.HostL3, err)
+	if err != nil || settings.HostL3 == nil || settings.UpgradePolicy.Mode != nodeagent.UpgradeModeAuto {
+		t.Fatalf("configured host: %+v, policy: %+v (%v)", settings.HostL3, settings.UpgradePolicy, err)
 	}
 	report, _, err = followSetup(t, home, profile, settings, discover)
 	if err != nil || report.SupervisorNode != "local" || report.SupervisorCLI != "codex" {

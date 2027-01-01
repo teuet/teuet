@@ -651,7 +651,8 @@ func TestJoinLostAnswerKeepsPendingAndSuggestsRetry(t *testing.T) {
 		t.Fatalf("resume exit=%d: %s", code, &stderr)
 	}
 	settings, err := readNodeConfig(home)
-	if err != nil || len(settings.Runtimes) != 1 || settings.Runtimes[0].Name != "qualified" {
+	if err != nil || len(settings.Runtimes) != 1 || settings.Runtimes[0].Name != "qualified" ||
+		settings.UpgradePolicy.Mode != nodeagent.UpgradeModeAuto || strings.Count(stdout.String(), "upgrade_policy") != 1 {
 		t.Fatalf("recovered settings = %+v, %v", settings, err)
 	}
 }
@@ -831,6 +832,45 @@ func TestJoinWithoutRuntimeRegistersButIsUnready(t *testing.T) {
 	}
 }
 
+func TestJoinPreservesExistingUpgradePolicy(t *testing.T) {
+	putJoinExecutables(t)
+	server, invite := joinTestServer(t)
+	home := t.TempDir()
+	join := func(args ...string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		args = append([]string{"--home", home, "node", "join", "--no-service", "--runtime", "none", "--text"}, args...)
+		if code := Run(t.Context(), args, nil, &stdout, &stderr); code != 0 || strings.Contains(stdout.String(), "upgrade_policy") {
+			t.Fatalf("join exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+		}
+	}
+	check := func(policy string) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(home, nodeagent.NodeConfigName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved struct {
+			Policy string `json:"upgrade_policy"`
+		}
+		if err := json.Unmarshal(data, &saved); err != nil || saved.Policy != policy {
+			t.Fatalf("join changed policy %q to %q (%v)", policy, saved.Policy, err)
+		}
+	}
+	writeNodeConfig(t, home, "{}")
+	join(server, "--token-file", invite(), "--member", "alice")
+	check("")
+	for _, policy := range []string{"notify", "pinned v0.16.0", "", "auto"} {
+		config := "{}"
+		if policy != "" {
+			config = `{"upgrade_policy":"` + policy + `"}`
+		}
+		writeNodeConfig(t, home, config)
+		join()
+		check(policy)
+	}
+}
+
 func TestJoinPositionalLinkFromFreshHome(t *testing.T) {
 	server, mint := joinTestServer(t)
 	raw, err := readTokenFile(mint())
@@ -859,12 +899,18 @@ func TestJoinPositionalLinkFromFreshHome(t *testing.T) {
 	}
 	if code, out := run(link, "--runtime", "none"); code != 0 || !strings.Contains(out, "You joined") || !strings.Contains(out, "install a supported vendor CLI") {
 		t.Fatalf("fresh join = %d: %s", code, out)
+	} else if strings.Count(out, `This machine upgrades itself when the server does, and you can set upgrade_policy in node.json to notify or "pinned <version>".`) != 1 {
+		t.Fatalf("fresh join upgrade notice: %s", out)
+	}
+	settings, err := readNodeConfig(home)
+	if err != nil || settings.UpgradePolicy.Mode != nodeagent.UpgradeModeAuto {
+		t.Fatalf("fresh join policy = %v (%v)", settings.UpgradePolicy, err)
 	}
 	profile, err := readRemote(home)
 	if err != nil || profile.MemberID != "alice" || profile.NodeID == "" {
 		t.Fatalf("joined profile = %+v, %v", profile, err)
 	}
-	if code, out := run(link); code != 1 || !strings.Contains(out, "You joined") {
+	if code, out := run(link); code != 1 || !strings.Contains(out, "You joined") || strings.Contains(out, "upgrade_policy") {
 		t.Fatalf("resume = %d: %s", code, out)
 	}
 	if resumed, err := readRemote(home); err != nil || resumed != profile {

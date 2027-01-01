@@ -361,7 +361,7 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	settings, err := readNodeConfig(home)
+	settings, newPolicy, err := loadNodeConfig(home, true)
 	if err != nil {
 		return err
 	}
@@ -393,6 +393,7 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 				if err != nil {
 					return err
 				}
+				newPolicy = newPolicy && settings.UpgradePolicy.Mode == nodeagent.UpgradeModeAuto
 			}
 		}
 	}
@@ -619,6 +620,9 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout, stderr io
 		}
 	}
 	text += out.NextCommand + "\n"
+	if newPolicy {
+		text += `This machine upgrades itself when the server does, and you can set upgrade_policy in node.json to notify or "pinned <version>".` + "\n"
+	}
 	var reportOutput bytes.Buffer
 	if err := writeOperationOutput(&reportOutput, opResult{data: out, text: text}, jsonOut); err != nil {
 		return err

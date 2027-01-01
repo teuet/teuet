@@ -108,7 +108,7 @@ func (c *invocation) setup(args []string) int {
 				return writeOperationOutput(c.stdout, opResult{data: report, text: report.text()}, jsonOut)
 			}
 		}
-		settings, err := readNodeConfig(home)
+		settings, _, err := loadNodeConfig(home, true)
 		if err != nil {
 			return err
 		}

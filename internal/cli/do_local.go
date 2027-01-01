@@ -193,7 +193,7 @@ func runDoNode(ctx, interruptCtx context.Context, home, root string, repo domain
 // configureDoNode writes node.json, with runtime added when it is installed and missing, and
 // declares it for node.
 func configureDoNode(ctx context.Context, home, root string, repo domain.ID, view domain.NowView, node domain.ID, runtimeName string) error {
-	settings, err := readNodeConfig(home)
+	settings, _, err := loadNodeConfig(home, true)
 	if err != nil {
 		return err
 	}

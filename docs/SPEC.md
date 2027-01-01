@@ -2117,7 +2117,7 @@ L0 advertises a target version in heartbeat responses.
 Team and Fleet show each node's last reported release version.
 When that version differs from the advertised target, Team, Status and Fleet show the manual upgrade command beside the node, independent of the upgrade policy.
 The hint requires both versions and creates no notice.
-`upgrade_policy` is `notify` (default: an attention item), `auto`, or `pinned <version>`.
+`upgrade_policy` is `auto` in a newly created `node.json`, `notify` (an attention item) when omitted, or `pinned <version>`.
 `teuet node upgrade --to <version>` and auto verify the release's checksum, run the candidate's `node doctor`, then swap the binary and keep the previous one, which `--rollback` restores; a failure leaves the installation untouched.
 A manual upgrade overrides the policy and needs a restart in the order of §8.1.
 After swapping the binary, the command names how to restart the installed node services for the selected profile.
