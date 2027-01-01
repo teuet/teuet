@@ -335,7 +335,7 @@ func hostBlock(lease domain.HostedL3Lease, runtime string, at time.Time) string 
 
 // hostSeen reports whether a host of the member registered lately, so that they have a hosted supervisor.
 func hostSeen(ctx context.Context, r store.Reader, member domain.ID, at time.Time) (bool, error) {
-	nodes, err := r.Nodes(ctx)
+	nodes, err := dispatch.RegisteredNodes(ctx, r, nil)
 	if err != nil {
 		return false, err
 	}

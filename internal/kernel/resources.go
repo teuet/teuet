@@ -129,7 +129,7 @@ func (s *service) resourceShortages(ctx context.Context, r store.Reader, w workF
 		out.Waiting = append(out.Waiting, longest[cause])
 	}
 
-	retired, err := retiredNodes(ctx, r)
+	retired, err := dispatch.RetiredNodes(ctx, r)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +161,7 @@ func namedResourceStatuses(ctx context.Context, r store.Reader, at time.Time, ru
 			continue
 		}
 		if retired == nil {
-			retired, err = retiredNodes(ctx, r)
+			retired, err = dispatch.RetiredNodes(ctx, r)
 			if err != nil {
 				return nil, err
 			}

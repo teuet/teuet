@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -62,7 +63,7 @@ func (s *service) BoardView(ctx context.Context, member domain.ID) (domain.Board
 		markSupervised(&board)
 		board.People = peopleLines(w)
 		attachOverviewRisk(&board)
-		retired, err := retiredNodes(ctx, r)
+		retired, err := dispatch.RetiredNodes(ctx, r)
 		if err != nil {
 			return domain.BoardView{}, err
 		}
@@ -70,7 +71,7 @@ func (s *service) BoardView(ctx context.Context, member domain.ID) (domain.Board
 		if err != nil {
 			return domain.BoardView{}, err
 		}
-		quota, err := quotaRunwayLines(ctx, r, activeNodePools(pools, retired), w.runs, w.asOf)
+		quota, err := quotaRunwayLines(ctx, r, dispatch.ActivePools(pools, retired), w.runs, w.asOf)
 		if err != nil {
 			return domain.BoardView{}, err
 		}

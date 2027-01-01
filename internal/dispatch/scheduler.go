@@ -429,16 +429,17 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		return EnqueueResult{}, err
 	}
 
-	nodes, err := tx.Nodes(ctx)
+	nodes, pools, err := RegisteredFleet(ctx, tx, req.Pools)
 	if err != nil {
 		return EnqueueResult{}, err
 	}
-	pools := req.Pools
-	if pools == nil {
-		pools, err = tx.Pools(ctx, nil)
+	// A replacement for an interrupted run can wait for an offline worker to return.
+	if priorEnd == nil {
+		beats, err := tx.NodeHeartbeats(ctx)
 		if err != nil {
 			return EnqueueResult{}, err
 		}
+		nodes = AvailableWorkers(nodes, beats, now)
 	}
 
 	if kind == domain.KindSample {
@@ -875,7 +876,7 @@ func (q *leaseQueue) annotateMergeWaits(queued []domain.Run, waits map[domain.ID
 func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, queued []domain.Run) (bool, error) {
 	tx, now := q.reader, q.now
 	var err error
-	q.nodes, err = tx.Nodes(ctx)
+	q.nodes, err = RegisteredNodes(ctx, tx, req.Retired)
 	if err != nil {
 		return false, err
 	}
@@ -891,19 +892,15 @@ func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, q
 	if err != nil {
 		return false, err
 	}
-	q.room = map[domain.ID]domain.NodeCapacity{}
-	offline := map[domain.ID]bool{}
+	online, room := workerReports(q.nodes, beats, now)
+	q.room = room
 	for _, hb := range beats {
-		offline[hb.NodeID] = hb.Draining || now.Sub(hb.LastSeenAt) >= LeaseTTL
-		if hb.Capacity != nil {
-			q.room[hb.NodeID] = *hb.Capacity
-		}
 		if hb.NodeID == req.NodeID && req.Instance != "" && hb.Instance != "" && hb.Instance != req.Instance {
 			return false, nil
 		}
 		q.nodeProcess = q.nodeProcess || hb.NodeID == req.NodeID && req.Instance != "" && hb.Instance == req.Instance
 	}
-	if req.Capacity != nil {
+	if live, known := online[req.NodeID]; req.Capacity != nil && (!known || live) {
 		capacity := *req.Capacity
 		if capacity.NamedResources == nil {
 			capacity.NamedResources = q.room[req.NodeID].NamedResources
@@ -911,11 +908,7 @@ func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, q
 		q.room[req.NodeID] = capacity
 	}
 	q.fullResources = fullNamedResources(q.room, allRuns, now)
-	q.nodes = slices.DeleteFunc(q.nodes, func(n domain.Node) bool {
-		// Registration alone must not divert work from a reporting machine.
-		_, reported := q.room[n.ID]
-		return offline[n.ID] || req.Retired[n.ID] != nil || len(q.room) != 0 && !reported
-	})
+	q.nodes = availableWorkers(q.nodes, online, q.room)
 	q.sampleBusy = slices.ContainsFunc(allRuns, func(r domain.Run) bool {
 		return q.weekly(r) && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
 	})
@@ -929,7 +922,7 @@ func (q *leaseQueue) loadOffers(ctx context.Context, req PullRequest, allRuns, q
 				continue
 			}
 			q.holders = append(q.holders, run)
-			if stopped, known := offline[run.NodeID]; known && !stopped &&
+			if online[run.NodeID] &&
 				run.LeaseExpiresAt != nil && now.Before(*run.LeaseExpiresAt) {
 				q.runningNodes[run.NodeID] = true
 			}
@@ -1830,14 +1823,9 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 	if err != nil {
 		return nil, err
 	}
-	nodes, err := tx.Nodes(ctx)
+	nodes, pools, err := RegisteredFleet(ctx, tx, pools)
 	if err != nil {
 		return nil, err
-	}
-	if pools == nil {
-		if pools, err = tx.Pools(ctx, nil); err != nil {
-			return nil, err
-		}
 	}
 	inFlight := countInFlight(active)
 	var out []Unleasable

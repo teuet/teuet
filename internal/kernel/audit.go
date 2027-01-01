@@ -390,7 +390,7 @@ func (c command) escalateOverdueWaits(w workFacts) error {
 			}
 		}
 	}
-	nodes, err := c.tx.Nodes(c.ctx)
+	nodes, err := c.registeredNodes()
 	if err != nil {
 		return err
 	}

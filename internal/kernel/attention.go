@@ -163,7 +163,7 @@ func goalPerson(kr domain.KeyResult, members []domain.TeamMember) domain.ID {
 func modelCostReminders(pools []domain.PoolSnapshot, at time.Time) []string {
 	var out []string
 	for _, p := range pools {
-		if p.Unavailable == poolRetired {
+		if p.Unavailable == dispatch.PoolRetired {
 			continue
 		}
 		switch {
@@ -180,15 +180,11 @@ func modelCostReminders(pools []domain.PoolSnapshot, at time.Time) []string {
 // stuckRuntimeReminders gives one line to each runtime without quota that the supervisor of member
 // restricted unfinished items to while another runtime could take them (SPEC §4.3).
 func (s *service) stuckRuntimeReminders(ctx context.Context, r store.Reader, w workFacts, pools []domain.PoolSnapshot, member domain.ID) ([]string, error) {
-	nodes, err := r.Nodes(ctx)
+	nodes, pools, err := dispatch.RegisteredFleet(ctx, r, pools)
 	if err != nil {
 		return nil, err
 	}
-	retired, err := retiredNodes(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	pools = s.cfg.Broker.Snapshot(activeNodePools(pools, retired), w.asOf)
+	pools = s.cfg.Broker.Snapshot(pools, w.asOf)
 	probes, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventPoolProbeRecorded, domain.EventPoolCircuitClosed}})
 	if err != nil {
 		return nil, err

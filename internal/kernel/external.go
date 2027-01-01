@@ -196,17 +196,13 @@ func markNoAsker(ctx context.Context, r store.Reader, wait *domain.DossierWait, 
 	if err != nil {
 		return err
 	}
-	nodes, err := r.Nodes(ctx)
-	if err != nil {
-		return err
-	}
-	retired, err := retiredNodes(ctx, r)
+	nodes, err := dispatch.RegisteredNodes(ctx, r, nil)
 	if err != nil {
 		return err
 	}
 	repo, _, _ := publishingRepo(repos, *change)
 	for _, node := range nodes {
-		if node.LostAt != nil || retired[node.ID] != nil {
+		if node.LostAt != nil {
 			continue
 		}
 		if answers, err := externalAnswerer(ctx, r, change.RunID, repo.ID, node.ID); answers || err != nil {
@@ -232,9 +228,9 @@ func externalAnswerer(ctx context.Context, r store.Reader, runID, repoID, nodeID
 	if err != nil {
 		return false, err
 	}
-	retired, err := retiredNodes(ctx, r)
+	retired, err := dispatch.RetiredNodes(ctx, r)
 	return (publisher.LostAt != nil || retired[publisher.ID] != nil) &&
-		(slices.Contains(self.Repos, repoID) || slices.Contains(self.Repos, "*")), err
+		dispatch.AllowsRepo(self.Repos, repoID), err
 }
 
 const previousPublicationField = "previous_publication"
@@ -843,7 +839,7 @@ func nodeServesRepo(ctx context.Context, r store.Reader, nodeID, repoID domain.I
 	if err != nil {
 		return false
 	}
-	retired, err := retiredNodes(ctx, r)
+	retired, err := dispatch.RetiredNodes(ctx, r)
 	if err != nil || retired[nodeID] != nil {
 		return false
 	}
@@ -857,19 +853,12 @@ func unregisteredSharedRepoWarnings(ctx context.Context, r store.Reader, filter 
 	if err != nil {
 		return nil, err
 	}
-	nodes, err := r.Nodes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	retired, err := retiredNodes(ctx, r)
+	nodes, err := dispatch.RegisteredNodes(ctx, r, nil)
 	if err != nil {
 		return nil, err
 	}
 	counts := map[domain.ID]int{}
 	for _, node := range nodes {
-		if retired[node.ID] != nil {
-			continue
-		}
 		for _, id := range node.Repos {
 			counts[id]++
 		}

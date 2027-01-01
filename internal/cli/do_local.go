@@ -85,7 +85,7 @@ func doOnline(view domain.NowView, owner, repo, skip domain.ID, machine, runtime
 		return n.ID != skip && n.Healthy && len(n.Runtimes) != 0 &&
 			windows == slices.Contains(n.Capabilities, domain.WindowsCapability) &&
 			(owner == "" || dispatch.AcceptsOwner(n.Owner, n.QuotaSharing, n.AcceptFrom, owner)) &&
-			(repo == "" || slices.Contains(n.Repos, repo)) &&
+			(repo == "" || dispatch.AllowsRepo(n.Repos, repo)) &&
 			(runtime == "" || slices.Contains(n.Runtimes, runtime)) &&
 			(machine == "" || machine == string(n.ID) || machine == nodeDisplayID(n.ID))
 	})
@@ -227,7 +227,7 @@ func configureDoNode(ctx context.Context, home, root string, repo domain.ID, vie
 		}
 	}
 	// Adding a runtime keeps the checkout a running worker already serves.
-	if repo != "" && (runtimeName == "" || declared == nil || !slices.Contains(declared.Repos, repo)) {
+	if repo != "" && (runtimeName == "" || declared == nil || !dispatch.AllowsRepo(declared.Repos, repo)) {
 		if settings.RepoRoots == nil {
 			settings.RepoRoots = make(map[domain.ID]string)
 		}
@@ -258,7 +258,7 @@ func configureDoNode(ctx context.Context, home, root string, repo domain.ID, vie
 		return err
 	}
 	repos := slices.Clone(declared.Repos)
-	if repo != "" {
+	if repo != "" && !dispatch.AllowsRepo(repos, repo) {
 		repos = append(repos, repo)
 	}
 	_, err = client.SyncNodeDeclaration(ctx, kernel.SyncNodeDeclarationRequest{

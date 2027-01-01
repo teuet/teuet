@@ -106,7 +106,7 @@ func TestKnownDeliveredToWorkerReviewerL2AndOldItem(t *testing.T) {
 	}
 	encodedBrief, _ := json.Marshal(string(packJSON))
 	tx.audit = append(tx.audit, domain.AuditRow{
-		EventID: "ev-l2-q", Kind: domain.EventRunStarted, EntityKind: domain.EntityRun, EntityID: l2RunID,
+		EventID: "ev-l2-q", Kind: domain.EventRunQueued, EntityKind: domain.EntityRun, EntityID: l2RunID,
 		At:     now.Add(4 * time.Minute),
 		Detail: domain.EventDetail{Changes: []domain.FieldChange{{Field: "brief", After: encodedBrief}}},
 	})

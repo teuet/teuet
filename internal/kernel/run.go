@@ -1667,7 +1667,7 @@ func (c command) openPoolCircuitForError(poolID domain.ID, errClass string, retr
 	if err != nil {
 		return err
 	}
-	if pool.Unavailable == poolRetired {
+	if pool.Unavailable == dispatch.PoolRetired {
 		return nil
 	}
 	wasOpen := pool.Circuit == domain.CircuitOpen

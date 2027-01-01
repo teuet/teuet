@@ -1737,6 +1737,7 @@ Without `--kr` it uses the space's standing Unfiled KR, outside objective progre
 
 `do` follows its items and reports the result; `--detach` returns at once.
 When no background service can take the work, it runs the claim loop on this machine and shares the machine's worker state; it finishes runs it started for other items before it ends.
+For this decision, `do` uses dispatch's repository matching, including `*` for every repository.
 Naming a model adds its installed runtime to `node.json`.
 Ctrl-C stops the local runs and records their sessions for `--continue [ITEM]`; a second one exits immediately.
 Closing the terminal does not stop it.
@@ -2045,6 +2046,7 @@ A pool that was only `runtime_not_served` returns with its last probe.
 Start the new process first with the same node ID, home and repositories, then send `SIGTERM` to the old one, which drains while the new one claims work.
 Both count against the same machine total, and neither reaps processes, worktrees or directories of a live run of the other (§9.11).
 A draining node requests no further lease, but finishes the run that an earlier request still grants.
+From its draining heartbeat, dispatch offers it no new work and Now and Team count it as offline.
 The server ignores unknown JSON fields in authenticated node requests so a draining process can finish and report its runs across a server upgrade.
 A drain waits for the run wall limit (2 hours by default, or the longest wall cap among active runs when higher) plus 5 minutes to end, deliver and report; runs still in flight after that are cancelled, and a second `SIGTERM` or `SIGINT` cancels them at once.
 
@@ -2122,7 +2124,8 @@ Appendix A gives heartbeat interval and lease TTL.
 
 **Retiring a node.**
 Its human owner may do so at any time; the team owner (`teuet init --owner`) only when it is lost or never sent a heartbeat.
-It gets no new leases, those in flight end normally, and then its token is revoked.
+Retirement immediately removes the node and its pools from routing, enqueue, queue checks and audit detectors, even while its last heartbeat is fresh.
+Leases in flight end normally, and then its token is revoked.
 It stays in history, audit and metrics; Now and Team show it with `--all`.
 
 **Node upgrades.**

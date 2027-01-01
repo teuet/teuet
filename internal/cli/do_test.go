@@ -16,6 +16,18 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+func TestDoMatchesWildcardRepos(t *testing.T) {
+	nodes := []domain.NodeStatus{{ID: "worker", Healthy: true, Runtimes: []string{"fake"}, Repos: []domain.ID{"*"}}}
+	view := domain.NowView{Nodes: domain.Measured(nodes, nodes[0].RegisteredAt)}
+	if !doOnline(view, "", "repo-1", "", "", "fake", false) {
+		t.Fatal("do missed a worker serving every repository")
+	}
+	nodes[0].Repos = []domain.ID{"repo-2"}
+	if doOnline(view, "", "repo-1", "", "", "fake", false) {
+		t.Fatal("do matched a worker serving only another repository")
+	}
+}
+
 func TestDoProgressNamesWaitOnce(t *testing.T) {
 	view := domain.DossierView{
 		Dossier: domain.Dossier{State: domain.DossierRunning},

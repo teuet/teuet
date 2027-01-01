@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/store"
@@ -211,7 +212,7 @@ func efficiencyProfileRows(byWorkType map[string][]scorecardSample, at time.Time
 func profileDeclaredCosts(pools []domain.PoolSnapshot) map[ScorecardKey]*float64 {
 	costs := make(map[ScorecardKey]*float64)
 	for _, pool := range pools {
-		if pool.Unavailable == poolRetired {
+		if pool.Unavailable == dispatch.PoolRetired {
 			continue
 		}
 		for _, model := range pool.ModelCapabilities {

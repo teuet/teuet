@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/teuet/teuet/docs"
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/store"
@@ -269,11 +270,11 @@ func (s *service) buildBrief(ctx context.Context, r store.Reader, owner domain.I
 		return brief, err
 	}
 	if len(pools) > 0 {
-		retired, err := retiredNodes(ctx, r)
+		retired, err := dispatch.RetiredNodes(ctx, r)
 		if err != nil {
 			return brief, err
 		}
-		quota, err := quotaRunwayLines(ctx, r, activeNodePools(pools, retired), w.runs, at)
+		quota, err := quotaRunwayLines(ctx, r, dispatch.ActivePools(pools, retired), w.runs, at)
 		if err != nil {
 			return brief, err
 		}

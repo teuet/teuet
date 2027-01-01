@@ -8,6 +8,58 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
+func TestRetiredNodeIsNeverQueuedFor(t *testing.T) {
+	now := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	for _, role := range []domain.RunRole{domain.RunVerifier, domain.RunMerge, domain.RunWorker} {
+		t.Run(string(role), func(t *testing.T) {
+			tx, d, node, _ := seedBasicFixture(now)
+			if role != domain.RunWorker {
+				d.State = domain.DossierDelivered
+				d = tx.smallDelivery(d, now)
+				tx.dossiers[d.ID] = d
+			}
+			tx.beats = []domain.NodeHeartbeat{{NodeID: node.ID, LastSeenAt: now, Capacity: &domain.NodeCapacity{More: 1}}}
+			tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventNodeRetired, EntityID: node.ID, At: now})
+			result, err := New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Role: role, Now: now})
+			if err != nil || result.Queued {
+				t.Fatalf("enqueue with only a retired node: queued=%v err=%v", result.Queued, err)
+			}
+			if role == domain.RunWorker {
+				return
+			}
+			node.ID = "replacement"
+			tx.nodes[node.ID] = node
+			result, err = New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Role: role, Now: now})
+			if err != nil || !result.Queued {
+				t.Fatalf("retired capacity hid the replacement: queued=%v err=%v", result.Queued, err)
+			}
+		})
+	}
+}
+
+func TestReapIgnoresRetiredPool(t *testing.T) {
+	now := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	tx, d, node, pool := seedBasicFixture(now)
+	s := New(&seqIDs{})
+	result, err := s.Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})
+	if err != nil || !result.Queued {
+		t.Fatalf("enqueue before retirement: queued=%v err=%v", result.Queued, err)
+	}
+	tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventNodeRetired, EntityID: node.ID, At: now})
+	stuck, err := s.ReapUnleasableQueuedRuns(t.Context(), tx, nil, now)
+	if err != nil || len(stuck) != 0 {
+		t.Fatalf("no remaining pool: stuck=%v err=%v", stuck, err)
+	}
+	node.ID, node.Repos = "other", []domain.ID{"repo-2"}
+	tx.nodes[node.ID] = node
+	pool.ID, pool.NodeID, pool.AllowedRepos = "pool-b", node.ID, node.Repos
+	tx.pools[pool.ID] = pool
+	stuck, err = s.ReapUnleasableQueuedRuns(t.Context(), tx, nil, now)
+	if err != nil || len(stuck) != 1 || stuck[0].Run.ID != result.Run.ID {
+		t.Fatalf("only an incompatible pool remains: stuck=%v err=%v", stuck, err)
+	}
+}
+
 // sessionlessAttempts builds n synthetic prior attempts carrying the sessionless-worker-
 // failure marker, as HeartbeatExpiry would have recorded them one lease loss at a time.
 func sessionlessAttempts(n int) []domain.Attempt {

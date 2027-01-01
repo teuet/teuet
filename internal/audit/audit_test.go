@@ -703,6 +703,32 @@ func TestReadyAlertsKeepRecipientMembershipWhenAnotherOwnerRecovers(t *testing.T
 	})
 }
 
+func TestReadyAlertIgnoresRetiredNode(t *testing.T) {
+	f := newAuditFixture(t)
+	f.insertDossier(domain.Dossier{ID: "alice-work", Owner: "alice", State: domain.DossierOpen})
+	now := baseTime.Add(audit.ReadyUnrunnableAfter)
+	ctx := t.Context()
+	f.update(func(tx store.Tx) error {
+		node := domain.Node{ID: "alice-node", Owner: "alice", Rev: 1, Runtimes: []string{"fake"},
+			TokenHash: domain.Hash(strings.Repeat("a", 64)), RegisteredAt: baseTime}
+		if err := tx.InsertNode(ctx, node, f.ev(domain.EventNodeRegistered, domain.EntityNode, node.ID, nil, baseTime)); err != nil {
+			return err
+		}
+		if err := tx.AppendEvent(ctx, f.ev(domain.EventNodeRetired, domain.EntityNode, node.ID, nil, now)); err != nil {
+			return err
+		}
+		pool := domain.PoolSnapshot{ID: "alice-pool", NodeID: node.ID, Runtime: "fake", Models: []string{"mid"}}
+		result, err := f.eng.RunDetectors(ctx, tx, waitsOf(tx), nil, []domain.PoolSnapshot{pool}, now)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(result.Opened, func(a domain.Alert) bool { return a.Kind == domain.AlertReadyUnrunnable }) {
+			t.Fatalf("retired node suppressed ready alert: %+v", result.Opened)
+		}
+		return nil
+	})
+}
+
 func TestReadyAlertReportsModelTier(t *testing.T) {
 	f := newAuditFixture(t)
 	f.insertDossier(domain.Dossier{ID: "alice-work", Owner: "alice", State: domain.DossierOpen,

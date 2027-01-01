@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/evolution"
 	"github.com/teuet/teuet/internal/genome"
@@ -732,7 +733,7 @@ func (s *service) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
 		if err != nil {
 			return nil, err
 		}
-		_, pools, err := routingFleet(ctx, r)
+		_, pools, err := dispatch.RegisteredFleet(ctx, r, nil)
 		if err != nil {
 			return nil, err
 		}

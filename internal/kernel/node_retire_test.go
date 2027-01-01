@@ -10,6 +10,23 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+func TestDrainingNodeIsNotOnline(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID, Draining: true}))(t)
+	view := unwrap(ff.svc.Now(ctx, owner.ID))(t)
+	node := (*view.Nodes.Value)[0]
+	if node.Healthy || node.Online() || *view.NodeHealth.Value != 0 {
+		t.Fatalf("draining node: healthy=%v online=%v count=%d", node.Healthy, node.Online(), *view.NodeHealth.Value)
+	}
+	equal(t, "drain heartbeat still recorded", *node.LastHeartbeat.Value, ff.clock.at)
+	team := unwrap(ff.svc.TeamView(ctx, TeamFilter{}))(t)
+	equal(t, "team shows draining worker offline", team.Nodes[0].Online(), false)
+	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
+	view = unwrap(ff.svc.Now(ctx, owner.ID))(t)
+	equal(t, "worker accepts work again", (*view.Nodes.Value)[0].Healthy, true)
+}
+
 func TestRetireNodeDrainsLeaseAndRevokesTokens(t *testing.T) {
 	for _, end := range []string{"completion", "expiry"} {
 		t.Run(end, func(t *testing.T) {

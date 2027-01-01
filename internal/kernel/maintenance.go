@@ -288,11 +288,7 @@ func (c command) sweepUnleasable() error {
 }
 
 func (c command) sweepLostNodes() error {
-	retired, err := c.retiredNodes()
-	if err != nil {
-		return err
-	}
-	nodes, err := c.tx.Nodes(c.ctx)
+	nodes, err := c.registeredNodes()
 	if err != nil {
 		return err
 	}
@@ -308,9 +304,6 @@ func (c command) sweepLostNodes() error {
 		hbByNode[hb.NodeID] = hb
 	}
 	for _, node := range nodes {
-		if retired[node.ID] != nil {
-			continue
-		}
 		hb, ok := hbByNode[node.ID]
 		fresh := ok && c.at.Before(hb.LastSeenAt.Add(dispatch.LeaseTTL))
 		next := node
@@ -359,7 +352,7 @@ func (c command) sweepProbes() error {
 	}
 	for _, next := range nextPools {
 		before, ok := byID[next.ID]
-		if !ok || before.Unavailable == poolRetired {
+		if !ok || before.Unavailable == dispatch.PoolRetired {
 			continue
 		}
 		snap := normalizePoolSnapshot(next, before, c.at)
@@ -401,7 +394,7 @@ func (c command) sweepCoalesce() error {
 	if err := coord.CancelStrandedRuns(c.ctx, c.tx, c.s.ids, c.at); err != nil {
 		return err
 	}
-	nodes, err := c.tx.Nodes(c.ctx)
+	nodes, err := c.registeredNodes()
 	if err != nil {
 		return err
 	}
@@ -581,7 +574,7 @@ func (c command) digestAddressees() ([]domain.ID, error) {
 			ids = append(ids, d.Owner)
 		}
 	}
-	nodes, err := c.tx.Nodes(c.ctx)
+	nodes, err := c.registeredNodes()
 	if err != nil {
 		return nil, err
 	}

@@ -925,7 +925,7 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	nodes, err := c.tx.Nodes(c.ctx)
+	nodes, err := c.registeredNodes()
 	if err != nil {
 		return domain.Dossier{}, err
 	}
