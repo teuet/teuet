@@ -2229,8 +2229,9 @@ An item with an `outcome_unknown` action (§4.10) MUST NOT take further irrevers
 
 ### 8.7 Going on in the last session
 The next round of the same role on the same item goes on in the session of its last round when node, runtime and model are the same, the session holds at most 200,000 tokens (the context of its last step), stopped less than an hour ago, and did not end by a platform refusal.
-A reviewer stopped for silence starts a new session.
-When a message or silence stopped the writer before it reported the size, the session can still continue.
+For silence, only a writer ended by the node with a `run_silent` receipt can continue in its session.
+A lease lost or revoked for silence starts a new session, even if the node later reports a receipt.
+When a message or the node's silence timeout stopped the writer before it reported the size, the session can still continue.
 Otherwise, also when the size is unknown, a new session starts in the same directory with the story of the item.
 L0 decides at the lease.
 A session belongs to its directory: with several repositories, to that of the first one still open.

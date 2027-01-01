@@ -83,11 +83,13 @@ func continueSession(ctx context.Context, tx store.Reader, d domain.Dossier, pre
 		return err
 	}
 	ending := runEnding(prev, rows)
-	// A message or a broken stream can stop a writer before its first usage report.
+	// Only the node's silence receipt can resume a writer. A lost lease or a
+	// coordinator revocation can also have a late receipt carrying run_silent.
 	silent := endedForSilence(prev.ID, ending, rows)
-	if ending.reasonCode == "refused" || silent && leased.Role != domain.RunWorker {
+	if ending.reasonCode == "refused" || silent && (ending.kind != domain.EventRunCompleted || leased.Role != domain.RunWorker) {
 		return nil
 	}
+	// A message or a broken stream can stop a writer before its first usage report.
 	if ending.context == nil && ending.reasonCode != MessageStop && !silent {
 		return nil
 	}
