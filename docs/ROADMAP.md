@@ -136,6 +136,13 @@ checks, caps, limits, names and credentials stay with the member who owns them
 unless the owner gave authority. A table-driven test covers every ledger write
 entry. See [CHANGELOG](../CHANGELOG.md).
 
+## Shipped in v0.17.0
+
+A supervisor resumes receiving news when its session moves past a mistaken
+approval signal and gets a reminder to save its journal before the runtime
+compacts. You can send your supervisor your exact words, including local paths,
+and it can ask you a question without an item. See [CHANGELOG](../CHANGELOG.md).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel

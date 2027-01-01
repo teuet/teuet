@@ -6,6 +6,35 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.17.0] - 2027-01-01
+
+### What changes for you
+
+- **News resumes when the session moves on.** If your supervisor mistakenly signals that it is waiting for approval, it gets its news again as soon as the session moves on.
+  `teuet status` and `teuet l3 status` show when the wait began and that news is paused. If the wait lasts too long, the existing alert reaches you.
+- **Your supervisor reads your words as you wrote them.** That includes local paths. Other members see a redacted copy, and audit records, events, summaries and logs hide the paths too.
+  This now covers paths after a backtick, in a file URL and beside Chinese text. You still cannot send secrets.
+- **The hint beside the command to close a goal tells you when to use it.** Close the goal only when it is met and the owner asks you to close it.
+- **Your supervisor gets a reminder to save its journal before the runtime compacts on its own.** This applies to small context windows too.
+  If the brief cuts the journal short, it says so and gives the command to read it in full, `teuet l3 journal show --owner <member>`.
+- **Your supervisor can ask you a question without an item.** `teuet ask open` works without `--dossier`.
+  The question stays in your decisions until it is answered, withdrawn or expires. Your answer reaches your supervisor.
+  A question to another member still goes through `teuet ask request`.
+
+### Known limits
+
+- Every member can still read all items.
+
+### Upgrade from v0.16.0
+
+Upgrade the server, command line, nodes and adapters together. Follow [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) to upgrade or roll back.
+
+The database schema does not change for SQLite (v51, `202612302300`) or Postgres (20, `202612302300`); no migrations are added and `teuet serve` writes no pre-upgrade SQLite backup.
+
+A v0.16.0 hosted supervisor running with `upgrade_policy: auto` upgrades and hands over its lease and session without a manual restart. After a manual install, restart the host service as in [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) so it runs v0.17.0, because `contract_version` stays at `9` and the running host will not switch on its own.
+
+Pin unmarked contracts and runtime adapters to `v0.17.0`. The runtime handshake stays at `1.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
+
 ## [0.16.0] - 2027-01-01
 
 ### What changes for you
@@ -1532,7 +1561,10 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/teuet/teuet/compare/v0.16.0...v0.17.0
+[0.16.0]: https://github.com/teuet/teuet/compare/v0.15.0...v0.16.0
+[0.15.0]: https://github.com/teuet/teuet/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/teuet/teuet/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/teuet/teuet/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/teuet/teuet/compare/v0.11.0...v0.12.0
