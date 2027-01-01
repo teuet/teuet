@@ -933,7 +933,7 @@ func buildNodeHealth(nodes []domain.Node, hbs []domain.NodeHeartbeat, asOf time.
 				healthy = true
 			}
 		}
-		supervisorOnly := retiredAt == nil && !healthy && !hb.Draining && dispatch.HostHeartbeatFresh(hb, asOf)
+		supervisorOnly := retiredAt == nil && !healthy && dispatch.HostHeartbeatFresh(hb, asOf)
 		lostAt := n.LostAt
 		if supervisorOnly {
 			lostAt = nil

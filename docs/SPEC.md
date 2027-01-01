@@ -2052,7 +2052,7 @@ A pool that was only `runtime_not_served` returns with its last probe.
 Start the new process first with the same node ID, home and repositories, then send `SIGTERM` to the old one, which drains while the new one claims work.
 Both count against the same machine total, and neither reaps processes, worktrees or directories of a live run of the other (§9.11).
 A draining node requests no further lease, but finishes the run that an earlier request still grants.
-From its draining heartbeat, dispatch offers it no new work and Now and Team count it as offline.
+From its draining heartbeat, dispatch offers it no new work and Now and Team count its worker as offline.
 The server ignores unknown JSON fields in authenticated node requests so a draining process can finish and report its runs across a server upgrade.
 A drain waits for the run wall limit (2 hours by default, or the longest wall cap among active runs when higher) plus 5 minutes to end, deliver and report; runs still in flight after that are cancelled, and a second `SIGTERM` or `SIGINT` cancels them at once.
 

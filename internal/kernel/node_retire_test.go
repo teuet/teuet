@@ -27,6 +27,18 @@ func TestDrainingNodeIsNotOnline(t *testing.T) {
 	equal(t, "worker accepts work again", (*view.Nodes.Value)[0].Healthy, true)
 }
 
+func TestDrainedWorkerLeavesSupervisorOnline(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID, Instance: "worker", Draining: true}))(t)
+	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID, Instance: "supervisor", Hosting: true}))(t)
+	view := unwrap(ff.svc.Now(ctx, owner.ID))(t)
+	node := (*view.Nodes.Value)[0]
+	equal(t, "drained worker takes no work", node.Healthy, false)
+	equal(t, "supervisor-only status", node.SupervisorOnly, true)
+	equal(t, "online node count", *view.NodeHealth.Value, 1)
+}
+
 func TestRetireNodeDrainsLeaseAndRevokesTokens(t *testing.T) {
 	for _, end := range []string{"completion", "expiry"} {
 		t.Run(end, func(t *testing.T) {
