@@ -297,6 +297,8 @@ An Ask that goes to the supervisor first keeps its human addressee and shows `su
 - O 1—n KR 1—n Dossier; Dossier n—n Dossier via `depends_on`.
 - Dossier 1—n Run; Run 1—n Artifact; Artifact 1—n Verdict.
 - Ask n—n Dossier; every steer attaches to exactly one dossier.
+  A member or their supervisor may open an Ask with no dossier for that member alone, naming any relevant goal in the question.
+  A run must name its own dossier.
 - Audit findings (§5.3) are records attached to dossiers, not core objects.
 
 #### 2.6.1 OKR restructuring
@@ -1630,6 +1632,8 @@ Digests to the person leave out what their active supervisor settles, and P0 fin
 There is **no** per-person cap on pending items.
 
 **Supervisor-first delivery.**
+An Ask without an item goes to the person, and their answer wakes their supervisor.
+It defaults to `keep_waiting` and may use `route_to_deputy`, but has no item to park.
 The Asks `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:`, `merge_conflict:` and work requests (§7.1) go to the supervisor first, except P0 Asks and Asks on irreversible items.
 The owner sees them and can answer throughout, but they stay out of what only the person can settle (§14.1), notifications and digests until there is no supervisor, the supervisor is absent (§5.1), four hours pass, or the supervisor hands the question over (§4.5).
 L0 then sends one notification with the reason, respecting quiet hours.

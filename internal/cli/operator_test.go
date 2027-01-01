@@ -352,6 +352,8 @@ func TestOperatorRouting(t *testing.T) {
 			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerPark, BaseRev: ptr(domain.Revision(4)), Payload: domain.SteerPayload{Park: &domain.ParkReason{Kind: domain.ParkSteer, Text: "Paused", ReactivateWhen: ptr(testTime)}}}}},
 		{args: "verdict --dossier d-1 --intent-rev 2 --artifact hash --decision reject --reason Failure --severity P1 --production-scenario Regression --idempotency-key v-1 --ask a-1", want: []any{"verdict", testActor,
 			kernel.VerdictRequest{DossierID: "d-1", IntentRev: 2, ArtifactSHA256: "hash", Decision: domain.DecisionReject, Reason: "Failure", Severity: ptr(domain.SeverityP1), ProductionScenario: "Regression", Provenance: domain.VerdictHuman, IdempotencyKey: "v-1", AskID: ptr(domain.ID("a-1"))}}},
+		{args: "ask open --kind product_tradeoff --question Which? --option yes --option no", want: []any{"ask open", testActor,
+			kernel.AskRequest{Kind: "product_tradeoff", Addressee: testActor.ID, DossierIDs: []domain.ID{}, Question: "Which?", Options: []string{"yes", "no"}}}},
 		{args: "ask open --kind authorization --question Proceed? --dossier d-1 --dossier d-2 --option yes --option no --deadline 2026-01-02T03:04:05Z --root-cause fixture --timeout park --tier P0", want: []any{"ask open", testActor,
 			kernel.AskRequest{Kind: "authorization", Addressee: testActor.ID, DossierIDs: []domain.ID{"d-1", "d-2"}, RootCauseKey: "fixture", Question: "Proceed?", Options: []string{"yes", "no"}, Deadline: ptr(testTime), TimeoutDefault: "park", Tier: "P0"}}},
 		{args: "ask answer --alert alert-1 --option changed --reason Shortened", want: []any{"answer alert", testActor, kernel.AlertAnswerRequest{AlertID: "alert-1", Option: "changed", Reason: "Shortened"}}},

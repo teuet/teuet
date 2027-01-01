@@ -213,6 +213,10 @@ var authorityTable = []row{
 	{entry: "POST /api/v1/asks", method: "OpenAsk", who: ownerSide, body: func(w *world, _ string) (domain.ID, fields) {
 		return "", fields{"kind": "product_tradeoff", "dossier_ids": []domain.ID{w.ids["open"]}, "question": "Which?", "options": []string{"a", "b"}, "timeout_default": "park"}
 	}},
+	{entry: "POST /api/v1/asks", method: "OpenAsk", note: "without an item",
+		who: authority{"own question", []string{owner, ownerL3, ownerSession, deputy, deputySession, otherMember, otherL3, spaceOwner, spaceOwnerSession},
+			[]string{ownerNode, otherNode, otherRun, viewer}},
+		body: at("", fields{"kind": "product_tradeoff", "question": "Which?", "options": []string{"a", "b"}})},
 	{entry: "POST /api/v1/asks", method: "OpenAsk", note: "work request", who: recordOnly, body: at("", fields{"addressee": "bob", "work": fields{"goal": "Please build it", "title": "Build it"}})},
 	{entry: "POST /api/v1/asks/{id}/answer", method: "AnswerAsk",
 		who: authority{"addressee", []string{owner}, []string{otherMember, otherL3, deputy, deputySession, otherRun, viewer}}, setup: (*world).ask, body: at("ask", fields{"option": "a"})},

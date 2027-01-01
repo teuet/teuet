@@ -1742,7 +1742,7 @@ func (c inboxEffects) EscalateAskTimeout(ctx context.Context, tx store.Tx, ask d
 				next.DossierIDs = append(next.DossierIDs, id)
 			}
 		}
-		if len(next.DossierIDs) > 0 {
+		if len(ask.DossierIDs) == 0 || len(next.DossierIDs) > 0 {
 			// Never join: l0 may change every item, so this could rewrite another owner's question.
 			_, err := cmd.insertAsk(next)
 			return err

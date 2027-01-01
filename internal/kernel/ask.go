@@ -72,8 +72,23 @@ func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRe
 		return domain.Ask{}, ErrForbidden
 	}
 	duration := askDuration(req.Kind)
-	if duration == 0 || !hasText(req.Question) || len(req.DossierIDs) == 0 {
-		return domain.Ask{}, invalid("Ask requires a kind, question and applicable dossiers")
+	if duration == 0 || !hasText(req.Question) {
+		return domain.Ask{}, invalid("use teuet ask open --kind KIND --question TEXT --option OPTION")
+	}
+	if len(req.DossierIDs) == 0 {
+		if actor.Kind == domain.PrincipalRun {
+			return domain.Ask{}, fmt.Errorf("%w: a run must name its own item with teuet ask open --dossier ITEM --kind KIND --question TEXT --option OPTION", ErrForbidden)
+		}
+		if !canPlan(actor) {
+			return domain.Ask{}, ErrForbidden
+		}
+		if req.Addressee != "" && req.Addressee != actor.ID {
+			return domain.Ask{}, fmt.Errorf("%w: without an item the addressee must be %s. For another member use teuet ask request --to MEMBER --goal TEXT --title TITLE", ErrForbidden, actor.ID)
+		}
+		if req.TimeoutDefault == domain.TimeoutPark {
+			return domain.Ask{}, invalid("without an item there is nothing to park. Use --timeout keep_waiting or --timeout route_to_deputy")
+		}
+		req.Addressee = actor.ID
 	}
 	if req.TimeoutDefault == "" {
 		req.TimeoutDefault = domain.TimeoutKeepWaiting
@@ -217,7 +232,8 @@ func (c command) openAsk(ask domain.Ask) (domain.Ask, error) {
 			return domain.Ask{}, err
 		}
 		for _, existing := range asks {
-			if existing.State != domain.AskOpen {
+			// A personal question cannot acquire an item through aggregation.
+			if existing.State != domain.AskOpen || (len(existing.DossierIDs) > 0) != (len(ask.DossierIDs) > 0) {
 				continue
 			}
 			if domain.SameMergeAuthorization(ask, existing) {
@@ -671,6 +687,9 @@ func (s *service) WithdrawAsk(ctx context.Context, actor domain.Principal, id do
 }
 
 func (c command) requireTimedOutQuestion(ask domain.Ask) error {
+	if len(ask.DossierIDs) == 0 && ask.KeepsWaiting(nil, "") {
+		return nil
+	}
 	if ask.State == domain.AskTimedOut {
 		for _, id := range ask.DossierIDs {
 			asks, err := c.tx.Asks(c.ctx, &id)

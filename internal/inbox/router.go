@@ -490,11 +490,13 @@ func buildGroups(asks []domain.Ask, alerts []domain.Alert, findings []domain.Aud
 	slices.SortFunc(orderedAsks, func(a, b domain.Ask) int { return cmp.Compare(a.ID, b.ID) })
 	for _, ask := range orderedAsks {
 		if ask.State != domain.AskOpen {
-			ask.DossierIDs = slices.DeleteFunc(slices.Clone(ask.DossierIDs), func(id domain.ID) bool {
-				return !ask.KeepsWaiting(asks, id)
-			})
-			if len(ask.DossierIDs) == 0 {
+			if !ask.KeepsWaiting(asks, "") {
 				continue
+			}
+			if len(ask.DossierIDs) > 1 {
+				ask.DossierIDs = slices.DeleteFunc(slices.Clone(ask.DossierIDs), func(id domain.ID) bool {
+					return !ask.KeepsWaiting(asks, id)
+				})
 			}
 			ask.SupervisorSince = nil
 			ask.OwnerReason = "The deadline passed. The question still needs your answer."
