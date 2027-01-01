@@ -16,6 +16,43 @@ import (
 	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
+func TestLostPermitRequiresExclusiveMarker(t *testing.T) {
+	ctx := t.Context()
+	const target = "refs/heads/main"
+	op := domain.SideEffectOpID("lost", 1, domain.ActionMerge, target)
+	root := initRepo(t)
+	base := commitFile(t, root, "f", "before", "base")
+	tip := branchFrom(t, root, "main", "fleet/delivery", "f", "after", "delivery")
+	lock := filepath.Join(root, ".git", OperationRef(op)+".lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ObserveLocal(ctx, root, target, op, tip, "first"); err == nil {
+		t.Fatal("reported absence while Git held the marker lock")
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []domain.ID{"first", "second"} {
+		late, err := PrepareLocalUpdate(ctx, root, op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if oid, err := ObserveLocal(ctx, root, target, op, tip, run); err != nil || oid != "" {
+			t.Fatalf("lost permit %s: %q, %v", run, oid, err)
+		}
+		if err := UpdateBranch(late, root, target, base, tip, op); !errors.Is(err, ErrRefTransactionRejected) {
+			t.Fatalf("late update %s: %v", run, err)
+		}
+	}
+	if head := rev(t, root, target); head != base {
+		t.Fatalf("late update moved the branch to %s", head)
+	}
+}
+
 func TestProtectedRefRecoversInterruptedCheckout(t *testing.T) {
 	root, base, tip, op := interruptCheckout(t)
 	const target = "refs/heads/main"

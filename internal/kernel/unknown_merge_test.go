@@ -81,24 +81,40 @@ func TestUnknownSideEffectRequiresOwner(t *testing.T) {
 }
 
 func TestResolveMergeAfterLeaseLoss(t *testing.T) {
-	t.Run("landed merge confirms", func(t *testing.T) {
+	t.Run("an answer cannot confirm the candidate", func(t *testing.T) {
 		ff, d, req, ask := loseMergeLease(t, false)
 		ctx := t.Context()
 		unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "resolved_committed"}))(t)
-		equal(t, "confirmed on answer", ff.dossier(d.ID).State, domain.DossierConfirmed)
+		equal(t, "waiting for observation", ff.dossier(d.ID).State, domain.DossierDelivered)
+		equal(t, "outcome", unwrap(ff.db.tx.SideEffect(ctx, req.OpID))(t).State, domain.SideEffectOutcomeUnknown)
 		check(t, ff.svc.Sweep(ctx))
 		assertOnlyOriginalMerge(t, ff, d.ID, req.RunID)
 	})
-	t.Run("landed merge keeps its delivery check", func(t *testing.T) {
+	t.Run("direct resolution also waits for the node", func(t *testing.T) {
 		ff, d, req, ask := loseMergeLease(t, true)
 		ctx := t.Context()
-		unwrap(ff.svc.ResolveSideEffect(ctx, owner, ResolveSideEffectRequest{
-			OpID: req.OpID, State: domain.SideEffectCommitted,
+		pending := unwrap(ff.svc.ResolveSideEffect(ctx, owner, ResolveSideEffectRequest{
+			OpID: req.OpID, State: domain.SideEffectCommitted, ResultRef: strings.Repeat("b", 40),
 		}))(t)
 		equal(t, "Ask withdrawn", unwrap(ff.svc.Ask(ctx, ask.ID))(t).State, domain.AskWithdrawn)
-		equal(t, "confirmed using delivery evidence", ff.dossier(d.ID).State, domain.DossierConfirmed)
+		equal(t, "candidate preserved", pending.ResultRef, recoveredMergeOID)
+		equal(t, "waiting for observation", pending.State, domain.SideEffectOutcomeUnknown)
+		equal(t, "delivery checks alone cannot confirm", ff.dossier(d.ID).State, domain.DossierDelivered)
 		check(t, ff.svc.Sweep(ctx))
 		assertOnlyOriginalMerge(t, ff, d.ID, req.RunID)
+		report := ResolveSideEffectRequest{OpID: req.OpID, RunID: req.RunID, State: domain.SideEffectCommitted}
+		if _, err := ff.svc.ResolveSideEffect(ctx, ff.nodeAct, report); err == nil {
+			t.Fatal("accepted a landing without a commit")
+		}
+		report.ResultRef = recoveredMergeOID
+		stale := report
+		stale.RunID = "older-run"
+		if _, err := ff.svc.ResolveSideEffect(ctx, ff.nodeAct, stale); !errors.Is(err, ErrStaleEpoch) {
+			t.Fatalf("older run's observation: %v", err)
+		}
+		unwrap(ff.svc.ResolveSideEffect(ctx, ff.nodeAct, report))(t)
+		equal(t, "observed", unwrap(ff.db.tx.SideEffect(ctx, req.OpID))(t).State, domain.SideEffectCommitted)
+		completeObservedMerge(t, ff, d, req)
 	})
 	t.Run("node read-back allows a completion receipt", func(t *testing.T) {
 		ff, d, req, ask := loseMergeLease(t, false)
@@ -107,15 +123,7 @@ func TestResolveMergeAfterLeaseLoss(t *testing.T) {
 			OpID: req.OpID, RunID: req.RunID, State: domain.SideEffectCommitted, ResultRef: recoveredMergeOID,
 		}))(t)
 		equal(t, "Ask withdrawn", unwrap(ff.svc.Ask(ctx, ask.ID))(t).State, domain.AskWithdrawn)
-		next := pullRole(t, ff, domain.RunMerge)
-		req.RunID, req.LeaseEpoch, req.LeaseNonce = next.Run.ID, next.Run.LeaseEpoch, next.LeaseNonce
-		fence := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
-		equal(t, "operation already committed", fence.SideEffect.State, domain.SideEffectCommitted)
-		equal(t, "no second publication", fence.Allowed, false)
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-			RunID: next.Run.ID, LeaseEpoch: next.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		}))(t)
-		equal(t, "confirmed after receipt", ff.dossier(d.ID).State, domain.DossierConfirmed)
+		completeObservedMerge(t, ff, d, req)
 	})
 	t.Run("unapplied merge is retried", func(t *testing.T) {
 		ff, _, req, ask := loseMergeLease(t, false)
@@ -129,6 +137,20 @@ func TestResolveMergeAfterLeaseLoss(t *testing.T) {
 		req.RunID, req.LeaseEpoch, req.LeaseNonce = retry.Run.ID, retry.Run.LeaseEpoch, retry.LeaseNonce
 		equal(t, "retry fence allowed", unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t).Allowed, true)
 	})
+}
+
+func completeObservedMerge(t *testing.T, ff *fleetFixture, d domain.Dossier, req CheckSideEffectRequest) {
+	t.Helper()
+	ctx := t.Context()
+	next := pullRole(t, ff, domain.RunMerge)
+	req.RunID, req.LeaseEpoch, req.LeaseNonce = next.Run.ID, next.Run.LeaseEpoch, next.LeaseNonce
+	fence := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
+	equal(t, "operation already committed", fence.SideEffect.State, domain.SideEffectCommitted)
+	equal(t, "no second publication", fence.Allowed, false)
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+		RunID: next.Run.ID, LeaseEpoch: next.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+	}))(t)
+	equal(t, "confirmed after receipt", ff.dossier(d.ID).State, domain.DossierConfirmed)
 }
 
 func assertOnlyOriginalMerge(t *testing.T, ff *fleetFixture, id, original domain.ID) {

@@ -54,6 +54,7 @@ type publication struct {
 	baseOID               string
 	notAppliedOID         string
 	checkedOID            string
+	closedMarker          string
 	preserveDirtyCheckout bool
 }
 

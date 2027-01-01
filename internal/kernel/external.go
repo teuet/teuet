@@ -65,7 +65,7 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 	for _, se := range effects {
 		if !merge.ExternalOpen(se) {
 			if landingUnrecorded(se) {
-				if repo, _, ok := mergeSideEffectRepo(ctx, r, repos, se); ok && nodeServesRepo(ctx, r, nodeID, repo.ID) {
+				if repo, branch, ok := mergeSideEffectRepo(ctx, r, repos, se); ok && nodeServesRepo(ctx, r, nodeID, repo.ID) {
 					run, err := r.Run(ctx, se.RunID)
 					if err != nil && !errors.Is(err, store.ErrNotFound) {
 						return nil, err
@@ -75,7 +75,8 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 						return nil, err
 					}
 					if run.NodeID == nodeID && publishTo == "" {
-						out = append(out, ExternalChange{OpID: se.OpID, RunID: se.RunID, RepoID: repo.ID})
+						out = append(out, ExternalChange{OpID: se.OpID, RunID: se.RunID, RepoID: repo.ID,
+							LocalRef: branch, ExternalRef: se.ResultRef})
 						continue
 					}
 				}

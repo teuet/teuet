@@ -359,6 +359,11 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 	publishTo := ""
 	if isShared {
 		publishTo = domain.SharedGitPrefix + target.URL + "#" + target.Branch
+	} else {
+		ctx, err = merge.PrepareLocalUpdate(ctx, repoRoot, opID)
+		if err != nil {
+			return "", err
+		}
 	}
 	req := kernelFenceRequest(ctx, token)
 	req.Publish = &kernel.MergeRefUpdate{RepoID: repoID, Root: repoRoot, NewOID: newOID,
@@ -422,15 +427,8 @@ func (g *localMergeGit) QueryOpID(ctx context.Context, repoRoot, targetRef strin
 		}
 		return false, true, "", nil
 	}
-	oid, err := merge.ReadOperation(ctx, repoRoot, opID)
-	if err != nil {
-		return false, false, "", err
-	}
-	if oid != "" {
-		return true, true, oid, nil
-	}
-	_, err = g.FetchRef(ctx, repoRoot, targetRef)
-	return false, err == nil, "", err
+	oid, err := merge.ObserveLocal(ctx, repoRoot, targetRef, opID, merge.PendingOIDFrom(ctx), "")
+	return oid != "", err == nil, oid, err
 }
 
 func (g *localMergeGit) DeleteTempRef(ctx context.Context, repoRoot, tempRef string) error {

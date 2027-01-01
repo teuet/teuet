@@ -730,6 +730,9 @@ func (c command) openOutcomeAsk(d domain.Dossier, se domain.SideEffect) error {
 		return nil
 	}
 	question := fmt.Sprintf("Side effect %s on %s has unknown outcome (%s); query target before retry", se.Action, se.Target, se.OpID)
+	if se.Action == domain.ActionMerge && !merge.IsExternal(se) {
+		question = fmt.Sprintf("The outcome of the merge on %s is unknown. The node will check the branch. Reporting it committed still requires that check.", se.Target)
+	}
 	if cause, local := nodeCause(se.Reason); local {
 		question = cause + " The item then goes on by itself."
 	}
@@ -761,9 +764,8 @@ func (c command) reconcileIrreversibleGrant(se domain.SideEffect) (domain.SideEf
 	if se.Action == domain.ActionMerge && !merge.IsExternal(se) && se.ResultRef == "" {
 		return c.saveSideEffectOutcome(se, domain.SideEffectFenceRejected, "", "grant_owner_lost: nothing was published", nil)
 	}
-	// The grant owner is lost. L0 holds no checkout to inspect, so the outcome stays
-	// undetermined until the node re-reports it or a human records it with
-	// `side-effect resolve` (SPEC §4.10.4).
+	// L0 holds no checkout. A lost local publication needs the run's node to
+	// inspect the branch, even when the owner reports a landing (SPEC §4.10.4).
 	return c.saveSideEffectOutcome(se, domain.SideEffectOutcomeUnknown, "", "grant_owner_lost: outcome undetermined", nil)
 }
 
@@ -779,6 +781,7 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 		return domain.SideEffect{}, invalid("side-effect resolution must be committed or fence_rejected")
 	}
 	return write(ctx, s, actor, func(c command) (domain.SideEffect, error) {
+		var observed domain.SideEffect
 		if actor.Kind == domain.PrincipalNode {
 			se, err := c.tx.SideEffect(ctx, req.OpID)
 			if err != nil {
@@ -796,34 +799,20 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 				return domain.SideEffect{}, err
 			}
 			repo, _, shared := sharedGitRepo(ctx, c.tx, repos, se)
-			landed := run.NodeID == actor.ID && landingUnrecorded(se)
-			if !pending && (landed || shared && nodeServesRepo(ctx, c.tx, actor.ID, repo.ID)) {
-				next, err := c.resolveSideEffect(req.OpID, req.State, req.ResultRef, req.Reason)
-				if err != nil {
-					return domain.SideEffect{}, err
-				}
-				if err := c.withdrawEffectAsks(next, domain.AboutUnknownOutcome); err != nil {
-					return next, err
-				}
-				if d, err := c.tx.Dossier(ctx, next.DossierID); err == nil {
-					if d, err = c.refreshWait(d); err == nil {
-						if next.State == domain.SideEffectFenceRejected {
-							_, err = c.reconcileDelivery(d, nil)
-						} else {
-							_, err = c.settle(d, "", nil, false)
-						}
-					}
-					if err != nil {
-						return next, err
-					}
-				}
-				return next, nil
-			}
-			if err != nil {
-				return domain.SideEffect{}, err
-			}
-			if run.NodeID != actor.ID || pending {
+			canObserve := shared && nodeServesRepo(ctx, c.tx, actor.ID, repo.ID)
+			if pending || run.NodeID != actor.ID && !canObserve {
 				return domain.SideEffect{}, ErrForbidden
+			}
+			if se.Action == domain.ActionMerge {
+				if req.RunID != se.RunID {
+					return domain.SideEffect{}, ErrStaleEpoch
+				}
+				if req.State == domain.SideEffectCommitted && !domain.ValidOID(req.ResultRef) {
+					return domain.SideEffect{}, invalid("the node must report the commit observed on the branch")
+				}
+				if landingUnrecorded(se) || canObserve {
+					observed = se
+				}
 			}
 		}
 		next, err := c.resolveSideEffect(req.OpID, req.State, req.ResultRef, req.Reason)
@@ -835,8 +824,41 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 		if err := c.withdrawEffectAsks(next, domain.AboutUnknownOutcome); err != nil {
 			return next, err
 		}
+		if observed.OpID != "" {
+			return next, c.finishMergeObservation(observed, next)
+		}
 		return next, c.settleResolvedMerge(next)
 	})
+}
+
+func landingNotice(se domain.SideEffect) string {
+	return noticeLocalMerge + ":" + string(se.RunID)
+}
+
+func (c command) finishMergeObservation(before, after domain.SideEffect) error {
+	d, err := c.tx.Dossier(c.ctx, after.DossierID)
+	if err != nil {
+		return err
+	}
+	if before.Reason == merge.ReasonSaidCommitted {
+		message := fmt.Sprintf("Node %s found commit %s on %s.", c.actor.ID, after.ResultRef, before.Target)
+		if after.State == domain.SideEffectFenceRejected {
+			message = fmt.Sprintf("Node %s found no landing mark or commit %s on %s. The merge was not applied.", c.actor.ID, before.ResultRef, before.Target)
+		}
+		if err := c.tell(landingNotice(before), d.Owner, message, d.ID); err != nil {
+			return err
+		}
+	}
+	d, err = c.refreshWait(d)
+	if err != nil {
+		return err
+	}
+	if after.State == domain.SideEffectFenceRejected {
+		_, err = c.reconcileDelivery(d, nil)
+	} else {
+		_, err = c.settle(d, "", nil, false)
+	}
+	return err
 }
 
 // settleResolvedMerge follows the normal acceptance path after the outcome Ask is closed.
@@ -886,7 +908,7 @@ func (c command) resolveSideEffect(opID domain.Hash, state domain.SideEffectStat
 			return se, nil
 		}
 	}
-	// A person can say that a merge landed without naming the commit. The commit is added later.
+	// Older records can have a committed merge with no recorded commit.
 	named := landingUnrecorded(se) && state == domain.SideEffectCommitted && domain.ValidOID(resultRef)
 	if se.State != domain.SideEffectOutcomeUnknown && !named {
 		return domain.SideEffect{}, store.ErrConflict
@@ -898,10 +920,25 @@ func (c command) resolveSideEffect(opID domain.Hash, state domain.SideEffectStat
 	if merge.IsExternal(se) && state == domain.SideEffectCommitted {
 		next.State, next.ResultRef, next.Reason = domain.SideEffectSubmitted, se.ResultRef, merge.ReasonSaidCommitted
 	}
+	if c.actor.Kind == domain.PrincipalHuman && state == domain.SideEffectCommitted && se.Action == domain.ActionMerge && !merge.IsExternal(se) {
+		publishTo, err := dispatch.RecordedPublishTo(c.ctx, c.tx, se)
+		if err != nil {
+			return se, err
+		}
+		if publishTo == "" {
+			// ResultRef is the permitted candidate. Only the run's node can establish where it landed.
+			next.State, next.ResultRef, next.Reason = domain.SideEffectOutcomeUnknown, se.ResultRef, merge.ReasonSaidCommitted
+			if err := c.tell(landingNotice(se), c.actor.ID, fmt.Sprintf("The landing on %s is unverified. Waiting for the node to check the branch.", se.Target), se.DossierID); err != nil {
+				return se, err
+			}
+		}
+	}
 	next.UpdatedAt = later(c.at, se.RequestedAt)
 
 	kind := domain.EventSideEffectCommitted
 	switch next.State {
+	case domain.SideEffectOutcomeUnknown:
+		kind = domain.EventSideEffectOutcomeUnknown
 	case domain.SideEffectFenceRejected:
 		kind = domain.EventSideEffectFenceRejected
 	case domain.SideEffectSubmitted:

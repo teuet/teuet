@@ -29,6 +29,7 @@ const (
 	noticeBatchRed            = "batch_red"     // <repository>:<branch>:<run>:<member>
 	noticeBranchChecks        = "branch_checks" // <repository>:<branch>:<commit>:<member>
 	noticeMergeDelayed        = "merge_delayed"
+	noticeLocalMerge          = "local_merge"
 	noticeNodeConfig          = "node_config" // <node>, as the two below
 	noticeUpgrade             = "upgrade_available"
 	noticeUpgradeRollback     = "upgrade_rollback"
@@ -233,7 +234,7 @@ func (c command) sweepNotices() error {
 			return err == nil && c.at.Unix() >= expires
 		case noticeExternal:
 			return strings.HasSuffix(rest, ":landed") && c.at.Sub(a.OpenedAt) >= endlessNoticeFor
-		case noticeRevoked:
+		case noticeRevoked, noticeLocalMerge:
 			return c.at.Sub(a.OpenedAt) >= endlessNoticeFor
 		case noticeMergeDelayed:
 			return !live[a.RootCauseKey]

@@ -1312,12 +1312,12 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 			t.Fatalf("resolution by unrelated node = %v, want ErrForbidden", err)
 		}
 
-		// Resolve after querying target by OpID.
+		// An owner's assertion cannot substitute for a local branch observation.
 		resolved := unwrap(ff.svc.ResolveSideEffect(ctx, owner, ResolveSideEffectRequest{
 			OpID: req.OpID, State: domain.SideEffectCommitted, ResultRef: "sha-published", Reason: "verified_on_target",
 		}))(t)
-		equal(t, "resolved committed", resolved.State, domain.SideEffectCommitted)
-		equal(t, "result ref", resolved.ResultRef, "sha-published")
+		equal(t, "awaiting observation", resolved.State, domain.SideEffectOutcomeUnknown)
+		equal(t, "no observed commit", resolved.ResultRef, "")
 		equal(t, "outcome_unknown Ask withdrawn", unwrap(ff.svc.Ask(ctx, asks[0].ID))(t).State, domain.AskWithdrawn)
 	})
 

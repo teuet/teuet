@@ -1043,8 +1043,14 @@ Every external side effect (push, merge, deploy, publish, delete, message on beh
    To update an open change, the publisher receives the `op_id` that opened it (§12.4).
    L0 still checks the current goal revision, delivery, lease, and authorization before granting the update.
 4. **Outcome unknown:** if a receipt is lost, the successor MUST query the target before acting again; blind retry is forbidden.
-   For a shared Git branch any node with the repository fetches the recorded remote, also after the registration changed, and the commit landed only if the branch contains it; for a local branch the run's node reads the mark the merge left.
-   When a person answers only that a merge landed, the node adds the commit.
+   For a shared Git branch any node with the repository fetches the recorded remote, also after the registration changed, and the commit landed only if the branch contains it.
+   For a local branch the run's node checks that the branch contains the marked commit or, without a landing mark, the permitted candidate.
+   When the node no longer runs the merge and finds no landing mark, it MUST first close the lost permit against any late Git update before reporting the candidate absent.
+   The branch update and its landing mark share a Git transaction that requires the mark to be absent or to match the closed permit seen before the final check.
+   Recovery takes that same ref by compare-and-swap with a distinct value for the lost run, so a new run can replace it and an old one cannot.
+   A definite absence releases the grant as `fence_rejected` and the delivery runs a new merge without an answer.
+   For a local branch, `resolved_committed` and `side-effect resolve` reporting a commit keep the outcome unknown until the node checks the branch.
+   L0 tells the owner what the node observed and records a landing only for a commit the node found on the branch.
    A merge whose owner is lost before the fence was granted is `fence_rejected` and runs again without an Ask.
    An outcome that cannot be determined suspends the action, ends the run as `outcome_unknown` and opens an `irreversible_risk` Ask.
 
