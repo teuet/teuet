@@ -310,6 +310,24 @@ func TestWorkMapObjectiveResults(t *testing.T) {
 		})()`); got != "" {
 			t.Errorf("%d: %s", width, got)
 		}
+		if width == 1280 {
+			// Resize the open list across both the phone and sidebar breakpoints.
+			for _, w := range []int{641, 768, 900, 960, 1024, 1280} {
+				setViewport(t, page, w, 1100, false)
+				if got := page.EvalString(t, `(() => {
+					const line = document.querySelector('.map-line[data-kr="kr-9-15"]');
+					const title = line.querySelector(".map-line-title");
+					const chips = line.querySelector(".kr-chips");
+					if (title.offsetWidth < 10 * parseFloat(getComputedStyle(title).fontSize) ||
+						chips.scrollWidth > chips.clientWidth || line.scrollWidth > line.clientWidth) {
+						return "title " + title.offsetWidth + "x" + title.offsetHeight + ", chips " + chips.clientWidth + "/" + chips.scrollWidth;
+					}
+					return "";
+				})()`); got != "" {
+					t.Errorf("%dpx: %s", w, got)
+				}
+			}
+		}
 		page.Click(t, ".map-lines .kr-more")
 		page.Wait(t, `document.querySelectorAll(".map-lines:not([hidden]) .map-line").length === 18 && !document.querySelector(".map-lines:not([hidden])").getAnimations({subtree:true}).length`)
 		page.Eval(t, `(() => {

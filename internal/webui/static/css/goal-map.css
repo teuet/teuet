@@ -62,7 +62,8 @@
 .map-objective::before { content: "▸"; color: var(--ink-faint); position: absolute; left: -3px; font-size: 11px; }
 .map-objective[aria-expanded="true"]::before { content: "▾"; }
 .map-lines { padding-top: 6px; }
-.map-line { display: grid; grid-template-columns: 9em minmax(0, 1fr) auto 6em; align-items: center; gap: 10px; padding: 6px; border-top: 1px solid var(--hair-a); }
+.map-line { display: grid; grid-template-columns: 9em minmax(0, 1fr) fit-content(35%) 6em; align-items: center; gap: 10px; padding: 6px; border-top: 1px solid var(--hair-a); }
+.map-line .chip { white-space: normal; }
 .map-line:hover { background: var(--hover); }
 .map-line > .mono, .map-line-title { overflow-wrap: anywhere; }
 .map-line-title { color: var(--ink); }
