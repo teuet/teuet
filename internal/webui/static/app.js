@@ -1123,6 +1123,15 @@ async function swapPage(page, fade) {
   await vt.updateCallbackDone;
 }
 
+async function refreshPanel(ctx, changed) {
+  try {
+    const [panel, board] = await Promise.all([import("./lib/item-detail.js"), api.boardView().fresh]);
+    await panel.refreshItem(ctx, board, changed);
+  } catch {
+    /* keep what is shown; the next live update retries */
+  }
+}
+
 async function renderActiveRoute({ silent = false, changed = null, navigation = false } = {}) {
   if (!state.loaded) return;
   const address = parseHash(window.location.hash);
@@ -1157,7 +1166,8 @@ async function renderActiveRoute({ silent = false, changed = null, navigation = 
       if (inPlace && mod.followHash?.(shown, ctx)) return;
       if (silent && mod.update && shown?.dataset.view === route.view) {
         await nextFrame();
-        if (seq === state.renderSeq) await mod.update(shown, ctx, changed);
+        // Work re-reads its own panel; over another page the shell does.
+        if (seq === state.renderSeq) await Promise.all([mod.update(shown, ctx, changed), overlay && refreshPanel(ctx, changed)]);
         return;
       }
       const page = el("div", { class: "page", dataset: { view: route.view } });

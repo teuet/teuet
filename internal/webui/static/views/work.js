@@ -173,6 +173,13 @@ function unfoldTo(c) {
   if (blk) unfoldKR(blk, c);
 }
 
+// The router attaches a new page after render and then places the scroll: a jump waits for both.
+function whenShown(fn) {
+  const { root, ctx } = W;
+  if (root.isConnected) fn();
+  else if (ctx.isCurrent?.(root) !== false) frame(() => W.root === root && whenShown(fn));
+}
+
 // selectCell reveals cell c's row: unfold its KR, mark it current, and glide if off-screen.
 function selectCell(c, resame, opts) {
   unfoldTo(c);
@@ -188,8 +195,7 @@ function selectCell(c, resame, opts) {
   const reveal = () => {
     if (row.isConnected) scrollToAndFlash(row, opts);
   };
-  if (row.isConnected) reveal();
-  else frame(reveal);
+  whenShown(reveal);
 }
 
 // pick selects an item: one history entry for the first selection, a replace for every move after it, so Back closes the panel.
@@ -1127,8 +1133,7 @@ export function followHash(root, ctx) {
       if (target.kind === "o") jumpTo(`o:${target.id}`, opts);
       else scrollToKR(target.id, opts);
     };
-    if (W.root.isConnected) jump();
-    else frame(jump);
+    whenShown(jump);
   } else if (id) {
     // Neither a cell nor an Objective/KR: let the panel open and report there is no such item (goal
     // item 1), naming it as the reader actually typed it, not the lowercased id used to match above.

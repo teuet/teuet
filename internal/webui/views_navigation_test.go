@@ -3,6 +3,7 @@ package webui_test
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -255,6 +256,56 @@ func TestNavigationWorkFolds(t *testing.T) {
 			}
 			page.Eval(t, `press("Escape")`)
 			page.Wait(t, `!document.querySelector(".w-reason")`)
+			page.AssertClean(t)
+		})
+	}
+}
+
+func TestNavigationItemPanelStaysLive(t *testing.T) {
+	var goal atomic.Value
+	h := newWorkShellWith(t, portalFixture(), false, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if id, ok := strings.CutPrefix(r.URL.Path, "/api/v1/views/dossiers/"); ok {
+				view := boardDossier(id)
+				view["dossier"].(map[string]any)["intent"] = map[string]any{"goal": goal.Load()}
+				writeTestJSON(w, http.StatusOK, view)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	h.attention = domain.AttentionView{L3: []domain.StatusLine{{
+		Group: domain.StatusSupervisor, DossierID: "d-O1.KR1.W1", Handle: "O1.KR1.W1", Title: "Review",
+	}}}
+	page, cancel := workBrowser(t)
+	defer cancel()
+	goal.Store("first goal")
+	page.Navigate(t, h.srv.URL+"/#/activity/decisions")
+	page.WaitSelector(t, ".decisions-l3-row")
+	page.Eval(t, `document.querySelector(".decisions-l3-row").click()`)
+	page.Wait(t, `document.querySelector("[data-item-panel] .ip-goal-text")?.textContent.includes("first goal")`)
+	goal.Store("second goal")
+	page.Eval(t, `document.querySelector("#btn-refresh").click()`)
+	page.Wait(t, `document.querySelector("[data-item-panel] .ip-goal-text")?.textContent.includes("second goal")`)
+	page.AssertClean(t)
+}
+
+func TestNavigationLinkIntoWorkReachesTarget(t *testing.T) {
+	h := newWorkShellWith(t, portalFixture(), false)
+	page, cancel := workBrowser(t)
+	defer cancel()
+	for _, target := range []struct{ handle, node string }{
+		{"O2", `.o-block:last-of-type`},
+		{"O2.KR1.W3", `.w-row[data-key="w:d-O2.KR1.W3"]`},
+	} {
+		t.Run(target.handle, func(t *testing.T) {
+			setViewport(t, page, 1280, 500, false)
+			page.Navigate(t, "about:blank")
+			page.Navigate(t, h.srv.URL+"/#/activity")
+			page.WaitSelector(t, ".view-activity")
+			page.Eval(t, fmt.Sprintf(`location.hash = "#/work/%s"`, target.handle))
+			page.Wait(t, fmt.Sprintf(`(() => { const r = document.querySelector(%q)?.getBoundingClientRect();
+				return scrollY > 0 && r && r.top < innerHeight && r.bottom > 0 })()`, target.node))
 			page.AssertClean(t)
 		})
 	}
