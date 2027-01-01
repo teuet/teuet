@@ -110,6 +110,38 @@ func TestDetailFoldGeometry(t *testing.T) {
 	}
 }
 
+func TestDetailRefreshKeepsHistory(t *testing.T) {
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			p := openDetailPage(t, newDetailFixture(), "#/work", 760)
+			setViewport(t, p.Page, width, 760, width == 390)
+			p.Eval(t, `window.__warm().then(() => true)`)
+			p.fetchOverride(t, `if (window.updated) j.evidence = {event_ids: ["one", "two"]};`)
+			p.Eval(t, `window.rows = 20; const send = window.fetch;
+				window.fetch = (url, opts) => String(url).includes("/audit?") ? Promise.resolve(Response.json({
+					items: Array.from({length: window.rows}, (_, i) => ({event_id: "e" + i, kind: "changed"}))
+				})) : send(url, opts); true`)
+			p.open("O4.KR2.W8", "")
+			p.Eval(t, `window.q = s => document.querySelector(s);
+				window.summary = q(".ip-history summary");
+				summary.click()`)
+			p.Wait(t, `q(".ip-history-body .ip-fold")`)
+			p.Eval(t, `q(".ip-history-body .ip-fold summary").click();
+				summary.focus();
+				window.updated = true;
+				window.rows = 21`)
+			p.Eval(t, `(async () => {
+				const board = await __warm();
+				await __detail.refreshItem(__ctx, board, new Set(["d-w8"]));
+				return true;
+			})()`)
+			p.Wait(t, `q(".ip-history-body").querySelectorAll(".ip-history-row").length === 21`)
+			p.eq("earlier rows stay unfolded", `String(q(".ip-history-body .ip-fold").open)`, "true")
+			p.eq("history summary keeps focus", `String(document.activeElement === summary)`, "true")
+		})
+	}
+}
+
 // animateLog records every Element.animate call from now on, so a test can say which nodes ran which animation.
 const animateLog = `window.__anims = []; const o = Element.prototype.animate; Element.prototype.animate = function (f, opts) { const animation = o.apply(this, arguments); window.__anims.push({ cls: String(this.className), dur: opts && opts.duration, keys: JSON.stringify(f), animation }); return animation; }; true`
 

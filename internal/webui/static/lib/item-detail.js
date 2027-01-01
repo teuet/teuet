@@ -787,7 +787,7 @@ function historySection(view) {
       if (!details.isConnected || pending !== request) return;
       summary.textContent = t("detail.history.count", { n: rows.length });
       const content = rows.length ? renderHistoryRows(rows, view.steer_texts || []) : [el("p", { class: "muted small" }, t("detail.history.empty"))];
-      changeHeight(details, () => body.replaceChildren(...content));
+      changeHeight(details, () => replaceRows(body, content));
     }).catch(() => {
       if (details.isConnected && pending === request) {
         changeHeight(details, () => body.replaceChildren(el("p", { class: "muted small" }, t("detail.history.unavailable"))));
@@ -1461,13 +1461,18 @@ function paintContent(entry) {
   if (changed(records, view.intent_history, view.attempts, view.decisions, view.cost, view.evidence)) {
     const open = (title, events = [], hashes = []) => ctx.openEvidence?.({ title, eventIDs: events, artifactHashes: hashes, dossierID: d.id });
     const link = (key, n, events, hashes) => recordLink(t(`detail.records.${key}`, { n }), () => open(t(`detail.records.${key}`, { n, v: "" }).trim(), events, hashes));
-    records.replaceChildren(el("h3", { class: "ip-label" }, t("detail.records")), el("div", { class: "ip-records-line" },
+    const heading = el("h3", { class: "ip-label" }, t("detail.records"));
+    const line = el("div", { class: "ip-records-line" },
       link("intent", (view.intent_history || []).length, (view.intent_history || []).map((x) => x.event_id), []),
       link("attempts", (view.attempts || []).length, [], (view.attempts || []).flatMap((a) => a.artifact_hashes || [])),
       link("decisions", (view.decisions || []).length, (view.decisions || []).map((x) => x.event_id), []),
       recordLink(el("span", {}, t("detail.records.cost", { v: "" }).trim(), " ", renderReading(view.cost, fmtUSD, { showBasis: false })),
-        () => open(t("detail.records.cost", { v: "" }).trim(), view.evidence?.event_ids, view.evidence?.artifact_hashes))),
-      history || historySection(view));
+        () => open(t("detail.records.cost", { v: "" }).trim(), view.evidence?.event_ids, view.evidence?.artifact_hashes)));
+    // The history node stays in place: moving it would drop the focus inside it.
+    if (history) {
+      records.children[0].replaceWith(heading);
+      records.children[1].replaceWith(line);
+    } else records.replaceChildren(heading, line, historySection(view));
   }
   if (changed("history", view.evidence?.event_ids, view.steer_texts)) history?.refresh(view);
   if (!S.bar?.querySelector("[data-reason-form]") && changed("bar", d.state, d.owner, visibleItemAsks(view), ctx.isHuman)) {
