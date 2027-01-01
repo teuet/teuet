@@ -108,6 +108,15 @@ func TestFloatingLayersUnified(t *testing.T) {
 		if (!isGone()) return "not-gone-after-exit:" + sel;
 		return "";
 	};
+	// A render can cancel the entry or replace the panel, so look again after each wait.
+	window.__settledItemPanel = async () => {
+		for (;;) {
+			const panel = document.querySelector(".item-panel");
+			const running = panel.getAnimations().filter((a) => a.playState === "running");
+			if (!running.length) return panel;
+			await Promise.allSettled(running.map((a) => a.finished));
+		}
+	};
 	window.__checkItemExit = (panel, anim) => {
 		const [start, end] = anim.effect.getKeyframes();
 		const travel = panel.dataset.mode === "sheet" ? "translateY(100%)" : "translateX(24px)";
@@ -310,8 +319,7 @@ func TestFloatingLayersUnified(t *testing.T) {
 
 		// A click on the page beside the desktop panel starts the same exit as its close button.
 		if got := page.EvalString(t, `(async () => {
-			const panel = document.querySelector(".item-panel");
-			await Promise.all(panel.getAnimations().map(a => a.finished));
+			const panel = await window.__settledItemPanel();
 			document.querySelector("#view-root").click();
 			const dismissed = panel.inert;
 			if (!dismissed) panel.querySelector("[data-close]").click();
@@ -357,10 +365,10 @@ func TestFloatingLayersUnified(t *testing.T) {
 		while (!document.querySelector('.item-panel[data-mode="sheet"]') && Date.now() < deadline) {
 			await new Promise((r) => setTimeout(r, 15));
 		}
-		const panel = document.querySelector('.item-panel[data-mode="sheet"]');
+		if (!document.querySelector('.item-panel[data-mode="sheet"]')) return "phone-sheet-did-not-open";
+		const panel = await window.__settledItemPanel();
 		const scrim = document.querySelector(".ip-scrim");
-		if (!panel || !scrim) return "phone-sheet-did-not-open";
-		await Promise.all(panel.getAnimations().map(a => a.finished));
+		if (panel.dataset.mode !== "sheet" || !scrim) return "phone-sheet-did-not-open";
 		scrim.click();
 		const panelInert = panel.inert === true && panel.dataset.leaving === "true" && getComputedStyle(panel).pointerEvents === "none";
 		const scrimInert = scrim.inert === true && scrim.dataset.leaving === "true" && getComputedStyle(scrim).pointerEvents === "none";
