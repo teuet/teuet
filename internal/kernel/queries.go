@@ -63,7 +63,13 @@ func (s *service) Digests(ctx context.Context, kind string) ([]domain.Digest, er
 }
 
 func (s *service) Audit(ctx context.Context, filter store.AuditFilter) ([]domain.AuditRow, error) {
-	return read(ctx, s.cfg.ReadDB, func(r store.Reader) ([]domain.AuditRow, error) { return r.Audit(ctx, filter) })
+	return read(ctx, s.cfg.ReadDB, func(r store.Reader) ([]domain.AuditRow, error) {
+		rows, err := r.Audit(ctx, filter)
+		for i := range rows {
+			err = errors.Join(err, hideWords(&rows[i]))
+		}
+		return rows, err
+	})
 }
 
 // NotifierStatus reports the secondary push channel's configuration and recent health exactly as
@@ -146,7 +152,13 @@ func (s *service) Outbox(ctx context.Context, after int64, limit int) ([]domain.
 	if after < 0 || limit <= 0 {
 		return nil, invalid("outbox needs a nonnegative cursor and positive limit")
 	}
-	return read(ctx, s.db, func(r store.Reader) ([]domain.OutboxRow, error) { return r.Outbox(ctx, after, limit) })
+	return read(ctx, s.db, func(r store.Reader) ([]domain.OutboxRow, error) {
+		rows, err := r.Outbox(ctx, after, limit)
+		for i := range rows {
+			err = errors.Join(err, hideWords(&rows[i].Event))
+		}
+		return rows, err
+	})
 }
 
 // notesAfterDelivery returns the messages the delivery did not take into account: those

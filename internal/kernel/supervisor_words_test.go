@@ -39,9 +39,7 @@ func TestWordsToASupervisorAreNeverForgotten(t *testing.T) {
 	equal(t, "a person's own words", words[0].Kind, noticeWord)
 	equal(t, "another supervisor's words are a request", words[2].Kind, noticeRequest)
 	equal(t, "author", words[2].Author, bobL3)
-	if strings.Contains(words[2].Text, "carol@") {
-		t.Fatalf("words are not redacted: %q", words[2].Text)
-	}
+	equal(t, "words are kept as said", words[2].Text, "Please land the schema first; mail carol@example.invalid")
 
 	same := func(name string, got, want []domain.WaitNotice) {
 		t.Helper()
@@ -157,9 +155,11 @@ func TestWordsWithoutASupervisorReachThePerson(t *testing.T) {
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
 	unwrap(svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: alice.ID, Timezone: "UTC"}))(t)
-	for _, text := range []string{"The parser is done", "The schema is next"} {
+	for _, text := range []string{"The parser is done", "The schema is in /home/bob/schema.sql"} {
 		unwrap(svc.SayToSupervisor(ctx, bob, SayToSupervisorRequest{To: alice.ID, Text: text}))(t)
 	}
 	pushes := unwrap(svc.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventInboxPushRequested}}))(t)
 	equal(t, "notifications", len(pushes), 2)
+	text, _ := changeString(pushes[1], "text")
+	equal(t, "a notification is redacted", text, "bob said to your supervisor (say-2): The schema is in [REDACTED_PATH]")
 }

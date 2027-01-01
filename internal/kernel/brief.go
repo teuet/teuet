@@ -155,6 +155,13 @@ func (s *service) L3Brief(ctx context.Context, actor domain.Principal, owner dom
 		if err != nil {
 			return domain.L3Brief{}, err
 		}
+		if owner != actor.ID { // the space owner reads only their own words as said
+			for i := range brief.Words {
+				if w := &brief.Words[i]; w.Author.ID != actor.ID {
+					w.Text = redact(w.Text)
+				}
+			}
+		}
 		last, err := lastRulesRead(ctx, r, owner)
 		unread = owner == actor.ID && brief.ActivePolicyVer != last
 		return brief, err

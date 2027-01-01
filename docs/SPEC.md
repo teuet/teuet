@@ -1901,7 +1901,7 @@ Cursor and untold news are in one private file, written before the next wait; wi
   An untold rejection or reopening by a person stays on its item's line beside the state of now until it is told once.
   Without other news it sends nothing.
   What L0 does not answer for goes as it is.
-- On each tick with an idle session all news and reminders go as one message: what persons said first, redacted, at most 60 lines and 12 KiB, the rest counted.
+- On each tick with an idle session all news and reminders go as one message: what persons said first, all redacted except words to the supervisor, at most 60 lines and 12 KiB, the rest counted.
   Each thing is said in its latest state.
   An open decision or alert is named when an event woke for it, its text is new or changed, or a reminder is due, else counted.
   Each question reminder takes one line with its item, question and answer command.
@@ -1923,7 +1923,8 @@ Cursor and untold news are in one private file, written before the next wait; wi
 
 **Words to a supervisor.**
 `teuet say --to <member> "<text>"`, by a person or another member's supervisor, needs no item.
-L0 refuses a secret, redacts the text and records it with author, time and a handle `say-<n>`.
+L0 refuses a secret and records the text as said, with author, time and a handle `say-<n>`.
+Only the speaker, the member and the member's supervisor read it as said; every other reader gets it redacted (§9.9).
 Words of anybody but the member are a `request`, never an order.
 Every brief lists them in full until `teuet say --close <handle> "<where it went>"`.
 
@@ -2388,6 +2389,8 @@ Text ingested by observers (commit messages, issues, web pages, chat) MUST be ha
 
 ### 9.9 Redaction
 Session content in team-visible views is redacted (paths, hosts, tokens, credentials).
+Words to a supervisor (§7.8) are stored as said and redacted in audit and event reads, notifications and the brief another member reads.
+A placeholder names what it hides in brackets, such as `[REDACTED_PATH]`, and holds no part of it.
 A status 500 logs one line: method, route pattern, redacted cause.
 
 ### 9.10 Autonomy policy

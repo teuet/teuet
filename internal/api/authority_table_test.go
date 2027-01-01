@@ -506,6 +506,81 @@ func TestAuthorityTable(t *testing.T) {
 	}
 }
 
+// told is a response that ends its request once it holds the words, as the event stream never ends.
+type told struct {
+	*httptest.ResponseRecorder
+	end context.CancelFunc
+}
+
+func (r told) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(domain.EventSupervisorTold)) {
+		defer r.end()
+	}
+	return r.ResponseRecorder.Write(p)
+}
+
+func (r told) WriteString(s string) (int, error) { return r.Write([]byte(s)) }
+
+// TestWordsToASupervisorAreReadOnlyByItsSide reads every GET entry as everybody after bob told his
+// supervisor a path.
+func TestWordsToASupervisorAreReadOnlyByItsSide(t *testing.T) {
+	const path, hidden = "/home/bob/notes/plan-b.md", "[REDACTED_PATH]"
+	w := newSeed(t).world(t, row{})
+	w.must("POST /api/v1/l3/say", owner, "", fields{"to": "bob", "text": "Read " + path + " first"})
+	read := func(entry, query, as string) string {
+		ctx, end := context.WithCancel(t.Context())
+		defer end()
+		_, route, _ := strings.Cut(entry, " ")
+		req := httptest.NewRequestWithContext(ctx, "GET", wildcardSegment.ReplaceAllString(route, string(w.ids["open"]))+query, nil)
+		req.Header.Set("Authorization", "Bearer "+w.callers[as].token)
+		if w.callers[as].session {
+			req.Header.Set(L3SessionHeader, "1."+browserTestProof)
+		}
+		res := told{httptest.NewRecorder(), end}
+		w.h.ServeHTTP(res, req)
+		return res.Body.String()
+	}
+	for _, as := range []string{owner, ownerL3} {
+		for _, entry := range []string{"GET /api/v1/l3/brief", "GET /api/v1/l3/wait"} {
+			if body := read(entry, "", as); !strings.Contains(body, "Read "+path+" first") {
+				t.Errorf("%s: %s lacks the words as said: %s", as, entry, body)
+			}
+		}
+	}
+	shown := map[string]bool{} // who reads the words redacted, and where
+	for as, c := range w.callers {
+		if c.member == "bob" {
+			continue
+		}
+		w.actAs(as)
+		for _, rec := range *newTestServer(t, Config{Service: w.svc}).routes(TransportHTTP).registered {
+			if !strings.HasPrefix(rec.pattern, "GET ") {
+				continue
+			}
+			for _, query := range []string{"", "?owner=bob"} {
+				if rec.pattern == "GET /api/v1/l3/wait" && query == "" {
+					continue // waits for news of their own, and there is none
+				}
+				body := read(rec.pattern, query, as)
+				if strings.Contains(body, path) {
+					t.Errorf("%s reads the path at %s%s", as, rec.pattern, query)
+				}
+				if strings.Contains(body, "Read "+hidden+" first") {
+					shown[as+" "+rec.pattern] = true
+				}
+			}
+		}
+	}
+	for _, want := range []string{
+		otherMember + " GET /api/v1/audit", otherL3 + " GET /api/v1/events", otherMember + " GET /api/v1/events/stream",
+		viewer + " GET /api/v1/events/stream", spaceOwner + " GET /api/v1/l3/brief",
+	} {
+		if !shown[want] {
+			t.Errorf("%s does not show the words redacted", want)
+		}
+	}
+}
+
 // TestLocalCommandsRunAsTheLocalOwner covers POST /command, whose handler is in internal/cli.
 func TestLocalCommandsRunAsTheLocalOwner(t *testing.T) {
 	w := newSeed(t).world(t, row{})

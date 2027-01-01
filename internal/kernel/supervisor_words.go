@@ -28,7 +28,8 @@ type SayToSupervisorRequest struct {
 }
 
 // SayToSupervisor records words to a supervisor, or where they went, as an event on the member
-// (SPEC §7.8). The audit log is their only record: what is open is what was not closed.
+// (SPEC §7.8). The audit log is their only record: what is open is what was not closed. Words are
+// kept as said, and hideWords redacts them for everybody else.
 func (s *service) SayToSupervisor(ctx context.Context, actor domain.Principal, req SayToSupervisorRequest) (domain.WaitNotice, error) {
 	if !canPlan(actor) {
 		return domain.WaitNotice{}, ErrForbidden
@@ -39,13 +40,13 @@ func (s *service) SayToSupervisor(ctx context.Context, actor domain.Principal, r
 	if len(domain.SecretHits("", []byte(req.Text))) > 0 {
 		return domain.WaitNotice{}, invalid("secret detected in the text; remove secrets before saying it")
 	}
-	text := strings.TrimSpace(redact(req.Text))
+	text := strings.TrimSpace(req.Text)
 	if req.Close != "" {
 		return plannerWrite(ctx, s, actor, func(c command) (domain.WaitNotice, error) {
 			if req.To != "" && req.To != c.planner.MemberID {
 				return domain.WaitNotice{}, ErrForbidden
 			}
-			return c.closeWord(c.planner.MemberID, req.Close, text)
+			return c.closeWord(c.planner.MemberID, req.Close, redact(text))
 		})
 	}
 	if !memberID(req.To) {
@@ -81,7 +82,7 @@ func (c command) sayWord(member domain.ID, text string) (domain.WaitNotice, erro
 	if err != nil || hasSupervisor || c.actor.ID == member {
 		return word, err
 	}
-	return word, c.notifyMember(member, domain.EntityMember, member+":"+domain.ID(word.Handle), nil, fmt.Sprintf("%s said to your supervisor (%s): %s", c.actor, word.Handle, text))
+	return word, c.notifyMember(member, domain.EntityMember, member+":"+domain.ID(word.Handle), nil, fmt.Sprintf("%s said to your supervisor (%s): %s", c.actor, word.Handle, redact(text)))
 }
 
 func (c command) closeWord(member domain.ID, handle, text string) (domain.WaitNotice, error) {
@@ -115,6 +116,17 @@ func wordNotice(ev domain.AuditRow) domain.WaitNotice {
 	}
 	text, _ := changeString(ev, "text")
 	return domain.WaitNotice{Kind: kind, Handle: ev.Detail.ReasonCode, Author: ev.Actor, Text: text, At: ev.At}
+}
+
+// hideWords redacts the words to a supervisor in an event that leaves L0 for everybody.
+func hideWords(ev *domain.AuditRow) error {
+	if ev.Kind != domain.EventSupervisorTold {
+		return nil
+	}
+	text, _ := changeString(*ev, "text")
+	changes, err := fieldChange[any](nil, "text", nil, redact(text))
+	ev.Detail.Changes = changes
+	return err
 }
 
 // openWords returns what was said to the member's supervisor and is not closed, oldest first.

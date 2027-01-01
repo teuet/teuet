@@ -159,6 +159,22 @@ func TestIdleHostedSessionIsWokenOnce(t *testing.T) {
 	h.woken([]string{"word say-1: Hold the release"})
 }
 
+// A supervisor reads what was said to it as said, also when it is said again; other news is redacted.
+func TestHostedWakeKeepsPathsInWords(t *testing.T) {
+	const said, other = "Read /home/alice/notes/plan.md first", "/home/alice/other.md"
+	h := newNewsHost(t)
+	h.status = "busy"
+	h.say("say-1", said)
+	h.events = append(h.events, domain.WaitInboxResult{Count: 1, Summary: []string{"Landed " + other},
+		Notices: []domain.WaitNotice{{Kind: "remark", DossierID: "item", Handle: "item-a", Text: "See " + other}}})
+	h.ticks(time.Minute)
+	h.status = sessionIdle
+	h.ticks(2 * time.Minute)
+	h.woken([]string{"word say-1: " + said, "Landed [REDACTED_PATH]", "See [REDACTED_PATH]"})
+	h.ticks(l3OpenWordDelay + time.Minute)
+	h.woken([]string{l3OpenWordAgain, "word say-1: " + said})
+}
+
 func TestBusyHostedSessionGetsAllNewsTogether(t *testing.T) {
 	h := newNewsHost(t)
 	h.status = "busy"
@@ -843,10 +859,6 @@ func TestNewsMessageLimits(t *testing.T) {
 	long, _ := newsMessage(l3NewsHeader, []string{strings.Repeat("ü", 20_000), "next"}, "")
 	if len(long) > l3NewsMaxBytes+100 || !strings.Contains(long, "…") {
 		t.Fatalf("long line gives %d bytes", len(long))
-	}
-	secret := "AKIA" + strings.Repeat("A", 16)
-	if text, _ := newsMessage(l3NewsHeader, []string{"key " + secret}, ""); strings.Contains(text, secret) {
-		t.Fatal("the message carries a secret")
 	}
 	text, kept = newsMessage(l3NewsHeader, lines, "\n"+contextPayHintMessage)
 	if strings.Count(text, "\n") != l3NewsMaxLines-1 || kept != 57 || !strings.HasSuffix(text, contextPayHintMessage) {
