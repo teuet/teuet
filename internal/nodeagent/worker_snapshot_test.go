@@ -174,7 +174,7 @@ func TestWorkerDeliversWorktree(t *testing.T) {
 				t.Fatalf("RunOnce = (%v, %v), receipts = %+v", worked, err, client.receipts)
 			}
 			receipt := client.receipts[0]
-			ref := "refs/heads/" + fleetBranch(*run.DossierID, run.ID)
+			ref := "refs/heads/" + domain.FleetBranch(*run.DossierID, run.ID)
 			if state == "missing identity" {
 				want := "no configured Git identity"
 				if receipt.Outcome != domain.RunFailed || receipt.ErrorClass != string(plugin.ErrorFailure) ||

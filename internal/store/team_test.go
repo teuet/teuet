@@ -44,13 +44,6 @@ func testTeamRecords(t *testing.T, open func() *ledgerDB) {
 	delegated := relayed
 	delegated.ID, delegated.IdempotencyKey, delegated.Provenance = "verdict-b", "delegated", domain.VerdictL3Delegated
 	delegated.GrantRef, delegated.OnBehalfOf, delegated.SourceMsgID, delegated.Quote = string(grant.ID), nil, "", ""
-	steer := domain.Steer{
-		ID: "steer-a", DossierID: dossier.ID, Author: l3, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
-		Disposition: domain.SteerApplied, CreatedAt: testTime, Live: true,
-	}
-	// IDs are random: the later message may well have the lower one.
-	laterSteer := steer
-	laterSteer.ID, laterSteer.CreatedAt = "steer-0", testTime.Add(time.Second)
 	issued := event("token-issue", domain.EventTokenIssued, domain.EntityToken, token.ID)
 	must(t, db.Update(ctx, func(tx Tx) error {
 		must(t, tx.InsertToken(ctx, token, issued))
@@ -63,8 +56,7 @@ func testTeamRecords(t *testing.T, open func() *ledgerDB) {
 			e := event(verdict.ID+"-record", domain.EventVerdictRecorded, domain.EntityVerdict, verdict.ID)
 			must(t, tx.InsertVerdict(ctx, verdict, e))
 		}
-		must(t, tx.InsertSteer(ctx, laterSteer, event("add-later-steer", domain.EventSteerApplied, domain.EntitySteer, laterSteer.ID)))
-		return tx.InsertSteer(ctx, steer, event("add-steer", domain.EventSteerApplied, domain.EntitySteer, steer.ID))
+		return nil
 	}))
 
 	initial := readEvents(t, db)
@@ -77,12 +69,6 @@ func testTeamRecords(t *testing.T, open func() *ledgerDB) {
 		verdicts, err := r.VerdictsOf(ctx, nil)
 		must(t, err)
 		equal(t, verdicts, []domain.Verdict{relayed, delegated})
-		steers, err := r.AllSteers(ctx)
-		must(t, err)
-		equal(t, steers, []domain.Steer{laterSteer, steer})
-		checkValue(t, []domain.Steer{steer, laterSteer}, r.Steers, ctx, dossier.ID)
-		checkValue(t, []domain.Steer{steer, laterSteer}, r.PendingLiveMessages, ctx, dossier.ID)
-
 		profile, err := r.TeamMember(ctx, member.ID)
 		must(t, err)
 		equal(t, profile.Timezone, "UTC")
@@ -152,6 +138,38 @@ func testTeamRecords(t *testing.T, open func() *ledgerDB) {
 		equal(t, members, []domain.TeamMember{member})
 		return nil
 	}))
+}
+
+func TestSteerRoundTrip(t *testing.T) {
+	onBothStores(t, func(t *testing.T, open func() *ledgerDB) {
+		ctx := t.Context()
+		db := open()
+		dossier := makeDossier("team-dossier")
+		insertDossiers(t, db, dossier)
+		l3 := domain.Principal{ID: "l3-1", Kind: domain.PrincipalL3}
+		steer := domain.Steer{
+			ID: "steer-a", DossierID: dossier.ID, Author: l3, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
+			Disposition: domain.SteerApplied, CreatedAt: testTime, Live: true,
+		}
+		// IDs are random: the later message may well have the lower one.
+		laterSteer := steer
+		laterSteer.ID, laterSteer.CreatedAt = "steer-0", testTime.Add(time.Second)
+		steer.DeliveredAt = &testTime
+		must(t, db.Update(ctx, func(tx Tx) error {
+			must(t, tx.InsertSteer(ctx, laterSteer, event("add-later-steer", domain.EventSteerApplied, domain.EntitySteer, laterSteer.ID)))
+			return tx.InsertSteer(ctx, steer, event("add-steer", domain.EventSteerApplied, domain.EntitySteer, steer.ID))
+		}))
+		must(t, db.View(ctx, func(r Reader) error {
+			checkValue(t, steer, r.Steer, ctx, steer.ID)
+			steers, err := r.AllSteers(ctx)
+			must(t, err)
+			equal(t, steers, []domain.Steer{laterSteer, steer})
+			checkValue(t, []domain.Steer{steer, laterSteer}, r.Steers, ctx, dossier.ID)
+			checkValue(t, []domain.Steer{laterSteer}, r.PendingLiveMessages, ctx, dossier.ID)
+
+			return nil
+		}))
+	})
 }
 
 // Rows of earlier versions name a supervisor; reading joins them and writing leaves them alone.

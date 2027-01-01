@@ -102,7 +102,7 @@ func (c command) prepareWorkRequest(req AskRequest) (domain.Ask, domain.WorkRequ
 		options = []string{"accept", "refuse"}
 		question = workRequestQuestion(c.actor, addressee, forDossier, w)
 	}
-	deadline := c.at.Add(askDuration(domain.AskProductTradeoff))
+	deadline := c.at.Add(domain.AskProductTradeoff.DefaultDuration())
 	if req.Deadline != nil {
 		deadline = utc(*req.Deadline)
 	}

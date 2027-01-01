@@ -19,7 +19,7 @@ func askRequest(d domain.Dossier) AskRequest {
 	}
 }
 
-func TestAskDeadlinesAndTimeoutBehavior(t *testing.T) {
+func TestAskDefaultDeadlines(t *testing.T) {
 	for _, tc := range []struct {
 		kind      domain.AskKind
 		duration  time.Duration

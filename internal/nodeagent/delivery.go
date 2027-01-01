@@ -394,7 +394,7 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 	}
 	root := wt.Path
 	if realWorktree && repoRoot != "" && err == nil && !designOnly {
-		wt.Branch = fleetBranch(worktreeOwner(run), run.ID)
+		wt.Branch = domain.FleetBranch(worktreeOwner(run), run.ID)
 		if publishErr := manager.publishWorker(ctx, repoRoot, wt); publishErr != nil {
 			err = fmt.Errorf("publish worker branch: %w", publishErr)
 		} else {

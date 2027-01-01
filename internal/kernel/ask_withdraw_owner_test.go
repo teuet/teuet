@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
 )
 
 func TestAddresseeWithdrawalAppliesTimeoutDefault(t *testing.T) {
@@ -44,6 +45,11 @@ func TestAddresseeWithdrawalAppliesTimeoutDefault(t *testing.T) {
 				item := f.dossier(d.ID)
 				equal(t, "item state", item.State, tc.wantState)
 				equal(t, "item wait", item.WaitingOn, tc.wantWait)
+			}
+			if tc.wantAsk == domain.AskTimedOut {
+				ev := unwrap(f.db.tx.LatestAudit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskTimedOut}}))(t)
+				equal(t, "timeout actor", ev.Actor, tc.by)
+				equal(t, "timeout reason", ev.Detail.ReasonCode, string(tc.timeout))
 			}
 		})
 	}

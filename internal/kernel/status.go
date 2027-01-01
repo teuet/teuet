@@ -211,7 +211,7 @@ func (s *service) loadStatusWaits(ctx context.Context, r store.Reader, w *workFa
 			continue
 		}
 		supervisor := domain.Principal{ID: d.Owner, Kind: domain.PrincipalL3}
-		grant, err := grants.accepting(func(domain.AuthorizationGrant) domain.Principal { return supervisor }, d, asOf)
+		grant, err := grants.accepting(supervisor, d, asOf)
 		if err != nil {
 			return err
 		}

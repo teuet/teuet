@@ -1731,7 +1731,7 @@ func (c inboxEffects) EscalateAskTimeout(ctx context.Context, tx store.Tx, ask d
 		next := domain.Ask{
 			Kind: ask.Kind, Addressee: *member.DeputyID, RootCauseKey: ask.RootCauseKey, Question: ask.Question,
 			Options: ask.Options, Tier: ask.Tier, State: domain.AskOpen, OpenedAt: cmd.at,
-			Deadline: cmd.at.Add(askDuration(ask.Kind)), TimeoutDefault: domain.TimeoutKeepWaiting,
+			Deadline: cmd.at.Add(ask.Kind.DefaultDuration()), TimeoutDefault: domain.TimeoutKeepWaiting,
 		}
 		for _, id := range ask.DossierIDs {
 			d, err := tx.Dossier(ctx, id)
@@ -2289,7 +2289,7 @@ func (c command) holdForUnknownModel(d domain.Dossier, run domain.Run, errMsg st
 		RootCauseKey: domain.AboutUnknownModel.Key(string(d.ID)),
 		Question:     msg + ". Route this item to another model or cancel?",
 		Options:      []string{"cancel"},
-		Deadline:     c.at.Add(askDuration(domain.AskProductTradeoff)), TimeoutDefault: domain.TimeoutKeepWaiting,
+		Deadline:     c.at.Add(domain.AskProductTradeoff.DefaultDuration()), TimeoutDefault: domain.TimeoutKeepWaiting,
 		Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
 	})
 	return err
@@ -2382,7 +2382,7 @@ func (c command) openHoldAsk(d domain.Dossier, key, question string, options ...
 	ask := domain.Ask{
 		Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
 		RootCauseKey: key, Question: question, Options: options,
-		Deadline: c.at.Add(askDuration(domain.AskProductTradeoff)), TimeoutDefault: domain.TimeoutKeepWaiting,
+		Deadline: c.at.Add(domain.AskProductTradeoff.DefaultDuration()), TimeoutDefault: domain.TimeoutKeepWaiting,
 		Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
 	}
 	if ask.Is(domain.AboutReworkCap) || ask.Is(domain.AboutWakeBudget) {

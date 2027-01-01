@@ -3878,7 +3878,10 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 		}
 		candidate := merge.Candidate{
 			DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: worker,
-			Branch: fleetWorkerBranch(d.ID, worker), TargetRef: ref,
+			TargetRef: ref,
+		}
+		if worker != "" {
+			candidate.Branch = domain.FleetBranch(d.ID, worker)
 		}
 		for _, t := range d.RepoTargets {
 			if t.RepoID == repoID {
@@ -3964,12 +3967,4 @@ func succeededWorkerID(ctx context.Context, tx store.Reader, d *domain.Dossier) 
 		}
 	}
 	return best.ID, nil
-}
-
-// fleetWorkerBranch matches the node worktree branch fleet/<dossier>/<run>.
-func fleetWorkerBranch(dossierID, runID domain.ID) string {
-	if runID == "" {
-		return ""
-	}
-	return "fleet/" + domain.FleetPathSegment(string(dossierID)) + "/" + domain.FleetPathSegment(string(runID))
 }

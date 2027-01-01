@@ -503,7 +503,7 @@ func (r *ledgerReader) OldestPressingAsk(ctx context.Context, owner domain.ID) (
 
 const steerColumns = `id, dossier_id, author_id, author_kind, on_behalf_of, source_msg_id, kind, scope,
 	base_rev, applied_rev, overrides_json, payload_json, unsolicited, ask_id, disposition, created_at,
-	live, target_run_id, delivered_at, reply, replied_at`
+	live, target_run_id, delivered_at`
 
 func scanSteer(row scanner) (domain.Steer, error) {
 	var d domain.Steer
@@ -511,7 +511,7 @@ func scanSteer(row scanner) (domain.Steer, error) {
 	err := row.Scan(&d.ID, &d.DossierID, &d.Author.ID, &d.Author.Kind, &d.OnBehalfOf, textColumn(&d.SourceMsgID), &d.Kind, &d.Scope,
 		&d.BaseRev, &d.AppliedRev, &ignoredOverrides, jsonColumn{value: &d.Payload},
 		&d.Unsolicited, &d.AskID, &d.Disposition, timestampColumn{&d.CreatedAt},
-		&d.Live, &d.TargetRunID, timestampColumn{&d.DeliveredAt}, textColumn(&d.Reply), timestampColumn{&d.RepliedAt})
+		&d.Live, &d.TargetRunID, timestampColumn{&d.DeliveredAt})
 	return d, err
 }
 

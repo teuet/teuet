@@ -3,7 +3,22 @@ package domain
 import (
 	"slices"
 	"strings"
+	"time"
 )
+
+// DefaultDuration returns the Ask deadline interval (SPEC §2.5), or zero for an unknown kind.
+func (kind AskKind) DefaultDuration() time.Duration {
+	switch kind {
+	case AskAuthorization, AskIrreversibleRisk:
+		return 24 * time.Hour
+	case AskProductTradeoff:
+		return 48 * time.Hour
+	case AskFieldAcceptance:
+		return 72 * time.Hour
+	default:
+		return 0
+	}
+}
 
 // AskTopic is what an Ask is about, set where it is opened. The RootCauseKey starts with it.
 type AskTopic string

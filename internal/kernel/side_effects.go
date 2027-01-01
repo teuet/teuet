@@ -374,7 +374,7 @@ func (c command) openAuthorizationAsk(d domain.Dossier, opID domain.Hash, questi
 	_, err := c.openAsk(domain.Ask{
 		Kind: domain.AskAuthorization, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
 		RootCauseKey: domain.AboutAuthorization.Key(string(opID)), Question: question,
-		Options: []string{"approve", "deny"}, Deadline: c.at.Add(askDuration(domain.AskAuthorization)),
+		Options: []string{"approve", "deny"}, Deadline: c.at.Add(domain.AskAuthorization.DefaultDuration()),
 		TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
 	})
 	return err
@@ -740,7 +740,7 @@ func (c command) openOutcomeAsk(d domain.Dossier, se domain.SideEffect) error {
 		RootCauseKey:   domain.AboutUnknownOutcome.Key(string(se.OpID)),
 		Question:       question,
 		Options:        []string{"resolved_committed", "resolved_not_applied", "park"},
-		Deadline:       c.at.Add(askDuration(domain.AskIrreversibleRisk)),
+		Deadline:       c.at.Add(domain.AskIrreversibleRisk.DefaultDuration()),
 		TimeoutDefault: domain.TimeoutKeepWaiting,
 		Tier:           domain.InboxP0,
 		State:          domain.AskOpen,

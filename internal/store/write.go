@@ -763,7 +763,7 @@ func (t *ledgerTx) InsertSteer(ctx context.Context, d domain.Steer, e domain.Aud
 	return t.insertRecord(ctx, e, domain.EntitySteer, d.ID, "steers", steerColumns,
 		d.ID, d.DossierID, d.Author.ID, d.Author.Kind, d.OnBehalfOf, nullString(d.SourceMsgID), d.Kind, d.Scope,
 		d.BaseRev, d.AppliedRev, "[]", jsonColumn{value: payload}, d.Unsolicited, d.AskID, d.Disposition, d.CreatedAt.UnixMicro(),
-		d.Live, d.TargetRunID, unixMicro(d.DeliveredAt), nullString(d.Reply), unixMicro(d.RepliedAt))
+		d.Live, d.TargetRunID, unixMicro(d.DeliveredAt))
 }
 
 // MarkLiveMessagesDelivered sets delivered_at for a live steer note once the node

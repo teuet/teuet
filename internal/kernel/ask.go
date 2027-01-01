@@ -24,19 +24,6 @@ func questionItem(d domain.Dossier) string {
 	return fmt.Sprintf("item %s (%q)", d.Handle.Handle, redact(d.DisplayTitle()))
 }
 
-func askDuration(kind domain.AskKind) time.Duration {
-	switch kind {
-	case domain.AskAuthorization, domain.AskIrreversibleRisk:
-		return 24 * time.Hour
-	case domain.AskProductTradeoff:
-		return 48 * time.Hour
-	case domain.AskFieldAcceptance:
-		return 72 * time.Hour
-	default:
-		return 0
-	}
-}
-
 func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRequest) (domain.Ask, error) {
 	if req.Work != nil {
 		if req.RootCauseKey != "" {
@@ -74,7 +61,7 @@ func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRe
 	if !canPlan(actor) && actor.Kind != domain.PrincipalRun && actor != l0 {
 		return domain.Ask{}, ErrForbidden
 	}
-	duration := askDuration(req.Kind)
+	duration := req.Kind.DefaultDuration()
 	if duration == 0 || !hasText(req.Question) {
 		return domain.Ask{}, invalid("use teuet ask open --kind KIND --question TEXT --option OPTION")
 	}
@@ -657,23 +644,10 @@ func (s *service) WithdrawAsk(ctx context.Context, actor domain.Principal, id do
 			return ask, nil
 		}
 		if outsider && ask.State == domain.AskOpen {
-			at := later(c.at, ask.OpenedAt)
-			ask.State, ask.ClosedAt = domain.AskTimedOut, &at
-			if err := c.tx.UpdateAsk(ctx, domain.AskOpen, ask, c.askEvent(ask, domain.EventAskTimedOut, string(ask.TimeoutDefault))); err != nil {
+			event := c.event(domain.EventAskTimedOut, domain.EntityAsk, ask.ID, nil)
+			ask, err = inbox.TimeoutAsk(ctx, c.tx, inboxEffects{command: c}, ask, event)
+			if err != nil {
 				return domain.Ask{}, err
-			}
-			effects := inboxEffects{command: c}
-			switch ask.TimeoutDefault {
-			case domain.TimeoutPark:
-				for _, dossierID := range ask.DossierIDs {
-					if err := effects.ParkForAskTimeout(ctx, c.tx, dossierID, ask.ID, c.at); err != nil {
-						return domain.Ask{}, err
-					}
-				}
-			case domain.TimeoutRouteToDeputy:
-				if err := effects.EscalateAskTimeout(ctx, c.tx, ask, c.at); err != nil {
-					return domain.Ask{}, err
-				}
 			}
 			if err := c.refreshAskDossiers(ask, ""); err != nil {
 				return domain.Ask{}, err
@@ -843,7 +817,7 @@ func (c command) answeringGrant(ask domain.Ask) (domain.ID, error) {
 
 // actingGrant finds a grant under which the approval of the acting L3 confirms d, or "".
 func (c command) actingGrant(d domain.Dossier) (domain.ID, error) {
-	return c.grants().accepting(func(domain.AuthorizationGrant) domain.Principal { return c.actor }, d, c.at)
+	return c.grants().accepting(c.actor, d, c.at)
 }
 
 // applyAnswer applies what an answered hold or operation Ask means for

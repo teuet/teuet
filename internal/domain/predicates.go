@@ -19,6 +19,11 @@ func IsFleetBranch(ref string) bool {
 	return strings.HasPrefix(strings.TrimPrefix(ref, "refs/heads/"), "fleet/")
 }
 
+// FleetBranch names the branch holding a run's delivery.
+func FleetBranch(dossierID, runID ID) string {
+	return "fleet/" + FleetPathSegment(string(dossierID)) + "/" + FleetPathSegment(string(runID))
+}
+
 // FleetPathSegment makes an identifier safe for fleet branch and worktree paths.
 func FleetPathSegment(raw string) string {
 	var b strings.Builder

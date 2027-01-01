@@ -65,7 +65,6 @@ func (m Machine) UsableCores() int {
 type RunLimitKind string
 
 const (
-	LimitNone       RunLimitKind = ""
 	LimitPool       RunLimitKind = "pool"
 	LimitMemory     RunLimitKind = "memory"
 	LimitCPU        RunLimitKind = "cpu"
