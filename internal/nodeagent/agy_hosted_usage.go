@@ -106,7 +106,7 @@ func scanAgyTranscript(dir string) (sessionReading, int) {
 	last, firstCall := -1, true
 	var total int64
 	var parts domain.TokenParts
-	complete, moved := true, false
+	complete, moved, toolResult := true, false, false
 	for scanner.Scan() {
 		var s agyStep
 		if json.Unmarshal(scanner.Bytes(), &s) != nil || s.Index == nil || *s.Index < 0 {
@@ -120,8 +120,14 @@ func scanAgyTranscript(dir string) (sessionReading, int) {
 			r.payback.known = false
 		}
 		last = *s.Index
+		// A tool can write the marker after its creation. The first following
+		// system message bounds its completion when the file time is no longer useful.
+		if toolResult && s.Type == "SYSTEM_MESSAGE" && s.Created.After(r.movedAt) {
+			r.movedAt = s.Created
+		}
 		// A finished step of the model without tool calls is a tool result or the end of a turn.
 		moved = s.Source == "MODEL" && s.Status != "RUNNING" && len(s.ToolCalls) == 0
+		toolResult = moved && s.Type != "PLANNER_RESPONSE"
 		if moved {
 			r.movedAt = s.Created
 			if s.Type == "PLANNER_RESPONSE" {

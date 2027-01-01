@@ -190,6 +190,7 @@ func TestAttentionEndsWhenTheTranscriptGoesOn(t *testing.T) {
 		{"codex tool result", "rollout-example.jsonl", readCodexRollout, codex, codexResult},
 		{"codex end of turn", "rollout-example.jsonl", readCodexRollout, codex, codexEnd},
 		{"agy tool result", ".system_generated/logs/transcript_full.jsonl", readAgyTranscript, agy, agyResult},
+		{"agy tool result before a system message", ".system_generated/logs/transcript_full.jsonl", readAgyTranscript, agyRunning, agyResult + "\n" + agyNotice},
 		{"agy end of turn", ".system_generated/logs/transcript_full.jsonl", readAgyTranscript, agy, agyEnd},
 		{"agy end of turn before a system message", ".system_generated/logs/transcript_full.jsonl", readAgyTranscript, agy, agyEnd + "\n" + agyNotice},
 		{"agy running tool, then its result", ".system_generated/logs/transcript_full.jsonl", readAgyTranscript, agyRunning, agyResult},
