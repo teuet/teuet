@@ -33,6 +33,7 @@ const state = {
   pollTimer: null,
   loginPrompted: false,
   attention: 0, // items waiting on the human; the Needs-you badge, the title prefix and the Activity tab count
+  gettingStarted: 0,
   sseStatus: "", // unset until the stream reports, so the boot label stays "Connecting…"
   loaded: false,
   announce: null,
@@ -341,6 +342,7 @@ function showSignInLanding() {
   stopSSE();
   stopPolling();
   state.me = null;
+  state.gettingStarted = 0;
   state.loaded = false;
   state.renderSeq++;
   renderSignedOutPage();
@@ -354,6 +356,7 @@ function showDemoLanding() {
   stopSSE();
   stopPolling();
   state.me = null;
+  state.gettingStarted = 0;
   state.loaded = false;
   state.renderSeq++;
   dom.viewRoot.replaceChildren();
@@ -519,6 +522,7 @@ async function handleLogout() {
   stopSSE();
   stopPolling();
   state.me = null;
+  state.gettingStarted = 0;
   state.loaded = false;
   state.renderSeq++;
   renderSignedOutPage();
@@ -1042,6 +1046,7 @@ function buildContext(route, seq = state.renderSeq) {
     route,
     isCurrent: (root) => state.route?.view === route.view && (!root || root.isConnected || seq === state.renderSeq),
     me: state.me,
+    gettingStarted: state.gettingStarted,
     health: state.health,
     isHuman: isHuman(state.me),
     navigate,
@@ -1258,6 +1263,11 @@ export async function start() {
   onLangChange(() => {
     applyLanguage();
     renderActiveRoute();
+  });
+  document.getElementById("btn-start")?.addEventListener("click", () => {
+    state.gettingStarted++;
+    navigate("#/work");
+    window.scrollTo(0, 0);
   });
   dom.btnLang?.addEventListener("click", () => setLang(getLang() === "en" ? "zh" : "en"));
   dom.btnTheme?.addEventListener("click", () => keys.announce(toggleTheme()));

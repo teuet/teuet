@@ -3,7 +3,7 @@
 // for) lives in the URL fragment and is read here client-side only — it is never sent to any
 // server (K5; see internal/cli/tokens.go joinURL).
 
-import { el, renderSwitch } from "../lib/components.js";
+import { copyBlock, el, renderSwitch } from "../lib/components.js";
 import { getLang, registerMessages, setLang, t } from "../lib/i18n.js";
 import { messages as joinMessages } from "../lib/messages/join.js";
 registerMessages(joinMessages);
@@ -17,33 +17,6 @@ const PLATFORMS = ["macos", "linux", "wsl"];
 // plain text and <code> nodes el() wants as children, so the page never shows a raw backtick.
 function renderInlineText(text) {
   return text.split(/`([^`]+)`/g).map((part, i) => (i % 2 === 1 ? el("code", {}, part) : part));
-}
-
-// The copy button sits inside the code block's own top-right corner (overlaid, not a row above
-// it) so each step's block starts directly under its heading instead of costing it a line.
-function copyBlock(text) {
-  const pre = el("pre", { class: "code-block mono", dataset: { joinCmd: "" } }, text);
-  const btn = el(
-    "button",
-    {
-      type: "button",
-      class: "btn btn-ghost btn-sm code-block-copy",
-      onclick: async () => {
-        try {
-          await navigator.clipboard.writeText(text);
-          btn.textContent = t("join.copied");
-        } catch {
-          btn.textContent = t("join.copyFailed");
-        } finally {
-          setTimeout(() => {
-            btn.textContent = t("join.copy");
-          }, 1600);
-        }
-      },
-    },
-    t("join.copy"),
-  );
-  return el("div", { class: "code-block-wrap" }, pre, btn);
 }
 
 // Every platform runs the same `teuet` commands (one static binary, no per-OS path), but what those

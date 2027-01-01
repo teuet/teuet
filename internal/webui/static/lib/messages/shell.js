@@ -5,6 +5,7 @@ export const messages = {
   // Chrome (index.html)
   "shell.brandHome": { en: "teuet home", zh: "teuet 首页" },
   "shell.navLabel": { en: "Destinations", zh: "目的地" },
+  "shell.start": { en: "Getting started", zh: "新手说明" },
   "shell.account": { en: "Account", zh: "账户" },
   "shell.search": { en: "Search", zh: "搜索" },
   "shell.needsYou": { en: "{n} only you can decide", zh: "{n} 项仅你能决定" },

@@ -48,7 +48,4 @@ export const messages = {
     en: "Installs a systemd --user unit inside WSL. If systemd is missing, set `systemd=true` under `[boot]` in /etc/wsl.conf, run `wsl --shutdown` and reopen WSL.",
     zh: "在 WSL 中安装 systemd --user 单元。若缺少 systemd，在 /etc/wsl.conf 的 `[boot]` 下设置 `systemd=true`，运行 `wsl --shutdown` 后重新打开 WSL。",
   },
-  "join.copy": { en: "Copy", zh: "复制" },
-  "join.copied": { en: "Copied", zh: "已复制" },
-  "join.copyFailed": { en: "Copy failed; select the text and copy it manually.", zh: "复制失败，请手动选中并复制。" },
 };

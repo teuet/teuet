@@ -17,6 +17,10 @@ const joinTrialGoal = "In the provided output directory, write result.txt contai
 
 var joinTrialFile = domain.Check{ID: JoinTrialCheck, Kind: domain.CheckProbe, Required: true, Spec: "grep -qx ready result.txt"}
 
+func isJoinTrial(d domain.Dossier) bool {
+	return len(d.RepoTargets) == 0 && d.Intent.Goal == joinTrialGoal && slices.Contains(d.Intent.Acceptance, joinTrialFile)
+}
+
 type JoinTrialRequest struct {
 	NodeID domain.ID
 	Model  string
@@ -56,8 +60,7 @@ func (s *service) JoinTrial(ctx context.Context, actor domain.Principal, req Joi
 			if err != nil {
 				return "", err
 			}
-			if d.Owner != actor.ID || len(d.RepoTargets) != 0 || d.Intent.Goal != joinTrialGoal ||
-				!slices.Contains(d.Intent.Acceptance, joinTrialFile) || !slices.Contains(d.RequiredCapabilities, "machine:"+string(node.ID)) {
+			if d.Owner != actor.ID || !isJoinTrial(d) || !slices.Contains(d.RequiredCapabilities, "machine:"+string(node.ID)) {
 				return "", store.ErrConflict
 			}
 			view, err := c.trialEvidence(d)

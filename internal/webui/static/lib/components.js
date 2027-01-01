@@ -154,6 +154,33 @@ export function renderHandle(handle, extraClass = "") {
   return el("span", { class: cls }, ...handleChildren(handle));
 }
 
+export function copyButton(text, className = "") {
+  const btn = el("button", {
+    type: "button", class: `btn btn-ghost btn-sm ${className}`,
+    onclick: async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = t("common.copied");
+      } catch {
+        btn.classList.add("copy-failed");
+        btn.textContent = t("common.copyFailed");
+      } finally {
+        setTimeout(() => {
+          btn.classList.remove("copy-failed");
+          btn.textContent = t("common.copy");
+        }, 1600);
+      }
+    },
+  }, t("common.copy"));
+  return btn;
+}
+
+export function copyBlock(text) {
+  return el("div", { class: "code-block-wrap" },
+    el("pre", { class: "code-block mono", dataset: { joinCmd: "" } }, text),
+    copyButton(text, "code-block-copy"));
+}
+
 export function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   if (attrs && typeof attrs === "object") {

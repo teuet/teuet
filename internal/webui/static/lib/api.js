@@ -211,10 +211,10 @@ export function sameItem(cell, ref) {
   return cell?.dossier_id?.toLowerCase() === key || cell?.handle?.toLowerCase() === key;
 }
 
-export function getTeam({ member_id, dossier_id, from, to, cursors } = {}, opts) {
+export function getTeam({ member_id, dossier_id, from, to, cursors, all } = {}, opts) {
   const cursorParams = {};
   for (const [field, cursor] of Object.entries(cursors || {})) cursorParams[`${field}_cursor`] = cursor;
-  const qs = buildQuery({ member_id, dossier_id, from, to, ...cursorParams });
+  const qs = buildQuery({ member_id, dossier_id, from, to, all, ...cursorParams });
   return requestJSON(`/api/v1/views/team${qs}`, opts);
 }
 
