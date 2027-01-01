@@ -45,17 +45,18 @@ func HostL3Backoff(n int) time.Duration {
 	return d
 }
 
-const (
-	// HostL3HardRotateThresholdPct is the inclusive hard threshold for context left.
-	HostL3HardRotateThresholdPct = 12.0
-	// HostL3CompactFallbackDelay gives a hard-threshold compact wake time to take effect.
-	HostL3CompactFallbackDelay = 2 * time.Minute
-)
+// HostL3CompactFallbackDelay gives a hard-threshold compact wake time to take effect.
+const HostL3CompactFallbackDelay = 2 * time.Minute
 
-// ShouldRotateHostedL3Hard reports whether a known context reading at an idle point
-// qualifies for hard context management.
-func ShouldRotateHostedL3Hard(contextLeftPct *float64, idle bool) bool {
-	return idle && contextLeftPct != nil && *contextLeftPct <= HostL3HardRotateThresholdPct
+// HostL3NearlyFullPct is the inclusive share of context left at which a session is nearly full:
+// 20 % or 50,000 tokens, whichever comes first, but never before half the window is used.
+// Runtimes compact by themselves at about 85 %, or a fixed reserve (Claude: about 33,000 tokens)
+// below the window, which is a larger share of a small one. An unknown window (0) uses 20 %.
+func HostL3NearlyFullPct(window int) float64 {
+	if window <= 0 {
+		return 20
+	}
+	return min(50, max(20, 100*50_000/float64(window)))
 }
 
 type l3Session struct {

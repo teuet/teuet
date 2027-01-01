@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"strings"
@@ -164,6 +165,7 @@ func (h *hostL3Supervisor) readContext(procs *hostedProcesses) (*float64, bool, 
 	if h.spec.ContextWindow <= 0 && r.file.vendor == "claude" && h.sessionPath != "" {
 		r.window = claudeContextWindow(h.sessionPath, r.usage.Session)
 	}
+	h.contextWindow = cmp.Or(max(0, h.spec.ContextWindow), r.window)
 	pct, reason := r.contextLeft(h.spec.ContextWindow)
 	return pct, r.idle, reason
 }

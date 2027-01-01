@@ -51,14 +51,23 @@ func RecordClaudeContext(input io.Reader, output io.Writer) error {
 		return err
 	}
 	var status struct {
-		Session string       `json:"session_id"`
-		Window  claudeWindow `json:"context_window"`
+		Session string `json:"session_id"`
+		Window  struct {
+			Size  int     `json:"context_window_size"`
+			Input int     `json:"total_input_tokens"`
+			Used  float64 `json:"used_percentage"`
+		} `json:"context_window"`
 	}
 	if err := json.NewDecoder(input).Decode(&status); err != nil {
 		return err
 	}
-	status.Window.Session = status.Session
-	data, err := json.Marshal(status.Window)
+	// Claude rounds the used share of its auto-compact window, which can be far below the model's
+	// window, so one more percent gives a lower bound that grows exact as the context fills.
+	window := claudeWindow{Session: status.Session, Size: status.Window.Size}
+	if status.Window.Input > 0 && status.Window.Used > 0 {
+		window.Size = min(window.Size, int(100*float64(status.Window.Input)/(status.Window.Used+1)))
+	}
+	data, err := json.Marshal(window)
 	if err != nil {
 		return err
 	}

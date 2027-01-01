@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // TestL3BriefWithin10KBWithJournal covers SPEC §7.8's requirement 2: `l3 brief` folds in the
@@ -53,5 +54,29 @@ func TestL3BriefJournalShowsStaleness(t *testing.T) {
 	equal(t, "stale journal reported as not ready", brief.Journal.Ready, false)
 	if brief.Journal.At.After(brief.AsOf) {
 		t.Fatalf("journal At %v is after the brief's own AsOf %v", brief.Journal.At, brief.AsOf)
+	}
+}
+
+func TestL3BriefSaysWhereTheFullJournalIsWhenCut(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	notice := "Full text: `teuet l3 journal show --owner " + string(owner.ID) + "`]"
+	for i, tc := range []struct {
+		content string
+		cut     bool
+	}{
+		{strings.Repeat("j", l3BriefJournalBodyCap), false},
+		{strings.Repeat("日", l3BriefJournalBodyCap/3+1), true},
+	} {
+		unwrap(f.svc.L3JournalSet(ctx, owner, L3JournalRequest{Owner: owner.ID, ExpectedVersion: ptr(i), Content: tc.content}))(t)
+		journal := unwrap(f.svc.L3Brief(ctx, owner, owner.ID))(t).Journal
+		equal(t, "journal cut", journal.Truncated, tc.cut)
+		equal(t, "cut notice with the command", strings.HasSuffix(journal.Body, notice), tc.cut)
+		if len(journal.Body) > l3BriefJournalBodyCap || !utf8.ValidString(journal.Body) {
+			t.Fatalf("journal body = %d bytes, valid UTF-8 %t", len(journal.Body), utf8.ValidString(journal.Body))
+		}
+		if !tc.cut {
+			equal(t, "uncut journal", journal.Body, tc.content)
+		}
 	}
 }

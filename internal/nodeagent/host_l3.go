@@ -277,6 +277,7 @@ type hostL3Supervisor struct {
 	// carried into the next heartbeat's HostedL3Report (SPEC §7.8, requirement 4).
 	lastContextLeftPct           *float64
 	lastContextUnavailableReason string
+	contextWindow                int // Window of the latest reading, 0 when unknown.
 
 	exited chan struct{}
 
@@ -1376,15 +1377,20 @@ func (h *hostL3Supervisor) tendPendingCompact(ctx context.Context, idle bool) (b
 	p.Attempts++
 	p.IdleSince = h.now()
 	h.savePendingCompact()
-	if pct2 != nil && *pct2 <= kernel.HostL3HardRotateThresholdPct {
+	if h.nearlyFull(pct2) {
 		h.hardWokenAt = p.IdleSince
 	}
 	return true, nil
 }
 
+// nearlyFull reports whether a known reading has reached the threshold for the session's window.
+func (h *hostL3Supervisor) nearlyFull(pct *float64) bool {
+	return pct != nil && *pct <= kernel.HostL3NearlyFullPct(h.contextWindow)
+}
+
 // shouldRotate applies the configured context policy to a live session (SPEC §7.8): compact or
 // rotate only when the supervisor saved a ready journal for this idle window AND compacting pays,
-// or after a new ready save following the nearly-full (12% left) warning.
+// or after a new ready save following the nearly-full warning.
 func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle bool) (bool, error) {
 	policy := h.spec.ContextPolicy
 	if policy == HostL3ContextOff {
@@ -1395,12 +1401,12 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 	if h.pendingCompact == nil && h.readyVersion > 0 && ((h.readySeenIdle && !idle) || h.payback.calls > h.readyCalls) {
 		h.expireReady()
 	}
-	if pct != nil && *pct > kernel.HostL3HardRotateThresholdPct {
+	hard := h.nearlyFull(pct)
+	if pct != nil && !hard {
 		h.hardAsked = false
 		h.hardWokenAt = time.Time{}
 	}
 	pays, _ := h.contextPays()
-	hard := pct != nil && *pct <= kernel.HostL3HardRotateThresholdPct
 	if hard && idle && !h.hardWokenAt.IsZero() {
 		return h.now().Sub(h.hardWokenAt) >= kernel.HostL3CompactFallbackDelay, nil
 	}
@@ -1457,7 +1463,7 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 		return false, nil
 	}
 	pays2, _ := h.contextPays()
-	hard2 := pct2 != nil && *pct2 <= kernel.HostL3HardRotateThresholdPct
+	hard2 := h.nearlyFull(pct2)
 	if !pays2 && !(hard2 && h.hardAsked) {
 		return false, nil
 	}

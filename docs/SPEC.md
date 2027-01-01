@@ -1932,7 +1932,7 @@ Every brief lists them in full until `teuet say --close <handle> "<where it went
 **Journal and brief.**
 `teuet l3 journal set --expected-version <version> [--ready]` stores stdin (up to 256 KiB) as the next append-only version in `l3_journals`; the first save expects 0.
 `--ready` marks it fit for compaction and rotation, and is refused while an open handle is not named in it.
-`teuet l3 brief` holds the open words (never cut), the default supervisor guidance from [L3.md](L3.md#how-to-hand-out-work) (overridden by a local `l3-guidance-<member>.md`), the rules for supervisors (§6.5), the latest journal (body capped at 4000 bytes), the space page (§1.4) and others' recent changes to it, the first 5 status lines for what waits for the member or their supervisor and the member's queued merges waiting for another merge, with their total (§14.1), other kernel summaries (top 5 per list), and the outbox `cursor` it was read at.
+`teuet l3 brief` holds the open words (never cut), the default supervisor guidance from [L3.md](L3.md#how-to-hand-out-work) (overridden by a local `l3-guidance-<member>.md`), the rules for supervisors (§6.5), the latest journal (body capped at 4000 bytes; a cut one ends with a notice and the command that prints the full text), the space page (§1.4) and others' recent changes to it, the first 5 status lines for what waits for the member or their supervisor and the member's queued merges waiting for another merge, with their total (§14.1), other kernel summaries (top 5 per list), and the outbox `cursor` it was read at.
 The target is **10 KiB** of JSON, for which the intent guidance gives way first, then others' changes, then quota lines and the last of those status lines.
 The brief includes the live shortage line and pool estimates from §14.1.
 A member's brief and journal are read by that member, their supervisor, or the space owner in person; anyone else is refused.
@@ -1943,12 +1943,15 @@ It acts only when the session is idle, has saved a ready journal (`--ready`, val
 Codex and agy use the first call's uncached input for the rewrite, and the first call after compaction for the post-compaction context size.
 When usage or the ratio is missing, payback is unknown (K7), the reason is reported, and only the nearly-full exception applies.
 
-| Policy | Safe point & pays | Nearly full (**12%** left, known window) |
+| Policy | Safe point & pays | Nearly full (known window) |
 |---|---|---|
-| `compact` (default) | `/compact` | Ask to finish the step and save a new ready journal, then `/compact`; rotate if still ≤12% when idle **2 min** later |
+| `compact` (default) | `/compact` | Ask to finish the step and save a new ready journal, then `/compact`; rotate if still nearly full when idle **2 min** later |
 | `rotate` | Fresh session | Same warning and new ready save, then a fresh session |
 | `off` | Report only; news and crash restarts still apply | Report only |
 
+- Nearly full means **20%** or **50,000 tokens** left, whichever comes first, but never before half the window is used.
+  This lies before the runtime's own compaction, which comes at about 85% or a fixed reserve below the window.
+  For Claude the window is the auto-compact window where its status line shows one below the model's window.
 - The host sends no standalone preparation message.
   While compacting pays and the policy is enabled, the host adds one sentence to every outgoing news message.
   News arriving during compaction is queued and delivered once, in order, afterwards.
