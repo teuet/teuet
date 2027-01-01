@@ -153,14 +153,40 @@ func TestUpgradeKeepsRollbackWhenTargetInstalled(t *testing.T) {
 	}
 }
 
+func TestAutoUpgradeSkipsOlderAndNonReleaseTargets(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	u, bin := newTestUpgrader(t, srv.URL)
+	a := New(Config{NodeID: "bob", Version: "v0.10.0", UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto},
+		Upgrader: u}, &fakeKernelClient{}, nil, nil, nil, nil, nil).(*agent)
+	for _, target := range []string{"v0.9.0", "v0.9.0", "v0.10.1-rc.1", "v0.10.1+build", "v0.11", "v0.11.0.1", "v0.11.-1", "0.11.0"} {
+		a.targetVersion = target
+		if a.checkUpgrade(t.Context()) || requests.Load() != 0 || a.upgradeFailure != nil {
+			t.Fatalf("auto tried %q: requests=%d, failure=%v", target, requests.Load(), a.upgradeFailure)
+		}
+	}
+	a.cfg.Version, a.targetVersion = "v0.9.0-dev", "v0.10.0"
+	if a.checkUpgrade(t.Context()) || requests.Load() != 0 || a.upgradeFailure != nil {
+		t.Fatal("auto tried to replace a development build")
+	}
+	if got, err := os.ReadFile(bin); err != nil || string(got) != "old binary" {
+		t.Fatalf("installed binary = %q, %v", got, err)
+	}
+}
+
 func TestAutoUpgradeReplacesOwnProcess(t *testing.T) {
-	srv, _ := fakeReleaseServerFiles(t, upgradeVersion, upgradeAsset, map[string][]byte{
+	const target = "v0.10.0"
+	srv, _ := fakeReleaseServerFiles(t, target, "teuet-v0.10.0-linux-amd64.tar.gz", map[string][]byte{
 		releaseBinaryName: []byte("candidate"), "teuet-runtime-alice": []byte("adapter"),
 	})
 	u, bin := newTestUpgrader(t, srv.URL)
 	u.Target.AdapterDir = filepath.Dir(bin)
 	u.Doctor = func(context.Context, string, []string) error { return nil }
-	client := &fakeKernelClient{heartbeatResult: kernel.HeartbeatResult{TargetVersion: upgradeVersion}}
+	client := &fakeKernelClient{heartbeatResult: kernel.HeartbeatResult{TargetVersion: target}}
 	var started string
 	u.Start = func(binaryPath string) (func(), error) {
 		started = binaryPath
@@ -170,7 +196,7 @@ func TestAutoUpgradeReplacesOwnProcess(t *testing.T) {
 		return func() {}, nil
 	}
 	a := New(Config{
-		NodeID: "bob", Version: "v0.1.0", UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto},
+		NodeID: "bob", Version: "v0.9.0", UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto},
 		Upgrader: u, PollInterval: time.Millisecond,
 	}, client, nil, nil, nil, nil, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), testcmd.WaitTimeout)
@@ -363,6 +389,8 @@ func (c *upgradeHeartbeatClient) Heartbeat(ctx context.Context, req kernel.Heart
 }
 
 func TestFailedUpgradeKeepsRunningNode(t *testing.T) {
+	missing := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(missing.Close)
 	srv, _ := fakeReleaseServer(t, upgradeVersion, upgradeAsset, []byte("candidate"))
 	badChecksum := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/SHA256SUMS") {
@@ -376,14 +404,15 @@ func TestFailedUpgradeKeepsRunningNode(t *testing.T) {
 	for _, tt := range []struct {
 		name, url, reason string
 	}{
+		{"unavailable", missing.URL, "release checksum verification failed"},
 		{"checksum", badChecksum.URL, "release checksum verification failed"},
 		{"doctor", srv.URL, "doctor failed on candidate"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			u, bin := newTestUpgrader(t, tt.url)
 			u.Doctor = func(context.Context, string, []string) error {
-				if tt.name == "checksum" {
-					t.Fatal("ran doctor on a release with a bad checksum")
+				if tt.name != "doctor" {
+					t.Fatal("ran doctor without a verified release")
 				}
 				return errors.New("private doctor diagnostics")
 			}

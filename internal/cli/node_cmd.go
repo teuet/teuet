@@ -391,7 +391,24 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 	}
 	registered, regErr := client.RepositoryIDs(ctx)
 	if errors.Is(regErr, api.ErrViewContractMismatch) {
-		return regErr
+		var mismatch *api.ViewContractMismatch
+		if !errors.As(regErr, &mismatch) || mismatch.ServerVersion <= domain.ReadContractVersion {
+			return regErr
+		}
+		if cfg.UpgradePolicy.Mode != nodeagent.UpgradeModeAuto || cfg.Once || cfg.foreground != nil {
+			return fmt.Errorf("%w. Run teuet node upgrade --to <version>", regErr)
+		}
+		fmt.Fprintf(stderr, "teuet node run: server contract v%d is newer than node contract v%d, waiting for automatic upgrade\n",
+			mismatch.ServerVersion, domain.ReadContractVersion)
+		regErr = nil
+		// Repository registration uses the node RPC, which carries no read contract.
+		if len(cfg.RepoRoots) > 0 {
+			c, err := api.NewClient(target.ClientConfig)
+			if err != nil {
+				return err
+			}
+			registered, regErr = c.NodeRepositoryIDs(ctx)
+		}
 	}
 	// Older watchers may ignore unfamiliar fields. Check support before even
 	// qualifying runtimes (which records pool probes).

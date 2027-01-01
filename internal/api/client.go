@@ -509,6 +509,11 @@ func (c *Client) RepositoryIDs(ctx context.Context) ([]domain.ID, error) {
 	if _, err := getVersionedView[HealthStatus](ctx, c, "/api/v1/health", nil); err != nil {
 		return nil, err
 	}
+	return c.NodeRepositoryIDs(ctx)
+}
+
+// NodeRepositoryIDs uses the node RPC after the caller has checked the read contract.
+func (c *Client) NodeRepositoryIDs(ctx context.Context) ([]domain.ID, error) {
 	return optionalNodeList[domain.ID](ctx, c, "/node/repositories", struct{}{})
 }
 
@@ -645,6 +650,22 @@ func get[T any](ctx context.Context, c *Client, path string, q url.Values) (T, e
 // ErrViewContractMismatch indicates that the server uses an unsupported view version.
 var ErrViewContractMismatch = errors.New("unsupported view contract version")
 
+// ViewContractMismatch carries the server version when the contract marker was readable.
+type ViewContractMismatch struct {
+	ServerVersion int
+}
+
+func (e *ViewContractMismatch) Unwrap() error { return ErrViewContractMismatch }
+
+func (e *ViewContractMismatch) Error() string {
+	action := "Upgrade the server"
+	if e.ServerVersion > domain.ReadContractVersion {
+		action = domain.UpgradeClientAction
+	}
+	return fmt.Sprintf("%s (server v%d, client v%d). %s to match",
+		ErrViewContractMismatch, e.ServerVersion, domain.ReadContractVersion, action)
+}
+
 func getVersionedView[T any](ctx context.Context, c *Client, path string, q url.Values) (T, error) {
 	var result T
 	body, err := get[json.RawMessage](ctx, c, path, q)
@@ -658,12 +679,7 @@ func getVersionedView[T any](ctx context.Context, c *Client, path string, q url.
 		return result, fmt.Errorf("%w: %s: %v", ErrViewContractMismatch, path, err)
 	}
 	if marker.ContractVersion != domain.ReadContractVersion {
-		action := "Upgrade the server"
-		if marker.ContractVersion > domain.ReadContractVersion {
-			action = domain.UpgradeClientAction
-		}
-		return result, fmt.Errorf("%w (server v%d, client v%d). %s to match",
-			ErrViewContractMismatch, marker.ContractVersion, domain.ReadContractVersion, action)
+		return result, &ViewContractMismatch{ServerVersion: marker.ContractVersion}
 	}
 	if err := json.Unmarshal(body, &result); err != nil {
 		return result, fmt.Errorf("decode API response: %w", err)

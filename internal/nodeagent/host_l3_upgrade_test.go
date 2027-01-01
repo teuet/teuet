@@ -64,6 +64,11 @@ func TestHostedAutoUpgradeWaitsAndRollsBack(t *testing.T) {
 		t.Fatalf("plain child tried to upgrade, doctor checks = %d", doctors)
 	}
 	h.useTmux = true
+	a.targetVersion = "v0.0.9"
+	if a.checkUpgrade(ctx) || doctors != 0 || starts != 0 || a.upgradeFailure != nil {
+		t.Fatal("idle host tried to install an older release")
+	}
+	a.targetVersion = upgradeVersion
 	becomesBusy = true
 	if a.checkUpgrade(ctx) || doctors != 1 || starts != 0 || a.upgradeFailure != nil {
 		t.Fatal("host became busy during doctor and did not defer cleanly")

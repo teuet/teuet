@@ -2,6 +2,7 @@ package nodeagent
 
 import (
 	"archive/tar"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"syscall"
@@ -594,10 +596,29 @@ func (a *agent) checkUpgrade(ctx context.Context) bool {
 	return false
 }
 
+var plainRelease = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
+// Compare decimal components by length first so even large versions fit.
+func newerRelease(running, target string) bool {
+	current, next := plainRelease.FindStringSubmatch(running), plainRelease.FindStringSubmatch(target)
+	if current == nil || next == nil {
+		return false
+	}
+	for i := 1; i <= 3; i++ {
+		if order := cmp.Or(cmp.Compare(len(next[i]), len(current[i])), cmp.Compare(next[i], current[i])); order != 0 {
+			return order > 0
+		}
+	}
+	return false
+}
+
 // upgradeTargetLocked requires a.mu.
 func (a *agent) upgradeTargetLocked() string {
 	target := domain.NodeUpgradeTarget(a.cfg.Version, a.targetVersion)
 	if !a.cfg.UpgradePolicy.AllowsTarget(target) {
+		return ""
+	}
+	if a.cfg.UpgradePolicy.Mode == UpgradeModeAuto && !newerRelease(a.cfg.Version, target) {
 		return ""
 	}
 	return target
