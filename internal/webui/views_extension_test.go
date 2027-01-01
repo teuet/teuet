@@ -494,3 +494,29 @@ func TestExtensionExampleFilter(t *testing.T) {
 		}
 	})
 }
+
+func TestExtensionTabBack(t *testing.T) {
+	b := extensionBrowser(t)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprintf(w, `<!doctype html><p>%s</p><a href="/x/checks/next">Next</a>`, r.URL.Path)
+	}))
+	defer backend.Close()
+	b.Navigate(t, extensionPortal(t, "checks="+backend.URL)+"/#/work")
+	b.WaitSelector(t, extensionTab)
+	b.Click(t, extensionTab)
+	shows := func(hash, page string) {
+		b.Wait(t, fmt.Sprintf(`location.hash === %q && document.querySelector(".extension-body iframe:not([hidden])")?.contentDocument?.querySelector("p")?.textContent === %q`, hash, page))
+	}
+	shows("#/ext/checks/", "/")
+	b.Eval(t, `document.querySelector("iframe").contentDocument.querySelector("a").click()`)
+	shows("#/ext/checks/next", "/next")
+	// Leaving removes the frame, so each page visited needs its own portal history entry.
+	b.Click(t, ".nav-tab[data-view=work]")
+	b.WaitSelector(t, ".w-row")
+	b.Eval(t, "history.back()")
+	shows("#/ext/checks/next", "/next")
+	b.Eval(t, "history.back()")
+	shows("#/ext/checks/", "/")
+	b.AssertClean(t)
+}

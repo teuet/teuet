@@ -147,6 +147,14 @@ function show(s, hash) {
         }, !previous.matches(".skeleton-stack"));
       }
       win.navigation?.addEventListener("currententrychange", reflect);
+      // A link gets its own portal history entry, which outlives this frame.
+      frame.contentDocument.addEventListener("click", (event) => {
+        if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        const link = event.target.closest("a[href]");
+        if (!link || link.target || link.download || link.origin !== location.origin || !link.pathname.startsWith(`/x/${name}/`)) return;
+        event.preventDefault();
+        s.navigate("#/ext/" + link.pathname.slice(3) + link.search + link.hash);
+      });
     },
   });
   s.body.append(frame);
