@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en" data-portal-ready>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Release checks</title>
+  <base target="_blank">
+  <link rel="stylesheet" href="/portal.css">
+  <script defer src="checks.js"></script>
+</head>
+<body class="page extension-page">
+  <h1 class="page-title">Release checks</h1>
+  <div class="extension-numbers">
+    <div class="kpi-block"><span class="kpi-label">Passed</span><strong class="kpi-value">2</strong></div>
+    <div class="kpi-block"><span class="kpi-label">Pending</span><strong class="kpi-value">1</strong></div>
+    <div class="kpi-block"><span class="kpi-label">Failed</span><strong class="kpi-value">1</strong></div>
+    <div class="kpi-block"><span class="kpi-label">Total</span><strong class="kpi-value">4</strong></div>
+  </div>
+  <div class="extension-filters">
+    <button class="btn btn-sm" aria-pressed="true">All</button>
+    <button class="btn btn-sm" aria-pressed="false">Pending</button>
+    <button class="btn btn-sm" aria-pressed="false">Failed</button>
+  </div>
+  <table class="table stacked-table extension-table">
+    <thead><tr><th>Check</th><th>Status</th><th>Report</th></tr></thead>
+    <tbody>
+      <tr>
+        <td data-label="Check">Build</td>
+        <td data-label="Status"><span class="pill pill-ok">Passed</span></td>
+        <td data-label="Report"><a href="https://example.invalid/build">https://example.invalid/build</a></td>
+      </tr>
+      <tr>
+        <td data-label="Check">Unit tests</td>
+        <td data-label="Status"><span class="pill pill-ok">Passed</span></td>
+        <td data-label="Report"><a href="https://example.invalid/tests">https://example.invalid/tests</a></td>
+      </tr>
+      <tr>
+        <td data-label="Check">Packaging</td>
+        <td data-label="Status"><span class="pill pill-muted">Pending</span></td>
+        <td data-label="Report"><a href="https://example.invalid/package">https://example.invalid/package</a></td>
+      </tr>
+      <tr>
+        <td data-label="Check">Browser tests</td>
+        <td data-label="Status"><span class="pill pill-danger">Failed</span></td>
+        <td data-label="Report"><a href="https://example.invalid/browser">https://example.invalid/browser</a></td>
+      </tr>
+    </tbody>
+  </table>
+</body>
+</html>

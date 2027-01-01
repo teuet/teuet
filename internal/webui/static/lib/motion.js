@@ -7,6 +7,14 @@ const pulses = new Map();
 const folds = new WeakMap();
 
 export const reduced = () => !!globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+export async function viewTransition(put, fade = true) {
+  if (!fade || reduced() || typeof document.startViewTransition !== "function") return put();
+  const vt = document.startViewTransition(put);
+  vt.ready.catch(() => {}); // a resize can abort the fade; the swap itself still happens
+  vt.finished.catch(() => {});
+  await vt.updateCallbackDone;
+}
 const pageHidden = () => globalThis.document?.visibilityState === "hidden";
 const syncPageHidden = () => {
   if (globalThis.document?.documentElement) globalThis.document.documentElement.dataset.pageHidden = String(pageHidden());
@@ -533,6 +541,12 @@ export function scrollToAndFlash(node, { instant = false } = {}) {
 const el = (cls) => Object.assign(document.createElement("div"), { className: cls });
 const stack = (...kids) => { const s = el("skeleton-stack"); s.append(...kids); return s; };
 const lines = (n, cls) => Array.from({ length: n }, () => el(`skeleton ${cls}`));
+
+export function fadeSection(body) {
+  body.classList.remove("section-fade");
+  void body.offsetWidth;
+  body.classList.add("section-fade");
+}
 
 export function skeleton(shape) {
   if (shape === "map") return stack(el("skeleton skeleton-head"), ...lines(10, "skeleton-goal"));

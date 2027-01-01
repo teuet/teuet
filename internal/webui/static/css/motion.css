@@ -68,6 +68,9 @@ html, body { overflow-anchor: none; }
   animation-play-state: paused !important;
 }
 
+@keyframes section-in { from { opacity: 0; } to { opacity: 1; } }
+.section-fade { animation: section-in var(--dur-fast) var(--ease-out) backwards; }
+
 /* Reduced motion: every duration collapses except 120ms opacity fades; nothing slides or transforms. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; transition-delay: 0s !important; }

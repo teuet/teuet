@@ -1,0 +1,70 @@
+:root { --extension: #6B4FC0; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --extension: #B39CF0; }
+}
+:root[data-theme="dark"] { --extension: #B39CF0; }
+
+.nav-tab[data-view="ext"] { color: var(--extension); position: relative; }
+.nav-tab[data-view="ext"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  height: 20px;
+  width: 1px;
+  background: var(--line);
+}
+.nav-tab[data-view="ext"].active { border-bottom-color: var(--extension); }
+
+.view-root:has(> [data-view="ext"]) { padding-top: 0; display: flex; }
+.page[data-view="ext"] {
+  flex: 1;
+  border-top: 2px solid var(--extension);
+  border-image: linear-gradient(var(--extension), var(--extension)) 1 / 2px 0 0 / 0 100vw;
+  gap: var(--space-3);
+}
+.extension-bar {
+  display: flex; align-items: center; gap: var(--space-3);
+  min-height: 44px; border-bottom: 1px solid var(--line);
+}
+.extension-tabs { display: flex; min-width: 0; overflow-x: auto; }
+.extension-tabs .nav-tab {
+  flex: none; max-width: 100%; min-height: 44px; height: auto; margin: 0; padding: 0 14px;
+  white-space: normal; overflow-wrap: anywhere;
+}
+.extension-source { color: var(--extension); margin-left: auto; text-align: right; font-size: 13px; }
+.extension-body { position: relative; background: var(--bg); }
+.extension-body iframe { display: block; border: 0; width: 100%; background: var(--bg); }
+.extension-body iframe[hidden] {
+  display: block !important;
+  position: absolute; top: 0; left: 0; visibility: hidden; height: 0;
+}
+.extension-body:has(> .skeleton-stack) { flex: 1; }
+
+/* Shared page styles for team back ends linking /portal.css. */
+.extension-page { overflow-wrap: anywhere; }
+.extension-filters { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.extension-filters .btn[aria-pressed="false"] { background: var(--s1); border-color: var(--line); color: var(--ink); }
+.extension-numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--space-4); }
+.extension-table th { white-space: normal; }
+
+@media (max-width: 640px) {
+  .nav-tabs:has([data-view="ext"]) { padding-inline: max(6px, var(--sal)) max(6px, var(--sar)); }
+  .nav-tabs:has([data-view="ext"]) .nav-tab { flex-basis: auto; }
+  .extension-bar { flex-direction: column; align-items: stretch; gap: var(--space-1); padding-bottom: var(--space-2); }
+  .extension-source { font-size: 12px; }
+  .extension-numbers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stacked-table.extension-table tr {
+    grid-template-columns: minmax(0, 1fr);
+    margin-bottom: var(--space-3);
+    padding: var(--space-3);
+    border-radius: var(--r-block);
+    background: var(--s1);
+    box-shadow: var(--edge-ring);
+  }
+  .stacked-table.extension-table td {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    gap: var(--space-2);
+    padding: var(--space-2) 0;
+  }
+}

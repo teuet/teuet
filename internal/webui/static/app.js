@@ -7,7 +7,7 @@ import { el, humanToken, principal, renderEmptyState, renderErrorState, renderSt
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
 import { createKeys, paletteKey } from "./lib/keys.js";
 import { bindMenu, closeLayers, dismissMessage, hasOpenLayer, openLayer } from "./lib/layer.js";
-import { frame, reduced, reveal, skeleton, watchPageVisibility, whenSlow } from "./lib/motion.js";
+import { frame, reveal, skeleton, viewTransition, watchPageVisibility, whenSlow } from "./lib/motion.js";
 import { cached } from "./lib/swr.js";
 import { createPalette, initTheme, toggleTheme } from "./lib/palette.js";
 
@@ -17,6 +17,7 @@ const VIEWS = {
   activity: () => import("./views/activity.js"),
   fleet: () => import("./views/fleet.js"),
   insights: () => import("./views/insights.js"),
+  ext: () => import("./views/ext.js"),
 };
 
 const viewTitle = (view) => t(`shell.view.${VIEWS[view] ? view : "work"}`);
@@ -24,6 +25,7 @@ const viewTitle = (view) => t(`shell.view.${VIEWS[view] ? view : "work"}`);
 const state = {
   started: false,
   me: null,
+  extensions: null,
   health: undefined, // until the first read answers; null once a read failed
   route: null,
   renderSeq: 0,
@@ -91,8 +93,15 @@ function bindDOM() {
 // Legacy heads end on their new route and never 404 (SPEC 2.3).
 const LEGACY = { now: "work", goals: "work", board: "work", dossier: "work", team: "activity", efficiency: "insights/efficiency", evolution: "insights/evolution" };
 
+async function loadExtensions(me) {
+  if (!isHuman(me) || !document.documentElement.hasAttribute("data-extensions")) return;
+  const [mod, names] = await Promise.all([VIEWS.ext(), api.getExtensions()]).catch(() => []);
+  if (me === state.me && Array.isArray(names) && names.length) state.extensions = mod.register(names, dom.navTabs, navigate);
+}
+
 // canonicalHash maps any hash, legacy or empty, to the route it lands on.
 export function canonicalHash(rawHash) {
+  if (rawHash?.startsWith("#/ext/")) return state.extensions?.canonical(rawHash) || "#/work";
   const [pathPart, queryPart] = String(rawHash || "").replace(/^#/, "").split("?");
   const segments = (pathPart || "").replace(/^\/+/, "").split("/").filter(Boolean);
   const head = (segments[0] || "").toLowerCase();
@@ -100,7 +109,7 @@ export function canonicalHash(rawHash) {
   let path = ["work"];
   const query = new URLSearchParams(queryPart);
   if (head === "now" && query.has("ask")) path = ["now"];
-  else if (head !== "now" && VIEWS[head]) path = [head, ...rest];
+  else if (head !== "now" && head !== "ext" && VIEWS[head]) path = [head, ...rest];
   else if (LEGACY[head]) path = LEGACY[head].split("/").concat(head === "board" || head === "dossier" ? rest : []);
   if (path[0] === "insights") path[1] = path[1] === "evolution" ? "evolution" : "efficiency";
   return `#/${path.join("/")}${queryPart ? `?${queryPart}` : ""}`;
@@ -108,18 +117,25 @@ export function canonicalHash(rawHash) {
 
 export function parseHash(rawHash) {
   const hash = canonicalHash(rawHash);
+  if (hash.startsWith("#/ext/")) {
+    const name = hash.split("/")[2];
+    return { view: "ext", params: { name }, hash };
+  }
   const [pathPart, queryPart] = hash.slice(1).split("?");
   const [view, arg] = pathPart.replace(/^\//, "").split("/").map(decodeURIComponent);
   const params = view === "work" ? { id: arg || "" } : view === "insights" || view === "activity" ? { section: arg } : {};
   return { view, params, query: new URLSearchParams(queryPart || ""), hash };
 }
 
-function navigate(target) {
+function navigate(target, replace = false) {
   let hash = String(target || "#/work");
   if (!hash.startsWith("#")) {
     hash = hash.startsWith("/") ? `#${hash}` : `#/${hash}`;
   }
-  if (window.location.hash === hash) {
+  if (replace) {
+    history.replaceState(history.state, "", hash);
+    renderActiveRoute({ navigation: true });
+  } else if (window.location.hash === hash) {
     renderActiveRoute();
   } else {
     window.location.hash = hash;
@@ -129,6 +145,7 @@ function navigate(target) {
 function updateNavActive(view) {
   for (const tab of dom.navTabs) {
     const isActive = tab.dataset.view === view;
+    if (isActive && view === "ext") state.extensions.remember(state.route);
     tab.classList.toggle("active", isActive);
     if (isActive) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
@@ -263,6 +280,10 @@ function renderViewerNotice() {
 }
 
 function renderAuthBar() {
+  if (!isHuman(state.me) && state.extensions) {
+    dom.navTabs.pop().remove();
+    state.extensions = null;
+  }
   renderViewerNotice();
   if (!dom?.authBar) return;
   dom.authBar.textContent = "";
@@ -956,6 +977,8 @@ async function startSession() {
   }
   renderAuthBar();
   state.loaded = true;
+  const extensions = loadExtensions(state.me);
+  if (location.hash.startsWith("#/ext/")) await extensions;
   // The session read captured this cursor before any view read starts. Resume here
   // so the stream covers concurrent changes without replaying the previous history.
   state.lastCursor = state.me.cursor ?? 0;
@@ -1043,6 +1066,7 @@ function scheduleWarm() {
 function buildContext(route, seq = state.renderSeq) {
   return {
     route,
+    extensions: state.extensions?.names,
     isCurrent: (root) => state.route?.view === route.view && (!root || root.isConnected || seq === state.renderSeq),
     me: state.me,
     gettingStarted: state.gettingStarted,
@@ -1112,17 +1136,6 @@ const nextFrame = () => new Promise(frame);
 const routeScroll = new Map();
 const scrollKey = (hash) => String(hash || "").split("?")[0];
 
-// swapPage puts the new page in place. Moving to another page cross-fades (motion.css sets the 120ms); the first paint,
-// a live refresh, a reload of the same page and reduced motion swap plainly.
-async function swapPage(page, fade) {
-  const put = () => dom.viewRoot.replaceChildren(page);
-  if (!fade || reduced() || typeof document.startViewTransition !== "function") return put();
-  const vt = document.startViewTransition(put);
-  vt.ready.catch(() => {}); // a resize can abort the fade; the swap itself still happens
-  vt.finished.catch(() => {});
-  await vt.updateCallbackDone;
-}
-
 async function refreshPanel(ctx, changed) {
   try {
     const [panel, board] = await Promise.all([import("./lib/item-detail.js"), api.boardView().fresh]);
@@ -1189,7 +1202,7 @@ async function renderActiveRoute({ silent = false, changed = null, navigation = 
     });
     if (!staging || seq !== state.renderSeq) return;
     const saved = silent ? captureViewState(dom.viewRoot) : null;
-    await swapPage(staging, fade);
+    await viewTransition(() => dom.viewRoot.replaceChildren(staging), fade);
     state.shown = route.view;
     if (seq !== state.renderSeq) return;
     if (saved) restoreViewState(dom.viewRoot, saved);
@@ -1284,6 +1297,8 @@ export async function start() {
   if (searchKbd) searchKbd.textContent = paletteKey();
   onLangChange(() => {
     applyLanguage();
+    // The extension receives the new language in place, preserving its filters.
+    if (state.route?.view === "ext" && dom.viewRoot.querySelector(".extension-body iframe")) return;
     renderActiveRoute();
   });
   document.getElementById("btn-start")?.addEventListener("click", () => {
@@ -1296,18 +1311,19 @@ export async function start() {
   dom.btnRefresh?.addEventListener("click", () => {
     refreshHealth();
     const route = parseHash(window.location.hash);
-    const same = state.route?.hash === route.hash || (route.view === "work" && dom.viewRoot.firstElementChild?.dataset.view === "work");
+    // An extension has no live update, so the button draws it again.
+    const same = route.view !== "ext" && (state.route?.hash === route.hash || (route.view === "work" && dom.viewRoot.firstElementChild?.dataset.view === "work"));
     renderActiveRoute({ silent: same });
   });
   bindMenu(dom.accountMenu);
   dom.drawerClose?.addEventListener("click", closeDrawer);
 
   const palette = createPalette({
-    views: Object.keys(VIEWS),
+    views: Object.keys(VIEWS).filter((view) => view !== "ext"),
     go: navigate,
     selected: () => keys.selected(),
     announce: (msg) => keys.announce(msg),
-    viewCommands: () => viewCommands,
+    viewCommands: () => viewCommands.concat(state.extensions?.commands() || []),
   });
   const keys = createKeys({ viewRoot: dom.viewRoot, go: navigate, palette, blocked: hasOpenLayer });
   setViewShortcuts = keys.setViewShortcuts;

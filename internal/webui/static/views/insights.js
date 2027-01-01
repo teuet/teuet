@@ -6,7 +6,7 @@ import { messages as efficiencyMessages } from '../lib/messages/efficiency.js';
 import { fmtPct, fmtUSD, fmtNum } from '../lib/format.js';
 import { el, renderErrorState, renderPageHeader, renderSwitch } from '../lib/components.js';
 import { cached } from '../lib/swr.js';
-import { skeleton, whenSlow, tick } from '../lib/motion.js';
+import { fadeSection, skeleton, whenSlow, tick } from '../lib/motion.js';
 import { pullToRefresh } from '../lib/gesture.js';
 import { sync } from '../lib/live.js';
 import { WINDOWS, DEFAULT_DAYS, historyDays, allowedWindows } from '../lib/efficiency-window.js';
@@ -216,9 +216,7 @@ function paint(s, mod, data, ctx) {
   if (cur?.dataset.view === next.dataset.view) return morph(cur, next);
   replaceBody(s, next);
   if (!cur?.dataset.view) return; // Expose the first result as soon as it is ready.
-  s.body.classList.remove('insights-fade');
-  void s.body.offsetWidth;
-  s.body.classList.add('insights-fade'); // 120ms cross-fade, opacity only
+  fadeSection(s.body);
 }
 
 // morph keeps every live node (scroll, focus, open state) and lets the headline numbers count to their new values.

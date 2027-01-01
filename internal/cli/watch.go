@@ -47,6 +47,7 @@ func (g localIDs) NewID() domain.ID {
 }
 
 type watchConfig struct {
+	portalExtensions  []string
 	verifyMessage     string
 	verifyArgs        []string
 	interval          time.Duration
@@ -78,6 +79,7 @@ func parseWatchArgs(name string, args []string) (watchConfig, error) {
 	p.StringVar(&cfg.postgres, "pg", "", "Postgres primary DSN (TEUET_PG, otherwise local SQLite)")
 	p.StringVar(&cfg.replica, "pg-replica", "", "read-only Postgres replica DSN (TEUET_PG_REPLICA)")
 	p.StringVar(&cfg.listen, "listen", "", "optional TCP address for the authenticated API and web UI")
+	extensions := repeated(p, "portal-extension", "trusted team page NAME=HTTP(S)_URL (repeatable)", nonempty[string])
 	p.StringVar(&cfg.casURL, "cas-url", "", "HTTP(S) base URL at which nodes reach this server's artifacts, or s3://BUCKET[/PREFIX] to keep them in S3")
 	p.StringVar(&cfg.s3.Endpoint, "s3-endpoint", "", "HTTP(S) endpoint of the S3-compatible store")
 	p.StringVar(&cfg.s3.Region, "s3-region", "", "S3 signing region (default us-east-1)")
@@ -93,6 +95,7 @@ func parseWatchArgs(name string, args []string) (watchConfig, error) {
 		return watchConfig{}, err
 	}
 	cfg.notifierArgs, cfg.verifyArgs = *notifierArgs, *verifyArgs
+	cfg.portalExtensions = *extensions
 	if err := cfg.chooseStore(); err != nil {
 		return watchConfig{}, err
 	}
@@ -269,8 +272,9 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 	elector, shared := db.(store.Elector)
 	var leads atomic.Bool
 	apiCfg := api.Config{
-		SSELimit: cfg.sseLimit,
-		Service:  s.local(), CAS: kcfg.CAS, CASRoot: casRoot, LocalOwner: &s.actor,
+		PortalExtensions: cfg.portalExtensions,
+		SSELimit:         cfg.sseLimit,
+		Service:          s.local(), CAS: kcfg.CAS, CASRoot: casRoot, LocalOwner: &s.actor,
 		Outbox: db, PublicURL: s.serverURL,
 		LocalCommand: http.HandlerFunc(s.handleCommand),
 		WebUI:        deps.webUI(), SigningSecret: secret, Clock: clock,

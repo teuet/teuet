@@ -123,6 +123,10 @@ export function getMe(opts) {
   return requestJSON("/api/v1/auth/me", { ...opts, credentials: "include" });
 }
 
+export function getExtensions() {
+  return requestJSON("/x/");
+}
+
 export function loginSession(token) {
   globalThis.portalReads?.clear();
   const trimmed = String(token || "").trim();

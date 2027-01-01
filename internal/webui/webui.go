@@ -5,6 +5,7 @@ package webui
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/base64"
@@ -49,6 +50,7 @@ const paths = {
   now: new URLSearchParams(query).has("ask") ? [] : ["board"],
   activity: section === "decisions" ? [] : ["team"],
   fleet: ["now", "team"],
+  ext: [],
   insights: head === "evolution" || section === "evolution" ? [] : ["goals"],
 };
 if (location.pathname !== "/join") {
@@ -83,7 +85,7 @@ if (location.pathname !== "/join") {
     }
   }
 }
-if (["activity", "fleet", "insights"].includes(view)) url.searchParams.set("view", view);
+if (["activity", "fleet", "insights", "ext"].includes(view)) url.searchParams.set("view", view);
 const script = document.createElement("script");
 script.id = "app-entry";
 script.type = "module";
@@ -95,6 +97,11 @@ var selectViewCSP = func() string {
 	hash := sha256.Sum256([]byte(selectView))
 	return " 'sha256-" + base64.StdEncoding.EncodeToString(hash[:]) + "'"
 }()
+
+// ExtensionCSP permits the portal to frame a trusted team page.
+func ExtensionCSP() string {
+	return strings.Replace(cspHeader, "frame-ancestors 'none'", "frame-ancestors 'self'", 1)
+}
 
 func portalCSP(policy string) string {
 	return strings.Replace(policy, "script-src 'self'", "script-src 'self'"+selectViewCSP, 1)
@@ -145,6 +152,13 @@ var assetsVersion = sync.OnceValue(func() string {
 // AssetsVersion identifies the embedded client files and bundle generator.
 // It needs no VCS metadata, so archive-based builds get it too.
 func AssetsVersion() string { return assetsVersion() }
+
+type extensionsKey struct{}
+
+// WithExtensions lets the shell discover pages after sign-in without exposing names publicly.
+func WithExtensions(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), extensionsKey{}, true))
+}
 
 // Handler returns an http.Handler serving the embedded SPA shell (index.html) and static ES modules
 // with strict Content-Security-Policy and MIME types (SPEC §14).
@@ -302,6 +316,10 @@ var compressedPortalStyles = sync.OnceValue(func() []byte {
 	return gzipAsset(portalStyles(), gzip.BestCompression)
 })
 
+var compressedExtensionStyles = sync.OnceValue(func() []byte {
+	return gzipAsset(extensionStyles(), gzip.BestCompression)
+})
+
 func gzipAsset(data []byte, level int) []byte {
 	var buf bytes.Buffer
 	gz, _ := gzip.NewWriterLevel(&buf, level)
@@ -327,6 +345,9 @@ func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, root fs.FS, name 
 		data = startupBundles[view]().script
 	case portalStylesAsset:
 		data = portalStyles()
+		if r.Context().Value(extensionsKey{}) == true {
+			data = extensionStyles()
+		}
 	default:
 		var err error
 		data, err = fs.ReadFile(root, name)
@@ -345,6 +366,10 @@ func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, root fs.FS, name 
 	}
 	switch {
 	case shell:
+		if r.Context().Value(extensionsKey{}) == true {
+			data = bytes.Replace(data, []byte("<html "), []byte("<html data-extensions "), 1)
+			data = bytes.Replace(data, []byte("/portal.css?v="), []byte("/portal.css?extensions&v="), 1)
+		}
 		// The entry document is never stored, which also keeps it out of the
 		// bfcache: a restored page would keep running the pre-deploy modules.
 		// Forbid proxy transformations that inject scripts the content security policy blocks.
@@ -382,6 +407,9 @@ func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, root fs.FS, name 
 			body = compressedStartup[view]()
 		case portalStylesAsset:
 			body = compressedPortalStyles()
+			if r.Context().Value(extensionsKey{}) == true {
+				body = compressedExtensionStyles()
+			}
 		default:
 			body = gzipAsset(data, gzip.DefaultCompression)
 		}
