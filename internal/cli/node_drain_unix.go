@@ -20,26 +20,23 @@ func nodeDrainContexts(ctx context.Context, _ string) (claimCtx, runCtx context.
 	claimCtx, cancelClaim := context.WithCancel(ctx)
 	runCtx, cancelRun := context.WithCancel(ctx)
 	done := make(chan struct{})
+	signals := make(chan os.Signal, 2)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	go func() {
-		first, stopFirst := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		select {
-		case <-first.Done():
+		case <-signals:
+			cancelClaim()
 		case <-done:
-			stopFirst()
 			return
 		}
-		stopFirst()
-		cancelClaim()
-
-		second, stopSecond := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stopSecond()
 		select {
-		case <-second.Done():
+		case <-signals:
 			cancelRun()
 		case <-done:
 		}
 	}()
 	return claimCtx, runCtx, func() {
+		signal.Stop(signals)
 		close(done)
 		cancelClaim()
 		cancelRun()

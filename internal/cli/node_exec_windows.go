@@ -1,11 +1,11 @@
 package cli
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"syscall"
 
+	"github.com/teuet/teuet/internal/nodeagent"
 	"golang.org/x/sys/windows"
 )
 
@@ -26,6 +26,8 @@ func startNodeProcess(path string) (func(), error) {
 	}, nil
 }
 
-func execHostProcess(string, string) error {
-	return errors.New("the hosted supervisor does not run on Windows")
+func configureNodeUpgrade(u *nodeagent.Upgrader, cfg nodeRunConfig) {
+	if !cfg.Hosting {
+		u.Start = startNodeProcess
+	}
 }

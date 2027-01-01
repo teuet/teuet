@@ -67,7 +67,7 @@ func (a *agent) adoptInstalled(ctx context.Context) bool {
 // that is already installed.
 func (a *agent) upgradeHost(ctx context.Context, target string) (bool, error) {
 	h, u := a.hostL3, a.cfg.Upgrader
-	if u.CheckHostProcess == nil || u.ExecHost == nil {
+	if u.CheckProcess == nil || u.Exec == nil {
 		return false, nil
 	}
 	h.heartbeatMu.Lock()
@@ -102,8 +102,8 @@ func (a *agent) upgradeHost(ctx context.Context, target string) (bool, error) {
 	confirm := func() error {
 		probeCtx, cancel := context.WithTimeout(ctx, dispatch.LeaseTTL/4)
 		defer cancel()
-		if err := u.CheckHostProcess(probeCtx, u.Target.BinaryPath); err != nil {
-			return fmt.Errorf("%w: %w", errUpgradeStart, err)
+		if err := u.checkProcess(probeCtx); err != nil {
+			return err
 		}
 		if !h.idleForUpgrade(probeCtx) {
 			return errUpgradeDeferred
@@ -138,12 +138,8 @@ func (a *agent) upgradeHost(ctx context.Context, target string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if err := u.ExecHost(u.Target.BinaryPath, h.instance+" "+h.sessionPath); err != nil {
-		var restoreErr error
-		if swapped {
-			restoreErr = Rollback(u.Target)
-		}
-		return false, withRestoreError(fmt.Errorf("%w: %w", errUpgradeStart, err), restoreErr)
+	if err := u.replaceProcess(h.instance+" "+h.sessionPath, swapped); err != nil {
+		return false, err
 	}
 	h.handingOff = true
 	return true, nil

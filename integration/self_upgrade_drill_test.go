@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -32,8 +34,41 @@ var buildCandidate = sync.OnceValues(func() (string, error) {
 	return buildBinary("candidate", "./cmd/teuet", "-ldflags", "-X github.com/teuet/teuet/internal/cli.Version="+candidateVersion)
 })
 
+// Hold the first receipt at L0 until the old worker reports its drain.
+type upgradeDrain struct {
+	kernel.Service
+	receipt  chan struct{}
+	once     sync.Once
+	draining atomic.Bool
+	finish   chan struct{}
+}
+
+func (d *upgradeDrain) RecordReceipt(ctx context.Context, actor domain.Principal, req kernel.RunReceipt) (domain.Run, error) {
+	d.once.Do(func() { close(d.receipt) })
+	select {
+	case <-d.finish:
+	case <-ctx.Done():
+		return domain.Run{}, ctx.Err()
+	}
+	return d.Service.RecordReceipt(ctx, actor, req)
+}
+
+func (d *upgradeDrain) Heartbeat(ctx context.Context, actor domain.Principal, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
+	res, err := d.Service.Heartbeat(ctx, actor, req)
+	if err == nil && req.Draining && len(req.Leases) > 0 {
+		d.draining.Store(true)
+	}
+	return res, err
+}
+
 func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 	t.Parallel()
+	t.Run("upgrade", func(t *testing.T) { testNodeUpgrade(t, false) })
+	t.Run("stop during drain", func(t *testing.T) { testNodeUpgrade(t, true) })
+}
+
+func testNodeUpgrade(t *testing.T, stopDuringDrain bool) {
+	t.Helper()
 	const oldVersion, newVersion = fixtureVersion, candidateVersion
 	dir := t.TempDir()
 	shared, err := buildTeuet()
@@ -46,19 +81,21 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 	check(t, err)
 	release, corrupt := upgradeRelease(t, candidate, newVersion)
 
-	// Use a joined, idle node regardless of which vendor CLIs are on the host.
+	// Keep the joined node independent of vendor CLIs installed on the host.
 	toolDir := t.TempDir()
 	for _, name := range []string{"sh", "git"} {
 		path, err := exec.LookPath(name)
 		check(t, err)
 		check(t, os.Symlink(path, filepath.Join(toolDir, name)))
 	}
-	fleet := openFleet(t, t.TempDir())
-	fleet.configure(kernel.Config{TargetVersion: newVersion})
-	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	team := newArtifactServer(t)
+	fleet := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{TargetVersion: newVersion, CAS: team.objects})
 	const invite = "fixture-invite"
-	issueTeamToken(t, fleet.l0, alice, alice.ID, invite, domain.TokenScope{InviteOnly: true})
-	team := teamServer(t, api.Config{Service: fleet.l0, Clock: fleet.clock})
+	issueTeamToken(t, fleet.l0, owner, owner.ID, invite, domain.TokenScope{InviteOnly: true})
+	drain := &upgradeDrain{Service: fleet.l0, receipt: make(chan struct{}), finish: make(chan struct{})}
+	team.serve(t, drain, fleet.clock)
+	finish := sync.OnceFunc(func() { close(drain.finish) })
+	t.Cleanup(finish)
 	home := filepath.Join(cliTempDir(t), "home")
 	cmd := func(args ...string) *exec.Cmd {
 		c := exec.CommandContext(t.Context(), installed, args...)
@@ -74,37 +111,12 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	version := func(want string) { t.Helper(); equal(t, "installed version", run("version"), want) }
-	run("join", team.URL, "--no-service", "--token-file", writeJoinInput(t, invite), "--member", "alice", "--node", "bob")
-	upgrade := []string{"node", "upgrade", "--to", newVersion, "--release-url", release.URL}
-	if out := run(append([]string{"--home", home}, upgrade...)...); !strings.Contains(out, oldVersion+" to "+newVersion) {
-		t.Fatalf("manual upgrade: %s", out)
-	}
-	version(newVersion)
-	run("node", "upgrade", "--rollback")
-	version(oldVersion)
-
-	fail := func(args []string, reason string) {
-		t.Helper()
-		out, err := cmd(args...).CombinedOutput()
-		if err == nil || !strings.Contains(string(out), reason) {
-			t.Fatalf("expected %q, got %v\n%s", reason, err, out)
-		}
-		version(oldVersion)
-	}
-	corrupt.Store(true)
-	fail(upgrade, "checksum mismatch")
-	corrupt.Store(false)
-	fail(append([]string{"--token-file", filepath.Join(home, "missing.token")}, upgrade...), "doctor failed on candidate")
-	run(upgrade...) // Resolve the joined profile through TEUET_HOME.
-	version(newVersion)
-	run("node", "upgrade", "--rollback")
-	version(oldVersion)
-
+	run("join", team.URL, "--no-service", "--token-file", writeJoinInput(t, invite), "--member", string(owner.ID), "--node", "bob")
 	poll := &cliFixture{t: t, bin: installed, home: home}
 	poll.writeNodeConfig(`{"upgrade_policy":"auto"}`)
-	startAuto := func() (*exec.Cmd, func()) {
+	startAuto := func(url string) (*exec.Cmd, func()) {
 		t.Helper()
-		c := cmd("node", "run", "--release-url", release.URL, "--heartbeat-interval", "50ms")
+		c := cmd("node", "run", "--release-url", url, "--heartbeat-interval", "50ms", "--poll-interval", "50ms")
 		logFile, err := os.CreateTemp(dir, "node-*.log")
 		check(t, err)
 		c.Stdout, c.Stderr = logFile, logFile
@@ -123,27 +135,106 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 		return c, stop
 	}
 
-	corrupt.Store(true)
-	_, stop := startAuto()
-	poll.poll("the checksum failure attention item", func() bool {
-		found := false
-		fleet.view(func(r store.Reader) error {
-			alerts, err := r.Alerts(t.Context(), nil)
-			for _, a := range alerts {
-				if a.RootCauseKey == "upgrade_rollback:bob" {
-					equal(t, "attention owner", a.Addressee, alice.ID)
-					found = strings.Contains(a.Message, "release checksum verification failed")
-				}
-			}
-			return err
-		})
-		return found
-	})
-	version(oldVersion)
-	stop()
+	if !stopDuringDrain {
+		upgrade := []string{"node", "upgrade", "--to", newVersion, "--release-url", release.URL}
+		if out := run(append([]string{"--home", home}, upgrade...)...); !strings.Contains(out, oldVersion+" to "+newVersion) {
+			t.Fatalf("manual upgrade: %s", out)
+		}
+		version(newVersion)
+		run("node", "upgrade", "--rollback")
+		version(oldVersion)
 
-	corrupt.Store(false)
-	node, _ := startAuto()
+		fail := func(args []string, reason string) {
+			t.Helper()
+			out, err := cmd(args...).CombinedOutput()
+			if err == nil || !strings.Contains(string(out), reason) {
+				t.Fatalf("expected %q, got %v\n%s", reason, err, out)
+			}
+			version(oldVersion)
+		}
+		corrupt.Store(true)
+		fail(upgrade, "checksum mismatch")
+		corrupt.Store(false)
+		fail(append([]string{"--token-file", filepath.Join(home, "missing.token")}, upgrade...), "doctor failed on candidate")
+		run(upgrade...) // Resolve the joined profile through TEUET_HOME.
+		version(newVersion)
+		run("node", "upgrade", "--rollback")
+		version(oldVersion)
+
+		corrupt.Store(true)
+		_, stop := startAuto(release.URL)
+		poll.poll("the checksum failure attention item", func() bool {
+			found := false
+			fleet.view(func(r store.Reader) error {
+				alerts, err := r.Alerts(t.Context(), nil)
+				for _, a := range alerts {
+					if a.RootCauseKey == "upgrade_rollback:bob" {
+						equal(t, "attention owner", a.Addressee, owner.ID)
+						found = strings.Contains(a.Message, "release checksum verification failed")
+					}
+				}
+				return err
+			})
+			return found
+		})
+		version(oldVersion)
+		stop()
+		corrupt.Store(false)
+	}
+	g := newGitRepo(t)
+	g.commit("Starting point")
+	repo := fleet.registerRepo(g)
+	spec := fakeRuntimeJSON(t, m1Runtime, "bob-pool", fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh))
+	poll.writeNodeConfig(fmt.Sprintf(`{"upgrade_policy":"auto","runtimes":[%s],"repo_roots":{%q:%q}}`, spec, repo.ID, g.root))
+	// The old worker must have a live run before the release can arrive.
+	gated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/SHA256SUMS") {
+			select {
+			case <-drain.receipt:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		release.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(gated.Close)
+	create := func(goal string) domain.ID {
+		return fleet.openDossier(goal, []domain.Check{{ID: "done", Kind: domain.CheckHuman, Spec: "done", Required: true}}, []domain.RepoTarget{{RepoID: repo.ID}}, nil).ID
+	}
+	finished := func(id domain.ID) bool {
+		fleet.sweep()
+		for _, run := range fleet.runs(id) {
+			if run.Role == domain.RunWorker && run.Outcome != nil {
+				equal(t, "worker receipt", *run.Outcome, domain.RunSucceeded)
+				return true
+			}
+		}
+		return false
+	}
+	first := create("Finish the live run")
+	node, _ := startAuto(gated.URL)
+	defer func() {
+		if t.Failed() {
+			t.Logf("first item: %s, runs: %+v, pools: %+v", fleet.dossier(first).State, fleet.runs(first), fleet.pools())
+		}
+	}()
+	poll.poll("the old worker to drain with a live lease", func() bool {
+		fleet.sweep()
+		return drain.draining.Load()
+	})
+	if stopDuringDrain {
+		check(t, node.Process.Signal(syscall.SIGTERM))
+		finish()
+		check(t, node.Wait())
+		if !finished(first) {
+			t.Fatal("stopped before the live receipt was delivered")
+		}
+		view, err := fleet.l0.Now(t.Context(), "")
+		check(t, err)
+		equal(t, "last heartbeat after stop", (*view.Nodes.Value)[0].Version, oldVersion)
+		return
+	}
+	finish()
 	poll.poll("bob to report the upgraded version", func() bool {
 		view, err := fleet.l0.Now(t.Context(), "")
 		check(t, err)
@@ -154,28 +245,17 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		installedImage, err := os.Stat(installed)
 		check(t, err)
-		var newPID int
-		entries, err := os.ReadDir("/proc")
-		check(t, err)
-		for _, e := range entries {
-			pid, err := strconv.Atoi(e.Name())
-			if err != nil || pid == node.Process.Pid {
-				continue
-			}
-			if img, err := os.Stat(fmt.Sprintf("/proc/%d/exe", pid)); err == nil && os.SameFile(img, installedImage) {
-				newPID = pid
-				break
-			}
+		image, err := os.Stat(fmt.Sprintf("/proc/%d/exe", node.Process.Pid))
+		if err != nil || !os.SameFile(image, installedImage) {
+			t.Fatalf("original worker PID %d is not running the upgraded binary: %v", node.Process.Pid, err)
 		}
-		if newPID == 0 {
-			t.Fatal("no new process is running the installed binary")
-		}
-		t.Cleanup(func() {
-			if proc, err := os.FindProcess(newPID); err == nil {
-				_ = proc.Kill()
-			}
-		})
 	}
+	if !finished(first) {
+		t.Fatal("upgraded before the live receipt was delivered")
+	}
+	next := create("Take the next run")
+	poll.poll("the upgraded worker to finish the next run", func() bool { return finished(next) })
+	check(t, node.Process.Signal(syscall.SIGTERM))
 	check(t, node.Wait())
 }
 

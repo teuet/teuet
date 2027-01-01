@@ -168,7 +168,7 @@ func TestHostUpgradeProbeHeartbeatsWithoutTakingTheHostLock(t *testing.T) {
 			if policy != "default" {
 				config = fmt.Sprintf(`{"upgrade_policy":%q,"host_l3":{"member":"alice","runtime":"codex"}}`, policy)
 			}
-			checkHostUpgradeProbe(t, config, policy == "pinned v1.2.3")
+			checkUpgradeProbe(t, config, true, policy == "pinned v1.2.3")
 		})
 	}
 }
@@ -221,10 +221,22 @@ func TestNodeRunContractMismatch(t *testing.T) {
 	}
 }
 
-func checkHostUpgradeProbe(t *testing.T, config string, pinned bool) {
+func TestWorkerUpgradeProbeHeartbeatsWithoutTakingWork(t *testing.T) {
+	checkUpgradeProbe(t, `{"upgrade_policy":"auto"}`, false, false)
+}
+
+func checkUpgradeProbe(t *testing.T, config string, hosting, pinned bool) {
 	t.Helper()
 	home, cfg := nodeConfigFixture(t, config)
-	lock, err := lockNodeHost(home, "alice")
+	var lock *os.File
+	var err error
+	if hosting {
+		lock, err = lockNodeHost(home, "alice")
+		t.Setenv("TEUET_HOST_UPGRADE_PROBE", "alice/codex")
+	} else {
+		lock, err = lockNodeWorker(home, cfg.NodeID, true)
+		t.Setenv("TEUET_NODE_UPGRADE_PROBE", string(cfg.NodeID))
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,11 +258,10 @@ func checkHostUpgradeProbe(t *testing.T, config string, pinned bool) {
 			return
 		}
 		requests <- req
-		writeResult(w, r, http.StatusOK, response{}, kernel.HeartbeatResult{}, "encode heartbeat")
+		writeResult(w, r, http.StatusOK, response{}, kernel.HeartbeatResult{Instance: "active-worker"}, "encode heartbeat")
 	}))
 	defer srv.Close()
-	cfg.Target.server, cfg.Hosting = srv.URL, true
-	t.Setenv(hostUpgradeProbeEnv, "alice/codex")
+	cfg.Target.server, cfg.Hosting = srv.URL, hosting
 	err = runNodeAgent(t.Context(), home, cfg, io.Discard, defaultNodeRunDeps())
 	if pinned {
 		if err == nil || len(requests) != 0 {
@@ -263,7 +274,16 @@ func checkHostUpgradeProbe(t *testing.T, config string, pinned bool) {
 	}
 	select {
 	case req := <-requests:
-		if req.Instance == "" || req.Hosting || req.HostedL3 != nil || req.HostRuntime == nil || *req.HostRuntime != "codex" {
+		if req.Instance == "" || req.Hosting || req.HostedL3 != nil || len(req.Leases) > 0 || req.Capacity != nil || req.Runtimes != nil {
+			t.Fatalf("probe advertised work: %+v", req)
+		}
+		if !hosting {
+			if !req.Draining || req.HostRuntime != nil || req.Instance == "active-worker" {
+				t.Fatalf("probe did not preserve the active worker: %+v", req)
+			}
+			return
+		}
+		if req.HostRuntime == nil || *req.HostRuntime != "codex" {
 			t.Fatalf("probe claimed the supervisor or lacked its identity: %+v", req)
 		}
 	default:

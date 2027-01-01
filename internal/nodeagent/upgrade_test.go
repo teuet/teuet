@@ -15,12 +15,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
@@ -178,7 +176,7 @@ func TestAutoUpgradeSkipsOlderAndNonReleaseTargets(t *testing.T) {
 	}
 }
 
-func TestAutoUpgradeReplacesOwnProcess(t *testing.T) {
+func TestWindowsAutoUpgradeStartsSuccessor(t *testing.T) {
 	const target = "v0.10.0"
 	srv, _ := fakeReleaseServerFiles(t, target, "teuet-v0.10.0-linux-amd64.tar.gz", map[string][]byte{
 		releaseBinaryName: []byte("candidate"), "teuet-runtime-alice": []byte("adapter"),
@@ -215,31 +213,7 @@ func TestAutoUpgradeReplacesOwnProcess(t *testing.T) {
 	}
 }
 
-type advancingUpgradeClient struct {
-	fakeKernelClient
-	clockMu sync.Mutex
-	clock   *stepClock
-	step    time.Duration
-}
-
-func (c *advancingUpgradeClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
-	res, err := c.fakeKernelClient.Heartbeat(ctx, req)
-	if err == nil {
-		if res.Instance == "" {
-			res.Instance = req.Instance
-		}
-		if req.Draining && c.clock != nil {
-			c.clockMu.Lock()
-			c.clock.at = c.clock.at.Add(c.step)
-			c.clockMu.Unlock()
-		}
-	}
-	return res, err
-}
-
-// TestUpgradeKeepsOldProcessWhenNewOneFails covers SPEC §8.3: under auto policy, if the
-// newly started process does not report a heartbeat within one lease TTL, the old process
-// stops it, restores the previous installation, clears draining, and keeps taking work.
+// A failed probe restores the installation and the worker keeps taking work.
 func TestUpgradeKeepsOldProcessWhenNewOneFails(t *testing.T) {
 	const changed, added = "teuet-runtime-alice", "teuet-runtime-bob"
 	srv, _ := fakeReleaseServerFiles(t, upgradeVersion, upgradeAsset, map[string][]byte{
@@ -253,20 +227,16 @@ func TestUpgradeKeepsOldProcessWhenNewOneFails(t *testing.T) {
 	}
 	u.Doctor = func(context.Context, string, []string) error { return nil }
 
-	var started, stopped atomic.Bool
-	u.Start = func(string) (func(), error) {
-		started.Store(true)
-		return func() { stopped.Store(true) }, nil
+	var checked bool
+	u.CheckProcess = func(context.Context, string) error {
+		checked = true
+		return errors.New("heartbeat failed")
 	}
-
-	clock := &stepClock{at: baseTime}
-	client := &advancingUpgradeClient{
-		fakeKernelClient: fakeKernelClient{
-			heartbeatResult: kernel.HeartbeatResult{TargetVersion: upgradeVersion},
-		},
-		clock: clock,
-		step:  dispatch.LeaseTTL / 4,
+	u.Exec = func(string, string) error {
+		t.Fatal("exec ran after a failed probe")
+		return nil
 	}
+	client := &fakeKernelClient{heartbeatResult: kernel.HeartbeatResult{TargetVersion: upgradeVersion}}
 	rt := &fakeRuntime{
 		probeResp: plugin.ProbeResponse{OK: true},
 		startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
@@ -284,7 +254,7 @@ func TestUpgradeKeepsOldProcessWhenNewOneFails(t *testing.T) {
 		Upgrader:      u,
 		PollInterval:  time.Millisecond,
 		Runtimes:      []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-alice"}},
-	}, client, host, nil, nil, nil, clock).(*agent)
+	}, client, host, nil, nil, nil, fixedClock{baseTime}).(*agent)
 	if err := a.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -293,11 +263,8 @@ func TestUpgradeKeepsOldProcessWhenNewOneFails(t *testing.T) {
 	if a.checkUpgrade(t.Context()) {
 		t.Fatal("checkUpgrade succeeded even though the new process never reported a heartbeat")
 	}
-	if !started.Load() {
-		t.Fatal("expected auto-upgrade to start the new process")
-	}
-	if !stopped.Load() {
-		t.Fatal("expected auto-upgrade to stop the failed new process after one lease TTL")
+	if !checked {
+		t.Fatal("candidate was not checked")
 	}
 	if a.Draining() || a.upgradePending.Load() {
 		t.Fatal("old process remained draining after new process failed to heartbeat")
@@ -312,9 +279,12 @@ func TestUpgradeKeepsOldProcessWhenNewOneFails(t *testing.T) {
 		t.Errorf("candidate-only adapter still present: %v", err)
 	}
 
+	if err := a.sendHeartbeat(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	hbs := client.heartbeatSnapshot()
 	if len(hbs) == 0 {
-		t.Fatal("expected heartbeats while waiting for new process")
+		t.Fatal("expected heartbeat after failed probe")
 	}
 	last := hbs[len(hbs)-1]
 	if last.Draining {

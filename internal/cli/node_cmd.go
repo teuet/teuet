@@ -269,7 +269,7 @@ func checkRepoRoots(ctx context.Context, roots map[domain.ID]string, registered 
 	return served, ctx.Err()
 }
 
-// Background workers share the lock so an upgrade can start its replacement.
+// Background workers share the lock so a Windows upgrade can start its replacement.
 // A foreground worker needs exclusive use of the node and its process registry.
 func lockNodeWorker(home string, node domain.ID, foreground bool) (*os.File, error) {
 	return lockFile(filepath.Join(home, "worker-"+sanitizeFileToken(string(node))+".lock"), foreground)
@@ -325,9 +325,10 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 	if err != nil {
 		return err
 	}
-	if cfg.Hosting && os.Getenv(hostUpgradeProbeEnv) != "" {
-		if os.Getenv(hostUpgradeProbeEnv) != hostUpgradeIdentity(cfg.HostL3) || cfg.UpgradePolicy.Mode == nodeagent.UpgradeModePinned {
-			return errors.New("host configuration changed during upgrade")
+	key, identity, ready := nodeUpgradeProbe(cfg)
+	if probe := os.Getenv(key); probe != "" {
+		if probe != identity || cfg.UpgradePolicy.Mode == nodeagent.UpgradeModePinned {
+			return errors.New("node configuration changed during upgrade")
 		}
 		client, err := deps.newClient(target.ClientConfig)
 		if err != nil {
@@ -336,12 +337,22 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 		if _, err := client.RepositoryIDs(ctx); err != nil {
 			return err
 		}
-		_, err = client.Heartbeat(ctx, kernel.HeartbeatRequest{
-			NodeID: cfg.NodeID, Instance: rand.Text(), HostRuntime: &cfg.HostL3.Runtime,
-		})
-		if err == nil {
-			_, err = fmt.Fprintln(os.Stdout, hostUpgradeReady)
+		req := kernel.HeartbeatRequest{NodeID: cfg.NodeID, Instance: rand.Text()}
+		if cfg.Hosting {
+			req.HostRuntime = &cfg.HostL3.Runtime
+		} else {
+			// A draining report from another instance leaves the active worker
+			// and its capacity in place. L0 returns that worker's instance.
+			req.Draining = true
 		}
+		res, err := client.Heartbeat(ctx, req)
+		if err != nil {
+			return err
+		}
+		if !cfg.Hosting && (res.Instance == "" || res.Instance == req.Instance) {
+			return errors.New("worker heartbeat did not confirm the active instance")
+		}
+		_, err = fmt.Fprintln(os.Stdout, ready)
 		return err
 	}
 	if !cfg.Hosting && cfg.foreground == nil {
@@ -456,14 +467,7 @@ func runNodeAgentContexts(ctx, runCtx context.Context, home string, cfg nodeRunC
 	if buildVersion != "" || cfg.Hosting {
 		if exe, err := os.Executable(); err == nil && cfg.foreground == nil {
 			upgrader = nodeUpgrader(exe, cfg.ReleaseURL, home, cfg.NodeID, cfg.Target)
-			if cfg.Hosting {
-				upgrader.CheckHostProcess = func(ctx context.Context, path string) error {
-					return checkHostProcess(ctx, path, cfg.HostL3)
-				}
-				upgrader.ExecHost = execHostProcess
-			} else {
-				upgrader.Start = startNodeProcess
-			}
+			configureNodeUpgrade(upgrader, cfg)
 		}
 	}
 	cliTarget := []string{"--home", home}

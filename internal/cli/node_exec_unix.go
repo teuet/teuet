@@ -3,28 +3,24 @@
 package cli
 
 import (
+	"context"
 	"os"
-	"os/exec"
 	"syscall"
+
+	"github.com/teuet/teuet/internal/nodeagent"
 )
 
-func startNodeProcess(path string) (func(), error) {
-	cmd := exec.Command(path, os.Args[1:]...)
-	cmd.Env = os.Environ()
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		return nil, err
+func configureNodeUpgrade(u *nodeagent.Upgrader, cfg nodeRunConfig) {
+	u.CheckProcess = func(ctx context.Context, path string) error {
+		return checkNodeProcess(ctx, path, cfg)
 	}
-	go func() { _ = cmd.Wait() }()
-	return func() {
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-		}
-	}, nil
+	u.Exec = execNodeProcess
 }
 
-func execHostProcess(path, handover string) error {
-	return syscall.Exec(path, os.Args, append(os.Environ(), hostHandoverEnv+"="+handover))
+func execNodeProcess(path, handover string) error {
+	env := os.Environ()
+	if handover != "" {
+		env = append(env, hostHandoverEnv+"="+handover)
+	}
+	return syscall.Exec(path, os.Args, env)
 }

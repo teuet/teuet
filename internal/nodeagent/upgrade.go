@@ -160,19 +160,18 @@ func (t UpgradeTarget) assetName(version string) string {
 }
 
 // Upgrader fetches, checks and installs a release. Args is the full doctor command.
-// Start launches the upgraded binary so it can begin taking work before the old process drains;
-// its returned stop function terminates that child if it fails to heartbeat in time.
 type Upgrader struct {
 	Target  UpgradeTarget
 	Fetcher ReleaseFetcher
 	Doctor  DoctorFunc
-	Start   func(binaryPath string) (stop func(), err error)
 	Args    []string
-	// A hosted service checks startup in a child, then execs in place so
-	// its service manager retains the same PID. ExecHost passes the handover to
-	// the new process as Config.HostHandover and returns only on failure.
-	CheckHostProcess func(context.Context, string) error
-	ExecHost         func(binaryPath, handover string) error
+
+	// Unix checks startup in a child and replaces the service in place.
+	// Only the hosted supervisor passes a lease handover to Exec.
+	CheckProcess func(context.Context, string) error
+	Exec         func(binaryPath, handover string) error
+	// Windows starts a successor and stops it if it fails to heartbeat.
+	Start func(binaryPath string) (stop func(), err error)
 }
 
 var (
@@ -530,11 +529,7 @@ func (a *agent) waitForNewProcessHeartbeat(ctx context.Context) bool {
 	}
 }
 
-// checkUpgrade reports availability or installs the advertised release. Under auto policy
-// it starts the new process first, waits for it to report a heartbeat within one lease TTL,
-// and only then returns true so Run drains this old process. If the new process fails to
-// start or does not report a heartbeat in time, the previous installation is restored and this process
-// keeps running.
+// checkUpgrade returns true when the replacement is ready and Run should drain.
 func (a *agent) checkUpgrade(ctx context.Context) bool {
 	if a.cfg.Version == "" || ctx.Err() != nil {
 		return false
@@ -556,7 +551,12 @@ func (a *agent) checkUpgrade(ctx context.Context) bool {
 		upgraded, err = a.upgradeHost(ctx, target)
 	} else {
 		upgraded, err = u.upgrade(ctx, a.cfg.Version, target, nil, func() error {
-			return a.confirmWorkerUpgrade(ctx, u)
+			if u.CheckProcess != nil {
+				probeCtx, cancel := context.WithTimeout(ctx, dispatch.LeaseTTL)
+				defer cancel()
+				return u.checkProcess(probeCtx)
+			}
+			return a.confirmWindowsUpgrade(ctx, u)
 		})
 	}
 	if errors.Is(err, errUpgradeDeferred) {
@@ -624,7 +624,25 @@ func (a *agent) upgradeTargetLocked() string {
 	return target
 }
 
-func (a *agent) confirmWorkerUpgrade(ctx context.Context, u *Upgrader) error {
+func (u *Upgrader) checkProcess(ctx context.Context) error {
+	if err := u.CheckProcess(ctx, u.Target.BinaryPath); err != nil {
+		return fmt.Errorf("%w: %w", errUpgradeStart, err)
+	}
+	return nil
+}
+
+func (u *Upgrader) replaceProcess(handover string, swapped bool) error {
+	if err := u.Exec(u.Target.BinaryPath, handover); err != nil {
+		var restoreErr error
+		if swapped {
+			restoreErr = Rollback(u.Target)
+		}
+		return withRestoreError(fmt.Errorf("%w: %w", errUpgradeStart, err), restoreErr)
+	}
+	return nil
+}
+
+func (a *agent) confirmWindowsUpgrade(ctx context.Context, u *Upgrader) error {
 	if u.Start == nil {
 		return errUpgradeStart
 	}

@@ -297,6 +297,8 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 		a.mu.Unlock()
 	}()
 
+	// A service stop can arrive after the upgrade has cancelled its own claims.
+	serviceCtx := claimCtx
 	claimCtx, cancelClaim := context.WithCancel(claimCtx)
 	defer cancelClaim()
 	runCtx, cancelRun := context.WithCancel(runCtx)
@@ -450,7 +452,10 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	if initialQualifyErr != nil {
 		return initialQualifyErr
 	}
-	if upgraded {
+	if upgraded && serviceCtx.Err() == nil {
+		if !a.hostOnly() && a.cfg.Upgrader.Exec != nil {
+			return a.cfg.Upgrader.replaceProcess("", true)
+		}
 		return ErrUpgraded
 	}
 	return nil

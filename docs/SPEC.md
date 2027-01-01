@@ -2123,7 +2123,7 @@ A manual upgrade overrides the policy and needs a restart in the order of §8.1.
 After swapping the binary, the command names how to restart the installed node services for the selected profile.
 On Windows, a running executable is renamed aside, the next start removes the retired image when it is no longer in use, and rollback restores the executable and all changed adapters.
 Auto installs only a newer advertised release, comparing major, minor and patch numerically when both versions have the plain form `vMAJOR.MINOR.PATCH`.
-Auto starts the new process, drains the old one only after a heartbeat of the new one within one lease TTL, and otherwise restores the binary and keeps the old process; a notice names the failure until the node runs the target version or leaves `auto`.
+Auto requires a heartbeat from the candidate within one lease TTL before draining the worker and replacing it in place on Unix or handing work to the new process on Windows, and otherwise restores the binary and keeps the old process; a notice names the failure until the node runs the target version or leaves `auto`.
 
 Windows 11 runs the native worker from its own checkout.
 Run the server and hosted supervisor in WSL or on another machine.

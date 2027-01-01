@@ -43,11 +43,11 @@ func TestHostedAutoUpgradeWaitsAndRollsBack(t *testing.T) {
 		}
 		return nil
 	}
-	u.CheckHostProcess = func(context.Context, string) error {
+	u.CheckProcess = func(context.Context, string) error {
 		starts++
 		return errors.New("candidate failed to heartbeat")
 	}
-	u.ExecHost = func(string, string) error { t.Fatal("exec ran after failed startup"); return nil }
+	u.Exec = func(string, string) error { t.Fatal("exec ran after failed startup"); return nil }
 	client.onRelease = func(context.Context) error { releases++; return nil }
 
 	if a.checkUpgrade(ctx) || doctors != 0 {
@@ -106,8 +106,8 @@ func TestHostedAutoUpgradeUnknownStatusUsesIdleDelay(t *testing.T) {
 	h.sessionStatus = func(context.Context) string { return "" }
 	doctors := 0
 	u.Doctor = func(context.Context, string, []string) error { doctors++; return nil }
-	u.CheckHostProcess = func(context.Context, string) error { return nil }
-	u.ExecHost = func(string, string) error { return nil }
+	u.CheckProcess = func(context.Context, string) error { return nil }
+	u.Exec = func(string, string) error { return nil }
 
 	if a.checkUpgrade(ctx) || doctors != 0 {
 		t.Fatalf("unknown-status host upgraded right after launch, doctor checks = %d", doctors)
@@ -178,7 +178,7 @@ func TestHostedAutoUpgradeAdoptsWindowAndPendingNews(t *testing.T) {
 			}
 			defer old.hostL3.stopSession()
 			leaseEpoch := old.hostL3.leaseEpoch
-			u.ExecHost = func(_, passed string) error {
+			u.Exec = func(_, passed string) error {
 				handover = passed
 				if strings.Contains(passed, old.hostL3.proof) {
 					t.Error("the handover carries the proof")
@@ -204,7 +204,7 @@ func TestHostedAutoUpgradeAdoptsWindowAndPendingNews(t *testing.T) {
 			if outdated {
 				old.hostL3.waitNews = l3CLI{program: fakeTeuet(t, newerServer), member: owner.ID}.wait
 			}
-			u.CheckHostProcess = func(context.Context, string) error {
+			u.CheckProcess = func(context.Context, string) error {
 				checked = true
 				old.hostL3.waitAnswer = make(chan l3WaitAnswer, 1)
 				old.hostL3.waitAnswer <- l3WaitAnswer{result: news}
@@ -282,8 +282,8 @@ func TestOutdatedHostAdoptsTheInstalledProgram(t *testing.T) {
 	checks, execs := 0, 0
 	notReady := errors.New("the candidate cannot read the server")
 	startErr := notReady
-	u.CheckHostProcess = func(context.Context, string) error { checks++; return startErr }
-	u.ExecHost = func(string, string) error { execs++; return nil }
+	u.CheckProcess = func(context.Context, string) error { checks++; return startErr }
+	u.Exec = func(string, string) error { execs++; return nil }
 	var log strings.Builder
 	a := New(Config{NodeID: "node", StateDir: t.TempDir(), Upgrader: u, Stderr: &log,
 		NodeConfig: NodeConfig{HostL3: &HostL3Spec{Member: owner.ID, Runtime: "codex"}}}, client, nil, nil, nil, nil, clock).(*agent)
@@ -451,9 +451,9 @@ func TestHostedUpgradeKeepsTheLeaseWhenTheHandoverFails(t *testing.T) {
 			server, _ := fakeReleaseServer(t, upgradeVersion, upgradeAsset, []byte("candidate"))
 			u, bin := newTestUpgrader(t, server.URL)
 			u.Doctor = func(context.Context, string, []string) error { return nil }
-			u.CheckHostProcess = func(context.Context, string) error { return nil }
+			u.CheckProcess = func(context.Context, string) error { return nil }
 			execErr, executed := tc.execErr, 0
-			u.ExecHost = func(string, string) error { executed++; return execErr }
+			u.Exec = func(string, string) error { executed++; return execErr }
 			a := New(Config{NodeID: "node", StateDir: t.TempDir(), Version: "v0.1.0", Upgrader: u, Stderr: io.Discard,
 				NodeConfig: NodeConfig{UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto},
 					HostL3: &HostL3Spec{Member: owner.ID, Runtime: "codex"}}}, client, nil, nil, nil, nil, clock).(*agent)
