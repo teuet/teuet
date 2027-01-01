@@ -111,6 +111,11 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		}
 		return receipt
 	}
+	if run.Role == domain.RunWorker && run.Kind != domain.KindShadow && !workspace.bundled && workspace.wt.Path != "" {
+		if receipt, ok := a.prepareWorker(ctx, run, pull, &workspace); ok {
+			return receipt
+		}
+	}
 	return a.runPreparedRuntime(ctx, run, pull, workspace, rt, spec)
 }
 
@@ -121,6 +126,7 @@ type runtimeWorkspace struct {
 	preHEAD, patchBase, priorDraft, priorDeliveryOID, replayedOID, supersededHEAD string
 	prompt                                                                        string
 	resumed, bundled                                                              bool
+	lostStart                                                                     string
 	reviews                                                                       []reviewCheckout
 	exposed                                                                       []domain.Hit
 	shadowChecks                                                                  []domain.Check
@@ -271,8 +277,13 @@ func (a *agent) prepareRuntimeWorkspace(ctx context.Context, run domain.Run, pul
 				}
 			}
 		} else if !readOnly {
+			// Identify a lost writer's work before syncing an earlier delivery can reset
+			// a clean checkout, in particular when the writer amended that delivery.
+			if pull.Transfer.LostWorker && !pull.DesignRun {
+				w.lostStart = lostWriterStart(ctx, w.wt, run.ResumeRunID)
+			}
 			// A clone that already holds the tip has nothing to go back to the delivery for.
-			if w.priorDeliveryOID != "" && !(landed && holdsTip(ctx, w.repoRoot, w.wt.Path, resumeRef)) {
+			if w.lostStart == "" && w.priorDeliveryOID != "" && !(landed && holdsTip(ctx, w.repoRoot, w.wt.Path, resumeRef)) {
 				w.supersededHEAD, err = syncResumedDelivery(ctx, w.repoRoot, w.wt.Path, baseRef, w.priorDeliveryOID)
 				if err != nil {
 					return w, err
@@ -754,25 +765,6 @@ func (a *agent) prepareRuntimeStart(ctx context.Context, run domain.Run, pull ke
 	if !readOnly && !w.bundled && !pull.DesignRun {
 		w.priorDraft = commitDraft(w.wt.CommonGitDir)
 	}
-	if !readOnly && !w.bundled && w.wt.Path != "" {
-		if w.preHEAD == "" {
-			if h, err := merge.RunGit(ctx, w.wt.Path, "rev-parse", "HEAD"); err == nil {
-				w.preHEAD = strings.TrimSpace(h)
-			}
-		}
-		w.patchBase = w.preHEAD
-		if w.resumed {
-			// The resumed checkout already contains prior work. Measure the full
-			// delivery against the target observed before the worker starts.
-			w.patchBase = ""
-			if ref := pull.BaseRefs[w.repoID]; ref != "" {
-				if oid, err := resolveLocalRef(ctx, w.repoRoot, ref+"^{commit}"); err == nil {
-					w.patchBase = oid
-				}
-			}
-		}
-	}
-
 	env := make(map[string]string)
 	for _, entry := range merge.CommandEnv(ctx) {
 		key, value, _ := strings.Cut(entry, "=")
@@ -873,8 +865,7 @@ func (a *agent) collectRuntimeOutput(ctx context.Context, run domain.Run, pull k
 	case run.Role == domain.RunProposer && receipt.Outcome == domain.RunSucceeded:
 		a.finishProposerRun(ctx, run, output, receipt)
 	case run.Role == domain.RunWorker && w.wt.Path != "":
-		a.finishWorkerDelivery(ctx, run, pull, w.wt, w.bundled, w.resumed, w.repoRoot, w.outputDir, output,
-			w.patchBase, w.preHEAD, w.priorDeliveryOID, w.replayedOID, w.supersededHEAD, w.priorDraft, receipt)
+		a.finishWorkerDelivery(ctx, run, pull, w, output, receipt)
 	}
 }
 

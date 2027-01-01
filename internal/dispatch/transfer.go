@@ -412,6 +412,8 @@ func buildTransfer(ctx context.Context, tx store.Reader, dossierID domain.ID, le
 		PriorModel:     modelName(resumed.Model),
 		Reason:         transferReason(leased, resumed, ending, rows),
 		WorktreeRunIDs: ids,
+		LostWorker: leased.Role == domain.RunWorker && resumed.IntentRev == leased.IntentRev &&
+			resumed.Outcome != nil && *resumed.Outcome == domain.RunLeaseLost,
 	}, nil
 }
 

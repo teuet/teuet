@@ -313,9 +313,70 @@ func newerReplayPatch(ctx context.Context, worktree, fork, tip, prior string) do
 	return patch
 }
 
+const writerStartFile = "teuet-writer"
+
+// A clean checkout alone cannot tell whether the lost run committed anything or
+// just inherited a previous round's work. Keep the starting tip with the clone.
+func (a *agent) prepareWorker(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult, w *runtimeWorkspace) (kernel.RunReceipt, bool) {
+	if w.preHEAD == "" {
+		w.preHEAD, _ = resolveLocalRef(ctx, w.wt.Path, "HEAD")
+	}
+	w.patchBase = w.preHEAD
+	if w.resumed {
+		// Measure the full delivery against the target, including work from earlier rounds.
+		w.patchBase = ""
+		if ref := pull.BaseRefs[w.repoID]; ref != "" {
+			w.patchBase, _ = resolveLocalRef(ctx, w.repoRoot, ref+"^{commit}")
+		}
+	}
+	if _, ok := a.worktrees.(*gitWorktreeManager); !ok || pull.DesignRun || w.wt.CommonGitDir == "" {
+		return kernel.RunReceipt{}, false
+	}
+	start := cmp.Or(w.replayedOID, w.preHEAD)
+	var receipt kernel.RunReceipt
+	if w.lostStart != "" && w.patchBase != "" {
+		receipt = kernel.RunReceipt{Outcome: domain.RunSucceeded, WorktreePath: w.wt.Path}
+		a.finishWorkerDelivery(ctx, run, pull, *w, "", &receipt)
+		if receipt.DeliverySHA256 != nil || receipt.Outcome != domain.RunSucceeded {
+			setZeroCost(&receipt)
+			start = w.lostStart // the receipt can be lost again
+		} else {
+			receipt = kernel.RunReceipt{}
+		}
+	}
+	w.lostStart = ""
+	path := filepath.Join(w.wt.CommonGitDir, writerStartFile)
+	if err := writePrivateFile(path, []byte(string(run.ID)+"\n"+start)); err != nil {
+		return environmentFailure("record starting commit: %v", err), true
+	}
+	return receipt, receipt.Outcome != ""
+}
+
+func lostWriterStart(ctx context.Context, wt Worktree, priorRun domain.ID) string {
+	id, start, _ := strings.Cut(readGitFile(wt.CommonGitDir, writerStartFile), "\n")
+	if id != string(priorRun) || !domain.ValidOID(start) {
+		return ""
+	}
+	head, err := resolveLocalRef(ctx, wt.Path, "HEAD")
+	if err != nil || head == start || sameTree(ctx, wt.Path, head, start) {
+		return ""
+	}
+	for _, name := range []string{"rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"} {
+		if _, err := os.Lstat(filepath.Join(wt.CommonGitDir, name)); !errors.Is(err, os.ErrNotExist) {
+			return ""
+		}
+	}
+	status, err := merge.RunGit(ctx, wt.Path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+	if err != nil || status != "" {
+		return ""
+	}
+	return start
+}
+
 // finishWorkerDelivery classifies the checkout once and records a delivery or stopped work.
-func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult, wt Worktree,
-	bundled, resumed bool, repoRoot, outputDir, output, base, preHEAD, prior, replayed, superseded, priorDraft string, receipt *kernel.RunReceipt) {
+func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult, w runtimeWorkspace, output string, receipt *kernel.RunReceipt) {
+	wt, bundled, resumed, repoRoot, outputDir := w.wt, w.bundled, w.resumed, w.repoRoot, w.outputDir
+	base, preHEAD, prior, replayed, superseded := w.patchBase, w.preHEAD, w.priorDeliveryOID, w.replayedOID, w.supersededHEAD
 	succeeded := receipt.Outcome == domain.RunSucceeded
 	canRecord := a.cfg.CASRoot != "" || a.cfg.CASPresigner != nil
 	designText, design := designRequest(output)
@@ -368,13 +429,25 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 	}
 	designOnly := pull.DesignRun || (design && err == nil && !newCommit)
 	manager, realWorktree := a.worktrees.(*gitWorktreeManager)
-	if realWorktree && succeeded && err == nil && !designOnly {
+	if realWorktree && succeeded && err == nil && !designOnly && w.lostStart == "" {
 		var captured string
-		captured, err = snapshotWorker(ctx, wt, repoRoot, tip, priorDraft, prior, replayed, pull.Title, output)
+		captured, err = snapshotWorker(ctx, wt, repoRoot, tip, w.priorDraft, prior, replayed, pull.Title, output)
 		if captured != tip {
 			replayPatch = ""
 		}
 		newCommit, tip = newCommit || captured != tip, captured
+	}
+	matching := false
+	if succeeded && err == nil && !designOnly {
+		matching = prior != "" && (tip == replayed && replayPatch == "" || matchesDeliveryCommit(ctx, wt.Path, tip, prior))
+		if newCommit && realWorktree {
+			// A snapshot can restore the superseded files with the repair as its parent.
+			newCommit = !sameTree(ctx, wt.Path, tip, cmp.Or(fork, preHEAD)) &&
+				!sameTree(ctx, wt.Path, tip, superseded)
+		}
+	}
+	if w.lostStart != "" && (!newCommit || matching) {
+		return
 	}
 	if replayPatch != "" {
 		base = fork
@@ -429,31 +502,23 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 		return
 	}
 
-	if succeeded && err == nil {
-		matching := prior != "" && (tip == replayed && replayPatch == "" || matchesDeliveryCommit(ctx, root, tip, prior))
-		if newCommit && realWorktree {
-			// A snapshot can restore the superseded files with the repair as its parent.
-			newCommit = !sameTree(ctx, root, tip, cmp.Or(fork, preHEAD)) &&
-				!sameTree(ctx, wt.Path, tip, superseded)
-		}
-		if matching || !newCommit {
-			withdrawn := !matching && prior != "" && sameTree(ctx, root, tip, fork) &&
-				holdsWork(ctx, wt.Path, fork, cmp.Or(replayed, preHEAD))
-			if matching || withdrawn {
-				status, statusErr := merge.RunGit(ctx, wt.Path, "status", "--porcelain", "--untracked-files=all")
-				clean := statusErr == nil && status == ""
-				withdrawn = withdrawn && clean
-				if matching && clean {
-					receipt.UnchangedDelivery = earlier
-				}
+	if succeeded && err == nil && (matching || !newCommit) {
+		withdrawn := !matching && prior != "" && sameTree(ctx, root, tip, fork) &&
+			holdsWork(ctx, wt.Path, fork, cmp.Or(replayed, preHEAD))
+		if matching || withdrawn {
+			status, statusErr := merge.RunGit(ctx, wt.Path, "status", "--porcelain", "--untracked-files=all")
+			clean := statusErr == nil && status == ""
+			withdrawn = withdrawn && clean
+			if matching && clean {
+				receipt.UnchangedDelivery = earlier
 			}
-			failReceipt(receipt, plugin.ErrorFailure, "%s\nCompared tip %s with earlier delivery %s on base %s",
-				withAnswer(domain.NoCommitMessage, output), tip, cmp.Or(prior, "unavailable"), cmp.Or(fork, preHEAD, "unavailable"))
-			if withdrawn {
-				receipt.Outcome, receipt.ErrorClass = domain.RunSucceeded, ""
-			}
-			return
 		}
+		failReceipt(receipt, plugin.ErrorFailure, "%s\nCompared tip %s with earlier delivery %s on base %s",
+			withAnswer(domain.NoCommitMessage, output), tip, cmp.Or(prior, "unavailable"), cmp.Or(fork, preHEAD, "unavailable"))
+		if withdrawn {
+			receipt.Outcome, receipt.ErrorClass = domain.RunSucceeded, ""
+		}
+		return
 	}
 	var art domain.Artifact
 	if err == nil {
@@ -539,7 +604,7 @@ func snapshotWorker(ctx context.Context, wt Worktree, repoRoot, head, priorDraft
 	}
 	messages := []string{
 		cleanCommitDraft(ctx, worktree, draft),
-		cleanCommitDraft(ctx, worktree, readCommitDraft(wt.CommonGitDir, "MERGE_MSG")),
+		cleanCommitDraft(ctx, worktree, readGitFile(wt.CommonGitDir, "MERGE_MSG")),
 	}
 	messages = append(messages, workerGitMessages(ctx, worktree, "REBASE_HEAD", "CHERRY_PICK_HEAD", prior)...)
 	messages = append(messages, workerGitMessages(ctx, repoRoot, prior)...)
@@ -553,10 +618,10 @@ func snapshotWorker(ctx context.Context, wt Worktree, repoRoot, head, priorDraft
 }
 
 func commitDraft(gitDir string) string {
-	return readCommitDraft(gitDir, "COMMIT_EDITMSG")
+	return readGitFile(gitDir, "COMMIT_EDITMSG")
 }
 
-func readCommitDraft(gitDir, filename string) string {
+func readGitFile(gitDir, filename string) string {
 	if gitDir == "" {
 		return ""
 	}

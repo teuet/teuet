@@ -197,7 +197,7 @@ A new item is filed only for a different goal or for follow-up work, linked by `
 | `node_id`, `lease_epoch` | ref, int | §8.3. |
 | `router_state_ver`, `policy_pack_ver`, `known_version`, `intent_rev` | | What the run was actually given: genome (§6.6), space page (§1.4, 0 when empty), goal revision. |
 | `tokens`, `cost`, `cost_basis` | | Of this run only; `cost_basis ∈ {measured, estimated}`. The stored `cost` and `cost_basis` record only what the runtime itself reported; when it reports none they are empty, and views, metrics and the command line estimate the cost from tokens at declared prices when read. Checks (`verifier`) and merges (`merge`) use no model and cost 0. An interrupted run records what it used or marks it unavailable (K7). `turns` counts observed model calls for Codex. `tokens_before_first_write` counts through the first call associated with an observed file write. The optional step measurements include median and peak tokens per call and tokens on wait-only calls. Absent measurements mean unavailable. |
-| `cause` | enum{first, rejected, conflict, failed_check, goal_changed, interrupted} | Why L0 queued it, based for worker rounds on the latest previously leased worker run and relevant delivery evidence. A conflict round that is interrupted and queued again stays `conflict`. |
+| `cause` | enum{first, rejected, conflict, failed_check, goal_changed, interrupted} | Why L0 queued it, based for worker rounds on the latest previously leased worker run and relevant delivery evidence. A conflict round that is interrupted and queued again stays `conflict`. A repair requeued after lease loss stays `failed_check` if it started for a failed check. |
 | `queued_at`, `leased_at?`, `ended_at?` | ts | `leased_at` is the first lease. Waiting ends there, working starts there. |
 | `outcome` | enum{succeeded, failed, cancelled, lease_lost, outcome_unknown} | |
 | `failover_from?` | ref<Run> | The run it replaces after a quota, auth or environment failure; the lease avoids that pool and node. |
@@ -2242,6 +2242,10 @@ A session belongs to its directory: with several repositories, to that of the fi
 **Directory.**
 A worker keeps that of the last leased worker run as it is; a reviewer gets the same path, clean, at the new commit.
 The node first stops an active predecessor and waits for its cleanup, also when another process of the node still runs it (§8.1), and fetches the target's objects without touching a worker's refs or files.
+For a lost worker lease on the same goal revision, the node checks the retained clone before syncing the earlier delivery.
+If the lost run left a new delivery commit since its recorded starting tip, with no staged, unstaged or untracked changes and no Git operation in progress, the successor hands in that commit without starting or resuming a model.
+It publishes under the successor's lease with zero model usage and the usual delivery checks and review.
+Otherwise the worker starts or resumes as usual.
 When the current delivery differs from a resumed worker's `HEAD`, the node fetches it into the clone and checks it out if the clone is clean and holds no newer work, failing as `environment` if the commit cannot be fetched.
 After a landing it then moves a worker's directory on to the tip of the target if it has no edits and stands at the delivered commit or an ancestor of it, and leaves any other as it is.
 A new worker session there gets the full brief and a redacted transfer note, for reference only: the prior runtime and model, why it changed, changed and uncommitted files, and the end of the stream.

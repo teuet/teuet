@@ -44,6 +44,11 @@ func inferRunCause(ctx context.Context, tx store.Reader, d domain.Dossier, kind 
 	if req.Continue {
 		return last.Cause, nil
 	}
+	// A lost repair still needs the failed-check rule for replay on a newer base.
+	if req.Cause == domain.RunCauseInterrupted && last.Cause == domain.RunCauseFailedCheck &&
+		last.Outcome != nil && *last.Outcome == domain.RunLeaseLost {
+		return last.Cause, nil
+	}
 	// An interrupted conflict round stays one, so that it uses no rework budget (SPEC §4.2).
 	// A rejection that ends it is a round of its own.
 	interrupted := domain.RunCauseInterrupted
