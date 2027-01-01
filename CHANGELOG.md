@@ -26,23 +26,29 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   On phones the goal bar follows as you scroll.
 - **Pages load lighter.** The first opening transfers clearly less, pages keep their shape while loading, long Work pages scroll with less effort, and an opened item fills in one step.
 - **A node that is ahead of its server says so.** `teuet node doctor` warns and names the `teuet node upgrade --to <version>` command.
-- Breaking: `teuet token list` against a server shows only your own credentials and refuses another member's; only the space owner, in person, may list anyone's.
-- Breaking: `teuet l3 brief` and `teuet l3 journal show` refuse another member's brief or journal; only the space owner, in person, may read anyone's.
-- Breaking: a relayed verdict is taken only on behalf of the item's owner or of a member who holds the owner's grant for that decision (`acceptance` to approve, `verdict` to reject or modify).
 
 ### Security
 
 Authority fixes for spaces with more than one member:
 
 - A member or their supervisor can no longer open a question on another member's item, including one that parks the item when it times out.
-- Asking the same question as another member no longer joins it to theirs when you may not change their items, so it cannot shorten their deadline or raise its urgency.
-- Transferring an item moves its open questions to the new owner, including timed-out keep-waiting questions and questions routed to the old owner's deputy.
+- Asking the same question as another member no longer joins it to theirs when you may not change their items, so it cannot shorten their deadline or raise its urgency, also when a question that timed out is routed to a deputy.
+- Transferring an item moves its open questions to the new owner, including timed-out keep-waiting questions, questions routed to a deputy and questions a run opened.
 - A supervisor session can no longer take the deputy path to decide on another member's item.
 - Binding a branch to an item requires authority over that item.
 - A relayed verdict is taken only on behalf of the item's owner, or of a member who holds the owner's grant for that decision.
 - The board and status views no longer show other members' questions and decisions.
 - A decision that names no person no longer reaches every member.
 - A member or their supervisor can no longer read another member's supervisor brief or journal, or list another member's access tokens.
+- A member can no longer issue a read-only credential in another member's name.
+- A member can no longer issue a run credential for another member's run; run credentials come only with the run's lease.
+- A branch check report no longer marks another member's landing as passed or failed.
+- Changing the rolling cap of a team or key result, or the autonomy policy, needs authority over it; space-wide settings stay with the space owner in person.
+- A member can no longer pin a limit on another member's runtime or key result.
+- When the person a question is addressed to withdraws it, its timeout default applies.
+- A name that has not joined yet gets a profile or credentials only from the space owner in person or from the member with an open invitation for it, so a name cannot be taken first.
+- Reporting a defect on an item needs authority over that item; adding evaluation cases or verifier versions and raising an alert for another member need the same authority as planning.
+- A table-driven test now covers every ledger write entry and fails when a new entry has no authority rule.
 - Accepting a work request on another member's goal is no longer wrongly refused.
 - The specification now states the budget-cap rule the product applies: an item's token and wall caps may be changed by its owner or the owner's own supervisor, while space-wide budget thresholds and caps stay human-only.
 
@@ -84,6 +90,7 @@ Authority fixes for spaces with more than one member:
   Opening any other Ask with an action token is refused.
 - **Status lines and decisions.** `teuet status` and `teuet status --json` list another member's item only where it waits for you; `--all` shows every member's. A decision that names no person appears only for the space owner.
 - **Questions, branches, deputies and relays.** L0 also refuses, without authority the owner gave, a question on another member's item, binding a branch to it, and a supervisor session deciding on it as deputy. Reading another member's supervisor brief or journal (`teuet l3 brief --owner`, `teuet l3 journal show`) or listing their tokens is refused, except for the space owner in person.
+- **Names, defects and limits.** Only the space owner in person or the member with an open invitation for a name may create its profile or credentials before it joins. A defect is reported by whoever may change the item. Team and key-result caps, the autonomy policy and limit pins on another member's runtime or key result need authority over them.
 - **Relayed verdicts.** A relayed verdict is taken only on behalf of the item's owner or of a member who holds the owner's grant for that decision (`acceptance` to approve, `verdict` to reject or modify).
 
 ### Upgrade from v0.14.0
@@ -117,7 +124,6 @@ Pin unmarked contracts and runtime adapters to `v0.15.0`. The runtime handshake 
 - **Work unfolds and closes softly.** Key result rows and placeholders, more/fewer rows, cancelled rows, number history lines, map filters, the what-holds banner, phone map goals and the plan box glide in height and opacity under 250 ms, reverse cleanly on a second click, animate only in-view parts on Expand all, and jump straight to their end state under reduced motion.
 - **Unfolding parts outside Work open and close softly too.** Item detail stages, long goals, earlier rounds and attempts, history, diffs (fading opacity only past 100 diff lines or 1200 px height), Decisions and action-bar reason fields, action-bar and account menus, action-sheet details, expanded Activity entries, offline Fleet machines and unavailable-figure details in Efficiency share the same motion helper, and keyboard row navigation scrolls smoothly on single presses and immediately while held or under reduced motion.
 - **Errors, folds and touch targets use the shared parts on every page.** Read failures across Work, Fleet, Activity, Insights and the shell now share one `.error-state` alert and Retry button, Insights refresh failures raise a red `danger` toast while `toast()` refuses unknown tones, offline machines in Fleet use the shared `.fold` disclosure, and interactive controls below 640 px or on coarse pointers reach 44 px (`--tap`) without pulling dense lists apart.
-- A decision that names no person is now only the space owner's, and `teuet status` shows the item lines of your own items and what waits for you; `--all` shows every member's. The inbox of `teuet status --json` no longer holds another member's decisions.
 
 ### Fixed
 
