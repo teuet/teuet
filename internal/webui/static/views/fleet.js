@@ -8,50 +8,13 @@ import { registerMessages, t } from "../lib/i18n.js";
 import { messages as nowMessages } from "../lib/messages/now.js";
 registerMessages(nowMessages);
 import { el, renderErrorState, renderUnavailable, renderBarRow, renderTonePill, renderBasisPill, renderReasonNote, humanToken, block } from "../lib/components.js";
-import { tick, pulse, enter, leave, flip, reveal, skeleton, whenSlow } from "../lib/motion.js";
+import { patchList } from "../lib/live.js";
+import { tick, pulse, reveal, skeleton, whenSlow } from "../lib/motion.js";
 import { cached } from "../lib/swr.js";
 import { pullToRefresh } from "../lib/gesture.js";
 
 const NUL = "\u0000";
 const val = (reading) => reading?.value ?? null;
-
-// --- keyed patching ---------------------------------------------------------------------------------
-
-// patchRows makes parent's children match items in order. A surviving row keeps its node (update patches it);
-// a new row enters, a vanished one leaves, and rows that change place slide with FLIP.
-function patchRows(parent, items, { key, create, update }) {
-  const live = new Map([...parent.children].filter((n) => !n.dataset.leaving).map((n) => [n.dataset.key, n]));
-  const fresh = [];
-  const next = items.map((item) => {
-    const k = key(item);
-    const node = live.get(k);
-    if (node) {
-      live.delete(k);
-      update(node, item);
-      return node;
-    }
-    const made = create(item);
-    made.dataset.key = k;
-    update(made, item);
-    fresh.push(made);
-    return made;
-  });
-  const kept = next.filter((n) => !fresh.includes(n));
-  const place = () => {
-    let ref = parent.firstChild;
-    for (const node of next) {
-      while (ref && ref !== node && ref.dataset?.leaving) ref = ref.nextSibling;
-      if (node === ref) ref = ref.nextSibling;
-      else parent.insertBefore(node, ref);
-    }
-  };
-  flip([...kept, ...live.values()], place);
-  for (const gone of live.values()) {
-    gone.dataset.leaving = "true";
-    leave(gone);
-  }
-  if (parent.isConnected) fresh.forEach((n) => enter(n));
-}
 
 // setText only touches the DOM when the text changed.
 function setText(node, text) {
@@ -356,18 +319,15 @@ function nodeUpdate(blk, { node, online, runs, pools, supervisors = [] }) {
   if (changedState) pulse(blk);
   nodeBandUpdate(blk.querySelector(".fleet-band"), node, pools, supervisors);
   const workers = blk.querySelector(".fleet-workers");
-  if (node.supervisor_only || runs.length === 0) {
-    const mode = node.supervisor_only ? "supervisorOnly" : "idle";
-    if (workers.dataset.mode !== mode) {
-      workers.dataset.mode = mode;
-      workers.replaceChildren(el("div", { class: "fleet-row muted" }, t(`fleet.node.${mode}`)));
-    }
-  } else {
-    workers.dataset.mode = "list";
-    patchRows(workers, byItem(runs), { key: (i) => i.key, create: workerRow, update: workerUpdate });
-  }
+  const idle = node.supervisor_only ? "supervisorOnly" : "idle";
+  const items = node.supervisor_only || !runs.length ? [{ idle }] : byItem(runs);
+  patchList([[workers, items]], {
+    key: (i) => i.idle || i.key,
+    create: (i) => i.idle ? el("div", { class: "fleet-row muted" }, t(`fleet.node.${i.idle}`)) : workerRow(),
+    update: (row, i) => { if (!i.idle) workerUpdate(row, i); },
+  });
   const hideStaleReason = nodeQuotaStale(pools);
-  patchRows(blk.querySelector(".fleet-pools"), pools, { key: (p) => p.id, create: poolRow, update: (row, p) => poolUpdate(row, p, hideStaleReason) });
+  patchList([[blk.querySelector(".fleet-pools"), pools]], { key: (p) => p.id, create: poolRow, update: (row, p) => poolUpdate(row, p, hideStaleReason) });
 }
 
 function groupByNode(items, nodeID = (item) => item.node_id) {
@@ -434,7 +394,7 @@ function patchFleetArea(area, view, members, retry, now) {
   const supervisorsByNode = groupByNode(members.filter((m) => m.member?.id && m.hosted_l3?.runtime), (m) => m.hosted_l3.node_id);
   const online = nodes.filter((n) => n.healthy || n.supervisor_only);
   const offline = nodes.filter((n) => !n.healthy && !n.supervisor_only);
-  patchRows(area.querySelector(".fleet-online"), online, {
+  patchList([[area.querySelector(".fleet-online"), online]], {
     key: (n) => n.id,
     create: nodeBlock,
     update: (blk, n) => nodeUpdate(blk, { node: n, online: true, runs: runsByNode.get(n.id) || [], pools: poolsByNode.get(n.id) || [], supervisors: supervisorsByNode.get(n.id) }),
@@ -446,7 +406,7 @@ function patchFleetArea(area, view, members, retry, now) {
     const label = details.querySelector(".fleet-offline-label");
     setText(label, offlineSummaryText(offline, now));
     label.title = offline.map((n) => String(n.id ?? "")).join(", ");
-    patchRows(details.querySelector(".fleet-offline-body"), offline, {
+    patchList([[details.querySelector(".fleet-offline-body"), offline]], {
       key: (n) => n.id,
       create: nodeBlock,
       update: (blk, n) => nodeUpdate(blk, { node: n, online: false, runs: runsByNode.get(n.id) || [], pools: poolsByNode.get(n.id) || [] }),
@@ -491,7 +451,7 @@ function patchRepositories(sec, reading, retry) {
     return;
   }
   if (mode === "empty") return;
-  patchRows(body, rows, { key: (r) => r.repo_id, create: repoRow, update: repoUpdate });
+  patchList([[body, rows]], { key: (r) => r.repo_id, create: repoRow, update: repoUpdate });
 }
 
 // --- L3 presence: supervision lives in Fleet, not Activity (SPEC §7.6, §7.8, K7) ----------------------
@@ -543,9 +503,9 @@ function l3RowUpdate(row, m, now, nodesByID) {
   setText(hosted, online ? hostedL3Text(m.hosted_l3, now) : "");
 }
 
-// l3Rows splits members into individual rows and a collapsed "No L3: ..." group (members never
+// patchL3 splits members into individual rows and a collapsed "No L3: ..." group (members never
 // seen that also run no node, so an individual row would say nothing worth a line).
-function l3Rows(members, now, nodesByID) {
+function patchL3(body, members, now, nodesByID) {
   const solo = [];
   const collapsedIDs = [];
   for (const m of members || []) {
@@ -553,13 +513,15 @@ function l3Rows(members, now, nodesByID) {
     if (never && !(m.online_nodes > 0)) collapsedIDs.push(m.member?.id || "");
     else solo.push(m);
   }
-  const rows = solo.map((m) => {
-    const row = l3Row();
-    l3RowUpdate(row, m, now, nodesByID);
-    return row;
+  if (collapsedIDs.length) solo.push({ collapsedIDs });
+  patchList([[body, solo]], {
+    key: (m) => m.collapsedIDs ? "collapsed" : `member:${m.member?.id}`,
+    create: (m) => m.collapsedIDs ? el("div", { class: "fleet-row fleet-l3 muted" }) : l3Row(),
+    update(row, m) {
+      if (m.collapsedIDs) setText(row, t("fleet.l3.collapsed", { list: m.collapsedIDs.join(", ") }));
+      else l3RowUpdate(row, m, now, nodesByID);
+    },
   });
-  if (collapsedIDs.length) rows.push(el("div", { class: "fleet-row fleet-l3 muted" }, t("fleet.l3.collapsed", { list: collapsedIDs.join(", ") })));
-  return rows;
 }
 
 function patchCost(node, team) {
@@ -683,7 +645,7 @@ function patch(root, [view, team]) {
   patchCost(root.querySelector(".fleet-cost"), team);
   if (team) {
     const nodesByID = new Map((val(view.nodes) || []).map((n) => [n.id, n]));
-    q("l3").querySelector(".fleet-body").replaceChildren(...l3Rows(team.members, now, nodesByID));
+    patchL3(q("l3").querySelector(".fleet-body"), team.members, now, nodesByID);
   }
   patchRepositories(q("repositories"), view.repositories, retry);
   patchTimes(root, now);

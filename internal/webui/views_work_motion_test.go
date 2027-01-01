@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/cdp"
 	"github.com/teuet/teuet/internal/webui"
 )
 
@@ -387,30 +388,48 @@ func TestWorkExpandedRowCrossesFirstCutoff(t *testing.T) {
 		}}}))
 	}
 	h := newWorkShell(t, board(domain.DossierOpen))
-	page, cancel := workBrowser(t)
-	defer cancel()
-	setViewport(t, page, 1280, 600, false)
-	page.Navigate(t, h.srv.URL+"/#/work")
-	page.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length === 16`)
-	page.Eval(t, `document.querySelector(".kr-more").click()`)
-	page.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length === 20 && !document.querySelector(".kr-rows-extra").getAnimations().length`)
-	page.Eval(t, `window.reader = document.querySelectorAll(".kr-rows .w-row")[7];
+	listPages(t, h.srv.URL+"/#/work", func(t *testing.T, page *cdp.Page) {
+		width := page.EvalInt(t, "innerWidth")
+		setViewport(t, page, width, 600, width == 390)
+		page.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length === 16`)
+		page.Eval(t, `document.querySelector(".kr-more").click()`)
+		page.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length === 20 && !document.querySelector(".kr-rows-extra").getAnimations().length`)
+		page.Eval(t, `window.reader = document.querySelectorAll(".kr-rows .w-row")[7];
 		reader.focus({preventScroll:true});
 		reader.scrollIntoView({block:"start"})`)
-	page.Wait(t, `scrollY > 0 && !document.getAnimations().length`)
-	page.Eval(t, `scrollBy(0, reader.getBoundingClientRect().top - 136);
-		window.readerTop = reader.getBoundingClientRect().top`)
-	h.serve(board(domain.DossierRunning))
-	h.push()
-	page.Wait(t, `document.querySelector(".kr-rows .w-row").dataset.display === "running" && !document.querySelector("[data-leaving]")`)
-	if got := page.EvalString(t, `(() => {
+		page.Wait(t, `scrollY > 0 && !document.getAnimations().length`)
+		page.Eval(t, `scrollBy(0, reader.getBoundingClientRect().top - 136)`)
+		page.Wait(t, `Math.abs(reader.getBoundingClientRect().top - 136) <= 1`)
+		page.Eval(t, `window.readerTop = reader.getBoundingClientRect().top`)
+		h.serve(board(domain.DossierRunning))
+		h.push()
+		page.Wait(t, `document.querySelector(".kr-rows .w-row").dataset.display === "running" && !document.querySelector("[data-leaving]")`)
+		page.Wait(t, `!document.querySelector(".kr-rows").getAnimations({subtree: true}).length`)
+		if got := page.EvalString(t, `(() => {
 		const rows = [...document.querySelectorAll(".kr-rows .w-row")];
 		const copies = rows.filter(row => row.dataset.key === reader.dataset.key);
 		return [rows[8] === reader, document.activeElement === reader, copies.length,
-			Math.round(copies[0].getBoundingClientRect().top - readerTop)].join();
-	})()`); got != "true,true,1,0" {
-		t.Errorf("same ninth row, focused, one copy, offset 0: got %s", got)
-	}
+			Math.abs(copies[0].getBoundingClientRect().top - readerTop) <= 1].join();
+	})()`); got != "true,true,1,true" {
+			t.Errorf("same ninth row, focused, one copy, offset 0: got %s", got)
+		}
+		// With the boundary in view and the reader above it, the returning row can slide.
+		page.Eval(t, `reader.blur();
+			scrollBy(0, reader.getBoundingClientRect().top - 380);
+			window.__crossing = false;
+			const animate = Element.prototype.animate;
+			Element.prototype.animate = function(frames, options) {
+				if (this === reader && frames[0].transform?.startsWith("translate(")) window.__crossing = true;
+				return animate.call(this, frames, options);
+			}`)
+		page.Wait(t, `Math.abs(reader.getBoundingClientRect().top - 380) <= 1`)
+		h.serve(board(domain.DossierOpen))
+		h.push()
+		page.Wait(t, `reader.parentElement.classList.contains("kr-rows-first")`)
+		if page.Eval(t, `window.__crossing`) != true {
+			t.Error("the row crossed the cutoff without sliding")
+		}
+	})
 }
 
 // TestWorkUnfoldMotion checks that every unfolding part in Work glides in height and opacity below 250ms,

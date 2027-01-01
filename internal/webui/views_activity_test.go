@@ -264,7 +264,7 @@ func TestActivityFiltersMatchDayHeader(t *testing.T) {
 	browser.Navigate(t, srv.URL+"/#/activity")
 	browser.WaitSelector(t, `[data-key="decision:l1"]`)
 
-	keysOf := `[...document.querySelectorAll('[data-key^="decision:"]')].map((n) => n.dataset.key)`
+	keysOf := `[...document.querySelectorAll('[data-key^="decision:"]:not([data-leaving])')].map((n) => n.dataset.key)`
 	summary := browser.EvalString(t, `document.querySelector('.feed-day-summary').textContent`)
 	for _, want := range []string{"2 confirmed", "1 rejected", "1 goals revised"} {
 		if !strings.Contains(summary, want) {

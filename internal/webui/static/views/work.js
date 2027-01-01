@@ -2,6 +2,7 @@
 // selected item opens in the detail panel (lib/item-detail.js) and the tree never navigates away. render() paints
 // cache or skeleton and returns; the board hydrates in place, and every later update patches by data-key so nodes,
 // scroll and focus survive (R1, R5).
+import { patchList, sync } from "../lib/live.js";
 import { createMap } from "../lib/goal-map.js";
 import { boardLanes, boardView, primeBoard, sameItem } from "../lib/api.js";
 import { parseDate, principalId, shortID } from "../lib/format.js";
@@ -13,7 +14,7 @@ import { hasOpenLayer, openLayer } from "../lib/layer.js";
 import { slide, skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
-  createBlock, createRail, patchBlock, patchList, patchPlanning, patchRail, shownRows, step, stageName, statusName, outcomeText,
+  createBlock, createRail, patchBlock, patchPlanning, patchRail, shownRows, step, stageName, statusName, outcomeText,
   unfoldKR, expandAll, collapseAll, allExpanded, workerLabel, STAGES, EARLY_STAGES, LATE_STAGES,
 } from "../lib/tree.js";
 
@@ -598,7 +599,7 @@ function paint(view, budget, fx) {
   }
   syncVisibility();
   paintKnown(view.known, fx);
-  paintPeople(view.people);
+  paintPeople(view.people, fx);
   const left = { n: budget };
   let complete = true;
   const plans = lanes.map((lane) => {
@@ -608,7 +609,7 @@ function paint(view, budget, fx) {
   });
   const selected = W.cells.get(W.selected);
   delete W.tree.dataset.settled;
-  patchList(W.tree, plans, {
+  patchList([[W.tree, plans]], {
     key: ({ lane }) => `o:${lane.objective.id}`,
     create: () => {
       const obj = createBlock(rowHooks);
@@ -661,17 +662,22 @@ function paintKnown(known, fx) {
   reveal(W.knownStrip, show, { animated: Boolean(fx?.on && W.painted), fx });
 }
 
-function paintPeople(people) {
-  const rows = people || [];
-  const sig = JSON.stringify(rows);
-  if (W._peopleSig === sig) return;
-  W._peopleSig = sig;
-  if (!rows.length) {
-    W.people.replaceChildren(el("p", { class: "people-empty muted" }, t("work.people.empty")));
-    return;
-  }
+function paintPeople(people, fx) {
   const listSep = t("work.people.sep");
-  W.people.replaceChildren(...rows.map((p) => {
+  const rows = people?.length ? people : [null];
+  patchList([[W.people, rows]], {
+    key: (p) => p ? `person:${p.member}` : "empty",
+    create: personRow,
+    update(row, p, settled) {
+      const sig = JSON.stringify(p);
+      if (settled && row._sig !== sig) sync(row, personRow(p));
+      row._sig = sig;
+    },
+    fx,
+  });
+
+  function personRow(p) {
+    if (!p) return el("p", { class: "people-empty muted", "data-key": "empty" }, t("work.people.empty"));
     const running = (p.running || []).length
       ? p.running.flatMap((it, i) => [
         i ? el("span", { class: "muted" }, listSep) : null,
@@ -697,12 +703,12 @@ function paintPeople(people) {
         reasons: (p.risk_reasons || []).map((r) => t(`work.people.risk.${r}`)).join(listSep),
       })) : null,
     ].filter(Boolean);
-    return el("div", { class: "people-row", dataset: { member: p.member, risk: String(Boolean(p.at_risk)) } },
+    return el("div", { class: "people-row", dataset: { key: `person:${p.member}`, member: p.member, risk: String(Boolean(p.at_risk)) } },
       el("span", { class: "people-member mono" }, p.member),
       el("span", { class: "people-running" }, ...running),
       waits.length ? el("span", { class: "people-waits muted" }, ...waits) : el("span", { class: "people-waits" }),
       el("span", { class: "people-meta" }, ...meta));
-  }));
+  }
 }
 
 let guideModule;

@@ -8,7 +8,9 @@ import { messages as workMessages } from "./messages/work.js";
 registerMessages(workMessages);
 import { fmtTime, shortID } from "./format.js";
 import { agoText, elapsedText, durationText } from "./time.js";
-import { tick, stageChange, phraseChange, meter, resize, enter, leave, flip, reveal, beginUpdate, inView, frame } from "./motion.js";
+import { tick, stageChange, phraseChange, meter, resize, reveal, beginUpdate, inView, frame } from "./motion.js";
+
+import { patchList } from "./live.js";
 
 export const STAGES = ["work", "verify", "review", "audit", "merge", "confirm"];
 // Requirement and Design appear before the six when a plan/design note is behind the item; Feedback after
@@ -127,51 +129,6 @@ function ageText(ts, asOf) {
   return durationText(ts, asOf);
 }
 
-// ---- keyed list patching -------------------------------------------------------------------------------
-
-// patchList makes parent's children equal items, in order. A surviving child keeps its node; a new one enters
-// with a highlight, a vanished one fades and collapses, and a child that changed place slides (FLIP).
-export function patchList(parent, items, { key, create, update, fx }) {
-  const have = new Map([...parent.children].filter((n) => !n.dataset.leaving && n.dataset.key).map((n) => [n.dataset.key, n]));
-  const fresh = [];
-  const next = items.map((item) => {
-    const k = key(item);
-    let node = have.get(k);
-    if (node) have.delete(k);
-    else {
-      node = create(item);
-      node.dataset.key = k;
-      fresh.push(node);
-    }
-    update(node, item, !fresh.includes(node));
-    return node;
-  });
-  const order = () => {
-    let ref = parent.firstChild;
-    for (const node of next) {
-      while (ref && ref !== node && ref.dataset?.leaving) ref = ref.nextSibling;
-      if (node === ref) ref = ref.nextSibling;
-      else parent.insertBefore(node, ref);
-    }
-  };
-  if (fx.on) {
-    const added = new Set(fresh);
-    const kept = next.filter((n) => !added.has(n));
-    const at = new Map(kept.map((n, i) => [n, i]));
-    const inOrder = [...parent.children].filter((n) => at.has(n)).every((n, i, all) => i === 0 || at.get(all[i - 1]) < at.get(n));
-    if (inOrder) order();
-    else flip(kept, order, fx);
-  } else order();
-  for (const gone of have.values()) {
-    if (fx.on) {
-      gone.dataset.leaving = "true";
-      leave(gone, fx);
-    } else gone.remove();
-  }
-  if (!parent.isConnected || !fx.on) return;
-  for (const n of fresh) enter(n, fx);
-}
-
 // ---- fold (per browser): a Key Result shows its first items; "all" of them or a "shut" block is remembered ----
 
 const FOLD_KEY = "teuet.work.fold";
@@ -206,7 +163,7 @@ function setFold(blk, state, animated = false, fx = null, onEnd = null) {
     const firstEl = blk.querySelector(".kr-rows-first");
     const body = blk.querySelector(".kr-rows");
     const full = shownRows(kr);
-    patchRows(firstEl, first, blk._rowHooks, blk._asOf, QUIET);
+    patchRows([[firstEl, first]], blk._rowHooks, blk._asOf, QUIET);
     blk._lastRows = full;
     blk._lastMember = blk._rowHooks.me;
     const tail = blk.querySelector(".kr-rows-tail");
@@ -216,7 +173,7 @@ function setFold(blk, state, animated = false, fx = null, onEnd = null) {
     patchMore(more, rest, isAll, wasShut);
     if (isAll) {
       const extra = rowsOf(kr).filter((c) => !firstSet.has(c));
-      patchRows(extraEl, extra, blk._rowHooks, blk._asOf, QUIET);
+      patchRows([[extraEl, extra]], blk._rowHooks, blk._asOf, QUIET);
       reveal(extraEl, extra.length > 0, { animated: animated && !wasShut, fx, onEnd: wasShut ? null : onEnd });
     } else {
       reveal(extraEl, false, { animated: animated && !wasShut, fx, onEnd: () => { if (extraEl.hidden) extraEl.replaceChildren(); if (!wasShut) onEnd?.(); } });
@@ -657,8 +614,8 @@ function createKR(rowHooks) {
   return blk;
 }
 
-function patchRows(container, cells, hooks, asOf, fx) {
-  patchList(container, cells, {
+function patchRows(groups, hooks, asOf, fx) {
+  patchList(groups, {
     key: (c) => `w:${c.dossier_id}`,
     create: () => createRow(hooks),
     update: (n, c, s) => {
@@ -682,7 +639,7 @@ function patchRows(container, cells, hooks, asOf, fx) {
 
 // Cancelled rows age with each snapshot after their first expansion, without animation.
 function patchCancelRows(container, blk) {
-  patchRows(container, blk._cancelled, blk._rowHooks, blk._asOf, QUIET);
+  patchRows([[container, blk._cancelled]], blk._rowHooks, blk._asOf, QUIET);
 }
 
 // rowsOf's result is cached per kr object: the same board payload keeps the same kr (and cell) references
@@ -736,22 +693,9 @@ function paintRows(blk, rows, fx) {
     const firstSet = new Set(firstRowsOf(kr));
     const firstSlice = shown.filter((c) => firstSet.has(c));
     const extraSlice = shown.filter((c) => !firstSet.has(c));
-    // A rank change can move a surviving row across the cutoff. Transfer it before either keyed patch.
-    const focus = body.contains(document.activeElement) ? document.activeElement : null;
-    if (extraSlice.length || extraEl.children.length) {
-      const firstKeys = new Set(firstSlice.map((c) => `w:${c.dossier_id}`));
-      const extraKeys = new Set(extraSlice.map((c) => `w:${c.dossier_id}`));
-      for (const row of [...firstEl.children]) if (extraKeys.has(row.dataset.key)) extraEl.prepend(row);
-      for (const row of [...extraEl.children]) if (firstKeys.has(row.dataset.key)) firstEl.append(row);
-    }
-    patchRows(firstEl, firstSlice, blk._rowHooks, blk._asOf, fx);
-    if (extraSlice.length) {
-      patchRows(extraEl, extraSlice, blk._rowHooks, blk._asOf, fx);
-      reveal(extraEl, true, { animated: false });
-    } else {
-      reveal(extraEl, false, { animated: false, onEnd: () => { if (extraEl.hidden) extraEl.replaceChildren(); } });
-    }
-    if (focus?.isConnected && document.activeElement !== focus) focus.focus({ preventScroll: true });
+    if (extraSlice.length) reveal(extraEl, true, { animated: false });
+    patchRows([[firstEl, firstSlice], [extraEl, extraSlice]], blk._rowHooks, blk._asOf, fx);
+    if (!extraSlice.length) reveal(extraEl, false, { animated: false });
     blk._lastRows = rows;
     blk._lastMember = me;
   }
@@ -903,7 +847,7 @@ export function patchBlock(obj, lane, fx, settled, plan, scrollToKR, asOf) {
   // advertises a count of them; each one stays reachable inside its own KR's Cancelled fold.
   setText(obj.querySelector(".o-suffix"), "");
   const body = obj.querySelector(".o-body");
-  patchList(body, plan, {
+  patchList([[body, plan]], {
     key: ({ kr }) => `kr:${kr.progress?.key_result?.id}`,
     create: () => createKR(obj._rowHooks),
     update: (node, { kr, rows }, s) => {
@@ -1200,7 +1144,7 @@ export function createRail(onKnown) {
 export function patchRail(rail, view, lanes, fx) {
   patchPlanBox(rail.querySelector(".plan-box"), view, lanes);
   const list = rail.querySelector(".rail-list");
-  patchList(list, lanes, {
+  patchList([[list, lanes]], {
     key: (lane) => `o:${lane.objective.id}`,
     create: railEntry,
     update: (node, lane) => patchRailEntry(node, lane),

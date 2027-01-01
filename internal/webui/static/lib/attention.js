@@ -10,7 +10,8 @@ import { drag } from "./gesture.js";
 import { principalId } from "./format.js";
 import { agoText } from "./time.js";
 import { t } from "./i18n.js";
-import { enter, flip, leave, reveal, tick } from "./motion.js";
+import { patchList } from "./live.js";
+import { reveal, tick } from "./motion.js";
 import { openItem } from "./item-detail.js";
 import { act } from "./optimistic.js";
 import { detailText, whyText } from "./tree.js";
@@ -42,7 +43,7 @@ function mount(ctx) {
   const list = el("ul", { class: "queue-list" });
   const idle = el("p", { class: "queue-idle muted" });
   const root = el("section", { class: "queue", "aria-label": t("attention.title"), dataset: { queue: "" } }, heading, list, idle);
-  const q = { ctx, root, hidden: new Set(), itemNodes: new Map(), items: [], pending: null, down: false, shown: null, holding: new Set() };
+  const q = { ctx, root, hidden: new Set(), items: [], pending: null, down: false, shown: null, holding: new Set() };
 
   // An update that lands while a pointer is down waits for the release.
   const release = () => { q.down = false; if (q.pending) { const a = q.pending; q.pending = null; q.update(a); } };
@@ -57,14 +58,23 @@ function mount(ctx) {
     const keys = new Set(items.map(keyOf));
     for (const k of q.hidden) if (!keys.has(k) && !q.holding.has(k)) q.hidden.delete(k); // L0 caught up with an action
     q.items = items.filter((it) => !q.hidden.has(keyOf(it)));
-    patch(q, list);
+    patchList([[list, q.items]], {
+      key: keyOf,
+      create: (it) => itemNode(q, it),
+      update(item, it, settled) {
+        if (!settled) return;
+        item._it = it;
+        fill(q, item, it, false);
+      },
+    });
     const n = q.items.length;
     heading.hidden = n === 0;
     list.hidden = n === 0;
     if (n > 0 && q.shown !== n) tick(count, n);
     q.shown = n;
     idle.hidden = n > 0;
-    idle.replaceChildren(...(n > 0 ? [] : [idleLine(attention?.idle)]));
+    const text = n ? "" : idleLine(attention?.idle);
+    if (idle.textContent !== text) idle.textContent = text;
   };
   return q;
 }
@@ -80,34 +90,6 @@ function idleLine(i) {
     parts.push(t(key, { handle: last.handle, ago: agoText(last.since) }));
   }
   return parts.join(" · ");
-}
-
-// patch brings the list to q.items in order, keeping every node that survives.
-function patch(q, list) {
-  const live = (n) => !n.dataset.leaving;
-  const want = q.items.map(keyOf);
-  for (const [k, node] of q.itemNodes) {
-    if (!want.includes(k) && live(node)) { node.dataset.leaving = ""; q.itemNodes.delete(k); leave(node); }
-  }
-  const kept = want.filter((k) => q.itemNodes.has(k));
-  const settled = [...list.children].filter(live).map((n) => n.dataset.key).filter((k) => kept.includes(k));
-  const reorder = kept.some((k, i) => k !== settled[i]);
-  const place = () => {
-    let cursor = list.firstElementChild;
-    const born = [];
-    q.items.forEach((it) => {
-      while (cursor && !live(cursor)) cursor = cursor.nextElementSibling;
-      let node = q.itemNodes.get(keyOf(it));
-      if (!node) { node = itemNode(q, it); q.itemNodes.set(keyOf(it), node); born.push(node); } else refresh(q, node, it);
-      if (node === cursor) cursor = cursor.nextElementSibling;
-      else list.insertBefore(node, cursor);
-    });
-    return born;
-  };
-  let born = [];
-  if (reorder) flip([...q.itemNodes.values()].filter((n) => n.isConnected), () => { born = place(); });
-  else born = place();
-  born.forEach(enter);
 }
 
 function itemNode(q, it) {
@@ -132,11 +114,6 @@ function itemNode(q, it) {
   fill(q, item, it, true);
   if (canAct) swipe(q, item);
   return item;
-}
-
-function refresh(q, item, it) {
-  item._it = it;
-  fill(q, item, it, false);
 }
 
 // fill writes only what changed, so a surviving item keeps its nodes, focus and open state.
