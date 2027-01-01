@@ -266,7 +266,7 @@ func (r setupReport) text() string {
 	if r.SupervisorReason != "" {
 		supervisor += ". " + r.SupervisorReason
 	}
-	if r.SupervisorCommand != r.FirstCommand {
+	if !r.SupervisorNeedsInput {
 		supervisor += command(r.SupervisorCommand)
 	}
 	if r.SupervisorNote != "" {
@@ -276,11 +276,15 @@ func (r setupReport) text() string {
 	if len(r.WorkerCLIs) != 0 {
 		workers = " with " + strings.Join(r.WorkerCLIs, ", ")
 	}
+	first := r.FirstStep
+	if r.SupervisorNeedsInput || r.FirstCommand != r.SupervisorCommand {
+		first += command(r.FirstCommand)
+	}
 	return fmt.Sprintf("You joined the shared space of the team at %s as %s\n"+
-		"Your own supervisor: %s\n%s%s\n"+
+		"Your own supervisor: %s\n%s\n"+
 		"This machine runs your items%s\n%s"+
 		"%s %s\n%s %s\nChange these answers with%s\n",
-		r.Server, shortID(r.Member), supervisor, r.FirstStep, command(r.FirstCommand), workers, r.serveTeamReport.text(),
+		r.Server, shortID(r.Member), supervisor, first, workers, r.serveTeamReport.text(),
 		r.HostQuestion, pick(r.MachineUsuallyOn, "yes", "no"), r.ReserveQuestion,
 		formatSetupReserves(r.Reserves, r.ReserveDefault), command(r.SetupCommand))
 }
@@ -717,7 +721,9 @@ func selectHostRuntime(ctx context.Context, specs []nodeagent.RuntimeSpec, selec
 // opens the CLI.
 func (r *setupReport) finishSupervisor(ctx context.Context, home string, profile remoteProfile, start supervisorStart, wait time.Duration, progress func(string)) {
 	command := homeCommand(home)
-	say := command + " say --to " + quoteJoinHome(string(profile.MemberID)) + " " + quoteJoinHome("My goal is ...")
+	const say = " and say one of these.\n" +
+		"With an objective: “Tell me how far this project is and who is working on what, then suggest one thing I could take on.”\n" +
+		"With no objective: “I want to ... Turn it into a goal with measurable results, then start.”"
 	ctx, stop := context.WithTimeout(ctx, max(wait, setupStatusTimeout))
 	defer stop()
 	waiting := start.problem.reason == "" && start.spec != nil
@@ -739,7 +745,8 @@ func (r *setupReport) finishSupervisor(ctx context.Context, home string, profile
 			time.Now().Before(lease.ExpiresAt) && r.checkLocalSupervisor(ctx, home, profile, lease) {
 			if !r.SupervisorNeedsInput {
 				r.SupervisorReason = start.problem.reason
-				r.FirstStep, r.FirstCommand = "Tell your supervisor your goal with", say
+				r.FirstStep = "Open your supervisor's window" + say
+				r.FirstCommand = r.SupervisorCommand
 			}
 			return
 		}
@@ -759,7 +766,7 @@ func (r *setupReport) finishSupervisor(ctx context.Context, home string, profile
 		r.SupervisorStatus = "hosted on your machine " + nodeDisplayID(lease.NodeID)
 		r.SupervisorNode, r.SupervisorCLI = lease.NodeID, lease.Runtime
 		r.SupervisorReason = lease.Problem
-		r.FirstStep, r.FirstCommand = "Tell your supervisor your goal with", say
+		r.FirstStep = "Open your supervisor's window on that machine" + say
 		return
 	}
 	r.SupervisorCLI = lease.Runtime
@@ -782,7 +789,8 @@ func (r *setupReport) finishSupervisor(ctx context.Context, home string, profile
 		r.SupervisorStatus = "not up yet"
 		r.SupervisorReason = cmp.Or(lease.Problem, "It is still starting.") + " Check its service with"
 		r.SupervisorCommand = command + " node service status --host-l3"
-		r.FirstStep, r.FirstCommand = "When it is up, tell your supervisor your goal with", say
+		r.FirstStep = "When it is up, open your supervisor's window" + say
+		r.FirstCommand = ""
 	}
 }
 

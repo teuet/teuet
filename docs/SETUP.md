@@ -131,8 +131,9 @@ machine that is usually on, its hosted session. Hosting uses a signed-in Claude
 Code, Codex, or Agy CLI and tmux. If one is missing, the report names it with the
 command that repairs it. If the report says “First, open the session and answer
 the vendor prompt with”, use the printed command to handle the prompt yourself.
-When it says “Tell your supervisor your goal with”, use the printed
-`teuet say --to` command and substitute your goal.
+Open your supervisor's window on the machine named in the report. Use the
+printed attach command if available. Say the suggested sentence there. If the
+space has no objective, replace the ellipsis in “I want to ...” with your goal.
 
 At a terminal, join asks “Is this machine on most of the time?” and
 “How much of each CLI's quota should teuet leave free for your own use?” Enter
