@@ -98,6 +98,12 @@ func readCodexRollout(path string) sessionReading {
 			continue
 		}
 		p := row.Payload
+		if row.Type == "response_item" && strings.HasSuffix(p.Type, "_output") ||
+			row.Type == "event_msg" && (p.Type == "task_complete" || p.Type == "turn_aborted") {
+			if at, err := time.Parse(time.RFC3339Nano, row.Timestamp); err == nil && at.After(r.movedAt) {
+				r.movedAt = at
+			}
+		}
 		switch {
 		case row.Type == "session_meta":
 			if r.usage.Session == "" {

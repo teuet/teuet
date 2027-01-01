@@ -174,6 +174,16 @@ func ClearL3Attention(stateDir string, member domain.ID) error {
 	return nil
 }
 
+// dropStaleAttention removes the signal once the transcript went on after it: an open prompt
+// allows neither a tool result nor the end of a turn.
+func (h *hostL3Supervisor) dropStaleAttention() error {
+	info, err := os.Stat(l3AttentionFile(h.cfg.StateDir, h.spec.Member))
+	if err != nil || !h.movedAt.After(info.ModTime()) {
+		return nil
+	}
+	return ClearL3Attention(h.cfg.StateDir, h.spec.Member)
+}
+
 // ReadL3Attention reads the node-local attention signal for member, returning "" when absent
 // or unrecognized.
 func ReadL3Attention(stateDir string, member domain.ID) domain.L3AttentionKind {
@@ -199,6 +209,7 @@ type hostL3Supervisor struct {
 	deferRecovery    bool
 	boundary         string // The latest compaction in the transcript of the session.
 	sessionAttention domain.L3AttentionKind
+	movedAt          time.Time // The latest tool result or end of a turn in the transcript.
 	usage            domain.HostedTokenUsage
 	finishedUsage    []domain.HostedTokenUsage
 
@@ -501,7 +512,7 @@ func (h *hostL3Supervisor) contextProbe() hostL3ContextProbe {
 }
 
 func (h *hostL3Supervisor) observeUsage(r sessionReading) {
-	h.sessionAttention = r.attention
+	h.sessionAttention, h.movedAt = r.attention, r.movedAt
 	if r.boundary != "" && r.boundary != h.boundary {
 		h.hardAsked, h.hardWokenAt, h.compactError = false, time.Time{}, ""
 	}
@@ -1543,12 +1554,15 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 			h.stable = true
 			h.restartCount = 0
 		}
-		att := h.sampleAttention(ctx)
 		var reason string
+		var pct *float64
+		var idle bool
 		if h.probe != nil {
-			var pct *float64
-			var idle bool
 			pct, idle, reason = h.probe(ctx)
+		}
+		staleErr := h.dropStaleAttention()
+		att := h.sampleAttention(ctx)
+		if h.probe != nil {
 			if att == "" {
 				att = h.sessionAttention
 			}
@@ -1579,7 +1593,7 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 		h.mu.Lock()
 		h.attentionKind = att
 		h.mu.Unlock()
-		return false, false, false, errors.Join(err, h.tendNews(ctx))
+		return false, false, false, errors.Join(staleErr, err, h.tendNews(ctx))
 	}
 	h.attentionKind = ""
 	if h.stable || waiting || h.retryFresh() {

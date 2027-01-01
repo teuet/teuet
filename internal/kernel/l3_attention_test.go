@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +32,18 @@ func TestHostedL3PromptIsToldUntilItIsOver(t *testing.T) {
 				check(t, f.svc.Sweep(t.Context()))
 				return openNotices(t, f.fixture, noticeL3Attention)
 			}
+			shown := func(name, want string) {
+				t.Helper()
+				lease := unwrap(f.svc.L3Status(t.Context(), owner))(t)
+				equal(t, name+" in l3 status", lease.Waiting, want)
+				equal(t, name+" is no problem", lease.Problem, "")
+				warning := "supervisor of " + string(owner.ID) + " on node node-a: " + want
+				warnings := unwrap(f.svc.Now(t.Context(), owner.ID))(t).Warnings
+				equal(t, name+" in status", slices.Contains(warnings, warning), want != "")
+			}
 			equal(t, "told at once", len(wait(0, domain.L3AttentionAwaitingApproval)), 0)
+			since := start.UTC().Format(time.RFC3339) + ", news paused"
+			shown("an approval", "waiting for approval since "+since)
 			equal(t, "told after 4 minutes", len(wait(4*time.Minute, domain.L3AttentionAwaitingApproval)), 0)
 			told := wait(5*time.Minute, domain.L3AttentionAwaitingApproval)
 			equal(t, "told after 5 minutes", len(told), 1)
@@ -43,8 +55,10 @@ func TestHostedL3PromptIsToldUntilItIsOver(t *testing.T) {
 			}
 			again := wait(6*time.Minute, domain.L3AttentionAwaitingInput)
 			equal(t, "told once", len(again) == 1 && again[0].ID == told[0].ID, true)
+			shown("an input", "waiting for input since "+since)
 			equal(t, "shown to the person", noticeShown(t, f.fixture, told[0].ID), true)
 			end(f, node.ID)
+			shown("the end", "")
 			check(t, f.svc.Sweep(t.Context()))
 			equal(t, "told when it is over", len(openNotices(t, f.fixture, noticeL3Attention)), 0)
 		})

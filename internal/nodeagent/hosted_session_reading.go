@@ -32,6 +32,7 @@ type sessionReading struct {
 	attention                domain.L3AttentionKind
 	usage                    domain.HostedTokenUsage
 	startedAt                time.Time
+	movedAt                  time.Time // the latest tool result or end of a turn, zero when unknown
 	payback                  sessionPayback
 	file                     sessionFile
 }

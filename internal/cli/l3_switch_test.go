@@ -192,9 +192,10 @@ func TestShowUnderAJoinedProfileNamesTheItem(t *testing.T) {
 	reads(1)
 }
 
-func TestL3StatusSaysTheProblem(t *testing.T) {
+func TestL3StatusSaysTheProblemAndTheWait(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(domain.HostedL3Lease{MemberID: "alice", Mode: domain.L3Hosted, Problem: "no session is up: exit status 64"})
+		_ = json.NewEncoder(w).Encode(domain.HostedL3Lease{MemberID: "alice", Mode: domain.L3Hosted, Problem: "no session is up: exit status 64",
+			Waiting: "waiting for approval since 2026-01-02T00:00:00Z, news paused"})
 	}))
 	defer ts.Close()
 	home := t.TempDir()
@@ -204,7 +205,7 @@ func TestL3StatusSaysTheProblem(t *testing.T) {
 	}
 	var out, stderr bytes.Buffer
 	code := Run(t.Context(), []string{"--home", home, "--server", ts.URL, "--token-file", file, "l3", "status", "--text"}, nil, &out, &stderr)
-	if code != 0 || !strings.HasSuffix(out.String(), "\nproblem: no session is up: exit status 64\n") {
+	if code != 0 || !strings.HasSuffix(out.String(), "\nproblem: no session is up: exit status 64\nwaiting for approval since 2026-01-02T00:00:00Z, news paused\n") {
 		t.Fatalf("exit %d: %s%s", code, out.String(), stderr.String())
 	}
 }

@@ -1983,6 +1983,9 @@ When usage or the ratio is missing, payback is unknown (K7), the reason is repor
 A permission or input prompt can stall a hosted session.
 The runtime's hook calls `teuet l3 attention --kind awaiting_approval|awaiting_input`; adapters without hooks may classify the last lines of the pane.
 The host forwards it and never answers the prompt.
+While a signal stands, the host sends no news and does not compact.
+A signal written by that command ends, whoever ran it, once the session's transcript has a tool result or the end of a turn after it.
+`teuet l3 status` (as `waiting`) and a warning in `teuet status` say `waiting for approval since <time>, news paused`, or `waiting for input`.
 After **5 min** a notice (§7.4) tells the member how to attach to the hosted window with `tmux attach -t =teuet-l3-<member>` on the hosting node.
 
 ---

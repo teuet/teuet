@@ -108,7 +108,7 @@ func (s *service) L3Status(ctx context.Context, actor domain.Principal) (domain.
 		if errors.Is(err, store.ErrNotFound) {
 			return lease, nil
 		}
-		lease.Problem = hostedL3Problem(lease, hb, at)
+		lease.Problem, lease.Waiting = hostedL3Problem(lease, hb, at), hostedL3Waiting(lease, hb, at)
 		return lease, err
 	})
 }
@@ -122,7 +122,19 @@ func hostedL3Problem(lease domain.HostedL3Lease, hb domain.HostedL3Heartbeat, at
 	return hb.Problem
 }
 
-// supervisorWarnings names each hosted supervisor that is not up or came up without its brief.
+// hostedL3Waiting says since when the live session waits for a person, which holds its news back.
+func hostedL3Waiting(lease domain.HostedL3Lease, hb domain.HostedL3Heartbeat, at time.Time) string {
+	if hb.AttentionKind == "" || lease.Mode != domain.L3Hosted || lease.Epoch != hb.Epoch || !at.Before(lease.ExpiresAt) {
+		return ""
+	}
+	what := "approval"
+	if hb.AttentionKind == domain.L3AttentionAwaitingInput {
+		what = "input"
+	}
+	return fmt.Sprintf("waiting for %s since %s, news paused", what, hb.AttentionSince.UTC().Format(time.RFC3339))
+}
+
+// supervisorWarnings names each hosted supervisor that is not up, came up without its brief or waits for a person.
 func supervisorWarnings(ctx context.Context, r store.Reader, at time.Time) ([]string, error) {
 	leases, err := r.HostedL3Leases(ctx)
 	if err != nil {
@@ -138,8 +150,10 @@ func supervisorWarnings(ctx context.Context, r store.Reader, at time.Time) ([]st
 			if hb.MemberID != lease.MemberID {
 				continue
 			}
-			if problem := hostedL3Problem(lease, hb, at); problem != "" {
-				warnings = append(warnings, fmt.Sprintf("supervisor of %s on node %s: %s", lease.MemberID, lease.NodeID, problem))
+			for _, text := range []string{hostedL3Problem(lease, hb, at), hostedL3Waiting(lease, hb, at)} {
+				if text != "" {
+					warnings = append(warnings, fmt.Sprintf("supervisor of %s on node %s: %s", lease.MemberID, lease.NodeID, text))
+				}
 			}
 		}
 	}

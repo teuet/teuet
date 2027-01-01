@@ -77,6 +77,9 @@ func l3Control(ctx context.Context, target clientTarget, action string, req l3Op
 	if lease.Problem != "" {
 		text += "problem: " + lease.Problem + "\n"
 	}
+	if lease.Waiting != "" {
+		text += lease.Waiting + "\n"
+	}
 	return opResult{data: lease, text: text}, nil
 }
 
