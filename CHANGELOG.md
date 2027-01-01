@@ -6,6 +6,42 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.18.0] - 2027-01-01
+
+### What changes for you
+
+- **New machines upgrade themselves.** Joining writes `"upgrade_policy": "auto"` in a new `node.json`. Existing machines keep their policy.
+  Automatic upgrades install only newer releases, so rolling back the server leaves machines on their current release.
+  On Linux and macOS, a worker finishes its runs within the drain timeout and continues in the same process, keeping its service up.
+  A worker service on `auto` can start even when the server has a newer read contract. It learns the target release from its first successful heartbeat and upgrades itself.
+- **You can upgrade the server first while machines keep running.** See [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) for how a restart can interrupt a live run.
+- **The Work page helps you get started with your supervisor.** You can copy a sentence asking your supervisor for a project overview and a suggestion of what to take on.
+  On a wide screen you can also see who is working on what. In an empty space, the page shows how to connect your machine and supervisor and describe your first objective.
+  The guide disappears when you get your first item or 14 days after you join, whichever comes first. In an empty space it stays until you have an item.
+  Choose **Getting started** in the account menu to bring it back. At the end of `teuet join` you also learn what to say first to your supervisor.
+- **Self-improvement proposals get a reason for refusal right away.** If a proposed hint's tags match none of the items checked, teuet refuses it and shows the tags.
+  It also refuses a proposal with more than two changes to compare and shows the count and the limit.
+  When a hosted supervisor proposes a rule for reviewers, teuet can find a reviewer from another vendor even if the supervisor uses a private launcher. It matches the reported model names to vendors.
+
+### Known limits
+
+- Every member can still read all items.
+- After an automatic worker upgrade on Linux or macOS, one finished helper process per adapter can stay listed until the service restarts.
+
+### Upgrade from v0.17.0
+
+Upgrade the server first, then the machines. Follow [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space).
+
+**Upgrade Linux systemd worker services running v0.17.0 or older by hand this one time.** During an automatic upgrade the old worker starts a second process and exits. Systemd then stops the replacement too. The separate hosted supervisor service in v0.17.0 replaces itself in place and can upgrade automatically with tmux.
+
+1. Before upgrading the server, on each affected worker with `"upgrade_policy": "auto"`, set `"upgrade_policy": "notify"` in `node.json` and restart the worker service.
+2. After upgrading the server, run `teuet node upgrade --to v0.18.0` on each affected machine and restart the worker service.
+3. Set `"upgrade_policy": "auto"` in `node.json` to have the worker upgrade itself from then on.
+
+The database schema stays at SQLite v51 (`202612302300`) and Postgres 20 (`202612302300`). The read contract keeps `contract_version` at `9`.
+
+Pin unmarked contracts and runtime adapters to `v0.18.0`. The runtime handshake stays at `1.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
+
 ## [0.17.0] - 2027-01-01
 
 ### What changes for you
@@ -1562,7 +1598,8 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/teuet/teuet/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/teuet/teuet/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/teuet/teuet/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/teuet/teuet/compare/v0.14.0...v0.15.0
