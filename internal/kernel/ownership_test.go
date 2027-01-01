@@ -892,3 +892,31 @@ func TestMemberScopedViews(t *testing.T) {
 	equal(t, "own items by default", slices.Equal(listed(unwrap(f.svc.Now(ctx, bob.ID))(t)), []domain.ID{items[bob.ID]}), true)
 	equal(t, "all shows everything", slices.Equal(listed(unwrap(f.svc.NowAll(ctx, bob.ID))(t)), every), true)
 }
+
+// TestNowInboxHidesAnotherMembersDecisions checks that the inbox of Now, with all or without,
+// holds no question of another member and an unnamed one only for the space owner (SPEC §14.1).
+func TestNowInboxHidesAnotherMembersDecisions(t *testing.T) {
+	ctx := t.Context()
+	f := newFixture(t)
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: alice.ID, Timezone: "UTC"}))(t)
+	draft := f.draft()
+	draft.Owner = alice.ID
+	item := unwrap(f.svc.CreateDossier(ctx, alice, draft))(t)
+	ask := unwrap(f.svc.OpenAsk(ctx, alice, AskRequest{Kind: domain.AskProductTradeoff, Addressee: alice.ID,
+		DossierIDs: []domain.ID{item.ID}, RootCauseKey: "k1", Question: "Ship?", Options: []string{"yes", "no"}}))(t)
+	unnamed := domain.Ask{ID: "ask-unnamed", Kind: domain.AskProductTradeoff, Question: "Budget?", Options: []string{"raise", "hold"},
+		Deadline: f.clock.at.Add(time.Hour), State: domain.AskOpen, OpenedAt: f.clock.at}
+	put(&f.db.tx.asks, unnamed.ID, unnamed)
+
+	has := func(view domain.NowView, id domain.ID) bool {
+		return slices.ContainsFunc(*view.Inbox.Value, func(g domain.InboxGroup) bool {
+			return slices.ContainsFunc(g.Asks, func(a domain.Ask) bool { return a.ID == id })
+		})
+	}
+	equal(t, "a member's own question", has(unwrap(f.svc.Now(ctx, alice.ID))(t), ask.ID), true)
+	equal(t, "another's question", has(unwrap(f.svc.Now(ctx, owner.ID))(t), ask.ID), false)
+	equal(t, "another's question with all", has(unwrap(f.svc.NowAll(ctx, owner.ID))(t), ask.ID), false)
+	equal(t, "an unnamed question for the space owner", has(unwrap(f.svc.Now(ctx, owner.ID))(t), unnamed.ID), true)
+	equal(t, "and for nobody else", has(unwrap(f.svc.NowAll(ctx, alice.ID))(t), unnamed.ID), false)
+}

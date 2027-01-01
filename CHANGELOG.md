@@ -8,6 +8,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### What changes for you
 - Breaking: a relayed verdict is taken only on behalf of the item's owner or of a member who holds the owner's grant for that decision (`acceptance` to approve, `verdict` to reject or modify).
+### Changed
+
+- A decision that names no person is now only the space owner's, and `teuet status` shows the item lines of your own items and what waits for you; `--all` shows every member's. The inbox of `teuet status --json` no longer holds another member's decisions.
 
 ## [0.15.0] - 2027-01-01
 

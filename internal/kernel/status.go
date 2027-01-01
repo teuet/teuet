@@ -401,20 +401,26 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 	return out
 }
 
-// pressing picks the inbox groups that are for member now: every Ask, and alerts and findings of
-// tier P0 or P1 (SPEC §7.4). A group that names nobody is for everybody, its decisions excepted.
-func pressing(groups []domain.InboxGroup, member, spaceOwner domain.ID) []domain.InboxGroup {
-	groups = slices.Clone(groups)
+// inboxOf keeps the groups that are member's or name nobody. A decision that names no person is
+// the space owner's; a notice stays everybody's.
+func inboxOf(groups []domain.InboxGroup, member, spaceOwner domain.ID) []domain.InboxGroup {
+	groups = slices.DeleteFunc(slices.Clone(groups), func(g domain.InboxGroup) bool {
+		return !audit.Unowned(g.Addressee) && g.Addressee != member
+	})
 	for i := range groups {
-		// A decision that names no person is the space owner's; a notice stays everybody's.
 		if g := &groups[i]; audit.Unowned(g.Addressee) && spaceOwner != "" && member != spaceOwner {
 			g.Asks, g.Findings = nil, nil
 			g.Alerts = slices.DeleteFunc(slices.Clone(g.Alerts), func(a domain.Alert) bool { return a.Kind == domain.AlertTokenWaste })
 		}
 	}
-	return slices.DeleteFunc(groups, func(g domain.InboxGroup) bool {
-		return !audit.Unowned(g.Addressee) && g.Addressee != member ||
-			len(g.Asks) == 0 && g.Tier != domain.InboxP0 && g.Tier != domain.InboxP1
+	return groups
+}
+
+// pressing picks the inbox groups that are for member now: every Ask, and alerts and findings of
+// tier P0 or P1 (SPEC §7.4). A group that names nobody is for everybody, its decisions excepted.
+func pressing(groups []domain.InboxGroup, member, spaceOwner domain.ID) []domain.InboxGroup {
+	return slices.DeleteFunc(inboxOf(groups, member, spaceOwner), func(g domain.InboxGroup) bool {
+		return len(g.Asks) == 0 && g.Tier != domain.InboxP0 && g.Tier != domain.InboxP1
 	})
 }
 

@@ -773,7 +773,7 @@ func (s *service) nowView(ctx context.Context, member domain.ID, all bool) (doma
 			return domain.NowView{}, err
 		}
 		view.DetectorAlerts = domain.Measured(audit.CountDetectorAlerts(alerts), asOf)
-		groups := append([]domain.InboxGroup{}, w.groups...)
+		groups := append([]domain.InboxGroup{}, inboxOf(w.groups, member, w.spaceOwner)...)
 		for i := range groups {
 			groups[i].Findings = slices.Clone(groups[i].Findings)
 			normalizeFindingEvidence(groups[i].Findings)
