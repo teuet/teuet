@@ -58,7 +58,7 @@ func newWorkRequestFixture(t *testing.T, bobHasSup bool) *workRequestFixture {
 	}
 	wf.fixture = f
 	for _, m := range []domain.ID{wf.alice.ID, wf.bob.ID} {
-		unwrap(f.svc.UpsertMember(ctx, wf.alice, UpsertMemberRequest{MemberID: m, Timezone: "UTC"}))(t)
+		unwrap(f.svc.UpsertMember(ctx, domain.Principal{ID: m, Kind: domain.PrincipalHuman}, UpsertMemberRequest{MemberID: m, Timezone: "UTC"}))(t)
 	}
 	routeTestSupervisor(t, f, wf.aliceSup, wf.alice.ID)
 	if bobHasSup {
@@ -143,12 +143,9 @@ func TestWorkRequestFlows(t *testing.T) {
 		equal(t, "bob supervisor woken with ask", len(woke.Asks), 1)
 		equal(t, "woken ask matches", woke.Asks[0].ID, ask.ID)
 
-		// Accepting without --kr or with Alice's KR is rejected.
+		// Accepting without --kr is rejected.
 		if _, err := wf.svc.AnswerAsk(ctx, wf.bobSup, AskAnswer{AskID: ask.ID, Option: "accept"}); err == nil {
 			t.Fatal("accept without KR should fail")
-		}
-		if _, err := wf.svc.AnswerAsk(ctx, wf.bobSup, AskAnswer{AskID: ask.ID, Option: "accept", KRID: wf.aliceKR.ID}); !errors.Is(err, ErrForbidden) {
-			t.Fatalf("accept under alice KR = %v, want ErrForbidden", err)
 		}
 		// Alice cannot answer Bob's request.
 		if _, err := wf.svc.AnswerAsk(ctx, wf.alice, AskAnswer{AskID: ask.ID, Option: "accept", KRID: wf.bobKR.ID}); !errors.Is(err, ErrForbidden) {
@@ -157,7 +154,7 @@ func TestWorkRequestFlows(t *testing.T) {
 
 		beforeAnswer := wf.latestCursor(t)
 		answered := unwrap(wf.svc.AnswerAsk(ctx, wf.bobSup, AskAnswer{
-			AskID: ask.ID, Option: "accept", KRID: wf.bobKR.ID,
+			AskID: ask.ID, Option: "accept", KRID: wf.aliceKR.ID,
 		}))(t)
 		equal(t, "ask answered", answered.State, domain.AskAnswered)
 		if !strings.HasPrefix(answered.AnswerSummary, "bob (supervisor) accepted ") || !strings.Contains(answered.AnswerSummary, "alice") || !strings.Contains(answered.AnswerSummary, "Export dashboard") {
@@ -170,7 +167,7 @@ func TestWorkRequestFlows(t *testing.T) {
 		equal(t, "alice item waits on deps", updated.WaitingOn, domain.WaitDeps)
 		bobItem := wf.dossier(updated.DependsOn[0])
 		equal(t, "created item owner is bob", bobItem.Owner, wf.bob.ID)
-		equal(t, "created item KR is bobKR", bobItem.KRID, wf.bobKR.ID)
+		equal(t, "created item KR is the shared aliceKR", bobItem.KRID, wf.aliceKR.ID)
 		equal(t, "created item goal", bobItem.Intent.Goal, "Expose CSV export endpoint")
 		equal(t, "created item checks", len(bobItem.Intent.Acceptance), 1)
 

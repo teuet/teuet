@@ -129,6 +129,13 @@ A required check can hold a commit until it passes, items deliver files beside
 their commit, and the decisions list holds only choices somebody can make. Work
 is steadier, lighter and usable from the keyboard. See [CHANGELOG](../CHANGELOG.md).
 
+## Shipped in v0.16.0
+
+In a space with more than one member, questions, decisions, views, branch
+checks, caps, limits, names and credentials stay with the member who owns them
+unless the owner gave authority. A table-driven test covers every ledger write
+entry. See [CHANGELOG](../CHANGELOG.md).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel

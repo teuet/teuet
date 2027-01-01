@@ -31,7 +31,7 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 		s.steering = steer.New(s.ids)
 		s.intake = work.New(s.ids)
 		for _, m := range []domain.ID{alice.ID, bob.ID} {
-			unwrap(f.svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: m, Timezone: "UTC"}))(t)
+			unwrap(f.svc.UpsertMember(ctx, domain.Principal{ID: m, Kind: domain.PrincipalHuman}, UpsertMemberRequest{MemberID: m, Timezone: "UTC"}))(t)
 		}
 		aliceTok := unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
 			Owner: alice.ID, Principal: aliceSup, TokenHash: domain.SHA256Hex([]byte("alice-l3-tok")),
@@ -301,6 +301,15 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 			})
 			return func(actor domain.Principal) error {
 				_, err := f.svc.DecideFinding(ctx, actor, DecideFindingRequest{FindingID: finding.ID, Action: domain.FindingActed, ScheduleRework: true})
+				return err
+			}
+		}},
+		{"an ask that parks on timeout", []domain.Principal{bob, bobSup}, mine, func(_ *testing.T, f *fixture, d domain.Dossier) func(domain.Principal) error {
+			return func(actor domain.Principal) error {
+				_, err := f.svc.OpenAsk(ctx, actor, AskRequest{
+					Kind: domain.AskProductTradeoff, DossierIDs: []domain.ID{d.ID}, Question: "Stop?",
+					Options: []string{"yes", "no"}, TimeoutDefault: domain.TimeoutPark,
+				})
 				return err
 			}
 		}},
@@ -705,6 +714,34 @@ func TestTransferKeepsUntransferredItemsQuestionWithItsOwner(t *testing.T) {
 	equal(t, "transferred answer", *answered.AnswerOption, "expanded")
 }
 
+func TestTransferMovesTimedOutQuestions(t *testing.T) {
+	ctx := t.Context()
+	bob := domain.Principal{Kind: domain.PrincipalHuman, ID: "bob"}
+	for _, shared := range []bool{false, true} {
+		f := newFixture(t)
+		unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: bob.ID, Timezone: "UTC"}))(t)
+		items := []domain.ID{f.create().ID}
+		if shared {
+			items = append(items, f.create().ID)
+		}
+		ask := unwrap(f.svc.OpenAsk(ctx, owner, AskRequest{
+			Kind: domain.AskProductTradeoff, DossierIDs: items, Question: "Which format?", Options: []string{"compact", "expanded"},
+		}))(t)
+		f.clock.at = ask.Deadline
+		check(t, f.svc.Sweep(ctx))
+		equal(t, "timed out", unwrap(f.svc.Ask(ctx, ask.ID))(t).State, domain.AskTimedOut)
+		unwrap(f.svc.TransferDossier(ctx, owner, items[0], bob.ID, "bob continues"))(t)
+
+		moved := unwrap(f.db.tx.Asks(ctx, &items[0]))(t)
+		equal(t, "one question on the transferred item", len(moved), 1)
+		equal(t, "new addressee", moved[0].Addressee, bob.ID)
+		if _, err := f.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: moved[0].ID, Option: "compact"}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("shared=%v: former owner answers: err = %v, want forbidden", shared, err)
+		}
+		unwrap(f.svc.AnswerAsk(ctx, bob, AskAnswer{AskID: moved[0].ID, Option: "expanded"}))(t)
+	}
+}
+
 func TestTransferDossier(t *testing.T) {
 	ctx := t.Context()
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
@@ -720,7 +757,7 @@ func TestTransferDossier(t *testing.T) {
 		return true, "", nil
 	}
 	for _, m := range []domain.ID{alice.ID, bob.ID} {
-		unwrap(f.svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: m, Timezone: "UTC"}))(t)
+		unwrap(f.svc.UpsertMember(ctx, domain.Principal{ID: m, Kind: domain.PrincipalHuman}, UpsertMemberRequest{MemberID: m, Timezone: "UTC"}))(t)
 	}
 	unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
 		Owner: alice.ID, Principal: aliceSup, TokenHash: domain.SHA256Hex([]byte("alice-l3-tr")),
@@ -735,12 +772,12 @@ func TestTransferDossier(t *testing.T) {
 	d := unwrap(f.svc.CreateDossier(ctx, alice, draft))(t)
 	run := f.start(d, domain.RunWorker)
 	runHash := domain.SHA256Hex([]byte("active-worker-run-tok"))
-	unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
+	issueRunToken(t, f.svc, IssueTokenRequest{
 		Owner:     alice.ID,
 		Principal: domain.Principal{ID: run.ID, Kind: domain.PrincipalRun},
 		TokenHash: runHash,
 		Scope:     domain.TokenScope{RunID: &run.ID, DossierID: &d.ID, LeaseEpoch: &run.LeaseEpoch},
-	}))(t)
+	})
 	ask := unwrap(f.svc.OpenAsk(ctx, alice, AskRequest{
 		Kind: domain.AskProductTradeoff, Addressee: alice.ID, DossierIDs: []domain.ID{d.ID},
 		Question: "Keep streaming?", Options: []string{"yes", "no"},
@@ -760,11 +797,11 @@ func TestTransferDossier(t *testing.T) {
 	equal(t, "new owner", moved.Owner, bob.ID)
 	equal(t, "state stays running", moved.State, domain.DossierRunning)
 
-	// Active run and its run token stay valid.
+	// The active run stays; a run token of the former owner stops working.
 	stillRunning := unwrap(f.db.tx.Run(ctx, run.ID))(t)
 	equal(t, "run stays active", stillRunning.EndedAt == nil && stillRunning.LeaseEpoch == run.LeaseEpoch, true)
-	auth := unwrap(f.svc.AuthenticateToken(ctx, runHash))(t)
-	equal(t, "run token still authenticates", auth.Principal.ID, run.ID)
+	_, err := f.svc.AuthenticateToken(ctx, runHash)
+	wantTeamError(t, err, ErrForbidden)
 
 	// Open question moved to bob.
 	movedAsk := unwrap(f.svc.Ask(ctx, ask.ID))(t)
@@ -805,4 +842,81 @@ func TestTransferDossier(t *testing.T) {
 	}
 	taken := unwrap(f.svc.TransferDossier(ctx, bob, leftItem.ID, alice.ID, "charlie left the team"))(t)
 	equal(t, "departed owner item transferred", taken.Owner, alice.ID)
+}
+
+// TestMemberScopedViews checks what each member reads (SPEC §14.1): their own decisions, the unnamed
+// ones only as the space owner, and their own item lines unless they ask for all.
+func TestMemberScopedViews(t *testing.T) {
+	ctx := t.Context()
+	f := newFixture(t)
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	items := map[domain.ID]domain.ID{}
+	for _, m := range []domain.Principal{alice, bob} {
+		unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: m.ID, Timezone: "UTC"}))(t)
+		draft := f.draft()
+		draft.Owner = m.ID
+		items[m.ID] = unwrap(f.svc.CreateDossier(ctx, m, draft))(t).ID
+	}
+	ask := unwrap(f.svc.OpenAsk(ctx, alice, AskRequest{Kind: domain.AskProductTradeoff, Addressee: alice.ID,
+		DossierIDs: []domain.ID{items[alice.ID]}, RootCauseKey: "k1", Question: "Ship?", Options: []string{"yes", "no"}}))(t)
+	unnamed := domain.Ask{ID: "ask-unnamed", Kind: domain.AskProductTradeoff, Question: "Budget?", Options: []string{"raise", "hold"},
+		Deadline: f.clock.at.Add(time.Hour), State: domain.AskOpen, OpenedAt: f.clock.at}
+	put(&f.db.tx.asks, unnamed.ID, unnamed)
+
+	decisions := func(member domain.ID) []domain.ID {
+		view := unwrap(f.svc.AttentionView(ctx, domain.Principal{ID: member, Kind: domain.PrincipalL3}, member))(t)
+		var refs []domain.ID
+		for _, line := range append(view.Owner, view.L3...) {
+			refs = append(refs, line.Ref)
+		}
+		return refs
+	}
+	equal(t, "a member's supervisor sees their decision", slices.Contains(decisions(alice.ID), ask.ID), true)
+	equal(t, "another member's supervisor does not", slices.Contains(decisions(bob.ID), ask.ID), false)
+	equal(t, "an unnamed decision is the space owner's", slices.Contains(decisions(owner.ID), unnamed.ID), true)
+	equal(t, "and nobody else's", slices.Contains(decisions(bob.ID), unnamed.ID), false)
+
+	listed := func(view domain.NowView) []domain.ID {
+		var ids []domain.ID
+		for _, line := range view.Status {
+			if line.DossierID != "" {
+				ids = append(ids, line.DossierID)
+			}
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	every := []domain.ID{items[alice.ID], items[bob.ID]}
+	slices.Sort(every)
+	equal(t, "own items by default", slices.Equal(listed(unwrap(f.svc.Now(ctx, bob.ID))(t)), []domain.ID{items[bob.ID]}), true)
+	equal(t, "all shows everything", slices.Equal(listed(unwrap(f.svc.NowAll(ctx, bob.ID))(t)), every), true)
+}
+
+// TestNowInboxHidesAnotherMembersDecisions checks that the inbox of Now, with all or without,
+// holds no question of another member and an unnamed one only for the space owner (SPEC §14.1).
+func TestNowInboxHidesAnotherMembersDecisions(t *testing.T) {
+	ctx := t.Context()
+	f := newFixture(t)
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: alice.ID, Timezone: "UTC"}))(t)
+	draft := f.draft()
+	draft.Owner = alice.ID
+	item := unwrap(f.svc.CreateDossier(ctx, alice, draft))(t)
+	ask := unwrap(f.svc.OpenAsk(ctx, alice, AskRequest{Kind: domain.AskProductTradeoff, Addressee: alice.ID,
+		DossierIDs: []domain.ID{item.ID}, RootCauseKey: "k1", Question: "Ship?", Options: []string{"yes", "no"}}))(t)
+	unnamed := domain.Ask{ID: "ask-unnamed", Kind: domain.AskProductTradeoff, Question: "Budget?", Options: []string{"raise", "hold"},
+		Deadline: f.clock.at.Add(time.Hour), State: domain.AskOpen, OpenedAt: f.clock.at}
+	put(&f.db.tx.asks, unnamed.ID, unnamed)
+
+	has := func(view domain.NowView, id domain.ID) bool {
+		return slices.ContainsFunc(*view.Inbox.Value, func(g domain.InboxGroup) bool {
+			return slices.ContainsFunc(g.Asks, func(a domain.Ask) bool { return a.ID == id })
+		})
+	}
+	equal(t, "a member's own question", has(unwrap(f.svc.Now(ctx, alice.ID))(t), ask.ID), true)
+	equal(t, "another's question", has(unwrap(f.svc.Now(ctx, owner.ID))(t), ask.ID), false)
+	equal(t, "another's question with all", has(unwrap(f.svc.NowAll(ctx, owner.ID))(t), ask.ID), false)
+	equal(t, "an unnamed question for the space owner", has(unwrap(f.svc.Now(ctx, owner.ID))(t), unnamed.ID), true)
+	equal(t, "and for nobody else", has(unwrap(f.svc.NowAll(ctx, alice.ID))(t), unnamed.ID), false)
 }

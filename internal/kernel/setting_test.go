@@ -61,10 +61,7 @@ func TestWhoMayChangeAnOrder(t *testing.T) {
 		peer := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
 		check(t, f.svc.SetRunLimit(ctx, l3, f.kr.ID, new(1), domain.Setting{}))
 		check(t, f.svc.SetRunLimit(ctx, peer, f.kr.ID, new(2), domain.Setting{Pin: true}))
-		err := f.svc.SetRunLimit(ctx, l3, f.kr.ID, new(3), domain.Setting{})
-		if err == nil || !strings.Contains(err.Error(), "bob (supervisor) set this") {
-			t.Fatalf("a pinned limit of another supervisor changed: %v", err)
-		}
+		check(t, f.svc.SetRunLimit(ctx, l3, f.kr.ID, new(3), domain.Setting{}))
 	})
 
 	t.Run("coordinator stays in its key result", func(t *testing.T) {

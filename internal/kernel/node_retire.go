@@ -40,7 +40,7 @@ func (s *service) RetireNode(ctx context.Context, actor domain.Principal, req Re
 			if err != nil {
 				return err
 			}
-			if !lost || actor.ID != teamOwner {
+			if !lost || actor.ID != teamOwner || c.bySupervisor() {
 				return ErrForbidden
 			}
 		}
@@ -102,22 +102,25 @@ func (c command) nodeLost(node domain.Node) (bool, error) {
 	return false, nil
 }
 
-// teamOwnerID is the human who authored the ledger's first audit event: the one
+func (c command) teamOwnerID() (domain.ID, error) { return spaceOwner(c.ctx, c.tx) }
+
+// spaceOwner is the human who authored the ledger's first audit events: the one
 // principal `teuet init --owner` designates (SPEC §8.3). The kernel carries no
 // separate owner role or table; a fresh ledger's only human able to write before
 // any invite exists is that principal, and every later invite is itself issued by
 // a human already able to write, so the earliest human actor on record is stable.
-func (c command) teamOwnerID() (domain.ID, error) {
-	events, err := c.tx.Audit(c.ctx, store.AuditFilter{})
-	if err != nil {
-		return "", err
-	}
-	for _, ev := range events {
-		if ev.Actor.Kind == domain.PrincipalHuman {
-			return ev.Actor.ID, nil
+func spaceOwner(ctx context.Context, r store.Reader) (domain.ID, error) {
+	// One row at a time: the first is nearly always that human, and views read this.
+	for after := int64(0); ; {
+		events, err := r.Audit(ctx, store.AuditFilter{Limit: 1, AfterPosition: after})
+		if err != nil || len(events) == 0 {
+			return "", err
 		}
+		if events[0].Actor.Kind == domain.PrincipalHuman {
+			return events[0].Actor.ID, nil
+		}
+		after = events[0].Position
 	}
-	return "", nil
 }
 
 // Keep the registration hash reserved and revoke it through the token ledger.

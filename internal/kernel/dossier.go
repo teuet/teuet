@@ -613,6 +613,9 @@ func (c command) setRunLimit(scope domain.ID, most *int, set domain.Setting) err
 		return invalid("a limit is 0 or more")
 	}
 	kr := scope
+	// passes says that the actor has authority over a held limit now; refused is why it may not set a new one.
+	passes := true
+	var refused error
 	if id, ok := strings.CutPrefix(string(scope), "node/"); ok {
 		node, err := c.tx.Node(c.ctx, domain.ID(id))
 		if err != nil {
@@ -638,9 +641,17 @@ func (c command) setRunLimit(scope domain.ID, most *int, set domain.Setting) err
 		if err != nil {
 			return err
 		}
+		// A new limit needs every machine that offers the runtime, a held one only one of them:
+		// a machine that joins later must not fix what is already set.
+		passes = false
 		for _, node := range nodes {
 			if retired[node.ID] == nil && slices.Contains(node.Runtimes, string(scope)) {
-				if err := c.requireMayChangeMachine(node); err != nil {
+				switch err := c.requireMayChangeMachine(node); {
+				case err == nil:
+					passes = true
+				case errors.Is(err, ErrForbidden):
+					refused = err
+				default:
 					return err
 				}
 			}
@@ -659,6 +670,19 @@ func (c command) setRunLimit(scope domain.ID, most *int, set domain.Setting) err
 	var held *domain.Setting
 	if i := slices.IndexFunc(limits, func(l domain.RunLimit) bool { return l.Scope == scope }); i >= 0 {
 		before, held = &limits[i], &limits[i].Setting
+	}
+	if refused != nil && (held == nil || !passes) {
+		return refused
+	}
+	// What another member set, a pin too, does not bind a member who has authority now.
+	if held != nil && passes && canPlan(c.actor) {
+		byMember, err := store.ByMember(c.ctx, c.tx)
+		if err != nil {
+			return err
+		}
+		if byMember(held.By).ID != byMember(c.actor).ID {
+			held = nil
+		}
 	}
 	by, err := c.setting(held, kr, set)
 	if err != nil {

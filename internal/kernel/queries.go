@@ -762,13 +762,18 @@ func (s *service) nowView(ctx context.Context, member domain.ID, all bool) (doma
 			ActiveRuns:      domain.Measured(active, asOf),
 			Repositories:    domain.Measured(status, asOf),
 		}
+		if !all { // another member's items show only where they wait for this one
+			view.Status = slices.DeleteFunc(view.Status, func(l domain.StatusLine) bool {
+				return l.DossierID != "" && w.byID[l.DossierID].Owner != member && !l.WaitsForMember(member)
+			})
+		}
 		open := domain.AlertOpen
 		alerts, err := r.Alerts(ctx, &open)
 		if err != nil {
 			return domain.NowView{}, err
 		}
 		view.DetectorAlerts = domain.Measured(audit.CountDetectorAlerts(alerts), asOf)
-		groups := append([]domain.InboxGroup{}, w.groups...)
+		groups := append([]domain.InboxGroup{}, inboxOf(w.groups, member, w.spaceOwner)...)
 		for i := range groups {
 			groups[i].Findings = slices.Clone(groups[i].Findings)
 			normalizeFindingEvidence(groups[i].Findings)

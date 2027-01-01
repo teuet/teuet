@@ -124,6 +124,22 @@ func deliveryPlace(d domain.Dossier) string {
 	return "is already on main"
 }
 
+// requireMayRead guards what is private to a member, their brief and journal: members and their
+// supervisors read their own, and the space owner in person reads any (SPEC §7.8).
+func requireMayRead(ctx context.Context, r store.Reader, actor domain.Principal, member domain.ID) error {
+	if member == actor.ID {
+		return nil
+	}
+	// A supervisor session on a person's credential is not the person.
+	if _, session := ctx.Value(l3Session{}).(l3Session); actor.Kind == domain.PrincipalHuman && !session {
+		owner, err := spaceOwner(ctx, r)
+		if err != nil || actor.ID == owner {
+			return err
+		}
+	}
+	return forbidden(fmt.Sprintf("only %s, their supervisor or the space owner in person may read this; leave out the owner to read your own", member))
+}
+
 func (s *service) L3Brief(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.L3Brief, error) {
 	if !authenticated(actor) || !canPlan(actor) {
 		return domain.L3Brief{}, ErrForbidden
@@ -132,6 +148,9 @@ func (s *service) L3Brief(ctx context.Context, actor domain.Principal, owner dom
 	unread := false
 	brief, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.L3Brief, error) {
 		owner := cmp.Or(owner, actor.ID)
+		if err := requireMayRead(ctx, r, actor, owner); err != nil {
+			return domain.L3Brief{}, err
+		}
 		brief, err := s.buildBrief(ctx, r, owner, at, l3BriefTopLimit)
 		if err != nil {
 			return domain.L3Brief{}, err

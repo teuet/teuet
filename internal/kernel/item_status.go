@@ -52,6 +52,9 @@ func (s *service) DossierStatus(ctx context.Context, member, id domain.ID) (*dom
 
 func (s *service) readItemStatus(ctx context.Context, r store.Reader, id domain.ID) (w workFacts, err error) {
 	w.asOf = utc(s.clock.Now())
+	if w.spaceOwner, err = spaceOwner(ctx, r); err != nil {
+		return w, err
+	}
 	d, err := r.Dossier(ctx, id)
 	if err != nil {
 		return w, err

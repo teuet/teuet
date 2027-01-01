@@ -302,6 +302,9 @@ func (s *service) AddEvalCase(ctx context.Context, actor domain.Principal, req A
 		}
 	}
 	return write(ctx, s, actor, func(c command) (domain.EvalCase, error) {
+		if err := c.authorizePlan(true); err != nil {
+			return domain.EvalCase{}, err
+		}
 		if _, err := c.tx.Dossier(ctx, req.DossierID); err != nil {
 			return domain.EvalCase{}, err
 		}

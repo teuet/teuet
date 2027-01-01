@@ -309,13 +309,6 @@ func (c command) prepareWorkRequestAnswer(ask domain.Ask, req AskAnswer) (*workA
 	if req.KRID == "" {
 		return nil, invalid("accepting a work request requires --kr")
 	}
-	kr, err := c.tx.KeyResult(c.ctx, req.KRID)
-	if err != nil {
-		return nil, err
-	}
-	if kr.Owner != "" && kr.Owner != ask.Addressee {
-		return nil, fmt.Errorf("%w: key result %s belongs to %s", ErrForbidden, kr.Handle.Handle, kr.Owner)
-	}
 	goal := w.Goal
 	goalChanged := false
 	if g := strings.TrimSpace(redact(req.Goal)); g != "" && g != w.Goal {

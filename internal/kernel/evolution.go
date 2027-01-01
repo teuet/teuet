@@ -236,6 +236,9 @@ func (s *service) RollbackGenome(ctx context.Context, actor domain.Principal, re
 		return domain.GenomeVersion{}, invalid("rollback target version must be positive")
 	}
 	return write(ctx, s, actor, func(c command) (domain.GenomeVersion, error) {
+		if err := c.authorizePlan(true); err != nil {
+			return domain.GenomeVersion{}, err
+		}
 		if err := c.ensureGenome(); err != nil {
 			return domain.GenomeVersion{}, err
 		}
@@ -244,12 +247,15 @@ func (s *service) RollbackGenome(ctx context.Context, actor domain.Principal, re
 }
 
 // SetAutonomy replaces the autonomy slice of the policy_pack with a new human-ratified version (SPEC §6.10, §9.10).
-// Envelope and taxonomy are forbidden-zone, so only a human principal may call it.
+// Envelope and taxonomy are forbidden-zone, so only the space owner in person may call it.
 func (s *service) SetAutonomy(ctx context.Context, actor domain.Principal, policy domain.AutonomyPolicy) (domain.GenomeVersion, error) {
 	if actor.Kind != domain.PrincipalHuman {
 		return domain.GenomeVersion{}, ErrForbidden
 	}
 	return write(ctx, s, actor, func(c command) (domain.GenomeVersion, error) {
+		if err := c.requireSpaceOwner(); err != nil {
+			return domain.GenomeVersion{}, err
+		}
 		if err := c.ensureGenome(); err != nil {
 			return domain.GenomeVersion{}, err
 		}

@@ -34,6 +34,8 @@ func (s *service) IssueToken(ctx context.Context, actor domain.Principal, req Is
 			return c.invite(req)
 		}
 		switch req.Principal.Kind {
+		case domain.PrincipalRun:
+			return domain.PrincipalToken{}, forbidden("run credentials come only with a lease")
 		case domain.PrincipalHuman:
 			member := req.Owner
 			if member == actor.ID {
@@ -42,7 +44,17 @@ func (s *service) IssueToken(ctx context.Context, actor domain.Principal, req Is
 			if member != actor.ID {
 				return domain.PrincipalToken{}, forbidden(fmt.Sprintf("only %s can make human credentials of %s; a new member gets them by joining with an invitation", member, member))
 			}
-		case domain.PrincipalL3, domain.PrincipalNode:
+		case domain.PrincipalL3, domain.PrincipalNode, domain.PrincipalViewer:
+			// A viewer reads as its name. The space owner in person may make one in any name.
+			if req.Principal.Kind == domain.PrincipalViewer && !c.bySupervisor() {
+				owner, err := c.teamOwnerID()
+				if err != nil {
+					return domain.PrincipalToken{}, err
+				}
+				if owner == actor.ID {
+					break
+				}
+			}
 			if err := c.requireOwnName(req.Owner, fmt.Sprintf("make %s credentials of", req.Principal.Kind)); err != nil {
 				return domain.PrincipalToken{}, err
 			}
@@ -133,7 +145,7 @@ func validateTokenBinding(ctx context.Context, r store.Reader, token domain.Prin
 		if err != nil {
 			return err
 		}
-		if d.Intent.Rev == run.IntentRev {
+		if d.Owner == token.Owner && d.Intent.Rev == run.IntentRev {
 			return nil
 		}
 	}
@@ -347,6 +359,9 @@ func (s *service) CreateGrant(ctx context.Context, actor domain.Principal, req C
 		return domain.AuthorizationGrant{}, err
 	}
 	return write(ctx, s, actor, func(c command) (domain.AuthorizationGrant, error) {
+		if err := c.authorizePlan(true); err != nil {
+			return domain.AuthorizationGrant{}, err
+		}
 		if req.ExpiresAt != nil && !utc(*req.ExpiresAt).After(c.at) {
 			return domain.AuthorizationGrant{}, invalid("grant expiry must be in the future")
 		}
@@ -363,6 +378,9 @@ func (s *service) RevokeGrant(ctx context.Context, actor domain.Principal, grant
 		return ErrForbidden
 	}
 	return s.update(ctx, actor, func(c command) error {
+		if err := c.authorizePlan(true); err != nil {
+			return err
+		}
 		grant, err := c.tx.Grant(ctx, grantID)
 		if err != nil {
 			return err
@@ -484,6 +502,25 @@ func (c command) join(req JoinRequest) (JoinResult, error) {
 
 func (s *service) Tokens(ctx context.Context, owner *domain.ID) ([]domain.PrincipalToken, error) {
 	return read(ctx, s.db, func(r store.Reader) ([]domain.PrincipalToken, error) {
+		rows, err := r.Tokens(ctx, owner)
+		return domain.NonNilSlice(rows), err
+	})
+}
+
+// TokensAs is Tokens as actor may see them: their own, or for the space owner in person anyone's
+// (SPEC §9.2). A nil owner means every credential actor may see.
+func (s *service) TokensAs(ctx context.Context, actor domain.Principal, owner *domain.ID) ([]domain.PrincipalToken, error) {
+	return read(ctx, s.db, func(r store.Reader) ([]domain.PrincipalToken, error) {
+		if owner == nil {
+			// Only the space owner passes for nobody's name.
+			if err := requireMayRead(ctx, r, actor, ""); errors.Is(err, ErrForbidden) {
+				owner = &actor.ID
+			} else if err != nil {
+				return nil, err
+			}
+		} else if err := requireMayRead(ctx, r, actor, *owner); err != nil {
+			return nil, err
+		}
 		rows, err := r.Tokens(ctx, owner)
 		return domain.NonNilSlice(rows), err
 	})

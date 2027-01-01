@@ -143,13 +143,18 @@ func TestAutonomyInterleavedEditsPreserveLearnedRouting(t *testing.T) {
 		t.Fatalf("alice enable = %q, %v", out, err)
 	}
 
+	// Alice owns the space; another member may not change the policy.
+	if _, err := run(svc, bob, "set", "--learned-routing", "off"); !errors.Is(err, kernel.ErrForbidden) {
+		t.Fatalf("bob disable: err = %v, want ErrForbidden", err)
+	}
+
 	// Alice starts a vendor-wait edit (reads policy with learned_routing=true);
-	// before Alice writes, Bob switches learned_routing off.
+	// before it writes, a second edit by Alice switches learned_routing off.
 	wrapped := &interleavedAutonomyL0{
 		operatorLedger: svc,
 		afterRead: func() {
-			if _, err := run(svc, bob, "set", "--learned-routing", "off"); err != nil {
-				t.Errorf("bob disable: %v", err)
+			if _, err := run(svc, alice, "set", "--learned-routing", "off"); err != nil {
+				t.Errorf("concurrent disable: %v", err)
 			}
 		},
 	}

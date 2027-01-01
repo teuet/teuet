@@ -83,7 +83,7 @@ func (c command) requireMayDecide(d domain.Dossier) error {
 	if ok, err := c.mayChangeItem(d.Owner, d.ID); err != nil || ok {
 		return err
 	}
-	if c.actor.Kind == domain.PrincipalHuman {
+	if c.actor.Kind == domain.PrincipalHuman && !c.bySupervisor() {
 		member, err := c.tx.TeamMember(c.ctx, d.Owner)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err

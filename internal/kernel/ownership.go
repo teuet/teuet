@@ -160,8 +160,8 @@ func (c command) notifyMember(memberID domain.ID, entityKind domain.EntityKind, 
 
 // TransferDossier gives an item to another team member (SPEC §7.1).
 // Only a person may do it: the owner, or any human member when the owner is no longer in the team.
-// The item, its runs and its evidence stay as they are; open questions move to the new owner;
-// the new owner and their supervisor are told.
+// The item, its runs and its evidence stay as they are; unanswered questions of the old owner's side
+// move to the new owner; the new owner and their supervisor are told.
 func (s *service) TransferDossier(ctx context.Context, actor domain.Principal, id, to domain.ID, reason string) (domain.Dossier, error) {
 	if actor.Kind != domain.PrincipalHuman {
 		return domain.Dossier{}, ErrForbidden
@@ -174,6 +174,9 @@ func (s *service) TransferDossier(ctx context.Context, actor domain.Principal, i
 		return domain.Dossier{}, invalid("transfer requires a reason")
 	}
 	return write(ctx, s, actor, func(c command) (domain.Dossier, error) {
+		if err := c.authorizePlan(true); err != nil {
+			return domain.Dossier{}, err
+		}
 		d, err := c.tx.Dossier(ctx, id)
 		if err != nil {
 			return domain.Dossier{}, err
@@ -214,9 +217,14 @@ func (s *service) TransferDossier(ctx context.Context, actor domain.Principal, i
 		if err != nil {
 			return domain.Dossier{}, err
 		}
+		ofOwner, err := c.questionsOfSide(d)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
 		for _, a := range asks {
 			shared := len(a.DossierIDs) > 1
-			if a.State != domain.AskOpen || (!shared && a.Addressee != d.Owner) {
+			unanswered := a.State == domain.AskOpen || a.KeepsWaiting(asks, d.ID)
+			if !unanswered || (!shared && (a.Addressee == to || !ofOwner(a))) {
 				continue
 			}
 			updated := a
@@ -228,12 +236,16 @@ func (s *service) TransferDossier(ctx context.Context, actor domain.Principal, i
 			ev := c.event(domain.EventDossierTransferred, domain.EntityAsk, a.ID, &d.ID)
 			ev.Detail.ReasonCode = reason
 			ev.Detail.RelatedIDs = []domain.ID{d.Owner, to}
-			if err := c.tx.UpdateAsk(ctx, domain.AskOpen, updated, ev); err != nil {
+			if err := c.tx.UpdateAsk(ctx, a.State, updated, ev); err != nil {
 				return domain.Dossier{}, err
 			}
 			if shared {
 				source := a.ID
 				a.DossierIDs = []domain.ID{d.ID}
+				// A timed-out question reopens for the new owner with its original time to answer.
+				if a.State == domain.AskTimedOut {
+					a.State, a.ClosedAt, a.Deadline = domain.AskOpen, nil, c.at.Add(a.Deadline.Sub(a.OpenedAt))
+				}
 				a.Addressee, a.OpenedAt = to, c.at
 				if _, err := c.insertAskWithDetails(a, nil, source); err != nil {
 					return domain.Dossier{}, err
@@ -246,4 +258,36 @@ func (s *service) TransferDossier(ctx context.Context, actor domain.Principal, i
 		}
 		return c.tx.Dossier(ctx, d.ID)
 	})
+}
+
+// questionsOfSide reports which questions on d belong to its owner's side: those put to the owner,
+// those the owner's deputy holds, and those the owner's side, the kernel or a run addressed to
+// somebody else. A work request or relayed spot check put to another member is about that member, so
+// it is not among them.
+func (c command) questionsOfSide(d domain.Dossier) (func(domain.Ask) bool, error) {
+	owner, err := c.tx.TeamMember(c.ctx, d.Owner)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventAskOpened}})
+	if err != nil {
+		return nil, err
+	}
+	byMember, err := store.ByMember(c.ctx, c.tx)
+	if err != nil {
+		return nil, err
+	}
+	opened := make(map[domain.ID]bool)
+	for _, row := range rows {
+		opened[row.EntityID] = row.Actor == l0 || row.Actor.Kind == domain.PrincipalRun || byMember(row.Actor).ID == d.Owner
+	}
+	return func(a domain.Ask) bool {
+		switch {
+		case a.Addressee == d.Owner:
+			return true
+		case domain.WorkRequestAsk(a) || a.Is(domain.AboutVerdictCheck):
+			return false
+		}
+		return opened[a.ID] || owner.DeputyID != nil && a.Addressee == *owner.DeputyID
+	}, nil
 }

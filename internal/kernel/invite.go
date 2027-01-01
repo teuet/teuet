@@ -100,17 +100,31 @@ func takenName(ctx context.Context, r store.Reader, name, actor domain.ID) (bool
 	return knownPerson(ctx, r, name)
 }
 
-// requireOwnName lets only the person called name act for it. A name without a person, new or of an
-// extension, is open to every person (SPEC §9.2).
+// requireOwnName lets only the person called name act for it. For a name without a person, new or of
+// an extension, only the space owner in person and whoever invited it do, so that nobody else can
+// keep the invited person from joining (SPEC §9.2).
 func (c command) requireOwnName(name domain.ID, action string) error {
 	if name == c.actor.ID {
 		return nil
 	}
 	person, err := hasPerson(c.ctx, c.tx, name)
-	if err == nil && person {
-		err = forbidden(fmt.Sprintf("%s is already a member; only %s can %s %s", name, name, action, name))
+	if err != nil {
+		return err
 	}
-	return err
+	if person {
+		return forbidden(fmt.Sprintf("%s is already a member; only %s can %s %s", name, name, action, name))
+	}
+	spaceOwner, err := c.teamOwnerID()
+	if err != nil || spaceOwner == "" || c.actor.ID == spaceOwner && !c.bySupervisor() {
+		return err // the first person who writes to an empty ledger becomes its owner
+	}
+	tokens, err := c.tx.Tokens(c.ctx, &name)
+	if err != nil || slices.ContainsFunc(tokens, func(tok domain.PrincipalToken) bool {
+		return tok.Scope.InviteOnly && tok.CreatedBy.ID == c.actor.ID && tokenActive(tok, c.at)
+	}) {
+		return err
+	}
+	return forbidden(fmt.Sprintf("nobody has joined as %s; only %s in person or a member with an open invitation for %s can %s %s", name, spaceOwner, name, action, name))
 }
 
 // hasPerson reports whether somebody acts as id: it has a human credential, also a revoked one, or

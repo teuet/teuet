@@ -532,7 +532,7 @@ func ruleRollbackOperation(p *options, args []string) (parsedOp, error) {
 }
 
 func statusOperation(p *options, args []string) (parsedOp, error) {
-	all := p.Bool("all", false, "show every line, and retired nodes in JSON")
+	all := p.Bool("all", false, "show every line and every member's items, and retired nodes in JSON")
 	people := p.Bool("people", false, "show one line per member: what runs, waits, next date, and risk")
 	since := optional(p, "since", "only lines that changed since a time or within a duration (e.g. 2h, 1d)", parseRetroSince)
 	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {

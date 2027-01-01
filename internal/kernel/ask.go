@@ -190,6 +190,12 @@ func (c command) prepareAsk(ask *domain.Ask) error {
 		if domain.TerminalState(d.State) {
 			return invalid("cannot open an Ask on a terminal dossier")
 		}
+		// An Ask can hold or park its item.
+		if canPlan(c.actor) {
+			if err := c.requireMayChangeItem(d.Owner, d.ID); err != nil {
+				return err
+			}
+		}
 		if ask.Addressee == "" && defaultOwner != "" && defaultOwner != d.Owner {
 			return invalid("Ask for multiple owners requires an addressee")
 		}
@@ -220,6 +226,12 @@ func (c command) openAsk(ask domain.Ask) (domain.Ask, error) {
 			if !c.at.Before(existing.Deadline) || existing.TimeoutDefault != ask.TimeoutDefault || !domain.SameQuestion(existing, ask) {
 				continue
 			}
+			// Joining can shorten the deadline every item in the question waits on.
+			if may, err := c.mayChangeAskItems(existing); err != nil {
+				return domain.Ask{}, err
+			} else if !may {
+				continue
+			}
 			joined := existing
 			joined.DossierIDs = domain.OrderedIDs(append(slices.Clone(existing.DossierIDs), ask.DossierIDs...))
 			if ask.Deadline.Before(joined.Deadline) {
@@ -240,6 +252,20 @@ func (c command) openAsk(ask domain.Ask) (domain.Ask, error) {
 		}
 	}
 	return c.insertAsk(ask)
+}
+
+// mayChangeAskItems reports whether c.actor may change every item in ask.
+func (c command) mayChangeAskItems(ask domain.Ask) (bool, error) {
+	for _, id := range ask.DossierIDs {
+		d, err := c.tx.Dossier(c.ctx, id)
+		if err != nil {
+			return false, err
+		}
+		if may, err := c.mayChangeItem(d.Owner, d.ID); err != nil || !may {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func (c command) insertAsk(ask domain.Ask) (domain.Ask, error) {
@@ -595,6 +621,45 @@ func (s *service) WithdrawAsk(ctx context.Context, actor domain.Principal, id do
 		}
 		if ask.State == domain.AskWithdrawn {
 			return ask, nil
+		}
+		// An addressee who does not own the items cannot drop the question: withdrawing it
+		// has the effect of letting it time out.
+		outsider := false
+		if addressee {
+			for _, dossierID := range ask.DossierIDs {
+				d, err := c.tx.Dossier(ctx, dossierID)
+				if err != nil {
+					return domain.Ask{}, err
+				}
+				outsider = outsider || d.Owner != actor.ID
+			}
+		}
+		if outsider && ask.State == domain.AskTimedOut {
+			return ask, nil
+		}
+		if outsider && ask.State == domain.AskOpen {
+			at := later(c.at, ask.OpenedAt)
+			ask.State, ask.ClosedAt = domain.AskTimedOut, &at
+			if err := c.tx.UpdateAsk(ctx, domain.AskOpen, ask, c.askEvent(ask, domain.EventAskTimedOut, string(ask.TimeoutDefault))); err != nil {
+				return domain.Ask{}, err
+			}
+			effects := inboxEffects{command: c}
+			switch ask.TimeoutDefault {
+			case domain.TimeoutPark:
+				for _, dossierID := range ask.DossierIDs {
+					if err := effects.ParkForAskTimeout(ctx, c.tx, dossierID, ask.ID, c.at); err != nil {
+						return domain.Ask{}, err
+					}
+				}
+			case domain.TimeoutRouteToDeputy:
+				if err := effects.EscalateAskTimeout(ctx, c.tx, ask, c.at); err != nil {
+					return domain.Ask{}, err
+				}
+			}
+			if err := c.refreshAskDossiers(ask, ""); err != nil {
+				return domain.Ask{}, err
+			}
+			return c.tx.Ask(ctx, id)
 		}
 		if ask.State != domain.AskOpen {
 			if err := c.requireTimedOutQuestion(ask); err != nil {

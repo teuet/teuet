@@ -322,6 +322,7 @@ func TestOnlyTheMemberActsForTheirName(t *testing.T) {
 		_, err := f.svc.UpsertMember(ctx, actor, UpsertMemberRequest{MemberID: name, Timezone: "Asia/Tokyo"})
 		return err
 	}
+	f.invite(bobHuman, "frank", "frank")
 	check(t, func() error {
 		_, err := f.svc.RegisterNode(ctx, owner, RegisterNodeRequest{ID: "carol-1", Owner: "carol", TokenHash: hash()})
 		return err
@@ -349,7 +350,12 @@ func TestOnlyTheMemberActsForTheirName(t *testing.T) {
 		{"profile of an extension", profile, owner, "tracker", ""},
 		{"credential of an extension", mint(domain.PrincipalL3, "tracker"), owner, "tracker", ""},
 		{"profile of an extension again", profile, owner, "tracker", ""},
-		{"credential of an extension again", mint(domain.PrincipalL3, "tracker"), bobHuman, "tracker", ""},
+		{"credential of an extension again", mint(domain.PrincipalL3, "tracker"), owner, "tracker", ""},
+		{"credential of an extension by another member", mint(domain.PrincipalL3, "tracker"), bobHuman, "tracker", "nobody has joined as tracker"},
+		{"profile of a free name by another member", profile, bobHuman, "erin", "nobody has joined as erin"},
+		{"viewer in a free name by another member", mint(domain.PrincipalViewer, "erin"), bobHuman, "erin", "nobody has joined as erin"},
+		{"node registration for a free name by another member", register, bobHuman, "erin", "nobody has joined as erin"},
+		{"profile of a name the member invited", profile, bobHuman, "frank", ""},
 	} {
 		before := len(f.events())
 		err := tc.do(tc.actor, tc.name)
@@ -366,6 +372,9 @@ func TestOnlyTheMemberActsForTheirName(t *testing.T) {
 			t.Errorf("%s: the refusal wrote to the ledger", tc.what)
 		}
 	}
+	// A refused name stays free for the person invited under it.
+	f.invite(owner, "erin", "erin")
+	unwrap(f.join("erin", "erin", "erin-1"))(t)
 	// Nobody joins under a name whose credentials somebody else holds.
 	_, err := f.try(owner, "tracker", "tracker", domain.MessageRelay{})
 	wantTeamError(t, err, store.ErrConflict)
@@ -393,6 +402,8 @@ func TestOwnerHearsWhoRevokedTheirCredential(t *testing.T) {
 	})]
 	node := unwrap(f.svc.IssueToken(ctx, bobHuman, IssueTokenRequest{Principal: domain.Principal{ID: "bob-1", Kind: domain.PrincipalNode},
 		Owner: "bob", Label: "laptop", TokenHash: domain.SHA256Hex([]byte("bob-1-second"))}))(t)
+	f.invite(bobHuman, "demo", "demo-invitation")
+	f.invite(bobHuman, "tracker", "tracker-invitation")
 	viewer := unwrap(f.svc.IssueToken(ctx, bobHuman, IssueTokenRequest{Principal: domain.Principal{ID: "demo", Kind: domain.PrincipalViewer},
 		Owner: "demo", TokenHash: domain.SHA256Hex([]byte("demo"))}))(t)
 	tracker := unwrap(f.svc.IssueToken(ctx, bobHuman, IssueTokenRequest{Principal: domain.Principal{ID: "tracker", Kind: domain.PrincipalL3},

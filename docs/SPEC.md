@@ -254,7 +254,7 @@ Invariant **A1**: artifacts are immutable, and none invalidates another automati
 | Provenance | Written by | Requirements |
 |---|---|---|
 | `human` | Human token, in the dashboard or the CLI | The person may change the item (§7.1) |
-| `human-relayed` | L3 token | The supervisor's own member may change the item (§7.1); verbatim `quote`, and a `source_msg_id` that the message verifier accepted before the write (§7.5, §12.1) |
+| `human-relayed` | L3 token | The supervisor's own member may change the item (§7.1); `on_behalf_of` is the item's owner or a member holding the owner's grant for it (§7.5); verbatim `quote`, and a `source_msg_id` that the message verifier accepted before the write (§7.5, §12.1) |
 | `l3-delegated` | L3 token | A human's authorization grant that covers the decision, repository and item |
 | `agent` | Run token | Reviewer, auditor or verifier output |
 
@@ -496,7 +496,7 @@ Acceptance evidence counts only for its `intent_rev`.
 `teuet reopen <item> --reason --evidence <ref>` (`dossier.reopened`) moves a `confirmed` item to `running`; a `cancelled` one stays cancelled.
 - Who: the owner, their deputy or L3; L0 after a blind sample that finds an error still on the target, an audit finding that L2 judged to hold (§5.3).
   Never L2 or a worker.
-  Any person and the owner's L3 may report a defect, and name the item that repairs it (§9.10).
+  Whoever may change the item (§7.1) may report a defect, and name the item that repairs it (§9.10).
 - It starts a new intent revision with the same goal and checks, and fresh verdicts, merges, attempts and L2 budgets.
   The first worker starts fresh from the present target.
   The reason stands ahead of the goal in every worker and reviewer brief until the item closes.
@@ -1540,9 +1540,9 @@ Every proposal MUST try rungs in order and justify skipping any; for a repeated 
 4. Global rule — **one-in-one-out** at the cap (§6.5); one of no person unmatched for **30 days** is proposed for deletion.
 
 ### 6.10 Forbidden zone (human-only)
-Automated processes (proposer, auditor, router, L2, L3) MUST NOT modify: **metric definitions** (including failure taxonomy and hit definition), **acceptance**, **permissions** (autonomy envelope and taxonomy, §9.10), **evaluation sets**, **what people are asked** (Ask and alert thresholds, inbox tier rules), **audit trigger conditions**, and **budget caps**.
-The one exception: L3 may change the token and wall cap of an item its own member owns (§7.1), never of another member's item.
-Proposer, auditor, router and L2 change no cap, and the budget thresholds stay human-only.
+Automated processes (proposer, auditor, router, L2, L3) MUST NOT modify: **metric definitions** (including failure taxonomy and hit definition), **acceptance**, **permissions** (autonomy envelope and taxonomy, §9.10), **evaluation sets**, **what people are asked** (Ask and alert thresholds, inbox tier rules), **audit trigger conditions**, **space-wide budget thresholds**, and **space-wide budget caps**.
+An item's own token and wall cap is not space-wide: its owner's own L3 may change it (§7.1).
+It changes no cap of another member's item, and proposer, auditor, router and L2 change none.
 
 ### 6.11 Cold start
 Observations record from ledger seeding, from which the **2-week** shadow window counts.
@@ -1559,7 +1559,7 @@ With insufficient samples, proposals argue from named cases.
 Its owner; the owner's supervisor; L2 and the rules of L0 within their limits.
 Every principal acts for one member: a person and their supervisor for the member whose ID they carry (§7.6), a node for its owner, a run for the owner of its item.
 One kernel check compares that member with the `owner` of the item or node, whatever the kind of the principal; what is reserved to the person (§7.8) stays so.
-- On an item it gates filing it for a member, every steer scope but a plain remark (so also caps, park, cancel and `--now`), `order`, `first`, title, due date, `move`, `fold`, `okr prune --apply`, claiming work for it, a person's verdict, direct or relayed, a decision on its audit finding, and a recheck that reopens it.
+- On an item it gates filing it for a member, every steer scope but a plain remark (so also caps, park, cancel and `--now`), `order`, `first`, title, due date, `move`, `fold`, `okr prune --apply`, claiming work for it, an Ask a person or supervisor opens on it, a person's verdict, direct or relayed, a decision on its audit finding, and a recheck that reopens it.
   `limit` on a KR and `l2 on|off` need it for the goal's owner, if set, and for every unfinished item beneath.
 - On a machine it gates `limit node/<ID>`; `limit` on a runtime needs it for every machine that offers the runtime.
   Leases follow §9.3.
@@ -1586,9 +1586,9 @@ The owner's supervisor, or without one the owner, is told once.
 
 **Transfer.**
 `teuet dossier transfer <item> --to <member> --reason "..."`: only by the owner in person, or by any human member when the owner left the team.
-The item, its runs and evidence stay, open questions move, and the new owner and their supervisor are told.
-For a shared open question, the items that stay keep the original question and its addressee.
-The transferred item gets its own question for the new owner in the same transaction, with a history link to the original.
+The item, its runs and evidence stay, open and timed-out `keep_waiting` questions move, and the new owner and their supervisor are told.
+For a shared such question, the items that stay keep the original question and its addressee.
+The transferred item gets its own open question for the new owner in the same transaction, with a history link to the original.
 Both questions can be answered independently.
 
 **State-mutating steers (CAS).**
@@ -1673,6 +1673,7 @@ Irreversible actions are **never** auto-approved.
 - **What a supervisor relays.**
   `human-relayed` verdicts, relayed goal writes (§2.6.1), invitations (§9.2), rules of a person (§6.5) and a person's space-page entries (§1.4) MUST carry `on_behalf_of`, `source_msg_id` and `quote`; relayed steers MUST carry `source_msg_id`.
   One message may back several writes.
+  A relayed verdict is taken only on behalf of the item's owner or of a member whose grant from the owner (§2.4) covers the item: an `acceptance` grant for an approval, a `verdict` grant for `reject` or `modify`.
 - **Check.**
   `teuet watch --verify-message` runs a command, not the notifier (§12.1).
   It must return `{"verified":true}`: the message exists, its author is `on_behalf_of`, and it precedes the write; all but steer checks pass the quote.
@@ -1689,7 +1690,7 @@ Irreversible actions are **never** auto-approved.
 ### 7.6 Delegates and offline continuity
 - Each human sets a time zone, a **deputy** to whom Ask timeouts MAY route, and optionally `notification_prefs.quiet`, a local `"HH:MM-HH:MM"` window that may wrap past midnight.
   It holds P1 and FYI items, never a P0 push (§7.4).
-- Only the member changes their profile; for a name without a person (§9.2) any person sets it.
+- Only the member changes their profile; for a name without a person the rule for its credentials (§9.2) applies.
 - Each member has exactly one supervisor.
   Its principal has the member's ID and the kind `l3`, and every text that names it says so (`alice (supervisor)`).
   Only authentication (§9.2) leads from a token to the member.
@@ -1932,6 +1933,7 @@ Every brief lists them in full until `teuet say --close <handle> "<where it went
 `teuet l3 brief` holds the open words (never cut), the default supervisor guidance from [L3.md](L3.md#how-to-hand-out-work) (overridden by a local `l3-guidance-<member>.md`), the rules for supervisors (§6.5), the latest journal (body capped at 4000 bytes), the space page (§1.4) and others' recent changes to it, the first 5 status lines for what waits for the member or their supervisor and the member's queued merges waiting for another merge, with their total (§14.1), other kernel summaries (top 5 per list), and the outbox `cursor` it was read at.
 The target is **10 KiB** of JSON, for which the intent guidance gives way first, then others' changes, then quota lines and the last of those status lines.
 The brief includes the live shortage line and pool estimates from §14.1.
+A member's brief and journal are read by that member, their supervisor, or the space owner in person; anyone else is refused.
 
 **Context management.**
 The host applies `context_policy` on its own clock.
@@ -2202,14 +2204,15 @@ Runtimes and merge runs use the node's own authentication; teuet issues no vendo
 | Run | One run, scoped to its item and lease | Receipts, artifacts, `agent` verdicts |
 | Node | One node | Pull leases, heartbeat |
 | Invitation | The person invited by name | One `join` for that name, nothing else |
-| Viewer | A read-only demo link (`teuet token mint --kind viewer`, by any person) | `GET /api/v1/auth/me`, `DELETE /api/v1/auth/session`, `GET /api/v1/views/*`, the SSE stream, `GET /healthz`, static UI assets — nothing else (§14.4) |
+| Viewer | A read-only demo link (`teuet token mint --kind viewer`, by any person in their own name, by the space owner in person in any) | `GET /api/v1/auth/me`, `DELETE /api/v1/auth/session`, `GET /api/v1/views/*`, the SSE stream, `GET /healthz`, static UI assets — nothing else (§14.4) |
 
 **Whose credentials.**
 - A name has a person once it has a human credential, also a revoked one, or has made credentials.
 - For such a name, only that member makes L3 and node credentials, by registration or `teuet token mint`.
-- For a name without a person, new or of an extension, every person can, any number of times; nobody else is invited under a name that already has a profile or credentials.
+- For a name without a person, new or of an extension, only the space owner in person and a member with an open invitation for it can, any number of times; nobody else is invited under a name that already has a profile or credentials.
 - A credential is active from the moment it is in the ledger until it is revoked or expires, also when the clock of the server steps back.
 - Every person can revoke every token and unused invitation, so that a team can shut out somebody who left or a stolen machine.
+- A person lists only their own credentials; the space owner in person lists anyone's.
 - The credential a node got at registration ends when the node is retired (§8.3).
 - The owner of a revoked credential, or the maker of a revoked invitation, gets one notice (§7.4) for 48 hours that says who revoked which one, unless they did it themselves; for a name without a person its maker gets it.
 - When the team owner retires a node of another member, that member gets the same notice, once for the node.
@@ -2973,9 +2976,10 @@ Except for the board, which shows finished pipelines, they read history only for
 - **What waits for a member** stands under `needs_you` or `supervisor`: requests to them, their stopped items or ones awaiting decisions, and their open KRs with confirmed items and none left to do.
   These two groups are the decisions list: a line stands there only when it offers a choice somebody can make now.
   Of the alerts only `token_waste` does (answered `changed` or `accepted`); any other alert is a note on the line of its item, and one for none or several items has its own line under `waiting`.
-  What names no person is everybody's.
+  A decision that names no person is the space owner's; a notice that names none is everybody's.
+  Only a member and their supervisor read that member's decisions list.
   An item that needs another member stands under "waiting" with that name.
-  Second priority, not built yet: a decision that names no person is the space owner's, only a member and their supervisor read their decisions list, and item lists show the caller's own items unless asked for all.
+  The item lines of `teuet status` are those of the caller's own items and those that wait for the caller; `--all` shows every member's.
 - **Who settles it.**
   `supervisor` holds what the member's supervisor may settle by the rules that accept its commands: an Ask that is with it (§7.4) or offers an answer it may give with its own token (§4.5), a delivery that an `acceptance` grant lets it approve (§2.4), an audit finding, a `token_waste` alert that is not the person's (§7.4), stopped work, and a KR to close (§2.6.1).
   `needs_you` holds the rest, such as an authorization, an approval without a grant, or a question after a platform refusal.
