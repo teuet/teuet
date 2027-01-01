@@ -1386,6 +1386,7 @@ func (s *service) ApplyCoordinatorDecision(ctx context.Context, actor domain.Pri
 		return result, err
 	}
 	// Nothing of the refused decision was written. The supervisor gets it with both reasons.
+	ctx = coord.WithRefusal(ctx, req.Decision, refused.Error())
 	req.Decision = domain.CoordinatorDecision{
 		DossierID: req.Decision.DossierID, BaseRev: req.Decision.BaseRev, Decision: domain.CoordEscalateIntent,
 		Brief: fmt.Sprintf("L0 refused %s: %v. L2 wanted it because: %s", req.Decision.Decision, refused, req.Decision.Reason()),
@@ -1432,6 +1433,7 @@ func (s *service) applyCoordinatorDecision(ctx context.Context, actor domain.Pri
 			}
 		}
 		return ApplyCoordinatorDecisionResult{
+			Refused:       res.Refused,
 			Applied:       res.Applied,
 			StaleBaseRev:  res.StaleBaseRev,
 			CurrentRev:    res.CurrentRev,

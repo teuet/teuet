@@ -598,6 +598,9 @@ An end that a person or supervisor caused triggers no rule; platform refusals, q
    Input over the context cap is split, never truncated; a single larger item is sent whole.
    With configured coordinator pools, L0 also splits the input when adding an item would leave no pool eligible (§4.3).
 3. L2 rebuilds its context **only** from that input and returns for each item `{dossier_id, base_rev, decision, brief, failure_class?, hypothesis?}` and the fields the decision names.
+   The node retries temporary submission failures for each decision as it does for the run receipt (§8.3).
+   While the lease and shard lock are current, repeating an applied decision for the same run and item returns its first result without repeating the effect.
+   A different decision for that run and item conflicts.
 4. The lock is released.
    Triggers that arrived meanwhile open a new window.
 
@@ -620,6 +623,7 @@ By the same checks the input offers each item only the decisions that its state 
 A refused decision changes nothing and becomes `escalate_intent` with both reasons; the other decisions of the answer still take effect.
 L2 cannot change a goal or its acceptance, nor create an item.
 Each decision is an `l2.decision` with cause and reason.
+For an applied decision, L0 records the request digest and the first reply in `l2.result` in the same transaction, including when it escalates a refusal.
 
 `teuet l2 off|on <objective, key result or item>` sends events past L2 to L3 (`upstream_changed`: to the owner), also those already waiting.
 L2 is on by default, a narrower `on` does not lift a wider `off`, and what a person switched only that person switches back.
@@ -2129,6 +2133,7 @@ Appendix A gives heartbeat interval and lease TTL.
 
 **Receipts and revocation.**
 - Every receipt carries `lease_epoch` and artifact hashes; the kernel MUST reject one whose epoch is not current, and the node keeps renewing the lease and retrying temporary failures obtaining upload addresses, uploading artifacts and submitting the receipt until L0 acknowledges it, reports the lease lost, or the node cancels the run at shutdown.
+  On a second stop signal or at the drain limit, the node gives the interrupted receipt up to five seconds to report the session and measured usage without delivering work.
   When L0 refuses a receipt as invalid, the node ends the run at once with a failed receipt of class `failure` that carries the reason and the measured usage.
 - Cancel, park, reclaim, and a goal or approach change for the runs it ends (§2.7), increment the epoch.
   The node learns of it on its live-message poll and cancels the run without a failure or alert; check commands get SIGTERM as a process group, then SIGKILL.
@@ -2372,7 +2377,10 @@ A finished run records CPU seconds from reaped commands and their waited-for des
 Missing samples or incomplete process accounting have a reason.
 A merge without a sample is also sampled as one of its commands starts, since they can all end between two periodic samples.
 A sample that could not be read does not take back the highest one read before.
-When L0 ended a run itself and refuses its receipt, the node reports once what the run used, for every role; a run whose node is gone has no measurement.
+When L0 ends a run itself, the node reports its usage for every role if the receipt could not be sent or the send failed, including when the run ended during submission.
+The node uses the previous lease epoch and a cancelled receipt without artifacts, with up to five seconds to retry temporary failures.
+L0 records that usage at most once.
+A run whose node is gone has no measurement.
 macOS and Windows nodes report both readings as unavailable.
 It carries the time to lease, split by the scheduler’s observed causes, including resource waits, earlier runs of the same item and queue order.
 L0 records cause changes on maintenance passes and carries forward recorded pool or quota waits from before queueing.
@@ -3294,7 +3302,7 @@ An event states a fact once and does not repeat what another event or an artifac
 | Lifecycle | `dossier.state_changed`, `dossier.waiting_changed`, `dossier.auto_parked`, `dossier.steered`, `dossier.activity_recorded`, `dossier.awaited` |
 | Steer | `steer.applied`, `steer.rejected_stale`, `steer.override_notified`, `steer.rate_limited` |
 | Execution | `run.queued`, `run.leased`, `run.receipt`, `run.completed`, `batch.culprit`, `run.revoked`, `run.lease_lost`, `run.failover`, `attempt.recorded`, `rework.decided`, `rule.applied` (§4.2), `probe.flaky_noted`, `probe.post_merge_regression_disposed` (only in ledgers from before 0.11), `uncertainty.declared` |
-| L2 / L3 | `l2.wake_requested`, `l2.woken`, `l2.decision`, `l2.switched`, `l2.budget_exhausted`, `l3.escalated`, `l3.brief_generated` (once per policy version a supervisor's own brief carried), `l3_journal.set`, `host_l3.leased`, `hosted_l3.token_usage`, `supervisor.told`, `supervisor.word_closed`, `supervisor.read_item` (`teuet show`) |
+| L2 / L3 | `l2.wake_requested`, `l2.woken`, `l2.decision`, `l2.result`, `l2.switched`, `l2.budget_exhausted`, `l3.escalated`, `l3.brief_generated` (once per policy version a supervisor's own brief carried), `l3_journal.set`, `host_l3.leased`, `hosted_l3.token_usage`, `supervisor.told`, `supervisor.word_closed`, `supervisor.read_item` (`teuet show`) |
 | Artifacts & verdicts | `artifact.recorded`, `artifact.linked`, `artifact.scan_blocked`, `artifact.expiry_requested`, `artifact.expired`, `verdict.recorded`, `verdict.rejected_provenance`, `verdict.denied` |
 | Asks & inbox | `ask.opened`, `ask.routed_to_owner`, `ask.answered`, `ask.timed_out`, `ask.withdrawn`, `inbox.aggregated`, `inbox.pushed`, `inbox.push_requested`, `inbox.push_failed`, `digest.sent`, `digest.relayed_sent` |
 | Side effects | `side_effect.requested`, `side_effect.fence_rejected`, `side_effect.committed`, `side_effect.submitted`, `side_effect.outcome_unknown`, `publication.comments`, `path_claim.claimed`, `path_claim.released`, `shard.locked`, `shard.released`, `alert.opened`, `alert.resolved` |

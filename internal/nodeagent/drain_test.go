@@ -701,9 +701,11 @@ type unavailableReceiptClient struct {
 	*fakeKernelClient
 	firstAttempt chan struct{}
 	attempts     int
+	lastOutcome  domain.RunOutcome
 }
 
-func (c *unavailableReceiptClient) RecordReceipt(context.Context, kernel.RunReceipt) (domain.Run, error) {
+func (c *unavailableReceiptClient) RecordReceipt(_ context.Context, receipt kernel.RunReceipt) (domain.Run, error) {
+	c.lastOutcome = receipt.Outcome
 	c.attempts++
 	if c.attempts == 1 {
 		close(c.firstAttempt)
@@ -724,15 +726,15 @@ func TestDrainDeadlineStopsReceiptRetry(t *testing.T) {
 		node := New(Config{NodeID: "node", DrainTimeout: time.Second}, client, nil, nil, nil, verifier, nil)
 		claims, drain := context.WithCancel(t.Context())
 		defer drain()
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second+interruptedReceiptTimeout+time.Second)
 		defer cancel()
 		done := make(chan error, 1)
 		go func() { done <- node.Run(claims, ctx) }()
 		<-client.firstAttempt
 
 		drain()
-		if err := <-done; err != nil || ctx.Err() != nil || client.attempts < 2 {
-			t.Fatalf("drain returned %v with parent context %v after %d receipt attempts", err, ctx.Err(), client.attempts)
+		if err := <-done; err != nil || ctx.Err() != nil || client.attempts < 2 || client.lastOutcome != domain.RunCancelled {
+			t.Fatalf("drain returned %v with parent context %v after %d attempts, last outcome %s", err, ctx.Err(), client.attempts, client.lastOutcome)
 		}
 	})
 }
@@ -841,8 +843,6 @@ func TestDrainWaitsForRunWithinWallLimit(t *testing.T) {
 	}
 }
 
-// TestDrainStopsIdleNodeImmediatelyAndSecondSignalCancelsRuns verifies that draining with no
-// runs returns immediately and cancelling runCtx (the second signal) ends an active run at once.
 func TestDrainStopsIdleNodeImmediatelyAndSecondSignalCancelsRuns(t *testing.T) {
 	t.Run("idle stops at once", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -866,51 +866,79 @@ func TestDrainStopsIdleNodeImmediatelyAndSecondSignalCancelsRuns(t *testing.T) {
 	})
 
 	t.Run("second signal cancels active run", func(t *testing.T) {
-		worktree := t.TempDir()
-		synctest.Test(t, func(t *testing.T) {
-			run := domain.Run{ID: "run-1", Role: domain.RunWorker, Runtime: "fake", WorktreePath: worktree, LeaseEpoch: 1}
-			client := &fakeKernelClient{
-				pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}}},
-			}
-			started := make(chan struct{})
-			cancelled := make(chan struct{})
-			rt := &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, _ func(plugin.Event) error) error {
-				close(started)
-				<-ctx.Done()
-				close(cancelled)
-				return ctx.Err()
-			}}
-			host := &fakeHost{
-				runtimes:   map[string]*fakeRuntime{"cmd": rt},
-				qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
-			}
-			ag := New(Config{
-				NodeID: "node-1", Concurrency: 1,
-				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
-			}, client, host, nil, nil, nil, wallClock{})
-			if err := ag.Qualify(t.Context()); err != nil {
-				t.Fatal(err)
-			}
+		testForcedStop(t, 0)
+	})
+}
 
-			claimCtx, drain := context.WithCancel(t.Context())
-			defer drain()
-			runCtx, cancelRuns := context.WithCancel(t.Context())
-			defer cancelRuns()
-			done := make(chan error, 1)
-			go func() { done <- ag.Run(claimCtx, runCtx) }()
-			<-started
+func TestForcedStopSendsInterruptedReceipt(t *testing.T) {
+	t.Run("second signal", func(t *testing.T) { testForcedStop(t, 0) })
+	t.Run("drain limit", func(t *testing.T) { testForcedStop(t, time.Second) })
+}
 
-			drain()
-			synctest.Wait()
-			start := time.Now()
+func testForcedStop(t *testing.T, limit time.Duration) {
+	worktree := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		run := domain.Run{ID: "run-1", Role: domain.RunWorker, Runtime: "fake", WorktreePath: worktree, LeaseEpoch: 1}
+		client := &fakeKernelClient{
+			pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}}},
+		}
+		started := make(chan struct{})
+		cancelled := make(chan struct{})
+		rt := &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+			if err := emit(plugin.Event{SessionID: "session"}); err != nil {
+				return err
+			}
+			if err := emit(plugin.Event{Usage: &plugin.Usage{
+				Tokens: ptr(int64(42)), Cost: ptr(0.5), Basis: ptr(domain.BasisMeasured),
+			}}); err != nil {
+				return err
+			}
+			close(started)
+			<-ctx.Done()
+			close(cancelled)
+			return ctx.Err()
+		}}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"cmd": rt},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+		}
+		ag := New(Config{
+			NodeID: "node-1", Concurrency: 1, DrainTimeout: limit,
+			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+		}, client, host, nil, nil, nil, wallClock{})
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		claimCtx, drain := context.WithCancel(t.Context())
+		defer drain()
+		runCtx, cancelRuns := context.WithCancel(t.Context())
+		defer cancelRuns()
+		done := make(chan error, 1)
+		go func() { done <- ag.Run(claimCtx, runCtx) }()
+		<-started
+
+		drain()
+		synctest.Wait()
+		start := time.Now()
+		if limit == 0 {
 			cancelRuns()
-			<-cancelled
-			if err := <-done; err != nil {
-				t.Fatalf("Run = %v, want nil", err)
-			}
-			if elapsed := time.Since(start); elapsed >= time.Second {
-				t.Fatalf("second signal took %v, want immediate cancellation", elapsed)
-			}
-		})
+		}
+		<-cancelled
+		if err := <-done; err != nil {
+			t.Fatalf("Run = %v, want nil", err)
+		}
+		if elapsed := time.Since(start); elapsed >= limit+time.Second {
+			t.Fatalf("stop took %v, want cancellation at the limit", elapsed)
+		}
+		if len(client.receipts) != 1 {
+			t.Fatalf("receipts = %+v", client.receipts)
+		}
+		r := client.receipts[0]
+		if r.Outcome != domain.RunCancelled || r.RunID != run.ID || r.LeaseEpoch != run.LeaseEpoch ||
+			r.Tokens == nil || *r.Tokens != 42 || r.Cost == nil || *r.Cost != 0.5 || r.CostBasis == nil || *r.CostBasis != domain.BasisMeasured ||
+			r.SessionID != "session" || r.ProcessUsage == nil || r.DeliverySHA256 != nil || r.ErrorClass != "" {
+			t.Fatalf("interrupted receipt = %+v", r)
+		}
 	})
 }

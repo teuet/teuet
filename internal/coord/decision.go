@@ -13,6 +13,20 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+type refusal struct {
+	original domain.CoordinatorDecision
+	reason   string
+}
+
+type refusalKey struct{}
+
+// WithRefusal keeps the original request for replay when L0 applies an escalation instead.
+func WithRefusal(ctx context.Context, original domain.CoordinatorDecision, reason string) context.Context {
+	return context.WithValue(ctx, refusalKey{}, refusal{original, reason})
+}
+
+const decisionResult domain.EventKind = "l2.result"
+
 func (w waker) ApplyDecision(ctx context.Context, tx store.Tx, lifecycle Lifecycle, run domain.Run, decision domain.CoordinatorDecision, now time.Time) (ApplyResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ApplyResult{}, err
@@ -51,15 +65,34 @@ func (w waker) ApplyDecision(ctx context.Context, tx store.Tx, lifecycle Lifecyc
 	if len(consumed) == 0 {
 		return ApplyResult{}, fmt.Errorf("coord: dossier %s run %s: %w", decision.DossierID, run.ID, ErrDossierNotInWake)
 	}
-	decided, err := decisionsForRun(ctx, tx, run.ID)
+	request := decision
+	refused, ok := ctx.Value(refusalKey{}).(refusal)
+	if ok {
+		request = refused.original
+	}
+	raw, err := json.Marshal(request)
 	if err != nil {
 		return ApplyResult{}, err
+	}
+	digest := string(domain.SHA256Hex(raw))
+	decided, err := decisionsForRun(ctx, tx, run.ID, &decision.DossierID)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	prior := decided[decision.DossierID]
+	if prior.Kind == decisionResult {
+		if prior.Detail.ReasonCode != digest || len(prior.Detail.Changes) != 1 {
+			return ApplyResult{}, store.ErrConflict
+		}
+		var result ApplyResult
+		err := json.Unmarshal(prior.Detail.Changes[0].After, &result)
+		return result, err
 	}
 	dossier, err := tx.Dossier(ctx, decision.DossierID)
 	if err != nil {
 		return ApplyResult{}, fmt.Errorf("coord: load dossier %s: %w", decision.DossierID, err)
 	}
-	switch decided[decision.DossierID] {
+	switch prior.Kind {
 	case domain.EventReworkDecided:
 		return ApplyResult{StaleBaseRev: true, CurrentRev: dossier.Rev}, nil
 	case domain.EventL2Decision:
@@ -89,10 +122,23 @@ func (w waker) ApplyDecision(ctx context.Context, tx store.Tx, lifecycle Lifecyc
 	if current == 0 {
 		current = dossier.Rev
 	}
-	return ApplyResult{
+	result := ApplyResult{
 		Applied: true, CurrentRev: current,
 		EscalatedToL3: decision.Decision == domain.CoordEscalateIntent, Attempt: attempt,
-	}, nil
+		Refused: refused.reason,
+	}
+	// The decision must precede the effect. Record its reply in the same
+	// transaction so later changes to the item cannot change a retry's answer.
+	reply, err := json.Marshal(result)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	event = w.event(at, decisionResult, domain.EntityRun, run.ID)
+	event.DossierID = &dossier.ID
+	event.Detail.RelatedIDs = []domain.ID{run.ID}
+	event.Detail.ReasonCode = digest
+	event.Detail.Changes = []domain.FieldChange{{Field: "result", After: reply}}
+	return result, tx.AppendEvent(ctx, event)
 }
 
 func decisionChanges(consumed []domain.WakeTrigger, decision domain.CoordinatorDecision) ([]domain.FieldChange, error) {
@@ -223,12 +269,16 @@ func coordinatorFailureNote(ctx context.Context, r store.Reader, run domain.Run)
 	return "", nil
 }
 
-func decisionsForRun(ctx context.Context, tx store.Reader, runID domain.ID) (map[domain.ID]domain.EventKind, error) {
-	rows, err := tx.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventL2Decision, domain.EventReworkDecided}})
+func decisionsForRun(ctx context.Context, tx store.Reader, runID domain.ID, dossierID *domain.ID) (map[domain.ID]domain.AuditRow, error) {
+	kinds := []domain.EventKind{domain.EventL2Decision, domain.EventReworkDecided}
+	if dossierID != nil {
+		kinds = append(kinds, decisionResult)
+	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: dossierID, Kinds: kinds})
 	if err != nil {
 		return nil, err
 	}
-	decided := make(map[domain.ID]domain.EventKind)
+	decided := make(map[domain.ID]domain.AuditRow)
 	for _, ev := range rows {
 		if ev.Kind == domain.EventReworkDecided &&
 			ev.Detail.ReasonCode != string(domain.SteerApproach) &&
@@ -237,7 +287,7 @@ func decisionsForRun(ctx context.Context, tx store.Reader, runID domain.ID) (map
 			continue
 		}
 		if ev.DossierID != nil && slices.Contains(ev.Detail.RelatedIDs, runID) {
-			decided[*ev.DossierID] = ev.Kind
+			decided[*ev.DossierID] = ev
 		}
 	}
 	return decided, nil
@@ -247,7 +297,7 @@ func decisionsForRun(ctx context.Context, tx store.Reader, runID domain.ID) (map
 // when all of its queued or leased runs have ended.
 func FinishRun(ctx context.Context, tx store.Tx, ids domain.IDGenerator, run domain.Run, now time.Time, reason string) ([]domain.ID, error) {
 	w := waker{ids: ids}
-	decided, err := decisionsForRun(ctx, tx, run.ID)
+	decided, err := decisionsForRun(ctx, tx, run.ID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +308,7 @@ func FinishRun(ctx context.Context, tx store.Tx, ids domain.IDGenerator, run dom
 	byDossier := make(map[domain.ID][]domain.WakeTrigger)
 	var dossierIDs []domain.ID
 	for _, trigger := range triggers {
-		if trigger.ConsumedByRunID == nil || *trigger.ConsumedByRunID != run.ID || decided[trigger.DossierID] != "" {
+		if trigger.ConsumedByRunID == nil || *trigger.ConsumedByRunID != run.ID || decided[trigger.DossierID].Kind != "" {
 			continue
 		}
 		if len(byDossier[trigger.DossierID]) == 0 {

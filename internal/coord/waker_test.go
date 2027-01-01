@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -971,6 +972,37 @@ func TestObjectiveShardKey(t *testing.T) {
 	}
 	if triggerByID(only.triggers("", false), noted.Trigger.ID).ShardKey != "O:obj-1" {
 		t.Fatal("objective trigger moved")
+	}
+}
+
+func TestCoordinatorDecisionRepeatIsAccepted(t *testing.T) {
+	h := newHarness(t)
+	d := testDossier("d-a", "kr-1")
+	h.save(d)
+	h.note(d.ID, domain.WakeReviewBlock, "review", epoch)
+	at := epoch.Add(CoalesceWindow)
+	run := h.close("KR:kr-1", at).QueuedRuns[0]
+	life := &recordingLife{bump: true}
+	decision := decisionFor(d, domain.CoordEscalateIntent)
+	first := h.decide(life, run, decision, at)
+	if !first.Applied || !first.EscalatedToL3 || first.Attempt == nil || first.CurrentRev != d.Rev+1 {
+		t.Fatalf("first result = %+v", first)
+	}
+	d.Rev += 2
+	h.save(d)
+	h.w = New(h.ids)
+	before := len(h.events())
+	repeat := h.decide(life, run, decision, at.Add(time.Second))
+	if !reflect.DeepEqual(first, repeat) || life.calls != 1 || len(h.events()) != before {
+		t.Fatalf("first = %+v, repeat = %+v, calls = %d", first, repeat, life.calls)
+	}
+	decision.Brief = "different reason"
+	err := h.db.transact(h.ctx(), func(tx *ledgerTx) error {
+		_, err := h.w.ApplyDecision(h.ctx(), tx, life, run, decision, at)
+		return err
+	})
+	if !errors.Is(err, store.ErrConflict) || life.calls != 1 {
+		t.Fatalf("changed decision: err = %v, calls = %d", err, life.calls)
 	}
 }
 
