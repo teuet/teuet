@@ -2,10 +2,113 @@ package webui_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"testing"
 	"time"
 )
+
+func TestDetailSwitchAndRefresh(t *testing.T) {
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			f := newDetailFixture()
+			p := openDetailPage(t, f, "#/work", 760)
+			setViewport(t, p.Page, width, 760, width == 390)
+			p.Eval(t, `window.__warm().then(() => true)`)
+			p.fetchOverride(t, `j.dossier.intent.goal = "First\n\nSecond"; if (window.updated) {
+				j.dossier.intent.goal += " revised";
+				j.evidence = {event_ids: ["one", "two"]};
+			}`)
+			p.open("O4.KR2.W8", "")
+			p.Eval(t, `window.q = s => document.querySelector(s);
+				window.height = n => n.getBoundingClientRect().height;
+				window.work = q('[data-stage="work"] .ip-stage-body').firstElementChild;
+				q(".ip-goal-toggle").click();
+				q(".ip-history summary").click();
+				q('[data-action="reject"]').click()`)
+			p.Wait(t, `q("[data-reason-input]") && q(".ip-history-body").children.length && !q(".item-panel").getAnimations({subtree:true}).length`)
+			p.Eval(t, `window.draft = q("[data-reason-input]");
+				draft.value = "Keep this";
+				draft.dispatchEvent(new Event("input"));
+				q(".ip-body").scrollTop = 150;
+				window.topBefore = q(".ip-body").scrollTop;
+				window.updated = true`)
+			p.Eval(t, `(async () => {
+				const board = await __warm();
+				await __detail.refreshItem(__ctx, board, new Set(["d-w8"]));
+				return true;
+			})()`)
+			p.eq("refresh kept work, folds, reading place and draft", `JSON.stringify([
+				work === q('[data-stage="work"] .ip-stage-body').firstElementChild,
+				q(".ip-history").open, q(".ip-goal-rest").textContent, !q(".ip-goal-rest").hidden,
+				q(".ip-body").scrollTop === topBefore, document.activeElement === draft, draft.value
+			])`, `[true,true,"Second revised",true,true,true,"Keep this"]`)
+			hold := make(chan struct{})
+			f.set(func() { f.hold = hold })
+			p.Eval(t, holdClock)
+			p.Eval(t, `window.old = q(".ip-goal");
+				window.shown = q(".ip-body").scrollHeight;
+				window.form = draft.form;
+				q('[data-step="next"]').click();
+				form.requestSubmit();
+				q(".item-panel").dispatchEvent(new KeyboardEvent("keydown", {key:"a", bubbles:true}))`)
+			p.eq("switch immediately retires the draft and keeps inert content", `JSON.stringify([
+				q("[data-item-title]").textContent.startsWith("Landed"), !q("[data-action-bar]"),
+				old.isConnected, !!old.closest("[inert]"), height(old)>0
+			])`, `[true,true,true,true,true]`)
+			p.Eval(t, `window.__clock.advance(119)`)
+			p.eq("content still shown", `String(height(old)>0)`, "true")
+			p.Eval(t, `window.__clock.advance(1)`)
+			p.eq("placeholder holds the old height", `String(!!q("[data-loading]") && !height(old) && Math.abs(q(".ip-body").scrollHeight-shown)<=1)`, "true")
+			close(hold)
+			p.Wait(t, `q('[data-stage="confirm"]').textContent.includes("alice")`)
+			p.eq("only the new action", `[...document.querySelectorAll("[data-action]")].map(n=>n.dataset.action).join()`, "info")
+			p.eq("no submission", `String(__clock.writes)`, "0")
+		})
+	}
+}
+
+func TestDetailFoldGeometry(t *testing.T) {
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			p := openDetailPage(t, newDetailFixture(), "#/work", 760)
+			setViewport(t, p.Page, width, 760, width == 390)
+			p.open("O4.KR2.W8", "")
+			p.Eval(t, `window.q = s => document.querySelector(s);
+				window.half = n => {
+					const a = n.getAnimations()[0];
+					a.pause();
+					a.currentTime = a.effect.getTiming().duration / 2;
+					return n.getBoundingClientRect().height;
+				};
+				window.head = q('[data-stage="work"] .ip-stage-head');
+				window.fold = head.nextElementSibling;
+				head.click();
+				window.mid = half(fold)`)
+			p.Eval(t, `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`)
+			p.eq("rail follows the moving stage", `String(Math.abs(q(".ip-rail-seg").getBoundingClientRect().bottom -
+				q('[data-stage="verify"] .ip-glyph').getBoundingClientRect().top) < 1)`, "true")
+			p.eq("reverse starts at the displayed height", `(() => {
+				head.click();
+				return String(Math.abs(parseFloat(fold.getAnimations()[0].effect.getKeyframes()[0].height) - mid) < 1)
+			})()`, "true")
+			p.Eval(t, animateLog)
+			p.Eval(t, `const send = window.fetch;
+				window.fetch = (url, opts) => String(url).includes("/audit?") && !window.release ?
+					new Promise(resolve => window.release = () => resolve(send(url,opts))) : send(url,opts);
+				q(".ip-history summary").scrollIntoView({block:"center"});
+				q(".ip-history summary").click();
+				window.historyBody = q(".ip-history-body");
+				window.loading = half(historyBody);
+				release()`)
+			p.Wait(t, `historyBody.children.length > 1`)
+			p.eq("audit rows grow from the loading height", `(() => {
+				const frames = __anims.filter(a => a.cls === "ip-history-body").at(1)?.animation.effect.getKeyframes();
+				return String(!!frames && Math.abs(parseFloat(frames[0].height)-loading)<1 && parseFloat(frames[1].height)>loading)
+			})()`, "true")
+		})
+	}
+}
 
 // animateLog records every Element.animate call from now on, so a test can say which nodes ran which animation.
 const animateLog = `window.__anims = []; const o = Element.prototype.animate; Element.prototype.animate = function (f, opts) { const animation = o.apply(this, arguments); window.__anims.push({ cls: String(this.className), dur: opts && opts.duration, keys: JSON.stringify(f), animation }); return animation; }; true`

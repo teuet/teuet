@@ -268,6 +268,7 @@ export async function act(ctx, item, name, opts = {}) {
   // The one choke point every write passes through (SPEC §9.2): a non-human principal — a read-only viewer
   // included — never reaches the request builder, even if a caller forgot its own isHuman check.
   if (!ctx?.isHuman) return "refused";
+  if (!opts.retry && item.active?.() === false) return "undone";
   const opener = document.activeElement;
   const pending = jobs.get(item.dossier_id);
   if (pending && sameAction(pending, name, opts)) return pending.done;
@@ -282,6 +283,7 @@ export async function act(ctx, item, name, opts = {}) {
   } catch (err) {
     return refuse(job, { message: err.message, phase: err.status === 401 ? "auth" : "refused" });
   }
+  if (!opts.retry && item.active?.() === false) return "undone";
   const next = view.dossier?.delivery;
   if ((name === "approve" || name === "reject") && prev && (prev.artifact_sha256 !== next?.artifact_sha256 || prev.intent_rev !== next?.intent_rev)) {
     const m = await import("./item-detail.js");

@@ -28,6 +28,8 @@
 
 .ip-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; padding: var(--space-4); }
 .ip-intro { margin-bottom: var(--space-4); }
+.ip-body > [inert] { opacity: 0.4; }
+.ip-body:has(> .ip-loading) > :not(.ip-intro, .ip-loading) { display: none; }
 .ip-title { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.012em; line-height: 1.35; overflow-wrap: anywhere; }
 .item-panel:focus, .ip-title:focus { outline: none; }
 .ip-phrase { margin: var(--space-1) 0 0; font-size: 13px; color: var(--ink-faint); }
@@ -227,8 +229,8 @@
 
 /* Toasts */
 .item-panel > .toast-stack {
-  position: static; flex: none; max-width: none; max-height: 30%; overflow-y: auto;
-  margin: var(--space-2) var(--space-4); z-index: auto;
+  position: absolute; inset-inline: var(--space-4); top: calc(44px + var(--sat)); bottom: auto; max-width: none;
+  max-height: 30%; overflow-y: auto; margin: 0; z-index: 5;
 }
 .item-panel > .toast-stack:empty { display: none; }
 .item-panel .toast { flex: none; animation: fade-in 160ms var(--ease-out); }

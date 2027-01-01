@@ -476,7 +476,7 @@ const detailHarnessHTML = `<!doctype html><html lang="en"><head><meta charset="u
 <script type="module" src="/harness.js"></script></body></html>`
 
 const detailHarnessJS = `
-import { openItem, closeItem, prefetchItem, stageSummary } from "/lib/item-detail.js?v=__V__";
+import { openItem, closeItem, prefetchItem, stageSummary, refreshItem } from "/lib/item-detail.js?v=__V__";
 import * as wire from "/lib/actions.js?v=__V__";
 import { act } from "/lib/optimistic.js?v=__V__";
 import { mountTray } from "/lib/action-sheet.js?v=__V__";
@@ -494,7 +494,7 @@ const ctx = {
   closeModal: () => { modal.classList.add("hidden"); modal.replaceChildren(); },
   toast: () => {},
 };
-Object.assign(window, { __ctx: ctx, __detail: { openItem, closeItem, prefetchItem, stageSummary }, __act: act, __wire: wire, __refreshes: 0, __opened: [],
+Object.assign(window, { __ctx: ctx, __detail: { openItem, closeItem, prefetchItem, stageSummary, refreshItem }, __act: act, __wire: wire, __refreshes: 0, __opened: [],
   __warm: () => boardView().fresh, __setLang: setLang });
 mountTray(ctx);
 const m = location.hash.match(/^#\/work\/([^/?]+)\?stage=(\w+)/);
@@ -641,7 +641,8 @@ func (p *detailPage) eq(what, js, want string) {
 func (p *detailPage) open(handle, stage string) {
 	p.t.Helper()
 	p.Eval(p.t, fmt.Sprintf(`void window.__detail.openItem(window.__ctx, %q, %q)`, handle, stage))
-	p.Wait(p.t, `document.querySelector('[data-item-panel] .ip-goal-text') && document.querySelector("[data-item-panel]").getAnimations().length === 0`)
+	p.Wait(p.t, fmt.Sprintf(`document.querySelector("[data-item-panel]")?.dataset.handle === %q &&
+		document.querySelector('[data-item-panel] .ip-goal-text') && document.querySelector("[data-item-panel]").getAnimations().length === 0`, handle))
 }
 
 func (p *detailPage) pressEscape() {
