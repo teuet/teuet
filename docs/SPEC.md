@@ -678,8 +678,12 @@ An unknown author restricts nothing.
 **Named runtimes and models** (`required_capabilities`).
 An unknown runtime is refused with the existing names.
 - `runtime`: workers use only its pools; other roles ignore it.
-- `runtime/model`: the name goes unchanged to any eligible pool, listed or not, and wins over the tier and `min_model_tier`.
-  An unlisted model shows tier and cost as unavailable (K7).
+- `runtime/model`: every worker run, including rework, a changed goal, a reopening and a continued session, uses the exact name and only a pool of that runtime that declares it.
+  The name wins over the tier and `min_model_tier`.
+  A pool with no model declarations accepts any name, with tier and cost unavailable (K7).
+  L0 checks the current declarations at enqueue and again at lease.
+  If no node lists the name and no such open pool can take it, the item waits for a node without substituting another model.
+  Status and the item view name the missing model and direct the owner to add it to a node's runtime config or change the route with `teuet route <item> [<entry>...]`.
 - `prefer:` only ranks eligible pools for the item's model runs; `teuet do --runtime` writes it for a bare runtime.
 - `not:` keeps every worker, reviewer, auditor and shadow off that runtime or model (not its vendor).
   A coordinator takes only pools that none of its items exclude, on nodes that accept the owner of each (§9.3); a proposer omits such items.

@@ -513,8 +513,8 @@ func (f doFixture) checkWorkerModel(t *testing.T, g gitRepo, item domain.ID, nod
 		if run.Model != nil {
 			model = *run.Model
 		}
-		if run.NodeID != node || run.Runtime != "codex" || model != "gpt-99" {
-			t.Fatalf("worker %s ran on %s %s/%q, want %s codex/gpt-99", run.ID, run.NodeID, run.Runtime, model, node)
+		if run.NodeID != node || run.Runtime != "codex" || model != "fake-mid" {
+			t.Fatalf("worker %s ran on %s %s/%q, want %s codex/fake-mid", run.ID, run.NodeID, run.Runtime, model, node)
 		}
 	}
 }
@@ -924,7 +924,7 @@ func TestDoNamesModelOnFreshCheckout(t *testing.T) {
 		!bytes.Contains(out, []byte(`unknown runtime "bogus" (available runtimes: codex)`)) {
 		t.Fatalf("unknown runtime answer: %s", out)
 	}
-	item := doEventItem(t, f.run(t, g, "do", "--runtime", "codex/gpt-99", "Write the delivery file"), "result")
+	item := doEventItem(t, f.run(t, g, "do", "--runtime", "codex/fake-mid", "Write the delivery file"), "result")
 	equal(t, "closed", item.State, domain.DossierConfirmed)
 	f.checkWorkerModel(t, g, item.ID, "this-machine")
 }
@@ -966,7 +966,7 @@ func TestDoNamesModelBesideWorkerWithoutItsRuntime(t *testing.T) {
 			if out := f.start(t, g, "do", "--runtime", "bogus/gpt-99", "Name an unknown runtime").wait(t, 1); !bytes.Contains(out, []byte("(available runtimes: agy)")) {
 				t.Fatalf("unknown runtime answer: %s", out)
 			}
-			item := doEventItem(t, f.run(t, g, "do", "--runtime", "codex/gpt-99", "Write the delivery file"), "result")
+			item := doEventItem(t, f.run(t, g, "do", "--runtime", "codex/fake-mid", "Write the delivery file"), "result")
 			equal(t, "closed", item.State, domain.DossierConfirmed)
 			f.checkWorkerModel(t, g, item.ID, tc.serves)
 		})
@@ -992,7 +992,7 @@ func TestDoNamesModelOfRuntimeInstalledAfterJoining(t *testing.T) {
 	// A machine of another member that serves only that member does not count.
 	fleet.registerRuntime("other-machine", "agy", repo.ID)
 	fleet.heartbeat("other-machine", nil)
-	p := f.start(t, g, "do", "--runtime", "agy/gemini-review", "Write the delivery file")
+	p := f.start(t, g, "do", "--runtime", "agy/fake-mid", "Write the delivery file")
 	item := p.created(t)
 	var worker domain.Run
 	(&cliFixture{t: t, watcherLog: p.log}).poll("a worker run", func() bool {
@@ -1006,8 +1006,8 @@ func TestDoNamesModelOfRuntimeInstalledAfterJoining(t *testing.T) {
 		}
 		return worker.ID != ""
 	})
-	if worker.NodeID != "bob" || worker.Runtime != "agy" || worker.Model == nil || *worker.Model != "gemini-review" {
-		t.Fatalf("worker ran on %s %s/%v, want bob agy/gemini-review", worker.NodeID, worker.Runtime, worker.Model)
+	if worker.NodeID != "bob" || worker.Runtime != "agy" || worker.Model == nil || *worker.Model != "fake-mid" {
+		t.Fatalf("worker ran on %s %s/%v, want bob agy/fake-mid", worker.NodeID, worker.Runtime, worker.Model)
 	}
 }
 
