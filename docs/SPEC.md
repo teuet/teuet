@@ -1304,7 +1304,7 @@ One without an owner opens for each person of the space: its members, or without
 | `credential_invalid` | Probe failure on a credential pool (§8.1) |
 | `ready_unrunnable` | Ready for 15 min without an eligible node or runtime, unless waiting for a known quota reset. A routing rule that blocks the current step alerts on the next sweep (§4.3). It MUST name the cause |
 | `dispatch_stall` | A run queued for 15 min without a lease, one alert per role. Uses the same capacity wait as the item deadline (§2.1): a run waiting for a place, memory, machine load or a run limit on an online machine with a live lease does not count. A capacity wait with no live lease, an offline machine, or a wait with no known cause still counts. A queued merge or verification with a place it can take or a turn to wait for is FYI in the item and status. Checks with no eligible runner remain P1. The alert resolves when no stalled runs remain. Suppressed while every pool for the run has a scheduled retry or one returns soon (§8.5), or while the step has a routing-rule alert. When live leases fill the places a continued worker could use, the item view names the holding items and runs, their rounds and lease start times |
-| `run_silent` | A leased, heartbeating run without an adapter event, verifier output, or reported process CPU activity for 20 min, unless its pool is in a retry window (§8.5); one alert per pool. Delivery checks use the next detector |
+| `run_silent` | A leased, heartbeating run without an adapter event or verifier output for 20 min, unless its pool is in a retry window (§8.5); one alert per pool. Delivery checks use the next detector |
 | `merge_check_slow` | An approved delivery, landed or not, has spent more than 30 min since its first check lease, including repeats. One alert for each affected owner, naming all items checked together, the start time, and the current check, elapsed time and last cleaned output line, or what the check is waiting for. It is FYI in the item and status while the lease is live or the check can take its turn. A dead lease or a queue with no eligible runner raises it to P1 and wakes the owner’s supervisor. Resolves when checking ends. Human waits and deliberate holds do not page. The alert changes no run |
 | `l3_absent` | A person has an open P0/P1 Ask or an open P0 finding waiting for their L3, and their L3 has made no authenticated call for 2 h. One never seen counts once the oldest such Ask or finding has been open for 2 h. Only for persons who ever had an L3 token. A hosted session seen within 2 h, started and without an unavailable reason, counts as present; one whose host cannot read the server is not seen (§7.8); §7.6 uses the same rule. One alert per person per absence covers all such items and names the findings. P0 to the person, and P1 to their deputy |
 | `node_lost` | `node.lost` for 10 min without a drain. A supervisor heartbeat within one lease TTL suppresses this alert unless the stopped worker held work that has yet to go on. An expired run lease still counts until the work has gone on. Also a hosted grant expired for 10 min, even if workers still heartbeat. P1 in the owner's status, with a push outside quiet hours |
@@ -2111,10 +2111,12 @@ Appendix A gives heartbeat interval and lease TTL.
   The TTL is 120 seconds from the last eligible report.
 - On heartbeats the node reports each running check’s ID, start time and last cleaned output line.
   L0 uses its own clock to measure the wait.
-- `last_event_at` starts at the grant and advances with adapter events, verifier output, or meaningful worker process CPU activity reported by the node, on the kernel's clock.
+- `last_event_at` starts at the grant and advances with adapter events or verifier output reported by the node, on the kernel's clock.
   It feeds `run_silent` and `loop` (§5.1).
-  The node samples CPU time across the worker's process tree, including children, where the platform provides it.
-  After a Progress event, 20 min without adapter events or meaningful CPU activity ends the worker run with class `environment` and a message that starts with `run_silent`.
+  Process CPU time alone never advances this clock.
+  Codex and Claude report open commands and tool calls as Progress once a minute, including while a command produces no output.
+  After a Progress event, 20 min without adapter events ends the worker run with class `environment` and a message that starts with `run_silent`.
+  The replacement continues in the writer's session under the rules in §8.7.
   The run's wall limit still applies.
 - `session_id` comes with the first heartbeat after the node has seen it and is never overwritten, so it survives a crash before any receipt (§8.7).
 - A heartbeat carries `instance`, random per `node run` process, and `draining`; `node_duplicate` (§5.1) uses them.
@@ -2211,8 +2213,9 @@ The old run is stopped (§8.3) and its side effects are fenced (§4.10).
 An item with an `outcome_unknown` action (§4.10) MUST NOT take further irreversible actions until resolved.
 
 ### 8.7 Going on in the last session
-The next round of the same role on the same item goes on in the session of its last round when runtime and model are the same, the session holds at most 200,000 tokens (the context of its last step), stopped less than an hour ago, and did not end by silence or a platform refusal.
-When a message stopped the writer before it reported the size, the session can still continue.
+The next round of the same role on the same item goes on in the session of its last round when node, runtime and model are the same, the session holds at most 200,000 tokens (the context of its last step), stopped less than an hour ago, and did not end by a platform refusal.
+A reviewer stopped for silence starts a new session.
+When a message or silence stopped the writer before it reported the size, the session can still continue.
 Otherwise, also when the size is unknown, a new session starts in the same directory with the story of the item.
 L0 decides at the lease.
 A session belongs to its directory: with several repositories, to that of the first one still open.

@@ -388,7 +388,7 @@ func (a *agent) runPreparedRuntime(ctx context.Context, run domain.Run, pull ker
 	})
 	defer wallTimer.Stop()
 	var silent atomic.Bool
-	watchSilence, stopWatching := a.watchRunSilence(runCtx, run, rt, runSilentLimit, func() {
+	watchSilence, stopWatching := watchRunSilence(runCtx, run, runSilentLimit, func() {
 		silent.Store(true)
 		a.untrackLease(run.ID)
 		stopRun()

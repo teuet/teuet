@@ -1049,22 +1049,29 @@ func TestStrandedVerifierRequeuesReviewer(t *testing.T) {
 	}
 }
 
-// A worker ended for silence is requeued with its node and run for the worktree, but
-// without the hung session or a brief delta.
-func TestSilentRunContinuesInFreshSession(t *testing.T) {
+// The failed receipt can arrive before the first usage report.
+func TestSilentWriterResumesSession(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	tx, d, node, _ := seedBasicFixture(now)
+	tx, d, node, pool := seedBasicFixture(now)
 	failed := domain.RunFailed
-	run := domain.Run{ID: "w1", DossierID: &d.ID, NodeID: node.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev, EndedAt: &now, Outcome: &failed, SessionID: "sess-hung"}
+	run := domain.Run{ID: "w1", DossierID: &d.ID, NodeID: node.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev,
+		PoolID: pool.ID, Runtime: pool.Runtime, Model: new("codex-mid"), EndedAt: &now, Outcome: &failed,
+		SessionID: "session", ErrorClass: "environment", ErrorMessage: domain.RunSilentPrefix + ": quiet"}
 	tx.runs[run.ID] = run
 	req := KernelFailureRequest{Run: run, Dossier: d, ErrorClass: "environment", Silent: true, Now: now}
-	res, err := New(&seqIDs{prefix: "silent"}).ClassifyKernelFailure(t.Context(), tx, req)
+	s := New(&seqIDs{prefix: "silent"})
+	res, err := s.ClassifyKernelFailure(t.Context(), tx, req)
 	if err != nil || res.RequeuedRun == nil {
 		t.Fatalf("ClassifyKernelFailure = %+v, %v", res, err)
 	}
 	next := res.RequeuedRun
 	if next.ResumeRunID != run.ID || next.ResumeNodeID != node.ID || next.SessionID != "" || next.ResumeBriefDelta != "" {
 		t.Fatalf("next run = %+v, want predecessor and node without session or delta", next)
+	}
+	lease, err := s.Pull(t.Context(), tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
+	if err != nil || !lease.Leased || lease.Run.ID != next.ID || lease.Run.SessionID != run.SessionID ||
+		!strings.Contains(lease.Run.ResumeBriefDelta, run.ErrorMessage) {
+		t.Fatalf("replacement lease = %+v, %v, want the writer's session and reason for stopping", lease.Run, err)
 	}
 }
 

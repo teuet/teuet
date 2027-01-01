@@ -83,11 +83,15 @@ func continueSession(ctx context.Context, tx store.Reader, d domain.Dossier, pre
 		return err
 	}
 	ending := runEnding(prev, rows)
-	// A message can stop the adapter before it reports its first token count.
-	if ending.context == nil && ending.reasonCode != MessageStop {
+	// A message or a broken stream can stop a writer before its first usage report.
+	silent := endedForSilence(prev.ID, ending, rows)
+	if ending.reasonCode == "refused" || silent && leased.Role != domain.RunWorker {
 		return nil
 	}
-	if ending.context != nil && *ending.context > sessionMaxTokens || ending.reasonCode == "refused" || endedForSilence(prev.ID, ending, rows) {
+	if ending.context == nil && ending.reasonCode != MessageStop && !silent {
+		return nil
+	}
+	if ending.context != nil && *ending.context > sessionMaxTokens {
 		return nil
 	}
 	if leased.Role == domain.RunWorker { // a reviewer's brief says itself what is new

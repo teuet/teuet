@@ -44,6 +44,43 @@ func TestSilentRunIsEnded(t *testing.T) {
 	})
 }
 
+func TestRunningCommandIsNotSilent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		shortenSilentLimit(t)
+		start := time.Now()
+		client, _, done := wallRun(t, nil, func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+			if err := emit(plugin.Event{Progress: "item.started command_execution: make"}); err != nil {
+				return err
+			}
+			// The adapter reports open commands periodically even when they produce no output.
+			for range 4 {
+				time.Sleep(runSilentLimit / 2)
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if err := emit(plugin.Event{Progress: "still running: 1 open"}); err != nil {
+					return err
+				}
+			}
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+		})
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
+			t.Fatalf("receipts = %+v, want one success", client.receipts)
+		}
+		for _, hb := range client.heartbeats {
+			for _, lease := range hb.Leases {
+				if lease.LastEventAt.Sub(start) > runSilentLimit {
+					return
+				}
+			}
+		}
+		t.Fatal("no heartbeat reported command progress beyond the silence limit")
+	})
+}
+
 // An adapter that never reports Progress cannot be judged by silence.
 func TestRunWithoutProgressIsNotEndedBySilence(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
