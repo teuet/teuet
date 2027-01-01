@@ -63,20 +63,28 @@ func comparingChangeIDs(ctx context.Context, r store.Reader, proposalID domain.I
 	return ids, nil
 }
 
-func (e *engine) tryStartComparison(ctx context.Context, tx store.Tx, p domain.Proposal, now time.Time) (*domain.Proposal, error) {
-	if p.State != domain.ProposalDraft || !now.Before(p.ExpiresAt) || p.CreatedBy.Kind == domain.PrincipalHuman ||
+func comparisonChangeCount(p domain.Proposal) int {
+	if p.State != domain.ProposalDraft || p.CreatedBy.Kind == domain.PrincipalHuman ||
 		!isComparableProposal(p) || needsApproval(p.Diff) {
-		return nil, nil
-	}
-	_, payload, err := genome.ReadPolicyPack(ctx, tx, "")
-	if err != nil {
-		return nil, err
+		return 0
 	}
 	adding := len(p.Diff.AddAntiPatterns) + len(p.Diff.UpsertLenses)
 	for _, r := range p.Diff.AddGlobalRules {
 		if !r.ReadBy(domain.RunReviewer) {
 			adding++
 		}
+	}
+	return adding
+}
+
+func (e *engine) tryStartComparison(ctx context.Context, tx store.Tx, p domain.Proposal, now time.Time) (*domain.Proposal, error) {
+	adding := comparisonChangeCount(p)
+	if adding == 0 || !now.Before(p.ExpiresAt) {
+		return nil, nil
+	}
+	_, payload, err := genome.ReadPolicyPack(ctx, tx, "")
+	if err != nil {
+		return nil, err
 	}
 	if genome.ComparingCount(payload)+adding > genome.MaxComparingChanges {
 		return nil, nil
@@ -189,6 +197,13 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 	if _, err := e.genome.ValidatePolicyDiff(payload, actor, genome.ProposalPromotion(p)); err != nil {
 		return domain.Proposal{}, err
 	}
+	if waitsForApproval(payload, p) {
+		p.State = domain.ProposalAwaitingApproval
+	}
+	if count := comparisonChangeCount(p); count > genome.MaxComparingChanges {
+		return domain.Proposal{}, fmt.Errorf("%w: %d changes to compare, limit %d, propose the one smallest change",
+			genome.ErrComparingCapExceeded, count, genome.MaxComparingChanges)
+	}
 	if draft.ProposerRunID != nil {
 		rows, err := tx.Proposals(ctx, nil)
 		if err != nil {
@@ -218,9 +233,6 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 			!slices.ContainsFunc(triggers, func(t ProposerTrigger) bool { return t.MatchesProposal(p) }) {
 			return domain.Proposal{}, proposalEvidenceError(ctx, tx, p, triggers, rulesEnabled, now, th)
 		}
-	}
-	if waitsForApproval(payload, p) {
-		p.State = domain.ProposalAwaitingApproval
 	}
 	ev := e.newEvent(domain.EventProposalCreated, domain.EntityProposal, p.ID, nil, actor, now, domain.EventDetail{RelatedIDs: p.NamedFailures})
 	if err := tx.InsertProposal(ctx, p, ev); err != nil {

@@ -585,6 +585,7 @@ func buildProposalOutputInstructions() string {
 	return "This brief is your complete input; do not explore the repository or any other source. " +
 		"Return one JSON object with proposal set to a draft or null when no change is justified. " +
 		"Reply with only that JSON object: no markdown fences, no prose before or after it. " +
+		fmt.Sprintf("Propose the one smallest change, as a proposal with more than %d changes to compare is refused. ", genome.MaxComparingChanges) +
 		"diff is always a JSON object shaped like domain.PolicyDiff below, never a unified-diff string " +
 		"or any other text. Allowed layers: policy, routing, audit. Allowed diff ops: add/remove verifier " +
 		"scripts, anti-patterns, global rules; upsert/remove review or audit lenses; brief templates; " +

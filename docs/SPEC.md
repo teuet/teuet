@@ -1463,6 +1463,7 @@ The following gates apply to proposer runs and other imports.
 
 - Proposals are signal-triggered, never scheduled: **≥3** occurrences across **≥2** items, or a rule not followed for the **2nd** time (§6.5).
 - A proposer run starts only when its cause has evidence that no earlier run of that cause has seen; its brief shows what earlier runs concluded.
+- L0 refuses a proposal before storing it if it would automatically start a comparison of more than **2** changes.
 - Rule-type proposals are disabled until **50** confirmed items exist.
   At most **3** proposals per week, not counting those for a repeated rule; they expire after **14 days**.
 - Every proposal MUST name the historical failures (item IDs) it would have blocked and its ladder rung (§6.9), except stale-rule deletions, which name the rule ID.
