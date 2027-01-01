@@ -70,11 +70,11 @@ func UpdateBranch(ctx context.Context, root, target, oldOID, newOID string, opID
 		return err
 	}
 	// Reconcile before checking for dirt from an interrupted checkout.
-	applied, rec, err := reconcileCheckoutRecovery(ctx, root, record)
+	rec, err := reconcileCheckoutRecovery(ctx, root, record)
 	if err != nil {
 		return err
 	}
-	if applied && rec.OpID == string(opID) && rec.Target == target && rec.NewOID == newOID {
+	if rec.OpID == string(opID) && rec.Target == target && rec.NewOID == newOID {
 		return nil
 	}
 	if _, err := RunGit(ctx, root, "merge-base", "--is-ancestor", oldOID, newOID); err != nil {

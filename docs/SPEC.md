@@ -996,6 +996,12 @@ Sessions are not collected.
 - **Publication.**
   Rebase the delivered commits with Git on the observed target tip and publish by guarded fast-forward.
   Only the registered branch may move, using one refspec, `--no-follow-tags`, `--recurse-submodules=no`, and no force.
+  Before its first lease and before another local branch update, the node checks each affected repository for an interrupted checkout update.
+  If the branch update landed and the index and worktree still match the old commit, the node finishes the checkout update.
+  If they already match the new commit, the node clears the recovery record.
+  If they match neither, the node clears the record, leaves the person's files alone and applies the ordinary dirty checkout rule to later landings.
+  The node prints the checkout path and the same command as `teuet do` for use after reviewing local changes, `git read-tree -m -u <old-commit> HEAD`.
+  A dirty checkout blocks the update unless the target permits landing with the checkout left as it was.
   Preserve authors and full messages and omit merge commits, empty commits and patches already on the target.
   Check the messages of the commits that would be added to the target.
   The node runs each `before_landing` check in a private checkout of the candidate for each Git target, after replay and before requesting the final permit.

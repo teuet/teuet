@@ -1,7 +1,9 @@
 package nodeagent
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"os"
@@ -181,10 +183,22 @@ func removeEndedRunDir(dir string, runID domain.ID) error {
 	return removeRunDir(dir)
 }
 
-// reapLeftovers clears, before the first lease, what a killed process of this node left.
-func (a *agent) reapLeftovers() {
-	_ = reapOrphans(a.registry)
-	a.sweepEndedRuns()
+// Before the first lease, stop leftover adapters (§9.11) and finish interrupted
+// checkouts even when the node has no work to claim.
+func (a *agent) start(ctx context.Context) {
+	a.startOnce.Do(func() {
+		_ = reapOrphans(a.registry)
+		a.sweepEndedRuns()
+		ctx = merge.WithCheckoutNotices(ctx, a.stderr())
+		for _, root := range a.repoRoots() {
+			if root == "" {
+				continue
+			}
+			if err := merge.RecoverCheckout(ctx, root); err != nil {
+				fmt.Fprintf(a.stderr(), "Cannot recover checkout %q: %v\n", root, err)
+			}
+		}
+	})
 }
 
 func (a *agent) sweepEndedRuns() {

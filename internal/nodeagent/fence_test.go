@@ -1,7 +1,9 @@
 package nodeagent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +21,59 @@ import (
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
+
+func TestNodeStartFinishesInterruptedCheckout(t *testing.T) {
+	const target = "refs/heads/main"
+	for _, state := range []string{"old", "dirty", "already updated", "shared tracking"} {
+		t.Run(state, func(t *testing.T) {
+			root := testRepository(t)
+			base := testGit(t, root, "rev-parse", "HEAD")
+			tip := deliver(t, root, "fleet/delivery", "main", "landed", "new", "A <a@example.invalid>")
+			testGit(t, root, "checkout", "main")
+			var op domain.Hash
+			if state != "shared tracking" {
+				op = domain.SideEffectOpID("interrupted", 1, domain.ActionMerge, target)
+				testGit(t, root, "update-ref", merge.OperationRef(op), tip)
+			}
+			record, err := json.Marshal(map[string]string{
+				"op_id": string(op), "target": target, "old_oid": base, "new_oid": tip, "worktree": root,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			const name = ".git/teuet-checkout-recovery"
+			writeFile(t, root, name, string(record))
+			testGit(t, root, "update-ref", target, tip, base)
+			if status := testGit(t, root, "status", "--porcelain"); status != "D  landed" {
+				t.Fatalf("interrupted status = %q", status)
+			}
+			switch state {
+			case "dirty":
+				writeFile(t, root, "local", "edits")
+			case "already updated":
+				testGit(t, root, "read-tree", "-m", "-u", base, tip)
+			}
+			var stderr bytes.Buffer
+			ag := New(Config{NodeID: "node", RepoRoots: map[domain.ID]string{"repo": root, "external": ""}, Stderr: &stderr},
+				&fakeKernelClient{}, nil, nil, nil, nil, fixedClock{baseTime})
+			if worked, err := ag.RunOnce(t.Context()); err != nil || worked {
+				t.Fatalf("idle node = %v, %v", worked, err)
+			}
+			status := testGit(t, root, "status", "--porcelain")
+			if state == "dirty" {
+				if status != "D  landed\n?? local" || !strings.Contains(stderr.String(), root) ||
+					!strings.Contains(stderr.String(), "git read-tree -m -u "+base+" HEAD") {
+					t.Fatalf("dirty checkout status = %q, notice = %q", status, stderr.String())
+				}
+			} else if status != "" || stderr.Len() != 0 {
+				t.Fatalf("status after startup = %q, notice = %q", status, stderr.String())
+			}
+			if _, err := os.Stat(filepath.Join(root, name)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("recovery record still present: %v", err)
+			}
+		})
+	}
+}
 
 func TestMergePublishesWithBuiltBase(t *testing.T) {
 	root := testRepository(t)

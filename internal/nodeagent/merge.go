@@ -85,6 +85,7 @@ func (a *agent) executeMergeDelivery(ctx context.Context, run domain.Run, payloa
 				!slices.ContainsFunc(checked.Probes, func(p kernel.ProbeEvidence) bool { return p.Result != domain.VerificationPass })
 		}
 	}
+	ctx = merge.WithCheckoutNotices(ctx, a.stderr())
 	res, execErr := a.mergeRunner.Execute(ctx, repoRoot, run.ID, run.LeaseEpoch, payload.RepoID, payload.Candidate)
 	if res.RejectionReason == merge.ReasonCheckBeforeLanding && execErr == nil {
 		return checked
