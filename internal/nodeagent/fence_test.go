@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -447,6 +448,45 @@ func TestApplyCandidateEnvironmentFailure(t *testing.T) {
 
 // executeMergeBatch's classification of merge.ErrEnvironment vs. a genuine merge failure
 // (F2(b)) is covered by TestRunOnceVerifierAndMerge's merge run subtests in nodeagent_test.go.
+
+func TestLandingReportOutlastsServerRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lease, stop := context.WithCancel(t.Context())
+		defer stop()
+		work, cancel := context.WithTimeout(context.WithValue(lease, reportContextKey{}, lease), time.Second)
+		defer cancel()
+		client := &restartingServer{ready: time.Now().Add(77 * time.Second)}
+		fence := NewFence(client)
+		err := fence.RecordOutcome(WithLeaseNonce(work, "nonce"), "op", "run", 1, domain.SideEffectCommitted, "tip", "")
+		if err != nil || client.report.ResultRef != "tip" || client.report.LeaseNonce != "nonce" {
+			t.Fatalf("report after restart = %+v, %v", client.report, err)
+		}
+		client.ready = time.Now().Add(time.Hour)
+		client.stop = stop
+		err = fence.RecordOutcome(work, "op", "run", 1, domain.SideEffectCommitted, "tip", "")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("report after lease ended = %v", err)
+		}
+	})
+}
+
+type restartingServer struct {
+	KernelClient
+	ready  time.Time
+	report kernel.RecordSideEffectRequest
+	stop   context.CancelFunc
+}
+
+func (s *restartingServer) RecordSideEffect(ctx context.Context, req kernel.RecordSideEffectRequest) (domain.SideEffect, error) {
+	if s.stop != nil {
+		s.stop()
+	}
+	if time.Now().Before(s.ready) {
+		return domain.SideEffect{}, io.EOF
+	}
+	s.report = req
+	return domain.SideEffect{}, ctx.Err()
+}
 
 func TestPublishRetriesTransientFenceError(t *testing.T) {
 	root := testRepository(t)

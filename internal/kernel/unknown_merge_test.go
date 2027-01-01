@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
@@ -11,7 +12,7 @@ import (
 
 const recoveredMergeOID = "0123456789abcdef0123456789abcdef01234567"
 
-func loseMergeLease(t *testing.T, probe bool) (*fleetFixture, domain.Dossier, CheckSideEffectRequest, domain.Ask) {
+func expireMergeLease(t *testing.T, probe bool) (*fleetFixture, domain.Dossier, CheckSideEffectRequest) {
 	t.Helper()
 	ff := newFleetFixture(t)
 	ctx := t.Context()
@@ -48,6 +49,53 @@ func loseMergeLease(t *testing.T, probe bool) (*fleetFixture, domain.Dossier, Ch
 	equal(t, "merge fence allowed", unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t).Allowed, true)
 	ff.clock.advanceWithSweeps(t, ff.svc, *merge.Run.LeaseExpiresAt)
 	check(t, ff.svc.Sweep(ctx))
+	return ff, d, req
+}
+
+func (ff *fleetFixture) waitForOutcomeAsk(t *testing.T, leases ...domain.LeaseHeartbeat) {
+	t.Helper()
+	for range 2 {
+		ff.clock.at = ff.clock.at.Add(outcomeGrace / 2)
+		unwrap(ff.svc.Heartbeat(t.Context(), ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID, Leases: leases}))(t)
+	}
+	check(t, ff.svc.Sweep(t.Context()))
+}
+
+func TestUnknownOutcomeQuestionWaitsForNode(t *testing.T) {
+	for _, recovered := range []bool{true, false} {
+		ff, d, req := expireMergeLease(t, false)
+		ctx := t.Context()
+		unknown := unwrap(ff.db.tx.SideEffect(ctx, req.OpID))(t)
+		equal(t, "outcome", unknown.State, domain.SideEffectOutcomeUnknown)
+		equal(t, "questions at lease loss", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
+		ff.clock.at = unknown.UpdatedAt.Add(3*time.Minute - time.Second)
+		check(t, ff.svc.Sweep(ctx))
+		equal(t, "questions before deadline", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
+		if recovered {
+			unwrap(ff.svc.ResolveSideEffect(ctx, ff.nodeAct, ResolveSideEffectRequest{
+				OpID: req.OpID, RunID: req.RunID, State: domain.SideEffectCommitted, ResultRef: recoveredMergeOID,
+			}))(t)
+		}
+		ff.clock.at = ff.clock.at.Add(time.Second)
+		check(t, ff.svc.Sweep(ctx))
+		check(t, ff.svc.Sweep(ctx))
+		asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
+		if recovered {
+			equal(t, "questions after read-back", len(asks), 0)
+			continue
+		}
+		equal(t, "questions without an answer", len(asks), 1)
+		equal(t, "urgency", asks[0].Tier, domain.InboxP0)
+		equal(t, "question", asks[0].RootCauseKey, domain.AboutUnknownOutcome.Key(string(req.OpID)))
+		equal(t, "opened", asks[0].OpenedAt, ff.clock.at)
+	}
+}
+
+func loseMergeLease(t *testing.T, probe bool) (*fleetFixture, domain.Dossier, CheckSideEffectRequest, domain.Ask) {
+	t.Helper()
+	ff, d, req := expireMergeLease(t, probe)
+	ff.waitForOutcomeAsk(t)
+	ctx := t.Context()
 
 	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 	for _, ask := range asks {

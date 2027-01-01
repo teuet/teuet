@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -111,10 +110,9 @@ func loseLocalPermit(t *testing.T) (*externalDrill, domain.Dossier, string, stri
 	})
 	x.ok(err)
 	x.equal("permit", permit.Allowed, true)
-	x.clock.at = x.clock.at.Add(dispatch.LeaseTTL + time.Second)
+	x.expireLease()
 	x.ok(x.node.sendHeartbeat(x.ctx))
-	x.ok(x.l0.Sweep(x.ctx))
-	x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectOutcomeUnknown)
+	x.equal("publication", x.effect(d).State, domain.SideEffectOutcomeUnknown)
 	return x, d, base, candidate
 }
 
@@ -152,6 +150,7 @@ func TestLocalMergeNotAppliedAfterNodeLoss(t *testing.T) {
 
 func TestLocalCommittedAnswerNeedsObservedCommit(t *testing.T) {
 	x, d, base, candidate := loseLocalPermit(t)
+	x.waitForOutcomeAsk(d)
 	_, err := x.l0.AnswerAsk(x.ctx, x.owner, kernel.AskAnswer{
 		AskID: x.asks(d, "outcome_unknown:")[0].ID, Option: "resolved_committed",
 	})
@@ -176,10 +175,10 @@ func (x *externalDrill) loseLandingReceipt(d domain.Dossier) {
 	lease := x.pull(domain.RunMerge)
 	x.node.executeRun(x.ctx, *lease.Run, lease)
 	client.recordErr = nil
-	x.clock.at = x.clock.at.Add(dispatch.LeaseTTL + time.Second)
+	x.expireLease()
 	x.ok(x.node.sendHeartbeat(x.ctx))
-	x.ok(x.l0.Sweep(x.ctx))
-	x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectOutcomeUnknown)
+	x.equal("publication", x.effect(d).State, domain.SideEffectOutcomeUnknown)
+	x.equal("questions before recovery", len(x.asks(d, "outcome_unknown:")), 0)
 }
 
 func TestLostLandingCheckReceipt(t *testing.T) {
@@ -246,6 +245,7 @@ func TestLocalLandingIsReadBack(t *testing.T) {
 				EntityKind: domain.EntitySideEffect, EntityID: domain.ID(se.OpID), DossierID: &d.ID, Actor: x.owner, At: x.clock.at})
 		}))
 		option := "resolved_committed"
+		x.waitForOutcomeAsk(d)
 		_, err := x.l0.AnswerAsk(x.ctx, x.owner, kernel.AskAnswer{AskID: x.asks(d, "outcome_unknown:")[0].ID, Option: option})
 		x.ok(err)
 		x.equal("commit named by the answer", x.effect(d).ResultRef, "")

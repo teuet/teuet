@@ -709,25 +709,35 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 			return domain.SideEffect{}, err
 		}
 	}
-	if state == domain.SideEffectOutcomeUnknown {
-		if err := c.openOutcomeAsk(d, next); err != nil {
-			return domain.SideEffect{}, err
-		}
-	}
 	if err := c.touch(d); err != nil {
 		return domain.SideEffect{}, err
 	}
 	return next, nil
 }
 
-// openOutcomeAsk asks the owner of a live item whether the unknown effect se happened.
-func (c command) openOutcomeAsk(d domain.Dossier, se domain.SideEffect) error {
+// Give nodes time to read the target before asking the owner.
+const outcomeGrace = 3 * time.Minute
+
+func (c command) openOutcomeAsk(se domain.SideEffect) error {
+	d, err := c.tx.Dossier(c.ctx, se.DossierID)
+	if err != nil {
+		return err
+	}
 	asked := !domain.TerminalState(d.State)
 	if merge.IsExternal(se) {
 		asked = externalKept(d)
 	}
 	if !asked {
 		return nil
+	}
+	key := domain.AboutUnknownOutcome.Key(string(se.OpID))
+	asks, err := c.tx.Asks(c.ctx, &d.ID)
+	if err != nil || slices.ContainsFunc(asks, func(ask domain.Ask) bool {
+		// An owner who parked the item needs the question again on reactivation.
+		return ask.RootCauseKey == key && ask.OpenedAt.After(se.UpdatedAt) &&
+			(ask.State != domain.AskAnswered || d.State == domain.DossierParked)
+	}) {
+		return err
 	}
 	question := fmt.Sprintf("Side effect %s on %s has unknown outcome (%s); query target before retry", se.Action, se.Target, se.OpID)
 	if se.Action == domain.ActionMerge && !merge.IsExternal(se) {
@@ -736,11 +746,11 @@ func (c command) openOutcomeAsk(d domain.Dossier, se domain.SideEffect) error {
 	if cause, local := nodeCause(se.Reason); local {
 		question = cause + " The item then goes on by itself."
 	}
-	_, err := c.openAsk(domain.Ask{
+	_, err = c.insertAsk(domain.Ask{
 		Kind:           domain.AskIrreversibleRisk,
 		Addressee:      d.Owner,
 		DossierIDs:     []domain.ID{d.ID},
-		RootCauseKey:   domain.AboutUnknownOutcome.Key(string(se.OpID)),
+		RootCauseKey:   key,
 		Question:       question,
 		Options:        []string{"resolved_committed", "resolved_not_applied", "park"},
 		Deadline:       c.at.Add(domain.AskIrreversibleRisk.DefaultDuration()),
@@ -826,6 +836,13 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 		}
 		if observed.OpID != "" {
 			return next, c.finishMergeObservation(observed, next)
+		}
+		if next.State == domain.SideEffectSubmitted {
+			d, err := c.tx.Dossier(ctx, next.DossierID)
+			if err == nil {
+				_, err = c.refreshWait(d)
+			}
+			return next, err
 		}
 		return next, c.settleResolvedMerge(next)
 	})

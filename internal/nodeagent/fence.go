@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -23,6 +24,7 @@ type clientFence struct {
 }
 
 type leaseNonceKey struct{}
+type reportContextKey struct{}
 
 // WithLeaseNonce carries the grant's nonce to the fence for one run.
 func WithLeaseNonce(ctx context.Context, nonce string) context.Context {
@@ -98,18 +100,26 @@ func (f *clientFence) record(ctx context.Context, req kernel.RecordSideEffectReq
 	if f.client == nil {
 		return errors.New("kernel client is required")
 	}
-	if req.State == domain.SideEffectCommitted {
+	if req.State == domain.SideEffectCommitted && req.Reason != domain.SideEffectAlreadyPresent {
+		// Keep the checkout from the runner and bound this optional evidence separately.
+		metadata, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		req.GoLandingBase = goLandingBase(metadata, req.ResultRef)
+		req.Landing = landingCount(metadata, req.ResultRef)
+		cancel()
+	}
+	if lease, ok := ctx.Value(reportContextKey{}).(context.Context); ok {
+		ctx = lease
+	} else {
+		// Standalone runners have no heartbeat to renew the lease.
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), dispatch.LeaseTTL)
 		defer cancel()
-		if req.Reason != domain.SideEffectAlreadyPresent {
-			req.GoLandingBase = goLandingBase(ctx, req.ResultRef)
-			req.Landing = landingCount(ctx, req.ResultRef)
-		}
 	}
 	// Recording a known outcome is idempotent, so a dropped connection is resubmitted.
 	return retryTransient(ctx, func() error {
-		_, err := f.client.RecordSideEffect(ctx, req)
+		attempt, cancel := context.WithTimeout(ctx, dispatch.LeaseTTL/4)
+		defer cancel()
+		_, err := f.client.RecordSideEffect(attempt, req)
 		return err
 	})
 }

@@ -1052,7 +1052,9 @@ Every external side effect (push, merge, deploy, publish, delete, message on beh
    For a local branch, `resolved_committed` and `side-effect resolve` reporting a commit keep the outcome unknown until the node checks the branch.
    L0 tells the owner what the node observed and records a landing only for a commit the node found on the branch.
    A merge whose owner is lost before the fence was granted is `fence_rejected` and runs again without an Ask.
-   An outcome that cannot be determined suspends the action, ends the run as `outcome_unknown` and opens an `irreversible_risk` Ask.
+   The node retries transient failures reporting a finished side effect while its lease holds, without repeating the action.
+   An outcome that cannot be determined suspends the action and ends the run as `outcome_unknown`.
+   L0 gives nodes three minutes from the unknown outcome to report what happened and opens an `irreversible_risk` Ask on the first sweep after that interval if the outcome is still unknown.
 
 **Merge retries.**
 Transient failures retry the same delivery with the scheduler's capped backoff, retaining its checks and review.
@@ -1081,7 +1083,8 @@ The worker's run is the operation, its `bundle` is the evidence, and there is no
   A successful run records the operation as `committed` with the hash of its bundle, in the transaction of the receipt, and it counts as delivered to its target.
   L0 MUST refuse a bundle from a run that took no permission, unless the operation is already committed.
 - **Unknown.**
-  After the permission, any other end leaves the operation `outcome_unknown` and opens its Ask; no worker is queued until a person answers.
+  After the permission, any other end leaves the operation `outcome_unknown` and subject to the wait in §4.10.4.
+  No worker is queued until a person resolves the outcome.
   `resolved_not_applied` lets a new worker carry it out, `resolved_committed` lets one supply only the evidence, `park` parks the item and the question returns with it.
 - **Rework** corrects the evidence under the same operation; the brief says that it must not be repeated.
   L0 cannot stop a worker from acting twice within its run or against its brief: an accepted risk.

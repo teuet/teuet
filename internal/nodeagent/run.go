@@ -232,6 +232,10 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 		}
 	}
 	ctx = merge.WithCommandEnv(merge.WithTempDir(ctx, tmpDir), env...)
+	if run.Role == domain.RunMerge {
+		// A finished publication can still be reported after the work deadline.
+		ctx = context.WithValue(ctx, reportContextKey{}, ctx)
+	}
 	if run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, runWall(pull.WallCap))

@@ -978,8 +978,8 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 		return run, c.touch(d)
 	}
-	if operationUnknown && qualityReceipt(req.ErrorClass) {
-		return run, c.touch(d) // the owner has the question; a coordinator could not answer it
+	if operationUnknown {
+		return run, c.touch(d) // no worker or coordinator can act until the outcome is settled
 	}
 	if run.Role == domain.RunWorker && d.Operation() == "" && req.Outcome == domain.RunCancelled &&
 		evidence.delivery == nil && (req.SessionID != "" || req.WorktreePath != "") {

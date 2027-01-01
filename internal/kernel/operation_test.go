@@ -107,6 +107,11 @@ func (f operationFixture) question(t *testing.T, kind domain.AskKind) domain.Ask
 
 func (f operationFixture) answer(t *testing.T, kind domain.AskKind, option string) {
 	t.Helper()
+	if kind == domain.AskIrreversibleRisk {
+		clock := f.svc.(*service).clock.(*manualClock)
+		clock.at = clock.at.Add(outcomeGrace)
+		check(t, f.svc.Sweep(f.ctx))
+	}
 	unwrap(f.svc.AnswerAsk(f.ctx, owner, AskAnswer{AskID: f.question(t, kind).ID, Option: option}))(t)
 }
 

@@ -1285,6 +1285,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 			State: domain.SideEffectOutcomeUnknown, Reason: "push_timeout",
 		}))(t)
 		equal(t, "outcome_unknown state", unknown.State, domain.SideEffectOutcomeUnknown)
+		ff.waitForOutcomeAsk(t, domain.LeaseHeartbeat{RunID: mergeRun.ID, LeaseEpoch: mergeRun.LeaseEpoch})
 		asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 		equal(t, "irreversible_risk Ask opened", len(asks), 1)
 		equal(t, "Ask kind", asks[0].Kind, domain.AskIrreversibleRisk)
@@ -1331,6 +1332,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 			OpID: req.OpID, RunID: mergeRun.ID, LeaseEpoch: mergeRun.LeaseEpoch, LeaseNonce: req.LeaseNonce,
 			State: domain.SideEffectOutcomeUnknown, Reason: "push_timeout",
 		}))(t)
+		ff.waitForOutcomeAsk(t, domain.LeaseHeartbeat{RunID: mergeRun.ID, LeaseEpoch: mergeRun.LeaseEpoch})
 		asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 		equal(t, "irreversible_risk Ask opened", len(asks), 1)
 
@@ -1437,6 +1439,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		c := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: owner, at: ff.clock.at}
 		next := unwrap(c.reconcileIrreversibleGrant(se))(t)
 		equal(t, "other repository cannot prove absence", next.State, domain.SideEffectOutcomeUnknown)
+		ff.waitForOutcomeAsk(t)
 		asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 		equal(t, "irreversible risk ask", asks[0].Kind, domain.AskIrreversibleRisk)
 	})

@@ -273,6 +273,11 @@ func (c command) sweepExpiry() error {
 		return err
 	}
 	for _, se := range effects {
+		if se.State == domain.SideEffectOutcomeUnknown && !c.at.Before(se.UpdatedAt.Add(outcomeGrace)) {
+			if err := c.openOutcomeAsk(se); err != nil {
+				return err
+			}
+		}
 		if se.Irreversible && se.State == domain.SideEffectRequested {
 			if _, err := c.reconcileIrreversibleGrant(se); err != nil {
 				return err

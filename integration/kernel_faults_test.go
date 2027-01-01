@@ -536,6 +536,8 @@ func TestM1OutstandingIrreversibleGrantSurvivesReclaim(t *testing.T) {
 		return err
 	})
 	equal(t, "unreported grant calls for recovery", saved.State, domain.SideEffectOutcomeUnknown)
+	f.advance(3 * time.Minute)
+	f.sweep()
 	if !slices.ContainsFunc(f.asks(&d.ID), func(a domain.Ask) bool {
 		return a.State == domain.AskOpen && a.RootCauseKey == "outcome_unknown:"+string(saved.OpID)
 	}) {
