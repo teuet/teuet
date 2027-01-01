@@ -6,26 +6,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.15.0] - 2027-01-01
+## [0.16.0] - 2027-01-01
 
 ### What changes for you
 
-- **Published again with authority fixes.** v0.15.0 was published a second time on 2027-01-01 with the fixes under Security. If you installed it before, install it again: see Upgrade.
-- **Authority follows the owner.** A command on another member's item or machine is refused unless the owner gave that authority before, through a grant, a transfer, a deputy, a machine that serves the team or an accepted work request.
-  Your own supervisor can now change the token and wall caps of your items.
-  Goals, key results, dependencies and merge points stay open to every member.
+- **Authority fixes for spaces with more than one member.** The fixes are listed under Security. Upgrade from v0.15.0 as described under Upgrade.
 - **Your questions and decisions are yours.** A decision that names no person is only the space owner's; a notice that names none still reaches everybody.
   `teuet status` shows the item lines of your own items and what waits for you, and `--all` shows every member's.
-- **A check can guard the branch.** With `"before_landing":true` on a required command check, the commit that is about to land must pass it first, also after a rebase.
-  A failure goes back to the writer with the output.
-- **Files travel with commits.** Every worker run has an output directory named in `TEUET_OUTPUT_DIR`.
-  Files left there reach the reviewer and dependent items, never a branch, so a report no longer has to be committed to be read.
-- **Decisions lists only what you can decide now.** Notices and alerts without an answer are notes on their item or wait in status, and a quota failover alert resolves once the failover is done.
-- **Work is steadier and works without a mouse.** Parts unfold and close softly, in-page jumps glide to their target, and keys and focus stay on the layer you are using.
-  Dialogs, sheets and menus open, close and return focus in one way.
-  On phones the goal bar follows as you scroll.
-- **Pages load lighter.** The first opening transfers clearly less, pages keep their shape while loading, long Work pages scroll with less effort, and an opened item fills in one step.
-- **A node that is ahead of its server says so.** `teuet node doctor` warns and names the `teuet node upgrade --to <version>` command.
 
 ### Security
 
@@ -55,6 +42,45 @@ Authority fixes for spaces with more than one member:
 ### Known limits
 
 - Every member can still read all items. The limits above apply to changes.
+
+### Breaking
+
+- **Status lines and decisions.** `teuet status` and `teuet status --json` list another member's item only where it waits for you; `--all` shows every member's. A decision that names no person appears only for the space owner.
+- **Questions, branches, deputies and relays.** L0 also refuses, without authority the owner gave, a question on another member's item, binding a branch to it, and a supervisor session deciding on it as deputy. Reading another member's supervisor brief or journal (`teuet l3 brief --owner`, `teuet l3 journal show`) or listing their tokens is refused, except for the space owner in person.
+- **Names, defects and limits.** Only the space owner in person or the member with an open invitation for a name may create its profile or credentials before it joins. A defect is reported by whoever may change the item. Team and key-result caps, the autonomy policy and limit pins on another member's runtime or key result need authority over them.
+- **Relayed verdicts.** A relayed verdict is taken only on behalf of the item's owner or of a member who holds the owner's grant for that decision (`acceptance` to approve, `verdict` to reject or modify).
+
+### Upgrade from v0.15.0
+
+Upgrade the server, command line, nodes and adapters together. Follow [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) to upgrade or roll back.
+
+The database schema does not change for SQLite (v51, `202612302300`) or Postgres (20, `202612302300`); no migrations are added and `teuet serve` writes no pre-upgrade SQLite backup.
+
+A v0.15.0 hosted supervisor running with `upgrade_policy: auto` upgrades and hands over its lease and session without a manual restart. After a manual install, restart the host service as in [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) so it runs v0.16.0, because `contract_version` stays at `9` and the running host will not switch on its own.
+
+Pin unmarked contracts and runtime adapters to `v0.16.0`. The runtime handshake stays at `1.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
+
+## [0.15.0] - 2027-01-01
+
+### What changes for you
+
+- **Authority follows the owner.** A command on another member's item or machine is refused unless the owner gave that authority before, through a grant, a transfer, a deputy, a machine that serves the team or an accepted work request.
+  Your own supervisor can now change the token and wall caps of your items.
+  Goals, key results, dependencies and merge points stay open to every member.
+- **A check can guard the branch.** With `"before_landing":true` on a required command check, the commit that is about to land must pass it first, also after a rebase.
+  A failure goes back to the writer with the output.
+- **Files travel with commits.** Every worker run has an output directory named in `TEUET_OUTPUT_DIR`.
+  Files left there reach the reviewer and dependent items, never a branch, so a report no longer has to be committed to be read.
+- **Decisions lists only what you can decide now.** Notices and alerts without an answer are notes on their item or wait in status, and a quota failover alert resolves once the failover is done.
+- **Work is steadier and works without a mouse.** Parts unfold and close softly, in-page jumps glide to their target, and keys and focus stay on the layer you are using.
+  Dialogs, sheets and menus open, close and return focus in one way.
+  On phones the goal bar follows as you scroll.
+- **Pages load lighter.** The first opening transfers clearly less, pages keep their shape while loading, long Work pages scroll with less effort, and an opened item fills in one step.
+- **A node that is ahead of its server says so.** `teuet node doctor` warns and names the `teuet node upgrade --to <version>` command.
+
+### Known limits
+
+- Every member can still read all items, and decision lists are not yet limited to their member. The limits above apply to changes.
 - A `before_landing` check needs an item with a repository and has to be a required command check other than `scoped-go-test`.
 - Existing credentials stay valid, including those issued for another member before v0.12.0.
 - The supervisor judges the intent of an invitation. A verified quote that names the member can pass even if it says to refuse the invitation.
@@ -88,10 +114,6 @@ Authority fixes for spaces with more than one member:
   A delivery with files lists the commit artifacts and, last, the bundle.
 - **Work requests.** `teuet ask request` with the same `--action-token` and request returns the first Ask; a different request under that token conflicts.
   Opening any other Ask with an action token is refused.
-- **Status lines and decisions.** `teuet status` and `teuet status --json` list another member's item only where it waits for you; `--all` shows every member's. A decision that names no person appears only for the space owner.
-- **Questions, branches, deputies and relays.** L0 also refuses, without authority the owner gave, a question on another member's item, binding a branch to it, and a supervisor session deciding on it as deputy. Reading another member's supervisor brief or journal (`teuet l3 brief --owner`, `teuet l3 journal show`) or listing their tokens is refused, except for the space owner in person.
-- **Names, defects and limits.** Only the space owner in person or the member with an open invitation for a name may create its profile or credentials before it joins. A defect is reported by whoever may change the item. Team and key-result caps, the autonomy policy and limit pins on another member's runtime or key result need authority over them.
-- **Relayed verdicts.** A relayed verdict is taken only on behalf of the item's owner or of a member who holds the owner's grant for that decision (`acceptance` to approve, `verdict` to reject or modify).
 
 ### Upgrade from v0.14.0
 
@@ -100,8 +122,6 @@ Upgrade the server, command line, nodes and adapters together. Follow [Upgrade a
 The database schema does not change for SQLite (v51, `202612302300`) or Postgres (20, `202612302300`); no migrations are added and `teuet serve` writes no pre-upgrade SQLite backup.
 
 A v0.14.0 hosted supervisor running with `upgrade_policy: auto` upgrades and hands over its lease and session without a manual restart. After a manual install, restart the host service as in [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space) so it runs v0.15.0, because `contract_version` stays at `9` and the running host will not switch on its own.
-
-If you installed the first v0.15.0, the version number is unchanged, so `teuet node upgrade --to v0.15.0` and automatic upgrades treat it as installed and change nothing. Run the install script again on the server, the command line and every node, then restart their services.
 
 Pin unmarked contracts and runtime adapters to `v0.15.0`. The runtime handshake stays at `1.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
 
