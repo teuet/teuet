@@ -954,7 +954,7 @@ function setURL(handle, stage, full, replace) {
   const hash = hashFor(handle, stage, full);
   if (location.hash === hash) return;
   if (replace) location.replace(hash);
-  else location.hash = hash;
+  else history.pushState(null, "", hash);
 }
 
 // paintNav fills the two context lines and the prev/next/position readout from the board's own Objective/KR
@@ -1630,7 +1630,8 @@ export async function openItem(ctx, handle, stage = "", force = false, known = n
     if (S.closing && S.full !== !!route?.full) setFull(!!route?.full);
     S.full = !!route?.full;
     S.opener = document.activeElement !== document.body ? document.activeElement : null;
-    S.pushed = !route; // opening from any other hash pushes one entry; Back then closes
+    // Work and the feed push the item before loading this module. A direct link is already the page route.
+    S.pushed = !route || Boolean(ctx?.route?.hash && ctx.route.hash !== location.hash);
     continued = mount();
   }
   if (!route || (route.handle !== handle && !sameItem(known?.cell, route.handle))) setURL(handle, stage, S.full, !first || !!route);
@@ -1722,8 +1723,10 @@ function mount() {
         S.syncRoute = false;
         const pushed = S.pushed;
         S.pushed = false;
-        if (pushed) history.back();
-        else if (itemRoute()) location.replace("#/work");
+        if (itemRoute()) {
+          if (pushed) history.back();
+          else location.replace(location.hash.split("/").slice(0, 2).join("/"));
+        }
       }
     },
     onClosed: teardown,
@@ -1753,7 +1756,7 @@ function closeVisual() {
   S.layer?.close();
 }
 
-// closeItem closes the panel and restores #/work: one history step back when opening pushed one, else a replace.
+// Return to the opening entry, or to the parent of a direct link.
 export function closeItem() {
   if (!S.panel || S.closing) return;
   S.syncRoute = true;

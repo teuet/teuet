@@ -7,7 +7,8 @@ import { el, humanToken, principal, renderEmptyState, renderErrorState, renderSt
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
 import { createKeys, paletteKey } from "./lib/keys.js";
 import { bindMenu, closeLayers, dismissMessage, hasOpenLayer, openLayer } from "./lib/layer.js";
-import { frame, reduced, reveal, skeleton, watchPageVisibility } from "./lib/motion.js";
+import { frame, reduced, reveal, skeleton, watchPageVisibility, whenSlow } from "./lib/motion.js";
+import { cached } from "./lib/swr.js";
 import { createPalette, initTheme, toggleTheme } from "./lib/palette.js";
 
 const VIEWS = {
@@ -1124,10 +1125,16 @@ async function swapPage(page, fade) {
 
 async function renderActiveRoute({ silent = false, changed = null, navigation = false } = {}) {
   if (!state.loaded) return;
+  const address = parseHash(window.location.hash);
+  // An item can own the address while another page still owns the view.
+  const overlay = address.view === "work" && address.params.id && document.body.dataset.itemOpen && state.route?.view !== "work";
+  if (overlay && navigation) return;
+  if (overlay) silent = true;
+  const route = overlay ? state.route : address;
+  if (silent && state.shown && state.shown !== route.view) return;
   const seq = ++state.renderSeq;
-  const route = parseHash(window.location.hash);
   enablePortalFonts();
-  if (route.hash !== window.location.hash) history.replaceState(null, "", route.hash); // legacy hash: land on the new route, no reload
+  if (address.hash !== window.location.hash) history.replaceState(null, "", address.hash); // legacy hash: land on the new route, no reload
   // A route change (not a refresh of the one shown) remembers where the reader leaves it and restores where it
   // lands; a refresh of the same route leaves the scroll position exactly where the reader had it.
   const routeChanged = !silent && Boolean(state.route) && state.route.hash !== route.hash;
@@ -1139,34 +1146,40 @@ async function renderActiveRoute({ silent = false, changed = null, navigation = 
   const title = viewTitle(route.view);
   const shown = dom.viewRoot.firstElementChild;
   const inPlace = navigation && shown?.dataset.view === route.view && !shown.querySelector("[data-skeleton]");
-  if (!silent && !inPlace) {
-    const sk = skeleton("table");
-    sk.dataset.skeleton = "page";
-    dom.viewRoot.replaceChildren(sk);
-  }
-
   const ctx = buildContext(route, seq);
+  const fade = !silent && state.shown && state.shown !== route.view;
+  ctx.waitForData = !silent && Boolean(shown);
 
   try {
-    const mod = await load();
-    if (seq !== state.renderSeq) return;
-    if (typeof mod?.render !== "function") {
-      throw new Error(`View module for ${route.view} does not export render(root, ctx)`);
-    }
-    if (inPlace && mod.followHash?.(shown, ctx)) return;
-    // Live refresh: a view that exports update() morphs its shown page in place, one patch per frame.
-    if (silent && typeof mod.update === "function" && shown?.dataset.view === route.view) {
-      await nextFrame();
-      if (seq === state.renderSeq) await mod.update(shown, ctx, changed);
-      return;
-    }
-    const staging = el("div", { class: "page", dataset: { view: route.view } });
-    viewCommands = [];
-    setViewShortcuts?.([]);
-    await mod.render(staging, ctx);
-    if (seq !== state.renderSeq) return;
+    const prepare = async () => {
+      const mod = await load();
+      if (seq !== state.renderSeq) return;
+      if (inPlace && mod.followHash?.(shown, ctx)) return;
+      if (silent && mod.update && shown?.dataset.view === route.view) {
+        await nextFrame();
+        if (seq === state.renderSeq) await mod.update(shown, ctx, changed);
+        return;
+      }
+      const page = el("div", { class: "page", dataset: { view: route.view } });
+      viewCommands = [];
+      setViewShortcuts?.([]);
+      await mod.render(page, ctx);
+      // The feed starts its shared read during render. Join it on a cold visit.
+      if (fade && page.querySelector('[data-view="activity-feed"]')) {
+        const { stale, fresh } = cached("team", api.getTeam);
+        if (!stale) await fresh.catch(() => {});
+      }
+      return page;
+    };
+    const staging = await whenSlow(prepare(), () => {
+      if (seq !== state.renderSeq || silent || inPlace || shown?.dataset.view === route.view) return;
+      const sk = skeleton("table");
+      sk.dataset.skeleton = "page";
+      dom.viewRoot.replaceChildren(sk);
+    });
+    if (!staging || seq !== state.renderSeq) return;
     const saved = silent ? captureViewState(dom.viewRoot) : null;
-    await swapPage(staging, !silent && state.shown && state.shown !== route.view);
+    await swapPage(staging, fade);
     state.shown = route.view;
     if (seq !== state.renderSeq) return;
     if (saved) restoreViewState(dom.viewRoot, saved);

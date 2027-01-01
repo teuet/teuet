@@ -4,6 +4,7 @@
 import { getEvolution, getRules } from '../lib/api.js';
 import { shortID, shortHash, fmtTime, fmtUSD, fmtPct, fmtNum } from '../lib/format.js';
 import { agoText } from "../lib/time.js";
+import { reveal } from '../lib/motion.js';
 import {
   el,
   dossierLink,
@@ -393,8 +394,9 @@ function heldSection(trackStatus, topBlockers, forbidden) {
 // Permanent facts about the system, not a live defect state: folded behind a count line until opened,
 // read-only (K4), off the status palette (SPEC §4.3: "22 human-only parameters ›").
 function forbiddenBlock(targets) {
-  return el('details', { class: 'fold', open: false, 'data-key': 'forbidden-zone', 'data-forbidden-zone': '' },
-    el('summary', {}, t('evolution.forbiddenTitle', { n: targets.length })),
+  const summary = el('summary', {}, t('evolution.forbiddenTitle', { n: targets.length }));
+  const details = el('details', { class: 'fold', 'data-key': 'forbidden-zone', 'data-forbidden-zone': '' },
+    summary,
     el('div', { class: 'fold-body stack-sm' },
       el('p', { class: 'small muted', 'data-forbidden-note': '' }, t('evolution.forbiddenNote')),
       targets.length === 0
@@ -402,6 +404,8 @@ function forbiddenBlock(targets) {
         : el('div', { class: 'chip-list' }, targets.map((name) => el('code', {}, humanToken('evolution.parameter', name)))),
     ),
   );
+  summary.addEventListener('click', (e) => { e.preventDefault(); reveal(details); });
+  return details;
 }
 
 function renderReplayReport(r) {

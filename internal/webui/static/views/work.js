@@ -15,7 +15,7 @@ import { skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, 
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
   createBlock, createRail, patchBlock, patchPlanning, patchRail, shownRows, step, stageName, statusName, outcomeText,
-  unfoldKR, expandAll, collapseAll, allExpanded, workerLabel, STAGES, EARLY_STAGES, LATE_STAGES,
+  unfoldKR, expandAll, allExpanded, workerLabel, STAGES, EARLY_STAGES, LATE_STAGES,
 } from "../lib/tree.js";
 
 const KNOWN_STAGES = [...STAGES, ...EARLY_STAGES, ...LATE_STAGES];
@@ -111,7 +111,10 @@ function showPendingPanel(handle, title = "") {
           W.selected = "";
           markSelected();
         }
-        if (hashParts().id) window.history.replaceState(null, "", "#/work");
+        if (hashParts().id) {
+          if (W.ctx.route?.hash === location.hash) history.replaceState(null, "", location.hash.split("/").slice(0, 2).join("/"));
+          else history.back();
+        }
       },
       onClosed: () => {
         panel.remove();
@@ -422,9 +425,18 @@ window.addEventListener("scroll", () => {
 // toggleExpandAll flips every Key Result between all its rows and its first ones; syncExpandAllLabel
 // keeps its button's own wording ("Expand all" / "Collapse all") matching the tree's real fold
 // state, including after a reader opens or closes a KR by hand.
-function toggleExpandAll() {
-  if (allExpanded(W.tree)) collapseAll(W.tree);
-  else expandAll(W.tree);
+function toggleExpandAll(expand = !allExpanded(W.tree)) {
+  const place = holdPlace();
+  paintAll();
+  expandAll(W.tree, expand ? "all" : "");
+  // Rows under the sticky heading can still count as in view. Settle those before restoring the anchor.
+  for (const rows of W.tree.querySelectorAll(".kr-rows")) {
+    if (place.above(rows) && rows.getBoundingClientRect().bottom <= 140) finishAnimations(rows);
+  }
+  place.back();
+  // Scrolling to the anchor can compress the Objective header on the next frame.
+  const y = window.scrollY;
+  frame(() => { if (window.scrollY === y) place.back(); });
   syncExpandAllLabel();
   settleOffscreen();
   W.liveMotion?.sync();
@@ -546,7 +558,7 @@ const rowsComplete = ({ kr, rows }) => rows !== undefined && rows.length === sho
 // out of sight. back() puts that one where it stood, whatever came or went above it since; above(node) says
 // that node stands before it.
 function holdPlace() {
-  if (!W.scrolled) return { above: () => false, back() {} };
+  if (!W.scrolled && !window.scrollY) return { above: () => false, back() {} };
   const seen = (n) => n.getBoundingClientRect().bottom > 140;
   const blk = W.tree.getBoundingClientRect().top < 0 ? [...W.tree.querySelectorAll(".kr")].find(seen) : null;
   const anchor = blk && [...blk.querySelectorAll(".kr-band, .w-row")].find(seen);
@@ -737,11 +749,11 @@ function patchStart(view, fx) {
   });
 }
 
-function syncVisibility() {
+function syncVisibility(animateMap = false) {
   const hasLanes = Boolean(W.view && boardLanes(W.view).length > 0);
   const people = W.viewMode === "people";
   W.viewBar.hidden = !hasLanes;
-  W.map.hidden = people || !hasLanes;
+  reveal(W.map, !people && hasLanes, { animated: animateMap });
   W.expandButton.hidden = people || !hasLanes;
   W.tree.hidden = people;
   W.people.hidden = !people;
@@ -753,12 +765,9 @@ function setViewMode(mode) {
   if (W.viewMode === next) return;
   W.viewMode = next;
   W.viewSwitch.setValue(next);
-  syncVisibility();
-  if (!reduced()) {
-    for (const panel of next === "people" ? [W.people] : [W.map, W.tree]) {
-      if (!panel.hidden) animate(panel, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
-    }
-  }
+  syncVisibility(true);
+  const panel = next === "people" ? W.people : W.tree;
+  if (!reduced()) animate(panel, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
   if (next === "goal") settleOffscreen();
   W.liveMotion?.sync();
   W.reveals?.sync();
@@ -867,10 +876,19 @@ const WORK_SHORTCUTS = [
 const [[fold], [expand], [previous, nextObjective], [flight], [approve, reject]] = WORK_SHORTCUTS.map(([keys]) => keys.split(" / "));
 
 function openReason(c) {
-  W.main.querySelector(".w-reason")?.remove();
+  const previous = W.main.querySelector(".w-reason");
+  if (previous?.dataset.item === c.dossier_id) {
+    reveal(previous, true);
+    previous.querySelector("input").focus({ preventScroll: true });
+    return;
+  }
+  previous?.remove();
   const input = el("input", { class: "w-reason-input", type: "text", "aria-label": t("attention.reason"), placeholder: t("attention.reason") });
-  const close = () => { form.remove(); rowOf(c)?.focus({ preventScroll: true }); };
-  const form = el("form", { class: "w-reason", on: { submit: (e) => {
+  const close = () => {
+    rowOf(c)?.focus({ preventScroll: true });
+    reveal(form, false, { onEnd: () => form.remove() });
+  };
+  const form = el("form", { class: "w-reason", hidden: true, dataset: { item: c.dossier_id }, on: { submit: (e) => {
     e.preventDefault();
     const reason = input.value.trim();
     if (!reason) return;
@@ -879,7 +897,8 @@ function openReason(c) {
   }, keydown: (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } } } },
     input, el("button", { type: "submit", class: "btn btn-primary" }, t("attention.send")));
   W.main.append(form);
-  input.focus();
+  reveal(form, true);
+  input.focus({ preventScroll: true });
 }
 
 // decide runs an action through act(); the row carries a pending mark until L0 says otherwise.
@@ -923,10 +942,7 @@ function onKey(e) {
     const blk = (W.tree.querySelector(".w-row.row-selected") || rowOf(c))?.closest(".kr");
     if (blk) blk.querySelector(".kr-band").click();
   } else if (e.key === expand) {
-    paintAll();
-    expandAll(W.tree);
-    syncExpandAllLabel();
-    settleOffscreen();
+    toggleExpandAll(true);
   } else if ((e.key === approve || e.key === reject) && !document.body.dataset.itemOpen && c?.state === "delivered" && W.ctx?.isHuman) {
     if (e.key === approve) decide(c, "approve");
     else openReason(c);
@@ -986,7 +1002,7 @@ function build(root, ctx) {
     });
   };
   const map = createMap(jumpFromMap, scheduleMotion);
-  const expandButton = el("button", { type: "button", class: "btn btn-sm work-expand", on: { click: toggleExpandAll } }, t("work.expandAll"));
+  const expandButton = el("button", { type: "button", class: "btn btn-sm work-expand", onclick: () => toggleExpandAll() }, t("work.expandAll"));
   const knownList = el("ul", { class: "known-list" });
   const knownHead = el("div", { class: "known-head" },
     el("span", { class: "known-title" }, t("work.known.heading")),
@@ -1023,8 +1039,8 @@ function build(root, ctx) {
     commands: [
       { id: "work:goal", label: t("work.view.goal"), run: () => setViewMode("goal") },
       { id: "work:people", label: t("work.view.people"), run: () => setViewMode("people") },
-      { id: "work:expand-all", label: t("work.expandAll"), shortcut: WORK_SHORTCUTS[1][0], run: () => { paintAll(); expandAll(W.tree); syncExpandAllLabel(); settleOffscreen(); } },
-      { id: "work:collapse-all", label: t("work.collapseAll"), run: () => { paintAll(); collapseAll(W.tree); syncExpandAllLabel(); settleOffscreen(); } },
+      { id: "work:expand-all", label: t("work.expandAll"), shortcut: WORK_SHORTCUTS[1][0], run: () => toggleExpandAll(true) },
+      { id: "work:collapse-all", label: t("work.collapseAll"), run: () => toggleExpandAll(false) },
     ],
   });
   root.addEventListener("pointerdown", () => { W.down = Date.now(); });
@@ -1178,13 +1194,13 @@ export async function render(root, ctx = {}) {
     skMap.remove();
     skTree.remove();
   };
-  whenSlow(fresh, () => {
+  const ready = (ctx.waitForData ? fresh : whenSlow(fresh, () => {
     showedSkeleton = true;
     w.rail.append(skRail);
     w.map.append(skMap);
     w.tree.append(skTree);
     return clearSkeleton;
-  }).then(async (view) => {
+  })).then(async (view) => {
     await land(view);
     if (showedSkeleton && W === w && !reduced()) animate(w.main, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
   }, (err) => {
@@ -1194,6 +1210,7 @@ export async function render(root, ctx = {}) {
     if (W === w) syncVisibility();
     fail(err);
   });
+  if (ctx.waitForData) return ready;
 }
 
 export async function update(root, ctx, changed) {

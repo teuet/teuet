@@ -105,7 +105,7 @@ var (
 )
 
 // TestPortalNeverShowsLoadingTextAndHonoursReducedMotion: no loading sentence exists anywhere, a navigation with held requests shows a
-// skeleton within 100ms, motion primitives live in their owners with durations from tokens, and with reduced motion at 1440px and
+// selected tab within 100ms, motion primitives live in their owners with durations from tokens, and with reduced motion at 1440px and
 // 390px no transform animation is running on any destination after a live update.
 func TestPortalNeverShowsLoadingTextAndHonoursReducedMotion(t *testing.T) {
 	t.Parallel()
@@ -135,20 +135,22 @@ func TestPortalNeverShowsLoadingTextAndHonoursReducedMotion(t *testing.T) {
 	browser.Navigate(t, p.URL+"/#/work")
 	browser.Wait(t, `document.querySelectorAll(".w-row").length > 0`)
 
-	// Held requests: the next page shows a skeleton at once, never a sentence.
+	// Held requests: the tab marks immediately and the page shows a skeleton if the answer is slow.
 	release := p.holdViews()
 	browser.Eval(t, `(() => {
-		window.__sk = null;
-		new MutationObserver(() => { if (window.__sk === null && document.querySelector("#view-root [data-skeleton]")) window.__sk = performance.now(); }).observe(document.getElementById("view-root"), { childList: true, subtree: true });
+		window.__marked = null;
+		const tab = document.querySelector('.nav-tab[data-view="fleet"]');
+		new MutationObserver(() => { if (window.__marked === null && tab.matches(".active")) window.__marked = performance.now(); }).observe(tab, { attributes: true });
 		window.__nav = performance.now();
 		location.hash = "#/fleet";
 	})()`)
-	browser.Wait(t, `window.__sk !== null`)
+	browser.Wait(t, `window.__marked !== null`)
 	if os.Getenv("TEUET_PERF") == "1" {
-		if lag := browser.EvalInt(t, `Math.round(window.__sk - window.__nav)`); lag > 100 {
-			t.Errorf("skeleton appeared %dms after navigation, want within 100ms", lag)
+		if lag := browser.EvalInt(t, `Math.round(window.__marked - window.__nav)`); lag > 100 {
+			t.Errorf("tab marked %dms after navigation, want within 100ms", lag)
 		}
 	}
+	browser.WaitSelector(t, "#view-root [data-skeleton]")
 	if text := browser.EvalString(t, `document.getElementById("view-root").innerText`); strings.Contains(strings.ToLower(text), "loading") {
 		t.Errorf("held page shows loading text: %q", text)
 	}
