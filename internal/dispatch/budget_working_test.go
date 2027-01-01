@@ -1,11 +1,42 @@
 package dispatch
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
+
+func TestTokenCapStopNamesCause(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	d := domain.Dossier{ID: "item", Handle: domain.Handle{Handle: "O1.KR1.W1"}, Budget: domain.Budget{TokensCap: new(int64(100))}}
+	runs := []domain.Run{
+		{ID: "check", Role: domain.RunVerifier},
+		{ID: "merge", Role: domain.RunMerge},
+		{ID: "stopped", Role: domain.RunWorker, TokensUnavailable: domain.TokensUnavailableInterrupted},
+		{ID: "paid", Role: domain.RunWorker, Tokens: new(int64(99))},
+		{ID: "review", Role: domain.RunReviewer},
+		{ID: "work", Role: domain.RunWorker},
+	}
+	for i := range runs {
+		runs[i].DossierID, runs[i].EndedAt = &d.ID, &now
+	}
+	stop := func(runs []domain.Run) string {
+		return NewBudgetFacts([]domain.Dossier{d}, runs, now, "").Dossier(d).CapReached(d.Budget)
+	}
+	if got := stop(runs[:4]); got != "" {
+		t.Fatalf("under the cap with only an interruption and deterministic runs missing readings: %s", got)
+	}
+	const command = "teuet route O1.KR1.W1 --tokens-cap none"
+	if got := stop(runs); !strings.Contains(got, "usage records missing for runs review, work") || !strings.Contains(got, command) {
+		t.Fatalf("missing records: %s", got)
+	}
+	runs[3].Tokens = new(int64(101))
+	if got := stop(runs); !strings.Contains(got, "token cap reached (101 of 100 tokens reported)") || !strings.Contains(got, command) {
+		t.Fatalf("over the cap: %s", got)
+	}
+}
 
 func TestWallTimeLimitCountsWorkingTimeOnly(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 30, 0, 0, time.UTC)

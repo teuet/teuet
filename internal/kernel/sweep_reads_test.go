@@ -224,7 +224,7 @@ func TestSweepBudgetSeesRunSettlement(t *testing.T) {
 	check(t, tx.UpdateRun(ctx, run.LeaseEpoch, run, ended))
 
 	after := unwrap(tx.EnqueueBudget(ctx, d, now))(t)
-	equal(t, "cap after settlement", after.CapReached(d.Budget), "dossier token cap reached")
+	equal(t, "cap after settlement", after.CapReached(d.Budget), "dossier token cap reached (10 of 10 tokens reported). Remove it with teuet route "+d.Handle.Handle+" --tokens-cap none")
 }
 
 type writingSweepStore struct {

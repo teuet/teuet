@@ -190,11 +190,11 @@ func TestHeldWaitDerivedFromLatestRejection(t *testing.T) {
 	se := func(state domain.SideEffectState, predicate string) domain.SideEffect {
 		return domain.SideEffect{OpID: "op", DossierID: d.ID, State: state, HeldPredicate: predicate}
 	}
-	held := dossierWaits([]domain.Dossier{d}, nil, nil, nil, []domain.SideEffect{se(domain.SideEffectFenceRejected, "X")}, nil, nil, nil)
+	held := dossierWaits([]domain.Dossier{d}, nil, nil, nil, []domain.SideEffect{se(domain.SideEffectFenceRejected, "X")}, nil, nil, nil, time.Time{})
 	if len(held) != 1 || held[0].Detail == nil || held[0].Detail.Token != "X" || held[0].Detail.HeldPredicate != "X" {
 		t.Fatalf("held wait = %+v", held)
 	}
-	released := dossierWaits([]domain.Dossier{d}, nil, nil, nil, []domain.SideEffect{se(domain.SideEffectRequested, "")}, nil, nil, nil)
+	released := dossierWaits([]domain.Dossier{d}, nil, nil, nil, []domain.SideEffect{se(domain.SideEffectRequested, "")}, nil, nil, nil, time.Time{})
 	equal(t, "a granted check lifts the hold", released[0].Detail.HeldPredicate, "")
 }
 

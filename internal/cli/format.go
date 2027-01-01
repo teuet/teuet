@@ -638,6 +638,9 @@ func routingWaitText(w *domain.DossierWait) string {
 		return ""
 	}
 	token := w.Detail.Token
+	if w.WaitingOn == domain.WaitBudget {
+		return token
+	}
 	if w.WaitingOn == domain.WaitDeps && w.Detail.Ref != "" && !w.CancelledDependency() {
 		return orderText(w.State, w.Detail)
 	}

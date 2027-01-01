@@ -485,7 +485,7 @@ An `info` payload carries a `note`.
 | # | From | To | Trigger | Guards |
 |---|---|---|---|---|
 | T1 | — | open | Item created | Valid KR; DAG acyclic; `policy_pack_ver` pinned. |
-| T2 | open | running | Kernel dispatch | No dependency holds the start; token and wall-time caps have headroom (§10.1); an eligible node and runtime (§4.3); KR not paused. |
+| T2 | open | running | Kernel dispatch | No dependency holds the start; token and wall-time caps have headroom (§10.1), counting reported tokens when a run was interrupted before reporting usage; an eligible node and runtime (§4.3); KR not paused. |
 | T3 | running | delivered | A `commit` or `bundle` from a run with a valid lease epoch, an observed `commit` on a bound branch (§4.7), or changed content on an external system (§12.4) | An item with a checkout takes commits, with a bundle of files or without (§2.3), one without only bundles. L0 rebuilds a bundle from the receipt and refuses another hash, a missing file, and a bundle already delivered on this `intent_rev`; one that was approved, never rejected and since replaced is accepted again and reviewed anew. |
 | T4 | delivered | confirmed | Acceptance satisfied | See below. |
 | T5 | delivered | running | Acceptance failed | A required `probe` or `mutation` has a final failure or a scoped regression on the delivery (§4.11); a `human`, `human-relayed` or `l3-delegated` reject; a review that rejects (§4.4). Enters rework (§4.5). An inconclusive probe stays `delivered` and retries after a backoff, on another node if available. Two consecutive inconclusive results for the same required check and delivery open a supervisor question (§4.5) when the exit code and stored output match after digits are removed. If either output is empty, the exit code decides. Otherwise after three inconclusive rounds the item waits on the node for one retry after 30 minutes or on a new node build. If that retry is inconclusive, it opens the same question. Scoped Go test time limits and scoped checks waiting for a red base to move keep their own rules (§4.11). |
@@ -797,6 +797,7 @@ L2 decides later failures, and L3 revises the intent, splits the item or accepts
 A person or L3 can steer the approach.
 After environment or quota failure, lease loss, timeout or cancellation, L0 dispatches the same brief on another node or pool.
 Token or wall caps hold (§10.1).
+An interruption before the run reports usage leaves the token cap in force on the reported total.
 Views count deliveries and goal revisions, excluding mechanical rebases from deliveries.
 
 **Delivered or not.**
@@ -2561,8 +2562,13 @@ Runaway protection relies only on bounds that are not dollars:
 
 | Bound | Action |
 |---|---|
-| `tokens_cap` / `wall_cap` | No new model run while either is exhausted (`wall_cap` counts working time only): the item waits on `budget`; checks, merges and publications go on. Warned at 70 / 85 / 100% (§5.1). Finished work without reported tokens cannot establish headroom under a token cap |
+| `tokens_cap` / `wall_cap` | No new model run while either is exhausted (`wall_cap` counts working time only): the item waits on `budget`; checks, merges and publications go on. Warned at 70 / 85 / 100% (§5.1). |
 | Tries after a failure, L2 wake budgets | §4.2 |
+
+The token cap holds when the reported total reaches the cap or when a finished model run lacks a token count for any reason other than `interrupted_before_usage`.
+Verifiers and merges use no model and need no token record.
+The wait gives the reported total and cap when reached, or names the runs with missing records, and gives the owner `teuet route <item> --tokens-cap none` to remove the cap.
+The item view and `teuet show` give a lower bound and the number of runs without usage whenever a total is incomplete.
 
 ### 10.2 Meta overhead
 Meta overhead (§1.2) is recorded and shown like any other cost, without a dollar cap.

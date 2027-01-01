@@ -332,6 +332,38 @@ func TestLeaseExpiryCauseAndLateUsage(t *testing.T) {
 	equal(t, "expired run tokens unchanged", *ff.db.tx.runs[run1.ID].Tokens, int64(350))
 }
 
+func interruptedWorker(t *testing.T, cap *int64, session string) (*fleetFixture, domain.Run, domain.Run) {
+	t.Helper()
+	ctx := t.Context()
+	ff := newFleetFixture(t)
+	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+		PoolID: "pool-a", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-model"}, OK: true,
+	}))(t)
+	draft := ff.draft()
+	draft.Budget.TokensCap = cap
+	unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
+	check(t, ff.svc.Sweep(ctx))
+	first := pullRole(t, ff, domain.RunWorker).Run
+	if session != "" {
+		first.SessionID = session
+		ff.db.tx.runs[first.ID] = *first
+	}
+	ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
+	check(t, ff.svc.Sweep(ctx))
+	equal(t, "usage unavailable", ff.db.tx.runs[first.ID].TokensUnavailable, domain.TokensUnavailableInterrupted)
+	next := pullRole(t, ff, domain.RunWorker).Run
+	equal(t, "replacement cause", next.Cause, domain.RunCauseInterrupted)
+	return ff, *first, *next
+}
+
+func TestTokenCapInterruptedRun(t *testing.T) {
+	ff, first, next := interruptedWorker(t, new(int64(100)), "")
+	view := unwrap(ff.svc.DossierView(t.Context(), *first.DossierID))(t)
+	equal(t, "no usage reported", view.Tokens.WorkersMissing, 1)
+	equal(t, "replacement item", *next.DossierID, *first.DossierID)
+}
+
 func TestInterruptedSessionUsageAfterReplacement(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -343,33 +375,14 @@ func TestInterruptedSessionUsageAfterReplacement(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			ff := newFleetFixture(t)
-			ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
-			unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
-				PoolID: "pool-a", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-model"}, OK: true,
-			}))(t)
-
-			d := ff.create()
-			check(t, ff.svc.Sweep(ctx))
-			pull := func() domain.Run {
-				t.Helper()
-				lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-				if !lease.Leased {
-					t.Fatalf("expected a lease, got %+v", lease)
-				}
-				return *lease.Run
-			}
-			interrupted := pull()
 			const session = "sess-alice"
+			var prior string
 			if tc.knownSession {
 				// A resumed run can have a session ID before its receipt arrives.
-				interrupted.SessionID = session
-				ff.db.tx.runs[interrupted.ID] = interrupted
+				prior = session
 			}
-			ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
-			check(t, ff.svc.Sweep(ctx))
-			replacement := pull()
-			equal(t, "replacement cause", replacement.Cause, domain.RunCauseInterrupted)
+			ff, interrupted, replacement := interruptedWorker(t, nil, prior)
+			d := ff.dossier(*interrupted.DossierID)
 
 			receipt := func(run domain.Run, outcome domain.RunOutcome, tokens int64) {
 				t.Helper()

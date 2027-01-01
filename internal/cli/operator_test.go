@@ -1179,6 +1179,7 @@ func TestRouteChangesCaps(t *testing.T) {
 	}{
 		{args: "--tokens-cap 2000 --wall-cap 3h", text: "Budget: tokens=2000, wall=3h0m0s", tokens: ptr(int64(2000)), wall: ptr(3 * time.Hour)},
 		{args: "--wall-cap none", text: "Budget: no caps", wall: ptr(time.Duration(0))},
+		{args: "--tokens-cap none", text: "Budget: no caps", tokens: ptr(int64(0))},
 		{args: "--tokens-cap 0", err: "greater than 0"},
 		{args: "--wall-cap -1h", err: "greater than 0"},
 	} {
