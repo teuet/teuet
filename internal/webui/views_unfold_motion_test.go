@@ -66,6 +66,7 @@ func TestUnfoldMotionOutsideWork(t *testing.T) {
 	longGoal := "First paragraph describing the item goal in plain words.\n\nSecond paragraph with more details about the requirements and edge cases.\n\nThird paragraph explaining acceptance."
 	patchHash := strings.Repeat("a", 64)
 	dossierPayload := map[string]any{
+		"allowed_actions":  deliveryActions,
 		"contract_version": domain.ReadContractVersion,
 		"as_of":            now.Format(time.RFC3339),
 		"dossier": map[string]any{

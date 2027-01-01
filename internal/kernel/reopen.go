@@ -80,15 +80,23 @@ func validateReopenInputs(rawReason string, rawEvidence []string) (string, []str
 // requireMayDecide allows deciding on an item (a person's verdict, its audit findings, reopening
 // it) to whoever may change it and to the owner's deputy in person (SPEC §3.2).
 func (c command) requireMayDecide(d domain.Dossier) error {
-	if ok, err := c.mayChangeItem(d.Owner, d.ID); err != nil || ok {
+	change, err := c.mayChangeItem(d.Owner, d.ID)
+	if err != nil {
 		return err
 	}
-	if c.actor.Kind == domain.PrincipalHuman && !c.bySupervisor() {
-		member, err := c.tx.TeamMember(c.ctx, d.Owner)
+	return c.authority().requireMayDecide(d, change)
+}
+
+func (a itemAuthority) requireMayDecide(d domain.Dossier, change bool) error {
+	if change {
+		return nil
+	}
+	if a.actor.Kind == domain.PrincipalHuman && !a.supervisor {
+		member, err := a.reader.TeamMember(a.ctx, d.Owner)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-		if err == nil && member.DeputyID != nil && *member.DeputyID == c.actor.ID {
+		if err == nil && member.DeputyID != nil && *member.DeputyID == a.actor.ID {
 			return nil
 		}
 	}

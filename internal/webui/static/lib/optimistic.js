@@ -284,6 +284,7 @@ export async function act(ctx, item, name, opts = {}) {
     return refuse(job, { message: err.message, phase: err.status === 401 ? "auth" : "refused" });
   }
   if (!opts.retry && item.active?.() === false) return "undone";
+  if ((name === "approve" || name === "reject") && !view.allowed_actions?.includes(name)) return "refused";
   const next = view.dossier?.delivery;
   if ((name === "approve" || name === "reject") && prev && (prev.artifact_sha256 !== next?.artifact_sha256 || prev.intent_rev !== next?.intent_rev)) {
     const m = await import("./item-detail.js");

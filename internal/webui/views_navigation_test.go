@@ -220,20 +220,29 @@ func TestNavigationWorkFolds(t *testing.T) {
 				row.scrollIntoView({block:"center"});
 				row.click()`)
 			page.Wait(t, `window.__opened?.length && !document.querySelector("[data-item-panel]")`)
-			if got := page.EvalString(t, `window.press = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key, bubbles:true}));
-				press("r");
-				[document.activeElement.matches(".w-reason-input"), document.querySelector(".w-reason")?.getAnimations().length > 0].join()`); got != "true,true" {
+			if got := page.EvalString(t, `(async () => {
+                window.press = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key, bubbles:true}));
+                window.openReason = () => new Promise(resolve => {
+                    document.addEventListener("focusin", e => {
+                        resolve(e.target.matches(".w-reason-input") && e.target.form.getAnimations().length > 0);
+                    }, {once:true});
+                    press("r");
+                });
+                return String(await openReason());
+            })()`); got != "true" {
 				t.Errorf("reason opening: %s", got)
 			}
-			if got := page.EvalString(t, `window.reason = document.activeElement;
-				reason.value = "Check the logs";
-				const opening = reason.form.getAnimations()[0];
-				if (opening) opening.currentTime = opening.effect.getTiming().duration / 2;
-				press("Escape");
-				const closing = reason.form?.getAnimations()[0];
-				if (closing) closing.currentTime = closing.effect.getTiming().duration / 2;
-				press("r");
-				[document.activeElement === reason, reason.value].join()`); got != "true,Check the logs" {
+			if got := page.EvalString(t, `(async () => {
+                window.reason = document.activeElement;
+                reason.value = "Check the logs";
+                const opening = reason.form.getAnimations()[0];
+                if (opening) opening.currentTime = opening.effect.getTiming().duration / 2;
+                press("Escape");
+                const closing = reason.form?.getAnimations()[0];
+                if (closing) closing.currentTime = closing.effect.getTiming().duration / 2;
+                await openReason();
+                return [document.activeElement === reason, reason.value].join();
+            })()`); got != "true,Check the logs" {
 				t.Errorf("reason after reversal: %s", got)
 			}
 			page.Eval(t, `press("Escape")`)

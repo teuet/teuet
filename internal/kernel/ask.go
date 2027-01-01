@@ -689,14 +689,8 @@ type delegatedAnswer struct {
 	reason string
 }
 
-// requireAnswerer lets the Ask's addressee answer it. The L3 of that owner may choose
-// rerun_check wherever L0 offers it: that runs the check again and decides nothing.
-// It may answer retry on an escalate_intent or l2_wake_budget_exhausted Ask with its own
-// token (it can end that hold with a steer anyway), and without a limit on a merge_conflict Ask. It may choose retry on a rework_cap
-// or platform_refused Ask (at most twice per goal revision), only under an acceptance grant that would let its
-// approval confirm the item (SPEC §4.5); that answer is returned so it is recorded with the grant.
-func (c command) requireWorkRequestNotTransferred(ask domain.Ask) error {
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskRoutedToOwner}})
+func (a itemAuthority) requireWorkRequestNotTransferred(ask domain.Ask) error {
+	rows, err := a.reader.Audit(a.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskRoutedToOwner}})
 	if err != nil {
 		return err
 	}
@@ -708,27 +702,35 @@ func (c command) requireWorkRequestNotTransferred(ask domain.Ask) error {
 	return nil
 }
 
+func (a itemAuthority) requireHumanAnswerer(ask domain.Ask, planning bool) error {
+	if a.actor.ID != ask.Addressee {
+		if ask.Is(domain.AboutUnknownOutcome) {
+			return fmt.Errorf("%w: only the item owner %s can resolve this outcome", ErrForbidden, ask.Addressee)
+		}
+		return fmt.Errorf("%w: this question is addressed to %s", ErrForbidden, ask.Addressee)
+	}
+	if planning && domain.WorkRequestAsk(ask) {
+		return a.requireWorkRequestNotTransferred(ask)
+	}
+	return nil
+}
+
+// requireAnswerer lets the Ask's addressee answer it. The L3 of that owner may choose
+// rerun_check wherever L0 offers it: that runs the check again and decides nothing.
+// It may answer retry on an escalate_intent or l2_wake_budget_exhausted Ask with its own
+// token (it can end that hold with a steer anyway), and without a limit on a merge_conflict Ask. It may choose retry on a rework_cap
+// or platform_refused Ask (at most twice per goal revision), only under an acceptance grant that would let its
+// approval confirm the item (SPEC §4.5); that answer is returned so it is recorded with the grant.
 func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswer, error) {
 	if c.actor.Kind == domain.PrincipalHuman {
-		if c.actor.ID != ask.Addressee {
-			if ask.Is(domain.AboutUnknownOutcome) {
-				return nil, fmt.Errorf("%w: only the item owner %s can resolve this outcome", ErrForbidden, ask.Addressee)
-			}
-			return nil, fmt.Errorf("%w: this question is addressed to %s", ErrForbidden, ask.Addressee)
-		}
-		if c.planner != nil && domain.WorkRequestAsk(ask) {
-			if err := c.requireWorkRequestNotTransferred(ask); err != nil {
-				return nil, err
-			}
-		}
-		return nil, nil
+		return nil, c.authority().requireHumanAnswerer(ask, c.planner != nil)
 	}
 	if c.actor.ID != ask.Addressee || req.VerdictID != nil {
 		return nil, ErrForbidden
 	}
 	switch {
 	case domain.WorkRequestAsk(ask):
-		return nil, c.requireWorkRequestNotTransferred(ask)
+		return nil, c.authority().requireWorkRequestNotTransferred(ask)
 	case ask.SupervisorMayAnswer(req.Option):
 		if ask.Rule().Escalated && req.Option == "retry" {
 			return nil, c.checkL3RetryLimit(ask)

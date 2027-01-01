@@ -4,7 +4,6 @@
 // here writes.
 
 import { el, humanToken, visibleItemAsks } from "./components.js";
-import { principalId } from "./format.js";
 import { registerMessages, t } from "./i18n.js";
 import { messages as actionsMessages } from "./messages/actions.js";
 import { messages as detailMessages } from "./messages/detail.js";
@@ -14,18 +13,12 @@ import { bindMenu, openLayer } from "./layer.js";
 import { changeHeight } from "./motion.js";
 import { act } from "./optimistic.js";
 
-const TERMINAL = new Set(["confirmed", "cancelled"]);
 const TONE = { approve: "btn-ok", reject: "btn-danger", reactivate: "btn-primary", park: "btn-ghost", priority: "btn-ghost", info: "btn-ghost", cancel: "btn-danger" };
 const RECENT = "teuet.reasons";
 
-// The bar's actions by dossier state: [primary, more]. A finished dossier only takes a note;
-// only the item's owner sees state-changing steers, while allowed verdicts and notes stay visible.
-export function barActions(state, isOwner = true) {
-  if (TERMINAL.has(state)) return [[], ["info"]];
-  if (!isOwner) return [state === "delivered" ? ["approve", "reject"] : [], ["info"]];
-  if (state === "parked") return [["reactivate"], ["priority", "info", "cancel"]];
-  return [state === "delivered" ? ["approve", "reject"] : [], ["park", "priority", "info", "cancel"]];
-}
+// Layout alone belongs to the page. The item view supplies the available actions.
+const PRIMARY = ["approve", "reject", "reactivate"];
+const MORE = ["park", "priority", "info", "cancel"];
 
 // ---- recent reasons (offered as chips, never pre-filled) ------------------------------------------------------------
 
@@ -49,12 +42,12 @@ export function rememberReason(reason) {
 
 // cell: { dossier_id, handle, state }; view: the loaded dossier view. Null unless a signed-in human.
 export function actionBar(ctx, cell, view) {
-  if (!ctx?.isHuman || !view) return null;
+  if (!ctx?.isHuman || !(view?.allowed_actions?.length || view?.answerable_asks?.length)) return null;
   import("./action-sheet.js").catch(() => {}); // warm the held sheet so a hold-weight action opens at once
   const item = { ...cell, view };
-  const me = principalId(ctx.me);
-  const isOwner = Boolean(me && view.dossier?.owner === me);
-  const [primary, more] = barActions(cell.state, isOwner);
+  const allowed = (name) => view.allowed_actions?.includes(name);
+  const primary = PRIMARY.filter(allowed);
+  const more = MORE.filter(allowed);
   let menuCtrl = null;
   const button = (name) => el("button", { type: "button", class: `btn ${TONE[name]}`, dataset: { action: name, i18n: `action.${name}` }, onclick: (e) => {
     if (menuCtrl?.isOpen()) menuCtrl.close({ animated: false });
@@ -62,13 +55,13 @@ export function actionBar(ctx, cell, view) {
     act(ctx, item, name);
   } }, t(`action.${name}`));
   const asks = visibleItemAsks(view)
-    .filter((ask) => Boolean(me && ask.addressee === me))
+    .filter((ask) => view.answerable_asks?.includes(ask.id))
     .flatMap((ask) =>
       (ask.options || []).map((option) => el("button", { type: "button", class: "btn btn-primary", dataset: { option, ask: ask.id }, onclick: () => act(ctx, item, "answer", { ask, option }) }, humanToken("ask.option", option))));
   let menu;
   if (more.length === 1) {
     menu = button(more[0]);
-  } else {
+  } else if (more.length) {
     const sum = el("summary", { class: "btn btn-ghost", dataset: { i18nAriaLabel: "action.more" }, "aria-label": t("action.more") }, "…");
     menu = el("details", { class: "more-menu", dataset: { more: "" } }, sum, el("div", { class: "more-items" }, more.map(button)));
     menuCtrl = bindMenu(menu);

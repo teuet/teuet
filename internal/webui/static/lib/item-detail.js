@@ -1502,7 +1502,7 @@ function paintContent(entry) {
     } else records.replaceChildren(heading, line, historySection(view));
   }
   if (changed("history", view.evidence?.event_ids, view.steer_texts)) history?.refresh(view);
-  if (!S.bar?.querySelector("[data-reason-form]") && changed("bar", d.state, d.owner, visibleItemAsks(view), ctx.isHuman)) {
+  if (!S.bar?.querySelector("[data-reason-form]") && changed("bar", view.allowed_actions, view.answerable_asks, visibleItemAsks(view), ctx.isHuman)) {
     S.bar?.dispose();
     S.bar = actionBar(ctx, item, view);
     if (S.bar) S.panel.append(S.bar);
@@ -1828,8 +1828,9 @@ function keydown(e) {
     for (const s of stages) $(`[data-stage="${s}"]`).dataset.current = String(s === next);
     goStage(next);
     $(`[data-stage="${next}"] .ip-stage-head`).focus({ preventScroll: true });
-  } else if ((e.key === "a" || e.key === "r") && S.entry?.view.dossier.state === "delivered" && S.bar) {
-    act(S.ctx, S.bar.item, e.key === "a" ? "approve" : "reject");
+  } else if (e.key === "a" || e.key === "r") {
+    const name = e.key === "a" ? "approve" : "reject";
+    if (S.bar?.item.view.allowed_actions?.includes(name)) act(S.ctx, S.bar.item, name);
   }
 }
 

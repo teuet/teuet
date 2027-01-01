@@ -3022,6 +3022,10 @@ Reports split confirmations by `confirm_basis`.
 | **Evolution** | Why the harness changed and whether it helped (§6) |
 
 Human writes in views: verdicts, Ask answers, proposal approval and rollback, park and reactivate, deny, veto of rules, O-priority.
+The item view lists the caller’s available controls in `allowed_actions` and the questions they can answer in `answerable_asks`, using the same authority rules as the commands (§7.1).
+The item page shows only those controls and offers options only for those questions.
+The A and R shortcuts on Work and in the item panel use the same answer for approve and reject.
+L0 checks authority again when the action arrives.
 Work shows the "what holds now" entries (§1.4) read-only.
 Its left column is navigation (~220 px wide) with a compact plan summary at the top, every objective in order with its state glyph, difference and small meter, and shortcuts to matters waiting for a person and to "what holds now", with no items in the column.
 The plan summary shows only values L0 reports in `plan` and `overview`, marks missing dates or expectations as unknown, draws a red deficit only when an expectation was set and the goal is behind, and shows a neutral time tick when only start and due dates exist.

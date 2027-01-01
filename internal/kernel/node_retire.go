@@ -147,15 +147,19 @@ type retiredNodesCache struct {
 }
 
 func (c command) retiredNodes() (map[domain.ID]*time.Time, error) {
+	return c.retiredNodesFrom(c.tx)
+}
+
+func (c command) retiredNodesFrom(r store.Reader) (map[domain.ID]*time.Time, error) {
 	if c.retired == nil {
 		// A command built outside s.update (lifecycle adapters, tests) has no shared
 		// cache to memoize into; read directly rather than panic on the nil pointer.
-		return dispatch.RetiredNodes(c.ctx, c.tx)
+		return dispatch.RetiredNodes(c.ctx, r)
 	}
 	if c.retired.loaded {
 		return c.retired.nodes, nil
 	}
-	nodes, err := dispatch.RetiredNodes(c.ctx, c.tx)
+	nodes, err := dispatch.RetiredNodes(c.ctx, r)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +169,11 @@ func (c command) retiredNodes() (map[domain.ID]*time.Time, error) {
 }
 
 func (c command) requireActiveNode(id domain.ID) error {
-	retired, err := c.retiredNodes()
+	return c.requireActiveNodeFrom(c.tx, id)
+}
+
+func (c command) requireActiveNodeFrom(r store.Reader, id domain.ID) error {
+	retired, err := c.retiredNodesFrom(r)
 	if err == nil && retired[id] != nil {
 		return ErrForbidden
 	}

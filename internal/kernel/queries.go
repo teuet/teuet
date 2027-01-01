@@ -188,8 +188,14 @@ func notesAfterDelivery(d domain.Dossier, rows []domain.AuditRow, steers []domai
 }
 
 func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.DossierView, error) {
+	item, err := s.ItemView(ctx, domain.Principal{}, id)
+	return item.DossierView, err
+}
+
+func (s *service) ItemView(ctx context.Context, actor domain.Principal, id domain.ID) (ItemView, error) {
+	var item ItemView
 	if !hasText(string(id)) {
-		return domain.DossierView{}, invalid("dossier view requires a dossier ID")
+		return ItemView{}, invalid("dossier view requires a dossier ID")
 	}
 	view, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.DossierView, error) {
 		asOf := utc(s.clock.Now())
@@ -526,7 +532,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			current = nil
 		}
 
-		return domain.DossierView{
+		view := domain.DossierView{
 			NamedResources:     named,
 			TokenWasteChanges:  wasteChanges,
 			Comments:           comments,
@@ -575,10 +581,16 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			StageArtifacts:     stageArtifacts,
 
 			NotesAfterDelivery: notesAfterDelivery(d, rows, steers),
-		}, nil
+		}
+		if actor.Kind == domain.PrincipalHuman {
+			if err := item.setActions(ctx, r, actor, view); err != nil {
+				return domain.DossierView{}, err
+			}
+		}
+		return view, nil
 	})
 	if err != nil {
-		return domain.DossierView{}, err
+		return ItemView{}, err
 	}
 	for _, p := range view.ProbeResults {
 		if p.Result == domain.VerificationPass && p.CheckID != domain.ScopedCheckID || p.EvidenceSHA256 == "" {
@@ -591,7 +603,8 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			view.ProbeFailures[p.ID] = text
 		}
 	}
-	return view, nil
+	item.DossierView = view
+	return item, nil
 }
 
 func (s *service) Recall(ctx context.Context, words []string, limit int) (string, error) {

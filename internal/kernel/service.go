@@ -134,7 +134,7 @@ func mutate[T any](ctx context.Context, s *service, actor domain.Principal, plan
 		if planning {
 			err = c.authorizePlan(false)
 		} else {
-			c.planner, err = c.plannerLease(false)
+			c.planner, err = c.plannerLease(tx, false)
 		}
 		if err != nil {
 			return err

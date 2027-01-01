@@ -123,6 +123,11 @@ func (f *testKernel) DossierView(_ context.Context, id domain.ID) (domain.Dossie
 	return domain.DossierView{ContractVersion: domain.ReadContractVersion, Dossier: domain.Dossier{ID: id, Rev: f.rev}}, nil
 }
 
+func (f *testKernel) ItemView(ctx context.Context, actor domain.Principal, id domain.ID) (kernel.ItemView, error) {
+	view, err := f.DossierView(ctx, id)
+	return kernel.ItemView{DossierView: view}, err
+}
+
 func (f *testKernel) RecordItemRead(context.Context, domain.Principal, domain.ID) error { return nil }
 
 func (f *testKernel) AnswerAsk(_ context.Context, actor domain.Principal, req kernel.AskAnswer) (domain.Ask, error) {

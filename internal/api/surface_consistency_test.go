@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
 )
 
 // derivedKernel returns views carrying every L0-derived value the surfaces render.
@@ -38,8 +39,8 @@ func (k derivedKernel) Now(context.Context, domain.ID) (domain.NowView, error) {
 func (k derivedKernel) GoalsView(context.Context) (domain.GoalsView, error) {
 	return derivedGoals, nil
 }
-func (k derivedKernel) DossierView(context.Context, domain.ID) (domain.DossierView, error) {
-	return derivedDossier, nil
+func (k derivedKernel) ItemView(context.Context, domain.Principal, domain.ID) (kernel.ItemView, error) {
+	return kernel.ItemView{DossierView: derivedDossier, AllowedActions: []string{"info"}}, nil
 }
 func (k derivedKernel) L3Brief(context.Context, domain.Principal, domain.ID) (domain.L3Brief, error) {
 	return derivedBrief, nil
@@ -52,7 +53,7 @@ func TestViewsAreServedVerbatim(t *testing.T) {
 	for path, view := range map[string]any{
 		"/api/v1/views/now":         derivedNow,
 		"/api/v1/views/goals":       derivedGoals,
-		"/api/v1/views/dossiers/d1": derivedDossier,
+		"/api/v1/views/dossiers/d1": kernel.ItemView{DossierView: derivedDossier, AllowedActions: []string{"info"}},
 		"/api/v1/l3/brief":          derivedBrief,
 	} {
 		res := hit(handler, "GET", path, "human-secret", "")

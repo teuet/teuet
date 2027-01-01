@@ -348,7 +348,40 @@ func (f *detailFixture) viewReceiptCheck(id string) map[string]any {
 		"evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{"art-receipt-t1"}}}
 }
 
+var deliveryActions = []string{"approve", "reject", "park", "priority", "info", "cancel"}
+
 func (f *detailFixture) view(id string) map[string]any {
+	view := f.item(id)
+	switch id {
+	case "d-bob":
+		view["allowed_actions"] = []string{"info"}
+		if f.member == "bob" {
+			view["allowed_actions"] = deliveryActions
+			view["answerable_asks"] = []string{"ask-bob-item"}
+		} else {
+			view["answerable_asks"] = []string{"ask-alice-item"}
+		}
+	case "d-workreq":
+		view["allowed_actions"] = []string{"info"}
+		if f.member == "alice" {
+			view["answerable_asks"] = []string{"ask-wr-item"}
+		}
+	case "d-w8":
+		view["allowed_actions"] = deliveryActions
+		var ids []string
+		for _, ask := range view["asks"].([]any) {
+			ids = append(ids, ask.(map[string]any)["id"].(string))
+		}
+		view["answerable_asks"] = ids
+	case "d-w9", "d-confirmnoverdict":
+		view["allowed_actions"] = []string{"info"}
+	default:
+		view["allowed_actions"] = deliveryActions
+	}
+	return view
+}
+
+func (f *detailFixture) item(id string) map[string]any {
 	switch id {
 	case "d-w12":
 		return f.viewArtifacts(id)
@@ -1075,13 +1108,60 @@ func TestWorkNamesTheAddressee(t *testing.T) {
 					} else {
 						p.eq("confirmation", `document.querySelector('[data-stage="confirm"] .ip-meta').textContent`, tc.waiting)
 						p.eq("supervisor", `document.querySelector('[data-stage="confirm"] .ip-row span').textContent`, tc.supervisor)
-						p.eq("verdicts", `String(!!document.querySelector('[data-action="approve"]') && !!document.querySelector('[data-action="reject"]'))`, "true")
+						p.eq("verdicts", `String(!!document.querySelector('[data-action="approve"]') && !!document.querySelector('[data-action="reject"]'))`, fmt.Sprint(tc.member == "bob"))
 					}
 					b.Navigate(t, "about:blank")
 					b.Navigate(t, srv.URL+"/#/work")
 				}
 			}
 		})
+	}
+}
+
+func TestWebuiActionsFollowServer(t *testing.T) {
+	t.Run("Work shortcuts", func(t *testing.T) {
+		h := newWorkShellWith(t, portalFixture(), true, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/api/v1/views/dossiers/") {
+					writeTestJSON(w, 200, map[string]any{"allowed_actions": []string{"reject", "info"}})
+					return
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+		b, cancel := workBrowser(t)
+		defer cancel()
+		b.Navigate(t, h.srv.URL+"/#/work")
+		b.WaitSelector(t, `.w-row[data-needs="true"]`)
+		b.Eval(t, `document.querySelector('.w-row[data-needs="true"]').click()`)
+		b.Wait(t, `window.__opened?.length === 1`)
+		key(t, b, "a")
+		key(t, b, "r")
+		b.WaitSelector(t, ".w-reason-input")
+		if got := b.EvalInt(t, `window.__acts?.length || 0`); got != 0 {
+			t.Errorf("denied approve shortcut called act %d times", got)
+		}
+	})
+	f := newDetailFixture()
+	p := openDetailPage(t, f, "#/work", 800)
+	p.open("O4.KR2.W13", "confirm")
+	const buttons = `[...document.querySelectorAll("[data-action-bar] [data-action]")].map(b => b.dataset.action).join()`
+	p.eq("ordinary member", buttons, "info")
+	p.Eval(t, `for (const key of ["a", "r"]) document.querySelector(".item-panel").dispatchEvent(new KeyboardEvent("keydown", {key, bubbles:true}))`)
+	p.eq("blocked keys", `String(!!document.querySelector("[data-reason-input], [data-undo-toast], [data-action-sheet]"))`, "false")
+
+	// The server changes the controls while the item, its owner and state stay the same.
+	p.fetchOverride(t, `j.allowed_actions = ["reject", "park", "priority", "info", "cancel"]; j.answerable_asks = ["ask-bob-item"];`)
+	p.Eval(t, `(async () => {
+        await __detail.refreshItem(__ctx, await __warm(), new Set(["d-bob"]));
+        return true;
+    })()`)
+	p.eq("updated controls", buttons, "reject,park,priority,info,cancel")
+	p.eq("answerable question", `document.querySelector("[data-action-bar] [data-ask]").dataset.ask`, "ask-bob-item")
+	p.Eval(t, `document.querySelector(".item-panel").dispatchEvent(new KeyboardEvent("keydown", {key:"r", bubbles:true}))`)
+	p.WaitSelector(t, "[data-reason-input]")
+	if len(f.postsNow()) != 0 {
+		t.Fatal("a shortcut sent an unconfirmed action")
 	}
 }
 
@@ -1098,11 +1178,11 @@ func TestActionBarGatesStateChangesAndAskAnswers(t *testing.T) {
 			p.open("O4.KR2.W8", "confirm")
 			p.eq("owner actions", `[...document.querySelectorAll("[data-action-bar] [data-action]")].map((b) => b.dataset.action).join()`, "approve,reject,park,priority,info,cancel")
 
-			// Another member's item: Park, Priority, Cancel are hidden; verdicts, Note and the question stay visible;
+			// Another member's item: Only Note and the question stay visible;
 			// only the question addressed to alice gets an answer button.
 			p.open("O4.KR2.W13", "confirm")
 			p.Wait(t, `document.querySelector('[data-action-bar="d-bob"]')`)
-			p.eq("non-owner actions", `[...document.querySelectorAll("[data-action-bar] [data-action]")].map((b) => b.dataset.action).join()`, "approve,reject,info")
+			p.eq("non-owner actions", `[...document.querySelectorAll("[data-action-bar] [data-action]")].map((b) => b.dataset.action).join()`, "info")
 			p.eq("bob's question stays visible", `String(document.querySelector('[data-stage="confirm"]').textContent.includes("Should Bob ship this?"))`, "true")
 			p.eq("no answer buttons for bob's ask", `String(document.querySelectorAll('[data-action-bar] [data-ask="ask-bob-item"]').length)`, "0")
 			p.eq("answer button for alice's ask", `[...document.querySelectorAll('[data-action-bar] [data-ask]')].map((b) => b.dataset.ask + ":" + b.dataset.option).join()`, "ask-alice-item:rerun_check")

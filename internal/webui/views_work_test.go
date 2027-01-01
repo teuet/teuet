@@ -156,6 +156,7 @@ func boardDossier(id string) map[string]any {
 	view := map[string]any{"contract_version": domain.ReadContractVersion, "as_of": "2026-12-11T09:00:00Z", "dossier": d,
 		"intent_history": []any{}, "attempts": []any{}, "artifact_links": []any{}, "probe_results": []any{}, "verdicts": []any{}, "side_effects": []any{},
 		"decisions": []any{}, "asks": []any{}, "conflicts": []any{}, "findings": []any{}, "runs": []any{}, "artifacts": []any{}}
+	view["allowed_actions"] = deliveryActions
 	if id == "d-kr-a-8" { // a delivered dossier with output
 		d["delivery"] = map[string]any{"artifact_sha256": strings.Repeat("ab", 32), "intent_rev": 1, "delivered_at": "2026-12-11T08:00:00Z"}
 		view["artifacts"] = []any{map[string]any{"sha256": strings.Repeat("cd", 32), "type": "report", "size": 4321, "secret_scan": "clean"}}

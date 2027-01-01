@@ -85,7 +85,7 @@ func TestNewActionsRouteToTheirScopes(t *testing.T) {
 			t.Errorf("lib/action-sheet.js lacks %q", want)
 		}
 	}
-	for _, name := range []string{`"park", "priority", "info", "cancel"`, `["approve", "reject"]`} {
+	for _, name := range []string{`"park", "priority", "info", "cancel"`, `"approve", "reject", "reactivate"`} {
 		if !strings.Contains(bar, name) {
 			t.Errorf("lib/action-bar.js lacks %s", name)
 		}

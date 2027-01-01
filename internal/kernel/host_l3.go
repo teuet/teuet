@@ -239,13 +239,13 @@ func (c *command) authorizePlan(personOnly bool) error {
 		return nil
 	}
 	var err error
-	c.planner, err = c.plannerLease(true)
+	c.planner, err = c.plannerLease(c.tx, true)
 	return err
 }
 
 // Node and run work use their own leases. A human acting outside a session
 // can still make human decisions such as answering an Ask.
-func (c command) plannerLease(planning bool) (*domain.HostedL3Lease, error) {
+func (c command) plannerLease(r store.Reader, planning bool) (*domain.HostedL3Lease, error) {
 	proof, supplied := c.ctx.Value(l3Session{}).(l3Session)
 	if !canPlan(c.actor) || !planning && !supplied {
 		return nil, nil
@@ -254,7 +254,7 @@ func (c command) plannerLease(planning bool) (*domain.HostedL3Lease, error) {
 		// Keep the member for journal ownership without granting a lease to renew.
 		return &domain.HostedL3Lease{MemberID: c.actor.ID}, nil
 	}
-	lease, err := l3Lease(c.ctx, c.tx, c.actor.ID)
+	lease, err := l3Lease(c.ctx, r, c.actor.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -269,25 +269,25 @@ func (c command) plannerLease(planning bool) (*domain.HostedL3Lease, error) {
 		return nil, ErrStaleEpoch
 	}
 	if lease.Mode == domain.L3Hosted {
-		if err := c.liveHost(lease.NodeID, lease.MemberID, lease.Instance); err != nil {
+		if err := c.liveHost(r, lease.NodeID, lease.MemberID, lease.Instance); err != nil {
 			return nil, err
 		}
 	}
 	return &lease, nil
 }
 
-func (c command) liveHost(id, member domain.ID, instance string) error {
-	node, err := c.tx.Node(c.ctx, id)
+func (c command) liveHost(r store.Reader, id, member domain.ID, instance string) error {
+	node, err := r.Node(c.ctx, id)
 	if err != nil {
 		return err
 	}
 	if node.Owner != member {
 		return ErrForbidden
 	}
-	if err := c.requireActiveNode(id); err != nil {
+	if err := c.requireActiveNodeFrom(r, id); err != nil {
 		return err
 	}
-	hb, err := c.tx.NodeHeartbeat(c.ctx, id)
+	hb, err := r.NodeHeartbeat(c.ctx, id)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
@@ -387,7 +387,7 @@ func (s *service) RequestHostL3(ctx context.Context, actor domain.Principal, req
 				}
 			}
 		}
-		err = c.liveHost(req.NodeID, req.MemberID, req.Instance)
+		err = c.liveHost(c.tx, req.NodeID, req.MemberID, req.Instance)
 		// A host that the selection does not fit is not registered: name the cause.
 		if block := hostBlock(prior, req.Runtime, c.at); block != "" && (err == nil || errors.Is(err, ErrStaleEpoch)) {
 			err = fmt.Errorf("%w: %s", ErrHostL3LeaseHeld, block)

@@ -48,10 +48,10 @@ func (rt router) reads() {
 	query(rt, "GET /api/v1/rules", planners, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.RuleSummary, error) {
 		return svc.Rules(r.Context())
 	})
-	query(rt, "GET /api/v1/views/dossiers/{id}", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.DossierView, error) {
-		view, err := svc.DossierView(r.Context(), domain.ID(r.PathValue("id")))
+	query(rt, "GET /api/v1/views/dossiers/{id}", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (kernel.ItemView, error) {
+		view, err := svc.ItemView(r.Context(), auth.Principal, domain.ID(r.PathValue("id")))
 		if err != nil {
-			return domain.DossierView{}, err
+			return kernel.ItemView{}, err
 		}
 		if view.Change != nil {
 			if auth.Principal.Kind == domain.PrincipalViewer {

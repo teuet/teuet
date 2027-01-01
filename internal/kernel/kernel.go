@@ -947,6 +947,7 @@ type Queries interface {
 	NowAll(ctx context.Context, member domain.ID) (domain.NowView, error)
 	Dossier(context.Context, domain.ID) (domain.Dossier, error)
 	DossierView(context.Context, domain.ID) (domain.DossierView, error)
+	ItemView(context.Context, domain.Principal, domain.ID) (ItemView, error)
 	GoalsView(context.Context) (domain.GoalsView, error)
 	BoardView(ctx context.Context, member domain.ID) (domain.BoardView, error)
 	EfficiencyView(context.Context, domain.TimeRange) (domain.EfficiencyView, error)
