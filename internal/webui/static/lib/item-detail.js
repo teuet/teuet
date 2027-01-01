@@ -4,7 +4,7 @@
 // Selection is the URL: opening pushes one history entry, moving to another item replaces it, so Back closes.
 
 import { boardLanes, sameItem, boardView, boardSnapshot, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
-import { slide, skeleton, whenSlow, reduced, frame, animate, resize, reveal, scrollToAndFlash, finishAnimations } from "./motion.js";
+import { changeHeight, skeleton, whenSlow, reduced, frame, animate, resize, reveal, scrollToAndFlash, finishAnimations, DUR } from "./motion.js";
 import { hasOpenLayer, openLayer } from "./layer.js";
 import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
@@ -416,7 +416,7 @@ function artifactRow(a, open, checkID) {
 function foldDetails(attrs, label, children) {
   const sum = el("summary", {}, label);
   const det = el("details", attrs, sum, el("div", { class: "ip-part" }, ...children));
-  sum.addEventListener("click", (e) => { e.preventDefault(); reveal(det); });
+  sum.addEventListener("click", (e) => { e.preventDefault(); reveal(det, undefined, { symmetric: true }); });
   return det;
 }
 
@@ -548,10 +548,8 @@ function partRows(ctx, item, stage, step, entries, present) {
 
 // stageBody shows the two parts of a stage apart: this delivery (this round while there is none) and the
 // earlier attempts. Each heading counts the records of its own part.
-function stageBody(ctx, item, stage, cell) {
+function stageBody(ctx, item, stage, step, { present, earlier }) {
   const view = item.view;
-  const step = stepOf(cell, stage);
-  const { present, earlier } = stageParts(view, stage, step);
   const body = stage === "confirm" && reached(step) ? notesAfterDelivery(view) : [];
   if (present.length && earlier.length) {
     body.push(el("p", { class: "ip-label", dataset: { part: "present" } },
@@ -682,7 +680,8 @@ function ensureNoteSection(stage, before) {
 // text (fetched by hash through the artifact route) and, when the step's `from` is set, the upstream item it
 // belongs to. A step with neither a note nor a `from` reports the upstream item's own live status instead.
 function paintNote(sec, cell, stage) {
-  const st = (cell?.pipeline || []).find((p) => p.stage === stage) || {};
+  const st = stepOf(cell, stage) || {};
+  if (!changed(sec, st)) return;
   const status = st.status || "pending";
   sec.dataset.status = status;
   const glyph = sec.querySelector(".ip-glyph");
@@ -691,9 +690,7 @@ function paintNote(sec, cell, stage) {
   glyph.setAttribute("aria-label", word(status));
   const bodyEl = sec.querySelector(".ip-stage-body");
   sec.querySelector(".ip-word").textContent = t(`detail.stage.${stage}`);
-  const key = JSON.stringify([getLang(), st.from || "", st.artifacts || [], st.design_by || "", st.review_decision || "", st.review_reason || ""]);
-  if (sec.dataset.noteKey === key && bodyEl.childElementCount > 0 && !bodyEl.dataset.skeleton) return;
-  sec.dataset.noteKey = key;
+  if (!changed(bodyEl, st.from, st.artifacts, st.design_by, st.review_decision, st.review_reason)) return;
   bodyEl.replaceChildren();
   if (st.from) bodyEl.append(el("p", { class: "ip-note-from muted small" }, t("detail.note.from", { handle: st.from })));
   if (st.design_by) {
@@ -705,7 +702,7 @@ function paintNote(sec, cell, stage) {
     for (const sha of st.artifacts) {
       const p = el("p", { class: "ip-note-text" }, t("detail.note.loading"));
       bodyEl.append(p);
-      noteText(sha).then((text) => { if (sec.isConnected) p.textContent = text ?? t("detail.note.unavailable"); });
+      noteText(sha).then(text => changeHeight(p, () => { p.textContent = text ?? t("detail.note.unavailable"); }));
     }
   } else if (!st.from && !st.design_by && !st.review_decision) {
     bodyEl.append(el("p", { class: "muted small" }, t("detail.nothing")));
@@ -781,21 +778,32 @@ function historySection(view) {
   const summary = el("summary", {}, t("detail.history.count", { n: view.evidence?.event_ids?.length || 0 }));
   const body = el("div", { class: "ip-history-body" });
   const details = el("details", { class: "ip-history", dataset: { history: "" } }, summary, body);
-  let loaded = false;
+  let request;
   const load = () => {
-    if (loaded) return;
-    loaded = true;
-    body.replaceChildren(el("p", { class: "muted small" }, t("detail.history.loading")));
-    getAudit({ dossier_id: view.dossier.id }).then((rows) => {
-      if (!details.isConnected) return;
+    if (request) return;
+    if (!body.childElementCount) body.replaceChildren(el("p", { class: "muted small" }, t("detail.history.loading")));
+    const pending = request = getAudit({ dossier_id: view.dossier.id });
+    pending.then((rows) => {
+      if (!details.isConnected || pending !== request) return;
       summary.textContent = t("detail.history.count", { n: rows.length });
-      body.replaceChildren(...(rows.length ? renderHistoryRows(rows, view.steer_texts || []) : [el("p", { class: "muted small" }, t("detail.history.empty"))]));
-    }).catch(() => { if (details.isConnected) body.replaceChildren(el("p", { class: "muted small" }, t("detail.history.unavailable"))); });
+      const content = rows.length ? renderHistoryRows(rows, view.steer_texts || []) : [el("p", { class: "muted small" }, t("detail.history.empty"))];
+      changeHeight(details, () => replaceRows(body, content));
+    }).catch(() => {
+      if (details.isConnected && pending === request) {
+        changeHeight(details, () => body.replaceChildren(el("p", { class: "muted small" }, t("detail.history.unavailable"))));
+      }
+    });
+  };
+  details.refresh = (next) => {
+    view = next;
+    summary.textContent = t("detail.history.count", { n: view.evidence?.event_ids?.length || 0 });
+    request = null;
+    if (details.open) load();
   };
   summary.addEventListener("click", (e) => {
     e.preventDefault();
     if (!details.open) load();
-    reveal(details);
+    reveal(details, undefined, { symmetric: true });
   });
   details.addEventListener("toggle", () => { if (details.open) load(); });
   return details;
@@ -803,7 +811,7 @@ function historySection(view) {
 
 // ---- the panel -----------------------------------------------------------------------------------------------------------
 
-const S = { ctx: null, handle: "", stage: "", panel: null, scrim: null, bar: null, layer: null, syncRoute: true, dragOffset: 0, seq: 0, pushed: false, closing: false, full: false, opener: null, entry: null, sig: "", off: [], order: [] };
+const S = { ctx: null, handle: "", stage: "", panel: null, scrim: null, bar: null, layer: null, syncRoute: true, seq: 0, pushed: false, closing: false, full: false, opener: null, entry: null, sig: "", off: [], order: [] };
 const phone = () => !!globalThis.matchMedia?.("(max-width: 640px)").matches;
 
 // Three segments identify an item handle even before the board arrives. IDs
@@ -859,7 +867,14 @@ function build() {
       el("h2", { class: "ip-title", id: "ip-title", tabindex: "-1", dataset: { itemTitle: "" } }),
       el("p", { class: "ip-phrase", dataset: { phrase: "" } }),
       el("div", { class: "ip-return", dataset: { itemReturn: "" } }),
-      el("div", { dataset: { itemConflict: "" } })),
+      el("div", { dataset: { itemConflict: "" } })), ...content());
+  const panel = el("aside", { class: "item-panel", role: "dialog", tabindex: "-1", "aria-modal": phoneMode ? "true" : "false", "aria-labelledby": "ip-title", dataset: { itemPanel: "", mode: phoneMode ? "sheet" : "panel" } }, head, body);
+  const scrim = phoneMode ? el("div", { class: "ip-scrim", dataset: { itemScrim: "" } }) : null;
+  return { panel, scrim, head, body };
+}
+
+function content() {
+  return [
     el("div", { class: "ip-pipeline", dataset: { section: "pipeline" } },
       el("div", { class: "ip-rail", "aria-hidden": "true" }),
       STAGES.map((s) => el("section", { class: "ip-stage", dataset: { stage: s } },
@@ -870,10 +885,7 @@ function build() {
         el("div", { class: "ip-stage-body" })))),
     el("section", { class: "ip-goal", dataset: { section: "goal" } }),
     el("section", { class: "ip-attempts", dataset: { section: "attempts" } }),
-    el("section", { class: "ip-records", dataset: { section: "records" } }));
-  const panel = el("aside", { class: "item-panel", role: "dialog", tabindex: "-1", "aria-modal": phoneMode ? "true" : "false", "aria-labelledby": "ip-title", dataset: { itemPanel: "", mode: phoneMode ? "sheet" : "panel" } }, head, body);
-  const scrim = phoneMode ? el("div", { class: "ip-scrim", dataset: { itemScrim: "" } }) : null;
-  return { panel, scrim, head, body };
+    el("section", { class: "ip-records", dataset: { section: "records" } })];
 }
 
 // scrollTree jumps to the Objective/KR node the Work tree already keys as `o:<id>`/`kr:<id>` (lib/tree.js), when
@@ -908,23 +920,41 @@ const shownStages = () => STAGES.filter((s) => !$(`[data-stage="${s}"]`)?.hidden
 function toggleStage(btn) {
   const open = btn.getAttribute("aria-expanded") !== "true";
   btn.setAttribute("aria-expanded", String(open));
-  reveal(btn.nextElementSibling, open, { onEnd: () => paintRail(S.entry?.cell) });
-  // Expanding/collapsing a stage's body moves every icon below it, so the rail's measured segments need redrawing.
-  paintRail(S.entry?.cell);
+  reveal(btn.nextElementSibling, open, { symmetric: true });
 }
 
 function toggleFull() {
-  S.full = !S.full;
-  S.panel.dataset.full = S.full ? "1" : "";
-  document.body.dataset.itemFull = S.full ? "1" : "";
+  setFull(!S.full);
   setURL(S.handle, S.stage, S.full, true);
+}
+
+function setFull(full) {
+  const panel = S.panel;
+  S.full = full;
+  const before = panel.offsetWidth;
+  panel.dataset.full = document.body.dataset.itemFull = full ? "1" : "";
+  if (panel.dataset.mode === "sheet") return;
+  // Lay out the wide panel once. The clip and the content move together; the right-hand buttons stay where they are.
+  if (S.width) return S.width.forEach(a => a.reverse());
+  const dx = Math.abs(panel.offsetWidth - before);
+  const move = (node, narrow, wide) => animate(node, full ? [narrow, wide] : [wide, narrow], { dur: DUR.move, easing: "ease-in-out" });
+  const shift = (nodes, x) => [...nodes].map(n => move(n, { translate: `${x}px` }, { translate: "0px" }));
+  const clip = move(panel, { clipPath: `inset(0 0 0 ${dx}px)` }, { clipPath: "inset(0)" });
+  if (!clip) return;
+  S.width = [clip, ...shift(panel.children, dx), ...shift(panel.querySelectorAll("[data-expand], [data-close], .ab-gap ~ *"), -dx)];
+  panel.dataset.resizing = "";
+  clip.onfinish = () => {
+    delete panel.dataset.resizing;
+    S.width = null;
+    paintRail(S.entry?.cell);
+  };
 }
 
 function setURL(handle, stage, full, replace) {
   const hash = hashFor(handle, stage, full);
   if (location.hash === hash) return;
   if (replace) location.replace(hash);
-  else location.hash = hash;
+  else history.pushState(null, "", hash);
 }
 
 // paintNav fills the two context lines and the prev/next/position readout from the board's own Objective/KR
@@ -960,10 +990,9 @@ function paintNav(ctx) {
 function paintRail(cell) {
   const rail = $(".ip-rail");
   if (!rail) return;
-  rail.replaceChildren();
   const stages = shownStages();
   const glyphs = stages.map((s) => $(`[data-stage="${s}"] .ip-glyph`)).filter(Boolean);
-  if (glyphs.length < 2) return;
+  while (rail.children.length >= glyphs.length && rail.lastChild) rail.lastChild.remove();
   let through = 0;
   for (const s of stages) {
     if ((cell?.pipeline?.find((p) => p.stage === s)?.status || "pending") !== "passed") break;
@@ -973,9 +1002,11 @@ function paintRail(cell) {
   for (let i = 0; i < glyphs.length - 1; i++) {
     const a = glyphs[i].getBoundingClientRect(), b = glyphs[i + 1].getBoundingClientRect();
     const cx = a.left + a.width / 2 - base.left;
-    rail.append(el("div", { class: "ip-rail-seg", dataset: { solid: String(i < through) }, style: {
-      left: `${cx - 1}px`, top: `${a.bottom - base.top}px`, height: `${Math.max(0, b.top - a.bottom)}px`,
-    } }));
+    const seg = rail.children[i] || rail.appendChild(el("div", { class: "ip-rail-seg" }));
+    if (seg.dataset.solid !== String(i < through)) seg.dataset.solid = String(i < through);
+    seg.style.left = `${cx - 1}px`;
+    seg.style.top = `${a.bottom - base.top}px`;
+    seg.style.height = `${Math.max(0, b.top - a.bottom)}px`;
   }
 }
 
@@ -999,7 +1030,9 @@ function paintShell(ctx) {
   if (!S.panel) return;
   const cell = ctx?.cell;
   const handle = S.handle;
-  S.panel.dataset.handle = handle;
+  // The title can lead the view. Only bind the panel to the item once its actions and records are ready.
+  if (ctx?.view) S.panel.dataset.handle = handle;
+  else delete S.panel.dataset.handle;
   // A previous open on this same panel may have hidden the intro for an unknown handle
   // (paintError below); painting a new one always starts from it shown again.
   $(".ip-intro").hidden = false;
@@ -1010,16 +1043,26 @@ function paintShell(ctx) {
     btn.setAttribute("aria-label", t(key));
     btn.title = t(key);
   }
-  paintNav(ctx);
-  $("[data-item-handle]").textContent = handle; // goal item 5: the item's own handle, not just its title
-  $("[data-item-title]").textContent = cell?.title || handle;
-  paintPanelPhrase(S.panel, phraseOf(cell));
-  paintReturn(ctx?.view?.return || cell?.headline?.return, ctx?.view?.as_of);
-  patchPlanning($("[data-phrase]"), { deadline: ctx?.view ? ctx.view.dossier.deadline : cell?.deadline });
+  if (changed("nav", handle, ctx?.objective, ctx?.kr, ctx?.order?.map(c => c.handle))) paintNav(ctx);
+  else S.order = ctx?.order || [];
+  if (changed($("[data-item-title]"), handle, cell?.title)) {
+    $("[data-item-handle]").textContent = handle;
+    $("[data-item-title]").textContent = cell?.title || handle;
+  }
+  const phrase = $("[data-phrase]");
+  const deadline = ctx?.view ? ctx.view.dossier.deadline : cell?.deadline;
+  if (changed(phrase, S.panel.dataset.handle, phraseOf(cell), deadline)) {
+    paintPanelPhrase(S.panel, phraseOf(cell));
+    patchPlanning(phrase, { deadline });
+  }
+  const ret = ctx?.view?.return || cell?.headline?.return;
+  if (changed($("[data-item-return]"), ret)) paintReturn(ret, ctx?.view?.as_of);
+  if (!ctx?.view) return;
   for (const s of STAGES) {
     const step = cell?.pipeline?.find((p) => p.stage === s);
     const sec = $(`[data-stage="${s}"]`);
     const status = step?.status || "pending";
+    if (!changed(sec, step, cell?.headline?.stage === s, s === "merge" && ctx.view.merge_name)) continue;
     sec.dataset.status = status;
     sec.dataset.current = String(cell?.headline?.stage === s);
     sec.querySelector(".ip-word").textContent = t(`detail.stage.${s === "merge" ? ctx?.view?.merge_name || "merge" : s}`);
@@ -1027,36 +1070,29 @@ function paintShell(ctx) {
     glyph.dataset.status = status;
     glyph.textContent = GLYPH[status] || GLYPH.pending;
     glyph.setAttribute("aria-label", word(status));
-    sec.querySelector(".ip-meta").textContent = status === "skipped" ? (step.skip_reason ? t(`detail.skip.${step.skip_reason}`) : word("skipped")) : "";
+    if (status === "skipped") sec.querySelector(".ip-meta").textContent = step.skip_reason ? t(`detail.skip.${step.skip_reason}`) : word("skipped");
     const dur = [];
     if (step?.working_seconds != null) dur.push(`${t("run.working")} ${elapsedText(step.working_seconds)}`);
     if (step?.waiting_seconds != null && (step.waiting_seconds > 0 || step.working_seconds == null)) dur.push(`${t("run.waiting")} ${elapsedText(step.waiting_seconds)}`);
     sec.querySelector(".ip-dur").textContent = dur.join(" · ");
   }
-  paintRail(cell);
   syncNoteSections(cell);
 }
 
-function setContentHidden(hidden) {
-  for (const sel of ['[data-section="pipeline"]', ".ip-goal", ".ip-attempts", ".ip-records"]) {
-    const n = $(sel);
-    if (n) n.hidden = hidden;
-  }
+function skeletons(height) {
+  const slot = el("div", { class: "ip-loading", dataset: { loading: "", skeleton: "" } }, skeleton("detail"));
+  if (height) slot.style.height = height + "px";
+  $(".ip-intro").after(slot);
 }
 
-function clearLoading() {
+function showContent() {
+  const pipeline = $(".ip-pipeline");
+  if (!pipeline.hidden && !pipeline.inert) return;
   $("[data-loading]")?.remove();
-}
-
-function skeletons() {
-  let slot = $("[data-loading]");
-  if (!slot) {
-    slot = el("div", { class: "ip-loading", dataset: { loading: "", skeleton: "" } });
-    $(".ip-intro")?.after(slot);
-  }
-  slot.dataset.skeleton = "";
-  slot.replaceChildren(skeleton("detail"));
-  return () => {};
+  if (pipeline.inert) $("[data-item-body]").replaceChildren($(".ip-intro"), ...content());
+  else pipeline.hidden = false;
+  S.rail.disconnect();
+  S.rail.observe($(".ip-pipeline"));
 }
 
 // ---- Files: what an item without a repository delivered, a bundle of untrusted files ------------------------------------
@@ -1095,37 +1131,38 @@ function saveFile(path, body) {
 // fileRow: the path opens the file in the page, or saves it when the page cannot show it.
 function fileRow(file) {
   const view = el("div", { class: "ip-file-view", hidden: true });
-  let expanded = false;
-  const load = async (use) => {
-    try {
-      use(await artifactBody(file.artifact_sha256, "other"));
-    } catch {
-      expanded = true;
-      view.replaceChildren(el("p", { class: "muted small" }, t("detail.files.unavailable")));
-      name.setAttribute("aria-expanded", "true");
-      reveal(view, true);
-    }
-  };
+  const unavailable = () => changeHeight(view, () => view.replaceChildren(el("p", { class: "muted small" }, t("detail.files.unavailable"))));
+  const load = () => artifactBody(file.artifact_sha256, "other");
+  const download = () => load().then(body => saveFile(file.path, body)).catch(() => {
+    unavailable();
+    name.setAttribute("aria-expanded", "true");
+    reveal(view, true, { symmetric: true });
+  });
+  let pending;
   const open = () => {
-    if (expanded) {
-      expanded = false;
-      name.setAttribute("aria-expanded", "false");
-      reveal(view, false);
-      return;
+    const expanded = name.getAttribute("aria-expanded") !== "true";
+    name.setAttribute("aria-expanded", String(expanded));
+    if (expanded && !pending) {
+      view.replaceChildren(el("p", { class: "muted small" }, t("detail.note.loading")));
+      pending = load().then((body) => {
+        if (!view.isConnected) return;
+        const shown = filePreview(file.path, body);
+        if (shown) return changeHeight(view, () => view.replaceChildren(shown));
+        if (name.getAttribute("aria-expanded") === "true" && !view.closest("[inert]")) saveFile(file.path, body);
+        name.setAttribute("aria-expanded", "false");
+        reveal(view, false, { animated: false });
+        pending = null;
+      }).catch(() => {
+        unavailable();
+        pending = null;
+      });
     }
-    load((body) => {
-      const shown = filePreview(file.path, body);
-      if (!shown) return saveFile(file.path, body);
-      expanded = true;
-      view.replaceChildren(shown);
-      name.setAttribute("aria-expanded", "true");
-      reveal(view, true);
-    });
+    reveal(view, expanded, { symmetric: true });
   };
   const name = el("button", { type: "button", class: "ip-ev ip-file-path mono", "aria-expanded": "false", onclick: open }, file.path);
-  return el("li", { dataset: { file: file.path } },
+  return el("li", { dataset: { file: file.path, artifact: file.artifact_sha256 } },
     el("div", { class: "ip-file-row" }, name, el("span", { class: "muted small tabular ip-file-size" }, fmtBytes(file.size)),
-      el("button", { type: "button", class: "btn btn-ghost btn-sm ip-file-dl", dataset: { i18n: "detail.artifacts.download" }, onclick: () => load((body) => saveFile(file.path, body)) }, t("detail.artifacts.download"))),
+      el("button", { type: "button", class: "btn btn-ghost btn-sm ip-file-dl", dataset: { i18n: "detail.artifacts.download" }, onclick: download }, t("detail.artifacts.download"))),
     view);
 }
 
@@ -1135,17 +1172,30 @@ function syncFiles(ctx, view) {
   const bundle = canReadArtifacts(ctx) && (view.artifacts || []).some((a) => a.sha256 === sha && a.type === "bundle");
   const existing = $(".ip-files");
   if (bundle && existing?.dataset.bundle === sha) return;
-  existing?.remove();
-  if (!bundle) return;
-  const list = el("ul", { class: "ip-file-list" });
-  const section = el("section", { class: "ip-files", dataset: { section: "files", bundle: sha } }, el("h3", { class: "ip-label", dataset: { i18n: "detail.files.title" } }, t("detail.files.title")), list);
-  $(".ip-intro").after(section);
-  artifactBody(sha, "bundle")
-    .then((body) => list.append(...JSON.parse(new TextDecoder().decode(body)).map(fileRow)))
-    .catch(() => {
-      delete section.dataset.bundle; // the next repaint tries again
-      list.replaceWith(el("p", { class: "muted small" }, t("detail.files.listUnavailable")));
+  if (!bundle) return existing?.remove();
+  const section = existing || el("section", { class: "ip-files", dataset: { section: "files" } },
+    el("h3", { class: "ip-label", dataset: { i18n: "detail.files.title" } }, t("detail.files.title")),
+    el("ul", { class: "ip-file-list" }));
+  if (!existing) $(".ip-intro").after(section);
+  section.dataset.bundle = sha;
+  artifactBody(sha, "bundle").then(body => {
+    if (!section.isConnected || section.inert || section.dataset.bundle !== sha) return;
+    const files = JSON.parse(new TextDecoder().decode(body));
+    const list = section.querySelector("ul");
+    const previous = new Map([...list.children].map(row => [row.dataset.file, row]));
+    const rows = files.map(file => {
+      const old = previous.get(file.path);
+      if (old && old.dataset.artifact === file.artifact_sha256) return old;
+      const row = fileRow(file);
+      if (old?.querySelector('[aria-expanded="true"]')) row.querySelector(".ip-file-path").click();
+      return row;
     });
+    list.replaceChildren(...rows);
+  }).catch(() => {
+    if (section.dataset.bundle !== sha) return;
+    delete section.dataset.bundle;
+    section.querySelector("ul").replaceChildren(el("li", { class: "muted small" }, t("detail.files.listUnavailable")));
+  });
 }
 
 // ---- What it did: structured delivery summary + on-demand diff / design reader ------------------------------------------
@@ -1173,14 +1223,13 @@ function verifiedTests(view) {
   });
 }
 
-function renderChangeSection(ctx, view) {
+function renderChangeSection(ctx, view, tests) {
   const ch = view?.change;
   if (!ch || typeof ch !== "object") return null;
   const closeout = ch.closeout || {};
   const origin = String(closeout.changed || "").trim();
   const changed = origin === "Changed on the external system" ? t("detail.change.external") : origin;
   const decision = String(closeout.decision || "").trim();
-  const tests = verifiedTests(view);
   const areas = Array.isArray(ch.areas) ? ch.areas.filter((a) => a && a.component) : [];
   const docs = Array.isArray(ch.docs_changed) ? ch.docs_changed.filter(Boolean) : [];
   const canViewPatch = Boolean(ctx?.isHuman && (ch.patch_url || ch.patch_ref));
@@ -1230,172 +1279,233 @@ function renderChangeSection(ctx, view) {
     // view (owner decision, superseding the earlier separate doc reader): both toggle the one
     // diffSlot, fetching the patch at most once. A changed markdown file renders formatted inside
     // its own per-file panel (renderDiffViewer), not as a second tree.
-    const diffSlot = el("div", { class: "ip-diff-slot", dataset: { diffSlot: "" } });
+    const diffSlot = el("div", { class: "ip-diff-slot", dataset: { diffSlot: "", patch: ch.patch_ref || ch.patch_url } });
     diffSlot.hidden = true;
-    let diffLoaded = false;
+    let pending;
 
     const labelKey = (btn) => btn.dataset.changeAction === "design" ? "detail.change.readDesign" : "detail.change.viewDiff";
     const hideKey = (btn) => btn.dataset.changeAction === "design" ? "detail.change.hideDesign" : "detail.change.hideDiff";
     const buttons = [];
-    const toggle = async () => {
+    const toggle = () => {
       const open = buttons[0].getAttribute("aria-expanded") !== "true";
       for (const btn of buttons) {
         btn.setAttribute("aria-expanded", String(open));
         btn.textContent = t(open ? hideKey(btn) : labelKey(btn));
       }
-      if (!open) {
-        reveal(diffSlot, false);
-        return;
-      }
-      if (!diffLoaded) {
+      if (open && !pending) {
         diffSlot.replaceChildren(el("p", { class: "muted small" }, t("detail.change.loading")));
-        reveal(diffSlot, true);
-        try {
-          const patchText = await loadPatch(ch);
+        pending = loadPatch(ch).then((patchText) => {
           if (!diffSlot.isConnected) return;
-          diffSlot.replaceChildren(renderDiffViewer(parseUnifiedDiff(patchText)));
-          diffLoaded = true;
-        } catch {
-          if (diffSlot.isConnected) diffSlot.replaceChildren(el("p", { class: "muted small" }, t("detail.change.unavailable")));
-        }
-        return;
+          const diff = renderDiffViewer(parseUnifiedDiff(patchText));
+          changeHeight(diffSlot, () => diffSlot.replaceChildren(diff));
+        }).catch(() => {
+          changeHeight(diffSlot, () => diffSlot.replaceChildren(el("p", { class: "muted small" }, t("detail.change.unavailable"))));
+          pending = null;
+        });
       }
-      reveal(diffSlot, true);
+      reveal(diffSlot, open, { symmetric: true });
     };
 
     const diffBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm ip-change-btn", dataset: { changeAction: "diff" }, "aria-expanded": "false", onclick: toggle }, t("detail.change.viewDiff"));
     buttons.push(diffBtn);
-    const actions = [diffBtn];
     if (docs.length) {
       const docBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm ip-change-btn", dataset: { changeAction: "design" }, "aria-expanded": "false", onclick: toggle }, t("detail.change.readDesign"));
       buttons.push(docBtn);
-      actions.push(docBtn);
     }
 
-    children.push(el("div", { class: "ip-change-actions" }, ...actions), diffSlot);
+    children.push(el("div", { class: "ip-change-actions" }, ...buttons), diffSlot);
   }
 
   return el("section", { class: "ip-change", dataset: { section: "change" } }, ...children);
 }
 
 // ---- paintContent fills the loaded view into the sections, then the footer.
-function paintContent(entry, { quiet = false } = {}) {
+const signatures = new Map();
+
+function changed(part, ...data) {
+  const key = JSON.stringify([getLang(), ...data]);
+  if (signatures.get(part) === key) return false;
+  signatures.set(part, key);
+  return true;
+}
+
+// Match a disclosure by its role within the section, or by its run for artifact groups.
+function replaceRows(section, rows) {
+  const open = new Set([...section.querySelectorAll("details[open]")].map(d => d.parentNode.dataset.artifactGroup || d.className));
+  section.replaceChildren(...rows);
+  for (const d of section.querySelectorAll("details")) {
+    if (open.has(d.parentNode.dataset.artifactGroup || d.className)) d.open = true;
+  }
+}
+
+function paintContent(entry) {
   const ctx = S.ctx;
   const { cell, view } = entry;
   const d = view.dossier;
-  const item = { dossier_id: d.id, handle: S.handle, state: d.state, view };
-  clearLoading();
-  setContentHidden(false);
-  const merge = $('[data-stage="merge"]');
-  merge.hidden = Boolean(view.no_target || view.operation);
-  merge.querySelector(".ip-word").textContent = t(`detail.stage.${view.merge_name || "merge"}`);
-  $("[data-operation]")?.remove();
+  showContent();
+  const pipeline = $(".ip-pipeline");
+  const item = { dossier_id: d.id, handle: S.handle, state: d.state, view,
+    active: () => pipeline.isConnected && !pipeline.closest("[inert]") };
+  const body = $("[data-item-body]");
+  const top = body.scrollTop;
+  const focused = document.activeElement;
+  const box = body.getBoundingClientRect();
+  const anchor = S.entry && top ? document.elementFromPoint(box.left + box.width / 2, box.top + 1) : null;
+  const offset = anchor?.getBoundingClientRect().top;
   const me = principalId(ctx.me);
-  if (view.operation) {
-    const { place, state } = view.operation;
-    const key = `detail.operation.${state}`;
-    let label = t(key);
-    if (state === "authorization_required") label = waitingLabel(view.wait?.for, me, key);
-    if (state === "outcome_unknown") {
-      label = t(key, { answer: waitingLabel(view.wait?.for, me, "detail.operation.answer") });
+  const merge = $('[data-stage="merge"]');
+  if (changed("operation", view.operation, view.no_target, view.wait?.for)) {
+    merge.hidden = Boolean(view.no_target || view.operation);
+    $("[data-operation]")?.remove();
+    $("[data-no-target]")?.remove();
+    if (view.no_target) merge.after(el("p", { class: "ip-no-target muted small", dataset: { noTarget: "" } }, t("detail.noTarget")));
+    if (view.operation) {
+      const { place, state } = view.operation;
+      const key = `detail.operation.${state}`;
+      let label = t(key);
+      if (state === "authorization_required") label = waitingLabel(view.wait?.for, me, key);
+      if (state === "outcome_unknown") {
+        label = t(key, { answer: waitingLabel(view.wait?.for, me, "detail.operation.answer") });
+      }
+      $('[data-stage="work"]').after(el("p", { class: "ip-no-target muted small", dataset: { operation: state } },
+        t("detail.operation", { place, state: label })));
     }
-    $('[data-stage="work"]').after(el("p", { class: "ip-no-target muted small", dataset: { operation: state } },
-      t("detail.operation", { place, state: label })));
   }
-  document.querySelectorAll("[data-repository]").forEach((line) => line.remove());
-  $('[data-stage="work"]').after(...(view.repositories || []).map((r) => el("p", { class: "ip-no-target muted small", dataset: { repository: r.repo_id } },
-    [r.name || r.repo_id, t(`detail.repository.${r.state}`), oneLine(r.ref || "", 60), oneLine(r.reason || "", 120)].filter(Boolean).join(" · "))));
-  document.querySelectorAll("[data-landed-commit]").forEach((line) => line.remove());
+  if (changed("repositories", view.repositories)) {
+    pipeline.querySelectorAll("[data-repository]").forEach((line) => line.remove());
+    $('[data-stage="work"]').after(...(view.repositories || []).map((r) => el("p", { class: "ip-no-target muted small", dataset: { repository: r.repo_id } },
+      [r.name || r.repo_id, t(`detail.repository.${r.state}`), oneLine(r.ref || "", 60), oneLine(r.reason || "", 120)].filter(Boolean).join(" · "))));
+  }
   const stays = d.state === "cancelled" || d.state === "parked";
-  merge.after(...(view.landed_commits || []).map((c) => el("p", { class: "ip-no-target muted small", dataset: { landedCommit: c.commit } },
-    t(stays ? "detail.landed.stays" : "detail.landed.open", { commit: oneLine(c.commit, 12), branch: c.branch }))));
-  $("[data-no-target]")?.remove();
-  if (view.no_target) merge.after(el("p", { class: "ip-no-target muted small", dataset: { noTarget: "" } }, t("detail.noTarget")));
+  if (changed("landed", view.landed_commits, stays)) {
+    pipeline.querySelectorAll("[data-landed-commit]").forEach((line) => line.remove());
+    merge.after(...(view.landed_commits || []).map((c) => el("p", { class: "ip-no-target muted small", dataset: { landedCommit: c.commit } },
+      t(stays ? "detail.landed.stays" : "detail.landed.open", { commit: oneLine(c.commit, 12), branch: c.branch }))));
+  }
   paintShell(entry);
   syncFiles(ctx, view);
   const conflict = view.conflicts?.some(c => !c.resolved_at);
-  $("[data-item-conflict]").replaceChildren(...(conflict ? [
+  if (changed($("[data-item-conflict]"), conflict)) $("[data-item-conflict]").replaceChildren(...(conflict ? [
     el("span", { class: "pill pill-warn", dataset: { steerConflict: "" } }, t("inbox.conflict")),
   ] : []));
-  const body = $("[data-item-body]");
-  const top = body.scrollTop;
-  const changeSec = view.return && !deliveryIsCurrent(d, view) ? null : renderChangeSection(ctx, view);
-  const existingChange = $(".ip-change");
-  if (changeSec) {
-    if (existingChange) existingChange.replaceWith(changeSec);
-    else $(".ip-pipeline").before(changeSec);
-  } else {
-    existingChange?.remove();
+  const change = view.return && !deliveryIsCurrent(d, view) ? null : view.change;
+  const tests = change && verifiedTests(view);
+  if (changed("change", change, tests, ctx.isHuman)) {
+    const changeSec = change && renderChangeSection(ctx, view, tests);
+    const existingChange = $(".ip-change");
+    if (!changeSec) existingChange?.remove();
+    else if (!existingChange) pipeline.before(changeSec);
+    else {
+      const oldDiff = existingChange.querySelector("[data-diff-slot]");
+      const newDiff = changeSec.querySelector("[data-diff-slot]");
+      if (oldDiff && newDiff && oldDiff.dataset.patch === newDiff.dataset.patch) {
+        newDiff.replaceWith(oldDiff);
+        changeSec.querySelector(".ip-change-actions").replaceWith(existingChange.querySelector(".ip-change-actions"));
+      } else if (oldDiff && !oldDiff.hidden && newDiff) {
+        changeSec.querySelector("[data-change-action]").click();
+      }
+      existingChange.replaceWith(changeSec);
+    }
   }
   const checks = d.intent?.acceptance || [];
   const goal = $(".ip-goal");
-  delete goal.dataset.skeleton;
-  const goalContent = [el("h3", { class: "ip-label" }, t("detail.goal")), ...goalBlocks(d.intent?.goal || "")];
-  if (view.wait) {
-    const w = view.wait;
-    const wait = [w.detail && waitDetailText(w), w.for && principal({ id: w.for, kind: "human" }), w.since && agoText(w.since, view.as_of),
-      w.until ? t("wait.until", { time: fmtTime(w.until) }) : w.until_unavailable && t("wait.noDeadline")];
-    goalContent.push(el("p", { class: "muted small", dataset: { wait: "" } }, wait.filter(Boolean).join(" · ")));
-  }
-  const commandChecks = checks.filter((c) => c.kind === "probe" || c.kind === "mutation");
-  if (commandChecks.length) {
-    const probes = latestProbes(view);
-    const passed = commandChecks.filter((c) => probes.some((p) => p.check_id === c.id && p.result === "pass")).length;
-    goalContent.push(el("p", { class: "muted small" }, t("detail.acceptance", { n: commandChecks.length, p: passed })));
-    const beforeLanding = commandChecks.filter(c => c.before_landing);
-    if (beforeLanding.length) {
-      goalContent.push(el("p", { class: "muted small" }, t("detail.beforeLanding", { checks: beforeLanding.map(c => c.id).join(", ") })));
+  const passedIDs = latestProbes(view).filter(p => p.result === "pass").map(p => p.check_id);
+  if (changed(goal, d.intent?.goal, checks, view.wait, passedIDs, d.required_capabilities, view.comments)) {
+    const expanded = goal.querySelector(".ip-goal-toggle")?.getAttribute("aria-expanded") === "true";
+    const goalContent = [el("h3", { class: "ip-label" }, t("detail.goal")), ...goalBlocks(d.intent?.goal || "", expanded)];
+    if (view.wait) {
+      const w = view.wait;
+      const wait = [w.detail && waitDetailText(w), w.for && principal({ id: w.for, kind: "human" }), w.since && agoText(w.since, view.as_of),
+        w.until ? t("wait.until", { time: fmtTime(w.until) }) : w.until_unavailable && t("wait.noDeadline")];
+      goalContent.push(el("p", { class: "muted small", dataset: { wait: "" } }, wait.filter(Boolean).join(" · ")));
     }
+    const commandChecks = checks.filter((c) => c.kind === "probe" || c.kind === "mutation");
+    if (commandChecks.length) {
+      const passed = commandChecks.filter(c => passedIDs.includes(c.id)).length;
+      goalContent.push(el("p", { class: "muted small" }, t("detail.acceptance", { n: commandChecks.length, p: passed })));
+      const beforeLanding = commandChecks.filter(c => c.before_landing);
+      if (beforeLanding.length) {
+        goalContent.push(el("p", { class: "muted small" }, t("detail.beforeLanding", { checks: beforeLanding.map(c => c.id).join(", ") })));
+      }
+    }
+    if (d.required_capabilities?.length) {
+      goalContent.push(el("p", { class: "muted small", dataset: { routing: "" } }, t("detail.routing", { words: routingWords(d.required_capabilities) })));
+    }
+    if (view.comments?.length) {
+      goalContent.push(el("h3", { class: "ip-label" }, t("detail.comments")),
+        el("ul", {}, view.comments.map(c => el("li", {}, c.author, " · ", c.text, " · ",
+          t("detail.comment." + (c.decision || "pending")), c.delivery ? " · " + c.delivery : "", c.reason ? " · " + c.reason : ""))));
+    }
+    goal.replaceChildren(...goalContent);
   }
-  if (d.required_capabilities?.length) {
-    goalContent.push(el("p", { class: "muted small", dataset: { routing: "" } }, t("detail.routing", { words: routingWords(d.required_capabilities) })));
-  }
-  if (view.comments?.length) {
-    goalContent.push(el("h3", { class: "ip-label" }, t("detail.comments")),
-      el("ul", {}, view.comments.map(c => el("li", {}, c.author, " · ", c.text, " · ",
-        t("detail.comment." + (c.decision || "pending")), c.delivery ? " · " + c.delivery : "", c.reason ? " · " + c.reason : ""))));
-  }
-  goal.replaceChildren(...goalContent);
-  const messagesSec = renderMessagesSection(view);
-  const existingMessages = $('[data-section="messages"]');
-  if (messagesSec) {
-    if (existingMessages) existingMessages.replaceWith(messagesSec);
+  if (changed("messages", view.live_messages)) {
+    const messagesSec = renderMessagesSection(view);
+    const existingMessages = $('[data-section="messages"]');
+    if (!messagesSec) existingMessages?.remove();
+    else if (existingMessages) existingMessages.replaceWith(messagesSec);
     else $(".ip-attempts").before(messagesSec);
-  } else {
-    existingMessages?.remove();
   }
-  $(".ip-attempts").replaceChildren(...attemptsBlock(ctx, view));
+  const attempts = $(".ip-attempts");
+  const runs = (view.attempts || []).map(a => attemptRun(a, view));
+  const transcripts = (view.attempts || []).map(a => attemptTranscript(ctx, a, view));
+  if (changed(attempts, view.attempts, runs, transcripts)) {
+    replaceRows(attempts, attemptsBlock(ctx, view));
+  }
   for (const s of STAGES) {
     const sec = $(`[data-stage="${s}"]`);
     const bodyEl = sec.querySelector(".ip-stage-body");
     const skipped = sec.dataset.status === "skipped";
-    delete bodyEl.dataset.skeleton;
-    bodyEl.replaceChildren(...(skipped ? [] : stageBody(ctx, item, s, cell)));
-    reveal(bodyEl, !(skipped || sec.querySelector(".ip-stage-head").getAttribute("aria-expanded") !== "true"), { animated: false });
-    sec.querySelector(".ip-stage-head").disabled = skipped;
-    if (!skipped) {
-      sec.querySelector(".ip-meta").replaceChildren(el("span", {}, [s === "work" ? workMeta(stepOf(cell, s), view) : "", summaryText(view, s, cell, me)].filter(Boolean).join(" · ")));
+    const head = sec.querySelector(".ip-stage-head");
+    const step = stepOf(cell, s);
+    const parts = stageParts(view, s, step);
+    const extra = {
+      work: [d.delivery, deliveryIsCurrent(d, view), view.artifacts?.length, view.stage_artifacts?.filter(g => g.stage === s)],
+      verify: checks,
+      merge: [view.merge_name, view.decisions?.at(-1)],
+      confirm: [d.state, view.notes_after_delivery],
+    }[s];
+    if (changed(bodyEl, parts, extra, step?.status, parts.earlier.length && deliveryIsCurrent(d, view))) {
+      replaceRows(bodyEl, skipped ? [] : stageBody(ctx, item, s, step, parts));
+      head.disabled = skipped;
+      reveal(bodyEl, !skipped && head.getAttribute("aria-expanded") === "true", { animated: false });
     }
-    if (!quiet) animate(bodyEl, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
+    if (!skipped) {
+      const meta = sec.querySelector(".ip-meta");
+      const text = [s === "work" ? workMeta(step, view) : "", summaryText(view, s, cell, me)].filter(Boolean).join(" · ");
+      if (meta.textContent !== text) meta.replaceChildren(el("span", {}, text));
+    }
   }
-  // The real stage bodies just replaced the skeletons at whatever height they need, which moves every icon
-  // below the first one that grew or shrank; redraw the rail now that layout is final.
   paintRail(cell);
-  const open = (title, events = [], hashes = []) => ctx.openEvidence?.({ title, eventIDs: events, artifactHashes: hashes, dossierID: d.id });
-  const link = (key, n, events, hashes) => recordLink(t(`detail.records.${key}`, { n }), () => open(t(`detail.records.${key}`, { n, v: "" }).trim(), events, hashes));
-  $(".ip-records").replaceChildren(el("h3", { class: "ip-label" }, t("detail.records")), el("div", { class: "ip-records-line" },
-    link("intent", (view.intent_history || []).length, (view.intent_history || []).map((x) => x.event_id), []),
-    link("attempts", (view.attempts || []).length, [], (view.attempts || []).flatMap((a) => a.artifact_hashes || [])),
-    link("decisions", (view.decisions || []).length, (view.decisions || []).map((x) => x.event_id), []),
-    recordLink(el("span", {}, t("detail.records.cost", { v: "" }).trim(), " ", renderReading(view.cost, fmtUSD, { showBasis: false })),
-      () => open(t("detail.records.cost", { v: "" }).trim(), view.evidence?.event_ids, view.evidence?.artifact_hashes))),
-    historySection(view));
-  if (!S.bar?.querySelector("[data-reason-form]")) {
-    S.bar?.remove();
-    S.bar = actionBar(ctx, { dossier_id: d.id, handle: S.handle, state: d.state }, view);
+  const records = $(".ip-records");
+  const history = records.querySelector(".ip-history");
+  if (changed(records, view.intent_history, view.attempts, view.decisions, view.cost, view.evidence)) {
+    const open = (title, events = [], hashes = []) => ctx.openEvidence?.({ title, eventIDs: events, artifactHashes: hashes, dossierID: d.id });
+    const link = (key, n, events, hashes) => recordLink(t(`detail.records.${key}`, { n }), () => open(t(`detail.records.${key}`, { n, v: "" }).trim(), events, hashes));
+    const heading = el("h3", { class: "ip-label" }, t("detail.records"));
+    const line = el("div", { class: "ip-records-line" },
+      link("intent", (view.intent_history || []).length, (view.intent_history || []).map((x) => x.event_id), []),
+      link("attempts", (view.attempts || []).length, [], (view.attempts || []).flatMap((a) => a.artifact_hashes || [])),
+      link("decisions", (view.decisions || []).length, (view.decisions || []).map((x) => x.event_id), []),
+      recordLink(el("span", {}, t("detail.records.cost", { v: "" }).trim(), " ", renderReading(view.cost, fmtUSD, { showBasis: false })),
+        () => open(t("detail.records.cost", { v: "" }).trim(), view.evidence?.event_ids, view.evidence?.artifact_hashes)));
+    // The history node stays in place: moving it would drop the focus inside it.
+    if (history) {
+      records.children[0].replaceWith(heading);
+      records.children[1].replaceWith(line);
+    } else records.replaceChildren(heading, line, historySection(view));
+  }
+  if (changed("history", view.evidence?.event_ids, view.steer_texts)) history?.refresh(view);
+  if (!S.bar?.querySelector("[data-reason-form]") && changed("bar", d.state, d.owner, visibleItemAsks(view), ctx.isHuman)) {
+    S.bar?.dispose();
+    S.bar = actionBar(ctx, item, view);
     if (S.bar) S.panel.append(S.bar);
   }
-  body.scrollTop = top;
+  if (S.bar) Object.assign(S.bar.item, item);
+  if (focused && !focused.isConnected && focused.matches("button,summary")) {
+    const replacement = focused.dataset.action ? $(`[data-action="${CSS.escape(focused.dataset.action)}"]`) : null;
+    replacement?.focus({ preventScroll: true });
+  }
+  body.scrollTop = body.contains(anchor) ? body.scrollTop + anchor.getBoundingClientRect().top - offset : top;
   S.entry = entry;
   S.sig = entrySignature(entry);
 }
@@ -1414,7 +1524,7 @@ const routingWords = (list) => list.map((raw) => {
   return `${never ? "never" : name.includes("/") ? "worker" : "needs"}: ${name}`;
 }).join(", ");
 
-function goalBlocks(src) {
+function goalBlocks(src, expanded) {
   const [first, ...rest] = plainGoal(src).split(/\n\s*\n/);
   const text = el("p", { class: "ip-goal-text", dataset: { clamped: "" } }, first || "");
   const more = el("p", { class: "ip-goal-text ip-goal-rest" }, rest.join("\n\n"));
@@ -1438,10 +1548,16 @@ function goalBlocks(src) {
         });
       }
     }
-    if (rest.length) reveal(more, open);
+    if (rest.length) reveal(more, open, { symmetric: true });
   } }, t("detail.goal.more"));
-  toggle.hidden = !rest.length;
-  if (!rest.length) frame(() => { reveal(toggle, text.scrollHeight > text.clientHeight + 1); });
+  if (expanded) {
+    toggle.setAttribute("aria-expanded", "true");
+    toggle.textContent = t("detail.goal.less");
+    delete text.dataset.clamped;
+    more.hidden = !rest.length;
+  }
+  toggle.hidden = !rest.length && !expanded;
+  if (!rest.length && !expanded) frame(() => { reveal(toggle, text.scrollHeight > text.clientHeight + 1); });
   return [text, more, toggle];
 }
 
@@ -1449,25 +1565,19 @@ function goalBlocks(src) {
 // 1): the previous item's attempts, Records and action bar must never still sit underneath it just because
 // this item never got far enough to repaint them.
 function paintError(err) {
-  clearLoading();
-  for (const body of S.panel.querySelectorAll(".ip-stage-body")) delete body.dataset.skeleton;
-  delete $(".ip-goal").dataset.skeleton;
-  $(".ip-goal").hidden = false;
+  $("[data-item-body]").replaceChildren($(".ip-intro"), ...content());
+  S.entry = null;
+  signatures.clear();
   const message = err?.unknown ? t("detail.error.missing", { handle: S.handle }) : t("detail.error", { reason: err?.message || String(err) });
   $(".ip-goal").replaceChildren(el("div", { class: "ip-error", role: "alert" }, el("span", {}, message),
     err?.unknown ? null : el("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => { forgetItem(S.handle); openItem(S.ctx, S.handle, S.stage, true); } }, t("detail.retry"))));
-  for (const body of S.panel.querySelectorAll(".ip-stage-body")) body.replaceChildren();
-  $(".ip-attempts")?.replaceChildren();
-  $(".ip-records")?.replaceChildren();
-  $(".ip-change")?.remove();
-  $(".ip-files")?.remove();
-  S.bar?.remove();
+  S.bar?.dispose();
   S.bar = null;
   // An unknown handle (goal item 1) has no cell to show a title, phrase or six-stage pipeline
   // for; paintShell already drew that shell on open (it has only the handle to go on), so the
   // panel must hide it now and show only this message, with the handle exactly as typed.
   $(".ip-intro").hidden = Boolean(err?.unknown);
-  $('[data-section="pipeline"]').hidden = Boolean(err?.unknown);
+  $(".ip-pipeline").hidden = true;
 }
 
 // goStage scrolls to a named stage, or — when no stage is named — to the top of the panel: opening or stepping
@@ -1494,49 +1604,59 @@ function goStage(stage, { smooth = true } = {}) {
 // falls back to asking the board the one time it actually needs to.
 export async function openItem(ctx, handle, stage = "", force = false, known = null) {
   S.ctx = ctx;
-  if (S.closing) teardown();
   known ||= locate(boardSnapshot(), handle);
   handle = known?.cell.handle || handle;
   if (S.panel && S.handle === handle && !force) {
     if (stage) goStage(stage);
     return;
   }
-  const first = !S.panel;
+  const first = !S.panel || S.closing;
+  const switching = S.panel && S.handle !== handle;
   const seq = ++S.seq;
   const route = itemRoute(known?.cell);
+  if (switching) {
+    S.bar?.dispose();
+    S.bar = null;
+    for (const part of S.panel.querySelectorAll(".ip-body > :not(.ip-intro)")) part.inert = true;
+  }
   S.handle = handle;
   S.stage = stage;
-  S.entry = null;
+  if (switching || first) {
+    S.entry = null;
+    signatures.clear();
+  }
   let continued = false;
   if (first) {
+    if (S.closing && S.full !== !!route?.full) setFull(!!route?.full);
     S.full = !!route?.full;
     S.opener = document.activeElement !== document.body ? document.activeElement : null;
-    S.pushed = !route; // opening from any other hash pushes one entry; Back then closes
+    // Work and the feed push the item before loading this module. A direct link is already the page route.
+    S.pushed = !route || Boolean(ctx?.route?.hash && ctx.route.hash !== location.hash);
     continued = mount();
   }
   if (!route || (route.handle !== handle && !sameItem(known?.cell, route.handle))) setURL(handle, stage, S.full, !first || !!route);
-  // A step swaps the title/shell at once, before the new item's view has loaded; reset the scroll in the same
-  // task so the new item never flashes at the previous item's offset while paintContent's own restore (below)
-  // would otherwise keep it there (section 2.8).
-  if (!first && !stage) $("[data-item-body]").scrollTop = 0;
-  if (!first) for (const s of S.panel.querySelectorAll('.ip-change, .ip-files, [data-section="messages"]')) s.remove();
+  const body = $("[data-item-body]");
+  const height = first ? 0 : body.lastElementChild.getBoundingClientRect().bottom -
+    $(".ip-intro").nextElementSibling.getBoundingClientRect().top;
+  if (first) $(".ip-pipeline").hidden = true;
+  if (switching && !stage) body.scrollTop = 0;
   if (known) partial.set(handle, known);
   const hit = fresh(handle);
-  if (!first) animate($("[data-item-body]"), [{ opacity: 0.4 }, { opacity: 1 }], { dur: "fast" });
-  S.panel.focus({ preventScroll: true });
+  if (first || switching) S.panel.focus({ preventScroll: true });
   if (hit) {
-    paintContent(hit, { quiet: true });
+    paintContent(hit);
     goStage(stage, { smooth: false });
     return;
   }
-  setContentHidden(true);
-  paintShell(partial.get(handle));
+  if (!S.entry) paintShell(partial.get(handle));
   if (continued) skeletons();
-  const ready = loadEntry(handle, (c) => seq === S.seq && paintShell(c), known);
+  const ready = loadEntry(handle, (c) => seq === S.seq && !S.entry && paintShell(c), known);
   try {
-    const entry = await (continued ? ready : whenSlow(ready, () => (seq === S.seq ? skeletons() : null), { delay: 80 }));
+    const entry = await (continued || S.entry ? ready : whenSlow(ready, () => {
+      if (seq === S.seq && !$("[data-loading]")) skeletons(height);
+    }, { delay: first ? 80 : 120 }));
     if (seq !== S.seq) return;
-    paintContent(entry, { quiet: false });
+    paintContent(entry);
     goStage(stage, { smooth: false });
   } catch (err) {
     if (seq === S.seq) paintError(err);
@@ -1545,23 +1665,25 @@ export async function openItem(ctx, handle, stage = "", force = false, known = n
 
 function mount() {
   const pending = document.querySelector("[data-item-panel][data-pending-panel]:not([data-leaving])");
-  const { head, body, ...fresh } = build();
+  const fresh = S.closing ? S : build();
   const panel = pending || fresh.panel;
   const scrim = pending ? document.querySelector("[data-item-scrim][data-pending-panel]:not([data-leaving])") : fresh.scrim;
+  const head = fresh.head || panel.querySelector(".ip-head");
+  const body = fresh.body || panel.querySelector(".ip-body");
   if (pending) panel.replaceChildren(head, body);
   delete panel.dataset.pendingPanel;
   if (scrim) delete scrim.dataset.pendingPanel;
   S.panel = panel;
   S.scrim = scrim;
-  S.bar = null;
+  S.closing = false;
   S.syncRoute = true;
-  S.dragOffset = 0;
-  panel.dataset.full = S.full ? "1" : "";
-  document.body.dataset.itemFull = S.full ? "1" : "";
-  if (scrim) document.body.append(scrim);
-  document.body.append(panel);
+  panel.dataset.full = document.body.dataset.itemFull = S.full ? "1" : "";
+  if (!panel.isConnected) {
+    if (scrim) document.body.append(scrim);
+    document.body.append(panel);
+  }
   const toasts = document.getElementById("toast-stack");
-  if (toasts) body.before(toasts);
+  if (toasts && toasts.parentElement !== panel) body.before(toasts);
   document.body.dataset.itemOpen = "1";
   const sheet = panel.dataset.mode === "sheet";
   const onKey = (e) => keydown(e);
@@ -1570,12 +1692,15 @@ function mount() {
   // A width change (rotation, the side panel's own breakpoint) moves the glyph column; redraw the rail's
   // measured segments rather than leave them at the previous layout's positions.
   const onResize = () => paintRail(S.entry?.cell);
+  const observer = new ResizeObserver(onResize);
+  S.rail = observer;
   addEventListener("resize", onResize);
-  S.off = [() => keyHost.removeEventListener("keydown", onKey), () => removeEventListener("resize", onResize)];
+  S.off = [() => observer.disconnect(), () => keyHost.removeEventListener("keydown", onKey), () => removeEventListener("resize", onResize)];
   if (sheet) S.off.push(...sheetGestures(panel, head, body));
   S.layer = openLayer({
     node: panel,
-    continuing: Boolean(pending),
+    from: sheet ? "bottom" : "right",
+    tabs: sheet && document.querySelector(".nav-tabs"),
     backdrop: scrim,
     modal: sheet,
     // The desktop panel stays open while the reader uses the tree or another control.
@@ -1583,14 +1708,6 @@ function mount() {
     opener: S.opener,
     focus: panel,
     escape: (ev) => !ev.target.closest?.("input,textarea,select,[contenteditable]"),
-    exit: () => {
-      const off = S.dragOffset;
-      S.dragOffset = 0;
-      return [
-        { transform: off ? `translateY(${off}px)` : "none", opacity: 1 },
-        { transform: sheet ? "translateY(100%)" : "translateX(24px)", opacity: 0 },
-      ];
-    },
     onClose: () => {
       S.closing = true;
       S.seq++;
@@ -1606,48 +1723,43 @@ function mount() {
         S.syncRoute = false;
         const pushed = S.pushed;
         S.pushed = false;
-        if (pushed) history.back();
-        else if (itemRoute()) location.replace("#/work");
+        if (itemRoute()) {
+          if (pushed) history.back();
+          else location.replace(location.hash.split("/").slice(0, 2).join("/"));
+        }
       }
     },
-    onClosed: () => {
-      if (S.closing && S.panel === panel) teardown();
-    },
+    onClosed: teardown,
   });
-  if (!pending && !reduced()) {
-    slide(panel, { from: sheet ? "bottom" : "right", open: true }).then(() => panel.getAnimations?.().forEach((a) => a.cancel()));
-    if (scrim) animate(scrim, [{ opacity: 0 }, { opacity: 1 }], { dur: "panel" });
-  }
   return Boolean(pending);
 }
 
 function teardown() {
+  signatures.clear();
   S.off.forEach((f) => f());
   S.off = [];
+  S.width?.forEach(a => a.cancel());
   const toasts = $("#toast-stack");
   if (toasts) document.body.append(toasts);
   finishAnimations(S.panel);
-  finishAnimations(S.scrim);
   S.panel?.remove();
   S.scrim?.remove();
-  Object.assign(S, { panel: null, scrim: null, bar: null, layer: null, syncRoute: true, dragOffset: 0, closing: false, handle: "" });
+  Object.assign(S, { panel: null, scrim: null, bar: null, layer: null, width: null, syncRoute: true, closing: false, handle: "" });
   delete document.body.dataset.itemOpen;
   delete document.body.dataset.itemFull;
 }
 
 // closeVisual runs the shared layer close transition without mutating history (used on hashchange).
-function closeVisual(offset = 0) {
+function closeVisual() {
   if (!S.panel || S.closing) return;
   S.syncRoute = false;
-  S.dragOffset = offset;
   S.layer?.close();
 }
 
-// closeItem closes the panel and restores #/work: one history step back when opening pushed one, else a replace.
-export function closeItem(offset = 0) {
+// Return to the opening entry, or to the parent of a direct link.
+export function closeItem() {
   if (!S.panel || S.closing) return;
   S.syncRoute = true;
-  S.dragOffset = offset;
   S.layer?.close();
 }
 
@@ -1657,29 +1769,25 @@ export async function refreshItem(ctx, board, changed) {
   for (const [handle, entry] of partial) {
     if (!changed || changed.has(entry.cell.dossier_id)) forgetItem(handle);
   }
-  if (!S.panel || S.closing) return;
-  if (changed && !changed.has(currentCell()?.dossier_id)) return;
+  if (!S.panel || S.closing || !S.entry) return;
+  if (changed && !changed.has(S.entry.cell.dossier_id)) return;
   S.ctx = ctx;
   const seq = S.seq;
-  const known = locate(board, currentCell()?.dossier_id || S.handle);
+  const known = locate(board, S.entry.cell.dossier_id);
   if (!known) return;
   const entry = await loadEntry(S.handle, undefined, known).catch(() => null);
   if (!entry || seq !== S.seq || entrySignature(entry) === S.sig) return;
-  paintContent(entry, { quiet: true });
+  paintContent(entry);
 }
 
-function entrySignature({ cell, objective, kr, view }) {
-  return JSON.stringify([cell, objective, kr, { ...view, as_of: 0 }]);
+function entrySignature({ cell, objective, kr, view, order }) {
+  return JSON.stringify([cell, objective, kr, order?.map(c => c.handle), { ...view, as_of: 0 }]);
 }
 
 addEventListener("hashchange", () => {
   const route = itemRoute();
   if (!route) return void closeVisual();
-  if (S.panel && route.full !== S.full) {
-    S.full = route.full;
-    S.panel.dataset.full = route.full ? "1" : "";
-    document.body.dataset.itemFull = route.full ? "1" : "";
-  }
+  if (S.panel && route.full !== S.full) setFull(route.full);
   if (S.ctx && route.handle !== S.handle && !sameItem(currentCell(), route.handle)) {
     if (S.ctx.route?.view !== "work") openItem(S.ctx, route.handle, route.stage);
   } else if (S.panel && route.stage) goStage(route.stage);
@@ -1687,7 +1795,7 @@ addEventListener("hashchange", () => {
 
 onLangChange(() => {
   if (!S.panel || S.closing) return;
-  if (S.entry) paintContent(S.entry, { quiet: true });
+  if (S.entry) paintContent(S.entry);
   else paintShell(fresh(S.handle) || partial.get(S.handle));
 });
 
@@ -1704,6 +1812,7 @@ function keydown(e) {
     e.preventDefault();
     return void stepItem(e.key === "j" ? 1 : -1);
   }
+  if (!S.entry) return;
   if (e.key === "h" || e.key === "l") {
     const stages = shownStages();
     const at = stages.findIndex((s) => $(`[data-stage="${s}"]`)?.dataset.current === "true" || s === S.stage);
@@ -1713,27 +1822,18 @@ function keydown(e) {
     goStage(next);
     $(`[data-stage="${next}"] .ip-stage-head`).focus({ preventScroll: true });
   } else if ((e.key === "a" || e.key === "r") && S.entry?.view.dossier.state === "delivered" && S.bar) {
-    const item = { dossier_id: S.entry.view.dossier.id, handle: S.handle, state: "delivered", view: S.entry.view };
-    act(S.ctx, item, e.key === "a" ? "approve" : "reject");
+    act(S.ctx, S.bar.item, e.key === "a" ? "approve" : "reject");
   }
 }
 
 // ---- the phone sheet: dragging down from the header, or from a body scrolled to its top -------------------------------
 
 function sheetGestures(panel, head, body) {
-  const scrim = S.scrim;
   const height = () => panel.getBoundingClientRect().height || 1;
-  const move = (dy) => {
-    const y = Math.max(0, dy);
-    panel.style.transform = `translateY(${y}px)`;
-    if (scrim) scrim.style.opacity = String(Math.max(0, 1 - y / height()));
-  };
+  const move = (dy) => S.layer.drag(Math.max(0, Math.min(1, dy / height())));
   const release = (dy, vy) => {
-    if (dy > DISMISS_FRACTION * height() || vy > DISMISS_VELOCITY) return closeItem(Math.max(0, dy));
-    const spring = animate(panel, [{ transform: `translateY(${Math.max(0, dy)}px)` }, { transform: "translateY(0px)" }], { dur: reduced() ? 0 : "base" });
-    panel.style.transform = "translateY(0px)";
-    if (scrim) scrim.style.opacity = "1";
-    spring?.finished?.catch(() => {});
+    if (dy > DISMISS_FRACTION * height() || vy > DISMISS_VELOCITY) return closeItem();
+    S.layer.drag(null);
   };
   // Horizontal swipe on the header steps to the previous/next item in the KR (section 3.5); same thresholds as
   // the queue swipe (drag()'s own 10px/2x axis lock), committing past 96px or 0.5px/ms.

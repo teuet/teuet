@@ -2,6 +2,7 @@
 // selected item opens in the detail panel (lib/item-detail.js) and the tree never navigates away. render() paints
 // cache or skeleton and returns; the board hydrates in place, and every later update patches by data-key so nodes,
 // scroll and focus survive (R1, R5).
+import { patchList, sync } from "../lib/live.js";
 import { createMap } from "../lib/goal-map.js";
 import { boardLanes, boardView, primeBoard, sameItem } from "../lib/api.js";
 import { parseDate, principalId, shortID } from "../lib/format.js";
@@ -10,11 +11,11 @@ import { el, humanToken, renderErrorState, renderSwitch } from "../lib/component
 import { t } from "../lib/i18n.js";
 import { isTyping } from "../lib/keys.js";
 import { hasOpenLayer, openLayer } from "../lib/layer.js";
-import { slide, skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
+import { skeleton, whenSlow, scrollToAndFlash, isGliding, whenGlideEnds, frame, beginUpdate, finishAnimations, select, reveal, animate, reduced, observeLiveMotion, observeReveals } from "../lib/motion.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
-  createBlock, createRail, patchBlock, patchList, patchPlanning, patchRail, shownRows, step, stageName, statusName, outcomeText,
-  unfoldKR, expandAll, collapseAll, allExpanded, workerLabel, STAGES, EARLY_STAGES, LATE_STAGES,
+  createBlock, createRail, patchBlock, patchPlanning, patchRail, shownRows, step, stageName, statusName, outcomeText,
+  unfoldKR, expandAll, allExpanded, workerLabel, STAGES, EARLY_STAGES, LATE_STAGES,
 } from "../lib/tree.js";
 
 const KNOWN_STAGES = [...STAGES, ...EARLY_STAGES, ...LATE_STAGES];
@@ -54,17 +55,20 @@ let pendingPanel = null;
 function clearPendingPanel() {
   if (!pendingPanel) return false;
   const p = pendingPanel;
-  const dismissed = Boolean(p.dismissed);
-  if (!dismissed) {
-    p.replacing = true;
-    p.layer.close({ animated: false, restoreFocus: false });
-    if (p.opener?.isConnected) p.opener.focus({ preventScroll: true });
+  if (!p.layer.isOpen()) return true;
+  pendingPanel = null;
+  if (!loaded || !isDirectItemHash(hashParts().id)) p.layer.close({ animated: false });
+  else {
+    // The loaded detail takes over this node and its running layer.
+    p.opener?.focus({ preventScroll: true });
+    queueMicrotask(() => {
+      if (p.layer.isOpen()) p.layer.close({ animated: false, restoreFocus: false });
+    });
   }
-  return dismissed;
+  return false;
 }
 function showPendingPanel(handle, title = "") {
-  if (loaded) return;
-  if (pendingPanel?.dismissed) pendingPanel = null;
+  if (loaded && !pendingPanel) return;
   const phoneMode = !!globalThis.matchMedia?.("(max-width: 640px)").matches;
   if (!pendingPanel) {
     const opener = document.activeElement !== document.body ? document.activeElement : null;
@@ -90,46 +94,40 @@ function showPendingPanel(handle, title = "") {
       document.body.dataset.itemFull = "1";
     }
     document.body.append(panel);
-    document.body.dataset.itemOpen = "1";
-    const entry = { panel, scrim, opener, layer: null, replacing: false, dismissed: false };
-    entry.layer = openLayer({
+    const entry = { panel, opener };
+    entry.open = () => openLayer({
       node: panel,
       backdrop: scrim,
+      from: phoneMode ? "bottom" : "right",
+      tabs: phoneMode && document.querySelector(".nav-tabs"),
       modal: phoneMode,
       outside: phoneMode || ((target) => !target.closest("a, button, summary, input, select, textarea, [role=button], [tabindex='0']")),
       opener,
       focus: panel,
-      exit: () => [
-        { transform: "none", opacity: 1 },
-        { transform: phoneMode ? "translateY(100%)" : "translateX(24px)", opacity: 0 },
-      ],
       onClose: () => {
-        if (entry.replacing) return;
-        entry.dismissed = true;
+        delete document.body.dataset.itemOpen;
+        if (pendingPanel !== entry) return;
         if (W) {
           W.selected = "";
           markSelected();
         }
-        if (hashParts().id) window.history.replaceState(null, "", "#/work");
+        if (hashParts().id) {
+          if (W.ctx.route?.hash === location.hash) history.replaceState(null, "", location.hash.split("/").slice(0, 2).join("/"));
+          else history.back();
+        }
       },
       onClosed: () => {
-        queueMicrotask(() => {
-          if (panel.hasAttribute("data-pending-panel")) panel.remove();
-          if (scrim?.hasAttribute("data-pending-panel")) scrim.remove();
-          if (!document.querySelector("[data-item-panel]")) {
-            delete document.body.dataset.itemOpen;
-            delete document.body.dataset.itemFull;
-          }
-        });
+        panel.remove();
+        scrim?.remove();
+        delete document.body.dataset.itemFull;
         if (pendingPanel === entry) pendingPanel = null;
       },
     });
     pendingPanel = entry;
-    if (!reduced()) {
-      const entrance = slide(panel, { from: phoneMode ? "bottom" : "right", open: true });
-      const [animation] = panel.getAnimations();
-      entrance.then(() => animation?.cancel());
-    }
+  }
+  if (!pendingPanel.layer?.isOpen()) {
+    document.body.dataset.itemOpen = "1";
+    pendingPanel.layer = pendingPanel.open();
   }
   const nav = pendingPanel.panel.querySelector(".ip-context");
   const intro = pendingPanel.panel.querySelector(".ip-intro");
@@ -175,6 +173,20 @@ function unfoldTo(c) {
   if (blk) unfoldKR(blk, c);
 }
 
+// The router attaches a new page after render and then places the scroll: a jump waits for both.
+function whenShown(fn, jump = false) {
+  const { root, ctx } = W;
+  if (root.isConnected) return fn();
+  const y = window.scrollY;
+  const wait = () => {
+    if (W.root !== root || ctx.isCurrent?.(root) === false) return;
+    if (root.isConnected) {
+      if (!jump || !window.scrollY) fn();
+    } else if (!jump || window.scrollY === y) frame(wait);
+  };
+  frame(wait);
+}
+
 // selectCell reveals cell c's row: unfold its KR, mark it current, and glide if off-screen.
 function selectCell(c, resame, opts) {
   unfoldTo(c);
@@ -190,8 +202,7 @@ function selectCell(c, resame, opts) {
   const reveal = () => {
     if (row.isConnected) scrollToAndFlash(row, opts);
   };
-  if (row.isConnected) reveal();
-  else frame(reveal);
+  whenShown(reveal, true);
 }
 
 // pick selects an item: one history entry for the first selection, a replace for every move after it, so Back closes the panel.
@@ -427,9 +438,18 @@ window.addEventListener("scroll", () => {
 // toggleExpandAll flips every Key Result between all its rows and its first ones; syncExpandAllLabel
 // keeps its button's own wording ("Expand all" / "Collapse all") matching the tree's real fold
 // state, including after a reader opens or closes a KR by hand.
-function toggleExpandAll() {
-  if (allExpanded(W.tree)) collapseAll(W.tree);
-  else expandAll(W.tree);
+function toggleExpandAll(expand = !allExpanded(W.tree)) {
+  const place = holdPlace();
+  paintAll();
+  expandAll(W.tree, expand ? "all" : "");
+  // Rows under the sticky heading can still count as in view. Settle those before restoring the anchor.
+  for (const rows of W.tree.querySelectorAll(".kr-rows")) {
+    if (place.above(rows) && rows.getBoundingClientRect().bottom <= 140) finishAnimations(rows);
+  }
+  place.back();
+  // Scrolling to the anchor can compress the Objective header on the next frame.
+  const y = window.scrollY;
+  frame(() => { if (window.scrollY === y) place.back(); });
   syncExpandAllLabel();
   settleOffscreen();
   W.liveMotion?.sync();
@@ -444,9 +464,9 @@ function settleOffscreen(ready = W?.painted) {
   const w = W;
   const gen = (w._settleGen = (w._settleGen || 0) + 1);
   if (!ready || w.tree.hidden) return;
-  const arm = () => frame(() => frame(() => {
+  const arm = () => whenShown(() => frame(() => frame(() => {
     if (W === w && w._settleGen === gen && w.painted && !w.tree.hidden) w.tree.dataset.settled = "true";
-  }));
+  })));
   if (document.fonts && document.fonts.status !== "loaded") document.fonts.ready.then(arm);
   else arm();
 }
@@ -551,7 +571,7 @@ const rowsComplete = ({ kr, rows }) => rows !== undefined && rows.length === sho
 // out of sight. back() puts that one where it stood, whatever came or went above it since; above(node) says
 // that node stands before it.
 function holdPlace() {
-  if (!W.scrolled) return { above: () => false, back() {} };
+  if (!W.scrolled && !window.scrollY) return { above: () => false, back() {} };
   const seen = (n) => n.getBoundingClientRect().bottom > 140;
   const blk = W.tree.getBoundingClientRect().top < 0 ? [...W.tree.querySelectorAll(".kr")].find(seen) : null;
   const anchor = blk && [...blk.querySelectorAll(".kr-band, .w-row")].find(seen);
@@ -598,7 +618,7 @@ function paint(view, budget, fx) {
   }
   syncVisibility();
   paintKnown(view.known, fx);
-  paintPeople(view.people);
+  paintPeople(view.people, fx);
   const left = { n: budget };
   let complete = true;
   const plans = lanes.map((lane) => {
@@ -608,7 +628,7 @@ function paint(view, budget, fx) {
   });
   const selected = W.cells.get(W.selected);
   delete W.tree.dataset.settled;
-  patchList(W.tree, plans, {
+  patchList([[W.tree, plans]], {
     key: ({ lane }) => `o:${lane.objective.id}`,
     create: () => {
       const obj = createBlock(rowHooks);
@@ -661,17 +681,22 @@ function paintKnown(known, fx) {
   reveal(W.knownStrip, show, { animated: Boolean(fx?.on && W.painted), fx });
 }
 
-function paintPeople(people) {
-  const rows = people || [];
-  const sig = JSON.stringify(rows);
-  if (W._peopleSig === sig) return;
-  W._peopleSig = sig;
-  if (!rows.length) {
-    W.people.replaceChildren(el("p", { class: "people-empty muted" }, t("work.people.empty")));
-    return;
-  }
+function paintPeople(people, fx) {
   const listSep = t("work.people.sep");
-  W.people.replaceChildren(...rows.map((p) => {
+  const rows = people?.length ? people : [null];
+  patchList([[W.people, rows]], {
+    key: (p) => p ? `person:${p.member}` : "empty",
+    create: personRow,
+    update(row, p, settled) {
+      const sig = JSON.stringify(p);
+      if (settled && row._sig !== sig) sync(row, personRow(p));
+      row._sig = sig;
+    },
+    fx,
+  });
+
+  function personRow(p) {
+    if (!p) return el("p", { class: "people-empty muted", "data-key": "empty" }, t("work.people.empty"));
     const running = (p.running || []).length
       ? p.running.flatMap((it, i) => [
         i ? el("span", { class: "muted" }, listSep) : null,
@@ -697,12 +722,12 @@ function paintPeople(people) {
         reasons: (p.risk_reasons || []).map((r) => t(`work.people.risk.${r}`)).join(listSep),
       })) : null,
     ].filter(Boolean);
-    return el("div", { class: "people-row", dataset: { member: p.member, risk: String(Boolean(p.at_risk)) } },
+    return el("div", { class: "people-row", dataset: { key: `person:${p.member}`, member: p.member, risk: String(Boolean(p.at_risk)) } },
       el("span", { class: "people-member mono" }, p.member),
       el("span", { class: "people-running" }, ...running),
       waits.length ? el("span", { class: "people-waits muted" }, ...waits) : el("span", { class: "people-waits" }),
       el("span", { class: "people-meta" }, ...meta));
-  }));
+  }
 }
 
 let guideModule;
@@ -737,11 +762,31 @@ function patchStart(view, fx) {
   });
 }
 
-function syncVisibility() {
+function syncVisibility(animateMap = false) {
   const hasLanes = Boolean(W.view && boardLanes(W.view).length > 0);
   const people = W.viewMode === "people";
   W.viewBar.hidden = !hasLanes;
-  W.map.hidden = people || !hasLanes;
+  const { map } = W;
+  const clip = map.parentElement;
+  // Fold only the visible tail. Moving the scroll offset into the clip keeps the switch
+  // in place even when hiding the tree shortens the page below the current scroll position.
+  if (animateMap && !reduced() && !clip.style.maxHeight && (people ? window.scrollY : map.hidden)) {
+    const height = people ? clip.getBoundingClientRect().height - window.scrollY : innerHeight - W.viewBar.getBoundingClientRect().bottom;
+    if (height > 0) {
+      clip.style.maxHeight = `${height}px`;
+      if (people) window.scrollTo(0, 0);
+    }
+  }
+  reveal(map, !people && hasLanes, {
+    animated: animateMap, symmetric: true, clip,
+    onEnd: () => {
+      if (!clip.style.maxHeight || map.hidden) return;
+      const height = clip.getBoundingClientRect().height;
+      clip.style.maxHeight = "";
+      const extra = clip.getBoundingClientRect().height - height;
+      if (extra > 0) window.scrollBy(0, extra);
+    },
+  });
   W.expandButton.hidden = people || !hasLanes;
   W.tree.hidden = people;
   W.people.hidden = !people;
@@ -753,12 +798,9 @@ function setViewMode(mode) {
   if (W.viewMode === next) return;
   W.viewMode = next;
   W.viewSwitch.setValue(next);
-  syncVisibility();
-  if (!reduced()) {
-    for (const panel of next === "people" ? [W.people] : [W.map, W.tree]) {
-      if (!panel.hidden) animate(panel, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
-    }
-  }
+  syncVisibility(true);
+  const panel = next === "people" ? W.people : W.tree;
+  if (!reduced()) animate(panel, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
   if (next === "goal") settleOffscreen();
   W.liveMotion?.sync();
   W.reveals?.sync();
@@ -867,10 +909,19 @@ const WORK_SHORTCUTS = [
 const [[fold], [expand], [previous, nextObjective], [flight], [approve, reject]] = WORK_SHORTCUTS.map(([keys]) => keys.split(" / "));
 
 function openReason(c) {
-  W.main.querySelector(".w-reason")?.remove();
+  const previous = W.main.querySelector(".w-reason");
+  if (previous?.dataset.item === c.dossier_id) {
+    reveal(previous, true);
+    previous.querySelector("input").focus({ preventScroll: true });
+    return;
+  }
+  previous?.remove();
   const input = el("input", { class: "w-reason-input", type: "text", "aria-label": t("attention.reason"), placeholder: t("attention.reason") });
-  const close = () => { form.remove(); rowOf(c)?.focus({ preventScroll: true }); };
-  const form = el("form", { class: "w-reason", on: { submit: (e) => {
+  const close = () => {
+    rowOf(c)?.focus({ preventScroll: true });
+    reveal(form, false, { onEnd: () => form.remove() });
+  };
+  const form = el("form", { class: "w-reason", hidden: true, dataset: { item: c.dossier_id }, on: { submit: (e) => {
     e.preventDefault();
     const reason = input.value.trim();
     if (!reason) return;
@@ -879,7 +930,8 @@ function openReason(c) {
   }, keydown: (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } } } },
     input, el("button", { type: "submit", class: "btn btn-primary" }, t("attention.send")));
   W.main.append(form);
-  input.focus();
+  reveal(form, true);
+  input.focus({ preventScroll: true });
 }
 
 // decide runs an action through act(); the row carries a pending mark until L0 says otherwise.
@@ -923,10 +975,7 @@ function onKey(e) {
     const blk = (W.tree.querySelector(".w-row.row-selected") || rowOf(c))?.closest(".kr");
     if (blk) blk.querySelector(".kr-band").click();
   } else if (e.key === expand) {
-    paintAll();
-    expandAll(W.tree);
-    syncExpandAllLabel();
-    settleOffscreen();
+    toggleExpandAll(true);
   } else if ((e.key === approve || e.key === reject) && !document.body.dataset.itemOpen && c?.state === "delivered" && W.ctx?.isHuman) {
     if (e.key === approve) decide(c, "approve");
     else openReason(c);
@@ -986,7 +1035,7 @@ function build(root, ctx) {
     });
   };
   const map = createMap(jumpFromMap, scheduleMotion);
-  const expandButton = el("button", { type: "button", class: "btn btn-sm work-expand", on: { click: toggleExpandAll } }, t("work.expandAll"));
+  const expandButton = el("button", { type: "button", class: "btn btn-sm work-expand", onclick: () => toggleExpandAll() }, t("work.expandAll"));
   const knownList = el("ul", { class: "known-list" });
   const knownHead = el("div", { class: "known-head" },
     el("span", { class: "known-title" }, t("work.known.heading")),
@@ -1014,7 +1063,8 @@ function build(root, ctx) {
   rail.dataset.loading = "true";
   map.dataset.loading = "true";
   const start = el("div", { hidden: true });
-  const main = el("div", { class: "work-main" }, start, map, knownStrip, viewBar, people, tree, empty);
+  const clip = el("div", { style: { display: "grid", alignContent: "end", gridTemplateColumns: "minmax(0, 1fr)" } }, map);
+  const main = el("div", { class: "work-main" }, start, clip, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
   W = { root, ctx, rail, start, viewBar, viewSwitch, people, map, liveMotion, reveals, scheduleMotion, seenReveals, expandButton, status: new Map(), knownStrip, knownHead, knownList, tree, empty, main, viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null, wasHidden: false, scrolled: false, railPointer: false, railTouch: false };
@@ -1023,8 +1073,8 @@ function build(root, ctx) {
     commands: [
       { id: "work:goal", label: t("work.view.goal"), run: () => setViewMode("goal") },
       { id: "work:people", label: t("work.view.people"), run: () => setViewMode("people") },
-      { id: "work:expand-all", label: t("work.expandAll"), shortcut: WORK_SHORTCUTS[1][0], run: () => { paintAll(); expandAll(W.tree); syncExpandAllLabel(); settleOffscreen(); } },
-      { id: "work:collapse-all", label: t("work.collapseAll"), run: () => { paintAll(); collapseAll(W.tree); syncExpandAllLabel(); settleOffscreen(); } },
+      { id: "work:expand-all", label: t("work.expandAll"), shortcut: WORK_SHORTCUTS[1][0], run: () => toggleExpandAll(true) },
+      { id: "work:collapse-all", label: t("work.collapseAll"), run: () => toggleExpandAll(false) },
     ],
   });
   root.addEventListener("pointerdown", () => { W.down = Date.now(); });
@@ -1111,8 +1161,7 @@ export function followHash(root, ctx) {
       if (target.kind === "o") jumpTo(`o:${target.id}`, opts);
       else scrollToKR(target.id, opts);
     };
-    if (W.root.isConnected) jump();
-    else frame(jump);
+    whenShown(jump, true);
   } else if (id) {
     // Neither a cell nor an Objective/KR: let the panel open and report there is no such item (goal
     // item 1), naming it as the reader actually typed it, not the lowercased id used to match above.
@@ -1178,13 +1227,13 @@ export async function render(root, ctx = {}) {
     skMap.remove();
     skTree.remove();
   };
-  whenSlow(fresh, () => {
+  const ready = (ctx.waitForData ? fresh : whenSlow(fresh, () => {
     showedSkeleton = true;
     w.rail.append(skRail);
     w.map.append(skMap);
     w.tree.append(skTree);
     return clearSkeleton;
-  }).then(async (view) => {
+  })).then(async (view) => {
     await land(view);
     if (showedSkeleton && W === w && !reduced()) animate(w.main, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
   }, (err) => {
@@ -1194,6 +1243,7 @@ export async function render(root, ctx = {}) {
     if (W === w) syncVisibility();
     fail(err);
   });
+  if (ctx.waitForData) return ready;
 }
 
 export async function update(root, ctx, changed) {

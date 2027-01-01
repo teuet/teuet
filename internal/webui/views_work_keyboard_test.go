@@ -23,7 +23,7 @@ func TestWorkTitleVisibility(t *testing.T) {
 	browser.Wait(t, `document.querySelectorAll(".map-title strong").length === 3 && document.querySelectorAll(".w-row").length === 9`)
 	if got := browser.EvalString(t, `[...document.querySelectorAll(".map-title strong")]
 		.filter(n => n.scrollWidth > n.clientWidth || n.scrollHeight > n.clientHeight)
-		.map(n => n.closest("a, summary").dataset.kr || n.closest(".map-well").dataset.objective).join(",")`); got != "" {
+		.map(n => n.closest("a, .map-objective").dataset.kr || n.closest(".map-well").dataset.objective).join(",")`); got != "" {
 		t.Errorf("clipped phone map titles: %s", got)
 	}
 

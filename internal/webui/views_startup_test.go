@@ -288,7 +288,7 @@ func TestColdDirectWorkItemSteadyHeadAndEscape(t *testing.T) {
 		from   string
 	}{
 		{"390px", 390, 844, true, "translateY(100%)"},
-		{"1280px", 1280, 900, false, "translateX(24px)"},
+		{"1280px", 1280, 900, false, "translateX(100%)"},
 	} {
 		t.Run(vp.name, func(t *testing.T) {
 			t.Parallel()
@@ -329,17 +329,34 @@ func TestColdDirectWorkItemSteadyHeadAndEscape(t *testing.T) {
 			page.Call(t, "Page.enable", nil, nil)
 			page.Call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `
 				window.entrances = [];
+				window.surfaces = [];
 				const animate = Element.prototype.animate;
 				Element.prototype.animate = function(frames, options) {
+					const a = animate.call(this, frames, options);
 					if (this.matches(".item-panel") && frames[0].transform === "` + vp.from + `") {
 						window.entrances.push(this.hasAttribute("data-pending-panel") ? "pending" : "full");
+						window.surfaces.push(a);
+					} else if (this.matches(".ip-scrim, .nav-tabs")) {
+						window.surfaces.push(a);
 					}
-					return animate.call(this, frames, options);
+					return a;
 				};
 			`}, nil)
 
 			page.Navigate(t, h.srv.URL+"/#/work/O1.KR1.W1")
 			page.WaitSelector(t, `[data-item-panel][data-pending-panel]`)
+			if got := page.EvalString(t, `(() => {
+				const [panel, scrim, tabs] = window.surfaces;
+				if (!panel) return "missing panel entrance";
+				const phone = panel.effect.target.dataset.mode === "sheet";
+				if (phone && (!scrim || !tabs)) return "missing scrim or tabs entrance";
+				const duration = panel.effect.getTiming().duration;
+				if (window.surfaces.some(a => a.effect.getTiming().duration !== duration ||
+					a.effect.getTiming().easing !== panel.effect.getTiming().easing)) return "different timing";
+				return "";
+			})()`); got != "" {
+				t.Error(got)
+			}
 			page.Eval(t, `Promise.all(document.querySelector(".item-panel").getAnimations().map(a => a.finished)).then(() => true)`)
 
 			// Before the board arrives, the pending panel shows skeletons in place of head and title and no text that will move later.

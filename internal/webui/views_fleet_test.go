@@ -174,7 +174,7 @@ func TestFleetPageIsInfrastructureOnlyAndStacksOnPhone(t *testing.T) {
 func TestFleetUpdatesRowsInPlace(t *testing.T) {
 	t.Parallel()
 	js := staticSource(t, "views/fleet.js")
-	for _, want := range []string{"tick(", "pulse(", "flip(", "enter(", "leave(", "cached(", "whenSlow(", "skeleton(", "pullToRefresh("} {
+	for _, want := range []string{"tick(", "pulse(", "patchList(", "cached(", "whenSlow(", "skeleton(", "pullToRefresh("} {
 		if !strings.Contains(js, want) {
 			t.Errorf("fleet.js does not use %s", want)
 		}

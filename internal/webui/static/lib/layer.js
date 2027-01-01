@@ -1,6 +1,6 @@
 // Shared floating-layer helper for dialogs, sheets, drawers and menus; toasts share only dismissMessage().
 
-import { DUR, finishAnimations, leave, reveal } from "./motion.js";
+import { animate, DUR, flip, leave, reduced, reveal } from "./motion.js";
 
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])';
 const stack = [];
@@ -85,39 +85,73 @@ export function closeLayers() {
   while (stack.length) stack.at(-1).close({ animated: false, restoreFocus: false });
 }
 
+// Keep one timeline per surface. Reversing it preserves both the position and the easing.
+function travel(state, { panel, backdrop, from, tabs }, open, onEnd, drag) {
+  const stop = () => {
+    state.motion?.forEach(a => a.cancel());
+    state.motion = null;
+    onEnd?.();
+  };
+  if (!from || reduced() || document.hidden || !panel.animate) return stop();
+  const dur = from === "near" ? DUR.leave : DUR.move;
+  if (!state.motion) {
+    const hidden = from === "near" ? { translate: "0 8px", opacity: 0 }
+      : { transform: from === "bottom" ? "translateY(100%)" : "translateX(100%)" };
+    const shown = from === "near" ? { translate: "none", opacity: 1 } : { transform: "none" };
+    const options = { dur, easing: "ease-in-out", fill: "both" };
+    state.motion = [
+      animate(panel, [hidden, shown], options),
+      animate(backdrop, [{ opacity: 0 }, { opacity: 1 }], options),
+      animate(tabs, [{ opacity: 1, visibility: "visible" }, { opacity: 0, visibility: "visible" }], options),
+    ].filter(Boolean);
+    if (!open) state.motion.forEach(a => { a.currentTime = dur; });
+  }
+  const [main] = state.motion;
+  main.onfinish = () => { if (main.playState === "finished") stop(); };
+  if (drag != null) {
+    for (const a of state.motion) {
+      a.pause();
+      a.effect.updateTiming({ easing: "linear" });
+      a.currentTime = dur * (1 - drag);
+    }
+    return;
+  }
+  if (main.currentTime === (open ? dur : 0)) return stop();
+  for (const a of state.motion) {
+    a.playbackRate = open ? 1 : -1;
+    a.play();
+  }
+}
+
 export function openLayer(opts) {
-  const { node, backdrop = null, modal = Boolean(backdrop), outside = true, onClose = null, onClosed = null, exit = null, dur = DUR.leave, escape = true } = opts;
+  const { node, backdrop = null, modal = Boolean(backdrop), outside = true, onClose, onClosed, from, tabs, escape = true } = opts;
   const isDetails = node.tagName === "DETAILS";
   const panel = isDetails ? ([...node.children].find((c) => c.tagName !== "SUMMARY") || node) : node;
   const trigger = opts.trigger ?? (isDetails ? node.querySelector(":scope > summary") : null);
 
   let state = byNode.get(node);
   if (!state) {
-    state = { gen: 0, opener: null, entry: null, leaving: false };
+    state = { opener: null, entry: null, motion: null };
     byNode.set(node, state);
   }
   const activeOpener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
-  if (!state.entry && !state.leaving) state.opener = opts.opener ?? trigger ?? activeOpener;
+  if (!state.entry && !panel.dataset.leaving) state.opener = opts.opener ?? trigger ?? activeOpener;
   else if (opts.opener) state.opener = opts.opener;
 
-  state.gen++;
-  state.leaving = false;
-  if (state.entry) {
-    const idx = stack.indexOf(state.entry);
-    if (idx >= 0) stack.splice(idx, 1);
-    state.entry.cleanup?.();
-    state.entry = null;
+  const continuing = state.entry;
+  if (continuing) {
+    stack.splice(stack.indexOf(continuing), 1);
+    continuing.cleanup();
   }
-  if (!isDetails && !opts.continuing) {
-    finishAnimations(panel);
-    if (backdrop) finishAnimations(backdrop);
-  }
-  panel.inert = false;
-  delete panel.dataset.leaving;
-  if (backdrop) {
-    backdrop.inert = false;
-    delete backdrop.dataset.leaving;
-  }
+  const markLeaving = leaving => {
+    for (const el of [panel, backdrop]) {
+      if (!el) continue;
+      el.inert = leaving;
+      if (leaving) el.dataset.leaving = "true";
+      else delete el.dataset.leaving;
+    }
+  };
+  markLeaving(false);
 
   const stopModalKey = (ev) => {
     if (ev.key === "Escape" || ev.key === "?" || ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k")) return;
@@ -130,17 +164,10 @@ export function openLayer(opts) {
     if (idx < 0) return;
     stack.splice(idx, 1);
     state.entry = null;
-    if (modal) panel.removeEventListener("keydown", stopModalKey);
+    entry.cleanup();
     syncListeners();
 
-    const myGen = state.gen;
-    state.leaving = true;
-    panel.inert = true;
-    panel.dataset.leaving = "true";
-    if (backdrop) {
-      backdrop.inert = true;
-      backdrop.dataset.leaving = "true";
-    }
+    markLeaving(true);
     onClose?.();
 
     const back = state.opener;
@@ -149,14 +176,7 @@ export function openLayer(opts) {
     if (restoreFocus && !keepClicked && back?.isConnected) back.focus({ preventScroll: true });
 
     const finish = () => {
-      if (state.gen !== myGen) return;
-      state.leaving = false;
-      panel.inert = false;
-      delete panel.dataset.leaving;
-      if (backdrop) {
-        backdrop.inert = false;
-        delete backdrop.dataset.leaving;
-      }
+      markLeaving(false);
       onClosed?.();
     };
 
@@ -165,18 +185,15 @@ export function openLayer(opts) {
       reveal(node, false, { animated, onEnd: finish });
       return;
     }
-    if (!animated) return void finish();
-    const frames = typeof exit === "function" ? exit() : exit;
-    if (backdrop && backdrop !== panel) {
-      leave(backdrop, { frames: [{ opacity: Number(backdrop.style.opacity || 1) }, { opacity: 0 }], dur, remove: false });
-    }
-    leave(panel, { frames, dur, onEnd: finish });
+    travel(state, animated ? entry : {}, false, finish);
   };
 
   const entry = {
     node,
     panel,
     backdrop,
+    from,
+    tabs,
     trigger,
     modal,
     outside,
@@ -192,9 +209,9 @@ export function openLayer(opts) {
   if (isDetails) {
     trigger?.setAttribute("aria-expanded", "true");
     reveal(node, true, { animated: opts.animated !== false });
-  }
+  } else if (from && !continuing) travel(state, entry, true);
   focusFirst(panel, opts.focus);
-  return { close, isOpen: () => stack.includes(entry) };
+  return { close, isOpen: () => stack.includes(entry), drag: fraction => travel(state, entry, true, null, fraction) };
 }
 
 // bindMenu wires a <details> popover menu (account menu, action-bar more menu) to the shared layer helper.
@@ -217,16 +234,13 @@ export function bindMenu(details) {
   return { open, close, isOpen };
 }
 
-const messageExit = (node) => (node.closest?.(".item-panel")
-  ? [{ opacity: 1 }, { opacity: 0 }]
-  : [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(24px)" }]);
-
-// dismissMessage runs a short mirrored exit via leave() on a toast message and makes it inert at once.
+// A departing message leaves the stack in place until its siblings can move into the gap.
 export function dismissMessage(node) {
   if (!node || !node.isConnected || node.dataset.leaving === "true") return Promise.resolve();
   const target = node.contains(document.activeElement) ? (node._opener?.isConnected && node._opener !== document.body ? node._opener : node.closest?.(".item-panel")) : null;
   node.inert = true;
   node.dataset.leaving = "true";
   target?.focus?.({ preventScroll: true });
-  return leave(node, { frames: messageExit(node), dur: DUR.leave });
+  const stack = node.parentElement;
+  return leave(node, { onEnd: () => flip([...stack.children].filter(n => n !== node), () => node.remove()) });
 }

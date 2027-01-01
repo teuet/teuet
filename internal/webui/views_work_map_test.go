@@ -109,7 +109,7 @@ func TestWorkGoalMap(t *testing.T) {
 			const meters = all(".map-meter .plan-meter");
 			if (meters[0].querySelector(".plan-meter-deficit").hidden || !meters[1].querySelector(".plan-meter-deficit").hidden || meters[1].querySelector(".plan-meter-tick").dataset.kind !== "time" || !meters[3].querySelector(".plan-meter-tick").hidden) bad.push("plan");
 			if (document.documentElement.scrollWidth > innerWidth || first.getBoundingClientRect().top >= innerHeight) bad.push("first screen");
-			if (innerWidth < 640 && (all(".map-arrow").length || !all(".map-well details")[0].open || all(".map-well details")[3].open)) bad.push("phone");
+			if (innerWidth < 640 && (all(".map-arrow").length || !all(".map-results")[0].offsetHeight || all(".map-results")[3].offsetHeight)) bad.push("phone");
 			return bad.join();
 		})()`); got != "" {
 			t.Errorf("%d: %s", width, got)
@@ -237,6 +237,141 @@ func realLedgerMapBoard() domain.BoardView {
 	return view
 }
 
+func TestWorkMapObjectiveResults(t *testing.T) {
+	h := newWorkShell(t, realLedgerMapBoard())
+	page, cancel := workBrowser(t)
+	defer cancel()
+	for _, width := range []int{1280, 390} {
+		setViewport(t, page, width, 1100, width == 390)
+		page.Navigate(t, h.srv.URL+"/#/work")
+		page.Wait(t, `document.querySelectorAll(".map-well").length === 13 && !document.querySelector(".kr-rows-tail .skeleton")`)
+		page.Eval(t, `document.fonts.ready.then(() => true)`)
+		if got := page.EvalString(t, `(() => {
+			const well = document.querySelector('[data-objective="o1"].map-well');
+			const button = well.querySelector("button");
+			if (!button || button.getAttribute("aria-expanded") !== "false") return "missing collapsed objective button";
+			const panel = document.getElementById(button.getAttribute("aria-controls"));
+			if (!panel?.hidden || !well.contains(panel)) return "missing controlled panel";
+			const cells = well.querySelector(".map-results");
+			if (Boolean(cells.offsetHeight) !== (innerWidth > 640)) return "quiet cells";
+			button.focus();
+			return "";
+		})()`); got != "" {
+			t.Fatalf("%d: %s", width, got)
+		}
+		if width == 1280 {
+			page.Wait(t, `document.querySelector(".map-arrow")`)
+			page.Eval(t, `window.arrowTop = document.querySelector(".map-arrow").offsetTop`)
+		}
+		page.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r"}, nil)
+		page.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}, nil)
+		page.Wait(t, `document.querySelector(".map-well .map-line")?.offsetHeight > 0`)
+		if width == 1280 {
+			page.Wait(t, `(() => {
+				const arrow = document.querySelector(".map-arrow");
+				if (!arrow || arrow.offsetTop <= window.arrowTop) return false;
+				const edge = id => document.querySelector('.map-result[data-kr="' + id + '"]').parentElement.getBoundingClientRect();
+				const a = edge(arrow.dataset.from), b = edge(arrow.dataset.to);
+				const x = arrow.offsetLeft + arrow.offsetParent.getBoundingClientRect().left;
+				const y = arrow.offsetTop + arrow.offsetParent.getBoundingClientRect().top + 6;
+				const matrix = new DOMMatrix(getComputedStyle(arrow).transform);
+				const inside = (r,x,y) => x >= r.left-2 && x <= r.right+2 && y >= r.top-2 && y <= r.bottom+2;
+				return inside(a,x,y) && inside(b,x+arrow.offsetWidth*matrix.a,y+arrow.offsetWidth*matrix.b);
+			})()`)
+		}
+		if got := page.EvalString(t, `(() => {
+			const well = document.querySelector(".map-well");
+			const lines = [...well.querySelectorAll(".map-line")];
+			if (lines.length !== 5 || well.querySelector(".kr-more")) return "short list";
+			if (!lines[0].textContent.includes("Shipped slice 1") || !lines[0].textContent.includes("4/4")) return "missing title or count";
+			if (innerWidth <= 640 && [well.querySelector("button"), ...lines].some(n => n.offsetHeight < 44)) return "short targets";
+			return "";
+		})()`); got != "" {
+			t.Errorf("%d: %s", width, got)
+		}
+		page.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": " ", "code": "Space", "windowsVirtualKeyCode": 32, "text": " "}, nil)
+		page.Call(t, "Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": " ", "code": "Space", "windowsVirtualKeyCode": 32}, nil)
+		page.Wait(t, `document.querySelector(".map-well .map-lines").hidden`)
+		page.Click(t, `.map-well[data-objective="o9"] .map-objective`)
+		page.Wait(t, `document.querySelector(".map-lines:not([hidden])")?.getAnimations().length === 0`)
+		if got := page.EvalString(t, `(() => {
+			const well = document.querySelector('.map-well[data-objective="o9"]');
+			const lines = [...well.querySelectorAll(".map-line")];
+			const cells = [...well.querySelectorAll(".map-result")];
+			if (lines.length !== 8 || well.querySelector(".kr-more").textContent !== "Show 10 more") return "first eight";
+			if (lines.some((n,i) => n.href !== cells[i].href || !cells[i].offsetHeight)) return "order or cells";
+			if (!lines[0].textContent.includes("O9.KR15") || !lines[0].textContent.includes("658/665") ||
+				!lines[0].querySelector(".rail-glyph") || !lines[0].textContent.includes("Parallel build pipeline")) return "live result";
+			if (lines[0].offsetWidth < well.clientWidth - 20 || well.scrollWidth > well.clientWidth) return "width";
+			const title = lines[0].querySelector(".map-line-title");
+			if (innerWidth <= 640 && (title.offsetHeight <= parseFloat(getComputedStyle(title).lineHeight) ||
+				well.querySelector(".kr-more").offsetHeight < 44)) return "phone wrapping or button";
+			return "";
+		})()`); got != "" {
+			t.Errorf("%d: %s", width, got)
+		}
+		if width == 1280 {
+			// Resize the open list across both the phone and sidebar breakpoints.
+			for _, w := range []int{641, 768, 900, 960, 1024, 1280} {
+				setViewport(t, page, w, 1100, false)
+				if got := page.EvalString(t, `(() => {
+					const line = document.querySelector('.map-line[data-kr="kr-9-15"]');
+					const title = line.querySelector(".map-line-title");
+					const chips = line.querySelector(".kr-chips");
+					if (title.offsetWidth < 10 * parseFloat(getComputedStyle(title).fontSize) ||
+						chips.scrollWidth > chips.clientWidth || line.scrollWidth > line.clientWidth) {
+						return "title " + title.offsetWidth + "x" + title.offsetHeight + ", chips " + chips.clientWidth + "/" + chips.scrollWidth;
+					}
+					return "";
+				})()`); got != "" {
+					t.Errorf("%dpx: %s", w, got)
+				}
+			}
+		}
+		page.Click(t, ".map-lines .kr-more")
+		page.Wait(t, `document.querySelectorAll(".map-lines:not([hidden]) .map-line").length === 18 && !document.querySelector(".map-lines:not([hidden])").getAnimations({subtree:true}).length`)
+		page.Eval(t, `(() => {
+			const line = document.querySelector('.map-line[data-kr="kr-9-14"]');
+			line.scrollIntoView({block:"center"});
+			line.focus();
+			window.before = line;
+			window.position = scrollY;
+		})()`)
+		h.push()
+		page.Wait(t, `!window.before.isConnected && !document.querySelector(".work[data-updating]")`)
+		if got := page.EvalString(t, `(() => {
+			if (!document.activeElement.matches('.map-line[data-kr="kr-9-14"]')) return "focus";
+			if (scrollY !== window.position) return "scroll";
+			const more = document.querySelector(".map-lines:not([hidden]) .kr-more");
+			if (more?.textContent !== "Show fewer") return "all";
+			more.focus();
+			window.topBefore = more.getBoundingClientRect().top;
+			more.click();
+			return "";
+		})()`); got != "" {
+			t.Fatalf("%d after refresh: %s", width, got)
+		}
+		page.Wait(t, `document.querySelectorAll(".map-lines:not([hidden]) .map-line").length === 8`)
+		if got := page.EvalString(t, `(() => {
+			const more = document.querySelector(".map-lines:not([hidden]) .kr-more");
+			if (document.activeElement !== more || Math.abs(more.getBoundingClientRect().top - window.topBefore) > 1) return "fewer position";
+			return "";
+		})()`); got != "" {
+			t.Errorf("%d: %s", width, got)
+		}
+		page.Click(t, `.map-well[data-objective="o9"] .map-objective`)
+		page.Wait(t, `document.querySelector('.map-well[data-objective="o9"] .map-lines').hidden`)
+		page.Click(t, `.map-well[data-objective="o9"] .map-objective`)
+		page.Wait(t, `document.querySelector(".map-lines:not([hidden])")?.getAnimations().length === 0`)
+		page.Eval(t, `window.before = document.querySelector('.map-result[data-kr="kr-9-15"]'); window.before.focus({preventScroll:true})`)
+		h.push()
+		page.Wait(t, `!window.before.isConnected && document.activeElement.matches('.map-result[data-kr="kr-9-15"]')`)
+		page.Click(t, `.map-line[data-kr="kr-9-15"]`)
+		page.Wait(t, `document.querySelector('[data-key="kr:kr-9-15"] .kr-band').getBoundingClientRect().top < innerHeight`)
+		page.AssertClean(t)
+	}
+}
+
 func TestWorkGoalMapReviewRepairs(t *testing.T) {
 	view := realLedgerMapBoard()
 	kr := &view.Lanes[8].KeyResults[14]
@@ -301,7 +436,7 @@ func TestWorkGoalMapReviewRepairs(t *testing.T) {
 					const lh = parseFloat(getComputedStyle(s).lineHeight);
 					if (s.getBoundingClientRect().height > lh * 2.3) bad.push("big-title-lines:" + Math.round(s.getBoundingClientRect().height / lh));
 				}
-				const s1 = o1.querySelector("summary .map-title strong");
+				const s1 = o1.querySelector(".map-objective .map-title strong");
 				const lh1 = parseFloat(getComputedStyle(s1).lineHeight);
 				if (s1.getBoundingClientRect().height > lh1 * 1.4) bad.push("low-title-lines:" + Math.round(s1.getBoundingClientRect().height / lh1));
 			} else {
@@ -358,12 +493,11 @@ func TestWorkGoalMapReviewRepairs(t *testing.T) {
 		}
 		if got := page.EvalString(t, `(async () => {
 			const bad = [];
-			const low = document.querySelector('.map-well[data-objective="o10"] details');
-			low.open = true;
+			const low = document.querySelector('.map-well[data-objective="o10"]');
 			for (const block of low.querySelectorAll('.map-block[data-empty="false"]')) {
-				if (!block.querySelector(".map-cells i")?.getBoundingClientRect().width) bad.push("low-bar");
+				if (Boolean(block.querySelector(".map-cells i")?.getBoundingClientRect().width) !== (innerWidth > 640)) bad.push("low-bar");
 			}
-			const o1 = document.querySelector('.map-well[data-objective="o1"] summary');
+			const o1 = document.querySelector('.map-well[data-objective="o1"] .map-objective');
 			const result = document.querySelector('.map-result[data-kr="kr-9-15"]');
 			for (const target of [o1, result]) {
 				target.focus();
@@ -457,12 +591,12 @@ func TestWorkHoldTogetherRealData(t *testing.T) {
 
 			// Fix 1: closed (O1) and achieved (O7) objectives must NOT show "unknown" for pace; open O9 without dates MUST show "unknown".
 			for (const oid of ["o1", "o7"]) {
-				const pace = document.querySelector('.map-well[data-objective="' + oid + '"] summary .map-pace');
+				const pace = document.querySelector('.map-well[data-objective="' + oid + '"] .map-objective .map-pace');
 				if (pace && /unknown/i.test(pace.textContent)) bad.push("finished-map-pace-unknown:" + oid);
 			}
 			const o7Rail = document.querySelector('.rail-entry[data-target="o:o7"] .rail-diff');
 			if (o7Rail && /unknown/i.test(o7Rail.textContent)) bad.push("achieved-rail-pace-unknown:o7");
-			const o9Pace = document.querySelector('.map-well[data-objective="o9"] summary .map-pace');
+			const o9Pace = document.querySelector('.map-well[data-objective="o9"] .map-objective .map-pace');
 			if (!o9Pace || !/unknown/i.test(o9Pace.textContent)) bad.push("open-map-pace-missing-unknown");
 
 			// Fix 2: achieved empty KR (O7.KR3) shows achieved mark, not "no items yet".
@@ -814,7 +948,7 @@ func TestWorkFewOrNoGoalsTruthfulness(t *testing.T) {
 					const bad = [];
 					if (document.documentElement.scrollWidth > innerWidth) bad.push("overflow");
 					const well = document.querySelector('.map-well[data-objective="unfiled-objective"]');
-					const sumText = well.querySelector("summary").textContent.replace(/\s+/g, " ").trim();
+					const sumText = well.querySelector(".map-objective").textContent.replace(/\s+/g, " ").trim();
 					if (well.innerText.match(/unfiled/gi)?.length !== 1) bad.push("well:" + well.innerText);
 					if (/\d+\/\d+\s*krs/i.test(sumText)) bad.push("summary-krs:" + sumText);
 					if (/unknown/i.test(sumText)) bad.push("summary-unknown:" + sumText);
@@ -1047,9 +1181,9 @@ func TestWorkFewOrNoGoalsTruthfulness(t *testing.T) {
 					if (railDiff.includes("49%")) bad.push("rail-diff-has-pct:" + railDiff);
 					const railTick = document.querySelector('.rail-entry .rail-meter-tick[data-kind="time"]');
 					if (!railTick || railTick.hidden) bad.push("rail-tick-missing");
-					const mapPace = document.querySelector(".map-well summary .map-pace");
+					const mapPace = document.querySelector(".map-well .map-objective .map-pace");
 					if (mapPace) bad.push("map-pace-present:" + mapPace.textContent);
-					const mapTick = document.querySelector('.map-well summary .plan-meter-tick[data-kind="time"]');
+					const mapTick = document.querySelector('.map-well .map-objective .plan-meter-tick[data-kind="time"]');
 					if (!mapTick || mapTick.hidden) bad.push("map-tick-missing");
 					const sumState = document.querySelector(".plan-sum-state")?.textContent.trim() || "";
 					if (sumState.includes("49%")) bad.push("plan-sum-state-has-pct:" + sumState);

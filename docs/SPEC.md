@@ -381,7 +381,9 @@ The map shows every running worker and the latest running item with a known chan
 Up to 40 items have individual cells, then the bar uses proportional state segments with a minimum width of three pixels for running, person and blocked work.
 A finished objective or one without running, person or blocked work takes one low row whose key result chips wrap rather than clip, and active key results appear before quiet ones inside an objective.
 Closed and achieved objectives omit pace text rather than printing unknown, achieved key results without items show the achieved mark, and a running non-model role such as a verifier names its role instead of unknown.
-On a phone each objective opens on press and those with running, person or blocked work start open.
+An objective button reveals up to eight key results below its row in cell order, with a count to show the rest or show fewer.
+Each line links to the same band as its cell and shows the handle, title, state and landed count out of the total.
+On phones quiet objectives show only the heading until opened, while live blocks stay visible.
 Each hold names its blocker once with the count it holds, shows the blocked count on the waiting block with up to six dashed arrows on desktop (largest holds first when both blocks are visible), and names the blocker on the waiting block in words when no arrow is drawn.
 The map and rows share the state marks, including a check for landed work and a hollow ring for queued work.
 
@@ -389,11 +391,16 @@ The map and rows share the state marks, including a check for landed work and a 
 Only live work carries lasting motion in Work: key result blocks with running items (a breathing glow and slow sweep), their running cells, running worker dots, the lit stage rail of a running row, and dependency lines (moving dashes in the hold direction with an occasional spark).
 Landed, waiting and queued elements remain still.
 Meters fill and counts rise once when they first come into view during a visit, and state changes receive a single cue.
-Parts that unfold and close in Work — key result rows and their placeholders, extra rows, cancelled rows, number history lines, the what-holds banner, map filter changes, map goals on phones and the plan box — glide in height and opacity in under 250 ms while clipped, reverse cleanly on a second click, move only in-view parts on expand all, and reach their end state immediately under reduced motion.
-Parts that unfold and close outside Work — item detail stages, long goals, earlier rounds and attempts, history, diff slots and files, raw and formatted diff toggles, Decisions and action-bar reason fields, action-bar and top-bar account menus, action-sheet details, expanded Activity entries, offline Fleet machines (using the shared `.fold` disclosure) and unavailable-figure details in Efficiency — share the same helper, fading opacity alone past 100 diff lines or 1200 px height to avoid slow layout, while keyboard row navigation scrolls smoothly on single presses and immediately while held or under reduced motion.
+A press gives visible feedback within 100 ms.
+Parts and floating layers return along the same path in the same time, reversing from their current position on a second press.
+Disclosures, including map key result lists and their extra lines, glide in clipped height and opacity, fading alone above 100 diff lines or 1200 px.
+A page or section stays until its replacement is ready, with a placeholder taking its place after 120 ms.
+Late content grows from the height already shown.
+Live updates change only what changed and preserve open parts, typed text, focus and reading position.
+Layers take focus immediately, return it to the opener and close on Escape or outside click when no typed input would be lost.
+Messages float over content without moving it, taking focus or closing on Escape or outside click.
+Reduced motion reaches the end state at once.
 Read failures across Work, Fleet, Activity, Insights and the shell share one `.error-state` alert with a Retry button, toasts accept only the four defined tones (`info`, `ok`, `warn`, `danger`), and interactive controls below 640 px or with a coarse pointer reach `--tap` (44 px) without pulling dense lists apart.
-Floating layers — dialogs, action sheets, the item sheet, the evidence drawer, the command palette, the shortcuts overlay and popover menus — share one helper that moves focus in and returns it to the opener, closes on Escape or an outside click when no typed input would be lost, opens the command palette and shortcuts overlay at once while running a short mirrored exit on every close that ignores clicks and keys without delaying the next action, anchors the phone account menu directly below its button, and finishes at once under reduced motion.
-Toast messages are not layers: they share only the short mirrored exit, never take focus, and never close on Escape or an outside click.
 Every in-page jump in Work glides smoothly to centre its target (or its heading when the target is taller than the window, without scrolling a row already fully in view) and pulses it once with the live glow on arrival, while opening a URL jumps at once and still pulses once.
 Wheel, touch or keyboard input ends an active glide immediately, and the command palette follows its active entry smoothly except while a key is held down.
 Lasting motion runs in CSS on `transform` and `opacity` only (`stroke-dashoffset` once, for the dial), only for elements in view, capped at 40 active animations at a time, and pauses while the page is hidden.

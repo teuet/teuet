@@ -247,6 +247,11 @@ func TestSearchFindsUnfiledItemAndKeyResult(t *testing.T) {
 			browser.Eval(t, `[...document.querySelectorAll("#palette .palette-item")].find((n) => n.textContent.includes("Orphan fix")).click()`)
 			browser.Wait(t, `location.hash === "#/work/U1"`)
 
+			// The phone item sheet blocks Ctrl+K while it is open.
+			browser.Wait(t, `!document.querySelector("#palette")`)
+			browser.Eval(t, `location.hash = "#/work"`)
+			browser.Wait(t, `location.hash === "#/work" && !document.querySelector("[data-item-panel], .w-row[aria-current=true], .work[data-updating]")`)
+
 			openPalette()
 			browser.SetInput(t, "#palette .palette-input", "Standalone KR")
 			browser.Wait(t, `document.querySelectorAll("#palette .palette-item").length > 0`)

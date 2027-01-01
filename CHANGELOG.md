@@ -22,6 +22,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Self-improvement proposals get a reason for refusal right away.** If a proposed hint's tags match none of the items checked, teuet refuses it and shows the tags.
   It also refuses a proposal with more than two changes to compare and shows the count and the limit.
   When a hosted supervisor proposes a rule for reviewers, teuet can find a reviewer from another vendor even if the supervisor uses a private launcher. It matches the reported model names to vendors.
+- In the Work overview, select an objective to see its key results listed below it.
+- Live lists update in place, keeping history open and keyboard focus where you left it.
+- Panels, sheets and menus open and close along the same path. You can reverse the motion halfway through.
+- When you switch to another page or view, the old one stays visible until the new one is ready or a loading screen appears.
+- An item you open over another page stays up to date as you read.
+- A link into Work takes you straight to the item it names, even in a large project.
+- Before a large batch, your supervisor should first estimate what the simplest approach would cost.
 
 ### Known limits
 

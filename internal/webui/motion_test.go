@@ -57,7 +57,7 @@ const ev = (node, type, props = {}) => { const e = new Event(type); for (const [
 
 if (process.argv[3] === "motion") {
   const m = await load("lib/motion.js", "?v=abc123");
-  check("signatures", [["reduced", 0], ["tick", 2], ["pulse", 1], ["stageChange", 1], ["meter", 3], ["select", 1], ["enter", 1], ["leave", 1], ["reveal", 2], ["flip", 2], ["slide", 2], ["scrollToAndFlash", 1], ["skeleton", 1], ["whenSlow", 2], ["beginUpdate", 1], ["finishAnimations", 0]].every(([n, len]) => typeof m[n] === "function" && m[n].length === len), JSON.stringify(Object.keys(m)));
+  check("signatures", [["reduced", 0], ["tick", 2], ["pulse", 1], ["stageChange", 1], ["meter", 3], ["select", 1], ["enter", 1], ["leave", 1], ["reveal", 2], ["flip", 2], ["animate", 2], ["scrollToAndFlash", 1], ["skeleton", 1], ["whenSlow", 2], ["beginUpdate", 1], ["finishAnimations", 0]].every(([n, len]) => typeof m[n] === "function" && m[n].length === len), JSON.stringify(Object.keys(m)));
   check("vocabulary durations", m.DUR.stage === 160 && m.DUR.ring === 480 && m.DUR.meter === 280 && m.DUR.enter === 200 && m.DUR.leave === 160 && m.DUR.move === 240 && m.DUR.select === 120 && m.DUR.count === 160 && m.DUR.reduced === 120, JSON.stringify(m.DUR));
   check("importing motion.js attaches no stylesheet (index.html links it)", links.length === 0, JSON.stringify(links));
   const n = new El(); n.textContent = "45";
@@ -182,6 +182,7 @@ if (process.argv[3] === "motion") {
   }
   reducedMotion = true;
   const stage = new El();
+  check("reduced animate stays still", m.animate(stage, [{opacity: 0}, {opacity: 1}]) === null && stage.anims.length === 0);
   m.stageChange(stage);
   check("reduced stage stays still", !stage.anims.length && !stage.classList.contains("m-pulse"));
   const jumpCalls = [];

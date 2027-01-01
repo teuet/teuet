@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/cdp"
 	"github.com/teuet/teuet/internal/webui"
 )
 
@@ -387,30 +388,48 @@ func TestWorkExpandedRowCrossesFirstCutoff(t *testing.T) {
 		}}}))
 	}
 	h := newWorkShell(t, board(domain.DossierOpen))
-	page, cancel := workBrowser(t)
-	defer cancel()
-	setViewport(t, page, 1280, 600, false)
-	page.Navigate(t, h.srv.URL+"/#/work")
-	page.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length === 16`)
-	page.Eval(t, `document.querySelector(".kr-more").click()`)
-	page.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length === 20 && !document.querySelector(".kr-rows-extra").getAnimations().length`)
-	page.Eval(t, `window.reader = document.querySelectorAll(".kr-rows .w-row")[7];
+	listPages(t, h.srv.URL+"/#/work", func(t *testing.T, page *cdp.Page) {
+		width := page.EvalInt(t, "innerWidth")
+		setViewport(t, page, width, 600, width == 390)
+		page.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length === 16`)
+		page.Eval(t, `document.querySelector(".kr-more").click()`)
+		page.Wait(t, `document.querySelectorAll(".kr-rows .w-row").length === 20 && !document.querySelector(".kr-rows-extra").getAnimations().length`)
+		page.Eval(t, `window.reader = document.querySelectorAll(".kr-rows .w-row")[7];
 		reader.focus({preventScroll:true});
 		reader.scrollIntoView({block:"start"})`)
-	page.Wait(t, `scrollY > 0 && !document.getAnimations().length`)
-	page.Eval(t, `scrollBy(0, reader.getBoundingClientRect().top - 136);
-		window.readerTop = reader.getBoundingClientRect().top`)
-	h.serve(board(domain.DossierRunning))
-	h.push()
-	page.Wait(t, `document.querySelector(".kr-rows .w-row").dataset.display === "running" && !document.querySelector("[data-leaving]")`)
-	if got := page.EvalString(t, `(() => {
+		page.Wait(t, `scrollY > 0 && !document.getAnimations().length`)
+		page.Eval(t, `scrollBy(0, reader.getBoundingClientRect().top - 136)`)
+		page.Wait(t, `Math.abs(reader.getBoundingClientRect().top - 136) <= 1`)
+		page.Eval(t, `window.readerTop = reader.getBoundingClientRect().top`)
+		h.serve(board(domain.DossierRunning))
+		h.push()
+		page.Wait(t, `document.querySelector(".kr-rows .w-row").dataset.display === "running" && !document.querySelector("[data-leaving]")`)
+		page.Wait(t, `!document.querySelector(".kr-rows").getAnimations({subtree: true}).length`)
+		if got := page.EvalString(t, `(() => {
 		const rows = [...document.querySelectorAll(".kr-rows .w-row")];
 		const copies = rows.filter(row => row.dataset.key === reader.dataset.key);
 		return [rows[8] === reader, document.activeElement === reader, copies.length,
-			Math.round(copies[0].getBoundingClientRect().top - readerTop)].join();
-	})()`); got != "true,true,1,0" {
-		t.Errorf("same ninth row, focused, one copy, offset 0: got %s", got)
-	}
+			Math.abs(copies[0].getBoundingClientRect().top - readerTop) <= 1].join();
+	})()`); got != "true,true,1,true" {
+			t.Errorf("same ninth row, focused, one copy, offset 0: got %s", got)
+		}
+		// With the boundary in view and the reader above it, the returning row can slide.
+		page.Eval(t, `reader.blur();
+			scrollBy(0, reader.getBoundingClientRect().top - 380);
+			window.__crossing = false;
+			const animate = Element.prototype.animate;
+			Element.prototype.animate = function(frames, options) {
+				if (this === reader && frames[0].transform?.startsWith("translate(")) window.__crossing = true;
+				return animate.call(this, frames, options);
+			}`)
+		page.Wait(t, `Math.abs(reader.getBoundingClientRect().top - 380) <= 1`)
+		h.serve(board(domain.DossierOpen))
+		h.push()
+		page.Wait(t, `reader.parentElement.classList.contains("kr-rows-first")`)
+		if page.Eval(t, `window.__crossing`) != true {
+			t.Error("the row crossed the cutoff without sliding")
+		}
+	})
 }
 
 // TestWorkUnfoldMotion checks that every unfolding part in Work glides in height and opacity below 250ms,
@@ -468,23 +487,13 @@ func TestWorkUnfoldMotion(t *testing.T) {
 		const wasOpen = isOpen();
 		// Measure full height if already open, else after opening.
 		let fullH = wasOpen ? target.getBoundingClientRect().height : 0;
-		const header = target.matches(".map-results") ? trigger : null;
-		const startH = header?.getBoundingClientRect().height;
 		trigger.click();
-		const firstH = header?.getBoundingClientRect().height;
 		const anim = target.getAnimations()[0];
 		if (!anim) return "no-anim:" + targetSel;
 		const dur = anim.effect.getTiming().duration;
 		if (!(dur > 0 && dur < 250)) return "bad-dur:" + dur;
 		anim.pause();
 		anim.currentTime = dur / 2;
-		const heading = header?.getAnimations()[0];
-		if (heading) {
-			heading.pause();
-			heading.currentTime = dur / 2;
-		}
-		const midHeader = header?.getBoundingClientRect().height;
-		heading?.play();
 		const midH = target.getBoundingClientRect().height;
 		const midO = parseFloat(getComputedStyle(target).opacity);
 		const ov = getComputedStyle(target).overflow;
@@ -492,12 +501,6 @@ func TestWorkUnfoldMotion(t *testing.T) {
 		await anim.finished.catch(() => {});
 		await new Promise((r) => requestAnimationFrame(r));
 		if (isOpen() === wasOpen) return "wrong-end-1:" + targetSel;
-		const endH = header?.getBoundingClientRect().height;
-		if (header) {
-			if (Math.abs(firstH - startH) > 1 || !(startH < midHeader && midHeader < endH)) {
-				return "summary heights:" + [startH, firstH, midHeader, endH].join();
-			}
-		}
 		if (!wasOpen) fullH = target.getBoundingClientRect().height;
 		if (!(midH > 0 && midH < fullH)) return "mid-height:" + midH + "/" + fullH;
 		if (!(midO > 0 && midO < 1)) return "mid-opacity:" + midO;
@@ -509,15 +512,9 @@ func TestWorkUnfoldMotion(t *testing.T) {
 			if (!a1) return "no-anim-rev1:" + targetSel;
 			a1.pause();
 			a1.currentTime = a1.effect.getTiming().duration / 2;
-			const closing = header?.getAnimations()[0];
-			if (closing) {
-				closing.pause();
-				closing.currentTime = closing.effect.getTiming().duration / 2;
-			}
-			const beforeReverse = header?.getBoundingClientRect().height;
+			const beforeReverse = target.getBoundingClientRect().height;
 			trigger.click();
-			if (header && (beforeReverse <= startH || beforeReverse >= endH ||
-				Math.abs(header.getBoundingClientRect().height - beforeReverse) > 1)) return "summary reversal jumped";
+			if (target.matches(".map-lines") && Math.abs(target.getBoundingClientRect().height - beforeReverse) > 1) return "reversal jumped:" + targetSel;
 			const a2 = target.getAnimations()[0];
 			if (!a2) return "no-anim-rev2:" + targetSel;
 			await a2.finished.catch(() => {});
@@ -630,15 +627,15 @@ func TestWorkUnfoldMotion(t *testing.T) {
 	}
 	page.Wait(t, `document.querySelectorAll(".kr-rows-extra").length > 0 && [...document.querySelectorAll(".kr-rows-extra")].every((el) => el.getAnimations().length === 0)`)
 
-	// 2. Phone (390px): native <details> for goal map objective and plan box.
+	// 2. Phone (390px): goal map list and plan box.
 	setViewport(t, page, 390, 844, true)
 	page.Navigate(t, h.srv.URL+"/#/work")
-	page.Wait(t, `document.querySelectorAll(".map-well details").length === 2 && !document.querySelector(".kr-rows-tail .skeleton")`)
+	page.Wait(t, `document.querySelectorAll(".map-well .map-objective").length === 2 && !document.querySelector(".kr-rows-tail .skeleton")`)
 	page.Eval(t, probeHelper)
 
-	// 2a. Goal map objective <details> (the second objective starts closed on phone).
-	if got := page.EvalString(t, `window.__checkFold('.map-well[data-objective="o2"] summary', '.map-well[data-objective="o2"] .map-results', () => document.querySelector('.map-well[data-objective="o2"] details').open)`); got != "" {
-		t.Errorf("map objective details fold: %s", got)
+	// 2a. Goal map key results.
+	if got := page.EvalString(t, `window.__checkFold('.map-well[data-objective="o2"] .map-objective', '.map-well[data-objective="o2"] .map-lines', () => !document.querySelector('.map-well[data-objective="o2"] .map-lines').hidden)`); got != "" {
+		t.Errorf("map key results fold: %s", got)
 	}
 
 	// 2b. Plan box <details> (starts closed below 900px).
@@ -661,7 +658,7 @@ func TestWorkUnfoldMotion(t *testing.T) {
 		"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}},
 	}, nil)
 	page.Navigate(t, h.srv.URL+"/#/work?rm=1")
-	page.Wait(t, `document.querySelectorAll(".map-well details").length === 2 && !document.querySelector(".kr-rows-tail .skeleton")`)
+	page.Wait(t, `document.querySelectorAll(".map-well .map-objective").length === 2 && !document.querySelector(".kr-rows-tail .skeleton")`)
 	if got := page.EvalString(t, `(() => {
 		const bad = [];
 		const checkInstant = (triggerSel, targetSel, checkFn) => {
@@ -672,7 +669,10 @@ func TestWorkUnfoldMotion(t *testing.T) {
 			if (!checkFn()) bad.push("wrong-state:" + targetSel);
 		};
 		checkInstant('.plan-box-summary', '.plan-box-body', () => document.querySelector('.plan-box-details').open === true);
-		checkInstant('.map-well[data-objective="o2"] summary', '.map-well[data-objective="o2"] .map-results', () => document.querySelector('.map-well[data-objective="o2"] details').open === true);
+		const heading = '.map-well[data-objective="o2"] .map-objective';
+		const panel = '.map-well[data-objective="o2"] .map-lines';
+		checkInstant(heading, panel, () => !document.querySelector(panel).hidden);
+		checkInstant(heading, panel, () => document.querySelector(panel).hidden);
 		checkInstant('[data-key="kr:kr-1-1"] .kr-more', '[data-key="kr:kr-1-1"] .kr-rows-extra', () => !document.querySelector('[data-key="kr:kr-1-1"] .kr-rows-extra').hidden);
 		checkInstant('[data-key="kr:kr-1-1"] .kr-cancel-toggle', '[data-key="kr:kr-1-1"] .kr-cancel-rows', () => !document.querySelector('[data-key="kr:kr-1-1"] .kr-cancel-rows').hidden);
 		checkInstant('[data-key="kr:kr-1-1"] .kr-band', '[data-key="kr:kr-1-1"] .kr-rows', () => document.querySelector('[data-key="kr:kr-1-1"] .kr-rows').hidden === true);

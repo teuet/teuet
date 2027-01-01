@@ -11,7 +11,7 @@ import { messages as detailMessages } from "./messages/detail.js";
 registerMessages(actionsMessages);
 registerMessages(detailMessages);
 import { bindMenu, openLayer } from "./layer.js";
-import { reveal } from "./motion.js";
+import { changeHeight } from "./motion.js";
 import { act } from "./optimistic.js";
 
 const TERMINAL = new Set(["confirmed", "cancelled"]);
@@ -51,7 +51,7 @@ export function rememberReason(reason) {
 export function actionBar(ctx, cell, view) {
   if (!ctx?.isHuman || !view) return null;
   import("./action-sheet.js").catch(() => {}); // warm the held sheet so a hold-weight action opens at once
-  const item = { dossier_id: cell.dossier_id, handle: cell.handle, state: cell.state, view };
+  const item = { ...cell, view };
   const me = principalId(ctx.me);
   const isOwner = Boolean(me && view.dossier?.owner === me);
   const [primary, more] = barActions(cell.state, isOwner);
@@ -73,8 +73,16 @@ export function actionBar(ctx, cell, view) {
     menu = el("details", { class: "more-menu", dataset: { more: "" } }, sum, el("div", { class: "more-items" }, more.map(button)));
     menuCtrl = bindMenu(menu);
   }
-  return el("div", { class: "action-bar", role: "group", "aria-label": t("action.bar"), dataset: { actionBar: cell.dossier_id, i18nAriaLabel: "action.bar" } },
+  const bar = el("div", { class: "action-bar", role: "group", "aria-label": t("action.bar"), dataset: { actionBar: cell.dossier_id, i18nAriaLabel: "action.bar" } },
     el("div", { class: "ab-main" }, asks, primary.map(button), el("span", { class: "ab-gap" }), menu));
+  bar.item = item;
+  bar.dispose = () => {
+    bar.inert = true;
+    menuCtrl?.close({ animated: false, restoreFocus: false });
+    bar.querySelector("[data-reason-form]")?.cancel();
+    bar.remove();
+  };
+  return bar;
 }
 
 // ---- the inline reason field ------------------------------------------------------------------------------------------
@@ -92,7 +100,7 @@ const FIELD = {
 export function askInput(ctx, item, name) {
   const bar = document.querySelector(`[data-action-bar="${CSS.escape(item.dossier_id)}"]`);
   const spec = FIELD[name];
-  if (!bar || !spec) return Promise.resolve(null);
+  if (!bar || bar.inert || !spec) return Promise.resolve(null);
   if (bar.querySelector("[data-reason-form]")) return Promise.resolve(null);
   const active = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
   const opener = (active && (bar.contains(active) || active.matches?.(".item-panel")))
@@ -111,29 +119,22 @@ export function askInput(ctx, item, name) {
       closed = true;
       resolve(value);
       if (!fromLayer && layer?.isOpen()) layer.close({ animated: false, restoreFocus: false });
-      const restore = () => (opener?.isConnected ? opener : bar.closest(".item-panel"))?.focus({ preventScroll: true });
-      if (value != null) {
-        reveal(form, false, { animated: false });
-        form.remove();
-        reveal(main, true, { animated: false });
-        restore();
-      } else {
-        reveal(form, false, {
-          onEnd: () => {
-            form.remove();
-            if (!bar.querySelector("[data-reason-form]")) {
-              reveal(main, true);
-              restore();
-            }
-          },
-        });
-      }
+      if (bar.inert) return;
+      const restore = () => {
+        if (!form.isConnected) return;
+        form.replaceWith(main);
+        (opener?.isConnected ? opener : bar.closest(".item-panel"))?.focus({ preventScroll: true });
+      };
+      changeHeight(form, () => {
+        main.hidden = false;
+        form.replaceChildren(main);
+      }, { onEnd: restore });
     };
     const ready = () => (spec.number ? /^\d+$/.test(input.value.trim()) : !spec.required || input.value.trim() !== "");
     const chips = spec.number ? [] : recentReasons().map((text) => el("button", { type: "button", class: "chip reason-chip", onclick: () => { input.value = text; input.dispatchEvent(new Event("input")); input.focus(); } }, text));
-    const form = el("form", { class: "ab-input", hidden: true, dataset: { reasonForm: name }, onsubmit: (e) => {
+    const form = el("form", { class: "ab-input", dataset: { reasonForm: name }, onsubmit: (e) => {
       e.preventDefault();
-      if (!ready()) return;
+      if (closed || !ready()) return;
       const text = input.value.trim();
       if (!spec.number) rememberReason(text);
       done(spec.number ? { value: Number(text) } : { reason: text });
@@ -142,7 +143,9 @@ export function askInput(ctx, item, name) {
       chips.length ? el("div", { class: "reason-chips", role: "group", dataset: { i18nAriaLabel: "action.reason.recent" }, "aria-label": t("action.reason.recent") }, chips) : null);
     input.addEventListener("input", () => { send.disabled = !ready(); });
     send.disabled = true;
-    reveal(main, false, { animated: false });
+    form.cancel = () => done(null);
+    const from = main.getBoundingClientRect().height;
+    main.hidden = true;
     bar.append(form);
     layer = openLayer({
       node: form,
@@ -153,7 +156,6 @@ export function askInput(ctx, item, name) {
       escape: (ev) => { ev.preventDefault(); ev.stopPropagation(); done(null); return false; },
       onClose: () => done(null, true),
     });
-    reveal(form, true);
-    input.focus();
+    changeHeight(form, undefined, { from });
   });
 }

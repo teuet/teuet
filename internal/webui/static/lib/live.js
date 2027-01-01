@@ -1,9 +1,4 @@
-// Live-data motion: keyed in-place reconcile (FLIP on reorder) and a value flash. One helper, reused by every view that opts into update().
-// Motion animates only transform/opacity; under prefers-reduced-motion the slide is dropped and the flash colour stays.
-
-const reduced = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const MOVE_MS = 240;
+import { flip, reveal } from "./motion.js";
 
 // flash tints the changed VALUE and decays it (CSS .flash); the glyph carries direction so colour is never alone.
 export function flash(node, dir = "change") {
@@ -13,44 +8,75 @@ export function flash(node, dir = "change") {
   node.classList.add("flash");
 }
 
-// reconcile makes container's keyed children match items, in order, without rebuilding nodes that persist.
-// create(item) -> node (stamp data-key); update(node, item) patches a surviving node in place, or returns its replacement. Keys are stable domain ids, never indexes.
-// elKey(node) names a live child (default: its data-key).
-export function reconcile(container, items, { key, create, update, elKey = (n) => n.dataset.key }) {
-  const live = new Map([...container.children].map((n) => [elKey(n), n]));
-  const before = new Map([...live.values()].map((n) => [n, n.getBoundingClientRect()]));
-  const next = items.map((item) => {
-    const k = key(item);
-    const node = live.get(k);
-    if (node) {
-      live.delete(k);
-      return update(node, item) || node;
+// Groups share keys so a row crossing a section boundary moves with its neighbours.
+export function patchList(groups, { key, create, update, fx, elKey }) {
+  const have = new Map();
+  for (const [parent] of groups) {
+    for (const node of parent.children) {
+      const k = elKey ? elKey(node) : node.dataset.key;
+      if (k) have.set(k, node);
     }
-    return Object.assign(create(item), { isNew: true });
+  }
+  const kept = [], entering = [];
+  let reordered = false;
+  const next = groups.map(([parent, items]) => {
+    let last = null;
+    const nodes = items.map((item) => {
+      const k = key(item);
+      let node = have.get(k);
+      const settled = Boolean(node);
+      if (!settled) {
+        node = create(item);
+        if (!elKey) node.dataset.key = k;
+      }
+      node = update?.(node, item, settled) || node;
+      if (settled) {
+        have.delete(k);
+        if (node.parentNode !== parent || (last?.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING)) reordered = true;
+        last = node;
+        kept.push(node);
+      }
+      if (!settled || node.dataset.leaving) entering.push(node);
+      return node;
+    });
+    return [parent, nodes];
   });
-  for (const gone of live.values()) gone.remove();
-  next.forEach((node, i) => {
-    if (container.children[i] !== node) container.insertBefore(node, container.children[i] || null);
-  });
-  animate(next, before);
-}
+  const place = () => {
+    for (const [parent, nodes] of next) {
+      let ref = parent.firstElementChild;
+      for (const node of nodes) {
+        while (ref?.dataset.leaving && ref !== node) ref = ref.nextElementSibling;
+        if (ref === node) ref = ref.nextElementSibling;
+        else if (parent.moveBefore && node.isConnected) parent.moveBefore(node, ref);
+        else parent.insertBefore(node, ref);
+      }
+    }
+  };
+  // Keep the focused row's box stable while Work restores the reader's place.
+  if (reordered) {
+    const focus = document.activeElement;
+    flip(kept.filter((node) => !node.contains(focus)), place, fx);
+    if (focus?.isConnected && document.activeElement !== focus) focus.focus({ preventScroll: true });
+  } else place();
 
-function animate(nodes, before) {
-  const slide = !reduced();
-  const ease = cssVar("--ease-in-out");
-  const moves = nodes.map((n) => [n, before.get(n), n.getBoundingClientRect()]); // read every rect, then write
-  for (const [n, a, b] of moves) {
-    if (n.isNew) {
-      delete n.isNew;
-      n.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: cssVar("--ease-out") });
-    } else if (slide && a && Math.abs(a.top - b.top) > 1) {
-      n.animate?.([{ transform: `translate(${a.left - b.left}px, ${a.top - b.top}px)` }, { transform: "none" }], { duration: MOVE_MS, easing: ease });
+  const animated = fx?.on !== false;
+  for (const node of entering) {
+    if (node.dataset.leaving) delete node.dataset.leaving;
+    else {
+      if (!animated || node.hidden || node.tagName === "DETAILS" || !node.isConnected) continue;
+      node.hidden = true;
     }
+    reveal(node, true, { animated, fx });
+  }
+  for (const node of have.values()) {
+    if (node.dataset.leaving) continue;
+    node.dataset.leaving = "true";
+    reveal(node, false, { animated, fx, onEnd: () => node.remove() });
   }
 }
 
 // Expand state is user-owned: sync never reverts it to the fresh tree's value.
-const KEEP = ["open", "aria-expanded"];
+const KEEP = ["open", "aria-expanded", "data-leaving"];
 const num = (s) => parseFloat(s.replace(/[^\d.\-]/g, ""));
 
 // sync morphs live to match fresh (a just-built tree of the same view), keeping live nodes — and so scroll, focus,
@@ -61,7 +87,7 @@ export function sync(live, fresh) {
     if (KEEP.includes(a.name) || live.getAttribute(a.name) === a.value) continue;
     live.setAttribute(a.name, a.name === "class" && live.classList.contains("flash") ? `${a.value} flash` : a.value);
   }
-  if (!fresh.children.length) {
+  if (!fresh.children.length && (!live.children.length || fresh.textContent)) {
     if (live.textContent !== fresh.textContent) {
       const [a, b] = [num(live.textContent), num(fresh.textContent)];
       live.textContent = fresh.textContent;
@@ -75,15 +101,26 @@ export function sync(live, fresh) {
     return;
   }
   const keys = new Map();
+  let keyed = false;
   for (const side of [live, fresh]) {
     const seen = {};
-    for (const n of side.children) keys.set(n, n.dataset.key ?? n.dataset.section ?? `~${n.tagName}${(seen[n.tagName] = (seen[n.tagName] ?? -1) + 1)}`);
+    for (const n of side.children) {
+      const id = n.dataset.key ?? n.dataset.section;
+      if (id) keyed = true;
+      keys.set(n, id ?? `~${n.tagName}${(seen[n.tagName] = (seen[n.tagName] ?? -1) + 1)}`);
+    }
   }
-  reconcile(live, [...fresh.children], {
+  patchList([[live, [...fresh.children]]], {
+    // A view can fill in its remaining sections after the first paint.
+    fx: { on: keyed && !live.dataset.view },
     key: (n) => keys.get(n),
     elKey: (n) => keys.get(n),
     create: (n) => n,
-    update: (n, f) => (n.tagName === "BUTTON" || n.tagName === "A" ? replaceKeepingFocus(n, f) : sync(n, f)),
+    update(n, f, settled) {
+      if (!settled) return;
+      if (n.tagName === "BUTTON" || n.tagName === "A") return replaceKeepingFocus(n, f);
+      sync(n, f);
+    },
   });
 }
 

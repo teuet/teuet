@@ -3,12 +3,12 @@ import * as api from '../lib/api.js';
 import { getTeam } from '../lib/api.js';
 import { isHuman, shortID, fmtTime, zoneAbbr } from '../lib/format.js';
 import { agoText } from "../lib/time.js";
-import { sync } from '../lib/live.js';
+import { patchList, sync } from '../lib/live.js';
 import { t, getLang, registerMessages } from '../lib/i18n.js';
 import { messages as activityMessages } from '../lib/messages/activity.js';
 registerMessages(activityMessages);
 import { cached, setPrincipal } from '../lib/swr.js';
-import { animate, enter, leave, pulse, reduced, reveal, skeleton, whenSlow } from '../lib/motion.js';
+import { animate, reduced, reveal, skeleton, whenSlow } from '../lib/motion.js';
 import { hoverIntent, pullToRefresh } from '../lib/gesture.js';
 import {
   el, principal, renderErrorState, renderStatusPill, renderTonePill, renderPageHeader, renderAwaitingHuman,
@@ -103,16 +103,27 @@ function feedData(team) {
   return { view };
 }
 
-// loadMoreDecisions fetches the Decisions list's next page (SPEC §14.1 "Show more") and appends
-// it to the already-rendered feed; a caller with no next_cursor has nothing to fetch.
-async function loadMoreDecisions(view) {
-  const cursor = view.decisionsPage?.nextCursor;
-  if (!cursor) return false;
-  const more = await getTeam({ cursors: { decisions: cursor } });
-  unpagePage(more, 'decisions');
-  view.decisions = view.decisions.concat(more.decisions);
-  view.decisionsPage = more.decisionsPage;
-  return true;
+async function loadMoreDecisions(st, button) {
+  const cursor = st.data.view.decisionsPage?.nextCursor;
+  if (!cursor || st.loading) return;
+  st.loading = button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  button.textContent = t('common.loading');
+  try {
+    const more = await getTeam({ cursors: { decisions: cursor } });
+    const view = st.data.view;
+    if (view.decisionsPage?.nextCursor !== cursor) return;
+    unpagePage(more, 'decisions');
+    view.decisions = view.decisions.concat(more.decisions);
+    view.decisionsPage = more.decisionsPage;
+    patchFeed(st);
+  } catch (err) {
+    st.ctx?.toast?.(t('activity.loadFailed', { error: err?.message || err }), 'danger');
+  } finally {
+    st.loading = button.disabled = false;
+    button.removeAttribute('aria-busy');
+    button.textContent = t('team.decisions.showMore');
+  }
 }
 
 // --- the feed ---
@@ -175,18 +186,21 @@ const glyphSpacer = () => el('span', { class: 'feed-glyph', 'aria-hidden': 'true
 // column row1/row2 already stack in), never as a sibling of it, so it drops below the verb/time line instead of
 // becoming a second flex column beside it; the "+N more" link that opened it hides until it is folded back, so
 // there is never a visible way to "open" an already-open entry a second time (SPEC review: a-d-more.png).
-function toggleExpand(node, ctx, items, isKnown = false) {
+function toggleExpand(node, ctx, items, isKnown = false, open) {
   const main = node.querySelector('.feed-entry-main');
   const more = node.querySelector('.feed-more');
   const existing = main.querySelector('.feed-expand');
-  if (existing && existing.dataset.closing !== '1') {
+  if (open === undefined) open = !existing || existing.dataset.closing === '1';
+  if (!open && existing) {
     existing.dataset.closing = '1';
     node.setAttribute('aria-expanded', 'false');
     more?.removeAttribute('hidden');
     reveal(existing, false, { onEnd: () => { if (existing.dataset.closing === '1') existing.remove(); } });
     return;
   }
-  const box = existing || el('div', { class: 'feed-expand stack-xs', hidden: true }, ...items.map((it) => itemLine(ctx, it, glyphSpacer(), isKnown)));
+  const next = el('div', { class: 'feed-expand stack-xs', hidden: !existing }, ...items.map((it) => itemLine(ctx, it, glyphSpacer(), isKnown)));
+  const box = existing || next;
+  if (existing) sync(existing, next);
   delete box.dataset.closing;
   if (!existing) main.appendChild(box);
   node.setAttribute('aria-expanded', 'true');
@@ -228,7 +242,7 @@ function burstsOf(decisions) {
 // preposition or colon), the actor (only when it is not the signed-in principal) and the time of the newest
 // member. No evidence button sits on the line any more; the entry itself opens the detail panel (single item) or
 // expands in place (multiple items).
-function buildEntry(st, burst) {
+function buildEntry(st, burst, node) {
   const ctx = st.ctx;
   const newest = burst.decisions[0];
   const chronological = [...burst.decisions].reverse();
@@ -293,21 +307,27 @@ function buildEntry(st, burst) {
   // when long, so a solo entry is always exactly two lines total.
   const row2 = el('div', { class: `feed-entry-line2 row${bulk ? ' wrap' : ''}` }, ...line2);
   for (const child of [...row2.children].slice(1)) child.before(' ');
-  const node = el('div', { class: 'feed-entry', 'data-key': `decision:${newest.id}`, 'data-entry': '', tabindex: '0', role: 'button' },
-    el('div', { class: 'feed-entry-main' }, row1, row2));
-  if (bulk && rest.length) {
-    row1.querySelector('.feed-more').addEventListener('click', (e) => { e.stopPropagation(); toggleExpand(node, ctx, rest, isKnown); });
+  if (node) {
+    sync(node.querySelector('.feed-entry-line1'), row1);
+    sync(node.querySelector('.feed-entry-line2'), row2);
+    if (node.getAttribute('aria-expanded') === 'true') toggleExpand(node, ctx, rest, isKnown, rest.length > 0);
+  } else {
+    node = el('div', { class: 'feed-entry', 'data-entry': '', tabindex: '0', role: 'button' },
+      el('div', { class: 'feed-entry-main' }, row1, row2));
   }
-  node.addEventListener('click', (e) => {
+  if (bulk && rest.length) {
+    node.querySelector('.feed-more').onclick = (e) => { e.stopPropagation(); toggleExpand(node, ctx, rest, isKnown); };
+  }
+  node.onclick = (e) => {
     if (e.target.closest('a,button')) return;
     if (bulk) { if (rest.length) toggleExpand(node, ctx, rest, isKnown); }
     else if (item && (item.handle || item.dossier_id)) gotoItem(ctx, item.handle || item.dossier_id);
-  });
-  node.addEventListener('keydown', (e) => {
+  };
+  node.onkeydown = (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
     e.preventDefault();
     node.click();
-  });
+  };
   return node;
 }
 
@@ -371,7 +391,7 @@ function wanted(st) {
   const out = [];
   let prevDay = '';
   // A burst already on screen stays until L0 drops it, so a live insert never pulls one off the bottom.
-  const onScreen = new Set([...st.feed.children].map((n) => n.dataset.key));
+  const onScreen = new Set([...st.feed.children].filter((n) => !n.dataset.leaving).map((n) => n.dataset.key));
   const shown = filtered.filter((b, i) => st.all || i < SHOW || onScreen.has(`decision:${b.decisions[0].id}`));
   const shownByDay = new Map();
   for (const b of shown) {
@@ -390,66 +410,53 @@ function wanted(st) {
     out.push({
       key: `decision:${newest.id}`,
       sig: JSON.stringify(b.decisions.map((d) => [d.kind, d.total, d.items, d.actor])),
-      build: () => buildEntry(st, b),
+      build: (node) => buildEntry(st, b, node),
     });
   }
   if (shown.length < filtered.length) {
     out.push({ key: 'earlier', sig: String(filtered.length - shown.length), build: () => el('button', {
       class: 'btn btn-sm btn-ghost', type: 'button', 'data-key': 'earlier',
-      onclick: () => { st.all = true; patchFeed(st, false); },
+      onclick: () => { st.all = true; patchFeed(st); },
     }, t('team.decisions.earlier', { n: filtered.length - shown.length })) });
   } else if (st.data.view.decisionsPage?.nextCursor) {
     // Every fetched decision is on screen, but the server's capped first page (SPEC §14.1) has
     // more: "Show more" fetches the next page instead of revealing anything already local.
     out.push({ key: 'show-more', sig: st.data.view.decisionsPage.nextCursor, build: () => el('button', {
       class: 'btn btn-sm btn-ghost', type: 'button', 'data-key': 'show-more',
-      onclick: async () => { if (await loadMoreDecisions(st.data.view)) patchFeed(st, false); },
+      onclick: (e) => loadMoreDecisions(st, e.currentTarget),
     }, t('team.decisions.showMore')) });
   }
   return out;
 }
 
-// patchFeed morphs the feed to the wanted list: existing nodes stay (and move only if out of order), new ones are
-// inserted, gone ones leave. While scrolled away from the top, new lines are held (display: none) behind the pill.
-function patchFeed(st, animate) {
-  const { feed } = st;
-  const items = wanted(st);
-  const keep = new Set(items.map((it) => it.key));
-  const live = new Map([...feed.children].filter((n) => !n.dataset.leaving).map((n) => [n.dataset.key, n]));
-  for (const [key, node] of live) {
-    if (keep.has(key)) continue;
-    live.delete(key);
-    if (animate) { node.dataset.leaving = ''; leave(node); } else node.remove();
-  }
-  const hold = animate && scrolled() > SCROLLED;
-  const born = [];
-  let cursor = feed.firstElementChild;
-  for (const it of items) {
-    let node = live.get(it.key);
-    if (node && node._sig !== it.sig) {
+// Only live arrivals below the reader's scroll threshold wait behind the pill.
+function patchFeed(st, live = false) {
+  const hold = live && scrolled() > SCROLLED;
+  patchList([[st.feed, wanted(st)]], {
+    key: (it) => it.key,
+    create(it) {
+      const node = it.build();
+      if (hold) node.classList.add('feed-hold');
+      return node;
+    },
+    update(node, it, settled) {
+      if (settled && node._sig !== it.sig) {
+        const next = it.build(node);
+        if (next !== node) node.replaceChildren(...next.childNodes);
+      }
       node._sig = it.sig;
-      node.replaceChildren(...it.build().childNodes);
-    } else if (!node) {
-      node = it.build();
-      node._sig = it.sig;
-      born.push(node);
-    }
-    while (cursor?.dataset.leaving !== undefined) cursor = cursor.nextElementSibling;
-    if (node === cursor) cursor = cursor.nextElementSibling;
-    else feed.insertBefore(node, cursor);
-  }
-  if (!animate) return void showPill(st);
-  if (hold) born.forEach((n) => n.classList.add('feed-hold'));
-  else showEntries(feed, born);
-  if (!hold) showEntries(feed, [...feed.querySelectorAll('.feed-hold')]);
+    },
+    fx: { on: st.painted },
+  });
+  if (!hold) showEntries(st);
   showPill(st);
 }
 
-function showEntries(feed, nodes) {
-  for (const n of nodes) {
-    n.classList.remove('feed-hold');
-    enter(n);
-    pulse(n, 'new');
+function showEntries(st) {
+  for (const node of st.feed.querySelectorAll('.feed-hold')) {
+    node.classList.remove('feed-hold');
+    node.hidden = true;
+    reveal(node, true);
   }
 }
 
@@ -460,7 +467,7 @@ function showPill(st) {
 }
 
 function revealHeld(st) {
-  showEntries(st.feed, [...st.feed.querySelectorAll('.feed-hold')]);
+  showEntries(st);
   showPill(st);
   window.scrollTo({ top: 0, behavior: reduced() ? 'auto' : 'smooth' });
   const scroller = document.getElementById('view-root');
@@ -481,14 +488,13 @@ function extras(st) {
 }
 
 function applyFeed(fs, team) {
-  const animate = fs.painted;
   fs.data = feedData(team);
   fs.principal = isHuman(fs.ctx?.me) ? fs.ctx.me.auth.principal.id : '';
   fs.page.removeAttribute('data-updating');
   fs.page.querySelector('[data-region="error"]')?.remove();
   fs.page.querySelector('[data-skeleton]')?.remove();
   fs.ctx?.setFreshness?.(fs.data.view);
-  patchFeed(fs, animate);
+  patchFeed(fs, fs.painted);
   sync(fs.extras, extras(fs));
   fs.painted = true;
   if (fs.restoreY != null && fs.page.isConnected) {
@@ -523,7 +529,7 @@ function setFilter(fs, k) {
   fs.filter = k;
   setFilterHash(k);
   for (const b of fs.filters.children) b.setAttribute('aria-pressed', String(b.dataset.filter === k));
-  patchFeed(fs, false);
+  patchFeed(fs);
 }
 
 function buildFilters(fs) {
@@ -690,20 +696,33 @@ function l3Row(ctx, it, { detailText, whyText }) {
   return row;
 }
 
-function decisionsBody(ctx, view, words, attention) {
+function decisionsBody(s, view, words, attention) {
   const owner = list(view.owner);
   const l3 = list(view.l3);
-  const needsYou = el('section', { class: 'section stack', 'data-section': 'needs-you' },
-    renderSectionHeader(t('activity.decisions.needsYou'), { subtitle: t('activity.decisions.needsYouSub') }));
-  const host = el('div', { 'data-key': 'needs-you-host' });
-  host.replaceChildren(attention.renderQueue(ctx, { items: owner, idle: owner.length ? null : { l3: l3.length } }));
-  needsYou.append(host);
-  const handling = el('section', { class: 'section stack', 'data-section': 'l3-handling' },
-    renderSectionHeader(t('activity.decisions.l3Handling'), { count: l3.length }),
-    l3.length
-      ? el('div', { class: 'stack-sm', 'data-key': 'l3-rows' }, ...l3.map((it) => l3Row(ctx, it, words)))
-      : el('p', { class: 'muted small', 'data-key': 'l3-empty' }, t('activity.decisions.l3Empty')));
-  return el('div', { class: 'stack', 'data-view': 'decisions' }, needsYou, handling);
+  const queue = attention.renderQueue(s.ctx, { items: owner, idle: owner.length ? null : { l3: l3.length } });
+  let page = s.body.querySelector('[data-view="decisions"]');
+  if (!page) {
+    const needsYou = el('section', { class: 'section stack', 'data-section': 'needs-you' },
+      renderSectionHeader(t('activity.decisions.needsYou'), { subtitle: t('activity.decisions.needsYouSub') }),
+      el('div', { 'data-key': 'needs-you-host' }, queue));
+    const handling = el('section', { class: 'section stack', 'data-section': 'l3-handling' },
+      renderSectionHeader(t('activity.decisions.l3Handling'), { count: l3.length }),
+      el('div', { class: 'stack-sm', 'data-key': 'l3-rows' }),
+      el('p', { class: 'muted small', 'data-key': 'l3-empty' }, t('activity.decisions.l3Empty')));
+    page = el('div', { class: 'stack', 'data-view': 'decisions' }, needsYou, handling);
+  }
+  const handling = page.querySelector('[data-section="l3-handling"]');
+  const count = handling.querySelector('.count');
+  if (count.textContent !== String(l3.length)) count.textContent = l3.length;
+  handling.querySelector('[data-key="l3-empty"]').hidden = l3.length > 0;
+  patchList([[handling.querySelector('[data-key="l3-rows"]'), l3]], {
+    key: (it) => `l3:${it.dossier_id || it.ref}`,
+    create: (it) => l3Row(s.ctx, it, words),
+    update(row, it, settled) {
+      if (settled) sync(row, l3Row(s.ctx, it, words));
+    },
+  });
+  return page;
 }
 
 async function loadDecisions(s, fade = false) {
@@ -720,11 +739,12 @@ async function loadDecisions(s, fade = false) {
     };
     const [view, words, attention] = await whenSlow(req, showSkeleton);
     if (!current()) return;
-    const next = decisionsBody(s.ctx, view, words, attention);
+    const next = decisionsBody(s, view, words, attention);
+    if (s.body.firstElementChild === next) return;
     s.body.replaceChildren(next);
     if (fade && !reduced()) animate(s.body, [{ opacity: 0 }, { opacity: 1 }], { dur: 'fast' });
   } catch (err) {
-    if (!current()) return;
+    if (!current() || s.body.firstElementChild?.dataset.view === 'decisions') return;
     s.body.replaceChildren(renderErrorState(t('activity.loadFailed', { error: err?.message || err }), () => loadDecisions(s)));
   }
 }

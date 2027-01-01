@@ -79,7 +79,7 @@ function claim(node, fx) {
 }
 
 export function animate(node, frames, { dur = "base", easing, ...rest } = {}) {
-  if (typeof node?.animate !== "function") return null;
+  if (reduced() || pageHidden() || typeof node?.animate !== "function") return null;
   const duration = typeof dur === "number" ? dur : num(cssVar(`--dur-${dur}`, "200"));
   return node.animate(frames, { duration, easing: easing ?? cssVar("--ease-out", "ease-out"), ...rest });
 }
@@ -163,21 +163,33 @@ export function resize(node, from, to, fx = null) {
   return run(node, [{ height: `${from}px`, overflow: "hidden" }, { height: `${to}px`, overflow: "hidden" }], { duration: DUR.leave, easing: cssVar("--ease-in-out", "ease-in-out") }, fx);
 }
 
+// Retarget a fold from its displayed height, including while the loading row is still opening.
+export function changeHeight(node, update, { from, onEnd } = {}) {
+  return reveal(node, true, { update, from, onEnd, symmetric: true });
+}
+
 // Parts taller than LARGE_REVEAL_HEIGHT (or explicitly marked large) fade opacity only, avoiding per-frame layout.
 export const LARGE_REVEAL_HEIGHT = 1200;
 
 // reveal opens or closes a part (or native <details>) with height and fade below 250ms, clipped, setting
 // hidden (or details.open = false) when closed, and reversing cleanly from mid-flight on a second click.
-export function reveal(node, open, { animated = true, fx = null, onEnd = null, large = false } = {}) {
+export function reveal(node, open, { animated = true, fx = null, onEnd = null, large = false, update, from, symmetric = false, clip = null } = {}) {
   if (!node) {
     onEnd?.();
     return Promise.resolve();
   }
   const isDetails = node.tagName === "DETAILS";
-  const target = isDetails ? [...(node.children || [])].find((c) => c.tagName !== "SUMMARY") : node;
+  // A clipping parent can fold at any height while its contents keep their layout.
+  const target = clip ?? (isDetails ? [...(node.children || [])].find((c) => c.tagName !== "SUMMARY") : node);
   const prev = folds.get(node);
   const want = open === undefined ? (prev ? !prev.open : isDetails ? !node.open : Boolean(node.hidden)) : Boolean(open);
+  const resizing = update || from != null;
+  if (update && !(prev?.open ?? (isDetails ? node.open : !node.hidden))) {
+    update();
+    return Promise.resolve();
+  }
   const setOpen = (v) => {
+    if (clip) clip.hidden = !v;
     if (isDetails) node.open = v;
     else node.hidden = !v;
   };
@@ -186,29 +198,30 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null, l
     onEnd?.();
     return Promise.resolve();
   }
-  if (!prev && (isDetails ? node.open : !node.hidden) === want) {
+  if (!resizing && !prev && (isDetails ? node.open : !node.hidden) === want) {
     onEnd?.();
     return Promise.resolve();
   }
   const instant = !animated || reduced() || pageHidden() || still(node, fx) || typeof target.animate !== "function" || node.isConnected === false;
   if (instant) {
     prev?.supersede();
+    update?.();
     setOpen(want);
     onEnd?.();
     return Promise.resolve();
   }
   const cs = globalThis.getComputedStyle?.(target) || {};
-  const summary = isDetails ? node.querySelector?.("summary") : null;
-  const fromSummary = summary?.getBoundingClientRect().height;
-  const fromO = prev && Number.isFinite(parseFloat(cs.opacity)) ? parseFloat(cs.opacity) : (want ? 0 : 1);
+  const fromMargin = clip && prev ? cs.marginBottom : null;
+  const fromO = prev && Number.isFinite(parseFloat(cs.opacity)) ? parseFloat(cs.opacity) : (resizing || !want ? 1 : 0);
   let fromH = 0, fromPT = "0px", fromPB = "0px";
   if (!large) {
-    fromH = prev ? (target.getBoundingClientRect?.().height ?? 0) : (want ? 0 : (target.getBoundingClientRect?.().height ?? 0));
-    fromPT = prev ? (cs.paddingTop || "0px") : (want ? "0px" : (cs.paddingTop || "0px"));
-    fromPB = prev ? (cs.paddingBottom || "0px") : (want ? "0px" : (cs.paddingBottom || "0px"));
+    const measure = prev || resizing || !want;
+    fromH = from ?? (measure ? target.getBoundingClientRect().height : 0);
+    fromPT = measure ? cs.paddingTop || "0px" : "0px";
+    fromPB = measure ? cs.paddingBottom || "0px" : "0px";
   }
   prev?.supersede();
-
+  update?.();
   if (want) setOpen(true);
   if (!claim(target, fx)) {
     setOpen(want);
@@ -223,7 +236,7 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null, l
     toH = want ? (target.getBoundingClientRect?.().height ?? 0) : 0;
     toPT = want ? (toCS.paddingTop || "0px") : "0px";
     toPB = want ? (toCS.paddingBottom || "0px") : "0px";
-    if (Math.max(fromH, toH) > LARGE_REVEAL_HEIGHT) fadeOnly = true;
+    if (!clip && Math.max(fromH, toH) > LARGE_REVEAL_HEIGHT) fadeOnly = true;
   }
   if ((fadeOnly || Math.abs(toH - fromH) <= 1) && Math.abs(toO - fromO) <= 0.01) {
     setOpen(want);
@@ -231,26 +244,20 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null, l
     return Promise.resolve();
   }
 
-  const duration = want ? DUR.enter : DUR.leave;
-  const easing = want ? cssVar("--ease-out", "ease-out") : cssVar("--ease-in-out", "ease-in-out");
-  // Phone goals change the summary's height as well as the results when open changes.
-  let heading;
-  if (fromSummary) {
-    if (!want) node.open = false;
-    const toSummary = summary.getBoundingClientRect().height;
-    if (!want) node.open = true;
-    if (fromSummary !== toSummary) {
-      heading = summary.animate([fromSummary, toSummary].map((h) => ({
-        height: `${h}px`, minHeight: "0px", boxSizing: "border-box", overflow: "hidden",
-      })), { duration, easing });
-    }
-  }
+  const entering = want && !symmetric;
+  const duration = entering ? DUR.enter : DUR.leave;
+  const easing = entering ? cssVar("--ease-out", "ease-out") : cssVar("--ease-in-out", "ease-in-out");
   const frames = fadeOnly
     ? [{ opacity: fromO }, { opacity: toO }]
     : [
         { height: `${fromH}px`, paddingTop: fromPT, paddingBottom: fromPB, opacity: fromO, overflow: "hidden", boxSizing: "border-box" },
         { height: `${toH}px`, paddingTop: toPT, paddingBottom: toPB, opacity: toO, overflow: "hidden", boxSizing: "border-box" },
       ];
+  if (clip) {
+    const closed = `-${getComputedStyle(clip.parentElement).rowGap}`;
+    frames[0].marginBottom = fromMargin ?? (want ? closed : "0px");
+    frames[1].marginBottom = want ? "0px" : closed;
+  }
 
   return new Promise((resolve) => {
     let done = false;
@@ -261,7 +268,6 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null, l
       clearTimeout(timer);
       running.delete(entry);
       if (folds.get(node) === foldState) folds.delete(node);
-      heading?.cancel();
       if (cancel) try { a.cancel?.(); } catch { /* ignore */ }
       if (!superseded) {
         if (!want) setOpen(false);
@@ -276,7 +282,8 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null, l
     const a = target.animate(frames, { duration, easing });
     a.onfinish = () => finish(false, false);
     a.oncancel = () => finish(false, false);
-    timer = setTimeout(() => finish(false, false), duration + 50);
+    // A clip's owner measures it at the end: give a late first frame time, and cancel whatever still runs.
+    timer = setTimeout(() => finish(Boolean(clip), false), duration + (clip ? 1000 : 50));
   });
 }
 
@@ -319,17 +326,6 @@ export function flip(nodes, mutate, fx = null) {
     if ((Math.abs(dx) <= 1 && Math.abs(dy) <= 1) || (!rectInView(before[i], vh) && !rectInView(after[i], vh))) return;
     run(n, [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: DUR.move, easing: ease }, fx);
   });
-}
-
-export function slide(node, { from, open }) {
-  const sheet = from === "bottom";
-  const hidden = sheet ? "translateY(100%)" : "translateX(24px)";
-  const dur = sheet ? (open ? 300 : 240) : open ? 240 : 180;
-  const easing = sheet ? "cubic-bezier(0.32, 0.72, 0, 1)" : cssVar("--ease-out", "ease-out");
-  const a = open ? [hidden, "none"] : ["none", hidden];
-  const o = open ? [0, 1] : [1, 0];
-  if (reduced()) return run(node, [{ opacity: o[0] }, { opacity: o[1] }], { duration: DUR.reduced, easing, fill: "both" });
-  return run(node, [{ transform: a[0], opacity: o[0] }, { transform: a[1], opacity: o[1] }], { duration: dur, easing, fill: "both" });
 }
 
 let activeJump = null;

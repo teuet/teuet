@@ -252,6 +252,8 @@ func TestUnfoldMotionOutsideWork(t *testing.T) {
 		anim.play();
 		await anim.finished.catch(() => {});
 		await new Promise((r) => requestAnimationFrame(r));
+		// A late response can retarget the loading fold from its current height.
+		await Promise.all(target.getAnimations().map(a => a.finished.catch(() => {})));
 		if (isOpen() === wasOpen) return "wrong-end-1:" + targetSel;
 		if (!wasOpen) fullH = target.getBoundingClientRect().height;
 		if (!fadeOnly) {
@@ -349,6 +351,9 @@ func TestUnfoldMotionOutsideWork(t *testing.T) {
 	page.Wait(t, `!document.querySelector('.action-bar .more-menu').open`)
 
 	if got := page.EvalString(t, `(async () => {
+		// A recent reason makes the form taller than the buttons.
+		localStorage.setItem("teuet.reasons", JSON.stringify(["Check the result"]));
+		const before = document.querySelector(".ab-main").getBoundingClientRect().height;
 		document.querySelector('.action-bar [data-action="reject"]').click();
 		const t0 = Date.now();
 		let form = null;
@@ -359,10 +364,13 @@ func TestUnfoldMotionOutsideWork(t *testing.T) {
 		if (!anim) return "no-anim-reason-form";
 		const dur = anim.effect.getTiming().duration;
 		if (!(dur > 0 && dur < 250)) return "bad-dur:" + dur;
+		if (Math.abs(parseFloat(anim.effect.getKeyframes()[0].height) - before) > 1) return "wrong-start";
 		await anim.finished.catch(() => {});
 		form.querySelector('button[type="button"]').click();
 		const closeAnim = form.getAnimations()[0];
 		if (!closeAnim) return "no-close-anim-reason-form";
+		if (closeAnim.effect.getTiming().duration !== dur) return "different-duration";
+		if (Math.abs(parseFloat(closeAnim.effect.getKeyframes().at(-1).height) - before) > 1) return "wrong-end";
 		await closeAnim.finished.catch(() => {});
 		await new Promise((r) => requestAnimationFrame(r));
 		if (document.querySelector('[data-reason-form="reject"]')) return "form-not-removed";

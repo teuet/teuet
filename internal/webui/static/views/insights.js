@@ -76,9 +76,11 @@ export async function render(root, ctx = {}) {
   s.windowRow = el('div', { class: 'insights-windows row wrap', 'data-key': 'windows' }, s.windows.el, s.windowNote);
   s.body = el('div', { class: 'insights-body', 'data-key': 'body', 'aria-live': 'polite' });
   mark(s);
+  s.windowRow.hidden = s.section !== 'efficiency';
   root.replaceChildren(renderPageHeader(t('shell.view.insights')), s.nav.el, s.windowRow, s.body);
   pullToRefresh(root, () => show(root, ctx, 'live'));
-  show(root, ctx, 'first');
+  const ready = show(root, ctx, 'first');
+  if (ctx.waitForData) return ready;
 }
 
 // Browser Back/Forward between Efficiency and Evolution slides the switch in place without rebuilding the page.
@@ -103,12 +105,16 @@ export async function update(root, ctx = {}) {
 
 function mark(s) {
   s.nav.setValue(s.section);
+  s.windows.setValue(s.days);
+}
+
+function replaceBody(s, next) {
   if (s.section !== 'efficiency' && s.windowRow.contains(document.activeElement)) {
     s.nav.items.get(s.section).focus({ preventScroll: true });
   }
   s.windowRow.hidden = s.section !== 'efficiency';
   if (s.section !== 'efficiency') s.windowNote.textContent = '';
-  s.windows.setValue(s.days);
+  s.body.replaceChildren(next);
 }
 
 // Disable windows that extend past recorded history and select the largest available one.
@@ -151,9 +157,14 @@ async function show(root, ctx, mode) {
   }
   const my = ++s.seq;
   const { section, body } = s;
-  const current = () => my === s.seq && (ctx?.isCurrent ? ctx.isCurrent(root) : true);
+  // The address can change before the router receives hashchange.
+  const current = () => my === s.seq && (!ctx?.isCurrent ||
+    (ctx.isCurrent(root) && location.hash.split('?')[0] === `#/insights/${section}`));
   const shown = body.firstElementChild?.dataset.view === section;
   const reselect = () => { mark(s); history.replaceState(null, '', hashOf(s)); };
+  const failed = (err) => {
+    if (current()) fail(s, ctx, err, () => show(root, ctx, 'retry'));
+  };
 
   const load = async () => {
     let asOf;
@@ -161,7 +172,7 @@ async function show(root, ctx, mode) {
       const goals = await efficiency.loadGoals();
       if (mode === 'first') asOf = goals.as_of;
       if (!current()) return null;
-      if (boundWindows(s, { view: goals })) reselect();
+      if ((mode === 'first' || historyDays(goals) != null) && boundWindows(s, { view: goals })) reselect();
     }
     const { days } = s;
     const mod = section === 'evolution' ? await import('./evolution.js') : efficiency;
@@ -170,35 +181,32 @@ async function show(root, ctx, mode) {
     // of a fresh one per `days` value — switching windows on efficiency must never cause Evolution
     // to refetch its own (multi-second) view.
     const { stale, fresh } = cached(`insights/${section}${section === 'efficiency' ? `/${days}` : ''}`, () => mod.fetchData(days, asOf));
-    if (stale && mode !== 'live') {
-      if (boundWindows(s, stale)) reselect();
-      paint(s, mod, stale, ctx);
-    }
+    const draw = (data) => {
+      if (!current()) return;
+      if (boundWindows(s, data)) reselect();
+      paint(s, mod, data, ctx);
+    };
     body.setAttribute('aria-busy', 'true');
     if (shown && !stale && mode !== 'live') body.dataset.stale = ''; // previous numbers stay, dimmed
-    const data = await fresh;
-    return { mod, data };
+    const update = fresh.then(draw).catch(failed).finally(() => {
+      if (!current()) return;
+      body.removeAttribute('aria-busy');
+      delete body.dataset.stale;
+    });
+    if (stale && mode !== 'live') draw(stale);
+    else await update;
   };
 
   try {
     const showSkeleton = () => {
       if (!current() || body.firstElementChild?.dataset.view === section) return;
       const sk = el('div', { class: 'insights-skeleton', 'data-skeleton': '' }, skeleton('table'));
-      body.replaceChildren(sk);
+      replaceBody(s, sk);
       return () => sk.remove();
     };
-    const res = await whenSlow(load(), showSkeleton);
-    if (res && current()) {
-      if (boundWindows(s, res.data)) reselect();
-      paint(s, res.mod, res.data, ctx);
-    }
+    await (mode === 'first' && ctx.waitForData ? load() : whenSlow(load(), showSkeleton));
   } catch (err) {
-    if (current()) fail(s, ctx, err, () => show(root, ctx, 'retry'));
-  } finally {
-    if (current()) {
-      body.removeAttribute('aria-busy');
-      delete body.dataset.stale;
-    }
+    failed(err);
   }
 }
 
@@ -206,7 +214,7 @@ function paint(s, mod, data, ctx) {
   const cur = s.body.firstElementChild;
   const next = mod.build(data, ctx, !cur?.dataset.view);
   if (cur?.dataset.view === next.dataset.view) return morph(cur, next);
-  s.body.replaceChildren(next);
+  replaceBody(s, next);
   if (!cur?.dataset.view) return; // Expose the first result as soon as it is ready.
   s.body.classList.remove('insights-fade');
   void s.body.offsetWidth;
@@ -234,5 +242,5 @@ function morph(live, next) {
 function fail(s, ctx, err, retry) {
   ctx?.setFreshness?.();
   if (s.body.firstElementChild?.dataset.view === s.section) return ctx?.toast?.(t(`${s.section}.loadFailed`, { error: err.message || err }), 'danger');
-  s.body.replaceChildren(renderErrorState(t(`${s.section}.loadFailed`, { error: err.message || err }), retry));
+  replaceBody(s, renderErrorState(t(`${s.section}.loadFailed`, { error: err.message || err }), retry));
 }

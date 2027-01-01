@@ -7,7 +7,8 @@ import { el, humanToken, principal, renderEmptyState, renderErrorState, renderSt
 import { getLang, onLangChange, setLang, t } from "./lib/i18n.js";
 import { createKeys, paletteKey } from "./lib/keys.js";
 import { bindMenu, closeLayers, dismissMessage, hasOpenLayer, openLayer } from "./lib/layer.js";
-import { frame, reduced, reveal, skeleton, watchPageVisibility } from "./lib/motion.js";
+import { frame, reduced, reveal, skeleton, watchPageVisibility, whenSlow } from "./lib/motion.js";
+import { cached } from "./lib/swr.js";
 import { createPalette, initTheme, toggleTheme } from "./lib/palette.js";
 
 const VIEWS = {
@@ -562,9 +563,7 @@ function openModal({ title = t("shell.dialog"), body = null, actions = null, she
     node: dom.modalRoot,
     backdrop: dom.modalBackdrop,
     focus,
-    exit: () => (dom.modalRoot.classList.contains("sheet") && matchMedia("(max-width: 640px)").matches
-      ? [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(24px)" }]
-      : [{ opacity: 1, transform: "translate(-50%, -50%)" }, { opacity: 0, transform: "translate(-50%, calc(-50% + 8px))" }]),
+    from: sheet && matchMedia("(max-width: 640px)").matches ? "bottom" : "near",
     onClosed: () => {
       dom.modalBackdrop.classList.add("hidden");
       dom.modalRoot.classList.add("hidden");
@@ -736,7 +735,7 @@ async function openEvidence({
     node: dom.drawer,
     backdrop: dom.drawerBackdrop,
     focus: dom.drawerClose,
-    exit: [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateX(24px)" }],
+    from: "right",
     onClosed: () => {
       dom.drawer.classList.add("hidden");
       dom.drawerBackdrop.classList.add("hidden");
@@ -1124,12 +1123,27 @@ async function swapPage(page, fade) {
   await vt.updateCallbackDone;
 }
 
+async function refreshPanel(ctx, changed) {
+  try {
+    const [panel, board] = await Promise.all([import("./lib/item-detail.js"), api.boardView().fresh]);
+    await panel.refreshItem(ctx, board, changed);
+  } catch {
+    /* keep what is shown; the next live update retries */
+  }
+}
+
 async function renderActiveRoute({ silent = false, changed = null, navigation = false } = {}) {
   if (!state.loaded) return;
+  const address = parseHash(window.location.hash);
+  // An item can own the address while another page still owns the view.
+  const overlay = address.view === "work" && address.params.id && document.body.dataset.itemOpen && state.route?.view !== "work";
+  if (overlay && navigation) return;
+  if (overlay) silent = true;
+  const route = overlay ? state.route : address;
+  if (silent && state.shown && state.shown !== route.view) return;
   const seq = ++state.renderSeq;
-  const route = parseHash(window.location.hash);
   enablePortalFonts();
-  if (route.hash !== window.location.hash) history.replaceState(null, "", route.hash); // legacy hash: land on the new route, no reload
+  if (address.hash !== window.location.hash) history.replaceState(null, "", address.hash); // legacy hash: land on the new route, no reload
   // A route change (not a refresh of the one shown) remembers where the reader leaves it and restores where it
   // lands; a refresh of the same route leaves the scroll position exactly where the reader had it.
   const routeChanged = !silent && Boolean(state.route) && state.route.hash !== route.hash;
@@ -1141,39 +1155,47 @@ async function renderActiveRoute({ silent = false, changed = null, navigation = 
   const title = viewTitle(route.view);
   const shown = dom.viewRoot.firstElementChild;
   const inPlace = navigation && shown?.dataset.view === route.view && !shown.querySelector("[data-skeleton]");
-  if (!silent && !inPlace) {
-    const sk = skeleton("table");
-    sk.dataset.skeleton = "page";
-    dom.viewRoot.replaceChildren(sk);
-  }
-
   const ctx = buildContext(route, seq);
+  const fade = !silent && state.shown && state.shown !== route.view;
+  ctx.waitForData = !silent && Boolean(shown);
 
   try {
-    const mod = await load();
-    if (seq !== state.renderSeq) return;
-    if (typeof mod?.render !== "function") {
-      throw new Error(`View module for ${route.view} does not export render(root, ctx)`);
-    }
-    if (inPlace && mod.followHash?.(shown, ctx)) return;
-    // Live refresh: a view that exports update() morphs its shown page in place, one patch per frame.
-    if (silent && typeof mod.update === "function" && shown?.dataset.view === route.view) {
-      await nextFrame();
-      if (seq === state.renderSeq) await mod.update(shown, ctx, changed);
-      return;
-    }
-    const staging = el("div", { class: "page", dataset: { view: route.view } });
-    viewCommands = [];
-    setViewShortcuts?.([]);
-    await mod.render(staging, ctx);
-    if (seq !== state.renderSeq) return;
+    const prepare = async () => {
+      const mod = await load();
+      if (seq !== state.renderSeq) return;
+      if (inPlace && mod.followHash?.(shown, ctx)) return;
+      if (silent && mod.update && shown?.dataset.view === route.view) {
+        await nextFrame();
+        // Work re-reads its own panel; over another page the shell does.
+        if (seq === state.renderSeq) await Promise.all([mod.update(shown, ctx, changed), overlay && refreshPanel(ctx, changed)]);
+        return;
+      }
+      const page = el("div", { class: "page", dataset: { view: route.view } });
+      viewCommands = [];
+      setViewShortcuts?.([]);
+      await mod.render(page, ctx);
+      // The feed starts its shared read during render. Join it on a cold visit.
+      if (fade && page.querySelector('[data-view="activity-feed"]')) {
+        const { stale, fresh } = cached("team", api.getTeam);
+        if (!stale) await fresh.catch(() => {});
+      }
+      return page;
+    };
+    const staging = await whenSlow(prepare(), () => {
+      if (seq !== state.renderSeq || silent || inPlace || shown?.dataset.view === route.view) return;
+      const sk = skeleton("table");
+      sk.dataset.skeleton = "page";
+      dom.viewRoot.replaceChildren(sk);
+    });
+    if (!staging || seq !== state.renderSeq) return;
     const saved = silent ? captureViewState(dom.viewRoot) : null;
-    await swapPage(staging, !silent && state.shown && state.shown !== route.view);
+    await swapPage(staging, fade);
     state.shown = route.view;
     if (seq !== state.renderSeq) return;
     if (saved) restoreViewState(dom.viewRoot, saved);
     else if (routeChanged) {
-      const pos = routeScroll.get(scrollKey(route.hash));
+      // An address that names a target places itself; a saved position would keep it off screen.
+      const pos = route.view === "work" && route.params.id ? null : routeScroll.get(scrollKey(route.hash));
       window.scrollTo(pos?.x ?? 0, pos?.y ?? 0);
     }
     if (!silent && route.view === "now") {

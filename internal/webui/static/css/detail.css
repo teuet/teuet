@@ -3,10 +3,10 @@
 
 .item-panel {
   position: fixed; top: calc(48px + var(--sat)); right: 0; bottom: 0; z-index: 25; width: var(--ip-w); box-sizing: border-box;
-  display: flex; flex-direction: column; min-height: 0; background: var(--sheen), var(--s1); border-left: 0;
+  display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); background: var(--sheen), var(--s1); border-left: 0;
   box-shadow: var(--edge-top), var(--edge-ring), var(--amb-1), var(--amb-2);
 }
-.item-panel[data-full="1"] { width: 100%; left: 0; }
+.item-panel[data-full="1"], .item-panel[data-resizing] { width: 100%; left: 0; }
 
 .ip-head { position: relative; flex: none; box-sizing: border-box; padding: 0 var(--space-2) var(--space-2) var(--space-4); box-shadow: inset 0 -1px 0 var(--line); }
 .ip-grabber { display: none; position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--line); }
@@ -26,8 +26,10 @@
 .ip-ctx-o .ip-ctx-title { font-weight: 600; }
 .ip-ctx-kr .ip-ctx-title { color: var(--ink-faint); }
 
-.ip-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; padding: var(--space-4); }
+.ip-body { grid-area: 2 / 1; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; padding: var(--space-4); }
 .ip-intro { margin-bottom: var(--space-4); }
+.ip-body > [inert] { opacity: 0.4; }
+.ip-body:has(> .ip-loading) > :not(.ip-intro, .ip-loading) { display: none; }
 .ip-title { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.012em; line-height: 1.35; overflow-wrap: anywhere; }
 .item-panel:focus, .ip-title:focus { outline: none; }
 .ip-phrase { margin: var(--space-1) 0 0; font-size: 13px; color: var(--ink-faint); }
@@ -227,11 +229,11 @@
 
 /* Toasts */
 .item-panel > .toast-stack {
-  position: static; flex: none; max-width: none; max-height: 30%; overflow-y: auto;
-  margin: var(--space-2) var(--space-4); z-index: auto;
+  grid-area: 2 / 1; align-self: end; position: relative; inset: auto; max-width: none; max-height: 30vh; overflow-y: auto;
+  margin: 0 var(--space-4) 12vh; z-index: 6;
 }
 .item-panel > .toast-stack:empty { display: none; }
-.item-panel .toast { flex: none; animation: fade-in 160ms var(--ease-out); }
+.item-panel .toast { flex: none; }
 .toast { position: relative; display: flex; align-items: center; gap: var(--space-2); overflow: hidden; }
 .toast-text { flex: 1 1 auto; }
 .toast-btn { color: inherit; border-color: currentColor; min-height: 32px; }
