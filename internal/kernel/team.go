@@ -42,7 +42,17 @@ func (s *service) IssueToken(ctx context.Context, actor domain.Principal, req Is
 			if member != actor.ID {
 				return domain.PrincipalToken{}, forbidden(fmt.Sprintf("only %s can make human credentials of %s; a new member gets them by joining with an invitation", member, member))
 			}
-		case domain.PrincipalL3, domain.PrincipalNode:
+		case domain.PrincipalL3, domain.PrincipalNode, domain.PrincipalViewer:
+			// A viewer reads as its name. The space owner in person may make one in any name.
+			if req.Principal.Kind == domain.PrincipalViewer && !c.bySupervisor() {
+				owner, err := c.teamOwnerID()
+				if err != nil {
+					return domain.PrincipalToken{}, err
+				}
+				if owner == actor.ID {
+					break
+				}
+			}
 			if err := c.requireOwnName(req.Owner, fmt.Sprintf("make %s credentials of", req.Principal.Kind)); err != nil {
 				return domain.PrincipalToken{}, err
 			}
