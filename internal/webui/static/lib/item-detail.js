@@ -934,14 +934,16 @@ function setFull(full) {
   const before = panel.offsetWidth;
   panel.dataset.full = document.body.dataset.itemFull = full ? "1" : "";
   if (panel.dataset.mode === "sheet") return;
-  // Lay out the wide panel once and reveal it from the right, keeping its text unscaled.
-  if (S.width) return S.width.reverse();
-  const narrow = `inset(0 0 0 ${Math.abs(panel.offsetWidth - before)}px)`;
-  const frames = [{ clipPath: narrow }, { clipPath: "inset(0)" }];
-  S.width = animate(panel, full ? frames : frames.reverse(), { dur: DUR.move, easing: "ease-in-out" });
-  if (!S.width) return;
+  // Lay out the wide panel once. The clip and the content move together; the right-hand buttons stay where they are.
+  if (S.width) return S.width.forEach(a => a.reverse());
+  const dx = Math.abs(panel.offsetWidth - before);
+  const move = (node, narrow, wide) => animate(node, full ? [narrow, wide] : [wide, narrow], { dur: DUR.move, easing: "ease-in-out" });
+  const shift = (nodes, x) => [...nodes].map(n => move(n, { translate: `${x}px` }, { translate: "0px" }));
+  const clip = move(panel, { clipPath: `inset(0 0 0 ${dx}px)` }, { clipPath: "inset(0)" });
+  if (!clip) return;
+  S.width = [clip, ...shift(panel.children, dx), ...shift(panel.querySelectorAll("[data-expand], [data-close], .ab-gap ~ *"), -dx)];
   panel.dataset.resizing = "";
-  S.width.onfinish = () => {
+  clip.onfinish = () => {
     delete panel.dataset.resizing;
     S.width = null;
     paintRail(S.entry?.cell);
@@ -1733,7 +1735,7 @@ function teardown() {
   signatures.clear();
   S.off.forEach((f) => f());
   S.off = [];
-  S.width?.cancel();
+  S.width?.forEach(a => a.cancel());
   const toasts = $("#toast-stack");
   if (toasts) document.body.append(toasts);
   finishAnimations(S.panel);

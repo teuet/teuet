@@ -165,6 +165,23 @@ func TestFloatingLayersUnified(t *testing.T) {
 					await window.__settledItemPanel();
 				} else {
 					const expand = panel.querySelector("[data-expand]");
+					const seen = [".ip-title", "[data-close]", ".action-bar button:last-of-type"];
+					const frame = () => new Promise(requestAnimationFrame);
+					for (const last of [false, true]) {
+						expand.click();
+						const glide = panel.getAnimations({subtree:true});
+						for (const a of glide) {
+							a.pause();
+							a.currentTime = last ? a.effect.getTiming().duration - 1 : 0;
+						}
+						for (const sel of seen) {
+							const el = panel.querySelector(sel), r = el.getBoundingClientRect();
+							if (!el.contains(document.elementFromPoint(r.left + 5, r.top + r.height / 2))) errors.push(sel + (last ? " blank at the end of collapse" : " blank at the start of expand"));
+						}
+						glide.forEach(a => a.finish());
+						await frame();
+						await frame();
+					}
 					expand.click();
 					if (!panel.getAnimations().length) errors.push("width snapped");
 					else {
