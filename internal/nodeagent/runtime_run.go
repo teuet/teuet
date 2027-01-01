@@ -509,7 +509,7 @@ func (a *agent) runPreparedRuntime(ctx context.Context, run domain.Run, pull ker
 					CanInject: slices.Contains(handshake.Capabilities, plugin.CapabilityInject),
 				},
 			})
-			if err != nil {
+			if err != nil && !wallExceeded.Load() {
 				return environmentFailure("report worker start: %v", err)
 			}
 			if res.Brief != "" {
