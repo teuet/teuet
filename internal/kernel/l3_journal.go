@@ -70,6 +70,9 @@ func (s *service) L3JournalShow(ctx context.Context, actor domain.Principal, own
 		return domain.L3Journal{}, ErrForbidden
 	}
 	return read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.L3Journal, error) {
+		if err := requireMayRead(ctx, r, actor, owner); err != nil {
+			return domain.L3Journal{}, err
+		}
 		journal, err := r.LatestL3Journal(ctx, owner)
 		if errors.Is(err, store.ErrNotFound) {
 			return domain.L3Journal{}, fmt.Errorf("%w: no journal for %s (current version is 0)", err, owner)

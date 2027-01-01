@@ -1933,6 +1933,7 @@ Every brief lists them in full until `teuet say --close <handle> "<where it went
 `teuet l3 brief` holds the open words (never cut), the default supervisor guidance from [L3.md](L3.md#how-to-hand-out-work) (overridden by a local `l3-guidance-<member>.md`), the rules for supervisors (§6.5), the latest journal (body capped at 4000 bytes), the space page (§1.4) and others' recent changes to it, the first 5 status lines for what waits for the member or their supervisor and the member's queued merges waiting for another merge, with their total (§14.1), other kernel summaries (top 5 per list), and the outbox `cursor` it was read at.
 The target is **10 KiB** of JSON, for which the intent guidance gives way first, then others' changes, then quota lines and the last of those status lines.
 The brief includes the live shortage line and pool estimates from §14.1.
+A member's brief and journal are read by that member, their supervisor, or the space owner in person; anyone else is refused.
 
 **Context management.**
 The host applies `context_policy` on its own clock.

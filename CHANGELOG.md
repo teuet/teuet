@@ -7,6 +7,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### What changes for you
+- Breaking: `teuet l3 brief` and `teuet l3 journal show` refuse another member's brief or journal; only the space owner, in person, may read anyone's.
 - Breaking: a relayed verdict is taken only on behalf of the item's owner or of a member who holds the owner's grant for that decision (`acceptance` to approve, `verdict` to reject or modify).
 ### Changed
 

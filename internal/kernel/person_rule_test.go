@@ -127,7 +127,9 @@ func TestRuleAgainTellsNotReachedFromNotFollowed(t *testing.T) {
 	again(rule.ID, &older.ID, domain.RuleNotReached)
 	again(own.ID, nil, domain.RuleNotReached) // the supervisor read its brief before the rule
 	// Reading the brief of another member does not count as reading one's own.
-	unwrap(f.svc.L3Brief(ctx, f.l3, "carol"))(t)
+	if _, err := f.svc.L3Brief(ctx, f.l3, "carol"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("another member's brief = %v", err)
+	}
 	again(own.ID, nil, domain.RuleNotReached)
 	unwrap(f.svc.L3Brief(ctx, f.l3, ""))(t)
 	unwrap(f.svc.L3Brief(ctx, f.l3, ""))(t)
