@@ -29,7 +29,7 @@ var portalStyles = sync.OnceValue(func() []byte {
 	var styles strings.Builder
 	for _, name := range []string{
 		"styles.css", "css/shell.css", "css/tree.css", "css/goal-map.css", "css/detail.css",
-		"css/attention.css", "css/activity.css", "css/fleet.css", "css/insights.css", "css/motion.css",
+		"css/attention.css", "css/activity.css", "css/fleet.css", "css/insights.css", "css/extensions.css", "css/motion.css",
 	} {
 		data, err := fs.ReadFile(root, name)
 		if err != nil {
@@ -50,6 +50,7 @@ var startupBundles = map[string]func() bundle{
 	"activity": startupBundle("activity"),
 	"fleet":    startupBundle("fleet"),
 	"insights": startupBundle("insights"),
+	"ext":      startupBundle("ext"),
 }
 
 func startupBundle(view string) func() bundle {

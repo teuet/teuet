@@ -339,7 +339,7 @@ Lasting motion in Work belongs only to live activity — running key result bloc
 In-page jumps glide smoothly to centre their target (or heading for tall goals) and pulse once with the live glow on arrival, yielding immediately to reader input and landing at once with a still mark under reduced motion.
 Lasting animations run in CSS for elements in view up to 40 at a time, pause when the page is hidden, and stop completely under reduced motion so any frozen frame remains readable.
 Disclosures, floating layers and messages follow [Work motion](SPEC.md#work-motion) through `lib/motion.js` and `lib/layer.js`.
-Switches between sections of a page — Work, Activity, Insights, Insights time windows and Joining — share one sliding-mark component with roving tabindex, arrow keys, matching ARIA roles, and in-place browser back and forward.
+Switches between sections of a page — Work, Activity, Insights, Insights time windows, Extensions and Joining — share one sliding-mark component with roving tabindex, arrow keys, matching ARIA roles, and in-place browser back and forward.
 Pages take their shape on the first paint: titles, switches and tool rows appear at their final position (with Efficiency's window switch unmarked until the active window resolves and the root reserving classic scrollbar room without a visible strip), while delayed reads show static placeholders from `skeleton()` and `whenSlow()` (reserving the phone goal bar, goal map and Efficiency window note), non-final Work controls stay hidden until data arrives, and portal fonts enable at startup so the map is measured once before display.
 Read failures across every page share one `.error-state` alert and Retry button, toasts reject unknown tones, offline Fleet machines use the shared `.fold` disclosure, and touch controls below 640 px or with a coarse pointer reach `--tap` (44 px) without expanding dense lists.
 
@@ -355,6 +355,15 @@ A commit among the artifacts opens with its object ID, message and diff.*
 | **Activity** | Follow deliveries and human decisions in a plain-sentence feed grouped by day. |
 | **Fleet** | Inspect machines, pools, open circuits, model tiers and supported effort levels. |
 | **Insights** | Compare effort and quality in Efficiency and trace routing and policy changes in Evolution. |
+| **Extensions** | Open a team page registered by the server operator. |
+
+The optional fifth destination puts a team's own data beside its work while the back end serves the page and keeps its state.
+L0 proxies bounded reads and supplies the member name without running extension code or storing extension data.
+The portal uses its existing page transition and the Insights content fade over a fixed-height frame area so a slow or unavailable page leaves the switch usable.
+Purple marks only the Extensions tab and selected underline, the top rule and the source label.
+Registering a page means trusting its code with the viewing member's authority.
+There is no sandbox, so it can read and write as that member, including approvals.
+Writes should follow an explicit click.
 
 `teuet status` shows on one screen what only the reader can settle, what their supervisor settles, what runs, and what waits for what.
 A view by person shows who waits for whom and which dates are at risk.

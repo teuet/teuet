@@ -13,13 +13,62 @@ The release archive holds only `teuet` and the runtime adapters for real CLIs. T
 files, the fakes and every path under `internal/` or `plugins/` named here are in the
 [source repository](https://github.com/teuet/teuet). Use the tag of your release.
 
+## Team pages in the portal
+
+**Register only code you trust.** A team page runs in a same-origin iframe with
+no sandbox. It can read and write as the viewing member, including approvals.
+Make writes only after an explicit click. For example, a Create item button can
+send `POST /api/v1/dossiers` from the page with the member's browser session.
+
+From the repository root, start the [release checks example](../examples/extension/)
+with its invented data.
+
+~~~sh
+python3 -m http.server 8000 --bind 127.0.0.1 --directory examples/extension
+~~~
+
+On the server, add the repeatable flag to your usual serve command.
+
+~~~sh
+teuet serve --listen 127.0.0.1:8080 --portal-extension checks=http://127.0.0.1:8000
+~~~
+
+Sign in as a member and open Extensions or visit `/#/ext/checks/`.
+Each `--portal-extension NAME=URL` adds a tab in command order. Use a unique
+name of up to 40 ASCII letters, digits, underscores or hyphens starting with a
+letter or digit. The HTTP(S) base may include a path and must omit credentials,
+query and fragment. The server keeps registrations in memory. Demo mode and
+viewers have no access.
+
+Serve pages and assets with their content types. Use relative paths within
+the extension. A visit to `#/ext/checks/reports/today?state=open` loads
+`/x/checks/reports/today?state=open` from the portal, which requests
+`/reports/today?state=open` under the configured base. The back end receives
+`X-Teuet-Member` with the member name. The proxy strips Cookie and Authorization,
+discards Set-Cookie, refuses redirects and limits GET and HEAD to eight seconds
+and 4 MiB per response. Keep the back end private to the server so callers
+cannot impersonate a member by setting the header directly.
+
+Link `/portal.css` and load scripts from same-origin files. The parent sets
+`lang` (`en` or `zh`), `data-theme` (`light` or `dark`) and `data-portal-ready`
+on the document root. Use the portal classes shown in the example.
+
+- `page extension-page` on the body and `page-title` on the heading.
+- `extension-numbers` around `kpi-block` elements with `kpi-label` and `kpi-value`.
+  Phones show two numbers per row.
+- `extension-filters` around `btn btn-sm` buttons with `aria-pressed` for selection.
+- `table stacked-table extension-table` with normal column headings and a matching `data-label`
+  on each cell for the phone cards. Use `pill pill-ok`, `pill pill-muted` or
+  `pill pill-danger` for status and links for web addresses.
+- `error-state` with `role="alert"`, `error-state-msg` and a `btn btn-sm` retry button.
+
 ## Give an extension its own account
 
 **Run only extensions you trust.** An extension's L3 token can read other members'
 items and leave remarks on them. It cannot change their priority or goal or cancel
 them. Use `teuet ask request` to ask the owner for a change.
 
-An extension that writes to teuet gets its own member and an L3 token of that
+An extension that writes outside the portal gets its own member and an L3 token of that
 member. The space owner makes both in person on the team server:
 
 ```sh

@@ -3104,6 +3104,25 @@ The Efficiency web view always shows every section, row and column of its design
 A figure without a value reads "Not available" and gives its reason in plain words on hover, key press and tap.
 An incomplete figure carries the mark "partial" with its counts, and a figure that can never stand reads "does not apply".
 
+#### Team extensions
+
+The server operator may repeat `--portal-extension NAME=URL` on `teuet serve` to register team pages in display order.
+Names are unique and contain up to 40 ASCII letters, digits, underscores or hyphens, starting with a letter or digit.
+Each URL is an HTTP or HTTPS base without credentials, query or fragment.
+Registration and page data stay outside the ledger and the remote API.
+Only authenticated human members can read the ordered names at `/x/` and pages at `/x/NAME/` on the HTTP listener.
+Viewer sessions and demo mode have no access.
+The proxy forwards GET and HEAD paths and queries with the authenticated member's name in `X-Teuet-Member`.
+It sends neither cookies nor authorization, accepts no upstream cookies or redirects, and limits each response to 4 MiB and eight seconds.
+Only the proxied pages permit same-origin framing.
+The portal shows Extensions after Insights only with registrations, opens the last used extension in the tab or the first on a new visit, and links directly to `#/ext/NAME/path`.
+With multiple pages a scrolling switch shows the selected name beside “Team extension · Non-ledger data”.
+With one page the name precedes the source label.
+The parent supplies language and theme to the frame and shows the shared placeholder while loading and a local Retry on failure.
+Registering an extension means trusting its code.
+There is no sandbox.
+The page can read and write as the viewing member, including approvals, and writes should follow an explicit click.
+
 ### 14.2 White-box rules
 - K4 and K7 apply: missing data renders as "unavailable" with a reason.
 - Every number drills down to the underlying event ids and artifact hashes.

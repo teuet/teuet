@@ -17,6 +17,7 @@ import (
 // Server exposes the unified L0 HTTP API, node RPC endpoints, SSE event stream, CAS presign/object routes,
 // and embedded Web SPA over one shared handler stack (SPEC §9.2, §11.1–§11.3, §14).
 type Server struct {
+	extensions  portalExtensions
 	cfg         Config
 	sessionKey  []byte
 	demoLimiter demoLimiter
@@ -55,6 +56,13 @@ func NewServer(cfg Config) (*Server, error) {
 		cfg.WebUI = webui.WithTurnstileCSP(cfg.WebUI)
 	}
 	s := &Server{cfg: cfg, sessionKey: sessionKey, streams: make(map[streamCaller]map[context.Context]context.CancelFunc)}
+	if !cfg.Demo {
+		extensions, err := parsePortalExtensions(cfg.PortalExtensions)
+		if err != nil {
+			return nil, err
+		}
+		s.extensions = extensions
+	}
 	if cfg.Demo {
 		filter, err := demoFilter(cfg.Service)
 		if err != nil {
@@ -75,6 +83,9 @@ func (s *Server) Handler(transport TransportKind) http.Handler {
 func (s *Server) routes(transport TransportKind) router {
 	routes := router{Server: s, mux: http.NewServeMux(), transport: transport, registered: &[]routeRecord{}}
 	routes.open("GET /healthz", s.health)
+	if transport == TransportHTTP && !s.cfg.Demo {
+		routes.handle("GET /x/", human, s.extension)
+	}
 	routes.handle("GET /api/v1/health", authenticated|demo, func(w http.ResponseWriter, r *http.Request, _ domain.AuthenticatedPrincipal) {
 		s.health(w, r)
 	})
@@ -118,11 +129,14 @@ func (routes router) serve() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		root, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 		switch root {
-		case "api", "node", "deadman", "command", "healthz":
+		case "api", "node", "deadman", "command", "healthz", "x":
 			w.Header().Set("Cache-Control", "no-store")
 			mux.ServeHTTP(w, r)
 		default:
 			if s.cfg.WebUI != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+				if routes.transport == TransportHTTP && len(s.extensions.names) > 0 {
+					r = webui.WithExtensions(r)
+				}
 				s.cfg.WebUI.ServeHTTP(w, r)
 				return
 			}

@@ -13,9 +13,7 @@
 .elapsed-table :is(th, td):last-child { padding-right: 0; }
 .insights-body .kpi-value .reading-unavail { letter-spacing: normal; line-height: 1.4; }
 
-@keyframes insights-in { from { opacity: 0; } to { opacity: 1; } }
 .insights-body { display: flex; flex-direction: column; gap: var(--space-5); transition: opacity var(--dur-fast) var(--ease-out); }
-.insights-body.insights-fade { animation: insights-in var(--dur-fast) var(--ease-out) backwards; }
 .insights-body[data-stale] { opacity: 0.6; }
 .insights-skeleton { min-height: 320px; }
 
@@ -125,7 +123,6 @@ details.fold { display: block; width: auto; height: auto; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .insights-body.insights-fade { animation-duration: 120ms; }
 }
 
 .stacked-table td { min-width: 0; overflow-wrap: anywhere; }

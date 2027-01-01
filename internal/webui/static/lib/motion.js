@@ -534,6 +534,12 @@ const el = (cls) => Object.assign(document.createElement("div"), { className: cl
 const stack = (...kids) => { const s = el("skeleton-stack"); s.append(...kids); return s; };
 const lines = (n, cls) => Array.from({ length: n }, () => el(`skeleton ${cls}`));
 
+export function fadeSection(body) {
+  body.classList.remove("section-fade");
+  void body.offsetWidth;
+  body.classList.add("section-fade");
+}
+
 export function skeleton(shape) {
   if (shape === "map") return stack(el("skeleton skeleton-head"), ...lines(10, "skeleton-goal"));
   if (shape === "rail") {

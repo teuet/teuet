@@ -1,0 +1,55 @@
+:root { --extension: #6B4FC0; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --extension: #B39CF0; }
+}
+:root[data-theme="dark"] { --extension: #B39CF0; }
+
+.nav-tab[data-view="ext"] { color: var(--extension); position: relative; }
+.nav-tab[data-view="ext"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  height: 20px;
+  width: 1px;
+  background: var(--line);
+}
+.nav-tab[data-view="ext"].active { border-bottom-color: var(--extension); }
+
+.page[data-view="ext"] { border-top: 2px solid var(--extension); padding-top: var(--space-3); gap: var(--space-3); }
+.extension-bar { display: flex; align-items: center; gap: var(--space-3); }
+.extension-tabs { overflow-x: auto; padding: 2px; }
+.extension-tabs .ui-switch { width: max-content; min-width: 100%; }
+.extension-source { color: var(--extension); margin-left: auto; text-align: right; font-size: 13px; }
+.extension-body {
+  height: max(320px, calc(100dvh - var(--topbar) - 140px));
+  background: var(--bg);
+  overflow: hidden;
+}
+.extension-body iframe { border: 0; width: 100%; height: 100%; background: var(--bg); }
+
+/* Shared page styles for team back ends linking /portal.css. */
+.extension-page { overflow-wrap: anywhere; }
+.extension-filters { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.extension-numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--space-4); }
+.extension-table th { white-space: normal; }
+
+@media (max-width: 640px) {
+  .nav-tabs:has([data-view="ext"]) { padding-inline: max(6px, var(--sal)) max(6px, var(--sar)); }
+  .nav-tabs:has([data-view="ext"]) .nav-tab { flex-basis: auto; }
+  .extension-tabs + .extension-source { max-width: 44%; font-size: 12px; }
+  .extension-numbers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stacked-table.extension-table tr {
+    grid-template-columns: minmax(0, 1fr);
+    margin-bottom: var(--space-3);
+    padding: var(--space-3);
+    border-radius: var(--r-block);
+    background: var(--s1);
+    box-shadow: var(--edge-ring);
+  }
+  .stacked-table.extension-table td {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    gap: var(--space-2);
+    padding: var(--space-2) 0;
+  }
+}

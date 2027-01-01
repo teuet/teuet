@@ -57,18 +57,19 @@ type PresignCASRequest struct {
 
 // Config configures the unified HTTP API Server shared by Unix-socket and TCP listeners (SPEC §9.2, §11.1).
 type Config struct {
-	Service       kernel.Service
-	SSELimit      int                // maximum concurrent event streams per credential; zero uses the default
-	CAS           cas.Store          // optional CAS backend (local or S3) for presign, verification, and artifact reads
-	CASRoot       string             // optional local CAS root fallback for Phase 1–2 receipt verification
-	LocalOwner    *domain.Principal  // fallback human principal used ONLY on TransportUnix when no Bearer header is sent
-	Outbox        store.OutboxStream // optional live outbox stream driving GET /api/v1/events/stream SSE
-	IsLeader      func() bool        // set for servers that share a Postgres ledger: whether this one leads
-	PublicURL     string             // optional public/listen HTTP(S) base URL for invite join links
-	LocalCommand  http.Handler       // optional legacy /command handler for local CLI socket compatibility
-	WebUI         http.Handler       // optional embedded no-build SPA handler mounted at /
-	SigningSecret []byte             // HMAC secret for session cookies and local-CAS HTTP upload URLs
-	Clock         domain.Clock
+	PortalExtensions []string // server-only NAME=URL registrations in display order
+	Service          kernel.Service
+	SSELimit         int                // maximum concurrent event streams per credential; zero uses the default
+	CAS              cas.Store          // optional CAS backend (local or S3) for presign, verification, and artifact reads
+	CASRoot          string             // optional local CAS root fallback for Phase 1–2 receipt verification
+	LocalOwner       *domain.Principal  // fallback human principal used ONLY on TransportUnix when no Bearer header is sent
+	Outbox           store.OutboxStream // optional live outbox stream driving GET /api/v1/events/stream SSE
+	IsLeader         func() bool        // set for servers that share a Postgres ledger: whether this one leads
+	PublicURL        string             // optional public/listen HTTP(S) base URL for invite join links
+	LocalCommand     http.Handler       // optional legacy /command handler for local CLI socket compatibility
+	WebUI            http.Handler       // optional embedded no-build SPA handler mounted at /
+	SigningSecret    []byte             // HMAC secret for session cookies and local-CAS HTTP upload URLs
+	Clock            domain.Clock
 	// Demo serves every request as a read-only viewer over a strictly read-only ledger (SPEC §14.4): every
 	// Bearer token and ordinary session cookie is refused (401); node/run routes are never registered; only
 	// POST /api/v1/auth/demo issues a short-lived viewer session, optionally gated by Turnstile.
