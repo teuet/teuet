@@ -258,8 +258,9 @@ func (s *service) TransferDossier(ctx context.Context, actor domain.Principal, i
 }
 
 // questionsOfSide reports which questions on d belong to its owner's side: those put to the owner,
-// and those the owner's deputy holds or the owner's side addressed to somebody else. A work request
-// or relayed spot check put to another member is about that member, so it is not among them.
+// those the owner's deputy holds, and those the owner's side, the kernel or a run addressed to
+// somebody else. A work request or relayed spot check put to another member is about that member, so
+// it is not among them.
 func (c command) questionsOfSide(d domain.Dossier) (func(domain.Ask) bool, error) {
 	owner, err := c.tx.TeamMember(c.ctx, d.Owner)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -275,7 +276,7 @@ func (c command) questionsOfSide(d domain.Dossier) (func(domain.Ask) bool, error
 	}
 	opened := make(map[domain.ID]bool)
 	for _, row := range rows {
-		opened[row.EntityID] = row.Actor != l0 && byMember(row.Actor).ID == d.Owner
+		opened[row.EntityID] = row.Actor == l0 || row.Actor.Kind == domain.PrincipalRun || byMember(row.Actor).ID == d.Owner
 	}
 	return func(a domain.Ask) bool {
 		switch {
