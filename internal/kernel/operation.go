@@ -61,7 +61,8 @@ func (c command) holdOperation(d domain.Dossier) (bool, error) {
 	if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
 		return false, err
 	}
-	return true, c.openAuthorizationAsk(d, opID, operationQuestion(d, place))
+	question := authorizationQuestion(d, domain.ActionDeploy, place, decision.Disposition.HeldPredicate, &decision)
+	return true, c.openAuthorizationAsk(d, opID, question)
 }
 
 // releaseOperationHold withdraws the question about d's operation once the defect that held it no

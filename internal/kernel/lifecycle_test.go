@@ -499,13 +499,18 @@ func TestRunBudgetsAndReceiptReplay(t *testing.T) {
 	// Cost is observe-only (SPEC §10.1): a reservation at the cost cap never blocks.
 	equal(t, "cost cap never blocks dispatch", f.dossier(d.ID).WaitingOn, domain.WaitNone)
 	equal(t, "cost cap never trips budget gate", dispatch.NewBudgetFacts([]domain.Dossier{d}, []domain.Run{r}, f.clock.at, "").Dossier(d).CapReached(d.Budget), "")
-	// Finished work that hides its tokens cannot establish headroom under the token cap.
+	// A finished model run without a count still holds the cap.
 	log := artifact(domain.ArtifactLog, "completed without reported usage")
 	req := RunReceipt{RunID: r.ID, LeaseEpoch: r.LeaseEpoch, Outcome: domain.RunFailed, Artifacts: []domain.Artifact{log}}
 	r = unwrap(f.svc.RecordReceipt(ctx, actorFor(r), req))(t)
 	equal(t, "unknown cost stays absent", r.Cost == nil, true)
 	equal(t, "reservation retained", r.ReservedCost, 1)
 	equal(t, "exhausted budget is visible", f.dossier(d.ID).WaitingOn, domain.WaitBudget)
+	view := unwrap(f.svc.DossierView(ctx, d.ID))(t)
+	if view.Wait == nil || view.Wait.Detail == nil || !strings.Contains(view.Wait.Detail.Token, string(r.ID)) ||
+		!strings.Contains(view.Wait.Detail.Token, "teuet route "+d.Handle.Handle+" --tokens-cap none") {
+		t.Fatalf("wait for missing usage: %+v", view.Wait)
+	}
 	before := len(f.db.tx.events)
 	unwrap(f.svc.RecordReceipt(ctx, actorFor(r), req))(t)
 	equal(t, "receipt retry is a no-op", len(f.db.tx.events), before)

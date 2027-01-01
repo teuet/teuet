@@ -188,7 +188,7 @@ func (s *service) loadStatusWaits(ctx context.Context, r store.Reader, w *workFa
 		return err
 	}
 	w.runWaits = runWaits
-	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.krs, w.effects, holds, w.open, w.runs)
+	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.krs, w.effects, holds, w.open, w.runs, asOf)
 	if w.waits, err = overlayRoutingWaits(ctx, r, w.dossiers, w.waits, w.runs, asOf); err != nil {
 		return err
 	}

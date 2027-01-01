@@ -485,7 +485,7 @@ An `info` payload carries a `note`.
 | # | From | To | Trigger | Guards |
 |---|---|---|---|---|
 | T1 | — | open | Item created | Valid KR; DAG acyclic; `policy_pack_ver` pinned. |
-| T2 | open | running | Kernel dispatch | No dependency holds the start; token and wall-time caps have headroom (§10.1); an eligible node and runtime (§4.3); KR not paused. |
+| T2 | open | running | Kernel dispatch | No dependency holds the start; token and wall-time caps have headroom (§10.1), counting reported tokens when a run was interrupted before reporting usage; an eligible node and runtime (§4.3); KR not paused. |
 | T3 | running | delivered | A `commit` or `bundle` from a run with a valid lease epoch, an observed `commit` on a bound branch (§4.7), or changed content on an external system (§12.4) | An item with a checkout takes commits, with a bundle of files or without (§2.3), one without only bundles. L0 rebuilds a bundle from the receipt and refuses another hash, a missing file, and a bundle already delivered on this `intent_rev`; one that was approved, never rejected and since replaced is accepted again and reviewed anew. |
 | T4 | delivered | confirmed | Acceptance satisfied | See below. |
 | T5 | delivered | running | Acceptance failed | A required `probe` or `mutation` has a final failure or a scoped regression on the delivery (§4.11); a `human`, `human-relayed` or `l3-delegated` reject; a review that rejects (§4.4). Enters rework (§4.5). An inconclusive probe stays `delivered` and retries after a backoff, on another node if available. Two consecutive inconclusive results for the same required check and delivery open a supervisor question (§4.5) when the exit code and stored output match after digits are removed. If either output is empty, the exit code decides. Otherwise after three inconclusive rounds the item waits on the node for one retry after 30 minutes or on a new node build. If that retry is inconclusive, it opens the same question. Scoped Go test time limits and scoped checks waiting for a red base to move keep their own rules (§4.11). |
@@ -678,8 +678,12 @@ An unknown author restricts nothing.
 **Named runtimes and models** (`required_capabilities`).
 An unknown runtime is refused with the existing names.
 - `runtime`: workers use only its pools; other roles ignore it.
-- `runtime/model`: the name goes unchanged to any eligible pool, listed or not, and wins over the tier and `min_model_tier`.
-  An unlisted model shows tier and cost as unavailable (K7).
+- `runtime/model`: every worker run, including rework, a changed goal, a reopening and a continued session, uses the exact name and only a pool of that runtime that declares it.
+  The name wins over the tier and `min_model_tier`.
+  A pool with no model declarations accepts any name, with tier and cost unavailable (K7).
+  L0 checks the current declarations at enqueue and again at lease.
+  If no node lists the name and no such open pool can take it, the item waits for a node without substituting another model.
+  Status and the item view name the missing model and direct the owner to add it to a node's runtime config or change the route with `teuet route <item> [<entry>...]`.
 - `prefer:` only ranks eligible pools for the item's model runs; `teuet do --runtime` writes it for a bare runtime.
 - `not:` keeps every worker, reviewer, auditor and shadow off that runtime or model (not its vendor).
   A coordinator takes only pools that none of its items exclude, on nodes that accept the owner of each (§9.3); a proposer omits such items.
@@ -797,6 +801,7 @@ L2 decides later failures, and L3 revises the intent, splits the item or accepts
 A person or L3 can steer the approach.
 After environment or quota failure, lease loss, timeout or cancellation, L0 dispatches the same brief on another node or pool.
 Token or wall caps hold (§10.1).
+An interruption before the run reports usage leaves the token cap in force on the reported total.
 Views count deliveries and goal revisions, excluding mechanical rebases from deliveries.
 
 **Delivered or not.**
@@ -1043,8 +1048,8 @@ A rebase conflict goes back to the worker (§4.2).
 L0 settles an unknown push outcome before another push.
 
 **Held effects.**
-A held `merge` or `deploy` opens an `authorization` Ask to the item's owner.
-When the policy would hold a `publish`, `delete` or `message`, L0 MUST refuse the check as invalid, without recording a side effect.
+A held `merge` or `deploy` and any effect above the irreversibility tolerance open an `authorization` Ask to the item's owner.
+For other holds on `publish`, `delete` or `message`, L0 MUST refuse the check as invalid, without recording a side effect.
 Before this rule is lifted for one of them, it MUST open that Ask too.
 
 **Operations.**
@@ -2446,6 +2451,9 @@ A missing fact is `unavailable` with a reason (K7) and never treated as favorabl
 - **(a) Key decision**: a direction or content decision that depends on context only a human holds, where that information is worth more than the wait.
   Details, implementation choices and anything evidence can verify are never one.
 - **(b) Abstain**: exposure cannot be bounded from the recorded facts (an `unavailable` fact, an unclassified assumption, an unknown blast radius), or an irreversible effect would exceed the budget.
+- **(c) Irreversibility tolerance**: the effect is less reversible than the limit in the item's pinned policy pack.
+  L0 checks this limit first and names the setting, its value and the `teuet autonomy set --tolerance` command in the reason and the owner's question.
+  The owner can authorize this effect, and a change to the setting applies to new items.
 
 A required `human` check gates the confirmation (T4).
 It MUST NOT by itself hold a reversible or staged-reversible effect: case (a) holds only when `pending_assumptions` names an unaccepted class.
@@ -2457,6 +2465,8 @@ A failure MUST NOT by itself produce an Ask or a hold.
 
 **Authority envelope.**
 In the `policy_pack`, for the whole team: acceptable uncertainty classes, the irreversible-action budget (a fleet-wide count over a rolling window) and irreversibility tolerance.
+The tolerance allows effects up to and including `reversible`, `staged-reversible` or `irreversible` in that order.
+The default `irreversible` adds no hold, and irreversible effects still count against the budget.
 Evolution MAY tune policy parameters inside it and MUST NOT widen it.
 Only a human changes it (`teuet autonomy set` or an approved proposal, §6.7).
 The envelope, the policy-writing path, `other_vendor_wait_minutes` and `learned_routing` are in the forbidden zone (§6.10); the last two are read from the active pack (§4.3), not the pinned one.
@@ -2561,8 +2571,13 @@ Runaway protection relies only on bounds that are not dollars:
 
 | Bound | Action |
 |---|---|
-| `tokens_cap` / `wall_cap` | No new model run while either is exhausted (`wall_cap` counts working time only): the item waits on `budget`; checks, merges and publications go on. Warned at 70 / 85 / 100% (§5.1). Finished work without reported tokens cannot establish headroom under a token cap |
+| `tokens_cap` / `wall_cap` | No new model run while either is exhausted (`wall_cap` counts working time only): the item waits on `budget`; checks, merges and publications go on. Warned at 70 / 85 / 100% (§5.1). |
 | Tries after a failure, L2 wake budgets | §4.2 |
+
+The token cap holds when the reported total reaches the cap or when a finished model run lacks a token count for any reason other than `interrupted_before_usage`.
+Verifiers and merges use no model and need no token record.
+The wait gives the reported total and cap when reached, or names the runs with missing records, and gives the owner `teuet route <item> --tokens-cap none` to remove the cap.
+The item view and `teuet show` give a lower bound and the number of runs without usage whenever a total is incomplete.
 
 ### 10.2 Meta overhead
 Meta overhead (§1.2) is recorded and shown like any other cost, without a dollar cap.

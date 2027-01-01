@@ -153,7 +153,7 @@ func TestHardFilterOrder(t *testing.T) {
 			},
 			wantQueued: false,
 			wantWait:   domain.WaitBudget,
-			wantCause:  "dossier token cap reached",
+			wantCause:  "dossier token cap reached (0 of 0 tokens reported). Remove it with teuet route dos-1 --tokens-cap none",
 		},
 	}
 

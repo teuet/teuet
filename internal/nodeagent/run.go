@@ -100,11 +100,10 @@ func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult
 		return nil
 	}
 	err := a.deliverRunReceipt(runCtx, run, receipt)
-	if errors.Is(err, kernel.ErrStaleEpoch) {
-		reportUsage()
-		return nil
-	}
-	if context.Cause(runCtx) == errRunEnded {
+	if errors.Is(err, kernel.ErrStaleEpoch) || context.Cause(runCtx) == errRunEnded {
+		if err != nil {
+			reportUsage()
+		}
 		return nil
 	}
 	_, _ = a.reportReserved(ctx, run.Runtime)

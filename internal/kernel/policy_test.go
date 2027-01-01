@@ -47,6 +47,87 @@ func TestPolicyDisposition(t *testing.T) {
 	}
 }
 
+func TestToleranceHoldsActions(t *testing.T) {
+	for _, tc := range []struct {
+		action    domain.SideEffectAction
+		tolerance domain.Reversibility
+		required  domain.Reversibility
+	}{
+		{domain.ActionMerge, domain.Reversible, domain.StagedReversible},
+		{domain.ActionPublish, domain.Reversible, domain.StagedReversible},
+		{domain.ActionPush, domain.Reversible, domain.StagedReversible},
+		{domain.ActionDeploy, domain.Reversible, domain.Irreversible},
+		{domain.ActionDeploy, domain.StagedReversible, domain.Irreversible},
+		{domain.ActionDelete, domain.StagedReversible, domain.Irreversible},
+		{domain.ActionMessage, domain.StagedReversible, domain.Irreversible},
+	} {
+		t.Run(string(tc.action)+"/"+string(tc.tolerance), func(t *testing.T) {
+			ff := newFleetFixture(t)
+			ctx := t.Context()
+			_, ap, err := genome.ReadAutonomyPolicy(ctx, &ff.db.tx, "")
+			check(t, err)
+			ap.Envelope.IrreversibilityTolerance = tc.tolerance
+			unwrap(ff.svc.SetAutonomy(ctx, owner, ap))(t)
+			d, req := setupGreenMerge(t, ff, "")
+			req.Uncertainties = nil
+			req.Action = tc.action
+			req.OpID = domain.SideEffectOpID(d.ID, req.IntentRev, req.Action, req.Target)
+			result := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
+			equal(t, "allowed", result.Allowed, false)
+			equal(t, "held", result.Reason, authorizationRequired)
+			asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
+			equal(t, "questions", len(asks), 1)
+			equal(t, "owner", asks[0].Addressee, d.Owner)
+			equal(t, "kind", asks[0].Kind, domain.AskAuthorization)
+			view := unwrap(ff.svc.DossierView(ctx, d.ID))(t)
+			equal(t, "decisions", len(view.Decisions), 1)
+			reason := view.Decisions[0].Decision.Disposition.Reason
+			for _, message := range []string{reason, asks[0].Question} {
+				if !strings.Contains(message, "irreversibility tolerance "+string(tc.tolerance)) ||
+					!strings.Contains(message, "teuet autonomy set --tolerance "+string(tc.required)) {
+					t.Fatalf("hold explanation = %q", message)
+				}
+			}
+			unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: asks[0].ID, Option: "approve"}))(t)
+			equal(t, "approved retry", unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t).Allowed, true)
+		})
+	}
+	for _, level := range []domain.Reversibility{domain.Reversible, domain.StagedReversible} {
+		ap := domain.AutonomyPolicy{Envelope: domain.DelegatedEnvelope{IrreversibilityTolerance: level}}
+		got := policy(domain.EffectFacts{Reversibility: level}, ap, "policy-v1", domain.IrreversibleBudgetCounter{})
+		equal(t, string(level)+" at tolerance", got.Kind, domain.DispositionProceed)
+	}
+}
+
+func TestDefaultToleranceUnchanged(t *testing.T) {
+	f := newL3HoldFixture(t)
+	d := f.createDossier(t)
+	f.write(t, func(c command) error {
+		_, ap, err := genome.ReadAutonomyPolicy(c.ctx, c.tx, d.PolicyPackVer)
+		check(t, err)
+		equal(t, "default tolerance", ap.Envelope.IrreversibilityTolerance, domain.Irreversible)
+		for _, action := range []domain.SideEffectAction{domain.ActionMerge, domain.ActionPublish, domain.ActionDeploy} {
+			req := CheckSideEffectRequest{Action: action, Target: "refs/heads/main"}
+			got := unwrap(c.policyDisposition(d, req))(t)
+			equal(t, string(action), got.Disposition.Kind, domain.DispositionProceed)
+		}
+		return nil
+	})
+}
+
+func TestIrreversibleBudgetStillApplies(t *testing.T) {
+	ap := domain.AutonomyPolicy{Envelope: domain.DelegatedEnvelope{
+		IrreversibilityTolerance: domain.Irreversible,
+		IrreversibleActionBudget: domain.IrreversibleBudget{MaxActions: 1, WindowSeconds: 3600},
+	}}
+	facts := domain.EffectFacts{Reversibility: domain.Irreversible}
+	got := policy(facts, ap, "policy-v1", domain.IrreversibleBudgetCounter{Used: 1})
+	equal(t, "exhausted", got.Kind, domain.DispositionHold)
+	if !strings.Contains(got.Reason, "irreversible-action budget exhausted") {
+		t.Fatal(got.Reason)
+	}
+}
+
 func TestPolicyIrreversibleBudget(t *testing.T) {
 	budgeted := domain.AutonomyPolicy{Envelope: domain.DelegatedEnvelope{
 		IrreversibleActionBudget: domain.IrreversibleBudget{MaxActions: 2, WindowSeconds: 3600},
@@ -190,11 +271,11 @@ func TestHeldWaitDerivedFromLatestRejection(t *testing.T) {
 	se := func(state domain.SideEffectState, predicate string) domain.SideEffect {
 		return domain.SideEffect{OpID: "op", DossierID: d.ID, State: state, HeldPredicate: predicate}
 	}
-	held := dossierWaits([]domain.Dossier{d}, nil, nil, nil, []domain.SideEffect{se(domain.SideEffectFenceRejected, "X")}, nil, nil, nil)
+	held := dossierWaits([]domain.Dossier{d}, nil, nil, nil, []domain.SideEffect{se(domain.SideEffectFenceRejected, "X")}, nil, nil, nil, time.Time{})
 	if len(held) != 1 || held[0].Detail == nil || held[0].Detail.Token != "X" || held[0].Detail.HeldPredicate != "X" {
 		t.Fatalf("held wait = %+v", held)
 	}
-	released := dossierWaits([]domain.Dossier{d}, nil, nil, nil, []domain.SideEffect{se(domain.SideEffectRequested, "")}, nil, nil, nil)
+	released := dossierWaits([]domain.Dossier{d}, nil, nil, nil, []domain.SideEffect{se(domain.SideEffectRequested, "")}, nil, nil, nil, time.Time{})
 	equal(t, "a granted check lifts the hold", released[0].Detail.HeldPredicate, "")
 }
 

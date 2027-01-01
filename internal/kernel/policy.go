@@ -19,16 +19,21 @@ import (
 // defect in plain words.
 const breakerPredicate = "no further defect reported within the breaker window, or a human authorizes the effect"
 
+const tolerancePredicate = "human authorization to exceed the irreversibility tolerance"
+
 // defectHoldMark stands in what defectHold says, and in no other held predicate.
 const defectHoldMark = domain.DefectMergeHold
 
 // policy is the single autonomy evaluator (SPEC §9.10). It is pure: it reads only recorded facts
-// and the autonomy policy, makes no model call, and defaults to Proceed. It holds only for
-// (a) a key decision, (b) the circuit-breaker tripped by an escaped defect on this effect class, or
-// (c) an irreversible effect.
+// and the autonomy policy, makes no model call, and defaults to Proceed.
 //
 // fleet is the fleet-wide irreversible-action counter for the rolling window ending now (SPEC §9.10 damage floor).
 func policy(facts domain.EffectFacts, ap domain.AutonomyPolicy, version string, fleet domain.IrreversibleBudgetCounter) domain.Disposition {
+	if tolerance := ap.Envelope.IrreversibilityTolerance; facts.Reversibility.Exceeds(tolerance) {
+		reason := fmt.Sprintf("%s effect exceeds irreversibility tolerance %s. To change the setting for new items, run teuet autonomy set --tolerance %s",
+			facts.Reversibility, tolerance, facts.Reversibility)
+		return hold(version, reason, tolerancePredicate)
+	}
 	for _, class := range facts.PendingAssumptions {
 		if !ap.Acceptable(class) {
 			return hold(version, "key decision: unresolved "+string(class)+" assumption", "human decision recorded on the "+string(class)+" question")

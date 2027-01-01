@@ -371,9 +371,30 @@ func namedWorkerModel(entries []domain.RoutingEntry, role domain.RunRole) (runti
 	return domain.NamedModel(entries)
 }
 
+func poolListsModel(pool domain.PoolSnapshot, model string) bool {
+	return len(pool.Models) == 0 && len(pool.ModelCapabilities) == 0 ||
+		slices.ContainsFunc(pool.Models, func(name string) bool { return strings.TrimSpace(name) == model }) ||
+		slices.ContainsFunc(pool.ModelCapabilities, func(cap domain.ModelCapability) bool { return strings.TrimSpace(cap.Name) == model })
+}
+
 func poolAllowsModel(pool domain.PoolSnapshot, model string) bool {
 	pf, mf := domain.PoolModelFamily(pool), domain.ModelFamily(model)
-	return pf == "" || mf == "" || pf == mf
+	return (pf == "" || mf == "" || pf == mf) && poolListsModel(pool, model)
+}
+
+func namedModelBlock(d domain.Dossier, runtime, model string, nodes []domain.Node, pools []domain.PoolSnapshot) string {
+	if reason := domain.FamilyRefusal(runtime, model, pools); reason != "" {
+		return reason
+	}
+	if slices.ContainsFunc(pools, func(p domain.PoolSnapshot) bool {
+		return p.Runtime == runtime && poolListsModel(p, model)
+	}) {
+		return string(RejectCapabilities)
+	}
+	_, rest := workerPin(d, nodes, pools)
+	item := cmp.Or(d.Handle.Handle, string(d.ID))
+	return fmt.Sprintf("%swrite because no node lists %s/%s. Add it to a node's runtime config or change the item's route with `teuet route %s %s`",
+		RoutingBlockPrefix, runtime, model, item, cmp.Or(strings.Join(rest, " "), "none"))
 }
 
 func namedModelArm(arm armCandidate, model string, target int, desired, workTags []string) armCandidate {
@@ -397,11 +418,8 @@ func namedModelArm(arm armCandidate, model string, target int, desired, workTags
 		choice.tagMatches = countTagMatches(cap.Tags, desired)
 		return choice
 	}
-	for _, raw := range arm.pool.Models {
-		if strings.TrimSpace(raw) == model {
-			choice.tier = domain.TierMid
-			return choice
-		}
+	if len(arm.pool.Models) > 0 {
+		choice.tier = domain.TierMid
 	}
 	return choice
 }
@@ -533,6 +551,7 @@ func filterArms(
 	}
 	// Parsed apart: an exclusion may contradict the runtime an item names for its worker.
 	entries := slices.Concat(routingEntries(capabilities), routingEntries(exclude))
+	runtime, model := namedWorkerModel(entries, role)
 	rebase := tiers.rebase
 	missing := missingRepos(candidates, targets)
 	for _, stage := range []struct {
@@ -553,12 +572,8 @@ func filterArms(
 				return filterOutcome{waitReason: stage.wait, rejection: stage.rejection, cause: quotaReason(candidates[0].pool), missing: missing, quotaPools: candidates}
 			}
 			cause := string(stage.rejection)
-			if stage.rejection == RejectCapabilities {
-				if rt, model := namedWorkerModel(entries, role); model != "" {
-					if msg := domain.FamilyRefusal(rt, model, pools); msg != "" {
-						cause = msg
-					}
-				}
+			if stage.rejection == RejectCapabilities && model != "" && dossier != nil {
+				cause = namedModelBlock(*dossier, runtime, model, nodes, pools)
 			}
 			return filterOutcome{waitReason: stage.wait, rejection: stage.rejection, cause: cause, missing: missing, blocked: candidates}
 		}
@@ -578,16 +593,13 @@ func filterArms(
 		target = tierRank(tiers.target(*dossier, role))
 	}
 	desired, workTags := desiredTags(dossier, role, rebase), desiredTags(dossier, "", rebase)
-	if _, model := namedWorkerModel(entries, role); model != "" {
-		var arms []armCandidate
-		for _, arm := range candidates {
-			if entriesAllow(entries, role, arm.pool.Runtime, model, runtimes) && poolAllowsModel(arm.pool, model) {
-				choice := namedModelArm(arm, model, target, desired, workTags)
-				choice.band = max(min(tierRank(choice.tier), target), 0)
-				arms = append(arms, choice)
-			}
+	if model != "" {
+		for i, arm := range candidates {
+			choice := namedModelArm(arm, model, target, desired, workTags)
+			choice.band = max(min(tierRank(choice.tier), target), 0)
+			candidates[i] = choice
 		}
-		return filterOutcome{survivors: arms, waitReason: domain.WaitNone}
+		return filterOutcome{survivors: candidates, waitReason: domain.WaitNone}
 	}
 	choices := func(floor, target int) (out []armCandidate) {
 		for _, arm := range candidates {

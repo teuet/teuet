@@ -166,6 +166,9 @@ func routingBlock(d domain.Dossier, role domain.RunRole, filtered filterOutcome,
 	case RejectDeclaration:
 		reason = fmt.Sprintf("node acceptance excludes %s for owner %s or the item's repositories", who, d.Owner)
 	case RejectCapabilities:
+		if RoutingRuleBlock(reason) {
+			return reason
+		}
 		if reason == string(RejectCapabilities) {
 			var rules []string
 			entries := routingEntries(d.RequiredCapabilities)

@@ -73,16 +73,19 @@ func (a *agent) executeWorkerCommits(ctx context.Context, run domain.Run, pull k
 		part := a.executeRuntimeRun(ctx, partRun, one, roots)
 		if i == 0 {
 			tokenParts, shortcuts = part.TokenParts, part.Shortcuts
+			receipt.UsageScope = part.UsageScope
 			// Also of a part that failed or repeats its commit: the next round goes on in it.
 			receipt.SessionID, receipt.WorktreePath, receipt.ContextTokens = part.SessionID, part.WorktreePath, part.ContextTokens
-		} else {
+		} else if part.Outcome != domain.RunCancelled || part.Tokens != nil || part.TokenParts != (domain.TokenParts{}) {
 			tokenParts = tokenParts.Add(part.TokenParts)
+			receipt.UsageScope = domain.UsageScopeRun
 		}
 		repeated := earlier != "" && strings.HasPrefix(part.ErrorMessage, domain.NoCommitMessage)
 		if part.Tokens == nil {
 			tokensKnown = false
 		} else {
 			tokens += *part.Tokens
+			receipt.Tokens = &tokens
 		}
 		if part.Cost == nil || part.CostBasis == nil {
 			costKnown = false
@@ -103,7 +106,8 @@ func (a *agent) executeWorkerCommits(ctx context.Context, run domain.Run, pull k
 			// The rework is about another repository: this one keeps its commit.
 			kept, err := a.keptCommit(ctx, earlier)
 			if err != nil {
-				return environmentFailure("read earlier delivery of repository %s: %v", claim.RepoID, err)
+				failReceipt(&receipt, plugin.ErrorEnvironment, "read earlier delivery of repository %s: %v", claim.RepoID, err)
+				break
 			}
 			keptPatch := pull.DeliveryPatchIdentities[claim.RepoID]
 			if !domain.ValidDigest(keptPatch) {
@@ -185,8 +189,10 @@ func (a *agent) executeWorkerCommits(ctx context.Context, run domain.Run, pull k
 		receipt.PatchWithheld, pathsKnown, statsKnown = "", false, false
 	}
 	receipt.TokenParts, receipt.Shortcuts = tokenParts, shortcuts
-	if tokensKnown {
-		receipt.Tokens = &tokens
+	// An interrupted part may have no reading of its own. Keep the usage
+	// already reported by the earlier repositories in this lease.
+	if !tokensKnown && receipt.Outcome != domain.RunCancelled && ctx.Err() == nil {
+		receipt.Tokens = nil
 	}
 	if costKnown {
 		receipt.Cost, receipt.CostBasis = &cost, &basis

@@ -5,9 +5,32 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
+
+func TestTokenCapShowsUnreported(t *testing.T) {
+	id := domain.ID("d-w9")
+	run := domain.Run{ID: "first", DossierID: &id, Kind: domain.KindItem, Role: domain.RunWorker, LeasedAt: new(time.Time), EndedAt: new(time.Time)}
+	paid := run
+	paid.ID, paid.Tokens = "paid", new(int64(42))
+	run.TokensUnavailable = domain.TokensUnavailableInterrupted
+	second, review := run, run
+	second.ID = "second"
+	review.ID, review.Role = "review", domain.RunReviewer
+	tokens := domain.TokensByItem([]domain.Run{paid, run, second, review}, nil)[id]
+	const usage = "at least 42, 2 runs reported no usage"
+	if !strings.Contains(tokens.String(), usage) {
+		t.Fatalf("command line: %s", tokens)
+	}
+	f := newChangeDetailFixture()
+	f.viewOverride = func(v map[string]any) { v["tokens"] = tokens }
+	p := openChangePage(t, f, 390, 900, true)
+	p.open("O4.KR2.W9", "work")
+	p.eq("item usage", `String(document.querySelector(".ip-goal").textContent.includes("at least 42, 2 runs reported no usage"))`, "true")
+	p.eq("review usage", `String(document.querySelector(".ip-goal").textContent.includes("at least 0, 1 run reported no usage"))`, "true")
+}
 
 func TestStageRecordShownOnce(t *testing.T) {
 	t.Parallel()

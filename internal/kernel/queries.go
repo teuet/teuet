@@ -407,7 +407,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			return domain.DossierView{}, err
 		}
 		var wait *domain.DossierWait
-		waits := dossierWaits([]domain.Dossier{d}, rows, asks, []domain.KeyResult{kr}, groupEffects, holds, open, runs)
+		waits := dossierWaits([]domain.Dossier{d}, rows, asks, []domain.KeyResult{kr}, groupEffects, holds, open, runs, asOf)
 		blocks, routingWarnings, err := dossierRouting(ctx, r, d, asOf, false)
 		if err != nil {
 			return domain.DossierView{}, err
@@ -1257,7 +1257,12 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 
 // dossierWaits lists the live items that wait, with what the ledger recorded about it. holds says
 // why a queued run cannot start now, which shows on an item that waits for nobody.
-func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []domain.Ask, krs []domain.KeyResult, sideEffects []domain.SideEffect, holds map[domain.ID]domain.DossierWait, open map[domain.ID]map[domain.ID]domain.DossierState, runs []domain.Run) []domain.DossierWait {
+func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []domain.Ask, krs []domain.KeyResult, sideEffects []domain.SideEffect, holds map[domain.ID]domain.DossierWait, open map[domain.ID]map[domain.ID]domain.DossierState, runs []domain.Run, asOf time.Time) []domain.DossierWait {
+	// A late receipt can change the reason after the wait was recorded.
+	var budget dispatch.BudgetFacts
+	if slices.ContainsFunc(dossiers, func(d domain.Dossier) bool { return d.WaitingOn == domain.WaitBudget }) {
+		budget = dispatch.NewBudgetFacts(dossiers, runs, asOf, "")
+	}
 	byDossier := make(map[domain.ID][]domain.AuditRow)
 	for _, ev := range rows {
 		if ev.DossierID != nil && ev.DossierRev != nil {
@@ -1281,6 +1286,9 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 			Paused: slices.ContainsFunc(krs, func(kr domain.KeyResult) bool { return kr.ID == d.KRID && kr.Paused }),
 		}
 		facts.Scheduled = holds[d.ID]
+		if d.WaitingOn == domain.WaitBudget {
+			facts.Budget = budget.Dossier(d).CapReached(d.Budget)
+		}
 		if detail := facts.Scheduled.Detail; detail != nil {
 			switch {
 			case strings.HasPrefix(detail.Token, WindowsWaitPrefix), dispatch.WorkerCapacityHold(detail), detail.MergeBusy():

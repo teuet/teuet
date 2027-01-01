@@ -16,6 +16,66 @@ import (
 	"github.com/teuet/teuet/internal/steer"
 )
 
+func TestInterruptedRunKeepsUsage(t *testing.T) {
+	t.Run("message ends the lease", func(t *testing.T) {
+		x := newExternalDrill(t, "", t.TempDir())
+		d := x.create("Update the guide")
+		first := x.pull(domain.RunWorker)
+		x.node.runtimes["fake"] = &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+			x.ok(emit(plugin.Event{SessionID: "session"}))
+			x.ok(emit(plugin.Event{Usage: &plugin.Usage{Tokens: new(int64(42)), TokenParts: domain.TokenParts{Output: new(int64(12))}}}))
+			_, err := x.l0.ApplySteer(x.ctx, x.owner, steer.Request{
+				DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
+				Payload: domain.SteerPayload{Note: ptr("Check the index")}, ActionToken: "index",
+			})
+			x.ok(err)
+			x.ok(x.node.deliverLiveMessages(x.ctx))
+			return ctx.Err()
+		}}
+		x.ok(x.node.runClaimedLease(x.ctx, first))
+		view, err := x.l0.DossierView(x.ctx, d.ID)
+		x.ok(err)
+		run := view.Runs[0]
+		if run.ID != first.Run.ID || run.Outcome == nil || *run.Outcome != domain.RunCancelled ||
+			run.Tokens == nil || *run.Tokens != 42 || run.Output == nil || *run.Output != 12 || run.TokensUnavailable != "" {
+			t.Fatalf("interrupted run: %+v", run)
+		}
+	})
+	t.Run("second repository interrupted before usage", func(t *testing.T) {
+		casRoot := t.TempDir()
+		x := newExternalDrill(t, "", casRoot)
+		x.node = x.restart(x.node.cfg.NodeID, casRoot)
+		x.node.worktrees = NewGitWorktreeManager(t.TempDir())
+		x.node.cfg.RepoRoots["other"] = testRepository(t)
+		d := x.create("Update the guide")
+		pull := x.pull(domain.RunWorker)
+		pull.PathClaims = append(pull.PathClaims, domain.PathClaim{RepoID: "other"})
+		pull.BaseRefs["other"] = "refs/heads/main"
+		ctx, cancel := context.WithCancelCause(t.Context())
+		defer cancel(nil)
+		rt := &fakeRuntime{}
+		rt.startHandler = func(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+			if len(rt.startReqs) == 2 {
+				cancel(ErrInterrupted)
+				return ctx.Err()
+			}
+			x.ok(os.WriteFile(filepath.Join(req.CWD, "guide.md"), []byte("guide"), 0o600))
+			testGit(t, req.CWD, "add", "guide.md")
+			testGit(t, req.CWD, "commit", "-m", "Update guide")
+			x.ok(emit(plugin.Event{Usage: &plugin.Usage{Tokens: new(int64(42)), TokenParts: domain.TokenParts{Output: new(int64(12))}}}))
+			return finish(emit)
+		}
+		x.node.runtimes["fake"] = rt
+		x.ok(x.node.runClaimedLease(ctx, pull))
+		view, err := x.l0.DossierView(x.ctx, d.ID)
+		x.ok(err)
+		run := view.Runs[0]
+		if run.Outcome == nil || *run.Outcome != domain.RunCancelled || run.Tokens == nil || *run.Tokens != 42 || run.Output == nil || *run.Output != 12 {
+			t.Fatalf("interrupted run: %+v", run)
+		}
+	})
+}
+
 func TestSayContinuesRunningWriter(t *testing.T) {
 	x := newExternalDrill(t, "", t.TempDir())
 	x.node.worktrees = NewGitWorktreeManager(t.TempDir())

@@ -536,8 +536,8 @@ func TestStatusPeople(t *testing.T) {
 }
 
 func TestSupervisorTokensText(t *testing.T) {
-	over := domain.ItemTokens{Workers: 1000, WorkersMissing: 1, Supervisor: 400}
-	const both = "workers 1000 (1 rounds without a number), supervisor 400 (40%)"
+	over := domain.ItemTokens{Workers: 1000, WorkersMissing: 1, Reviewers: 50, ReviewersMissing: 2, Supervisor: 400}
+	const both = "workers at least 1000, 1 run reported no usage, reviewers at least 50, 2 runs reported no usage, supervisor 400"
 	for want, tokens := range map[string]domain.ItemTokens{both: over, "workers 5, supervisor none assigned": {Workers: 5}} {
 		if got := formatDossierView(encodeDossier(domain.DossierView{Tokens: tokens}), testTime); !strings.Contains(got, "Tokens:     "+want+"\n") {
 			t.Errorf("show lacks %q: %s", want, got)

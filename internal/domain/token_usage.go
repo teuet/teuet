@@ -245,25 +245,37 @@ type TokenReport struct {
 	SupervisorNotAssigned *int64 `json:"supervisor_not_assigned,omitempty"`
 }
 
-// ItemTokens sets what a supervisor spent on an item beside what its workers spent.
+// ItemTokens counts finished model runs and the supervisor's assigned usage.
 type ItemTokens struct {
-	Workers        int64 `json:"workers"`
-	WorkersMissing int   `json:"workers_missing,omitempty"` // finished rounds without a number
-	Supervisor     int64 `json:"supervisor"`
+	Workers          int64 `json:"workers"`
+	WorkersMissing   int   `json:"workers_missing,omitempty"` // finished rounds without a number
+	Reviewers        int64 `json:"reviewers,omitempty"`
+	ReviewersMissing int   `json:"reviewers_missing,omitempty"`
+	Supervisor       int64 `json:"supervisor"`
 }
 
-// TokensByItem adds up the finished worker rounds and the assigned hosted_l3.token_usage events.
+// TokensByItem adds up the finished item rounds and the assigned hosted_l3.token_usage events.
 func TokensByItem(runs []Run, events []AuditRow) map[ID]ItemTokens {
 	items := make(map[ID]ItemTokens)
 	for _, r := range runs {
-		if r.DossierID == nil || r.Role != RunWorker || r.Kind != KindItem || r.LeasedAt == nil || r.EndedAt == nil {
+		if r.DossierID == nil || r.Kind != KindItem || r.LeasedAt == nil || r.EndedAt == nil {
 			continue
 		}
 		t := items[*r.DossierID]
-		if r.Tokens != nil {
-			t.Workers += *r.Tokens
-		} else {
-			t.WorkersMissing++
+		add := func(total *int64, missing *int) {
+			if r.Tokens == nil {
+				*missing++
+			} else {
+				*total += *r.Tokens
+			}
+		}
+		switch r.Role {
+		case RunWorker:
+			add(&t.Workers, &t.WorkersMissing)
+		case RunReviewer:
+			add(&t.Reviewers, &t.ReviewersMissing)
+		default:
+			continue
 		}
 		items[*r.DossierID] = t
 	}
@@ -278,15 +290,25 @@ func TokensByItem(runs []Run, events []AuditRow) map[ID]ItemTokens {
 }
 
 func (t ItemTokens) String() string {
-	text := fmt.Sprintf("workers %d", t.Workers)
-	if t.WorkersMissing > 0 {
-		text += fmt.Sprintf(" (%d rounds without a number)", t.WorkersMissing)
+	usage := func(total int64, missing int) string {
+		switch missing {
+		case 0:
+			return fmt.Sprint(total)
+		case 1:
+			return fmt.Sprintf("at least %d, 1 run reported no usage", total)
+		default:
+			return fmt.Sprintf("at least %d, %d runs reported no usage", total, missing)
+		}
+	}
+	text := "workers " + usage(t.Workers, t.WorkersMissing)
+	if t.Reviewers > 0 || t.ReviewersMissing > 0 {
+		text += ", reviewers " + usage(t.Reviewers, t.ReviewersMissing)
 	}
 	if t.Supervisor == 0 {
 		return text + ", supervisor none assigned"
 	}
 	text += fmt.Sprintf(", supervisor %d", t.Supervisor)
-	if t.Workers > 0 {
+	if t.Workers > 0 && t.WorkersMissing == 0 {
 		text += fmt.Sprintf(" (%.0f%%)", 100*float64(t.Supervisor)/float64(t.Workers))
 	}
 	return text

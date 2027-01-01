@@ -61,22 +61,88 @@ func TestWrongRuntimeAndFamilyRefusedImmediately(t *testing.T) {
 	}
 
 	// Same-family models dispatch to their matching mixed-list pool.
-	sameGem := []string{"agy-gemini/gemini-3-ultra"}
+	sameGem := []string{"agy-gemini/gemini-2.5-pro"}
 	unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
 		DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
 		Payload: domain.SteerPayload{RequiredCapabilities: &sameGem},
 	}))(t)
 	check(t, f.svc.Sweep(f.ctx))
 	lease := unwrap(f.svc.PullLease(f.ctx, nodeActor, PullLeaseRequest{NodeID: node.ID}))(t)
-	if !lease.Leased || lease.Run.PoolID != "pool-gem" || lease.Run.Model == nil || *lease.Run.Model != "gemini-3-ultra" {
-		t.Fatalf("same-family lease = %+v, want pool-gem / gemini-3-ultra", lease.Run)
+	if !lease.Leased || lease.Run.PoolID != "pool-gem" || lease.Run.Model == nil || *lease.Run.Model != "gemini-2.5-pro" {
+		t.Fatalf("same-family lease = %+v, want pool-gem / gemini-2.5-pro", lease.Run)
 	}
+}
+
+func (f l3HoldFixture) declareModels(t *testing.T, models ...string) {
+	t.Helper()
+	unwrap(f.svc.ReportProbe(f.ctx, f.nodeActor, ReportProbeRequest{
+		NodeID: f.node.ID, PoolID: "pool", Runtime: "test", OK: true, Models: models,
+	}))(t)
+}
+
+func TestRerunSkipsRemovedModel(t *testing.T) {
+	f := newL3HoldFixture(t)
+	d := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
+		Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Write a report"},
+		RequiredCapabilities: []string{"test/test-model"},
+	}))(t)
+	check(t, f.svc.Sweep(f.ctx))
+	worker := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, acceptancePull(f.node.ID, d, domain.RunWorker)))(t)
+	if !worker.Leased || worker.Run.ModelName() != "test-model" {
+		t.Fatalf("initial lease = %+v", worker)
+	}
+	unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, bundleReceipt(t, *worker.Run, "report")))(t)
+	d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
+	review := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, acceptancePull(f.node.ID, d, domain.RunReviewer)))(t)
+	unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, approveReceipt(*review.Run, domain.Artifact{SHA256: d.Delivery.ArtifactSHA256})))(t)
+	unwrap(f.svc.RecordVerdict(f.ctx, owner, verdict(d, "approve", domain.DecisionApprove)))(t)
+
+	f.declareModels(t, "replacement")
+	reopened := unwrap(f.svc.ReopenDossier(f.ctx, owner, ReopenRequest{
+		DossierID: d.ID, Reason: "Missing a section", Evidence: []string{"report.md:1"},
+	}))(t)
+	check(t, f.svc.Sweep(f.ctx))
+	view := unwrap(f.svc.DossierView(f.ctx, d.ID))(t)
+	equal(t, "reopened wait", view.Wait.WaitingOn, domain.WaitNode)
+	for _, run := range view.Runs {
+		if run.Role == domain.RunWorker && run.IntentRev == reopened.Intent.Rev {
+			t.Fatalf("unexpected rerun: %+v", run)
+		}
+	}
+	f.declareModels(t, "test-model", "replacement")
+	check(t, f.svc.Sweep(f.ctx))
+	next := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, acceptancePull(f.node.ID, reopened, domain.RunWorker)))(t)
+	if !next.Leased || next.Run.ModelName() != "test-model" {
+		t.Fatalf("lease after restoring the model = %+v", next)
+	}
+}
+
+func TestUnlistedNamedModelWaitSaysWhy(t *testing.T) {
+	f := newL3HoldFixture(t)
+	d := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
+		Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Write a report"},
+		RequiredCapabilities: []string{"test/missing"},
+	}))(t)
+	check(t, f.svc.Sweep(f.ctx))
+	view := unwrap(f.svc.DossierView(f.ctx, d.ID))(t)
+	if view.Wait == nil || view.Wait.WaitingOn != domain.WaitNode || view.Wait.Detail == nil || len(view.Asks) != 0 {
+		t.Fatalf("wait = %+v, asks = %+v", view.Wait, view.Asks)
+	}
+	reason := view.Wait.Detail.Token
+	for _, part := range []string{"no node lists test/missing", "runtime config", "teuet route " + d.Handle.Handle + " none"} {
+		if !strings.Contains(reason, part) {
+			t.Fatalf("wait %q lacks %q", reason, part)
+		}
+	}
+	status := unwrap(f.svc.DossierStatus(f.ctx, owner.ID, d.ID))(t)
+	equal(t, "status reason", status.Reason, reason)
 }
 
 func TestUnknownModelStopsWithoutRetryOrL2AndTellsNamer(t *testing.T) {
 	f := newL3HoldFixture(t)
 	d := f.createDossier(t)
 
+	f.declareModels(t)
 	// The owner names an unlisted model on the item (only the owner or their supervisor may change it).
 	caps := []string{"test/gpt-99"}
 	unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
@@ -162,6 +228,7 @@ func TestUnknownModelStopsWithoutRetryOrL2AndTellsNamer(t *testing.T) {
 
 func TestUnknownModelTellsCreatorAndMovesToLaterEditor(t *testing.T) {
 	f := newL3HoldFixture(t)
+	f.declareModels(t, "test-model", "gpt-99", "gpt-100")
 	o := unwrap(f.svc.CreateObjective(f.ctx, owner, "Named model creator", 1))(t)
 	kr := unwrap(f.svc.CreateKeyResult(f.ctx, owner, o.ID, "Meet acceptance"))(t)
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
@@ -254,6 +321,7 @@ func TestEmptyFleetRefusesUnknownRuntimeOnCreateAndRoute(t *testing.T) {
 
 func TestLateUnknownModelAfterRouteEditDoesNotHoldOrNotifyNewEditor(t *testing.T) {
 	f := newL3HoldFixture(t)
+	f.declareModels(t, "test-model", "gpt-99")
 	o := unwrap(f.svc.CreateObjective(f.ctx, owner, "Late refusal", 1))(t)
 	kr := unwrap(f.svc.CreateKeyResult(f.ctx, owner, o.ID, "Meet acceptance"))(t)
 
@@ -317,6 +385,7 @@ func TestLateUnknownModelAfterRouteEditDoesNotHoldOrNotifyNewEditor(t *testing.T
 			Payload: domain.SteerPayload{RequiredCapabilities: &empty},
 		}))(t)
 		equal(t, "clear steer applied", res.Outcome, steer.Applied)
+		f.declareModels(t, "test-model")
 
 		unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{
 			RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunFailed,

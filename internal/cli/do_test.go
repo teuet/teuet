@@ -171,9 +171,7 @@ func TestDoAndSteerExplainRoutingBlocks(t *testing.T) {
 	}
 	out := run("do", "--detach", "--no-repo", "--capability", "alpha/unlisted", "--capability", "not:alpha/model-a", "Write a report")
 	assertContains(out, "created", "candidate to review", "not:alpha/model-a", "--capability none")
-	if strings.Contains(out, "candidate to write") {
-		t.Fatalf("the named worker is possible: %s", out)
-	}
+	assertContains(out, "candidate to write", "no node lists alpha/unlisted", "runtime config", "teuet route")
 	now, err := svc.Now(ctx, testActor.ID)
 	check(err)
 	index := slices.IndexFunc(now.Status, func(line domain.StatusLine) bool { return line.DossierID != "" })
@@ -182,6 +180,10 @@ func TestDoAndSteerExplainRoutingBlocks(t *testing.T) {
 	}
 	item := now.Status[index].DossierID
 	id := string(item)
+	wait := now.Status[index].Reason
+	assertContains(wait, "no node lists alpha/unlisted", "not:alpha/model-a")
+	assertContains(run("status"), wait)
+	assertContains(run("show", id), wait)
 	assertContains(run("route", id, "not:alpha"), "applied", "candidate to write", "not:alpha", string(node.ID))
 	now, err = svc.Now(ctx, testActor.ID)
 	check(err)

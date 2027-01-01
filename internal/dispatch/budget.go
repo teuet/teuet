@@ -1,6 +1,10 @@
 package dispatch
 
 import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -17,9 +21,10 @@ type BudgetFacts struct {
 }
 
 type DossierBudget struct {
+	item          string
 	tokens        int64
 	wall          time.Duration
-	missingTokens bool
+	missingTokens []string
 	median        *float64
 }
 
@@ -62,8 +67,8 @@ func NewBudgetFacts(dossiers []domain.Dossier, runs []domain.Run, now time.Time,
 		u := b.usage[d.ID]
 		if run.Tokens != nil {
 			u.tokens += *run.Tokens
-		} else if run.EndedAt != nil {
-			u.missingTokens = true
+		} else if run.LeasedAt != nil && run.EndedAt != nil && !isDeterministicRole(run.Role) && run.TokensUnavailable != domain.TokensUnavailableInterrupted {
+			u.missingTokens = append(u.missingTokens, string(run.ID))
 		}
 		if d, ok := run.WorkingTime(now); ok {
 			u.wall += d
@@ -90,20 +95,26 @@ func (b BudgetFacts) TeamBasis() domain.Basis {
 
 func (b BudgetFacts) Dossier(d domain.Dossier) DossierBudget {
 	facts := b.usage[d.ID]
+	facts.item = cmp.Or(d.Handle.Handle, string(d.ID))
 	if d.ComplexityTier != nil {
 		facts.median = b.medians[*d.ComplexityTier]
 	}
 	return facts
 }
 
-// CapReached names the dossier cap its execution runs have exhausted, or "" while both
-// have headroom (SPEC §10.1). Finished work that did not disclose its tokens cannot
-// establish headroom under a token cap.
+// CapReached names the hold, or "" while both caps have headroom (SPEC §10.1).
 func (f DossierBudget) CapReached(caps domain.Budget) string {
-	switch {
-	case caps.TokensCap != nil && (f.missingTokens || f.tokens >= *caps.TokensCap):
-		return "dossier token cap reached"
-	case caps.WallCap != nil && f.wall >= *caps.WallCap:
+	if caps.TokensCap != nil {
+		command := fmt.Sprintf("teuet route %s --tokens-cap none", f.item)
+		if f.tokens >= *caps.TokensCap {
+			return fmt.Sprintf("dossier token cap reached (%d of %d tokens reported). Remove it with %s", f.tokens, *caps.TokensCap, command)
+		}
+		if len(f.missingTokens) > 0 {
+			ids := slices.Sorted(slices.Values(f.missingTokens))
+			return fmt.Sprintf("token usage records missing for runs %s. Remove the cap with %s", strings.Join(ids, ", "), command)
+		}
+	}
+	if caps.WallCap != nil && f.wall >= *caps.WallCap {
 		return "dossier wall-time cap reached"
 	}
 	return ""

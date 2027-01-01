@@ -14,7 +14,7 @@ import { messages as detailMessages } from "./messages/detail.js";
 import { messages as actionsMessages } from "./messages/actions.js";
 registerMessages(detailMessages);
 registerMessages(actionsMessages);
-import { fmtTime, fmtUSD, principalId, shortHash } from "./format.js";
+import { fmtNum, fmtTime, fmtUSD, principalId, shortHash } from "./format.js";
 import { agoText, elapsedText } from "./time.js";
 import { actionBar } from "./action-bar.js";
 import { act, paintPanelPhrase } from "./optimistic.js";
@@ -1410,9 +1410,16 @@ function paintContent(entry) {
   const checks = d.intent?.acceptance || [];
   const goal = $(".ip-goal");
   const passedIDs = latestProbes(view).filter(p => p.result === "pass").map(p => p.check_id);
-  if (changed(goal, d.intent?.goal, checks, view.wait, passedIDs, d.required_capabilities, view.comments)) {
+  if (changed(goal, d.intent?.goal, checks, view.wait, passedIDs, d.required_capabilities, view.comments, view.tokens)) {
     const expanded = goal.querySelector(".ip-goal-toggle")?.getAttribute("aria-expanded") === "true";
     const goalContent = [el("h3", { class: "ip-label" }, t("detail.goal")), ...goalBlocks(d.intent?.goal || "", expanded)];
+    for (const role of ["workers", "reviewers"]) {
+      const n = view.tokens?.[role + "_missing"];
+      if (!n) continue;
+      const value = fmtNum(view.tokens[role] ?? 0, 0);
+      const usage = t(n === 1 ? "detail.tokens.one" : "detail.tokens.missing", { value, n });
+      goalContent.push(el("p", { class: "muted small" }, t("detail.tokens." + role), " · ", usage));
+    }
     if (view.wait) {
       const w = view.wait;
       const wait = [w.detail && waitDetailText(w), w.for && principal({ id: w.for, kind: "human" }), w.since && agoText(w.since, view.as_of),
