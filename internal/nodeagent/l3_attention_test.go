@@ -158,8 +158,9 @@ func TestAttentionEndsWhenTheTranscriptGoesOn(t *testing.T) {
 		claudeEnd    = `{"type":"assistant","timestamp":"2026-01-02T00:00:02Z","message":{"id":"b","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Done"}]}}`
 		codexResult  = `{"timestamp":"2026-01-02T00:00:01.100Z","type":"response_item","payload":{"type":"custom_tool_call_output"}}`
 		codexEnd     = `{"timestamp":"2026-01-02T00:00:02Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"one"}}`
-		agyResult    = `{"step_index":2,"type":"GENERIC","status":"DONE","created_at":"2026-01-02T00:00:00Z"}`
-		agyEnd       = `{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-02T00:00:01Z"}`
+		agyResult    = `{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-01-02T00:00:00Z"}`
+		agyEnd       = `{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-02T00:00:01Z"}`
+		agyNotice    = `{"step_index":4,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-01-02T00:00:02Z"}`
 	)
 	claude := []string{
 		`{"type":"user","timestamp":"2026-01-02T00:00:00Z","message":{"role":"user","content":[{"type":"tool_result","content":"earlier"}]}}`,
@@ -172,9 +173,12 @@ func TestAttentionEndsWhenTheTranscriptGoesOn(t *testing.T) {
 		`{"timestamp":"2026-01-02T00:05:00Z","type":"event_msg","payload":{"type":"token_count"}}`,
 	}
 	agy := []string{
-		`{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"2026-01-02T00:00:00Z"}`,
-		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-02T00:00:00Z","tool_calls":[{}]}`,
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-01-02T00:00:00Z"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-02T00:00:00Z","tool_calls":[{}]}`,
+		`{"step_index":2,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-01-02T00:00:05Z"}`,
 	}
+	agyRunning := append(slices.Clone(agy[:2]),
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"RUNNING","created_at":"2026-01-02T00:00:00Z"}`)
 	for _, tc := range []struct {
 		name, file string
 		read       func(string) sessionReading
@@ -187,6 +191,8 @@ func TestAttentionEndsWhenTheTranscriptGoesOn(t *testing.T) {
 		{"codex end of turn", "rollout-example.jsonl", readCodexRollout, codex, codexEnd},
 		{"agy tool result", ".system_generated/logs/transcript_full.jsonl", readAgyTranscript, agy, agyResult},
 		{"agy end of turn", ".system_generated/logs/transcript_full.jsonl", readAgyTranscript, agy, agyEnd},
+		{"agy end of turn before a system message", ".system_generated/logs/transcript_full.jsonl", readAgyTranscript, agy, agyEnd + "\n" + agyNotice},
+		{"agy running tool, then its result", ".system_generated/logs/transcript_full.jsonl", readAgyTranscript, agyRunning, agyResult},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			marked := time.Date(2026, 1, 2, 0, 0, 1, 0, time.UTC)
@@ -235,5 +241,30 @@ func TestAttentionEndsWhenTheTranscriptGoesOn(t *testing.T) {
 				t.Fatalf("attention after the session went on = %q", got)
 			}
 		})
+	}
+}
+
+// A signal written while an outdated one is being removed stays.
+func TestStaleAttentionRemovalKeepsANewSignal(t *testing.T) {
+	h := newNewsHost(t)
+	dir, member := h.cfg.StateDir, h.spec.Member
+	old := time.Now().Add(-2 * time.Hour)
+	h.movedAt = old.Add(time.Hour)
+	for range 2000 {
+		if err := WriteL3Attention(dir, member, domain.L3AttentionAwaitingInput); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(l3AttentionFile(dir, member), old, old); err != nil {
+			t.Fatal(err)
+		}
+		written := make(chan error, 1)
+		go func() { written <- WriteL3Attention(dir, member, domain.L3AttentionAwaitingApproval) }()
+		dropErr := h.dropStaleAttention()
+		if err := <-written; err != nil || dropErr != nil {
+			t.Fatal(err, dropErr)
+		}
+		if got := ReadL3Attention(dir, member); got != domain.L3AttentionAwaitingApproval {
+			t.Fatalf("attention written during the removal = %q", got)
+		}
 	}
 }

@@ -175,13 +175,22 @@ func ClearL3Attention(stateDir string, member domain.ID) error {
 }
 
 // dropStaleAttention removes the signal once the transcript went on after it: an open prompt
-// allows neither a tool result nor the end of a turn.
+// allows neither a tool result nor the end of a turn. It moves the signal aside and looks again,
+// so one written in between is put back.
 func (h *hostL3Supervisor) dropStaleAttention() error {
-	info, err := os.Stat(l3AttentionFile(h.cfg.StateDir, h.spec.Member))
+	path := l3AttentionFile(h.cfg.StateDir, h.spec.Member)
+	info, err := os.Stat(path)
 	if err != nil || !h.movedAt.After(info.ModTime()) {
 		return nil
 	}
-	return ClearL3Attention(h.cfg.StateDir, h.spec.Member)
+	aside := path + ".stale"
+	if err := cas.RetrySharing(func() error { return os.Rename(path, aside) }); err != nil {
+		return err
+	}
+	if info, err = os.Stat(aside); err != nil || !h.movedAt.After(info.ModTime()) {
+		return cas.RetrySharing(func() error { return os.Rename(aside, path) })
+	}
+	return os.Remove(aside)
 }
 
 // ReadL3Attention reads the node-local attention signal for member, returning "" when absent
