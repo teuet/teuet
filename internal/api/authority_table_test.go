@@ -419,15 +419,20 @@ var authorityTable = []row{
 	{entry: "POST /deadman/notifier-status", who: noLedger},
 }
 
-// notCalled are the methods of kernel.Commands without a caller whose authority could be checked.
-var notCalled = map[string]string{
+// Each exception names the effect already covered elsewhere or the reason no caller is checked.
+var authorityExceptions = map[string]string{
 	"Ingest": "the observer inside the server", "Sweep": "the timer inside the server",
 	"ActionResult": "reads the caller's own action", "Invites": "reads the caller's own invitations",
+	"GET /api/v1/l3/wait":              "rechecks the token during the wait, covered by AuthenticateToken",
+	"GET /api/v1/events/stream":        "rechecks the token during the stream, covered by AuthenticateToken",
+	"GET /api/v1/cas/objects/{sha256}": "casObject records blocked scans only on PUT",
 }
 
-// TestEveryWriteEntryIsInTheAuthorityTable fails for a route or kernel command that nobody has
+// TestEveryWriteEntryIsInTheAuthorityTable fails for a route or kernel method that nobody has
 // given a rule.
 func TestEveryWriteEntryIsInTheAuthorityTable(t *testing.T) {
+	writers := sourceFunctions(t, "../kernel").ledgerWriters(t, reflect.TypeFor[kernel.Service]())
+	gets := sourceFunctions(t, ".").getWrites(writers)
 	entries, methods := map[string]bool{}, map[string]bool{}
 	for _, r := range authorityTable {
 		entries[r.entry], methods[r.method] = true, true
@@ -439,15 +444,21 @@ func TestEveryWriteEntryIsInTheAuthorityTable(t *testing.T) {
 		{Service: newTestKernel(), SigningSecret: []byte("demo-signing-secret"), Demo: true},
 	} {
 		for _, rec := range *newTestServer(t, cfg).routes(TransportUnix).registered {
-			// GETs read only, except the brief that records which policy version the caller saw.
-			// Authentication's own heartbeat applies across routes and is listed once above.
-			if strings.HasPrefix(rec.pattern, "GET ") && rec.pattern != "GET /api/v1/l3/brief" {
+			registered[rec.pattern] = true
+			if entries[rec.pattern] || authorityExceptions[rec.pattern] != "" {
 				continue
 			}
-			registered[rec.pattern] = true
-			if !entries[rec.pattern] {
-				t.Errorf("%s is not in authorityTable: add a row that says who may call it", rec.pattern)
+			if strings.HasPrefix(rec.pattern, "GET ") {
+				writes, ok := gets[rec.pattern]
+				if !ok {
+					t.Errorf("cannot inspect handler for %s", rec.pattern)
+					continue
+				}
+				if !writes {
+					continue
+				}
 			}
+			t.Errorf("%s is not in authorityTable: add a row that says who may call it", rec.pattern)
 		}
 	}
 	for entry := range entries {
@@ -455,16 +466,15 @@ func TestEveryWriteEntryIsInTheAuthorityTable(t *testing.T) {
 			t.Errorf("authorityTable lists %s, which is not registered", entry)
 		}
 	}
-	// These two methods of kernel.Queries have write effects too.
-	for _, name := range []string{"AuthenticateToken", "L3Brief"} {
-		if !methods[name] {
-			t.Errorf("kernel.Queries.%s is not in authorityTable", name)
-		}
-	}
-	commands := reflect.TypeFor[kernel.Commands]()
-	for i := range commands.NumMethod() {
-		if name := commands.Method(i).Name; !methods[name] && notCalled[name] == "" {
-			t.Errorf("kernel.Commands.%s is not in authorityTable: add a row that says who may call it", name)
+	for _, iface := range []reflect.Type{reflect.TypeFor[kernel.Commands](), reflect.TypeFor[kernel.Queries]()} {
+		for i := range iface.NumMethod() {
+			name := iface.Method(i).Name
+			if iface == reflect.TypeFor[kernel.Queries]() && !writers[name] {
+				continue
+			}
+			if !methods[name] && authorityExceptions[name] == "" {
+				t.Errorf("%s.%s is not in authorityTable: add a row that says who may call it", iface, name)
+			}
 		}
 	}
 }
