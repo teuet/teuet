@@ -402,7 +402,7 @@ func projectStatus(w workFacts, member, item domain.ID) []domain.StatusLine {
 }
 
 // inboxOf keeps the groups that are member's or name nobody. A decision that names no person is
-// the space owner's; a notice stays everybody's.
+// the space owner's; a notice stays everybody's. A group left with nothing is dropped.
 func inboxOf(groups []domain.InboxGroup, member, spaceOwner domain.ID) []domain.InboxGroup {
 	groups = slices.DeleteFunc(slices.Clone(groups), func(g domain.InboxGroup) bool {
 		return !audit.Unowned(g.Addressee) && g.Addressee != member
@@ -413,7 +413,7 @@ func inboxOf(groups []domain.InboxGroup, member, spaceOwner domain.ID) []domain.
 			g.Alerts = slices.DeleteFunc(slices.Clone(g.Alerts), func(a domain.Alert) bool { return a.Kind == domain.AlertTokenWaste })
 		}
 	}
-	return groups
+	return slices.DeleteFunc(groups, func(g domain.InboxGroup) bool { return len(g.Asks)+len(g.Alerts)+len(g.Findings) == 0 })
 }
 
 // pressing picks the inbox groups that are for member now: every Ask, and alerts and findings of
