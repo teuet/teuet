@@ -691,6 +691,35 @@ func TestWorkUnfoldMotion(t *testing.T) {
 	page.AssertClean(t)
 }
 
+func TestWorkJumpDuringUnfold(t *testing.T) {
+	h := newWorkShell(t, entryPointFixture())
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 800, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelectorAll(".w-row").length === 5`)
+	page.Click(t, `[data-key="kr:kr-1-2"] .kr-band`)
+	page.Wait(t, `document.querySelector('[data-key="kr:kr-1-2"] .kr-rows').hidden`)
+	// Choose the next item while the preceding KR is opening and its rows still take no space.
+	page.Eval(t, `(() => {
+		const kr = document.querySelector('[data-key="kr:kr-1-2"]');
+		const row = document.querySelector('[data-key="w:d-O2.KR1.W1"]');
+		kr.querySelector(".kr-band").click();
+		const fold = kr.querySelector(".kr-rows").getAnimations()[0];
+		fold.pause();
+		fold.currentTime = 0;
+		window.scrollTo({top: document.documentElement.scrollHeight, behavior: "instant"});
+		row.click();
+		if (fold.playState === "paused") fold.finish();
+	})()`)
+	const selected = `[data-key="w:d-O2.KR1.W1"][aria-current="true"].m-jump`
+	page.WaitSelector(t, selected)
+	if offset := page.EvalInt(t, `Math.ceil(document.querySelector('`+selected+`').getBoundingClientRect().bottom - innerHeight)`); offset > 0 {
+		t.Errorf("selected row ends %d pixels below the viewport", offset)
+	}
+	page.AssertClean(t)
+}
+
 func TestWorkJumpGlidePulseInterruptionAndPalette(t *testing.T) {
 	h := newWorkShell(t, realSizeLiveBoard())
 	page, cancel := workBrowser(t)
