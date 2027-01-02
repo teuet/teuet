@@ -94,7 +94,7 @@ type joinTrialLedger struct {
 
 func (s *joinTrialLedger) ItemView(ctx context.Context, _ domain.Principal, id domain.ID) (kernel.ItemView, error) {
 	d, err := s.Dossier(ctx, id)
-	view := domain.DossierView{ContractVersion: domain.ReadContractVersion, Dossier: d}
+	view := kernel.ItemView{DossierView: domain.DossierView{ContractVersion: domain.ReadContractVersion, Dossier: d}}
 	failed := s.failed.Load()
 	if failed == nil {
 		return kernel.ItemView{DossierView: view}, err

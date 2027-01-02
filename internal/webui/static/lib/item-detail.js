@@ -506,13 +506,14 @@ function partRows(ctx, item, stage, step, entries, present) {
     statusTone(v.decision, v.decision === "approve" ? "ok" : "warn"), el("span", { class: "muted small mono" }, v.created_at ? agoText(v.created_at, view.as_of) : ""),
     el("span", {}, v.principal ? principal(v.principal) : ""), el("span", {}, oneLine(v.reason || "", 100)))];
   const findingRow = (f) => {
-    const open = f.state === "open" && ctx.isHuman && view.allowed_actions?.includes("acknowledge");
-    const go = (name) => act(ctx, item, name, { finding: f });
+    const actions = f.state === "open" && ctx.isHuman
+      ? ["acknowledge", "dismiss"].filter(name => view.allowed_actions?.includes(name))
+      : [];
     return [el("div", { class: "ip-row ip-finding", dataset: { finding: f.state } },
       el("span", {}, `${f.severity} ${humanToken("status", f.category)} — ${oneLine(f.recommended_action || "", 90)}`), statusTone(f.state, f.state === "open" ? "warn" : "ok"),
-      open ? el("span", { class: "ip-finding-actions" },
-        el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: "acknowledge" }, onclick: () => go("acknowledge") }, t("action.finding.acknowledged")),
-        el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: "dismiss" }, onclick: () => go("dismiss") }, t("action.finding.dismissed"))) : null)];
+      actions.length ? el("span", { class: "ip-finding-actions" }, actions.map(name =>
+        el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: name },
+          onclick: () => act(ctx, item, name, { finding: f }) }, t(`action.finding.${name}d`)))) : null)];
   };
   const mergeTarget = (rawTarget) => {
     const raw = String(rawTarget || "");

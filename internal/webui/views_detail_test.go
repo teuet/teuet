@@ -1153,7 +1153,12 @@ func TestWebuiActionsFollowServer(t *testing.T) {
 	// A finding is decided only when the server offers it, also if nothing but that answer changes.
 	const finding = `j.findings = [{id:"f1", state:"open", severity:"P1", category:"policy"}];`
 	const decide = `[...document.querySelectorAll("[data-item-panel] button[data-finding]")].map(b => b.dataset.finding).join()`
-	for _, step := range []struct{ allowed, want string }{{`["info"]`, ""}, {`["info", "acknowledge", "dismiss"]`, "acknowledge,dismiss"}} {
+	for _, step := range []struct{ allowed, want string }{
+		{`["info"]`, ""},
+		{`["info", "dismiss"]`, "dismiss"},
+		{`["info", "acknowledge"]`, "acknowledge"},
+		{`["info", "acknowledge", "dismiss"]`, "acknowledge,dismiss"},
+	} {
 		p.fetchOverride(t, finding+`j.allowed_actions = `+step.allowed+`;`)
 		p.Eval(t, `(async () => { await __detail.refreshItem(__ctx, await __warm(), new Set(["d-bob"])); return true; })()`)
 		p.eq("finding controls", decide, step.want)

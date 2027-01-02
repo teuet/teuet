@@ -55,25 +55,22 @@ func (item *ItemView) setActions(ctx context.Context, r store.Reader, actor doma
 		return err
 	}
 	// An open finding can be decided also after the item ended.
-	if slices.ContainsFunc(view.Findings, func(f domain.AuditFinding) bool { return f.State == domain.FindingOpen }) {
-		if err := a.requireMayDecide(d, change); err == nil {
-			item.AllowedActions = append(item.AllowedActions, "acknowledge", "dismiss")
-		} else if !errors.Is(err, ErrForbidden) {
-			return err
-		}
-	}
-	if domain.TerminalState(d.State) {
-		return nil
-	}
+	finding := slices.ContainsFunc(view.Findings, func(f domain.AuditFinding) bool { return f.State == domain.FindingOpen })
 	delivered := d.State == domain.DossierDelivered && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev
-	if delivered && !a.supervisor {
-		if err := a.requireMayDecide(d, change); err == nil {
-			item.AllowedActions = append(item.AllowedActions, string(domain.DecisionApprove), string(domain.DecisionReject))
-		} else if !errors.Is(err, ErrForbidden) {
+	verdict := delivered && !a.supervisor
+	if finding || verdict {
+		err := a.requireMayDecide(d, change)
+		if err != nil && !errors.Is(err, ErrForbidden) {
 			return err
 		}
+		if err == nil && finding {
+			item.AllowedActions = append(item.AllowedActions, "acknowledge", "dismiss")
+		}
+		if err == nil && verdict {
+			item.AllowedActions = append(item.AllowedActions, string(domain.DecisionApprove), string(domain.DecisionReject))
+		}
 	}
-	if !change {
+	if !change || domain.TerminalState(d.State) {
 		return nil
 	}
 	if d.State == domain.DossierParked || delivered && len(inconclusiveProbes(d, view.ProbeResults)) > 0 {
