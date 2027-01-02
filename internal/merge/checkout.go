@@ -243,7 +243,8 @@ func (rec checkoutRecovery) finish(ctx context.Context, expectedCommon string) e
 	if w == nil {
 		w = os.Stderr
 	}
-	fmt.Fprintf(w, "Checkout %q left as it was. To apply the landed tree after reviewing local changes, run git read-tree -m -u %s HEAD\n", rec.Worktree, rec.OldOID)
+	// The owner pastes this path into a shell: native separators, no Go escaping.
+	fmt.Fprintf(w, "Checkout \"%s\" left as it was. To apply the landed tree after reviewing local changes, run git read-tree -m -u %s HEAD\n", filepath.FromSlash(rec.Worktree), rec.OldOID)
 	return nil
 }
 

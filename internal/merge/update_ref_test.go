@@ -168,7 +168,12 @@ func TestInterruptedCheckoutWithOtherFilesStillLands(t *testing.T) {
 				t.Fatalf("operation marker = %s, want %s", got, next)
 			}
 			gitRun(t, root, "diff", "--cached", "--quiet", base)
-			if !strings.Contains(notice.String(), root) || !strings.Contains(notice.String(), "git read-tree -m -u "+base+" HEAD") {
+			// Git reports the resolved path, which on Windows expands short (8.3) names.
+			resolved, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(notice.String(), resolved) || !strings.Contains(notice.String(), "git read-tree -m -u "+base+" HEAD") {
 				t.Fatalf("checkout notice = %q", notice.String())
 			}
 			if content, err := os.ReadFile(local); err != nil || string(content) != "local edits" {
