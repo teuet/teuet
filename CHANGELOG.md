@@ -6,6 +6,60 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.19.0] - 2027-01-02
+
+### What changes for you
+
+- **Your team can add its own pages to the portal.** Start the server with `--portal-extension NAME=URL`, once for each page, and members get an Extensions tab.
+  Register only code you trust. A team page can read and write as the member who views it, including approvals. See [Team pages in the portal](docs/EXTENSIONS.md#team-pages-in-the-portal).
+- **A server restart or pause no longer throws running work away.** The server extends live run leases before it serves again, and nodes retry their reports through short losses.
+  Usage that was already paid for is recorded when a run is stopped. A commit that a lost run had finished is handed in without running a model again.
+  A node with a wrong clock can still upload its results.
+- **Merges recover on their own more often.** A node finishes a checkout update that was interrupted.
+  When a merge into a local branch is lost, the node checks the branch, and one that did not happen runs again without a question.
+  Other unknown outcomes give nodes three minutes to report before you are asked.
+  The notice about a merge that keeps failing now says how many attempts failed and shows the last error.
+- **A writer whose session goes silent is ended and continues in the same session** where it can.
+- **You see only the actions you may take.** The item page shows the buttons and questions that apply to you.
+  Handing an item to another member handles a question it shares with other items correctly.
+- **Token counts say what is missing.** `teuet show` and the item view include reviewer runs, and an incomplete total reads "at least".
+  A run that was interrupted before reporting usage no longer holds an item under a token cap.
+  When a cap does hold an item, the reason gives the numbers and the command that removes the cap.
+- A machine you retire leaves routing at once. A draining worker gets no new work, and a hosted supervisor on that machine stays online.
+- `teuet do` recognises a node that serves every repository (`*`).
+
+### Before you upgrade
+
+These change how an existing setup behaves.
+
+- **A named model is now exact.** An item routed to `runtime/model` runs only on a pool of that runtime that lists the model, or lists no models at all.
+  Before, the name was passed to any pool of the runtime. If no node can take it, the item waits and says how to add the model or change the route.
+- **Irreversibility tolerance now holds actions.** If you set it below `irreversible`, effects above it wait for the owner's approval, on items filed from then on.
+  The default holds nothing new.
+- **CPU time no longer counts as activity.** After a runtime adapter has reported progress, 20 minutes without another event ends the run.
+  The Codex and Claude adapters report open commands every minute. Check that your own adapters do the same.
+- **A person's word no longer records a local merge.** After `resolved_committed` or `side-effect resolve`, the node checks the branch first.
+  Upgrade your machines too, so that they can make this check.
+- The unused `reply` and `replied_at` fields are gone from steer messages in the API.
+- If you wrote a publisher, replay the delivery when the target branch has moved on instead of answering `rejected`.
+  `teuet publisher check` needs `--repository` at the tip of the target branch. See [EXTENSIONS](docs/EXTENSIONS.md#when-the-target-branch-has-moved-on).
+
+### Known limits
+
+- Every member can still read all items.
+- After an automatic worker upgrade on Linux or macOS, one finished helper process per adapter can stay listed until the service restarts.
+
+### Upgrade from v0.18.0
+
+Upgrade the server first, then the machines. Follow [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space).
+Machines on `"upgrade_policy": "auto"` follow the server by themselves.
+For the others, run `teuet node upgrade --to v0.19.0` and restart the worker service and any hosted supervisor.
+If you come from v0.17.0 or older, read the [steps for v0.18.0](#upgrade-from-v0170) first.
+
+The database schema stays at SQLite v51 (`202612302300`) and Postgres 20 (`202612302300`). The read contract keeps `contract_version` at `9`.
+
+Pin unmarked contracts and runtime adapters to `v0.19.0`. The runtime handshake stays at `1.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
+
 ## [0.18.0] - 2027-01-01
 
 ### What changes for you
@@ -1605,7 +1659,8 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/teuet/teuet/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/teuet/teuet/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/teuet/teuet/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/teuet/teuet/compare/v0.15.0...v0.16.0
