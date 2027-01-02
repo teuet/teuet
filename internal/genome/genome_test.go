@@ -1103,7 +1103,6 @@ func TestPromoteCooldownRollbackBriefContextAndStaleRules(t *testing.T) {
 func TestAutonomyPolicyForbiddenZone(t *testing.T) {
 	mgr := New(&seqIDs{prefix: "ev"})
 	cur := defaultPolicyPackPayload()
-	cur.Autonomy.Envelope.IrreversibilityTolerance = domain.Reversible // so raising it widens
 	req := func(mut func(*domain.AutonomyPolicy)) PromotePolicyRequest {
 		a := cloneAutonomy(cur.Autonomy)
 		mut(&a)
@@ -1112,7 +1111,6 @@ func TestAutonomyPolicyForbiddenZone(t *testing.T) {
 	budget := func(a *domain.AutonomyPolicy) {
 		a.Envelope.IrreversibleActionBudget = domain.IrreversibleBudget{MaxActions: 3, WindowSeconds: 3600}
 	}
-	tolerance := func(a *domain.AutonomyPolicy) { a.Envelope.IrreversibilityTolerance = domain.StagedReversible }
 	uncertainty := func(a *domain.AutonomyPolicy) {
 		a.Envelope.AcceptableUncertainties = append(a.Envelope.AcceptableUncertainties, domain.UncertaintyDirectionScope)
 	}
@@ -1122,7 +1120,7 @@ func TestAutonomyPolicyForbiddenZone(t *testing.T) {
 	params := func(a *domain.AutonomyPolicy) { a.Params.MaxRecoveryAttempts++ }
 
 	for name, mut := range map[string]func(*domain.AutonomyPolicy){
-		"raise budget": budget, "raise tolerance": tolerance, "widen uncertainties": uncertainty, "edit taxonomy": taxonomy, "vendor wait": vendorWait, "learned routing": learnedRouting,
+		"raise budget": budget, "widen uncertainties": uncertainty, "edit taxonomy": taxonomy, "vendor wait": vendorWait, "learned routing": learnedRouting,
 	} {
 		for _, actor := range []domain.Principal{l3Actor, runActor, nodeActor, kernelActor} {
 			if _, err := mgr.ValidatePolicyDiff(cur, actor, req(mut)); !errors.Is(err, ErrForbiddenZone) {

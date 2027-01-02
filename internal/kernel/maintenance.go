@@ -724,14 +724,25 @@ func (c command) sweepEnqueue() error {
 			return err
 		}
 		if d.BlockingAsk(domain.RunWorker, asks) != nil {
-			released, err := c.releaseOperationHold(d)
-			if err == nil && !released {
-				_, err = c.refreshWait(d)
-			}
+			released, err := c.releasePolicyHold(d, asks)
 			if err != nil {
 				return err
 			}
-			continue // a released operation is judged again by the next sweep
+			if !released {
+				if _, err = c.refreshWait(d); err != nil {
+					return err
+				}
+				continue
+			}
+			if d, err = c.tx.Dossier(c.ctx, d.ID); err != nil {
+				return err
+			}
+			if asks, err = c.tx.Asks(c.ctx, &d.ID); err != nil {
+				return err
+			}
+			if d.BlockingAsk(domain.RunWorker, asks) != nil {
+				continue
+			}
 		}
 		if d.State == domain.DossierRunning {
 			design, err := dispatch.DesignState(c.ctx, c.tx, d)

@@ -154,8 +154,8 @@ changes to compare.
 ## Shipped in v0.19.0
 
 A team can add its own pages to the portal. Work survives server restarts, short
-losses and interrupted merges more often, and named models, token caps and the
-irreversibility tolerance behave as set. See [CHANGELOG](../CHANGELOG.md).
+losses and interrupted merges more often, and named models and token caps behave
+as set. See [CHANGELOG](../CHANGELOG.md).
 
 ## Next milestones
 

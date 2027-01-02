@@ -55,14 +55,42 @@ func (c command) holdOperation(d domain.Dossier) (bool, error) {
 	if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
 		return false, err
 	}
-	question := authorizationQuestion(d, domain.ActionDeploy, place, decision.Disposition.HeldPredicate, &decision)
-	return true, c.openAuthorizationAsk(d, opID, question)
+	return true, c.openAuthorizationAsk(d, opID, operationQuestion(d, place))
 }
 
-// releaseOperationHold withdraws the question about d's operation once the defect that held it no
-// longer does (defectHoldCleared). The hold stands in the event that opened the question.
-func (c command) releaseOperationHold(d domain.Dossier) (bool, error) {
-	if d.Operation() == "" {
+// releasePolicyHold withdraws an open authorization question once the policy no longer holds its effect.
+func (c command) releasePolicyHold(d domain.Dossier, asks []domain.Ask) (bool, error) {
+	if !slices.ContainsFunc(asks, func(ask domain.Ask) bool {
+		return ask.Is(domain.AboutAuthorization) && (ask.State == domain.AskOpen || ask.State == domain.AskTimedOut)
+	}) {
+		return false, nil
+	}
+	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
+	if err != nil {
+		return false, err
+	}
+	released := false
+	for _, se := range effects {
+		cleared, err := c.settlePolicyHold(d, se, asks)
+		if err != nil {
+			return false, err
+		}
+		released = released || cleared
+	}
+	if released || d.Operation() == "" {
+		return released, nil
+	}
+	return c.releaseOperationHold(d, asks)
+}
+
+// releaseOperationHold withdraws the question about d's operation once the policy no longer holds it.
+// The hold stands in the event that opened the question.
+func (c command) releaseOperationHold(d domain.Dossier, asks []domain.Ask) (bool, error) {
+	opID := d.OperationID()
+	if !slices.ContainsFunc(asks, func(ask domain.Ask) bool {
+		return isSideEffectAuthorizationAsk(ask, d.Owner, opID) &&
+			(ask.State == domain.AskOpen || ask.State == domain.AskTimedOut)
+	}) {
 		return false, nil
 	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectFenceRejected}})
@@ -70,13 +98,16 @@ func (c command) releaseOperationHold(d domain.Dossier) (bool, error) {
 		return false, err
 	}
 	for _, row := range slices.Backward(rows) {
-		if row.EntityID != domain.ID(d.OperationID()) || row.Detail.Decision == nil {
+		if row.EntityID != domain.ID(opID) || row.Detail.Decision == nil {
 			continue
 		}
-		se := domain.SideEffect{OpID: d.OperationID(), DossierID: d.ID, IntentRev: d.Intent.Rev, Action: domain.ActionDeploy,
+		se := domain.SideEffect{OpID: opID, DossierID: d.ID, IntentRev: d.Intent.Rev, Action: domain.ActionDeploy,
 			Target: d.Operation(), HeldPredicate: row.Detail.Decision.Disposition.HeldPredicate, UpdatedAt: row.At}
-		clear, err := c.defectHoldCleared(d, se)
-		if err != nil || !clear {
+		if deniedSideEffect(asks, d.Owner, opID) || answeredAuthorization(asks, d.Owner, opID, se.UpdatedAt) {
+			return false, nil
+		}
+		stillHeld, err := c.effectStillHeld(d, se)
+		if err != nil || stillHeld {
 			return false, err
 		}
 		return true, c.withdrawEffectAsks(se, domain.AboutAuthorization)

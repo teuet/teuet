@@ -49,7 +49,7 @@ func formatAutonomy(label string, a domain.AutonomyPolicy) string {
 		}
 	}
 	budget := a.Envelope.IrreversibleActionBudget
-	fmt.Fprintf(&b, "\n  irreversible-action budget: %d per %ds\n  irreversibility tolerance: %s\n", budget.MaxActions, budget.WindowSeconds, a.Envelope.IrreversibilityTolerance)
+	fmt.Fprintf(&b, "\n  irreversible-action budget: %d per %ds\n", budget.MaxActions, budget.WindowSeconds)
 	wait := "without end"
 	if a.OtherVendorWaitMinutes >= 0 {
 		wait = fmt.Sprintf("%d min", cmp.Or(a.OtherVendorWaitMinutes, int(dispatch.QuotaWaitWindow/time.Minute)))
@@ -100,7 +100,6 @@ func autonomySetOperation(p *options, args []string) (parsedOp, error) {
 	accept := p.String("accept", "", "comma-separated uncertainty classes acceptable to proceed on (empty for none): "+joinClasses())
 	budget := optional(p, "max-irreversible", "irreversible actions allowed per window", positiveInt64)
 	window := optional(p, "window-hours", "irreversible-action budget window in hours", positiveInt64)
-	tolerance := p.String("tolerance", "", "least reversible effect allowed: reversible, staged-reversible, or irreversible")
 	wait := optional(p, "other-vendor-wait", "minutes a review waits for a vendor other than the author's (0 for the default, -1 without end)", vendorWait)
 	learned := optional(p, "learned-routing", "publish and use learned routing (on or off)", onOff)
 	var next domain.AutonomyPolicy
@@ -113,8 +112,8 @@ func autonomySetOperation(p *options, args []string) (parsedOp, error) {
 		next.LearnedRouting = nil
 		set := map[string]bool{}
 		p.Visit(func(f *flag.Flag) { set[f.Name] = true })
-		if !(set["accept"] || set["max-irreversible"] || set["window-hours"] || set["tolerance"] || *wait != nil || *learned != nil) {
-			return opResult{}, errors.New("autonomy set requires at least one of --accept, --max-irreversible, --window-hours, --tolerance, --other-vendor-wait, --learned-routing")
+		if !(set["accept"] || set["max-irreversible"] || set["window-hours"] || *wait != nil || *learned != nil) {
+			return opResult{}, errors.New("autonomy set requires at least one of --accept, --max-irreversible, --window-hours, --other-vendor-wait, --learned-routing")
 		}
 		if set["accept"] {
 			if next.Envelope.AcceptableUncertainties, next.Taxonomy, err = parseAccept(*accept); err != nil {
@@ -126,13 +125,6 @@ func autonomySetOperation(p *options, args []string) (parsedOp, error) {
 		}
 		if *window != nil {
 			next.Envelope.IrreversibleActionBudget.WindowSeconds = int(**window) * 3600
-		}
-		if set["tolerance"] {
-			t := domain.Reversibility(*tolerance)
-			if t != domain.Reversible && t != domain.StagedReversible && t != domain.Irreversible {
-				return opResult{}, fmt.Errorf("--tolerance must be reversible, staged-reversible, or irreversible")
-			}
-			next.Envelope.IrreversibilityTolerance = t
 		}
 		if *wait != nil {
 			next.OtherVendorWaitMinutes = **wait

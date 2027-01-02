@@ -76,8 +76,11 @@ func TestAutonomySetsVendorWait(t *testing.T) {
 		t.Fatalf("a refused change was stored: %+v", got)
 	}
 
-	if out, err := run(testActor, "show"); err != nil || !strings.Contains(out, "learned routing: off (recording only)\n") {
+	if out, err := run(testActor, "show"); err != nil || !strings.Contains(out, "learned routing: off (recording only)\n") || strings.Contains(out, "tolerance") {
 		t.Fatalf("default show = %q, %v", out, err)
+	}
+	if _, err := run(testActor, "set", "--tolerance", "reversible"); err == nil {
+		t.Fatal("--tolerance was accepted")
 	}
 	for _, tc := range []struct {
 		value string

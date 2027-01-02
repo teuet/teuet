@@ -26,7 +26,6 @@ func TestT0NoHumanGate(t *testing.T) {
 			Envelope: domain.DelegatedEnvelope{
 				AcceptableUncertainties:  []domain.UncertaintyClass{domain.UncertaintyDetailNaming, domain.UncertaintyDetailParameter},
 				IrreversibleActionBudget: domain.IrreversibleBudget{MaxActions: 1000, WindowSeconds: 86400},
-				IrreversibilityTolerance: domain.Irreversible,
 			},
 			Taxonomy: map[domain.UncertaintyClass]bool{
 				domain.UncertaintyDetailNaming: true, domain.UncertaintyDetailParameter: true,

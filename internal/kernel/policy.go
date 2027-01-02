@@ -19,8 +19,6 @@ import (
 // defect in plain words.
 const breakerPredicate = "no further defect reported within the breaker window, or a human authorizes the effect"
 
-const tolerancePredicate = "human authorization to exceed the irreversibility tolerance"
-
 // defectHoldMark stands in what defectHold says, and in no other held predicate.
 const defectHoldMark = domain.DefectMergeHold
 
@@ -29,11 +27,6 @@ const defectHoldMark = domain.DefectMergeHold
 //
 // fleet is the fleet-wide irreversible-action counter for the rolling window ending now (SPEC §9.10 damage floor).
 func policy(facts domain.EffectFacts, ap domain.AutonomyPolicy, version string, fleet domain.IrreversibleBudgetCounter) domain.Disposition {
-	if tolerance := ap.Envelope.IrreversibilityTolerance; facts.Reversibility.Exceeds(tolerance) {
-		reason := fmt.Sprintf("%s effect exceeds irreversibility tolerance %s. To change the setting for new items, run teuet autonomy set --tolerance %s",
-			facts.Reversibility, tolerance, facts.Reversibility)
-		return hold(version, reason, tolerancePredicate)
-	}
 	for _, class := range facts.PendingAssumptions {
 		if !ap.Acceptable(class) {
 			return hold(version, "key decision: unresolved "+string(class)+" assumption", "human decision recorded on the "+string(class)+" question")
@@ -213,46 +206,73 @@ func defectHold(named domain.Dossier, row domain.AuditRow, shared string, action
 		action, named.Handle.Handle, named.DisplayTitle(), shared, row.At.UTC().Format(minute), reason, until)
 }
 
-const defectHoldEnded = "defect_hold_ended"
+const policyHoldEnded = "policy_hold_ended"
 
-func (c command) settleDefectHold(d domain.Dossier, se domain.SideEffect) (bool, error) {
-	if !awaitingSideEffectAuthorization(se, d) ||
-		(se.HeldPredicate != breakerPredicate && !strings.Contains(se.HeldPredicate, defectHoldMark)) {
+func (c command) settlePolicyHold(d domain.Dossier, se domain.SideEffect, asks []domain.Ask) (bool, error) {
+	if se.IntentRev != d.Intent.Rev || se.State != domain.SideEffectFenceRejected ||
+		se.Reason != authorizationRequired || se.HeldPredicate == "" ||
+		deniedSideEffect(asks, d.Owner, se.OpID) ||
+		answeredAuthorization(asks, d.Owner, se.OpID, se.UpdatedAt) {
 		return false, nil
 	}
 	run, err := c.tx.Run(c.ctx, se.RunID)
 	if err != nil || run.EndedAt == nil {
 		return false, err
 	}
-	if merge.IsExternal(se) {
-		clear, err := c.defectHoldCleared(d, se)
-		if err != nil || !clear {
-			return false, err
-		}
+	stillHeld, err := c.effectStillHeld(d, se)
+	if err != nil || stillHeld {
+		return false, err
 	}
 	changes, err := fieldChange(nil, "held_predicate", se.HeldPredicate, "")
 	if err != nil {
 		return false, err
 	}
 	se.HeldPredicate = ""
-	if se, err = c.saveSideEffectOutcome(se, se.State, "", defectHoldEnded, nil, changes...); err != nil {
+	if se, err = c.saveSideEffectOutcome(se, se.State, "", policyHoldEnded, nil, changes...); err != nil {
 		return false, err
 	}
 	return true, c.withdrawEffectAsks(se, domain.AboutAuthorization)
 }
 
-// defectHoldCleared evaluates the original breaker window against the current ledger.
-func (c command) defectHoldCleared(d domain.Dossier, se domain.SideEffect) (bool, error) {
-	if se.HeldPredicate != breakerPredicate && !strings.Contains(se.HeldPredicate, defectHoldMark) {
-		return false, nil
+func answeredAuthorization(asks []domain.Ask, owner domain.ID, opID domain.Hash, since time.Time) bool {
+	return slices.ContainsFunc(asks, func(ask domain.Ask) bool {
+		return isSideEffectAuthorizationAsk(ask, owner, opID) &&
+			ask.State == domain.AskAnswered && ask.ClosedAt != nil && !ask.ClosedAt.Before(since)
+	})
+}
+
+func reopenNeedsAuthorization(se domain.SideEffect) bool {
+	return se.Action == domain.ActionPublish ||
+		reversibilityOf(se.Action, se.Target) == domain.Irreversible ||
+		merge.IsExternal(se)
+}
+
+// effectStillHeld reports whether the current policy still holds se for authorization.
+func (c command) effectStillHeld(d domain.Dossier, se domain.SideEffect) (bool, error) {
+	if se.HeldPredicate == breakerPredicate || strings.Contains(se.HeldPredicate, defectHoldMark) {
+		if se.Action == domain.ActionMerge && !merge.IsExternal(se) {
+			return false, nil
+		}
+		clear, err := c.defectHoldCleared(d, se)
+		return !clear, err
 	}
-	asks, err := c.tx.Asks(c.ctx, &d.ID)
-	if err != nil || slices.ContainsFunc(asks, func(ask domain.Ask) bool {
-		return isSideEffectAuthorizationAsk(ask, d.Owner, se.OpID) &&
-			ask.State == domain.AskAnswered && ask.ClosedAt != nil && !ask.ClosedAt.Before(se.UpdatedAt)
-	}) {
+	logged, err := c.policyDisposition(d, CheckSideEffectRequest{
+		OpID: se.OpID, DossierID: d.ID, IntentRev: se.IntentRev, Action: se.Action, Target: se.Target,
+	})
+	if err != nil {
 		return false, err
 	}
+	if logged.Disposition.Kind == domain.DispositionHold {
+		return true, nil
+	}
+	if !reopenNeedsAuthorization(se) {
+		return false, nil
+	}
+	return c.needsReauthOnNewRev(d)
+}
+
+// defectHoldCleared evaluates the original breaker window against the current ledger.
+func (c command) defectHoldCleared(d domain.Dossier, se domain.SideEffect) (bool, error) {
 	_, ap, err := genome.ReadAutonomyPolicy(c.ctx, c.tx, d.PolicyPackVer)
 	if err != nil {
 		return false, err

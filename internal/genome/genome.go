@@ -558,7 +558,6 @@ func defaultAutonomy() domain.AutonomyPolicy {
 		Envelope: domain.DelegatedEnvelope{
 			AcceptableUncertainties:  []domain.UncertaintyClass{domain.UncertaintyDetailNaming, domain.UncertaintyDetailParameter},
 			IrreversibleActionBudget: domain.IrreversibleBudget{MaxActions: 50, WindowSeconds: 86400},
-			IrreversibilityTolerance: domain.Irreversible,
 		},
 		Taxonomy: map[domain.UncertaintyClass]bool{
 			domain.UncertaintyDetailNaming:    true,

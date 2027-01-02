@@ -1766,15 +1766,12 @@ func (c command) reconcileDeliveryOn(d domain.Dossier, pools []domain.PoolSnapsh
 	}
 	released := false
 	for i, se := range effects {
-		if deniedSideEffect(asks, d.Owner, se.OpID) {
-			continue
-		}
-		cleared, err := c.settleDefectHold(d, se)
+		cleared, err := c.settlePolicyHold(d, se, asks)
 		if err != nil {
 			return d, err
 		}
 		if cleared {
-			effects[i].HeldPredicate, effects[i].Reason = "", defectHoldEnded
+			effects[i].HeldPredicate, effects[i].Reason = "", policyHoldEnded
 			released = true
 		}
 	}

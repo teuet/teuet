@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **The irreversibility tolerance setting is removed.** `teuet autonomy set --tolerance`, its line in `teuet autonomy show`, and its policy hold are gone; irreversible actions remain covered by the irreversible-action budget and authorization holds. Existing policy packs with `irreversibility_tolerance` still load with that field ignored, and any open authorization question held only for it is withdrawn on the next sweep so the action proceeds on its own.
+
 ## [0.19.0] - 2027-01-02
 
 ### What changes for you

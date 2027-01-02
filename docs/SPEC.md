@@ -1066,8 +1066,8 @@ A rebase conflict goes back to the worker (§4.2).
 L0 settles an unknown push outcome before another push.
 
 **Held effects.**
-A held `merge` or `deploy` and any effect above the irreversibility tolerance open an `authorization` Ask to the item's owner.
-For other holds on `publish`, `delete` or `message`, L0 MUST refuse the check as invalid, without recording a side effect.
+A held `merge` or `deploy` opens an `authorization` Ask to the item's owner.
+When the policy would hold a `publish`, `delete` or `message`, L0 MUST refuse the check as invalid, without recording a side effect.
 Before this rule is lifted for one of them, it MUST open that Ask too.
 
 **Operations.**
@@ -2489,9 +2489,6 @@ A missing fact is `unavailable` with a reason (K7) and never treated as favorabl
 - **(a) Key decision**: a direction or content decision that depends on context only a human holds, where that information is worth more than the wait.
   Details, implementation choices and anything evidence can verify are never one.
 - **(b) Abstain**: exposure cannot be bounded from the recorded facts (an `unavailable` fact, an unclassified assumption, an unknown blast radius), or an irreversible effect would exceed the budget.
-- **(c) Irreversibility tolerance**: the effect is less reversible than the limit in the item's pinned policy pack.
-  L0 checks this limit first and names the setting, its value and the `teuet autonomy set --tolerance` command in the reason and the owner's question.
-  The owner can authorize this effect, and a change to the setting applies to new items.
 
 A required `human` check gates the confirmation (T4).
 It MUST NOT by itself hold a reversible or staged-reversible effect: case (a) holds only when `pending_assumptions` names an unaccepted class.
@@ -2502,9 +2499,7 @@ A failed check, probe or run first triggers iteration, routing and L2 (§4.2, §
 A failure MUST NOT by itself produce an Ask or a hold.
 
 **Authority envelope.**
-In the `policy_pack`, for the whole team: acceptable uncertainty classes, the irreversible-action budget (a fleet-wide count over a rolling window) and irreversibility tolerance.
-The tolerance allows effects up to and including `reversible`, `staged-reversible` or `irreversible` in that order.
-The default `irreversible` adds no hold, and irreversible effects still count against the budget.
+In the `policy_pack`, for the whole team: acceptable uncertainty classes and the irreversible-action budget (a fleet-wide count over a rolling window).
 Evolution MAY tune policy parameters inside it and MUST NOT widen it.
 Only a human changes it (`teuet autonomy set` or an approved proposal, §6.7).
 The envelope, the policy-writing path, `other_vendor_wait_minutes` and `learned_routing` are in the forbidden zone (§6.10); the last two are read from the active pack (§4.3), not the pinned one.

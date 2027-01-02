@@ -65,7 +65,6 @@ type Disposition struct {
 type DelegatedEnvelope struct {
 	AcceptableUncertainties  []UncertaintyClass `json:"acceptable_uncertainties"`
 	IrreversibleActionBudget IrreversibleBudget `json:"irreversible_action_budget"`
-	IrreversibilityTolerance Reversibility      `json:"irreversibility_tolerance"` // least reversible level allowed
 }
 
 // IrreversibleBudget caps irreversible actions (a count, not money) per rolling window.
@@ -124,26 +123,10 @@ func (p AutonomyPolicy) LearnedRoutingEnabled() bool {
 	return p.LearnedRouting != nil && *p.LearnedRouting
 }
 
-// Exceeds reports whether r is less reversible than the allowed tolerance.
-func (r Reversibility) Exceeds(tolerance Reversibility) bool { return r.rank() > tolerance.rank() }
-
-func (r Reversibility) rank() int {
-	switch r {
-	case Reversible:
-		return 0
-	case StagedReversible:
-		return 1
-	}
-	return 2
-}
-
 // Widens reports whether next grants strictly more authority than e: a larger irreversible-action
-// rate, a less reversible tolerance, or an acceptable uncertainty class e lacks.
+// rate or an acceptable uncertainty class e lacks.
 func (e DelegatedEnvelope) Widens(next DelegatedEnvelope) bool {
 	if e.IrreversibleActionBudget.widenedBy(next.IrreversibleActionBudget) {
-		return true
-	}
-	if next.IrreversibilityTolerance.rank() > e.IrreversibilityTolerance.rank() {
 		return true
 	}
 	for _, c := range next.AcceptableUncertainties {

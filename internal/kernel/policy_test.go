@@ -47,85 +47,196 @@ func TestPolicyDisposition(t *testing.T) {
 	}
 }
 
-func TestToleranceHoldsActions(t *testing.T) {
-	for _, tc := range []struct {
-		action    domain.SideEffectAction
-		tolerance domain.Reversibility
-		required  domain.Reversibility
-	}{
-		{domain.ActionMerge, domain.Reversible, domain.StagedReversible},
-		{domain.ActionPublish, domain.Reversible, domain.StagedReversible},
-		{domain.ActionPush, domain.Reversible, domain.StagedReversible},
-		{domain.ActionDeploy, domain.Reversible, domain.Irreversible},
-		{domain.ActionDeploy, domain.StagedReversible, domain.Irreversible},
-		{domain.ActionDelete, domain.StagedReversible, domain.Irreversible},
-		{domain.ActionMessage, domain.StagedReversible, domain.Irreversible},
-	} {
-		t.Run(string(tc.action)+"/"+string(tc.tolerance), func(t *testing.T) {
-			ff := newFleetFixture(t)
-			ctx := t.Context()
-			_, ap, err := genome.ReadAutonomyPolicy(ctx, &ff.db.tx, "")
-			check(t, err)
-			ap.Envelope.IrreversibilityTolerance = tc.tolerance
-			unwrap(ff.svc.SetAutonomy(ctx, owner, ap))(t)
-			d, req := setupGreenMerge(t, ff, "")
-			req.Uncertainties = nil
-			req.Action = tc.action
-			req.OpID = domain.SideEffectOpID(d.ID, req.IntentRev, req.Action, req.Target)
-			result := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
-			equal(t, "allowed", result.Allowed, false)
-			equal(t, "held", result.Reason, authorizationRequired)
-			asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-			equal(t, "questions", len(asks), 1)
-			equal(t, "owner", asks[0].Addressee, d.Owner)
-			equal(t, "kind", asks[0].Kind, domain.AskAuthorization)
-			view := unwrap(ff.svc.DossierView(ctx, d.ID))(t)
-			equal(t, "decisions", len(view.Decisions), 1)
-			reason := view.Decisions[0].Decision.Disposition.Reason
-			for _, message := range []string{reason, asks[0].Question} {
-				if !strings.Contains(message, "irreversibility tolerance "+string(tc.tolerance)) ||
-					!strings.Contains(message, "teuet autonomy set --tolerance "+string(tc.required)) {
-					t.Fatalf("hold explanation = %q", message)
-				}
-			}
-			unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: asks[0].ID, Option: "approve"}))(t)
-			equal(t, "approved retry", unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t).Allowed, true)
-		})
-	}
-	for _, level := range []domain.Reversibility{domain.Reversible, domain.StagedReversible} {
-		ap := domain.AutonomyPolicy{Envelope: domain.DelegatedEnvelope{IrreversibilityTolerance: level}}
-		got := policy(domain.EffectFacts{Reversibility: level}, ap, "policy-v1", domain.IrreversibleBudgetCounter{})
-		equal(t, string(level)+" at tolerance", got.Kind, domain.DispositionProceed)
-	}
-}
+func TestStoredToleranceFieldIsIgnored(t *testing.T) {
+	ctx := t.Context()
+	db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
+	t.Cleanup(func() { check(t, db.Close()) })
+	clock, ids := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, &sequentialIDs{}
 
-func TestDefaultToleranceUnchanged(t *testing.T) {
-	f := newL3HoldFixture(t)
-	d := f.createDossier(t)
-	f.write(t, func(c command) error {
-		_, ap, err := genome.ReadAutonomyPolicy(c.ctx, c.tx, d.PolicyPackVer)
-		check(t, err)
-		equal(t, "default tolerance", ap.Envelope.IrreversibilityTolerance, domain.Irreversible)
-		for _, action := range []domain.SideEffectAction{domain.ActionMerge, domain.ActionPublish, domain.ActionDeploy} {
-			req := CheckSideEffectRequest{Action: action, Target: "refs/heads/main"}
-			got := unwrap(c.policyDisposition(d, req))(t)
-			equal(t, string(action), got.Disposition.Kind, domain.DispositionProceed)
+	payload := `{"autonomy":{"envelope":{"acceptable_uncertainties":["detail_naming","detail_parameter"],"irreversible_action_budget":{"max_actions":2,"window_seconds":3600},"irreversibility_tolerance":"reversible"},"taxonomy":{"detail_naming":true,"detail_parameter":true,"direction_scope":false,"direction_intent":false},"params":{"max_recovery_attempts":2,"breaker_clear_seconds":86400}}}`
+	check(t, db.Update(ctx, func(tx store.Tx) error {
+		return tx.InsertGenomeVersion(ctx, domain.GenomeVersion{
+			Track: domain.TrackPolicyPack, Version: 1, Label: "policy-v1", SHA256: domain.SHA256Hex([]byte(payload)),
+			PayloadJSON: payload, DiffJSON: "{}", CreatedBy: l0, CreatedAt: clock.at, Active: true,
+		}, processorEvent(ids, domain.EventPolicyPromoted, domain.EntityGenome, "policy-v1", nil, clock.at))
+	}))
+
+	var ap domain.AutonomyPolicy
+	check(t, db.View(ctx, func(r store.Reader) error {
+		label, loaded, err := genome.ReadAutonomyPolicy(ctx, r, "policy-v1")
+		if err != nil {
+			return err
+		}
+		equal(t, "label", label, "policy-v1")
+		ap = loaded
+		return nil
+	}))
+	equal(t, "budget preserved", ap.Envelope.IrreversibleActionBudget, domain.IrreversibleBudget{MaxActions: 2, WindowSeconds: 3600})
+	equal(t, "uncertainties preserved", slices.Equal(ap.Envelope.AcceptableUncertainties, []domain.UncertaintyClass{domain.UncertaintyDetailNaming, domain.UncertaintyDetailParameter}), true)
+
+	svc := New(db, clock, ids, Config{PolicyPackVer: "policy-v1"}, nil, nil)
+	objective := unwrap(svc.CreateObjective(ctx, owner, "Ship change", 1))(t)
+	kr := unwrap(svc.CreateKeyResult(ctx, owner, objective.ID, "Land change"))(t)
+	d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+		KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Ship change"},
+	}))(t)
+	check(t, db.Update(ctx, func(tx store.Tx) error {
+		c := command{s: svc.(*service), ctx: ctx, tx: tx, actor: l0, at: clock.at}
+		for _, action := range []domain.SideEffectAction{domain.ActionMerge, domain.ActionPush, domain.ActionPublish, domain.ActionDeploy} {
+			got := unwrap(c.policyDisposition(d, CheckSideEffectRequest{Action: action, Target: "refs/heads/main"}))(t)
+			equal(t, string(action)+" proceeds", got.Disposition.Kind, domain.DispositionProceed)
 		}
 		return nil
-	})
+	}))
+	equal(t, "exhausted budget still holds", policy(domain.EffectFacts{Reversibility: domain.Irreversible}, ap, "policy-v1", domain.IrreversibleBudgetCounter{Used: 2}).Kind, domain.DispositionHold)
+
+	gv := unwrap(svc.SetAutonomy(ctx, owner, ap))(t)
+	if strings.Contains(gv.PayloadJSON, "irreversibility_tolerance") {
+		t.Fatalf("new policy pack still writes irreversibility_tolerance: %s", gv.PayloadJSON)
+	}
 }
 
-func TestIrreversibleBudgetStillApplies(t *testing.T) {
-	ap := domain.AutonomyPolicy{Envelope: domain.DelegatedEnvelope{
-		IrreversibilityTolerance: domain.Irreversible,
-		IrreversibleActionBudget: domain.IrreversibleBudget{MaxActions: 1, WindowSeconds: 3600},
-	}}
-	facts := domain.EffectFacts{Reversibility: domain.Irreversible}
-	got := policy(facts, ap, "policy-v1", domain.IrreversibleBudgetCounter{Used: 1})
-	equal(t, "exhausted", got.Kind, domain.DispositionHold)
-	if !strings.Contains(got.Reason, "irreversible-action budget exhausted") {
-		t.Fatal(got.Reason)
-	}
+func TestUpgradeReleasesToleranceHold(t *testing.T) {
+	const legacyPredicate = "human authorization to exceed the irreversibility tolerance"
+	const legacyQuestion = "Authorize merge on refs/heads/main for O1.KR1.W1? staged-reversible effect exceeds irreversibility tolerance reversible. To change the setting for new items, run teuet autonomy set --tolerance staged-reversible (policy policy-v1)"
+
+	t.Run("delivered merge", func(t *testing.T) {
+		ff := newFleetFixture(t)
+		ctx := t.Context()
+		d, req := setupGreenMerge(t, ff, "")
+		req.Uncertainties = nil
+		runCmd(t, ff, func(c command) error {
+			run := unwrap(c.tx.Run(ctx, req.RunID))(t)
+			run.EndedAt, run.Outcome = &c.at, ptr(domain.RunFailed)
+			put(&ff.db.tx.runs, run.ID, run)
+			if _, err := c.persistSideEffectCheck(nil, d, run, req, true, authorizationRequired, legacyPredicate, nil); err != nil {
+				return err
+			}
+			return c.openAuthorizationAsk(d, req.OpID, legacyQuestion)
+		})
+		ff.useScheduler()
+		check(t, ff.svc.Sweep(ctx))
+
+		se := unwrap(ff.db.tx.SideEffect(ctx, req.OpID))(t)
+		equal(t, "hold cleared", se.HeldPredicate, "")
+		asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
+		equal(t, "question withdrawn", asks[0].State, domain.AskWithdrawn)
+		next := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		equal(t, "merge leased", next.Leased && next.Run.Role == domain.RunMerge, true)
+		req.RunID, req.LeaseEpoch, req.LeaseNonce = next.Run.ID, next.Run.LeaseEpoch, next.LeaseNonce
+		equal(t, "merge permitted", unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t).Allowed, true)
+	})
+
+	t.Run("operation", func(t *testing.T) {
+		f := newOperationFixture(t, 5)
+		d := f.dossier(t)
+		opID := d.OperationID()
+		f.write(t, func(c command) error {
+			ev := c.event(domain.EventSideEffectFenceRejected, domain.EntitySideEffect, domain.ID(opID), &d.ID)
+			ev.Detail.ReasonCode = authorizationRequired
+			ev.Detail.Decision = &domain.DecisionLog{
+				PolicyVersion: d.PolicyPackVer,
+				Facts:         domain.EffectFacts{ID: domain.ID(opID), Reversibility: domain.Irreversible, BlastRadius: operationPlace},
+				Disposition:   domain.Disposition{Kind: domain.DispositionHold, Reason: "irreversible effect exceeds irreversibility tolerance staged-reversible", HeldPredicate: legacyPredicate},
+			}
+			if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
+				return err
+			}
+			return c.openAuthorizationAsk(d, opID, legacyQuestion)
+		})
+		worker := f.lease(t, domain.RunWorker)
+		equal(t, "operation permitted", f.permit(t, worker).Allowed, true)
+		asks := unwrap(f.svc.DossierView(f.ctx, f.id))(t).Asks
+		equal(t, "question withdrawn", len(asks) == 1 && asks[0].State == domain.AskWithdrawn, true)
+	})
+
+	t.Run("worker side effect", func(t *testing.T) {
+		f := newL3HoldFixture(t)
+		d := f.createDossier(t)
+		opID := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionPush, "refs/heads/main")
+		f.write(t, func(c command) error {
+			run := domain.Run{ID: "worker-1", DossierID: &d.ID, Role: domain.RunWorker, Kind: domain.KindItem, NodeID: f.node.ID, IntentRev: d.Intent.Rev, LeaseEpoch: 1, LeasedAt: &c.at, EndedAt: &c.at, Outcome: ptr(domain.RunFailed)}
+			if err := c.tx.InsertRun(c.ctx, run, c.event(domain.EventRunQueued, domain.EntityRun, run.ID, &d.ID)); err != nil {
+				return err
+			}
+			req := CheckSideEffectRequest{OpID: opID, DossierID: d.ID, RunID: run.ID, LeaseEpoch: 1, IntentRev: d.Intent.Rev, Action: domain.ActionPush, Target: "refs/heads/main"}
+			if _, err := c.persistSideEffectCheck(nil, d, run, req, true, authorizationRequired, legacyPredicate, nil); err != nil {
+				return err
+			}
+			return c.openAuthorizationAsk(d, opID, legacyQuestion)
+		})
+		check(t, f.svc.Sweep(f.ctx))
+		view := unwrap(f.svc.DossierView(f.ctx, d.ID))(t)
+		equal(t, "hold cleared", view.SideEffects[0].HeldPredicate, "")
+		equal(t, "question withdrawn", view.Asks[0].State, domain.AskWithdrawn)
+		lease := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
+		equal(t, "worker leased", lease.Leased && lease.Run.Role == domain.RunWorker, true)
+	})
+
+	t.Run("still held by budget", func(t *testing.T) {
+		f := newOperationFixture(t, 0)
+		d := f.dossier(t)
+		opID := d.OperationID()
+		f.write(t, func(c command) error {
+			ev := c.event(domain.EventSideEffectFenceRejected, domain.EntitySideEffect, domain.ID(opID), &d.ID)
+			ev.Detail.ReasonCode = authorizationRequired
+			ev.Detail.Decision = &domain.DecisionLog{
+				PolicyVersion: d.PolicyPackVer,
+				Disposition:   domain.Disposition{Kind: domain.DispositionHold, HeldPredicate: legacyPredicate},
+			}
+			if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
+				return err
+			}
+			return c.openAuthorizationAsk(d, opID, legacyQuestion)
+		})
+		f.noWorker(t, "budget still holds")
+		equal(t, "question stays open", f.question(t, domain.AskAuthorization).State, domain.AskOpen)
+	})
+
+	t.Run("still held by uncertainty", func(t *testing.T) {
+		ff := newFleetFixture(t)
+		ctx := t.Context()
+		d, req := setupGreenMerge(t, ff, "")
+		runCmd(t, ff, func(c command) error {
+			run := unwrap(c.tx.Run(ctx, req.RunID))(t)
+			if err := c.declareUncertainties(d, run, req); err != nil {
+				return err
+			}
+			run.EndedAt, run.Outcome = &c.at, ptr(domain.RunFailed)
+			put(&ff.db.tx.runs, run.ID, run)
+			if _, err := c.persistSideEffectCheck(nil, d, run, req, true, authorizationRequired, legacyPredicate, nil); err != nil {
+				return err
+			}
+			return c.openAuthorizationAsk(d, req.OpID, legacyQuestion)
+		})
+		ff.useScheduler()
+		check(t, ff.svc.Sweep(ctx))
+		equal(t, "hold kept", unwrap(ff.db.tx.SideEffect(ctx, req.OpID))(t).HeldPredicate, legacyPredicate)
+		equal(t, "question stays open", unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)[0].State, domain.AskOpen)
+	})
+
+	t.Run("denied by owner stands", func(t *testing.T) {
+		ff := newFleetFixture(t)
+		ctx := t.Context()
+		d, req := setupGreenMerge(t, ff, "")
+		req.Uncertainties = nil
+		runCmd(t, ff, func(c command) error {
+			run := unwrap(c.tx.Run(ctx, req.RunID))(t)
+			run.EndedAt, run.Outcome = &c.at, ptr(domain.RunFailed)
+			put(&ff.db.tx.runs, run.ID, run)
+			if _, err := c.persistSideEffectCheck(nil, d, run, req, true, authorizationRequired, legacyPredicate, nil); err != nil {
+				return err
+			}
+			return c.openAuthorizationAsk(d, req.OpID, legacyQuestion)
+		})
+		ask := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)[0]
+		unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "deny"}))(t)
+		ff.useScheduler()
+		check(t, ff.svc.Sweep(ctx))
+		equal(t, "hold kept", unwrap(ff.db.tx.SideEffect(ctx, req.OpID))(t).HeldPredicate, legacyPredicate)
+		next := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		equal(t, "no merge leased", next.Leased, false)
+	})
 }
 
 func TestPolicyIrreversibleBudget(t *testing.T) {
@@ -361,7 +472,6 @@ func TestSetAutonomyIsHumanRatified(t *testing.T) {
 		Envelope: domain.DelegatedEnvelope{
 			AcceptableUncertainties:  []domain.UncertaintyClass{domain.UncertaintyDetailNaming, domain.UncertaintyDirectionScope},
 			IrreversibleActionBudget: domain.IrreversibleBudget{MaxActions: 7, WindowSeconds: 3600},
-			IrreversibilityTolerance: domain.StagedReversible,
 		},
 		Taxonomy: map[domain.UncertaintyClass]bool{domain.UncertaintyDetailNaming: true, domain.UncertaintyDirectionScope: true},
 	}
