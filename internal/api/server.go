@@ -85,6 +85,10 @@ func (s *Server) routes(transport TransportKind) router {
 	routes.open("GET /healthz", s.health)
 	if transport == TransportHTTP && !s.cfg.Demo {
 		routes.handle("GET /x/", human, s.extension)
+		routes.handle("POST /x/", human, s.extension)
+		routes.handle("PUT /x/", human, s.extension)
+		routes.handle("PATCH /x/", human, s.extension)
+		routes.handle("DELETE /x/", human, s.extension)
 	}
 	routes.handle("GET /api/v1/health", authenticated|demo, func(w http.ResponseWriter, r *http.Request, _ domain.AuthenticatedPrincipal) {
 		s.health(w, r)

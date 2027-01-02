@@ -417,6 +417,11 @@ var authorityTable = []row{
 	{entry: "POST /node/terminal-dossiers", who: noLedger},
 	{entry: "POST /deadman/digests", who: noLedger},
 	{entry: "POST /deadman/notifier-status", who: noLedger},
+	// Proxies to a registered team extension; writes no ledger row.
+	{entry: "POST /x/", who: noLedger},
+	{entry: "PUT /x/", who: noLedger},
+	{entry: "PATCH /x/", who: noLedger},
+	{entry: "DELETE /x/", who: noLedger},
 }
 
 // Each exception names the effect already covered elsewhere or the reason no caller is checked.
@@ -444,22 +449,24 @@ func TestEveryWriteEntryIsInTheAuthorityTable(t *testing.T) {
 		{Service: newTestKernel(), LocalOwner: &local, LocalCommand: http.NotFoundHandler()},
 		{Service: newTestKernel(), SigningSecret: []byte("demo-signing-secret"), Demo: true},
 	} {
-		for _, rec := range *newTestServer(t, cfg).routes(TransportUnix).registered {
-			registered[rec.pattern] = true
-			if entries[rec.pattern] || authorityExceptions[rec.pattern] != "" {
-				continue
-			}
-			if strings.HasPrefix(rec.pattern, "GET ") {
-				writes, ok := gets[rec.pattern]
-				if !ok {
-					t.Errorf("cannot inspect handler for %s", rec.pattern)
+		for _, transport := range []TransportKind{TransportUnix, TransportHTTP} {
+			for _, rec := range *newTestServer(t, cfg).routes(transport).registered {
+				registered[rec.pattern] = true
+				if entries[rec.pattern] || authorityExceptions[rec.pattern] != "" {
 					continue
 				}
-				if !writes {
-					continue
+				if strings.HasPrefix(rec.pattern, "GET ") {
+					writes, ok := gets[rec.pattern]
+					if !ok {
+						t.Errorf("cannot inspect handler for %s", rec.pattern)
+						continue
+					}
+					if !writes {
+						continue
+					}
 				}
+				t.Errorf("%s is not in authorityTable: add a row that says who may call it", rec.pattern)
 			}
-			t.Errorf("%s is not in authorityTable: add a row that says who may call it", rec.pattern)
 		}
 	}
 	for entry := range entries {

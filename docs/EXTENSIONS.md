@@ -43,11 +43,15 @@ viewers have no access.
 Serve pages and assets with their content types. Use relative paths within
 the extension. A visit to `#/ext/checks/reports/today?state=open` loads
 `/x/checks/reports/today?state=open` from the portal, which requests
-`/reports/today?state=open` under the configured base. The back end receives
-`X-Teuet-Member` with the member name. The proxy strips Cookie and Authorization,
-discards Set-Cookie, refuses redirects and limits GET and HEAD to eight seconds
-and 4 MiB per response. Keep the back end private to the server so callers
-cannot impersonate a member by setting the header directly.
+`/reports/today?state=open` under the configured base. The same path also
+forwards `POST`, `PUT`, `PATCH` and `DELETE` writes under the existing
+same-origin session check, up to a 1 MiB request body (413 above). The back end
+receives only `X-Teuet-Member` (with the member name), `Accept` and, on writes,
+`Content-Type`. The proxy strips Cookie and Authorization, discards Set-Cookie,
+follows no redirects and limits each call to eight seconds and 4 MiB per
+response; writes return the upstream status and body (502 when unreachable,
+with no retry). Keep the back end private to the server so callers cannot
+impersonate a member by setting the header directly.
 
 Link `/portal.css` and load scripts from same-origin files. The parent sets
 `lang` (`en` or `zh`), `data-theme` (`light` or `dark`) and `data-portal-ready`

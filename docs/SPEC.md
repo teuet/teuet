@@ -3162,10 +3162,11 @@ The server operator may repeat `--portal-extension NAME=URL` on `teuet serve` to
 Names are unique and contain up to 40 ASCII letters, digits, underscores or hyphens, starting with a letter or digit.
 Each URL is an HTTP or HTTPS base without credentials, query or fragment.
 Registration and page data stay outside the ledger and the remote API.
-Only authenticated human members can read the ordered names at `/x/` and pages at `/x/NAME/` on the HTTP listener.
+Only authenticated human members can read the ordered names at `/x/` and reach pages and backends at `/x/NAME/` on the HTTP listener.
 Viewer sessions and demo mode have no access.
-The proxy forwards GET and HEAD paths and queries with the authenticated member's name in `X-Teuet-Member`.
-It sends neither cookies nor authorization, accepts no upstream cookies or redirects, and limits each response to 4 MiB and eight seconds.
+The proxy forwards GET, HEAD, POST, PUT, PATCH and DELETE paths and queries to `/x/NAME/` with the authenticated member's name in `X-Teuet-Member`, keeping the existing same-origin check on session-cookie writes.
+It sends only `X-Teuet-Member`, `Accept` and, on writes, `Content-Type` — never cookies or authorization — follows no redirects, discards `Set-Cookie`, bounds write request bodies to 1 MiB (413 above) and bounds each response to 4 MiB and eight seconds.
+Writes return the upstream status and body with the extension CSP, answer 502 when the upstream cannot be reached or exceeds the response limit, and never retry.
 Only the proxied pages permit same-origin framing.
 The portal shows Extensions after Insights only with registrations, opens the extension last used in this browser or the first when none was used, and links directly to `#/ext/NAME/path`.
 With multiple pages the portal shows scrolling underline tabs beside “Team extension · Non-ledger data”, with the label below the tabs on phones.
