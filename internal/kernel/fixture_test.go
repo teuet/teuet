@@ -25,6 +25,11 @@ type manualClock struct{ at time.Time }
 
 func (c *manualClock) Now() time.Time { return c.at }
 
+func (c *manualClock) advanceWithSweeps(t *testing.T, svc Service, at time.Time) {
+	t.Helper()
+	testutil.AdvanceWithSweeps(t, &c.at, svc.Sweep, at)
+}
+
 type sequentialIDs struct{ seq int }
 
 func (ids *sequentialIDs) NewID() domain.ID {

@@ -334,6 +334,7 @@ func TestSilentRunAsksItsNode(t *testing.T) {
 			worker := f.mustLease(alice, domain.RunWorker).Run
 			lease := domain.LeaseHeartbeat{RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, SessionID: "session-alice", ProcessGone: gone}
 			for waited := dispatch.LeaseTTL / 2; waited <= audit.RunSilentAfter; waited += dispatch.LeaseTTL / 2 {
+				f.sweep()
 				f.advance(dispatch.LeaseTTL / 2)
 				f.heartbeat(alice, []domain.LeaseHeartbeat{lease})
 				f.heartbeat(bob, nil)
@@ -377,6 +378,7 @@ func TestSilentRunRecoveredThenLeaseExpiresKeepsWorktree(t *testing.T) {
 	worker := f.mustLease(alice, domain.RunWorker).Run
 	lease := domain.LeaseHeartbeat{RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, SessionID: "session-alice"}
 	for waited := dispatch.LeaseTTL / 2; waited <= audit.RunSilentAfter; waited += dispatch.LeaseTTL / 2 {
+		f.sweep()
 		f.advance(dispatch.LeaseTTL / 2)
 		f.heartbeat(alice, []domain.LeaseHeartbeat{lease})
 		f.heartbeat(bob, nil)
@@ -394,7 +396,7 @@ func TestSilentRunRecoveredThenLeaseExpiresKeepsWorktree(t *testing.T) {
 	f.sweep()
 
 	// Later its lease expires in the ordinary way (node stops heartbeating the lease).
-	f.advance(dispatch.LeaseTTL + time.Second)
+	f.advanceWithSweeps(f.clock.at.Add(dispatch.LeaseTTL + time.Second))
 	f.heartbeat(alice, nil)
 	f.sweep()
 	// The coordinator run of the silence wake is handed out first; then the worker follows.
@@ -416,6 +418,7 @@ func TestSilentRunOnAnEarlierGoalIsReplaced(t *testing.T) {
 	check(t, err)
 	lease := []domain.LeaseHeartbeat{{RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, SessionID: "session-alice"}}
 	for waited := dispatch.LeaseTTL / 2; waited <= audit.RunSilentAfter; waited += dispatch.LeaseTTL / 2 {
+		f.sweep()
 		f.advance(dispatch.LeaseTTL / 2)
 		f.heartbeat(alice, lease)
 	}
@@ -440,6 +443,7 @@ func TestSilentRunThatDeliversEndsItsWake(t *testing.T) {
 	worker := f.mustLease(alice, domain.RunWorker).Run
 	f.restart()
 	for waited := dispatch.LeaseTTL / 2; waited <= audit.RunSilentAfter; waited += dispatch.LeaseTTL / 2 {
+		f.sweep()
 		f.advance(dispatch.LeaseTTL / 2)
 		f.heartbeat(alice, []domain.LeaseHeartbeat{{RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch}})
 	}

@@ -197,7 +197,7 @@ A new item is filed only for a different goal or for follow-up work, linked by `
 | `node_id`, `lease_epoch` | ref, int | §8.3. |
 | `router_state_ver`, `policy_pack_ver`, `known_version`, `intent_rev` | | What the run was actually given: genome (§6.6), space page (§1.4, 0 when empty), goal revision. |
 | `tokens`, `cost`, `cost_basis` | | Of this run only; `cost_basis ∈ {measured, estimated}`. The stored `cost` and `cost_basis` record only what the runtime itself reported; when it reports none they are empty, and views, metrics and the command line estimate the cost from tokens at declared prices when read. Checks (`verifier`) and merges (`merge`) use no model and cost 0. An interrupted run records what it used or marks it unavailable (K7). `turns` counts observed model calls for Codex. `tokens_before_first_write` counts through the first call associated with an observed file write. The optional step measurements include median and peak tokens per call and tokens on wait-only calls. Absent measurements mean unavailable. |
-| `cause` | enum{first, rejected, conflict, failed_check, goal_changed, interrupted} | Why L0 queued it, based for worker rounds on the latest previously leased worker run and relevant delivery evidence. A conflict round that is interrupted and queued again stays `conflict`. |
+| `cause` | enum{first, rejected, conflict, failed_check, goal_changed, interrupted} | Why L0 queued it, based for worker rounds on the latest previously leased worker run and relevant delivery evidence. A conflict round that is interrupted and queued again stays `conflict`. A repair requeued after lease loss stays `failed_check` if it started for a failed check. |
 | `queued_at`, `leased_at?`, `ended_at?` | ts | `leased_at` is the first lease. Waiting ends there, working starts there. |
 | `outcome` | enum{succeeded, failed, cancelled, lease_lost, outcome_unknown} | |
 | `failover_from?` | ref<Run> | The run it replaces after a quota, auth or environment failure; the lease avoids that pool and node. |
@@ -598,6 +598,9 @@ An end that a person or supervisor caused triggers no rule; platform refusals, q
    Input over the context cap is split, never truncated; a single larger item is sent whole.
    With configured coordinator pools, L0 also splits the input when adding an item would leave no pool eligible (§4.3).
 3. L2 rebuilds its context **only** from that input and returns for each item `{dossier_id, base_rev, decision, brief, failure_class?, hypothesis?}` and the fields the decision names.
+   The node retries temporary submission failures for each decision as it does for the run receipt (§8.3).
+   While the lease and shard lock are current, repeating an applied decision for the same run and item returns its first result without repeating the effect.
+   A different decision for that run and item conflicts.
 4. The lock is released.
    Triggers that arrived meanwhile open a new window.
 
@@ -620,6 +623,7 @@ By the same checks the input offers each item only the decisions that its state 
 A refused decision changes nothing and becomes `escalate_intent` with both reasons; the other decisions of the answer still take effect.
 L2 cannot change a goal or its acceptance, nor create an item.
 Each decision is an `l2.decision` with cause and reason.
+For an applied decision, L0 records the request digest and the first reply in `l2.result` in the same transaction, including when it escalates a refusal.
 
 `teuet l2 off|on <objective, key result or item>` sends events past L2 to L3 (`upstream_changed`: to the owner), also those already waiting.
 L2 is on by default, a narrower `on` does not lift a wider `off`, and what a person switched only that person switches back.
@@ -996,6 +1000,12 @@ Sessions are not collected.
 - **Publication.**
   Rebase the delivered commits with Git on the observed target tip and publish by guarded fast-forward.
   Only the registered branch may move, using one refspec, `--no-follow-tags`, `--recurse-submodules=no`, and no force.
+  Before its first lease and before another local branch update, the node checks each affected repository for an interrupted checkout update.
+  If the branch update landed and the index and worktree still match the old commit, the node finishes the checkout update.
+  If they already match the new commit, the node clears the recovery record.
+  If they match neither, the node clears the record, leaves the person's files alone and applies the ordinary dirty checkout rule to later landings.
+  The node prints the checkout path and the same command as `teuet do` for use after reviewing local changes, `git read-tree -m -u <old-commit> HEAD`.
+  A dirty checkout blocks the update unless the target permits landing with the checkout left as it was.
   Preserve authors and full messages and omit merge commits, empty commits and patches already on the target.
   Check the messages of the commits that would be added to the target.
   The node runs each `before_landing` check in a private checkout of the candidate for each Git target, after replay and before requesting the final permit.
@@ -1033,10 +1043,18 @@ Every external side effect (push, merge, deploy, publish, delete, message on beh
    To update an open change, the publisher receives the `op_id` that opened it (§12.4).
    L0 still checks the current goal revision, delivery, lease, and authorization before granting the update.
 4. **Outcome unknown:** if a receipt is lost, the successor MUST query the target before acting again; blind retry is forbidden.
-   For a shared Git branch any node with the repository fetches the recorded remote, also after the registration changed, and the commit landed only if the branch contains it; for a local branch the run's node reads the mark the merge left.
-   When a person answers only that a merge landed, the node adds the commit.
+   For a shared Git branch any node with the repository fetches the recorded remote, also after the registration changed, and the commit landed only if the branch contains it.
+   For a local branch the run's node checks that the branch contains the marked commit or, without a landing mark, the permitted candidate.
+   When the node no longer runs the merge and finds no landing mark, it MUST first close the lost permit against any late Git update before reporting the candidate absent.
+   The branch update and its landing mark share a Git transaction that requires the mark to be absent or to match the closed permit seen before the final check.
+   Recovery takes that same ref by compare-and-swap with a distinct value for the lost run, so a new run can replace it and an old one cannot.
+   A definite absence releases the grant as `fence_rejected` and the delivery runs a new merge without an answer.
+   For a local branch, `resolved_committed` and `side-effect resolve` reporting a commit keep the outcome unknown until the node checks the branch.
+   L0 tells the owner what the node observed and records a landing only for a commit the node found on the branch.
    A merge whose owner is lost before the fence was granted is `fence_rejected` and runs again without an Ask.
-   An outcome that cannot be determined suspends the action, ends the run as `outcome_unknown` and opens an `irreversible_risk` Ask.
+   The node retries transient failures reporting a finished side effect while its lease holds, without repeating the action.
+   An outcome that cannot be determined suspends the action and ends the run as `outcome_unknown`.
+   L0 gives nodes three minutes from the unknown outcome to report what happened and opens an `irreversible_risk` Ask on the first sweep after that interval if the outcome is still unknown.
 
 **Merge retries.**
 Transient failures retry the same delivery with the scheduler's capped backoff, retaining its checks and review.
@@ -1065,7 +1083,8 @@ The worker's run is the operation, its `bundle` is the evidence, and there is no
   A successful run records the operation as `committed` with the hash of its bundle, in the transaction of the receipt, and it counts as delivered to its target.
   L0 MUST refuse a bundle from a run that took no permission, unless the operation is already committed.
 - **Unknown.**
-  After the permission, any other end leaves the operation `outcome_unknown` and opens its Ask; no worker is queued until a person answers.
+  After the permission, any other end leaves the operation `outcome_unknown` and subject to the wait in §4.10.4.
+  No worker is queued until a person resolves the outcome.
   `resolved_not_applied` lets a new worker carry it out, `resolved_committed` lets one supply only the evidence, `park` parks the item and the question returns with it.
 - **Rework** corrects the evidence under the same operation; the brief says that it must not be repeated.
   L0 cannot stop a worker from acting twice within its run or against its brief: an accepted risk.
@@ -1298,7 +1317,7 @@ One without an owner opens for each person of the space: its members, or without
 | `credential_invalid` | Probe failure on a credential pool (§8.1) |
 | `ready_unrunnable` | Ready for 15 min without an eligible node or runtime, unless waiting for a known quota reset. A routing rule that blocks the current step alerts on the next sweep (§4.3). It MUST name the cause |
 | `dispatch_stall` | A run queued for 15 min without a lease, one alert per role. Uses the same capacity wait as the item deadline (§2.1): a run waiting for a place, memory, machine load or a run limit on an online machine with a live lease does not count. A capacity wait with no live lease, an offline machine, or a wait with no known cause still counts. A queued merge or verification with a place it can take or a turn to wait for is FYI in the item and status. Checks with no eligible runner remain P1. The alert resolves when no stalled runs remain. Suppressed while every pool for the run has a scheduled retry or one returns soon (§8.5), or while the step has a routing-rule alert. When live leases fill the places a continued worker could use, the item view names the holding items and runs, their rounds and lease start times |
-| `run_silent` | A leased, heartbeating run without an adapter event, verifier output, or reported process CPU activity for 20 min, unless its pool is in a retry window (§8.5); one alert per pool. Delivery checks use the next detector |
+| `run_silent` | A leased, heartbeating run without an adapter event or verifier output for 20 min, unless its pool is in a retry window (§8.5); one alert per pool. Delivery checks use the next detector |
 | `merge_check_slow` | An approved delivery, landed or not, has spent more than 30 min since its first check lease, including repeats. One alert for each affected owner, naming all items checked together, the start time, and the current check, elapsed time and last cleaned output line, or what the check is waiting for. It is FYI in the item and status while the lease is live or the check can take its turn. A dead lease or a queue with no eligible runner raises it to P1 and wakes the owner’s supervisor. Resolves when checking ends. Human waits and deliberate holds do not page. The alert changes no run |
 | `l3_absent` | A person has an open P0/P1 Ask or an open P0 finding waiting for their L3, and their L3 has made no authenticated call for 2 h. One never seen counts once the oldest such Ask or finding has been open for 2 h. Only for persons who ever had an L3 token. A hosted session seen within 2 h, started and without an unavailable reason, counts as present; one whose host cannot read the server is not seen (§7.8); §7.6 uses the same rule. One alert per person per absence covers all such items and names the findings. P0 to the person, and P1 to their deputy |
 | `node_lost` | `node.lost` for 10 min without a drain. A supervisor heartbeat within one lease TTL suppresses this alert unless the stopped worker held work that has yet to go on. An expired run lease still counts until the work has gone on. Also a hosted grant expired for 10 min, even if workers still heartbeat. P1 in the owner's status, with a push outside quiet hours |
@@ -1737,6 +1756,7 @@ Without `--kr` it uses the space's standing Unfiled KR, outside objective progre
 
 `do` follows its items and reports the result; `--detach` returns at once.
 When no background service can take the work, it runs the claim loop on this machine and shares the machine's worker state; it finishes runs it started for other items before it ends.
+For this decision, `do` uses dispatch's repository matching, including `*` for every repository.
 Naming a model adds its installed runtime to `node.json`.
 Ctrl-C stops the local runs and records their sessions for `--continue [ITEM]`; a second one exits immediately.
 Closing the terminal does not stop it.
@@ -2045,6 +2065,7 @@ A pool that was only `runtime_not_served` returns with its last probe.
 Start the new process first with the same node ID, home and repositories, then send `SIGTERM` to the old one, which drains while the new one claims work.
 Both count against the same machine total, and neither reaps processes, worktrees or directories of a live run of the other (§9.11).
 A draining node requests no further lease, but finishes the run that an earlier request still grants.
+From its draining heartbeat, dispatch offers it no new work and Now and Team count its worker as offline.
 The server ignores unknown JSON fields in authenticated node requests so a draining process can finish and report its runs across a server upgrade.
 A drain waits for the run wall limit (2 hours by default, or the longest wall cap among active runs when higher) plus 5 minutes to end, deliver and report; runs still in flight after that are cancelled, and a second `SIGTERM` or `SIGINT` cancels them at once.
 
@@ -2101,12 +2122,18 @@ Appendix A gives heartbeat interval and lease TTL.
   While a timely report waits for the writer, the sweep counts it toward node liveness and the reported leases.
   A report arriving at or after a lease's expiry cannot renew it.
   The TTL is 120 seconds from the last eligible report.
+- Before serving requests at startup or taking leadership, L0 extends every live run lease to at least one TTL from now.
+  It does the same when a sweep or receipt finds a gap of more than half a TTL since the previous sweep.
+  L0 commits the extensions together before checking expiry, preserving each node, epoch and nonce and recording `run.lease_extended` for each changed deadline.
+  With regular sweeps and no further heartbeat, the lease expires at the new deadline.
 - On heartbeats the node reports each running check’s ID, start time and last cleaned output line.
   L0 uses its own clock to measure the wait.
-- `last_event_at` starts at the grant and advances with adapter events, verifier output, or meaningful worker process CPU activity reported by the node, on the kernel's clock.
+- `last_event_at` starts at the grant and advances with adapter events or verifier output reported by the node, on the kernel's clock.
   It feeds `run_silent` and `loop` (§5.1).
-  The node samples CPU time across the worker's process tree, including children, where the platform provides it.
-  After a Progress event, 20 min without adapter events or meaningful CPU activity ends the worker run with class `environment` and a message that starts with `run_silent`.
+  Process CPU time alone never advances this clock.
+  Codex and Claude report open commands and tool calls as Progress once a minute, including while a command produces no output.
+  After a Progress event, 20 min without adapter events ends the worker run with class `environment` and a message that starts with `run_silent`.
+  The replacement continues in the writer's session under the rules in §8.7.
   The run's wall limit still applies.
 - `session_id` comes with the first heartbeat after the node has seen it and is never overwritten, so it survives a crash before any receipt (§8.7).
 - A heartbeat carries `instance`, random per `node run` process, and `draining`; `node_duplicate` (§5.1) uses them.
@@ -2115,6 +2142,7 @@ Appendix A gives heartbeat interval and lease TTL.
 
 **Receipts and revocation.**
 - Every receipt carries `lease_epoch` and artifact hashes; the kernel MUST reject one whose epoch is not current, and the node keeps renewing the lease and retrying temporary failures obtaining upload addresses, uploading artifacts and submitting the receipt until L0 acknowledges it, reports the lease lost, or the node cancels the run at shutdown.
+  On a second stop signal or at the drain limit, the node gives the interrupted receipt up to five seconds to report the session and measured usage without delivering work.
   When L0 refuses a receipt as invalid, the node ends the run at once with a failed receipt of class `failure` that carries the reason and the measured usage.
 - Cancel, park, reclaim, and a goal or approach change for the runs it ends (§2.7), increment the epoch.
   The node learns of it on its live-message poll and cancels the run without a failure or alert; check commands get SIGTERM as a process group, then SIGKILL.
@@ -2122,7 +2150,8 @@ Appendix A gives heartbeat interval and lease TTL.
 
 **Retiring a node.**
 Its human owner may do so at any time; the team owner (`teuet init --owner`) only when it is lost or never sent a heartbeat.
-It gets no new leases, those in flight end normally, and then its token is revoked.
+Retirement immediately removes the node and its pools from routing, enqueue, queue checks and audit detectors, even while its last heartbeat is fresh.
+Leases in flight end normally, and then its token is revoked.
 It stays in history, audit and metrics; Now and Team show it with `--all`.
 
 **Node upgrades.**
@@ -2202,8 +2231,10 @@ The old run is stopped (§8.3) and its side effects are fenced (§4.10).
 An item with an `outcome_unknown` action (§4.10) MUST NOT take further irreversible actions until resolved.
 
 ### 8.7 Going on in the last session
-The next round of the same role on the same item goes on in the session of its last round when runtime and model are the same, the session holds at most 200,000 tokens (the context of its last step), stopped less than an hour ago, and did not end by silence or a platform refusal.
-When a message stopped the writer before it reported the size, the session can still continue.
+The next round of the same role on the same item goes on in the session of its last round when node, runtime and model are the same, the session holds at most 200,000 tokens (the context of its last step), stopped less than an hour ago, and did not end by a platform refusal.
+For silence, only a writer ended by the node with a `run_silent` receipt can continue in its session.
+A lease lost or revoked for silence starts a new session, even if the node later reports a receipt.
+When a message or the node's silence timeout stopped the writer before it reported the size, the session can still continue.
 Otherwise, also when the size is unknown, a new session starts in the same directory with the story of the item.
 L0 decides at the lease.
 A session belongs to its directory: with several repositories, to that of the first one still open.
@@ -2215,6 +2246,10 @@ A session belongs to its directory: with several repositories, to that of the fi
 **Directory.**
 A worker keeps that of the last leased worker run as it is; a reviewer gets the same path, clean, at the new commit.
 The node first stops an active predecessor and waits for its cleanup, also when another process of the node still runs it (§8.1), and fetches the target's objects without touching a worker's refs or files.
+For a lost worker lease on the same goal revision, the node checks the retained clone before syncing the earlier delivery.
+If the lost run left a new delivery commit since its recorded starting tip, with no staged, unstaged or untracked changes and no Git operation in progress, the successor hands in that commit without starting or resuming a model.
+It publishes under the successor's lease with zero model usage and the usual delivery checks and review.
+Otherwise the worker starts or resumes as usual.
 When the current delivery differs from a resumed worker's `HEAD`, the node fetches it into the clone and checks it out if the clone is clean and holds no newer work, failing as `environment` if the commit cannot be fetched.
 After a landing it then moves a worker's directory on to the tip of the target if it has no edits and stands at the delivered commit or an ancestor of it, and leaves any other as it is.
 A new worker session there gets the full brief and a redacted transfer note, for reference only: the prior runtime and model, why it changed, changed and uncommitted files, and the end of the stream.
@@ -2356,7 +2391,10 @@ A finished run records CPU seconds from reaped commands and their waited-for des
 Missing samples or incomplete process accounting have a reason.
 A merge without a sample is also sampled as one of its commands starts, since they can all end between two periodic samples.
 A sample that could not be read does not take back the highest one read before.
-When L0 ended a run itself and refuses its receipt, the node reports once what the run used, for every role; a run whose node is gone has no measurement.
+When L0 ends a run itself, the node reports its usage for every role if the receipt could not be sent or the send failed, including when the run ended during submission.
+The node uses the previous lease epoch and a cancelled receipt without artifacts, with up to five seconds to retry temporary failures.
+L0 records that usage at most once.
+A run whose node is gone has no measurement.
 macOS and Windows nodes report both readings as unavailable.
 It carries the time to lease, split by the scheduler’s observed causes, including resource waits, earlier runs of the same item and queue order.
 L0 records cause changes on maintenance passes and carries forward recorded pool or quota waits from before queueing.
@@ -2987,6 +3025,10 @@ Reports split confirmations by `confirm_basis`.
 | **Evolution** | Why the harness changed and whether it helped (§6) |
 
 Human writes in views: verdicts, Ask answers, proposal approval and rollback, park and reactivate, deny, veto of rules, O-priority.
+The item view lists the caller’s available controls in `allowed_actions` and the questions they can answer in `answerable_asks`, using the same authority rules as the commands (§7.1).
+The item page shows only those controls and offers options only for those questions.
+The A and R shortcuts on Work and in the item panel use the same answer for approve and reject.
+L0 checks authority again when the action arrives.
 Work shows the "what holds now" entries (§1.4) read-only.
 Its left column is navigation (~220 px wide) with a compact plan summary at the top, every objective in order with its state glyph, difference and small meter, and shortcuts to matters waiting for a person and to "what holds now", with no items in the column.
 The plan summary shows only values L0 reports in `plan` and `overview`, marks missing dates or expectations as unknown, draws a red deficit only when an expectation was set and the goal is behind, and shows a neutral time tick when only start and due dates exist.
@@ -3278,7 +3320,7 @@ An event states a fact once and does not repeat what another event or an artifac
 | Lifecycle | `dossier.state_changed`, `dossier.waiting_changed`, `dossier.auto_parked`, `dossier.steered`, `dossier.activity_recorded`, `dossier.awaited` |
 | Steer | `steer.applied`, `steer.rejected_stale`, `steer.override_notified`, `steer.rate_limited` |
 | Execution | `run.queued`, `run.leased`, `run.receipt`, `run.completed`, `batch.culprit`, `run.revoked`, `run.lease_lost`, `run.failover`, `attempt.recorded`, `rework.decided`, `rule.applied` (§4.2), `probe.flaky_noted`, `probe.post_merge_regression_disposed` (only in ledgers from before 0.11), `uncertainty.declared` |
-| L2 / L3 | `l2.wake_requested`, `l2.woken`, `l2.decision`, `l2.switched`, `l2.budget_exhausted`, `l3.escalated`, `l3.brief_generated` (once per policy version a supervisor's own brief carried), `l3_journal.set`, `host_l3.leased`, `hosted_l3.token_usage`, `supervisor.told`, `supervisor.word_closed`, `supervisor.read_item` (`teuet show`) |
+| L2 / L3 | `l2.wake_requested`, `l2.woken`, `l2.decision`, `l2.result`, `l2.switched`, `l2.budget_exhausted`, `l3.escalated`, `l3.brief_generated` (once per policy version a supervisor's own brief carried), `l3_journal.set`, `host_l3.leased`, `hosted_l3.token_usage`, `supervisor.told`, `supervisor.word_closed`, `supervisor.read_item` (`teuet show`) |
 | Artifacts & verdicts | `artifact.recorded`, `artifact.linked`, `artifact.scan_blocked`, `artifact.expiry_requested`, `artifact.expired`, `verdict.recorded`, `verdict.rejected_provenance`, `verdict.denied` |
 | Asks & inbox | `ask.opened`, `ask.routed_to_owner`, `ask.answered`, `ask.timed_out`, `ask.withdrawn`, `inbox.aggregated`, `inbox.pushed`, `inbox.push_requested`, `inbox.push_failed`, `digest.sent`, `digest.relayed_sent` |
 | Side effects | `side_effect.requested`, `side_effect.fence_rejected`, `side_effect.committed`, `side_effect.submitted`, `side_effect.outcome_unknown`, `publication.comments`, `path_claim.claimed`, `path_claim.released`, `shard.locked`, `shard.released`, `alert.opened`, `alert.resolved` |

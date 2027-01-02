@@ -270,7 +270,7 @@ func TestSQLitePullRechecksTokenCapAfterQueueing(t *testing.T) {
 		next.Rev++
 		next.Budget.TokensCap = new(int64(100))
 		if err := tx.UpdateDossier(ctx, d.Rev, next, domain.AuditRow{
-			EventID: ids.NewID(), Kind: domain.EventDossierBudgetRaised, EntityKind: domain.EntityDossier,
+			EventID: ids.NewID(), Kind: domain.EventBudgetSet, EntityKind: domain.EntityDossier,
 			EntityID: d.ID, DossierID: &d.ID, DossierRev: &next.Rev, Actor: kernelPrincipal, At: at,
 		}); err != nil {
 			return err

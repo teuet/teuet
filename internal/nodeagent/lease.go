@@ -21,11 +21,7 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 	if a.client == nil {
 		return false, errors.New("kernel client is required")
 	}
-	// Reap, once, before this node claims its first lease (SPEC §9.11): any adapter
-	// process group a prior incarnation of this node left running is this node's own
-	// responsibility, and it must not start claiming work while one might still be
-	// running unsupervised.
-	a.reapOnce.Do(a.reapLeftovers)
+	a.start(ctx)
 	capacity, pull, done, err := a.claimRun(ctx, ctx, "", target)
 	if err != nil {
 		return false, err
@@ -79,7 +75,7 @@ func (a *agent) wakePoll() {
 }
 
 func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup) {
-	a.reapOnce.Do(a.reapLeftovers)
+	a.start(claimCtx)
 	backoff := time.Second
 	for claimCtx.Err() == nil {
 		_, pull, done, err := a.claimRun(claimCtx, runCtx, a.instance, nil)

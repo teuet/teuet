@@ -85,25 +85,18 @@ func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult
 	if receipt.ProcessUsage == nil {
 		receipt.ProcessUsage = &domain.ProcessUsage{CPUUnavailable: "process did not start", PeakUnavailable: "process did not start"}
 	}
-	// L0 ended the run itself and refuses its receipt. One usage-only receipt keeps the model
-	// use and what the node measured of its processes.
-	reportUsage := func() {
+	err := a.deliverRunReceipt(runCtx, run, receipt)
+	if err != nil && (errors.Is(err, kernel.ErrStaleEpoch) || context.Cause(runCtx) == errRunEnded) {
+		// L0 ended the run. Only the usage of the previous epoch can still be recorded.
 		usage := interruptedRunReceipt(run, receipt)
 		usage.Artifacts = nil
 		usage.RunID, usage.LeaseEpoch = run.ID, run.LeaseEpoch
-		lateCtx, cancel := context.WithTimeout(ctx, interruptedReceiptTimeout)
+		lateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptedReceiptTimeout)
 		defer cancel()
-		_, _ = a.client.RecordReceipt(lateCtx, usage)
-	}
-	if context.Cause(runCtx) == errRunEnded {
-		reportUsage()
-		return nil
-	}
-	err := a.deliverRunReceipt(runCtx, run, receipt)
-	if errors.Is(err, kernel.ErrStaleEpoch) || context.Cause(runCtx) == errRunEnded {
-		if err != nil {
-			reportUsage()
-		}
+		_ = retryTransient(lateCtx, func() error {
+			_, err := a.client.RecordReceipt(lateCtx, usage)
+			return err
+		})
 		return nil
 	}
 	_, _ = a.reportReserved(ctx, run.Runtime)
@@ -112,24 +105,33 @@ func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult
 
 func (a *agent) deliverRunReceipt(runCtx context.Context, run domain.Run, receipt kernel.RunReceipt) error {
 	receipt.Artifacts = slices.Clone(receipt.Artifacts)
-	interrupted := context.Cause(runCtx) == ErrInterrupted
-	receiptCtx := runCtx
-	if interrupted {
-		receipt = interruptedRunReceipt(run, receipt)
-		var cancel context.CancelFunc
-		receiptCtx, cancel = context.WithTimeout(context.WithoutCancel(runCtx), interruptedReceiptTimeout)
-		defer cancel()
+	err := a.sendRunReceipt(runCtx, run, receipt, false)
+	cause := context.Cause(runCtx)
+	if err == nil || (cause != ErrInterrupted && cause != context.Canceled) {
+		return err
+	}
+	// A stop can arrive during execution, upload or submission. Give the short
+	// receipt its own deadline, even when the node's parent context is cancelled.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(runCtx), interruptedReceiptTimeout)
+	defer cancel()
+	short := interruptedRunReceipt(run, receipt)
+	if cause == context.Canceled {
+		short.ErrorMessage = "interrupted by node shutdown"
+	}
+	return a.sendRunReceipt(ctx, run, short, true)
+}
+
+func (a *agent) sendRunReceipt(receiptCtx context.Context, run domain.Run, receipt kernel.RunReceipt, interrupted bool) error {
+	if err := receiptCtx.Err(); err != nil {
+		return err
 	}
 	if a.cfg.CASPresigner != nil && len(receipt.Artifacts) != 0 {
 		if err := a.uploadReceiptArtifacts(receiptCtx, &receipt); err != nil {
 			switch {
 			case interrupted:
 				receipt.Artifacts = nil
-			case context.Cause(runCtx) == ErrInterrupted:
-				receipt = interruptedRunReceipt(run, receipt)
-				receipt.Artifacts = nil
-			case runCtx.Err() != nil:
-				return runCtx.Err()
+			case receiptCtx.Err() != nil:
+				return receiptCtx.Err()
 			default:
 				message, _ := domain.RedactText(err.Error())
 				var withheld *evidenceWithheldError
@@ -152,13 +154,7 @@ func (a *agent) deliverRunReceipt(runCtx context.Context, run domain.Run, receip
 	if receipt.InstructionSurfaceDigest == "" {
 		receipt.InstructionSurfaceDigest = a.runtimeInstructionSurfaceDigest(run.Runtime)
 	}
-	err := a.recordReceipt(receiptCtx, receipt)
-	if err != nil && !interrupted && context.Cause(runCtx) == ErrInterrupted {
-		receiptCtx, cancel := context.WithTimeout(context.WithoutCancel(runCtx), interruptedReceiptTimeout)
-		defer cancel()
-		return a.recordReceipt(receiptCtx, receipt)
-	}
-	return err
+	return a.recordReceipt(receiptCtx, receipt)
 }
 
 func runWall(limit *time.Duration) time.Duration {
@@ -236,6 +232,10 @@ func (a *agent) executeRun(ctx context.Context, run domain.Run, pull kernel.Pull
 		}
 	}
 	ctx = merge.WithCommandEnv(merge.WithTempDir(ctx, tmpDir), env...)
+	if run.Role == domain.RunMerge {
+		// A finished publication can still be reported after the work deadline.
+		ctx = context.WithValue(ctx, reportContextKey{}, ctx)
+	}
 	if run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, runWall(pull.WallCap))
@@ -348,9 +348,6 @@ func retryTransient(ctx context.Context, call func() error) error {
 // transientNetworkError identifies transport failures and HTTP responses worth
 // retrying on idempotent calls.
 func transientNetworkError(err error) bool {
-	if errors.Is(err, errUploadAddressExpired) {
-		return true
-	}
 	if err == nil || errors.Is(err, kernel.ErrInvalid) || errors.Is(err, kernel.ErrForbidden) || errors.Is(err, kernel.ErrStaleEpoch) {
 		return false
 	}

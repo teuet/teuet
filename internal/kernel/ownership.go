@@ -12,32 +12,48 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// mayChangeItem reports whether c.actor may change what the member owner has (SPEC §7.1).
+// Item authority is evaluated against the same ledger snapshot for reads and writes.
+type itemAuthority struct {
+	ctx        context.Context
+	reader     store.Reader
+	actor      domain.Principal
+	supervisor bool
+}
+
+func (c command) authority() itemAuthority {
+	return itemAuthority{c.ctx, c.tx, c.actor, c.bySupervisor()}
+}
+
+func (c command) mayChangeItem(owner, item domain.ID) (bool, error) {
+	return c.authority().mayChangeItem(owner, item)
+}
+
+// mayChangeItem reports whether a.actor may change what the member owner has (SPEC §7.1).
 // item is the existing item concerned; it is "" for a new item, a goal, a machine or a cap,
 // which the space owner does not pass.
-func (c command) mayChangeItem(owner, item domain.ID) (bool, error) {
-	if c.actor == l0 {
+func (a itemAuthority) mayChangeItem(owner, item domain.ID) (bool, error) {
+	if a.actor == l0 {
 		return true, nil
 	}
-	member := c.actor.ID
-	switch c.actor.Kind {
+	member := a.actor.ID
+	switch a.actor.Kind {
 	case domain.PrincipalL3:
 		if member != owner {
 			// A supervisor under another name still acts for the member of its credential.
-			byMember, err := store.ByMember(c.ctx, c.tx)
+			byMember, err := store.ByMember(a.ctx, a.reader)
 			if err != nil {
 				return false, err
 			}
-			member = byMember(c.actor).ID
+			member = byMember(a.actor).ID
 		}
 	case domain.PrincipalNode:
-		node, err := c.tx.Node(c.ctx, c.actor.ID)
+		node, err := a.reader.Node(a.ctx, a.actor.ID)
 		if err != nil {
 			return false, err
 		}
 		member = node.Owner
 	case domain.PrincipalRun:
-		run, err := c.tx.Run(c.ctx, c.actor.ID)
+		run, err := a.reader.Run(a.ctx, a.actor.ID)
 		if err != nil {
 			return false, err
 		}
@@ -45,7 +61,7 @@ func (c command) mayChangeItem(owner, item domain.ID) (bool, error) {
 		if run.Role == domain.RunCoordinator || run.DossierID == nil {
 			return true, nil
 		}
-		d, err := c.tx.Dossier(c.ctx, *run.DossierID)
+		d, err := a.reader.Dossier(a.ctx, *run.DossierID)
 		if err != nil {
 			return false, err
 		}
@@ -54,15 +70,15 @@ func (c command) mayChangeItem(owner, item domain.ID) (bool, error) {
 	if member == owner {
 		return true, nil
 	}
-	if item == "" || c.actor.Kind != domain.PrincipalHuman || c.bySupervisor() {
+	if item == "" || a.actor.Kind != domain.PrincipalHuman || a.supervisor {
 		return false, nil
 	}
 	// The space owner passes in person, unless the item runs on another member's machine.
-	spaceOwner, err := c.teamOwnerID()
-	if err != nil || c.actor.ID != spaceOwner {
+	spaceOwner, err := spaceOwner(a.ctx, a.reader)
+	if err != nil || a.actor.ID != spaceOwner {
 		return false, err
 	}
-	runs, err := c.tx.Runs(c.ctx, &item)
+	runs, err := a.reader.Runs(a.ctx, &item)
 	if err != nil {
 		return false, err
 	}
@@ -70,11 +86,11 @@ func (c command) mayChangeItem(owner, item domain.ID) (bool, error) {
 		if run.EndedAt != nil || run.LeaseEpoch == 0 {
 			continue
 		}
-		node, err := c.tx.Node(c.ctx, run.NodeID)
+		node, err := a.reader.Node(a.ctx, run.NodeID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return false, err
 		}
-		if err == nil && node.Owner != c.actor.ID {
+		if err == nil && node.Owner != a.actor.ID {
 			return false, nil
 		}
 	}
@@ -217,7 +233,7 @@ func (s *service) TransferDossier(ctx context.Context, actor domain.Principal, i
 		if err != nil {
 			return domain.Dossier{}, err
 		}
-		ofOwner, err := c.questionsOfSide(d)
+		ofOwner, err := c.questionsOfSide(d, asks)
 		if err != nil {
 			return domain.Dossier{}, err
 		}
@@ -260,16 +276,21 @@ func (s *service) TransferDossier(ctx context.Context, actor domain.Principal, i
 	})
 }
 
-// questionsOfSide reports which questions on d belong to its owner's side: those put to the owner,
-// those the owner's deputy holds, and those the owner's side, the kernel or a run addressed to
-// somebody else. A work request or relayed spot check put to another member is about that member, so
-// it is not among them.
-func (c command) questionsOfSide(d domain.Dossier) (func(domain.Ask) bool, error) {
+// questionsOfSide reports which of asks, the questions on d, belong to its owner's side: those put
+// to the owner, those the owner's deputy holds, and those the owner's side, the kernel or a run
+// addressed to somebody else. A work request or relayed spot check put to another member is about
+// that member, so it is not among them.
+func (c command) questionsOfSide(d domain.Dossier, asks []domain.Ask) (func(domain.Ask) bool, error) {
 	owner, err := c.tx.TeamMember(c.ctx, d.Owner)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventAskOpened}})
+	// By question, not by item: a shared question's opening is filed under its first item only.
+	filter := store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskOpened}}
+	for _, a := range asks {
+		filter.EntityIDs = append(filter.EntityIDs, a.ID)
+	}
+	rows, err := c.tx.Audit(c.ctx, filter)
 	if err != nil {
 		return nil, err
 	}

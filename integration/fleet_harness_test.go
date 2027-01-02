@@ -98,6 +98,11 @@ func (f *fleet) view(read func(store.Reader) error) {
 
 func (f *fleet) advance(d time.Duration) { f.clock.at = f.clock.at.Add(d) }
 
+func (f *fleet) advanceWithSweeps(at time.Time) {
+	f.t.Helper()
+	testutil.AdvanceWithSweeps(f.t, &f.clock.at, f.l0.Sweep, at)
+}
+
 func (f *fleet) setCap(usd float64) {
 	f.t.Helper()
 	_, err := f.l0.SetRollingCap(f.ctx(), owner, kernel.SetRollingCapRequest{Scope: "team", DailyCapUSD: usd})

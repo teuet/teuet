@@ -873,6 +873,7 @@ type Commands interface {
 	ReportDefect(context.Context, domain.Principal, DefectReport) error
 	ReopenDossier(context.Context, domain.Principal, ReopenRequest) (domain.Dossier, error)
 	CloseAsRight(context.Context, domain.Principal, CloseAsRightRequest) (domain.Dossier, error)
+	StartLeases(context.Context) error
 	Sweep(context.Context) error
 
 	// Fleet execution commands (SPEC §4, §7.4, §8, §9.1–§9.7, §10.1–§10.3).
@@ -946,6 +947,7 @@ type Queries interface {
 	NowAll(ctx context.Context, member domain.ID) (domain.NowView, error)
 	Dossier(context.Context, domain.ID) (domain.Dossier, error)
 	DossierView(context.Context, domain.ID) (domain.DossierView, error)
+	ItemView(context.Context, domain.Principal, domain.ID) (ItemView, error)
 	GoalsView(context.Context) (domain.GoalsView, error)
 	BoardView(ctx context.Context, member domain.ID) (domain.BoardView, error)
 	EfficiencyView(context.Context, domain.TimeRange) (domain.EfficiencyView, error)

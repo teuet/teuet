@@ -1,6 +1,8 @@
 package merge
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -14,52 +16,46 @@ import (
 	"github.com/teuet/teuet/internal/testutil/testcmd"
 )
 
-func TestProtectedRefRecoversInterruptedCheckout(t *testing.T) {
+func TestLostPermitRequiresExclusiveMarker(t *testing.T) {
+	ctx := t.Context()
 	const target = "refs/heads/main"
-	op := domain.SideEffectOpID("interrupted", 1, domain.ActionMerge, target)
-	if root := os.Getenv("TEUET_TEST_INTERRUPTED_ROOT"); root != "" {
-		beforeCheckoutReadTree = func() { os.Exit(42) }
-		err := UpdateBranch(t.Context(), root, target, rev(t, root, "main"), rev(t, root, "fleet/delivery"), op)
-		t.Fatalf("crash point was not reached: %v", err)
-	}
+	op := domain.SideEffectOpID("lost", 1, domain.ActionMerge, target)
 	root := initRepo(t)
 	base := commitFile(t, root, "f", "before", "base")
-	branchFrom(t, root, "main", "fleet/delivery", "f", "after", "delivery")
-	tip := commitFile(t, root, "settings", "tracked", "add settings")
-	if _, err := RunGit(t.Context(), root, "checkout", "main"); err != nil {
+	tip := branchFrom(t, root, "main", "fleet/delivery", "f", "after", "delivery")
+	lock := filepath.Join(root, ".git", OperationRef(op)+".lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	exe, err := os.Executable()
-	if err != nil {
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestProtectedRefRecoversInterruptedCheckout$")
-	cmd.Env = append(os.Environ(), "TEUET_TEST_INTERRUPTED_ROOT="+root)
-	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 42 {
-		t.Fatalf("crash drill exited with %v: %s", err, out)
+	if _, err := ObserveLocal(ctx, root, target, op, tip, "first"); err == nil {
+		t.Fatal("reported absence while Git held the marker lock")
 	}
-	// The Git child sees EOF and releases its prepared ref lock after the watcher dies.
-	for deadline := time.Now().Add(testcmd.WaitTimeout); ; {
-		_, err := os.Stat(filepath.Join(root, ".git", target+".lock"))
-		if errors.Is(err, os.ErrNotExist) {
-			break
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []domain.ID{"first", "second"} {
+		late, err := PrepareLocalUpdate(ctx, root, op)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("prepared ref lock did not clear: %v", err)
+		if oid, err := ObserveLocal(ctx, root, target, op, tip, run); err != nil || oid != "" {
+			t.Fatalf("lost permit %s: %q, %v", run, oid, err)
 		}
-		time.Sleep(time.Millisecond)
+		if err := UpdateBranch(late, root, target, base, tip, op); !errors.Is(err, ErrRefTransactionRejected) {
+			t.Fatalf("late update %s: %v", run, err)
+		}
 	}
-	if head := rev(t, root, "HEAD"); head != tip {
-		t.Fatalf("interrupted HEAD = %s, want committed %s", head, tip)
+	if head := rev(t, root, target); head != base {
+		t.Fatalf("late update moved the branch to %s", head)
 	}
-	if got, err := ReadOperation(t.Context(), root, op); err != nil || got != tip {
-		t.Fatalf("interrupted operation marker = %q, %v", got, err)
-	}
-	if file, err := os.ReadFile(filepath.Join(root, "f")); err != nil || string(file) != "before" {
-		t.Fatalf("checkout updated before read-tree: %q, %v", file, err)
-	}
+}
+
+func TestProtectedRefRecoversInterruptedCheckout(t *testing.T) {
+	root, base, tip, op := interruptCheckout(t)
+	const target = "refs/heads/main"
 	excludes := filepath.Join(root, ".git", "info", "exclude")
 	if err := os.MkdirAll(filepath.Dir(excludes), 0o700); err != nil {
 		t.Fatal(err)
@@ -97,7 +93,100 @@ func TestProtectedRefRecoversInterruptedCheckout(t *testing.T) {
 	}
 }
 
-func TestProtectedRefRefusesCheckoutMatchingNeitherCommit(t *testing.T) {
+func interruptCheckout(t *testing.T) (string, string, string, domain.Hash) {
+	t.Helper()
+	const target = "refs/heads/main"
+	op := domain.SideEffectOpID("interrupted", 1, domain.ActionMerge, target)
+	if root := os.Getenv("TEUET_TEST_INTERRUPTED_ROOT"); root != "" {
+		beforeCheckoutReadTree = func() { os.Exit(42) }
+		err := UpdateBranch(t.Context(), root, target, rev(t, root, "main"), rev(t, root, "fleet/delivery"), op)
+		t.Fatalf("crash point was not reached: %v", err)
+	}
+	root := initRepo(t)
+	base := commitFile(t, root, "f", "before", "base")
+	branchFrom(t, root, "main", "fleet/delivery", "f", "after", "delivery")
+	tip := commitFile(t, root, "settings", "tracked", "add settings")
+	branchFrom(t, root, "fleet/delivery", "fleet/later", "later", "next", "later")
+	if _, err := RunGit(t.Context(), root, "checkout", "main"); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestProtectedRefRecoversInterruptedCheckout$")
+	cmd.Env = append(os.Environ(), "TEUET_TEST_INTERRUPTED_ROOT="+root)
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 42 {
+		t.Fatalf("crash drill exited with %v: %s", err, out)
+	}
+	// The Git child sees EOF and releases its prepared ref lock after the watcher dies.
+	for deadline := time.Now().Add(testcmd.WaitTimeout); ; {
+		_, err := os.Stat(filepath.Join(root, ".git", target+".lock"))
+		if errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("prepared ref lock did not clear: %v", err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if head := rev(t, root, "HEAD"); head != tip {
+		t.Fatalf("interrupted HEAD = %s, want committed %s", head, tip)
+	}
+	if got, err := ReadOperation(t.Context(), root, op); err != nil || got != tip {
+		t.Fatalf("interrupted operation marker = %q, %v", got, err)
+	}
+	if file, err := os.ReadFile(filepath.Join(root, "f")); err != nil || string(file) != "before" {
+		t.Fatalf("checkout updated before read-tree: %q, %v", file, err)
+	}
+	return root, base, tip, op
+}
+
+func TestInterruptedCheckoutWithOtherFilesStillLands(t *testing.T) {
+	const target = "refs/heads/main"
+	for _, name := range []string{"untracked", "f"} {
+		t.Run(name, func(t *testing.T) {
+			root, base, tip, _ := interruptCheckout(t)
+			next := rev(t, root, "fleet/later")
+			local := filepath.Join(root, name)
+			if err := os.WriteFile(local, []byte("local edits"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.WithValue(t.Context(), publicationKey{}, publication{preserveDirtyCheckout: true})
+			var notice bytes.Buffer
+			ctx = WithCheckoutNotices(ctx, &notice)
+			op := domain.SideEffectOpID("later", 1, domain.ActionMerge, target)
+			if err := UpdateBranch(ctx, root, target, tip, next, op); err != nil {
+				t.Fatal(err)
+			}
+			if head := rev(t, root, "HEAD"); head != next {
+				t.Fatalf("HEAD = %s, want %s", head, next)
+			}
+			if got := rev(t, root, OperationRef(op)); got != next {
+				t.Fatalf("operation marker = %s, want %s", got, next)
+			}
+			gitRun(t, root, "diff", "--cached", "--quiet", base)
+			// Git reports the resolved path, which on Windows expands short (8.3) names.
+			resolved, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(notice.String(), resolved) || !strings.Contains(notice.String(), "git read-tree -m -u "+base+" HEAD") {
+				t.Fatalf("checkout notice = %q", notice.String())
+			}
+			if content, err := os.ReadFile(local); err != nil || string(content) != "local edits" {
+				t.Fatalf("local file = %q, %v", content, err)
+			}
+			if _, err := os.Stat(filepath.Join(root, ".git", checkoutRecoveryName)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("recovery record still present: %v", err)
+			}
+		})
+	}
+}
+
+func TestProtectedRefRejectsOrdinaryDirtyCheckoutAfterAbortedUpdate(t *testing.T) {
 	const target = "refs/heads/main"
 	root := initRepo(t)
 	base := commitFile(t, root, "f", "before", "base")
@@ -119,8 +208,11 @@ func TestProtectedRefRefusesCheckoutMatchingNeitherCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = UpdateBranch(t.Context(), root, target, base, tip, op)
-	if !errors.Is(err, ErrPushRejected) || !strings.Contains(err.Error(), "does not match the recorded update") {
+	if !errors.Is(err, ErrDirtyCheckout) {
 		t.Fatalf("unmatched checkout = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(common, checkoutRecoveryName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("recovery record still present: %v", err)
 	}
 	if head := rev(t, root, "HEAD"); head != base {
 		t.Fatalf("HEAD = %s, want %s", head, base)

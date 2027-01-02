@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -94,6 +93,81 @@ func TestCheckBeforeLanding(t *testing.T) {
 	}
 }
 
+// Stop at the final permit, before Git gets the branch update.
+func loseLocalPermit(t *testing.T) (*externalDrill, domain.Dossier, string, string) {
+	t.Helper()
+	x := newExternalDrill(t, "")
+	d, base, candidate := x.deliverForLanding()
+	x.reviewed(candidate)
+	x.approve(d)
+	lease := x.pull(domain.RunMerge)
+	const target = "refs/heads/main"
+	permit, err := x.node.client.CheckSideEffect(x.ctx, kernel.CheckSideEffectRequest{
+		OpID:      domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target),
+		DossierID: d.ID, RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, LeaseNonce: lease.LeaseNonce,
+		IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: target,
+		Publish: &kernel.MergeRefUpdate{RepoID: x.repo.ID, Root: x.root, NewOID: candidate},
+	})
+	x.ok(err)
+	x.equal("permit", permit.Allowed, true)
+	x.expireLease()
+	x.ok(x.node.sendHeartbeat(x.ctx))
+	x.equal("publication", x.effect(d).State, domain.SideEffectOutcomeUnknown)
+	return x, d, base, candidate
+}
+
+func TestLocalMergeNotAppliedAfterNodeLoss(t *testing.T) {
+	for _, name := range []string{"restart", "stale run finishes"} {
+		t.Run(name, func(t *testing.T) {
+			x, d, base, candidate := loseLocalPermit(t)
+			lost := x.effect(d)
+			late, err := merge.PrepareLocalUpdate(x.ctx, x.root, lost.OpID)
+			x.ok(err)
+			if name == "restart" {
+				x.node = x.restart(x.node.cfg.NodeID, x.node.cfg.CASRoot)
+				x.pass(x.node, time.Second)
+			} else {
+				x.node.activeRuntimes = map[domain.ID]activeRuntime{lost.RunID: {}}
+				x.pass(x.node, time.Second)
+				x.equal("still running", x.effect(d).State, domain.SideEffectOutcomeUnknown)
+				x.equal("no closure", testGit(t, x.root, "for-each-ref", merge.OperationRef(lost.OpID)), "")
+				delete(x.node.activeRuntimes, lost.RunID)
+				x.pass(x.node, askDue)
+			}
+			x.equal("unapplied permit", x.effect(d).State, domain.SideEffectFenceRejected)
+			if err := merge.UpdateBranch(late, x.root, lost.Target, base, candidate, lost.OpID); !errors.Is(err, merge.ErrRefTransactionRejected) {
+				t.Fatalf("late update returned %v", err)
+			}
+			x.equal("branch", x.main(), base)
+			x.equal("open questions", len(x.asks(d, "")), 0)
+			retry, _ := x.merge()
+			x.equal("new merge run", retry.ID != lost.RunID, true)
+			x.equal("landed", x.main(), candidate)
+			x.expect(d, domain.DossierConfirmed, domain.WaitNone, domain.SideEffectCommitted)
+		})
+	}
+}
+
+func TestLocalCommittedAnswerNeedsObservedCommit(t *testing.T) {
+	x, d, base, candidate := loseLocalPermit(t)
+	x.waitForOutcomeAsk(d)
+	_, err := x.l0.AnswerAsk(x.ctx, x.owner, kernel.AskAnswer{
+		AskID: x.asks(d, "outcome_unknown:")[0].ID, Option: "resolved_committed",
+	})
+	x.ok(err)
+	x.equal("branch", x.main(), base)
+	x.equal("after the answer", x.effect(d).State, domain.SideEffectOutcomeUnknown)
+	x.equal("item", x.dossier(d).State, domain.DossierDelivered)
+	x.pass(x.node, time.Second)
+	x.equal("after observation", x.effect(d).State, domain.SideEffectFenceRejected)
+	notices := x.told(d, "local_merge:")
+	if len(notices) != 1 || !strings.Contains(notices[0].Message, candidate) || !strings.Contains(notices[0].Message, "not applied") {
+		t.Fatalf("owner's notices: %+v", notices)
+	}
+	x.merge()
+	x.expect(d, domain.DossierConfirmed, domain.WaitNone, domain.SideEffectCommitted)
+}
+
 func (x *externalDrill) loseLandingReceipt(d domain.Dossier) {
 	x.t.Helper()
 	client := x.node.client.(*kernelForwardingClient)
@@ -101,10 +175,10 @@ func (x *externalDrill) loseLandingReceipt(d domain.Dossier) {
 	lease := x.pull(domain.RunMerge)
 	x.node.executeRun(x.ctx, *lease.Run, lease)
 	client.recordErr = nil
-	x.clock.at = x.clock.at.Add(dispatch.LeaseTTL + time.Second)
+	x.expireLease()
 	x.ok(x.node.sendHeartbeat(x.ctx))
-	x.ok(x.l0.Sweep(x.ctx))
-	x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectOutcomeUnknown)
+	x.equal("publication", x.effect(d).State, domain.SideEffectOutcomeUnknown)
+	x.equal("questions before recovery", len(x.asks(d, "outcome_unknown:")), 0)
 }
 
 func TestLostLandingCheckReceipt(t *testing.T) {
@@ -171,17 +245,22 @@ func TestLocalLandingIsReadBack(t *testing.T) {
 				EntityKind: domain.EntitySideEffect, EntityID: domain.ID(se.OpID), DossierID: &d.ID, Actor: x.owner, At: x.clock.at})
 		}))
 		option := "resolved_committed"
+		x.waitForOutcomeAsk(d)
 		_, err := x.l0.AnswerAsk(x.ctx, x.owner, kernel.AskAnswer{AskID: x.asks(d, "outcome_unknown:")[0].ID, Option: option})
 		x.ok(err)
 		x.equal("commit named by the answer", x.effect(d).ResultRef, "")
 		x.pass(x.node, time.Second)
 		closed(x, d)
+		notices := x.told(d, "local_merge:")
+		if len(notices) != 1 || !strings.Contains(notices[0].Message, x.main()) {
+			t.Fatalf("owner's notices: %+v", notices)
+		}
 	})
-	t.Run("without a mark the question stays", func(t *testing.T) {
+	t.Run("the branch contains the candidate without the mark", func(t *testing.T) {
 		x, d := lost(t)
 		testGit(t, x.root, "-c", "core.hooksPath=/dev/null", "update-ref", "-d", merge.OperationRef(x.effect(d).OpID))
 		x.pass(x.node, time.Second)
-		x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectOutcomeUnknown)
+		closed(x, d)
 	})
 }
 

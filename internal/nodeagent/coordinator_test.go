@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -210,18 +212,55 @@ type testClock struct{ at time.Time }
 
 func (c *testClock) Now() time.Time { return c.at }
 
+type restartingCoordinatorClient struct {
+	*directKernelClient
+	restart func() kernel.Service
+	first   *kernel.ApplyCoordinatorDecisionResult
+}
+
+func (c *restartingCoordinatorClient) ApplyCoordinatorDecision(ctx context.Context, req kernel.ApplyCoordinatorDecisionRequest) (kernel.ApplyCoordinatorDecisionResult, error) {
+	result, err := c.directKernelClient.ApplyCoordinatorDecision(ctx, req)
+	if err != nil {
+		return result, err
+	}
+	c.decisions = append(c.decisions, req)
+	switch len(c.decisions) {
+	case 1:
+		c.first = &result
+		c.svc = c.restart()
+		return kernel.ApplyCoordinatorDecisionResult{}, io.ErrUnexpectedEOF
+	case 2:
+		if !reflect.DeepEqual(req, c.decisions[0]) || !reflect.DeepEqual(result, *c.first) {
+			return result, fmt.Errorf("replay returned %+v, first result %+v", result, *c.first)
+		}
+	}
+	return result, nil
+}
+
+func TestCoordinatorDecisionSurvivesServerRestart(t *testing.T) {
+	testCoordinatorCloseAsRight(t, true)
+}
+
 // TestCoordinatorCloseAsRightEndToEnd exercises L2's close_as_right path from raw coordinator
 // response text through finishCoordinatorRun (real parser) and ApplyCoordinatorDecision (real
 // kernel + coord + SQLite): confirms the reopened item unchanged, records evidence, restores KR
 // ConfirmedCount and marks the triggering blind sample wrongly_judged, although the decision before
 // it in the same answer is refused.
 func TestCoordinatorCloseAsRightEndToEnd(t *testing.T) {
+	testCoordinatorCloseAsRight(t, false)
+}
+
+func testCoordinatorCloseAsRight(t *testing.T, restart bool) {
+	t.Helper()
 	ctx := t.Context()
 	db := openTestLedger(t)
 
 	ids := &seqIDs{}
 	clk := &testClock{at: time.Date(2030, 6, 1, 10, 0, 0, 0, time.UTC)}
-	svc := kernel.New(db, clk, ids, kernel.Config{}, steer.New(ids), work.New(ids))
+	newService := func() kernel.Service {
+		return kernel.New(db, clk, ids, kernel.Config{}, steer.New(ids), work.New(ids))
+	}
+	svc := newService()
 
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	nodeAct := domain.Principal{ID: "node-1", Kind: domain.PrincipalNode}
@@ -414,7 +453,11 @@ func TestCoordinatorCloseAsRightEndToEnd(t *testing.T) {
 
 	dReopened, _ = svc.Dossier(ctx, dReopened.ID)
 	dFresh, _ = svc.Dossier(ctx, dFresh.ID)
-	ag := &agent{client: &directKernelClient{fakeKernelClient: &fakeKernelClient{}, svc: svc, actor: nodeAct}}
+	client := &directKernelClient{fakeKernelClient: &fakeKernelClient{}, svc: svc, actor: nodeAct}
+	ag := &agent{client: client}
+	if restart {
+		ag.client = &restartingCoordinatorClient{directKernelClient: client, restart: newService}
+	}
 
 	// The first decision is refused, the second closes dReopened as right with evidence.
 	okOutput, _ := json.Marshal([]domain.CoordinatorDecision{
@@ -425,6 +468,9 @@ func TestCoordinatorCloseAsRightEndToEnd(t *testing.T) {
 	ag.finishCoordinatorRun(ctx, *coordPull.Run, coordPull.Brief, string(okOutput), &okReceipt)
 	if okReceipt.Outcome == domain.RunFailed {
 		t.Fatalf("finishCoordinatorRun failed: %s", okReceipt.ErrorMessage)
+	}
+	if restart && len(client.decisions) != 3 {
+		t.Fatalf("submissions = %+v", client.decisions)
 	}
 	var asks []domain.Ask
 	if err := db.View(ctx, func(r store.Reader) error {

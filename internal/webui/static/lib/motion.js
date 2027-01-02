@@ -283,11 +283,11 @@ export function reveal(node, open, { animated = true, fx = null, onEnd = null, l
       }
       resolve();
     };
-    const entry = { node: target, end: () => finish(true, false) };
+    const a = target.animate(frames, { duration, easing });
+    const entry = { node: target, fold: a, end: () => finish(true, false) };
     const foldState = { open: want, supersede: () => finish(true, true) };
     running.add(entry);
     folds.set(node, foldState);
-    const a = target.animate(frames, { duration, easing });
     a.onfinish = () => finish(false, false);
     a.oncancel = () => finish(false, false);
     // A clip's owner measures it at the end: give a late first frame time, and cancel whatever still runs.
@@ -423,7 +423,7 @@ export function scrollToAndFlash(node, { instant = false } = {}) {
   const tall = Boolean(rect && vh > 0 && (rect.height > vh || (head && rect.height > vh - 2 * stickyTop)));
   const markNode = tall && head ? head : node;
   const scrollNode = tall && (sentinel || head) ? (sentinel || head) : node;
-  const inPlace = fullyInView(node, rect, vh);
+  let inPlace = fullyInView(node, rect, vh);
 
   let clearGlow = null;
   let timer = 0;
@@ -519,23 +519,36 @@ export function scrollToAndFlash(node, { instant = false } = {}) {
   };
   activeJump = jump;
 
-  if (inPlace || instant || reduced()) {
-    if (!inPlace) {
-      for (let i = 0; i <= MAX_JUMP_ADJUST; i++) {
-        scrollNode.scrollIntoView?.({ block: "center", behavior: "instant" });
-        if (!needsAdjust(scrollNode)) break;
-      }
+  if (instant || reduced()) {
+    for (let i = 0; !inPlace && i <= MAX_JUMP_ADJUST; i++) {
+      scrollNode.scrollIntoView?.({ block: "center", behavior: "instant" });
+      if (!needsAdjust(scrollNode)) break;
     }
-    arrive();
-    return;
+    return arrive();
   }
 
+  // A fold above a visible row can push it out of view before the jump finishes.
+  const tree = inPlace ? node.closest?.(".work-tree") : null;
+  const settling = [];
+  for (const { node: part, fold } of running) {
+    if (!fold || !tree?.contains(part) || part.contains(node)) continue;
+    if (part.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) settling.push(fold.finished);
+  }
+  if (inPlace && !settling.length) return arrive();
+  const start = () => {
+    if (done) return;
+    if (settling.length) inPlace = fullyInView(node, node.getBoundingClientRect(), vh);
+    if (inPlace) return arrive();
+    win?.addEventListener("scroll", onScroll, { passive: true });
+    startGlide();
+  };
+
   jump.gliding = true;
-  win?.addEventListener("scroll", onScroll, { passive: true });
   win?.addEventListener("wheel", abort, { capture: true, passive: true });
   win?.addEventListener("touchstart", abort, { capture: true, passive: true });
   win?.addEventListener("keydown", abortKey, { capture: true });
-  startGlide();
+  if (settling.length) Promise.allSettled(settling).then(start);
+  else start();
 }
 
 const el = (cls) => Object.assign(document.createElement("div"), { className: cls });

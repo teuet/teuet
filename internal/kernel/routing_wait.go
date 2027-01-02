@@ -11,25 +11,11 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-func routingFleet(ctx context.Context, r store.Reader) ([]domain.Node, []domain.PoolSnapshot, error) {
-	nodes, err := r.Nodes(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	pools, err := r.Pools(ctx, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	retired, err := retiredNodes(ctx, r)
-	nodes = slices.DeleteFunc(nodes, func(n domain.Node) bool { return retired[n.ID] != nil })
-	return nodes, activeNodePools(pools, retired), err
-}
-
 func dossierRouting(ctx context.Context, r store.Reader, d domain.Dossier, now time.Time, checkPin bool) (map[domain.RunRole]string, []string, error) {
 	if !dispatch.WorkerStateReady(d) && d.State != domain.DossierDelivered {
 		return nil, nil, nil
 	}
-	nodes, pools, err := routingFleet(ctx, r)
+	nodes, pools, err := dispatch.RegisteredFleet(ctx, r, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -143,7 +129,7 @@ func overlayRoutingWaits(ctx context.Context, r store.Reader, dossiers []domain.
 		}
 		if !loaded {
 			var err error
-			nodes, pools, err = routingFleet(ctx, r)
+			nodes, pools, err = dispatch.RegisteredFleet(ctx, r, nil)
 			if err != nil {
 				return nil, err
 			}

@@ -61,6 +61,7 @@ type detectorSweep struct {
 	runs                        []domain.Run
 	asks                        []domain.Ask
 	nodes, orderedNodes         []domain.Node
+	heartbeats                  map[domain.ID]domain.NodeHeartbeat
 	pools                       []domain.PoolSnapshot
 	dossierByID                 map[domain.ID]domain.Dossier
 	providerWait, activeExecRun map[domain.ID]bool
@@ -84,16 +85,20 @@ func (s *detectorSweep) readFacts(ctx context.Context, tx store.Tx) error {
 	if err != nil {
 		return fmt.Errorf("audit: read asks: %w", err)
 	}
-	s.nodes, err = tx.Nodes(ctx)
+	s.nodes, s.pools, err = dispatch.RegisteredFleet(ctx, tx, s.pools)
 	if err != nil {
-		return fmt.Errorf("audit: read nodes: %w", err)
+		return fmt.Errorf("audit: read fleet: %w", err)
 	}
-	if s.pools == nil {
-		s.pools, err = tx.Pools(ctx, nil)
-		if err != nil {
-			return fmt.Errorf("audit: read pools: %w", err)
-		}
+	nodeHBs, err := tx.NodeHeartbeats(ctx)
+	if err != nil {
+		return fmt.Errorf("audit: read node heartbeats: %w", err)
 	}
+	s.heartbeats = make(map[domain.ID]domain.NodeHeartbeat, len(nodeHBs))
+	for _, hb := range nodeHBs {
+		s.heartbeats[hb.NodeID] = hb
+	}
+	s.orderedNodes = s.nodes
+	s.nodes = dispatch.AvailableWorkers(s.orderedNodes, nodeHBs, s.at)
 	s.dossierByID = make(map[domain.ID]domain.Dossier, len(dossiers))
 	for _, d := range dossiers {
 		s.dossierByID[d.ID] = d
@@ -137,7 +142,6 @@ func (s *detectorSweep) readFacts(ctx context.Context, tx store.Tx) error {
 
 	s.dossiers = slices.Clone(dossiers)
 	slices.SortFunc(s.dossiers, func(a, b domain.Dossier) int { return cmp.Compare(a.ID, b.ID) })
-	s.orderedNodes = slices.Clone(s.nodes)
 	slices.SortFunc(s.orderedNodes, func(a, b domain.Node) int { return cmp.Compare(a.ID, b.ID) })
 	s.itemAlerts = make([][]domain.Alert, len(dossiers), len(dossiers)+1)
 	return nil
@@ -272,7 +276,7 @@ func (s *detectorSweep) detectReadyUnrunnable(context.Context, store.Tx) error {
 			continue
 		}
 		wait := s.waits[d.ID]
-		if wait.WaitingOn == domain.WaitQuota && wait.SharedWait(d) != "" || wait.StoppedNode(d, s.nodes) != "" {
+		if wait.WaitingOn == domain.WaitQuota && wait.SharedWait(d) != "" || wait.StoppedNode(d, s.orderedNodes) != "" {
 			continue
 		}
 		if routingBlocked(wait) {
@@ -348,8 +352,8 @@ func (s *detectorSweep) detectCredentials(ctx context.Context, tx store.Tx) erro
 		for _, event := range probeEvents {
 			reasonByProbe[probeKey{event.EntityID, event.At.UnixNano()}] = event.Detail.ReasonCode
 		}
-		nodeByID := make(map[domain.ID]domain.Node, len(s.nodes))
-		for _, n := range s.nodes {
+		nodeByID := make(map[domain.ID]domain.Node, len(s.orderedNodes))
+		for _, n := range s.orderedNodes {
 			nodeByID[n.ID] = n
 		}
 		for _, p := range failingPools {
@@ -554,22 +558,6 @@ func (s *detectorSweep) detectL3Absent(ctx context.Context, tx store.Tx) error {
 
 func (s *detectorSweep) detectNodeLost(ctx context.Context, tx store.Tx) error {
 	at := s.at
-	nodeHBs, err := tx.NodeHeartbeats(ctx)
-	if err != nil {
-		return fmt.Errorf("audit: read node heartbeats: %w", err)
-	}
-	heartbeats := make(map[domain.ID]domain.NodeHeartbeat, len(nodeHBs))
-	for _, hb := range nodeHBs {
-		heartbeats[hb.NodeID] = hb
-	}
-	retirements, err := tx.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventNodeRetired}})
-	if err != nil {
-		return err
-	}
-	retired := make(map[domain.ID]bool, len(retirements))
-	for _, row := range retirements {
-		retired[row.EntityID] = true
-	}
 	leases, err := tx.HostedL3Leases(ctx)
 	if err != nil {
 		return err
@@ -582,14 +570,11 @@ func (s *detectorSweep) detectNodeLost(ctx context.Context, tx store.Tx) error {
 	}
 	var interrupted map[domain.ID]bool
 	for _, n := range s.orderedNodes {
-		if retired[n.ID] {
-			continue
-		}
-		hb := heartbeats[n.ID]
+		hb := s.heartbeats[n.ID]
 		workerLost := n.LostAt != nil && at.Sub(*n.LostAt) >= NodeLostGrace && !hb.Draining
 		supervisorAlive := dispatch.HostHeartbeatFresh(hb, at)
 		if workerLost && supervisorAlive && interrupted == nil {
-			interrupted = s.interruptedNodeWork(heartbeats)
+			interrupted = s.interruptedNodeWork(s.heartbeats)
 		}
 		var message string
 		switch {

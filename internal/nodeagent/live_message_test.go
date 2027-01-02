@@ -210,6 +210,7 @@ type delayedLiveMessagesClient struct {
 	deliver       chan struct{}
 	submitting    chan context.Context
 	finishReceipt chan struct{}
+	sendErr       error
 }
 
 func (c *delayedLiveMessagesClient) LiveMessages(ctx context.Context, req kernel.LiveMessagesRequest) (kernel.LiveMessagesResult, error) {
@@ -219,14 +220,16 @@ func (c *delayedLiveMessagesClient) LiveMessages(ctx context.Context, req kernel
 }
 
 func (c *delayedLiveMessagesClient) RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error) {
-	select {
-	case c.submitting <- ctx:
-	case <-c.finishReceipt:
-		return domain.Run{}, kernel.ErrStaleEpoch
+	if len(c.receipts) == 0 {
+		c.submitting <- ctx
+		<-c.finishReceipt
+		_, _ = c.fakeKernelClient.RecordReceipt(ctx, req)
+		return domain.Run{}, c.sendErr
 	}
-	<-c.finishReceipt
-	_, _ = c.fakeKernelClient.RecordReceipt(ctx, req)
-	return domain.Run{}, io.ErrUnexpectedEOF
+	if ctx.Err() != nil {
+		return domain.Run{}, ctx.Err()
+	}
+	return c.fakeKernelClient.RecordReceipt(ctx, req)
 }
 
 func TestResumeWaitsForEndedPredecessorCleanup(t *testing.T) {
@@ -304,6 +307,17 @@ func TestResumeWaitsForEndedPredecessorCleanup(t *testing.T) {
 }
 
 func TestEndedRunStopsReceiptRetry(t *testing.T) {
+	testEndedRunReceipt(t, nil)
+}
+
+func TestLostRunUsageAlwaysReported(t *testing.T) {
+	t.Run("cancelled send", func(t *testing.T) { testEndedRunReceipt(t, context.Canceled) })
+	t.Run("stale epoch", func(t *testing.T) { testEndedRunReceipt(t, kernel.ErrStaleEpoch) })
+	t.Run("lost reply", func(t *testing.T) { testEndedRunReceipt(t, io.ErrUnexpectedEOF) })
+}
+
+func testEndedRunReceipt(t *testing.T, sendErr error) {
+	t.Helper()
 	run := domain.Run{ID: "alice", Role: domain.RunWorker, Runtime: "alice", LeaseEpoch: 1}
 	client := &delayedLiveMessagesClient{
 		fakeKernelClient: &fakeKernelClient{
@@ -311,14 +325,17 @@ func TestEndedRunStopsReceiptRetry(t *testing.T) {
 			liveResult: kernel.LiveMessagesResult{EndedRunIDs: []domain.ID{run.ID}},
 		},
 		polled: make(chan kernel.LiveMessagesRequest), deliver: make(chan struct{}),
-		submitting: make(chan context.Context), finishReceipt: make(chan struct{}),
+		submitting: make(chan context.Context), finishReceipt: make(chan struct{}), sendErr: sendErr,
 	}
 	started, finish := make(chan struct{}), make(chan struct{})
 	a := &agent{
 		client:       client,
 		activeLeases: make(map[domain.ID]int64),
 		runtimes: map[string]plugin.Runtime{
-			"alice": &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, _ func(plugin.Event) error) error {
+			"alice": &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+				if err := emit(plugin.Event{Usage: &plugin.Usage{Tokens: ptr(int64(42)), Cost: ptr(0.5), Basis: ptr(domain.BasisMeasured)}}); err != nil {
+					return err
+				}
 				close(started)
 				select {
 				case <-finish:
@@ -352,8 +369,21 @@ func TestEndedRunStopsReceiptRetry(t *testing.T) {
 	if !slices.Equal(req.RunIDs, []domain.ID{run.ID}) || pollErr != nil {
 		t.Fatalf("poll of %v failed: %v", req.RunIDs, pollErr)
 	}
-	if receiptErr != context.Canceled || runErr != nil || len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
-		t.Fatalf("receipt context = %v, run error = %v, receipts = %+v, want one attempt before revocation", receiptErr, runErr, client.receipts)
+	want := 1
+	if sendErr != nil {
+		want++
+	}
+	if receiptErr != context.Canceled || runErr != nil || len(client.receipts) != want || client.receipts[0].Outcome != domain.RunSucceeded {
+		t.Fatalf("receipt context = %v, run error = %v, receipts = %+v", receiptErr, runErr, client.receipts)
+	}
+	if sendErr == nil {
+		return
+	}
+	usage := client.receipts[1]
+	if usage.Outcome != domain.RunCancelled || usage.RunID != run.ID || usage.LeaseEpoch != run.LeaseEpoch ||
+		usage.Tokens == nil || *usage.Tokens != 42 || usage.Cost == nil || *usage.Cost != 0.5 || usage.ProcessUsage == nil ||
+		len(usage.Artifacts) != 0 || usage.DeliverySHA256 != nil {
+		t.Fatalf("late usage = %+v", usage)
 	}
 }
 

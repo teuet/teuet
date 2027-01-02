@@ -372,7 +372,7 @@ type L3Heartbeat struct {
 
 // LeaseHeartbeat identifies one active run lease renewed by a node heartbeat (SPEC §8.3).
 // LastEventAt is the node-clock time of the last observed activity for this lease
-// (adapter events, verifier output, or worker process CPU activity), or zero if none.
+// (adapter events or verifier output), or zero if none.
 // L0 normalizes it to the kernel clock offset before storing it on the run (SPEC §8.3, §5.1 run_silent).
 type LeaseHeartbeat struct {
 	RunID       ID        `json:"run_id"`

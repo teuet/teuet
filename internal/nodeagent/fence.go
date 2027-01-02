@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -23,6 +24,7 @@ type clientFence struct {
 }
 
 type leaseNonceKey struct{}
+type reportContextKey struct{}
 
 // WithLeaseNonce carries the grant's nonce to the fence for one run.
 func WithLeaseNonce(ctx context.Context, nonce string) context.Context {
@@ -98,18 +100,26 @@ func (f *clientFence) record(ctx context.Context, req kernel.RecordSideEffectReq
 	if f.client == nil {
 		return errors.New("kernel client is required")
 	}
-	if req.State == domain.SideEffectCommitted {
+	if req.State == domain.SideEffectCommitted && req.Reason != domain.SideEffectAlreadyPresent {
+		// Keep the checkout from the runner and bound this optional evidence separately.
+		metadata, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		req.GoLandingBase = goLandingBase(metadata, req.ResultRef)
+		req.Landing = landingCount(metadata, req.ResultRef)
+		cancel()
+	}
+	if lease, ok := ctx.Value(reportContextKey{}).(context.Context); ok {
+		ctx = lease
+	} else {
+		// Standalone runners have no heartbeat to renew the lease.
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), dispatch.LeaseTTL)
 		defer cancel()
-		if req.Reason != domain.SideEffectAlreadyPresent {
-			req.GoLandingBase = goLandingBase(ctx, req.ResultRef)
-			req.Landing = landingCount(ctx, req.ResultRef)
-		}
 	}
 	// Recording a known outcome is idempotent, so a dropped connection is resubmitted.
 	return retryTransient(ctx, func() error {
-		_, err := f.client.RecordSideEffect(ctx, req)
+		attempt, cancel := context.WithTimeout(ctx, dispatch.LeaseTTL/4)
+		defer cancel()
+		_, err := f.client.RecordSideEffect(attempt, req)
 		return err
 	})
 }
@@ -359,6 +369,11 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 	publishTo := ""
 	if isShared {
 		publishTo = domain.SharedGitPrefix + target.URL + "#" + target.Branch
+	} else {
+		ctx, err = merge.PrepareLocalUpdate(ctx, repoRoot, opID)
+		if err != nil {
+			return "", err
+		}
 	}
 	req := kernelFenceRequest(ctx, token)
 	req.Publish = &kernel.MergeRefUpdate{RepoID: repoID, Root: repoRoot, NewOID: newOID,
@@ -422,15 +437,8 @@ func (g *localMergeGit) QueryOpID(ctx context.Context, repoRoot, targetRef strin
 		}
 		return false, true, "", nil
 	}
-	oid, err := merge.ReadOperation(ctx, repoRoot, opID)
-	if err != nil {
-		return false, false, "", err
-	}
-	if oid != "" {
-		return true, true, oid, nil
-	}
-	_, err = g.FetchRef(ctx, repoRoot, targetRef)
-	return false, err == nil, "", err
+	oid, err := merge.ObserveLocal(ctx, repoRoot, targetRef, opID, merge.PendingOIDFrom(ctx), "")
+	return oid != "", err == nil, oid, err
 }
 
 func (g *localMergeGit) DeleteTempRef(ctx context.Context, repoRoot, tempRef string) error {

@@ -38,6 +38,7 @@ func TestFloatingLayersUnified(t *testing.T) {
 	handle := cell.Handle
 
 	dossierPayload := map[string]any{
+		"allowed_actions":  deliveryActions,
 		"contract_version": domain.ReadContractVersion,
 		"as_of":            now.Format(time.RFC3339),
 		"dossier": map[string]any{
@@ -655,6 +656,7 @@ func TestToastMessagesAreNotLayers(t *testing.T) {
 
 	dossierOf := func(id domain.ID) map[string]any {
 		return map[string]any{
+			"allowed_actions":  deliveryActions,
 			"contract_version": domain.ReadContractVersion,
 			"as_of":            now.Format(time.RFC3339),
 			"dossier": map[string]any{

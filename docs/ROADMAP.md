@@ -151,6 +151,12 @@ members through their first conversation with their supervisor. Proposals now
 give an immediate reason when a hint reaches no item or there are too many
 changes to compare.
 
+## Shipped in v0.19.0
+
+A team can add its own pages to the portal. Work survives server restarts, short
+losses and interrupted merges more often, and named models, token caps and the
+irreversibility tolerance behave as set. See [CHANGELOG](../CHANGELOG.md).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel

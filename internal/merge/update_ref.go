@@ -18,25 +18,117 @@ func OperationRef(opID domain.Hash) string {
 	return "refs/teuet-ops/" + string(opID)
 }
 
-// ReadOperation finds a published operation without interpreting the current branch tip.
+// ReadOperation returns only a landing. A blob in the same ref closes a lost
+// permit and can be replaced by a subsequent run.
 func ReadOperation(ctx context.Context, root string, opID domain.Hash) (string, error) {
+	commit, _, err := readOperation(ctx, root, opID)
+	return commit, err
+}
+
+func readOperation(ctx context.Context, root string, opID domain.Hash) (commit, closed string, err error) {
 	if len(opID) != 64 || !domain.ValidOID(string(opID)) {
-		return "", errors.New("invalid merge operation ID")
+		return "", "", errors.New("invalid merge operation ID")
 	}
 	ref := OperationRef(opID)
-	refs, err := RunGit(ctx, root, "for-each-ref", "--format=%(refname) %(objectname)", "--", ref)
+	refs, err := RunGit(ctx, root, "for-each-ref", "--format=%(refname) %(objectname) %(objecttype)", "--", ref)
+	if err != nil {
+		return "", "", err
+	}
+	for line := range strings.SplitSeq(refs, "\n") {
+		name, rest, _ := strings.Cut(line, " ")
+		if name != ref {
+			continue
+		}
+		oid, kind, _ := strings.Cut(rest, " ")
+		if domain.ValidOID(oid) {
+			switch kind {
+			case "commit":
+				return oid, "", nil
+			case "blob":
+				return "", oid, nil
+			}
+		}
+		return "", "", errors.New("invalid merge operation marker")
+	}
+	return "", "", nil
+}
+
+// PrepareLocalUpdate pins the expected marker before the final permit. A late
+// publisher must never adopt a closure written after it received permission.
+func PrepareLocalUpdate(ctx context.Context, root string, opID domain.Hash) (context.Context, error) {
+	commit, closed, err := readOperation(ctx, root, opID)
+	if err != nil {
+		return ctx, err
+	}
+	if commit != "" {
+		return ctx, ErrPushRejected
+	}
+	p, _ := ctx.Value(publicationKey{}).(publication)
+	p.closedMarker = closed
+	return context.WithValue(ctx, publicationKey{}, p), nil
+}
+
+// ObserveLocal checks the branch for the marked commit or the permitted candidate.
+// Only recovery of an ended run may close its permit and report a definite absence.
+func ObserveLocal(ctx context.Context, root, target string, opID domain.Hash, candidate string, endedRun domain.ID) (string, error) {
+	commit, closed, err := readOperation(ctx, root, opID)
 	if err != nil {
 		return "", err
 	}
-	for line := range strings.SplitSeq(refs, "\n") {
-		if name, oid, _ := strings.Cut(line, " "); name == ref {
-			if !domain.ValidOID(oid) {
-				return "", errors.New("invalid object ID in merge operation marker")
-			}
-			return oid, nil
+	if commit == "" && endedRun != "" {
+		if !domain.ValidOID(candidate) {
+			return "", ErrOutcomeUnknown
+		}
+		if err := closePermit(ctx, root, opID, endedRun, closed); err != nil {
+			return "", err
 		}
 	}
+	tip, err := resolveRef(ctx, root, target)
+	if err != nil {
+		return "", err
+	}
+	if !domain.ValidOID(tip) {
+		return "", ErrOutcomeUnknown
+	}
+	oid := commit
+	if oid == "" {
+		oid = candidate
+	}
+	if oid == "" {
+		return "", nil
+	}
+	contains, known, err := commitContainedIn(ctx, root, oid, tip)
+	if err != nil {
+		return "", err
+	}
+	if contains {
+		return oid, nil
+	}
+	if !known || commit != "" {
+		return "", ErrOutcomeUnknown
+	}
 	return "", nil
+}
+
+// Compete with the publisher for the same ref. A different blob per run
+// prevents an old compare-and-swap from ever becoming valid again.
+func closePermit(ctx context.Context, root string, opID domain.Hash, runID domain.ID, old string) error {
+	raw, err := RunGitInput(ctx, root, strings.NewReader("closed merge "+string(runID)), "hash-object", "-w", "--stdin")
+	if err != nil {
+		return err
+	}
+	guard := strings.TrimSpace(raw)
+	if !domain.ValidOID(guard) {
+		return ErrOutcomeUnknown
+	}
+	if guard == old {
+		return nil
+	}
+	if old == "" {
+		old = strings.Repeat("0", len(guard))
+	}
+	_, err = RunGit(ctx, root, "update-ref", "--no-deref", OperationRef(opID), guard, old)
+	return err
 }
 
 // beforeCheckoutReadTree, when set, runs after the ref commit and before read-tree.
@@ -70,11 +162,11 @@ func UpdateBranch(ctx context.Context, root, target, oldOID, newOID string, opID
 		return err
 	}
 	// Reconcile before checking for dirt from an interrupted checkout.
-	applied, rec, err := reconcileCheckoutRecovery(ctx, root, record)
+	rec, err := reconcileCheckoutRecovery(ctx, root, record)
 	if err != nil {
 		return err
 	}
-	if applied && rec.OpID == string(opID) && rec.Target == target && rec.NewOID == newOID {
+	if rec.OpID == string(opID) && rec.Target == target && rec.NewOID == newOID {
 		return nil
 	}
 	if _, err := RunGit(ctx, root, "merge-base", "--is-ancestor", oldOID, newOID); err != nil {
@@ -86,7 +178,12 @@ func UpdateBranch(ctx context.Context, root, target, oldOID, newOID string, opID
 	}
 	updates := fmt.Sprintf("update %s %s %s\n", target, newOID, oldOID)
 	if opID != "" {
-		updates += fmt.Sprintf("create %s %s\n", OperationRef(opID), newOID)
+		p, _ := ctx.Value(publicationKey{}).(publication)
+		if p.closedMarker == "" {
+			updates += fmt.Sprintf("create %s %s\n", OperationRef(opID), newOID)
+		} else {
+			updates += fmt.Sprintf("update %s %s %s\n", OperationRef(opID), newOID, p.closedMarker)
+		}
 	}
 	var checkout checkoutRecovery
 	err = commitRefTransaction(ctx, root, updates, func() error {

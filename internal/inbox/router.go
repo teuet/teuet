@@ -216,7 +216,8 @@ func (r *router) Timeouts(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 
 	timedOut := make([]domain.Ask, 0, len(due))
 	for _, ask := range due {
-		closed, err := r.timeoutAsk(ctx, tx, lifecycle, ask, at)
+		event := r.event(domain.EventAskTimedOut, domain.EntityAsk, ask.ID, at)
+		closed, err := TimeoutAsk(ctx, tx, lifecycle, ask, event)
 		if err != nil {
 			return TimeoutResult{}, err
 		}
@@ -299,24 +300,24 @@ func findDigest(ctx context.Context, tx store.Tx, req DigestRequest) (DigestResu
 	return DigestResult{}, store.ErrNotFound
 }
 
-func (r *router) timeoutAsk(ctx context.Context, tx store.Tx, lifecycle Lifecycle, ask domain.Ask, at time.Time) (domain.Ask, error) {
+// TimeoutAsk closes an open question and applies its default in the same transaction.
+// The caller supplies the audit identity and time for a sweep or an addressee's withdrawal.
+func TimeoutAsk(ctx context.Context, tx store.Tx, lifecycle Lifecycle, ask domain.Ask, event domain.AuditRow) (domain.Ask, error) {
 	action, reason, err := timeoutAction(ask)
 	if err != nil {
 		return domain.Ask{}, err
 	}
+	at := event.At
 	closedAt := at
 	if closedAt.Before(ask.OpenedAt) {
 		closedAt = domain.UTC(ask.OpenedAt)
+		event.At = closedAt
 	}
 	ask.State = domain.AskTimedOut
 	ask.AnswerOption = nil
 	ask.AnswerVerdict = nil
 	ask.ClosedAt = &closedAt
-	event := r.event(domain.EventAskTimedOut, domain.EntityAsk, ask.ID, closedAt)
-	if len(ask.DossierIDs) > 0 {
-		dossierID := ask.DossierIDs[0]
-		event.DossierID = &dossierID
-	}
+	event.DossierID = domain.FirstIDPtr(ask.DossierIDs)
 	event.Detail.RelatedIDs = append([]domain.ID{}, ask.DossierIDs...)
 	event.Detail.ReasonCode = reason
 	if err := tx.UpdateAsk(ctx, domain.AskOpen, ask, event); err != nil {

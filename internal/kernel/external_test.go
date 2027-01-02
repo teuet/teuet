@@ -462,6 +462,7 @@ func TestResolvedByHandStillCompares(t *testing.T) {
 					}))(t)
 					return
 				}
+				ff.waitForOutcomeAsk(t)
 				asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 				i := slices.IndexFunc(asks, func(ask domain.Ask) bool { return ask.State == domain.AskOpen })
 				unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: asks[i].ID, Option: "resolved_committed"}))(t)

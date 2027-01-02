@@ -83,11 +83,17 @@ func continueSession(ctx context.Context, tx store.Reader, d domain.Dossier, pre
 		return err
 	}
 	ending := runEnding(prev, rows)
-	// A message can stop the adapter before it reports its first token count.
-	if ending.context == nil && ending.reasonCode != MessageStop {
+	// Only the node's silence receipt can resume a writer. A lost lease or a
+	// coordinator revocation can also have a late receipt carrying run_silent.
+	silent := endedForSilence(prev.ID, ending, rows)
+	if ending.reasonCode == "refused" || silent && (ending.kind != domain.EventRunCompleted || leased.Role != domain.RunWorker) {
 		return nil
 	}
-	if ending.context != nil && *ending.context > sessionMaxTokens || ending.reasonCode == "refused" || endedForSilence(prev.ID, ending, rows) {
+	// A message or a broken stream can stop a writer before its first usage report.
+	if ending.context == nil && ending.reasonCode != MessageStop && !silent {
+		return nil
+	}
+	if ending.context != nil && *ending.context > sessionMaxTokens {
 		return nil
 	}
 	if leased.Role == domain.RunWorker { // a reviewer's brief says itself what is new
@@ -408,6 +414,8 @@ func buildTransfer(ctx context.Context, tx store.Reader, dossierID domain.ID, le
 		PriorModel:     modelName(resumed.Model),
 		Reason:         transferReason(leased, resumed, ending, rows),
 		WorktreeRunIDs: ids,
+		LostWorker: leased.Role == domain.RunWorker && resumed.IntentRev == leased.IntentRev &&
+			resumed.Outcome != nil && *resumed.Outcome == domain.RunLeaseLost,
 	}, nil
 }
 

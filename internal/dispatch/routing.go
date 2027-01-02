@@ -284,9 +284,14 @@ func acceptsOwners(node domain.Node, items []domain.Dossier) bool {
 	})
 }
 
+// AllowsRepo matches a repository against an explicit declaration or a wildcard.
+func AllowsRepo(allowed []domain.ID, repo domain.ID) bool {
+	return slices.Contains(allowed, repo) || slices.Contains(allowed, "*")
+}
+
 func allowsRepos(allowed []domain.ID, targets []domain.RepoTarget) bool {
-	return slices.Contains(allowed, "*") || !slices.ContainsFunc(targets, func(t domain.RepoTarget) bool {
-		return !slices.Contains(allowed, t.RepoID)
+	return !slices.ContainsFunc(targets, func(t domain.RepoTarget) bool {
+		return !AllowsRepo(allowed, t.RepoID)
 	})
 }
 

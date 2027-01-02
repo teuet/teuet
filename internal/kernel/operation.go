@@ -16,10 +16,6 @@ func (c command) holdOperation(d domain.Dossier) (bool, error) {
 	if err != nil || !ready {
 		return false, err // the queue refuses the run and names the wait
 	}
-	asks, err := c.tx.Asks(c.ctx, &d.ID)
-	if err != nil {
-		return false, err
-	}
 	effects, err := c.tx.SideEffects(c.ctx, store.SideEffectFilter{DossierID: &d.ID})
 	if err != nil {
 		return false, err
@@ -29,16 +25,14 @@ func (c command) holdOperation(d domain.Dossier) (bool, error) {
 			if se, err = c.reconcileIrreversibleGrant(se); err != nil {
 				return false, err
 			}
-			if se.State == domain.SideEffectOutcomeUnknown {
-				return true, nil // the question is open now
-			}
 		}
 		if se.State == domain.SideEffectOutcomeUnknown {
-			if d.BlockingAsk(domain.RunWorker, asks) != nil {
-				return true, nil
-			}
-			return true, c.openOutcomeAsk(d, se)
+			return true, nil
 		}
+	}
+	asks, err := c.tx.Asks(c.ctx, &d.ID)
+	if err != nil {
+		return false, err
 	}
 	opID, place := d.OperationID(), d.Operation()
 	done, err := dispatch.OperationDone(c.ctx, c.tx, d)

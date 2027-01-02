@@ -14,8 +14,6 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-var errSweepSnapshotChanged = errors.New("ledger changed while preparing sweep")
-
 // Some budget and audit rules use lifetime run history. Read it before
 // reserving the writer, then reconcile changes from the audit tail before using it.
 func readSweepRuns(ctx context.Context, db store.Store) (int64, []domain.Run, error) {

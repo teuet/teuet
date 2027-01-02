@@ -309,7 +309,9 @@ func (f *fakeTx) Audit(_ context.Context, filter store.AuditFilter) ([]domain.Au
 		}), nil
 	}
 	if filter.DossierID == nil {
-		return slices.Clone(f.audit), nil
+		return slices.DeleteFunc(slices.Clone(f.audit), func(row domain.AuditRow) bool {
+			return len(filter.Kinds) > 0 && !slices.Contains(filter.Kinds, row.Kind)
+		}), nil
 	}
 	var out []domain.AuditRow
 	for _, row := range f.audit {

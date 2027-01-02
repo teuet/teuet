@@ -62,11 +62,11 @@ func (c command) validateRouting(items []string) ([]string, error) {
 	if !slices.ContainsFunc(entries, func(e domain.RoutingEntry) bool { return !e.Not && e.Model != "" }) {
 		return out, nil
 	}
-	pools, err := c.tx.Pools(c.ctx, nil)
+	pools, err := c.activeNodePools()
 	if err != nil {
 		return nil, err
 	}
-	nodes, err := c.tx.Nodes(c.ctx)
+	nodes, err := c.registeredNodes()
 	if err != nil {
 		return nil, err
 	}
@@ -468,7 +468,7 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		}
 		// The pool's own node may probe a retired pool before the heartbeat that
 		// returns it; that report is stored, and the heartbeat decides availability.
-		if current.Unavailable == poolRetired && actor.Kind != domain.PrincipalNode {
+		if current.Unavailable == dispatch.PoolRetired && actor.Kind != domain.PrincipalNode {
 			return current, nil
 		}
 		runtime := strings.TrimSpace(req.Runtime)
@@ -810,6 +810,10 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 	// The node can stop waiting for its answer while the writer is busy. Keep
 	// the authenticated report queued and commit it at its original arrival time.
 	writeCtx := context.WithoutCancel(ctx)
+	if err := s.checkLeases(writeCtx, false); err != nil {
+		s.finishHeartbeat(pending)
+		return HeartbeatResult{}, err
+	}
 	err = s.db.Update(writeCtx, func(tx store.Tx) error {
 		c := command{s: s, ctx: writeCtx, tx: tx, actor: actor, at: utc(s.clock.Now()), retired: &retiredNodesCache{}}
 		var err error
@@ -1275,8 +1279,6 @@ func normalizeLeaseEvents(leases []domain.LeaseHeartbeat, nodeNow, at time.Time)
 	return out
 }
 
-const poolRetired = "pool_retired"
-
 // syncPoolAvailability reconciles the configured pool IDs and the live runtime set.
 func (c command) syncPoolAvailability(nodeID domain.ID, liveRuntimes []string, poolIDs []domain.ID) error {
 	pools, err := c.tx.Pools(c.ctx, &nodeID)
@@ -1287,12 +1289,12 @@ func (c command) syncPoolAvailability(nodeID domain.ID, liveRuntimes []string, p
 		reason := p.Unavailable
 		switch {
 		case poolIDs != nil && !slices.Contains(poolIDs, p.ID):
-			reason = poolRetired
-		case poolIDs == nil && p.Unavailable == poolRetired:
+			reason = dispatch.PoolRetired
+		case poolIDs == nil && p.Unavailable == dispatch.PoolRetired:
 			continue
 		case liveRuntimes != nil && !slices.Contains(liveRuntimes, p.Runtime):
 			reason = domain.PoolUnavailableRuntimeNotServed
-		case p.Unavailable == poolRetired || (liveRuntimes != nil && p.Unavailable == domain.PoolUnavailableRuntimeNotServed):
+		case p.Unavailable == dispatch.PoolRetired || (liveRuntimes != nil && p.Unavailable == domain.PoolUnavailableRuntimeNotServed):
 			reason = ""
 		}
 		if p.Unavailable == reason {
@@ -1301,7 +1303,7 @@ func (c command) syncPoolAvailability(nodeID domain.ID, liveRuntimes []string, p
 		next := p
 		// Retiring clears the pool's health, so a probe time on a retired pool is
 		// from after retirement. A row that kept an older one is cleared on return.
-		if reason == poolRetired || (p.Unavailable == poolRetired && p.LastProbeAt != nil && p.LastProbeAt.Before(p.UpdatedAt)) {
+		if reason == dispatch.PoolRetired || (p.Unavailable == dispatch.PoolRetired && p.LastProbeAt != nil && p.LastProbeAt.Before(p.UpdatedAt)) {
 			next.Circuit, next.IncidentID, next.RetryAt = domain.CircuitClosed, "", nil
 			next.LastProbeAt, next.ProbeOK = nil, nil
 			next.RemainingUnits = domain.Unavailable[int](domain.PoolUnavailableAwaitingProbe, c.at)
@@ -1311,8 +1313,8 @@ func (c command) syncPoolAvailability(nodeID domain.ID, liveRuntimes []string, p
 		if reason == "" && next.LastProbeAt == nil {
 			reason = domain.PoolUnavailableAwaitingProbe
 		}
-		if reason == poolRetired {
-			if err := c.resolvePoolAlerts(p.ID, poolRetired); err != nil {
+		if reason == dispatch.PoolRetired {
+			if err := c.resolvePoolAlerts(p.ID, dispatch.PoolRetired); err != nil {
 				return err
 			}
 		}
@@ -1344,7 +1346,7 @@ func (c command) markPoolUnavailable(poolID domain.ID, reason string, dossierID 
 	if err != nil {
 		return err
 	}
-	if pool.Unavailable == poolRetired || pool.Unavailable == reason {
+	if pool.Unavailable == dispatch.PoolRetired || pool.Unavailable == reason {
 		return nil
 	}
 	pool.Unavailable = reason
@@ -1384,6 +1386,7 @@ func (s *service) ApplyCoordinatorDecision(ctx context.Context, actor domain.Pri
 		return result, err
 	}
 	// Nothing of the refused decision was written. The supervisor gets it with both reasons.
+	ctx = coord.WithRefusal(ctx, req.Decision, refused.Error())
 	req.Decision = domain.CoordinatorDecision{
 		DossierID: req.Decision.DossierID, BaseRev: req.Decision.BaseRev, Decision: domain.CoordEscalateIntent,
 		Brief: fmt.Sprintf("L0 refused %s: %v. L2 wanted it because: %s", req.Decision.Decision, refused, req.Decision.Reason()),
@@ -1430,6 +1433,7 @@ func (s *service) applyCoordinatorDecision(ctx context.Context, actor domain.Pri
 			}
 		}
 		return ApplyCoordinatorDecisionResult{
+			Refused:       res.Refused,
 			Applied:       res.Applied,
 			StaleBaseRev:  res.StaleBaseRev,
 			CurrentRev:    res.CurrentRev,
@@ -1731,7 +1735,7 @@ func (c inboxEffects) EscalateAskTimeout(ctx context.Context, tx store.Tx, ask d
 		next := domain.Ask{
 			Kind: ask.Kind, Addressee: *member.DeputyID, RootCauseKey: ask.RootCauseKey, Question: ask.Question,
 			Options: ask.Options, Tier: ask.Tier, State: domain.AskOpen, OpenedAt: cmd.at,
-			Deadline: cmd.at.Add(askDuration(ask.Kind)), TimeoutDefault: domain.TimeoutKeepWaiting,
+			Deadline: cmd.at.Add(ask.Kind.DefaultDuration()), TimeoutDefault: domain.TimeoutKeepWaiting,
 		}
 		for _, id := range ask.DossierIDs {
 			d, err := tx.Dossier(ctx, id)
@@ -1808,7 +1812,7 @@ func (c command) resolvePoolAlerts(poolID domain.ID, reason string) error {
 			continue
 		}
 		signIn := a.Kind == domain.AlertCredentialInvalid || a.Kind == domain.AlertNotice
-		if reason != poolRetired && !signIn && (reason == "pool_credentials_confirmed" || a.Kind != domain.AlertFailover) {
+		if reason != dispatch.PoolRetired && !signIn && (reason == "pool_credentials_confirmed" || a.Kind != domain.AlertFailover) {
 			continue
 		}
 		if err := audit.ResolveAlert(c.ctx, c.tx, c.s.ids, c.actor, a, c.at, reason); err != nil {
@@ -2168,7 +2172,7 @@ func (c command) noteWakeTrigger(d domain.Dossier, cause domain.WakeCause, detai
 }
 
 func (c command) coordinatorPoolConfigured() (bool, error) {
-	nodes, err := c.tx.Nodes(c.ctx)
+	nodes, err := c.registeredNodes()
 	if err != nil {
 		return false, err
 	}
@@ -2289,7 +2293,7 @@ func (c command) holdForUnknownModel(d domain.Dossier, run domain.Run, errMsg st
 		RootCauseKey: domain.AboutUnknownModel.Key(string(d.ID)),
 		Question:     msg + ". Route this item to another model or cancel?",
 		Options:      []string{"cancel"},
-		Deadline:     c.at.Add(askDuration(domain.AskProductTradeoff)), TimeoutDefault: domain.TimeoutKeepWaiting,
+		Deadline:     c.at.Add(domain.AskProductTradeoff.DefaultDuration()), TimeoutDefault: domain.TimeoutKeepWaiting,
 		Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
 	})
 	return err
@@ -2382,7 +2386,7 @@ func (c command) openHoldAsk(d domain.Dossier, key, question string, options ...
 	ask := domain.Ask{
 		Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
 		RootCauseKey: key, Question: question, Options: options,
-		Deadline: c.at.Add(askDuration(domain.AskProductTradeoff)), TimeoutDefault: domain.TimeoutKeepWaiting,
+		Deadline: c.at.Add(domain.AskProductTradeoff.DefaultDuration()), TimeoutDefault: domain.TimeoutKeepWaiting,
 		Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
 	}
 	if ask.Is(domain.AboutReworkCap) || ask.Is(domain.AboutWakeBudget) {

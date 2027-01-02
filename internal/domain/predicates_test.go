@@ -8,6 +8,21 @@ import (
 	"time"
 )
 
+func TestFleetBranchName(t *testing.T) {
+	for _, tc := range []struct {
+		item, run ID
+		want      string
+	}{
+		{"item-1", "run-2", "fleet/item-1/run-2"},
+		{"..item/a.", "run 1", "fleet/item_a/run_1"},
+		{"...", "", "fleet/item/item"},
+	} {
+		if got := FleetBranch(tc.item, tc.run); got != tc.want {
+			t.Errorf("FleetBranch(%q, %q) = %q, want %q", tc.item, tc.run, got, tc.want)
+		}
+	}
+}
+
 func TestUTC(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	in := time.Date(2026, 3, 4, 5, 6, 7, 1234567, loc)

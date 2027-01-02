@@ -74,6 +74,7 @@ type CloseWindowResult struct {
 
 // ApplyResult summarizes the CAS outcome of applying one CoordinatorDecision (SPEC §4.2, §4.5).
 type ApplyResult struct {
+	Refused       string
 	Applied       bool
 	StaleBaseRev  bool
 	CurrentRev    domain.Revision

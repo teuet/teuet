@@ -633,11 +633,7 @@ func (c command) setRunLimit(scope domain.ID, most *int, set domain.Setting) err
 		if !slices.ContainsFunc(pools, func(p domain.PoolSnapshot) bool { return p.Runtime == string(scope) }) {
 			return invalid(fmt.Sprintf("%q is neither a key result nor a runtime with a pool", scope))
 		}
-		nodes, err := c.tx.Nodes(c.ctx)
-		if err != nil {
-			return err
-		}
-		retired, err := c.retiredNodes()
+		nodes, err := c.registeredNodes()
 		if err != nil {
 			return err
 		}
@@ -645,7 +641,7 @@ func (c command) setRunLimit(scope domain.ID, most *int, set domain.Setting) err
 		// a machine that joins later must not fix what is already set.
 		passes = false
 		for _, node := range nodes {
-			if retired[node.ID] == nil && slices.Contains(node.Runtimes, string(scope)) {
+			if slices.Contains(node.Runtimes, string(scope)) {
 				switch err := c.requireMayChangeMachine(node); {
 				case err == nil:
 					passes = true

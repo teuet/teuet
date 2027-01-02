@@ -978,8 +978,8 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 		return run, c.touch(d)
 	}
-	if operationUnknown && qualityReceipt(req.ErrorClass) {
-		return run, c.touch(d) // the owner has the question; a coordinator could not answer it
+	if operationUnknown {
+		return run, c.touch(d) // no worker or coordinator can act until the outcome is settled
 	}
 	if run.Role == domain.RunWorker && d.Operation() == "" && req.Outcome == domain.RunCancelled &&
 		evidence.delivery == nil && (req.SessionID != "" || req.WorktreePath != "") {
@@ -1667,7 +1667,7 @@ func (c command) openPoolCircuitForError(poolID domain.ID, errClass string, retr
 	if err != nil {
 		return err
 	}
-	if pool.Unavailable == poolRetired {
+	if pool.Unavailable == dispatch.PoolRetired {
 		return nil
 	}
 	wasOpen := pool.Circuit == domain.CircuitOpen
@@ -1952,15 +1952,19 @@ type inconclusiveProbe struct {
 
 // inconclusiveVerifiers identifies runs that must be retried.
 func inconclusiveVerifiers(ctx context.Context, r store.Reader, d domain.Dossier) (map[domain.ID]inconclusiveProbe, error) {
+	probes, err := r.ProbeResults(ctx, d.ID)
+	if err != nil {
+		return nil, err
+	}
+	return inconclusiveProbes(d, probes), nil
+}
+
+func inconclusiveProbes(d domain.Dossier, probes []domain.ProbeResult) map[domain.ID]inconclusiveProbe {
 	required := make(map[domain.ID]bool, len(d.Intent.Acceptance))
 	for _, check := range d.Intent.Acceptance {
 		if check.Required && check.Kind.IsCommand() {
 			required[check.ID] = true
 		}
-	}
-	probes, err := r.ProbeResults(ctx, d.ID)
-	if err != nil {
-		return nil, err
 	}
 	out := make(map[domain.ID]inconclusiveProbe)
 	for _, p := range probes {
@@ -1975,7 +1979,7 @@ func inconclusiveVerifiers(ctx context.Context, r store.Reader, d domain.Dossier
 			out[p.RunID] = probe
 		}
 	}
-	return out, nil
+	return out
 }
 
 func finishedChecks(d domain.Dossier, runs []domain.Run, role domain.RunRole) []domain.Run {

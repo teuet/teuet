@@ -57,7 +57,7 @@ func TestM2LeaseExpiryRecovery(t *testing.T) {
 	equal(t, "pulled auditor run", firstAud.Role, domain.RunAuditor)
 	equal(t, "initial auditor epoch", firstAud.LeaseEpoch, int64(1))
 
-	f.advance(dispatch.LeaseTTL + time.Second)
+	f.advanceWithSweeps(f.clock.at.Add(dispatch.LeaseTTL + time.Second))
 	f.heartbeat("exec-node", nil)
 	f.heartbeat("audit-node", nil)
 
@@ -143,7 +143,7 @@ func TestM2LeaseExpiryRecovery(t *testing.T) {
 	f.sweep()
 	firstProp := mustPull(t, f.fleet, "audit-node")
 	equal(t, "pulled proposer run", firstProp.Role, domain.RunProposer)
-	f.advance(dispatch.LeaseTTL + time.Second)
+	f.advanceWithSweeps(f.clock.at.Add(dispatch.LeaseTTL + time.Second))
 	f.heartbeat("exec-node", nil)
 	f.heartbeat("audit-node", nil)
 
@@ -210,7 +210,7 @@ func TestM2LeaseExpiryRecovery(t *testing.T) {
 	if firstShd.ShadowProposalID == nil || *firstShd.ShadowProposalID != proposal.ID {
 		t.Fatalf("expected shadow lease for %s, got %+v", proposal.ID, firstShd)
 	}
-	f.advance(dispatch.LeaseTTL + time.Second)
+	f.advanceWithSweeps(f.clock.at.Add(dispatch.LeaseTTL + time.Second))
 	f.heartbeat("exec-node", nil)
 	f.heartbeat("audit-node", nil)
 

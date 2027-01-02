@@ -140,7 +140,7 @@ func (c command) requireRelayedFor(member domain.ID, decision domain.Decision, d
 	refused := forbidden(fmt.Sprintf("%s may not give this verdict; relay the words of %s, the owner of the item, or of a member who holds their grant for it", member, d.Owner))
 	// A relayed approval is a full one, so only an acceptance grant carries it.
 	if decision == domain.DecisionApprove {
-		id, err := c.grants().accepting(func(domain.AuthorizationGrant) domain.Principal { return holder }, d, c.at)
+		id, err := c.grants().accepting(holder, d, c.at)
 		if err == nil && id == "" {
 			return refused
 		}
@@ -170,13 +170,13 @@ type grantReader struct {
 func (c command) grants() grantReader { return grantReader{c.ctx, c.tx} }
 
 // accepting returns the first grant under which the approval of the given supervisor confirms d, or "".
-func (g grantReader) accepting(supervisor func(domain.AuthorizationGrant) domain.Principal, d domain.Dossier, at time.Time) (domain.ID, error) {
+func (g grantReader) accepting(supervisor domain.Principal, d domain.Dossier, at time.Time) (domain.ID, error) {
 	grants, err := g.r.Grants(g.ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	for _, grant := range grants {
-		if ok, err := g.accepts(grant, supervisor(grant), d, at); err != nil || ok {
+		if ok, err := g.accepts(grant, supervisor, d, at); err != nil || ok {
 			return grant.ID, err
 		}
 	}

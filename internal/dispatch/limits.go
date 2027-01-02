@@ -123,18 +123,8 @@ func WorkerPinWarning(ctx context.Context, r store.Reader, d domain.Dossier, nod
 	if err != nil {
 		return "", err
 	}
-	room := map[domain.ID]domain.NodeCapacity{}
-	offline := map[domain.ID]bool{}
-	for _, hb := range beats {
-		offline[hb.NodeID] = hb.Draining || now.Sub(hb.LastSeenAt) >= LeaseTTL
-		if hb.Capacity != nil {
-			room[hb.NodeID] = *hb.Capacity
-		}
-	}
-	nodes = slices.DeleteFunc(slices.Clone(nodes), func(n domain.Node) bool {
-		_, reported := room[n.ID]
-		return offline[n.ID] || len(room) != 0 && !reported
-	})
+	online, room := workerReports(nodes, beats, now)
+	nodes = availableWorkers(slices.Clone(nodes), online, room)
 	runs, err := r.ActiveRuns(ctx)
 	if err != nil {
 		return "", err
@@ -175,7 +165,7 @@ func RolesWithRoom(ctx context.Context, r store.Reader, pools []domain.PoolSnaps
 	}
 	room := map[domain.ID]domain.NodeCapacity{}
 	for _, hb := range beats {
-		if hb.Capacity != nil && !hb.Draining && at.Sub(hb.LastSeenAt) < LeaseTTL && retired[hb.NodeID] == nil {
+		if hb.Capacity != nil && WorkerOnline(hb, at) {
 			room[hb.NodeID] = *hb.Capacity
 		}
 	}
@@ -183,7 +173,7 @@ func RolesWithRoom(ctx context.Context, r store.Reader, pools []domain.PoolSnaps
 	if len(room) == 0 {
 		return roles, nil
 	}
-	nodes, err := r.Nodes(ctx)
+	nodes, err := RegisteredNodes(ctx, r, retired)
 	if err != nil {
 		return nil, err
 	}

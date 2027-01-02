@@ -215,7 +215,7 @@ func TestSupervisorOutlivesWorker(t *testing.T) {
 				}
 			}
 
-			f.clock.at = f.clock.at.Add(dispatch.LeaseTTL + time.Second)
+			f.clock.advanceWithSweeps(t, svc, f.clock.at.Add(dispatch.LeaseTTL+time.Second))
 			supervisor()
 			check(t, svc.Sweep(ctx))
 			if heldWork {

@@ -10,6 +10,35 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+func TestDrainingNodeIsNotOnline(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID, Draining: true}))(t)
+	view := unwrap(ff.svc.Now(ctx, owner.ID))(t)
+	node := (*view.Nodes.Value)[0]
+	if node.Healthy || node.Online() || *view.NodeHealth.Value != 0 {
+		t.Fatalf("draining node: healthy=%v online=%v count=%d", node.Healthy, node.Online(), *view.NodeHealth.Value)
+	}
+	equal(t, "drain heartbeat still recorded", *node.LastHeartbeat.Value, ff.clock.at)
+	team := unwrap(ff.svc.TeamView(ctx, TeamFilter{}))(t)
+	equal(t, "team shows draining worker offline", team.Nodes[0].Online(), false)
+	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
+	view = unwrap(ff.svc.Now(ctx, owner.ID))(t)
+	equal(t, "worker accepts work again", (*view.Nodes.Value)[0].Healthy, true)
+}
+
+func TestDrainedWorkerLeavesSupervisorOnline(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID, Instance: "worker", Draining: true}))(t)
+	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID, Instance: "supervisor", Hosting: true}))(t)
+	view := unwrap(ff.svc.Now(ctx, owner.ID))(t)
+	node := (*view.Nodes.Value)[0]
+	equal(t, "drained worker takes no work", node.Healthy, false)
+	equal(t, "supervisor-only status", node.SupervisorOnly, true)
+	equal(t, "online node count", *view.NodeHealth.Value, 1)
+}
+
 func TestRetireNodeDrainsLeaseAndRevokesTokens(t *testing.T) {
 	for _, end := range []string{"completion", "expiry"} {
 		t.Run(end, func(t *testing.T) {
@@ -53,12 +82,12 @@ func TestRetireNodeDrainsLeaseAndRevokesTokens(t *testing.T) {
 				unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID,
 					Leases: []domain.LeaseHeartbeat{{RunID: run.ID, LeaseEpoch: run.LeaseEpoch}},
 				}))(t)
-				ff.clock.at = *run.LeaseExpiresAt
+				ff.clock.advanceWithSweeps(t, ff.svc, *run.LeaseExpiresAt)
 				finished := unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, bundleReceipt(t, *run, "retiring node delivery")))(t)
 				equal(t, "lease completed at the original epoch", finished.LeaseEpoch, run.LeaseEpoch)
 				equal(t, "receipt succeeded", *finished.Outcome, domain.RunSucceeded)
 			} else {
-				ff.clock.at = *run.LeaseExpiresAt
+				ff.clock.advanceWithSweeps(t, ff.svc, *run.LeaseExpiresAt)
 				check(t, ff.svc.Sweep(ctx))
 				lost := unwrap(ff.db.tx.Run(ctx, run.ID))(t)
 				equal(t, "lease expired normally", *lost.Outcome, domain.RunLeaseLost)

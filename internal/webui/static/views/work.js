@@ -952,6 +952,13 @@ async function decide(c, name, opts) {
   if (result === "undone" || result === "refused") mark.remove();
 }
 
+async function verdictKey(c, name) {
+  const view = await warm(c);
+  if (!view?.allowed_actions?.includes(name) || W?.cells.get(W.selected) !== c || document.body.dataset.itemOpen || hasOpenLayer()) return;
+  if (name === "approve") decide(c, name);
+  else openReason(c);
+}
+
 function onKey(e) {
   if (!W?.root.isConnected || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target) || hasOpenLayer()) return;
   if (e.key === "Escape" && tip) { hideTip(); return; }
@@ -976,9 +983,8 @@ function onKey(e) {
     if (blk) blk.querySelector(".kr-band").click();
   } else if (e.key === expand) {
     toggleExpandAll(true);
-  } else if ((e.key === approve || e.key === reject) && !document.body.dataset.itemOpen && c?.state === "delivered" && W.ctx?.isHuman) {
-    if (e.key === approve) decide(c, "approve");
-    else openReason(c);
+  } else if ((e.key === approve || e.key === reject) && !document.body.dataset.itemOpen && c && W.ctx?.isHuman) {
+    void verdictKey(c, e.key === approve ? "approve" : "reject");
   } else return;
   e.preventDefault();
 }

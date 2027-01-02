@@ -790,7 +790,7 @@ func TestReceiptExpiresBeforeReclaim(t *testing.T) {
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
 	check(t, ff.svc.Sweep(ctx))
 	pulled := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	ff.clock.at = *pulled.Run.LeaseExpiresAt
+	ff.clock.advanceWithSweeps(t, ff.svc, *pulled.Run.LeaseExpiresAt)
 	commit := artifact(domain.ArtifactCommit, "expired work")
 	_, err := ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: pulled.Run.ID, LeaseEpoch: pulled.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -903,7 +903,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		{
 			name: "lease expired",
 			prepare: func(ff *fleetFixture, _ domain.Dossier, _ domain.Run, _ *CheckSideEffectRequest) {
-				ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL)
+				ff.clock.advanceWithSweeps(ff.t, ff.svc, ff.clock.at.Add(dispatch.LeaseTTL))
 			},
 			reason: "lease_expired",
 		},
@@ -1285,6 +1285,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 			State: domain.SideEffectOutcomeUnknown, Reason: "push_timeout",
 		}))(t)
 		equal(t, "outcome_unknown state", unknown.State, domain.SideEffectOutcomeUnknown)
+		ff.waitForOutcomeAsk(t, domain.LeaseHeartbeat{RunID: mergeRun.ID, LeaseEpoch: mergeRun.LeaseEpoch})
 		asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 		equal(t, "irreversible_risk Ask opened", len(asks), 1)
 		equal(t, "Ask kind", asks[0].Kind, domain.AskIrreversibleRisk)
@@ -1312,12 +1313,12 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 			t.Fatalf("resolution by unrelated node = %v, want ErrForbidden", err)
 		}
 
-		// Resolve after querying target by OpID.
+		// An owner's assertion cannot substitute for a local branch observation.
 		resolved := unwrap(ff.svc.ResolveSideEffect(ctx, owner, ResolveSideEffectRequest{
 			OpID: req.OpID, State: domain.SideEffectCommitted, ResultRef: "sha-published", Reason: "verified_on_target",
 		}))(t)
-		equal(t, "resolved committed", resolved.State, domain.SideEffectCommitted)
-		equal(t, "result ref", resolved.ResultRef, "sha-published")
+		equal(t, "awaiting observation", resolved.State, domain.SideEffectOutcomeUnknown)
+		equal(t, "no observed commit", resolved.ResultRef, "")
 		equal(t, "outcome_unknown Ask withdrawn", unwrap(ff.svc.Ask(ctx, asks[0].ID))(t).State, domain.AskWithdrawn)
 	})
 
@@ -1331,6 +1332,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 			OpID: req.OpID, RunID: mergeRun.ID, LeaseEpoch: mergeRun.LeaseEpoch, LeaseNonce: req.LeaseNonce,
 			State: domain.SideEffectOutcomeUnknown, Reason: "push_timeout",
 		}))(t)
+		ff.waitForOutcomeAsk(t, domain.LeaseHeartbeat{RunID: mergeRun.ID, LeaseEpoch: mergeRun.LeaseEpoch})
 		asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 		equal(t, "irreversible_risk Ask opened", len(asks), 1)
 
@@ -1437,6 +1439,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		c := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: owner, at: ff.clock.at}
 		next := unwrap(c.reconcileIrreversibleGrant(se))(t)
 		equal(t, "other repository cannot prove absence", next.State, domain.SideEffectOutcomeUnknown)
+		ff.waitForOutcomeAsk(t)
 		asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 		equal(t, "irreversible risk ask", asks[0].Kind, domain.AskIrreversibleRisk)
 	})
@@ -2050,7 +2053,7 @@ func TestSweepOrderNodeDropAndDigests(t *testing.T) {
 		}))(t)
 
 		// Advance past 120s TTL without heartbeat.
-		ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
+		ff.clock.advanceWithSweeps(t, ff.svc, ff.clock.at.Add(dispatch.LeaseTTL+time.Second))
 		check(t, ff.svc.Sweep(ctx))
 
 		lost := ff.db.tx.runs[pulled.Run.ID]

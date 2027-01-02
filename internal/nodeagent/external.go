@@ -244,17 +244,25 @@ func (a *agent) reportExternal(ctx context.Context, answer kernel.ResolveSideEff
 // the publisher wants to be left alone.
 func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) (answer kernel.ResolveSideEffectRequest, seconds int, err error) {
 	if change.PublishTo == "" {
-		// A merge into a local branch leaves its mark in the same transaction. Without the mark
-		// a slow merge may still be running, so nothing is reported.
+		// A lease can expire while its Git transaction is still running here.
+		a.mu.Lock()
+		_, active := a.activeRuntimes[change.RunID]
+		a.mu.Unlock()
+		if active {
+			return answer, 0, nil
+		}
 		root := a.repoRoots()[change.RepoID]
 		if root == "" {
 			return answer, 0, fmt.Errorf("repository %q is not configured on node %s", change.RepoID, a.cfg.NodeID)
 		}
-		oid, err := merge.ReadOperation(ctx, root, change.OpID)
-		if err != nil || oid == "" {
+		oid, err := merge.ObserveLocal(ctx, root, change.LocalRef, change.OpID, change.ExternalRef, change.RunID)
+		if err != nil {
 			return answer, 0, err
 		}
-		return kernel.ResolveSideEffectRequest{State: domain.SideEffectCommitted, ResultRef: oid, Reason: "op_id observed on target"}, 0, nil
+		if oid == "" {
+			return kernel.ResolveSideEffectRequest{State: domain.SideEffectFenceRejected, Reason: "commit absent from local branch"}, 0, nil
+		}
+		return kernel.ResolveSideEffectRequest{State: domain.SideEffectCommitted, ResultRef: oid, Reason: "commit observed on local branch"}, 0, nil
 	}
 	if url, branch, ok := domain.ParseSharedGit(change.PublishTo); ok {
 		root := a.repoRoots()[change.RepoID]

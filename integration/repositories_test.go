@@ -263,7 +263,7 @@ func TestRoundAfterPartialWithdrawalStartsClean(t *testing.T) {
 			f.until("conflict round", func() bool { return len(conflictRounds()) == 1 })
 			lost := f.pullRole("node-both", domain.RunWorker)
 			equal(t, "cause of the lost round", lost.Cause, domain.RunCauseConflict)
-			f.clock.at = lost.LeaseExpiresAt.Add(time.Second)
+			f.advanceWithSweeps(lost.LeaseExpiresAt.Add(time.Second))
 			f.heartbeat("node-both", nil)
 			f.reportProbe("node-both", "pool-both", 50, true, "", nil)
 			f.rt.reset = f.second

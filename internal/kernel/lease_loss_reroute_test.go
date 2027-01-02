@@ -42,7 +42,7 @@ func TestRepeatedLeaseLossReroutes(t *testing.T) {
 		if !lease.Leased || lease.Run.PoolID != domain.ID("pool-a") {
 			t.Fatalf("round %d: expected a lease on pool-a, got %+v", round, lease)
 		}
-		ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
+		ff.clock.advanceWithSweeps(t, ff.svc, ff.clock.at.Add(dispatch.LeaseTTL+time.Second))
 		unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
 		check(t, ff.svc.Sweep(ctx))
 		got := ff.dossier(d.ID)
@@ -58,7 +58,7 @@ func TestRepeatedLeaseLossReroutes(t *testing.T) {
 	if !lease.Leased || lease.Run.PoolID != domain.ID("pool-a") {
 		t.Fatalf("round 3: expected a lease on pool-a, got %+v", lease)
 	}
-	ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
+	ff.clock.advanceWithSweeps(t, ff.svc, ff.clock.at.Add(dispatch.LeaseTTL+time.Second))
 	unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
 	check(t, ff.svc.Sweep(ctx))
 
@@ -91,7 +91,7 @@ func TestRepeatedLeaseLossReroutes(t *testing.T) {
 		PoolID: "pool-c", NodeID: node3.ID, Runtime: "fake", Models: []string{"fake-model"}, OK: true,
 	}))(t)
 	for loss := 4; loss <= 5; loss++ {
-		ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
+		ff.clock.advanceWithSweeps(t, ff.svc, ff.clock.at.Add(dispatch.LeaseTTL+time.Second))
 		for _, live := range []domain.Principal{ff.nodeAct, node2Act, node3Act} {
 			unwrap(ff.svc.Heartbeat(ctx, live, HeartbeatRequest{NodeID: live.ID}))(t)
 		}
@@ -151,7 +151,7 @@ func testWorkerEnvironmentAlert(t *testing.T, expire bool) {
 			t.Fatalf("round %d: expected a lease", round)
 		}
 		if expire {
-			ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
+			ff.clock.advanceWithSweeps(t, ff.svc, ff.clock.at.Add(dispatch.LeaseTTL+time.Second))
 			unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
 			check(t, ff.svc.Sweep(ctx))
 		} else {

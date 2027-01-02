@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -489,21 +490,45 @@ func TestAgyNestedResultFailureReported(t *testing.T) {
 //go:embed testdata/steps.jsonl
 var capturedAgySteps string
 
-func TestAgyStepUpdatesEmitProgressEvents(t *testing.T) {
-	script := filepath.Join(t.TempDir(), "agy")
-	body := "#!/bin/sh\ncat <<'TEUET_AGY_STEPS_EOF'\n" + capturedAgySteps + "TEUET_AGY_STEPS_EOF\n"
-	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
+func TestAgyOpenToolCallKeepsReporting(t *testing.T) {
+	for _, state := range []string{"DONE", "ERROR"} {
+		t.Run(state, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				transcript := strings.Replace(capturedAgySteps, `"state":"DONE"`, `"state":"`+state+`"`, 1)
+				adapter := &agyAdapter{stream: func(_ context.Context, _ string, _ []string, _ []byte, onLine func([]byte) error, _ string, _ ...string) (string, int, error) {
+					for line := range strings.SplitSeq(transcript, "\n") {
+						if err := onLine([]byte(line)); err != nil {
+							return "", 1, err
+						}
+						if strings.Contains(line, `"step_type":"tool"`) {
+							time.Sleep(2 * time.Minute)
+							synctest.Wait()
+						}
+					}
+					return "", 0, nil
+				}}
+				var progress []string
+				err := adapter.Start(t.Context(), plugin.StartRequest{CWD: t.TempDir()}, func(ev plugin.Event) error {
+					if ev.Progress != "" {
+						progress = append(progress, ev.Progress)
+					}
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := []string{"init agy-model", "tool run_command", "still running: 1 open",
+					"still running: 1 open", "tool run_command", "The rate limit docs are updated."}
+				if !slices.Equal(progress, want) {
+					t.Fatalf("progress = %q, want %q", progress, want)
+				}
+			})
+		})
 	}
-	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: script}}
+}
 
-	var events []plugin.Event
-	if err := adapter.Start(context.Background(), plugin.StartRequest{CWD: t.TempDir()}, func(event plugin.Event) error {
-		events = append(events, event)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+func TestAgyStepUpdatesEmitProgressEvents(t *testing.T) {
+	events := runAgyTranscript(t, capturedAgySteps)
 
 	// Progress events carry init and step_update lines without polluting the
 	// run's single final Output event.

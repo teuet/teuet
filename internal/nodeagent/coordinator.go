@@ -69,8 +69,12 @@ func (a *agent) finishCoordinatorRun(ctx context.Context, run domain.Run, brief,
 		delete(revisions, decision.DossierID)
 	}
 	for _, decision := range decisions {
-		_, err := a.client.ApplyCoordinatorDecision(ctx, kernel.ApplyCoordinatorDecisionRequest{
+		req := kernel.ApplyCoordinatorDecisionRequest{
 			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Decision: decision,
+		}
+		err := retryTransient(ctx, func() error {
+			_, err := a.client.ApplyCoordinatorDecision(ctx, req)
+			return err
 		})
 		if err != nil {
 			failReceipt(receipt, plugin.ErrorFailure, "submit coordinator decision: %v", err)

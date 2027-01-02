@@ -144,7 +144,7 @@ func TestReviewerRepairGoesBackToTheAuthor(t *testing.T) {
 		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		passReviewProbe(t, ff, commit.SHA256)
 		run := pullRole(t, ff, domain.RunReviewer).Run
-		ff.clock.at = run.LeaseExpiresAt.Add(1)
+		ff.clock.advanceWithSweeps(t, ff.svc, run.LeaseExpiresAt.Add(1))
 		req := repairReceipt(t, *run, commit, artifact(domain.ArtifactCommit, "repair"), findings("alice gets an error"), source, test)
 		_, err := ff.svc.RecordReceipt(t.Context(), ff.nodeAct, req)
 		equal(t, "the late receipt is refused", errors.Is(err, ErrStaleEpoch), true)

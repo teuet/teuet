@@ -135,8 +135,8 @@ type agent struct {
 	// same node ID, across a restart, for the node_lost/node_duplicate detectors (§5.1).
 	instance string
 
-	registry *processRegistry // node-local adapter process registry (SPEC §9.11); nil disables it
-	reapOnce sync.Once
+	registry  *processRegistry // node-local adapter process registry (SPEC §9.11); nil disables it
+	startOnce sync.Once
 
 	// activeRuns is the node-local list of runs this node is currently executing, for
 	// `teuet node runs`/`teuet node attach`; nil disables it (attach.go).

@@ -374,7 +374,7 @@ func (a *agent) takeRepair(ctx context.Context, run domain.Run, clone string, r 
 	if len(files) == 0 {
 		return errors.New("the commit of the reviewer changes nothing")
 	}
-	if err := manager.publishWorker(ctx, r.root, Worktree{Path: clone, Branch: fleetBranch(worktreeOwner(run), run.ID)}); err != nil {
+	if err := manager.publishWorker(ctx, r.root, Worktree{Path: clone, Branch: domain.FleetBranch(worktreeOwner(run), run.ID)}); err != nil {
 		return err
 	}
 	commit, err := a.putCommit(tip)

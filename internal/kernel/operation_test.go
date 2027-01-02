@@ -107,6 +107,11 @@ func (f operationFixture) question(t *testing.T, kind domain.AskKind) domain.Ask
 
 func (f operationFixture) answer(t *testing.T, kind domain.AskKind, option string) {
 	t.Helper()
+	if kind == domain.AskIrreversibleRisk {
+		clock := f.svc.(*service).clock.(*manualClock)
+		clock.at = clock.at.Add(outcomeGrace)
+		check(t, f.svc.Sweep(f.ctx))
+	}
 	unwrap(f.svc.AnswerAsk(f.ctx, owner, AskAnswer{AskID: f.question(t, kind).ID, Option: option}))(t)
 }
 
@@ -168,9 +173,9 @@ func TestOperationWaitsForItsAuthorization(t *testing.T) {
 func TestLostOperationIsNotRepeated(t *testing.T) {
 	t.Parallel()
 	ends := map[string]func(*testing.T, operationFixture, PullLeaseResult){
-		"lease lost": func(_ *testing.T, f operationFixture, _ PullLeaseResult) {
+		"lease lost": func(t *testing.T, f operationFixture, _ PullLeaseResult) {
 			clock := f.svc.(*service).clock.(*manualClock)
-			clock.at = clock.at.Add(dispatch.LeaseTTL)
+			clock.advanceWithSweeps(t, f.svc, clock.at.Add(dispatch.LeaseTTL))
 		},
 		"failed": func(t *testing.T, f operationFixture, l PullLeaseResult) {
 			f.record(t, RunReceipt{RunID: l.Run.ID, LeaseEpoch: l.Run.LeaseEpoch, Outcome: domain.RunFailed, ErrorClass: "failure"})

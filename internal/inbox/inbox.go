@@ -11,14 +11,10 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// Inbox digest and Ask deadline defaults (SPEC §7.4, §8.2, Appendix A).
+// Inbox digest defaults (SPEC §7.4, §8.2, Appendix A).
 const (
-	P1DigestInterval     = 4 * time.Hour
-	DigestOverdue        = 25 * time.Hour // a day and one hour without a delivered daily digest
-	AuthDeadline         = 24 * time.Hour
-	IrreversibleDeadline = 24 * time.Hour
-	TradeoffDeadline     = 48 * time.Hour
-	AcceptanceDeadline   = 72 * time.Hour
+	P1DigestInterval = 4 * time.Hour
+	DigestOverdue    = 25 * time.Hour // a day and one hour without a delivered daily digest
 
 	// DigestDaily and DigestP1Batch are the ledger kinds for daily and batched digests.
 	DigestDaily   = "daily"

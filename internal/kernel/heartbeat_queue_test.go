@@ -113,7 +113,7 @@ func TestHeartbeatRenewsThroughWriterStall(t *testing.T) {
 		equal(t, "last reported arrival", hb.LastSeenAt, clock.at)
 		expectedExpiry := clock.at.Add(dispatch.LeaseTTL)
 		equal(t, "renewed expiry", *readRun().LeaseExpiresAt, expectedExpiry)
-		clock.at = expectedExpiry.Add(-time.Microsecond)
+		clock.advanceWithSweeps(t, svc, expectedExpiry.Add(-time.Microsecond))
 		check(t, svc.Sweep(ctx))
 		equal(t, "still live before expiry", readNode().LostAt == nil, true)
 		clock.at = expectedExpiry

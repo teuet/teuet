@@ -234,6 +234,11 @@ func (x *externalDrill) restart(id domain.ID, casRoot string) *agent {
 	return a
 }
 
+func (x *externalDrill) advanceWithSweeps(d time.Duration) {
+	x.t.Helper()
+	testutil.AdvanceWithSweeps(x.t, &x.clock.at, x.l0.Sweep, x.clock.at.Add(d))
+}
+
 // pass advances the clock, then node a heartbeats, L0 sweeps and a asks its publisher.
 func (x *externalDrill) pass(a *agent, d time.Duration) {
 	x.t.Helper()
@@ -242,6 +247,23 @@ func (x *externalDrill) pass(a *agent, d time.Duration) {
 	x.ok(x.l0.Sweep(x.ctx))
 	x.ok(a.sendHeartbeat(x.ctx))
 	x.ok(a.askExternal(x.ctx))
+}
+
+// Keep L0 running while the node is absent so the lease can expire.
+func (x *externalDrill) expireLease() {
+	x.t.Helper()
+	for range 2 {
+		x.clock.at = x.clock.at.Add(dispatch.LeaseTTL / 2)
+		x.ok(x.l0.Sweep(x.ctx))
+	}
+}
+
+func (x *externalDrill) waitForOutcomeAsk(d domain.Dossier) {
+	x.t.Helper()
+	x.clock.at = x.clock.at.Add(3 * time.Minute)
+	x.ok(x.node.sendHeartbeat(x.ctx))
+	x.ok(x.l0.Sweep(x.ctx))
+	x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectOutcomeUnknown)
 }
 
 // create opens an item on the repository; checks are its acceptance.
@@ -851,13 +873,8 @@ func TestExternalNodeDiesAfterPublish(t *testing.T) {
 	client.recordErr = nil
 
 	x.node = x.restart("node-1", x.node.cfg.CASRoot)
-	x.clock.at = x.clock.at.Add(dispatch.LeaseTTL + time.Second)
-	x.ok(x.l0.Sweep(x.ctx))
-	x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectOutcomeUnknown)
-	asks := x.asks(d, "outcome_unknown:")
-	if len(asks) != 1 {
-		t.Fatalf("questions = %+v, want one", asks)
-	}
+	x.expireLease()
+	x.equal("questions before recovery", len(x.asks(d, "outcome_unknown:")), 0)
 	x.pass(x.node, time.Second)
 	x.expect(d, domain.DossierDelivered, domain.WaitExternal, domain.SideEffectSubmitted)
 	x.equal("open questions", len(x.asks(d, "")), 0)
@@ -916,7 +933,7 @@ func TestExternalRateLimit(t *testing.T) {
 		x.equal("publication", x.effect(d).State, domain.SideEffectSubmitted)
 		x.pass(x.node, askDue)
 	}
-	x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectOutcomeUnknown)
+	x.waitForOutcomeAsk(d)
 	x.equal("questions", len(x.asks(d, "outcome_unknown:")), 1)
 	t.Setenv("TEUET_FAKE_PUBLISHER_DIR", dir)
 	x.pass(x.node, askDue)
@@ -1270,7 +1287,7 @@ func TestExternalDivergedLocalBranch(t *testing.T) {
 	for range externalFailureLimit {
 		x.pass(x.node, askDue)
 	}
-	x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectOutcomeUnknown)
+	x.waitForOutcomeAsk(d)
 	x.equal("local branch", x.main(), local)
 }
 
@@ -1311,7 +1328,7 @@ func TestExternalLocalCause(t *testing.T) {
 			x.outside(x.effect(d), "merge", "squash")
 			tc.breakIt(x)
 			x.pass(x.node, askDue)
-			x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectOutcomeUnknown)
+			x.waitForOutcomeAsk(d)
 			asks := x.asks(d, "outcome_unknown:")
 			x.equal("questions", len(asks), 1)
 			question := asks[0].Question
@@ -1363,6 +1380,7 @@ func TestExternalLocalCauseChanges(t *testing.T) {
 	t.Setenv("TEUET_FAKE_PUBLISHER_DIR", dir)
 	testGit(t, x.root, "-c", "core.hooksPath=/dev/null", "branch", "-m", "main", "master")
 	x.pass(x.node, askDue)
+	x.waitForOutcomeAsk(d)
 	asks := x.asks(d, "")
 	if len(asks) != 1 || !strings.Contains(asks[0].Question, "no branch main") {
 		t.Fatalf("questions = %+v, want one that names the branch", asks)

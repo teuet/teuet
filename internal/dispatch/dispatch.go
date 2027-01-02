@@ -94,6 +94,7 @@ type Transfer struct {
 	PriorModel     string      `json:",omitempty"`
 	Reason         string      `json:",omitempty"`
 	WorktreeRunIDs []domain.ID `json:",omitempty"`
+	LostWorker     bool        `json:",omitempty"`
 }
 
 // EnqueueResult returns either a queued run or the derived wait reason (SPEC §4.1, §4.3, §10.1).

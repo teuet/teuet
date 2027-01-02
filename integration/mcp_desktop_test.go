@@ -598,7 +598,7 @@ func TestMCPDroppedLeaseRecovered(t *testing.T) {
 
 	restarted := f.mcp()
 	equal(t, "item unavailable before expiry", restarted.pull().Leased, false)
-	f.advance(first.Run.LeaseExpiresAt.Sub(f.clock.Now()) + time.Second)
+	f.advanceWithSweeps(first.Run.LeaseExpiresAt.Add(time.Second))
 	stale := domain.LeaseHeartbeat{RunID: first.Run.ID, LeaseEpoch: first.Run.LeaseEpoch}
 	restarted.heartbeat(stale)
 	overdue := f.run(first.Run.ID)

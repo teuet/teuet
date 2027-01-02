@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/audit"
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -137,20 +138,6 @@ func (c command) trackLegacyNodeToken(node domain.Node) error {
 	return err
 }
 
-// The terminal event is the durable retirement record. Node rows and their
-// heartbeat, run, and pool history retain their original identities.
-func retiredNodes(ctx context.Context, r store.Reader) (map[domain.ID]*time.Time, error) {
-	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventNodeRetired}})
-	if err != nil {
-		return nil, err
-	}
-	retired := make(map[domain.ID]*time.Time, len(rows))
-	for _, row := range rows {
-		retired[row.EntityID] = &row.At
-	}
-	return retired, nil
-}
-
 // retiredNodesCache memoizes retiredNodes for one transaction: PullLease and other
 // commands check node retirement from several call sites, and the underlying query
 // is a kind-filtered audit scan that otherwise runs again at each one.
@@ -160,15 +147,19 @@ type retiredNodesCache struct {
 }
 
 func (c command) retiredNodes() (map[domain.ID]*time.Time, error) {
+	return c.retiredNodesFrom(c.tx)
+}
+
+func (c command) retiredNodesFrom(r store.Reader) (map[domain.ID]*time.Time, error) {
 	if c.retired == nil {
 		// A command built outside s.update (lifecycle adapters, tests) has no shared
 		// cache to memoize into; read directly rather than panic on the nil pointer.
-		return retiredNodes(c.ctx, c.tx)
+		return dispatch.RetiredNodes(c.ctx, r)
 	}
 	if c.retired.loaded {
 		return c.retired.nodes, nil
 	}
-	nodes, err := retiredNodes(c.ctx, c.tx)
+	nodes, err := dispatch.RetiredNodes(c.ctx, r)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +169,11 @@ func (c command) retiredNodes() (map[domain.ID]*time.Time, error) {
 }
 
 func (c command) requireActiveNode(id domain.ID) error {
-	retired, err := c.retiredNodes()
+	return c.requireActiveNodeFrom(c.tx, id)
+}
+
+func (c command) requireActiveNodeFrom(r store.Reader, id domain.ID) error {
+	retired, err := c.retiredNodesFrom(r)
 	if err == nil && retired[id] != nil {
 		return ErrForbidden
 	}
@@ -225,10 +220,12 @@ func (c command) revokeDrainedNodeTokens(nodeID domain.ID) error {
 	return nil
 }
 
-func activeNodePools(pools []domain.PoolSnapshot, retired map[domain.ID]*time.Time) []domain.PoolSnapshot {
-	return slices.DeleteFunc(slices.Clone(pools), func(pool domain.PoolSnapshot) bool {
-		return pool.Unavailable == poolRetired || retired[pool.NodeID] != nil
-	})
+func (c command) registeredNodes() ([]domain.Node, error) {
+	retired, err := c.retiredNodes()
+	if err != nil {
+		return nil, err
+	}
+	return dispatch.RegisteredNodes(c.ctx, c.tx, retired)
 }
 
 func (c command) activeNodePools() ([]domain.PoolSnapshot, error) {
@@ -237,7 +234,7 @@ func (c command) activeNodePools() ([]domain.PoolSnapshot, error) {
 		return pools, err
 	}
 	retired, err := c.retiredNodes()
-	return activeNodePools(pools, retired), err
+	return dispatch.ActivePools(pools, retired), err
 }
 
 func (s *service) readNodeHealth(ctx context.Context, r store.Reader, asOf time.Time, retired map[domain.ID]*time.Time, all bool) ([]domain.NodeStatus, domain.Reading[int], error) {
@@ -269,7 +266,7 @@ func (s *service) readNodeHealth(ctx context.Context, r store.Reader, asOf time.
 }
 
 func (s *service) teamNodes(ctx context.Context, r store.Reader, at time.Time, filter TeamFilter, dossiers []domain.Dossier, runs []domain.Run) ([]domain.NodeStatus, error) {
-	retired, err := retiredNodes(ctx, r)
+	retired, err := dispatch.RetiredNodes(ctx, r)
 	if err != nil {
 		return nil, err
 	}

@@ -54,6 +54,7 @@ func (f *viewerFixture) board() domain.BoardView {
 // dossierView carries one delivered item with an open Ask and an open finding (requirement 1's fixture).
 func (f *viewerFixture) dossierView(id string) map[string]any {
 	return map[string]any{
+		"allowed_actions":  deliveryActions,
 		"contract_version": domain.ReadContractVersion, "as_of": "2026-12-17T09:00:00Z",
 		"dossier": map[string]any{"id": id, "handle": viewerHandle, "state": "delivered", "waiting_on": "human", "rev": 3,
 			"intent":   map[string]any{"goal": "Render everything for the demo serving mode."},

@@ -188,8 +188,14 @@ func notesAfterDelivery(d domain.Dossier, rows []domain.AuditRow, steers []domai
 }
 
 func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.DossierView, error) {
+	item, err := s.ItemView(ctx, domain.Principal{}, id)
+	return item.DossierView, err
+}
+
+func (s *service) ItemView(ctx context.Context, actor domain.Principal, id domain.ID) (ItemView, error) {
+	var item ItemView
 	if !hasText(string(id)) {
-		return domain.DossierView{}, invalid("dossier view requires a dossier ID")
+		return ItemView{}, invalid("dossier view requires a dossier ID")
 	}
 	view, err := read(ctx, s.cfg.ReadDB, func(r store.Reader) (domain.DossierView, error) {
 		asOf := utc(s.clock.Now())
@@ -526,7 +532,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			current = nil
 		}
 
-		return domain.DossierView{
+		view := domain.DossierView{
 			NamedResources:     named,
 			TokenWasteChanges:  wasteChanges,
 			Comments:           comments,
@@ -575,10 +581,16 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			StageArtifacts:     stageArtifacts,
 
 			NotesAfterDelivery: notesAfterDelivery(d, rows, steers),
-		}, nil
+		}
+		if actor.Kind == domain.PrincipalHuman {
+			if err := item.setActions(ctx, r, actor, view); err != nil {
+				return domain.DossierView{}, err
+			}
+		}
+		return view, nil
 	})
 	if err != nil {
-		return domain.DossierView{}, err
+		return ItemView{}, err
 	}
 	for _, p := range view.ProbeResults {
 		if p.Result == domain.VerificationPass && p.CheckID != domain.ScopedCheckID || p.EvidenceSHA256 == "" {
@@ -591,7 +603,8 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			view.ProbeFailures[p.ID] = text
 		}
 	}
-	return view, nil
+	item.DossierView = view
+	return item, nil
 }
 
 func (s *service) Recall(ctx context.Context, words []string, limit int) (string, error) {
@@ -843,7 +856,7 @@ func (s *service) nowView(ctx context.Context, member domain.ID, all bool) (doma
 
 func (s *service) loadCapacity(ctx context.Context, r store.Reader, view *domain.NowView, runs []domain.Run, asOf time.Time, all bool) error {
 
-	retired, err := retiredNodes(ctx, r)
+	retired, err := dispatch.RetiredNodes(ctx, r)
 	if err != nil {
 		return err
 	}
@@ -859,7 +872,7 @@ func (s *service) loadCapacity(ctx context.Context, r store.Reader, view *domain
 	if err != nil {
 		return err
 	}
-	activePools := activeNodePools(pools, retired)
+	activePools := dispatch.ActivePools(pools, retired)
 	dispatch.AttachRuntimeRoles(nodeStatuses, activePools)
 	view.Nodes = domain.Measured(nodeStatuses, asOf)
 	view.Quota = buildQuotaReading(activePools, asOf)
@@ -929,7 +942,7 @@ func buildNodeHealth(nodes []domain.Node, hbs []domain.NodeHeartbeat, asOf time.
 			// is a stale observation, not a current one, even though it is still "measured" (SPEC §1.3 K7).
 			lastHB = domain.MeasuredAt(hb.LastSeenAt, hb.LastSeenAt, asOf, dispatch.LeaseTTL)
 			notLost := n.LostAt == nil || hb.LastSeenAt.After(*n.LostAt)
-			if retiredAt == nil && notLost && asOf.Sub(hb.LastSeenAt) < dispatch.LeaseTTL {
+			if retiredAt == nil && notLost && dispatch.WorkerOnline(hb, asOf) {
 				healthy = true
 			}
 		}
@@ -942,7 +955,7 @@ func buildNodeHealth(nodes []domain.Node, hbs []domain.NodeHeartbeat, asOf time.
 			onlineCount++
 		}
 		var limit string
-		if healthy && !hb.Draining && hb.Capacity != nil {
+		if healthy && hb.Capacity != nil {
 			limit = hb.Capacity.Reason
 			if hb.Capacity.Memory != "" {
 				limit += " · " + hb.Capacity.Memory
@@ -1103,20 +1116,19 @@ func windowsHolds(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 			continue
 		}
 		if nodes == nil {
-			all, err := r.Nodes(ctx)
-			if err != nil {
-				return nil, err
-			}
 			retiredNodes, err := retired()
 			if err != nil {
 				return nil, err
 			}
-			nodes = slices.DeleteFunc(slices.Clone(all), func(n domain.Node) bool { return retiredNodes[n.ID] != nil })
+			nodes, err = dispatch.RegisteredNodes(ctx, r, retiredNodes)
+			if err != nil {
+				return nil, err
+			}
 		}
 		for _, target := range d.RepoTargets {
 			var windows, other bool
 			for _, n := range nodes {
-				if (slices.Contains(n.Repos, target.RepoID) || slices.Contains(n.Repos, "*")) &&
+				if dispatch.AllowsRepo(n.Repos, target.RepoID) &&
 					dispatch.AcceptsOwner(n.Owner, n.QuotaSharing, n.AcceptFrom, d.Owner) {
 					if slices.Contains(n.Capabilities, domain.WindowsCapability) {
 						windows = true
@@ -1144,7 +1156,7 @@ func windowsHolds(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 // runHolds returns item holds and the scheduler's waits by run. It uses the whole queue
 // even for one item, since earlier choices consume room.
 func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domain.Dossier, runs []domain.Run, facts map[domain.ID]*dossierFacts, now time.Time) (holds, runWaits map[domain.ID]domain.DossierWait, err error) {
-	retired := sync.OnceValues(func() (map[domain.ID]*time.Time, error) { return retiredNodes(ctx, r) })
+	retired := sync.OnceValues(func() (map[domain.ID]*time.Time, error) { return dispatch.RetiredNodes(ctx, r) })
 	out, err := windowsHolds(ctx, r, dossiers, runs, retired)
 	if err != nil {
 		return nil, nil, err
@@ -1198,9 +1210,9 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, dossiers []domai
 	if err != nil {
 		return nil, nil, err
 	}
-	pools = activeNodePools(pools, retiredByID)
+	pools = dispatch.ActivePools(pools, retiredByID)
 	if hasL2 {
-		nodes, err := r.Nodes(ctx)
+		nodes, err := dispatch.RegisteredNodes(ctx, r, retiredByID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1686,17 +1698,17 @@ func markCapabilityWaits(ctx context.Context, r store.Reader, waits []domain.Dos
 
 // poolsWithoutModels reports that live nodes have pools and none of them names a model.
 func poolsWithoutModels(ctx context.Context, r store.Reader) (bool, error) {
-	pools, err := r.Pools(ctx, nil)
+	nodes, pools, err := dispatch.RegisteredFleet(ctx, r, nil)
 	if err != nil {
 		return false, err
 	}
+	live := make(map[domain.ID]bool, len(nodes))
+	for _, node := range nodes {
+		live[node.ID] = node.LostAt == nil
+	}
 	found := false
 	for _, p := range pools {
-		node, err := r.Node(ctx, p.NodeID)
-		if err != nil {
-			return false, err
-		}
-		if p.Unavailable != "" || node.LostAt != nil {
+		if p.Unavailable != "" || !live[p.NodeID] {
 			continue
 		}
 		if len(p.Models) > 0 {
@@ -1710,11 +1722,7 @@ func poolsWithoutModels(ctx context.Context, r store.Reader) (bool, error) {
 // offeredCapabilities holds what satisfies a plain routing entry (SPEC §4.3): a capability of a
 // live node, or the name of a runtime of the fleet.
 func offeredCapabilities(ctx context.Context, r store.Reader) (map[string]bool, error) {
-	nodes, err := r.Nodes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	pools, err := r.Pools(ctx, nil)
+	nodes, pools, err := dispatch.RegisteredFleet(ctx, r, nil)
 	if err != nil {
 		return nil, err
 	}

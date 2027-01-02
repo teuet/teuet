@@ -14,12 +14,13 @@ import (
 func TestSessionGoesOn(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name   string
-		change func(prev *domain.Run)
-		size   int64 // 0: not reported
-		ends   string
-		says   string
-		goesOn bool
+		name       string
+		change     func(prev *domain.Run)
+		size       int64 // 0: not reported
+		ends       string
+		says       string
+		goesOn     bool
+		workerOnly bool
 	}{
 		{name: "delivered", size: 200_000, goesOn: true},
 		{name: "stopped", size: 1, ends: "failure", says: "which flag?", goesOn: true},
@@ -30,7 +31,8 @@ func TestSessionGoesOn(t *testing.T) {
 		{name: "too large", size: 200_001},
 		{name: "too old", size: 1, change: func(r *domain.Run) { r.EndedAt = new(now.Add(-time.Hour)) }},
 		{name: "size unknown"},
-		{name: "silence", size: 1, ends: "environment", says: domain.RunSilentPrefix + ": quiet"},
+		{name: "silence", size: 1, ends: "environment", says: domain.RunSilentPrefix + ": quiet", workerOnly: true},
+		{name: "silence over limit", size: 200_001, ends: "environment", says: domain.RunSilentPrefix + ": quiet"},
 		{name: "refusal", size: 1, ends: "refused"},
 	} {
 		for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer} {
@@ -56,10 +58,11 @@ func TestSessionGoesOn(t *testing.T) {
 				if err := continueSession(t.Context(), tx, d, prev, &leased, now); err != nil {
 					t.Fatal(err)
 				}
-				if goesOn := leased.SessionID == "session"; goesOn != tc.goesOn || !goesOn && leased.SessionID != "" {
-					t.Fatalf("session = %q, want it to go on: %v", leased.SessionID, tc.goesOn)
+				want := tc.goesOn || tc.workerOnly && role == domain.RunWorker
+				if goesOn := leased.SessionID == "session"; goesOn != want || !goesOn && leased.SessionID != "" {
+					t.Fatalf("session = %q, want it to go on: %v", leased.SessionID, want)
 				}
-				if says := leased.ResumeBriefDelta; (says != "") != (tc.goesOn && role == domain.RunWorker) || says != "" && !strings.Contains(says, tc.says) {
+				if says := leased.ResumeBriefDelta; (says != "") != (want && role == domain.RunWorker) || says != "" && !strings.Contains(says, tc.says) {
 					t.Fatalf("delta = %q", says)
 				}
 				if kept, err := predecessor(t.Context(), tx, d, role, []domain.Run{prev}, nil); err != nil || kept == nil {

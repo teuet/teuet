@@ -94,6 +94,7 @@ func TestExpiredMergeFreesTheRepository(t *testing.T) {
 		}))(t)
 	}
 
+	check(t, ff.svc.StartLeases(ctx))
 	first := pullMerge()
 	if !first.Leased || first.Run == nil || first.Run.ID != firstRun.ID {
 		t.Fatalf("first lease = %+v, want %s", first, firstRun.ID)
@@ -102,7 +103,7 @@ func TestExpiredMergeFreesTheRepository(t *testing.T) {
 	if first.Run.LeaseExpiresAt == nil {
 		t.Fatal("first merge lease has no LeaseExpiresAt")
 	}
-	ff.clock.at = first.Run.LeaseExpiresAt.Add(time.Second)
+	ff.clock.advanceWithSweeps(t, ff.svc, first.Run.LeaseExpiresAt.Add(time.Second))
 	check(t, ff.svc.Sweep(ctx))
 
 	// The first merge is now lease_lost.

@@ -47,7 +47,6 @@ func TestCheckRunCapacity(t *testing.T) {
 			in:         RunCapacityInput{Configured: 0, Active: 2, Machine: plenty},
 			wantAllow:  true,
 			wantMore:   13,
-			wantLimit:  LimitNone,
 			wantSubstr: "memory (up to 15 runs at once)",
 		},
 		{
@@ -55,7 +54,6 @@ func TestCheckRunCapacity(t *testing.T) {
 			in:         RunCapacityInput{Configured: 4, Active: 2, Machine: plenty},
 			wantAllow:  true,
 			wantMore:   2,
-			wantLimit:  LimitNone,
 			wantSubstr: "given limit (up to 4 runs at once)",
 		},
 		{

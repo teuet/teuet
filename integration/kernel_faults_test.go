@@ -56,7 +56,7 @@ func TestM1NodeDrop(t *testing.T) {
 		t.Fatal("lease has no expiry")
 	}
 
-	f.advance(dispatch.LeaseTTL)
+	f.advanceWithSweeps(f.clock.at.Add(dispatch.LeaseTTL))
 	f.heartbeat(node2.ID, nil)
 	f.sweep()
 
@@ -355,7 +355,7 @@ func TestM1ReclaimPreservesUnknownMergeOutcome(t *testing.T) {
 	})
 	check(t, err)
 	// The node drops after persisting the side effect but before its run receipt.
-	f.advance(dispatch.LeaseTTL)
+	f.advanceWithSweeps(f.clock.at.Add(dispatch.LeaseTTL))
 	f.sweep()
 	lost := runByID(t, f.runs(d.ID), run.ID)
 	equal(t, "run retains its unknown outcome", mustOutcome(t, lost), domain.RunOutcomeUnknown)
@@ -376,7 +376,7 @@ func TestM1ReclaimRetriesUnpublishedMerge(t *testing.T) {
 	run, d := f.deliverThroughMerge(node.ID, d, 0.05)
 	grant := f.sideEffect(nodePrincipal(node.ID), run, d, run.LeaseEpoch)
 	equal(t, "merge granted", grant.Allowed, true)
-	f.advance(dispatch.LeaseTTL)
+	f.advanceWithSweeps(f.clock.at.Add(dispatch.LeaseTTL))
 	f.sweep()
 
 	f.view(func(r store.Reader) error {
@@ -526,7 +526,7 @@ func TestM1OutstandingIrreversibleGrantSurvivesReclaim(t *testing.T) {
 	blocked, err := f.l0.CheckSideEffect(f.ctx(), nodePrincipal(node.ID), other)
 	check(t, err)
 	equal(t, "different deploy is held while grant is outstanding", blocked.Reason, "prior_outcome_requested")
-	f.advance(dispatch.LeaseTTL)
+	f.advanceWithSweeps(f.clock.at.Add(dispatch.LeaseTTL))
 	f.sweep()
 
 	var saved domain.SideEffect
@@ -536,6 +536,8 @@ func TestM1OutstandingIrreversibleGrantSurvivesReclaim(t *testing.T) {
 		return err
 	})
 	equal(t, "unreported grant calls for recovery", saved.State, domain.SideEffectOutcomeUnknown)
+	f.advance(3 * time.Minute)
+	f.sweep()
 	if !slices.ContainsFunc(f.asks(&d.ID), func(a domain.Ask) bool {
 		return a.State == domain.AskOpen && a.RootCauseKey == "outcome_unknown:"+string(saved.OpID)
 	}) {

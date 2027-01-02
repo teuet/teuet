@@ -367,7 +367,7 @@ var authorityTable = []row{
 		return "", fields{"run_id": w.ids["live run"], "op_id": TokenHash("op"), "lease_epoch": 1, "state": "committed"}
 	}},
 	{entry: "POST /node/resolve-side-effect", method: "ResolveSideEffect", who: nodeProtocol, setup: (*world).unknownEffect, body: func(w *world, _ string) (domain.ID, fields) {
-		return "", fields{"op_id": w.ids["op"], "state": "fence_rejected"}
+		return "", fields{"op_id": w.ids["op"], "run_id": w.ids["live run"], "state": "fence_rejected"}
 	}},
 	{method: "ResolveSideEffect", note: "by a person", who: authority{ownerCredential.name, []string{owner}, append([]string{spaceOwner}, ownerCredential.refuse...)},
 		setup: (*world).unknownEffect, direct: func(w *world, ctx context.Context, actor domain.Principal) error {
@@ -421,7 +421,8 @@ var authorityTable = []row{
 
 // Each exception names the effect already covered elsewhere or the reason no caller is checked.
 var authorityExceptions = map[string]string{
-	"Ingest": "the observer inside the server", "Sweep": "the timer inside the server",
+	"StartLeases": "the server before accepting requests as leader",
+	"Ingest":      "the observer inside the server", "Sweep": "the timer inside the server",
 	"ActionResult": "reads the caller's own action", "Invites": "reads the caller's own invitations",
 	"GET /api/v1/l3/wait":              "rechecks the token during the wait, covered by AuthenticateToken",
 	"GET /api/v1/events/stream":        "rechecks the token during the stream, covered by AuthenticateToken",

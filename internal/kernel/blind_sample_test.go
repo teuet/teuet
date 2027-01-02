@@ -351,7 +351,7 @@ func TestBlindSampleIsReviewed(t *testing.T) {
 					equal(t, "retried run leases", next.ID, queued)
 					return next
 				}
-				f.clock.at = f.clock.at.Add(dispatch.LeaseTTL)
+				f.clock.advanceWithSweeps(t, f.svc, *run.LeaseExpiresAt)
 				f.sweep()
 				run = retry(run, domain.RunLeaseLost)
 				unwrap(f.svc.RecordReceipt(ctx, f.node, RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunFailed}))(t)

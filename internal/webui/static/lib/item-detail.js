@@ -505,14 +505,16 @@ function partRows(ctx, item, stage, step, entries, present) {
   const humanVerdictRow = (v) => [el("div", { class: "ip-row ip-verdict", dataset: { decision: v.decision } },
     statusTone(v.decision, v.decision === "approve" ? "ok" : "warn"), el("span", { class: "muted small mono" }, v.created_at ? agoText(v.created_at, view.as_of) : ""),
     el("span", {}, v.principal ? principal(v.principal) : ""), el("span", {}, oneLine(v.reason || "", 100)))];
+  const findingLabels = { acknowledge: "action.finding.acknowledged", dismiss: "action.finding.dismissed" };
   const findingRow = (f) => {
-    const open = f.state === "open" && ctx.isHuman;
-    const go = (name) => act(ctx, item, name, { finding: f });
+    const actions = f.state === "open" && ctx.isHuman
+      ? Object.keys(findingLabels).filter(name => view.allowed_actions?.includes(name))
+      : [];
     return [el("div", { class: "ip-row ip-finding", dataset: { finding: f.state } },
       el("span", {}, `${f.severity} ${humanToken("status", f.category)} — ${oneLine(f.recommended_action || "", 90)}`), statusTone(f.state, f.state === "open" ? "warn" : "ok"),
-      open ? el("span", { class: "ip-finding-actions" },
-        el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: "acknowledge" }, onclick: () => go("acknowledge") }, t("action.finding.acknowledged")),
-        el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: "dismiss" }, onclick: () => go("dismiss") }, t("action.finding.dismissed"))) : null)];
+      actions.length ? el("span", { class: "ip-finding-actions" }, actions.map(name =>
+        el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: name },
+          onclick: () => act(ctx, item, name, { finding: f }) }, t(findingLabels[name])))) : null)];
   };
   const mergeTarget = (rawTarget) => {
     const raw = String(rawTarget || "");
@@ -1468,6 +1470,7 @@ function paintContent(entry) {
     const extra = {
       work: [d.delivery, deliveryIsCurrent(d, view), view.artifacts?.length, view.stage_artifacts?.filter(g => g.stage === s)],
       verify: checks,
+      audit: view.allowed_actions,
       merge: [view.merge_name, view.decisions?.at(-1)],
       confirm: [d.state, view.notes_after_delivery],
     }[s];
@@ -1502,7 +1505,7 @@ function paintContent(entry) {
     } else records.replaceChildren(heading, line, historySection(view));
   }
   if (changed("history", view.evidence?.event_ids, view.steer_texts)) history?.refresh(view);
-  if (!S.bar?.querySelector("[data-reason-form]") && changed("bar", d.state, d.owner, visibleItemAsks(view), ctx.isHuman)) {
+  if (!S.bar?.querySelector("[data-reason-form]") && changed("bar", view.allowed_actions, view.answerable_asks, visibleItemAsks(view), ctx.isHuman)) {
     S.bar?.dispose();
     S.bar = actionBar(ctx, item, view);
     if (S.bar) S.panel.append(S.bar);
@@ -1828,8 +1831,9 @@ function keydown(e) {
     for (const s of stages) $(`[data-stage="${s}"]`).dataset.current = String(s === next);
     goStage(next);
     $(`[data-stage="${next}"] .ip-stage-head`).focus({ preventScroll: true });
-  } else if ((e.key === "a" || e.key === "r") && S.entry?.view.dossier.state === "delivered" && S.bar) {
-    act(S.ctx, S.bar.item, e.key === "a" ? "approve" : "reject");
+  } else if (e.key === "a" || e.key === "r") {
+    const name = e.key === "a" ? "approve" : "reject";
+    if (S.bar?.item.view.allowed_actions?.includes(name)) act(S.ctx, S.bar.item, name);
   }
 }
 

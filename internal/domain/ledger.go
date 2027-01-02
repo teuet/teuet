@@ -156,13 +156,9 @@ type Steer struct {
 	// set once the node acknowledges live injection or the message is folded into a run's
 	// brief, whichever comes first, and cleared when the run whose brief carried it ends
 	// without success; none of these writes its own audit row (unaudited, like LeaseExpiresAt).
-	// Reply and RepliedAt carry the running adapter's response text, when
-	// the node reports one, for display beside the message.
 	Live        bool        `json:"live,omitempty"`
 	TargetRunID *ID         `json:"target_run_id,omitempty"`
 	DeliveredAt *time.Time  `json:"delivered_at,omitempty"`
-	Reply       string      `json:"reply,omitempty"`
-	RepliedAt   *time.Time  `json:"replied_at,omitempty"`
 	Mark        *ActionMark `json:"-"`
 }
 
@@ -418,7 +414,6 @@ const (
 	EventDependencyChanged     EventKind = "dossier.dependency_changed"
 	EventDossierFirstSet       EventKind = "dossier.first_set"
 	EventLimitSet              EventKind = "limit.set"
-	EventDossierBudgetRaised   EventKind = "dossier.budget_raised"
 	EventDossierRetitled       EventKind = "dossier.retitled"
 	EventIntentRevised         EventKind = "dossier.intent_revised"
 	EventDossierReopened       EventKind = "dossier.reopened"
@@ -526,14 +521,12 @@ const (
 	EventFindingAcknowledged EventKind = "finding.acknowledged"
 	EventFindingActed        EventKind = "finding.acted"
 	EventFindingDismissed    EventKind = "finding.dismissed"
-	EventFindingExpired      EventKind = "finding.expired"
 	// EventFindingNoted records an auditor draft L0 kept out of the finding lifecycle entirely
 	// (SPEC §5.3, §5.5): today, only report-format/traceability drafts about the delivery's own
 	// "Approach:" close-out. A note is not a finding: it never opens, is never decided, and never
 	// enters the precision denominator, so it cannot be dismissed, acted, or expired, and never
 	// needs back-filling.
 	EventFindingNoted         EventKind = "finding.noted"
-	EventCorrectionRecorded   EventKind = "correction.recorded"
 	EventBlindSampleSelected  EventKind = "blindsample.selected"
 	EventBlindSampleReviewed  EventKind = "blindsample.reviewed"
 	EventEvalCaseRecorded     EventKind = "eval_case.recorded"

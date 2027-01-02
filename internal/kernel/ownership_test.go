@@ -906,7 +906,7 @@ func TestNowInboxHidesAnotherMembersDecisions(t *testing.T) {
 	ask := unwrap(f.svc.OpenAsk(ctx, alice, AskRequest{Kind: domain.AskProductTradeoff, Addressee: alice.ID,
 		DossierIDs: []domain.ID{item.ID}, RootCauseKey: "k1", Question: "Ship?", Options: []string{"yes", "no"}}))(t)
 	unnamed := domain.Ask{ID: "ask-unnamed", Kind: domain.AskProductTradeoff, Question: "Budget?", Options: []string{"raise", "hold"},
-		Deadline: f.clock.at.Add(time.Hour), State: domain.AskOpen, OpenedAt: f.clock.at}
+		RootCauseKey: "k2", Deadline: f.clock.at.Add(time.Hour), State: domain.AskOpen, OpenedAt: f.clock.at}
 	put(&f.db.tx.asks, unnamed.ID, unnamed)
 
 	has := func(view domain.NowView, id domain.ID) bool {
@@ -919,4 +919,6 @@ func TestNowInboxHidesAnotherMembersDecisions(t *testing.T) {
 	equal(t, "another's question with all", has(unwrap(f.svc.NowAll(ctx, owner.ID))(t), ask.ID), false)
 	equal(t, "an unnamed question for the space owner", has(unwrap(f.svc.Now(ctx, owner.ID))(t), unnamed.ID), true)
 	equal(t, "and for nobody else", has(unwrap(f.svc.NowAll(ctx, alice.ID))(t), unnamed.ID), false)
+	equal(t, "not even as an empty group", slices.ContainsFunc(*unwrap(f.svc.NowAll(ctx, alice.ID))(t).Inbox.Value,
+		func(g domain.InboxGroup) bool { return g.RootCauseKey == unnamed.RootCauseKey }), false)
 }
