@@ -367,7 +367,7 @@ var authorityTable = []row{
 		return "", fields{"run_id": w.ids["live run"], "op_id": TokenHash("op"), "lease_epoch": 1, "state": "committed"}
 	}},
 	{entry: "POST /node/resolve-side-effect", method: "ResolveSideEffect", who: nodeProtocol, setup: (*world).unknownEffect, body: func(w *world, _ string) (domain.ID, fields) {
-		return "", fields{"op_id": w.ids["op"], "state": "fence_rejected"}
+		return "", fields{"op_id": w.ids["op"], "run_id": w.ids["live run"], "state": "fence_rejected"}
 	}},
 	{method: "ResolveSideEffect", note: "by a person", who: authority{ownerCredential.name, []string{owner}, append([]string{spaceOwner}, ownerCredential.refuse...)},
 		setup: (*world).unknownEffect, direct: func(w *world, ctx context.Context, actor domain.Principal) error {

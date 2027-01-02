@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -95,10 +94,11 @@ func checkLostWriter(t *testing.T, state string, wantCalls int) {
 	}
 	// The node dies before sending the receipt. The replacement has only the files on disk.
 	for {
+		x.expireLease()
 		x.node = x.restart("node-1", casRoot)
 		x.node.worktrees = NewGitWorktreeManager(trees)
 		x.node.verifier = plugin.NewCommandVerifier(casRoot)
-		x.pass(x.node, dispatch.LeaseTTL+time.Second)
+		x.pass(x.node, time.Second)
 		rt = x.node.runtimes["fake"].(*fakeRuntime)
 		rt.startHandler = func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
 			commit(req.CWD, "Instructions revised")
