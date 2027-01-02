@@ -92,12 +92,12 @@ type joinTrialLedger struct {
 	failed atomic.Pointer[domain.ID]
 }
 
-func (s *joinTrialLedger) DossierView(ctx context.Context, id domain.ID) (domain.DossierView, error) {
+func (s *joinTrialLedger) ItemView(ctx context.Context, _ domain.Principal, id domain.ID) (kernel.ItemView, error) {
 	d, err := s.Dossier(ctx, id)
 	view := domain.DossierView{ContractVersion: domain.ReadContractVersion, Dossier: d}
 	failed := s.failed.Load()
 	if failed == nil {
-		return view, err
+		return kernel.ItemView{DossierView: view}, err
 	}
 	result := domain.VerificationFail
 	if *failed != id {
@@ -109,7 +109,7 @@ func (s *joinTrialLedger) DossierView(ctx context.Context, id domain.ID) (domain
 	view.Runs = []domain.Run{{ID: "worker", Role: domain.RunWorker, NodeID: "alice-node", IntentRev: d.Intent.Rev, Outcome: new(domain.RunSucceeded)}}
 	view.ArtifactLinks = []domain.ArtifactLink{{RunID: new(domain.ID("worker")), ArtifactSHA256: hash, IntentRev: d.Intent.Rev}}
 	view.CurrentProbes = []domain.ProbeResult{{CheckID: kernel.JoinTrialCheck, IntentRev: d.Intent.Rev, DeliverySHA256: hash, RunID: "verifier", Result: result}}
-	return view, err
+	return kernel.ItemView{DossierView: view}, err
 }
 
 func TestJoinTrialResumesAfterLostCreationAndNamesFailure(t *testing.T) {
