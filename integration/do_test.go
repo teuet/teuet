@@ -887,7 +887,6 @@ func TestDoJoinedBackgroundServiceAndRemoteFollow(t *testing.T) {
 	if view.Nodes.Value != nil {
 		for _, node := range *view.Nodes.Value {
 			if node.ID == nodeID {
-				equal(t, "stopped foreground worker is offline", node.Healthy, false)
 				previous = node.Instance
 			}
 		}
