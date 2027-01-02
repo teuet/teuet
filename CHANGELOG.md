@@ -6,9 +6,46 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- **Team extension pages can write to their backends.** The `/x/NAME/` proxy now forwards `POST`, `PUT`, `PATCH` and `DELETE` under the existing human session and same-origin rules, with a 1 MiB request body limit (413 above), returning the upstream status and body (502 when unreachable, no retry) without forwarding credentials, cookies or redirects.
-- **Rewriting only the commit message now counts as a new delivery.** Amending a commit message produces a new delivery that reviewers check out and inspect, while timestamp-only rewrites and node replays with unchanged messages still count as unchanged. When a rework really leaves the delivery unchanged instead of restating it, L0 keeps it out of review and tells both the owner and any continued worker plainly that the delivery is unchanged.
-- **The irreversibility tolerance setting is removed.** `teuet autonomy set --tolerance`, its line in `teuet autonomy show`, and its policy hold are gone; irreversible actions remain covered by the irreversible-action budget and authorization holds. Existing policy packs with `irreversibility_tolerance` still load with that field ignored, and any open authorization question held only for it is withdrawn on the next sweep so the action proceeds on its own.
+## [0.20.0] - 2027-01-03
+
+### What changes for you
+
+- **Your team's own pages can now save changes.** The portal passes `POST`, `PUT`, `PATCH` and `DELETE` under `/x/NAME/` to that page's back end, for signed-in members, with the same same-origin check as other writes.
+  A request body can be up to 1 MiB. The page gets the back end's status and body, and the portal never repeats a write. See [Team pages in the portal](docs/EXTENSIONS.md#team-pages-in-the-portal).
+- **A reworded commit is reviewed again.** When a rework changes only the commit message, it is now a new delivery, and reviewers check it out and read it.
+  A new timestamp alone still counts as unchanged.
+- **You are told when a rework changed nothing.** An unchanged delivery that is not handed in again stays out of review. You get a notice, and a worker that continues is told to change the files or the commit message.
+- A worker that is stopping shows as draining at once, and reports again when its runs have ended.
+
+### Before you upgrade
+
+These change how an existing setup behaves.
+
+- **The irreversibility tolerance setting is removed.** `teuet autonomy set --tolerance` and its line in `teuet autonomy show` are gone, and nothing waits for you on that ground.
+  Stored policy packs with `irreversibility_tolerance` still load, and the field is ignored.
+- **An approval question that was open only for the tolerance is withdrawn after the upgrade, and the action goes ahead.** To stop it, deny the question before you upgrade.
+  A refusal you already gave stands. A question stays open when another rule still holds the action.
+- **The irreversible-action budget stops holding an action once it has room again.** The open approval question, for example about a one-time operation, is then withdrawn and the action goes ahead without your answer.
+  Deny the question if the action must not happen.
+- **A back end behind a team page now receives writes.** Until now only `GET` and `HEAD` reached it. Check that each of its write routes is safe for every member to call.
+- **On another computer, upgrade `teuet` before you run `teuet autonomy set` there.** The server refuses the request of a v0.19.0 command line, which still sends the removed field.
+
+### Known limits
+
+- Every member can still read all items.
+- After an automatic worker upgrade on Linux or macOS, one finished helper process per adapter can stay listed until the service restarts.
+
+### Upgrade from v0.19.0
+
+Upgrade the server first, then the machines. Follow [Upgrade a project space](docs/SETUP.md#upgrade-a-project-space).
+Machines on `"upgrade_policy": "auto"` follow the server by themselves.
+For the others, run `teuet node upgrade --to v0.20.0` and restart the worker service and any hosted supervisor.
+A reworded commit counts as a new delivery only on a machine that runs v0.20.0.
+If you come from v0.18.0 or older, read the [steps for v0.19.0](#upgrade-from-v0180) and what that release says under "Before you upgrade".
+
+The database schema stays at SQLite v51 (`202612302300`) and Postgres 20 (`202612302300`). The read contract keeps `contract_version` at `9`.
+
+Pin unmarked contracts and runtime adapters to `v0.20.0`. The runtime handshake stays at `1.0`. See [EXTENSIONS](docs/EXTENSIONS.md).
 
 ## [0.19.0] - 2027-01-02
 
@@ -1663,7 +1700,8 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/teuet/teuet/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/teuet/teuet/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/teuet/teuet/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/teuet/teuet/compare/v0.16.0...v0.17.0

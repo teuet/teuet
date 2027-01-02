@@ -5,7 +5,7 @@ Pin a teuet release. Check its markers before processing work and report mismatc
 Keep implementation, secrets and state in your own project. Use the host app's existing
 channels, push service and scheduler. No installation in L0 is needed.
 
-Unmarked contracts are tested against teuet `v0.19.0`.
+Unmarked contracts are tested against teuet `v0.20.0`.
 This pin covers bare notifier replies, message verifiers, verifier scripts,
 event payloads, MCP tools, action tokens, and CAS backend behavior.
 
@@ -52,6 +52,12 @@ follows no redirects and limits each call to eight seconds and 4 MiB per
 response; writes return the upstream status and body (502 when unreachable,
 with no retry). Keep the back end private to the server so callers cannot
 impersonate a member by setting the header directly.
+
+Writes reach a back end from teuet `v0.20.0`; `v0.19.0` forwards only `GET` and
+`HEAD`. Any member can send any of the four write methods to any path under the
+base, so check in the back end what `X-Teuet-Member` may change. A 502 does not
+prove that nothing changed: the back end may have applied a write before its
+answer timed out or exceeded the limit.
 
 Link `/portal.css` and load scripts from same-origin files. The parent sets
 `lang` (`en` or `zh`), `data-theme` (`light` or `dark`) and `data-portal-ready`
@@ -109,7 +115,7 @@ ends it at once and touches no other token.
 
 - **Runtime adapter.** Follow the [stdio protocol](../plugins/runtime/README.md#wire-protocol-v1).
   Start stdout with `{"kind":"runtime","contract_version":"1.0","capabilities":[]}`.
-  Pin teuet `v0.19.0` for this contract. The handshake keeps marker `1.0`,
+  Pin teuet `v0.20.0` for this contract. The handshake keeps marker `1.0`,
   uses `default_models`, and may report optional `cache_write_read_ratio` and
   `cache_write_read_ratio_1h` values. The node can send an optional
   `probe.effort` string with the model it is qualifying.

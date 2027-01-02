@@ -157,6 +157,12 @@ A team can add its own pages to the portal. Work survives server restarts, short
 losses and interrupted merges more often, and named models and token caps behave
 as set. See [CHANGELOG](../CHANGELOG.md).
 
+## Shipped in v0.20.0
+
+A team's own pages can send changes to their back end. A reworded commit is
+reviewed again, and a rework that changed nothing is reported. The irreversibility
+tolerance setting is removed. See [CHANGELOG](../CHANGELOG.md).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel

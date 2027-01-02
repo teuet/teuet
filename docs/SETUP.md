@@ -170,7 +170,7 @@ supported agent CLI such as Claude Code or Codex. Open Windows PowerShell
 
 The installer verifies the release ZIP and adds
 `%LOCALAPPDATA%\Programs\teuet` to your user PATH. To choose a release or
-directory, download the script and run `.\install.ps1 -Version v0.19.0 -Prefix 'C:\path\to\bin'`.
+directory, download the script and run `.\install.ps1 -Version v0.20.0 -Prefix 'C:\path\to\bin'`.
 
 In your own Windows checkout, run these commands and paste the whole team
 invitation when prompted.
@@ -223,7 +223,7 @@ item.
 To override policy and upgrade by hand:
 
 ```sh
-teuet node upgrade --to v0.19.0
+teuet node upgrade --to v0.20.0
 ```
 
 Restart the node after a manual upgrade. For an automatic upgrade, a probe
@@ -274,14 +274,14 @@ supervisor can renew an expired lease if it still holds the same grant.
    `teuet node upgrade --to <version>` and restart workers and hosted
    supervisors that still need the upgrade, including those on `notify`
    or `pinned`. For the Linux workers in step 1, use
-   `teuet node upgrade --to v0.19.0`. After restarting the worker
+   `teuet node upgrade --to v0.20.0`. After restarting the worker
    service, set `"upgrade_policy": "auto"` to enable future upgrades.
 
 Both stores apply migrations before serving requests. Before a SQLite
 schema change, `teuet serve` saves `ledger.sqlite.before-upgrade-v<N>`
 beside the ledger, where N is the old migration count. It keeps the two
 newest copies and prints the backup path and both counts after upgrading.
-From v0.17.0 to v0.19.0 neither store changes schema.
+From v0.17.0 to v0.20.0 neither store changes schema.
 
 Until the upgrade, a running worker can still renew and take leases if the
 node API remains compatible. A change to the read contract blocks old
