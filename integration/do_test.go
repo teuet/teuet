@@ -881,7 +881,20 @@ func TestDoJoinedBackgroundServiceAndRemoteFollow(t *testing.T) {
 		}
 	}
 
-	previous := doOnlineInstance(t, poll, client, nodeID, "")
+	view, err := client.Now(t.Context())
+	check(t, err)
+	var previous string
+	if view.Nodes.Value != nil {
+		for _, node := range *view.Nodes.Value {
+			if node.ID == nodeID {
+				equal(t, "stopped foreground worker is offline", node.Healthy, false)
+				previous = node.Instance
+			}
+		}
+	}
+	if previous == "" {
+		t.Fatalf("missing stopped foreground worker instance for %s", nodeID)
+	}
 	background := poll.startProcess("joined-service", f.env, "node", "run", "--heartbeat-interval", "100ms", "--poll-interval", "50ms")
 	poll.watcherLog = background.logPath
 	instance := doOnlineInstance(t, poll, client, nodeID, previous)

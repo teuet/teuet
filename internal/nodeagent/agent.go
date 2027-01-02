@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	defaultHeartbeatInterval = 30 * time.Second
-	defaultProbeInterval     = 10 * time.Minute
-	defaultPollInterval      = 1 * time.Second
+	defaultHeartbeatInterval   = 30 * time.Second
+	defaultProbeInterval       = 10 * time.Minute
+	defaultPollInterval        = 1 * time.Second
+	finalDrainHeartbeatTimeout = 5 * time.Second
 )
 
 // runSilentLimit bounds inactivity after a worker has reported Progress (SPEC §8.3).
@@ -299,6 +300,7 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 
 	// A service stop can arrive after the upgrade has cancelled its own claims.
 	serviceCtx := claimCtx
+	parentRunCtx := runCtx
 	claimCtx, cancelClaim := context.WithCancel(claimCtx)
 	defer cancelClaim()
 	runCtx, cancelRun := context.WithCancel(runCtx)
@@ -310,20 +312,34 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	if !a.hostOnly() {
 		runs.Go(func() { a.pollLeases(claimCtx, runCtx, &runs) })
 	}
+	drainBeat := make(chan struct{}, 1)
+	var drainTimedOut atomic.Bool
 	go func() {
 		// Draining is complete once claimCtx is cancelled and the poller and every in-flight
 		// run has finished (or runCtx was already cancelled).
 		<-claimCtx.Done()
+		if parentRunCtx.Err() == nil {
+			a.draining.Store(true)
+			if !a.hostOnly() {
+				select {
+				case drainBeat <- struct{}{}:
+				default:
+				}
+			}
+		}
 		runs.Wait()
 		cancelRun()
 	}()
-	go func() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
 		select {
 		case <-claimCtx.Done():
 		case <-runCtx.Done():
 			return
 		}
-		a.draining.Store(true)
+		if runCtx.Err() != nil {
+			return
+		}
 		started := time.Now()
 		wait := a.drainWait()
 		timer := time.NewTimer(wait)
@@ -331,6 +347,7 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 		for {
 			select {
 			case <-timer.C:
+				drainTimedOut.Store(true)
 				cancelRun()
 				return
 			case <-a.drainUpdate:
@@ -338,6 +355,7 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 					wait = next
 					remaining := wait - time.Since(started)
 					if remaining <= 0 {
+						drainTimedOut.Store(true)
 						cancelRun()
 						return
 					}
@@ -353,9 +371,8 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 				return
 			}
 		}
-	}()
+	})
 
-	var wg sync.WaitGroup
 	if !a.hostOnly() {
 		wg.Go(func() { runPeriodic(runCtx, memorySampleInterval, a.sampleRunMemory) })
 	}
@@ -387,7 +404,16 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 		defer ticker.Stop()
 		_ = beat(runCtx)
 		close(firstHeartbeat)
-		runTicks(runCtx, ticker.C, beat)
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-drainBeat:
+				_ = beat(runCtx)
+			case <-ticker.C:
+				_ = beat(runCtx)
+			}
+		}
 	})
 	wg.Go(func() {
 		_ = a.deliverLiveMessages(runCtx)
@@ -442,6 +468,13 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	runs.Wait()
 	wg.Wait()
 	a.reloads.Wait()
+
+	// Report a quiet shutdown once no earlier heartbeat can race past it (SPEC §5.1, §8.1).
+	if !a.hostOnly() && a.Draining() && !drainTimedOut.Load() && parentRunCtx.Err() == nil {
+		finalCtx, cancelFinal := context.WithTimeout(parentRunCtx, finalDrainHeartbeatTimeout)
+		_ = a.sendHeartbeat(finalCtx)
+		cancelFinal()
+	}
 
 	if hostingErr != nil {
 		return hostingErr

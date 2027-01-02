@@ -862,6 +862,63 @@ func TestDrainStopsIdleNodeImmediatelyAndSecondSignalCancelsRuns(t *testing.T) {
 			if elapsed := time.Since(start); elapsed >= time.Second {
 				t.Fatalf("idle drain took %v, want immediate stop", elapsed)
 			}
+			hbs := client.heartbeatSnapshot()
+			if len(hbs) == 0 || !hbs[len(hbs)-1].Draining {
+				t.Fatalf("final heartbeat = %+v, want draining=true on clean exit", hbs)
+			}
+		})
+	})
+
+	t.Run("active drain reports draining before next heartbeat tick", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			run := domain.Run{ID: "run-1", Role: domain.RunWorker, Runtime: "fake", WorktreePath: t.TempDir(), LeaseEpoch: 1}
+			client := &fakeKernelClient{
+				pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}}},
+			}
+			started := make(chan struct{})
+			release := make(chan struct{})
+			rt := &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+				close(started)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			}}
+			host := &fakeHost{
+				runtimes:   map[string]*fakeRuntime{"cmd": rt},
+				qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+			}
+			ag := New(Config{
+				NodeID: "node-1", Concurrency: 1, HeartbeatInterval: time.Hour, PollInterval: time.Millisecond,
+				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+			}, client, host, nil, nil, nil, wallClock{})
+			if err := ag.Qualify(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			claimCtx, drain := context.WithCancel(t.Context())
+			defer drain()
+			done := make(chan error, 1)
+			go func() { done <- ag.Run(claimCtx, t.Context()) }()
+			<-started
+			synctest.Wait()
+
+			drain()
+			synctest.Wait()
+			hbs := client.heartbeatSnapshot()
+			if len(hbs) == 0 || !hbs[len(hbs)-1].Draining || len(hbs[len(hbs)-1].Leases) != 1 {
+				t.Fatalf("heartbeats while draining = %+v, want immediate draining=true with active lease", hbs)
+			}
+
+			close(release)
+			if err := <-done; err != nil {
+				t.Fatalf("Run = %v, want nil", err)
+			}
+			hbs = client.heartbeatSnapshot()
+			if last := hbs[len(hbs)-1]; !last.Draining || len(last.Leases) != 0 {
+				t.Fatalf("final heartbeat = %+v, want draining=true with no leases", last)
+			}
 		})
 	})
 
