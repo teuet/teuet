@@ -72,7 +72,7 @@ func TestEndedRunKeepsProcessMeasurement(t *testing.T) {
 	x.create("Land on the local branch")
 	x.deliver(x.commit(x.main(), "a.txt=1"))
 	lease := x.pull(domain.RunMerge)
-	x.clock.at = x.clock.at.Add(dispatch.LeaseTTL + time.Second)
+	x.advanceWithSweeps(dispatch.LeaseTTL + time.Second)
 	x.ok(x.l0.Sweep(x.ctx))
 	x.equal("run still live", x.live(*lease.Run), false)
 

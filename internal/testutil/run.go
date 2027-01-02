@@ -1,14 +1,29 @@
 package testutil
 
 import (
+	"context"
 	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
+
+// AdvanceWithSweeps keeps the server sweeping up to the next observation.
+// The caller controls what happens at the target time.
+func AdvanceWithSweeps(t testing.TB, clock *time.Time, sweep func(context.Context) error, at time.Time) {
+	t.Helper()
+	for clock.Add(dispatch.LeaseTTL / 2).Before(at) {
+		*clock = clock.Add(dispatch.LeaseTTL / 2)
+		if err := sweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	*clock = at
+}
 
 var runSeq atomic.Uint64
 

@@ -234,6 +234,11 @@ func (x *externalDrill) restart(id domain.ID, casRoot string) *agent {
 	return a
 }
 
+func (x *externalDrill) advanceWithSweeps(d time.Duration) {
+	x.t.Helper()
+	testutil.AdvanceWithSweeps(x.t, &x.clock.at, x.l0.Sweep, x.clock.at.Add(d))
+}
+
 // pass advances the clock, then node a heartbeats, L0 sweeps and a asks its publisher.
 func (x *externalDrill) pass(a *agent, d time.Duration) {
 	x.t.Helper()

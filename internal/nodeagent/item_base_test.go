@@ -57,7 +57,8 @@ func TestCheckKeepsFirstDeliveryBase(t *testing.T) {
 	x.root = clone
 	x.node = x.join("node-2")
 	prepareNode()
-	x.pass(x.node, dispatch.LeaseTTL+time.Second)
+	x.advanceWithSweeps(dispatch.LeaseTTL + time.Second)
+	x.pass(x.node, 0)
 	_, err := x.l0.ReopenDossier(x.ctx, x.owner, kernel.ReopenRequest{
 		DossierID: d.ID, Reason: "Add an example", Evidence: []string{"guide.txt"},
 	})

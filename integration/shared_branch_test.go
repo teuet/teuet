@@ -455,7 +455,7 @@ func TestSharedBranchLostAnswerRecoveredByOtherNode(t *testing.T) {
 				gitIn(t, x.alice, "push", x.bare, commitOID+":refs/heads/main")
 			}
 			// Simulate lost nodeA: advance past lease expiry and sweep so L0 marks outcome_unknown.
-			x.f.advance(10 * time.Minute)
+			x.f.advanceWithSweeps(*run.LeaseExpiresAt)
 			x.f.sweep()
 
 			var se domain.SideEffect

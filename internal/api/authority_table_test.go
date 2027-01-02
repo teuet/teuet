@@ -421,7 +421,8 @@ var authorityTable = []row{
 
 // Each exception names the effect already covered elsewhere or the reason no caller is checked.
 var authorityExceptions = map[string]string{
-	"Ingest": "the observer inside the server", "Sweep": "the timer inside the server",
+	"StartLeases": "the server before accepting requests as leader",
+	"Ingest":      "the observer inside the server", "Sweep": "the timer inside the server",
 	"ActionResult": "reads the caller's own action", "Invites": "reads the caller's own invitations",
 	"GET /api/v1/l3/wait":              "rechecks the token during the wait, covered by AuthenticateToken",
 	"GET /api/v1/events/stream":        "rechecks the token during the stream, covered by AuthenticateToken",

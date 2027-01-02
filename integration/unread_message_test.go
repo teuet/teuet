@@ -194,11 +194,12 @@ var lostRuns = []struct {
 	end  func(*fleet, domain.ID, domain.Run)
 }{
 	{"lease expired", func(f *fleet, _ domain.ID, run domain.Run) {
-		f.clock.at = run.LeaseExpiresAt.Add(time.Second)
+		f.sweep()
+		f.advanceWithSweeps(run.LeaseExpiresAt.Add(time.Second))
 	}},
 	{"start failed", func(f *fleet, node domain.ID, run domain.Run) {
 		f.receipt(node, run, kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: "environment", ErrorMessage: "node restarted"})
-		f.advance(domain.IdleWaitLimit - time.Second)
+		f.advanceWithSweeps(f.clock.at.Add(domain.IdleWaitLimit - time.Second))
 	}},
 }
 
