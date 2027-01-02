@@ -348,7 +348,7 @@ func (f *detailFixture) viewReceiptCheck(id string) map[string]any {
 		"evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{"art-receipt-t1"}}}
 }
 
-var deliveryActions = []string{"approve", "reject", "park", "priority", "info", "cancel"}
+var deliveryActions = []string{"approve", "reject", "park", "priority", "info", "cancel", "acknowledge", "dismiss"}
 
 func (f *detailFixture) view(id string) map[string]any {
 	view := f.item(id)
@@ -1149,6 +1149,16 @@ func TestWebuiActionsFollowServer(t *testing.T) {
 	p.eq("ordinary member", buttons, "info")
 	p.Eval(t, `for (const key of ["a", "r"]) document.querySelector(".item-panel").dispatchEvent(new KeyboardEvent("keydown", {key, bubbles:true}))`)
 	p.eq("blocked keys", `String(!!document.querySelector("[data-reason-input], [data-undo-toast], [data-action-sheet]"))`, "false")
+
+	// A finding is decided only when the server offers it, also if nothing but that answer changes.
+	const finding = `j.findings = [{id:"f1", state:"open", severity:"P1", category:"policy"}];`
+	const decide = `[...document.querySelectorAll("[data-item-panel] button[data-finding]")].map(b => b.dataset.finding).join()`
+	for _, step := range []struct{ allowed, want string }{{`["info"]`, ""}, {`["info", "acknowledge", "dismiss"]`, "acknowledge,dismiss"}} {
+		p.fetchOverride(t, finding+`j.allowed_actions = `+step.allowed+`;`)
+		p.Eval(t, `(async () => { await __detail.refreshItem(__ctx, await __warm(), new Set(["d-bob"])); return true; })()`)
+		p.eq("finding controls", decide, step.want)
+		p.eq("finding shown", `String(!!document.querySelector('[data-stage="audit"] [data-finding="open"]'))`, "true")
+	}
 
 	// The server changes the controls while the item, its owner and state stay the same.
 	p.fetchOverride(t, `j.allowed_actions = ["reject", "park", "priority", "info", "cancel"]; j.answerable_asks = ["ask-bob-item"];`)

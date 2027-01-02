@@ -82,3 +82,25 @@ func TestSpaceOwnerSeesItemActions(t *testing.T) {
 	w.must("POST /api/v1/dossiers/{id}/steer", spaceOwner, id, body)
 	check("open", "info", "park", "priority", "cancel")
 }
+
+func TestFindingActionsMatchKernel(t *testing.T) {
+	seed := newSeed(t)
+	for _, as := range []string{owner, deputy, otherMember, spaceOwner} {
+		for _, closed := range []bool{false, true} {
+			for _, action := range []string{"acknowledge", "dismiss"} {
+				w := seed.world(t, row{})
+				w.finding()
+				if closed {
+					id, body := steering("cancel", fields{})(w, owner)
+					w.must("POST /api/v1/dossiers/{id}/steer", owner, id, body)
+				}
+				allowed := slices.Contains(w.itemActions(as, "open"), action)
+				decision := map[string]string{"acknowledge": "acknowledged", "dismiss": "dismissed"}[action]
+				err := w.post("POST /api/v1/findings/{id}/decide", as, w.ids["finding"], fields{"action": decision})
+				if allowed != (err == nil) || err != nil && !errors.Is(err, kernel.ErrForbidden) {
+					t.Errorf("%s, closed = %v: %s offered = %v, write = %v", as, closed, action, allowed, err)
+				}
+			}
+		}
+	}
+}

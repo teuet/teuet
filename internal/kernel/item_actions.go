@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
@@ -49,12 +50,20 @@ func (item *ItemView) setActions(ctx context.Context, r store.Reader, actor doma
 	}
 	item.AllowedActions = []string{string(domain.SteerInfo)}
 	d := view.Dossier
-	if domain.TerminalState(d.State) {
-		return nil
-	}
 	change, err := a.mayChangeItem(d.Owner, d.ID)
 	if err != nil {
 		return err
+	}
+	// An open finding can be decided also after the item ended.
+	if slices.ContainsFunc(view.Findings, func(f domain.AuditFinding) bool { return f.State == domain.FindingOpen }) {
+		if err := a.requireMayDecide(d, change); err == nil {
+			item.AllowedActions = append(item.AllowedActions, "acknowledge", "dismiss")
+		} else if !errors.Is(err, ErrForbidden) {
+			return err
+		}
+	}
+	if domain.TerminalState(d.State) {
+		return nil
 	}
 	delivered := d.State == domain.DossierDelivered && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev
 	if delivered && !a.supervisor {
