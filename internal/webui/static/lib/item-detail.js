@@ -513,7 +513,7 @@ function partRows(ctx, item, stage, step, entries, present) {
       el("span", {}, `${f.severity} ${humanToken("status", f.category)} — ${oneLine(f.recommended_action || "", 90)}`), statusTone(f.state, f.state === "open" ? "warn" : "ok"),
       actions.length ? el("span", { class: "ip-finding-actions" }, actions.map(name =>
         el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: name },
-          onclick: () => act(ctx, item, name, { finding: f }) }, t(`action.finding.${name}d`)))) : null)];
+          onclick: () => act(ctx, item, name, { finding: f }) }, t(name === "acknowledge" ? "action.finding.acknowledged" : "action.finding.dismissed")))) : null)];
   };
   const mergeTarget = (rawTarget) => {
     const raw = String(rawTarget || "");
