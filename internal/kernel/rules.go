@@ -121,29 +121,42 @@ func (c command) stoppedCommit(d domain.Dossier, evidence receiptEvidence) (doma
 	return "", nil
 }
 
+const unchangedDeliveryField = "unchanged_delivery"
+
 // stopEvent describes a worker run that ended without a delivery receipt, by its last message.
-func (c command) stopEvent(run domain.Run) (ruleEvent, error) {
-	message, err := c.workerLastMessage(run)
-	return ruleEvent{domain.WakeWorkerStopped, run.ID, "The worker stopped without a delivery. Its last message: " + message}, err
+func (c command) stopEvent(run domain.Run) (ruleEvent, bool, error) {
+	message, unchanged, err := c.workerStopInfo(run)
+	if unchanged {
+		return ruleEvent{domain.WakeWorkerStopped, run.ID, "The worker left the delivery unchanged. Its last message: " + message}, true, err
+	}
+	return ruleEvent{domain.WakeWorkerStopped, run.ID, "The worker stopped without a delivery. Its last message: " + message}, false, err
+}
+
+func (c command) workerStopInfo(run domain.Run) (message string, unchanged bool, err error) {
+	row, err := c.receiptCompletion(run)
+	if err != nil {
+		return "", false, err
+	}
+	message = "the runtime gave no message"
+	for _, change := range row.Detail.Changes {
+		switch change.Field {
+		case domain.ReceiptErrorMessageField:
+			err = json.Unmarshal(change.After, &message)
+		case unchangedDeliveryField:
+			unchanged = true
+		}
+	}
+	return message, unchanged, err
 }
 
 func (c command) workerLastMessage(run domain.Run) (string, error) {
-	row, err := c.receiptCompletion(run)
-	if err != nil {
-		return "", err
-	}
-	message := "the runtime gave no message"
-	for _, change := range row.Detail.Changes {
-		if change.Field == domain.ReceiptErrorMessageField {
-			err = json.Unmarshal(change.After, &message)
-		}
-	}
+	message, _, err := c.workerStopInfo(run)
 	return message, err
 }
 
 // workerStopped checks the commit a worker left behind, or resumes its session.
 func (c command) workerStopped(d domain.Dossier, run domain.Run, commit domain.Hash) (domain.Dossier, error) {
-	ev, err := c.stopEvent(run)
+	ev, _, err := c.stopEvent(run)
 	if err != nil {
 		return d, err
 	}
@@ -162,7 +175,7 @@ func (c command) workerStopped(d domain.Dossier, run domain.Run, commit domain.H
 
 // continueStopped queues a worker with the stopped run's last message.
 func (c command) continueStopped(d domain.Dossier, stopped domain.Run) (domain.Dossier, error) {
-	ev, err := c.stopEvent(stopped)
+	ev, unchanged, err := c.stopEvent(stopped)
 	if err != nil {
 		return d, err
 	}
@@ -177,7 +190,11 @@ func (c command) continueStopped(d domain.Dossier, stopped domain.Run) (domain.D
 	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromScheduled, Pools: pools}
 	if !design.AwaitingDesign() {
 		// A design-only run starts again with the full design brief (SPEC §8.7).
-		req.BriefOverride = ev.detail + "\nContinue where that run stopped."
+		if unchanged {
+			req.BriefOverride = ev.detail + "\nThe delivery is unchanged and was not sent to review. Change the files or the commit message to produce a new delivery."
+		} else {
+			req.BriefOverride = ev.detail + "\nContinue where that run stopped."
+		}
 	}
 	if _, err := c.enqueueRun(&d, req); err != nil {
 		return d, err
@@ -191,7 +208,7 @@ func (c command) leaveTrial(d domain.Dossier, stopped domain.Run, failed bool) (
 	if err := c.revokeRuns(d.ID, string(domain.WakeWorkerStopped)); err != nil {
 		return d, err
 	}
-	ev, err := c.stopEvent(stopped)
+	ev, _, err := c.stopEvent(stopped)
 	if err != nil {
 		return d, err
 	}

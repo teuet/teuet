@@ -1028,6 +1028,11 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 				return run, err
 			}
 		}
+		if unchanged {
+			if err := c.tell(unchangedDeliveryNotice(d), d.Owner, unchangedDeliveryNoticeMessage(d, req.ErrorMessage), d.ID); err != nil {
+				return run, err
+			}
+		}
 		if repeated {
 			ev := ruleEvent{domain.WakeWorkerStopped, run.ID, "The worker left the delivery unchanged. Its last message: " + redact(req.ErrorMessage)}
 			d, err := c.applyRule(d, ev, nil)
@@ -1087,6 +1092,11 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			DecidedBy:           l0,
 		}, "worker_succeeded")
 		if err != nil {
+			return domain.Run{}, err
+		}
+	}
+	if restated || withdrawn || evidence.delivery != nil {
+		if err := c.resolveOperationalAlert(domain.AlertNotice, unchangedDeliveryNotice(d), "delivery_changed"); err != nil {
 			return domain.Run{}, err
 		}
 	}
@@ -1411,6 +1421,10 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		message, _ := domain.RedactText(req.ErrorMessage)
 		raw, _ := json.Marshal(message)
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ReceiptErrorMessageField, After: raw})
+	}
+	if req.UnchangedDelivery != "" && evidence.delivery == nil {
+		raw, _ := json.Marshal(req.UnchangedDelivery)
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: unchangedDeliveryField, After: raw})
 	}
 	if shortcuts := receiptShortcuts(run, req, evidence); len(shortcuts) > 0 {
 		raw, _ := json.Marshal(shortcuts)

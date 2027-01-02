@@ -810,11 +810,12 @@ Views count deliveries and goal revisions, excluding mechanical rebases from del
 
 **Delivered or not.**
 On a clean exit the node snapshots Git-visible work without hooks and publishes it on the run’s fleet ref.
-Empty commits and tips at the base, a resumed ancestor, the earlier delivery or its replay, or with its tree and parents add no work.
+Empty commits and tips at the base, a resumed ancestor, the earlier delivery or its replay with the same commit messages, or with its tree, parents and commit message add no work.
 An identical patch replayed onto a strictly newer target base after a failed check is a new delivery with applicable approval and fresh checks.
 A writer disputing a direct rework leaves the delivery unchanged and gives evidence.
 Unless the check first runs on the branch tip (After landing), L2 gets the answer and the failed check output or review, and any rejection stands.
 Otherwise a clean unchanged answer can hand in the earlier delivery without charge, keeping applicable passes and reviews and running outstanding checks.
+When an unchanged rework does not restate the delivery, L0 keeps the delivery out of review, tells the owner in a notice that the delivery is unchanged, and tells any continued worker so.
 A clean worker that took the current delivery off its branch, leaving only its base, withdraws it, unless it is landing or has landed; no later round starts on it, and it is never restated or merged.
 The item then stands on its last delivery that landed in this goal revision and closes by its checks; without one, L2 gets the answer.
 A withdrawal costs no budget and starts no worker; with several repositories, withdrawing the commit of one withdraws the delivery.

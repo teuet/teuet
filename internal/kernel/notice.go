@@ -29,6 +29,7 @@ const (
 	noticeBatchRed            = "batch_red"     // <repository>:<branch>:<run>:<member>
 	noticeBranchChecks        = "branch_checks" // <repository>:<branch>:<commit>:<member>
 	noticeMergeDelayed        = "merge_delayed"
+	noticeUnchangedDelivery   = "unchanged_delivery"
 	noticeLocalMerge          = "local_merge"
 	noticeNodeConfig          = "node_config" // <node>, as the two below
 	noticeUpgrade             = "upgrade_available"
@@ -221,6 +222,7 @@ func (c command) sweepNotices() error {
 	for _, d := range dossiers {
 		if !domain.TerminalState(d.State) {
 			live[mergeRetryNotice(d)] = true
+			live[unchangedDeliveryNotice(d)] = true
 		}
 	}
 	return c.endNotices(func(topic, rest string, a domain.Alert) bool {
@@ -236,7 +238,7 @@ func (c command) sweepNotices() error {
 			return strings.HasSuffix(rest, ":landed") && c.at.Sub(a.OpenedAt) >= endlessNoticeFor
 		case noticeRevoked, noticeLocalMerge:
 			return c.at.Sub(a.OpenedAt) >= endlessNoticeFor
-		case noticeMergeDelayed:
+		case noticeMergeDelayed, noticeUnchangedDelivery:
 			return !live[a.RootCauseKey]
 		}
 		return false
@@ -245,6 +247,21 @@ func (c command) sweepNotices() error {
 
 func mergeRetryNotice(d domain.Dossier) string {
 	return fmt.Sprintf("%s:%s:%d", noticeMergeDelayed, d.ID, d.Intent.Rev)
+}
+
+func unchangedDeliveryNotice(d domain.Dossier) string {
+	return fmt.Sprintf("%s:%s:%d", noticeUnchangedDelivery, d.ID, d.Intent.Rev)
+}
+
+func unchangedDeliveryNoticeMessage(d domain.Dossier, errMsg string) string {
+	msg := fmt.Sprintf("Rework left the delivery unchanged for %s; the same delivery was not sent to review again.", questionItem(d))
+	if answer, ok := strings.CutPrefix(errMsg, domain.NoCommitMessage+": "); ok {
+		answer, _, _ = strings.Cut(answer, "\nCompared tip ")
+		if text := reasonText(answer); text != "" {
+			msg += " Worker message: " + text
+		}
+	}
+	return msg
 }
 
 func mergeRetryMessage(failing dispatch.MergeFailures) string {

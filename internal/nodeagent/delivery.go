@@ -273,7 +273,8 @@ func hasDesignArtifact(arts []domain.Artifact) bool {
 
 const replayAnswer = "The worker replayed the same patch on a newer base"
 
-// matchesDeliveryReplay compares trees on the base shared by the retained tip and current target.
+// matchesDeliveryReplay compares trees and non-empty commit messages on the base
+// shared by the retained tip and current target.
 func (a *agent) matchesDeliveryReplay(ctx context.Context, pull kernel.PullLeaseResult, repo, worktree, fork, tip, prior string) bool {
 	root := repo
 	expected, err := replay(ctx, repo, fork, prior)
@@ -297,7 +298,29 @@ func (a *agent) matchesDeliveryReplay(ctx context.Context, pull kernel.PullLease
 		return false
 	}
 	got, err := resolveLocalRef(ctx, worktree, tip+"^{tree}")
-	return err == nil && got == want
+	if err != nil || got != want {
+		return false
+	}
+	wantMessages, err := nonEmptyCommitMessages(ctx, root, fork, expected)
+	if err != nil {
+		return false
+	}
+	gotMessages, err := nonEmptyCommitMessages(ctx, worktree, fork, tip)
+	return err == nil && slices.Equal(gotMessages, wantMessages)
+}
+
+// nonEmptyCommitMessages returns trimmed commit messages of non-merge commits in base..tip
+// that change the tree, so an empty commit adds no work while a rewritten message does.
+func nonEmptyCommitMessages(ctx context.Context, root, base, tip string) ([]string, error) {
+	out, err := merge.RunGit(ctx, root, "log", "--no-merges", "--no-show-signature", "-z", "--format=%B", base+".."+tip, "--", ":/")
+	if err != nil || out == "" {
+		return nil, err
+	}
+	parts := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
+	for i, msg := range parts {
+		parts[i] = strings.TrimSpace(msg)
+	}
+	return parts, nil
 }
 
 // newerReplayPatch proves that replaying added target history without changing the patch.
@@ -513,8 +536,13 @@ func (a *agent) finishWorkerDelivery(ctx context.Context, run domain.Run, pull k
 				receipt.UnchangedDelivery = earlier
 			}
 		}
-		failReceipt(receipt, plugin.ErrorFailure, "%s\nCompared tip %s with earlier delivery %s on base %s",
-			withAnswer(domain.NoCommitMessage, output), tip, cmp.Or(prior, "unavailable"), cmp.Or(fork, preHEAD, "unavailable"))
+		comparison := fmt.Sprintf("Compared tip %s with earlier delivery %s on base %s",
+			tip, cmp.Or(prior, "unavailable"), cmp.Or(fork, preHEAD, "unavailable"))
+		if matching {
+			comparison += " (delivery unchanged)"
+		}
+		failReceipt(receipt, plugin.ErrorFailure, "%s\n%s",
+			withAnswer(domain.NoCommitMessage, output), comparison)
 		if withdrawn {
 			receipt.Outcome, receipt.ErrorClass = domain.RunSucceeded, ""
 		}
@@ -573,9 +601,9 @@ func matchesDeliveryCommit(ctx context.Context, root, tip, prior string) bool {
 	if tip == prior {
 		return true
 	}
-	out, err := merge.RunGit(ctx, root, "show", "--no-patch", "--no-show-signature", "--format=%T %P", tip, prior)
-	first, second, ok := strings.Cut(strings.TrimSuffix(out, "\n"), "\n")
-	return err == nil && ok && first == second
+	out, err := merge.RunGit(ctx, root, "log", "--no-walk=unsorted", "--no-show-signature", "-z", "--format=%T %P%n%B", tip, prior, "--")
+	first, second, ok := strings.Cut(strings.TrimSuffix(out, "\x00"), "\x00")
+	return err == nil && ok && !strings.ContainsRune(second, 0) && strings.TrimSpace(first) == strings.TrimSpace(second)
 }
 
 // snapshotWorker keeps an existing commit when it already represents the files.

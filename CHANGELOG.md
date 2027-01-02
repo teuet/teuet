@@ -7,6 +7,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - **Team extension pages can write to their backends.** The `/x/NAME/` proxy now forwards `POST`, `PUT`, `PATCH` and `DELETE` under the existing human session and same-origin rules, with a 1 MiB request body limit (413 above), returning the upstream status and body (502 when unreachable, no retry) without forwarding credentials, cookies or redirects.
+- **Rewriting only the commit message now counts as a new delivery.** Amending a commit message produces a new delivery that reviewers check out and inspect, while timestamp-only rewrites and node replays with unchanged messages still count as unchanged. When a rework really leaves the delivery unchanged instead of restating it, L0 keeps it out of review and tells both the owner and any continued worker plainly that the delivery is unchanged.
 - **The irreversibility tolerance setting is removed.** `teuet autonomy set --tolerance`, its line in `teuet autonomy show`, and its policy hold are gone; irreversible actions remain covered by the irreversible-action budget and authorization holds. Existing policy packs with `irreversibility_tolerance` still load with that field ignored, and any open authorization question held only for it is withdrawn on the next sweep so the action proceeds on its own.
 
 ## [0.19.0] - 2027-01-02

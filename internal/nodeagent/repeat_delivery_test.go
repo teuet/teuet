@@ -29,7 +29,6 @@ func TestUnchangedWorkerDelivery(t *testing.T) {
 	}{
 		{name: "same commit"},
 		{name: "final check", failAgain: true},
-		{name: "message-only amend", amend: []string{"-m", "Same files and parent"}},
 		{name: "date-only amend", amend: []string{"--no-edit", "--date=2001-01-01T00:00:00Z"}},
 		{name: "replay after rejecting review", reject: true, advance: true},
 		{name: "replay on repaired base", advance: true},
@@ -402,4 +401,279 @@ func recordEarlierApproval(x *externalDrill, d domain.Dossier, artifact domain.H
 			Detail: domain.EventDetail{ReasonCode: dispatch.ReviewDispositionCode, RelatedIDs: []domain.ID{run.ID},
 				ArtifactHashes: []domain.Hash{artifact, artifact}}})
 	}))
+}
+
+func TestMessageOnlyAmendIsANewDelivery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		fresh bool
+	}{
+		{name: "resumed worktree"},
+		{name: "fresh replayed worktree", fresh: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			casRoot := t.TempDir()
+			x := newExternalDrill(t, "", casRoot)
+			x.bind("fake=" + externalProject)
+			x.node.cfg.CASRoot = casRoot
+			x.node.verifier = plugin.NewCommandVerifier(casRoot)
+			x.node.worktrees = NewGitWorktreeManager(t.TempDir())
+			objects, err := cas.NewLocal(cas.LocalConfig{Root: casRoot})
+			x.ok(err)
+
+			d := x.create("Document the command",
+				domain.Check{ID: "status", Kind: domain.CheckProbe, Spec: "git status", Required: true})
+
+			runWorker := func(edit func(plugin.StartRequest)) (kernel.PullLeaseResult, kernel.RunReceipt) {
+				x.node.runtimes["fake"] = &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+					edit(req)
+					return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+				}}
+				lease := x.pull(domain.RunWorker)
+				return lease, x.node.executeRun(x.ctx, *lease.Run, lease)
+			}
+
+			const oldMsg = "Make the authority table..."
+			const newMsg = "Make the authority table green"
+			var firstOID string
+			first, initialReceipt := runWorker(func(req plugin.StartRequest) {
+				writeFile(t, req.CWD, "docs/guide.md", "Instructions\n")
+				testGit(t, req.CWD, "add", "docs/guide.md")
+				testGit(t, req.CWD, "commit", "-m", oldMsg)
+				firstOID = testGit(t, req.CWD, "rev-parse", "HEAD")
+			})
+			if initialReceipt.DeliverySHA256 == nil {
+				t.Fatalf("initial worker did not deliver: %+v", initialReceipt)
+			}
+			x.finish(first.Run, initialReceipt)
+			firstArtifact := *initialReceipt.DeliverySHA256
+
+			verifier := x.pull(domain.RunVerifier)
+			x.finish(verifier.Run, x.node.executeRun(x.ctx, *verifier.Run, verifier))
+
+			// Reviewer rejects the initial commit because of its commit message.
+			reviewLease := x.pull(domain.RunReviewer)
+			var firstReviewedOID, firstReviewedMsg string
+			x.node.runtimes["fake"] = &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				firstReviewedOID = testGit(t, req.CWD, "rev-parse", "HEAD")
+				firstReviewedMsg = strings.TrimSpace(testGit(t, req.CWD, "log", "-1", "--format=%B", "HEAD"))
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			}}
+			_ = x.node.executeRun(x.ctx, *reviewLease.Run, reviewLease)
+			x.equal("initial reviewer HEAD", firstReviewedOID, firstOID)
+			x.equal("initial reviewer message", firstReviewedMsg, oldMsg)
+
+			reviewArt, err := objects.Put(x.ctx, domain.ArtifactReview, 1, "evidence", []byte("review"))
+			x.ok(err)
+			x.finish(reviewLease.Run, kernel.RunReceipt{
+				Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{reviewArt},
+				Review: &kernel.ReviewDisposition{
+					ArtifactSHA256: firstArtifact, Decision: domain.DecisionReject,
+					Findings: []domain.ReviewFinding{{
+						Location: "docs/guide.md:1", Reach: domain.ReachOrdinary, Effect: domain.EffectGoalUnmet,
+						FixLines: ptr(1), Scenario: "Commit subject must not end with ellipsis.",
+					}},
+				},
+			})
+
+			if tc.fresh {
+				// Simulate a fresh worktree on moved main so replayEarlierDelivery runs.
+				moved := x.commit(x.main(), "other.txt=advance main")
+				testGit(t, x.root, "merge", "--ff-only", moved)
+				x.node.worktrees = NewGitWorktreeManager(t.TempDir())
+			}
+
+			// Rework only amends the commit message (same tree, same parent).
+			var amendedOID string
+			rework, reworkReceipt := runWorker(func(req plugin.StartRequest) {
+				testGit(t, req.CWD, "-c", "core.hooksPath="+os.DevNull, "commit", "--amend", "-m", newMsg)
+				amendedOID = testGit(t, req.CWD, "rev-parse", "HEAD")
+			})
+			if reworkReceipt.Outcome != domain.RunSucceeded || reworkReceipt.DeliverySHA256 == nil {
+				t.Fatalf("message-only amend was not delivered: outcome=%s err=%q", reworkReceipt.Outcome, reworkReceipt.ErrorMessage)
+			}
+			newArtifact := *reworkReceipt.DeliverySHA256
+			if newArtifact == firstArtifact {
+				t.Fatalf("expected a new delivery artifact, still got %s", newArtifact)
+			}
+			recordedOID, err := plugin.ReadCommit(casRoot, newArtifact)
+			x.ok(err)
+			x.equal("recorded amended commit", recordedOID, amendedOID)
+			x.finish(rework.Run, reworkReceipt)
+
+			after := x.dossier(d)
+			x.equal("item returned to delivered", after.State, domain.DossierDelivered)
+			x.equal("current delivery updated", after.Delivery.ArtifactSHA256, newArtifact)
+
+			verifier2 := x.pull(domain.RunVerifier)
+			x.finish(verifier2.Run, x.node.executeRun(x.ctx, *verifier2.Run, verifier2))
+
+			// Reviewer must check out the new commit and see the rewritten message.
+			reviewLease2 := x.pull(domain.RunReviewer)
+			x.equal("reviewer artifact", reviewLease2.ReviewArtifact, newArtifact)
+			var reviewedOID, reviewedMsg string
+			x.node.runtimes["fake"] = &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				reviewedOID = testGit(t, req.CWD, "rev-parse", "HEAD")
+				reviewedMsg = strings.TrimSpace(testGit(t, req.CWD, "log", "-1", "--format=%B", "HEAD"))
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			}}
+			_ = x.node.executeRun(x.ctx, *reviewLease2.Run, reviewLease2)
+			x.equal("reviewer checked out amended commit", reviewedOID, amendedOID)
+			x.equal("reviewer sees new commit message", reviewedMsg, newMsg)
+		})
+	}
+}
+
+func TestUnchangedReworkSaysSo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		humanRejection bool
+		dateOnlyAmend  bool
+		nodeReplay     bool
+	}{
+		{name: "review rejection unchanged"},
+		{name: "review rejection date-only amend", dateOnlyAmend: true},
+		{name: "review rejection node replay", nodeReplay: true},
+		{name: "human rejection unchanged", humanRejection: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			casRoot := t.TempDir()
+			x := newExternalDrill(t, "", casRoot)
+			x.bind("fake=" + externalProject)
+			x.node.cfg.CASRoot = casRoot
+			x.node.verifier = plugin.NewCommandVerifier(casRoot)
+			x.node.worktrees = NewGitWorktreeManager(t.TempDir())
+			objects, err := cas.NewLocal(cas.LocalConfig{Root: casRoot})
+			x.ok(err)
+
+			d := x.create("Document the command",
+				domain.Check{ID: "status", Kind: domain.CheckProbe, Spec: "git status", Required: true})
+
+			runWorker := func(edit func(plugin.StartRequest)) (kernel.PullLeaseResult, kernel.RunReceipt, string) {
+				var prompt string
+				x.node.runtimes["fake"] = &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+					prompt = req.Prompt
+					edit(req)
+					if err := emit(plugin.Event{Output: "Checked again; nothing changed."}); err != nil {
+						return err
+					}
+					return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+				}}
+				lease := x.pull(domain.RunWorker)
+				return lease, x.node.executeRun(x.ctx, *lease.Run, lease), prompt
+			}
+
+			first, initialReceipt, _ := runWorker(func(req plugin.StartRequest) {
+				writeFile(t, req.CWD, "docs/guide.md", "Instructions\n")
+				testGit(t, req.CWD, "add", "docs/guide.md")
+				testGit(t, req.CWD, "commit", "-m", "Add guide")
+			})
+			if initialReceipt.DeliverySHA256 == nil {
+				t.Fatalf("initial delivery failed: %+v", initialReceipt)
+			}
+			x.finish(first.Run, initialReceipt)
+			artifact := *initialReceipt.DeliverySHA256
+
+			verifier := x.pull(domain.RunVerifier)
+			x.finish(verifier.Run, x.node.executeRun(x.ctx, *verifier.Run, verifier))
+
+			reviewArt, err := objects.Put(x.ctx, domain.ArtifactReview, 1, "evidence", []byte("review"))
+			x.ok(err)
+			if tc.humanRejection {
+				x.finish(x.pull(domain.RunReviewer).Run, kernel.RunReceipt{
+					Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{reviewArt},
+					Review: &kernel.ReviewDisposition{ArtifactSHA256: artifact, Decision: domain.DecisionApprove},
+				})
+				x.rework(d)
+				x.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: ptr("Rewrite the guide.")})
+			} else {
+				x.finish(x.pull(domain.RunReviewer).Run, kernel.RunReceipt{
+					Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{reviewArt},
+					Review: &kernel.ReviewDisposition{
+						ArtifactSHA256: artifact, Decision: domain.DecisionReject,
+						Findings: []domain.ReviewFinding{{
+							Location: "docs/guide.md:1", Reach: domain.ReachOrdinary, Effect: domain.EffectGoalUnmet,
+							FixLines: ptr(1), Scenario: "The guide omits the command.",
+						}},
+					},
+				})
+			}
+
+			if tc.nodeReplay {
+				// Fresh worktree so the node itself replays the earlier delivery with new timestamps.
+				x.node.worktrees = NewGitWorktreeManager(t.TempDir())
+			}
+
+			// Rework changes nothing (or only timestamps).
+			rework, reworkReceipt, _ := runWorker(func(req plugin.StartRequest) {
+				if tc.dateOnlyAmend {
+					testGit(t, req.CWD, "-c", "core.hooksPath="+os.DevNull, "commit", "--amend", "--no-edit", "--date=2001-01-01T00:00:00Z")
+				}
+			})
+			x.equal("no new delivery", reworkReceipt.DeliverySHA256, (*domain.Hash)(nil))
+			x.equal("unchanged delivery reported", reworkReceipt.UnchangedDelivery, artifact)
+			if !strings.Contains(strings.ToLower(reworkReceipt.ErrorMessage), "unchanged") {
+				t.Fatalf("receipt error message does not plainly say delivery is unchanged: %q", reworkReceipt.ErrorMessage)
+			}
+			x.finish(rework.Run, reworkReceipt)
+
+			after := x.dossier(d)
+			x.equal("stays in running", after.State, domain.DossierRunning)
+			x.equal("delivery unchanged", after.Delivery.ArtifactSHA256, artifact)
+			x.idle(domain.RunReviewer)
+
+			// The person is told plainly via an open notice that the delivery is unchanged.
+			open := domain.AlertOpen
+			var notices []domain.Alert
+			x.ok(x.db.View(x.ctx, func(r store.Reader) error {
+				alerts, err := r.Alerts(x.ctx, &open)
+				for _, a := range alerts {
+					if a.Kind == domain.AlertNotice && a.Addressee == x.owner.ID && slices.Contains(a.DossierIDs, d.ID) {
+						notices = append(notices, a)
+					}
+				}
+				return err
+			}))
+			if len(notices) == 0 || !strings.Contains(strings.ToLower(notices[0].Message), "unchanged") {
+				t.Fatalf("expected open notice to owner stating delivery is unchanged, got %+v", notices)
+			}
+
+			if tc.humanRejection {
+				// The continued worker is told plainly that the delivery is unchanged (not "stopped without a delivery").
+				next, nextReceipt, nextPrompt := runWorker(func(req plugin.StartRequest) {
+					testGit(t, req.CWD, "-c", "core.hooksPath="+os.DevNull, "commit", "--amend", "-m", "Add guide with command")
+				})
+				combined := next.Brief + "\n" + next.Run.ResumeBriefDelta + "\n" + nextPrompt
+				if !strings.Contains(strings.ToLower(combined), "unchanged") {
+					t.Fatalf("continued worker was not told plainly that the delivery is unchanged:\n%s", combined)
+				}
+				if nextReceipt.DeliverySHA256 == nil {
+					t.Fatalf("amended delivery failed: %+v", nextReceipt)
+				}
+				x.finish(next.Run, nextReceipt)
+				// Once a new delivery lands, the unchanged-delivery notice is cleared.
+				var remaining []domain.Alert
+				x.ok(x.db.View(x.ctx, func(r store.Reader) error {
+					alerts, err := r.Alerts(x.ctx, &open)
+					for _, a := range alerts {
+						if a.Kind == domain.AlertNotice && a.Addressee == x.owner.ID && slices.Contains(a.DossierIDs, d.ID) {
+							remaining = append(remaining, a)
+						}
+					}
+					return err
+				}))
+				x.equal("notice cleared after new delivery", len(remaining), 0)
+				return
+			}
+			x.pass(x.node, coord.CoalesceWindow)
+			wake := x.pull(domain.RunCoordinator)
+			if !strings.Contains(strings.ToLower(wake.Brief), "unchanged") {
+				t.Fatalf("coordinator wake does not say delivery is unchanged: %s", wake.Brief)
+			}
+		})
+	}
 }
