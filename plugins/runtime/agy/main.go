@@ -30,7 +30,8 @@ var (
 )
 
 type agyAdapter struct {
-	cli runtimecli.CLI
+	cli    runtimecli.CLI
+	stream func(context.Context, string, []string, []byte, func([]byte) error, string, ...string) (string, int, error)
 }
 
 var agyEffortSuffixes = []string{"-low", "-medium", "-mid", "-high", "-xhigh", "-max"}
@@ -189,16 +190,9 @@ func (a *agyAdapter) Resume(ctx context.Context, req plugin.StartRequest, emit f
 	return a.run(ctx, req, buildAgyArgs(req, id), emit)
 }
 
-// run streams one agy turn. It mirrors runtimecli.CLI.Run (used by the grok
-// adapter) for session capture, usage, output, and exit handling, but adds
-// one thing that generic helper cannot: before parseAgyLine's own handling
-// of a line, it checks agyProgress, and if the line is an init or
-// step_update row it emits that as a Progress event immediately, not as
-// Output, so a long agy run stays visible in the live stream and keeps
-// updating last-event time for silent-run detection without duplicating or
-// fragmenting the final Output. Any agent_response text fragments are also
-// collected verbatim (without inserted line breaks) as a fallback in case
-// the turn ends without a final answer in the terminal result row.
+// run reports each step and keeps reporting open tools during quiet periods.
+// It collects agent_response fragments verbatim as a fallback for a result
+// without a final answer.
 func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []string, emit func(plugin.Event) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -238,6 +232,12 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 		"Read and follow the full prompt in " + strconv.Quote(filepath.ToSlash(f.Name())) + ". Read it in sections if needed."
 	args = append(args, "-p", prompt)
 
+	tick, stopTick := runtimecli.Ticks()
+	defer stopTick()
+	progress := runtimecli.NewProgress(emit, tick)
+	defer progress.Close()
+	emit = progress.Emit
+
 	var terminal, sessionEmitted bool
 	var failures, codes, streamOut, fragments strings.Builder
 	var finalOut, cliText string
@@ -249,25 +249,27 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 	var emitErr error
 	emitUsage := func() error { return totals.Emit(usage, emit) }
 
-	stderr, exitCode, err := plugin.StreamDetachedCommand(ctx, runtimecli.WorkDir(req), env, nil, func(raw []byte) error {
-		if tokens, fileWrite := agyStepAccount(raw); tokens != nil {
-			stepTokens += *tokens
-			usage.Context = tokens
+	stream := a.stream
+	if stream == nil {
+		stream = plugin.StreamDetachedCommand
+	}
+	stderr, exitCode, err := stream(ctx, runtimecli.WorkDir(req), env, nil, func(raw []byte) error {
+		step := parseAgyStep(raw)
+		if step.tokens != nil {
+			stepTokens += *step.tokens
+			usage.Context = step.tokens
 			sawStepTokens = true
-		} else if fileWrite && !sawFileWrite {
+		} else if step.fileWrite && !sawFileWrite {
 			sawFileWrite = true
 			if sawStepTokens {
 				usage.BeforeFirstWrite = new(stepTokens)
 			}
 		}
-		progress, fragment := agyProgress(raw)
-		if progress != "" {
-			if emitErr = emit(plugin.Event{Progress: progress}); emitErr != nil {
-				return emitErr
-			}
+		if emitErr = progress.Row(step.progress, step.opened, step.closed); emitErr != nil {
+			return emitErr
 		}
-		if fragment != "" && fragments.Len() < 1<<20 {
-			fragments.WriteString(fragment[:min(len(fragment), (1<<20)-fragments.Len())])
+		if step.fragment != "" && fragments.Len() < 1<<20 {
+			fragments.WriteString(step.fragment[:min(len(step.fragment), (1<<20)-fragments.Len())])
 		}
 		line := parseAgyLine(raw)
 		terminal = terminal || line.Terminal
@@ -456,84 +458,64 @@ func parseAgyLine(line []byte) runtimecli.Line {
 	return result
 }
 
-// agyProgress extracts a short progress line and, for agent_response rows, the
-// raw text fragment from an agy init or step_update row. The run loop emits the
-// progress line as Event.Progress immediately so the live stream and silent-run
-// detection see activity without polluting Event.Output, and collects raw
-// fragments without inserted line breaks as a fallback if the terminal result
-// row carries no final response.
-func agyProgress(line []byte) (progress, fragment string) {
+type agyStep struct {
+	progress       string
+	fragment       string
+	opened, closed []string
+	tokens         *int64
+	fileWrite      bool
+}
+
+func parseAgyStep(line []byte) agyStep {
 	var row struct {
 		Event string `json:"event"`
 		Init  *struct {
 			Model json.RawMessage `json:"model"`
 		} `json:"init"`
 		StepUpdate *struct {
-			StepType  string `json:"step_type"`
-			ToolName  string `json:"tool_name"`
-			Text      string `json:"text"`
-			TextDelta string `json:"text_delta"`
+			Index     int              `json:"step_index"`
+			State     string           `json:"state"`
+			StepType  string           `json:"step_type"`
+			ToolName  string           `json:"tool_name"`
+			Text      string           `json:"text"`
+			TextDelta string           `json:"text_delta"`
+			Usage     runtimecli.Spend `json:"usage"`
 		} `json:"step_update"`
 	}
-	if err := json.Unmarshal(line, &row); err != nil {
-		return "", ""
+	if json.Unmarshal(line, &row) != nil {
+		return agyStep{}
 	}
-	switch row.Event {
-	case "init":
-		model := ""
+	if row.Event == "init" {
+		var model string
 		if row.Init != nil {
-			var s string
-			if json.Unmarshal(row.Init.Model, &s) == nil {
-				model = strings.TrimSpace(s)
-			}
+			_ = json.Unmarshal(row.Init.Model, &model)
 		}
-		return strings.TrimSpace("init " + model), ""
-	case "step_update":
-		su := row.StepUpdate
-		if su == nil {
-			return "", ""
+		return agyStep{progress: strings.TrimSpace("init " + model)}
+	}
+	su := row.StepUpdate
+	if row.Event != "step_update" || su == nil {
+		return agyStep{}
+	}
+	step := agyStep{progress: strings.TrimSpace(su.StepType)}
+	switch su.StepType {
+	case "tool":
+		step.progress = strings.TrimSpace("tool " + su.ToolName)
+		step.fileWrite = runtimecli.IsFileWriteTool(su.ToolName)
+		id := strconv.Itoa(su.Index)
+		if su.State == "ACTIVE" {
+			step.opened = []string{id}
+		} else {
+			// DONE and failed tools both stop reporting.
+			step.closed = []string{id}
 		}
-		switch su.StepType {
-		case "tool":
-			name := strings.TrimSpace(su.ToolName)
-			if name == "" {
-				return "tool", ""
-			}
-			return "tool " + name, ""
-		case "agent_response":
-			frag := su.TextDelta
-			if frag == "" {
-				frag = su.Text
-			}
-			return strings.TrimSpace(runtimecli.FirstText(su.Text, su.TextDelta)), frag
-		default:
-			return strings.TrimSpace(su.StepType), ""
-		}
-	default:
-		return "", ""
+	case "agent_response":
+		step.fragment = cmp.Or(su.TextDelta, su.Text)
+		step.progress = strings.TrimSpace(runtimecli.FirstText(su.Text, su.TextDelta))
 	}
-}
-
-// agyStepAccount reads per-step token usage and file-write tool invocations from agy step_update rows.
-func agyStepAccount(line []byte) (tokens *int64, fileWrite bool) {
-	var row struct {
-		Event      string `json:"event"`
-		StepUpdate *struct {
-			StepType string           `json:"step_type"`
-			ToolName string           `json:"tool_name"`
-			Usage    runtimecli.Spend `json:"usage"`
-		} `json:"step_update"`
+	if !step.fileWrite {
+		step.tokens = runtimecli.ReportedUsage(su.Usage).Tokens
 	}
-	if json.Unmarshal(line, &row) != nil || row.Event != "step_update" || row.StepUpdate == nil {
-		return nil, false
-	}
-	if row.StepUpdate.StepType == "tool" && runtimecli.IsFileWriteTool(row.StepUpdate.ToolName) {
-		return nil, true
-	}
-	if u := runtimecli.ReportedUsage(row.StepUpdate.Usage); u.Tokens != nil {
-		return u.Tokens, false
-	}
-	return nil, false
+	return step
 }
 
 func agyHandshake() plugin.Handshake {
